@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use utiny_core::project::{GO0_PROFILE, ProjectInput};
+use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+use utiny_core::project::{GO0_PROFILE, GO1_PROFILE, ProjectInput, is_v2_profile};
 use utiny_core::source::{CapturedFile, Snapshot, digest_bytes};
-use utiny_frontends::{BodyCache, CachedBody, LexCache, TokenSpans};
+use utiny_frontends::{BodyCache, BodyCacheV2, CachedBody, CachedBodyV2, LexCache, TokenSpans};
 
 use crate::{BUILD_ID, artifact_io::publish};
 
@@ -26,6 +27,7 @@ pub enum CacheMode {
 pub(crate) struct Cache {
     entries: Mutex<BTreeMap<String, MemoryEntry>>,
     bodies: Mutex<Vec<BodyBaseline>>,
+    bodies_v2: Mutex<Vec<BodyBaselineV2>>,
     pub(crate) directory: Option<PathBuf>,
 }
 
@@ -82,6 +84,13 @@ struct BodyBaseline {
     entries: BTreeMap<BodyKey, Arc<CachedBody>>,
 }
 
+#[derive(Debug)]
+struct BodyBaselineV2 {
+    snapshot: String,
+    generation: u64,
+    entries: BTreeMap<BodyKey, Arc<CachedBodyV2>>,
+}
+
 pub(crate) struct BodyAccess<'a> {
     cache: &'a Cache,
     snapshot: &'a Snapshot,
@@ -89,6 +98,16 @@ pub(crate) struct BodyAccess<'a> {
     generation: u64,
     environment: String,
     pending: BTreeMap<BodyKey, Arc<CachedBody>>,
+    reuse: &'a mut BodyReuse,
+}
+
+pub(crate) struct BodyAccessV2<'a> {
+    cache: &'a Cache,
+    snapshot: &'a Snapshot,
+    mode: CacheMode,
+    generation: u64,
+    environment: String,
+    pending: BTreeMap<BodyKey, Arc<CachedBodyV2>>,
     reuse: &'a mut BodyReuse,
 }
 
@@ -143,17 +162,56 @@ impl<'a> CacheAccess<'a> {
         result
     }
 
+    pub(crate) fn with_bodies_v2<T, E>(
+        &mut self,
+        snapshot: &Snapshot,
+        analyze: impl FnOnce(&mut dyn LexCache, &mut dyn BodyCacheV2) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut reuse = std::mem::take(&mut self.reuse.bodies);
+        let mut bodies = BodyAccessV2 {
+            cache: self.cache,
+            snapshot,
+            mode: self.mode,
+            generation: self.generation,
+            environment: String::new(),
+            pending: BTreeMap::new(),
+            reuse: &mut reuse,
+        };
+        let result = analyze(self, &mut bodies);
+        if result.is_ok() {
+            bodies.commit();
+        }
+        self.reuse.bodies = reuse;
+        result
+    }
+
     fn key(&self, file: &CapturedFile) -> String {
-        let bytes = serde_json::to_vec(&(
-            "utiny.lex.v1",
-            env!("CARGO_PKG_VERSION"),
-            BUILD_ID,
-            &self.input.manifest.language_profile,
-            &self.input.manifest.target,
-            &file.logical_path,
-            &file.digest,
-        ))
-        .expect("cache key fields are serializable");
+        let bytes = if is_v2_profile(&self.input.manifest.language_profile) {
+            serde_json::to_vec(&(
+                "utiny.lex.v2",
+                env!("CARGO_PKG_VERSION"),
+                BUILD_ID,
+                DATA_MODEL_VERSION,
+                TYPE_RULES_VERSION,
+                NUMERIC_SEMANTICS_VERSION,
+                &self.input.manifest.language_profile,
+                &self.input.manifest.target,
+                &file.logical_path,
+                &file.digest,
+            ))
+            .expect("v2 cache key fields are serializable")
+        } else {
+            serde_json::to_vec(&(
+                "utiny.lex.v1",
+                env!("CARGO_PKG_VERSION"),
+                BUILD_ID,
+                &self.input.manifest.language_profile,
+                &self.input.manifest.target,
+                &file.logical_path,
+                &file.digest,
+            ))
+            .expect("cache key fields are serializable")
+        };
         digest_bytes(&bytes)[7..].to_owned()
     }
 
@@ -212,7 +270,10 @@ impl<'a> CacheAccess<'a> {
         }
         let entry: DiskEntry = serde_json::from_slice(&bytes).map_err(|_| "invalid_entry")?;
         let source = std::str::from_utf8(&file.bytes).map_err(|_| "invalid_entry")?;
-        let allow_inserted = self.input.manifest.language_profile == GO0_PROFILE;
+        let allow_inserted = matches!(
+            self.input.manifest.language_profile.as_str(),
+            GO0_PROFILE | GO1_PROFILE
+        );
         if entry.key != key
             || entry.digest != spans_digest(key, &entry.spans)
             || !valid_spans(source, &entry.spans, allow_inserted)
@@ -327,6 +388,120 @@ impl BodyCache for BodyAccess<'_> {
         emit_ir: bool,
         collect_facts: bool,
         body: CachedBody,
+    ) {
+        if self.mode == CacheMode::Default {
+            self.remember(
+                self.key(file, function, emit_ir, collect_facts),
+                Arc::new(body),
+            );
+        }
+    }
+}
+
+impl BodyAccessV2<'_> {
+    fn key(&self, file: &str, function: &str, emit_ir: bool, collect_facts: bool) -> BodyKey {
+        let files = &self.snapshot.files;
+        let index = files
+            .binary_search_by(|item| item.logical_path.as_str().cmp(file))
+            .expect("function source is included in the captured snapshot");
+        BodyKey {
+            environment: self.environment.clone(),
+            file: file.to_owned(),
+            source: files[index].digest.clone(),
+            function: function.to_owned(),
+            emit_ir,
+            collect_facts,
+        }
+    }
+
+    fn remember(&mut self, key: BodyKey, body: Arc<CachedBodyV2>) {
+        if self.pending.len() < MAX_BODIES_PER_SNAPSHOT {
+            self.pending.insert(key, body);
+        }
+    }
+
+    fn commit(self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let Ok(mut baselines) = self.cache.bodies_v2.lock() else {
+            return;
+        };
+        let baseline = baselines
+            .iter_mut()
+            .find(|baseline| baseline.snapshot == self.snapshot.id);
+        if let Some(baseline) = baseline {
+            baseline.generation = baseline.generation.max(self.generation);
+            for (key, body) in self.pending {
+                if baseline.entries.len() == MAX_BODIES_PER_SNAPSHOT {
+                    break;
+                }
+                baseline.entries.insert(key, body);
+            }
+        } else {
+            baselines.push(BodyBaselineV2 {
+                snapshot: self.snapshot.id.clone(),
+                generation: self.generation,
+                entries: self.pending,
+            });
+            if baselines.len() > 2 {
+                baselines.sort_unstable_by_key(|baseline| baseline.generation);
+                baselines.remove(0);
+            }
+        }
+    }
+}
+
+impl BodyCacheV2 for BodyAccessV2<'_> {
+    fn prepare(&mut self, declaration_environment: &[u8]) {
+        if self.mode == CacheMode::Default {
+            self.environment = digest_bytes(declaration_environment);
+        }
+    }
+
+    fn load_body(
+        &mut self,
+        file: &str,
+        function: &str,
+        emit_ir: bool,
+        collect_facts: bool,
+    ) -> Option<CachedBodyV2> {
+        let body = if self.mode == CacheMode::Default {
+            let key = self.key(file, function, emit_ir, collect_facts);
+            let body = self.cache.bodies_v2.lock().ok().and_then(|baselines| {
+                baselines
+                    .iter()
+                    .find_map(|baseline| baseline.entries.get(&key).cloned())
+            });
+            if let Some(body) = &body {
+                self.remember(key, Arc::clone(body));
+            }
+            body
+        } else {
+            None
+        };
+        self.reuse.hits += usize::from(body.is_some());
+        self.reuse.misses += usize::from(body.is_none());
+        self.reuse.functions.push(FunctionReuse {
+            file: file.to_owned(),
+            function: function.to_owned(),
+            stage: if emit_ir { "lower" } else { "type_check" },
+            reason: match (self.mode, body.is_some()) {
+                (CacheMode::Full, _) => "forced_full",
+                (_, true) => "session_hit",
+                _ => "new_key",
+            },
+        });
+        body.as_deref().cloned()
+    }
+
+    fn store_body(
+        &mut self,
+        file: &str,
+        function: &str,
+        emit_ir: bool,
+        collect_facts: bool,
+        body: CachedBodyV2,
     ) {
         if self.mode == CacheMode::Default {
             self.remember(

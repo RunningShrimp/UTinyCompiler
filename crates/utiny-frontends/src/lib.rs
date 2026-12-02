@@ -4,11 +4,14 @@ use utiny_core::diagnostic::{Diagnostic, SourceSpan};
 use utiny_ir::MAX_LOCAL_SLOTS;
 
 pub mod c0;
+pub mod c11;
 pub mod facts;
 pub mod go0;
+pub mod go1;
 
 use utiny_core::source::CapturedFile;
 use utiny_ir::FunctionIr;
+use utiny_ir::v2::FunctionIrV2;
 
 use facts::AnalysisFacts;
 
@@ -23,6 +26,12 @@ pub trait LexCache {
 #[derive(Debug, Clone)]
 pub struct CachedBody {
     pub ir: Option<FunctionIr>,
+    pub facts: AnalysisFacts,
+}
+
+#[derive(Debug, Clone)]
+pub struct CachedBodyV2 {
+    pub ir: Option<FunctionIrV2>,
     pub facts: AnalysisFacts,
 }
 
@@ -42,6 +51,25 @@ pub trait BodyCache {
         emit_ir: bool,
         collect_facts: bool,
         body: CachedBody,
+    );
+}
+
+pub trait BodyCacheV2 {
+    fn prepare(&mut self, declaration_environment: &[u8]);
+    fn load_body(
+        &mut self,
+        file: &str,
+        function: &str,
+        emit_ir: bool,
+        collect_facts: bool,
+    ) -> Option<CachedBodyV2>;
+    fn store_body(
+        &mut self,
+        file: &str,
+        function: &str,
+        emit_ir: bool,
+        collect_facts: bool,
+        body: CachedBodyV2,
     );
 }
 

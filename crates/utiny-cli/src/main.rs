@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use utiny_driver::artifact_io::{
     self, ArtifactIdentity, CommandError, DEFAULT_MAX_FRAMES, MAX_FRAME_BUDGET, MAX_STEP_BUDGET,
-    RunLimits, RunOutcome,
+    RunLimits, RunOutcome, RunOutput,
 };
 use utiny_driver::evidence::read_plan;
 use utiny_driver::{
@@ -355,7 +355,7 @@ fn split_full(
 
 fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
     let options = run_options(args)?;
-    let (identity, outcome) = artifact_io::run_with_frame_limit(
+    let (identity, outcome) = artifact_io::run_any_with_frame_limit(
         options.path()?,
         options.snapshot()?,
         options.digest()?,
@@ -364,8 +364,16 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
     )?;
     report_identity(&identity);
     match outcome {
-        RunOutcome::I32(value) => println!("language_result: {value}"),
-        RunOutcome::Unit => println!("language_result: unit"),
+        RunOutput::V1(RunOutcome::I32(value)) => println!("language_result: {value}"),
+        RunOutput::V1(RunOutcome::Unit) => println!("language_result: unit"),
+        RunOutput::V2(values) => {
+            if values.is_empty() {
+                println!("language_result: unit");
+            } else {
+                let rendered: Vec<String> = values.iter().map(|v| v.display_cli()).collect();
+                println!("language_result: {}", rendered.join(", "));
+            }
+        }
     }
     Ok(())
 }

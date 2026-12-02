@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use utiny_core::diagnostic::SourceSpan;
 
 pub mod artifact;
+pub mod v2;
 mod verify;
 pub mod vm;
 

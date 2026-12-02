@@ -3,9 +3,17 @@ use sha2::{Digest, Sha256};
 
 use crate::{Instruction, ProgramIr, ValueType, VerifiedIr, verify_ir, verify_ir_go0};
 use utiny_core::diagnostic::Diagnostic;
-use utiny_core::project::{C0_PROFILE, GO0_PROFILE, validate_profile};
+use utiny_core::project::{C0_PROFILE, GO0_PROFILE};
 
 const FORMAT: &str = "utiny.ir.v1";
+
+fn validate_v1_profile(profile: &str) -> Result<(), ()> {
+    if matches!(profile, C0_PROFILE | GO0_PROFILE) {
+        Ok(())
+    } else {
+        Err(())
+    }
+}
 pub const MAX_ARTIFACT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,7 +50,7 @@ impl Artifact {
         manifest_digest: &str,
     ) -> Result<Self, Box<Diagnostic>> {
         let language_profile = language_profile.into();
-        validate_profile(&language_profile).map_err(|_| {
+        validate_v1_profile(&language_profile).map_err(|_| {
             Diagnostic::project_config(
                 "E-ARTIFACT-PROFILE",
                 format!("unsupported artifact language profile: {language_profile}"),
@@ -125,7 +133,7 @@ impl Artifact {
                 "rebuild with artifact format utiny.ir.v1",
             ));
         }
-        validate_profile(&envelope.language_profile).map_err(|_| {
+        validate_v1_profile(&envelope.language_profile).map_err(|_| {
             Diagnostic::project_config(
                 "E-ARTIFACT-PROFILE",
                 format!(
@@ -136,7 +144,7 @@ impl Artifact {
             )
         })?;
         if let Some(expected_profile) = expected_profile {
-            validate_profile(expected_profile).map_err(|_| {
+            validate_v1_profile(expected_profile).map_err(|_| {
                 Diagnostic::project_config(
                     "E-ARTIFACT-PROFILE",
                     format!("unsupported expected language profile: {expected_profile}"),

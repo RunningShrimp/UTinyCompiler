@@ -1,0 +1,1557 @@
+use std::collections::{BTreeSet, VecDeque};
+
+use utiny_core::diagnostic::{Diagnostic, DiagnosticResult, SourceSpan};
+use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+use utiny_core::project::{C11_PROFILE, GO1_PROFILE, TARGET_VM64_V2, validate_logical_path};
+
+use crate::MAX_LOCAL_SLOTS;
+
+use super::inst::{
+    BlockIrV2, CastMode, CompareOpV2, ComplexOp, FloatOp, FunctionIrV2, ITableDef, InstructionV2,
+    IntOp, ProgramIrV2, SelectCaseOp, TerminatorV2, VerifiedIrV2,
+};
+use super::types::{ChanDir, IntWidth, TypeId, TypeKind, TypeTable};
+
+const SLOT_WORDS: usize = MAX_LOCAL_SLOTS / 64;
+
+pub fn verify_ir_v2(
+    program: ProgramIrV2,
+    language_profile: &str,
+) -> DiagnosticResult<VerifiedIrV2> {
+    if program.target != TARGET_VM64_V2 {
+        return Err(Diagnostic::target_limitation(
+            "E-IR-TARGET",
+            "IR v2 target is not supported",
+            "build the program for utiny-vm64-v2",
+        ));
+    }
+    if !matches!(language_profile, C11_PROFILE | GO1_PROFILE) {
+        return Err(invalid(
+            "E-IR-PROFILE",
+            "IR v2 requires a 0.2 language profile (c11/0.2 or go1/0.2)",
+        ));
+    }
+    if program.data_model_version != DATA_MODEL_VERSION
+        || program.numeric_semantics_version != NUMERIC_SEMANTICS_VERSION
+        || program.type_rules_version != TYPE_RULES_VERSION
+    {
+        return Err(invalid(
+            "E-IR-DIGEST",
+            "IR v2 metadata versions do not match the supported target model",
+        ));
+    }
+    program.type_table.validate()?;
+    if program.type_table_digest != program.type_table.digest()
+        || program.aggregate_layout_digest != program.type_table.aggregate_layout_digest()
+    {
+        return Err(invalid(
+            "E-IR-DIGEST",
+            "IR v2 type table or aggregate layout digest mismatch",
+        ));
+    }
+
+    let entry_fn = program
+        .functions
+        .first()
+        .ok_or_else(|| invalid("E-IR-NO-ENTRY", "program contains no functions"))?;
+    if entry_fn.name != "main" {
+        return Err(invalid("E-IR-ENTRY", "entry function must be named main"));
+    }
+    if !entry_fn.params.is_empty() {
+        return Err(invalid(
+            "E-IR-ENTRY-SIGNATURE",
+            "main cannot have parameters",
+        ));
+    }
+    match language_profile {
+        C11_PROFILE => {
+            if entry_fn.results.len() != 1
+                || !matches!(
+                    program.type_table.get(entry_fn.results[0]),
+                    Some(TypeKind::Int {
+                        width: IntWidth::I32,
+                        signed: true
+                    })
+                )
+            {
+                return Err(invalid("E-IR-ENTRY", "c11/0.2 main must return int (i32)"));
+            }
+        }
+        GO1_PROFILE => {
+            if !entry_fn.results.is_empty() {
+                return Err(invalid(
+                    "E-IR-ENTRY",
+                    "go1/0.2 main must have no return values",
+                ));
+            }
+        }
+        _ => unreachable!(),
+    }
+
+    verify_itables(&program.itables, &program.type_table, &program.functions)?;
+
+    let mut names = BTreeSet::new();
+    let mut local_counts = Vec::with_capacity(program.functions.len());
+    for func in &program.functions {
+        if !names.insert(func.name.as_str()) {
+            return Err(invalid("E-IR-FUNCTIONS", "function names must be unique"));
+        }
+        for &ret_ty in &func.results {
+            require_non_unit_type(&program.type_table, ret_ty)?;
+        }
+        if func.entry >= func.blocks.len() {
+            return Err(invalid(
+                "E-IR-ENTRY-BLOCK",
+                "entry does not refer to a block",
+            ));
+        }
+        let locals = collect_locals(func, &program.type_table)?;
+        let mut effects = Vec::with_capacity(func.blocks.len());
+        for block in &func.blocks {
+            effects.push(verify_block(
+                block,
+                func,
+                &locals,
+                &program.type_table,
+                &program.functions,
+                &program.itables,
+            )?);
+        }
+        verify_initialization(func, &effects)?;
+        local_counts.push(locals.len());
+    }
+
+    Ok(VerifiedIrV2 {
+        program,
+        local_counts,
+        language_profile: language_profile.to_owned(),
+    })
+}
+
+fn require_type(table: &TypeTable, ty: TypeId) -> DiagnosticResult<&TypeKind> {
+    table.get(ty).ok_or_else(|| {
+        invalid(
+            "E-IR-TYPE-ID",
+            "instruction refers to an out-of-bounds TypeId",
+        )
+    })
+}
+
+fn require_non_unit_type(table: &TypeTable, ty: TypeId) -> DiagnosticResult<&TypeKind> {
+    let kind = require_type(table, ty)?;
+    if matches!(kind, TypeKind::Unit) {
+        return Err(invalid(
+            "E-IR-TYPE",
+            "value slot or signature cannot be unit",
+        ));
+    }
+    Ok(kind)
+}
+
+fn check_span(span: &SourceSpan) -> DiagnosticResult<()> {
+    if span.start > span.end || validate_logical_path(&span.file).is_err() {
+        return Err(invalid(
+            "E-IR-SOURCE-SPAN",
+            "source span must use an ordered range and a project-relative file path",
+        ));
+    }
+    Ok(())
+}
+
+fn collect_locals(func: &FunctionIrV2, table: &TypeTable) -> DiagnosticResult<Vec<Option<TypeId>>> {
+    if func.params.len() > MAX_LOCAL_SLOTS {
+        return Err(invalid("E-IR-PARAMETERS", "parameter count exceeds limit"));
+    }
+    for &p in &func.params {
+        require_non_unit_type(table, p)?;
+    }
+    let mut locals: Vec<Option<TypeId>> = func.params.iter().copied().map(Some).collect();
+    for inst in func.blocks.iter().flat_map(|b| &b.instructions) {
+        if let InstructionV2::Local(slot, ty) = *inst {
+            if slot >= MAX_LOCAL_SLOTS {
+                return Err(invalid("E-IR-LOCAL", "local slot index exceeds limit"));
+            }
+            require_non_unit_type(table, ty)?;
+            if slot >= locals.len() {
+                locals.resize(slot + 1, None);
+            }
+            if locals[slot].replace(ty).is_some() {
+                return Err(invalid("E-IR-LOCAL", "local slot declared multiple times"));
+            }
+        }
+    }
+    Ok(locals)
+}
+
+fn verify_itables(
+    itables: &[ITableDef],
+    table: &TypeTable,
+    functions: &[FunctionIrV2],
+) -> DiagnosticResult<()> {
+    for it in itables {
+        let iface_resolved = table.unwrap_named(it.interface_ty);
+        let TypeKind::Interface { methods, .. } = require_type(table, iface_resolved)? else {
+            return Err(invalid(
+                "E-IR-ITABLE",
+                "ITable interface_ty must refer to an Interface TypeId",
+            ));
+        };
+        let concrete_kind = require_non_unit_type(table, it.concrete_ty)?;
+        if matches!(concrete_kind, TypeKind::Interface { .. }) {
+            return Err(invalid(
+                "E-IR-ITABLE",
+                "ITable concrete_ty cannot be an Interface",
+            ));
+        }
+        if it.methods.len() != methods.len() {
+            return Err(invalid(
+                "E-IR-ITABLE",
+                "ITable method count does not match interface method set",
+            ));
+        }
+        for (sig, &fn_idx) in methods.iter().zip(&it.methods) {
+            let func = functions.get(fn_idx).ok_or_else(|| {
+                invalid("E-IR-ITABLE", "ITable method function index out of bounds")
+            })?;
+            if func.params.len() != sig.params.len() + 1
+                || func.params[0] != it.concrete_ty
+                || func.params[1..] != sig.params[..]
+                || func.results != sig.results
+            {
+                return Err(invalid(
+                    "E-IR-ITABLE",
+                    "ITable method signature does not match interface method signature",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_block(
+    block: &BlockIrV2,
+    func: &FunctionIrV2,
+    locals: &[Option<TypeId>],
+    table: &TypeTable,
+    functions: &[FunctionIrV2],
+    itables: &[ITableDef],
+) -> DiagnosticResult<LocalEffects> {
+    let mut stack: Vec<TypeId> = Vec::new();
+    let mut effects = LocalEffects::default();
+
+    for inst in &block.instructions {
+        match inst {
+            InstructionV2::ConstUnit => {}
+            InstructionV2::ConstBool(_) => stack.push(table.bool_id()),
+            InstructionV2::ConstInt { ty, .. } => {
+                if !matches!(require_type(table, *ty)?, TypeKind::Int { .. }) {
+                    return Err(invalid("E-IR-TYPE", "ConstInt requires an integer TypeId"));
+                }
+                stack.push(*ty);
+            }
+            InstructionV2::ConstFloat { ty, .. } => {
+                if !matches!(require_type(table, *ty)?, TypeKind::Float { .. }) {
+                    return Err(invalid("E-IR-TYPE", "ConstFloat requires a float TypeId"));
+                }
+                stack.push(*ty);
+            }
+            InstructionV2::ConstComplex { ty, .. } => {
+                if !matches!(require_type(table, *ty)?, TypeKind::Complex { .. }) {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "ConstComplex requires a complex TypeId",
+                    ));
+                }
+                stack.push(*ty);
+            }
+            InstructionV2::ConstString(_) => {
+                stack.push(table.string_id());
+            }
+            InstructionV2::ConstNull(ty) => {
+                match require_type(table, table.unwrap_named(*ty))? {
+                    TypeKind::Pointer { .. }
+                    | TypeKind::Slice { .. }
+                    | TypeKind::Func { .. }
+                    | TypeKind::Map { .. }
+                    | TypeKind::Interface { .. }
+                    | TypeKind::Chan { .. } => {}
+                    _ => {
+                        return Err(invalid(
+                            "E-IR-TYPE",
+                            "ConstNull requires Pointer, Slice, Func, Map or Interface TypeId",
+                        ));
+                    }
+                }
+                stack.push(*ty);
+            }
+            InstructionV2::ConstFunc { ty, function } => {
+                let TypeKind::Func {
+                    params,
+                    results,
+                    is_closure,
+                } = require_type(table, *ty)?
+                else {
+                    return Err(invalid("E-IR-TYPE", "ConstFunc requires Func TypeId"));
+                };
+                if *is_closure {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "ConstFunc cannot construct a closure-capable Func TypeId; use MakeClosure",
+                    ));
+                }
+                let callee = functions
+                    .get(*function)
+                    .ok_or_else(|| invalid("E-IR-CALL", "ConstFunc refers to missing function"))?;
+                if callee.params != *params || callee.results != *results {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "ConstFunc signature does not match target function",
+                    ));
+                }
+                stack.push(*ty);
+            }
+            InstructionV2::ZeroInit(ty) => {
+                require_non_unit_type(table, *ty)?;
+                stack.push(*ty);
+            }
+            InstructionV2::Local(slot, _) => effects.write(*slot, false),
+            InstructionV2::LoadLocal(slot) => stack.push(local_type(locals, *slot)?),
+            InstructionV2::StoreLocal(slot) => {
+                let ty = local_type(locals, *slot)?;
+                pop_expect(&mut stack, ty)?;
+                effects.write(*slot, true);
+            }
+            InstructionV2::MakeArray { ty, len } => {
+                let TypeKind::Array {
+                    elem,
+                    len: expected_len,
+                } = *require_type(table, *ty)?
+                else {
+                    return Err(invalid("E-IR-TYPE", "MakeArray requires an Array TypeId"));
+                };
+                if *len != expected_len {
+                    return Err(invalid(
+                        "E-IR-SHAPE",
+                        "MakeArray element count does not match array length",
+                    ));
+                }
+                for _ in 0..*len {
+                    pop_expect(&mut stack, elem)?;
+                }
+                stack.push(*ty);
+            }
+            InstructionV2::MakeStruct { ty } => {
+                let TypeKind::Struct { fields, .. } = require_type(table, *ty)? else {
+                    return Err(invalid("E-IR-TYPE", "MakeStruct requires a Struct TypeId"));
+                };
+                for field in fields.iter().rev() {
+                    pop_expect(&mut stack, field.ty)?;
+                }
+                stack.push(*ty);
+            }
+            InstructionV2::MakeUnion { ty, field_idx } => {
+                let TypeKind::Union { fields, .. } = require_type(table, *ty)? else {
+                    return Err(invalid("E-IR-TYPE", "MakeUnion requires a Union TypeId"));
+                };
+                let field = fields
+                    .get(*field_idx)
+                    .ok_or_else(|| invalid("E-IR-FIELD", "union field index out of bounds"))?;
+                pop_expect(&mut stack, field.ty)?;
+                stack.push(*ty);
+            }
+            InstructionV2::IndexArrayAt { ty, source } => {
+                check_span(source)?;
+                let TypeKind::Array { elem, .. } = *require_type(table, *ty)? else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "IndexArrayAt requires an Array TypeId",
+                    ));
+                };
+                pop_any_int(&mut stack, table)?;
+                pop_expect(&mut stack, *ty)?;
+                stack.push(elem);
+            }
+            InstructionV2::SetArrayElemAt { ty, source } => {
+                check_span(source)?;
+                let TypeKind::Array { elem, .. } = *require_type(table, *ty)? else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "SetArrayElemAt requires an Array TypeId",
+                    ));
+                };
+                pop_expect(&mut stack, elem)?;
+                pop_any_int(&mut stack, table)?;
+                pop_expect(&mut stack, *ty)?;
+                stack.push(*ty);
+            }
+            InstructionV2::ProjectField { ty, field_idx } => {
+                let TypeKind::Struct { fields, .. } = require_type(table, *ty)? else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "ProjectField requires a Struct TypeId",
+                    ));
+                };
+                let field = fields
+                    .get(*field_idx)
+                    .ok_or_else(|| invalid("E-IR-FIELD", "struct field index out of bounds"))?;
+                pop_expect(&mut stack, *ty)?;
+                stack.push(field.ty);
+            }
+            InstructionV2::SetField { ty, field_idx } => {
+                let TypeKind::Struct { fields, .. } = require_type(table, *ty)? else {
+                    return Err(invalid("E-IR-TYPE", "SetField requires a Struct TypeId"));
+                };
+                let field = fields
+                    .get(*field_idx)
+                    .ok_or_else(|| invalid("E-IR-FIELD", "struct field index out of bounds"))?;
+                pop_expect(&mut stack, field.ty)?;
+                pop_expect(&mut stack, *ty)?;
+                stack.push(*ty);
+            }
+            InstructionV2::ReadUnionFieldAt {
+                ty,
+                field_idx,
+                source,
+            } => {
+                check_span(source)?;
+                let TypeKind::Union { fields, .. } = require_type(table, *ty)? else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "ReadUnionFieldAt requires a Union TypeId",
+                    ));
+                };
+                let field = fields
+                    .get(*field_idx)
+                    .ok_or_else(|| invalid("E-IR-FIELD", "union field index out of bounds"))?;
+                pop_expect(&mut stack, *ty)?;
+                stack.push(field.ty);
+            }
+            InstructionV2::WriteUnionFieldAt {
+                ty,
+                field_idx,
+                source,
+            } => {
+                check_span(source)?;
+                let TypeKind::Union { fields, .. } = require_type(table, *ty)? else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "WriteUnionFieldAt requires a Union TypeId",
+                    ));
+                };
+                let field = fields
+                    .get(*field_idx)
+                    .ok_or_else(|| invalid("E-IR-FIELD", "union field index out of bounds"))?;
+                pop_expect(&mut stack, field.ty)?;
+                pop_expect(&mut stack, *ty)?;
+                stack.push(*ty);
+            }
+            InstructionV2::WrapNamed { from, to } => {
+                require_type(table, *from)?;
+                match require_type(table, *to)? {
+                    TypeKind::Named { underlying, .. } | TypeKind::Enum { underlying, .. }
+                        if underlying == from => {}
+                    _ => {
+                        return Err(invalid(
+                            "E-IR-CAST",
+                            "WrapNamed target must be a Named or Enum wrapping source type",
+                        ));
+                    }
+                }
+                pop_expect(&mut stack, *from)?;
+                stack.push(*to);
+            }
+            InstructionV2::UnwrapNamed { from, to } => {
+                require_type(table, *to)?;
+                match require_type(table, *from)? {
+                    TypeKind::Named { underlying, .. } | TypeKind::Enum { underlying, .. }
+                        if underlying == to => {}
+                    _ => {
+                        return Err(invalid(
+                            "E-IR-CAST",
+                            "UnwrapNamed source must be a Named or Enum wrapping target type",
+                        ));
+                    }
+                }
+                pop_expect(&mut stack, *from)?;
+                stack.push(*to);
+            }
+            InstructionV2::ScopeEnter | InstructionV2::ScopeExit => {}
+            InstructionV2::StackAllocAt {
+                ptr_ty,
+                count_on_stack,
+                source,
+                ..
+            }
+            | InstructionV2::HeapAllocAt {
+                ptr_ty,
+                count_on_stack,
+                source,
+            } => {
+                check_span(source)?;
+                let TypeKind::Pointer { target, .. } = *require_type(table, *ptr_ty)? else {
+                    return Err(invalid("E-IR-TYPE", "Alloc requires a Pointer TypeId"));
+                };
+                require_non_unit_type(table, target)?;
+                if *count_on_stack {
+                    pop_any_int(&mut stack, table)?;
+                }
+                stack.push(*ptr_ty);
+            }
+            InstructionV2::HeapFreeAt { ptr_ty, source } => {
+                check_span(source)?;
+                if !matches!(require_type(table, *ptr_ty)?, TypeKind::Pointer { .. }) {
+                    return Err(invalid("E-IR-TYPE", "HeapFreeAt requires a Pointer TypeId"));
+                }
+                pop_expect(&mut stack, *ptr_ty)?;
+            }
+            InstructionV2::MarkReadonly { ptr_ty } => {
+                if !matches!(require_type(table, *ptr_ty)?, TypeKind::Pointer { .. }) {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "MarkReadonly requires a Pointer TypeId",
+                    ));
+                }
+                pop_expect(&mut stack, *ptr_ty)?;
+            }
+            InstructionV2::LoadPtrAt { ptr_ty, source, .. } => {
+                check_span(source)?;
+                let TypeKind::Pointer { target, .. } = *require_type(table, *ptr_ty)? else {
+                    return Err(invalid("E-IR-TYPE", "LoadPtrAt requires a Pointer TypeId"));
+                };
+                require_non_unit_type(table, target)?;
+                pop_expect(&mut stack, *ptr_ty)?;
+                stack.push(target);
+            }
+            InstructionV2::StorePtrAt { ptr_ty, source, .. } => {
+                check_span(source)?;
+                let TypeKind::Pointer { target, .. } = *require_type(table, *ptr_ty)? else {
+                    return Err(invalid("E-IR-TYPE", "StorePtrAt requires a Pointer TypeId"));
+                };
+                require_non_unit_type(table, target)?;
+                pop_expect(&mut stack, target)?;
+                pop_expect(&mut stack, *ptr_ty)?;
+            }
+            InstructionV2::PtrAddAt { ptr_ty, source } => {
+                check_span(source)?;
+                let TypeKind::Pointer {
+                    target,
+                    allow_arithmetic,
+                    ..
+                } = *require_type(table, *ptr_ty)?
+                else {
+                    return Err(invalid("E-IR-TYPE", "PtrAddAt requires a Pointer TypeId"));
+                };
+                if !allow_arithmetic {
+                    return Err(invalid(
+                        "E-IR-PTR-ARITH",
+                        "pointer arithmetic is disallowed on this pointer type",
+                    ));
+                }
+                require_non_unit_type(table, target)?;
+                pop_any_int(&mut stack, table)?;
+                pop_expect(&mut stack, *ptr_ty)?;
+                stack.push(*ptr_ty);
+            }
+            InstructionV2::PtrDiffAt { ptr_ty, source } => {
+                check_span(source)?;
+                let TypeKind::Pointer {
+                    target,
+                    allow_arithmetic,
+                    ..
+                } = *require_type(table, *ptr_ty)?
+                else {
+                    return Err(invalid("E-IR-TYPE", "PtrDiffAt requires a Pointer TypeId"));
+                };
+                if !allow_arithmetic {
+                    return Err(invalid(
+                        "E-IR-PTR-ARITH",
+                        "pointer subtraction is disallowed on this pointer type",
+                    ));
+                }
+                require_non_unit_type(table, target)?;
+                pop_expect(&mut stack, *ptr_ty)?;
+                pop_expect(&mut stack, *ptr_ty)?;
+                stack.push(table.i64_id());
+            }
+            InstructionV2::FieldPtr {
+                ptr_ty,
+                field_idx,
+                out_ptr_ty,
+            } => {
+                let TypeKind::Pointer { target, .. } = *require_type(table, *ptr_ty)? else {
+                    return Err(invalid("E-IR-TYPE", "FieldPtr requires a Pointer TypeId"));
+                };
+                let TypeKind::Pointer {
+                    target: out_target, ..
+                } = *require_type(table, *out_ptr_ty)?
+                else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "FieldPtr output must be a Pointer TypeId",
+                    ));
+                };
+                let resolved_target = table.unwrap_named(target);
+                let field_ty = match require_type(table, resolved_target)? {
+                    TypeKind::Struct { fields, .. } => {
+                        fields
+                            .get(*field_idx)
+                            .ok_or_else(|| {
+                                invalid("E-IR-FIELD", "FieldPtr field_idx out of bounds")
+                            })?
+                            .ty
+                    }
+                    TypeKind::Union { fields, .. } => {
+                        fields
+                            .get(*field_idx)
+                            .ok_or_else(|| {
+                                invalid("E-IR-FIELD", "FieldPtr union field out of bounds")
+                            })?
+                            .ty
+                    }
+                    _ => {
+                        return Err(invalid(
+                            "E-IR-TYPE",
+                            "FieldPtr target must be pointer to struct or union",
+                        ));
+                    }
+                };
+                if field_ty != out_target {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "FieldPtr output pointer target does not match field type",
+                    ));
+                }
+                pop_expect(&mut stack, *ptr_ty)?;
+                stack.push(*out_ptr_ty);
+            }
+            InstructionV2::SliceMakeAt {
+                slice_ty,
+                has_cap,
+                source,
+            } => {
+                check_span(source)?;
+                if !matches!(require_type(table, *slice_ty)?, TypeKind::Slice { .. }) {
+                    return Err(invalid("E-IR-TYPE", "SliceMakeAt requires a Slice TypeId"));
+                }
+                if *has_cap {
+                    pop_any_int(&mut stack, table)?;
+                }
+                pop_any_int(&mut stack, table)?;
+                stack.push(*slice_ty);
+            }
+            InstructionV2::SliceSubAt {
+                slice_ty,
+                has_max,
+                source,
+            } => {
+                check_span(source)?;
+                if !matches!(require_type(table, *slice_ty)?, TypeKind::Slice { .. }) {
+                    return Err(invalid("E-IR-TYPE", "SliceSubAt requires a Slice TypeId"));
+                }
+                if *has_max {
+                    pop_any_int(&mut stack, table)?;
+                }
+                pop_any_int(&mut stack, table)?;
+                pop_any_int(&mut stack, table)?;
+                pop_expect(&mut stack, *slice_ty)?;
+                stack.push(*slice_ty);
+            }
+            InstructionV2::SliceLen(slice_ty) | InstructionV2::SliceCap(slice_ty) => {
+                if !matches!(require_type(table, *slice_ty)?, TypeKind::Slice { .. }) {
+                    return Err(invalid("E-IR-TYPE", "SliceLen/Cap requires a Slice TypeId"));
+                }
+                pop_expect(&mut stack, *slice_ty)?;
+                stack.push(table.i64_id());
+            }
+            InstructionV2::SliceGetAt { slice_ty, source } => {
+                check_span(source)?;
+                let TypeKind::Slice { elem } = *require_type(table, *slice_ty)? else {
+                    return Err(invalid("E-IR-TYPE", "SliceGetAt requires a Slice TypeId"));
+                };
+                pop_any_int(&mut stack, table)?;
+                pop_expect(&mut stack, *slice_ty)?;
+                stack.push(elem);
+            }
+            InstructionV2::SliceSetAt { slice_ty, source } => {
+                check_span(source)?;
+                let TypeKind::Slice { elem } = *require_type(table, *slice_ty)? else {
+                    return Err(invalid("E-IR-TYPE", "SliceSetAt requires a Slice TypeId"));
+                };
+                pop_expect(&mut stack, elem)?;
+                pop_any_int(&mut stack, table)?;
+                pop_expect(&mut stack, *slice_ty)?;
+            }
+            InstructionV2::SliceAppendAt { slice_ty, source } => {
+                check_span(source)?;
+                let TypeKind::Slice { elem } = *require_type(table, *slice_ty)? else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "SliceAppendAt requires a Slice TypeId",
+                    ));
+                };
+                pop_expect(&mut stack, elem)?;
+                pop_expect(&mut stack, *slice_ty)?;
+                stack.push(*slice_ty);
+            }
+            InstructionV2::SliceCopyAt { slice_ty, source } => {
+                check_span(source)?;
+                if !matches!(require_type(table, *slice_ty)?, TypeKind::Slice { .. }) {
+                    return Err(invalid("E-IR-TYPE", "SliceCopyAt requires a Slice TypeId"));
+                }
+                pop_expect(&mut stack, *slice_ty)?;
+                pop_expect(&mut stack, *slice_ty)?;
+                stack.push(table.i64_id());
+            }
+            InstructionV2::StringLen => {
+                pop_expect(&mut stack, table.string_id())?;
+                stack.push(table.i64_id());
+            }
+            InstructionV2::StringIndexAt { source } => {
+                check_span(source)?;
+                pop_any_int(&mut stack, table)?;
+                pop_expect(&mut stack, table.string_id())?;
+                stack.push(table.u8_id());
+            }
+            InstructionV2::StringSliceAt { source } => {
+                check_span(source)?;
+                pop_any_int(&mut stack, table)?;
+                pop_any_int(&mut stack, table)?;
+                pop_expect(&mut stack, table.string_id())?;
+                stack.push(table.string_id());
+            }
+            InstructionV2::StringConcatAt { source } => {
+                check_span(source)?;
+                pop_expect(&mut stack, table.string_id())?;
+                pop_expect(&mut stack, table.string_id())?;
+                stack.push(table.string_id());
+            }
+            InstructionV2::IntOpAt { ty, op, source, .. } => {
+                check_span(source)?;
+                if !matches!(require_type(table, *ty)?, TypeKind::Int { .. }) {
+                    return Err(invalid("E-IR-TYPE", "IntOpAt requires an integer TypeId"));
+                }
+                match op {
+                    IntOp::Neg | IntOp::BitNot => pop_expect(&mut stack, *ty)?,
+                    IntOp::Shl | IntOp::Shr => {
+                        pop_any_int(&mut stack, table)?;
+                        pop_expect(&mut stack, *ty)?;
+                    }
+                    _ => {
+                        pop_expect(&mut stack, *ty)?;
+                        pop_expect(&mut stack, *ty)?;
+                    }
+                }
+                stack.push(*ty);
+            }
+            InstructionV2::FloatOpAt { ty, op, source } => {
+                check_span(source)?;
+                if !matches!(require_type(table, *ty)?, TypeKind::Float { .. }) {
+                    return Err(invalid("E-IR-TYPE", "FloatOpAt requires a float TypeId"));
+                }
+                pop_expect(&mut stack, *ty)?;
+                if *op != FloatOp::Neg {
+                    pop_expect(&mut stack, *ty)?;
+                }
+                stack.push(*ty);
+            }
+            InstructionV2::ComplexOpAt { ty, op, source } => {
+                check_span(source)?;
+                let TypeKind::Complex { elem } = *require_type(table, *ty)? else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "ComplexOpAt requires a complex TypeId",
+                    ));
+                };
+                let elem_ty = table.float_id(elem);
+                match op {
+                    ComplexOp::Add | ComplexOp::Sub | ComplexOp::Mul | ComplexOp::Div => {
+                        pop_expect(&mut stack, *ty)?;
+                        pop_expect(&mut stack, *ty)?;
+                        stack.push(*ty);
+                    }
+                    ComplexOp::Neg => {
+                        pop_expect(&mut stack, *ty)?;
+                        stack.push(*ty);
+                    }
+                    ComplexOp::Real | ComplexOp::Imag => {
+                        pop_expect(&mut stack, *ty)?;
+                        stack.push(elem_ty);
+                    }
+                    ComplexOp::Make => {
+                        pop_expect(&mut stack, elem_ty)?;
+                        pop_expect(&mut stack, elem_ty)?;
+                        stack.push(*ty);
+                    }
+                }
+            }
+            InstructionV2::CompareAt { ty, op, source } => {
+                check_span(source)?;
+                let kind = require_type(table, table.unwrap_named(*ty))?;
+                let ordering_ok = matches!(
+                    kind,
+                    TypeKind::Int { .. }
+                        | TypeKind::Float { .. }
+                        | TypeKind::String
+                        | TypeKind::Pointer {
+                            allow_arithmetic: true,
+                            ..
+                        }
+                );
+                let eq_only_ok = table.is_comparable(*ty)
+                    || matches!(
+                        kind,
+                        TypeKind::Slice { .. } | TypeKind::Func { .. } | TypeKind::Map { .. }
+                    );
+                if !ordering_ok && !(eq_only_ok && matches!(op, CompareOpV2::Eq | CompareOpV2::Ne))
+                {
+                    if matches!(
+                        kind,
+                        TypeKind::Pointer {
+                            allow_arithmetic: false,
+                            ..
+                        }
+                    ) {
+                        return Err(invalid(
+                            "E-IR-PTR-ARITH",
+                            "ordering comparison is disallowed on non-arithmetic pointers",
+                        ));
+                    }
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "CompareAt operator is not valid for operand type",
+                    ));
+                }
+                pop_expect(&mut stack, *ty)?;
+                pop_expect(&mut stack, *ty)?;
+                stack.push(table.bool_id());
+            }
+            InstructionV2::Not => {
+                pop_expect(&mut stack, table.bool_id())?;
+                stack.push(table.bool_id());
+            }
+            InstructionV2::CastAt {
+                from,
+                to,
+                mode,
+                source,
+            } => {
+                check_span(source)?;
+                let from_kind = require_type(table, *from)?;
+                let to_kind = require_type(table, *to)?;
+                if !cast_is_valid(table, from_kind, to_kind, *mode) {
+                    return Err(invalid(
+                        "E-IR-CAST",
+                        "invalid CastAt source/target type combination for mode",
+                    ));
+                }
+                pop_expect(&mut stack, *from)?;
+                stack.push(*to);
+            }
+            InstructionV2::CallDirect { function } => {
+                let callee = functions
+                    .get(*function)
+                    .ok_or_else(|| invalid("E-IR-CALL", "call refers to a missing function"))?;
+                for &param_ty in callee.params.iter().rev() {
+                    pop_expect(&mut stack, param_ty)?;
+                }
+                for &ret_ty in &callee.results {
+                    stack.push(ret_ty);
+                }
+            }
+            InstructionV2::CallIndirectAt { func_ty, source } => {
+                check_span(source)?;
+                let TypeKind::Func {
+                    params, results, ..
+                } = require_type(table, *func_ty)?
+                else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "CallIndirectAt requires a Func TypeId",
+                    ));
+                };
+                for &p in params.iter().rev() {
+                    pop_expect(&mut stack, p)?;
+                }
+                pop_expect(&mut stack, *func_ty)?;
+                for &r in results {
+                    stack.push(r);
+                }
+            }
+            InstructionV2::MapMake { map_ty } => {
+                let TypeKind::Map { .. } = require_type(table, table.unwrap_named(*map_ty))? else {
+                    return Err(invalid("E-IR-TYPE", "MapMake requires a Map TypeId"));
+                };
+                stack.push(*map_ty);
+            }
+            InstructionV2::MapGetAt { map_ty, source } => {
+                check_span(source)?;
+                let TypeKind::Map { key, value } =
+                    *require_type(table, table.unwrap_named(*map_ty))?
+                else {
+                    return Err(invalid("E-IR-TYPE", "MapGetAt requires a Map TypeId"));
+                };
+                pop_expect(&mut stack, key)?;
+                pop_expect(&mut stack, *map_ty)?;
+                stack.push(value);
+                stack.push(table.bool_id());
+            }
+            InstructionV2::MapSetAt { map_ty, source } => {
+                check_span(source)?;
+                let TypeKind::Map { key, value } =
+                    *require_type(table, table.unwrap_named(*map_ty))?
+                else {
+                    return Err(invalid("E-IR-TYPE", "MapSetAt requires a Map TypeId"));
+                };
+                pop_expect(&mut stack, value)?;
+                pop_expect(&mut stack, key)?;
+                pop_expect(&mut stack, *map_ty)?;
+            }
+            InstructionV2::MapDeleteAt { map_ty, source } => {
+                check_span(source)?;
+                let TypeKind::Map { key, .. } = *require_type(table, table.unwrap_named(*map_ty))?
+                else {
+                    return Err(invalid("E-IR-TYPE", "MapDeleteAt requires a Map TypeId"));
+                };
+                pop_expect(&mut stack, key)?;
+                pop_expect(&mut stack, *map_ty)?;
+            }
+            InstructionV2::MapLen(map_ty) => {
+                let TypeKind::Map { .. } = require_type(table, table.unwrap_named(*map_ty))? else {
+                    return Err(invalid("E-IR-TYPE", "MapLen requires a Map TypeId"));
+                };
+                pop_expect(&mut stack, *map_ty)?;
+                stack.push(table.i64_id());
+            }
+            InstructionV2::MapEntriesAt {
+                map_ty,
+                keys_slice_ty,
+                vals_slice_ty,
+                source,
+            } => {
+                check_span(source)?;
+                let TypeKind::Map { key, value } =
+                    *require_type(table, table.unwrap_named(*map_ty))?
+                else {
+                    return Err(invalid("E-IR-TYPE", "MapEntriesAt requires a Map TypeId"));
+                };
+                let TypeKind::Slice { elem: ke } = *require_type(table, *keys_slice_ty)? else {
+                    return Err(invalid("E-IR-TYPE", "MapEntriesAt keys must be Slice"));
+                };
+                let TypeKind::Slice { elem: ve } = *require_type(table, *vals_slice_ty)? else {
+                    return Err(invalid("E-IR-TYPE", "MapEntriesAt vals must be Slice"));
+                };
+                if ke != key || ve != value {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "MapEntriesAt slice element types do not match map key/value",
+                    ));
+                }
+                pop_expect(&mut stack, *map_ty)?;
+                stack.push(*keys_slice_ty);
+                stack.push(*vals_slice_ty);
+            }
+            InstructionV2::MakeClosure {
+                func_ty,
+                function,
+                env_ptr_ty,
+            } => {
+                let TypeKind::Func {
+                    params,
+                    results,
+                    is_closure,
+                } = require_type(table, table.unwrap_named(*func_ty))?
+                else {
+                    return Err(invalid("E-IR-TYPE", "MakeClosure requires a Func TypeId"));
+                };
+                if !*is_closure {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "MakeClosure requires a closure-capable Func TypeId",
+                    ));
+                }
+                let callee = functions
+                    .get(*function)
+                    .ok_or_else(|| invalid("E-IR-CALL", "MakeClosure target function missing"))?;
+                if let Some(ept) = *env_ptr_ty {
+                    if !matches!(require_type(table, ept)?, TypeKind::Pointer { .. }) {
+                        return Err(invalid(
+                            "E-IR-TYPE",
+                            "MakeClosure env_ptr_ty must be a Pointer TypeId",
+                        ));
+                    }
+                    if callee.params.len() != params.len() + 1
+                        || callee.params[0] != ept
+                        || callee.params[1..] != params[..]
+                        || callee.results != *results
+                    {
+                        return Err(invalid(
+                            "E-IR-TYPE",
+                            "MakeClosure target signature does not match (env_ptr, params...) -> results",
+                        ));
+                    }
+                    pop_expect(&mut stack, ept)?;
+                } else if callee.params != *params || callee.results != *results {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "MakeClosure target signature does not match func_ty",
+                    ));
+                }
+                stack.push(*func_ty);
+            }
+            InstructionV2::MakeInterface {
+                iface_ty,
+                concrete_ty,
+                itable_idx,
+            } => {
+                let iface_resolved = table.unwrap_named(*iface_ty);
+                let TypeKind::Interface { methods, .. } = require_type(table, iface_resolved)?
+                else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "MakeInterface requires an Interface TypeId",
+                    ));
+                };
+                let ckind = require_non_unit_type(table, *concrete_ty)?;
+                if matches!(ckind, TypeKind::Interface { .. }) {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "MakeInterface concrete_ty cannot be an Interface; use WidenInterface",
+                    ));
+                }
+                if methods.is_empty() {
+                    if itable_idx.is_some() {
+                        return Err(invalid(
+                            "E-IR-ITABLE",
+                            "empty interface MakeInterface must not specify itable_idx",
+                        ));
+                    }
+                } else {
+                    let Some(idx) = *itable_idx else {
+                        return Err(invalid(
+                            "E-IR-ITABLE",
+                            "non-empty interface MakeInterface requires itable_idx",
+                        ));
+                    };
+                    let it = itables
+                        .get(idx)
+                        .ok_or_else(|| invalid("E-IR-ITABLE", "itable_idx out of bounds"))?;
+                    if table.unwrap_named(it.interface_ty) != iface_resolved
+                        || it.concrete_ty != *concrete_ty
+                    {
+                        return Err(invalid(
+                            "E-IR-ITABLE",
+                            "MakeInterface itable_idx does not match (iface_ty, concrete_ty)",
+                        ));
+                    }
+                }
+                pop_expect(&mut stack, *concrete_ty)?;
+                stack.push(*iface_ty);
+            }
+            InstructionV2::WidenInterface {
+                src_iface_ty,
+                dst_iface_ty,
+            } => {
+                let TypeKind::Interface {
+                    methods: src_methods,
+                    ..
+                } = require_type(table, table.unwrap_named(*src_iface_ty))?
+                else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "WidenInterface src_iface_ty must be Interface",
+                    ));
+                };
+                let TypeKind::Interface {
+                    methods: dst_methods,
+                    ..
+                } = require_type(table, table.unwrap_named(*dst_iface_ty))?
+                else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "WidenInterface dst_iface_ty must be Interface",
+                    ));
+                };
+                for dm in dst_methods {
+                    if !src_methods.iter().any(|sm| sm == dm) {
+                        return Err(invalid(
+                            "E-IR-ITABLE",
+                            "WidenInterface destination methods must be a subset of source methods",
+                        ));
+                    }
+                }
+                pop_expect(&mut stack, *src_iface_ty)?;
+                stack.push(*dst_iface_ty);
+            }
+            InstructionV2::CallInterfaceAt {
+                iface_ty,
+                method_idx,
+                source,
+            } => {
+                check_span(source)?;
+                let TypeKind::Interface { methods, .. } =
+                    require_type(table, table.unwrap_named(*iface_ty))?
+                else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "CallInterfaceAt requires an Interface TypeId",
+                    ));
+                };
+                let sig = methods
+                    .get(*method_idx)
+                    .ok_or_else(|| invalid("E-IR-ITABLE", "interface method_idx out of bounds"))?;
+                for &p in sig.params.iter().rev() {
+                    pop_expect(&mut stack, p)?;
+                }
+                pop_expect(&mut stack, *iface_ty)?;
+                for &r in &sig.results {
+                    stack.push(r);
+                }
+            }
+            InstructionV2::TypeAssertAt {
+                src_iface_ty,
+                target_ty,
+                checked,
+                source,
+            } => {
+                check_span(source)?;
+                let TypeKind::Interface { .. } =
+                    require_type(table, table.unwrap_named(*src_iface_ty))?
+                else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "TypeAssertAt src_iface_ty must be Interface",
+                    ));
+                };
+                require_non_unit_type(table, *target_ty)?;
+                pop_expect(&mut stack, *src_iface_ty)?;
+                stack.push(*target_ty);
+                if *checked {
+                    stack.push(table.bool_id());
+                }
+            }
+            InstructionV2::InterfaceTypeId(iface_ty) => {
+                let TypeKind::Interface { .. } =
+                    require_type(table, table.unwrap_named(*iface_ty))?
+                else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "InterfaceTypeId requires an Interface TypeId",
+                    ));
+                };
+                pop_expect(&mut stack, *iface_ty)?;
+                stack.push(table.i64_id());
+            }
+            InstructionV2::ChanMakeAt { chan_ty, source } => {
+                check_span(source)?;
+                let TypeKind::Chan { dir, .. } =
+                    *require_type(table, table.unwrap_named(*chan_ty))?
+                else {
+                    return Err(invalid("E-IR-TYPE", "ChanMakeAt requires a Chan TypeId"));
+                };
+                if dir != ChanDir::Both {
+                    return Err(invalid(
+                        "E-IR-CHAN-DIR",
+                        "ChanMakeAt requires a bidirectional Chan TypeId",
+                    ));
+                }
+                pop_any_int(&mut stack, table)?;
+                stack.push(*chan_ty);
+            }
+            InstructionV2::ChanSendAt { chan_ty, source } => {
+                check_span(source)?;
+                let TypeKind::Chan { elem, dir } =
+                    *require_type(table, table.unwrap_named(*chan_ty))?
+                else {
+                    return Err(invalid("E-IR-TYPE", "ChanSendAt requires a Chan TypeId"));
+                };
+                if dir == ChanDir::RecvOnly {
+                    return Err(invalid(
+                        "E-IR-CHAN-DIR",
+                        "cannot send on a receive-only channel",
+                    ));
+                }
+                pop_expect(&mut stack, elem)?;
+                pop_expect(&mut stack, *chan_ty)?;
+            }
+            InstructionV2::ChanRecvAt {
+                chan_ty,
+                checked,
+                source,
+            } => {
+                check_span(source)?;
+                let TypeKind::Chan { elem, dir } =
+                    *require_type(table, table.unwrap_named(*chan_ty))?
+                else {
+                    return Err(invalid("E-IR-TYPE", "ChanRecvAt requires a Chan TypeId"));
+                };
+                if dir == ChanDir::SendOnly {
+                    return Err(invalid(
+                        "E-IR-CHAN-DIR",
+                        "cannot receive from a send-only channel",
+                    ));
+                }
+                pop_expect(&mut stack, *chan_ty)?;
+                stack.push(elem);
+                if *checked {
+                    stack.push(table.bool_id());
+                }
+            }
+            InstructionV2::ChanCloseAt { chan_ty, source } => {
+                check_span(source)?;
+                let TypeKind::Chan { dir, .. } =
+                    *require_type(table, table.unwrap_named(*chan_ty))?
+                else {
+                    return Err(invalid("E-IR-TYPE", "ChanCloseAt requires a Chan TypeId"));
+                };
+                if dir == ChanDir::RecvOnly {
+                    return Err(invalid(
+                        "E-IR-CHAN-DIR",
+                        "cannot close a receive-only channel",
+                    ));
+                }
+                pop_expect(&mut stack, *chan_ty)?;
+            }
+            InstructionV2::ChanLen(chan_ty) | InstructionV2::ChanCap(chan_ty) => {
+                let TypeKind::Chan { .. } = *require_type(table, table.unwrap_named(*chan_ty))?
+                else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "ChanLen/ChanCap requires a Chan TypeId",
+                    ));
+                };
+                pop_expect(&mut stack, *chan_ty)?;
+                stack.push(table.i64_id());
+            }
+            InstructionV2::SpawnGoroutineDirect { function, source } => {
+                check_span(source)?;
+                let callee = functions.get(*function).ok_or_else(|| {
+                    invalid("E-IR-CALL", "goroutine refers to a missing function")
+                })?;
+                for &param_ty in callee.params.iter().rev() {
+                    pop_expect(&mut stack, param_ty)?;
+                }
+            }
+            InstructionV2::SpawnGoroutineIndirect { func_ty, source } => {
+                check_span(source)?;
+                let TypeKind::Func { params, .. } =
+                    require_type(table, table.unwrap_named(*func_ty))?
+                else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "SpawnGoroutineIndirect requires a Func TypeId",
+                    ));
+                };
+                for &p in params.iter().rev() {
+                    pop_expect(&mut stack, p)?;
+                }
+                pop_expect(&mut stack, *func_ty)?;
+            }
+            InstructionV2::SelectAt { cases, source, .. } => {
+                check_span(source)?;
+                for c in cases.iter().rev() {
+                    match c {
+                        SelectCaseOp::Send { chan_ty } => {
+                            let TypeKind::Chan { elem, dir } =
+                                *require_type(table, table.unwrap_named(*chan_ty))?
+                            else {
+                                return Err(invalid(
+                                    "E-IR-TYPE",
+                                    "SelectAt Send requires a Chan TypeId",
+                                ));
+                            };
+                            if dir == ChanDir::RecvOnly {
+                                return Err(invalid(
+                                    "E-IR-CHAN-DIR",
+                                    "SelectAt cannot send on a receive-only channel",
+                                ));
+                            }
+                            pop_expect(&mut stack, elem)?;
+                            pop_expect(&mut stack, *chan_ty)?;
+                        }
+                        SelectCaseOp::Recv {
+                            chan_ty,
+                            dst_slot,
+                            ok_slot,
+                        } => {
+                            let TypeKind::Chan { elem, dir } =
+                                *require_type(table, table.unwrap_named(*chan_ty))?
+                            else {
+                                return Err(invalid(
+                                    "E-IR-TYPE",
+                                    "SelectAt Recv requires a Chan TypeId",
+                                ));
+                            };
+                            if dir == ChanDir::SendOnly {
+                                return Err(invalid(
+                                    "E-IR-CHAN-DIR",
+                                    "SelectAt cannot receive from a send-only channel",
+                                ));
+                            }
+                            if let Some(ds) = dst_slot {
+                                if local_type(locals, *ds)? != elem {
+                                    return Err(invalid(
+                                        "E-IR-TYPE",
+                                        "SelectAt dst_slot type does not match channel elem type",
+                                    ));
+                                }
+                            }
+                            if let Some(os) = ok_slot {
+                                if local_type(locals, *os)? != table.bool_id() {
+                                    return Err(invalid(
+                                        "E-IR-TYPE",
+                                        "SelectAt ok_slot type must be bool",
+                                    ));
+                                }
+                            }
+                            pop_expect(&mut stack, *chan_ty)?;
+                        }
+                    }
+                }
+                stack.push(table.i64_id());
+            }
+            InstructionV2::Drop => {
+                stack.pop().ok_or_else(stack_err)?;
+            }
+        }
+    }
+
+    match block.terminator {
+        TerminatorV2::Return { count } => {
+            if count != func.results.len() {
+                return Err(invalid(
+                    "E-IR-SHAPE",
+                    "return value count does not match function signature",
+                ));
+            }
+            for &ret_ty in func.results.iter().rev() {
+                pop_expect(&mut stack, ret_ty)?;
+            }
+        }
+        TerminatorV2::Branch { .. } => pop_expect(&mut stack, table.bool_id())?,
+        TerminatorV2::Jump { .. } => {}
+    }
+    if !stack.is_empty() {
+        return Err(stack_err());
+    }
+    if successors(block.terminator).any(|t| t >= func.blocks.len()) {
+        return Err(invalid(
+            "E-IR-JUMP",
+            "jump target does not refer to a block",
+        ));
+    }
+    Ok(effects)
+}
+
+fn pop_any_int(stack: &mut Vec<TypeId>, table: &TypeTable) -> DiagnosticResult<()> {
+    let ty = stack.pop().ok_or_else(stack_err)?;
+    if !matches!(require_type(table, ty)?, TypeKind::Int { .. }) {
+        return Err(invalid("E-IR-TYPE", "operand must have an integer TypeId"));
+    }
+    Ok(())
+}
+
+fn cast_is_valid(table: &TypeTable, from: &TypeKind, to: &TypeKind, mode: CastMode) -> bool {
+    match mode {
+        CastMode::IntToInt => {
+            matches!(from, TypeKind::Int { .. }) && matches!(to, TypeKind::Int { .. })
+        }
+        CastMode::IntToFloat => {
+            matches!(from, TypeKind::Int { .. }) && matches!(to, TypeKind::Float { .. })
+        }
+        CastMode::FloatToIntC11 | CastMode::FloatToIntGo => {
+            matches!(from, TypeKind::Float { .. }) && matches!(to, TypeKind::Int { .. })
+        }
+        CastMode::FloatToFloat => {
+            matches!(from, TypeKind::Float { .. }) && matches!(to, TypeKind::Float { .. })
+        }
+        CastMode::ScalarToBool => {
+            matches!(
+                from,
+                TypeKind::Bool
+                    | TypeKind::Int { .. }
+                    | TypeKind::Float { .. }
+                    | TypeKind::Complex { .. }
+                    | TypeKind::Pointer { .. }
+                    | TypeKind::Func { .. }
+            ) && matches!(to, TypeKind::Bool)
+        }
+        CastMode::BoolToInt => matches!(from, TypeKind::Bool) && matches!(to, TypeKind::Int { .. }),
+        CastMode::FloatToComplex => {
+            matches!(from, TypeKind::Float { .. }) && matches!(to, TypeKind::Complex { .. })
+        }
+        CastMode::ComplexToComplex => {
+            matches!(from, TypeKind::Complex { .. }) && matches!(to, TypeKind::Complex { .. })
+        }
+        CastMode::PtrToPtr => {
+            matches!(from, TypeKind::Pointer { .. }) && matches!(to, TypeKind::Pointer { .. })
+        }
+        CastMode::BytesToString => {
+            matches!(from, TypeKind::Slice { elem } if matches!(table.get(*elem), Some(TypeKind::Int { width: IntWidth::I8, signed: false })))
+                && matches!(to, TypeKind::String)
+        }
+        CastMode::StringToBytes => {
+            matches!(from, TypeKind::String)
+                && matches!(to, TypeKind::Slice { elem } if matches!(table.get(*elem), Some(TypeKind::Int { width: IntWidth::I8, signed: false })))
+        }
+        CastMode::RunesToString => {
+            matches!(from, TypeKind::Slice { elem } if matches!(table.get(*elem), Some(TypeKind::Int { width: IntWidth::I32, signed: true })))
+                && matches!(to, TypeKind::String)
+        }
+        CastMode::StringToRunes => {
+            matches!(from, TypeKind::String)
+                && matches!(to, TypeKind::Slice { elem } if matches!(table.get(*elem), Some(TypeKind::Int { width: IntWidth::I32, signed: true })))
+        }
+        CastMode::RuneToString => {
+            matches!(from, TypeKind::Int { .. }) && matches!(to, TypeKind::String)
+        }
+        CastMode::ChanToDir => {
+            matches!(
+                (from, to),
+                (
+                    TypeKind::Chan {
+                        elem: e1,
+                        dir: ChanDir::Both
+                    },
+                    TypeKind::Chan { elem: e2, .. }
+                ) if e1 == e2
+            )
+        }
+    }
+}
+
+fn local_type(locals: &[Option<TypeId>], slot: usize) -> DiagnosticResult<TypeId> {
+    locals.get(slot).copied().flatten().ok_or_else(|| {
+        invalid(
+            "E-IR-LOCAL",
+            "instruction refers to an undeclared local slot",
+        )
+    })
+}
+
+fn pop_expect(stack: &mut Vec<TypeId>, expected: TypeId) -> DiagnosticResult<()> {
+    let actual = stack.pop().ok_or_else(stack_err)?;
+    if actual != expected {
+        return Err(invalid("E-IR-TYPE", "operand has the wrong type"));
+    }
+    Ok(())
+}
+
+fn stack_err() -> Box<Diagnostic> {
+    invalid(
+        "E-IR-SHAPE",
+        "operand stack does not match the instructions or terminator",
+    )
+}
+
+fn invalid(code: &str, message: &str) -> Box<Diagnostic> {
+    Diagnostic::project_config(
+        code,
+        message,
+        "rebuild the program with a matching IR v2 compiler",
+    )
+}
+
+fn successors(term: TerminatorV2) -> impl Iterator<Item = usize> {
+    let targets = match term {
+        TerminatorV2::Return { .. } => [None, None],
+        TerminatorV2::Jump { target } => [Some(target), None],
+        TerminatorV2::Branch { if_true, if_false } => [Some(if_true), Some(if_false)],
+    };
+    targets.into_iter().flatten()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Slots([u64; SLOT_WORDS]);
+
+impl Default for Slots {
+    fn default() -> Self {
+        Self([0; SLOT_WORDS])
+    }
+}
+
+impl Slots {
+    fn contains(self, slot: usize) -> bool {
+        self.0[slot / 64] & (1 << (slot % 64)) != 0
+    }
+
+    fn set(&mut self, slot: usize, value: bool) {
+        let mask = 1 << (slot % 64);
+        let word = &mut self.0[slot / 64];
+        if value {
+            *word |= mask;
+        } else {
+            *word &= !mask;
+        }
+    }
+
+    fn intersect(&mut self, other: Self) -> bool {
+        let prev = *self;
+        for (w, ow) in self.0.iter_mut().zip(other.0) {
+            *w &= ow;
+        }
+        *self != prev
+    }
+}
+
+#[derive(Default)]
+struct LocalEffects {
+    writes: Slots,
+    initialized: Slots,
+}
+
+impl LocalEffects {
+    fn write(&mut self, slot: usize, initialized: bool) {
+        self.writes.set(slot, true);
+        self.initialized.set(slot, initialized);
+    }
+
+    fn apply(&self, mut incoming: Slots) -> Slots {
+        for (idx, word) in incoming.0.iter_mut().enumerate() {
+            *word = (*word & !self.writes.0[idx]) | self.initialized.0[idx];
+        }
+        incoming
+    }
+}
+
+fn verify_initialization(func: &FunctionIrV2, effects: &[LocalEffects]) -> DiagnosticResult<()> {
+    let mut incoming = vec![None; func.blocks.len()];
+    let mut params = Slots::default();
+    for slot in 0..func.params.len() {
+        params.set(slot, true);
+    }
+    incoming[func.entry] = Some(params);
+    let mut work = VecDeque::from([func.entry]);
+    while let Some(block) = work.pop_front() {
+        let outgoing = effects[block].apply(incoming[block].expect("reachable block"));
+        for target in successors(func.blocks[block].terminator) {
+            match &mut incoming[target] {
+                Some(prev) => {
+                    if prev.intersect(outgoing) {
+                        work.push_back(target);
+                    }
+                }
+                slot @ None => {
+                    *slot = Some(outgoing);
+                    work.push_back(target);
+                }
+            }
+        }
+    }
+    for (block, inc) in func.blocks.iter().zip(incoming) {
+        let Some(mut init) = inc else { continue };
+        for inst in &block.instructions {
+            match *inst {
+                InstructionV2::Local(slot, _) => init.set(slot, false),
+                InstructionV2::StoreLocal(slot) => init.set(slot, true),
+                InstructionV2::LoadLocal(slot) if !init.contains(slot) => {
+                    return Err(invalid(
+                        "E-IR-UNINITIALIZED",
+                        "local must be initialized on every path before it is loaded",
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}

@@ -1,4 +1,5 @@
 pub mod diagnostic;
+pub mod numerics;
 pub mod project;
 pub mod source;
 

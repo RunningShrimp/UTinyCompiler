@@ -126,6 +126,33 @@ fn rule_for(id: &str, profile: Option<&str>) -> Option<Rule> {
                 "good": "int answer(void); int main(void) { return answer(); }",
             })],
         },
+        "type.assign.exact" | "E-TYPE-ASSIGN" => Rule {
+            explain_id: id.to_owned(),
+            rule: "go1/0.2 requires exact type equality on assignment and performs no implicit numeric conversion".to_owned(),
+            applicable_profiles: vec!["go1/0.2".to_owned()],
+            next_actions: vec![
+                json!({"kind": "capabilities", "target": "type.conversion.go_explicit"}),
+                json!({"kind": "check", "target": "new_snapshot"}),
+            ],
+            examples: vec![json!({
+                "bad": "var a int32 = 1; var b float32 = a",
+                "good": "var a int32 = 1; var b float32 = float32(a)",
+            })],
+        },
+        "type.argument.exact" | "E-TYPE-ARGUMENT" => Rule {
+            explain_id: id.to_owned(),
+            rule: "argument types must exactly match parameter types in go1/0.2".to_owned(),
+            applicable_profiles: vec!["go1/0.2".to_owned(), "c11/0.2".to_owned()],
+            next_actions: vec![json!({"kind": "inspect", "target": "parameter"})],
+            examples: Vec::new(),
+        },
+        "type.conversion.go_explicit" => Rule {
+            explain_id: id.to_owned(),
+            rule: "explicit Go conversions T(x) are supported between numeric types and complex widths; bool cannot convert to numeric".to_owned(),
+            applicable_profiles: vec!["go1/0.2".to_owned()],
+            next_actions: vec![json!({"kind": "check", "target": "new_snapshot"})],
+            examples: Vec::new(),
+        },
         _ => return None,
     };
     if profile.is_some_and(|requested| {

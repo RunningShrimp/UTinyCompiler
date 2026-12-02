@@ -7,14 +7,17 @@ use serde_json::{Value, json};
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
 use utiny_core::project::{Manifest, ProjectInput};
 use utiny_core::source::digest_bytes;
-use utiny_ir::artifact::{Artifact, MAX_ARTIFACT_BYTES, VerifiedArtifact};
+use utiny_ir::artifact::{Artifact, MAX_ARTIFACT_BYTES};
+use utiny_ir::v2::artifact::{AnyVerifiedArtifact, ArtifactV2};
+use utiny_ir::v2::{RunLimitsV2, VmValue, execute_v2};
 use utiny_ir::vm::execute_with_frame_limit;
 pub use utiny_ir::vm::{
     DEFAULT_MAX_FRAMES, MAX_FRAME_BUDGET, MAX_STEP_BUDGET, RunLimits, RunOutcome,
 };
 
 use crate::{
-    ARTIFACT_FORMAT, BUILD_ID, CompileFailure, Response, Session, Status, analyze, compile,
+    BUILD_ID, CompileFailure, CompiledProgram, Response, Session, Status, analyze_any, compile_any,
+    v2_outcome_to_json,
 };
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -40,6 +43,13 @@ pub struct ArtifactIdentity {
     pub snapshot_id: String,
     pub artifact_digest: String,
     pub target: String,
+    pub format: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunOutput {
+    V1(RunOutcome),
+    V2(Vec<VmValue>),
 }
 
 pub fn check(manifest_path: &Path) -> Result<String, CommandError> {
@@ -53,7 +63,7 @@ pub fn build(manifest_path: &Path, output: &Path) -> Result<ArtifactIdentity, Co
 impl Session {
     pub fn check_manifest(&self, manifest_path: &Path) -> Result<String, CommandError> {
         let input = read_project(manifest_path).map_err(CommandError::Invalid)?;
-        let (snapshot_id, _) = analyze(&input, false, &mut self.cache_access(&input))?;
+        let (snapshot_id, _) = analyze_any(&input, false, &mut self.cache_access(&input))?;
         Ok(snapshot_id)
     }
 
@@ -73,19 +83,18 @@ impl Session {
     ) -> Result<ArtifactIdentity, (CommandError, Option<String>)> {
         let mut input = read_project(manifest_path)
             .map_err(|diagnostic| (CommandError::Invalid(diagnostic), None))?;
-        let verified = compile(&input, &mut self.cache_access(&input)).map_err(|failure| {
+        let compiled = compile_any(&input, &mut self.cache_access(&input)).map_err(|failure| {
             let snapshot_id = failure.snapshot_id.clone();
             (failure.into(), snapshot_id)
         })?;
-        let snapshot_id = &verified.program().snapshot_id;
-        publish_build(&mut input, &verified, output)
-            .map_err(|error| (error, Some(snapshot_id.clone())))
+        let snapshot_id = compiled.snapshot_id().to_owned();
+        publish_build(&mut input, &compiled, output).map_err(|error| (error, Some(snapshot_id)))
     }
 }
 
 fn publish_build(
     input: &mut ProjectInput,
-    verified: &utiny_ir::VerifiedIr,
+    compiled: &CompiledProgram,
     output: &Path,
 ) -> Result<ArtifactIdentity, CommandError> {
     input.manifest.files.sort_unstable();
@@ -97,21 +106,36 @@ fn publish_build(
         ))
     })?;
     let manifest_digest = digest_bytes(&manifest_bytes);
-    let artifact = Artifact::from_build(
-        &input.manifest.language_profile,
-        verified,
-        BUILD_ID,
-        &manifest_digest,
-    )
-    .map_err(CommandError::Invalid)?;
-    let bytes = artifact.encode().map_err(CommandError::Invalid)?;
+    let bytes = match compiled {
+        CompiledProgram::V1(verified) => {
+            let artifact = Artifact::from_build(
+                &input.manifest.language_profile,
+                verified,
+                BUILD_ID,
+                &manifest_digest,
+            )
+            .map_err(CommandError::Invalid)?;
+            artifact.encode().map_err(CommandError::Invalid)?
+        }
+        CompiledProgram::V2(verified) => {
+            let artifact = ArtifactV2::from_build(
+                &input.manifest.language_profile,
+                verified,
+                BUILD_ID,
+                &manifest_digest,
+            )
+            .map_err(CommandError::Invalid)?;
+            artifact.encode().map_err(CommandError::Invalid)?
+        }
+    };
     publish(output, &bytes).map_err(|error| {
         CommandError::Invalid(file_error("E-ARTIFACT-WRITE", "publish", output, error))
     })?;
     Ok(ArtifactIdentity {
-        snapshot_id: verified.program().snapshot_id.clone(),
+        snapshot_id: compiled.snapshot_id().to_owned(),
         artifact_digest: digest_bytes(&bytes),
-        target: verified.program().target.clone(),
+        target: compiled.target().to_owned(),
+        format: compiled.artifact_format().to_owned(),
     })
 }
 
@@ -138,26 +162,65 @@ pub fn run_with_frame_limit(
     max_frames: usize,
 ) -> Result<(ArtifactIdentity, RunOutcome), CommandError> {
     let (identity, artifact) = load_artifact(path, expected_snapshot, expected_digest)?;
-    let outcome = execute_with_frame_limit(artifact.verified(), limits, max_frames)
-        .map_err(CommandError::Failed)?;
-    Ok((identity, outcome))
+    match artifact {
+        AnyVerifiedArtifact::V1(v1) => {
+            let outcome = execute_with_frame_limit(v1.verified(), limits, max_frames)
+                .map_err(CommandError::Failed)?;
+            Ok((identity, outcome))
+        }
+        AnyVerifiedArtifact::V2(_) => Err(CommandError::Invalid(Diagnostic::project_config(
+            "E-ARTIFACT-FORMAT",
+            "IR v2 artifacts require run_any_with_frame_limit",
+            "use run_any_with_frame_limit or the utiny CLI run command",
+        ))),
+    }
+}
+
+pub fn run_any_with_frame_limit(
+    path: &Path,
+    expected_snapshot: Option<&str>,
+    expected_digest: Option<&str>,
+    limits: RunLimits,
+    max_frames: usize,
+) -> Result<(ArtifactIdentity, RunOutput), CommandError> {
+    let (identity, artifact) = load_artifact(path, expected_snapshot, expected_digest)?;
+    let output = match artifact {
+        AnyVerifiedArtifact::V1(v1) => RunOutput::V1(
+            execute_with_frame_limit(v1.verified(), limits, max_frames)
+                .map_err(CommandError::Failed)?,
+        ),
+        AnyVerifiedArtifact::V2(v2) => {
+            let limits_v2 = RunLimitsV2 {
+                max_steps: limits.max_steps,
+                max_frames,
+                ..RunLimitsV2::default()
+            };
+            RunOutput::V2(execute_v2(v2.verified(), limits_v2).map_err(CommandError::Failed)?)
+        }
+    };
+    Ok((identity, output))
 }
 
 fn load_artifact(
     path: &Path,
     expected_snapshot: Option<&str>,
     expected_digest: Option<&str>,
-) -> Result<(ArtifactIdentity, VerifiedArtifact), CommandError> {
+) -> Result<(ArtifactIdentity, AnyVerifiedArtifact), CommandError> {
     let bytes = read_artifact(path).map_err(CommandError::Invalid)?;
     let artifact_digest = digest_bytes(&bytes);
     check_expectation("digest", expected_digest, &artifact_digest)?;
-    let artifact = Artifact::decode_and_verify(&bytes).map_err(CommandError::Invalid)?;
+    let artifact = AnyVerifiedArtifact::decode_and_verify(&bytes).map_err(CommandError::Invalid)?;
     check_expectation("snapshot", expected_snapshot, artifact.snapshot_id())?;
+    let format = match &artifact {
+        AnyVerifiedArtifact::V1(_) => "utiny.ir.v1",
+        AnyVerifiedArtifact::V2(_) => "utiny.ir.v2",
+    };
     Ok((
         ArtifactIdentity {
             snapshot_id: artifact.snapshot_id().to_owned(),
             artifact_digest,
             target: artifact.target().to_owned(),
+            format: format.to_owned(),
         },
         artifact,
     ))
@@ -172,7 +235,7 @@ impl Session {
                 Some(identity.snapshot_id),
                 Vec::new(),
                 json!({
-                    "artifact_format": ARTIFACT_FORMAT,
+                    "artifact_format": identity.format,
                     "artifact_digest": identity.artifact_digest,
                     "target": identity.target,
                 }),
@@ -199,12 +262,33 @@ impl Session {
             "max_steps": limits.max_steps,
             "max_frames": max_frames,
         });
-        match execute_with_frame_limit(artifact.verified(), limits, max_frames) {
-            Ok(outcome) => {
-                result["language_result"] = match outcome {
-                    RunOutcome::I32(value) => json!(value),
-                    RunOutcome::Unit => json!("unit"),
+        let execution = match artifact {
+            AnyVerifiedArtifact::V1(v1) => {
+                execute_with_frame_limit(v1.verified(), limits, max_frames).map(|outcome| {
+                    match outcome {
+                        RunOutcome::I32(value) => json!(value),
+                        RunOutcome::Unit => json!("unit"),
+                    }
+                })
+            }
+            AnyVerifiedArtifact::V2(v2) => {
+                let limits_v2 = RunLimitsV2 {
+                    max_steps: limits.max_steps,
+                    max_frames,
+                    ..RunLimitsV2::default()
                 };
+                execute_v2(v2.verified(), limits_v2).map(|values| {
+                    if values.is_empty() {
+                        json!("unit")
+                    } else {
+                        v2_outcome_to_json(&values)
+                    }
+                })
+            }
+        };
+        match execution {
+            Ok(language_result) => {
+                result["language_result"] = language_result;
                 self.response(
                     "run",
                     Status::Ok,
@@ -307,7 +391,6 @@ fn check_expectation(
 }
 
 pub(crate) fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    // create_new keeps concurrent builders from sharing a temporary output.
     let (temp_path, mut file) = loop {
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let temp_path =

@@ -9,7 +9,14 @@ use crate::source::{CapturedFile, Snapshot, digest_bytes};
 
 pub const C0_PROFILE: &str = "c0-safe/0.1";
 pub const GO0_PROFILE: &str = "go0/0.1";
+pub const C11_PROFILE: &str = "c11/0.2";
+pub const GO1_PROFILE: &str = "go1/0.2";
 pub const TARGET: &str = "utiny-vm32-v1";
+pub const TARGET_VM64_V2: &str = "utiny-vm64-v2";
+
+pub fn is_v2_profile(profile: &str) -> bool {
+    matches!(profile, C11_PROFILE | GO1_PROFILE)
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +40,7 @@ impl ProjectInput {
     pub fn capture(&self) -> DiagnosticResult<Snapshot> {
         validate_profile(&self.manifest.language_profile)?;
         validate_target(&self.manifest.target)?;
+        validate_profile_target_pair(&self.manifest.language_profile, &self.manifest.target)?;
         if self.manifest.files.is_empty() {
             return Err(Diagnostic::project_config(
                 "E-PROJECT-EMPTY-MANIFEST",
@@ -173,23 +181,39 @@ fn metadata_matches(before: &fs::Metadata, after: &fs::Metadata) -> bool {
 
 pub fn validate_profile(profile: &str) -> DiagnosticResult<()> {
     match profile {
-        C0_PROFILE | GO0_PROFILE => Ok(()),
+        C0_PROFILE | GO0_PROFILE | C11_PROFILE | GO1_PROFILE => Ok(()),
         _ => Err(Diagnostic::project_config(
             "E-PROJECT-UNKNOWN-PROFILE",
             format!("unsupported language profile: {profile}"),
-            "use c0-safe/0.1 or go0/0.1",
+            "use c0-safe/0.1, go0/0.1, c11/0.2 or go1/0.2",
         )),
     }
 }
 
 pub fn validate_target(target: &str) -> DiagnosticResult<()> {
-    if target == TARGET {
+    match target {
+        TARGET | TARGET_VM64_V2 => Ok(()),
+        _ => Err(Diagnostic::target_limitation(
+            "E-TARGET-UNSUPPORTED",
+            format!("unsupported execution target: {target}"),
+            "use utiny-vm32-v1 or utiny-vm64-v2",
+        )),
+    }
+}
+
+pub fn validate_profile_target_pair(profile: &str, target: &str) -> DiagnosticResult<()> {
+    let compatible = match profile {
+        C0_PROFILE | GO0_PROFILE => target == TARGET,
+        C11_PROFILE | GO1_PROFILE => target == TARGET_VM64_V2,
+        _ => false,
+    };
+    if compatible {
         Ok(())
     } else {
         Err(Diagnostic::target_limitation(
-            "E-TARGET-UNSUPPORTED",
-            format!("unsupported execution target: {target}"),
-            "use the supported target utiny-vm32-v1",
+            "E-TARGET-PROFILE-MISMATCH",
+            format!("language profile {profile} is incompatible with target {target}"),
+            "pair 0.1 profiles with utiny-vm32-v1 and 0.2 profiles with utiny-vm64-v2",
         ))
     }
 }

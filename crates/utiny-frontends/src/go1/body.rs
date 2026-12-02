@@ -1,0 +1,7492 @@
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+
+use utiny_core::diagnostic::{Diagnostic, RelatedSpan, SourceSpan};
+use utiny_core::numerics::{BigInt, ExactFloat};
+use utiny_core::project::GO1_PROFILE;
+use utiny_core::source::digest_bytes;
+use utiny_ir::v2::inst::{
+    BlockIrV2, CastMode, CompareOpV2, ComplexOp, FloatOp, FunctionIrV2, InstructionV2, IntOp,
+    OverflowMode, SelectCaseOp, TerminatorV2,
+};
+use utiny_ir::v2::types::{ChanDir, NominalId, StructFieldDef, TypeKind};
+
+use crate::facts::{AnalysisFacts, EntityKind};
+
+use super::{
+    ConstDef, ConstValue, Cursor, FunctionDecl, GenericTemplates, Go1Result, GoStructDef,
+    GoStructField, GoType, GoTypeEnv, MethodSigInfo, Token, go1_error,
+    instantiate_generic_type_struct, is_identifier, parse_go_array_len,
+};
+
+pub(super) fn eval_const_tokens(
+    file: &str,
+    tokens: &[Token<'_>],
+    annotated_ty: Option<GoType>,
+    iota: i64,
+    pkg_consts: &BTreeMap<String, ConstDef>,
+    env: &mut GoTypeEnv,
+    decl_span: Range<usize>,
+) -> Go1Result<ConstDef> {
+    let empty_defs = BTreeMap::new();
+    let empty_idx = BTreeMap::new();
+    let empty_tpl = GenericTemplates::default();
+    let end = tokens.last().map_or(decl_span.end, |t| t.span.end);
+    let mut lowerer = FnLowerer {
+        cursor: Cursor::new(tokens, file, end),
+        definitions: &empty_defs,
+        indices: &empty_idx,
+        pkg_consts,
+        templates: &empty_tpl,
+        env,
+        results: &[],
+        function: "<const>",
+        facts: None,
+        emit_ir: false,
+        escaped: BTreeSet::new(),
+        captured_in_closure: BTreeSet::new(),
+        scopes: vec![BTreeMap::new()],
+        local_consts: vec![BTreeMap::new()],
+        loops: Vec::new(),
+        blocks: Vec::new(),
+        current_block: None,
+        next_slot: 0,
+        next_select_site: 0,
+        iota: Some(iota),
+    };
+    let expr = lowerer.parse_expr(1)?;
+    if lowerer.cursor.peek().is_some() {
+        return Err(lowerer
+            .cursor
+            .error("unexpected token in constant expression"));
+    }
+    let val = match expr.kind {
+        ExprKind::Const(v) => v,
+        _ => {
+            return Err(go1_error(
+                file,
+                expr.span,
+                "E-GO1-CONST",
+                "type_check",
+                "initializer is not a constant expression",
+            ));
+        }
+    };
+    let final_ty = match (annotated_ty, expr.ty) {
+        (Some(expected), Some(actual)) => {
+            if expected != actual {
+                return Err(type_mismatch(
+                    file,
+                    expr.span,
+                    "E-TYPE-ASSIGN",
+                    &expected,
+                    &actual,
+                    lowerer.env,
+                    "go1/0.2.assign.exact-type",
+                    "type.assign.exact",
+                ));
+            }
+            Some(expected)
+        }
+        (Some(expected), None) => {
+            validate_const_representable(file, &expr.span, &val, &expected, lowerer.env)?;
+            Some(expected)
+        }
+        (None, actual) => actual,
+    };
+    Ok(ConstDef {
+        ty: final_ty,
+        value: val,
+        file: file.to_owned(),
+        span: decl_span,
+    })
+}
+
+fn collect_escaped_names(
+    tokens: &[Token<'_>],
+    env: &GoTypeEnv,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut escaped = BTreeSet::new();
+    let mut captured_in_closure = BTreeSet::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if tokens[i].text == "&" {
+            let mut j = i + 1;
+            while tokens.get(j).is_some_and(|t| t.text == "(") {
+                j += 1;
+            }
+            if let Some(tok) = tokens.get(j) {
+                if is_identifier(tok.text) {
+                    escaped.insert(tok.text.to_owned());
+                }
+            }
+        } else if tokens[i].text == "func" {
+            // Find matching `{ ... }` of closure literal and collect identifiers inside it
+            let mut k = i + 1;
+            let mut pdepth = 0_usize;
+            while k < tokens.len() {
+                match tokens[k].text {
+                    "(" => pdepth += 1,
+                    ")" => pdepth = pdepth.saturating_sub(1),
+                    "{" if pdepth == 0 => break,
+                    _ => {}
+                }
+                k += 1;
+            }
+            if k < tokens.len() && tokens[k].text == "{" {
+                let mut bdepth = 1_usize;
+                k += 1;
+                while k < tokens.len() && bdepth > 0 {
+                    match tokens[k].text {
+                        "{" => bdepth += 1,
+                        "}" => bdepth -= 1,
+                        id if is_identifier(id) => {
+                            captured_in_closure.insert(id.to_owned());
+                            escaped.insert(id.to_owned());
+                        }
+                        _ => {}
+                    }
+                    k += 1;
+                }
+            }
+        } else if is_identifier(tokens[i].text)
+            && tokens.get(i + 1).is_some_and(|t| t.text == ".")
+            && tokens.get(i + 2).is_some_and(|t| is_identifier(t.text))
+            && tokens.get(i + 3).is_some_and(|t| t.text == "(")
+        {
+            let mname = tokens[i + 2].text;
+            if env
+                .methods
+                .iter()
+                .any(|((_, mn), info)| mn == mname && info.is_ptr_recv)
+            {
+                escaped.insert(tokens[i].text.to_owned());
+            }
+        }
+        i += 1;
+    }
+    (escaped, captured_in_closure)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn lower_function<'a>(
+    decl: &FunctionDecl<'a>,
+    definitions: &BTreeMap<String, FunctionDecl<'a>>,
+    indices: &BTreeMap<String, usize>,
+    pkg_consts: &BTreeMap<String, ConstDef>,
+    templates: &GenericTemplates<'a>,
+    env: &mut GoTypeEnv,
+    emit_ir: bool,
+    facts: Option<&mut AnalysisFacts>,
+) -> Go1Result<Option<FunctionIrV2>> {
+    let source_len = decl.body.last().expect("body").span.end;
+    let (escaped, captured_in_closure) = collect_escaped_names(decl.body, env);
+    let mut lowerer = FnLowerer {
+        cursor: Cursor::new(decl.body, decl.file, source_len),
+        definitions,
+        indices,
+        pkg_consts,
+        templates,
+        env,
+        results: &decl.results,
+        function: &decl.canonical_name,
+        facts,
+        emit_ir,
+        escaped,
+        captured_in_closure,
+        scopes: vec![BTreeMap::new()],
+        local_consts: vec![BTreeMap::new()],
+        loops: Vec::new(),
+        blocks: Vec::new(),
+        current_block: None,
+        next_slot: decl.params.len(),
+        next_select_site: 0,
+        iota: None,
+    };
+
+    if emit_ir {
+        lowerer.current_block = Some(lowerer.new_block());
+    }
+
+    for (slot, param) in decl.params.iter().enumerate() {
+        let param_escapes = lowerer.escaped.contains(param.name.text);
+        let (final_slot, is_heap_cell) = if param_escapes {
+            let ptr_ty = GoType::Pointer(Box::new(param.ty.clone()));
+            let ptr_ir = lowerer.env.intern_ir(&ptr_ty);
+            let cell_slot = lowerer.new_local(&ptr_ty, param.name.span.clone())?;
+            let sp = lowerer.span(&param.name.span);
+            lowerer.emit(InstructionV2::HeapAllocAt {
+                ptr_ty: ptr_ir,
+                count_on_stack: false,
+                source: sp.clone(),
+            });
+            lowerer.emit(InstructionV2::StoreLocal(cell_slot));
+            lowerer.emit(InstructionV2::LoadLocal(cell_slot));
+            lowerer.emit(InstructionV2::LoadLocal(slot));
+            lowerer.emit(InstructionV2::StorePtrAt {
+                ptr_ty: ptr_ir,
+                volatile: false,
+                atomic: false,
+                source: sp,
+            });
+            (cell_slot, true)
+        } else {
+            (slot, false)
+        };
+        let local = Local {
+            slot: final_slot,
+            ty: param.ty.clone(),
+            is_heap_cell,
+            declaration: param.name.span.clone(),
+        };
+        if let Some(prev) = lowerer.scopes[0].insert(param.name.text.to_owned(), local) {
+            let mut err = go1_error(
+                decl.file,
+                param.name.span.clone(),
+                "E-GO1-BIND",
+                "bind",
+                format!("duplicate parameter {:?}", param.name.text),
+            );
+            err.related.push(RelatedSpan {
+                file: decl.file.to_owned(),
+                start: prev.declaration.start,
+                end: prev.declaration.end,
+                label: "first declared here".to_owned(),
+            });
+            return Err(err);
+        }
+        if let Some(facts) = lowerer.facts.as_deref_mut() {
+            facts.declare(
+                param.name.text,
+                decl.file,
+                &param.name.span,
+                EntityKind::ParameterV2(lowerer.env.display_name(&param.ty)),
+            );
+        }
+    }
+
+    let terminates = lowerer.parse_block_contents()?;
+    if !terminates && !decl.results.is_empty() {
+        let mut err = go1_error(
+            decl.file,
+            decl.body.last().expect("closing brace").span.clone(),
+            "E-GO1-RETURN",
+            "type_check",
+            format!(
+                "function {:?} can end without returning a value",
+                decl.name.text
+            ),
+        );
+        err.constraint_id = Some("return.paths".to_owned());
+        return Err(err);
+    }
+    if decl.results.is_empty() && lowerer.current_block.is_some() {
+        lowerer.end_block(TerminatorV2::Return { count: 0 });
+    }
+
+    let blocks = lowerer.blocks;
+    let params = decl.params.iter().map(|p| env.intern_ir(&p.ty)).collect();
+    let results = decl.results.iter().map(|r| env.intern_ir(r)).collect();
+
+    Ok(emit_ir.then(|| FunctionIrV2 {
+        name: decl.canonical_name.clone(),
+        params,
+        results,
+        entry: 0,
+        blocks,
+    }))
+}
+
+#[derive(Clone)]
+struct Local {
+    slot: usize,
+    ty: GoType,
+    is_heap_cell: bool,
+    declaration: Range<usize>,
+}
+
+struct LoopCtx {
+    continue_block: Option<usize>,
+    breaks: Vec<usize>,
+    has_break: bool,
+}
+
+#[derive(Clone)]
+struct Expr {
+    span: Range<usize>,
+    ty: Option<GoType>,
+    multi: Vec<GoType>,
+    kind: ExprKind,
+}
+
+type ClosureEnvSpec = (usize, GoType, Vec<(usize, GoType)>);
+
+#[derive(Clone)]
+enum ExprKind {
+    Const(ConstValue),
+    Load(usize),
+    LoadCell {
+        slot: usize,
+        ty: GoType,
+    },
+    AddrOf(Box<Expr>),
+    Deref(Box<Expr>),
+    Field {
+        base: Box<Expr>,
+        path: Vec<(usize, usize)>,
+    },
+    PtrField {
+        base_ptr: Box<Expr>,
+        path: Vec<(usize, usize)>,
+    },
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+        array_ty: GoType,
+    },
+    SliceIndex {
+        base: Box<Expr>,
+        index: Box<Expr>,
+        slice_ty: GoType,
+    },
+    StringIndex {
+        base: Box<Expr>,
+        index: Box<Expr>,
+    },
+    SliceSub {
+        base: Box<Expr>,
+        low: Option<Box<Expr>>,
+        high: Option<Box<Expr>>,
+        max: Option<Box<Expr>>,
+        slice_ty: GoType,
+    },
+    StringSub {
+        base: Box<Expr>,
+        low: Option<Box<Expr>>,
+        high: Option<Box<Expr>>,
+    },
+    ArrayLit {
+        array_ty: GoType,
+        elems: Vec<Expr>,
+    },
+    SliceLit {
+        slice_ty: GoType,
+        elems: Vec<Expr>,
+    },
+    StructLit {
+        struct_ty: GoType,
+        fields: Vec<Option<Expr>>,
+    },
+    BuiltinNew(GoType),
+    BuiltinMakeSlice {
+        slice_ty: GoType,
+        len: Box<Expr>,
+        cap: Option<Box<Expr>>,
+    },
+    BuiltinLen(Box<Expr>),
+    BuiltinCap(Box<Expr>),
+    BuiltinAppend {
+        slice: Box<Expr>,
+        elems: Vec<Expr>,
+        slice_ty: GoType,
+    },
+    BuiltinCopy {
+        dst: Box<Expr>,
+        src: Box<Expr>,
+        slice_ty: GoType,
+    },
+    Call {
+        function: usize,
+        args: Vec<Expr>,
+    },
+    // M4: Maps, Closures, Methods & Interfaces
+    MapMake {
+        map_ty: GoType,
+    },
+    MapLit {
+        map_ty: GoType,
+        entries: Vec<(Expr, Expr)>,
+    },
+    MapIndex {
+        base: Box<Expr>,
+        key: Box<Expr>,
+        map_ty: GoType,
+    },
+    FuncValue {
+        func_ty: GoType,
+        function: usize,
+    },
+    ClosureLit {
+        func_ty: GoType,
+        function: usize,
+        env_struct: Option<ClosureEnvSpec>,
+    },
+    CallIndirect {
+        callee: Box<Expr>,
+        func_ty: GoType,
+        args: Vec<Expr>,
+    },
+    CallMethod {
+        receiver: Box<Expr>,
+        auto_addr: bool,
+        auto_deref: bool,
+        embed_path: Vec<(usize, usize)>,
+        function: usize,
+        param_tys: Vec<GoType>,
+        args: Vec<Expr>,
+    },
+    CallInterface {
+        receiver: Box<Expr>,
+        iface_ty: GoType,
+        method_idx: usize,
+        param_tys: Vec<GoType>,
+        args: Vec<Expr>,
+    },
+    TypeAssert {
+        base: Box<Expr>,
+        src_iface_ty: GoType,
+        target_ty: GoType,
+        checked: bool,
+    },
+    // M5: Channels & Monomorphized Generic Calls
+    ChanMake {
+        chan_ty: GoType,
+        cap: Option<Box<Expr>>,
+    },
+    ChanRecv {
+        chan: Box<Expr>,
+        chan_ty: GoType,
+        checked: bool,
+    },
+    CallDirectTyped {
+        function: usize,
+        param_tys: Vec<GoType>,
+        args: Vec<Expr>,
+    },
+    BuiltinComplex(Box<Expr>, Box<Expr>),
+    BuiltinReal(Box<Expr>),
+    BuiltinImag(Box<Expr>),
+    Convert {
+        target: GoType,
+        inner: Box<Expr>,
+    },
+    Unary {
+        op: UnaryOp,
+        op_span: Range<usize>,
+        operand: Box<Expr>,
+    },
+    Binary {
+        op: BinOp,
+        op_span: Range<usize>,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum UnaryOp {
+    Plus,
+    Neg,
+    Not,
+    BitNot,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    BitAnd,
+    BitOr,
+    BitXor,
+    BitClear,
+    Shl,
+    Shr,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+}
+
+#[derive(Clone)]
+enum GoLvalueStep {
+    Field(usize /* struct_id */, usize /* field_idx */),
+    Index(GoType, usize /* idx_slot */, Range<usize>),
+}
+
+impl Expr {
+    fn concrete_ty(&self) -> GoType {
+        match &self.ty {
+            Some(t) => t.clone(),
+            None => match &self.kind {
+                ExprKind::Const(c) => c.default_go_type(),
+                _ => GoType::Unit,
+            },
+        }
+    }
+
+    fn can_branch(&self) -> bool {
+        match &self.kind {
+            ExprKind::Binary {
+                op: BinOp::And | BinOp::Or,
+                ..
+            } => true,
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Index {
+                base: left,
+                index: right,
+                ..
+            }
+            | ExprKind::SliceIndex {
+                base: left,
+                index: right,
+                ..
+            }
+            | ExprKind::StringIndex {
+                base: left,
+                index: right,
+            }
+            | ExprKind::BuiltinCopy {
+                dst: left,
+                src: right,
+                ..
+            } => left.can_branch() || right.can_branch(),
+            ExprKind::Unary { operand, .. }
+            | ExprKind::Convert { inner: operand, .. }
+            | ExprKind::BuiltinReal(operand)
+            | ExprKind::BuiltinImag(operand)
+            | ExprKind::BuiltinLen(operand)
+            | ExprKind::BuiltinCap(operand)
+            | ExprKind::AddrOf(operand)
+            | ExprKind::Deref(operand)
+            | ExprKind::PtrField {
+                base_ptr: operand, ..
+            }
+            | ExprKind::Field { base: operand, .. } => operand.can_branch(),
+            ExprKind::SliceSub {
+                base,
+                low,
+                high,
+                max,
+                ..
+            } => {
+                base.can_branch()
+                    || low.as_ref().is_some_and(|e| e.can_branch())
+                    || high.as_ref().is_some_and(|e| e.can_branch())
+                    || max.as_ref().is_some_and(|e| e.can_branch())
+            }
+            ExprKind::StringSub { base, low, high } => {
+                base.can_branch()
+                    || low.as_ref().is_some_and(|e| e.can_branch())
+                    || high.as_ref().is_some_and(|e| e.can_branch())
+            }
+            ExprKind::BuiltinMakeSlice { len, cap, .. } => {
+                len.can_branch() || cap.as_ref().is_some_and(|e| e.can_branch())
+            }
+            ExprKind::BuiltinAppend { slice, elems, .. } => {
+                slice.can_branch() || elems.iter().any(Expr::can_branch)
+            }
+            ExprKind::BuiltinComplex(a, b) => a.can_branch() || b.can_branch(),
+            ExprKind::ArrayLit { elems, .. } | ExprKind::SliceLit { elems, .. } => {
+                elems.iter().any(Expr::can_branch)
+            }
+            ExprKind::StructLit { fields, .. } => fields.iter().flatten().any(Expr::can_branch),
+            ExprKind::MapLit { entries, .. } => entries
+                .iter()
+                .any(|(k, v)| k.can_branch() || v.can_branch()),
+            ExprKind::MapIndex { base, key, .. } => base.can_branch() || key.can_branch(),
+            ExprKind::TypeAssert { base, .. } | ExprKind::ChanRecv { chan: base, .. } => {
+                base.can_branch()
+            }
+            ExprKind::ChanMake { cap, .. } => cap.as_ref().is_some_and(|e| e.can_branch()),
+            ExprKind::Call { args, .. } | ExprKind::CallDirectTyped { args, .. } => {
+                args.iter().any(Expr::can_branch)
+            }
+            ExprKind::CallIndirect { callee, args, .. } => {
+                callee.can_branch() || args.iter().any(Expr::can_branch)
+            }
+            ExprKind::CallMethod { receiver, args, .. }
+            | ExprKind::CallInterface { receiver, args, .. } => {
+                receiver.can_branch() || args.iter().any(Expr::can_branch)
+            }
+            _ => false,
+        }
+    }
+}
+
+struct FnLowerer<'a, 'proj, 'facts> {
+    cursor: Cursor<'a>,
+    definitions: &'proj BTreeMap<String, FunctionDecl<'a>>,
+    indices: &'proj BTreeMap<String, usize>,
+    pkg_consts: &'proj BTreeMap<String, ConstDef>,
+    templates: &'proj GenericTemplates<'a>,
+    env: &'proj mut GoTypeEnv,
+    results: &'proj [GoType],
+    function: &'a str,
+    facts: Option<&'facts mut AnalysisFacts>,
+    emit_ir: bool,
+    escaped: BTreeSet<String>,
+    captured_in_closure: BTreeSet<String>,
+    scopes: Vec<BTreeMap<String, Local>>,
+    local_consts: Vec<BTreeMap<String, ConstDef>>,
+    loops: Vec<LoopCtx>,
+    blocks: Vec<BlockIrV2>,
+    current_block: Option<usize>,
+    next_slot: usize,
+    next_select_site: u32,
+    iota: Option<i64>,
+}
+
+impl<'a> FnLowerer<'a, '_, '_> {
+    fn parse_block(&mut self) -> Go1Result<bool> {
+        self.scopes.push(BTreeMap::new());
+        self.local_consts.push(BTreeMap::new());
+        let term = self.parse_block_contents()?;
+        self.scopes.pop();
+        self.local_consts.pop();
+        Ok(term)
+    }
+
+    fn parse_block_contents(&mut self) -> Go1Result<bool> {
+        self.cursor.expect("{")?;
+        let mut terminates = false;
+        while !self.cursor.consume("}") {
+            if self.cursor.consume(";") {
+                continue;
+            }
+            terminates = self.parse_statement()?;
+            if self.cursor.consume("}") {
+                break;
+            }
+            self.cursor.expect(";")?;
+        }
+        Ok(terminates)
+    }
+
+    fn parse_statement(&mut self) -> Go1Result<bool> {
+        match self.cursor.peek().map(|t| t.text) {
+            Some("{") => self.parse_block(),
+            Some("if") => self.parse_if(),
+            Some("switch") => self.parse_switch(),
+            Some("for") => self.parse_for(),
+            Some("break" | "continue") => self.parse_loop_control().map(|()| false),
+            Some("var") => self.parse_var().map(|()| false),
+            Some("const") => self.parse_local_const().map(|()| false),
+            Some("return") => self.parse_return().map(|()| true),
+            Some("go") => self.parse_go_stmt().map(|()| false),
+            Some("select") => self.parse_select(),
+            Some("<-") => {
+                let expr = self.parse_expr(1)?;
+                let ty = expr.concrete_ty();
+                self.emit_expr(&expr, &ty)?;
+                if ty != GoType::Unit {
+                    self.emit(InstructionV2::Drop);
+                }
+                Ok(false)
+            }
+            Some("_") => self.parse_blank_assign().map(|()| false),
+            Some("*") => self.parse_deref_assign().map(|()| false),
+            Some(name) if is_identifier(name) => self.parse_named_statement().map(|()| false),
+            _ => Err(self.cursor.error("expected Go statement")),
+        }
+    }
+
+    fn parse_local_const(&mut self) -> Go1Result<()> {
+        self.cursor.expect("const")?;
+        let name = self.cursor.expect_identifier()?;
+        let explicit_ty = self.cursor.consume_type(self.env)?;
+        self.cursor.expect("=")?;
+        let expr = self.parse_expr(1)?;
+        let val = match expr.kind {
+            ExprKind::Const(v) => v,
+            _ => {
+                return Err(go1_error(
+                    self.cursor.file,
+                    expr.span,
+                    "E-GO1-CONST",
+                    "type_check",
+                    "const initializer must be a constant expression",
+                ));
+            }
+        };
+        let final_ty = match (explicit_ty, expr.ty) {
+            (Some(e), Some(a)) if e != a => {
+                return Err(type_mismatch(
+                    self.cursor.file,
+                    expr.span,
+                    "E-TYPE-ASSIGN",
+                    &e,
+                    &a,
+                    self.env,
+                    "go1/0.2.assign.exact-type",
+                    "type.assign.exact",
+                ));
+            }
+            (Some(e), None) => {
+                validate_const_representable(self.cursor.file, &expr.span, &val, &e, self.env)?;
+                Some(e)
+            }
+            (Some(e), Some(_)) => Some(e),
+            (None, a) => a,
+        };
+        self.local_consts.last_mut().expect("scope").insert(
+            name.text.to_owned(),
+            ConstDef {
+                ty: final_ty,
+                value: val,
+                file: self.cursor.file.to_owned(),
+                span: name.span.clone(),
+            },
+        );
+        Ok(())
+    }
+
+    fn parse_blank_assign(&mut self) -> Go1Result<()> {
+        self.cursor.expect("_")?;
+        if self.cursor.consume(",") {
+            return self.parse_multi_assign_rest(vec![None]);
+        }
+        self.cursor.expect("=")?;
+        let expr = self.parse_expr(1)?;
+        let ty = self.resolve_expr_type(&expr, None)?;
+        self.emit_expr(&expr, &ty)?;
+        if ty != GoType::Unit {
+            self.emit(InstructionV2::Drop);
+        }
+        Ok(())
+    }
+
+    fn parse_multi_assign_rest(
+        &mut self,
+        mut targets: Vec<Option<&'a Token<'a>>>,
+    ) -> Go1Result<()> {
+        loop {
+            if self.cursor.consume("_") {
+                targets.push(None);
+            } else {
+                targets.push(Some(self.cursor.expect_identifier()?));
+            }
+            if !self.cursor.consume(",") {
+                break;
+            }
+        }
+        let is_short = self.cursor.consume(":=");
+        if !is_short {
+            self.cursor.expect("=")?;
+        }
+        let mut rhs = self.parse_expr(1)?;
+        // Support comma-ok map lookup `v, ok := m[k]` and type assertion `v, ok := x.(T)`
+        let mut rhs_types = rhs.multi.clone();
+        if rhs_types.is_empty() && targets.len() == 2 {
+            match &mut rhs.kind {
+                ExprKind::MapIndex { map_ty, .. } => {
+                    let GoType::Map(_, val_ty) = self.env.underlying(map_ty).clone() else {
+                        unreachable!()
+                    };
+                    rhs_types = vec![*val_ty, GoType::Bool];
+                }
+                ExprKind::TypeAssert {
+                    target_ty, checked, ..
+                } => {
+                    *checked = true;
+                    rhs_types = vec![target_ty.clone(), GoType::Bool];
+                }
+                ExprKind::ChanRecv {
+                    chan_ty, checked, ..
+                } => {
+                    let GoType::Chan(elem, _) = self.env.underlying(chan_ty).clone() else {
+                        unreachable!()
+                    };
+                    *checked = true;
+                    rhs_types = vec![*elem, GoType::Bool];
+                }
+                _ => {}
+            }
+        }
+        if rhs_types.len() != targets.len() {
+            return Err(go1_error(
+                self.cursor.file,
+                rhs.span,
+                "E-TYPE-ASSIGN",
+                "type_check",
+                format!(
+                    "assignment count mismatch: {} variables but {} values",
+                    targets.len(),
+                    rhs_types.len().max(1)
+                ),
+            ));
+        }
+        self.emit_multi_expr(&rhs)?;
+        for (target, rty) in targets.iter().zip(&rhs_types).rev() {
+            match target {
+                None => self.emit(InstructionV2::Drop),
+                Some(tok) if is_short => {
+                    self.store_new_local_from_stack(tok, rty.clone())?;
+                }
+                Some(tok) => {
+                    let loc = self.lookup_local(tok)?;
+                    if loc.ty != *rty {
+                        return Err(type_mismatch(
+                            self.cursor.file,
+                            tok.span.clone(),
+                            "E-TYPE-ASSIGN",
+                            &loc.ty,
+                            rty,
+                            self.env,
+                            "go1/0.2.assign.exact-type",
+                            "type.assign.exact",
+                        ));
+                    }
+                    self.store_existing_local_from_stack(&loc, &tok.span)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn store_new_local_from_stack(&mut self, tok: &Token<'a>, ty: GoType) -> Go1Result<()> {
+        if self.escaped.contains(tok.text) {
+            let tmp = self.new_local(&ty, tok.span.clone())?;
+            self.emit(InstructionV2::StoreLocal(tmp));
+            let ptr_ty = GoType::Pointer(Box::new(ty.clone()));
+            let ptr_ir = self.env.intern_ir(&ptr_ty);
+            let cell_slot = self.new_local(&ptr_ty, tok.span.clone())?;
+            let sp = self.span(&tok.span);
+            self.emit(InstructionV2::HeapAllocAt {
+                ptr_ty: ptr_ir,
+                count_on_stack: false,
+                source: sp.clone(),
+            });
+            self.emit(InstructionV2::StoreLocal(cell_slot));
+            self.emit(InstructionV2::LoadLocal(cell_slot));
+            self.emit(InstructionV2::LoadLocal(tmp));
+            self.emit(InstructionV2::StorePtrAt {
+                ptr_ty: ptr_ir,
+                volatile: false,
+                atomic: false,
+                source: sp,
+            });
+            self.register_local_with_escape(tok, cell_slot, ty, true)
+        } else {
+            let slot = self.new_local(&ty, tok.span.clone())?;
+            self.emit(InstructionV2::StoreLocal(slot));
+            self.register_local_with_escape(tok, slot, ty, false)
+        }
+    }
+
+    fn store_existing_local_from_stack(
+        &mut self,
+        loc: &Local,
+        span: &Range<usize>,
+    ) -> Go1Result<()> {
+        if loc.is_heap_cell {
+            let tmp = self.new_local(&loc.ty, span.clone())?;
+            self.emit(InstructionV2::StoreLocal(tmp));
+            let ptr_ty = GoType::Pointer(Box::new(loc.ty.clone()));
+            let ptr_ir = self.env.intern_ir(&ptr_ty);
+            self.emit(InstructionV2::LoadLocal(loc.slot));
+            self.emit(InstructionV2::LoadLocal(tmp));
+            self.emit(InstructionV2::StorePtrAt {
+                ptr_ty: ptr_ir,
+                volatile: false,
+                atomic: false,
+                source: self.span(span),
+            });
+        } else {
+            self.emit(InstructionV2::StoreLocal(loc.slot));
+        }
+        Ok(())
+    }
+
+    fn parse_var(&mut self) -> Go1Result<()> {
+        self.cursor.expect("var")?;
+        let name = self.cursor.expect_identifier()?;
+        let explicit_ty = self.consume_type_with_generics()?;
+        if self.cursor.consume("=") {
+            let expr = self.parse_expr(1)?;
+            let target_ty = match explicit_ty {
+                Some(t) => {
+                    self.check_assignable(&expr, &t, Some(&name.span), "E-TYPE-ASSIGN")?;
+                    t
+                }
+                None => self.resolve_expr_type(&expr, None)?,
+            };
+            self.declare_local(name, target_ty, Some(&expr))
+        } else {
+            let ty =
+                explicit_ty.ok_or_else(|| self.cursor.error("var requires type or initializer"))?;
+            self.declare_local(name, ty, None)
+        }
+    }
+
+    fn parse_named_statement(&mut self) -> Go1Result<()> {
+        let first = self.cursor.expect_identifier()?;
+        if first.text == "close" && self.cursor.consume("(") {
+            let ch_expr = self.parse_expr(1)?;
+            let end = self
+                .cursor
+                .peek()
+                .map_or(self.cursor.source_len, |t| t.span.end);
+            self.cursor.expect(")")?;
+            let cty = ch_expr.concrete_ty();
+            let GoType::Chan(_, dir) = self.env.underlying(&cty).clone() else {
+                return Err(go1_error(
+                    self.cursor.file,
+                    ch_expr.span,
+                    "E-TYPE-ARGUMENT",
+                    "type_check",
+                    "close() requires a channel argument",
+                ));
+            };
+            if dir == ChanDir::RecvOnly {
+                return Err(go1_error(
+                    self.cursor.file,
+                    first.span.start..end,
+                    "E-TYPE-CHAN-DIR",
+                    "type_check",
+                    "cannot close receive-only channel",
+                ));
+            }
+            if self.emit_ir && self.current_block.is_some() {
+                self.emit_expr(&ch_expr, &cty)?;
+                let u = self.emit_unwrap_to_underlying(&cty);
+                let cir = self.env.intern_ir(&u);
+                self.emit(InstructionV2::ChanCloseAt {
+                    chan_ty: cir,
+                    source: self.span(&(first.span.start..end)),
+                });
+            }
+            return Ok(());
+        }
+        if first.text == "delete" && self.cursor.consume("(") {
+            let map_expr = self.parse_expr(1)?;
+            self.cursor.expect(",")?;
+            let key_expr = self.parse_expr(1)?;
+            let end = self
+                .cursor
+                .peek()
+                .map_or(self.cursor.source_len, |t| t.span.end);
+            self.cursor.expect(")")?;
+            let mty = map_expr.concrete_ty();
+            let GoType::Map(kty, _) = self.env.underlying(&mty).clone() else {
+                return Err(go1_error(
+                    self.cursor.file,
+                    map_expr.span,
+                    "E-TYPE-ARGUMENT",
+                    "type_check",
+                    "delete() first argument must be a map",
+                ));
+            };
+            self.check_assignable(&key_expr, &kty, None, "E-TYPE-ARGUMENT")?;
+            if self.emit_ir && self.current_block.is_some() {
+                self.emit_expr(&map_expr, &mty)?;
+                self.emit_unwrap_to_underlying(&mty);
+                self.emit_expr(&key_expr, &kty)?;
+                let map_under = self.env.underlying(&mty).clone();
+                let map_ir = self.env.intern_ir(&map_under);
+                self.emit(InstructionV2::MapDeleteAt {
+                    map_ty: map_ir,
+                    source: self.span(&(first.span.start..end)),
+                });
+            }
+            return Ok(());
+        }
+        if self.templates.funcs.contains_key(first.text)
+            && self
+                .cursor
+                .peek()
+                .is_some_and(|t| matches!(t.text, "(" | "["))
+        {
+            let call = self.parse_generic_call(first)?;
+            self.emit_multi_expr(&call)?;
+            let drop_count = if !call.multi.is_empty() {
+                call.multi.len()
+            } else if call.ty.as_ref().is_some_and(|t| *t != GoType::Unit) {
+                1
+            } else {
+                0
+            };
+            for _ in 0..drop_count {
+                self.emit(InstructionV2::Drop);
+            }
+            return Ok(());
+        }
+        if self.cursor.consume("(") {
+            let call = if let Some(local) = self.find_local(first.text) {
+                let callee = Expr {
+                    span: first.span.clone(),
+                    ty: Some(local.ty.clone()),
+                    multi: Vec::new(),
+                    kind: if local.is_heap_cell {
+                        ExprKind::LoadCell {
+                            slot: local.slot,
+                            ty: local.ty,
+                        }
+                    } else {
+                        ExprKind::Load(local.slot)
+                    },
+                };
+                self.parse_indirect_call(callee)?
+            } else {
+                self.parse_call(first)?
+            };
+            self.emit_multi_expr(&call)?;
+            let drop_count = if !call.multi.is_empty() {
+                call.multi.len()
+            } else if call.ty.as_ref().is_some_and(|t| *t != GoType::Unit) {
+                1
+            } else {
+                0
+            };
+            for _ in 0..drop_count {
+                self.emit(InstructionV2::Drop);
+            }
+            return Ok(());
+        }
+        if self.cursor.consume(",") {
+            return self.parse_multi_assign_rest(vec![Some(first)]);
+        }
+        if self.cursor.consume(":=") {
+            let expr = self.parse_expr(1)?;
+            let ty = self.resolve_expr_type(&expr, None)?;
+            return self.declare_local(first, ty, Some(&expr));
+        }
+
+        // Parse optional postfix selector/index/call chain on `first`
+        let loc = self.lookup_local(first)?;
+        if let Some(facts) = self.facts.as_deref_mut() {
+            facts.local(self.cursor.file, &first.span, &loc.declaration);
+        }
+        let mut lhs = Expr {
+            span: first.span.clone(),
+            ty: Some(loc.ty.clone()),
+            multi: Vec::new(),
+            kind: if loc.is_heap_cell {
+                ExprKind::LoadCell {
+                    slot: loc.slot,
+                    ty: loc.ty.clone(),
+                }
+            } else {
+                ExprKind::Load(loc.slot)
+            },
+        };
+        lhs = self.parse_postfix(lhs)?;
+
+        if self.cursor.consume("<-") {
+            let val = self.parse_expr(1)?;
+            let cty = lhs.concrete_ty();
+            let GoType::Chan(elem_ty, dir) = self.env.underlying(&cty).clone() else {
+                return Err(go1_error(
+                    self.cursor.file,
+                    lhs.span,
+                    "E-TYPE-OPERATOR",
+                    "type_check",
+                    format!(
+                        "cannot send to non-channel type {}",
+                        self.env.display_name(&cty)
+                    ),
+                ));
+            };
+            if dir == ChanDir::RecvOnly {
+                return Err(go1_error(
+                    self.cursor.file,
+                    lhs.span.start..val.span.end,
+                    "E-TYPE-CHAN-DIR",
+                    "type_check",
+                    "cannot send to receive-only channel",
+                ));
+            }
+            self.check_assignable(&val, &elem_ty, None, "E-TYPE-ASSIGN")?;
+            if self.emit_ir && self.current_block.is_some() {
+                let sp = self.span(&(lhs.span.start..val.span.end));
+                self.emit_expr(&lhs, &cty)?;
+                let u = self.emit_unwrap_to_underlying(&cty);
+                let cir = self.env.intern_ir(&u);
+                self.emit_expr(&val, &elem_ty)?;
+                self.emit(InstructionV2::ChanSendAt {
+                    chan_ty: cir,
+                    source: sp,
+                });
+            }
+            return Ok(());
+        }
+
+        if matches!(
+            lhs.kind,
+            ExprKind::CallMethod { .. }
+                | ExprKind::CallInterface { .. }
+                | ExprKind::CallIndirect { .. }
+        ) {
+            self.emit_multi_expr(&lhs)?;
+            let drop_count = if !lhs.multi.is_empty() {
+                lhs.multi.len()
+            } else if lhs.ty.as_ref().is_some_and(|t| *t != GoType::Unit) {
+                1
+            } else {
+                0
+            };
+            for _ in 0..drop_count {
+                self.emit(InstructionV2::Drop);
+            }
+            return Ok(());
+        }
+
+        if let Some(inc_op) = match self.cursor.peek().map(|t| t.text) {
+            Some("++") => Some(BinOp::Add),
+            Some("--") => Some(BinOp::Sub),
+            _ => None,
+        } {
+            let op_span = self.cursor.tokens.next().unwrap().span.clone();
+            let lty = lhs.concrete_ty();
+            if !self.env.underlying(&lty).is_numeric() {
+                return Err(go1_error(
+                    self.cursor.file,
+                    lhs.span,
+                    "E-TYPE-OPERATOR",
+                    "type_check",
+                    "inc/dec requires numeric operand",
+                ));
+            }
+            let one = Expr {
+                span: op_span.clone(),
+                ty: None,
+                multi: Vec::new(),
+                kind: ExprKind::Const(ConstValue::Int(BigInt::one())),
+            };
+            let bin = self.check_binary(inc_op, op_span, lhs.clone(), one)?;
+            return self.store_lvalue(&lhs, &bin, &loc);
+        }
+
+        let compound = match self.cursor.peek().map(|t| t.text) {
+            Some("+=") => Some(BinOp::Add),
+            Some("-=") => Some(BinOp::Sub),
+            Some("*=") => Some(BinOp::Mul),
+            Some("/=") => Some(BinOp::Div),
+            Some("%=") => Some(BinOp::Rem),
+            Some("&=") => Some(BinOp::BitAnd),
+            Some("|=") => Some(BinOp::BitOr),
+            Some("^=") => Some(BinOp::BitXor),
+            Some("&^=") => Some(BinOp::BitClear),
+            Some("<<=") => Some(BinOp::Shl),
+            Some(">>=") => Some(BinOp::Shr),
+            _ => None,
+        };
+        if let Some(op) = compound {
+            let op_span = self.cursor.tokens.next().unwrap().span.clone();
+            let rhs = self.parse_expr(1)?;
+            let bin = self.check_binary(op, op_span, lhs.clone(), rhs)?;
+            return self.store_lvalue(&lhs, &bin, &loc);
+        }
+
+        self.cursor.expect("=")?;
+        let rhs = self.parse_expr(1)?;
+        self.store_lvalue(&lhs, &rhs, &loc)
+    }
+
+    fn parse_deref_assign(&mut self) -> Go1Result<()> {
+        let star = self.cursor.tokens.next().expect("*");
+        let ptr_expr = self.parse_operand()?;
+        let ptr_ty = ptr_expr.concrete_ty();
+        let GoType::Pointer(target) = self.env.underlying(&ptr_ty).clone() else {
+            return Err(go1_error(
+                self.cursor.file,
+                star.span.clone(),
+                "E-TYPE-OPERATOR",
+                "type_check",
+                "cannot dereference non-pointer expression",
+            ));
+        };
+        self.cursor.expect("=")?;
+        let rhs = self.parse_expr(1)?;
+        self.check_assignable(&rhs, &target, None, "E-TYPE-ASSIGN")?;
+        let ptr_ir = self.env.intern_ir(&ptr_ty);
+        self.emit_expr(&ptr_expr, &ptr_ty)?;
+        self.emit_expr(&rhs, &target)?;
+        self.emit(InstructionV2::StorePtrAt {
+            ptr_ty: ptr_ir,
+            volatile: false,
+            atomic: false,
+            source: self.span(&star.span),
+        });
+        Ok(())
+    }
+
+    fn store_lvalue(&mut self, lhs: &Expr, rhs: &Expr, root_local: &Local) -> Go1Result<()> {
+        let leaf_ty = lhs.concrete_ty();
+        self.check_assignable(
+            rhs,
+            &leaf_ty,
+            Some(&root_local.declaration),
+            "E-TYPE-ASSIGN",
+        )?;
+        match &lhs.kind {
+            ExprKind::Load(_) => {
+                self.emit_expr(rhs, &leaf_ty)?;
+                self.emit(InstructionV2::StoreLocal(root_local.slot));
+                return Ok(());
+            }
+            ExprKind::LoadCell { slot, ty } => {
+                let ptr_ty = GoType::Pointer(Box::new(ty.clone()));
+                let ptr_ir = self.env.intern_ir(&ptr_ty);
+                self.emit(InstructionV2::LoadLocal(*slot));
+                self.emit_expr(rhs, &leaf_ty)?;
+                self.emit(InstructionV2::StorePtrAt {
+                    ptr_ty: ptr_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: self.span(&lhs.span),
+                });
+                return Ok(());
+            }
+            ExprKind::PtrField { base_ptr, path } => {
+                let base_ty = base_ptr.concrete_ty();
+                self.emit_expr(base_ptr, &base_ty)?;
+                let mut cur_ptr_ty = base_ty;
+                for &(sid, fidx) in path {
+                    let cur_ir = self.env.intern_ir(&cur_ptr_ty);
+                    let fty = self.env.structs[sid].fields[fidx].ty.clone();
+                    let next_ptr_ty = GoType::Pointer(Box::new(fty));
+                    let next_ir = self.env.intern_ir(&next_ptr_ty);
+                    self.emit(InstructionV2::FieldPtr {
+                        ptr_ty: cur_ir,
+                        field_idx: fidx,
+                        out_ptr_ty: next_ir,
+                    });
+                    cur_ptr_ty = next_ptr_ty;
+                }
+                let final_ptr_ir = self.env.intern_ir(&cur_ptr_ty);
+                self.emit_expr(rhs, &leaf_ty)?;
+                self.emit(InstructionV2::StorePtrAt {
+                    ptr_ty: final_ptr_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: self.span(&lhs.span),
+                });
+                return Ok(());
+            }
+            ExprKind::SliceIndex {
+                base,
+                index,
+                slice_ty,
+            } => {
+                let bty = base.concrete_ty();
+                self.emit_expr(base, &bty)?;
+                self.emit_unwrap_to_underlying(&bty);
+                let idx_ty = index.ty.clone().unwrap_or(GoType::Int);
+                self.emit_expr(index, &idx_ty)?;
+                self.emit_unwrap_to_underlying(&idx_ty);
+                self.emit_expr(rhs, &leaf_ty)?;
+                let sir = self.env.intern_ir(slice_ty);
+                self.emit(InstructionV2::SliceSetAt {
+                    slice_ty: sir,
+                    source: self.span(&index.span),
+                });
+                return Ok(());
+            }
+            ExprKind::MapIndex { base, key, map_ty } => {
+                let bty = base.concrete_ty();
+                let GoType::Map(kty, _) = self.env.underlying(map_ty).clone() else {
+                    unreachable!()
+                };
+                self.emit_expr(base, &bty)?;
+                self.emit_unwrap_to_underlying(&bty);
+                self.emit_expr(key, &kty)?;
+                self.emit_expr(rhs, &leaf_ty)?;
+                let mir = self.env.intern_ir(map_ty);
+                self.emit(InstructionV2::MapSetAt {
+                    map_ty: mir,
+                    source: self.span(&lhs.span),
+                });
+                return Ok(());
+            }
+            _ => {}
+        }
+
+        // Decompose nested field/index chain for value-semantics read-modify-write
+        let mut steps = Vec::new();
+        self.collect_lvalue_steps(lhs, &mut steps)?;
+        self.emit_expr(rhs, &leaf_ty)?;
+        let val_slot = self.new_local(&leaf_ty, rhs.span.clone())?;
+        self.emit(InstructionV2::StoreLocal(val_slot));
+
+        let mut containers: Vec<usize> = Vec::with_capacity(steps.len());
+        if root_local.is_heap_cell {
+            let ptr_ty = GoType::Pointer(Box::new(root_local.ty.clone()));
+            let ptr_ir = self.env.intern_ir(&ptr_ty);
+            self.emit(InstructionV2::LoadLocal(root_local.slot));
+            self.emit(InstructionV2::LoadPtrAt {
+                ptr_ty: ptr_ir,
+                volatile: false,
+                atomic: false,
+                source: self.span(&lhs.span),
+            });
+        } else {
+            self.emit(InstructionV2::LoadLocal(root_local.slot));
+        }
+        let mut cur_slot = self.new_local(&root_local.ty, lhs.span.clone())?;
+        self.emit(InstructionV2::StoreLocal(cur_slot));
+        containers.push(cur_slot);
+
+        for step in &steps[..steps.len() - 1] {
+            self.emit(InstructionV2::LoadLocal(cur_slot));
+            let next_ty = match step {
+                GoLvalueStep::Field(sid, fidx) => {
+                    let ir_ty = self.env.structs[*sid].ir_id;
+                    let fty = self.env.structs[*sid].fields[*fidx].ty.clone();
+                    self.emit(InstructionV2::ProjectField {
+                        ty: ir_ty,
+                        field_idx: *fidx,
+                    });
+                    fty
+                }
+                GoLvalueStep::Index(aty, idx_slot, ispan) => {
+                    let GoType::Array(elem_ty, _) = aty else {
+                        unreachable!()
+                    };
+                    let arr_ir = self.env.intern_ir(aty);
+                    self.emit(InstructionV2::LoadLocal(*idx_slot));
+                    self.emit(InstructionV2::IndexArrayAt {
+                        ty: arr_ir,
+                        source: self.span(ispan),
+                    });
+                    (**elem_ty).clone()
+                }
+            };
+            cur_slot = self.new_local(&next_ty, lhs.span.clone())?;
+            self.emit(InstructionV2::StoreLocal(cur_slot));
+            containers.push(cur_slot);
+        }
+
+        let mut updated_slot = val_slot;
+        for (container_slot, step) in containers.into_iter().zip(steps).rev() {
+            let new_ty = match step {
+                GoLvalueStep::Field(sid, fidx) => {
+                    let ir_ty = self.env.structs[sid].ir_id;
+                    self.emit(InstructionV2::LoadLocal(container_slot));
+                    self.emit(InstructionV2::LoadLocal(updated_slot));
+                    self.emit(InstructionV2::SetField {
+                        ty: ir_ty,
+                        field_idx: fidx,
+                    });
+                    GoType::Struct(sid)
+                }
+                GoLvalueStep::Index(aty, idx_slot, ispan) => {
+                    let arr_ir = self.env.intern_ir(&aty);
+                    self.emit(InstructionV2::LoadLocal(container_slot));
+                    self.emit(InstructionV2::LoadLocal(idx_slot));
+                    self.emit(InstructionV2::LoadLocal(updated_slot));
+                    self.emit(InstructionV2::SetArrayElemAt {
+                        ty: arr_ir,
+                        source: self.span(&ispan),
+                    });
+                    aty
+                }
+            };
+            updated_slot = self.new_local(&new_ty, lhs.span.clone())?;
+            self.emit(InstructionV2::StoreLocal(updated_slot));
+        }
+        if root_local.is_heap_cell {
+            let ptr_ty = GoType::Pointer(Box::new(root_local.ty.clone()));
+            let ptr_ir = self.env.intern_ir(&ptr_ty);
+            self.emit(InstructionV2::LoadLocal(root_local.slot));
+            self.emit(InstructionV2::LoadLocal(updated_slot));
+            self.emit(InstructionV2::StorePtrAt {
+                ptr_ty: ptr_ir,
+                volatile: false,
+                atomic: false,
+                source: self.span(&lhs.span),
+            });
+        } else {
+            self.emit(InstructionV2::LoadLocal(updated_slot));
+            self.emit(InstructionV2::StoreLocal(root_local.slot));
+        }
+        Ok(())
+    }
+
+    fn collect_lvalue_steps(
+        &mut self,
+        expr: &Expr,
+        steps: &mut Vec<GoLvalueStep>,
+    ) -> Go1Result<()> {
+        match &expr.kind {
+            ExprKind::Load(_) | ExprKind::LoadCell { .. } => Ok(()),
+            ExprKind::Field { base, path } => {
+                self.collect_lvalue_steps(base, steps)?;
+                for &(sid, fidx) in path {
+                    steps.push(GoLvalueStep::Field(sid, fidx));
+                }
+                Ok(())
+            }
+            ExprKind::Index {
+                base,
+                index,
+                array_ty,
+            } => {
+                self.collect_lvalue_steps(base, steps)?;
+                let idx_ty = index.ty.clone().unwrap_or(GoType::Int);
+                self.emit_expr(index, &idx_ty)?;
+                let idx_slot = self.new_local(&idx_ty, index.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(idx_slot));
+                steps.push(GoLvalueStep::Index(
+                    array_ty.clone(),
+                    idx_slot,
+                    index.span.clone(),
+                ));
+                Ok(())
+            }
+            _ => Err(go1_error(
+                self.cursor.file,
+                expr.span.clone(),
+                "E-TYPE-ASSIGN",
+                "type_check",
+                "cannot assign to non-addressable expression",
+            )),
+        }
+    }
+
+    fn parse_return(&mut self) -> Go1Result<()> {
+        let kw = self.cursor.peek().expect("return");
+        self.cursor.expect("return")?;
+        let empty = self
+            .cursor
+            .peek()
+            .is_none_or(|t| matches!(t.text, "}" | ";"));
+        if empty {
+            if !self.results.is_empty() {
+                return Err(go1_error(
+                    self.cursor.file,
+                    kw.span.clone(),
+                    "E-TYPE-RETURN",
+                    "type_check",
+                    "not enough return values",
+                ));
+            }
+            self.end_block(TerminatorV2::Return { count: 0 });
+            return Ok(());
+        }
+        let mut exprs = vec![self.parse_expr(1)?];
+        while self.cursor.consume(",") {
+            exprs.push(self.parse_expr(1)?);
+        }
+        if exprs.len() == 1 && !exprs[0].multi.is_empty() {
+            if exprs[0].multi.len() != self.results.len() {
+                return Err(go1_error(
+                    self.cursor.file,
+                    exprs[0].span.clone(),
+                    "E-TYPE-RETURN",
+                    "type_check",
+                    "return value count mismatch",
+                ));
+            }
+            for (actual, expected) in exprs[0].multi.iter().zip(self.results) {
+                if actual != expected {
+                    return Err(type_mismatch(
+                        self.cursor.file,
+                        exprs[0].span.clone(),
+                        "E-TYPE-RETURN",
+                        expected,
+                        actual,
+                        self.env,
+                        "go1/0.2.return.exact-type",
+                        "type.return.exact",
+                    ));
+                }
+            }
+            self.emit_multi_expr(&exprs[0])?;
+            self.end_block(TerminatorV2::Return {
+                count: self.results.len(),
+            });
+            return Ok(());
+        }
+        if exprs.len() != self.results.len() {
+            return Err(go1_error(
+                self.cursor.file,
+                kw.span.clone(),
+                "E-TYPE-RETURN",
+                "type_check",
+                format!(
+                    "expected {} return values, found {}",
+                    self.results.len(),
+                    exprs.len()
+                ),
+            ));
+        }
+        let need_spill = self.current_block.is_some() && exprs.iter().skip(1).any(Expr::can_branch);
+        if need_spill {
+            let mut slots = Vec::with_capacity(exprs.len());
+            for (expr, expected) in exprs.iter().zip(self.results) {
+                self.check_assignable(expr, expected, None, "E-TYPE-RETURN")?;
+                self.emit_expr(expr, expected)?;
+                let slot = self.new_local(expected, expr.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(slot));
+                slots.push(slot);
+            }
+            for slot in slots {
+                self.emit(InstructionV2::LoadLocal(slot));
+            }
+        } else {
+            for (expr, expected) in exprs.iter().zip(self.results) {
+                self.check_assignable(expr, expected, None, "E-TYPE-RETURN")?;
+                self.emit_expr(expr, expected)?;
+            }
+        }
+        self.end_block(TerminatorV2::Return {
+            count: self.results.len(),
+        });
+        Ok(())
+    }
+
+    fn parse_if(&mut self) -> Go1Result<bool> {
+        self.cursor.expect("if")?;
+        let cond = self.parse_expr(1)?;
+        self.check_assignable(&cond, &GoType::Bool, None, "E-TYPE-OPERATOR")?;
+        let (then_blk, else_blk) = self.branch_on(&cond)?;
+        self.current_block = then_blk;
+        let then_term = self.parse_block()?;
+        let then_end = self.current_block;
+        self.current_block = else_blk;
+        let else_term = if self.cursor.consume("else") {
+            if self.cursor.peek().is_some_and(|t| t.text == "if") {
+                self.parse_if()?
+            } else {
+                self.parse_block()?
+            }
+        } else {
+            false
+        };
+        if let (Some(te), Some(ee)) = (then_end, self.current_block) {
+            let join = self.new_block();
+            self.blocks[te].terminator = TerminatorV2::Jump { target: join };
+            self.blocks[ee].terminator = TerminatorV2::Jump { target: join };
+            self.current_block = Some(join);
+        } else {
+            self.current_block = self.current_block.or(then_end);
+        }
+        Ok(then_term && else_term)
+    }
+
+    fn parse_go_stmt(&mut self) -> Go1Result<()> {
+        let go_tok = self.cursor.tokens.next().expect("go");
+        let call = self.parse_expr(1)?;
+        let span = go_tok.span.start..call.span.end;
+        if !self.emit_ir || self.current_block.is_none() {
+            return Ok(());
+        }
+        let src = self.span(&span);
+        match &call.kind {
+            ExprKind::Call { function, args } => {
+                let callee_name = self
+                    .indices
+                    .iter()
+                    .find_map(|(name, &i)| (i == *function).then_some(name.as_str()))
+                    .expect("callee");
+                let param_tys: Vec<GoType> = self.definitions[callee_name]
+                    .params
+                    .iter()
+                    .map(|p| p.ty.clone())
+                    .collect();
+                for (arg, pty) in args.iter().zip(&param_tys) {
+                    self.emit_expr(arg, pty)?;
+                }
+                self.emit(InstructionV2::SpawnGoroutineDirect {
+                    function: *function,
+                    source: src,
+                });
+                Ok(())
+            }
+            ExprKind::CallDirectTyped {
+                function,
+                param_tys,
+                args,
+            } => {
+                for (arg, pty) in args.iter().zip(param_tys) {
+                    self.emit_expr(arg, pty)?;
+                }
+                self.emit(InstructionV2::SpawnGoroutineDirect {
+                    function: *function,
+                    source: src,
+                });
+                Ok(())
+            }
+            ExprKind::CallIndirect {
+                callee,
+                func_ty,
+                args,
+            } => {
+                let GoType::Func { params, .. } = self.env.underlying(func_ty).clone() else {
+                    unreachable!()
+                };
+                self.emit_expr(callee, func_ty)?;
+                for (arg, pty) in args.iter().zip(&params) {
+                    self.emit_expr(arg, pty)?;
+                }
+                let fir = self.env.intern_ir(func_ty);
+                self.emit(InstructionV2::SpawnGoroutineIndirect {
+                    func_ty: fir,
+                    source: src,
+                });
+                Ok(())
+            }
+            _ => Err(go1_error(
+                self.cursor.file,
+                span,
+                "E-GO1-SYNTAX",
+                "type_check",
+                "go statement requires a function or closure call",
+            )),
+        }
+    }
+
+    fn parse_select(&mut self) -> Go1Result<bool> {
+        let sel_tok = self.cursor.tokens.next().expect("select");
+        self.cursor.expect("{")?;
+        enum ParsedSelectClause<'a> {
+            Send {
+                chan_expr: Expr,
+                val_expr: Box<Expr>,
+                chan_ty: GoType,
+                elem_ty: GoType,
+                body: &'a [Token<'a>],
+            },
+            Recv {
+                chan_expr: Expr,
+                chan_ty: GoType,
+                elem_ty: GoType,
+                var_tok: Option<&'a Token<'a>>,
+                ok_tok: Option<&'a Token<'a>>,
+                is_short: bool,
+                body: &'a [Token<'a>],
+            },
+            Default {
+                body: &'a [Token<'a>],
+            },
+        }
+        let mut clauses: Vec<ParsedSelectClause<'a>> = Vec::new();
+        while !self.cursor.consume("}") {
+            if self.cursor.consume(";") {
+                continue;
+            }
+            if self.cursor.consume("default") {
+                self.cursor.expect(":")?;
+                let body = self.capture_select_case_body();
+                clauses.push(ParsedSelectClause::Default { body });
+                continue;
+            }
+            self.cursor.expect("case")?;
+            // Detect recv vs send:
+            // `case <-ch:`
+            // `case v := <-ch:` / `case v, ok := <-ch:` / `case v = <-ch:` / `case v, ok = <-ch:`
+            // `case ch <- val:`
+            let clause = if self.cursor.consume("<-") {
+                let ch_expr = self.parse_expr(1)?;
+                self.cursor.expect(":")?;
+                let body = self.capture_select_case_body();
+                let cty = ch_expr.concrete_ty();
+                let GoType::Chan(elem, dir) = self.env.underlying(&cty).clone() else {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        ch_expr.span,
+                        "E-TYPE-OPERATOR",
+                        "type_check",
+                        "select case requires channel receive",
+                    ));
+                };
+                if dir == ChanDir::SendOnly {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        ch_expr.span,
+                        "E-TYPE-CHAN-DIR",
+                        "type_check",
+                        "cannot receive from send-only channel",
+                    ));
+                }
+                ParsedSelectClause::Recv {
+                    chan_expr: ch_expr,
+                    chan_ty: cty,
+                    elem_ty: *elem,
+                    var_tok: None,
+                    ok_tok: None,
+                    is_short: false,
+                    body,
+                }
+            } else if matches!(
+                self.cursor.tokens.as_slice(),
+                [a, op, ..] if (is_identifier(a.text) || a.text == "_") && matches!(op.text, ":=" | "=" | ",")
+            ) {
+                let var_tok = if self.cursor.consume("_") {
+                    None
+                } else {
+                    Some(self.cursor.expect_identifier()?)
+                };
+                let ok_tok = if self.cursor.consume(",") {
+                    if self.cursor.consume("_") {
+                        None
+                    } else {
+                        Some(self.cursor.expect_identifier()?)
+                    }
+                } else {
+                    None
+                };
+                let is_short = self.cursor.consume(":=");
+                if !is_short {
+                    self.cursor.expect("=")?;
+                }
+                self.cursor.expect("<-")?;
+                let ch_expr = self.parse_expr(1)?;
+                self.cursor.expect(":")?;
+                let body = self.capture_select_case_body();
+                let cty = ch_expr.concrete_ty();
+                let GoType::Chan(elem, dir) = self.env.underlying(&cty).clone() else {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        ch_expr.span,
+                        "E-TYPE-OPERATOR",
+                        "type_check",
+                        "select case requires channel receive",
+                    ));
+                };
+                if dir == ChanDir::SendOnly {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        ch_expr.span,
+                        "E-TYPE-CHAN-DIR",
+                        "type_check",
+                        "cannot receive from send-only channel",
+                    ));
+                }
+                ParsedSelectClause::Recv {
+                    chan_expr: ch_expr,
+                    chan_ty: cty,
+                    elem_ty: *elem,
+                    var_tok,
+                    ok_tok,
+                    is_short,
+                    body,
+                }
+            } else {
+                let ch_expr = self.parse_expr(1)?;
+                self.cursor.expect("<-")?;
+                let val_expr = self.parse_expr(1)?;
+                self.cursor.expect(":")?;
+                let body = self.capture_select_case_body();
+                let cty = ch_expr.concrete_ty();
+                let GoType::Chan(elem, dir) = self.env.underlying(&cty).clone() else {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        ch_expr.span,
+                        "E-TYPE-OPERATOR",
+                        "type_check",
+                        "select send requires a channel",
+                    ));
+                };
+                if dir == ChanDir::RecvOnly {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        ch_expr.span,
+                        "E-TYPE-CHAN-DIR",
+                        "type_check",
+                        "cannot send to receive-only channel",
+                    ));
+                }
+                self.check_assignable(&val_expr, &elem, None, "E-TYPE-ASSIGN")?;
+                ParsedSelectClause::Send {
+                    chan_expr: ch_expr,
+                    val_expr: Box::new(val_expr),
+                    chan_ty: cty,
+                    elem_ty: *elem,
+                    body,
+                }
+            };
+            clauses.push(clause);
+        }
+
+        // Separate channel cases and optional default
+        let mut default_body: Option<&'a [Token<'a>]> = None;
+        let mut chan_clauses: Vec<ParsedSelectClause<'a>> = Vec::new();
+        for c in clauses {
+            match c {
+                ParsedSelectClause::Default { body } => default_body = Some(body),
+                other => chan_clauses.push(other),
+            }
+        }
+
+        let mut ops: Vec<SelectCaseOp> = Vec::with_capacity(chan_clauses.len());
+        let mut recv_slots: Vec<(Option<usize>, Option<usize>)> =
+            Vec::with_capacity(chan_clauses.len());
+
+        for clause in &chan_clauses {
+            match clause {
+                ParsedSelectClause::Send {
+                    chan_expr,
+                    val_expr,
+                    chan_ty,
+                    elem_ty,
+                    ..
+                } => {
+                    self.emit_expr(chan_expr, chan_ty)?;
+                    let u = self.emit_unwrap_to_underlying(chan_ty);
+                    let cir = self.env.intern_ir(&u);
+                    self.emit_expr(val_expr, elem_ty)?;
+                    ops.push(SelectCaseOp::Send { chan_ty: cir });
+                    recv_slots.push((None, None));
+                }
+                ParsedSelectClause::Recv {
+                    chan_expr,
+                    chan_ty,
+                    elem_ty,
+                    var_tok,
+                    ok_tok,
+                    ..
+                } => {
+                    let dst_slot = if var_tok.is_some() {
+                        let eir = self.env.intern_ir(elem_ty);
+                        let s = self.new_local(elem_ty, chan_expr.span.clone())?;
+                        self.emit(InstructionV2::ZeroInit(eir));
+                        self.emit(InstructionV2::StoreLocal(s));
+                        Some(s)
+                    } else {
+                        None
+                    };
+                    let ok_slot = if ok_tok.is_some() {
+                        let bir = self.env.table.bool_id();
+                        let s = self.new_local(&GoType::Bool, chan_expr.span.clone())?;
+                        self.emit(InstructionV2::ZeroInit(bir));
+                        self.emit(InstructionV2::StoreLocal(s));
+                        Some(s)
+                    } else {
+                        None
+                    };
+                    self.emit_expr(chan_expr, chan_ty)?;
+                    let u = self.emit_unwrap_to_underlying(chan_ty);
+                    let cir = self.env.intern_ir(&u);
+                    ops.push(SelectCaseOp::Recv {
+                        chan_ty: cir,
+                        dst_slot,
+                        ok_slot,
+                    });
+                    recv_slots.push((dst_slot, ok_slot));
+                }
+                ParsedSelectClause::Default { .. } => unreachable!(),
+            }
+        }
+
+        let site_id = self.next_select_site;
+        self.next_select_site += 1;
+        let pick_slot = self.new_local(&GoType::Int, sel_tok.span.clone())?;
+        self.emit(InstructionV2::SelectAt {
+            cases: ops,
+            has_default: default_body.is_some(),
+            site_id,
+            source: self.span(&sel_tok.span),
+        });
+        self.emit(InstructionV2::StoreLocal(pick_slot));
+
+        let i64_id = self.env.table.i64_id();
+        let mut join_ends = Vec::new();
+        for (idx, (clause, (dst_slot, ok_slot))) in
+            chan_clauses.into_iter().zip(recv_slots).enumerate()
+        {
+            let body_blk = self.current_block.map(|_| self.new_block());
+            let next_blk = self.current_block.map(|_| self.new_block());
+            self.emit(InstructionV2::LoadLocal(pick_slot));
+            self.emit(InstructionV2::ConstInt {
+                ty: i64_id,
+                bits: idx as u64,
+            });
+            self.emit(InstructionV2::CompareAt {
+                ty: i64_id,
+                op: CompareOpV2::Eq,
+                source: self.span(&sel_tok.span),
+            });
+            if let (Some(b), Some(n)) = (body_blk, next_blk) {
+                self.end_block(TerminatorV2::Branch {
+                    if_true: b,
+                    if_false: n,
+                });
+            }
+            self.current_block = body_blk;
+            self.scopes.push(BTreeMap::new());
+            self.local_consts.push(BTreeMap::new());
+            let body_tokens = match clause {
+                ParsedSelectClause::Send { body, .. } => body,
+                ParsedSelectClause::Recv {
+                    elem_ty,
+                    var_tok,
+                    ok_tok,
+                    is_short,
+                    body,
+                    ..
+                } => {
+                    if let (Some(vtok), Some(ds)) = (var_tok, dst_slot) {
+                        self.emit(InstructionV2::LoadLocal(ds));
+                        if is_short {
+                            self.store_new_local_from_stack(vtok, elem_ty)?;
+                        } else {
+                            let loc = self.lookup_local(vtok)?;
+                            self.store_existing_local_from_stack(&loc, &vtok.span)?;
+                        }
+                    }
+                    if let (Some(otok), Some(os)) = (ok_tok, ok_slot) {
+                        self.emit(InstructionV2::LoadLocal(os));
+                        if is_short {
+                            self.store_new_local_from_stack(otok, GoType::Bool)?;
+                        } else {
+                            let loc = self.lookup_local(otok)?;
+                            self.store_existing_local_from_stack(&loc, &otok.span)?;
+                        }
+                    }
+                    body
+                }
+                ParsedSelectClause::Default { .. } => unreachable!(),
+            };
+            self.parse_inline_stmt_slice(body_tokens)?;
+            self.scopes.pop();
+            self.local_consts.pop();
+            if let Some(end_b) = self.current_block.take() {
+                join_ends.push(end_b);
+            }
+            self.current_block = next_blk;
+        }
+        if let Some(def_tokens) = default_body {
+            self.scopes.push(BTreeMap::new());
+            self.local_consts.push(BTreeMap::new());
+            self.parse_inline_stmt_slice(def_tokens)?;
+            self.scopes.pop();
+            self.local_consts.pop();
+        }
+        if let Some(end_b) = self.current_block.take() {
+            join_ends.push(end_b);
+        }
+        if !join_ends.is_empty() {
+            let join = self.new_block();
+            for b in join_ends {
+                self.blocks[b].terminator = TerminatorV2::Jump { target: join };
+            }
+            self.current_block = Some(join);
+        }
+        Ok(false)
+    }
+
+    fn capture_select_case_body(&mut self) -> &'a [Token<'a>] {
+        let start = self.cursor.tokens.as_slice();
+        let mut depth = 0_usize;
+        let mut consumed = 0_usize;
+        while let Some(tok) = self.cursor.peek() {
+            if depth == 0 && matches!(tok.text, "case" | "default" | "}") {
+                break;
+            }
+            match tok.text {
+                "{" => depth += 1,
+                "}" => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            self.cursor.tokens.next();
+            consumed += 1;
+        }
+        &start[..consumed]
+    }
+
+    fn parse_inline_stmt_slice(&mut self, slice: &'a [Token<'a>]) -> Go1Result<()> {
+        let file = self.cursor.file;
+        let slen = self.cursor.source_len;
+        let saved = std::mem::replace(&mut self.cursor, Cursor::new(slice, file, slen));
+        let mut res = Ok(());
+        while self.cursor.peek().is_some() {
+            if self.cursor.consume(";") {
+                continue;
+            }
+            if let Err(e) = self.parse_statement() {
+                res = Err(e);
+                break;
+            }
+            let _ = self.cursor.consume(";");
+        }
+        self.cursor = saved;
+        res
+    }
+
+    fn parse_switch(&mut self) -> Go1Result<bool> {
+        let sw_tok = self.cursor.tokens.next().expect("switch");
+        let is_type_switch = self
+            .cursor
+            .tokens
+            .as_slice()
+            .iter()
+            .take_while(|t| t.text != "{")
+            .any(|t| t.text == "type");
+        if !is_type_switch {
+            return Err(go1_error(
+                self.cursor.file,
+                sw_tok.span.clone(),
+                "E-GO1-SYNTAX",
+                "parse",
+                "only type switch `switch x.(type)` is implemented",
+            ));
+        }
+        self.scopes.push(BTreeMap::new());
+        self.local_consts.push(BTreeMap::new());
+        let bind_var = if matches!(
+            self.cursor.tokens.as_slice(),
+            [name, op, ..] if is_identifier(name.text) && op.text == ":="
+        ) {
+            let name = self.cursor.expect_identifier()?;
+            self.cursor.expect(":=")?;
+            Some(name)
+        } else {
+            None
+        };
+        let scrut = self.parse_type_switch_scrutinee()?;
+        let scrut_ty = scrut.concrete_ty();
+        if !matches!(self.env.underlying(&scrut_ty), GoType::Interface(_)) {
+            return Err(go1_error(
+                self.cursor.file,
+                scrut.span,
+                "E-TYPE-TYPE-ASSERT",
+                "type_check",
+                format!(
+                    "cannot type switch on non-interface value of type {}",
+                    self.env.display_name(&scrut_ty)
+                ),
+            ));
+        }
+        let scrut_slot = self.new_local(&scrut_ty, scrut.span.clone())?;
+        self.emit_expr(&scrut, &scrut_ty)?;
+        self.emit(InstructionV2::StoreLocal(scrut_slot));
+        let scrut_ir = self.env.intern_ir(&scrut_ty);
+
+        self.cursor.expect("{")?;
+        let mut has_default = false;
+        let mut all_term = true;
+        let mut join_ends: Vec<usize> = Vec::new();
+
+        while !self.cursor.consume("}") {
+            if self.cursor.consume(";") {
+                continue;
+            }
+            if self.cursor.consume("case") {
+                let mut case_types: Vec<Option<GoType>> = Vec::new();
+                loop {
+                    if self.cursor.consume("nil") {
+                        case_types.push(None);
+                    } else {
+                        case_types.push(Some(self.cursor.expect_type(self.env)?));
+                    }
+                    if !self.cursor.consume(",") {
+                        break;
+                    }
+                }
+                self.cursor.expect(":")?;
+                let case_span = self
+                    .cursor
+                    .peek()
+                    .map(|t| t.span.clone())
+                    .unwrap_or(sw_tok.span.clone());
+                let body_blk = self.current_block.map(|_| self.new_block());
+                let next_blk = self.current_block.map(|_| self.new_block());
+                let mut single_val_slot: Option<(usize, GoType)> = None;
+
+                if case_types.len() == 1 {
+                    match &case_types[0] {
+                        None => {
+                            let i64_id = self.env.table.i64_id();
+                            self.emit(InstructionV2::LoadLocal(scrut_slot));
+                            self.emit(InstructionV2::InterfaceTypeId(scrut_ir));
+                            self.emit(InstructionV2::ConstInt {
+                                ty: i64_id,
+                                bits: 0,
+                            });
+                            self.emit(InstructionV2::CompareAt {
+                                ty: i64_id,
+                                op: CompareOpV2::Eq,
+                                source: self.span(&case_span),
+                            });
+                            if let (Some(b), Some(n)) = (body_blk, next_blk) {
+                                self.end_block(TerminatorV2::Branch {
+                                    if_true: b,
+                                    if_false: n,
+                                });
+                            }
+                        }
+                        Some(ty) => {
+                            let target_ir = self.env.intern_ir(ty);
+                            let vslot = self.new_local(ty, case_span.clone())?;
+                            let ok_slot = self.new_local(&GoType::Bool, case_span.clone())?;
+                            self.emit(InstructionV2::LoadLocal(scrut_slot));
+                            self.emit(InstructionV2::TypeAssertAt {
+                                src_iface_ty: scrut_ir,
+                                target_ty: target_ir,
+                                checked: true,
+                                source: self.span(&case_span),
+                            });
+                            self.emit(InstructionV2::StoreLocal(ok_slot));
+                            self.emit(InstructionV2::StoreLocal(vslot));
+                            self.emit(InstructionV2::LoadLocal(ok_slot));
+                            if let (Some(b), Some(n)) = (body_blk, next_blk) {
+                                self.end_block(TerminatorV2::Branch {
+                                    if_true: b,
+                                    if_false: n,
+                                });
+                            }
+                            single_val_slot = Some((vslot, ty.clone()));
+                        }
+                    }
+                } else {
+                    for ct in &case_types {
+                        let try_next = self.current_block.map(|_| self.new_block());
+                        match ct {
+                            None => {
+                                let i64_id = self.env.table.i64_id();
+                                self.emit(InstructionV2::LoadLocal(scrut_slot));
+                                self.emit(InstructionV2::InterfaceTypeId(scrut_ir));
+                                self.emit(InstructionV2::ConstInt {
+                                    ty: i64_id,
+                                    bits: 0,
+                                });
+                                self.emit(InstructionV2::CompareAt {
+                                    ty: i64_id,
+                                    op: CompareOpV2::Eq,
+                                    source: self.span(&case_span),
+                                });
+                            }
+                            Some(ty) => {
+                                let target_ir = self.env.intern_ir(ty);
+                                let ok_slot = self.new_local(&GoType::Bool, case_span.clone())?;
+                                self.emit(InstructionV2::LoadLocal(scrut_slot));
+                                self.emit(InstructionV2::TypeAssertAt {
+                                    src_iface_ty: scrut_ir,
+                                    target_ty: target_ir,
+                                    checked: true,
+                                    source: self.span(&case_span),
+                                });
+                                self.emit(InstructionV2::StoreLocal(ok_slot));
+                                self.emit(InstructionV2::Drop);
+                                self.emit(InstructionV2::LoadLocal(ok_slot));
+                            }
+                        }
+                        if let (Some(b), Some(tn)) = (body_blk, try_next) {
+                            self.end_block(TerminatorV2::Branch {
+                                if_true: b,
+                                if_false: tn,
+                            });
+                        }
+                        self.current_block = try_next;
+                    }
+                    self.jump_to(next_blk);
+                }
+
+                self.current_block = body_blk;
+                self.scopes.push(BTreeMap::new());
+                self.local_consts.push(BTreeMap::new());
+                if let Some(bv) = bind_var {
+                    if let Some((vslot, vty)) = single_val_slot {
+                        self.register_local(bv, vslot, vty)?;
+                    } else {
+                        self.register_local(bv, scrut_slot, scrut_ty.clone())?;
+                    }
+                }
+                let mut case_term = false;
+                while self
+                    .cursor
+                    .peek()
+                    .is_some_and(|t| !matches!(t.text, "case" | "default" | "}"))
+                {
+                    if self.cursor.consume(";") {
+                        continue;
+                    }
+                    case_term = self.parse_statement()?;
+                    let _ = self.cursor.consume(";");
+                }
+                self.scopes.pop();
+                self.local_consts.pop();
+                all_term &= case_term;
+                if let Some(end_blk) = self.current_block.take() {
+                    join_ends.push(end_blk);
+                }
+                self.current_block = next_blk;
+            } else if self.cursor.consume("default") {
+                self.cursor.expect(":")?;
+                has_default = true;
+                self.scopes.push(BTreeMap::new());
+                self.local_consts.push(BTreeMap::new());
+                if let Some(bv) = bind_var {
+                    self.register_local(bv, scrut_slot, scrut_ty.clone())?;
+                }
+                let mut def_term = false;
+                while self
+                    .cursor
+                    .peek()
+                    .is_some_and(|t| !matches!(t.text, "case" | "default" | "}"))
+                {
+                    if self.cursor.consume(";") {
+                        continue;
+                    }
+                    def_term = self.parse_statement()?;
+                    let _ = self.cursor.consume(";");
+                }
+                self.scopes.pop();
+                self.local_consts.pop();
+                all_term &= def_term;
+                if let Some(end_blk) = self.current_block.take() {
+                    join_ends.push(end_blk);
+                }
+            } else {
+                return Err(self.cursor.error("expected 'case' or 'default' in switch"));
+            }
+        }
+        if let Some(fall_blk) = self.current_block.take() {
+            join_ends.push(fall_blk);
+        }
+        self.scopes.pop();
+        self.local_consts.pop();
+        if !join_ends.is_empty() {
+            let join = self.new_block();
+            for b in join_ends {
+                self.blocks[b].terminator = TerminatorV2::Jump { target: join };
+            }
+            self.current_block = Some(join);
+        }
+        Ok(has_default && all_term)
+    }
+
+    fn parse_type_switch_scrutinee(&mut self) -> Go1Result<Expr> {
+        let mut expr = self.parse_primary()?;
+        loop {
+            if matches!(
+                self.cursor.tokens.as_slice(),
+                [dot, lp, ty_kw, rp, ..]
+                    if dot.text == "." && lp.text == "(" && ty_kw.text == "type" && rp.text == ")"
+            ) {
+                self.cursor.tokens.next();
+                self.cursor.tokens.next();
+                self.cursor.tokens.next();
+                self.cursor.tokens.next();
+                return Ok(expr);
+            }
+            let before = self.cursor.tokens.len();
+            expr = self.parse_postfix_step(expr)?;
+            if self.cursor.tokens.len() == before {
+                return Err(self.cursor.error("expected '.(type)' in type switch"));
+            }
+        }
+    }
+
+    fn parse_for(&mut self) -> Go1Result<bool> {
+        self.cursor.expect("for")?;
+        if self
+            .cursor
+            .tokens
+            .as_slice()
+            .iter()
+            .take_while(|t| t.text != "{")
+            .any(|t| t.text == "range")
+        {
+            return self.parse_for_range();
+        }
+        self.scopes.push(BTreeMap::new());
+        self.local_consts.push(BTreeMap::new());
+        let (has_clause, init_var) = self.parse_for_init()?;
+        let head = self.current_block.map(|_| self.new_block());
+        self.jump_to(head);
+        self.current_block = head;
+        let cond = if self
+            .cursor
+            .peek()
+            .is_some_and(|t| t.text == "{" || (has_clause && t.text == ";"))
+        {
+            None
+        } else {
+            let c = self.parse_expr(1)?;
+            self.check_assignable(&c, &GoType::Bool, None, "E-TYPE-OPERATOR")?;
+            Some(c)
+        };
+        if has_clause {
+            self.cursor.expect(";")?;
+        }
+        let (body_blk, mut exit) = match &cond {
+            Some(c) => self.branch_on(c)?,
+            None => (head, None),
+        };
+        let cont_blk = if has_clause && self.cursor.peek().is_some_and(|t| t.text != "{") {
+            let post = head.map(|_| self.new_block());
+            self.current_block = post;
+            self.parse_named_statement()?;
+            self.jump_to(head);
+            post
+        } else {
+            head
+        };
+        self.loops.push(LoopCtx {
+            continue_block: cont_blk,
+            breaks: Vec::new(),
+            has_break: false,
+        });
+        self.current_block = body_blk;
+        // Go 1.22+ per-iteration loop variable capture: fresh heap cell per iteration
+        if let Some(iv_tok) = init_var.filter(|t| self.captured_in_closure.contains(t.text)) {
+            if let Some(outer_loc) = self.find_local(iv_tok.text) {
+                self.scopes.push(BTreeMap::new());
+                self.local_consts.push(BTreeMap::new());
+                let ptr_ty = GoType::Pointer(Box::new(outer_loc.ty.clone()));
+                let ptr_ir = self.env.intern_ir(&ptr_ty);
+                let cell_slot = self.new_local(&ptr_ty, iv_tok.span.clone())?;
+                let sp = self.span(&iv_tok.span);
+                self.emit(InstructionV2::HeapAllocAt {
+                    ptr_ty: ptr_ir,
+                    count_on_stack: false,
+                    source: sp.clone(),
+                });
+                self.emit(InstructionV2::StoreLocal(cell_slot));
+                self.emit(InstructionV2::LoadLocal(cell_slot));
+                if outer_loc.is_heap_cell {
+                    self.emit(InstructionV2::LoadLocal(outer_loc.slot));
+                    self.emit(InstructionV2::LoadPtrAt {
+                        ptr_ty: ptr_ir,
+                        volatile: false,
+                        atomic: false,
+                        source: sp.clone(),
+                    });
+                } else {
+                    self.emit(InstructionV2::LoadLocal(outer_loc.slot));
+                }
+                self.emit(InstructionV2::StorePtrAt {
+                    ptr_ty: ptr_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: sp,
+                });
+                self.register_local_with_escape(iv_tok, cell_slot, outer_loc.ty, true)?;
+                self.parse_block_contents()?;
+                self.scopes.pop();
+                self.local_consts.pop();
+            } else {
+                self.parse_block()?;
+            }
+        } else {
+            self.parse_block()?;
+        }
+        self.jump_to(cont_blk);
+        let ctx = self.loops.pop().expect("loop ctx");
+        if !ctx.breaks.is_empty() {
+            let target = *exit.get_or_insert_with(|| self.new_block());
+            for b in ctx.breaks {
+                self.blocks[b].terminator = TerminatorV2::Jump { target };
+            }
+        }
+        self.current_block = exit;
+        self.scopes.pop();
+        self.local_consts.pop();
+        Ok(cond.is_none() && !ctx.has_break)
+    }
+
+    fn parse_for_range(&mut self) -> Go1Result<bool> {
+        self.scopes.push(BTreeMap::new());
+        self.local_consts.push(BTreeMap::new());
+        let mut key_var: Option<Option<&'a Token<'a>>> = None;
+        let mut val_var: Option<Option<&'a Token<'a>>> = None;
+        let mut is_short = false;
+        if !self.cursor.consume("range") {
+            let k = if self.cursor.consume("_") {
+                None
+            } else {
+                Some(self.cursor.expect_identifier()?)
+            };
+            key_var = Some(k);
+            if self.cursor.consume(",") {
+                let v = if self.cursor.consume("_") {
+                    None
+                } else {
+                    Some(self.cursor.expect_identifier()?)
+                };
+                val_var = Some(v);
+            }
+            is_short = self.cursor.consume(":=");
+            if !is_short {
+                self.cursor.expect("=")?;
+            }
+            self.cursor.expect("range")?;
+        }
+        let coll = self.parse_expr(1)?;
+        let coll_ty = coll.concrete_ty();
+        let under = self.env.underlying(&coll_ty).clone();
+        let rspan = coll.span.clone();
+        let i64_id = self.env.table.i64_id();
+
+        if let GoType::Chan(elem_ty, dir) = under.clone() {
+            if dir == ChanDir::SendOnly {
+                return Err(go1_error(
+                    self.cursor.file,
+                    rspan,
+                    "E-TYPE-CHAN-DIR",
+                    "type_check",
+                    "cannot range over send-only channel",
+                ));
+            }
+            let ch_slot = self.new_local(&under, rspan.clone())?;
+            self.emit_expr(&coll, &coll_ty)?;
+            self.emit_unwrap_to_underlying(&coll_ty);
+            self.emit(InstructionV2::StoreLocal(ch_slot));
+            let cir = self.env.intern_ir(&under);
+            let head = self.current_block.map(|_| self.new_block());
+            let body_blk = self.current_block.map(|_| self.new_block());
+            let mut exit_blk = self.current_block.map(|_| self.new_block());
+            self.jump_to(head);
+
+            self.current_block = head;
+            let recv_slot = self.new_local(&elem_ty, rspan.clone())?;
+            let ok_slot = self.new_local(&GoType::Bool, rspan.clone())?;
+            self.emit(InstructionV2::LoadLocal(ch_slot));
+            self.emit(InstructionV2::ChanRecvAt {
+                chan_ty: cir,
+                checked: true,
+                source: self.span(&rspan),
+            });
+            self.emit(InstructionV2::StoreLocal(ok_slot));
+            self.emit(InstructionV2::StoreLocal(recv_slot));
+            self.emit(InstructionV2::LoadLocal(ok_slot));
+            if let (Some(b), Some(e)) = (body_blk, exit_blk) {
+                self.end_block(TerminatorV2::Branch {
+                    if_true: b,
+                    if_false: e,
+                });
+            }
+
+            self.loops.push(LoopCtx {
+                continue_block: head,
+                breaks: Vec::new(),
+                has_break: false,
+            });
+            self.current_block = body_blk;
+            self.scopes.push(BTreeMap::new());
+            self.local_consts.push(BTreeMap::new());
+            if let Some(Some(ktok)) = key_var {
+                self.emit(InstructionV2::LoadLocal(recv_slot));
+                if is_short {
+                    self.store_new_local_from_stack(ktok, *elem_ty)?;
+                } else {
+                    let loc = self.lookup_local(ktok)?;
+                    self.store_existing_local_from_stack(&loc, &ktok.span)?;
+                }
+            }
+            self.parse_block_contents()?;
+            self.scopes.pop();
+            self.local_consts.pop();
+            self.jump_to(head);
+
+            let ctx = self.loops.pop().expect("loop ctx");
+            if !ctx.breaks.is_empty() {
+                let target = *exit_blk.get_or_insert_with(|| self.new_block());
+                for b in ctx.breaks {
+                    self.blocks[b].terminator = TerminatorV2::Jump { target };
+                }
+            }
+            self.current_block = exit_blk;
+            self.scopes.pop();
+            self.local_consts.pop();
+            return Ok(false);
+        }
+
+        let (keys_slot, vals_slot, len_slot, key_ty, val_ty, is_map, slice_elem_ty) = match under {
+            GoType::Map(kty, vty) => {
+                let ks_ty = GoType::Slice(kty.clone());
+                let vs_ty = GoType::Slice(vty.clone());
+                let ks_ir = self.env.intern_ir(&ks_ty);
+                let vs_ir = self.env.intern_ir(&vs_ty);
+                let map_ir = self.env.intern_ir(&GoType::Map(kty.clone(), vty.clone()));
+                let kslot = self.new_local(&ks_ty, rspan.clone())?;
+                let vslot = self.new_local(&vs_ty, rspan.clone())?;
+                let lslot = self.new_local(&GoType::Int, rspan.clone())?;
+                self.emit_expr(&coll, &coll_ty)?;
+                self.emit_unwrap_to_underlying(&coll_ty);
+                self.emit(InstructionV2::MapEntriesAt {
+                    map_ty: map_ir,
+                    keys_slice_ty: ks_ir,
+                    vals_slice_ty: vs_ir,
+                    source: self.span(&rspan),
+                });
+                self.emit(InstructionV2::StoreLocal(vslot));
+                self.emit(InstructionV2::StoreLocal(kslot));
+                self.emit(InstructionV2::LoadLocal(kslot));
+                self.emit(InstructionV2::SliceLen(ks_ir));
+                self.emit(InstructionV2::StoreLocal(lslot));
+                (Some(kslot), Some(vslot), lslot, *kty, *vty, true, None)
+            }
+            GoType::Slice(ety) => {
+                let s_ty = GoType::Slice(ety.clone());
+                let s_ir = self.env.intern_ir(&s_ty);
+                let sslot = self.new_local(&s_ty, rspan.clone())?;
+                let lslot = self.new_local(&GoType::Int, rspan.clone())?;
+                self.emit_expr(&coll, &coll_ty)?;
+                self.emit_unwrap_to_underlying(&coll_ty);
+                self.emit(InstructionV2::StoreLocal(sslot));
+                self.emit(InstructionV2::LoadLocal(sslot));
+                self.emit(InstructionV2::SliceLen(s_ir));
+                self.emit(InstructionV2::StoreLocal(lslot));
+                (
+                    None,
+                    Some(sslot),
+                    lslot,
+                    GoType::Int,
+                    *ety.clone(),
+                    false,
+                    Some(*ety),
+                )
+            }
+            _ => {
+                return Err(go1_error(
+                    self.cursor.file,
+                    rspan,
+                    "E-TYPE-RANGE",
+                    "type_check",
+                    format!("cannot range over type {}", self.env.display_name(&coll_ty)),
+                ));
+            }
+        };
+
+        let idx_slot = self.new_local(&GoType::Int, rspan.clone())?;
+        self.emit(InstructionV2::ConstInt {
+            ty: i64_id,
+            bits: 0,
+        });
+        self.emit(InstructionV2::StoreLocal(idx_slot));
+
+        let head = self.current_block.map(|_| self.new_block());
+        let body_blk = self.current_block.map(|_| self.new_block());
+        let post_blk = self.current_block.map(|_| self.new_block());
+        let mut exit_blk = self.current_block.map(|_| self.new_block());
+        self.jump_to(head);
+
+        self.current_block = head;
+        self.emit(InstructionV2::LoadLocal(idx_slot));
+        self.emit(InstructionV2::LoadLocal(len_slot));
+        self.emit(InstructionV2::CompareAt {
+            ty: i64_id,
+            op: CompareOpV2::Lt,
+            source: self.span(&rspan),
+        });
+        if let (Some(b), Some(e)) = (body_blk, exit_blk) {
+            self.end_block(TerminatorV2::Branch {
+                if_true: b,
+                if_false: e,
+            });
+        }
+
+        self.current_block = post_blk;
+        self.emit(InstructionV2::LoadLocal(idx_slot));
+        self.emit(InstructionV2::ConstInt {
+            ty: i64_id,
+            bits: 1,
+        });
+        self.emit(InstructionV2::IntOpAt {
+            ty: i64_id,
+            op: IntOp::Add,
+            overflow: OverflowMode::Wrapping,
+            source: self.span(&rspan),
+        });
+        self.emit(InstructionV2::StoreLocal(idx_slot));
+        self.jump_to(head);
+
+        self.loops.push(LoopCtx {
+            continue_block: post_blk,
+            breaks: Vec::new(),
+            has_break: false,
+        });
+        self.current_block = body_blk;
+        self.scopes.push(BTreeMap::new());
+        self.local_consts.push(BTreeMap::new());
+
+        if let Some(Some(ktok)) = key_var {
+            if is_map {
+                let ks_ir = self.env.intern_ir(&GoType::Slice(Box::new(key_ty.clone())));
+                self.emit(InstructionV2::LoadLocal(keys_slot.unwrap()));
+                self.emit(InstructionV2::LoadLocal(idx_slot));
+                self.emit(InstructionV2::SliceGetAt {
+                    slice_ty: ks_ir,
+                    source: self.span(&ktok.span),
+                });
+            } else {
+                self.emit(InstructionV2::LoadLocal(idx_slot));
+            }
+            if is_short {
+                self.store_new_local_from_stack(ktok, key_ty.clone())?;
+            } else {
+                let loc = self.lookup_local(ktok)?;
+                self.store_existing_local_from_stack(&loc, &ktok.span)?;
+            }
+        }
+        if let Some(Some(vtok)) = val_var {
+            let vs_ty = GoType::Slice(Box::new(slice_elem_ty.unwrap_or_else(|| val_ty.clone())));
+            let vs_ir = self.env.intern_ir(&vs_ty);
+            self.emit(InstructionV2::LoadLocal(vals_slot.unwrap()));
+            self.emit(InstructionV2::LoadLocal(idx_slot));
+            self.emit(InstructionV2::SliceGetAt {
+                slice_ty: vs_ir,
+                source: self.span(&vtok.span),
+            });
+            if is_short {
+                self.store_new_local_from_stack(vtok, val_ty)?;
+            } else {
+                let loc = self.lookup_local(vtok)?;
+                self.store_existing_local_from_stack(&loc, &vtok.span)?;
+            }
+        }
+
+        self.parse_block_contents()?;
+        self.scopes.pop();
+        self.local_consts.pop();
+        self.jump_to(post_blk);
+
+        let ctx = self.loops.pop().expect("loop ctx");
+        if !ctx.breaks.is_empty() {
+            let target = *exit_blk.get_or_insert_with(|| self.new_block());
+            for b in ctx.breaks {
+                self.blocks[b].terminator = TerminatorV2::Jump { target };
+            }
+        }
+        self.current_block = exit_blk;
+        self.scopes.pop();
+        self.local_consts.pop();
+        Ok(false)
+    }
+
+    fn parse_for_init(&mut self) -> Go1Result<(bool, Option<&'a Token<'a>>)> {
+        if self.cursor.consume(";") {
+            return Ok((true, None));
+        }
+        let slice = self.cursor.tokens.as_slice();
+        if matches!(slice, [name, op, ..] if is_identifier(name.text) && matches!(op.text, "=" | ":=" | "+=" | "-=" | "*=" | "/="))
+        {
+            let init_tok = if slice[1].text == ":=" {
+                Some(&slice[0])
+            } else {
+                None
+            };
+            self.parse_named_statement()?;
+            self.cursor.expect(";")?;
+            return Ok((true, init_tok));
+        }
+        Ok((false, None))
+    }
+
+    fn parse_loop_control(&mut self) -> Go1Result<()> {
+        let tok = self.cursor.tokens.next().expect("loop control");
+        let Some(ctx) = self.loops.last_mut() else {
+            return Err(go1_error(
+                self.cursor.file,
+                tok.span.clone(),
+                "E-GO1-LOOP-CONTROL",
+                "bind",
+                format!("{} requires an enclosing loop", tok.text),
+            ));
+        };
+        if tok.text == "break" {
+            ctx.has_break = true;
+            ctx.breaks.extend(self.current_block.take());
+        } else {
+            let target = ctx.continue_block;
+            self.jump_to(target);
+        }
+        Ok(())
+    }
+
+    // ---- Expressions ----
+
+    fn parse_expr(&mut self, min_prec: u8) -> Go1Result<Expr> {
+        let mut left = self.parse_operand()?;
+        while let Some((op, prec)) = self.cursor.peek().and_then(|t| binary_op(t.text)) {
+            if prec < min_prec {
+                break;
+            }
+            let op_tok = self.cursor.tokens.next().expect("op");
+            let right = self.parse_expr(prec + 1)?;
+            left = self.check_binary(op, op_tok.span.clone(), left, right)?;
+        }
+        Ok(left)
+    }
+
+    fn parse_operand(&mut self) -> Go1Result<Expr> {
+        let base = self.parse_primary()?;
+        self.parse_postfix(base)
+    }
+
+    fn parse_postfix(&mut self, mut expr: Expr) -> Go1Result<Expr> {
+        loop {
+            let before = self.cursor.tokens.len();
+            expr = self.parse_postfix_step(expr)?;
+            if self.cursor.tokens.len() == before {
+                break;
+            }
+        }
+        Ok(expr)
+    }
+
+    fn parse_postfix_step(&mut self, expr: Expr) -> Go1Result<Expr> {
+        if self.cursor.consume(".") {
+            // Type assertion: `x.(T)`
+            if self.cursor.consume("(") {
+                let target_ty = self.cursor.expect_type(self.env)?;
+                let end = self
+                    .cursor
+                    .peek()
+                    .map_or(self.cursor.source_len, |t| t.span.end);
+                self.cursor.expect(")")?;
+                let base_ty = expr.concrete_ty();
+                if !matches!(self.env.underlying(&base_ty), GoType::Interface(_)) {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        expr.span.start..end,
+                        "E-TYPE-TYPE-ASSERT",
+                        "type_check",
+                        format!(
+                            "invalid type assertion on non-interface type {}",
+                            self.env.display_name(&base_ty)
+                        ),
+                    ));
+                }
+                return Ok(Expr {
+                    span: expr.span.start..end,
+                    ty: Some(target_ty.clone()),
+                    multi: Vec::new(),
+                    kind: ExprKind::TypeAssert {
+                        base: Box::new(expr),
+                        src_iface_ty: base_ty,
+                        target_ty,
+                        checked: false,
+                    },
+                });
+            }
+
+            let field_tok = self.cursor.expect_identifier()?;
+            let base_ty = expr.concrete_ty();
+            let under = self.env.underlying(&base_ty).clone();
+
+            // Check interface method call first
+            if let GoType::Interface(iid) = under {
+                if self.cursor.consume("(") {
+                    let methods = self.env.interfaces[iid].methods.clone();
+                    let Some(midx) = methods.iter().position(|m| m.name == field_tok.text) else {
+                        return Err(go1_error(
+                            self.cursor.file,
+                            field_tok.span.clone(),
+                            "E-TYPE-UNKNOWN-METHOD",
+                            "type_check",
+                            format!(
+                                "interface {} has no method {:?}",
+                                self.env.display_name(&base_ty),
+                                field_tok.text
+                            ),
+                        ));
+                    };
+                    let sig = &methods[midx];
+                    let (args, end) = self.parse_call_arg_list(&sig.params, &field_tok.span)?;
+                    let (ty, multi) = match sig.results.as_slice() {
+                        [] => (Some(GoType::Unit), Vec::new()),
+                        [single] => (Some(single.clone()), Vec::new()),
+                        many => (None, many.to_vec()),
+                    };
+                    return Ok(Expr {
+                        span: expr.span.start..end,
+                        ty,
+                        multi,
+                        kind: ExprKind::CallInterface {
+                            receiver: Box::new(expr),
+                            iface_ty: base_ty,
+                            method_idx: midx,
+                            param_tys: sig.params.clone(),
+                            args,
+                        },
+                    });
+                }
+                return Err(go1_error(
+                    self.cursor.file,
+                    field_tok.span.clone(),
+                    "E-TYPE-UNKNOWN-FIELD",
+                    "type_check",
+                    format!(
+                        "cannot select field {:?} on interface {}",
+                        field_tok.text,
+                        self.env.display_name(&base_ty)
+                    ),
+                ));
+            }
+
+            // Check concrete method call `x.Method(...)`
+            if self.cursor.peek().is_some_and(|t| t.text == "(") {
+                if let Some((embed_path, info)) = self.env.resolve_method(&base_ty, field_tok.text)
+                {
+                    self.cursor.expect("(")?;
+                    let (args, end) = self.parse_call_arg_list(&info.params, &field_tok.span)?;
+                    let base_is_ptr = matches!(base_ty, GoType::Pointer(_));
+                    let auto_addr = info.is_ptr_recv && !base_is_ptr;
+                    let auto_deref = !info.is_ptr_recv && base_is_ptr;
+                    let (ty, multi) = match info.results.as_slice() {
+                        [] => (Some(GoType::Unit), Vec::new()),
+                        [single] => (Some(single.clone()), Vec::new()),
+                        many => (None, many.to_vec()),
+                    };
+                    return Ok(Expr {
+                        span: expr.span.start..end,
+                        ty,
+                        multi,
+                        kind: ExprKind::CallMethod {
+                            receiver: Box::new(expr),
+                            auto_addr,
+                            auto_deref,
+                            embed_path,
+                            function: info.fn_index,
+                            param_tys: info.params,
+                            args,
+                        },
+                    });
+                }
+            }
+
+            match under {
+                GoType::Struct(sid) => {
+                    let (path, leaf_ty) = self.env.resolve_selector(
+                        sid,
+                        field_tok.text,
+                        self.cursor.file,
+                        field_tok.span.clone(),
+                    )?;
+                    let span = expr.span.start..field_tok.span.end;
+                    Ok(Expr {
+                        span,
+                        ty: Some(leaf_ty),
+                        multi: Vec::new(),
+                        kind: ExprKind::Field {
+                            base: Box::new(expr),
+                            path,
+                        },
+                    })
+                }
+                GoType::Pointer(target) => {
+                    let GoType::Struct(sid) = *self.env.underlying(&target) else {
+                        return Err(go1_error(
+                            self.cursor.file,
+                            field_tok.span.clone(),
+                            "E-TYPE-UNKNOWN-FIELD",
+                            "type_check",
+                            format!(
+                                "cannot select field {:?} on pointer to non-struct",
+                                field_tok.text
+                            ),
+                        ));
+                    };
+                    let (path, leaf_ty) = self.env.resolve_selector(
+                        sid,
+                        field_tok.text,
+                        self.cursor.file,
+                        field_tok.span.clone(),
+                    )?;
+                    let span = expr.span.start..field_tok.span.end;
+                    Ok(Expr {
+                        span,
+                        ty: Some(leaf_ty),
+                        multi: Vec::new(),
+                        kind: ExprKind::PtrField {
+                            base_ptr: Box::new(expr),
+                            path,
+                        },
+                    })
+                }
+                _ => Err(go1_error(
+                    self.cursor.file,
+                    field_tok.span.clone(),
+                    "E-TYPE-UNKNOWN-FIELD",
+                    "type_check",
+                    format!(
+                        "cannot select field {:?} on non-struct type {}",
+                        field_tok.text,
+                        self.env.display_name(&base_ty)
+                    ),
+                )),
+            }
+        } else if self.cursor.consume("(") {
+            self.parse_indirect_call(expr)
+        } else if self.cursor.consume("[") {
+            let base_ty = expr.concrete_ty();
+            let under = self.env.underlying(&base_ty).clone();
+            let low = if self.cursor.peek().is_some_and(|t| t.text == ":") {
+                None
+            } else {
+                Some(self.parse_expr(1)?)
+            };
+            if self.cursor.consume(":") {
+                let high = if self
+                    .cursor
+                    .peek()
+                    .is_some_and(|t| matches!(t.text, "]" | ":"))
+                {
+                    None
+                } else {
+                    Some(self.parse_expr(1)?)
+                };
+                let max = if self.cursor.consume(":") {
+                    Some(self.parse_expr(1)?)
+                } else {
+                    None
+                };
+                let end = self
+                    .cursor
+                    .peek()
+                    .map_or(self.cursor.source_len, |t| t.span.end);
+                self.cursor.expect("]")?;
+                let span = expr.span.start..end;
+                return match under {
+                    GoType::Slice(_) => Ok(Expr {
+                        span,
+                        ty: Some(base_ty),
+                        multi: Vec::new(),
+                        kind: ExprKind::SliceSub {
+                            base: Box::new(expr),
+                            low: low.map(Box::new),
+                            high: high.map(Box::new),
+                            max: max.map(Box::new),
+                            slice_ty: under,
+                        },
+                    }),
+                    GoType::String => {
+                        if max.is_some() {
+                            return Err(go1_error(
+                                self.cursor.file,
+                                span,
+                                "E-TYPE-INDEX",
+                                "type_check",
+                                "3-index slice is not allowed on string",
+                            ));
+                        }
+                        Ok(Expr {
+                            span,
+                            ty: Some(GoType::String),
+                            multi: Vec::new(),
+                            kind: ExprKind::StringSub {
+                                base: Box::new(expr),
+                                low: low.map(Box::new),
+                                high: high.map(Box::new),
+                            },
+                        })
+                    }
+                    _ => Err(go1_error(
+                        self.cursor.file,
+                        span,
+                        "E-TYPE-INDEX",
+                        "type_check",
+                        format!("cannot slice type {}", self.env.display_name(&base_ty)),
+                    )),
+                };
+            }
+
+            let idx_expr = low.ok_or_else(|| self.cursor.error("expected index expression"))?;
+            let end = self
+                .cursor
+                .peek()
+                .map_or(self.cursor.source_len, |t| t.span.end);
+            self.cursor.expect("]")?;
+            let span = expr.span.start..end;
+            match under.clone() {
+                GoType::Array(elem_ty, len) => {
+                    if let ExprKind::Const(ref cval) = idx_expr.kind {
+                        let Some(bi) = cval.as_exact_bigint() else {
+                            return Err(go1_error(
+                                self.cursor.file,
+                                idx_expr.span.clone(),
+                                "E-TYPE-INDEX",
+                                "type_check",
+                                "array index must be integer",
+                            ));
+                        };
+                        if bi.is_negative() || bi.to_u64().is_none_or(|u| u >= len) {
+                            return Err(go1_error(
+                                self.cursor.file,
+                                idx_expr.span.clone(),
+                                "E-TYPE-ARRAY-BOUNDS",
+                                "type_check",
+                                format!("constant array index out of bounds for length {len}"),
+                            ));
+                        }
+                    } else if !self.env.underlying(&idx_expr.concrete_ty()).is_integer() {
+                        return Err(go1_error(
+                            self.cursor.file,
+                            idx_expr.span.clone(),
+                            "E-TYPE-INDEX",
+                            "type_check",
+                            "array index must be integer",
+                        ));
+                    }
+                    Ok(Expr {
+                        span,
+                        ty: Some(*elem_ty),
+                        multi: Vec::new(),
+                        kind: ExprKind::Index {
+                            base: Box::new(expr),
+                            index: Box::new(idx_expr),
+                            array_ty: under,
+                        },
+                    })
+                }
+                GoType::Slice(elem_ty) => {
+                    if !self.env.underlying(&idx_expr.concrete_ty()).is_integer() {
+                        return Err(go1_error(
+                            self.cursor.file,
+                            idx_expr.span.clone(),
+                            "E-TYPE-INDEX",
+                            "type_check",
+                            "slice index must be integer",
+                        ));
+                    }
+                    Ok(Expr {
+                        span,
+                        ty: Some(*elem_ty),
+                        multi: Vec::new(),
+                        kind: ExprKind::SliceIndex {
+                            base: Box::new(expr),
+                            index: Box::new(idx_expr),
+                            slice_ty: under,
+                        },
+                    })
+                }
+                GoType::String => {
+                    if !self.env.underlying(&idx_expr.concrete_ty()).is_integer() {
+                        return Err(go1_error(
+                            self.cursor.file,
+                            idx_expr.span.clone(),
+                            "E-TYPE-INDEX",
+                            "type_check",
+                            "string index must be integer",
+                        ));
+                    }
+                    Ok(Expr {
+                        span,
+                        ty: Some(GoType::Uint8),
+                        multi: Vec::new(),
+                        kind: ExprKind::StringIndex {
+                            base: Box::new(expr),
+                            index: Box::new(idx_expr),
+                        },
+                    })
+                }
+                GoType::Map(kty, vty) => {
+                    self.check_assignable(&idx_expr, &kty, None, "E-TYPE-INDEX")?;
+                    Ok(Expr {
+                        span,
+                        ty: Some(*vty),
+                        multi: Vec::new(),
+                        kind: ExprKind::MapIndex {
+                            base: Box::new(expr),
+                            key: Box::new(idx_expr),
+                            map_ty: under,
+                        },
+                    })
+                }
+                _ => Err(go1_error(
+                    self.cursor.file,
+                    expr.span.clone(),
+                    "E-TYPE-INDEX",
+                    "type_check",
+                    format!("cannot index type {}", self.env.display_name(&base_ty)),
+                )),
+            }
+        } else {
+            Ok(expr)
+        }
+    }
+
+    fn parse_call_arg_list(
+        &mut self,
+        param_tys: &[GoType],
+        callee_span: &Range<usize>,
+    ) -> Go1Result<(Vec<Expr>, usize)> {
+        let mut args = Vec::new();
+        let closing = loop {
+            if let Some(t) = self.cursor.peek().filter(|t| t.text == ")") {
+                self.cursor.tokens.next();
+                break t;
+            }
+            args.push(self.parse_expr(1)?);
+            if self.cursor.peek().is_none_or(|t| t.text != ")") {
+                self.cursor.expect(",")?;
+            }
+        };
+        if args.len() != param_tys.len() {
+            return Err(go1_error(
+                self.cursor.file,
+                callee_span.start..closing.span.end,
+                "E-GO1-CALL-ARITY",
+                "type_check",
+                format!(
+                    "expected {} arguments, found {}",
+                    param_tys.len(),
+                    args.len()
+                ),
+            ));
+        }
+        for (arg, pty) in args.iter().zip(param_tys) {
+            self.check_assignable(arg, pty, None, "E-TYPE-ARGUMENT")?;
+        }
+        Ok((args, closing.span.end))
+    }
+
+    fn parse_indirect_call(&mut self, callee: Expr) -> Go1Result<Expr> {
+        let fty = callee.concrete_ty();
+        let GoType::Func { params, results } = self.env.underlying(&fty).clone() else {
+            return Err(go1_error(
+                self.cursor.file,
+                callee.span,
+                "E-TYPE-CALL",
+                "type_check",
+                format!(
+                    "cannot call non-function type {}",
+                    self.env.display_name(&fty)
+                ),
+            ));
+        };
+        let (args, end) = self.parse_call_arg_list(&params, &callee.span)?;
+        let (ty, multi) = match results.as_slice() {
+            [] => (Some(GoType::Unit), Vec::new()),
+            [single] => (Some(single.clone()), Vec::new()),
+            many => (None, many.to_vec()),
+        };
+        Ok(Expr {
+            span: callee.span.start..end,
+            ty,
+            multi,
+            kind: ExprKind::CallIndirect {
+                callee: Box::new(callee),
+                func_ty: fty,
+                args,
+            },
+        })
+    }
+
+    fn parse_primary(&mut self) -> Go1Result<Expr> {
+        let tok = self
+            .cursor
+            .tokens
+            .next()
+            .ok_or_else(|| self.cursor.error("expected expression"))?;
+        let span = tok.span.clone();
+        match tok.text {
+            "+" | "-" | "!" | "^" => self.parse_unary(tok),
+            "<-" => {
+                let ch_expr = self.parse_operand()?;
+                let end = ch_expr.span.end;
+                let cty = ch_expr.concrete_ty();
+                let GoType::Chan(elem, dir) = self.env.underlying(&cty).clone() else {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        span,
+                        "E-TYPE-OPERATOR",
+                        "type_check",
+                        format!(
+                            "cannot receive from non-channel type {}",
+                            self.env.display_name(&cty)
+                        ),
+                    ));
+                };
+                if dir == ChanDir::SendOnly {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        span.start..end,
+                        "E-TYPE-CHAN-DIR",
+                        "type_check",
+                        "cannot receive from send-only channel",
+                    ));
+                }
+                Ok(Expr {
+                    span: span.start..end,
+                    ty: Some(*elem),
+                    multi: Vec::new(),
+                    kind: ExprKind::ChanRecv {
+                        chan: Box::new(ch_expr),
+                        chan_ty: cty,
+                        checked: false,
+                    },
+                })
+            }
+            "&" => {
+                let inner = self.parse_operand()?;
+                let end = inner.span.end;
+                let inner_ty = inner.concrete_ty();
+                let ptr_ty = GoType::Pointer(Box::new(inner_ty));
+                self.env.intern_ir(&ptr_ty);
+                Ok(Expr {
+                    span: span.start..end,
+                    ty: Some(ptr_ty),
+                    multi: Vec::new(),
+                    kind: ExprKind::AddrOf(Box::new(inner)),
+                })
+            }
+            "*" => {
+                let inner = self.parse_operand()?;
+                let end = inner.span.end;
+                let inner_ty = inner.concrete_ty();
+                let GoType::Pointer(target) = self.env.underlying(&inner_ty).clone() else {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        span,
+                        "E-TYPE-OPERATOR",
+                        "type_check",
+                        format!(
+                            "cannot dereference non-pointer type {}",
+                            self.env.display_name(&inner_ty)
+                        ),
+                    ));
+                };
+                Ok(Expr {
+                    span: span.start..end,
+                    ty: Some(*target),
+                    multi: Vec::new(),
+                    kind: ExprKind::Deref(Box::new(inner)),
+                })
+            }
+            "(" => {
+                let mut inner = self.parse_expr(1)?;
+                let end = self
+                    .cursor
+                    .peek()
+                    .map_or(self.cursor.source_len, |t| t.span.end);
+                self.cursor.expect(")")?;
+                inner.span = span.start..end;
+                Ok(inner)
+            }
+            "[" => self.parse_bracket_expr(span),
+            "true" => Ok(Expr {
+                span,
+                ty: None,
+                multi: Vec::new(),
+                kind: ExprKind::Const(ConstValue::Bool(true)),
+            }),
+            "false" => Ok(Expr {
+                span,
+                ty: None,
+                multi: Vec::new(),
+                kind: ExprKind::Const(ConstValue::Bool(false)),
+            }),
+            "nil" => Ok(Expr {
+                span,
+                ty: None,
+                multi: Vec::new(),
+                kind: ExprKind::Const(ConstValue::Nil),
+            }),
+            "iota" => {
+                let val = self.iota.ok_or_else(|| {
+                    go1_error(
+                        self.cursor.file,
+                        span.clone(),
+                        "E-GO1-BIND",
+                        "bind",
+                        "cannot use iota outside a const declaration",
+                    )
+                })?;
+                Ok(Expr {
+                    span,
+                    ty: None,
+                    multi: Vec::new(),
+                    kind: ExprKind::Const(ConstValue::Int(BigInt::from_i64(val))),
+                })
+            }
+            text if text.starts_with('"') || text.starts_with('`') => {
+                let bytes = decode_go_string(text).ok_or_else(|| {
+                    go1_error(
+                        self.cursor.file,
+                        span.clone(),
+                        "E-GO1-SYNTAX",
+                        "parse",
+                        format!("invalid string literal {text}"),
+                    )
+                })?;
+                Ok(Expr {
+                    span,
+                    ty: None,
+                    multi: Vec::new(),
+                    kind: ExprKind::Const(ConstValue::Str(bytes)),
+                })
+            }
+            text if text.starts_with('\'') => {
+                let ch = decode_go_rune(text).ok_or_else(|| {
+                    go1_error(
+                        self.cursor.file,
+                        span.clone(),
+                        "E-GO1-SYNTAX",
+                        "parse",
+                        format!("invalid rune literal {text}"),
+                    )
+                })?;
+                Ok(Expr {
+                    span,
+                    ty: None,
+                    multi: Vec::new(),
+                    kind: ExprKind::Const(ConstValue::Rune(BigInt::from_i64(i64::from(ch as u32)))),
+                })
+            }
+            text if text.as_bytes()[0].is_ascii_digit() || text.starts_with('.') => {
+                let val = parse_go_number_literal(text, self.cursor.file, span.clone())?;
+                Ok(Expr {
+                    span,
+                    ty: None,
+                    multi: Vec::new(),
+                    kind: ExprKind::Const(val),
+                })
+            }
+            "new" if self.cursor.consume("(") => {
+                let ty = self.cursor.expect_type(self.env)?;
+                let end = self
+                    .cursor
+                    .peek()
+                    .map_or(self.cursor.source_len, |t| t.span.end);
+                self.cursor.expect(")")?;
+                let ptr_ty = GoType::Pointer(Box::new(ty.clone()));
+                self.env.intern_ir(&ptr_ty);
+                Ok(Expr {
+                    span: span.start..end,
+                    ty: Some(ptr_ty),
+                    multi: Vec::new(),
+                    kind: ExprKind::BuiltinNew(ty),
+                })
+            }
+            "map" => self.parse_map_literal(span),
+            "func" => self.parse_closure_literal(span),
+            "make" if self.cursor.consume("(") => {
+                let ty = self.cursor.expect_type(self.env)?;
+                match ty.clone() {
+                    GoType::Slice(_) => {
+                        self.cursor.expect(",")?;
+                        let len = self.parse_expr(1)?;
+                        let cap = if self.cursor.consume(",") {
+                            Some(Box::new(self.parse_expr(1)?))
+                        } else {
+                            None
+                        };
+                        let end = self
+                            .cursor
+                            .peek()
+                            .map_or(self.cursor.source_len, |t| t.span.end);
+                        self.cursor.expect(")")?;
+                        Ok(Expr {
+                            span: span.start..end,
+                            ty: Some(ty.clone()),
+                            multi: Vec::new(),
+                            kind: ExprKind::BuiltinMakeSlice {
+                                slice_ty: ty,
+                                len: Box::new(len),
+                                cap,
+                            },
+                        })
+                    }
+                    GoType::Map(_, _) => {
+                        if self.cursor.consume(",") {
+                            // Optional size hint ignored deterministically
+                            let _ = self.parse_expr(1)?;
+                        }
+                        let end = self
+                            .cursor
+                            .peek()
+                            .map_or(self.cursor.source_len, |t| t.span.end);
+                        self.cursor.expect(")")?;
+                        Ok(Expr {
+                            span: span.start..end,
+                            ty: Some(ty.clone()),
+                            multi: Vec::new(),
+                            kind: ExprKind::MapMake { map_ty: ty },
+                        })
+                    }
+                    GoType::Chan(_, dir) => {
+                        if dir != ChanDir::Both {
+                            return Err(go1_error(
+                                self.cursor.file,
+                                span,
+                                "E-TYPE-CHAN-DIR",
+                                "type_check",
+                                "make() requires a bidirectional channel type",
+                            ));
+                        }
+                        let cap = if self.cursor.consume(",") {
+                            Some(Box::new(self.parse_expr(1)?))
+                        } else {
+                            None
+                        };
+                        let end = self
+                            .cursor
+                            .peek()
+                            .map_or(self.cursor.source_len, |t| t.span.end);
+                        self.cursor.expect(")")?;
+                        Ok(Expr {
+                            span: span.start..end,
+                            ty: Some(ty.clone()),
+                            multi: Vec::new(),
+                            kind: ExprKind::ChanMake { chan_ty: ty, cap },
+                        })
+                    }
+                    _ => Err(go1_error(
+                        self.cursor.file,
+                        span,
+                        "E-TYPE-ARGUMENT",
+                        "type_check",
+                        "make() requires a slice, map, or chan type",
+                    )),
+                }
+            }
+            "append" if self.cursor.consume("(") => {
+                let slice = self.parse_expr(1)?;
+                let st = slice.concrete_ty();
+                let GoType::Slice(elem_ty) = self.env.underlying(&st).clone() else {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        slice.span,
+                        "E-TYPE-ARGUMENT",
+                        "type_check",
+                        "append() first argument must be a slice",
+                    ));
+                };
+                let mut elems = Vec::new();
+                while self.cursor.consume(",") {
+                    let e = self.parse_expr(1)?;
+                    self.check_assignable(&e, &elem_ty, None, "E-TYPE-ARGUMENT")?;
+                    elems.push(e);
+                }
+                let end = self
+                    .cursor
+                    .peek()
+                    .map_or(self.cursor.source_len, |t| t.span.end);
+                self.cursor.expect(")")?;
+                Ok(Expr {
+                    span: span.start..end,
+                    ty: Some(st.clone()),
+                    multi: Vec::new(),
+                    kind: ExprKind::BuiltinAppend {
+                        slice: Box::new(slice),
+                        elems,
+                        slice_ty: st,
+                    },
+                })
+            }
+            "copy" if self.cursor.consume("(") => {
+                let dst = self.parse_expr(1)?;
+                self.cursor.expect(",")?;
+                let src = self.parse_expr(1)?;
+                let end = self
+                    .cursor
+                    .peek()
+                    .map_or(self.cursor.source_len, |t| t.span.end);
+                self.cursor.expect(")")?;
+                let dty = dst.concrete_ty();
+                let sty = src.concrete_ty();
+                if dty != sty || !matches!(self.env.underlying(&dty), GoType::Slice(_)) {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        span,
+                        "E-TYPE-ARGUMENT",
+                        "type_check",
+                        "copy() requires matching slice types",
+                    ));
+                }
+                Ok(Expr {
+                    span: span.start..end,
+                    ty: Some(GoType::Int),
+                    multi: Vec::new(),
+                    kind: ExprKind::BuiltinCopy {
+                        dst: Box::new(dst),
+                        src: Box::new(src),
+                        slice_ty: dty,
+                    },
+                })
+            }
+            "complex" if self.cursor.consume("(") => {
+                let r = self.parse_expr(1)?;
+                self.cursor.expect(",")?;
+                let i = self.parse_expr(1)?;
+                let end = self
+                    .cursor
+                    .peek()
+                    .map_or(self.cursor.source_len, |t| t.span.end);
+                self.cursor.expect(")")?;
+                self.check_builtin_complex(r, i, span.start..end)
+            }
+            "real" | "imag" if self.cursor.consume("(") => {
+                let is_real = tok.text == "real";
+                let arg = self.parse_expr(1)?;
+                let end = self
+                    .cursor
+                    .peek()
+                    .map_or(self.cursor.source_len, |t| t.span.end);
+                self.cursor.expect(")")?;
+                self.check_builtin_real_imag(is_real, arg, span.start..end)
+            }
+            "len" | "cap" if self.cursor.consume("(") => {
+                let is_len = tok.text == "len";
+                let arg = self.parse_expr(1)?;
+                let end = self
+                    .cursor
+                    .peek()
+                    .map_or(self.cursor.source_len, |t| t.span.end);
+                self.cursor.expect(")")?;
+                let arg_ty = arg.concrete_ty();
+                match self.env.underlying(&arg_ty).clone() {
+                    GoType::Array(_, len) => Ok(Expr {
+                        span: span.start..end,
+                        ty: None,
+                        multi: Vec::new(),
+                        kind: ExprKind::Const(ConstValue::Int(BigInt::from_u64(len))),
+                    }),
+                    GoType::Slice(_) | GoType::Chan(_, _) => Ok(Expr {
+                        span: span.start..end,
+                        ty: Some(GoType::Int),
+                        multi: Vec::new(),
+                        kind: if is_len {
+                            ExprKind::BuiltinLen(Box::new(arg))
+                        } else {
+                            ExprKind::BuiltinCap(Box::new(arg))
+                        },
+                    }),
+                    GoType::String | GoType::Map(_, _) if is_len => Ok(Expr {
+                        span: span.start..end,
+                        ty: Some(GoType::Int),
+                        multi: Vec::new(),
+                        kind: ExprKind::BuiltinLen(Box::new(arg)),
+                    }),
+                    _ => Err(go1_error(
+                        self.cursor.file,
+                        arg.span,
+                        "E-TYPE-ARGUMENT",
+                        "type_check",
+                        format!(
+                            "{}() does not accept {}",
+                            tok.text,
+                            self.env.display_name(&arg_ty)
+                        ),
+                    )),
+                }
+            }
+            text if self.templates.types.contains_key(text) => {
+                let target = self.parse_generic_type_instantiation(text, span.clone())?;
+                if self.cursor.consume("{") {
+                    return self.parse_struct_literal(target, span);
+                }
+                self.cursor.expect("(")?;
+                let inner = self.parse_expr(1)?;
+                let end = self
+                    .cursor
+                    .peek()
+                    .map_or(self.cursor.source_len, |t| t.span.end);
+                self.cursor.expect(")")?;
+                self.check_conversion(target, inner, span.start..end)
+            }
+            text if self.env.lookup_type(text).is_some() => {
+                let target = self.env.lookup_type(text).unwrap();
+                if self.cursor.consume("{") {
+                    return self.parse_struct_literal(target, span);
+                }
+                self.cursor.expect("(")?;
+                let inner = self.parse_expr(1)?;
+                let end = self
+                    .cursor
+                    .peek()
+                    .map_or(self.cursor.source_len, |t| t.span.end);
+                self.cursor.expect(")")?;
+                self.check_conversion(target, inner, span.start..end)
+            }
+            name if is_identifier(name) => {
+                if self.templates.funcs.contains_key(name)
+                    && self
+                        .cursor
+                        .peek()
+                        .is_some_and(|t| matches!(t.text, "(" | "["))
+                {
+                    return self.parse_generic_call(tok);
+                }
+                if self.cursor.consume("(") {
+                    if let Some(local) = self.find_local(name) {
+                        let callee = Expr {
+                            span: span.clone(),
+                            ty: Some(local.ty.clone()),
+                            multi: Vec::new(),
+                            kind: if local.is_heap_cell {
+                                ExprKind::LoadCell {
+                                    slot: local.slot,
+                                    ty: local.ty,
+                                }
+                            } else {
+                                ExprKind::Load(local.slot)
+                            },
+                        };
+                        return self.parse_indirect_call(callee);
+                    }
+                    return self.parse_call(tok);
+                }
+                if let Some(local) = self.find_local(name) {
+                    if let Some(facts) = self.facts.as_deref_mut() {
+                        facts.local(self.cursor.file, &span, &local.declaration);
+                    }
+                    let kind = if local.is_heap_cell {
+                        ExprKind::LoadCell {
+                            slot: local.slot,
+                            ty: local.ty.clone(),
+                        }
+                    } else {
+                        ExprKind::Load(local.slot)
+                    };
+                    return Ok(Expr {
+                        span,
+                        ty: Some(local.ty),
+                        multi: Vec::new(),
+                        kind,
+                    });
+                }
+                if let Some(cdef) = self.find_const(name) {
+                    return Ok(Expr {
+                        span,
+                        ty: cdef.ty.clone(),
+                        multi: Vec::new(),
+                        kind: ExprKind::Const(cdef.value.clone()),
+                    });
+                }
+                if let Some(fdecl) = self.definitions.get(name) {
+                    if fdecl.receiver.is_none() {
+                        let func_ty = GoType::Func {
+                            params: fdecl.params.iter().map(|p| p.ty.clone()).collect(),
+                            results: fdecl.results.clone(),
+                        };
+                        self.env.intern_ir(&func_ty);
+                        return Ok(Expr {
+                            span,
+                            ty: Some(func_ty.clone()),
+                            multi: Vec::new(),
+                            kind: ExprKind::FuncValue {
+                                func_ty,
+                                function: self.indices[name],
+                            },
+                        });
+                    }
+                }
+                Err(go1_error(
+                    self.cursor.file,
+                    span,
+                    "E-GO1-BIND",
+                    "bind",
+                    format!("undeclared identifier {name:?}"),
+                ))
+            }
+            _ => Err(go1_error(
+                self.cursor.file,
+                span,
+                "E-GO1-SYNTAX",
+                "parse",
+                "expected expression",
+            )),
+        }
+    }
+
+    fn parse_map_literal(&mut self, open_span: Range<usize>) -> Go1Result<Expr> {
+        self.cursor.expect("[")?;
+        let key_ty = self.cursor.expect_type(self.env)?;
+        self.cursor.expect("]")?;
+        if !self.env.is_comparable(&key_ty) {
+            return Err(go1_error(
+                self.cursor.file,
+                open_span,
+                "E-TYPE-MAP-KEY",
+                "type_check",
+                format!(
+                    "invalid map key type {} (not comparable)",
+                    self.env.display_name(&key_ty)
+                ),
+            ));
+        }
+        let val_ty = self.cursor.expect_type(self.env)?;
+        let map_ty = GoType::Map(Box::new(key_ty.clone()), Box::new(val_ty.clone()));
+        self.env.intern_ir(&map_ty);
+        self.cursor.expect("{")?;
+        let mut entries = Vec::new();
+        while !self.cursor.consume("}") {
+            if self.cursor.consume(";") {
+                continue;
+            }
+            let k = self.parse_expr(1)?;
+            self.check_assignable(&k, &key_ty, None, "E-TYPE-ASSIGN")?;
+            self.cursor.expect(":")?;
+            let v = self.parse_expr(1)?;
+            self.check_assignable(&v, &val_ty, None, "E-TYPE-ASSIGN")?;
+            entries.push((k, v));
+            if self.cursor.consume("}") {
+                break;
+            }
+            self.cursor.expect(",")?;
+            let _ = self.cursor.consume(";");
+        }
+        Ok(Expr {
+            span: open_span,
+            ty: Some(map_ty.clone()),
+            multi: Vec::new(),
+            kind: ExprKind::MapLit { map_ty, entries },
+        })
+    }
+
+    fn parse_closure_literal(&mut self, start_span: Range<usize>) -> Go1Result<Expr> {
+        self.cursor.expect("(")?;
+        let mut param_tokens: Vec<(&'a Token<'a>, GoType)> = Vec::new();
+        while !self.cursor.consume(")") {
+            let mut names = vec![self.cursor.expect_identifier()?];
+            while self.cursor.consume(",") {
+                names.push(self.cursor.expect_identifier()?);
+            }
+            let ty = self.cursor.expect_type(self.env)?;
+            for n in names {
+                param_tokens.push((n, ty.clone()));
+            }
+            if self.cursor.consume(")") {
+                break;
+            }
+            self.cursor.expect(",")?;
+        }
+        let mut results = Vec::new();
+        if self.cursor.consume("(") {
+            while !self.cursor.consume(")") {
+                results.push(self.cursor.expect_type(self.env)?);
+                if self.cursor.consume(")") {
+                    break;
+                }
+                self.cursor.expect(",")?;
+            }
+        } else if let Some(ty) = self.cursor.consume_type(self.env)? {
+            results.push(ty);
+        }
+
+        // Capture body token slice `{ ... }`
+        let remaining = self.cursor.tokens.as_slice();
+        self.cursor.expect("{")?;
+        let mut depth = 1_usize;
+        while depth != 0 {
+            let tok = self
+                .cursor
+                .tokens
+                .next()
+                .ok_or_else(|| self.cursor.error("expected '}' in closure literal"))?;
+            match tok.text {
+                "{" => depth += 1,
+                "}" => depth -= 1,
+                _ => {}
+            }
+        }
+        let body_tokens = &remaining[..remaining.len() - self.cursor.tokens.len()];
+        let end = body_tokens.last().map_or(start_span.end, |t| t.span.end);
+
+        // Identify free outer variables referenced inside closure body
+        let param_names: BTreeSet<&str> = param_tokens.iter().map(|(t, _)| t.text).collect();
+        let mut referenced: BTreeSet<&str> = BTreeSet::new();
+        for tok in body_tokens {
+            if is_identifier(tok.text) && !param_names.contains(tok.text) {
+                referenced.insert(tok.text);
+            }
+        }
+        let mut captured: Vec<(String, Local)> = Vec::new();
+        for name in referenced {
+            if let Some(loc) = self.find_local(name) {
+                captured.push((name.to_owned(), loc));
+            }
+        }
+
+        // Build optional capture environment struct `*CaptureEnv`
+        let (env_struct, env_ptr_ty) = if captured.is_empty() {
+            (None, None)
+        } else {
+            let env_name = format!("__closure_env_{}", self.env.structs.len());
+            let mut fields = Vec::with_capacity(captured.len());
+            let mut ir_fields = Vec::with_capacity(captured.len());
+            let mut cap_slots = Vec::with_capacity(captured.len());
+            for (idx, (cname, loc)) in captured.iter().enumerate() {
+                let cptr_ty = GoType::Pointer(Box::new(loc.ty.clone()));
+                let cptr_ir = self.env.intern_ir(&cptr_ty);
+                let off = (idx as u64) * 8;
+                fields.push(GoStructField {
+                    name: cname.clone(),
+                    ty: cptr_ty.clone(),
+                    embedded: false,
+                    byte_offset: off,
+                });
+                ir_fields.push(StructFieldDef {
+                    name: cname.clone(),
+                    ty: cptr_ir,
+                    byte_offset: off,
+                    bitfield: None,
+                    embedded: false,
+                });
+                cap_slots.push((loc.slot, cptr_ty));
+            }
+            let size = (captured.len() as u64) * 8;
+            let def_digest = digest_bytes(format!("go1.cenv:{env_name}:{ir_fields:?}").as_bytes());
+            let ir_id = self.env.table.intern(TypeKind::Struct {
+                nominal_id: NominalId {
+                    profile: GO1_PROFILE.to_owned(),
+                    file: self.cursor.file.to_owned(),
+                    name: env_name.clone(),
+                    def_digest: def_digest.clone(),
+                },
+                fields: ir_fields,
+                size,
+                align: 8,
+                has_flex_array: false,
+            });
+            let sid = self.env.structs.len();
+            self.env.structs.push(GoStructDef {
+                name: env_name,
+                file: self.cursor.file.to_owned(),
+                span: start_span.clone(),
+                fields,
+                size,
+                align: 8,
+                ir_id,
+                def_digest,
+            });
+            let ptr_ty = GoType::Pointer(Box::new(GoType::Struct(sid)));
+            self.env.intern_ir(&ptr_ty);
+            (Some((sid, ptr_ty.clone(), cap_slots)), Some(ptr_ty))
+        };
+
+        let func_ty = GoType::Func {
+            params: param_tokens.iter().map(|(_, ty)| ty.clone()).collect(),
+            results: results.clone(),
+        };
+        self.env.intern_ir(&func_ty);
+
+        // Lower closure body with child FnLowerer
+        let (child_escaped, child_cap) = collect_escaped_names(body_tokens, self.env);
+        let param_offset = usize::from(env_ptr_ty.is_some());
+        let closure_name = format!(
+            "__closure${}${}",
+            self.function,
+            self.env.extra_functions.len()
+        );
+        let mut child = FnLowerer {
+            cursor: Cursor::new(body_tokens, self.cursor.file, end),
+            definitions: self.definitions,
+            indices: self.indices,
+            pkg_consts: self.pkg_consts,
+            templates: self.templates,
+            env: self.env,
+            results: &results,
+            function: self.function,
+            facts: None,
+            emit_ir: self.emit_ir,
+            escaped: child_escaped,
+            captured_in_closure: child_cap,
+            scopes: vec![BTreeMap::new()],
+            local_consts: vec![BTreeMap::new()],
+            loops: Vec::new(),
+            blocks: Vec::new(),
+            current_block: None,
+            next_slot: param_offset + param_tokens.len(),
+            next_select_site: 0,
+            iota: None,
+        };
+        if child.emit_ir {
+            child.current_block = Some(child.new_block());
+        }
+        // Unpack captured cell pointers from env_ptr (slot 0) into child locals
+        if let Some(ref ept) = env_ptr_ty {
+            let ept_ir = child.env.intern_ir(ept);
+            for (idx, (cname, outer_loc)) in captured.iter().enumerate() {
+                let cptr_ty = GoType::Pointer(Box::new(outer_loc.ty.clone()));
+                let cptr_ir = child.env.intern_ir(&cptr_ty);
+                let cell_slot = child.new_local(&cptr_ty, start_span.clone())?;
+                child.emit(InstructionV2::LoadLocal(0));
+                child.emit(InstructionV2::FieldPtr {
+                    ptr_ty: ept_ir,
+                    field_idx: idx,
+                    out_ptr_ty: cptr_ir,
+                });
+                let ptr_to_cptr = child.env.intern_ir(&GoType::Pointer(Box::new(cptr_ty)));
+                let _ = ptr_to_cptr;
+                // Wait: FieldPtr yields *(*T) i.e. pointer to the field storing *T!
+                let field_ptr_ty =
+                    GoType::Pointer(Box::new(GoType::Pointer(Box::new(outer_loc.ty.clone()))));
+                let field_ptr_ir = child.env.intern_ir(&field_ptr_ty);
+                // Replace last FieldPtr out_ptr_ty with field_ptr_ir
+                if let Some(blk_idx) = child.current_block {
+                    if let Some(InstructionV2::FieldPtr { out_ptr_ty, .. }) =
+                        child.blocks[blk_idx].instructions.last_mut()
+                    {
+                        *out_ptr_ty = field_ptr_ir;
+                    }
+                }
+                child.emit(InstructionV2::LoadPtrAt {
+                    ptr_ty: field_ptr_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: child.span(&start_span),
+                });
+                child.emit(InstructionV2::StoreLocal(cell_slot));
+                child.scopes[0].insert(
+                    cname.clone(),
+                    Local {
+                        slot: cell_slot,
+                        ty: outer_loc.ty.clone(),
+                        is_heap_cell: true,
+                        declaration: outer_loc.declaration.clone(),
+                    },
+                );
+            }
+        }
+        // Bind closure parameters
+        for (i, (ptok, pty)) in param_tokens.iter().enumerate() {
+            let pslot = param_offset + i;
+            let final_slot = if child.escaped.contains(ptok.text) {
+                let ptr_ty = GoType::Pointer(Box::new(pty.clone()));
+                let ptr_ir = child.env.intern_ir(&ptr_ty);
+                let cell_slot = child.new_local(&ptr_ty, ptok.span.clone())?;
+                let sp = child.span(&ptok.span);
+                child.emit(InstructionV2::HeapAllocAt {
+                    ptr_ty: ptr_ir,
+                    count_on_stack: false,
+                    source: sp.clone(),
+                });
+                child.emit(InstructionV2::StoreLocal(cell_slot));
+                child.emit(InstructionV2::LoadLocal(cell_slot));
+                child.emit(InstructionV2::LoadLocal(pslot));
+                child.emit(InstructionV2::StorePtrAt {
+                    ptr_ty: ptr_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: sp,
+                });
+                (cell_slot, true)
+            } else {
+                (pslot, false)
+            };
+            child.scopes[0].insert(
+                ptok.text.to_owned(),
+                Local {
+                    slot: final_slot.0,
+                    ty: pty.clone(),
+                    is_heap_cell: final_slot.1,
+                    declaration: ptok.span.clone(),
+                },
+            );
+        }
+        let terminates = child.parse_block_contents()?;
+        if !terminates && !results.is_empty() {
+            return Err(go1_error(
+                self.cursor.file,
+                start_span.start..end,
+                "E-GO1-RETURN",
+                "type_check",
+                "closure can end without returning a value",
+            ));
+        }
+        if results.is_empty() && child.current_block.is_some() {
+            child.end_block(TerminatorV2::Return { count: 0 });
+        }
+        let blocks = child.blocks;
+        let mut ir_params = Vec::with_capacity(param_offset + param_tokens.len());
+        if let Some(ref ept) = env_ptr_ty {
+            ir_params.push(self.env.intern_ir(ept));
+        }
+        for (_, pty) in &param_tokens {
+            ir_params.push(self.env.intern_ir(pty));
+        }
+        let ir_results: Vec<_> = results.iter().map(|r| self.env.intern_ir(r)).collect();
+        let fn_idx = if self.emit_ir {
+            self.env.alloc_extra_fn(FunctionIrV2 {
+                name: closure_name,
+                params: ir_params,
+                results: ir_results,
+                entry: 0,
+                blocks,
+            })
+        } else {
+            0
+        };
+
+        Ok(Expr {
+            span: start_span.start..end,
+            ty: Some(func_ty.clone()),
+            multi: Vec::new(),
+            kind: ExprKind::ClosureLit {
+                func_ty,
+                function: fn_idx,
+                env_struct,
+            },
+        })
+    }
+
+    fn consume_type_with_generics(&mut self) -> Go1Result<Option<GoType>> {
+        if let Some(tok) = self.cursor.peek() {
+            if self.templates.types.contains_key(tok.text) {
+                let name = tok.text;
+                let sp = tok.span.clone();
+                self.cursor.tokens.next();
+                return Ok(Some(self.parse_generic_type_instantiation(name, sp)?));
+            }
+        }
+        self.cursor.consume_type(self.env)
+    }
+
+    fn parse_generic_type_instantiation(
+        &mut self,
+        name: &str,
+        span: Range<usize>,
+    ) -> Go1Result<GoType> {
+        self.cursor.expect("[")?;
+        let mut type_args = Vec::new();
+        while !self.cursor.consume("]") {
+            type_args.push(self.cursor.expect_type(self.env)?);
+            if self.cursor.consume("]") {
+                break;
+            }
+            self.cursor.expect(",")?;
+        }
+        self.instantiate_generic_type(name, &type_args, span)
+    }
+
+    fn instantiate_generic_type(
+        &mut self,
+        name: &str,
+        type_args: &[GoType],
+        span: Range<usize>,
+    ) -> Go1Result<GoType> {
+        let tpl = &self.templates.types[name];
+        if type_args.len() != tpl.type_params.len() {
+            return Err(go1_error(
+                self.cursor.file,
+                span,
+                "E-TYPE-GENERIC-ARITY",
+                "type_check",
+                format!(
+                    "generic type {name} expects {} type arguments, found {}",
+                    tpl.type_params.len(),
+                    type_args.len()
+                ),
+            ));
+        }
+        for (arg, param) in type_args.iter().zip(&tpl.type_params) {
+            self.env.check_generic_constraint(
+                arg,
+                &param.constraint,
+                self.cursor.file,
+                span.clone(),
+            )?;
+        }
+        let mangled = format!(
+            "{name}${}",
+            type_args
+                .iter()
+                .map(|t| self.env.display_name(t))
+                .collect::<Vec<_>>()
+                .join("$")
+        );
+        if let Some(existing) = self.env.instantiated_types.get(&mangled).cloned() {
+            return Ok(existing);
+        }
+        // Temporarily bind type parameter names into `env.by_name`
+        let mut saved: Vec<(String, Option<GoType>)> = Vec::new();
+        for (param, arg) in tpl.type_params.iter().zip(type_args) {
+            let prev = self.env.by_name.insert(param.name.clone(), arg.clone());
+            saved.push((param.name.clone(), prev));
+        }
+        let concrete_ty = instantiate_generic_type_struct(&mangled, tpl, self.env)?;
+        for (pname, prev) in saved {
+            if let Some(p) = prev {
+                self.env.by_name.insert(pname, p);
+            } else {
+                self.env.by_name.remove(&pname);
+            }
+        }
+        self.env
+            .instantiated_types
+            .insert(mangled.clone(), concrete_ty.clone());
+
+        // Instantiate all generic methods attached to this generic type
+        if let Some(methods) = self.templates.methods.get(name) {
+            for mtpl in methods {
+                let mut msaved: Vec<(String, Option<GoType>)> = Vec::new();
+                for (pname, arg) in mtpl.recv_type_params.iter().zip(type_args) {
+                    let prev = self.env.by_name.insert(pname.clone(), arg.clone());
+                    msaved.push((pname.clone(), prev));
+                }
+                let recv_ty = if mtpl.recv_is_ptr {
+                    GoType::Pointer(Box::new(concrete_ty.clone()))
+                } else {
+                    concrete_ty.clone()
+                };
+                self.env.intern_ir(&recv_ty);
+                let mut explicit_params = Vec::new();
+                let mut full_param_toks = vec![(mtpl.recv_param_name, recv_ty.clone())];
+                for (ptok, pty_toks) in &mtpl.param_specs {
+                    let end = pty_toks.last().map_or(ptok.span.end, |t| t.span.end);
+                    let mut c = Cursor::new(pty_toks, mtpl.file, end);
+                    let pty = c.expect_type(self.env)?;
+                    explicit_params.push(pty.clone());
+                    full_param_toks.push((*ptok, pty));
+                }
+                let mut res_tys = Vec::new();
+                for rtoks in &mtpl.result_specs {
+                    let end = rtoks.last().map_or(0, |t| t.span.end);
+                    let mut c = Cursor::new(rtoks, mtpl.file, end);
+                    res_tys.push(c.expect_type(self.env)?);
+                }
+                let canon_name = if mtpl.recv_is_ptr {
+                    format!("(*{mangled}).{}", mtpl.method_name.text)
+                } else {
+                    format!("{mangled}.{}", mtpl.method_name.text)
+                };
+                let fn_idx = if self.emit_ir {
+                    self.env.reserve_extra_fn()
+                } else {
+                    0
+                };
+                self.env.methods.insert(
+                    (mangled.clone(), mtpl.method_name.text.to_owned()),
+                    MethodSigInfo {
+                        canonical_name: canon_name.clone(),
+                        is_ptr_recv: mtpl.recv_is_ptr,
+                        recv_ty: recv_ty.clone(),
+                        params: explicit_params,
+                        results: res_tys.clone(),
+                        fn_index: fn_idx,
+                    },
+                );
+                let ir_opt = self.lower_instantiated_body(
+                    mtpl.file,
+                    &canon_name,
+                    &full_param_toks,
+                    &res_tys,
+                    mtpl.body,
+                )?;
+                if let Some(ir) = ir_opt {
+                    self.env.set_extra_fn(fn_idx, ir);
+                }
+                for (pname, prev) in msaved {
+                    if let Some(p) = prev {
+                        self.env.by_name.insert(pname, p);
+                    } else {
+                        self.env.by_name.remove(&pname);
+                    }
+                }
+            }
+        }
+        Ok(concrete_ty)
+    }
+
+    fn parse_generic_call(&mut self, name_tok: &Token<'a>) -> Go1Result<Expr> {
+        let tpl = &self.templates.funcs[name_tok.text];
+        let explicit_type_args = if self.cursor.consume("[") {
+            let mut list = Vec::new();
+            while !self.cursor.consume("]") {
+                list.push(self.cursor.expect_type(self.env)?);
+                if self.cursor.consume("]") {
+                    break;
+                }
+                self.cursor.expect(",")?;
+            }
+            Some(list)
+        } else {
+            None
+        };
+        self.cursor.expect("(")?;
+        let mut args = Vec::new();
+        let closing = loop {
+            if let Some(t) = self.cursor.peek().filter(|t| t.text == ")") {
+                self.cursor.tokens.next();
+                break t;
+            }
+            args.push(self.parse_expr(1)?);
+            if self.cursor.peek().is_none_or(|t| t.text != ")") {
+                self.cursor.expect(",")?;
+            }
+        };
+        let call_span = name_tok.span.start..closing.span.end;
+        if args.len() != tpl.param_specs.len() {
+            return Err(go1_error(
+                self.cursor.file,
+                call_span,
+                "E-GO1-CALL-ARITY",
+                "type_check",
+                format!(
+                    "generic function {:?} expects {} arguments, found {}",
+                    name_tok.text,
+                    tpl.param_specs.len(),
+                    args.len()
+                ),
+            ));
+        }
+
+        let type_args: Vec<GoType> = if let Some(explicit) = explicit_type_args {
+            if explicit.len() != tpl.type_params.len() {
+                return Err(go1_error(
+                    self.cursor.file,
+                    call_span,
+                    "E-TYPE-GENERIC-ARITY",
+                    "type_check",
+                    format!(
+                        "generic function {:?} expects {} type arguments, found {}",
+                        name_tok.text,
+                        tpl.type_params.len(),
+                        explicit.len()
+                    ),
+                ));
+            }
+            explicit
+        } else {
+            // Type argument inference from argument concrete types
+            let tp_names: BTreeSet<&str> =
+                tpl.type_params.iter().map(|p| p.name.as_str()).collect();
+            let mut inferred: BTreeMap<String, GoType> = BTreeMap::new();
+            for ((_, pty_toks), arg) in tpl.param_specs.iter().zip(&args) {
+                let arg_ty = arg.concrete_ty();
+                unify_type_pattern(pty_toks, &arg_ty, &tp_names, &mut inferred);
+            }
+            let mut out = Vec::with_capacity(tpl.type_params.len());
+            for tp in &tpl.type_params {
+                let Some(ty) = inferred.get(&tp.name).cloned() else {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        call_span,
+                        "E-TYPE-GENERIC-INFER",
+                        "type_check",
+                        format!(
+                            "cannot infer type argument {} for generic function {:?}",
+                            tp.name, name_tok.text
+                        ),
+                    ));
+                };
+                out.push(ty);
+            }
+            out
+        };
+
+        // Check constraints
+        for (arg_ty, tp) in type_args.iter().zip(&tpl.type_params) {
+            self.env.check_generic_constraint(
+                arg_ty,
+                &tp.constraint,
+                self.cursor.file,
+                call_span.clone(),
+            )?;
+        }
+
+        let mangled = format!(
+            "{}${}",
+            name_tok.text,
+            type_args
+                .iter()
+                .map(|t| self.env.display_name(t))
+                .collect::<Vec<_>>()
+                .join("$")
+        );
+
+        let (fn_idx, param_tys, result_tys) =
+            if let Some(existing) = self.env.instantiated_funcs.get(&mangled).cloned() {
+                existing
+            } else {
+                let mut saved: Vec<(String, Option<GoType>)> = Vec::new();
+                for (tp, arg_ty) in tpl.type_params.iter().zip(&type_args) {
+                    let prev = self.env.by_name.insert(tp.name.clone(), arg_ty.clone());
+                    saved.push((tp.name.clone(), prev));
+                }
+                let mut param_tys = Vec::with_capacity(tpl.param_specs.len());
+                let mut param_toks = Vec::with_capacity(tpl.param_specs.len());
+                for (ptok, pty_toks) in &tpl.param_specs {
+                    let end = pty_toks.last().map_or(ptok.span.end, |t| t.span.end);
+                    let mut c = Cursor::new(pty_toks, tpl.file, end);
+                    let pty = c.expect_type(self.env)?;
+                    param_tys.push(pty.clone());
+                    param_toks.push((*ptok, pty));
+                }
+                let mut result_tys = Vec::with_capacity(tpl.result_specs.len());
+                for rtoks in &tpl.result_specs {
+                    let end = rtoks.last().map_or(0, |t| t.span.end);
+                    let mut c = Cursor::new(rtoks, tpl.file, end);
+                    result_tys.push(c.expect_type(self.env)?);
+                }
+                let fn_idx = if self.emit_ir {
+                    self.env.reserve_extra_fn()
+                } else {
+                    0
+                };
+                self.env.instantiated_funcs.insert(
+                    mangled.clone(),
+                    (fn_idx, param_tys.clone(), result_tys.clone()),
+                );
+                let ir_opt = self.lower_instantiated_body(
+                    tpl.file,
+                    &mangled,
+                    &param_toks,
+                    &result_tys,
+                    tpl.body,
+                )?;
+                if let Some(ir) = ir_opt {
+                    self.env.set_extra_fn(fn_idx, ir);
+                }
+                for (pname, prev) in saved {
+                    if let Some(p) = prev {
+                        self.env.by_name.insert(pname, p);
+                    } else {
+                        self.env.by_name.remove(&pname);
+                    }
+                }
+                (fn_idx, param_tys, result_tys)
+            };
+
+        for (arg, pty) in args.iter().zip(&param_tys) {
+            self.check_assignable(arg, pty, None, "E-TYPE-ARGUMENT")?;
+        }
+        let (ty, multi) = match result_tys.as_slice() {
+            [] => (Some(GoType::Unit), Vec::new()),
+            [single] => (Some(single.clone()), Vec::new()),
+            many => (None, many.to_vec()),
+        };
+        Ok(Expr {
+            span: call_span,
+            ty,
+            multi,
+            kind: ExprKind::CallDirectTyped {
+                function: fn_idx,
+                param_tys,
+                args,
+            },
+        })
+    }
+
+    fn lower_instantiated_body(
+        &mut self,
+        file: &'a str,
+        canonical_name: &str,
+        params: &[(&'a Token<'a>, GoType)],
+        results: &[GoType],
+        body_tokens: &'a [Token<'a>],
+    ) -> Go1Result<Option<FunctionIrV2>> {
+        let end = body_tokens.last().map_or(0, |t| t.span.end);
+        let (escaped, cap) = collect_escaped_names(body_tokens, self.env);
+        let mut child = FnLowerer {
+            cursor: Cursor::new(body_tokens, file, end),
+            definitions: self.definitions,
+            indices: self.indices,
+            pkg_consts: self.pkg_consts,
+            templates: self.templates,
+            env: self.env,
+            results,
+            function: self.function,
+            facts: None,
+            emit_ir: self.emit_ir,
+            escaped,
+            captured_in_closure: cap,
+            scopes: vec![BTreeMap::new()],
+            local_consts: vec![BTreeMap::new()],
+            loops: Vec::new(),
+            blocks: Vec::new(),
+            current_block: None,
+            next_slot: params.len(),
+            next_select_site: 0,
+            iota: None,
+        };
+        if child.emit_ir {
+            child.current_block = Some(child.new_block());
+        }
+        for (slot, (ptok, pty)) in params.iter().enumerate() {
+            let (final_slot, is_heap_cell) = if child.escaped.contains(ptok.text) {
+                let ptr_ty = GoType::Pointer(Box::new(pty.clone()));
+                let ptr_ir = child.env.intern_ir(&ptr_ty);
+                let cell_slot = child.new_local(&ptr_ty, ptok.span.clone())?;
+                let sp = child.span(&ptok.span);
+                child.emit(InstructionV2::HeapAllocAt {
+                    ptr_ty: ptr_ir,
+                    count_on_stack: false,
+                    source: sp.clone(),
+                });
+                child.emit(InstructionV2::StoreLocal(cell_slot));
+                child.emit(InstructionV2::LoadLocal(cell_slot));
+                child.emit(InstructionV2::LoadLocal(slot));
+                child.emit(InstructionV2::StorePtrAt {
+                    ptr_ty: ptr_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: sp,
+                });
+                (cell_slot, true)
+            } else {
+                (slot, false)
+            };
+            child.scopes[0].insert(
+                ptok.text.to_owned(),
+                Local {
+                    slot: final_slot,
+                    ty: pty.clone(),
+                    is_heap_cell,
+                    declaration: ptok.span.clone(),
+                },
+            );
+        }
+        let terminates = child.parse_block_contents()?;
+        if !terminates && !results.is_empty() {
+            return Err(go1_error(
+                file,
+                body_tokens.last().expect("brace").span.clone(),
+                "E-GO1-RETURN",
+                "type_check",
+                format!("generic function {canonical_name:?} can end without returning"),
+            ));
+        }
+        if results.is_empty() && child.current_block.is_some() {
+            child.end_block(TerminatorV2::Return { count: 0 });
+        }
+        let blocks = child.blocks;
+        let ir_params = params.iter().map(|(_, t)| self.env.intern_ir(t)).collect();
+        let ir_results = results.iter().map(|r| self.env.intern_ir(r)).collect();
+        Ok(self.emit_ir.then(|| FunctionIrV2 {
+            name: canonical_name.to_owned(),
+            params: ir_params,
+            results: ir_results,
+            entry: 0,
+            blocks,
+        }))
+    }
+
+    fn parse_bracket_expr(&mut self, open_span: Range<usize>) -> Go1Result<Expr> {
+        if self.cursor.consume("]") {
+            let elem_ty = self.cursor.expect_type(self.env)?;
+            let slice_ty = GoType::Slice(Box::new(elem_ty.clone()));
+            self.env.intern_ir(&slice_ty);
+            if self.cursor.consume("(") {
+                let inner = self.parse_expr(1)?;
+                let end = self
+                    .cursor
+                    .peek()
+                    .map_or(self.cursor.source_len, |t| t.span.end);
+                self.cursor.expect(")")?;
+                return self.check_conversion(slice_ty, inner, open_span.start..end);
+            }
+            self.cursor.expect("{")?;
+            let mut elems = Vec::new();
+            while !self.cursor.consume("}") {
+                if self.cursor.consume(";") {
+                    continue;
+                }
+                let e = self.parse_expr(1)?;
+                self.check_assignable(&e, &elem_ty, None, "E-TYPE-ARRAY-INIT")?;
+                elems.push(e);
+                if self.cursor.consume("}") {
+                    break;
+                }
+                self.cursor.expect(",")?;
+                let _ = self.cursor.consume(";");
+            }
+            return Ok(Expr {
+                span: open_span,
+                ty: Some(slice_ty.clone()),
+                multi: Vec::new(),
+                kind: ExprKind::SliceLit { slice_ty, elems },
+            });
+        }
+        let inferred = self.cursor.consume("...");
+        let declared_len = if inferred {
+            None
+        } else {
+            let ltok = self
+                .cursor
+                .tokens
+                .next()
+                .ok_or_else(|| self.cursor.error("expected array length"))?;
+            Some(parse_go_array_len(ltok, self.cursor.file)?)
+        };
+        self.cursor.expect("]")?;
+        let elem_ty = self.cursor.expect_type(self.env)?;
+        self.cursor.expect("{")?;
+        let mut elems = Vec::new();
+        while !self.cursor.consume("}") {
+            if self.cursor.consume(";") {
+                continue;
+            }
+            let e = self.parse_expr(1)?;
+            self.check_assignable(&e, &elem_ty, None, "E-TYPE-ARRAY-INIT")?;
+            elems.push(e);
+            if self.cursor.consume("}") {
+                break;
+            }
+            self.cursor.expect(",")?;
+            let _ = self.cursor.consume(";");
+        }
+        let final_len = match declared_len {
+            Some(n) => {
+                if (elems.len() as u64) > n {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        open_span,
+                        "E-TYPE-ARRAY-INIT",
+                        "type_check",
+                        format!(
+                            "array literal has {} elements but declared length is {n}",
+                            elems.len()
+                        ),
+                    ));
+                }
+                n
+            }
+            None => elems.len() as u64,
+        };
+        let arr_ty = GoType::Array(Box::new(elem_ty), final_len);
+        self.env.intern_ir(&arr_ty);
+        Ok(Expr {
+            span: open_span,
+            ty: Some(arr_ty.clone()),
+            multi: Vec::new(),
+            kind: ExprKind::ArrayLit {
+                array_ty: arr_ty,
+                elems,
+            },
+        })
+    }
+
+    fn parse_struct_literal(
+        &mut self,
+        target: GoType,
+        start_span: Range<usize>,
+    ) -> Go1Result<Expr> {
+        let GoType::Struct(sid) = *self.env.underlying(&target) else {
+            return Err(go1_error(
+                self.cursor.file,
+                start_span,
+                "E-TYPE-STRUCT-INIT",
+                "type_check",
+                format!(
+                    "cannot construct struct literal for non-struct type {}",
+                    self.env.display_name(&target)
+                ),
+            ));
+        };
+        let sdef = self.env.structs[sid].clone();
+        let mut fields: Vec<Option<Expr>> = vec![None; sdef.fields.len()];
+        let mut positional = 0_usize;
+        let mut saw_keyed = false;
+        let mut saw_pos = false;
+
+        while !self.cursor.consume("}") {
+            if self.cursor.consume(";") {
+                continue;
+            }
+            let is_keyed = matches!(
+                self.cursor.tokens.as_slice(),
+                [name, colon, ..] if is_identifier(name.text) && colon.text == ":"
+            );
+            if is_keyed {
+                if saw_pos {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        self.cursor.peek().unwrap().span.clone(),
+                        "E-TYPE-STRUCT-INIT",
+                        "type_check",
+                        "cannot mix keyed and unkeyed fields in struct literal",
+                    ));
+                }
+                saw_keyed = true;
+                let fname = self.cursor.expect_identifier()?;
+                self.cursor.expect(":")?;
+                let Some(fidx) = sdef.fields.iter().position(|f| f.name == fname.text) else {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        fname.span.clone(),
+                        "E-TYPE-UNKNOWN-FIELD",
+                        "type_check",
+                        format!(
+                            "unknown field {:?} in struct literal {}",
+                            fname.text, sdef.name
+                        ),
+                    ));
+                };
+                if fields[fidx].is_some() {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        fname.span.clone(),
+                        "E-TYPE-STRUCT-INIT",
+                        "type_check",
+                        format!("duplicate field {:?} in struct literal", fname.text),
+                    ));
+                }
+                let val = self.parse_expr(1)?;
+                self.check_assignable(&val, &sdef.fields[fidx].ty, None, "E-TYPE-STRUCT-INIT")?;
+                fields[fidx] = Some(val);
+            } else {
+                if saw_keyed {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        self.cursor.peek().map(|t| t.span.clone()).unwrap_or(0..0),
+                        "E-TYPE-STRUCT-INIT",
+                        "type_check",
+                        "cannot mix keyed and unkeyed fields in struct literal",
+                    ));
+                }
+                saw_pos = true;
+                if positional >= sdef.fields.len() {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        start_span,
+                        "E-TYPE-STRUCT-INIT",
+                        "type_check",
+                        format!("too many values in struct literal {}", sdef.name),
+                    ));
+                }
+                let val = self.parse_expr(1)?;
+                self.check_assignable(
+                    &val,
+                    &sdef.fields[positional].ty,
+                    None,
+                    "E-TYPE-STRUCT-INIT",
+                )?;
+                fields[positional] = Some(val);
+                positional += 1;
+            }
+            if self.cursor.consume("}") {
+                break;
+            }
+            self.cursor.expect(",")?;
+            let _ = self.cursor.consume(";");
+        }
+        if saw_pos && positional != sdef.fields.len() {
+            return Err(go1_error(
+                self.cursor.file,
+                start_span,
+                "E-TYPE-STRUCT-INIT",
+                "type_check",
+                format!(
+                    "positional struct literal for {} requires all {} fields",
+                    sdef.name,
+                    sdef.fields.len()
+                ),
+            ));
+        }
+        Ok(Expr {
+            span: start_span,
+            ty: Some(target.clone()),
+            multi: Vec::new(),
+            kind: ExprKind::StructLit {
+                struct_ty: target,
+                fields,
+            },
+        })
+    }
+
+    fn parse_unary(&mut self, tok: &Token<'_>) -> Go1Result<Expr> {
+        let operand = self.parse_operand()?;
+        let span = tok.span.start..operand.span.end;
+        let op = match tok.text {
+            "+" => UnaryOp::Plus,
+            "-" => UnaryOp::Neg,
+            "!" => UnaryOp::Not,
+            "^" => UnaryOp::BitNot,
+            _ => unreachable!(),
+        };
+        if let ExprKind::Const(ref val) = operand.kind {
+            let folded = fold_unary(op, val, self.cursor.file, &span)?;
+            if let Some(ref ty) = operand.ty {
+                validate_const_representable(self.cursor.file, &span, &folded, ty, self.env)?;
+            }
+            return Ok(Expr {
+                span,
+                ty: operand.ty,
+                multi: Vec::new(),
+                kind: ExprKind::Const(folded),
+            });
+        }
+        let ty = operand.concrete_ty();
+        let under = self.env.underlying(&ty);
+        match op {
+            UnaryOp::Not if *under != GoType::Bool => {
+                return Err(type_mismatch(
+                    self.cursor.file,
+                    span,
+                    "E-TYPE-OPERATOR",
+                    &GoType::Bool,
+                    &ty,
+                    self.env,
+                    "go1/0.2.operator.bool",
+                    "type.operator.bool",
+                ));
+            }
+            UnaryOp::BitNot if !under.is_integer() => {
+                return Err(go1_error(
+                    self.cursor.file,
+                    span,
+                    "E-TYPE-OPERATOR",
+                    "type_check",
+                    format!(
+                        "bitwise NOT '^' requires integer operand, found {}",
+                        self.env.display_name(&ty)
+                    ),
+                ));
+            }
+            UnaryOp::Plus | UnaryOp::Neg if !under.is_numeric() => {
+                return Err(go1_error(
+                    self.cursor.file,
+                    span,
+                    "E-TYPE-OPERATOR",
+                    "type_check",
+                    format!(
+                        "unary {} requires numeric operand, found {}",
+                        tok.text,
+                        self.env.display_name(&ty)
+                    ),
+                ));
+            }
+            _ => {}
+        }
+        Ok(Expr {
+            span,
+            ty: Some(ty),
+            multi: Vec::new(),
+            kind: ExprKind::Unary {
+                op,
+                op_span: tok.span.clone(),
+                operand: Box::new(operand),
+            },
+        })
+    }
+
+    fn parse_call(&mut self, name: &Token<'a>) -> Go1Result<Expr> {
+        let Some(callee) = self.definitions.get(name.text) else {
+            return Err(go1_error(
+                self.cursor.file,
+                name.span.clone(),
+                "E-GO1-BIND",
+                "bind",
+                format!("unknown function {:?}", name.text),
+            ));
+        };
+        let mut args = Vec::new();
+        let closing = loop {
+            if let Some(t) = self.cursor.peek().filter(|t| t.text == ")") {
+                self.cursor.tokens.next();
+                break t;
+            }
+            args.push(self.parse_expr(1)?);
+            if self.cursor.peek().is_none_or(|t| t.text != ")") {
+                self.cursor.expect(",")?;
+            }
+        };
+        let span = name.span.start..closing.span.end;
+        if args.len() != callee.params.len() {
+            let mut err = go1_error(
+                self.cursor.file,
+                span,
+                "E-GO1-CALL-ARITY",
+                "type_check",
+                format!(
+                    "function {:?} expects {} arguments, found {}",
+                    name.text,
+                    callee.params.len(),
+                    args.len()
+                ),
+            );
+            err.expected = Some(Box::new(callee.params.len().into()));
+            err.actual = Some(Box::new(args.len().into()));
+            return Err(err);
+        }
+        for (arg, param) in args.iter().zip(&callee.params) {
+            self.check_assignable(arg, &param.ty, None, "E-TYPE-ARGUMENT")
+                .map_err(|mut err| {
+                    err.related.push(RelatedSpan {
+                        file: callee.file.to_owned(),
+                        start: param.name.span.start,
+                        end: param.name.span.end,
+                        label: "parameter declared here".to_owned(),
+                    });
+                    err
+                })?;
+        }
+        if let Some(facts) = self.facts.as_deref_mut() {
+            facts.call(self.cursor.file, &name.span, self.function, name.text);
+        }
+        let (ty, multi) = match callee.results.as_slice() {
+            [] => (Some(GoType::Unit), Vec::new()),
+            [single] => (Some(single.clone()), Vec::new()),
+            many => (None, many.to_vec()),
+        };
+        Ok(Expr {
+            span,
+            ty,
+            multi,
+            kind: ExprKind::Call {
+                function: self.indices[name.text],
+                args,
+            },
+        })
+    }
+
+    fn check_conversion(&self, target: GoType, inner: Expr, span: Range<usize>) -> Go1Result<Expr> {
+        let tgt_u = self.env.underlying(&target);
+        let is_bytes_slice = |t: &GoType| matches!(t, GoType::Slice(e) if **e == GoType::Uint8);
+        let is_runes_slice = |t: &GoType| matches!(t, GoType::Slice(e) if **e == GoType::Int32);
+        if let ExprKind::Const(ref val) = inner.kind {
+            if inner.ty.is_none() {
+                let is_runtime_str_conv = (matches!(val, ConstValue::Str(_))
+                    && (is_bytes_slice(tgt_u) || is_runes_slice(tgt_u)))
+                    || (matches!(val, ConstValue::Int(_) | ConstValue::Rune(_))
+                        && *tgt_u == GoType::String);
+                if !is_runtime_str_conv {
+                    validate_const_representable(self.cursor.file, &span, val, &target, self.env)?;
+                    return Ok(Expr {
+                        span,
+                        ty: Some(target),
+                        multi: Vec::new(),
+                        kind: ExprKind::Const(val.clone()),
+                    });
+                }
+            }
+        }
+        let src_ty = inner.concrete_ty();
+        if src_ty == target {
+            return Ok(Expr {
+                span,
+                ty: Some(target),
+                multi: Vec::new(),
+                kind: inner.kind,
+            });
+        }
+        let src_u = self.env.underlying(&src_ty);
+        let valid = src_u == tgt_u
+            || ((src_u.is_integer() || src_u.is_float())
+                && (tgt_u.is_integer() || tgt_u.is_float()))
+            || (src_u.is_complex() && tgt_u.is_complex())
+            || (*src_u == GoType::String && (is_bytes_slice(tgt_u) || is_runes_slice(tgt_u)))
+            || (*tgt_u == GoType::String
+                && (is_bytes_slice(src_u) || is_runes_slice(src_u) || src_u.is_integer()));
+        if !valid {
+            return Err(type_mismatch(
+                self.cursor.file,
+                span,
+                "E-TYPE-CONVERSION",
+                &target,
+                &src_ty,
+                self.env,
+                "go1/0.2.conversion.explicit",
+                "type.conversion.go_explicit",
+            ));
+        }
+        Ok(Expr {
+            span,
+            ty: Some(target.clone()),
+            multi: Vec::new(),
+            kind: ExprKind::Convert {
+                target,
+                inner: Box::new(inner),
+            },
+        })
+    }
+
+    fn check_builtin_complex(&mut self, r: Expr, i: Expr, span: Range<usize>) -> Go1Result<Expr> {
+        if let (ExprKind::Const(rv), ExprKind::Const(iv)) = (&r.kind, &i.kind) {
+            if r.ty.is_none() && i.ty.is_none() {
+                let rf = rv.as_exact_float().ok_or_else(|| {
+                    go1_error(
+                        self.cursor.file,
+                        r.span.clone(),
+                        "E-TYPE-ARGUMENT",
+                        "type_check",
+                        "complex real part must be numeric",
+                    )
+                })?;
+                let imf = iv.as_exact_float().ok_or_else(|| {
+                    go1_error(
+                        self.cursor.file,
+                        i.span.clone(),
+                        "E-TYPE-ARGUMENT",
+                        "type_check",
+                        "complex imag part must be numeric",
+                    )
+                })?;
+                return Ok(Expr {
+                    span,
+                    ty: None,
+                    multi: Vec::new(),
+                    kind: ExprKind::Const(ConstValue::Complex(rf, imf)),
+                });
+            }
+        }
+        let comp_ty = match (&r.ty, &i.ty) {
+            (Some(t1), Some(t2)) if t1 == t2 && t1.is_float() => t1.clone(),
+            (Some(t), None) | (None, Some(t)) if t.is_float() => t.clone(),
+            (None, None) => GoType::Float64,
+            _ => {
+                return Err(go1_error(
+                    self.cursor.file,
+                    span,
+                    "E-TYPE-ARGUMENT",
+                    "type_check",
+                    "complex() requires matching float32 or float64 arguments",
+                ));
+            }
+        };
+        self.check_assignable(&r, &comp_ty, None, "E-TYPE-ARGUMENT")?;
+        self.check_assignable(&i, &comp_ty, None, "E-TYPE-ARGUMENT")?;
+        let out_ty = if comp_ty == GoType::Float32 {
+            GoType::Complex64
+        } else {
+            GoType::Complex128
+        };
+        Ok(Expr {
+            span,
+            ty: Some(out_ty),
+            multi: Vec::new(),
+            kind: ExprKind::BuiltinComplex(Box::new(r), Box::new(i)),
+        })
+    }
+
+    fn check_builtin_real_imag(
+        &self,
+        is_real: bool,
+        arg: Expr,
+        span: Range<usize>,
+    ) -> Go1Result<Expr> {
+        if let ExprKind::Const(ref v) = arg.kind {
+            if arg.ty.is_none() {
+                let (re, im) = v.as_exact_complex().ok_or_else(|| {
+                    go1_error(
+                        self.cursor.file,
+                        arg.span.clone(),
+                        "E-TYPE-ARGUMENT",
+                        "type_check",
+                        "real/imag requires complex argument",
+                    )
+                })?;
+                return Ok(Expr {
+                    span,
+                    ty: None,
+                    multi: Vec::new(),
+                    kind: ExprKind::Const(ConstValue::Float(if is_real { re } else { im })),
+                });
+            }
+        }
+        let src_ty = arg.concrete_ty();
+        let Some(out_ty) = self.env.underlying(&src_ty).complex_component() else {
+            return Err(go1_error(
+                self.cursor.file,
+                arg.span,
+                "E-TYPE-ARGUMENT",
+                "type_check",
+                format!(
+                    "real/imag requires complex64 or complex128, found {}",
+                    self.env.display_name(&src_ty)
+                ),
+            ));
+        };
+        Ok(Expr {
+            span,
+            ty: Some(out_ty),
+            multi: Vec::new(),
+            kind: if is_real {
+                ExprKind::BuiltinReal(Box::new(arg))
+            } else {
+                ExprKind::BuiltinImag(Box::new(arg))
+            },
+        })
+    }
+
+    fn check_binary(
+        &mut self,
+        op: BinOp,
+        op_span: Range<usize>,
+        left: Expr,
+        right: Expr,
+    ) -> Go1Result<Expr> {
+        let span = left.span.start..right.span.end;
+        if let (ExprKind::Const(lv), ExprKind::Const(rv)) = (&left.kind, &right.kind) {
+            if left.ty.is_none() && right.ty.is_none() {
+                let folded = fold_binary(op, lv, rv, self.cursor.file, &span)?;
+                return Ok(Expr {
+                    span,
+                    ty: None,
+                    multi: Vec::new(),
+                    kind: ExprKind::Const(folded),
+                });
+            }
+        }
+
+        if matches!(op, BinOp::Shl | BinOp::Shr) {
+            let lty = left.ty.clone().unwrap_or(GoType::Int);
+            if !self.env.underlying(&lty).is_integer() {
+                return Err(go1_error(
+                    self.cursor.file,
+                    left.span,
+                    "E-TYPE-OPERATOR",
+                    "type_check",
+                    "shift left operand must be integer",
+                ));
+            }
+            if left.ty.is_none() {
+                self.check_assignable(&left, &lty, None, "E-TYPE-OPERATOR")?;
+            }
+            let rty = right.ty.clone().unwrap_or(GoType::Uint);
+            if !self.env.underlying(&rty).is_integer() {
+                return Err(go1_error(
+                    self.cursor.file,
+                    right.span,
+                    "E-TYPE-OPERATOR",
+                    "type_check",
+                    "shift count must be integer",
+                ));
+            }
+            if right.ty.is_none() {
+                self.check_assignable(&right, &rty, None, "E-TYPE-OPERATOR")?;
+            }
+            return Ok(Expr {
+                span,
+                ty: Some(lty),
+                multi: Vec::new(),
+                kind: ExprKind::Binary {
+                    op,
+                    op_span,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                },
+            });
+        }
+
+        // Reject Go pointer arithmetic explicitly with E-TYPE-PTR-ARITH
+        if matches!(
+            op,
+            BinOp::Add
+                | BinOp::Sub
+                | BinOp::Mul
+                | BinOp::Div
+                | BinOp::Rem
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+        ) && (left
+            .ty
+            .as_ref()
+            .is_some_and(|t| matches!(self.env.underlying(t), GoType::Pointer(_)))
+            || right
+                .ty
+                .as_ref()
+                .is_some_and(|t| matches!(self.env.underlying(t), GoType::Pointer(_))))
+        {
+            return Err(go1_error(
+                self.cursor.file,
+                span,
+                "E-TYPE-PTR-ARITH",
+                "type_check",
+                "Go does not allow pointer arithmetic or ordering comparisons",
+            ));
+        }
+
+        let common = match (&left.ty, &right.ty) {
+            (Some(lt), Some(rt)) => {
+                if lt != rt {
+                    return Err(type_mismatch(
+                        self.cursor.file,
+                        right.span,
+                        "E-TYPE-OPERATOR",
+                        lt,
+                        rt,
+                        self.env,
+                        "go1/0.2.operator.exact-type",
+                        "type.operator.exact",
+                    ));
+                }
+                lt.clone()
+            }
+            (Some(lt), None) => {
+                self.check_assignable(&right, lt, None, "E-TYPE-OPERATOR")?;
+                lt.clone()
+            }
+            (None, Some(rt)) => {
+                self.check_assignable(&left, rt, None, "E-TYPE-OPERATOR")?;
+                rt.clone()
+            }
+            (None, None) => unreachable!(),
+        };
+
+        if matches!(op, BinOp::Div | BinOp::Rem)
+            && matches!(&right.kind, ExprKind::Const(v) if is_const_zero(v))
+        {
+            return Err(go1_error(
+                self.cursor.file,
+                right.span,
+                "E-GO1-DIV-ZERO",
+                "type_check",
+                "division by constant zero",
+            ));
+        }
+
+        let under = self.env.underlying(&common);
+        let result_ty = match op {
+            BinOp::And | BinOp::Or => {
+                if *under != GoType::Bool {
+                    return Err(type_mismatch(
+                        self.cursor.file,
+                        span,
+                        "E-TYPE-OPERATOR",
+                        &GoType::Bool,
+                        &common,
+                        self.env,
+                        "go1/0.2.operator.bool",
+                        "type.operator.bool",
+                    ));
+                }
+                common.clone()
+            }
+            BinOp::Eq | BinOp::Ne => {
+                let nil_ref_cmp = matches!(
+                    under,
+                    GoType::Slice(_) | GoType::Map(_, _) | GoType::Func { .. }
+                ) && (matches!(left.kind, ExprKind::Const(ConstValue::Nil))
+                    || matches!(right.kind, ExprKind::Const(ConstValue::Nil)));
+                if !nil_ref_cmp && !self.env.is_comparable(&common) {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        span,
+                        "E-TYPE-NOT-COMPARABLE",
+                        "type_check",
+                        format!("type {} is not comparable", self.env.display_name(&common)),
+                    ));
+                }
+                GoType::Bool
+            }
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                if !(under.is_integer() || under.is_float() || *under == GoType::String) {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        span,
+                        "E-TYPE-OPERATOR",
+                        "type_check",
+                        format!(
+                            "ordering comparison not defined on {}",
+                            self.env.display_name(&common)
+                        ),
+                    ));
+                }
+                GoType::Bool
+            }
+            BinOp::Add if *under == GoType::String => common.clone(),
+            BinOp::Rem | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::BitClear => {
+                if !under.is_integer() {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        span,
+                        "E-TYPE-OPERATOR",
+                        "type_check",
+                        format!(
+                            "operator requires integer operands, found {}",
+                            self.env.display_name(&common)
+                        ),
+                    ));
+                }
+                common.clone()
+            }
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
+                if !under.is_numeric() {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        span,
+                        "E-TYPE-OPERATOR",
+                        "type_check",
+                        format!(
+                            "arithmetic operator requires numeric operands, found {}",
+                            self.env.display_name(&common)
+                        ),
+                    ));
+                }
+                common.clone()
+            }
+            BinOp::Shl | BinOp::Shr => unreachable!(),
+        };
+
+        Ok(Expr {
+            span,
+            ty: Some(result_ty),
+            multi: Vec::new(),
+            kind: ExprKind::Binary {
+                op,
+                op_span,
+                left: Box::new(left),
+                right: Box::new(right),
+            },
+        })
+    }
+
+    fn resolve_expr_type(&mut self, expr: &Expr, expected: Option<&GoType>) -> Go1Result<GoType> {
+        let target = expected.cloned().unwrap_or_else(|| expr.concrete_ty());
+        self.check_assignable(expr, &target, None, "E-TYPE-ASSIGN")?;
+        Ok(target)
+    }
+
+    fn check_assignable(
+        &mut self,
+        expr: &Expr,
+        expected: &GoType,
+        decl_span: Option<&Range<usize>>,
+        code: &str,
+    ) -> Go1Result<()> {
+        if let Some(ref actual) = expr.ty {
+            if actual == expected {
+                return Ok(());
+            }
+            // Bidirectional channel is assignable to directional channel with same element type
+            if let (GoType::Chan(e1, ChanDir::Both), GoType::Chan(e2, _)) =
+                (self.env.underlying(actual), self.env.underlying(expected))
+            {
+                if e1 == e2 {
+                    return Ok(());
+                }
+            }
+            // Interface assignability: concrete -> interface or interface -> super-interface
+            if let GoType::Interface(dst_iid) = *self.env.underlying(expected) {
+                if let GoType::Interface(src_iid) = *self.env.underlying(actual) {
+                    let dst_methods = &self.env.interfaces[dst_iid].methods;
+                    let src_methods = &self.env.interfaces[src_iid].methods;
+                    for dm in dst_methods {
+                        if !src_methods.iter().any(|sm| sm == dm) {
+                            return Err(go1_error(
+                                self.cursor.file,
+                                expr.span.clone(),
+                                "E-TYPE-INTERFACE-MISSING-METHOD",
+                                "type_check",
+                                format!(
+                                    "interface {} does not implement {} (missing method {})",
+                                    self.env.display_name(actual),
+                                    self.env.display_name(expected),
+                                    dm.name
+                                ),
+                            ));
+                        }
+                    }
+                    return Ok(());
+                }
+                let _ = self.env.check_interface_impl(
+                    dst_iid,
+                    actual,
+                    self.cursor.file,
+                    expr.span.clone(),
+                )?;
+                return Ok(());
+            }
+            let mut err = type_mismatch(
+                self.cursor.file,
+                expr.span.clone(),
+                code,
+                expected,
+                actual,
+                self.env,
+                "go1/0.2.assign.exact-type",
+                "type.assign.exact",
+            );
+            if let Some(ds) = decl_span {
+                err.related.push(RelatedSpan {
+                    file: self.cursor.file.to_owned(),
+                    start: ds.start,
+                    end: ds.end,
+                    label: "target declared here".to_owned(),
+                });
+            }
+            return Err(err);
+        }
+        if let ExprKind::Const(ref val) = expr.kind {
+            if matches!(val, ConstValue::Nil)
+                && matches!(
+                    self.env.underlying(expected),
+                    GoType::Pointer(_)
+                        | GoType::Slice(_)
+                        | GoType::Map(_, _)
+                        | GoType::Func { .. }
+                        | GoType::Interface(_)
+                        | GoType::Chan(_, _)
+                )
+            {
+                return Ok(());
+            }
+            // Untyped constant assigned to empty interface `any` boxes its default concrete type
+            if let GoType::Interface(dst_iid) = *self.env.underlying(expected) {
+                if self.env.interfaces[dst_iid].methods.is_empty() {
+                    let def_ty = val.default_go_type();
+                    return validate_const_representable(
+                        self.cursor.file,
+                        &expr.span,
+                        val,
+                        &def_ty,
+                        self.env,
+                    );
+                }
+            }
+            return validate_const_representable(
+                self.cursor.file,
+                &expr.span,
+                val,
+                expected,
+                self.env,
+            );
+        }
+        Err(go1_error(
+            self.cursor.file,
+            expr.span.clone(),
+            code,
+            "type_check",
+            "cannot assign multi-value expression to single target",
+        ))
+    }
+
+    // ---- IR v2 Emission ----
+
+    fn emit_unwrap_to_underlying(&mut self, ty: &GoType) -> GoType {
+        let mut cur = ty.clone();
+        while let GoType::Named(nid) = cur {
+            let from_ir = self.env.named[nid].ir_id;
+            let next = self.env.named[nid].underlying.clone();
+            let to_ir = self.env.intern_ir(&next);
+            self.emit(InstructionV2::UnwrapNamed {
+                from: from_ir,
+                to: to_ir,
+            });
+            cur = next;
+        }
+        cur
+    }
+
+    fn emit_wrap_from_underlying(&mut self, target: &GoType) {
+        let mut chain = Vec::new();
+        let mut cur = target.clone();
+        while let GoType::Named(nid) = cur {
+            let to_ir = self.env.named[nid].ir_id;
+            let next = self.env.named[nid].underlying.clone();
+            let from_ir = self.env.intern_ir(&next);
+            chain.push((from_ir, to_ir));
+            cur = next;
+        }
+        for (from_ir, to_ir) in chain.into_iter().rev() {
+            self.emit(InstructionV2::WrapNamed {
+                from: from_ir,
+                to: to_ir,
+            });
+        }
+    }
+
+    fn emit_expr(&mut self, expr: &Expr, target_ty: &GoType) -> Go1Result<()> {
+        if !self.emit_ir || self.current_block.is_none() {
+            return Ok(());
+        }
+        // Directional channel narrowing: `chan T` -> `chan<- T` or `<-chan T`
+        if let Some(ref actual_ty) = expr.ty {
+            if actual_ty != target_ty {
+                if let (
+                    GoType::Chan(e1, ChanDir::Both),
+                    GoType::Chan(e2, ChanDir::SendOnly | ChanDir::RecvOnly),
+                ) = (
+                    self.env.underlying(actual_ty).clone(),
+                    self.env.underlying(target_ty).clone(),
+                ) {
+                    if e1 == e2 {
+                        self.emit_expr(expr, actual_ty)?;
+                        let from_ir = self.env.intern_ir(actual_ty);
+                        let to_ir = self.env.intern_ir(target_ty);
+                        self.emit(InstructionV2::CastAt {
+                            from: from_ir,
+                            to: to_ir,
+                            mode: CastMode::ChanToDir,
+                            source: self.span(&expr.span),
+                        });
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        // Interface boxing / widening when target is an interface and expr is not `nil`
+        if let GoType::Interface(dst_iid) = *self.env.underlying(target_ty) {
+            if !matches!(expr.kind, ExprKind::Const(ConstValue::Nil)) {
+                let actual_ty = expr.concrete_ty();
+                if actual_ty != *target_ty {
+                    let target_ir = self.env.intern_ir(target_ty);
+                    let actual_ir = self.env.intern_ir(&actual_ty);
+                    if matches!(self.env.underlying(&actual_ty), GoType::Interface(_)) {
+                        self.emit_expr(expr, &actual_ty)?;
+                        self.emit(InstructionV2::WidenInterface {
+                            src_iface_ty: actual_ir,
+                            dst_iface_ty: target_ir,
+                        });
+                    } else {
+                        self.emit_expr(expr, &actual_ty)?;
+                        let itable_idx = self.env.check_interface_impl(
+                            dst_iid,
+                            &actual_ty,
+                            self.cursor.file,
+                            expr.span.clone(),
+                        )?;
+                        self.emit(InstructionV2::MakeInterface {
+                            iface_ty: target_ir,
+                            concrete_ty: actual_ir,
+                            itable_idx,
+                        });
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        match &expr.kind {
+            ExprKind::Const(val) => {
+                let under = self.env.underlying(target_ty).clone();
+                self.emit_const(val, &under, &expr.span)?;
+                self.emit_wrap_from_underlying(target_ty);
+                Ok(())
+            }
+            ExprKind::Load(slot) => {
+                self.emit(InstructionV2::LoadLocal(*slot));
+                Ok(())
+            }
+            ExprKind::LoadCell { slot, ty } => {
+                let ptr_ty = GoType::Pointer(Box::new(ty.clone()));
+                let ptr_ir = self.env.intern_ir(&ptr_ty);
+                self.emit(InstructionV2::LoadLocal(*slot));
+                self.emit(InstructionV2::LoadPtrAt {
+                    ptr_ty: ptr_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: self.span(&expr.span),
+                });
+                Ok(())
+            }
+            ExprKind::AddrOf(inner) => match &inner.kind {
+                ExprKind::LoadCell { slot, .. } => {
+                    self.emit(InstructionV2::LoadLocal(*slot));
+                    Ok(())
+                }
+                ExprKind::PtrField { base_ptr, path } => {
+                    let bty = base_ptr.concrete_ty();
+                    self.emit_expr(base_ptr, &bty)?;
+                    let mut cur_ptr_ty = bty;
+                    for &(sid, fidx) in path {
+                        let cur_ir = self.env.intern_ir(&cur_ptr_ty);
+                        let fty = self.env.structs[sid].fields[fidx].ty.clone();
+                        let next_ptr_ty = GoType::Pointer(Box::new(fty));
+                        let next_ir = self.env.intern_ir(&next_ptr_ty);
+                        self.emit(InstructionV2::FieldPtr {
+                            ptr_ty: cur_ir,
+                            field_idx: fidx,
+                            out_ptr_ty: next_ir,
+                        });
+                        cur_ptr_ty = next_ptr_ty;
+                    }
+                    Ok(())
+                }
+                _ => {
+                    // Composite literal address `&Pair{...}` -> heap allocate & store
+                    let ity = inner.concrete_ty();
+                    let ptr_ty = GoType::Pointer(Box::new(ity.clone()));
+                    let ptr_ir = self.env.intern_ir(&ptr_ty);
+                    let ptr_slot = self.new_local(&ptr_ty, expr.span.clone())?;
+                    self.emit(InstructionV2::HeapAllocAt {
+                        ptr_ty: ptr_ir,
+                        count_on_stack: false,
+                        source: self.span(&expr.span),
+                    });
+                    self.emit(InstructionV2::StoreLocal(ptr_slot));
+                    self.emit(InstructionV2::LoadLocal(ptr_slot));
+                    self.emit_expr(inner, &ity)?;
+                    self.emit(InstructionV2::StorePtrAt {
+                        ptr_ty: ptr_ir,
+                        volatile: false,
+                        atomic: false,
+                        source: self.span(&expr.span),
+                    });
+                    self.emit(InstructionV2::LoadLocal(ptr_slot));
+                    Ok(())
+                }
+            },
+            ExprKind::Deref(inner) => {
+                let pty = inner.concrete_ty();
+                self.emit_expr(inner, &pty)?;
+                let ptr_ir = self.env.intern_ir(&pty);
+                self.emit(InstructionV2::LoadPtrAt {
+                    ptr_ty: ptr_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: self.span(&expr.span),
+                });
+                Ok(())
+            }
+            ExprKind::PtrField { base_ptr, path } => {
+                let bty = base_ptr.concrete_ty();
+                self.emit_expr(base_ptr, &bty)?;
+                let mut cur_ptr_ty = bty;
+                for &(sid, fidx) in path {
+                    let cur_ir = self.env.intern_ir(&cur_ptr_ty);
+                    let fty = self.env.structs[sid].fields[fidx].ty.clone();
+                    let next_ptr_ty = GoType::Pointer(Box::new(fty));
+                    let next_ir = self.env.intern_ir(&next_ptr_ty);
+                    self.emit(InstructionV2::FieldPtr {
+                        ptr_ty: cur_ir,
+                        field_idx: fidx,
+                        out_ptr_ty: next_ir,
+                    });
+                    cur_ptr_ty = next_ptr_ty;
+                }
+                let final_ir = self.env.intern_ir(&cur_ptr_ty);
+                self.emit(InstructionV2::LoadPtrAt {
+                    ptr_ty: final_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: self.span(&expr.span),
+                });
+                Ok(())
+            }
+            ExprKind::SliceIndex {
+                base,
+                index,
+                slice_ty,
+            } => {
+                let bty = base.concrete_ty();
+                self.emit_expr(base, &bty)?;
+                self.emit_unwrap_to_underlying(&bty);
+                let idx_ty = index.ty.clone().unwrap_or(GoType::Int);
+                self.emit_expr(index, &idx_ty)?;
+                self.emit_unwrap_to_underlying(&idx_ty);
+                let sir = self.env.intern_ir(slice_ty);
+                self.emit(InstructionV2::SliceGetAt {
+                    slice_ty: sir,
+                    source: self.span(&index.span),
+                });
+                Ok(())
+            }
+            ExprKind::StringIndex { base, index } => {
+                let bty = base.concrete_ty();
+                self.emit_expr(base, &bty)?;
+                self.emit_unwrap_to_underlying(&bty);
+                let idx_ty = index.ty.clone().unwrap_or(GoType::Int);
+                self.emit_expr(index, &idx_ty)?;
+                self.emit_unwrap_to_underlying(&idx_ty);
+                self.emit(InstructionV2::StringIndexAt {
+                    source: self.span(&index.span),
+                });
+                Ok(())
+            }
+            ExprKind::SliceSub {
+                base,
+                low,
+                high,
+                max,
+                slice_ty,
+            } => {
+                let bty = base.concrete_ty();
+                self.emit_expr(base, &bty)?;
+                self.emit_unwrap_to_underlying(&bty);
+                let s_slot = self.new_local(slice_ty, base.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(s_slot));
+                self.emit(InstructionV2::LoadLocal(s_slot));
+                let i64_id = self.env.table.i64_id();
+                if let Some(lo) = low {
+                    let lty = lo.ty.clone().unwrap_or(GoType::Int);
+                    self.emit_expr(lo, &lty)?;
+                } else {
+                    self.emit(InstructionV2::ConstInt {
+                        ty: i64_id,
+                        bits: 0,
+                    });
+                }
+                if let Some(hi) = high {
+                    let hty = hi.ty.clone().unwrap_or(GoType::Int);
+                    self.emit_expr(hi, &hty)?;
+                } else {
+                    let sir = self.env.intern_ir(slice_ty);
+                    self.emit(InstructionV2::LoadLocal(s_slot));
+                    self.emit(InstructionV2::SliceLen(sir));
+                }
+                if let Some(mx) = max {
+                    let mty = mx.ty.clone().unwrap_or(GoType::Int);
+                    self.emit_expr(mx, &mty)?;
+                }
+                let sir = self.env.intern_ir(slice_ty);
+                self.emit(InstructionV2::SliceSubAt {
+                    slice_ty: sir,
+                    has_max: max.is_some(),
+                    source: self.span(&expr.span),
+                });
+                Ok(())
+            }
+            ExprKind::StringSub { base, low, high } => {
+                let bty = base.concrete_ty();
+                self.emit_expr(base, &bty)?;
+                self.emit_unwrap_to_underlying(&bty);
+                let s_slot = self.new_local(&GoType::String, base.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(s_slot));
+                self.emit(InstructionV2::LoadLocal(s_slot));
+                let i64_id = self.env.table.i64_id();
+                if let Some(lo) = low {
+                    let lty = lo.ty.clone().unwrap_or(GoType::Int);
+                    self.emit_expr(lo, &lty)?;
+                } else {
+                    self.emit(InstructionV2::ConstInt {
+                        ty: i64_id,
+                        bits: 0,
+                    });
+                }
+                if let Some(hi) = high {
+                    let hty = hi.ty.clone().unwrap_or(GoType::Int);
+                    self.emit_expr(hi, &hty)?;
+                } else {
+                    self.emit(InstructionV2::LoadLocal(s_slot));
+                    self.emit(InstructionV2::StringLen);
+                }
+                self.emit(InstructionV2::StringSliceAt {
+                    source: self.span(&expr.span),
+                });
+                Ok(())
+            }
+            ExprKind::SliceLit { slice_ty, elems } => {
+                let GoType::Slice(elem_ty) = slice_ty else {
+                    unreachable!()
+                };
+                let sir = self.env.intern_ir(slice_ty);
+                let i64_id = self.env.table.i64_id();
+                self.emit(InstructionV2::ConstInt {
+                    ty: i64_id,
+                    bits: elems.len() as u64,
+                });
+                self.emit(InstructionV2::SliceMakeAt {
+                    slice_ty: sir,
+                    has_cap: false,
+                    source: self.span(&expr.span),
+                });
+                let s_slot = self.new_local(slice_ty, expr.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(s_slot));
+                for (i, e) in elems.iter().enumerate() {
+                    self.emit(InstructionV2::LoadLocal(s_slot));
+                    self.emit(InstructionV2::ConstInt {
+                        ty: i64_id,
+                        bits: i as u64,
+                    });
+                    self.emit_expr(e, elem_ty)?;
+                    self.emit(InstructionV2::SliceSetAt {
+                        slice_ty: sir,
+                        source: self.span(&e.span),
+                    });
+                }
+                self.emit(InstructionV2::LoadLocal(s_slot));
+                Ok(())
+            }
+            ExprKind::BuiltinNew(ty) => {
+                let ptr_ty = GoType::Pointer(Box::new(ty.clone()));
+                let ptr_ir = self.env.intern_ir(&ptr_ty);
+                self.emit(InstructionV2::HeapAllocAt {
+                    ptr_ty: ptr_ir,
+                    count_on_stack: false,
+                    source: self.span(&expr.span),
+                });
+                Ok(())
+            }
+            ExprKind::BuiltinMakeSlice { slice_ty, len, cap } => {
+                let lty = len.ty.clone().unwrap_or(GoType::Int);
+                self.emit_expr(len, &lty)?;
+                if let Some(c) = cap {
+                    let cty = c.ty.clone().unwrap_or(GoType::Int);
+                    self.emit_expr(c, &cty)?;
+                }
+                let sir = self.env.intern_ir(slice_ty);
+                self.emit(InstructionV2::SliceMakeAt {
+                    slice_ty: sir,
+                    has_cap: cap.is_some(),
+                    source: self.span(&expr.span),
+                });
+                Ok(())
+            }
+            ExprKind::BuiltinLen(arg) => {
+                let aty = arg.concrete_ty();
+                self.emit_expr(arg, &aty)?;
+                let u = self.emit_unwrap_to_underlying(&aty);
+                match u {
+                    GoType::String => self.emit(InstructionV2::StringLen),
+                    GoType::Slice(_) => {
+                        let sir = self.env.intern_ir(&u);
+                        self.emit(InstructionV2::SliceLen(sir));
+                    }
+                    GoType::Map(_, _) => {
+                        let mir = self.env.intern_ir(&u);
+                        self.emit(InstructionV2::MapLen(mir));
+                    }
+                    GoType::Chan(_, _) => {
+                        let cir = self.env.intern_ir(&u);
+                        self.emit(InstructionV2::ChanLen(cir));
+                    }
+                    _ => unreachable!(),
+                }
+                Ok(())
+            }
+            ExprKind::BuiltinCap(arg) => {
+                let aty = arg.concrete_ty();
+                self.emit_expr(arg, &aty)?;
+                let u = self.emit_unwrap_to_underlying(&aty);
+                match u {
+                    GoType::Slice(_) => {
+                        let sir = self.env.intern_ir(&u);
+                        self.emit(InstructionV2::SliceCap(sir));
+                    }
+                    GoType::Chan(_, _) => {
+                        let cir = self.env.intern_ir(&u);
+                        self.emit(InstructionV2::ChanCap(cir));
+                    }
+                    _ => unreachable!(),
+                }
+                Ok(())
+            }
+            ExprKind::BuiltinAppend {
+                slice,
+                elems,
+                slice_ty,
+            } => {
+                let GoType::Slice(elem_ty) = self.env.underlying(slice_ty).clone() else {
+                    unreachable!()
+                };
+                self.emit_expr(slice, slice_ty)?;
+                let sir = self.env.intern_ir(slice_ty);
+                for e in elems {
+                    self.emit_expr(e, &elem_ty)?;
+                    self.emit(InstructionV2::SliceAppendAt {
+                        slice_ty: sir,
+                        source: self.span(&e.span),
+                    });
+                }
+                Ok(())
+            }
+            ExprKind::BuiltinCopy { dst, src, slice_ty } => {
+                self.emit_expr(dst, slice_ty)?;
+                self.emit_expr(src, slice_ty)?;
+                let sir = self.env.intern_ir(slice_ty);
+                self.emit(InstructionV2::SliceCopyAt {
+                    slice_ty: sir,
+                    source: self.span(&expr.span),
+                });
+                Ok(())
+            }
+            ExprKind::MapMake { map_ty } => {
+                let mir = self.env.intern_ir(map_ty);
+                self.emit(InstructionV2::MapMake { map_ty: mir });
+                Ok(())
+            }
+            ExprKind::MapLit { map_ty, entries } => {
+                let GoType::Map(kty, vty) = self.env.underlying(map_ty).clone() else {
+                    unreachable!()
+                };
+                let mir = self.env.intern_ir(map_ty);
+                self.emit(InstructionV2::MapMake { map_ty: mir });
+                let mslot = self.new_local(map_ty, expr.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(mslot));
+                for (k, v) in entries {
+                    self.emit(InstructionV2::LoadLocal(mslot));
+                    self.emit_expr(k, &kty)?;
+                    self.emit_expr(v, &vty)?;
+                    self.emit(InstructionV2::MapSetAt {
+                        map_ty: mir,
+                        source: self.span(&k.span),
+                    });
+                }
+                self.emit(InstructionV2::LoadLocal(mslot));
+                Ok(())
+            }
+            ExprKind::MapIndex { base, key, map_ty } => {
+                let bty = base.concrete_ty();
+                let GoType::Map(kty, _) = self.env.underlying(map_ty).clone() else {
+                    unreachable!()
+                };
+                self.emit_expr(base, &bty)?;
+                self.emit_unwrap_to_underlying(&bty);
+                self.emit_expr(key, &kty)?;
+                let mir = self.env.intern_ir(map_ty);
+                self.emit(InstructionV2::MapGetAt {
+                    map_ty: mir,
+                    source: self.span(&expr.span),
+                });
+                self.emit(InstructionV2::Drop);
+                Ok(())
+            }
+            ExprKind::FuncValue { func_ty, function } => {
+                let fir = self.env.intern_ir(func_ty);
+                self.emit(InstructionV2::MakeClosure {
+                    func_ty: fir,
+                    function: *function,
+                    env_ptr_ty: None,
+                });
+                Ok(())
+            }
+            ExprKind::ClosureLit {
+                func_ty,
+                function,
+                env_struct,
+            } => {
+                let fir = self.env.intern_ir(func_ty);
+                if let Some((sid, ptr_ty, cap_slots)) = env_struct {
+                    let struct_ir = self.env.structs[*sid].ir_id;
+                    let ptr_ir = self.env.intern_ir(ptr_ty);
+                    let env_slot = self.new_local(ptr_ty, expr.span.clone())?;
+                    self.emit(InstructionV2::HeapAllocAt {
+                        ptr_ty: ptr_ir,
+                        count_on_stack: false,
+                        source: self.span(&expr.span),
+                    });
+                    self.emit(InstructionV2::StoreLocal(env_slot));
+                    self.emit(InstructionV2::LoadLocal(env_slot));
+                    for &(outer_slot, _) in cap_slots {
+                        self.emit(InstructionV2::LoadLocal(outer_slot));
+                    }
+                    self.emit(InstructionV2::MakeStruct { ty: struct_ir });
+                    self.emit(InstructionV2::StorePtrAt {
+                        ptr_ty: ptr_ir,
+                        volatile: false,
+                        atomic: false,
+                        source: self.span(&expr.span),
+                    });
+                    self.emit(InstructionV2::LoadLocal(env_slot));
+                    self.emit(InstructionV2::MakeClosure {
+                        func_ty: fir,
+                        function: *function,
+                        env_ptr_ty: Some(ptr_ir),
+                    });
+                } else {
+                    self.emit(InstructionV2::MakeClosure {
+                        func_ty: fir,
+                        function: *function,
+                        env_ptr_ty: None,
+                    });
+                }
+                Ok(())
+            }
+            ExprKind::CallIndirect {
+                callee,
+                func_ty,
+                args,
+            } => {
+                let GoType::Func { params, .. } = self.env.underlying(func_ty).clone() else {
+                    unreachable!()
+                };
+                self.emit_expr(callee, func_ty)?;
+                let fn_slot = self.new_local(func_ty, callee.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(fn_slot));
+                let mut arg_slots = Vec::with_capacity(args.len());
+                for (arg, pty) in args.iter().zip(&params) {
+                    self.emit_expr(arg, pty)?;
+                    let s = self.new_local(pty, arg.span.clone())?;
+                    self.emit(InstructionV2::StoreLocal(s));
+                    arg_slots.push(s);
+                }
+                self.emit(InstructionV2::LoadLocal(fn_slot));
+                for s in arg_slots {
+                    self.emit(InstructionV2::LoadLocal(s));
+                }
+                let fir = self.env.intern_ir(func_ty);
+                self.emit(InstructionV2::CallIndirectAt {
+                    func_ty: fir,
+                    source: self.span(&expr.span),
+                });
+                Ok(())
+            }
+            ExprKind::CallMethod {
+                receiver,
+                auto_addr,
+                auto_deref,
+                embed_path,
+                function,
+                param_tys,
+                args,
+            } => {
+                let rty = receiver.concrete_ty();
+                if *auto_addr {
+                    match &receiver.kind {
+                        ExprKind::LoadCell { slot, .. } => {
+                            self.emit(InstructionV2::LoadLocal(*slot));
+                        }
+                        _ => {
+                            let ptr_ty = GoType::Pointer(Box::new(rty.clone()));
+                            let ptr_ir = self.env.intern_ir(&ptr_ty);
+                            let pslot = self.new_local(&ptr_ty, receiver.span.clone())?;
+                            self.emit(InstructionV2::HeapAllocAt {
+                                ptr_ty: ptr_ir,
+                                count_on_stack: false,
+                                source: self.span(&receiver.span),
+                            });
+                            self.emit(InstructionV2::StoreLocal(pslot));
+                            self.emit(InstructionV2::LoadLocal(pslot));
+                            self.emit_expr(receiver, &rty)?;
+                            self.emit(InstructionV2::StorePtrAt {
+                                ptr_ty: ptr_ir,
+                                volatile: false,
+                                atomic: false,
+                                source: self.span(&receiver.span),
+                            });
+                            self.emit(InstructionV2::LoadLocal(pslot));
+                        }
+                    }
+                    let mut cur_ptr_ty = GoType::Pointer(Box::new(rty));
+                    for &(sid, fidx) in embed_path {
+                        let cur_ir = self.env.intern_ir(&cur_ptr_ty);
+                        let fty = self.env.structs[sid].fields[fidx].ty.clone();
+                        let next_ptr_ty = GoType::Pointer(Box::new(fty));
+                        let next_ir = self.env.intern_ir(&next_ptr_ty);
+                        self.emit(InstructionV2::FieldPtr {
+                            ptr_ty: cur_ir,
+                            field_idx: fidx,
+                            out_ptr_ty: next_ir,
+                        });
+                        cur_ptr_ty = next_ptr_ty;
+                    }
+                } else {
+                    self.emit_expr(receiver, &rty)?;
+                    if *auto_deref {
+                        let ptr_ir = self.env.intern_ir(&rty);
+                        self.emit(InstructionV2::LoadPtrAt {
+                            ptr_ty: ptr_ir,
+                            volatile: false,
+                            atomic: false,
+                            source: self.span(&receiver.span),
+                        });
+                    }
+                    for &(sid, fidx) in embed_path {
+                        let sir = self.env.structs[sid].ir_id;
+                        self.emit(InstructionV2::ProjectField {
+                            ty: sir,
+                            field_idx: fidx,
+                        });
+                    }
+                }
+                for (arg, pty) in args.iter().zip(param_tys) {
+                    self.emit_expr(arg, pty)?;
+                }
+                self.emit(InstructionV2::CallDirect {
+                    function: *function,
+                });
+                Ok(())
+            }
+            ExprKind::CallInterface {
+                receiver,
+                iface_ty,
+                method_idx,
+                param_tys,
+                args,
+            } => {
+                self.emit_expr(receiver, iface_ty)?;
+                let rslot = self.new_local(iface_ty, receiver.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(rslot));
+                let mut arg_slots = Vec::with_capacity(args.len());
+                for (arg, pty) in args.iter().zip(param_tys) {
+                    self.emit_expr(arg, pty)?;
+                    let s = self.new_local(pty, arg.span.clone())?;
+                    self.emit(InstructionV2::StoreLocal(s));
+                    arg_slots.push(s);
+                }
+                self.emit(InstructionV2::LoadLocal(rslot));
+                for s in arg_slots {
+                    self.emit(InstructionV2::LoadLocal(s));
+                }
+                let iface_ir = self.env.intern_ir(iface_ty);
+                self.emit(InstructionV2::CallInterfaceAt {
+                    iface_ty: iface_ir,
+                    method_idx: *method_idx,
+                    source: self.span(&expr.span),
+                });
+                Ok(())
+            }
+            ExprKind::TypeAssert {
+                base,
+                src_iface_ty,
+                target_ty,
+                checked,
+            } => {
+                self.emit_expr(base, src_iface_ty)?;
+                let src_ir = self.env.intern_ir(src_iface_ty);
+                let tgt_ir = self.env.intern_ir(target_ty);
+                self.emit(InstructionV2::TypeAssertAt {
+                    src_iface_ty: src_ir,
+                    target_ty: tgt_ir,
+                    checked: *checked,
+                    source: self.span(&expr.span),
+                });
+                Ok(())
+            }
+            ExprKind::ChanMake { chan_ty, cap } => {
+                let i64_id = self.env.table.i64_id();
+                if let Some(c) = cap {
+                    let cty = c.ty.clone().unwrap_or(GoType::Int);
+                    self.emit_expr(c, &cty)?;
+                } else {
+                    self.emit(InstructionV2::ConstInt {
+                        ty: i64_id,
+                        bits: 0,
+                    });
+                }
+                let cir = self.env.intern_ir(chan_ty);
+                self.emit(InstructionV2::ChanMakeAt {
+                    chan_ty: cir,
+                    source: self.span(&expr.span),
+                });
+                Ok(())
+            }
+            ExprKind::ChanRecv {
+                chan,
+                chan_ty,
+                checked,
+            } => {
+                self.emit_expr(chan, chan_ty)?;
+                let u = self.emit_unwrap_to_underlying(chan_ty);
+                let cir = self.env.intern_ir(&u);
+                self.emit(InstructionV2::ChanRecvAt {
+                    chan_ty: cir,
+                    checked: *checked,
+                    source: self.span(&expr.span),
+                });
+                Ok(())
+            }
+            ExprKind::CallDirectTyped {
+                function,
+                param_tys,
+                args,
+            } => {
+                for (arg, pty) in args.iter().zip(param_tys) {
+                    self.emit_expr(arg, pty)?;
+                }
+                self.emit(InstructionV2::CallDirect {
+                    function: *function,
+                });
+                Ok(())
+            }
+            ExprKind::Field { base, path } => {
+                let base_ty = base.concrete_ty();
+                self.emit_expr(base, &base_ty)?;
+                self.emit_unwrap_to_underlying(&base_ty);
+                for &(sid, fidx) in path {
+                    let ir_ty = self.env.structs[sid].ir_id;
+                    self.emit(InstructionV2::ProjectField {
+                        ty: ir_ty,
+                        field_idx: fidx,
+                    });
+                }
+                Ok(())
+            }
+            ExprKind::Index {
+                base,
+                index,
+                array_ty,
+            } => {
+                let base_ty = base.concrete_ty();
+                self.emit_expr(base, &base_ty)?;
+                self.emit_unwrap_to_underlying(&base_ty);
+                let idx_ty = index.ty.clone().unwrap_or(GoType::Int);
+                self.emit_expr(index, &idx_ty)?;
+                self.emit_unwrap_to_underlying(&idx_ty);
+                let arr_ir = self.env.intern_ir(array_ty);
+                self.emit(InstructionV2::IndexArrayAt {
+                    ty: arr_ir,
+                    source: self.span(&index.span),
+                });
+                Ok(())
+            }
+            ExprKind::ArrayLit { array_ty, elems } => {
+                let GoType::Array(elem_ty, len) = array_ty else {
+                    unreachable!()
+                };
+                let arr_ir = self.env.intern_ir(array_ty);
+                let elem_ir = self.env.intern_ir(elem_ty);
+                for e in elems {
+                    self.emit_expr(e, elem_ty)?;
+                }
+                for _ in (elems.len() as u64)..*len {
+                    self.emit(InstructionV2::ZeroInit(elem_ir));
+                }
+                self.emit(InstructionV2::MakeArray {
+                    ty: arr_ir,
+                    len: *len,
+                });
+                Ok(())
+            }
+            ExprKind::StructLit { struct_ty, fields } => {
+                let GoType::Struct(sid) = *self.env.underlying(struct_ty) else {
+                    unreachable!()
+                };
+                let sdef = self.env.structs[sid].clone();
+                for (fdef, opt_e) in sdef.fields.iter().zip(fields) {
+                    if let Some(e) = opt_e {
+                        self.emit_expr(e, &fdef.ty)?;
+                    } else {
+                        let fir = self.env.intern_ir(&fdef.ty);
+                        self.emit(InstructionV2::ZeroInit(fir));
+                    }
+                }
+                self.emit(InstructionV2::MakeStruct { ty: sdef.ir_id });
+                self.emit_wrap_from_underlying(struct_ty);
+                Ok(())
+            }
+            ExprKind::Call { function, args } => self.emit_call(*function, args),
+            ExprKind::BuiltinComplex(r, i) => {
+                let comp = self
+                    .env
+                    .underlying(target_ty)
+                    .complex_component()
+                    .expect("complex");
+                self.emit_expr(r, &comp)?;
+                self.emit_expr(i, &comp)?;
+                let ir_ty = self.env.intern_ir(target_ty);
+                self.emit(InstructionV2::ComplexOpAt {
+                    ty: ir_ty,
+                    op: ComplexOp::Make,
+                    source: self.span(&expr.span),
+                });
+                Ok(())
+            }
+            ExprKind::BuiltinReal(arg) => {
+                let cty = arg.concrete_ty();
+                self.emit_expr(arg, &cty)?;
+                let u = self.emit_unwrap_to_underlying(&cty);
+                let ir_ty = self.env.intern_ir(&u);
+                self.emit(InstructionV2::ComplexOpAt {
+                    ty: ir_ty,
+                    op: ComplexOp::Real,
+                    source: self.span(&expr.span),
+                });
+                Ok(())
+            }
+            ExprKind::BuiltinImag(arg) => {
+                let cty = arg.concrete_ty();
+                self.emit_expr(arg, &cty)?;
+                let u = self.emit_unwrap_to_underlying(&cty);
+                let ir_ty = self.env.intern_ir(&u);
+                self.emit(InstructionV2::ComplexOpAt {
+                    ty: ir_ty,
+                    op: ComplexOp::Imag,
+                    source: self.span(&expr.span),
+                });
+                Ok(())
+            }
+            ExprKind::Convert { target, inner } => {
+                let src_ty = inner.concrete_ty();
+                self.emit_expr(inner, &src_ty)?;
+                let src_u = self.emit_unwrap_to_underlying(&src_ty);
+                let tgt_u = self.env.underlying(target).clone();
+                let from_ir = self.env.intern_ir(&src_u);
+                let to_ir = self.env.intern_ir(&tgt_u);
+                if from_ir != to_ir {
+                    let is_bytes =
+                        |t: &GoType| matches!(t, GoType::Slice(e) if **e == GoType::Uint8);
+                    let is_runes =
+                        |t: &GoType| matches!(t, GoType::Slice(e) if **e == GoType::Int32);
+                    let mode = if src_u == GoType::String && is_bytes(&tgt_u) {
+                        CastMode::StringToBytes
+                    } else if is_bytes(&src_u) && tgt_u == GoType::String {
+                        CastMode::BytesToString
+                    } else if src_u == GoType::String && is_runes(&tgt_u) {
+                        CastMode::StringToRunes
+                    } else if is_runes(&src_u) && tgt_u == GoType::String {
+                        CastMode::RunesToString
+                    } else if src_u.is_integer() && tgt_u == GoType::String {
+                        CastMode::RuneToString
+                    } else if src_u.is_integer() && tgt_u.is_integer() {
+                        CastMode::IntToInt
+                    } else if src_u.is_integer() && tgt_u.is_float() {
+                        CastMode::IntToFloat
+                    } else if src_u.is_float() && tgt_u.is_integer() {
+                        CastMode::FloatToIntGo
+                    } else if src_u.is_float() && tgt_u.is_float() {
+                        CastMode::FloatToFloat
+                    } else {
+                        CastMode::ComplexToComplex
+                    };
+                    self.emit(InstructionV2::CastAt {
+                        from: from_ir,
+                        to: to_ir,
+                        mode,
+                        source: self.span(&expr.span),
+                    });
+                }
+                self.emit_wrap_from_underlying(target);
+                Ok(())
+            }
+            ExprKind::Unary {
+                op,
+                op_span,
+                operand,
+            } => {
+                self.emit_expr(operand, target_ty)?;
+                let u = self.emit_unwrap_to_underlying(target_ty);
+                let ir_ty = self.env.intern_ir(&u);
+                match op {
+                    UnaryOp::Plus => {}
+                    UnaryOp::Not => self.emit(InstructionV2::Not),
+                    UnaryOp::BitNot => self.emit(InstructionV2::IntOpAt {
+                        ty: ir_ty,
+                        op: IntOp::BitNot,
+                        overflow: OverflowMode::Wrapping,
+                        source: self.span(op_span),
+                    }),
+                    UnaryOp::Neg => {
+                        if u.is_complex() {
+                            self.emit(InstructionV2::ComplexOpAt {
+                                ty: ir_ty,
+                                op: ComplexOp::Neg,
+                                source: self.span(op_span),
+                            });
+                        } else if u.is_float() {
+                            self.emit(InstructionV2::FloatOpAt {
+                                ty: ir_ty,
+                                op: FloatOp::Neg,
+                                source: self.span(op_span),
+                            });
+                        } else {
+                            self.emit(InstructionV2::IntOpAt {
+                                ty: ir_ty,
+                                op: IntOp::Neg,
+                                overflow: OverflowMode::Wrapping,
+                                source: self.span(op_span),
+                            });
+                        }
+                    }
+                }
+                self.emit_wrap_from_underlying(target_ty);
+                Ok(())
+            }
+            ExprKind::Binary {
+                op: BinOp::And,
+                left,
+                right,
+                ..
+            } => self.emit_logical(left, right, false),
+            ExprKind::Binary {
+                op: BinOp::Or,
+                left,
+                right,
+                ..
+            } => self.emit_logical(left, right, true),
+            ExprKind::Binary {
+                op,
+                op_span,
+                left,
+                right,
+            } => {
+                let (lty, rty) = if matches!(op, BinOp::Shl | BinOp::Shr) {
+                    (
+                        left.ty.clone().unwrap_or(GoType::Int),
+                        right.ty.clone().unwrap_or(GoType::Uint),
+                    )
+                } else {
+                    let common = left
+                        .ty
+                        .clone()
+                        .or_else(|| right.ty.clone())
+                        .unwrap_or_else(|| left.concrete_ty());
+                    (common.clone(), common)
+                };
+                let src = self.span(op_span);
+                let is_cmp = matches!(
+                    op,
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                );
+
+                self.emit_expr(left, &lty)?;
+                if right.can_branch() {
+                    let lslot = self.new_local(&lty, left.span.clone())?;
+                    self.emit(InstructionV2::StoreLocal(lslot));
+                    self.emit_expr(right, &rty)?;
+                    let rslot = self.new_local(&rty, right.span.clone())?;
+                    self.emit(InstructionV2::StoreLocal(rslot));
+                    self.emit(InstructionV2::LoadLocal(lslot));
+                    if !is_cmp {
+                        self.emit_unwrap_to_underlying(&lty);
+                    }
+                    self.emit(InstructionV2::LoadLocal(rslot));
+                    if !is_cmp {
+                        self.emit_unwrap_to_underlying(&rty);
+                    }
+                } else {
+                    if !is_cmp {
+                        self.emit_unwrap_to_underlying(&lty);
+                    }
+                    self.emit_expr(right, &rty)?;
+                    if !is_cmp {
+                        self.emit_unwrap_to_underlying(&rty);
+                    }
+                }
+
+                if is_cmp {
+                    let cmp = match op {
+                        BinOp::Eq => CompareOpV2::Eq,
+                        BinOp::Ne => CompareOpV2::Ne,
+                        BinOp::Lt => CompareOpV2::Lt,
+                        BinOp::Le => CompareOpV2::Le,
+                        BinOp::Gt => CompareOpV2::Gt,
+                        BinOp::Ge => CompareOpV2::Ge,
+                        _ => unreachable!(),
+                    };
+                    let ir_ty = self.env.intern_ir(&lty);
+                    self.emit(InstructionV2::CompareAt {
+                        ty: ir_ty,
+                        op: cmp,
+                        source: src,
+                    });
+                    return Ok(());
+                }
+
+                let under_l = self.env.underlying(&lty).clone();
+                let ir_ty = self.env.intern_ir(&under_l);
+                if under_l == GoType::String && *op == BinOp::Add {
+                    self.emit(InstructionV2::StringConcatAt { source: src });
+                    self.emit_wrap_from_underlying(&lty);
+                    return Ok(());
+                }
+                match op {
+                    BinOp::BitClear => {
+                        self.emit(InstructionV2::IntOpAt {
+                            ty: ir_ty,
+                            op: IntOp::BitNot,
+                            overflow: OverflowMode::Wrapping,
+                            source: src.clone(),
+                        });
+                        self.emit(InstructionV2::IntOpAt {
+                            ty: ir_ty,
+                            op: IntOp::BitAnd,
+                            overflow: OverflowMode::Wrapping,
+                            source: src,
+                        });
+                    }
+                    _ if under_l.is_complex() => {
+                        let cop = match op {
+                            BinOp::Add => ComplexOp::Add,
+                            BinOp::Sub => ComplexOp::Sub,
+                            BinOp::Mul => ComplexOp::Mul,
+                            BinOp::Div => ComplexOp::Div,
+                            _ => unreachable!(),
+                        };
+                        self.emit(InstructionV2::ComplexOpAt {
+                            ty: ir_ty,
+                            op: cop,
+                            source: src,
+                        });
+                    }
+                    _ if under_l.is_float() => {
+                        let fop = match op {
+                            BinOp::Add => FloatOp::Add,
+                            BinOp::Sub => FloatOp::Sub,
+                            BinOp::Mul => FloatOp::Mul,
+                            BinOp::Div => FloatOp::Div,
+                            _ => unreachable!(),
+                        };
+                        self.emit(InstructionV2::FloatOpAt {
+                            ty: ir_ty,
+                            op: fop,
+                            source: src,
+                        });
+                    }
+                    _ => {
+                        let iop = match op {
+                            BinOp::Add => IntOp::Add,
+                            BinOp::Sub => IntOp::Sub,
+                            BinOp::Mul => IntOp::Mul,
+                            BinOp::Div => IntOp::Div,
+                            BinOp::Rem => IntOp::Rem,
+                            BinOp::BitAnd => IntOp::BitAnd,
+                            BinOp::BitOr => IntOp::BitOr,
+                            BinOp::BitXor => IntOp::BitXor,
+                            BinOp::Shl => IntOp::Shl,
+                            BinOp::Shr => IntOp::Shr,
+                            _ => unreachable!(),
+                        };
+                        self.emit(InstructionV2::IntOpAt {
+                            ty: ir_ty,
+                            op: iop,
+                            overflow: OverflowMode::Wrapping,
+                            source: src,
+                        });
+                    }
+                }
+                self.emit_wrap_from_underlying(&lty);
+                Ok(())
+            }
+        }
+    }
+
+    fn emit_multi_expr(&mut self, expr: &Expr) -> Go1Result<()> {
+        if !self.emit_ir || self.current_block.is_none() {
+            return Ok(());
+        }
+        match &expr.kind {
+            ExprKind::Call { function, args } => self.emit_call(*function, args),
+            ExprKind::MapIndex { base, key, map_ty } => {
+                let bty = base.concrete_ty();
+                let GoType::Map(kty, _) = self.env.underlying(map_ty).clone() else {
+                    unreachable!()
+                };
+                self.emit_expr(base, &bty)?;
+                self.emit_unwrap_to_underlying(&bty);
+                self.emit_expr(key, &kty)?;
+                let mir = self.env.intern_ir(map_ty);
+                self.emit(InstructionV2::MapGetAt {
+                    map_ty: mir,
+                    source: self.span(&expr.span),
+                });
+                Ok(())
+            }
+            ExprKind::TypeAssert {
+                base,
+                src_iface_ty,
+                target_ty,
+                checked,
+            } => {
+                self.emit_expr(base, src_iface_ty)?;
+                let src_ir = self.env.intern_ir(src_iface_ty);
+                let tgt_ir = self.env.intern_ir(target_ty);
+                self.emit(InstructionV2::TypeAssertAt {
+                    src_iface_ty: src_ir,
+                    target_ty: tgt_ir,
+                    checked: *checked,
+                    source: self.span(&expr.span),
+                });
+                Ok(())
+            }
+            ExprKind::CallIndirect { .. }
+            | ExprKind::CallMethod { .. }
+            | ExprKind::CallInterface { .. }
+            | ExprKind::CallDirectTyped { .. }
+            | ExprKind::ChanRecv { .. } => {
+                let dummy = GoType::Unit;
+                self.emit_expr(expr, &dummy)
+            }
+            _ => {
+                let ty = expr.concrete_ty();
+                self.emit_expr(expr, &ty)
+            }
+        }
+    }
+
+    fn emit_call(&mut self, func_idx: usize, args: &[Expr]) -> Go1Result<()> {
+        let callee_name = self
+            .indices
+            .iter()
+            .find_map(|(name, &i)| (i == func_idx).then_some(name.as_str()))
+            .expect("callee exists");
+        let param_tys: Vec<GoType> = self.definitions[callee_name]
+            .params
+            .iter()
+            .map(|p| p.ty.clone())
+            .collect();
+        if args.iter().skip(1).any(Expr::can_branch) {
+            let mut slots = Vec::with_capacity(args.len());
+            for (arg, pty) in args.iter().zip(&param_tys) {
+                self.emit_expr(arg, pty)?;
+                let slot = self.new_local(pty, arg.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(slot));
+                slots.push(slot);
+            }
+            for slot in slots {
+                self.emit(InstructionV2::LoadLocal(slot));
+            }
+        } else {
+            for (arg, pty) in args.iter().zip(&param_tys) {
+                self.emit_expr(arg, pty)?;
+            }
+        }
+        self.emit(InstructionV2::CallDirect { function: func_idx });
+        Ok(())
+    }
+
+    fn emit_logical(&mut self, left: &Expr, right: &Expr, short_val: bool) -> Go1Result<()> {
+        let out = self.new_local(&GoType::Bool, left.span.start..right.span.end)?;
+        self.emit_expr(left, &GoType::Bool)?;
+        let short = self.new_block();
+        let eval = self.new_block();
+        let join = self.new_block();
+        let (if_true, if_false) = if short_val {
+            (short, eval)
+        } else {
+            (eval, short)
+        };
+        self.end_block(TerminatorV2::Branch { if_true, if_false });
+
+        self.current_block = Some(short);
+        self.emit(InstructionV2::ConstBool(short_val));
+        self.emit(InstructionV2::StoreLocal(out));
+        self.end_block(TerminatorV2::Jump { target: join });
+
+        self.current_block = Some(eval);
+        self.emit_expr(right, &GoType::Bool)?;
+        self.emit(InstructionV2::StoreLocal(out));
+        self.end_block(TerminatorV2::Jump { target: join });
+
+        self.current_block = Some(join);
+        self.emit(InstructionV2::LoadLocal(out));
+        Ok(())
+    }
+
+    fn emit_const(&mut self, val: &ConstValue, ty: &GoType, span: &Range<usize>) -> Go1Result<()> {
+        let ir_ty = self.env.intern_ir(ty);
+        match ty {
+            GoType::Bool => {
+                let ConstValue::Bool(b) = val else {
+                    unreachable!("validated bool const")
+                };
+                self.emit(InstructionV2::ConstBool(*b));
+            }
+            t if t.is_integer() => {
+                let (width, signed) = t.int_info().unwrap();
+                let big = val
+                    .as_exact_bigint()
+                    .ok_or_else(|| const_overflow(self.cursor.file, span.clone(), ty, self.env))?;
+                let bits = big
+                    .to_bits_checked(width.bits(), signed)
+                    .ok_or_else(|| const_overflow(self.cursor.file, span.clone(), ty, self.env))?;
+                self.emit(InstructionV2::ConstInt { ty: ir_ty, bits });
+            }
+            GoType::Float32 => {
+                let f = val
+                    .as_exact_float()
+                    .ok_or_else(|| const_overflow(self.cursor.file, span.clone(), ty, self.env))?;
+                let bits = f
+                    .to_f32_bits()
+                    .map_err(|_| const_overflow(self.cursor.file, span.clone(), ty, self.env))?;
+                self.emit(InstructionV2::ConstFloat {
+                    ty: ir_ty,
+                    bits: u64::from(bits),
+                });
+            }
+            GoType::Float64 => {
+                let f = val
+                    .as_exact_float()
+                    .ok_or_else(|| const_overflow(self.cursor.file, span.clone(), ty, self.env))?;
+                let bits = f
+                    .to_f64_bits()
+                    .map_err(|_| const_overflow(self.cursor.file, span.clone(), ty, self.env))?;
+                self.emit(InstructionV2::ConstFloat { ty: ir_ty, bits });
+            }
+            GoType::Complex64 => {
+                let (re, im) = val
+                    .as_exact_complex()
+                    .ok_or_else(|| const_overflow(self.cursor.file, span.clone(), ty, self.env))?;
+                let rb = re
+                    .to_f32_bits()
+                    .map_err(|_| const_overflow(self.cursor.file, span.clone(), ty, self.env))?;
+                let ib = im
+                    .to_f32_bits()
+                    .map_err(|_| const_overflow(self.cursor.file, span.clone(), ty, self.env))?;
+                self.emit(InstructionV2::ConstComplex {
+                    ty: ir_ty,
+                    re_bits: u64::from(rb),
+                    im_bits: u64::from(ib),
+                });
+            }
+            GoType::Complex128 => {
+                let (re, im) = val
+                    .as_exact_complex()
+                    .ok_or_else(|| const_overflow(self.cursor.file, span.clone(), ty, self.env))?;
+                let rb = re
+                    .to_f64_bits()
+                    .map_err(|_| const_overflow(self.cursor.file, span.clone(), ty, self.env))?;
+                let ib = im
+                    .to_f64_bits()
+                    .map_err(|_| const_overflow(self.cursor.file, span.clone(), ty, self.env))?;
+                self.emit(InstructionV2::ConstComplex {
+                    ty: ir_ty,
+                    re_bits: rb,
+                    im_bits: ib,
+                });
+            }
+            GoType::String => {
+                let ConstValue::Str(bytes) = val else {
+                    unreachable!("validated string const")
+                };
+                self.emit(InstructionV2::ConstString(bytes.clone()));
+            }
+            GoType::Pointer(_)
+            | GoType::Slice(_)
+            | GoType::Map(_, _)
+            | GoType::Func { .. }
+            | GoType::Interface(_)
+            | GoType::Chan(_, _) => {
+                self.emit(InstructionV2::ConstNull(ir_ty));
+            }
+            GoType::Unit => {}
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
+
+    fn declare_local(
+        &mut self,
+        name: &Token<'a>,
+        ty: GoType,
+        init: Option<&Expr>,
+    ) -> Go1Result<()> {
+        if let Some(prev) = self.scopes.last().and_then(|s| s.get(name.text)) {
+            let mut err = go1_error(
+                self.cursor.file,
+                name.span.clone(),
+                "E-GO1-BIND",
+                "bind",
+                format!("duplicate local {:?}", name.text),
+            );
+            err.related.push(RelatedSpan {
+                file: self.cursor.file.to_owned(),
+                start: prev.declaration.start,
+                end: prev.declaration.end,
+                label: "first declared here".to_owned(),
+            });
+            return Err(err);
+        }
+        let escapes = self.escaped.contains(name.text);
+        if escapes {
+            let ptr_ty = GoType::Pointer(Box::new(ty.clone()));
+            let ptr_ir = self.env.intern_ir(&ptr_ty);
+            let slot = self.new_local(&ptr_ty, name.span.clone())?;
+            self.emit(InstructionV2::HeapAllocAt {
+                ptr_ty: ptr_ir,
+                count_on_stack: false,
+                source: self.span(&name.span),
+            });
+            self.emit(InstructionV2::StoreLocal(slot));
+            if let Some(expr) = init {
+                self.emit(InstructionV2::LoadLocal(slot));
+                self.emit_expr(expr, &ty)?;
+                self.emit(InstructionV2::StorePtrAt {
+                    ptr_ty: ptr_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: self.span(&name.span),
+                });
+            }
+            return self.register_local_with_escape(name, slot, ty, true);
+        }
+        let slot = self.new_local(&ty, name.span.clone())?;
+        if let Some(expr) = init {
+            self.emit_expr(expr, &ty)?;
+        } else {
+            let ir_ty = self.env.intern_ir(&ty);
+            self.emit(InstructionV2::ZeroInit(ir_ty));
+        }
+        self.emit(InstructionV2::StoreLocal(slot));
+        self.register_local_with_escape(name, slot, ty, false)
+    }
+
+    fn register_local(&mut self, name: &Token<'a>, slot: usize, ty: GoType) -> Go1Result<()> {
+        self.register_local_with_escape(name, slot, ty, false)
+    }
+
+    fn register_local_with_escape(
+        &mut self,
+        name: &Token<'a>,
+        slot: usize,
+        ty: GoType,
+        is_heap_cell: bool,
+    ) -> Go1Result<()> {
+        if let Some(facts) = self.facts.as_deref_mut() {
+            facts.declare(
+                name.text,
+                self.cursor.file,
+                &name.span,
+                EntityKind::LocalV2(self.env.display_name(&ty)),
+            );
+        }
+        self.scopes.last_mut().expect("scope").insert(
+            name.text.to_owned(),
+            Local {
+                slot,
+                ty,
+                is_heap_cell,
+                declaration: name.span.clone(),
+            },
+        );
+        Ok(())
+    }
+
+    fn lookup_local(&self, name: &Token<'_>) -> Go1Result<Local> {
+        self.find_local(name.text).ok_or_else(|| {
+            go1_error(
+                self.cursor.file,
+                name.span.clone(),
+                "E-GO1-BIND",
+                "bind",
+                format!("unknown local {:?}", name.text),
+            )
+        })
+    }
+
+    fn find_local(&self, name: &str) -> Option<Local> {
+        self.scopes.iter().rev().find_map(|s| s.get(name).cloned())
+    }
+
+    fn find_const(&self, name: &str) -> Option<&ConstDef> {
+        self.local_consts
+            .iter()
+            .rev()
+            .find_map(|s| s.get(name))
+            .or_else(|| self.pkg_consts.get(name))
+    }
+
+    fn branch_on(&mut self, cond: &Expr) -> Go1Result<(Option<usize>, Option<usize>)> {
+        if self.current_block.is_none() {
+            return Ok((None, None));
+        }
+        self.emit_expr(cond, &GoType::Bool)?;
+        let if_true = self.new_block();
+        let if_false = self.new_block();
+        self.end_block(TerminatorV2::Branch { if_true, if_false });
+        Ok((Some(if_true), Some(if_false)))
+    }
+
+    fn jump_to(&mut self, target: Option<usize>) {
+        if let Some(t) = target {
+            self.end_block(TerminatorV2::Jump { target: t });
+        }
+    }
+
+    fn new_block(&mut self) -> usize {
+        let idx = self.blocks.len();
+        self.blocks.push(BlockIrV2 {
+            instructions: Vec::new(),
+            terminator: TerminatorV2::Return { count: 0 },
+        });
+        idx
+    }
+
+    fn end_block(&mut self, term: TerminatorV2) {
+        if let Some(idx) = self.current_block.take() {
+            self.blocks[idx].terminator = term;
+        }
+    }
+
+    fn new_local(&mut self, ty: &GoType, span: Range<usize>) -> Go1Result<usize> {
+        let slot = self.next_slot;
+        crate::local_slot_limit(self.cursor.file, span, slot)?;
+        self.next_slot += 1;
+        let ir_ty = self.env.intern_ir(ty);
+        self.emit(InstructionV2::Local(slot, ir_ty));
+        Ok(slot)
+    }
+
+    fn emit(&mut self, inst: InstructionV2) {
+        if self.emit_ir {
+            if let Some(idx) = self.current_block {
+                self.blocks[idx].instructions.push(inst);
+            }
+        }
+    }
+
+    fn span(&self, range: &Range<usize>) -> SourceSpan {
+        SourceSpan {
+            file: self.cursor.file.to_owned(),
+            start: range.start,
+            end: range.end,
+        }
+    }
+}
+
+fn validate_const_representable(
+    file: &str,
+    span: &Range<usize>,
+    val: &ConstValue,
+    target: &GoType,
+    env: &GoTypeEnv,
+) -> Go1Result<()> {
+    let under = env.underlying(target);
+    match under {
+        GoType::Bool => match val {
+            ConstValue::Bool(_) => Ok(()),
+            _ => Err(type_mismatch(
+                file,
+                span.clone(),
+                "E-TYPE-ASSIGN",
+                target,
+                &val.default_go_type(),
+                env,
+                "go1/0.2.assign.exact-type",
+                "type.assign.exact",
+            )),
+        },
+        t if t.is_integer() => {
+            if matches!(val, ConstValue::Bool(_)) {
+                return Err(type_mismatch(
+                    file,
+                    span.clone(),
+                    "E-TYPE-ASSIGN",
+                    target,
+                    &GoType::Bool,
+                    env,
+                    "go1/0.2.assign.exact-type",
+                    "type.assign.exact",
+                ));
+            }
+            let (width, signed) = t.int_info().unwrap();
+            let Some(big) = val.as_exact_bigint() else {
+                return Err(const_overflow(file, span.clone(), target, env));
+            };
+            if big.to_bits_checked(width.bits(), signed).is_none() {
+                return Err(const_overflow(file, span.clone(), target, env));
+            }
+            Ok(())
+        }
+        GoType::Float32 => {
+            if matches!(val, ConstValue::Bool(_)) {
+                return Err(type_mismatch(
+                    file,
+                    span.clone(),
+                    "E-TYPE-ASSIGN",
+                    target,
+                    &GoType::Bool,
+                    env,
+                    "go1/0.2.assign.exact-type",
+                    "type.assign.exact",
+                ));
+            }
+            let Some(f) = val.as_exact_float() else {
+                return Err(const_overflow(file, span.clone(), target, env));
+            };
+            f.to_f32_bits()
+                .map(|_| ())
+                .map_err(|_| const_overflow(file, span.clone(), target, env))
+        }
+        GoType::Float64 => {
+            if matches!(val, ConstValue::Bool(_)) {
+                return Err(type_mismatch(
+                    file,
+                    span.clone(),
+                    "E-TYPE-ASSIGN",
+                    target,
+                    &GoType::Bool,
+                    env,
+                    "go1/0.2.assign.exact-type",
+                    "type.assign.exact",
+                ));
+            }
+            let Some(f) = val.as_exact_float() else {
+                return Err(const_overflow(file, span.clone(), target, env));
+            };
+            f.to_f64_bits()
+                .map(|_| ())
+                .map_err(|_| const_overflow(file, span.clone(), target, env))
+        }
+        GoType::Complex64 => {
+            let Some((re, im)) = val.as_exact_complex() else {
+                return Err(type_mismatch(
+                    file,
+                    span.clone(),
+                    "E-TYPE-ASSIGN",
+                    target,
+                    &val.default_go_type(),
+                    env,
+                    "go1/0.2.assign.exact-type",
+                    "type.assign.exact",
+                ));
+            };
+            re.to_f32_bits()
+                .and_then(|_| im.to_f32_bits())
+                .map(|_| ())
+                .map_err(|_| const_overflow(file, span.clone(), target, env))
+        }
+        GoType::Complex128 => {
+            let Some((re, im)) = val.as_exact_complex() else {
+                return Err(type_mismatch(
+                    file,
+                    span.clone(),
+                    "E-TYPE-ASSIGN",
+                    target,
+                    &val.default_go_type(),
+                    env,
+                    "go1/0.2.assign.exact-type",
+                    "type.assign.exact",
+                ));
+            };
+            re.to_f64_bits()
+                .and_then(|_| im.to_f64_bits())
+                .map(|_| ())
+                .map_err(|_| const_overflow(file, span.clone(), target, env))
+        }
+        GoType::String => match val {
+            ConstValue::Str(_) => Ok(()),
+            _ => Err(type_mismatch(
+                file,
+                span.clone(),
+                "E-TYPE-ASSIGN",
+                target,
+                &val.default_go_type(),
+                env,
+                "go1/0.2.assign.exact-type",
+                "type.assign.exact",
+            )),
+        },
+        GoType::Pointer(_)
+        | GoType::Slice(_)
+        | GoType::Map(_, _)
+        | GoType::Func { .. }
+        | GoType::Interface(_)
+        | GoType::Chan(_, _) => match val {
+            ConstValue::Nil => Ok(()),
+            _ => Err(type_mismatch(
+                file,
+                span.clone(),
+                "E-TYPE-ASSIGN",
+                target,
+                &val.default_go_type(),
+                env,
+                "go1/0.2.assign.exact-type",
+                "type.assign.exact",
+            )),
+        },
+        _ => Err(type_mismatch(
+            file,
+            span.clone(),
+            "E-TYPE-ASSIGN",
+            target,
+            &val.default_go_type(),
+            env,
+            "go1/0.2.assign.exact-type",
+            "type.assign.exact",
+        )),
+    }
+}
+
+fn fold_unary(
+    op: UnaryOp,
+    val: &ConstValue,
+    file: &str,
+    span: &Range<usize>,
+) -> Go1Result<ConstValue> {
+    match (op, val) {
+        (UnaryOp::Plus, ConstValue::Int(v)) => Ok(ConstValue::Int(v.clone())),
+        (UnaryOp::Plus, ConstValue::Rune(v)) => Ok(ConstValue::Rune(v.clone())),
+        (UnaryOp::Plus, ConstValue::Float(v)) => Ok(ConstValue::Float(v.clone())),
+        (UnaryOp::Plus, ConstValue::Complex(r, i)) => Ok(ConstValue::Complex(r.clone(), i.clone())),
+        (UnaryOp::Neg, ConstValue::Int(v)) => Ok(ConstValue::Int(v.negated())),
+        (UnaryOp::Neg, ConstValue::Rune(v)) => Ok(ConstValue::Rune(v.negated())),
+        (UnaryOp::Neg, ConstValue::Float(v)) => Ok(ConstValue::Float(v.negated())),
+        (UnaryOp::Neg, ConstValue::Complex(r, i)) => {
+            Ok(ConstValue::Complex(r.negated(), i.negated()))
+        }
+        (UnaryOp::Not, ConstValue::Bool(b)) => Ok(ConstValue::Bool(!b)),
+        (UnaryOp::BitNot, ConstValue::Int(v)) => Ok(ConstValue::Int(BigInt::from_i64(-1).sub(v))),
+        (UnaryOp::BitNot, ConstValue::Rune(v)) => Ok(ConstValue::Rune(BigInt::from_i64(-1).sub(v))),
+        _ => Err(go1_error(
+            file,
+            span.clone(),
+            "E-TYPE-OPERATOR",
+            "type_check",
+            "invalid unary operator on constant",
+        )),
+    }
+}
+
+fn fold_binary(
+    op: BinOp,
+    lhs: &ConstValue,
+    rhs: &ConstValue,
+    file: &str,
+    span: &Range<usize>,
+) -> Go1Result<ConstValue> {
+    if let (ConstValue::Str(a), ConstValue::Str(b)) = (lhs, rhs) {
+        return match op {
+            BinOp::Add => {
+                let mut combined = a.clone();
+                combined.extend_from_slice(b);
+                Ok(ConstValue::Str(combined))
+            }
+            BinOp::Eq => Ok(ConstValue::Bool(a == b)),
+            BinOp::Ne => Ok(ConstValue::Bool(a != b)),
+            BinOp::Lt => Ok(ConstValue::Bool(a < b)),
+            BinOp::Le => Ok(ConstValue::Bool(a <= b)),
+            BinOp::Gt => Ok(ConstValue::Bool(a > b)),
+            BinOp::Ge => Ok(ConstValue::Bool(a >= b)),
+            _ => Err(go1_error(
+                file,
+                span.clone(),
+                "E-TYPE-OPERATOR",
+                "type_check",
+                "invalid operator on string constants",
+            )),
+        };
+    }
+    if matches!(op, BinOp::And | BinOp::Or) {
+        let (ConstValue::Bool(l), ConstValue::Bool(r)) = (lhs, rhs) else {
+            return Err(go1_error(
+                file,
+                span.clone(),
+                "E-TYPE-OPERATOR",
+                "type_check",
+                "logical operator requires bool constants",
+            ));
+        };
+        return Ok(ConstValue::Bool(if op == BinOp::And {
+            *l && *r
+        } else {
+            *l || *r
+        }));
+    }
+    if matches!(op, BinOp::Shl | BinOp::Shr) {
+        let li = lhs.as_exact_bigint().ok_or_else(|| {
+            go1_error(
+                file,
+                span.clone(),
+                "E-TYPE-OPERATOR",
+                "type_check",
+                "shift requires integer constant",
+            )
+        })?;
+        let ri = rhs.as_exact_bigint().ok_or_else(|| {
+            go1_error(
+                file,
+                span.clone(),
+                "E-TYPE-OPERATOR",
+                "type_check",
+                "shift count requires integer constant",
+            )
+        })?;
+        let shift = ri.to_u64().ok_or_else(|| {
+            go1_error(
+                file,
+                span.clone(),
+                "E-TYPE-CONST-OVERFLOW",
+                "type_check",
+                "invalid constant shift count",
+            )
+        })?;
+        if shift > 4096 {
+            return Err(go1_error(
+                file,
+                span.clone(),
+                "E-TYPE-CONST-OVERFLOW",
+                "type_check",
+                "constant shift count exceeds 4096",
+            ));
+        }
+        let res = if op == BinOp::Shl {
+            li.shl(shift as usize)
+        } else {
+            li.shr(shift as usize)
+        };
+        return Ok(if matches!(lhs, ConstValue::Rune(_)) {
+            ConstValue::Rune(res)
+        } else {
+            ConstValue::Int(res)
+        });
+    }
+    if matches!(lhs, ConstValue::Bool(_)) || matches!(rhs, ConstValue::Bool(_)) {
+        if let (ConstValue::Bool(l), ConstValue::Bool(r)) = (lhs, rhs) {
+            return match op {
+                BinOp::Eq => Ok(ConstValue::Bool(l == r)),
+                BinOp::Ne => Ok(ConstValue::Bool(l != r)),
+                _ => Err(go1_error(
+                    file,
+                    span.clone(),
+                    "E-TYPE-OPERATOR",
+                    "type_check",
+                    "invalid operator on bool constants",
+                )),
+            };
+        }
+        return Err(go1_error(
+            file,
+            span.clone(),
+            "E-TYPE-OPERATOR",
+            "type_check",
+            "cannot mix bool and numeric constants",
+        ));
+    }
+
+    let max_rank = lhs.rank().max(rhs.rank());
+    match max_rank {
+        1 | 2 => {
+            let l = lhs.as_exact_bigint().unwrap();
+            let r = rhs.as_exact_bigint().unwrap();
+            let wrap = |v: BigInt| {
+                if max_rank == 2 {
+                    ConstValue::Rune(v)
+                } else {
+                    ConstValue::Int(v)
+                }
+            };
+            match op {
+                BinOp::Add => Ok(wrap(l.add(&r))),
+                BinOp::Sub => Ok(wrap(l.sub(&r))),
+                BinOp::Mul => Ok(wrap(l.mul(&r))),
+                BinOp::Div => {
+                    let (q, _) = l.div_rem(&r).ok_or_else(|| {
+                        go1_error(
+                            file,
+                            span.clone(),
+                            "E-GO1-DIV-ZERO",
+                            "type_check",
+                            "division by constant zero",
+                        )
+                    })?;
+                    Ok(wrap(q))
+                }
+                BinOp::Rem => {
+                    let (_, rem) = l.div_rem(&r).ok_or_else(|| {
+                        go1_error(
+                            file,
+                            span.clone(),
+                            "E-GO1-DIV-ZERO",
+                            "type_check",
+                            "remainder by constant zero",
+                        )
+                    })?;
+                    Ok(wrap(rem))
+                }
+                BinOp::Eq => Ok(ConstValue::Bool(l == r)),
+                BinOp::Ne => Ok(ConstValue::Bool(l != r)),
+                BinOp::Lt => Ok(ConstValue::Bool(l < r)),
+                BinOp::Le => Ok(ConstValue::Bool(l <= r)),
+                BinOp::Gt => Ok(ConstValue::Bool(l > r)),
+                BinOp::Ge => Ok(ConstValue::Bool(l >= r)),
+                _ => Err(go1_error(
+                    file,
+                    span.clone(),
+                    "E-TYPE-OPERATOR",
+                    "type_check",
+                    "unsupported constant bitwise op",
+                )),
+            }
+        }
+        3 => {
+            let l = lhs.as_exact_float().unwrap();
+            let r = rhs.as_exact_float().unwrap();
+            match op {
+                BinOp::Add => Ok(ConstValue::Float(l.add(&r))),
+                BinOp::Sub => Ok(ConstValue::Float(l.sub(&r))),
+                BinOp::Mul => Ok(ConstValue::Float(l.mul(&r))),
+                BinOp::Div => l.div(&r).map(ConstValue::Float).ok_or_else(|| {
+                    go1_error(
+                        file,
+                        span.clone(),
+                        "E-GO1-DIV-ZERO",
+                        "type_check",
+                        "division by constant zero",
+                    )
+                }),
+                BinOp::Eq => Ok(ConstValue::Bool(l.cmp_exact(&r) == Ordering::Equal)),
+                BinOp::Ne => Ok(ConstValue::Bool(l.cmp_exact(&r) != Ordering::Equal)),
+                BinOp::Lt => Ok(ConstValue::Bool(l.cmp_exact(&r) == Ordering::Less)),
+                BinOp::Le => Ok(ConstValue::Bool(l.cmp_exact(&r) != Ordering::Greater)),
+                BinOp::Gt => Ok(ConstValue::Bool(l.cmp_exact(&r) == Ordering::Greater)),
+                BinOp::Ge => Ok(ConstValue::Bool(l.cmp_exact(&r) != Ordering::Less)),
+                _ => Err(go1_error(
+                    file,
+                    span.clone(),
+                    "E-TYPE-OPERATOR",
+                    "type_check",
+                    "invalid operator on float constants",
+                )),
+            }
+        }
+        4 => {
+            let (a, b) = lhs.as_exact_complex().unwrap();
+            let (c, d) = rhs.as_exact_complex().unwrap();
+            match op {
+                BinOp::Add => Ok(ConstValue::Complex(a.add(&c), b.add(&d))),
+                BinOp::Sub => Ok(ConstValue::Complex(a.sub(&c), b.sub(&d))),
+                BinOp::Mul => {
+                    let re = a.mul(&c).sub(&b.mul(&d));
+                    let im = a.mul(&d).add(&b.mul(&c));
+                    Ok(ConstValue::Complex(re, im))
+                }
+                BinOp::Div => {
+                    let denom = c.mul(&c).add(&d.mul(&d));
+                    let re = a.mul(&c).add(&b.mul(&d)).div(&denom).ok_or_else(|| {
+                        go1_error(
+                            file,
+                            span.clone(),
+                            "E-GO1-DIV-ZERO",
+                            "type_check",
+                            "division by constant zero",
+                        )
+                    })?;
+                    let im = b.mul(&c).sub(&a.mul(&d)).div(&denom).ok_or_else(|| {
+                        go1_error(
+                            file,
+                            span.clone(),
+                            "E-GO1-DIV-ZERO",
+                            "type_check",
+                            "division by constant zero",
+                        )
+                    })?;
+                    Ok(ConstValue::Complex(re, im))
+                }
+                BinOp::Eq => Ok(ConstValue::Bool(
+                    a.cmp_exact(&c) == Ordering::Equal && b.cmp_exact(&d) == Ordering::Equal,
+                )),
+                BinOp::Ne => Ok(ConstValue::Bool(
+                    a.cmp_exact(&c) != Ordering::Equal || b.cmp_exact(&d) != Ordering::Equal,
+                )),
+                _ => Err(go1_error(
+                    file,
+                    span.clone(),
+                    "E-TYPE-OPERATOR",
+                    "type_check",
+                    "invalid operator on complex constants",
+                )),
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn is_const_zero(val: &ConstValue) -> bool {
+    match val {
+        ConstValue::Int(i) | ConstValue::Rune(i) => i.is_zero(),
+        ConstValue::Float(f) => f.is_zero(),
+        ConstValue::Complex(r, i) => r.is_zero() && i.is_zero(),
+        ConstValue::Bool(_) | ConstValue::Str(_) | ConstValue::Nil => false,
+    }
+}
+
+fn parse_go_number_literal(text: &str, file: &str, span: Range<usize>) -> Go1Result<ConstValue> {
+    if let Some(imag_body) = text.strip_suffix('i') {
+        let f = if imag_body.starts_with("0x") || imag_body.starts_with("0X") {
+            if imag_body.contains(['p', 'P']) {
+                ExactFloat::parse_hex(imag_body)
+            } else {
+                let clean: String = imag_body[2..].chars().filter(|&c| c != '_').collect();
+                BigInt::from_radix(&clean, 16)
+                    .map(|b| ExactFloat::from_bigint(&b))
+                    .ok_or(utiny_core::numerics::ScalarFloatError::Malformed)
+            }
+        } else {
+            ExactFloat::parse_decimal(imag_body)
+        }
+        .map_err(|_| {
+            go1_error(
+                file,
+                span,
+                "E-GO1-SYNTAX",
+                "parse",
+                format!("invalid imaginary literal {text}"),
+            )
+        })?;
+        return Ok(ConstValue::Complex(ExactFloat::zero(false), f));
+    }
+    let is_hex = text.starts_with("0x") || text.starts_with("0X");
+    let is_float = if is_hex {
+        text.contains('.') || text.contains(['p', 'P'])
+    } else {
+        text.contains('.') || text.contains(['e', 'E'])
+    };
+    if is_float {
+        let f = if is_hex {
+            ExactFloat::parse_hex(text)
+        } else {
+            ExactFloat::parse_decimal(text)
+        }
+        .map_err(|_| {
+            go1_error(
+                file,
+                span,
+                "E-GO1-SYNTAX",
+                "parse",
+                format!("invalid float literal {text}"),
+            )
+        })?;
+        return Ok(ConstValue::Float(f));
+    }
+    let clean: String = text.chars().filter(|&c| c != '_').collect();
+    let (radix, digits) = if let Some(h) = clean
+        .strip_prefix("0x")
+        .or_else(|| clean.strip_prefix("0X"))
+    {
+        (16, h)
+    } else if let Some(b) = clean
+        .strip_prefix("0b")
+        .or_else(|| clean.strip_prefix("0B"))
+    {
+        (2, b)
+    } else if let Some(o) = clean
+        .strip_prefix("0o")
+        .or_else(|| clean.strip_prefix("0O"))
+    {
+        (8, o)
+    } else if clean.len() > 1 && clean.starts_with('0') {
+        (8, &clean[1..])
+    } else {
+        (10, clean.as_str())
+    };
+    let big = BigInt::from_radix(digits, radix).ok_or_else(|| {
+        go1_error(
+            file,
+            span,
+            "E-GO1-SYNTAX",
+            "parse",
+            format!("invalid integer literal {text}"),
+        )
+    })?;
+    Ok(ConstValue::Int(big))
+}
+
+fn decode_go_string(text: &str) -> Option<Vec<u8>> {
+    if let Some(raw) = text.strip_prefix('`').and_then(|s| s.strip_suffix('`')) {
+        return Some(raw.as_bytes().to_vec());
+    }
+    let inner = text.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = Vec::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            let mut buf = [0_u8; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            continue;
+        }
+        match chars.next()? {
+            'n' => out.push(b'\n'),
+            'r' => out.push(b'\r'),
+            't' => out.push(b'\t'),
+            '\\' => out.push(b'\\'),
+            '"' => out.push(b'"'),
+            '0' => out.push(0),
+            'x' => {
+                let h1 = chars.next()?;
+                let h2 = chars.next()?;
+                let s = format!("{h1}{h2}");
+                out.push(u8::from_str_radix(&s, 16).ok()?);
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn decode_go_rune(text: &str) -> Option<char> {
+    let inner = text.strip_prefix('\'')?.strip_suffix('\'')?;
+    if let Some(esc) = inner.strip_prefix('\\') {
+        match esc {
+            "n" => Some('\n'),
+            "r" => Some('\r'),
+            "t" => Some('\t'),
+            "\\" => Some('\\'),
+            "'" => Some('\''),
+            "0" => Some('\0'),
+            _ if esc.starts_with('x') && esc.len() == 3 => u32::from_str_radix(&esc[1..], 16)
+                .ok()
+                .and_then(char::from_u32),
+            _ if esc.starts_with('u') && esc.len() == 5 => u32::from_str_radix(&esc[1..], 16)
+                .ok()
+                .and_then(char::from_u32),
+            _ if esc.starts_with('U') && esc.len() == 9 => u32::from_str_radix(&esc[1..], 16)
+                .ok()
+                .and_then(char::from_u32),
+            _ => None,
+        }
+    } else {
+        let mut chars = inner.chars();
+        let c = chars.next()?;
+        if chars.next().is_some() {
+            return None;
+        }
+        Some(c)
+    }
+}
+
+fn unify_type_pattern(
+    pat: &[Token<'_>],
+    actual: &GoType,
+    tp_names: &BTreeSet<&str>,
+    out: &mut BTreeMap<String, GoType>,
+) {
+    if pat.len() == 1 && tp_names.contains(pat[0].text) {
+        out.entry(pat[0].text.to_owned())
+            .or_insert_with(|| actual.clone());
+        return;
+    }
+    if pat.len() >= 2 && pat[0].text == "*" {
+        if let GoType::Pointer(inner) = actual {
+            unify_type_pattern(&pat[1..], inner, tp_names, out);
+        }
+        return;
+    }
+    if pat.len() >= 3 && pat[0].text == "[" && pat[1].text == "]" {
+        if let GoType::Slice(inner) = actual {
+            unify_type_pattern(&pat[2..], inner, tp_names, out);
+        }
+        return;
+    }
+    if pat.len() >= 3 && pat[0].text == "chan" && pat[1].text == "<-" {
+        if let GoType::Chan(inner, _) = actual {
+            unify_type_pattern(&pat[2..], inner, tp_names, out);
+        }
+        return;
+    }
+    if pat.len() >= 3 && pat[0].text == "<-" && pat[1].text == "chan" {
+        if let GoType::Chan(inner, _) = actual {
+            unify_type_pattern(&pat[2..], inner, tp_names, out);
+        }
+        return;
+    }
+    if pat.len() >= 2 && pat[0].text == "chan" {
+        if let GoType::Chan(inner, _) = actual {
+            unify_type_pattern(&pat[1..], inner, tp_names, out);
+        }
+    }
+}
+
+fn binary_op(tok: &str) -> Option<(BinOp, u8)> {
+    Some(match tok {
+        "||" => (BinOp::Or, 1),
+        "&&" => (BinOp::And, 2),
+        "==" => (BinOp::Eq, 3),
+        "!=" => (BinOp::Ne, 3),
+        "<" => (BinOp::Lt, 3),
+        "<=" => (BinOp::Le, 3),
+        ">" => (BinOp::Gt, 3),
+        ">=" => (BinOp::Ge, 3),
+        "+" => (BinOp::Add, 4),
+        "-" => (BinOp::Sub, 4),
+        "|" => (BinOp::BitOr, 4),
+        "^" => (BinOp::BitXor, 4),
+        "*" => (BinOp::Mul, 5),
+        "/" => (BinOp::Div, 5),
+        "%" => (BinOp::Rem, 5),
+        "<<" => (BinOp::Shl, 5),
+        ">>" => (BinOp::Shr, 5),
+        "&" => (BinOp::BitAnd, 5),
+        "&^" => (BinOp::BitClear, 5),
+        _ => return None,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn type_mismatch(
+    file: &str,
+    span: Range<usize>,
+    code: &str,
+    expected: &GoType,
+    actual: &GoType,
+    env: &GoTypeEnv,
+    constraint: &str,
+    explain: &str,
+) -> Box<Diagnostic> {
+    let exp = env.display_name(expected);
+    let act = env.display_name(actual);
+    let mut diag = go1_error(
+        file,
+        span,
+        code,
+        "type_check",
+        format!("expected {exp}, found {act} (go1/0.2 performs no implicit type conversion)"),
+    );
+    diag.expected = Some(Box::new(exp.into()));
+    diag.actual = Some(Box::new(act.into()));
+    diag.constraint_id = Some(constraint.to_owned());
+    diag.explain_id = Some(explain.to_owned());
+    diag.note.push(
+        "no machine-applicable edit is offered because implicit conversion is disallowed in Go"
+            .to_owned(),
+    );
+    diag
+}
+
+fn const_overflow(
+    file: &str,
+    span: Range<usize>,
+    target: &GoType,
+    env: &GoTypeEnv,
+) -> Box<Diagnostic> {
+    let name = env.display_name(target);
+    let mut diag = go1_error(
+        file,
+        span,
+        "E-TYPE-CONST-OVERFLOW",
+        "type_check",
+        format!("constant cannot be represented as {name}"),
+    );
+    diag.expected = Some(Box::new(name.into()));
+    diag.constraint_id = Some("go1/0.2.const.representable".to_owned());
+    diag
+}

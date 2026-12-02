@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Response, Session, Status, analyze_snapshot};
+use crate::{Response, Session, Status, analyze_snapshot_any};
 use serde_json::{Value, json};
 use utiny_core::diagnostic::{Diagnostic, SourceSpan};
 use utiny_core::project::ProjectInput;
@@ -46,7 +46,7 @@ fn analyze(
     snapshot: &Snapshot,
 ) -> (AnalysisFacts, Vec<Diagnostic>) {
     let mut facts = AnalysisFacts::default();
-    let diagnostics = analyze_snapshot(
+    let diagnostics = analyze_snapshot_any(
         project,
         snapshot,
         false,
@@ -68,10 +68,16 @@ fn analyze(
 fn function_index(facts: &AnalysisFacts) -> BTreeMap<&str, &Entity> {
     let mut functions = BTreeMap::new();
     for entity in &facts.entities {
-        if let EntityKind::Function {
-            definition_digest, ..
-        } = &entity.kind
-        {
+        let def_digest = match &entity.kind {
+            EntityKind::Function {
+                definition_digest, ..
+            }
+            | EntityKind::FunctionV2 {
+                definition_digest, ..
+            } => Some(definition_digest),
+            _ => None,
+        };
+        if let Some(definition_digest) = def_digest {
             if definition_digest.is_some() || !functions.contains_key(entity.name.as_str()) {
                 functions.insert(entity.name.as_str(), entity);
             }
@@ -90,14 +96,21 @@ fn entity_type(entity: &Entity) -> Value {
     match &entity.kind {
         EntityKind::Function { params, result, .. } => json!({"params": params, "result": result}),
         EntityKind::Parameter(ty) | EntityKind::Local(ty) => json!(ty),
+        EntityKind::FunctionV2 {
+            params, results, ..
+        } => json!({"params": params, "results": results}),
+        EntityKind::ParameterV2(ty) | EntityKind::LocalV2(ty) | EntityKind::ConstantV2(ty) => {
+            json!(ty)
+        }
     }
 }
 
 fn entity_value(snapshot: &Snapshot, entity: &Entity) -> Value {
     let kind = match entity.kind {
-        EntityKind::Function { .. } => "function",
-        EntityKind::Parameter(_) => "parameter",
-        EntityKind::Local(_) => "local",
+        EntityKind::Function { .. } | EntityKind::FunctionV2 { .. } => "function",
+        EntityKind::Parameter(_) | EntityKind::ParameterV2(_) => "parameter",
+        EntityKind::Local(_) | EntityKind::LocalV2(_) => "local",
+        EntityKind::ConstantV2(_) => "constant",
     };
     json!({
         "id": symbol_id(snapshot, entity),
@@ -231,7 +244,7 @@ pub(crate) fn query(session: &Session, request: QueryRequest) -> Response {
                 ReferenceTarget::Call { caller, callee } if matches!(kind.as_str(), "calls" | "dependencies") => {
                     let caller = functions.get(caller.as_str())?;
                     if !project_wide && !selected.is_some_and(|entity| {
-                        matches!(entity.kind, EntityKind::Function { .. })
+                        matches!(entity.kind, EntityKind::Function { .. } | EntityKind::FunctionV2 { .. })
                             && (entity.name == *callee || entity.name == caller.name)
                     }) {
                         return None;
@@ -247,7 +260,7 @@ pub(crate) fn query(session: &Session, request: QueryRequest) -> Response {
                     }))
                 }
                 _ if kind == "references" && (project_wide || selected.is_some_and(|entity| match &reference.target {
-                    ReferenceTarget::Call { callee, .. } => matches!(entity.kind, EntityKind::Function { .. }) && entity.name == *callee,
+                    ReferenceTarget::Call { callee, .. } => matches!(entity.kind, EntityKind::Function { .. } | EntityKind::FunctionV2 { .. }) && entity.name == *callee,
                     ReferenceTarget::Local(_) => key(&entity.source) == key(&target.source),
                 })) => Some(json!({"source": reference.source, "entity": entity_value(&snapshot, target)})),
                 _ => None,
@@ -449,6 +462,9 @@ fn baseline_unavailable(
 fn definition_digest(entity: &Entity) -> Option<&str> {
     match &entity.kind {
         EntityKind::Function {
+            definition_digest, ..
+        }
+        | EntityKind::FunctionV2 {
             definition_digest, ..
         } => definition_digest.as_deref(),
         _ => None,

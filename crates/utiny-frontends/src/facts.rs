@@ -25,6 +25,14 @@ pub enum EntityKind {
     },
     Parameter(ValueType),
     Local(ValueType),
+    FunctionV2 {
+        params: Vec<String>,
+        results: Vec<String>,
+        definition_digest: Option<String>,
+    },
+    ParameterV2(String),
+    LocalV2(String),
+    ConstantV2(String),
 }
 
 #[derive(Debug, Clone)]

@@ -1,0 +1,11 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s
+     Running tests/incremental_parity.rs (target/debug/deps/incremental_parity-7348b1a2ec749d53)
+
+running 5 tests
+test test_inc_04_failed_analysis_does_not_publish_a_session_baseline ... ok
+test test_inc_02_disk_entries_survive_new_sessions_and_corruption_recovers ... ok
+test test_inc_03_session_reuses_unchanged_bodies_until_declarations_change ... ok
+test test_inc_05_warm_incremental_is_measurable_against_warm_full ... ok
+test test_inc_01_file_reuse_matches_full_across_edits_for_both_languages ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.15s

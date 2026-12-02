@@ -1,0 +1,31 @@
+{
+  "checks": [
+    {
+      "id": "frontend",
+      "required": true,
+      "kind": "check"
+    },
+    {
+      "id": "run-main",
+      "required": true,
+      "dependencies": ["frontend"],
+      "kind": "run",
+      "entry": "main",
+      "expected": {
+        "kind": "unit"
+      }
+    },
+    {
+      "id": "run-scale",
+      "required": true,
+      "dependencies": ["frontend"],
+      "kind": "run",
+      "entry": "scale",
+      "args": [{"kind": "i32", "value": 16}],
+      "expected": {
+        "kind": "i32",
+        "value": 256
+      }
+    }
+  ]
+}

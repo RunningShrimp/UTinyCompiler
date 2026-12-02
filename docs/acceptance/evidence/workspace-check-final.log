@@ -1,0 +1,7 @@
+    Checking utiny-core v0.1.0 (<repo>/crates/utiny-core)
+    Checking utiny-ir v0.1.0 (<repo>/crates/utiny-ir)
+    Checking utiny-frontends v0.1.0 (<repo>/crates/utiny-frontends)
+    Checking utiny-driver v0.1.0 (<repo>/crates/utiny-driver)
+    Checking utiny-compiler v0.1.0 (<repo>)
+    Checking utiny-cli v0.1.0 (<repo>/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.90s

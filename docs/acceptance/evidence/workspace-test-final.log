@@ -1,0 +1,334 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.32s
+     Running unittests src/main.rs (target/debug/deps/utiny-99bacd4ceedc0308)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/compiler_cli.rs (target/debug/deps/compiler_cli-f78b62cb380ef298)
+
+running 2 tests
+test command_help_and_usage_errors_keep_stdout_and_stderr_separate ... ok
+test both_profiles_compile_and_run_from_a_cold_cache ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.64s
+
+     Running tests/compiler_oracle.rs (target/debug/deps/compiler_oracle-5a1aa342c89f2bdc)
+
+running 33 tests
+test conflicting_build_options_are_rejected_before_publishing ... ok
+test check_rejects_invalid_go0_types_without_publishing ... ok
+test c0_artifact_runs_after_sources_are_removed ... ok
+test c0_build_rejects_cross_file_calls_without_a_prototype ... ok
+test c0_build_reports_cross_file_call_type_error ... ok
+test c0_run_sums_with_a_three_clause_loop ... ok
+test c0_cold_build_run ... ok
+test build_checks_all_listed_translation_units ... ok
+test failed_artifact_publish_cleans_up_temporary_output ... ok
+test failed_build_does_not_create_an_artifact ... ok
+test c0_overflow_reports_the_operator_span ... ok
+test c0_multifile_build_calls_a_function_with_a_visible_prototype ... ok
+test malformed_manifest_is_rejected_before_publishing ... ok
+test go0_build_rejects_a_source_in_another_package ... ok
+test go0_cold_build_run ... ok
+test go0_run_short_circuits_boolean_operators ... ok
+test invalid_run_option_returns_usage_error ... ok
+test go0_run_sums_with_a_three_clause_loop ... ok
+test go0_run_wraps_typed_i32_arithmetic ... ok
+test go0_multifile_build_links_package_functions ... ok
+test run_checks_expected_snapshot_and_digest ... ok
+test failed_build_preserves_previous_artifact ... ok
+test repeated_builds_produce_identical_artifacts ... ok
+test run_enforces_max_steps_at_instruction_boundary ... ok
+test source_diagnostic_reports_structured_context ... ok
+test run_rejects_a_tampered_artifact ... ok
+test run_honors_explicit_call_depth_limit ... ok
+test runtime_fault_reports_runtime_category_and_source_context ... ok
+test check_accepts_both_profiles_without_main ... ok
+test type_diagnostic_reports_expected_and_actual_context ... ok
+test t04_recognized_c0_pointer_has_a_feature_diagnostic ... ok
+test t04_recognized_go0_range_has_a_feature_diagnostic ... ok
+test t04_local_slot_limit_is_consistent_for_check_and_build ... ok
+
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+
+     Running tests/harness.rs (target/debug/deps/harness-42fd70a49be254eb)
+
+running 3 tests
+test incomplete_verification_does_not_count_toward_omtm ... ok
+test c0_semicolon_suggestion_is_bound_to_the_diagnosed_source ... ok
+test dual_language_harness_contract ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running tests/protocol.rs (target/debug/deps/protocol-4c7445c387d6736c)
+
+running 5 tests
+test test_protocol_capabilities_declares_implemented_operations ... ok
+test test_protocol_unknown_diagnostic_has_an_explicit_result ... ok
+test test_protocol_invalid_requests_keep_the_json_envelope ... ok
+test test_protocol_missing_baseline_preserves_current_snapshot ... ok
+test test_protocol_validates_query_selector_combinations ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/deps/utiny_compiler-4463e7db149ce5d4)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/artifact.rs (target/debug/deps/artifact-96ffa9c670586ed4)
+
+running 15 tests
+test test_artifact_03_rejects_invalid_build_provenance ... ok
+test test_artifact_04_rejects_unsupported_profiles_at_the_api_boundary ... ok
+test test_artifact_01_round_trips_verified_ir_with_digest ... ok
+test test_artifact_04_go0_unit_entry_round_trips_and_executes ... ok
+test test_artifact_04_unknown_profile_is_rejected ... ok
+test test_artifact_02_a_valid_digest_still_requires_verified_ir ... ok
+test test_artifact_03_build_provenance_round_trips ... ok
+test test_artifact_02_tampered_payload_is_rejected ... ok
+test test_artifact_04_swapped_profile_cannot_change_the_entry_contract ... ok
+test test_artifact_03_rejects_invalid_manifest_digest_on_decode ... ok
+test test_artifact_03_legacy_envelope_without_provenance_still_runs ... ok
+test test_artifact_02_rejects_arithmetic_without_a_source_span ... ok
+test test_artifact_04_envelope_format_and_context_are_checked ... ok
+test test_artifact_05_oversized_input_is_rejected_before_decode ... ok
+test test_artifact_05_encoded_size_limit_prevents_publishing ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+
+     Running tests/c0.rs (target/debug/deps/c0-1bb03e439807520b)
+
+running 37 tests
+test test_c0_05_conflicting_prototypes_are_rejected ... ok
+test test_c0_05_check_can_compile_target_without_main ... ok
+test test_c0_05_call_visibility_does_not_cross_translation_units ... ok
+test test_c0_05_check_requires_a_definition_for_every_called_prototype ... ok
+test test_c0_05_call_requires_visible_prototype_or_definition ... ok
+test test_c0_05_check_accepts_non_entry_main_signatures_that_build_rejects ... ok
+test test_c0_05_arguments_bind_to_named_parameters_across_files ... ok
+test test_c0_05_cross_file_conflict_includes_the_prior_declaration ... ok
+test test_c0_05_cross_file_prototype_and_direct_call ... ok
+test test_c0_05_recursive_definition_is_visible_in_its_body ... ok
+test test_c0_05_rejects_duplicate_parameter_names ... ok
+test test_c0_05_rejects_empty_parameter_list_and_non_main_fallthrough ... ok
+test test_c0_05_short_circuit_still_checks_an_unreachable_operand ... ok
+test test_c0_05_rejects_void_values_and_argument_count_mismatch ... ok
+test test_c0_05_scope_and_return_errors_are_reported_during_check ... ok
+test test_c0_05_branch_merge_preserves_assignments_and_empty_statements ... ok
+test test_c0_05_allows_compatible_unused_prototypes_and_rejects_duplicate_definitions ... ok
+test test_c0_rejects_invalid_utf8_in_captured_source ... ok
+test test_c0_01_minimal_main_builds_and_runs_from_cold_cache ... ok
+test test_c0_01_empty_main_naturally_returns_zero ... ok
+test test_c0_rejects_non_profile_arithmetic_tokens ... ok
+test test_c0_05_short_circuit_preserves_integer_values_and_argument_order ... ok
+test test_c0_05_executable_discards_call_results_and_ignores_unreachable_return ... ok
+test test_c0_05_nested_break_and_continue_use_the_nearest_loop ... ok
+test test_ir_04_c0_arithmetic_faults_locate_the_executed_operator ... ok
+test test_ir_04_c0_integer_expression_precedence_and_signed_division ... ok
+test test_c0_05_termination_permits_branches_and_endless_for ... ok
+test test_c0_05_syntax_reference_example_returns_six ... ok
+test test_c0_missing_token_points_to_the_end_of_source ... ok
+test test_c0_01_comments_are_ignored_in_empty_and_returning_main ... ok
+test test_c0_syntax_error_preserves_byte_offset_after_comments ... ok
+test test_c0_syntax_error_points_to_the_unexpected_token ... ok
+test test_c0_unterminated_block_comment_spans_opener_through_eof ... ok
+test test_c0_unexpected_character_spans_the_complete_utf8_sequence ... ok
+test test_sem_c0_assignments_and_reads_resolve_to_the_same_parameter ... ok
+test test_c0_recognizes_qualified_void_pointer_declarators ... ok
+test test_c0_rejects_declarations_and_calls_outside_the_profile ... ok
+
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/cache.rs (target/debug/deps/cache-19841cb80ed664cc)
+
+running 3 tests
+test test_inc_04_blocked_cache_path_falls_back_without_changing_results ... ok
+test test_inc_04_concurrent_cold_sessions_publish_one_complete_entry ... ok
+test test_inc_04_ignores_staged_cache_and_replaces_mismatched_entry ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/diagnostic.rs (target/debug/deps/diagnostic-520a3c6f93d4c057)
+
+running 3 tests
+test diagnostic_explain_reports_unknown_ids_without_fabricating_a_rule ... ok
+test diagnostic_explain_returns_a_stable_rule_for_known_id ... ok
+test missing_c0_return_semicolon_suggestion_binds_to_captured_source ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/go0.rs (target/debug/deps/go0-690e85a1af513176)
+
+running 48 tests
+test test_go0_01_rejects_leading_zero_integer ... ok
+test test_go0_01_rejects_init_function ... ok
+test test_go0_01_rejects_unterminated_block_comment ... ok
+test test_go0_01_semicolon_insertion_rejects_newline_before_else_or_closing_list ... ok
+test test_go0_02_rejects_calling_a_local_value ... ok
+test test_go0_01_accepts_multiline_parameter_and_argument_lists_with_trailing_commas ... ok
+test test_go0_01_zero_values_and_boolean_equality_execute ... ok
+test test_go0_02_rejects_same_package_in_a_different_directory ... ok
+test test_go0_02_rejects_void_call_in_an_expression ... ok
+test test_go0_02_reports_call_arity_and_declared_function ... ok
+test test_go0_03_for_clause_accepts_omitted_condition_and_post ... ok
+test test_go0_01_comments_preserve_semicolon_insertion ... ok
+test test_go0_01_rejects_missing_package_separator_at_func ... ok
+test test_go0_01_lexical_diagnostic_spans_the_whole_utf8_character ... ok
+test test_go0_03_for_condition_and_nested_break_use_the_innermost_loop ... ok
+test test_go0_01_rejects_newline_before_function_body ... ok
+test test_go0_01_accepts_explicit_semicolons_and_bare_return ... ok
+test test_go0_03_for_continue_runs_the_post_assignment ... ok
+test test_go0_03_for_initializer_binding_does_not_escape ... ok
+test test_go0_03_for_with_own_break_is_not_a_terminating_statement ... ok
+test test_go0_03_rejects_loop_control_outside_a_loop ... ok
+test test_go0_03_requires_a_boolean_for_condition ... ok
+test test_go0_03_unconditional_for_terminates_a_value_function ... ok
+test test_go0_01_minimal_main_builds_and_runs_from_cold_cache ... ok
+test test_go0_03_value_function_requires_a_terminating_last_statement ... ok
+test test_go0_02_calls_later_functions_across_files ... ok
+test test_go0_02_duplicate_function_points_to_original_declaration ... ok
+test test_go0_04_duplicate_parameter_points_to_the_first_declaration ... ok
+test test_go0_04_missing_return_value_reports_the_expected_type ... ok
+test test_go0_04_inner_initializer_reads_outer_parameter_before_shadowing_it ... ok
+test test_go0_04_arguments_evaluate_left_to_right_across_short_circuit_blocks ... ok
+test test_go0_04_redeclaration_points_to_the_parameter_in_the_same_scope ... ok
+test test_ir_04_go0_bool_conditions_and_short_circuit ... ok
+test test_ir_04_go0_comparison_evaluates_left_operand_before_branching_right ... ok
+test test_ir_04_go0_constant_zero_divisor_fails_even_in_short_circuited_branch ... ok
+test test_go0_04_rejects_mismatched_operands_assignments_and_returns ... ok
+test test_ir_04_go0_constant_is_checked_when_materialized ... ok
+test test_ir_04_go0_rejects_integer_if_condition ... ok
+test test_ir_04_go0_comparison_preserves_left_value_across_short_circuit ... ok
+test test_ir_04_go0_relational_and_equality_operators_are_left_associative ... ok
+test test_ir_04_go0_runtime_divide_by_zero_points_to_operator ... ok
+test test_ir_04_go0_typed_i32_addition_wraps_at_runtime ... ok
+test test_ir_04_go0_constants_can_exceed_i128_before_materialization ... ok
+test test_ir_04_go0_wrapped_division_and_signed_remainders ... ok
+test test_ir_04_go0_typed_unary_operations_and_constant_comparisons ... ok
+test test_go0_02_rejects_mismatched_package_in_second_file ... ok
+test test_go0_02_rejects_function_call_with_wrong_argument_type ... ok
+test test_go0_01_build_requires_a_valid_main_entry ... ok
+
+test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/incremental_parity.rs (target/debug/deps/incremental_parity-7348b1a2ec749d53)
+
+running 5 tests
+test test_inc_04_failed_analysis_does_not_publish_a_session_baseline ... ok
+test test_inc_02_disk_entries_survive_new_sessions_and_corruption_recovers ... ok
+test test_inc_03_session_reuses_unchanged_bodies_until_declarations_change ... ok
+test test_inc_05_warm_incremental_is_measurable_against_warm_full ... ok
+test test_inc_01_file_reuse_matches_full_across_edits_for_both_languages ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.14s
+
+     Running tests/ir_vm.rs (target/debug/deps/ir_vm-4bb107e3bb7c4790)
+
+running 23 tests
+test test_ir_02_invalid_target_is_rejected_before_execution ... ok
+test test_ir_02_invalid_jump_target_is_rejected ... ok
+test test_ir_01_verified_ir_executes_deterministically ... ok
+test test_ir_02_malformed_entry_block_is_rejected ... ok
+test test_ir_02_inverted_source_span_is_rejected ... ok
+test test_ir_02_a_back_edge_cannot_supply_the_first_iterations_initialization ... ok
+test test_ir_02_requires_a_main_function_of_the_profile_type ... ok
+test test_ir_02_rejects_invalid_local_declarations_and_reads ... ok
+test test_ir_02_rejects_a_non_project_relative_arithmetic_source ... ok
+test test_ir_02_parameters_share_the_local_slot_contract ... ok
+test test_ir_02_unreachable_predecessors_do_not_affect_slot_initialization ... ok
+test test_ir_02_join_rejects_a_local_left_uninitialized_by_one_predecessor ... ok
+test test_ir_02_rejects_invalid_operand_stacks ... ok
+test test_ir_02_wrong_slot_type_is_rejected ... ok
+test test_ir_03_return_requires_a_step_after_the_constant ... ok
+test test_ir_03_function_execution_checks_signature_and_returns_bool ... ok
+test test_ir_03_zero_budget_is_a_runtime_failure ... ok
+test test_ir_03_loop_checks_budget_on_every_jump ... ok
+test test_ir_04_checked_overflow_is_reported_as_a_runtime_fault ... ok
+test test_ir_04_duplicate_function_names_are_rejected ... ok
+test test_ir_04_entry_index_out_of_bounds_is_rejected ... ok
+test test_ir_04_main_parameters_are_rejected_by_minimal_entry_contract ... ok
+test test_ir_04_division_and_remainder_follow_the_entry_profile ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/semantic_queries.rs (target/debug/deps/semantic_queries-4035f8be342a408c)
+
+running 7 tests
+test capabilities_advertise_query_and_impact_operations ... ok
+test impact_reports_missing_baseline_with_current_snapshot ... ok
+test query_calls_returns_snapshot_bound_direct_edges ... ok
+test impact_matches_functions_by_name_and_logical_file ... ok
+test go0_reference_resolves_the_shadowing_local_and_rejects_a_stale_id ... ok
+test impact_reports_changed_function_and_direct_caller ... ok
+test position_queries_distinguish_absence_incomplete_analysis_and_out_of_scope ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/snapshot.rs (target/debug/deps/snapshot-a28f66893f85edd5)
+
+running 11 tests
+test test_cap_01_capabilities_returns_versioned_supported_features ... ok
+test test_cap_03_rejects_unsafe_manifest_path_forms ... ok
+test test_cap_04_project_inspect_reads_only_manifest_files ... ok
+test test_cap_02_invalid_utf8_preserves_snapshot_identity ... ok
+test test_cap_02_invalid_utf8_keeps_snapshot_and_reports_diagnostic ... ok
+test test_cap_02_profile_change_changes_snapshot ... ok
+test test_cap_03_invalid_project_input_returns_classified_diagnostics ... ok
+test test_cap_02_project_inspect_captures_explicit_snapshot_without_ir ... ok
+test test_cap_02_source_change_changes_snapshot ... ok
+test test_cap_03_rejects_symlink_and_duplicate_physical_file ... ok
+test test_cap_02_same_sources_in_manifest_order_have_same_snapshot ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/verification.rs (target/debug/deps/verification-c6f5253f54f4dd5e)
+
+running 7 tests
+test test_evid_02_expected_old_snapshot_stops_all_checks ... ok
+test test_evid_01_reports_empty_and_optional_checks ... ok
+test test_evid_04_fault_assertion_cannot_pass_on_budget_exhaustion ... ok
+test test_evid_02_rejects_invalid_dependency_graphs ... ok
+test test_evid_04_expected_language_fault_preserves_its_original_diagnostic ... ok
+test test_evid_01_failed_required_check_precedes_errors_and_blocks_dependents ... ok
+test test_evid_01_checks_bind_to_one_snapshot_and_resolve_evidence ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/utiny_core-bcb4da616f918740)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/utiny_driver-503e127caad07a8f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontends-eb2bd35ec2bf0add)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/utiny_ir-47a842eeefc14f35)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/calls.rs (target/debug/deps/calls-6678fedaafaaae34)
+
+running 6 tests
+test validates_call_targets_and_argument_types ... ok
+test uses_the_entry_profile_for_callee_arithmetic ... ok
+test preserves_argument_order_and_returns_the_callee_value ... ok
+test rejects_execution_budgets_above_target_limits ... ok
+test validates_non_entry_functions_even_when_uncalled ... ok
+test stops_recursion_at_the_default_frame_budget ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

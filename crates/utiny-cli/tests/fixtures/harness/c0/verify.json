@@ -1,0 +1,20 @@
+{
+  "checks": [
+    {
+      "id": "frontend",
+      "required": true,
+      "kind": "check"
+    },
+    {
+      "id": "run-main",
+      "required": true,
+      "dependencies": ["frontend"],
+      "kind": "run",
+      "entry": "main",
+      "expected": {
+        "kind": "i32",
+        "value": 256
+      }
+    }
+  ]
+}

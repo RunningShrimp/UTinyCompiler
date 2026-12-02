@@ -1,0 +1,13 @@
+[package]
+name = "utiny-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+utiny-driver.workspace = true
+
+[[bin]]
+name = "utiny"
+path = "src/main.rs"

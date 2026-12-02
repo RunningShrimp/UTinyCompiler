@@ -1,0 +1,58 @@
+Go0 differential spot-check
+date: 2026-12-02T07:23:12Z
+host: Darwin arm64
+go: go version go1.27.4 darwin/arm64
+docker: 29.10.1 client / 29.5.2 server
+colima: colima version 0.10.3
+qemu-i386: qemu-i386 version 7.0.0 (v7.0.0)
+<repo>/target/tdd/.go0-reference-work.8986.22528/probe: ELF 32-bit LSB executable, Intel 80386, version 1 (SYSV), statically linked, Go BuildID=XYaL-p6n7xP6CYjO7YKk/P8Reqz6k3vQuCCxHDuo7/fXIuuneWIdLxNFV97jnE/mxkWOZNFiaHUw06WWkMe, BuildID[sha1]=dced15941c1e06537364cba2c0975e7c0152ea7e, with debug_info, not stripped
+fatal: bad g in signal handler
+fatal: bad g in signal handler
+execution_mode: linux/386 unavailable
+fallback: darwin/arm64 host with explicit int32 reference types
+case: i32_wrap
+  reference_target: darwin/arm64 (explicit int32 fallback)
+  reference_status: 0
+  reference_output: -2147483648
+  expected: -2147483648
+  utiny_build_status: 0
+  utiny_run_status: 0
+  utiny_result: unit
+  status: PASS reference result matches fixed expected value
+case: loop_sum
+  reference_target: darwin/arm64 (explicit int32 fallback)
+  reference_status: 0
+  reference_output: 10
+  expected: 10
+  utiny_build_status: 0
+  utiny_run_status: 0
+  utiny_result: unit
+  status: PASS reference result matches fixed expected value
+case: shadowing
+  reference_target: darwin/arm64 (explicit int32 fallback)
+  reference_status: 0
+  reference_output: 5
+  expected: 5
+  utiny_build_status: 0
+  utiny_run_status: 0
+  utiny_result: unit
+  status: PASS reference result matches fixed expected value
+case: short_circuit
+  reference_target: darwin/arm64 (explicit int32 fallback)
+  reference_status: 0
+  reference_output: 1
+  expected: 1
+  utiny_build_status: 0
+  utiny_run_status: 0
+  utiny_result: unit
+  status: PASS reference result matches fixed expected value
+case: signed_div_rem
+  reference_target: darwin/arm64 (explicit int32 fallback)
+  reference_status: 0
+  reference_output: -102
+  expected: -102
+  utiny_build_status: 0
+  utiny_run_status: 0
+  utiny_result: unit
+  status: PASS reference result matches fixed expected value
+status: PASS all Go0 spot-checks

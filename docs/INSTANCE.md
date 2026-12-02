@@ -1,0 +1,218 @@
+<!-- SuperProject template v0.1.0 -->
+# 实例记录（INSTANCE.md）
+
+本文件由本地 SuperProject 的 `scripts/init-existing.sh` 生成。四轮问卷分别记录用户确认、文档依据与未知项，八道 Gate 的确认单独登记。
+
+PROJECT_CODE: SuperProject
+PROJECT_NAME: UTinyCompiler
+INPUT_SOURCE: 现有项目一句话初始化指令 + 只读探测
+GEN_DATE: 2026-12-01T07:41:54Z
+
+## 一、本次输入
+
+| 字段 | 值 | 来源 | 记录日期 |
+|---|---|---|---|
+| PROJECT_DESC | 用 SuperProject 初始化现有项目；目标目录 /Users/qihoo/Desktop/project/UTinyCompiler | 现有项目一句话初始化指令 + 只读探测 | 2026-12-01T07:41:54Z |
+| PROJECT_NAME | UTinyCompiler | 目标目录与 [产品愿景](./design/00-product-vision.md) | 2026-12-01 |
+| PROJECT_CODE | SuperProject | 模板固定值 | 2026-12-01T07:41:54Z |
+| INPUT_SOURCE | 现有项目一句话初始化指令 + 只读探测 | 本次运行参数 | 2026-12-01T07:41:54Z |
+| GEN_DATE | 2026-12-01T07:41:54Z | 系统 UTC 时间 | 2026-12-01T07:41:54Z |
+
+一句话原文：用 SuperProject 初始化现有项目；目标目录 /Users/qihoo/Desktop/project/UTinyCompiler
+
+## 一·补 阶段 0 探测事实（现有项目初始化）
+
+- 目标路径：/Users/qihoo/Desktop/project/UTinyCompiler
+- 探索时间：2026-12-01T07:41:54Z（UTC）
+- 技术栈：UNKNOWN
+- 已有规约：./ 存在；
+- 已有测试：UNKNOWN（未发现测试目录或 *.test.* 文件）
+- 已有门禁：UNKNOWN（未发现 CI 配置；Hooks / pre-commit 待人工确认）
+- 上游状态：./upstream/: 不存在；./upstream/merge-notes.md: 不存在（UPSTREAM_STATUS: pending）
+- build 命令：UNKNOWN（轮 3 必问；探测未发现明确命令）
+- test 命令：UNKNOWN（轮 3 必问；探测未发现明确命令）
+- lint 命令：UNKNOWN（轮 3 必问；探测未发现明确命令）
+- 本节保留初次探测时的快照。后续上游解析结果见第六节，用户选择见第二、三节。
+- [阶段 0 探测报告](./superproject-discovery.md)
+
+## 二、决策总览
+
+2026-12-01，用户通过轮 1 对话框确认采用现有 `./design/`，唯一 OMTM 为“两语言确定性闭环通过率”，首版沿用已批准的 C0 + Go0、虚拟目标和 Harness 职责。当天在语法参考补齐后批准的原始设计及实现计划授权另见[设计评审](./design/09-risks-and-open-decisions.md#已确认决策)。
+
+2026-12-01，用户明确 UTinyCompiler 的产品主体是编译器，AI Agent 友好能力是增强特性。首版先从程序员的角度验收 C0 与 Go0 的独立编译和执行，再用同一编译器验证外部 Harness 集成。
+
+### 轮 1 · 项目定位
+
+下表将已确认的选择与文档已有内容汇总于一处。未知项以截至 2026-12-01 的对话和项目材料为准。
+
+| 字段 | 值 | 来源 |
+|---|---|---|
+| ELEVATOR_PITCH | 一款可独立使用的 C0、Go0 本地编译器，附带 AI Agent 可消费的编译反馈和证据。 | [产品愿景](./design/00-product-vision.md) |
+| TARGET_USER | 编写小工具、算法原型或示例的程序员，集成编译反馈的 Harness 开发者，以及运行验证的 CI 维护者。 | [产品愿景](./design/00-product-vision.md) |
+| JTBD | 当我编写 C0 或 Go0 程序时，我要在本地终端编译和运行程序，定位错误并检查结果。将编译过程接入 Agent 时，我要直接获取可定位、可查询、可复验的反馈。 | [产品愿景](./design/00-product-vision.md)与[需求用例](./design/01-product-requirements.md) |
+| CURRENT_ALTERNATIVES | UNKNOWN（缺少实际替代流程及用户证据）。 | 2026-12-01，现有材料 |
+| BUSINESS_GOAL | 0.1 交付可单独安装使用的本地双语言编译器。程序员从源码编译到本地执行，用同一编译核心向 Agent 提供结构化反馈。 | [首版范围与路线图](./design/02-scope-and-roadmap.md) |
+| OMTM | Harness 集成的两语言确定性闭环通过率 = 完成发现、诊断、修复、复编和验证的规定脚本数 ÷ 2。分母固定为 C0、Go0 各一条。 | 2026-12-01 轮 1 对话框，[需求 M8](./design/01-product-requirements.md)和 [P0 任务 10](./superpowers/plans/2026-12-01-utinycompiler-p0.md) |
+| SUCCESS_CRITERIA | 0.1 先通过 Compiler oracle，涵盖 C0 与 Go0 各自从冷启动到构建、运行、故障定位的普通 CLI 路径。再通过 Harness contract，集成 OMTM 达到 2/2。 | [设计评审](./design/09-risks-and-open-decisions.md) |
+| FAILURE_CRITERIA | 0.1 发布验收时任一规定脚本或发布门失败，阻止发布。项目止损条件为 UNKNOWN（缺少用户输入和市场证据）。 | [设计评审](./design/09-risks-and-open-decisions.md)，2026-12-01 现有材料 |
+| TIME_WINDOW | 以 0.1 候选版本验收为事件锚点。日历发布日期及外部市场窗口为 UNKNOWN。 | [首版范围与路线图](./design/02-scope-and-roadmap.md)，2026-12-01 现有材料 |
+| OUT_OF_SCOPE | 原生机器码、链接、FFI、跨语言互调、包管理、远程缓存、自动应用修复、LLM 推理、Agent 调度、MCP Server、IDE 与常驻服务。首版执行目标为 `utiny-vm32-v1`。 | 2026-12-01 轮 1 对话框，[首版范围与路线图](./design/02-scope-and-roadmap.md)及[P0 实现计划](./superpowers/plans/2026-12-01-utinycompiler-p0.md) |
+
+## 三、四轮问卷状态
+
+| 轮次 | 问卷文件 | 状态 | 值 | 来源 | 来源日期 | 记录日期 |
+|---|---|---|---|---|---|---|
+| 轮 1 项目定位 | questionnaires/01-project-positioning.md | 已确认 | 现有设计材料；唯一 OMTM 为两语言确定性闭环通过率；沿用首版范围 | 用户轮 1 对话框及已批准的产品设计 | 2026-12-01 | 2026-12-01 |
+| 轮 2 需求材料 | questionnaires/02-requirements.md | 已确认 | 原始任务、已批准设计和 P0 实现计划；访谈未提供真实场景、现行流程或频次 | 用户轮 2 轮末确认及现有项目材料 | 2026-12-01 | 2026-12-01 |
+| 轮 3 技术约束 | questionnaires/03-tech-constraints.md | 已确认 | Rust 2024/Cargo，最低 Rust 1.85，单机 CLI + Rust 库，目标 `utiny-vm32-v1`；未知项按 UNKNOWN | 用户轮 3 对话框确认及[P0 实现计划](./superpowers/plans/2026-12-01-utinycompiler-p0.md) | 2026-12-01 | 2026-12-01 |
+| 轮 4 质量档位 | questionnaires/04-quality-bar.md | 已确认 | 生产级、严格 TDD、规格先行、AI 不得自行新增依赖、SKILL.md 最多 300 行、工作区总行覆盖率至少 80%、按矩阵启用 | 用户轮 4A、4B、4C 对话框确认 | 2026-12-01 | 2026-12-01 |
+
+轮末得到用户"确认"后，才把对应行的状态、值、来源与来源日期改为真实记录；用户答"暂无/跳过"时保持 `UNKNOWN` 并补记来源与日期。
+
+### 轮 2 · 需求材料（已确认）
+
+材料为 2026-12-01 的原始任务、[产品愿景](./design/00-product-vision.md)、[产品需求](./design/01-product-requirements.md)、[设计评审](./design/09-risks-and-open-decisions.md)与 [P0 实现计划](./superpowers/plans/2026-12-01-utinycompiler-p0.md)。
+
+| 编号 | 用户原话（原始任务） | 观察事实 | 分析假设 | 待验证 |
+|---|---|---|---|---|
+| R2-1 | “可定位的错误原因。” | 产品需求定义了诊断定位 M2、可操作性 M3 和诊断后的修复闭环 M8。 | 结构化范围、原因与约束可以减少 Harness 定位和修复错误的工作。 | 用 M8 的文本与 JSON 对照验证。建议在实验前冻结样本与失败阈值。 |
+| R2-2 | “增量分析结果。” | 已批准设计要求修改后的增量语义与强制全量结果等价，P0 计划检验正确的非零复用。 | 重复编辑的 Harness 能从解析复用中获得实际时间收益。 | 用固定编辑序列验证等价和复用。任一步语义不等价或固定样例零复用均未达到 P0 门槛。暖增量性能另按 M6 采样。 |
+| R2-3 | “与代码快照关联的可追溯结果。” | 产品需求 M7 定义证据引用完整性和可重复性，M8 指定 C0、Go0 两条闭环路径。 | 集成方能用当前快照的分项证据作出交付判断。 | 用有旧快照和未执行检查的原型演示，以及 P0 的两条脚本。证据引用无法解析、旧快照误判为当前或任一规定脚本失败，均未通过对应工程验收。 |
+
+问题陈述：程序员需要独立编译和运行小型 C0、Go0 程序，并定位语法、类型和运行错误。编译流程接入 Harness 后，集成者还需查询受影响的语义事实，并判断当前源码快照执行了哪些检查。实际发生频次、现行工作流与耗时尚无记录。
+
+机会与候选：降低错误定位成本，可比较人读诊断文本与 JSON 结构化诊断。降低修订后的验证成本，可比较每次全量验证与带快照约束的增量分析加显式验证。这些比较用于验证产品假设。
+
+产品与接口验收表达：当程序员或 Harness 提交一组显式源码进行编译检查且编译器发现可定位的类型错误时，编译器应返回绑定该源码快照的诊断，含稳定错误码、主范围以及期望与实际类型，并提供可适用时的修复候选。该能力服务于普通编译器使用和 Agent 集成，不改变编译器优先的产品定位。依据见[产品需求](./design/01-product-requirements.md)与[公开接口](./design/05-agent-facing-compiler.md)。
+
+访谈记录（2026-12-01）：最近真实场景为 `UNKNOWN`；现行定位、修改和验证流程为 `UNKNOWN`；三个痛点及发生频次为 `UNKNOWN`。这些是用户明确回答“暂无”的记录，不是默认推断。上表三项来自项目需求场景。M8 产品实验的失败阈值待试验前确定。
+
+### 轮 3 · 技术约束（已确认）
+
+| 字段 | 草案值 | 来源或状态 |
+|---|---|---|
+| LANG / FRAMEWORK / PKG_MANAGER / RUNTIME | Rust 2024；无应用框架；Cargo；最低 Rust 1.85.0；解释目标 `utiny-vm32-v1` | [P0 实现计划](./superpowers/plans/2026-12-01-utinycompiler-p0.md) |
+| DEPLOYMENT | 本地 CLI 与同进程 Rust 库；无网络服务、无常驻进程 | [产品愿景](./design/00-product-vision.md) |
+| ARCH_SUBDOMAIN | 系统级工具链 / 编译器 | 用户原始任务与[总体架构](./design/04-architecture-overview.md) |
+| DETAIL_SUBDOMAIN | 有跨模块调用、状态机式 CFG、增量失效和缓存并发；无业务持久化、事件总线或分布式服务；协议为本地 CLI 与 Rust 库契约 | [总体架构](./design/04-architecture-overview.md)、[增量设计](./design/07-incremental-analysis.md) |
+| PRODUCT_FORM / EXTERNAL_RELEASE | 工具型；首版面向项目使用者和 Harness 集成者公开发布范围 UNKNOWN | [产品愿景](./design/00-product-vision.md)，发布渠道待确认 |
+| DATA_SENSITIVITY | 发布的测试样例可公开；输入来自本地显式输入，用户自身数据分级与合规要求 UNKNOWN | 现有项目事实，2026-12-01 |
+| EXTERNAL_DEPS | 计划使用 `serde/serde_json`、`sha2`、`num-bigint`、`clap`；不依赖网络服务或标准库之外的运行时 | [P0 实现计划](./superpowers/plans/2026-12-01-utinycompiler-p0.md) |
+| TEAM_SIZE / AI_PARTICIPATION / REVIEWER | UNKNOWN；当前任务允许 Agent 辅助整理，具名 reviewer UNKNOWN | 用户未提供，2026-12-01 |
+| LEGACY_CODE | 无已发现源代码、Cargo 工程或测试；已有设计与实现计划 | 阶段 0 探测报告 |
+| PERF / AVAILABILITY / COST | 正确性优先；增量要求非零复用且与全量等价，性能 p95 后续按 M6 采样；可用性和成本红线 UNKNOWN | [产品需求](./design/01-product-requirements.md) |
+| BUILD / TEST / LINT | `cargo build --locked --workspace`、`cargo test --locked --workspace --all-targets`、`cargo clippy --locked --workspace --all-targets -- -D warnings`。workspace 已建立，持续记录真实验证结果。 | [P0 实现计划](./superpowers/plans/2026-12-01-utinycompiler-p0.md)，阶段 0 探测报告 |
+
+轮 3 确认：2026-12-01，用户确认采用上述技术约束，未提供的团队、reviewer、发布渠道、合规、可用性和成本字段继续保持 `UNKNOWN`。
+
+### 轮 4 · 质量档位（已确认）
+
+| 字段 | 值 |
+|---|---|
+| QUALITY_TIER | `production` |
+| STRICT_TDD / SPEC_FIRST / AI_ADD_DEPS | `yes` / `yes` / `no` |
+| SKILL_MAX_LINES | 300 行 |
+| COVERAGE_THRESHOLD | Cargo 工作区总行覆盖率 ≥ 80% |
+| COVERAGE_CMD | `cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80` |
+
+2026-12-01，用户选定 80% 行覆盖率和 LCOV 报告。判定命令使用工具自带阈值选项并锁定项目依赖。Cargo 工程、`cargo-llvm-cov` 和对应 Rust 工具链的 `llvm-tools-preview` 准备就绪后，在 G5 验证退出状态和报告文件。
+
+## 四、八道 Gate 状态（G1 / G1.5 / G2 / G3 / G3.5 / G4 / G5 / G5.5，原编号不重排）
+
+| Gate | 产出 | 状态 | 确认人 | 确认时间 |
+|---|---|---|---|---|
+| G1 | ./research/ 调研摘要、四层记录、竞品证据矩阵、UNKNOWN 清单 | 已确认 | 用户 | 2026-12-01 |
+| G1.5 | `./product/` 十份产出（定位 / 价值主张 / 战略三段 / 主题路线图 / PRD / 指标树 / 实验设计 / GTM / 前置映射 / README） | 已确认 | 用户 | 2026-12-01 |
+| G2 | ./constitution.md + ./specs/ 规格树（EARS / Given-When-Then / 五层 / 本期不做 / 验收人 / OMTM） | 已确认 | 用户 | 2026-12-01 |
+| G3 | ./plan.md（技术方案 / 依赖方向 / 限界上下文） | 已确认 | 用户 | 2026-12-01 |
+| G3.5 | `./detailed-design/` 七份产出（CRC 卡 / 机器可读契约 / schema+回滚点 / 状态迁移表 / 测试 ID 映射 / 四列可追溯矩阵 / README）+ 可追溯矩阵 | 已确认 | 用户 | 2026-12-01 |
+| G4 | ./tasks.md + Analyze 核对结果 + AGENTS.md + 工具适配 + 技能裁剪 + validation-matrix + 书单映射核对（主体 9 + L 6 + D 6 + P 6 + C 6）+ 背诵测试 | 已确认 | 用户 | 2026-12-01 |
+| G5 | CI + Hooks + pre-commit + lint / 静态分析 / 测试 / 覆盖率阈值 | 已确认 | 用户 | 2026-12-01 |
+| G5.5 | `./coding/` 九份产出（编码铁律与提交粒度 / 风格命名 / 语言惯用法 / 提交与 PR / 自修复 / 安全编码 / 可观测性 / DoD / README）+ 运行时技能挂载 | 已确认 | 用户 | 2026-12-01 |
+
+各 Gate 按用户确认结果推进。G5.5 已确认后允许进入实现阶段，业务代码仍须遵守已确认规格、详细设计、TDD 和门禁要求。未实际运行的命令、测试和发布证据不得写成通过。
+
+## 五、书单模块启用矩阵（轮 4 已确认｜模块零~八 + L-A~L-F + D-A~D-F + P-A~P-F + C-A~C-F 五矩阵）
+
+主体 9 模块（81 本）：
+
+| 模块 | 启用状态 | 理由 | 确认轮次 |
+|---|---|---|---|
+| 模块零 | 启用 | 生产级调研与 UNKNOWN 记录 | 轮 4 |
+| 模块一 | 启用 | 需求发现与 JTBD | 轮 4 |
+| 模块二 | 启用 | 产品定义 | 轮 4 |
+| 模块三 | 启用 | 规格与接口表达适用于编译器契约 | 轮 4 |
+| 模块四 | 启用 | 可追溯性与可访问性检查按适用范围保留 | 轮 4 |
+| 模块五 | 启用 | 生产级代码质量门禁 | 轮 4 |
+| 模块六 | 启用 | 编译器架构与依赖边界 | 轮 4 |
+| 模块七 | 启用 | 管理交付、CI 与发布证据 | 轮 4 |
+| 模块八 | 启用 | OMTM 与发布验收 | 轮 4 |
+
+补编 6 组（L-A~L-F，共 36 本）：
+
+| L 组 | 启用状态 | 理由 | 触发条件（轮 3） | 确认轮次 |
+|---|---|---|---|---|
+| L-A 方法论 | 启用 | 所有项目，生产级 | 所有项目 | 轮 4 |
+| L-B 后端 | 关闭 | 无服务化 / Serverless / 分布式部署 | 服务化 / Serverless / 分布式 | 轮 4 |
+| L-C 前端 | 关闭 | 无 Web / 跨端 UI | 含 Web / 跨端 UI | 轮 4 |
+| L-D 桌面 | 启用 | 编译器为系统级工具链 | 含桌面客户端 / 原生 / 系统级 | 轮 4 |
+| L-E 治理 | 启用 | 生产级 | 生产级及以上 | 轮 4 |
+| L-F 中文实战 | 关闭 | 未确认国内团队 / 企业级场景 | 国内团队 / 企业级 | 轮 4 |
+
+补编 6 组（D-A~D-F，共 36 本）：
+
+| D 组 | 启用状态 | 理由 | 触发条件（轮 3） | 确认轮次 |
+|---|---|---|---|---|
+| D-A 责任设计 | 启用 | 生产级结构设计 | 所有项目 | 轮 4 |
+| D-B 接口契约 | 启用 | CLI、Rust 库和跨模块调用契约 | 对外 API / 跨模块调用 / 事件 | 轮 4 |
+| D-C 数据模型 | 关闭 | 无业务持久化存储 | 有持久化存储 | 轮 4 |
+| D-D 测试设计 | 启用 | 严格 TDD 与契约测试 | 所有项目 | 轮 4 |
+| D-E 状态并发 | 启用 | CFG、增量失效和缓存并发 | 状态机 / 并发 / 实时 / 分布式重试 | 轮 4 |
+| D-F 表达与可追溯 | 启用 | 生产级四列矩阵与活文档 | 生产级及以上 | 轮 4 |
+
+附录 P 组（P-A~P-F，共 36 本）：
+
+| P 组 | 启用状态 | 理由 | 触发条件（轮 1 / 轮 3） | 确认轮次 |
+|---|---|---|---|---|
+| P-A 策略定位 | 启用 | 产品定位已确认 | 所有项目 | 轮 4 |
+| P-B 发现进阶 | 启用 | 假设、实验与判据 | 所有项目 | 轮 4 |
+| P-C 产出物 | 启用 | PRD 与主题路线图 | 所有项目 | 轮 4 |
+| P-D 指标实验 | 启用 | OMTM 与确定性闭环埋点 | 有可观测上线 | 轮 4 |
+| P-E 平台/AI | 关闭 | 无平台双边或 AI 能力产品形态 | 平台 / 双边 / AI 能力 / 品类创新 | 轮 4 |
+| P-F GTM 叙事 | 启用 | 首版存在对外发布范围，渠道细节 UNKNOWN | 需对外发布或跨部门推动 | 轮 4 |
+
+附录 C 组（C-A~C-F，共 36 本）：
+
+| C 组 | 启用状态 | 理由 | 触发条件（轮 3） | 确认轮次 |
+|---|---|---|---|---|
+| C-A 构造可读性 | 启用 | 生产级可读性 | 所有项目 | 轮 4 |
+| C-B 语言惯用法 | 启用 | Rust 2024 已确认 | 轮 3 语言 / 框架确定后 | 轮 4 |
+| C-C 重构与技术债 | 启用 | 生产级门禁 | 已有代码库 或 生产级以上 | 轮 4 |
+| C-D 测试编写 | 启用 | 严格 TDD、属性与契约测试 | 所有项目 | 轮 4 |
+| C-E 提交协作 | 启用 | 生产级提交与 PR 规范 | 所有项目 | 轮 4 |
+| C-F 安全与可观测 | **强制（不可关闭）** | 安全底线，任何档位保留 | 所有项目 | 轮 4 |
+
+本五矩阵由轮 4 质量档位问卷逐模块/逐组确认后填写，并决定哪些 skills / rules / design / product / coding 骨架被裁剪进项目；**未启用 L 组的 `rules/arch-*.md.tpl`（6 个）与 `arch-review` / `adr` / `design-system` / `dependency-cycle`（4 个技能）不得渲染进项目；未启用 D 组的 `rules/detail-*.md.tpl`（6 个）、`detail-design` / `api-contract` / `data-model-review` / `state-concurrency` / `traceability`（5 个技能）与 `templates/./detailed-design/` 骨架不得渲染进项目；未启用 P 组的 `rules/product-*.md.tpl`（6 个）、`product-design` / `roadmap` / `experiment-design` / `product-positioning`（4 个技能）与 `templates/./product/` 骨架不得渲染进项目；未启用 C 组的 `rules/coding-*.md.tpl`（6 个）、`coding-implement` / `commit-checkpoint` / `self-repair-loop` / `secure-coding` / `observability-instrument`（5 个技能）与 `templates/./coding/` 骨架不得渲染进项目；**C-F 安全底线例外，任何档位都保留 `./coding/secure-coding.md` 与 `./coding/observability.md`**。主体 81 + 附录 L 36 + 附录 D 36 + 附录 P 36 + 附录 C 36 = **225 本**，生产级确认：严格 TDD=yes；规格先行=yes；AI 不得自行新增依赖；SKILL.md <=300 行；覆盖率门禁为总行覆盖率 80%。L-B、L-C、L-F、D-C、P-E 关闭，其他组按上表启用，C-F 强制保留。被关闭组对应模板、技能和骨架列入裁剪清单，实例化前不渲染。
+
+## 六、上游状态
+
+UPSTREAM_STATUS: MERGED
+
+2026-12-01T07:49:30Z，`scripts/fetch-upstream.sh` 通过 `SUPERPROJECT_UPSTREAM_DIR` 解析用户指定的本地目录 `/Users/qihoo/Desktop/project/SuprerProject`。[上游合并记录](./upstream/merge-notes.md)登记已发现的模板入口与待核对条目。这里的状态表示来源解析完成，项目规约实例化状态见第八节。
+
+## 七、冲突记录
+
+| 编号 | 冲突项 | 模板默认值 | 项目实际 | 上游沉淀 | 书单模块 | 裁决 | 来源日期 |
+|---|---|---|---|---|---|---|---|
+| C-1 | UNKNOWN | UNKNOWN | UNKNOWN | UNKNOWN | UNKNOWN | UNKNOWN | UNKNOWN |
+
+冲突按「用户本轮确认 > 探测事实 > 上游沉淀 > 书单原则 > 模板默认值」裁决；无法裁决时单独询问用户，不静默选择。
+
+## 八、实现与本地验收
+
+1. 四轮问卷、G1、G1.5、G2、G3、G3.5、G4、G5 和 G5.5 均已确认。
+2. 2026-12-02，Cargo workspace 上的 [T01–T09](./tasks.md) 完成本地验收。普通 CLI 2/2，Compiler oracle 33/33，Harness contract 3/3，OMTM 2/2。工作区 208 项测试通过，行覆盖率 94.75%。证据见 [P0 验收报告](./acceptance/p0.md)。
+
+G4 已于 2026-12-01 经用户对话框确认。G5 产物包括 CI 工作流、Hook、项目自检和 [门禁说明](./g5-gates.md)。本地自检和 Hook 脚本样本通过。真实 GitHub Actions、Claude Code 事件触发和提交检查仍待验证。
+
+G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding/README.md) 保留实现和评审约定。本轮使用现有依赖，当前 Cargo 直接第三方依赖为 `serde`、`serde_json` 和 `sha2`。当前目录缺少 Git 元数据，无法用 HEAD 核对历史差异。

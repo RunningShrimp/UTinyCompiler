@@ -1,0 +1,5 @@
+int scale(int number);
+
+int main(void) {
+    return scale(16);
+}

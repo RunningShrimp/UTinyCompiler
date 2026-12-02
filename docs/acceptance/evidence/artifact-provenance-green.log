@@ -1,0 +1,25 @@
+   Compiling utiny-ir v0.1.0 (<repo>/crates/utiny-ir)
+   Compiling utiny-frontends v0.1.0 (<repo>/crates/utiny-frontends)
+   Compiling utiny-driver v0.1.0 (<repo>/crates/utiny-driver)
+   Compiling utiny-compiler v0.1.0 (<repo>)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.31s
+     Running tests/artifact.rs (target/debug/deps/artifact-96ffa9c670586ed4)
+
+running 15 tests
+test test_artifact_03_rejects_invalid_build_provenance ... ok
+test test_artifact_01_round_trips_verified_ir_with_digest ... ok
+test test_artifact_02_a_valid_digest_still_requires_verified_ir ... ok
+test test_artifact_04_go0_unit_entry_round_trips_and_executes ... ok
+test test_artifact_02_tampered_payload_is_rejected ... ok
+test test_artifact_03_rejects_invalid_manifest_digest_on_decode ... ok
+test test_artifact_03_legacy_envelope_without_provenance_still_runs ... ok
+test test_artifact_04_rejects_unsupported_profiles_at_the_api_boundary ... ok
+test test_artifact_02_rejects_arithmetic_without_a_source_span ... ok
+test test_artifact_03_build_provenance_round_trips ... ok
+test test_artifact_04_swapped_profile_cannot_change_the_entry_contract ... ok
+test test_artifact_04_unknown_profile_is_rejected ... ok
+test test_artifact_04_envelope_format_and_context_are_checked ... ok
+test test_artifact_05_oversized_input_is_rejected_before_decode ... ok
+test test_artifact_05_encoded_size_limit_prevents_publishing ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s

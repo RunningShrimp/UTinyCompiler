@@ -1,0 +1,125 @@
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Project(PathBuf);
+
+impl Project {
+    fn new(profile: &str, filename: &str, source: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "utiny-cli-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        let project = Self(path);
+        fs::write(project.0.join(filename), source).unwrap();
+        let manifest = serde_json::json!({
+            "language_profile": profile,
+            "target": "utiny-vm32-v1",
+            "files": [filename],
+        });
+        fs::write(project.0.join("project.json"), manifest.to_string()).unwrap();
+        project
+    }
+
+    fn command(&self, args: &[&str], expected_exit: i32) -> Output {
+        let output = Command::new(env!("CARGO_BIN_EXE_utiny"))
+            .current_dir(&self.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(expected_exit),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn both_profiles_compile_and_run_from_a_cold_cache() {
+    for (profile, file, valid, expected, invalid, diagnostic) in [
+        (
+            "c0-safe/0.1",
+            "main.c0",
+            include_str!("../../../docs/examples/c0/main.c0"),
+            "6",
+            "int main(void) { return 6 }",
+            "syntax.return_semicolon",
+        ),
+        (
+            "go0/0.1",
+            "main.go0",
+            include_str!("../../../docs/examples/go0/main.go0"),
+            "unit",
+            "package main\nfunc main() { var n int = true }",
+            "E-GO0-TYPE",
+        ),
+    ] {
+        let project = Project::new(profile, file, valid);
+        let build = ["build", "--manifest", "project.json", "--out", "main.utir"];
+        assert!(!project.0.join(".utiny").exists());
+        let built = project.command(&build, 0);
+        assert!(
+            String::from_utf8(built.stdout)
+                .unwrap()
+                .contains("target: utiny-vm32-v1")
+        );
+        assert!(project.0.join(".utiny/cache/parse-v1").is_dir());
+        let executed = project.command(&["run", "--artifact", "main.utir"], 0);
+        assert!(
+            String::from_utf8(executed.stdout)
+                .unwrap()
+                .lines()
+                .any(|line| line == format!("language_result: {expected}"))
+        );
+
+        let artifact = fs::read(project.0.join("main.utir")).unwrap();
+        fs::write(project.0.join(file), invalid).unwrap();
+        for args in [&["check", "--manifest", "project.json"][..], &build[..]] {
+            let failed = project.command(args, 1);
+            let stderr = String::from_utf8(failed.stderr).unwrap();
+            assert!(stderr.starts_with(&format!("{file}:")), "{stderr}");
+            assert!(stderr.contains(diagnostic), "{stderr}");
+        }
+        assert_eq!(fs::read(project.0.join("main.utir")).unwrap(), artifact);
+    }
+}
+
+#[test]
+fn command_help_and_usage_errors_keep_stdout_and_stderr_separate() {
+    let project = Project::new("c0-safe/0.1", "main.c0", "int main(void) { return 0; }");
+    let help = project.command(&["--help"], 0);
+    assert!(String::from_utf8(help.stdout).unwrap().contains("Usage:"));
+    assert!(help.stderr.is_empty());
+    for (args, message) in [
+        (&["--format", "xml"][..], "--format accepts json"),
+        (&["check", "--full", "--full"], "duplicate argument: --full"),
+        (
+            &["run", "--max-frames", "0", "--artifact", "missing.utir"],
+            "--max-frames requires an integer",
+        ),
+        (&["check", "--manifest"], "missing value for --manifest"),
+        (
+            &["build", "--manifest", "project.json"],
+            "missing required argument --out",
+        ),
+    ] {
+        let failed = project.command(args, 2);
+        assert!(failed.stdout.is_empty());
+        let stderr = String::from_utf8(failed.stderr).unwrap();
+        assert!(stderr.contains(message), "{stderr}");
+        assert!(stderr.contains("Usage:"), "{stderr}");
+    }
+}

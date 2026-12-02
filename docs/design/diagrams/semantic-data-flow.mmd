@@ -1,0 +1,34 @@
+flowchart TD
+  S[源字节与源范围] --> A[AST 节点]
+  A --> H[带类型与来源的语言专属 HIR]
+  H --> D[声明事实]
+  H --> Y[类型事实]
+  H --> R[引用事实]
+  H --> C[直接调用事实]
+  H --> M[翻译单元或包级声明环境]
+
+  R -->|reference| D
+  C -->|direct_call| D
+  M -->|解析与可见性| P[解析依赖]
+  D --> G[语义事实存储]
+  Y --> G
+  R --> G
+  C --> G
+  P --> G
+
+  G --> Q[语义查询]
+  G --> I[比较基线与当前快照]
+  I --> J[变化声明、直接反向边与覆盖缺口]
+  Q --> O[快照绑定查询结果]
+  J --> O
+  O --> A1[Agent / Harness]
+
+  H --> IR[共享有类型 CFG IR]
+  IR --> V{IR 校验}
+  V -->|通过| X[解释器可执行输入]
+  V -->|失败| E[IR 失败诊断]
+
+  classDef fact fill:#e8f4ff,stroke:#2672a8,stroke-width:1px;
+  class D,Y,R,C,M,P,G fact;
+  classDef gate fill:#fff3cd,stroke:#856404,stroke-width:2px;
+  class V gate;

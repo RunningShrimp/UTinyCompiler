@@ -1,0 +1,47 @@
+[package]
+name = "utiny-compiler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[workspace]
+resolver = "3"
+members = [
+    ".",
+    "crates/utiny-core",
+    "crates/utiny-ir",
+    "crates/utiny-frontends",
+    "crates/utiny-driver",
+    "crates/utiny-cli",
+]
+default-members = [
+    ".",
+    "crates/utiny-core",
+    "crates/utiny-ir",
+    "crates/utiny-frontends",
+    "crates/utiny-driver",
+    "crates/utiny-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+utiny-core = { path = "crates/utiny-core" }
+utiny-ir = { path = "crates/utiny-ir" }
+utiny-frontends = { path = "crates/utiny-frontends" }
+utiny-driver = { path = "crates/utiny-driver" }
+
+[dependencies]
+utiny-core.workspace = true
+utiny-ir.workspace = true
+utiny-frontends.workspace = true
+utiny-driver.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

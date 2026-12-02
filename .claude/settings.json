@@ -1,0 +1,18 @@
+{
+  "_header": "<!-- SuperProject template v0.1.0 -->",
+  "_note": "PreToolUse protects environment files and the dependency lockfile. The compiler project has no migration directory.",
+  "_protected_paths": [".env", "Cargo.lock"],
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 scripts/pretool-protect.py --root . --protected .env --protected Cargo.lock"
+          }
+        ]
+      }
+    ]
+  }
+}

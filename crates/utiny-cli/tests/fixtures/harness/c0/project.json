@@ -1,0 +1,5 @@
+{
+  "language_profile": "c0-safe/0.1",
+  "target": "utiny-vm32-v1",
+  "files": ["main.c0", "helper.c0"]
+}

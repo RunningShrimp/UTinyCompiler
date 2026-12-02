@@ -1,0 +1,40 @@
+   Compiling utiny-cli v0.1.0 (<repo>/crates/utiny-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.20s
+     Running tests/compiler_oracle.rs (target/debug/deps/compiler_oracle-5a1aa342c89f2bdc)
+
+running 33 tests
+test conflicting_build_options_are_rejected_before_publishing ... ok
+test check_rejects_invalid_go0_types_without_publishing ... ok
+test c0_cold_build_run ... ok
+test build_checks_all_listed_translation_units ... ok
+test failed_artifact_publish_cleans_up_temporary_output ... ok
+test c0_build_rejects_cross_file_calls_without_a_prototype ... ok
+test failed_build_does_not_create_an_artifact ... ok
+test c0_build_reports_cross_file_call_type_error ... ok
+test c0_artifact_runs_after_sources_are_removed ... ok
+test c0_run_sums_with_a_three_clause_loop ... ok
+test c0_multifile_build_calls_a_function_with_a_visible_prototype ... ok
+test c0_overflow_reports_the_operator_span ... ok
+test malformed_manifest_is_rejected_before_publishing ... ok
+test go0_build_rejects_a_source_in_another_package ... ok
+test go0_run_short_circuits_boolean_operators ... ok
+test go0_cold_build_run ... ok
+test go0_multifile_build_links_package_functions ... ok
+test invalid_run_option_returns_usage_error ... ok
+test go0_run_wraps_typed_i32_arithmetic ... ok
+test go0_run_sums_with_a_three_clause_loop ... ok
+test failed_build_preserves_previous_artifact ... ok
+test check_accepts_both_profiles_without_main ... ok
+test run_honors_explicit_call_depth_limit ... ok
+test run_enforces_max_steps_at_instruction_boundary ... ok
+test source_diagnostic_reports_structured_context ... ok
+test run_checks_expected_snapshot_and_digest ... ok
+test type_diagnostic_reports_expected_and_actual_context ... ok
+test repeated_builds_produce_identical_artifacts ... ok
+test run_rejects_a_tampered_artifact ... ok
+test runtime_fault_reports_runtime_category_and_source_context ... ok
+test t04_recognized_c0_pointer_has_a_feature_diagnostic ... ok
+test t04_recognized_go0_range_has_a_feature_diagnostic ... ok
+test t04_local_slot_limit_is_consistent_for_check_and_build ... ok
+
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.43s

@@ -1,0 +1,85 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s
+     Running tests/protocol.rs (target/debug/deps/protocol-4c7445c387d6736c)
+
+running 5 tests
+test test_protocol_unknown_diagnostic_has_an_explicit_result ... ok
+test test_protocol_capabilities_declares_implemented_operations ... ok
+test test_protocol_invalid_requests_keep_the_json_envelope ... ok
+test test_protocol_missing_baseline_preserves_current_snapshot ... ok
+test test_protocol_validates_query_selector_combinations ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.08s
+
+     Running tests/cache.rs (target/debug/deps/cache-19841cb80ed664cc)
+
+running 3 tests
+test test_inc_04_blocked_cache_path_falls_back_without_changing_results ... ok
+test test_inc_04_concurrent_cold_sessions_publish_one_complete_entry ... ok
+test test_inc_04_ignores_staged_cache_and_replaces_mismatched_entry ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/incremental_parity.rs (target/debug/deps/incremental_parity-7348b1a2ec749d53)
+
+running 4 tests
+test test_inc_04_failed_analysis_does_not_publish_a_session_baseline ... ok
+test test_inc_02_disk_entries_survive_new_sessions_and_corruption_recovers ... ok
+test test_inc_03_session_reuses_unchanged_bodies_until_declarations_change ... ok
+test test_inc_01_file_reuse_matches_full_across_edits_for_both_languages ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.18s
+
+     Running tests/ir_vm.rs (target/debug/deps/ir_vm-4bb107e3bb7c4790)
+
+running 23 tests
+test test_ir_02_invalid_target_is_rejected_before_execution ... ok
+test test_ir_02_inverted_source_span_is_rejected ... ok
+test test_ir_02_unreachable_predecessors_do_not_affect_slot_initialization ... ok
+test test_ir_02_malformed_entry_block_is_rejected ... ok
+test test_ir_02_wrong_slot_type_is_rejected ... ok
+test test_ir_02_requires_a_main_function_of_the_profile_type ... ok
+test test_ir_01_verified_ir_executes_deterministically ... ok
+test test_ir_02_invalid_jump_target_is_rejected ... ok
+test test_ir_02_rejects_a_non_project_relative_arithmetic_source ... ok
+test test_ir_02_join_rejects_a_local_left_uninitialized_by_one_predecessor ... ok
+test test_ir_03_function_execution_checks_signature_and_returns_bool ... ok
+test test_ir_03_loop_checks_budget_on_every_jump ... ok
+test test_ir_02_a_back_edge_cannot_supply_the_first_iterations_initialization ... ok
+test test_ir_03_return_requires_a_step_after_the_constant ... ok
+test test_ir_02_rejects_invalid_operand_stacks ... ok
+test test_ir_03_zero_budget_is_a_runtime_failure ... ok
+test test_ir_02_parameters_share_the_local_slot_contract ... ok
+test test_ir_02_rejects_invalid_local_declarations_and_reads ... ok
+test test_ir_04_checked_overflow_is_reported_as_a_runtime_fault ... ok
+test test_ir_04_division_and_remainder_follow_the_entry_profile ... ok
+test test_ir_04_duplicate_function_names_are_rejected ... ok
+test test_ir_04_entry_index_out_of_bounds_is_rejected ... ok
+test test_ir_04_main_parameters_are_rejected_by_minimal_entry_contract ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/semantic_queries.rs (target/debug/deps/semantic_queries-4035f8be342a408c)
+
+running 7 tests
+test capabilities_advertise_query_and_impact_operations ... ok
+test impact_reports_missing_baseline_with_current_snapshot ... ok
+test query_calls_returns_snapshot_bound_direct_edges ... ok
+test impact_matches_functions_by_name_and_logical_file ... ok
+test go0_reference_resolves_the_shadowing_local_and_rejects_a_stale_id ... ok
+test impact_reports_changed_function_and_direct_caller ... ok
+test position_queries_distinguish_absence_incomplete_analysis_and_out_of_scope ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/verification.rs (target/debug/deps/verification-c6f5253f54f4dd5e)
+
+running 7 tests
+test test_evid_02_expected_old_snapshot_stops_all_checks ... ok
+test test_evid_01_reports_empty_and_optional_checks ... ok
+test test_evid_04_fault_assertion_cannot_pass_on_budget_exhaustion ... ok
+test test_evid_01_failed_required_check_precedes_errors_and_blocks_dependents ... ok
+test test_evid_04_expected_language_fault_preserves_its_original_diagnostic ... ok
+test test_evid_01_checks_bind_to_one_snapshot_and_resolve_evidence ... ok
+test test_evid_02_rejects_invalid_dependency_graphs ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

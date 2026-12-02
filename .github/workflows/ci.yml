@@ -1,0 +1,78 @@
+# <!-- SuperProject template v0.1.0 -->
+name: "SuperProject quality-gate"
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "utinycompiler-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  quality-gate:
+    name: "format + build + test + clippy + coverage + docs"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: "1.85.0"
+          components: rustfmt, clippy, llvm-tools-preview
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Build
+        run: cargo build --locked --workspace
+
+      - name: Static analysis
+        run: cargo check --locked --workspace --all-targets
+
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked --workspace --all-targets
+
+      - name: Install cargo-llvm-cov
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/cargo-llvm-cov-0.9.2.tar.gz"
+          install_dir="$RUNNER_TEMP/utiny-tools/bin"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$archive" \
+            https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.2/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
+          printf '%s  %s\n' '1e0ed5c64f11e9217f7b9d7c776b3125eab26f27d49313919c909881a2fc7cff' "$archive" \
+            | sha256sum --check --strict
+          mkdir -p "$install_dir"
+          tar -xzf "$archive" -C "$install_dir" cargo-llvm-cov
+          "$install_dir/cargo-llvm-cov" llvm-cov --version
+          printf '%s\n' "$install_dir" >> "$GITHUB_PATH"
+
+      - name: Coverage
+        run: |
+          cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80
+
+      - name: Compiler oracle
+        run: cargo test --locked --workspace --test compiler_oracle
+
+      - name: Harness contract
+        run: cargo test --locked --workspace --test harness
+
+      - name: Documentation and structure checks
+        run: bash scripts/self-check.sh
+
+      - name: N/A checks
+        run: |
+          echo "N/A: no UI surface, accessibility checks do not apply"
+          echo "N/A: no business persistence or migrations"
+          echo "N/A: SBOM publishing is deferred until dependencies and release packaging exist"

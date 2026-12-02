@@ -1,0 +1,22 @@
+   Compiling utiny-compiler v0.1.0 (<repo>)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.79s
+     Running tests/artifact.rs (target/debug/deps/artifact-96ffa9c670586ed4)
+
+running 1 test
+test test_artifact_03_rejects_invalid_manifest_digest_on_decode ... FAILED
+
+failures:
+
+---- test_artifact_03_rejects_invalid_manifest_digest_on_decode stdout ----
+
+thread 'test_artifact_03_rejects_invalid_manifest_digest_on_decode' panicked at tests/artifact.rs:143:14:
+present manifest digest must use canonical SHA-256 formatting: VerifiedArtifact { envelope: ArtifactEnvelope { format: "utiny.ir.v1", language_profile: "c0-safe/0.1", target: "utiny-vm32-v1", snapshot_id: "sha256:test", payload_digest: "sha256:f1f3594d1d56e9b755f283e3722d335185b05f82ca18ea111f501320eedb1f7c", program: ProgramIr { target: "utiny-vm32-v1", snapshot_id: "sha256:test", functions: [FunctionIr { name: "main", params: [], return_type: I32, entry: 0, blocks: [BlockIr { instructions: [ConstI32(6)], terminator: Return }] }] }, compiler_build_id: None, manifest_digest: Some("") }, verified: VerifiedIr { program: ProgramIr { target: "utiny-vm32-v1", snapshot_id: "sha256:test", functions: [FunctionIr { name: "main", params: [], return_type: I32, entry: 0, blocks: [BlockIr { instructions: [ConstI32(6)], terminator: Return }] }] }, local_counts: [0] } }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_artifact_03_rejects_invalid_manifest_digest_on_decode
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p utiny-compiler --test artifact`

@@ -1,0 +1,24 @@
+   Compiling utiny-compiler v0.1.0 (<repo>)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.65s
+     Running tests/incremental_parity.rs (target/debug/deps/incremental_parity-7348b1a2ec749d53)
+
+running 1 test
+test test_inc_04_failed_analysis_does_not_publish_a_session_baseline ... FAILED
+
+failures:
+
+---- test_inc_04_failed_analysis_does_not_publish_a_session_baseline stdout ----
+
+thread 'test_inc_04_failed_analysis_does_not_publish_a_session_baseline' panicked at tests/incremental_parity.rs:266:13:
+assertion `left == right` failed: c0-safe/0.1
+  left: Number(1)
+ right: 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_inc_04_failed_analysis_does_not_publish_a_session_baseline
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p utiny-compiler --test incremental_parity`

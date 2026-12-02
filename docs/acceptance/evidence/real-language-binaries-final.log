@@ -1,0 +1,15 @@
+date: 2026-12-02T07:47:27Z
+host: Darwin 27.2.0 arm64
+clang: Apple clang version 21.0.0 (clang-2100.4.1.1)
+go: go version go1.27.4 darwin/arm64
+c_source: <repo>/target/real-language-test-1796197644/main.c
+c_native_binary: <repo>/target/real-language-test-1796197644/main-c
+c_native_exit: 15
+c_utiny_artifact: <repo>/target/real-language-test-1796197644/main-c.utir
+c_utiny_result: target: utiny-vm32-v1;snapshot_id: sha256:ad2c900f3231acc842b449b607c4a105516181bbb2f57872375934b539b4c847;artifact_digest: sha256:24b9a422dbea6ab02f8b64afa568fc1764f419959de4ed6c27b642e6010b5bff;language_result: 15;
+go_source: <repo>/target/real-language-test-1796197644/main.go
+go_native_binary: <repo>/target/real-language-test-1796197644/main-go
+go_native_exit: 0
+go_utiny_artifact: <repo>/target/real-language-test-1796197644/main-go.utir
+go_utiny_result: target: utiny-vm32-v1;snapshot_id: sha256:4be2f01d86c43e84a78af0c209074ca560148ff24ea6da73b514a70bb3e27a35;artifact_digest: sha256:9e1109239e5ba7864d3f3ebf73e23f359e8308427daa97bf352f3bc8229453aa;language_result: unit;
+binary_sizes: c=16888 go=1831794

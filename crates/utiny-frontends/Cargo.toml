@@ -1,0 +1,9 @@
+[package]
+name = "utiny-frontends"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+utiny-core.workspace = true
+utiny-ir.workspace = true

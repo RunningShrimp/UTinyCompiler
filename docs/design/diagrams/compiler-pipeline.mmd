@@ -1,0 +1,30 @@
+flowchart LR
+  I[源文件、项目清单与显式配置] --> T[捕获不可变快照]
+  T --> L[词法分析]
+  L --> P[语法分析与 AST]
+  P --> B[声明收集、名称解析、类型检查与目标绑定]
+  B --> H[语言专属 HIR]
+  H --> Q[语义事实与查询索引]
+  H -->|需要产物且源级检查通过| R[共享有类型 CFG IR]
+  R --> W{IR 校验通过?}
+  W -->|是| A[已校验 IR 产物]
+  A -->|请求执行| X[解释器]
+  A --> Z[Driver 结果聚合]
+  W -->|否| N[IR 诊断与失败证据]
+  X --> O[执行结果或资源限额]
+
+  L -.-> DL[阶段诊断]
+  P -.-> DL
+  B -.-> DL
+  Q --> QO[符号、类型、引用、调用与依赖查询]
+  DL --> Z
+  QO --> Z
+  N --> Z
+  O --> Z
+  Z --> Y[JSON 或人读报告]
+
+  PC[(CLI 磁盘解析缓存)] -.-> P
+  SS[(Rust Session 文件级语义复用)] -.-> H
+
+  classDef gate fill:#fff3cd,stroke:#856404,stroke-width:2px;
+  class W gate;

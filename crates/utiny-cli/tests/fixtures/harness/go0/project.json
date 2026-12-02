@@ -1,0 +1,5 @@
+{
+  "language_profile": "go0/0.1",
+  "target": "utiny-vm32-v1",
+  "files": ["main.go0", "helper.go0"]
+}

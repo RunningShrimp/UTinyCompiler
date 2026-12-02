@@ -1,0 +1,43 @@
+flowchart LR
+  subgraph EXT[外部使用者]
+    U[程序员或 CI]
+    A[Agent / Harness]
+  end
+
+  subgraph COMP[UTinyCompiler]
+    C[CLI]
+    S[Rust Session]
+    D[Driver 与快照]
+    F[诊断、语义查询与影响分析]
+    V[编译、IR 校验与解释器]
+    E[验证证据聚合]
+  end
+
+  subgraph STORE[本地状态]
+    PC[(磁盘解析缓存)]
+    SC[(Session 文件级语义缓存)]
+    SRC[(源文件与项目清单)]
+  end
+
+  U -->|检查、构建、运行| C
+  U -->|库调用| S
+  A -->|机器可读请求| C
+  A -->|类型化请求| S
+  C --> D
+  S --> D
+  SRC --> D
+  C <-->|文件级词法与解析复用| PC
+  S <-->|进程内文件级语义复用| SC
+  D --> V
+  D --> F
+  V --> E
+  F --> E
+  E --> D
+  D -->|响应| C
+  D -->|响应| S
+  C -->|人读结果与诊断| U
+  C -->|JSON v1| A
+  S -->|类型化结果| A
+
+  classDef boundary fill:#f4f4f4,stroke:#555,stroke-width:1px;
+  class C,S,D,F,V,E boundary;

@@ -1,0 +1,9 @@
+   Compiling utiny-cli v0.1.0 (<repo>/crates/utiny-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.17s
+     Running tests/compiler_cli.rs (target/debug/deps/compiler_cli-f78b62cb380ef298)
+
+running 2 tests
+test command_help_and_usage_errors_keep_stdout_and_stderr_separate ... ok
+test both_profiles_compile_and_run_from_a_cold_cache ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s

@@ -22,6 +22,8 @@ UTinyCompiler 的首要交付是可独立使用的 C0、Go0 编译器。普通 C
 
 能力表使用 `supported`、`recognized_unsupported` 与 `outside_profile`，指明规范版本、适用语言与目标、拒绝/约束 ID、典型示例。不存在的稳定 ID 返回 `unknown`。项目有效约束来自语言配置、目标限制和显式清单，逐条返回来源。目标与清单冲突报错。P0 不接受从隐式环境或目录扫描覆盖清单。
 
+类型扩展继续复用这张能力表，并为每个类型能力增加 `type_id`、`source_status`、`type_check_status`、`ir_status`、`vm_status`、`constraint_ids`、`dependencies`、`examples` 和 `acceptance_ids`。计划中的 C0 `float` 与 Go0 `float32` 在 IR 中统一为 canonical `f32`。固定数组和命名结构体在通过 P1 验收前保持 `recognized_unsupported` 或 `outside_profile`，不提前声明为 `supported`。完整矩阵见[类型系统扩展范围与能力矩阵](./10-type-system-extension.md)。
+
 ## 诊断契约
 
 借鉴 rustc 的主范围、关联标签、帮助和建议等级。每条记录包含稳定 `code`、`category`、`severity`、`stage`、人读 `message`、主 `primary`、关联 `related`、类型化 `expected` 与 `actual`、`constraint_id`、`help`、`note`、`suggestions`、`alternatives`、`explain_id` 和 `next_actions`。无适用字段返回 null 或空列表。语法恢复诊断可引用主错误，消费方无需从文本推断级联关系。
@@ -60,6 +62,8 @@ UTinyCompiler 的首要交付是可独立使用的 C0、Go0 编译器。普通 C
 ```
 
 每个编辑候选包括适用性等级 `machine_applicable`、`maybe_applicable` 或 `manual_only`，以及基准快照、编辑组、原片段摘要和前置条件。编辑组范围不可重叠。编译器可给出确定的语法修复候选。Harness 在相同快照上验证前置条件后整组应用，修改结果需重新检查。语义意图无法判定时给替代说明，不给可机械应用的文本。
+
+类型错误的复验必须产生新的 `snapshot_id`。类型规则版本、类型表摘要和数值语义版本属于结果上下文，不能由 Agent 从旧诊断文本推断。浮点实参传给整数形参的完整人读、JSON 和 JSONL 样例见[类型诊断与复验样例](./type-diagnostic-examples.md)。
 
 ## 反馈闭环
 

@@ -1,0 +1,10 @@
+flowchart LR
+  A["C0 / Go0 source"] --> B["language frontend"]
+  B --> C["type checking + constant evaluation"]
+  C --> D["HIR + deterministic TypeTable"]
+  D --> E["shared typed CFG IR v2"]
+  E --> F["IR verifier"]
+  F --> G["utiny-vm32-v1 VM"]
+  G --> H["value / fault / evidence"]
+  C --> I["diagnostics + constraints"]
+  D --> J["facts + type digest + invalidation"]

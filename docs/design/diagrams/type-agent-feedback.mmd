@@ -1,0 +1,12 @@
+sequenceDiagram
+  participant A as Agent Harness
+  participant C as UTinyCompiler
+  A->>C: capabilities(types, profile, target)
+  C-->>A: matrix, constraints, dependencies, acceptance IDs
+  A->>C: check(snapshot A)
+  C-->>A: expected/actual types, spans, explain_id, next_actions
+  Note over A: apply only a verified suggestion or manual edit
+  A->>C: check(snapshot B, baseline A)
+  C-->>A: status, new snapshot, invalidation and parity coverage
+  A->>C: verify(snapshot B, type and runtime cases)
+  C-->>A: type_check, ir_type_verify, vm_semantics, evidence

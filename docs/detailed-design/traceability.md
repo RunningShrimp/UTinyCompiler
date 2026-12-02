@@ -39,5 +39,11 @@
 | P0-OMTM | SPEC-METRIC-001#AC-METRIC-04 | metrics-tree / guardrails | TEST-METRIC-04 |
 | P0-PROTOCOL | response-v1 canonical envelope | MC-05 ResponseEnvelope / schema | TEST-PROTOCOL-01 |
 | P0-PROTOCOL | response-v1 library/CLI parity | MC-05 Driver / ResponseEnvelope | TEST-PROTOCOL-02 |
+| P0-TYPE | SPEC-TYPE-001#AC-TYPE-01 | MC-05 Driver / capabilities type matrix | TEST-TYPE-CAP-01 |
+| P0-TYPE | SPEC-TYPE-001#AC-TYPE-02 | MC-02 Frontends / compatibility profiles | TEST-TYPE-BASE-01 |
+| P0-TYPE | SPEC-TYPE-001#AC-TYPE-03 | MC-02 Frontends / Diagnostic | TEST-TYPE-DIAG-01 |
+| P0-TYPE | SPEC-TYPE-001#AC-TYPE-04 | MC-06 IncrementalCoordinator / type invalidation | TEST-TYPE-INC-01 |
+| P1-TYPE | SPEC-TYPE-001#AC-TYPE-05 | MC-04 IrVerifier / TypeTable and aggregate checks | TEST-TYPE-IR-01 |
+| P1-TYPE | SPEC-TYPE-001#AC-TYPE-06 | MC-04 Interpreter / numeric semantics evidence | TEST-TYPE-F32-01 |
 
 字段均来自 G2 规格、G3 限界上下文和本目录测试设计。验证命令：grep -q SPEC- ./traceability.md。

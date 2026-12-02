@@ -216,3 +216,7 @@ UPSTREAM_STATUS: MERGED
 G4 已于 2026-12-01 经用户对话框确认。G5 产物包括 CI 工作流、Hook、项目自检和 [门禁说明](./g5-gates.md)。本地自检和 Hook 脚本样本通过。真实 GitHub Actions、Claude Code 事件触发和提交检查仍待验证。
 
 G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding/README.md) 保留实现和评审约定。本轮使用现有依赖，当前 Cargo 直接第三方依赖为 `serde`、`serde_json` 和 `sha2`。当前目录缺少 Git 元数据，无法用 HEAD 核对历史差异。
+
+## 九、类型系统扩展评审
+
+2026-12-02，用户确认类型扩展设计决策：C0 源级使用 `float`、Go0 源级使用 `float32`，共享 canonical `f32`；f32 除零遵循 IEEE，非零除零为 Infinity、零除零为 NaN；固定数组和结构体允许受 64 KiB 单聚合载荷限制的按值传参与返回。设计、独立产品与架构方案、ADR、诊断样例和验收表见 [类型系统扩展评审](./reviews/type-system-extension-review.md)。这些决策批准设计边界，不代表新增类型已经编码或通过运行验收。产品价值证据、未来语言类型规则和跨宿主浮点完整复现证据仍按 `UNKNOWN` 或待验证项记录。

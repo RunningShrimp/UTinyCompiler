@@ -15,3 +15,4 @@
 | SPEC-INC-001 | P0-INC | 增量与全量规范化结果等价 | check、cache、Session |
 | SPEC-HARNESS-001 | P0-HARNESS | C0、Go0 各一条确定性闭环脚本 | harness contract |
 | SPEC-METRIC-001 | P0-OMTM | 两语言确定性闭环通过率 | 发布指标 |
+| SPEC-TYPE-001 | P0-TYPE / P1-TYPE | 类型兼容基线、能力矩阵、浮点/数组/结构体扩展边界 | capabilities、diagnostic、IR v2、增量 parity |

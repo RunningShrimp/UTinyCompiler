@@ -39,3 +39,9 @@
 ## 影响
 
 实现阶段需要新增 IR v2 版本、类型表摘要、校验器限制、VM 聚合值和浮点语义辅助模块。现有 v1 测试必须保留，新增 P1 测试必须以黄金位模式、规范化诊断和增量/全量 parity 为验收依据。未经批准的实现不得修改 Cargo 依赖或 `0.1` 能力矩阵。
+
+## 验证与 M0 演进关联（已批准，2026-12-02）
+
+验证方式沿用 `cargo test --locked --workspace --test ir_vm`、`artifact`、`incremental_parity` 与 `compiler_oracle`。
+
+2026-12-02 M0 阶段起草的三份配套扩展 ADR 已获用户批准：[ADR-006](./ADR-006-vm64-v2-data-model-and-numerics.md)（`utiny-vm64-v2` 数据模型与数值语义）、[ADR-007](./ADR-007-type-table-and-ir-v2-full.md)（全量 `TypeTable` 与 IR v2 指令/校验器）与 [ADR-008](./ADR-008-vm64-v2-memory-dispatch-and-scheduler.md)（句柄内存、动态派发与单线程协程调度）。这些 ADR 承接并扩展本 ADR 的设计边界，同时保持 `0.1` 与本 ADR 已确认的 `f32`/IEEE 除零/64 KiB 聚合值上限不变。

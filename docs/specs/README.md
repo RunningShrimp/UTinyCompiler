@@ -16,3 +16,4 @@
 | SPEC-HARNESS-001 | P0-HARNESS | C0、Go0 各一条确定性闭环脚本 | harness contract |
 | SPEC-METRIC-001 | P0-OMTM | 两语言确定性闭环通过率 | 发布指标 |
 | SPEC-TYPE-001 | P0-TYPE / P1-TYPE | 类型兼容基线、能力矩阵、浮点/数组/结构体扩展边界 | capabilities、diagnostic、IR v2、增量 parity |
+| SPEC-TYPE-002 | P2-TYPE（M0–M6） | C11 与 Go 全量基础及复合类型、IR v2 与确定性 VM64 v2（M0 已批准，2026-12-02） | `c11/0.2`、`go1/0.2`、`utiny.ir.v2`、`utiny-vm64-v2`、增量 parity |

@@ -73,3 +73,7 @@
 ## 验收
 
 设计验收见 [类型系统扩展验收表](../acceptance/type-system-extension.md)。进入编码前还必须具备浮点黄金向量、IR v2 校验器负例、旧版本兼容测试和增量/全量 parity 证据。验证命令沿用 `cargo test --locked --workspace --all-targets`、Compiler oracle、Harness contract 和覆盖率门禁。
+
+## M0 扩展修订标注（已批准，2026-12-02）
+
+2026-12-02 M0 架构冻结阶段起草的 [SPEC-TYPE-002](./SPEC-TYPE-002.md) 已获用户批准，在完整保留本规格已批准的 `f32` 拼写、IEEE 除零语义、64 KiB 单聚合值传递上限与 `0.1` 兼容红线的基础上，将延期项（C11/Go 全量整型、`f64`、复数、位域、柔性数组、联合体、枚举、VLA、确定性句柄指针、字符串、切片、映射、闭包、接口、单线程确定性通道与 Go 泛型）纳入 `c11/0.2`、`go1/0.2`、`utiny.ir.v2` 与 `utiny-vm64-v2`（分 M1–M6 交付）。

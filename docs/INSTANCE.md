@@ -220,3 +220,23 @@ G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding
 ## 九、类型系统扩展评审
 
 2026-12-02，用户确认类型扩展设计决策：C0 源级使用 `float`、Go0 源级使用 `float32`，共享 canonical `f32`；f32 除零遵循 IEEE，非零除零为 Infinity、零除零为 NaN；固定数组和结构体允许受 64 KiB 单聚合载荷限制的按值传参与返回。设计、独立产品与架构方案、ADR、诊断样例和验收表见 [类型系统扩展评审](./reviews/type-system-extension-review.md)。这些决策批准设计边界，不代表新增类型已经编码或通过运行验收。产品价值证据、未来语言类型规则和跨宿主浮点完整复现证据仍按 `UNKNOWN` 或待验证项记录。
+
+## 十、M0 规格与架构冻结确认（C11/Go 全量类型系统）
+
+2026-12-02，用户确认 M0 架构裁决并放行进入 M1 编码：
+1. **规格与范围批准**：批准 [SPEC-TYPE-002](./specs/SPEC-TYPE-002.md)、[ADR-006](./design/adr/ADR-006-vm64-v2-data-model-and-numerics.md)、[ADR-007](./design/adr/ADR-007-type-table-and-ir-v2-full.md)、[ADR-008](./design/adr/ADR-008-vm64-v2-memory-dispatch-and-scheduler.md) 及 [宪法 C8.2](./constitution.md#c82-02-演进范围2026-12-02-经用户批准)。保留 `c0-safe/0.1`、`go0/0.1`、`utiny.ir.v1`、`utiny-vm32-v1` 完整兼容，不新增第三方 Cargo 依赖（全程纯 `std` + `serde`/`serde_json`/`sha2`）。
+2. **虚拟目标数据模型**：`utiny-vm64-v2` 采用固定 `LP64-det` 小端模型——C `int=32`、`long=64`、`long long=64`、`long double=f64`、`char=signed`；Go `int`/`uint`/`uintptr=64`。
+3. **确定性陷阱策略**：C11 有符号整型溢出、非法移位、浮点转整型越界及非法指针操作均触发确定性 `E-VM-*` 运行时诊断；Go 整型采用二进制补码回绕，浮点转整型越界采用确定性饱和截断（`NaN -> 0`）。
+
+## 十一、M1–M6 C11/Go 全量类型系统实现与本地验收（2026-12-02）
+
+1. **分里程碑严格 TDD 闭环**：M1（基础标量与精确数值转换）、M2（定长数组/结构体/C 位域与 FAM/Go 匿名嵌入/枚举/类型别名）、M3（确定性句柄内存/指针/函数指针/联合体/VLA/限定符/Go `*T`·`string`·`[]T`）、M4（`map[K]V`/闭包与 Go 1.22+ 逐迭代捕获/方法集/ITable 接口动态派发/类型断言/`type switch`）、M5（单线程确定性协程调度器/`chan`·单向通道·`close`·`select`·`E-VM-DEADLOCK`/Go 泛型约束与单态化）、M6（200 步全类型增量 parity + 四 profile 端到端 CLI 回归）全部完成红态→实现→绿态→全门禁闭环。
+2. **本地门禁真实结果**（2026-12-02，macOS arm64，Rust 1.98.1）：
+   - `cargo build --locked --workspace`：通过（exit 0）。
+   - `cargo test --locked --workspace --all-targets`：**251/251 通过**（0.1 基线 208/208 零回归 + M1–M6 及边界安全加固新增 43/43）。
+   - 双发布门：`compiler_cli` 2/2、`compiler_oracle` 33/33、`ir_vm` 23/23、`incremental_parity` 5/5、`verification` 7/7、`harness` 3/3（OMTM 2/2）、`m6_parity_compat` 4/4（C11 100 步 + Go1 100 步 + IR v2 边界安全加固）、`m6_cli` 1/1（四 profile 冷缓存构建与无源码运行）。
+   - `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`bash scripts/self-check.sh`、`bash scripts/self-check.sh --hooks`：全部通过（0 warning，exit 0）。
+   - LLVM 行覆盖率（`RUSTFLAGS="-C instrument-coverage"` + `xcrun llvm-profdata` + `xcrun llvm-cov report`）：**80.14%**（区域 81.45%、函数 84.05%），满足 ≥ 80% 门槛（注：本机未预装 `cargo-llvm-cov` 子命令，未从外网下载第三方二进制）。
+   - 依赖红线：`git status --short -- Cargo.toml Cargo.lock` 为空，零新增第三方依赖。
+   - 未验证项：`U6`（Linux x86_64 远端多宿主 CI 实跑）、`U7`（C11 宏预处理器边界）、`U8`（大规模生产级性能基准）、`U9`（外部真实用户分布）继续如实标记为 `UNKNOWN` 登记于 [G1 证据缺项](./research/unknowns.md)。
+

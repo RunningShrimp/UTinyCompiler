@@ -1,8 +1,9 @@
-# ADR-002：类型化 CFG IR 与语义缓存边界
+# ADR-002：类型化 CFG IR 与语义缓存边界（历史基线，0.8+ 演进至 HIR/SSA LIR 分层）
 
 ## 状态
 
-提议，适用于 P0 `0.1`。设计批准后生效。
+- **0.1 基线**：已实施并冻结保留（`utiny.ir.v1` 保持 100% 向后兼容）。
+- **后续演进（2026-12-03）**：`0.2–0.7` 已在 [ADR-007](./ADR-007-type-table-and-ir-v2-full.md) 与 [ADR-017](./ADR-017-ir-v2-polyglot-extensions.md) 上演进为 `utiny.ir.v2`；`0.8+` 已由 [ADR-018](./ADR-018-native-compiler-infrastructure-and-six-pillars.md) 确立 **HIR（承接 `utiny.ir.v2`）→ 极简正交 SSA 寄存器 LIR（`utiny-lir`）+ 中端优化 `PassManager` + `utiny-query` 微粒度缓存** 的分层架构。以下正文保留作为 `0.1` 历史决策留痕。
 
 ## 背景
 

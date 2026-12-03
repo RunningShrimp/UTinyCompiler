@@ -17,8 +17,12 @@
 | [SPEC-DIAG-001](./SPEC-DIAG-001.md) | P0-DIAG | 0.5 精简修订 | 结构化诊断基础契约、`utiny --explain CODE` 与失败不发布产物 |
 | [SPEC-FEEDBACK-001](./SPEC-FEEDBACK-001.md) | P4-FEEDBACK | 0.5 精简修订 | `rustc` 级多错误恢复、毒化防级联、纯 ASCII 源码渲染、`short`/`human`/`json` 与全量 `ExplainRegistry` |
 | [SPEC-SPI-001](./SPEC-SPI-001.md) | P4-SPI | 0.5 精简修订 | 语言无关 `LanguageFrontend` SPI、`FrontendRegistry` 与参考第三语言 `minilang/0.1` 零侵入证明 |
-| [SPEC-CHECK-001](./SPEC-CHECK-001.md) | P5-STRICT-CHECK | **M0 已批准（2026-12-03）** | C11/Go1/`minilang` `rustc` 级严格静态检查矩阵（`error` + `warning` + `--deny-warnings` + 拼写纠错 + 纯诊断 NDJSON） |
-| [SPEC-STD-001](./SPEC-STD-001.md) | P6-STD-ALIGN | **M0 已批准（2026-12-03）** | `c11/0.3`/`go1/0.3` 核心合规补齐 + `c23/0.4`（ISO/IEC 9899:2024）与 `go1.27/0.4`（Go 1.22–1.27）最新语言标准对齐 |
+| [SPEC-CHECK-001](./SPEC-CHECK-001.md) | P5-STRICT-CHECK | 已验收（2026-12-03） | C11/Go1/`minilang` `rustc` 级严格静态检查矩阵（`error` + `warning` + `--deny-warnings` + 拼写纠错 + 纯诊断 NDJSON） |
+| [SPEC-STD-001](./SPEC-STD-001.md) | P6-STD-ALIGN | 已验收（2026-12-03） | `c11/0.3`/`go1/0.3` 核心合规补齐 + `c23/0.4`（ISO/IEC 9899:2024）与 `go1.27/0.4`（Go 1.22–1.27）最新语言标准对齐 |
+| [SPEC-PY-001](./SPEC-PY-001.md) | P7-POLYGLOT-PY | **M0 已批准（2026-12-03）** | Python 3.12+（`py3/0.1`）高覆盖前端（缩进词法、渐进严格类型检查、装饰器/生成器/C3 MRO/异常、`pyproject.toml` 离线发现与 8 个虚拟核心 stdlib） |
+| [SPEC-CPP-001](./SPEC-CPP-001.md) | P7-POLYGLOT-CPP | **M0 已批准（2026-12-03）** | ISO C++20/23（`cpp20/0.1`）核心标准前端（命名空间、移动语义、RAII 逆序析构、虚函数、重载与模板偏特化、异常栈展开、`CMakeLists.txt` 发现与虚拟 STL） |
+| [SPEC-RUST-001](./SPEC-RUST-001.md) | P7-POLYGLOT-RUST | **M0 已批准（2026-12-03）** | Rust 2024（`rust2024/0.1`）核心标准前端（所有权 Move 与借用/生命周期检查、代数 `enum` 穷尽 `match`、Trait/`dyn Trait`、`Drop`/`Rc`/`RefCell`、`macro_rules!`、`Cargo.toml` 发现与虚拟 `core`/`std`） |
+| [SPEC-NATIVE-001](./SPEC-NATIVE-001.md) | P8-NATIVE-P1 | **M0 已批准（2026-12-03，待 0.7 合流后启动 M1）** | 原生编译基础设施 Phase 1：`CodegenBackend` SPI、`ToolchainDriver`（`clang`/`cc`/`ld`/`ar`）、`llvm-ir`（`.ll`）主力后端、DWARF 行表与模块化按需静态运行时 |
 
 ## 已废弃规格（DEPRECATED — 2026-12-03 纯编译器回归，保留历史留痕）
 

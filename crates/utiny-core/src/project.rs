@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::diagnostic::{Diagnostic, DiagnosticResult};
 use crate::source::{CapturedFile, Snapshot, digest_bytes};
 use crate::workspace::{
-    WorkspaceConfig, WorkspaceSnapshot, capture_workspace, discover_auto_root,
-    discover_compile_commands, discover_go_mod_root, load_manifest_file,
+    WorkspaceConfig, WorkspaceSnapshot, capture_workspace, discover_auto_root, discover_cargo_root,
+    discover_cmake_root, discover_compile_commands, discover_go_mod_root, discover_pyproject_root,
+    load_manifest_file,
 };
 
 pub const C0_PROFILE: &str = "c0-safe/0.1";
@@ -20,6 +21,9 @@ pub const C11_V3_PROFILE: &str = "c11/0.3";
 pub const GO1_V3_PROFILE: &str = "go1/0.3";
 pub const C23_V4_PROFILE: &str = "c23/0.4";
 pub const GO1_27_V4_PROFILE: &str = "go1.27/0.4";
+pub const PY3_PROFILE: &str = "py3/0.1";
+pub const CPP20_PROFILE: &str = "cpp20/0.1";
+pub const RUST2024_PROFILE: &str = "rust2024/0.1";
 pub const TARGET: &str = "utiny-vm32-v1";
 pub const TARGET_VM64_V2: &str = "utiny-vm64-v2";
 
@@ -260,6 +264,18 @@ impl ProjectInput {
 
     pub fn from_compile_commands(root: PathBuf, cc_path: PathBuf) -> DiagnosticResult<Self> {
         discover_compile_commands(root, cc_path)
+    }
+
+    pub fn from_pyproject_root(root: PathBuf) -> DiagnosticResult<Self> {
+        discover_pyproject_root(root)
+    }
+
+    pub fn from_cmake_root(root: PathBuf) -> DiagnosticResult<Self> {
+        discover_cmake_root(root)
+    }
+
+    pub fn from_cargo_root(root: PathBuf) -> DiagnosticResult<Self> {
+        discover_cargo_root(root)
     }
 
     pub fn from_auto_root(root: PathBuf) -> DiagnosticResult<Self> {

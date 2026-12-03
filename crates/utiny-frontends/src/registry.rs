@@ -123,6 +123,9 @@ impl FrontendRegistry {
                 Arc::new(C23V4Frontend),
                 Arc::new(Go127V4Frontend),
                 Arc::new(crate::minilang::MiniLangFrontend),
+                Arc::new(crate::py3::Py3Frontend),
+                Arc::new(crate::cpp20::Cpp20Frontend),
+                Arc::new(crate::rust2024::Rust2024Frontend),
             ];
             for frontend in builtins {
                 reg.register(frontend)

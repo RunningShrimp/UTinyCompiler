@@ -10,7 +10,7 @@
 - 覆盖率：`cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80`，工作区行覆盖率须 ≥ 80%。
 - 自检：`bash scripts/self-check.sh`
 
-目标工具链为 Rust 2024、Rust ≥ 1.85，从仓库根目录运行 Cargo workspace 命令。本项目**只是一个本地多语言编译器**，严禁引入 Harness/Loop Engine 或 Agent 专用编排协议。用户本轮确认优先，项目范围内就近读取总纲。以 [项目宪法](./docs/constitution.md) 和 [规格](./docs/specs/README.md) 判定已承诺行为。
+目标工具链为 Rust 2024、Rust ≥ 1.85，从仓库根目录运行 Cargo workspace 命令。本项目定位为**纯原生多语言编译器基础设施**（上游 `LanguageFrontend` SPI × 分层 HIR/SSA LIR 与中端优化 × 下游 `CodegenBackend` SPI 调用本机 `clang`/`cc`/`ld` 产出原生二进制；内置 VM 仅作为兼容基线与 Miri/Loom 级验证 Oracle，不做胖虚拟机），严禁引入 Harness/Loop Engine 或 Agent 专用编排协议。用户本轮确认优先，项目范围内就近读取总纲。以 [项目宪法](./docs/constitution.md) 和 [规格](./docs/specs/README.md) 判定已承诺行为。
 
 ## When 开始实现
 

@@ -7,9 +7,10 @@ use sha2::{Digest, Sha256};
 
 use crate::diagnostic::{Diagnostic, DiagnosticResult};
 use crate::project::{
-    C11_V3_PROFILE, GO1_V3_PROFILE, Manifest, ProjectInput, TARGET_VM64_V2, is_v3_profile,
-    lookup_profile, physical_file_key, read_stable_file, validate_logical_path, validate_profile,
-    validate_profile_target_pair, validate_target,
+    C11_V3_PROFILE, CPP20_PROFILE, GO1_V3_PROFILE, Manifest, PY3_PROFILE, ProjectInput,
+    RUST2024_PROFILE, TARGET_VM64_V2, is_v3_profile, lookup_profile, physical_file_key,
+    read_stable_file, validate_logical_path, validate_profile, validate_profile_target_pair,
+    validate_target,
 };
 use crate::source::{CapturedFile, Snapshot, digest_bytes};
 
@@ -20,6 +21,9 @@ pub enum DiscoveryMode {
     Explicit,
     GoMod,
     CompileCommands,
+    PyProject,
+    CMake,
+    CargoToml,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,6 +176,9 @@ pub(crate) fn load_manifest_file(path: &Path) -> DiagnosticResult<ProjectInput> 
             let cc = root.join("compile_commands.json");
             discover_compile_commands(root, cc)
         }
+        DiscoveryMode::PyProject => discover_pyproject_root(root),
+        DiscoveryMode::CMake => discover_cmake_root(root),
+        DiscoveryMode::CargoToml => discover_cargo_root(root),
         DiscoveryMode::Explicit => {
             let mut seen_ids = BTreeSet::new();
             let mut modules = raw.modules;
@@ -345,6 +352,7 @@ pub(crate) fn discover_compile_commands(
     let mut all_includes = BTreeSet::new();
     let mut all_defines = BTreeMap::new();
     let mut seen_mods = BTreeSet::new();
+    let mut is_cpp = false;
 
     for entry in entries {
         let base_dir = PathBuf::from(&entry.directory);
@@ -355,6 +363,9 @@ pub(crate) fn discover_compile_commands(
             base_dir.join(raw_file)
         };
         let logical = canonical_relative_file(&canon_root, &joined)?;
+        if is_cpp_source_ext(&logical) {
+            is_cpp = true;
+        }
         if !seen_mods.insert(logical.clone()) {
             return Err(Diagnostic::project_config(
                 "E-PROJECT-MODULE-DUP",
@@ -370,6 +381,15 @@ pub(crate) fn discover_compile_commands(
         } else {
             Vec::new()
         };
+        if argv.iter().any(|a| {
+            a.starts_with("-std=c++")
+                || a.starts_with("-std=gnu++")
+                || a.ends_with("clang++")
+                || a.ends_with("g++")
+                || a == "c++"
+        }) {
+            is_cpp = true;
+        }
 
         let mut mod_includes = Vec::new();
         let mut mod_defines = BTreeMap::new();
@@ -440,7 +460,11 @@ pub(crate) fn discover_compile_commands(
     Ok(ProjectInput {
         root: canon_root,
         manifest: Manifest {
-            language_profile: C11_V3_PROFILE.to_owned(),
+            language_profile: if is_cpp {
+                CPP20_PROFILE.to_owned()
+            } else {
+                C11_V3_PROFILE.to_owned()
+            },
             target: TARGET_VM64_V2.to_owned(),
             files: all_files,
         },
@@ -456,6 +480,360 @@ pub(crate) fn discover_compile_commands(
     })
 }
 
+pub(crate) fn discover_pyproject_root(root: PathBuf) -> DiagnosticResult<ProjectInput> {
+    let canon_root = root.canonicalize().map_err(|error| {
+        Diagnostic::project_config(
+            "E-PROJECT-ROOT",
+            format!("project root cannot be read: {error}"),
+            "provide an existing project directory",
+        )
+    })?;
+    let pyproject_path = canon_root.join("pyproject.toml");
+    let toml_text = fs::read_to_string(&pyproject_path).map_err(|error| {
+        Diagnostic::project_config(
+            "E-PROJECT-DISCOVERY",
+            format!("cannot read pyproject.toml in project root: {error}"),
+            "ensure pyproject.toml exists at the workspace root",
+        )
+    })?;
+    let pkg_name = parse_toml_section_string(&toml_text, "project", "name");
+
+    let mut py_files = Vec::new();
+    walk_files_by_ext(
+        &canon_root,
+        &canon_root,
+        &[".py"],
+        &[
+            "__pycache__",
+            "venv",
+            ".venv",
+            "build",
+            "dist",
+            "tests",
+            "test",
+        ],
+        &mut py_files,
+    )?;
+    if py_files.is_empty() {
+        return Err(Diagnostic::project_config(
+            "E-PROJECT-DISCOVERY",
+            "no Python source files discovered under pyproject.toml root",
+            "add at least one .py source file",
+        ));
+    }
+    py_files.sort();
+
+    let mut modules = Vec::new();
+    let mut seen_ids = BTreeSet::new();
+    for rel in &py_files {
+        let stripped = rel.strip_prefix("src/").unwrap_or(rel.as_str());
+        let without_ext = stripped.strip_suffix(".py").unwrap_or(stripped);
+        let mod_id = if let Some(pkg) = without_ext.strip_suffix("/__init__") {
+            pkg.replace('/', ".")
+        } else if without_ext == "__init__" {
+            pkg_name.clone().unwrap_or_else(|| "main".to_owned())
+        } else {
+            without_ext.replace('/', ".")
+        };
+        if !seen_ids.insert(mod_id.clone()) {
+            return Err(Diagnostic::project_config(
+                "E-PROJECT-MODULE-DUP",
+                format!("duplicate Python module id discovered: {mod_id}"),
+                "ensure each Python module path is unique",
+            ));
+        }
+        modules.push(ModuleSpec {
+            id: mod_id,
+            dir: Path::new(rel)
+                .parent()
+                .and_then(|p| p.to_str())
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+            files: vec![rel.clone()],
+            include_dirs: Vec::new(),
+            defines: BTreeMap::new(),
+        });
+    }
+    modules.sort_by(|a, b| a.id.cmp(&b.id));
+
+    Ok(ProjectInput {
+        root: canon_root,
+        manifest: Manifest {
+            language_profile: PY3_PROFILE.to_owned(),
+            target: TARGET_VM64_V2.to_owned(),
+            files: py_files,
+        },
+        workspace: Some(WorkspaceConfig {
+            discovery: DiscoveryMode::PyProject,
+            module_path: pkg_name,
+            modules,
+            include_dirs: Vec::new(),
+            defines: BTreeMap::new(),
+            stdlib: true,
+            entry_module: None,
+        }),
+    })
+}
+
+pub(crate) fn discover_cmake_root(root: PathBuf) -> DiagnosticResult<ProjectInput> {
+    let canon_root = root.canonicalize().map_err(|error| {
+        Diagnostic::project_config(
+            "E-PROJECT-ROOT",
+            format!("project root cannot be read: {error}"),
+            "provide an existing project directory",
+        )
+    })?;
+    let cmake_path = canon_root.join("CMakeLists.txt");
+    let cmake_text = fs::read_to_string(&cmake_path).map_err(|error| {
+        Diagnostic::project_config(
+            "E-PROJECT-DISCOVERY",
+            format!("cannot read CMakeLists.txt in project root: {error}"),
+            "ensure CMakeLists.txt exists at the workspace root",
+        )
+    })?;
+
+    let mut include_dirs_set: BTreeSet<String> = BTreeSet::new();
+    let mut defines: BTreeMap<String, String> = BTreeMap::new();
+    let mut discovered_sources: BTreeSet<String> = BTreeSet::new();
+
+    for (cmd_name, args) in parse_cmake_commands(&cmake_text) {
+        let lower = cmd_name.to_ascii_lowercase();
+        match lower.as_str() {
+            "include_directories" => {
+                for a in args {
+                    if is_cmake_keyword(&a) {
+                        continue;
+                    }
+                    let cleaned = clean_cmake_path_arg(&a);
+                    if let Some(rel) = resolve_include_dir(&canon_root, &canon_root, &cleaned)? {
+                        include_dirs_set.insert(rel);
+                    }
+                }
+            }
+            "target_include_directories" => {
+                for a in args.into_iter().skip(1) {
+                    if is_cmake_keyword(&a) {
+                        continue;
+                    }
+                    let cleaned = clean_cmake_path_arg(&a);
+                    if let Some(rel) = resolve_include_dir(&canon_root, &canon_root, &cleaned)? {
+                        include_dirs_set.insert(rel);
+                    }
+                }
+            }
+            "add_definitions" | "add_compile_definitions" => {
+                for a in args {
+                    let def = a.strip_prefix("-D").unwrap_or(&a);
+                    if !def.is_empty() && !def.starts_with('-') {
+                        let (k, v) = split_define(def);
+                        defines.insert(k, v);
+                    }
+                }
+            }
+            "target_compile_definitions" => {
+                for a in args.into_iter().skip(1) {
+                    if is_cmake_keyword(&a) {
+                        continue;
+                    }
+                    let def = a.strip_prefix("-D").unwrap_or(&a);
+                    if !def.is_empty() && !def.starts_with('-') {
+                        let (k, v) = split_define(def);
+                        defines.insert(k, v);
+                    }
+                }
+            }
+            "add_executable" | "add_library" => {
+                for a in args.into_iter().skip(1) {
+                    if is_cmake_keyword(&a) {
+                        continue;
+                    }
+                    let cleaned = clean_cmake_path_arg(&a);
+                    if is_cpp_source_ext(&cleaned) {
+                        let full = canon_root.join(&cleaned);
+                        if full.is_file() {
+                            let rel = canonical_relative_file(&canon_root, &full)?;
+                            discovered_sources.insert(rel);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if discovered_sources.is_empty() {
+        let mut scanned = Vec::new();
+        walk_files_by_ext(
+            &canon_root,
+            &canon_root,
+            &[".cpp", ".cc", ".cxx"],
+            &["build", "tests", "test", "examples", "bench"],
+            &mut scanned,
+        )?;
+        for s in scanned {
+            discovered_sources.insert(s);
+        }
+    }
+    if discovered_sources.is_empty() {
+        return Err(Diagnostic::project_config(
+            "E-PROJECT-DISCOVERY",
+            "no C++ source files discovered under CMakeLists.txt root",
+            "list .cpp/.cc/.cxx sources in CMakeLists.txt or provide a project.json manifest",
+        ));
+    }
+
+    let include_dirs: Vec<String> = include_dirs_set.into_iter().collect();
+    let all_files: Vec<String> = discovered_sources.into_iter().collect();
+    let modules: Vec<ModuleSpec> = all_files
+        .iter()
+        .map(|f| ModuleSpec {
+            id: f.clone(),
+            dir: Path::new(f)
+                .parent()
+                .and_then(|p| p.to_str())
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+            files: vec![f.clone()],
+            include_dirs: include_dirs.clone(),
+            defines: defines.clone(),
+        })
+        .collect();
+
+    Ok(ProjectInput {
+        root: canon_root,
+        manifest: Manifest {
+            language_profile: CPP20_PROFILE.to_owned(),
+            target: TARGET_VM64_V2.to_owned(),
+            files: all_files,
+        },
+        workspace: Some(WorkspaceConfig {
+            discovery: DiscoveryMode::CMake,
+            module_path: None,
+            modules,
+            include_dirs,
+            defines,
+            stdlib: true,
+            entry_module: None,
+        }),
+    })
+}
+
+pub(crate) fn discover_cargo_root(root: PathBuf) -> DiagnosticResult<ProjectInput> {
+    let canon_root = root.canonicalize().map_err(|error| {
+        Diagnostic::project_config(
+            "E-PROJECT-ROOT",
+            format!("project root cannot be read: {error}"),
+            "provide an existing project directory",
+        )
+    })?;
+    let cargo_path = canon_root.join("Cargo.toml");
+    let toml_text = fs::read_to_string(&cargo_path).map_err(|error| {
+        Diagnostic::project_config(
+            "E-PROJECT-DISCOVERY",
+            format!("cannot read Cargo.toml in project root: {error}"),
+            "ensure Cargo.toml exists at the workspace root",
+        )
+    })?;
+    let pkg_name = parse_toml_section_string(&toml_text, "package", "name");
+    let workspace_members = parse_toml_string_array(&toml_text, "workspace", "members");
+
+    let mut crate_dirs: Vec<(String, PathBuf)> = Vec::new();
+    if !workspace_members.is_empty() {
+        for member in workspace_members {
+            let member_path = canon_root.join(&member);
+            if member_path.is_dir() && member_path.join("Cargo.toml").is_file() {
+                let member_toml =
+                    fs::read_to_string(member_path.join("Cargo.toml")).unwrap_or_default();
+                let mname = parse_toml_section_string(&member_toml, "package", "name")
+                    .unwrap_or_else(|| member.replace('/', "_"));
+                crate_dirs.push((mname, member_path));
+            }
+        }
+    }
+    if canon_root.join("src").is_dir() || crate_dirs.is_empty() {
+        crate_dirs.push((
+            pkg_name.clone().unwrap_or_else(|| "crate".to_owned()),
+            canon_root.clone(),
+        ));
+    }
+
+    let mut all_files_set: BTreeSet<String> = BTreeSet::new();
+    let mut modules: Vec<ModuleSpec> = Vec::new();
+    let mut seen_ids: BTreeSet<String> = BTreeSet::new();
+
+    for (crate_name, cdir) in crate_dirs {
+        let src_dir = cdir.join("src");
+        let scan_root = if src_dir.is_dir() {
+            src_dir
+        } else {
+            cdir.clone()
+        };
+        let mut rs_files = Vec::new();
+        walk_files_by_ext(
+            &canon_root,
+            &scan_root,
+            &[".rs"],
+            &["target", "tests", "benches", "examples"],
+            &mut rs_files,
+        )?;
+        rs_files.sort();
+        if rs_files.is_empty() {
+            continue;
+        }
+        let id = crate_name.clone();
+        if seen_ids.insert(id.clone()) {
+            for f in &rs_files {
+                all_files_set.insert(f.clone());
+            }
+            let rel_dir = cdir
+                .strip_prefix(&canon_root)
+                .ok()
+                .map(|p| {
+                    p.components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .filter(|s| !s.is_empty());
+            modules.push(ModuleSpec {
+                id,
+                dir: rel_dir,
+                files: rs_files,
+                include_dirs: Vec::new(),
+                defines: BTreeMap::new(),
+            });
+        }
+    }
+
+    if all_files_set.is_empty() {
+        return Err(Diagnostic::project_config(
+            "E-PROJECT-DISCOVERY",
+            "no Rust source files discovered under Cargo.toml root",
+            "add src/main.rs or src/lib.rs under the Cargo.toml root",
+        ));
+    }
+    modules.sort_by(|a, b| a.id.cmp(&b.id));
+    let all_files: Vec<String> = all_files_set.into_iter().collect();
+
+    Ok(ProjectInput {
+        root: canon_root,
+        manifest: Manifest {
+            language_profile: RUST2024_PROFILE.to_owned(),
+            target: TARGET_VM64_V2.to_owned(),
+            files: all_files,
+        },
+        workspace: Some(WorkspaceConfig {
+            discovery: DiscoveryMode::CargoToml,
+            module_path: pkg_name,
+            modules,
+            include_dirs: Vec::new(),
+            defines: BTreeMap::new(),
+            stdlib: true,
+            entry_module: None,
+        }),
+    })
+}
+
 pub(crate) fn discover_auto_root(root: PathBuf) -> DiagnosticResult<ProjectInput> {
     let manifest = root.join("project.json");
     if manifest.is_file() {
@@ -465,14 +843,26 @@ pub(crate) fn discover_auto_root(root: PathBuf) -> DiagnosticResult<ProjectInput
     if gomod.is_file() {
         return discover_go_mod_root(root);
     }
+    let cargo = root.join("Cargo.toml");
+    if cargo.is_file() {
+        return discover_cargo_root(root);
+    }
+    let pyproject = root.join("pyproject.toml");
+    if pyproject.is_file() {
+        return discover_pyproject_root(root);
+    }
     let ccdb = root.join("compile_commands.json");
     if ccdb.is_file() {
         return discover_compile_commands(root, ccdb);
     }
+    let cmake = root.join("CMakeLists.txt");
+    if cmake.is_file() {
+        return discover_cmake_root(root);
+    }
     Err(Diagnostic::project_config(
         "E-PROJECT-DISCOVERY",
-        "project root contains none of project.json, go.mod, or compile_commands.json",
-        "provide --manifest, --compile-commands, or a directory containing go.mod",
+        "project root contains none of project.json, go.mod, Cargo.toml, pyproject.toml, compile_commands.json, or CMakeLists.txt",
+        "provide --manifest, --compile-commands, or a supported workspace root",
     ))
 }
 
@@ -1018,4 +1408,252 @@ fn hash_str(hasher: &mut Sha256, value: &str) {
     let bytes = value.as_bytes();
     hasher.update((bytes.len() as u64).to_be_bytes());
     hasher.update(bytes);
+}
+
+fn is_cpp_source_ext(path: &str) -> bool {
+    path.ends_with(".cpp")
+        || path.ends_with(".cc")
+        || path.ends_with(".cxx")
+        || path.ends_with(".C")
+}
+
+fn walk_files_by_ext(
+    canon_root: &Path,
+    dir: &Path,
+    exts: &[&str],
+    skip_dirs: &[&str],
+    out: &mut Vec<String>,
+) -> DiagnosticResult<()> {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .map_err(|error| {
+            Diagnostic::project_config(
+                "E-PROJECT-DISCOVERY",
+                format!("cannot read directory {}: {error}", dir.display()),
+                "ensure workspace directories are readable",
+            )
+        })?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| {
+            Diagnostic::project_config(
+                "E-PROJECT-DISCOVERY",
+                format!("directory iteration failed: {error}"),
+                "ensure workspace directories are readable",
+            )
+        })?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|error| {
+            Diagnostic::project_config(
+                "E-PROJECT-DISCOVERY",
+                format!("cannot stat {}: {error}", path.display()),
+                "ensure workspace entries are accessible",
+            )
+        })?;
+        if meta.file_type().is_symlink() {
+            if meta.is_dir() || exts.iter().any(|ext| name.ends_with(ext)) {
+                return Err(Diagnostic::project_config(
+                    "E-PROJECT-NONREGULAR-FILE",
+                    format!("symlink is disallowed in workspace discovery: {name}"),
+                    "replace symlinks with regular files inside the project root",
+                ));
+            }
+            continue;
+        }
+        if meta.is_dir() {
+            if should_skip_dir_name(&name) || skip_dirs.contains(&name.as_str()) {
+                continue;
+            }
+            walk_files_by_ext(canon_root, &path, exts, skip_dirs, out)?;
+        } else if meta.is_file() && exts.iter().any(|ext| name.ends_with(ext)) {
+            let rel = path
+                .strip_prefix(canon_root)
+                .expect("under root")
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            out.push(rel);
+        }
+    }
+    Ok(())
+}
+
+fn parse_toml_section_string(text: &str, section: &str, key: &str) -> Option<String> {
+    let mut current_section = String::new();
+    for line in text.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(sec) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            current_section = sec.trim().to_owned();
+            continue;
+        }
+        if current_section == section {
+            if let Some((k, v)) = trimmed.split_once('=') {
+                if k.trim() == key {
+                    let val = v.trim();
+                    if let Some(unq) = val
+                        .strip_prefix('"')
+                        .and_then(|s| s.strip_suffix('"'))
+                        .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                    {
+                        return Some(unq.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_toml_string_array(text: &str, section: &str, key: &str) -> Vec<String> {
+    let mut current_section = String::new();
+    let mut collecting = false;
+    let mut buf = String::new();
+    for line in text.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !collecting {
+            if let Some(sec) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                current_section = sec.trim().to_owned();
+                continue;
+            }
+            if current_section == section {
+                if let Some((k, v)) = trimmed.split_once('=') {
+                    if k.trim() == key {
+                        buf.push_str(v.trim());
+                        if v.contains(']') {
+                            break;
+                        }
+                        collecting = true;
+                    }
+                }
+            }
+        } else {
+            buf.push(' ');
+            buf.push_str(trimmed);
+            if trimmed.contains(']') {
+                break;
+            }
+        }
+    }
+    let Some(start) = buf.find('[') else {
+        return Vec::new();
+    };
+    let Some(end) = buf.rfind(']') else {
+        return Vec::new();
+    };
+    buf[start + 1..end]
+        .split(',')
+        .filter_map(|item| {
+            let t = item.trim();
+            t.strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| t.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                .map(ToOwned::to_owned)
+        })
+        .collect()
+}
+
+fn parse_cmake_commands(text: &str) -> Vec<(String, Vec<String>)> {
+    let mut cleaned = String::new();
+    for line in text.lines() {
+        let no_comment = line.split('#').next().unwrap_or("");
+        cleaned.push_str(no_comment);
+        cleaned.push('\n');
+    }
+    let mut cmds = Vec::new();
+    let bytes = cleaned.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let name_start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+        let name = cleaned[name_start..i].to_owned();
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if !name.is_empty() && i < bytes.len() && bytes[i] == b'(' {
+            i += 1;
+            let arg_start = i;
+            let mut depth = 1_usize;
+            let mut in_quote = false;
+            while i < bytes.len() && depth > 0 {
+                let b = bytes[i];
+                if b == b'"' && (i == 0 || bytes[i - 1] != b'\\') {
+                    in_quote = !in_quote;
+                } else if !in_quote {
+                    if b == b'(' {
+                        depth += 1;
+                    } else if b == b')' {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                }
+                i += 1;
+            }
+            let raw_args = &cleaned[arg_start..i];
+            if i < bytes.len() && bytes[i] == b')' {
+                i += 1;
+            }
+            cmds.push((name, split_command_line(raw_args)));
+        } else {
+            i += 1;
+        }
+    }
+    cmds
+}
+
+fn is_cmake_keyword(arg: &str) -> bool {
+    matches!(
+        arg,
+        "PUBLIC"
+            | "PRIVATE"
+            | "INTERFACE"
+            | "STATIC"
+            | "SHARED"
+            | "MODULE"
+            | "OBJECT"
+            | "ALIAS"
+            | "IMPORTED"
+            | "SYSTEM"
+            | "BEFORE"
+            | "AFTER"
+            | "WIN32"
+            | "MACOSX_BUNDLE"
+            | "EXCLUDE_FROM_ALL"
+    )
+}
+
+fn clean_cmake_path_arg(arg: &str) -> String {
+    let mut s = arg.trim().trim_matches('"').to_owned();
+    for prefix in [
+        "${CMAKE_CURRENT_SOURCE_DIR}/",
+        "${PROJECT_SOURCE_DIR}/",
+        "${CMAKE_SOURCE_DIR}/",
+        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/",
+        "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim_end_matches('>').to_owned();
+        }
+    }
+    if matches!(
+        s.as_str(),
+        "${CMAKE_CURRENT_SOURCE_DIR}" | "${PROJECT_SOURCE_DIR}" | "${CMAKE_SOURCE_DIR}"
+    ) {
+        return ".".to_owned();
+    }
+    s
 }

@@ -1,6 +1,12 @@
-# UTinyCompiler G3 技术计划
+# UTinyCompiler G3 技术计划（含 2026-12-03 原生编译器基础设施演进总览）
 
-G3 于 2026-12-01 确认。同日按用户反馈明确独立编译器的验收顺序。
+> 历史确认与现行演进说明：G3 首版技术计划于 2026-12-01 确认（作为 `0.1` C0/Go0 + `utiny-vm32-v1` 实施基线，下文保留原始 G3 确认记录以确保可追溯性）。2026-12-03 经用户先后批准纯编译器回归（[ADR-015](./design/adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md)）、`0.7` 三语言扩展（[ADR-017](./design/adr/ADR-017-ir-v2-polyglot-extensions.md)）与 `0.8+` 原生多语言编译器基础设施六大纵深支柱（[ADR-018](./design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)、[SPEC-NATIVE-001](./specs/SPEC-NATIVE-001.md)），项目现行技术架构演进如下：
+> - **现行定位**：纯粹原生多语言编译器基础设施（上游 `LanguageFrontend` SPI × 分层 HIR / 极简正交 SSA LIR 与优化管线 × 下游 `CodegenBackend` SPI 调用本机 `clang`/`cc`/`ld`/`ar` 产出独立原生二进制与库；内置 VM 降格为兼容目标与 Miri/Loom 级验证差分 Oracle，不做胖虚拟机，严禁 Harness/Agent 协议）；
+> - **Workspace 演进拓扑**：在既有 5 个核心 crate（`utiny-core`、`utiny-ir`、`utiny-frontends`、`utiny-driver`、`utiny-cli`）之上，待 `0.7` 合流后分阶段新增 `utiny-backend`（Phase 1）、`utiny-lir`（Phase 2）与 `utiny-query`（Phase 4），严格保持单向无环依赖方向（`utiny-cli -> utiny-driver -> {utiny-frontends, utiny-backend, utiny-lir, utiny-query} -> utiny-ir -> utiny-core`）及零未批新增第三方 Cargo 依赖（R5，当前仅保留经批的 `serde`/`serde_json`/`sha2`/`rayon`）。
+
+---
+
+## 首版 G3 技术计划记录（2026-12-01 确认基线）
 
 ## Cargo workspace
 

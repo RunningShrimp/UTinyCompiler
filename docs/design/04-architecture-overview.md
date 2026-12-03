@@ -1,67 +1,51 @@
 # 总体架构
 
-编译器的执行主路径由 CLI 或 Rust 库进入 Driver，经语言前端、IR 生成与校验，产出可在 `utiny-vm32-v1` 运行的程序。Agent Harness 通过相同入口取得结构化反馈，诊断、语义查询、增量复用和证据都围绕同一份输入和编译阶段工作。
+> 2026-12-03 修订：按 [ADR-015](./adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md)（纯编译器回归）、[ADR-017](./adr/ADR-017-ir-v2-polyglot-extensions.md)（0.7 多语言扩展）与 [ADR-018](./adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)（0.8+ 原生多语言编译器基础设施六大纵深支柱）统一架构基线。
 
-## 总体方案评审
+## 架构定位：双 SPI 原生多语言编译器基础设施
 
-| 方案 | 复杂度与首交付 | 扩展与维护 | Agent 可理解性与增量 | 后端与第三语言 |
-| --- | --- | --- | --- | --- |
-| A · 各前端直接解释专属 AST/HIR | 单语言演示最快，第二种语言需要再做执行 | 运行规则和错误处理随语言复制 | 语义与执行容易各自演进。增量以单前端为界 | 原生需要新执行表示，第三语言再实现执行器 |
-| B · 独立前端，共享事实与执行 IR | 中等，需要 IR 校验器和来源映射 | 每语言自行解释源级规则。两前端共同检验执行契约 | 事实直接来源于语义分析。固定阶段与失效原因易复核 | 第三语言降低到同一契约。原生可复用已校验 IR |
-| C · 首版引入通用需求驱动查询 DAG，执行沿用 B | 初期最高，需建立循环检测、稳定键及缓存生命周期 | 长期能覆盖细粒度、复杂依赖，调试和升级成本高 | 有更强的按需重算潜力，首版需要额外证明失效正确 | 后端复用程度与 B 相同。第三语言还要集成查询图 |
+UTinyCompiler 采用**对称双插件 SPI + 分层 IR + 原生工具链驱动**的纯编译器基础设施架构：
+- **上游 `LanguageFrontend` SPI（已落地）**：语言无关地接入任意前端（C0/Go0/C11/Go1/C23/Go1.27/`minilang` 及开发中 `py3`/`cpp20`/`rust2024`），统一承接语法恢复、严格静态检查、`rustc` 级诊断与依赖图抽取；
+- **中端分层 IR 与优化（0.8 Phase 2 落地）**：将高语义 **HIR**（承接 `utiny.ir.v2` 含 `ADR-017` 全特性）与极简正交 **SSA 寄存器 LIR（`utiny-lir`）** 解耦，在 LIR 上运行标准确定性优化 `PassManager`；
+- **下游 `CodegenBackend` SPI + `ToolchainDriver`（0.8 Phase 1 落地）**：对称于前端 SPI，通过可审计、净化环境的本机原生工具链驱动（`clang` / `cc` / `ld` / `ar`）编译 `.ll` / `.c` 并按需链接极简模块化静态运行时（纯 C 零运行时），产出真正独立的原生可执行文件、`.o`、`.a` 与 `.dylib`/`.so`；
+- **内置验证与审计引擎（非主运行虚拟机）**：既有 `utiny-vm64-v2` 保留向后兼容，并在架构上承担 **Miri 级内存 UB 溯源、Loom 级并发死锁探索** 以及 **`VM == Native(-O0) == Native(-O2)`** 差分验证 Oracle 职责。
 
-推荐 B。需要先证明两种语言能通过同一执行契约完成 G1 与 G5，再根据 M6 实测决定是否采用更细的查询图。A 适合作单语言试验，第二个前端的重复执行成本使它不适合作为长期基础。C 延期到固定阶段的性能与维护代价有测量结果时。
-
-## 数据流
+## 端到端数据流
 
 ```mermaid
 flowchart LR
-  A["CLI · Rust 库"] --> D["Driver 与快照"]
-  D --> L["词法"]
-  L --> P["语法 · AST"]
-  P --> S["声明与解析 · 类型 · 目标绑定"]
-  S --> H["语言专属 HIR"]
-  H --> Q["语义事实与查询"]
-  H --> I["共享有类型 CFG IR"]
-  I --> V["IR 校验"]
-  V --> X["解释器"]
-  S --> E["阶段诊断"]
-  X --> R["验证证据"]
+  SRC["多语言源码 & 清单"] --> QRY["Driver / Query 增量与快照"]
+  QRY --> FE["上游 SPI: LanguageFrontend<br/>(词法·恢复解析·类型/借用·严格检查)"]
+  FE --> DIAG["rustc 级纯诊断<br/>(short / human / json)"]
+  FE --> HIR["HIR (utiny.ir.v2 含 ADR-017)<br/>& 跨语言统一 ABI 校验"]
+  HIR -- "按需: --miri / --explore-concurrency / Oracle" --> MIRI["内置验证引擎 (utiny-vm64-v2)<br/>UB 溯源 · DPOR 并发探索 · 差分真值"]
+  HIR -- "主原生编译路径" --> LIR["Lowering → 极简 SSA LIR (utiny-lir)<br/>+ verify_lir_ssa + 优化 PassManager"]
+  LIR --> BE["下游 SPI: CodegenBackend<br/>(llvm-ir .ll / c11-emit .c / wasm32)"]
+  BE --> TC["ToolchainDriver<br/>(clang / cc / ld / ar + 按需 libutiny_rt_*.a)"]
+  TC --> OUT["独立原生产物<br/>(exe / .o / .a / .dylib + DWARF)"]
 ```
 
-Driver 调用阶段并汇总结果。事实和 IR 从同一语义计算派生。无法降低到 IR 的错误区域仍可发布已确定的源级事实。参见[完整流水线图](./diagrams/compiler-pipeline.mmd)与[系统上下文](./diagrams/system-context.mmd)。
+## Workspace 模块契约与依赖方向
 
-系统上下文图标明调用方与编译器、磁盘解析缓存和 Session 状态的边界。流水线图标明已检查 HIR 到 IR 及解释执行的主路径，以及从 HIR 派生的事实查询。
+依赖方向严格单向无环：**`utiny-cli` → `utiny-driver` → `{utiny-frontends, utiny-backend, utiny-lir, utiny-query}` → `utiny-ir` → `utiny-core`**。前端绝不依赖后端或 CLI，后端绝不依赖任何语言前端 AST，验证引擎（VM）绝不反向污染原生代码生成。
 
-## 模块契约
+| 模块 / Crate | 状态 | 输入 → 输出 | 核心职责与约束 |
+|---|---|---|---|
+| `utiny-core` | 现行 | 源码/清单/生态文件 → `Snapshot`、`WorkspaceSnapshot`、`DiagnosticBag` | 不可变源码快照、离线工作区发现、数值契约与纯诊断核心类型 |
+| `utiny-ir` | 现行 | 验证前 IR → `VerifiedIr` / `VerifiedIrV2` / `.utmod` / `.utlib` / 验证结果 | `utiny.ir.v1`/`v2`（含 `ADR-017`）定义、强制校验器、确定性 IR 链接器与内置验证引擎（VM / 未来 Miri·Loom Oracle） |
+| `utiny-frontends` | 现行（Phase 4 抽离 `common/`） | `WorkspaceSnapshot` → `ModuleIrV2`/`ProgramIrV2`、`FrontendDependencyGraph`、诊断 | `LanguageFrontend` SPI、`FrontendRegistry`、全部语言前端与离线虚拟核心标准库 |
+| `utiny-backend` | 0.8 Phase 1 新增 | `VerifiedIrV2`/`VerifiedModuleIrV2`（Phase 2 起消费 `VerifiedLir`）→ 原生 `exe`/`.o`/`.a`/`.dylib`/`.ll`/`.c` | `CodegenBackend` SPI、`BackendRegistry`、`ToolchainDriver`（`clang`/`cc`/`ld`/`ar`）、`llvm-ir`（主力）与 `c11-emit`（Phase 2）、DWARF 行表与按需 `libutiny_rt_*.a` |
+| `utiny-lir` | 0.8 Phase 2 新增 | HIR → 经 `verify_lir_ssa` 校验与优化后的 SSA LIR | 极简正交 SSA 寄存器 IR、支配树、`mem2reg`/SCCP/DCE/GVN/LICM/Inline/逃逸分析与跨模块死码裁剪 |
+| `utiny-query` | 0.8 Phase 4 新增 | 快照差异与查询键 → 红绿复用决策与持久化缓存项 | 细粒度增量查询图（签名/函数体/HIR/LIR/`.o` 级缓存），严守与 `--full --jobs 1` 字节/语义等价 |
+| `utiny-driver` | 现行 | `ProjectInput` + 纯编译选项 → 诊断报告、依赖图、原生或 `.utir` 产物 | 统一编排前后端 SPI、依赖图波次并行（`rayon`）、跨进程缓存与 `ExplainRegistry` |
+| `utiny-cli` | 现行 | 标准命令行参数 → 退出码与 `short`/`human`/`json` 诊断输出 | 纯编译器 CLI（`check`/`build`/`run`/`graph`/`--explain`），零 Agent/Harness 协议字段 |
 
-| 模块 | 输入 → 输出 | 依赖与演进方向 |
-| --- | --- | --- |
-| CLI 与 Rust 库 | 参数或类型化请求 → 退出码、人读或机器报告 | 只依赖 Driver 的操作契约。新增命令复用原有阶段 |
-| Driver 与项目加载 | 请求、清单、显式输入 → 不可变快照、选定阶段及产物 | 负责选择前端和消费各阶段结果。包管理延期 |
-| Lexer | 源字节、语言配置 → token 与范围 | 依赖来源模型。两语言可共享扫描工具，各保留词法规则 |
-| Parser | token → AST、恢复信息和诊断 | 只依赖语言词法与来源。可替换解析策略 |
-| AST | 语法结构与范围 → 提供给前端的节点 | 封装语言语法和恢复节点。内部编号随编译可变 |
-| 符号与名称解析 | AST、声明环境 → 作用域、绑定、未解析原因 | C0 使用翻译单元可见性，Go0 使用包级签名。共享键和事实结构 |
-| 类型系统 | 解析后的表达式、签名、语言规则 → 类型、常量约束和诊断 | 规则由前端决定。共享极少量已规范化类型标识 |
-| 语言专属 HIR | 检查后的声明和函数体 → 带类型及来源的规范化语义 | 保留前端的转换与控制流意义，分别输出事实和执行输入 |
-| 共享 IR 与校验器 | 无语义歧义的 HIR → IR 包与校验结果 | 依赖统一类型、指令和来源约定。执行之前校验结构 |
-| 控制流与数据流 | IR 块、局部槽、终结和调用 → CFG、可达性与槽初始化约束 | P0 提供 CFG、IR 校验及指定静态规则。P1 评估过程内 def-use |
-| 解释器 | 已校验 IR、入口、显式参数和预算 → 值、故障或资源限额结果 | 支持 I32、Bool 和无结果函数，不读取宿主 I/O。原生消费同一已验证契约 |
-| 原生后端边界 | 已校验 IR、未来目标描述 → 产物、来源和目标诊断 | P0 仅记录边界，待第二个后端实际成立后决定接口 |
-| 诊断 | 阶段事实、规则、范围 → 结构化记录与解释 ID | 阶段产生，Driver 稳定排序。渲染和传输位于边界 |
-| 语义查询 | 快照内事实、位置和覆盖 → 查询结果 | 无需依赖 IR 持久化。可增加事实类型而保持查询版本 |
-| 增量协调 | 当前输入、基线及阶段结果 → 复用、失效和重算 | 复用同一套阶段函数。按可验证依赖调整粒度 |
-| 验证证据 | 阶段记录、执行断言、产物摘要 → 本次验证报告 | 由 Driver 绑定快照与检查范围。可增加显式检查项 |
+## 双模式确定性边界
 
-## IR 与后端
+1. **离线确定性模式**（`check`、`graph`、`--explain`、`build --emit llvm-ir`、`build --target utiny-vm64-v2`、`run --artifact`、未来 `--miri`）：严格离线、零外部进程，保证 `--jobs N` 与跨进程暖缓存同 `--full --jobs 1` 字节级一致。
+2. **原生工具链模式**（显式 `build --target native`）：通过 `ToolchainDriver` 在净化环境（`LC_ALL=C`/`TZ=UTC`/`SOURCE_DATE_EPOCH=0`）调用可审计的本机 `clang`/`cc`/`ld`/`ar`，模块 `.ll`/`.c` 顺序与产物严格确定性排序，失败绝不发布残缺二进制。
 
-IR 使用 I32、Bool、基本块、局部槽、直接调用、显式跳转、分支和返回。C0 将整数条件显式变为 Bool，并将比较结果转换回 I32。Go0 在类型检查时拒绝整数条件。前端选择有符号检查或回绕的运算语义，并将短路展开为 CFG。IR 校验入口、块终结、目标、槽类型与初始化、调用签名、返回类型和必要来源。SSA、优化、指针布局和宿主 ABI 均延期。
+## 新前端与新后端接入契约
 
-解释器接受版本兼容且已校验的 IR 包。步骤及调用深度预算是确定性的执行输入，用于给无限循环和递归的结果设边界。未来原生执行需要验证可观察结果、动态故障、来源映射和目标诊断。后端取舍见 [ADR-003](./adr/ADR-003-backend-strategy.md)。
-
-## 新前端接入
-
-新语言提供配置与特性表、文件和入口规则、Lexer/Parser、声明及解析、类型与常量规则、带来源的 HIR、事实投影和 IR lowering。共享阶段复用来源模型、查询、阶段缓存基础、IR 校验器、运行和证据。若需要新类型或运行时原语，先给出已支持两语言的兼容验证和 IR 变更理由。接入以正反语料、语义向量、诊断、IR 校验和同快照全量等价为验收。
-
-设计参考包括 [Rust 编译器 HIR](https://rustc-dev-guide.rust-lang.org/hir.html)、[增量查询机制](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)、[TinyGo 编译流程](https://tinygo.org/../concepts/compiler-internals/)与 [TCC 开发文档](https://bellard.org/tcc/tcc-doc.html)。
+- **接入新语言前端**：仅实现 `LanguageFrontend` Trait 并在 `FrontendRegistry` 注册，即可零侵入获得严格诊断渲染、依赖图、波次并行、增量缓存、原生编译与 Miri 审计能力（详见 [SPEC-SPI-001](../specs/SPEC-SPI-001.md)）。
+- **接入新代码生成后端**：仅实现 `CodegenBackend` Trait 并在 `BackendRegistry` 注册，消费经校验的统一 IR，即可服务全部已注册语言前端（详见 [SPEC-NATIVE-001](../specs/SPEC-NATIVE-001.md)）。

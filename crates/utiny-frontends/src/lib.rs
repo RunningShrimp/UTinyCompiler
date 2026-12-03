@@ -6,11 +6,14 @@ use utiny_ir::MAX_LOCAL_SLOTS;
 
 pub mod c0;
 pub mod c11;
+pub mod cpp20;
 pub mod facts;
 pub mod go0;
 pub mod go1;
 pub mod minilang;
+pub mod py3;
 pub mod registry;
+pub mod rust2024;
 pub mod spi;
 pub mod stdlib;
 

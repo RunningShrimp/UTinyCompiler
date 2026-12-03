@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
 use utiny_core::source::digest_bytes;
@@ -113,6 +115,13 @@ pub struct InterfaceMethodSig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct TaggedVariantDef {
+    pub name: String,
+    pub tag: u32,
+    pub payload: Vec<TypeId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TypeKind {
     Unit,
@@ -183,6 +192,21 @@ pub enum TypeKind {
     Named {
         nominal_id: NominalId,
         underlying: TypeId,
+    },
+    /// ADR-017: Algebraic tagged sum type (Rust `enum` with payloads, C++ `std::optional`).
+    TaggedEnum {
+        nominal_id: NominalId,
+        variants: Vec<TaggedVariantDef>,
+    },
+    /// ADR-017: Deterministic boxed dynamic value (Python objects, BigInt, insertion-ordered dicts).
+    DynValue,
+    /// ADR-017: Deterministic reference-counted heap handle (Rust `Rc<T>`, C++ `std::shared_ptr<T>`).
+    Rc {
+        elem: TypeId,
+    },
+    /// ADR-017: Deterministic interior-mutable cell with runtime borrow checking (Rust `RefCell<T>`).
+    RefCell {
+        elem: TypeId,
     },
 }
 
@@ -400,6 +424,13 @@ impl TypeTable {
                 } => Some(serde_json::json!({
                     "index": idx, "kind": "named", "name": nominal_id.name,
                     "underlying": underlying.0,
+                })),
+                TypeKind::TaggedEnum {
+                    nominal_id,
+                    variants,
+                } => Some(serde_json::json!({
+                    "index": idx, "kind": "tagged_enum", "name": nominal_id.name,
+                    "variants": variants,
                 })),
                 _ => None,
             })
@@ -720,6 +751,89 @@ impl TypeTable {
                 }
                 (usize_bytes, udepth + 1)
             }
+            TypeKind::TaggedEnum { variants, .. } => {
+                if variants.is_empty() {
+                    return Err(type_table_err(
+                        "E-IR-TAGGED-ENUM",
+                        "tagged enum must define at least one variant",
+                    ));
+                }
+                let mut seen_names = BTreeSet::new();
+                let mut seen_tags = BTreeSet::new();
+                let mut max_payload_bytes = 0_u64;
+                let mut max_child_depth = 0_usize;
+                for v in variants {
+                    if v.name.is_empty() || !seen_names.insert(v.name.as_str()) {
+                        return Err(type_table_err(
+                            "E-IR-TAGGED-ENUM",
+                            "tagged enum variant names must be non-empty and unique",
+                        ));
+                    }
+                    if !seen_tags.insert(v.tag) {
+                        return Err(type_table_err(
+                            "E-IR-TAGGED-ENUM",
+                            "tagged enum variant tags must be unique",
+                        ));
+                    }
+                    let mut v_bytes = 0_u64;
+                    for &pty in &v.payload {
+                        let pidx = pty.0 as usize;
+                        let (psize, pdepth) = self.visit_type(pidx, state, memo)?;
+                        max_child_depth = max_child_depth.max(pdepth + 1);
+                        if matches!(self.entries.get(pidx), Some(TypeKind::Unit)) {
+                            return Err(type_table_err(
+                                "E-IR-TYPE",
+                                "tagged enum payload field cannot have unit type",
+                            ));
+                        }
+                        v_bytes = v_bytes.checked_add(psize).ok_or_else(|| {
+                            type_table_err(
+                                "E-IR-AGGREGATE-SIZE",
+                                "tagged enum payload size overflows 64-bit byte count",
+                            )
+                        })?;
+                    }
+                    max_payload_bytes = max_payload_bytes.max(v_bytes);
+                }
+                let total = align_up_8(4_u64.saturating_add(max_payload_bytes));
+                if total > MAX_BY_VALUE_AGGREGATE_BYTES {
+                    return Err(type_table_err(
+                        "E-IR-AGGREGATE-SIZE",
+                        "tagged enum exceeds 64 KiB aggregate size limit",
+                    ));
+                }
+                (total, max_child_depth)
+            }
+            TypeKind::DynValue => (8, 0),
+            TypeKind::Rc { elem } => {
+                let eidx = elem.0 as usize;
+                if eidx >= self.entries.len() {
+                    return Err(type_table_err(
+                        "E-IR-TYPE-ID",
+                        "Rc element TypeId is out of bounds",
+                    ));
+                }
+                if matches!(self.entries[eidx], TypeKind::Unit) {
+                    return Err(type_table_err("E-IR-RC", "Rc element type cannot be unit"));
+                }
+                (8, 0)
+            }
+            TypeKind::RefCell { elem } => {
+                let eidx = elem.0 as usize;
+                if eidx >= self.entries.len() {
+                    return Err(type_table_err(
+                        "E-IR-TYPE-ID",
+                        "RefCell element TypeId is out of bounds",
+                    ));
+                }
+                if matches!(self.entries[eidx], TypeKind::Unit) {
+                    return Err(type_table_err(
+                        "E-IR-REFCELL",
+                        "RefCell element type cannot be unit",
+                    ));
+                }
+                (8, 0)
+            }
         };
         if depth > MAX_TYPE_DEPTH {
             return Err(type_table_err(
@@ -744,11 +858,25 @@ impl TypeTable {
             TypeKind::Pointer { .. }
             | TypeKind::Func { .. }
             | TypeKind::Map { .. }
-            | TypeKind::Chan { .. } => Some(8),
+            | TypeKind::Chan { .. }
+            | TypeKind::DynValue
+            | TypeKind::Rc { .. }
+            | TypeKind::RefCell { .. } => Some(8),
             TypeKind::Array { elem, len } => self.size_of(*elem)?.checked_mul(*len),
             TypeKind::Struct { size, .. } | TypeKind::Union { size, .. } => Some(*size),
             TypeKind::Enum { underlying, .. } | TypeKind::Named { underlying, .. } => {
                 self.size_of(*underlying)
+            }
+            TypeKind::TaggedEnum { variants, .. } => {
+                let mut max_p = 0_u64;
+                for v in variants {
+                    let mut sum = 0_u64;
+                    for &p in &v.payload {
+                        sum = sum.checked_add(self.size_of(p)?)?;
+                    }
+                    max_p = max_p.max(sum);
+                }
+                Some(align_up_8(4_u64.saturating_add(max_p)))
             }
         }
     }
@@ -766,7 +894,11 @@ impl TypeTable {
             | TypeKind::Func { .. }
             | TypeKind::Map { .. }
             | TypeKind::Interface { .. }
-            | TypeKind::Chan { .. } => Some(8),
+            | TypeKind::Chan { .. }
+            | TypeKind::TaggedEnum { .. }
+            | TypeKind::DynValue
+            | TypeKind::Rc { .. }
+            | TypeKind::RefCell { .. } => Some(8),
             TypeKind::Array { elem, .. } => self.align_of(*elem),
             TypeKind::Struct { align, .. } | TypeKind::Union { align, .. } => Some(*align),
             TypeKind::Enum { underlying, .. } | TypeKind::Named { underlying, .. } => {
@@ -792,6 +924,9 @@ impl TypeTable {
             Some(TypeKind::Struct { fields, .. }) => {
                 fields.iter().all(|f| self.is_comparable(f.ty))
             }
+            Some(TypeKind::TaggedEnum { variants, .. }) => variants
+                .iter()
+                .all(|v| v.payload.iter().all(|&p| self.is_comparable(p))),
             Some(TypeKind::Named { underlying, .. }) => self.is_comparable(*underlying),
             _ => false,
         }
@@ -805,6 +940,10 @@ impl TypeTable {
         }
         id
     }
+}
+
+fn align_up_8(n: u64) -> u64 {
+    (n.saturating_add(7)) & !7
 }
 
 fn type_table_err(code: &str, message: &str) -> Box<Diagnostic> {

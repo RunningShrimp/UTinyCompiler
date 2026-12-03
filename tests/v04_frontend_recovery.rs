@@ -80,11 +80,14 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
             "c11/0.2",
             "c11/0.3",
             "c23/0.4",
+            "cpp20/0.1",
             "go0/0.1",
             "go1.27/0.4",
             "go1/0.2",
             "go1/0.3",
             "minilang/0.1",
+            "py3/0.1",
+            "rust2024/0.1",
         ]
     );
 
@@ -106,20 +109,25 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
     sorted_ids.sort();
     assert_eq!(original_ids, sorted_ids);
 
-    // Descriptors & compilation modes via SPI for all 7 profiles
+    // Descriptors & compilation modes via SPI for all registered profiles.
+    // Profiles with per-file/per-module wave-parallel compilation (ModularV2).
+    const PARALLEL_PROFILES: &[&str] = &[
+        "c11/0.3",
+        "go1/0.3",
+        "c23/0.4",
+        "go1.27/0.4",
+        "cpp20/0.1",
+        "py3/0.1",
+    ];
     for profile in builtin.profiles() {
         let fe = builtin.get(profile).expect("profile registered");
         let desc = fe.descriptor();
         assert_eq!(desc.profile, profile);
-        if profile.ends_with("/0.3") || profile.ends_with("/0.4") {
-            assert!(
-                desc.supports_parallel_modules,
-                "0.3/0.4 profile {profile} must support parallel modules"
-            );
-        } else if profile != "minilang/0.1" {
-            assert!(
-                !desc.supports_parallel_modules,
-                "0.1/0.2 profile {profile} must not enable v3 parallel modules"
+        if profile != "minilang/0.1" {
+            let parallel = PARALLEL_PROFILES.contains(&profile);
+            assert_eq!(
+                desc.supports_parallel_modules, parallel,
+                "profile {profile} parallel-modules flag mismatch"
             );
         }
     }

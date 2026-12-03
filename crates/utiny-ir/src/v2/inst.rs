@@ -21,10 +21,113 @@ pub enum StdlibBuiltinOp {
     MathFmod,        // (f64, f64) -> f64
     MathSin,         // f64 -> f64
     MathCos,         // f64 -> f64
+    MathLog,         // f64 -> f64
+    MathExp,         // f64 -> f64
+    MathTan,         // f64 -> f64
+    MathAtan2,       // (f64, f64) -> f64
+    MathRound,       // f64 -> f64
+    MathTrunc,       // f64 -> f64
     FormatI64,       // i64 -> String
+    FormatU64,       // u64 -> String
     FormatF64,       // f64 -> String
+    FormatF64Prec,   // (f64, i32) -> String
     ParseI64,        // String -> (i64, bool)
     ParseF64,        // String -> (f64, bool)
+    Utf8CharLen,     // String -> i64
+    Utf8DecodeChar, // (String, i64) -> (u32, i64)  (scalar codepoint, byte width; 0 on invalid/eof)
+    Utf8EncodeChar, // u32 -> String
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum DynLiteral {
+    Null,
+    Bool(bool),
+    BigInt(String),
+    Float(u64),
+    Complex { re_bits: u64, im_bits: u64 },
+    Str(Vec<u8>),
+    Bytes(Vec<u8>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DynUnaryOp {
+    Neg,
+    Pos,
+    BitNot,
+    Not,
+    Truthy,
+    TypeTag,
+    Len,
+    ToStr,
+    Repr,
+    Clone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DynBinaryOp {
+    Add,
+    Sub,
+    Mul,
+    TrueDiv,
+    FloorDiv,
+    Mod,
+    Pow,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Is,
+    Contains,
+    GetItem,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DynContainerOp {
+    MakeTuple,
+    MakeList,
+    MakeSet,
+    MakeDict,
+    MakeObject { class_id: u32 },
+    ListPush,
+    ListPop,
+    ListExtend,
+    ListInsert,
+    ListRemove,
+    ListReverse,
+    ListSort,
+    SliceGet,
+    SliceSet,
+    SetItem,
+    DelItem,
+    DictKeys,
+    DictValues,
+    DictItems,
+    DictGetDefault,
+    DictPop,
+    DictUpdate,
+    SetAdd,
+    SetDiscard,
+    SetUnion,
+    SetInter,
+    SetDiff,
+    ObjClassId,
+    ObjGetAttr,
+    ObjSetAttr,
+    ObjHasAttr,
+    ObjDelAttr,
+    ObjAttrsDict,
+    CallDyn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -381,6 +484,104 @@ pub enum InstructionV2 {
     SliceFromArrayPtr {
         slice_ty: TypeId,
         array_ptr_ty: TypeId,
+    },
+    // ADR-017: Algebraic tagged sum types
+    MakeTaggedEnum {
+        ty: TypeId,
+        variant_idx: usize,
+    },
+    TaggedEnumTag {
+        ty: TypeId,
+    },
+    TaggedEnumPayloadAt {
+        ty: TypeId,
+        variant_idx: usize,
+        field_idx: usize,
+        source: SourceSpan,
+    },
+    // ADR-017: Deterministic boxed dynamic values
+    DynBox {
+        from_ty: TypeId,
+    },
+    DynUnboxAt {
+        to_ty: TypeId,
+        source: SourceSpan,
+    },
+    DynConst {
+        lit: DynLiteral,
+    },
+    DynUnaryAt {
+        op: DynUnaryOp,
+        source: SourceSpan,
+    },
+    DynBinaryAt {
+        op: DynBinaryOp,
+        source: SourceSpan,
+    },
+    DynContainerAt {
+        op: DynContainerOp,
+        arity: usize,
+        source: SourceSpan,
+    },
+    // ADR-017: Deterministic RAII scope cleanup & structured exception unwinding
+    CleanupPush {
+        func_ty: TypeId,
+    },
+    TryPush {
+        catch_block: usize,
+        exc_ty: TypeId,
+    },
+    TryPop,
+    ThrowAt {
+        exc_ty: TypeId,
+        source: SourceSpan,
+    },
+    CatchValue {
+        exc_ty: TypeId,
+    },
+    RethrowAt {
+        source: SourceSpan,
+    },
+    ClearException,
+    // ADR-017: Deterministic Rc & RefCell handles
+    RcNewAt {
+        rc_ty: TypeId,
+        mutable: bool,
+        source: SourceSpan,
+    },
+    RcClone {
+        rc_ty: TypeId,
+    },
+    RcDropAt {
+        rc_ty: TypeId,
+        source: SourceSpan,
+    },
+    RcDerefAt {
+        rc_ty: TypeId,
+        source: SourceSpan,
+    },
+    RcAsPtrAt {
+        rc_ty: TypeId,
+        out_ptr_ty: TypeId,
+        source: SourceSpan,
+    },
+    RcStrongCount {
+        rc_ty: TypeId,
+    },
+    RefCellNewAt {
+        cell_ty: TypeId,
+        source: SourceSpan,
+    },
+    RefCellBorrowAt {
+        cell_ty: TypeId,
+        ptr_ty: TypeId,
+        mutable: bool,
+        source: SourceSpan,
+    },
+    RefCellReleaseAt {
+        cell_ty: TypeId,
+        mutable: bool,
+        source: SourceSpan,
     },
     Drop,
 }

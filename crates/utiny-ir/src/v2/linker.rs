@@ -11,7 +11,8 @@ use super::module::{
     ModuleIrV2, VerifiedLibraryArchive, VerifiedModuleIrV2, format_canonical_type,
 };
 use super::types::{
-    InterfaceMethodSig, StructFieldDef, TypeId, TypeKind, TypeTable, UnionFieldDef,
+    InterfaceMethodSig, StructFieldDef, TaggedVariantDef, TypeId, TypeKind, TypeTable,
+    UnionFieldDef,
 };
 use super::verify::verify_ir_v2;
 
@@ -553,6 +554,61 @@ fn remap_type_id(
                 underlying: remap_type_id(underlying, local, global, memo),
             }
         }
+        TypeKind::TaggedEnum {
+            mut nominal_id,
+            variants,
+        } => {
+            nominal_id.file.clear();
+            let variant_key: Vec<(&str, u32, usize)> = variants
+                .iter()
+                .map(|v| (v.name.as_str(), v.tag, v.payload.len()))
+                .collect();
+            nominal_id.def_digest = utiny_core::source::digest_bytes(
+                format!("{}:{}:{variant_key:?}", nominal_id.profile, nominal_id.name).as_bytes(),
+            );
+            if let Some(existing_idx) = global.entries().iter().position(|e| {
+                matches!(
+                    e,
+                    TypeKind::TaggedEnum {
+                        nominal_id: nid,
+                        variants: ev,
+                    } if *nid == nominal_id && ev.len() == variants.len()
+                )
+            }) {
+                let gid = TypeId(existing_idx as u32);
+                memo[id.0 as usize] = Some(gid);
+                return gid;
+            }
+            let gid = global.push_raw(TypeKind::Unit);
+            memo[id.0 as usize] = Some(gid);
+            let mapped_variants = variants
+                .into_iter()
+                .map(|v| TaggedVariantDef {
+                    name: v.name,
+                    tag: v.tag,
+                    payload: v
+                        .payload
+                        .into_iter()
+                        .map(|t| remap_type_id(t, local, global, memo))
+                        .collect(),
+                })
+                .collect();
+            global.set_entry(
+                gid,
+                TypeKind::TaggedEnum {
+                    nominal_id,
+                    variants: mapped_variants,
+                },
+            );
+            return gid;
+        }
+        TypeKind::DynValue => TypeKind::DynValue,
+        TypeKind::Rc { elem } => TypeKind::Rc {
+            elem: remap_type_id(elem, local, global, memo),
+        },
+        TypeKind::RefCell { elem } => TypeKind::RefCell {
+            elem: remap_type_id(elem, local, global, memo),
+        },
     };
     let gid = global.intern(mapped_kind);
     memo[id.0 as usize] = Some(gid);
@@ -1163,6 +1219,96 @@ fn relocate_inst(
         } => InstructionV2::SliceFromArrayPtr {
             slice_ty: rt(slice_ty),
             array_ptr_ty: rt(array_ptr_ty),
+        },
+        InstructionV2::MakeTaggedEnum { ty, variant_idx } => InstructionV2::MakeTaggedEnum {
+            ty: rt(ty),
+            variant_idx,
+        },
+        InstructionV2::TaggedEnumTag { ty } => InstructionV2::TaggedEnumTag { ty: rt(ty) },
+        InstructionV2::TaggedEnumPayloadAt {
+            ty,
+            variant_idx,
+            field_idx,
+            source,
+        } => InstructionV2::TaggedEnumPayloadAt {
+            ty: rt(ty),
+            variant_idx,
+            field_idx,
+            source,
+        },
+        InstructionV2::DynBox { from_ty } => InstructionV2::DynBox {
+            from_ty: rt(from_ty),
+        },
+        InstructionV2::DynUnboxAt { to_ty, source } => InstructionV2::DynUnboxAt {
+            to_ty: rt(to_ty),
+            source,
+        },
+        InstructionV2::CleanupPush { func_ty } => InstructionV2::CleanupPush {
+            func_ty: rt(func_ty),
+        },
+        InstructionV2::TryPush {
+            catch_block,
+            exc_ty,
+        } => InstructionV2::TryPush {
+            catch_block,
+            exc_ty: rt(exc_ty),
+        },
+        InstructionV2::ThrowAt { exc_ty, source } => InstructionV2::ThrowAt {
+            exc_ty: rt(exc_ty),
+            source,
+        },
+        InstructionV2::CatchValue { exc_ty } => InstructionV2::CatchValue { exc_ty: rt(exc_ty) },
+        InstructionV2::RcNewAt {
+            rc_ty,
+            mutable,
+            source,
+        } => InstructionV2::RcNewAt {
+            rc_ty: rt(rc_ty),
+            mutable,
+            source,
+        },
+        InstructionV2::RcClone { rc_ty } => InstructionV2::RcClone { rc_ty: rt(rc_ty) },
+        InstructionV2::RcDropAt { rc_ty, source } => InstructionV2::RcDropAt {
+            rc_ty: rt(rc_ty),
+            source,
+        },
+        InstructionV2::RcDerefAt { rc_ty, source } => InstructionV2::RcDerefAt {
+            rc_ty: rt(rc_ty),
+            source,
+        },
+        InstructionV2::RcAsPtrAt {
+            rc_ty,
+            out_ptr_ty,
+            source,
+        } => InstructionV2::RcAsPtrAt {
+            rc_ty: rt(rc_ty),
+            out_ptr_ty: rt(out_ptr_ty),
+            source,
+        },
+        InstructionV2::RcStrongCount { rc_ty } => InstructionV2::RcStrongCount { rc_ty: rt(rc_ty) },
+        InstructionV2::RefCellNewAt { cell_ty, source } => InstructionV2::RefCellNewAt {
+            cell_ty: rt(cell_ty),
+            source,
+        },
+        InstructionV2::RefCellBorrowAt {
+            cell_ty,
+            ptr_ty,
+            mutable,
+            source,
+        } => InstructionV2::RefCellBorrowAt {
+            cell_ty: rt(cell_ty),
+            ptr_ty: rt(ptr_ty),
+            mutable,
+            source,
+        },
+        InstructionV2::RefCellReleaseAt {
+            cell_ty,
+            mutable,
+            source,
+        } => InstructionV2::RefCellReleaseAt {
+            cell_ty: rt(cell_ty),
+            mutable,
+            source,
         },
         other => other,
     }

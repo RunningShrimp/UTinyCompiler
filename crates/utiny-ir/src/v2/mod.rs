@@ -1,4 +1,6 @@
 pub mod artifact;
+pub mod bigint;
+pub mod dyn_runtime;
 pub mod inst;
 pub mod linker;
 pub mod memory;
@@ -8,9 +10,12 @@ pub mod verify;
 pub mod vm;
 
 pub use artifact::{ARTIFACT_FORMAT_V2, AnyVerifiedArtifact, ArtifactV2, VerifiedArtifactV2};
+pub use bigint::{BigIntError, DetBigInt, MAX_BIGINT_BITS};
+pub use dyn_runtime::{DynHashKey, DynVal};
 pub use inst::{
-    BlockIrV2, CastMode, CompareOpV2, ComplexOp, FloatOp, FunctionIrV2, ITableDef, InstructionV2,
-    IntOp, OverflowMode, ProgramIrV2, SelectCaseOp, StdlibBuiltinOp, TerminatorV2, VerifiedIrV2,
+    BlockIrV2, CastMode, CompareOpV2, ComplexOp, DynBinaryOp, DynContainerOp, DynLiteral,
+    DynUnaryOp, FloatOp, FunctionIrV2, ITableDef, InstructionV2, IntOp, OverflowMode, ProgramIrV2,
+    SelectCaseOp, StdlibBuiltinOp, TerminatorV2, VerifiedIrV2,
 };
 pub use linker::{link_modules_v2, link_modules_v2_bag};
 pub use memory::{AllocKind, MemoryStore, PtrHandle};
@@ -20,8 +25,8 @@ pub use module::{
 };
 pub use types::{
     BitFieldSpec, ChanDir, FloatWidth, IntWidth, InterfaceMethodSig, MAX_BY_VALUE_AGGREGATE_BYTES,
-    MAX_TYPE_DEPTH, MAX_TYPE_TABLE_ENTRIES, NominalId, Qualifiers, StructFieldDef, TypeId,
-    TypeKind, TypeTable, UnionFieldDef,
+    MAX_TYPE_DEPTH, MAX_TYPE_TABLE_ENTRIES, NominalId, Qualifiers, StructFieldDef,
+    TaggedVariantDef, TypeId, TypeKind, TypeTable, UnionFieldDef,
 };
 pub use verify::verify_ir_v2;
 pub use vm::{

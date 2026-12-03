@@ -1,8 +1,9 @@
-# ADR-001：首版语言范围与项目边界
+# ADR-001：首版语言范围与项目边界（0.1 历史基线）
 
 ## 状态
 
-提议，适用于 P0 `0.1`。设计批准后生效。
+- **0.1 基线**：已实施并冻结保留（`c0-safe/0.1`、`go0/0.1` 保持 100% 向后兼容）。
+- **后续演进（2026-12-03）**：语言范围已依次演进至 `c11/0.2..0.3`、`go1/0.2..0.3`、`minilang/0.1`（`LanguageFrontend` SPI，[ADR-014](./ADR-014-language-frontend-spi-registry-and-minilang-proof.md)）、`c23/0.4` & `go1.27/0.4`（[ADR-016](./ADR-016-c23-and-go127-standard-alignment.md)）及开发中 `0.7` 的 `py3/0.1`/`cpp20/0.1`/`rust2024/0.1`（[ADR-017](./ADR-017-ir-v2-polyglot-extensions.md)）；整体项目边界已由 [ADR-015](./ADR-015-pure-compiler-boundary-and-strict-diagnostics.md) 与 [ADR-018](./ADR-018-native-compiler-infrastructure-and-six-pillars.md) 正式确立为**纯粹的原生多语言编译器基础设施**。以下正文保留作为 `0.1` 历史决策留痕。
 
 ## 背景
 

@@ -8,9 +8,11 @@ use utiny_core::project::{
 
 use crate::MAX_LOCAL_SLOTS;
 
+use super::bigint::DetBigInt;
 use super::inst::{
-    BlockIrV2, CastMode, CompareOpV2, ComplexOp, FloatOp, FunctionIrV2, ITableDef, InstructionV2,
-    IntOp, ProgramIrV2, SelectCaseOp, StdlibBuiltinOp, TerminatorV2, VerifiedIrV2,
+    BlockIrV2, CastMode, CompareOpV2, ComplexOp, DynBinaryOp, DynContainerOp, DynLiteral,
+    DynUnaryOp, FloatOp, FunctionIrV2, ITableDef, InstructionV2, IntOp, ProgramIrV2, SelectCaseOp,
+    StdlibBuiltinOp, TerminatorV2, VerifiedIrV2,
 };
 use super::types::{ChanDir, IntWidth, TypeId, TypeKind, TypeTable};
 
@@ -1469,11 +1471,18 @@ fn verify_block_with_imports(
                     | StdlibBuiltinOp::MathCeil
                     | StdlibBuiltinOp::MathFabs
                     | StdlibBuiltinOp::MathSin
-                    | StdlibBuiltinOp::MathCos => {
+                    | StdlibBuiltinOp::MathCos
+                    | StdlibBuiltinOp::MathLog
+                    | StdlibBuiltinOp::MathExp
+                    | StdlibBuiltinOp::MathTan
+                    | StdlibBuiltinOp::MathRound
+                    | StdlibBuiltinOp::MathTrunc => {
                         pop_expect(&mut stack, table.f64_id())?;
                         stack.push(table.f64_id());
                     }
-                    StdlibBuiltinOp::MathPow | StdlibBuiltinOp::MathFmod => {
+                    StdlibBuiltinOp::MathPow
+                    | StdlibBuiltinOp::MathFmod
+                    | StdlibBuiltinOp::MathAtan2 => {
                         pop_expect(&mut stack, table.f64_id())?;
                         pop_expect(&mut stack, table.f64_id())?;
                         stack.push(table.f64_id());
@@ -1482,7 +1491,16 @@ fn verify_block_with_imports(
                         pop_expect(&mut stack, table.i64_id())?;
                         stack.push(table.string_id());
                     }
+                    StdlibBuiltinOp::FormatU64 => {
+                        pop_expect(&mut stack, table.u64_id())?;
+                        stack.push(table.string_id());
+                    }
                     StdlibBuiltinOp::FormatF64 => {
+                        pop_expect(&mut stack, table.f64_id())?;
+                        stack.push(table.string_id());
+                    }
+                    StdlibBuiltinOp::FormatF64Prec => {
+                        pop_expect(&mut stack, table.i32_id())?;
                         pop_expect(&mut stack, table.f64_id())?;
                         stack.push(table.string_id());
                     }
@@ -1495,6 +1513,20 @@ fn verify_block_with_imports(
                         pop_expect(&mut stack, table.string_id())?;
                         stack.push(table.f64_id());
                         stack.push(table.bool_id());
+                    }
+                    StdlibBuiltinOp::Utf8CharLen => {
+                        pop_expect(&mut stack, table.string_id())?;
+                        stack.push(table.i64_id());
+                    }
+                    StdlibBuiltinOp::Utf8DecodeChar => {
+                        pop_expect(&mut stack, table.i64_id())?;
+                        pop_expect(&mut stack, table.string_id())?;
+                        stack.push(table.u32_id());
+                        stack.push(table.i64_id());
+                    }
+                    StdlibBuiltinOp::Utf8EncodeChar => {
+                        pop_expect(&mut stack, table.u32_id())?;
+                        stack.push(table.string_id());
                     }
                 }
             }
@@ -1580,6 +1612,410 @@ fn verify_block_with_imports(
                 pop_expect(&mut stack, *array_ptr_ty)?;
                 stack.push(*slice_ty);
             }
+            InstructionV2::MakeTaggedEnum { ty, variant_idx } => {
+                let resolved = table.unwrap_named(*ty);
+                let TypeKind::TaggedEnum { variants, .. } = require_type(table, resolved)? else {
+                    return Err(invalid(
+                        "E-IR-TAGGED-ENUM",
+                        "MakeTaggedEnum requires TaggedEnum TypeId",
+                    ));
+                };
+                let variant = variants.get(*variant_idx).ok_or_else(|| {
+                    invalid(
+                        "E-IR-TAGGED-ENUM",
+                        "MakeTaggedEnum variant_idx out of bounds",
+                    )
+                })?;
+                for &pty in variant.payload.iter().rev() {
+                    pop_expect(&mut stack, pty)?;
+                }
+                stack.push(*ty);
+            }
+            InstructionV2::TaggedEnumTag { ty } => {
+                let resolved = table.unwrap_named(*ty);
+                if !matches!(require_type(table, resolved)?, TypeKind::TaggedEnum { .. }) {
+                    return Err(invalid(
+                        "E-IR-TAGGED-ENUM",
+                        "TaggedEnumTag requires TaggedEnum TypeId",
+                    ));
+                }
+                pop_expect(&mut stack, *ty)?;
+                stack.push(table.u32_id());
+            }
+            InstructionV2::TaggedEnumPayloadAt {
+                ty,
+                variant_idx,
+                field_idx,
+                source,
+            } => {
+                check_span(source)?;
+                let resolved = table.unwrap_named(*ty);
+                let TypeKind::TaggedEnum { variants, .. } = require_type(table, resolved)? else {
+                    return Err(invalid(
+                        "E-IR-TAGGED-ENUM",
+                        "TaggedEnumPayloadAt requires TaggedEnum TypeId",
+                    ));
+                };
+                let variant = variants.get(*variant_idx).ok_or_else(|| {
+                    invalid(
+                        "E-IR-TAGGED-ENUM",
+                        "TaggedEnumPayloadAt variant_idx out of bounds",
+                    )
+                })?;
+                let field_ty = *variant.payload.get(*field_idx).ok_or_else(|| {
+                    invalid(
+                        "E-IR-TAGGED-ENUM",
+                        "TaggedEnumPayloadAt field_idx out of bounds",
+                    )
+                })?;
+                pop_expect(&mut stack, *ty)?;
+                stack.push(field_ty);
+            }
+            InstructionV2::DynBox { from_ty } => {
+                let dyn_ty = find_dyn_type_id(table)?;
+                let resolved = table.unwrap_named(*from_ty);
+                let kind = require_type(table, resolved)?;
+                if !matches!(
+                    kind,
+                    TypeKind::Bool
+                        | TypeKind::Int { .. }
+                        | TypeKind::Float { .. }
+                        | TypeKind::Complex { .. }
+                        | TypeKind::String
+                        | TypeKind::Func { .. }
+                        | TypeKind::DynValue
+                ) {
+                    return Err(invalid(
+                        "E-IR-DYN",
+                        "DynBox does not support boxing this TypeId",
+                    ));
+                }
+                pop_expect(&mut stack, *from_ty)?;
+                stack.push(dyn_ty);
+            }
+            InstructionV2::DynUnboxAt { to_ty, source } => {
+                check_span(source)?;
+                let resolved = table.unwrap_named(*to_ty);
+                let kind = require_type(table, resolved)?;
+                if !matches!(
+                    kind,
+                    TypeKind::Bool
+                        | TypeKind::Int { .. }
+                        | TypeKind::Float { .. }
+                        | TypeKind::Complex { .. }
+                        | TypeKind::String
+                        | TypeKind::Func { .. }
+                ) {
+                    return Err(invalid(
+                        "E-IR-DYN",
+                        "DynUnboxAt does not support unboxing to this TypeId",
+                    ));
+                }
+                pop_dyn(&mut stack, table)?;
+                stack.push(*to_ty);
+            }
+            InstructionV2::DynConst { lit } => {
+                let dyn_ty = find_dyn_type_id(table)?;
+                if let DynLiteral::BigInt(ref dec) = *lit {
+                    if DetBigInt::parse_decimal(dec).is_err() {
+                        return Err(invalid(
+                            "E-IR-DYN",
+                            "DynConst BigInt literal is not a valid decimal integer or exceeds bit budget",
+                        ));
+                    }
+                }
+                stack.push(dyn_ty);
+            }
+            InstructionV2::DynUnaryAt { op, source } => {
+                check_span(source)?;
+                let dyn_ty = find_dyn_type_id(table)?;
+                pop_dyn(&mut stack, table)?;
+                match op {
+                    DynUnaryOp::Neg
+                    | DynUnaryOp::Pos
+                    | DynUnaryOp::BitNot
+                    | DynUnaryOp::Not
+                    | DynUnaryOp::Clone => stack.push(dyn_ty),
+                    DynUnaryOp::Truthy => stack.push(table.bool_id()),
+                    DynUnaryOp::TypeTag => stack.push(table.i32_id()),
+                    DynUnaryOp::Len => stack.push(table.i64_id()),
+                    DynUnaryOp::ToStr | DynUnaryOp::Repr => stack.push(table.string_id()),
+                }
+            }
+            InstructionV2::DynBinaryAt { op, source } => {
+                check_span(source)?;
+                let dyn_ty = find_dyn_type_id(table)?;
+                pop_dyn(&mut stack, table)?;
+                pop_dyn(&mut stack, table)?;
+                match op {
+                    DynBinaryOp::Eq
+                    | DynBinaryOp::Ne
+                    | DynBinaryOp::Lt
+                    | DynBinaryOp::Le
+                    | DynBinaryOp::Gt
+                    | DynBinaryOp::Ge
+                    | DynBinaryOp::Is
+                    | DynBinaryOp::Contains => stack.push(table.bool_id()),
+                    _ => stack.push(dyn_ty),
+                }
+            }
+            InstructionV2::DynContainerAt { op, arity, source } => {
+                check_span(source)?;
+                let dyn_ty = find_dyn_type_id(table)?;
+                let (pop_count, push_ty): (usize, Option<TypeId>) = match op {
+                    DynContainerOp::MakeTuple
+                    | DynContainerOp::MakeList
+                    | DynContainerOp::MakeSet => (*arity, Some(dyn_ty)),
+                    DynContainerOp::MakeDict => {
+                        let pops = arity
+                            .checked_mul(2)
+                            .ok_or_else(|| invalid("E-IR-DYN", "MakeDict arity overflow"))?;
+                        (pops, Some(dyn_ty))
+                    }
+                    DynContainerOp::MakeObject { .. } => {
+                        if *arity != 0 {
+                            return Err(invalid("E-IR-DYN", "MakeObject requires arity 0"));
+                        }
+                        (0, Some(dyn_ty))
+                    }
+                    DynContainerOp::ListPush
+                    | DynContainerOp::ListExtend
+                    | DynContainerOp::ListRemove
+                    | DynContainerOp::DelItem
+                    | DynContainerOp::DictUpdate
+                    | DynContainerOp::SetAdd
+                    | DynContainerOp::SetDiscard
+                    | DynContainerOp::ObjDelAttr => (2, None),
+                    DynContainerOp::ListPop
+                    | DynContainerOp::DictKeys
+                    | DynContainerOp::DictValues
+                    | DynContainerOp::DictItems
+                    | DynContainerOp::ObjAttrsDict => (1, Some(dyn_ty)),
+                    DynContainerOp::ListInsert
+                    | DynContainerOp::SetItem
+                    | DynContainerOp::ObjSetAttr => (3, None),
+                    DynContainerOp::ListReverse | DynContainerOp::ListSort => (1, None),
+                    DynContainerOp::SliceGet => (4, Some(dyn_ty)),
+                    DynContainerOp::SliceSet => (5, None),
+                    DynContainerOp::DictGetDefault | DynContainerOp::DictPop => (3, Some(dyn_ty)),
+                    DynContainerOp::SetUnion
+                    | DynContainerOp::SetInter
+                    | DynContainerOp::SetDiff
+                    | DynContainerOp::ObjGetAttr => (2, Some(dyn_ty)),
+                    DynContainerOp::ObjClassId => (1, Some(table.i64_id())),
+                    DynContainerOp::ObjHasAttr => (2, Some(table.bool_id())),
+                    DynContainerOp::CallDyn => {
+                        let pops = arity
+                            .checked_add(1)
+                            .ok_or_else(|| invalid("E-IR-DYN", "CallDyn arity overflow"))?;
+                        (pops, Some(dyn_ty))
+                    }
+                };
+                for _ in 0..pop_count {
+                    pop_dyn(&mut stack, table)?;
+                }
+                if let Some(out_ty) = push_ty {
+                    stack.push(out_ty);
+                }
+            }
+            InstructionV2::CleanupPush { func_ty } => {
+                let resolved = table.unwrap_named(*func_ty);
+                let TypeKind::Func {
+                    params, results, ..
+                } = require_type(table, resolved)?
+                else {
+                    return Err(invalid("E-IR-CLEANUP", "CleanupPush requires Func TypeId"));
+                };
+                if !params.is_empty() || !results.is_empty() {
+                    return Err(invalid(
+                        "E-IR-CLEANUP",
+                        "CleanupPush requires a zero-parameter, zero-result Func TypeId",
+                    ));
+                }
+                pop_expect(&mut stack, *func_ty)?;
+            }
+            InstructionV2::TryPush {
+                catch_block,
+                exc_ty,
+            } => {
+                if *catch_block >= func.blocks.len() {
+                    return Err(invalid(
+                        "E-IR-EXCEPTION",
+                        "TryPush catch_block index out of bounds",
+                    ));
+                }
+                if require_type(table, *exc_ty).is_err()
+                    || matches!(table.get(*exc_ty), Some(TypeKind::Unit))
+                {
+                    return Err(invalid(
+                        "E-IR-EXCEPTION",
+                        "TryPush exc_ty must be a valid non-unit TypeId",
+                    ));
+                }
+                if !stack.is_empty() {
+                    return Err(invalid(
+                        "E-IR-EXCEPTION",
+                        "TryPush must be executed at operand stack depth 0",
+                    ));
+                }
+            }
+            InstructionV2::TryPop => {}
+            InstructionV2::ThrowAt { exc_ty, source } => {
+                check_span(source)?;
+                if require_type(table, *exc_ty).is_err()
+                    || matches!(table.get(*exc_ty), Some(TypeKind::Unit))
+                {
+                    return Err(invalid(
+                        "E-IR-EXCEPTION",
+                        "ThrowAt exc_ty must be a valid non-unit TypeId",
+                    ));
+                }
+                pop_expect(&mut stack, *exc_ty)?;
+            }
+            InstructionV2::CatchValue { exc_ty } => {
+                if require_type(table, *exc_ty).is_err()
+                    || matches!(table.get(*exc_ty), Some(TypeKind::Unit))
+                {
+                    return Err(invalid(
+                        "E-IR-EXCEPTION",
+                        "CatchValue exc_ty must be a valid non-unit TypeId",
+                    ));
+                }
+                stack.push(*exc_ty);
+            }
+            InstructionV2::RethrowAt { source } => {
+                check_span(source)?;
+            }
+            InstructionV2::ClearException => {}
+            InstructionV2::RcNewAt { rc_ty, source, .. } => {
+                check_span(source)?;
+                let resolved = table.unwrap_named(*rc_ty);
+                let TypeKind::Rc { elem } = *require_type(table, resolved)? else {
+                    return Err(invalid("E-IR-RC", "RcNewAt requires Rc TypeId"));
+                };
+                pop_expect(&mut stack, elem)?;
+                stack.push(*rc_ty);
+            }
+            InstructionV2::RcClone { rc_ty } => {
+                let resolved = table.unwrap_named(*rc_ty);
+                if !matches!(require_type(table, resolved)?, TypeKind::Rc { .. }) {
+                    return Err(invalid("E-IR-RC", "RcClone requires Rc TypeId"));
+                }
+                pop_expect(&mut stack, *rc_ty)?;
+                stack.push(*rc_ty);
+            }
+            InstructionV2::RcDropAt { rc_ty, source } => {
+                check_span(source)?;
+                let resolved = table.unwrap_named(*rc_ty);
+                if !matches!(require_type(table, resolved)?, TypeKind::Rc { .. }) {
+                    return Err(invalid("E-IR-RC", "RcDropAt requires Rc TypeId"));
+                }
+                pop_expect(&mut stack, *rc_ty)?;
+            }
+            InstructionV2::RcDerefAt { rc_ty, source } => {
+                check_span(source)?;
+                let resolved = table.unwrap_named(*rc_ty);
+                let TypeKind::Rc { elem } = *require_type(table, resolved)? else {
+                    return Err(invalid("E-IR-RC", "RcDerefAt requires Rc TypeId"));
+                };
+                pop_expect(&mut stack, *rc_ty)?;
+                stack.push(elem);
+            }
+            InstructionV2::RcAsPtrAt {
+                rc_ty,
+                out_ptr_ty,
+                source,
+            } => {
+                check_span(source)?;
+                let resolved = table.unwrap_named(*rc_ty);
+                let TypeKind::Rc { elem } = *require_type(table, resolved)? else {
+                    return Err(invalid("E-IR-RC", "RcAsPtrAt requires Rc TypeId"));
+                };
+                let TypeKind::Pointer { target, .. } =
+                    *require_type(table, table.unwrap_named(*out_ptr_ty))?
+                else {
+                    return Err(invalid("E-IR-RC", "RcAsPtrAt out_ptr_ty must be Pointer"));
+                };
+                if target != elem {
+                    return Err(invalid(
+                        "E-IR-RC",
+                        "RcAsPtrAt pointer target must match Rc element type",
+                    ));
+                }
+                pop_expect(&mut stack, *rc_ty)?;
+                stack.push(*out_ptr_ty);
+            }
+            InstructionV2::RcStrongCount { rc_ty } => {
+                let resolved = table.unwrap_named(*rc_ty);
+                if !matches!(require_type(table, resolved)?, TypeKind::Rc { .. }) {
+                    return Err(invalid("E-IR-RC", "RcStrongCount requires Rc TypeId"));
+                }
+                pop_expect(&mut stack, *rc_ty)?;
+                stack.push(table.u64_id());
+            }
+            InstructionV2::RefCellNewAt { cell_ty, source } => {
+                check_span(source)?;
+                let resolved = table.unwrap_named(*cell_ty);
+                let TypeKind::RefCell { elem } = *require_type(table, resolved)? else {
+                    return Err(invalid(
+                        "E-IR-REFCELL",
+                        "RefCellNewAt requires RefCell TypeId",
+                    ));
+                };
+                pop_expect(&mut stack, elem)?;
+                stack.push(*cell_ty);
+            }
+            InstructionV2::RefCellBorrowAt {
+                cell_ty,
+                ptr_ty,
+                mutable,
+                source,
+            } => {
+                check_span(source)?;
+                let resolved = table.unwrap_named(*cell_ty);
+                let TypeKind::RefCell { elem } = *require_type(table, resolved)? else {
+                    return Err(invalid(
+                        "E-IR-REFCELL",
+                        "RefCellBorrowAt requires RefCell TypeId",
+                    ));
+                };
+                let TypeKind::Pointer {
+                    target, qualifiers, ..
+                } = *require_type(table, table.unwrap_named(*ptr_ty))?
+                else {
+                    return Err(invalid(
+                        "E-IR-REFCELL",
+                        "RefCellBorrowAt ptr_ty must be Pointer",
+                    ));
+                };
+                if target != elem {
+                    return Err(invalid(
+                        "E-IR-REFCELL",
+                        "RefCellBorrowAt pointer target must match RefCell element type",
+                    ));
+                }
+                if *mutable && qualifiers.is_const {
+                    return Err(invalid(
+                        "E-IR-REFCELL",
+                        "mutable RefCell borrow cannot return a const pointer",
+                    ));
+                }
+                pop_expect(&mut stack, *cell_ty)?;
+                stack.push(*ptr_ty);
+            }
+            InstructionV2::RefCellReleaseAt {
+                cell_ty, source, ..
+            } => {
+                check_span(source)?;
+                let resolved = table.unwrap_named(*cell_ty);
+                if !matches!(require_type(table, resolved)?, TypeKind::RefCell { .. }) {
+                    return Err(invalid(
+                        "E-IR-REFCELL",
+                        "RefCellReleaseAt requires RefCell TypeId",
+                    ));
+                }
+                pop_expect(&mut stack, *cell_ty)?;
+            }
             InstructionV2::Drop => {
                 stack.pop().ok_or_else(stack_err)?;
             }
@@ -1617,6 +2053,31 @@ fn pop_any_int(stack: &mut Vec<TypeId>, table: &TypeTable) -> DiagnosticResult<(
     let ty = stack.pop().ok_or_else(stack_err)?;
     if !matches!(require_type(table, ty)?, TypeKind::Int { .. }) {
         return Err(invalid("E-IR-TYPE", "operand must have an integer TypeId"));
+    }
+    Ok(())
+}
+
+fn find_dyn_type_id(table: &TypeTable) -> DiagnosticResult<TypeId> {
+    table
+        .entries()
+        .iter()
+        .position(|k| matches!(k, TypeKind::DynValue))
+        .map(|i| TypeId(i as u32))
+        .ok_or_else(|| {
+            invalid(
+                "E-IR-DYN",
+                "DynValue instruction requires a TypeKind::DynValue entry in TypeTable",
+            )
+        })
+}
+
+fn pop_dyn(stack: &mut Vec<TypeId>, table: &TypeTable) -> DiagnosticResult<()> {
+    let ty = stack.pop().ok_or_else(stack_err)?;
+    if !matches!(
+        require_type(table, table.unwrap_named(ty))?,
+        TypeKind::DynValue
+    ) {
+        return Err(invalid("E-IR-DYN", "operand must have TypeKind::DynValue"));
     }
     Ok(())
 }
@@ -1786,6 +2247,7 @@ impl LocalEffects {
 
 fn verify_initialization(func: &FunctionIrV2, effects: &[LocalEffects]) -> DiagnosticResult<()> {
     let mut incoming = vec![None; func.blocks.len()];
+    let mut catch_reachable = vec![false; func.blocks.len()];
     let mut params = Slots::default();
     for slot in 0..func.params.len() {
         params.set(slot, true);
@@ -1793,7 +2255,35 @@ fn verify_initialization(func: &FunctionIrV2, effects: &[LocalEffects]) -> Diagn
     incoming[func.entry] = Some(params);
     let mut work = VecDeque::from([func.entry]);
     while let Some(block) = work.pop_front() {
-        let outgoing = effects[block].apply(incoming[block].expect("reachable block"));
+        let inc_slots = incoming[block].expect("reachable block");
+        let outgoing = effects[block].apply(inc_slots);
+        // Propagate exact mid-block initialization state at each `TryPush` to its `catch_block`
+        // so locals initialized only AFTER `TryPush` are NOT considered initialized in `catch_block`.
+        let mut cur_slots = inc_slots;
+        for inst in &func.blocks[block].instructions {
+            match *inst {
+                InstructionV2::Local(slot, _) => cur_slots.set(slot, false),
+                InstructionV2::StoreLocal(slot) => cur_slots.set(slot, true),
+                InstructionV2::TryPush { catch_block, .. } => {
+                    if !catch_reachable[catch_block] {
+                        catch_reachable[catch_block] = true;
+                        work.push_back(catch_block);
+                    }
+                    match &mut incoming[catch_block] {
+                        Some(prev) => {
+                            if prev.intersect(cur_slots) {
+                                work.push_back(catch_block);
+                            }
+                        }
+                        slot @ None => {
+                            *slot = Some(cur_slots);
+                            work.push_back(catch_block);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         let recover_targets =
             func.blocks[block]
                 .instructions
@@ -1806,6 +2296,10 @@ fn verify_initialization(func: &FunctionIrV2, effects: &[LocalEffects]) -> Diagn
                     _ => None,
                 });
         for target in successors(func.blocks[block].terminator).chain(recover_targets) {
+            if catch_reachable[block] && !catch_reachable[target] {
+                catch_reachable[target] = true;
+                work.push_back(target);
+            }
             match &mut incoming[target] {
                 Some(prev) => {
                     if prev.intersect(outgoing) {
@@ -1819,7 +2313,7 @@ fn verify_initialization(func: &FunctionIrV2, effects: &[LocalEffects]) -> Diagn
             }
         }
     }
-    for (block, inc) in func.blocks.iter().zip(incoming) {
+    for (bidx, (block, inc)) in func.blocks.iter().zip(incoming).enumerate() {
         let Some(mut init) = inc else { continue };
         for inst in &block.instructions {
             match *inst {
@@ -1829,6 +2323,12 @@ fn verify_initialization(func: &FunctionIrV2, effects: &[LocalEffects]) -> Diagn
                     return Err(invalid(
                         "E-IR-UNINITIALIZED",
                         "local must be initialized on every path before it is loaded",
+                    ));
+                }
+                InstructionV2::CatchValue { .. } if !catch_reachable[bidx] => {
+                    return Err(invalid(
+                        "E-IR-EXCEPTION",
+                        "CatchValue is only valid inside a block reachable from TryPush",
                     ));
                 }
                 _ => {}

@@ -14,9 +14,12 @@ use utiny_core::numerics::{
 
 use crate::vm::{DEFAULT_MAX_FRAMES, MAX_FRAME_BUDGET, MAX_STEP_BUDGET};
 
+use super::dyn_runtime::{
+    DynArena, DynVal, RcCell, RefCellState, box_vm_value, eval_dyn_const, unbox_dyn_value,
+};
 use super::inst::{
-    CastMode, CompareOpV2, ComplexOp, FloatOp, InstructionV2, IntOp, OverflowMode, SelectCaseOp,
-    StdlibBuiltinOp, TerminatorV2, VerifiedIrV2,
+    CastMode, CompareOpV2, ComplexOp, DynContainerOp, FloatOp, InstructionV2, IntOp, OverflowMode,
+    SelectCaseOp, StdlibBuiltinOp, TerminatorV2, VerifiedIrV2,
 };
 use super::memory::{
     AllocKind, MemoryStore, PtrHandle, decode_union_field, encode_union_field, load_value_from_mem,
@@ -133,6 +136,21 @@ pub enum VmValue {
         bytes: Vec<u8>,
         provenance: Option<PtrHandle>,
     },
+    TaggedEnum {
+        ty: TypeId,
+        tag: u32,
+        variant_idx: usize,
+        fields: Vec<VmValue>,
+    },
+    Dyn(DynVal),
+    Rc {
+        elem_ty: TypeId,
+        rc_id: Option<u64>,
+    },
+    RefCell {
+        elem_ty: TypeId,
+        cell_id: Option<u64>,
+    },
 }
 
 impl VmValue {
@@ -204,6 +222,27 @@ impl VmValue {
                         .all(|(v, d)| v.matches_type_in(table, d.ty))
             }
             (Self::Union { ty: uty, .. }, TypeKind::Union { .. }) => *uty == resolved,
+            (
+                Self::TaggedEnum {
+                    ty: ety,
+                    variant_idx,
+                    fields,
+                    ..
+                },
+                TypeKind::TaggedEnum { variants, .. },
+            ) => {
+                *ety == resolved
+                    && variants.get(*variant_idx).is_some_and(|v| {
+                        fields.len() == v.payload.len()
+                            && fields
+                                .iter()
+                                .zip(&v.payload)
+                                .all(|(val, &pty)| val.matches_type_in(table, pty))
+                    })
+            }
+            (Self::Dyn(_), TypeKind::DynValue) => true,
+            (Self::Rc { elem_ty, .. }, TypeKind::Rc { elem }) => elem_ty == elem,
+            (Self::RefCell { elem_ty, .. }, TypeKind::RefCell { elem }) => elem_ty == elem,
             _ => false,
         }
     }
@@ -284,6 +323,19 @@ impl VmValue {
                 format!("{{{}}}", parts.join(", "))
             }
             Self::Union { bytes, .. } => format!("union({} bytes)", bytes.len()),
+            Self::TaggedEnum { tag, fields, .. } => {
+                let parts: Vec<String> = fields.iter().map(Self::display_cli).collect();
+                format!("enum#{tag}({})", parts.join(", "))
+            }
+            Self::Dyn(d) => format!("dyn({d:?})"),
+            Self::Rc { rc_id, .. } => match rc_id {
+                None => "null_rc".to_owned(),
+                Some(id) => format!("rc({id})"),
+            },
+            Self::RefCell { cell_id, .. } => match cell_id {
+                None => "null_refcell".to_owned(),
+                Some(id) => format!("refcell({id})"),
+            },
         }
     }
 
@@ -352,6 +404,14 @@ impl VmValue {
                 "kind": "struct", "fields": fields.iter().map(Self::to_json_value).collect::<Vec<_>>(),
             }),
             Self::Union { bytes, .. } => json!({"kind": "union", "bytes": bytes}),
+            Self::TaggedEnum { tag, fields, .. } => json!({
+                "kind": "tagged_enum",
+                "tag": tag,
+                "fields": fields.iter().map(Self::to_json_value).collect::<Vec<_>>(),
+            }),
+            Self::Dyn(d) => serde_json::to_value(d).unwrap_or(Value::Null),
+            Self::Rc { rc_id, .. } => json!({"kind": "rc", "rc_id": rc_id}),
+            Self::RefCell { cell_id, .. } => json!({"kind": "refcell", "cell_id": cell_id}),
         }
     }
 }
@@ -427,6 +487,24 @@ pub fn zero_value(table: &TypeTable, ty: TypeId) -> VmValue {
         TypeKind::Enum { underlying, .. } | TypeKind::Named { underlying, .. } => {
             zero_value(table, *underlying)
         }
+        TypeKind::TaggedEnum { variants, .. } => {
+            let v0 = &variants[0];
+            VmValue::TaggedEnum {
+                ty,
+                tag: v0.tag,
+                variant_idx: 0,
+                fields: v0.payload.iter().map(|&p| zero_value(table, p)).collect(),
+            }
+        }
+        TypeKind::DynValue => VmValue::Dyn(DynVal::Null),
+        TypeKind::Rc { elem } => VmValue::Rc {
+            elem_ty: *elem,
+            rc_id: None,
+        },
+        TypeKind::RefCell { elem } => VmValue::RefCell {
+            elem_ty: *elem,
+            cell_id: None,
+        },
         TypeKind::Unit => unreachable!("zero_value cannot construct unit"),
     }
 }
@@ -537,6 +615,22 @@ fn vm_values_equal(lhs: &VmValue, rhs: &VmValue) -> bool {
         (VmValue::Struct { fields: a, .. }, VmValue::Struct { fields: b, .. }) => {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| vm_values_equal(x, y))
         }
+        (
+            VmValue::TaggedEnum {
+                tag: ta,
+                fields: fa,
+                ..
+            },
+            VmValue::TaggedEnum {
+                tag: tb,
+                fields: fb,
+                ..
+            },
+        ) => {
+            ta == tb
+                && fa.len() == fb.len()
+                && fa.iter().zip(fb).all(|(x, y)| vm_values_equal(x, y))
+        }
         _ => false,
     }
 }
@@ -552,6 +646,7 @@ enum CanonicalMapKey {
     Pointer(u64, i64, u64),
     Array(Vec<CanonicalMapKey>),
     Struct(Vec<CanonicalMapKey>),
+    TaggedEnum(u32, Vec<CanonicalMapKey>),
     Interface(u32, Option<Box<CanonicalMapKey>>),
     Chan(Option<u64>),
 }
@@ -687,6 +782,16 @@ fn canonicalize_map_key(val: &VmValue, nan_seq: u64) -> (CanonicalMapKey, bool) 
             }
             (CanonicalMapKey::Struct(out), any_nan)
         }
+        VmValue::TaggedEnum { tag, fields, .. } => {
+            let mut out = Vec::with_capacity(fields.len());
+            let mut any_nan = false;
+            for f in fields {
+                let (k, n) = canonicalize_map_key(f, nan_seq);
+                any_nan |= n;
+                out.push(k);
+            }
+            (CanonicalMapKey::TaggedEnum(*tag, out), any_nan)
+        }
         VmValue::Interface {
             concrete_ty,
             payload,
@@ -782,6 +887,7 @@ struct Goroutine {
     stack: Vec<VmValue>,
     state: GoroutineState,
     active_panic: Option<(VmValue, SourceSpan)>,
+    active_exception: Option<(TypeId, VmValue, SourceSpan)>,
 }
 
 fn splitmix64(mut x: u64) -> u64 {
@@ -988,6 +1094,14 @@ fn build_deadlock_diag(goroutines: &[Goroutine]) -> Box<Diagnostic> {
     diag
 }
 
+#[derive(Debug, Clone)]
+struct TryHandler {
+    catch_block: usize,
+    exc_ty: TypeId,
+    scope_depth: usize,
+    stack_height: usize,
+}
+
 struct FrameV2 {
     function: usize,
     block: usize,
@@ -1000,6 +1114,14 @@ struct FrameV2 {
     unwinding: bool,
     recover_block: Option<usize>,
     stack_base: usize,
+    // ADR-017: deterministic scope RAII cleanups & structured exceptions
+    cleanups: Vec<(usize, VmValue)>,
+    try_handlers: Vec<TryHandler>,
+    caught_exception: Option<(TypeId, VmValue, SourceSpan)>,
+    pending_return: Option<Vec<VmValue>>,
+    exc_unwinding: bool,
+    is_cleanup_frame: bool,
+    is_unwind_cleanup_frame: bool,
 }
 
 impl FrameV2 {
@@ -1016,6 +1138,13 @@ impl FrameV2 {
             unwinding: false,
             recover_block: None,
             stack_base: 0,
+            cleanups: Vec::new(),
+            try_handlers: Vec::new(),
+            caught_exception: None,
+            pending_return: None,
+            exc_unwinding: false,
+            is_cleanup_frame: false,
+            is_unwind_cleanup_frame: false,
         }
     }
 
@@ -1144,6 +1273,7 @@ fn run_function_v2(
     let program = verified.program();
     let table = &program.type_table;
     let mut mem = MemoryStore::new(limits.max_memory_bytes);
+    let mut dyn_arena = DynArena::new(limits.max_memory_bytes);
     let mut maps: Vec<DeterministicMap> = Vec::new();
     let mut channels: Vec<Channel> = Vec::new();
     let mut stdout_buf: Vec<u8> = Vec::new();
@@ -1158,12 +1288,14 @@ fn run_function_v2(
         stack: Vec::new(),
         state: GoroutineState::Runnable,
         active_panic: None,
+        active_exception: None,
     }];
     let mut ready: VecDeque<usize> = VecDeque::new();
     let mut cur_gid: usize = 0;
     let mut frames = vec![entry_frame];
     let mut stack: Vec<VmValue> = Vec::new();
     let mut active_panic: Option<(VmValue, SourceSpan)> = None;
+    let mut active_exception: Option<(TypeId, VmValue, SourceSpan)> = None;
     let mut remaining = limits.max_steps;
     let mut quantum_left = limits.quantum_steps;
     let mut total_steps: u64 = 0;
@@ -1174,12 +1306,14 @@ fn run_function_v2(
             goroutines[cur_gid].frames = std::mem::take(&mut frames);
             goroutines[cur_gid].stack = std::mem::take(&mut stack);
             goroutines[cur_gid].active_panic = active_panic.take();
+            goroutines[cur_gid].active_exception = active_exception.take();
             goroutines[cur_gid].state = GoroutineState::Runnable;
             ready.push_back(cur_gid);
             cur_gid = ready.pop_front().expect("non-empty ready queue");
             frames = std::mem::take(&mut goroutines[cur_gid].frames);
             stack = std::mem::take(&mut goroutines[cur_gid].stack);
             active_panic = goroutines[cur_gid].active_panic.take();
+            active_exception = goroutines[cur_gid].active_exception.take();
             quantum_left = limits.quantum_steps;
         }
         let frame_depth = frames.len();
@@ -1424,8 +1558,34 @@ fn run_function_v2(
                     frame.scope_depth += 1;
                 }
                 InstructionV2::ScopeExit => {
-                    mem.release_scope(frame_depth, frame.scope_depth);
-                    frame.scope_depth = frame.scope_depth.saturating_sub(1);
+                    let cur_scope = frame.scope_depth;
+                    let has_cleanup = frame
+                        .cleanups
+                        .last()
+                        .is_some_and(|(sd, _)| *sd >= cur_scope && cur_scope > 0);
+                    if has_cleanup {
+                        let (_, thunk) = frame.cleanups.pop().expect("cleanup");
+                        // Re-execute ScopeExit once this cleanup finishes so all cleanups in the
+                        // scope run in strict LIFO order BEFORE stack memory is released!
+                        frame.instruction -= 1;
+                        let dummy = SourceSpan {
+                            file: String::new(),
+                            start: 0,
+                            end: 0,
+                        };
+                        push_cleanup_frame(
+                            verified,
+                            &mut frames,
+                            &stack,
+                            thunk,
+                            limits.max_frames,
+                            false,
+                            &dummy,
+                        )?;
+                    } else {
+                        mem.release_scope(frame_depth, cur_scope);
+                        frame.scope_depth = cur_scope.saturating_sub(1);
+                    }
                 }
                 InstructionV2::StackAllocAt {
                     ptr_ty,
@@ -2798,6 +2958,7 @@ fn run_function_v2(
                         stack: Vec::new(),
                         state: GoroutineState::Runnable,
                         active_panic: None,
+                        active_exception: None,
                     });
                     ready.push_back(new_gid);
                 }
@@ -2852,6 +3013,7 @@ fn run_function_v2(
                         stack: Vec::new(),
                         state: GoroutineState::Runnable,
                         active_panic: None,
+                        active_exception: None,
                     });
                     ready.push_back(new_gid);
                 }
@@ -3138,7 +3300,12 @@ fn run_function_v2(
                     | StdlibBuiltinOp::MathCeil
                     | StdlibBuiltinOp::MathFabs
                     | StdlibBuiltinOp::MathSin
-                    | StdlibBuiltinOp::MathCos => {
+                    | StdlibBuiltinOp::MathCos
+                    | StdlibBuiltinOp::MathLog
+                    | StdlibBuiltinOp::MathExp
+                    | StdlibBuiltinOp::MathTan
+                    | StdlibBuiltinOp::MathRound
+                    | StdlibBuiltinOp::MathTrunc => {
                         let VmValue::Float64 { bits } = stack.pop().expect("stack") else {
                             unreachable!()
                         };
@@ -3150,13 +3317,20 @@ fn run_function_v2(
                             StdlibBuiltinOp::MathFabs => x.abs(),
                             StdlibBuiltinOp::MathSin => x.sin(),
                             StdlibBuiltinOp::MathCos => x.cos(),
+                            StdlibBuiltinOp::MathLog => x.ln(),
+                            StdlibBuiltinOp::MathExp => x.exp(),
+                            StdlibBuiltinOp::MathTan => x.tan(),
+                            StdlibBuiltinOp::MathRound => x.round(),
+                            StdlibBuiltinOp::MathTrunc => x.trunc(),
                             _ => unreachable!(),
                         };
                         stack.push(VmValue::Float64 {
                             bits: canonicalize_f64(y),
                         });
                     }
-                    StdlibBuiltinOp::MathPow | StdlibBuiltinOp::MathFmod => {
+                    StdlibBuiltinOp::MathPow
+                    | StdlibBuiltinOp::MathFmod
+                    | StdlibBuiltinOp::MathAtan2 => {
                         let VmValue::Float64 { bits: rb } = stack.pop().expect("stack") else {
                             unreachable!()
                         };
@@ -3164,10 +3338,11 @@ fn run_function_v2(
                             unreachable!()
                         };
                         let (a, b) = (f64::from_bits(lb), f64::from_bits(rb));
-                        let y = if *op == StdlibBuiltinOp::MathPow {
-                            a.powf(b)
-                        } else {
-                            a % b
+                        let y = match op {
+                            StdlibBuiltinOp::MathPow => a.powf(b),
+                            StdlibBuiltinOp::MathFmod => a % b,
+                            StdlibBuiltinOp::MathAtan2 => a.atan2(b),
+                            _ => unreachable!(),
                         };
                         stack.push(VmValue::Float64 {
                             bits: canonicalize_f64(y),
@@ -3177,6 +3352,14 @@ fn run_function_v2(
                         let v = pop_i64_int(stack.pop().expect("stack"));
                         stack.push(VmValue::String {
                             bytes: v.to_string().into_bytes(),
+                        });
+                    }
+                    StdlibBuiltinOp::FormatU64 => {
+                        let VmValue::Int { bits, .. } = stack.pop().expect("stack") else {
+                            unreachable!()
+                        };
+                        stack.push(VmValue::String {
+                            bytes: bits.to_string().into_bytes(),
                         });
                     }
                     StdlibBuiltinOp::FormatF64 => {
@@ -3194,6 +3377,27 @@ fn run_function_v2(
                             }
                         } else {
                             format!("{x}")
+                        };
+                        stack.push(VmValue::String {
+                            bytes: s.into_bytes(),
+                        });
+                    }
+                    StdlibBuiltinOp::FormatF64Prec => {
+                        let prec = pop_i64_int(stack.pop().expect("stack")).clamp(0, 32) as usize;
+                        let VmValue::Float64 { bits } = stack.pop().expect("stack") else {
+                            unreachable!()
+                        };
+                        let x = f64::from_bits(bits);
+                        let s = if x.is_nan() {
+                            "nan".to_owned()
+                        } else if x.is_infinite() {
+                            if x.is_sign_positive() {
+                                "inf".to_owned()
+                            } else {
+                                "-inf".to_owned()
+                            }
+                        } else {
+                            format!("{x:.prec$}")
                         };
                         stack.push(VmValue::String {
                             bytes: s.into_bytes(),
@@ -3244,6 +3448,68 @@ fn run_function_v2(
                                 stack.push(VmValue::Bool { value: false });
                             }
                         }
+                    }
+                    StdlibBuiltinOp::Utf8CharLen => {
+                        let VmValue::String { bytes } = stack.pop().expect("stack") else {
+                            unreachable!()
+                        };
+                        let count = String::from_utf8_lossy(&bytes).chars().count() as i64;
+                        stack.push(VmValue::Int {
+                            width: IntWidth::I64,
+                            signed: true,
+                            bits: count as u64,
+                        });
+                    }
+                    StdlibBuiltinOp::Utf8DecodeChar => {
+                        let offset = pop_i64_int(stack.pop().expect("stack"));
+                        let VmValue::String { bytes } = stack.pop().expect("stack") else {
+                            unreachable!()
+                        };
+                        if offset < 0 || (offset as usize) >= bytes.len() {
+                            stack.push(VmValue::Int {
+                                width: IntWidth::I32,
+                                signed: false,
+                                bits: 0,
+                            });
+                            stack.push(VmValue::Int {
+                                width: IntWidth::I64,
+                                signed: true,
+                                bits: 0,
+                            });
+                        } else {
+                            let slice = &bytes[offset as usize..];
+                            let s = String::from_utf8_lossy(slice);
+                            let ch = s.chars().next().unwrap_or('\u{FFFD}');
+                            let width =
+                                if std::str::from_utf8(&slice[..ch.len_utf8().min(slice.len())])
+                                    .is_ok()
+                                {
+                                    ch.len_utf8() as i64
+                                } else {
+                                    1
+                                };
+                            stack.push(VmValue::Int {
+                                width: IntWidth::I32,
+                                signed: false,
+                                bits: u64::from(ch as u32),
+                            });
+                            stack.push(VmValue::Int {
+                                width: IntWidth::I64,
+                                signed: true,
+                                bits: width as u64,
+                            });
+                        }
+                    }
+                    StdlibBuiltinOp::Utf8EncodeChar => {
+                        let VmValue::Int { bits, .. } = stack.pop().expect("stack") else {
+                            unreachable!()
+                        };
+                        let ch = char::from_u32(bits as u32).unwrap_or('\u{FFFD}');
+                        let mut buf = [0_u8; 4];
+                        let s = ch.encode_utf8(&mut buf);
+                        stack.push(VmValue::String {
+                            bytes: s.as_bytes().to_vec(),
+                        });
                     }
                 },
                 InstructionV2::DeferPush { recover_block, .. } => {
@@ -3353,6 +3619,570 @@ fn run_function_v2(
                         cap: len as usize,
                     });
                 }
+                InstructionV2::MakeTaggedEnum { ty, variant_idx } => {
+                    let resolved = table.unwrap_named(*ty);
+                    let TypeKind::TaggedEnum { variants, .. } =
+                        table.get(resolved).expect("verified tagged enum")
+                    else {
+                        unreachable!()
+                    };
+                    let variant = &variants[*variant_idx];
+                    let mut fields = vec![VmValue::Bool { value: false }; variant.payload.len()];
+                    for slot in fields.iter_mut().rev() {
+                        *slot = stack.pop().expect("stack");
+                    }
+                    stack.push(VmValue::TaggedEnum {
+                        ty: resolved,
+                        tag: variant.tag,
+                        variant_idx: *variant_idx,
+                        fields,
+                    });
+                }
+                InstructionV2::TaggedEnumTag { .. } => {
+                    let VmValue::TaggedEnum { tag, .. } = stack.pop().expect("stack") else {
+                        unreachable!()
+                    };
+                    stack.push(VmValue::Int {
+                        width: IntWidth::I32,
+                        signed: false,
+                        bits: u64::from(tag),
+                    });
+                }
+                InstructionV2::TaggedEnumPayloadAt {
+                    variant_idx,
+                    field_idx,
+                    source,
+                    ..
+                } => {
+                    let VmValue::TaggedEnum {
+                        variant_idx: actual_idx,
+                        fields,
+                        ..
+                    } = stack.pop().expect("stack")
+                    else {
+                        unreachable!()
+                    };
+                    if actual_idx != *variant_idx {
+                        return Err(Diagnostic::runtime_fault(
+                            "E-VM-ENUM-TAG",
+                            format!(
+                                "tagged enum variant mismatch: expected variant #{variant_idx}, found #{actual_idx}"
+                            ),
+                            "check the active enum tag before extracting its payload",
+                            Some(source),
+                        ));
+                    }
+                    stack.push(fields[*field_idx].clone());
+                }
+                InstructionV2::DynBox { .. } => {
+                    let val = stack.pop().expect("stack");
+                    stack.push(VmValue::Dyn(box_vm_value(val)));
+                }
+                InstructionV2::DynUnboxAt { to_ty, source } => {
+                    let VmValue::Dyn(d) = stack.pop().expect("stack") else {
+                        unreachable!()
+                    };
+                    stack.push(unbox_dyn_value(table, *to_ty, d, source)?);
+                }
+                InstructionV2::DynConst { lit } => {
+                    stack.push(VmValue::Dyn(eval_dyn_const(lit)));
+                }
+                InstructionV2::DynUnaryAt { op, source } => {
+                    let VmValue::Dyn(d) = stack.pop().expect("stack") else {
+                        unreachable!()
+                    };
+                    stack.push(dyn_arena.eval_unary(*op, d, source)?);
+                }
+                InstructionV2::DynBinaryAt { op, source } => {
+                    let VmValue::Dyn(rhs) = stack.pop().expect("stack") else {
+                        unreachable!()
+                    };
+                    let VmValue::Dyn(lhs) = stack.pop().expect("stack") else {
+                        unreachable!()
+                    };
+                    stack.push(dyn_arena.eval_binary(*op, lhs, rhs, source)?);
+                }
+                InstructionV2::DynContainerAt { op, arity, source } => {
+                    if *op == DynContainerOp::CallDyn {
+                        let mut call_args = vec![DynVal::Null; *arity];
+                        for slot in call_args.iter_mut().rev() {
+                            let VmValue::Dyn(d) = stack.pop().expect("stack") else {
+                                unreachable!()
+                            };
+                            *slot = d;
+                        }
+                        let VmValue::Dyn(callee) = stack.pop().expect("stack") else {
+                            unreachable!()
+                        };
+                        let DynVal::Func { function, env } = callee else {
+                            return Err(Diagnostic::runtime_fault(
+                                "E-VM-DYN-TYPE",
+                                "object is not callable",
+                                "only functions or closures can be invoked via CallDyn",
+                                Some(source),
+                            ));
+                        };
+                        let callee_fn = program.functions.get(function).ok_or_else(|| {
+                            Diagnostic::runtime_fault(
+                                "E-VM-DYN-TYPE",
+                                "invalid dynamic function index",
+                                "rebuild with valid IR v2",
+                                Some(source),
+                            )
+                        })?;
+                        let env_offset = usize::from(env.is_some());
+                        if callee_fn.params.len() != call_args.len() + env_offset
+                            || callee_fn.results.len() != 1
+                        {
+                            return Err(Diagnostic::runtime_fault(
+                                "E-VM-DYN-TYPE",
+                                format!(
+                                    "dynamic call arity mismatch: expected {} args, got {}",
+                                    callee_fn.params.len().saturating_sub(env_offset),
+                                    call_args.len()
+                                ),
+                                "pass the exact number of arguments expected by the callable",
+                                Some(source),
+                            ));
+                        }
+                        if frames.len() >= limits.max_frames {
+                            return Err(Diagnostic::project_config(
+                                "E-VM-FRAME-BUDGET",
+                                "execution call depth budget is exhausted",
+                                "increase max_frames or inspect recursive calls",
+                            ));
+                        }
+                        let mut called = FrameV2::new(verified, function);
+                        if let Some(handle) = env {
+                            called.locals[0] = Some(VmValue::Pointer { handle });
+                        }
+                        for (i, arg) in call_args.into_iter().enumerate() {
+                            called.locals[env_offset + i] = Some(VmValue::Dyn(arg));
+                        }
+                        called.stack_base = stack.len();
+                        frames.push(called);
+                    } else {
+                        let pop_count = match op {
+                            DynContainerOp::MakeTuple
+                            | DynContainerOp::MakeList
+                            | DynContainerOp::MakeSet => *arity,
+                            DynContainerOp::MakeDict => *arity * 2,
+                            DynContainerOp::MakeObject { .. } => 0,
+                            DynContainerOp::ListPush
+                            | DynContainerOp::ListExtend
+                            | DynContainerOp::ListRemove
+                            | DynContainerOp::DelItem
+                            | DynContainerOp::DictUpdate
+                            | DynContainerOp::SetAdd
+                            | DynContainerOp::SetDiscard
+                            | DynContainerOp::ObjDelAttr
+                            | DynContainerOp::SetUnion
+                            | DynContainerOp::SetInter
+                            | DynContainerOp::SetDiff
+                            | DynContainerOp::ObjGetAttr
+                            | DynContainerOp::ObjHasAttr => 2,
+                            DynContainerOp::ListPop
+                            | DynContainerOp::DictKeys
+                            | DynContainerOp::DictValues
+                            | DynContainerOp::DictItems
+                            | DynContainerOp::ObjAttrsDict
+                            | DynContainerOp::ListReverse
+                            | DynContainerOp::ListSort
+                            | DynContainerOp::ObjClassId => 1,
+                            DynContainerOp::ListInsert
+                            | DynContainerOp::SetItem
+                            | DynContainerOp::ObjSetAttr
+                            | DynContainerOp::DictGetDefault
+                            | DynContainerOp::DictPop => 3,
+                            DynContainerOp::SliceGet => 4,
+                            DynContainerOp::SliceSet => 5,
+                            DynContainerOp::CallDyn => unreachable!(),
+                        };
+                        let mut args = vec![DynVal::Null; pop_count];
+                        for slot in args.iter_mut().rev() {
+                            let VmValue::Dyn(d) = stack.pop().expect("stack") else {
+                                unreachable!()
+                            };
+                            *slot = d;
+                        }
+                        if let Some(res) = dyn_arena.eval_container_non_call(*op, args, source)? {
+                            stack.push(res);
+                        }
+                    }
+                }
+                InstructionV2::CleanupPush { .. } => {
+                    let thunk = stack.pop().expect("stack");
+                    let cur = frames.last_mut().expect("active frame");
+                    let sd = cur.scope_depth;
+                    cur.cleanups.push((sd, thunk));
+                }
+                InstructionV2::TryPush {
+                    catch_block,
+                    exc_ty,
+                } => {
+                    let cur = frames.last_mut().expect("active frame");
+                    let sd = cur.scope_depth;
+                    cur.try_handlers.push(TryHandler {
+                        catch_block: *catch_block,
+                        exc_ty: *exc_ty,
+                        scope_depth: sd,
+                        stack_height: stack.len(),
+                    });
+                }
+                InstructionV2::TryPop => {
+                    let cur = frames.last_mut().expect("active frame");
+                    if cur.try_handlers.pop().is_none() {
+                        return Err(Diagnostic::runtime_fault(
+                            "E-VM-TRY-UNDERFLOW",
+                            "TryPop executed with no active exception handler",
+                            "pair every TryPush with a matching TryPop",
+                            None,
+                        ));
+                    }
+                }
+                InstructionV2::ThrowAt { exc_ty, source } => {
+                    let val = stack.pop().expect("stack");
+                    if frames.iter().any(|f| f.is_unwind_cleanup_frame) {
+                        return Err(Diagnostic::runtime_fault(
+                            "E-VM-DOUBLE-THROW",
+                            "exception thrown while unwinding a scope cleanup/destructor",
+                            "avoid throwing uncaught exceptions from destructors or Drop::drop",
+                            Some(source),
+                        ));
+                    }
+                    active_exception = Some((*exc_ty, val, source.clone()));
+                    let cur = frames.last_mut().expect("active frame");
+                    cur.exc_unwinding = true;
+                    cur.pending_return = None;
+                    stack.truncate(cur.stack_base);
+                    if let Some(err) = step_exc_unwind_frames(
+                        verified,
+                        &mut frames,
+                        &mut stack,
+                        &mut mem,
+                        &mut active_exception,
+                        limits.max_frames,
+                    ) {
+                        return Err(err);
+                    }
+                }
+                InstructionV2::CatchValue { exc_ty } => {
+                    let cur = frames.last().expect("active frame");
+                    let Some((caught_ty, val, span)) = &cur.caught_exception else {
+                        return Err(Diagnostic::runtime_fault(
+                            "E-VM-EXCEPTION-TYPE",
+                            "CatchValue executed with no active caught exception",
+                            "only execute CatchValue inside a catch handler before ClearException",
+                            None,
+                        ));
+                    };
+                    if *caught_ty != *exc_ty {
+                        return Err(Diagnostic::runtime_fault(
+                            "E-VM-EXCEPTION-TYPE",
+                            "caught exception type does not match CatchValue TypeId",
+                            "match the exception payload type in TryPush and CatchValue",
+                            Some(span),
+                        ));
+                    }
+                    stack.push(val.clone());
+                }
+                InstructionV2::RethrowAt { source } => {
+                    if frames.iter().any(|f| f.is_unwind_cleanup_frame) {
+                        return Err(Diagnostic::runtime_fault(
+                            "E-VM-DOUBLE-THROW",
+                            "exception rethrown while unwinding a scope cleanup/destructor",
+                            "avoid rethrowing from destructors during stack unwinding",
+                            Some(source),
+                        ));
+                    }
+                    let cur = frames.last_mut().expect("active frame");
+                    let Some((exc_ty, val, orig_span)) = cur.caught_exception.take() else {
+                        return Err(Diagnostic::runtime_fault(
+                            "E-VM-EXCEPTION-TYPE",
+                            "RethrowAt executed with no active caught exception",
+                            "only execute bare rethrow inside an active catch handler",
+                            Some(source),
+                        ));
+                    };
+                    active_exception = Some((exc_ty, val, orig_span));
+                    cur.exc_unwinding = true;
+                    cur.pending_return = None;
+                    stack.truncate(cur.stack_base);
+                    if let Some(err) = step_exc_unwind_frames(
+                        verified,
+                        &mut frames,
+                        &mut stack,
+                        &mut mem,
+                        &mut active_exception,
+                        limits.max_frames,
+                    ) {
+                        return Err(err);
+                    }
+                }
+                InstructionV2::ClearException => {
+                    frames.last_mut().expect("active frame").caught_exception = None;
+                }
+                InstructionV2::RcNewAt {
+                    rc_ty,
+                    mutable,
+                    source,
+                } => {
+                    let TypeKind::Rc { elem } =
+                        *table.get(table.unwrap_named(*rc_ty)).expect("verified rc")
+                    else {
+                        unreachable!()
+                    };
+                    let val = stack.pop().expect("stack");
+                    let sz = table.size_of(elem).unwrap_or(8).max(1) as usize;
+                    let al = table.align_of(elem).unwrap_or(8).max(1) as usize;
+                    let storage = mem.alloc(sz, al, AllocKind::RcBacking, false, source)?;
+                    store_value_to_mem(table, &mut mem, storage, elem, &val, source)?;
+                    if !*mutable {
+                        mem.mark_readonly(storage);
+                    }
+                    let rc_id = (dyn_arena.rc_cells.len() as u64) + 1;
+                    dyn_arena.rc_cells.push(RcCell {
+                        elem_ty: elem,
+                        strong: 1,
+                        storage,
+                        mutable: *mutable,
+                    });
+                    stack.push(VmValue::Rc {
+                        elem_ty: elem,
+                        rc_id: Some(rc_id),
+                    });
+                }
+                InstructionV2::RcClone { .. } => {
+                    let VmValue::Rc { elem_ty, rc_id } = stack.pop().expect("stack") else {
+                        unreachable!()
+                    };
+                    if let Some(id) = rc_id {
+                        let cell = dyn_arena
+                            .rc_cells
+                            .get_mut((id - 1) as usize)
+                            .expect("rc cell");
+                        if cell.strong == 0 {
+                            return Err(Diagnostic::runtime_fault(
+                                "E-VM-DANGLING-PTR",
+                                "attempted to clone a dropped Rc handle",
+                                "do not clone Rc after its strong count reached 0",
+                                None,
+                            ));
+                        }
+                        cell.strong += 1;
+                    }
+                    stack.push(VmValue::Rc { elem_ty, rc_id });
+                }
+                InstructionV2::RcDropAt { source, .. } => {
+                    let VmValue::Rc { rc_id, .. } = stack.pop().expect("stack") else {
+                        unreachable!()
+                    };
+                    if let Some(id) = rc_id {
+                        let cell =
+                            dyn_arena
+                                .rc_cells
+                                .get_mut((id - 1) as usize)
+                                .ok_or_else(|| {
+                                    Diagnostic::runtime_fault(
+                                        "E-VM-DOUBLE-FREE",
+                                        "invalid Rc handle on drop",
+                                        "drop each Rc handle at most once",
+                                        Some(source),
+                                    )
+                                })?;
+                        if cell.strong == 0 {
+                            return Err(Diagnostic::runtime_fault(
+                                "E-VM-DOUBLE-FREE",
+                                "double drop of Rc handle whose strong count is already 0",
+                                "drop each Rc handle at most once",
+                                Some(source),
+                            ));
+                        }
+                        cell.strong -= 1;
+                        if cell.strong == 0 {
+                            mem.release_alloc(cell.storage.alloc_id);
+                        }
+                    }
+                }
+                InstructionV2::RcDerefAt { source, .. } => {
+                    let VmValue::Rc { rc_id, .. } = stack.pop().expect("stack") else {
+                        unreachable!()
+                    };
+                    let Some(id) = rc_id else {
+                        return Err(Diagnostic::runtime_fault(
+                            "E-VM-NULL-DEREF",
+                            "dereferenced null/empty Rc/shared_ptr handle",
+                            "check shared_ptr for null before dereferencing",
+                            Some(source),
+                        ));
+                    };
+                    let cell = dyn_arena.rc_cells.get((id - 1) as usize).ok_or_else(|| {
+                        Diagnostic::runtime_fault(
+                            "E-VM-DANGLING-PTR",
+                            "unknown Rc handle",
+                            "ensure Rc is alive before dereferencing",
+                            Some(source),
+                        )
+                    })?;
+                    if cell.strong == 0 {
+                        return Err(Diagnostic::runtime_fault(
+                            "E-VM-DANGLING-PTR",
+                            "dereferenced dropped Rc handle",
+                            "ensure Rc strong count > 0 before dereferencing",
+                            Some(source),
+                        ));
+                    }
+                    let val = load_value_from_mem(table, &mem, cell.storage, cell.elem_ty, source)?;
+                    stack.push(val);
+                }
+                InstructionV2::RcAsPtrAt { source, .. } => {
+                    let VmValue::Rc { rc_id, .. } = stack.pop().expect("stack") else {
+                        unreachable!()
+                    };
+                    let Some(id) = rc_id else {
+                        stack.push(VmValue::Pointer {
+                            handle: PtrHandle::null(),
+                        });
+                        continue;
+                    };
+                    let cell = dyn_arena.rc_cells.get((id - 1) as usize).ok_or_else(|| {
+                        Diagnostic::runtime_fault(
+                            "E-VM-DANGLING-PTR",
+                            "unknown Rc handle",
+                            "ensure Rc is alive",
+                            Some(source),
+                        )
+                    })?;
+                    if cell.strong == 0 {
+                        return Err(Diagnostic::runtime_fault(
+                            "E-VM-DANGLING-PTR",
+                            "cannot take pointer from dropped Rc handle",
+                            "ensure Rc strong count > 0",
+                            Some(source),
+                        ));
+                    }
+                    stack.push(VmValue::Pointer {
+                        handle: cell.storage,
+                    });
+                }
+                InstructionV2::RcStrongCount { .. } => {
+                    let VmValue::Rc { rc_id, .. } = stack.pop().expect("stack") else {
+                        unreachable!()
+                    };
+                    let count = rc_id
+                        .and_then(|id| dyn_arena.rc_cells.get((id - 1) as usize))
+                        .map_or(0, |c| c.strong as u64);
+                    stack.push(VmValue::Int {
+                        width: IntWidth::I64,
+                        signed: false,
+                        bits: count,
+                    });
+                }
+                InstructionV2::RefCellNewAt { cell_ty, source } => {
+                    let TypeKind::RefCell { elem } =
+                        *table.get(table.unwrap_named(*cell_ty)).expect("refcell")
+                    else {
+                        unreachable!()
+                    };
+                    let val = stack.pop().expect("stack");
+                    let sz = table.size_of(elem).unwrap_or(8).max(1) as usize;
+                    let al = table.align_of(elem).unwrap_or(8).max(1) as usize;
+                    let storage = mem.alloc(sz, al, AllocKind::RefCellBacking, false, source)?;
+                    store_value_to_mem(table, &mut mem, storage, elem, &val, source)?;
+                    let cell_id = (dyn_arena.ref_cells.len() as u64) + 1;
+                    dyn_arena.ref_cells.push(RefCellState {
+                        elem_ty: elem,
+                        storage,
+                        borrow_state: 0,
+                    });
+                    stack.push(VmValue::RefCell {
+                        elem_ty: elem,
+                        cell_id: Some(cell_id),
+                    });
+                }
+                InstructionV2::RefCellBorrowAt {
+                    mutable, source, ..
+                } => {
+                    let VmValue::RefCell { cell_id, .. } = stack.pop().expect("stack") else {
+                        unreachable!()
+                    };
+                    let Some(id) = cell_id else {
+                        return Err(Diagnostic::runtime_fault(
+                            "E-VM-REFCELL-BORROW",
+                            "attempted to borrow an uninitialized RefCell handle",
+                            "construct RefCell via RefCell::new before borrowing",
+                            Some(source),
+                        ));
+                    };
+                    let cell = dyn_arena
+                        .ref_cells
+                        .get_mut((id - 1) as usize)
+                        .expect("refcell state");
+                    if *mutable {
+                        if cell.borrow_state != 0 {
+                            return Err(Diagnostic::runtime_fault(
+                                "E-VM-REFCELL-BORROW",
+                                "RefCell already borrowed when requesting mutable borrow",
+                                "drop existing Ref/RefMut guards before calling borrow_mut()",
+                                Some(source),
+                            ));
+                        }
+                        cell.borrow_state = -1;
+                    } else {
+                        if cell.borrow_state < 0 {
+                            return Err(Diagnostic::runtime_fault(
+                                "E-VM-REFCELL-BORROW",
+                                "RefCell already mutably borrowed when requesting shared borrow",
+                                "drop existing RefMut guard before calling borrow()",
+                                Some(source),
+                            ));
+                        }
+                        cell.borrow_state += 1;
+                    }
+                    stack.push(VmValue::Pointer {
+                        handle: cell.storage,
+                    });
+                }
+                InstructionV2::RefCellReleaseAt {
+                    mutable, source, ..
+                } => {
+                    let VmValue::RefCell { cell_id, .. } = stack.pop().expect("stack") else {
+                        unreachable!()
+                    };
+                    let Some(id) = cell_id else {
+                        return Err(Diagnostic::runtime_fault(
+                            "E-VM-REFCELL-BORROW",
+                            "cannot release uninitialized RefCell handle",
+                            "release only valid Ref/RefMut borrows",
+                            Some(source),
+                        ));
+                    };
+                    let cell = dyn_arena
+                        .ref_cells
+                        .get_mut((id - 1) as usize)
+                        .expect("refcell state");
+                    if *mutable {
+                        if cell.borrow_state != -1 {
+                            return Err(Diagnostic::runtime_fault(
+                                "E-VM-REFCELL-BORROW",
+                                "mismatched mutable RefCell borrow release",
+                                "match every borrow_mut() with a single mutable release",
+                                Some(source),
+                            ));
+                        }
+                        cell.borrow_state = 0;
+                    } else {
+                        if cell.borrow_state <= 0 {
+                            return Err(Diagnostic::runtime_fault(
+                                "E-VM-REFCELL-BORROW",
+                                "mismatched shared RefCell borrow release",
+                                "match every borrow() with a single shared release",
+                                Some(source),
+                            ));
+                        }
+                        cell.borrow_state -= 1;
+                    }
+                }
                 InstructionV2::Drop => {
                     stack.pop().expect("stack");
                 }
@@ -3369,8 +4199,47 @@ fn run_function_v2(
                 frame.jump(if value { if_true } else { if_false });
             }
             TerminatorV2::Return { count } => {
+                // Drain remaining scope RAII cleanups in strict LIFO order before popping frame!
+                if !frame.cleanups.is_empty() {
+                    if frame.pending_return.is_none() {
+                        let split = stack.len().saturating_sub(count);
+                        frame.pending_return = Some(stack.split_off(split));
+                    }
+                    let (_, thunk) = frame.cleanups.pop().expect("cleanup");
+                    let dummy = SourceSpan {
+                        file: String::new(),
+                        start: 0,
+                        end: 0,
+                    };
+                    push_cleanup_frame(
+                        verified,
+                        &mut frames,
+                        &stack,
+                        thunk,
+                        limits.max_frames,
+                        false,
+                        &dummy,
+                    )?;
+                    continue;
+                }
+                let stashed = frame.pending_return.take();
                 mem.release_frame(frame_depth);
                 frames.pop();
+                if let Some(vals) = stashed {
+                    stack.extend(vals);
+                }
+                if frames.last().is_some_and(|f| f.exc_unwinding) {
+                    if let Some(err) = step_exc_unwind_frames(
+                        verified,
+                        &mut frames,
+                        &mut stack,
+                        &mut mem,
+                        &mut active_exception,
+                        limits.max_frames,
+                    ) {
+                        return Err(err);
+                    }
+                }
                 if frames.last().is_some_and(|f| f.unwinding) {
                     if let Some(err) = step_unwind_frames(
                         verified,
@@ -3401,9 +4270,123 @@ fn run_function_v2(
                     frames = std::mem::take(&mut goroutines[cur_gid].frames);
                     stack = std::mem::take(&mut goroutines[cur_gid].stack);
                     active_panic = goroutines[cur_gid].active_panic.take();
+                    active_exception = goroutines[cur_gid].active_exception.take();
                     quantum_left = limits.quantum_steps;
                 }
             }
+        }
+    }
+}
+
+fn push_cleanup_frame(
+    verified: &VerifiedIrV2,
+    frames: &mut Vec<FrameV2>,
+    stack: &[VmValue],
+    thunk: VmValue,
+    max_frames: usize,
+    is_unwind: bool,
+    source: &SourceSpan,
+) -> DiagnosticResult<()> {
+    let (function, env) = match thunk {
+        VmValue::FuncPtr { function } => (function, None),
+        VmValue::Closure { function, env } => (function, env),
+        _ => unreachable!("CleanupPush verified Func TypeId"),
+    };
+    let Some(callee) = function else {
+        return Err(Diagnostic::runtime_fault(
+            "E-VM-NULL-CALL",
+            "attempted scope cleanup through null function value",
+            "register a valid cleanup function or closure",
+            Some(source),
+        ));
+    };
+    if frames.len() >= max_frames {
+        return Err(Diagnostic::project_config(
+            "E-VM-FRAME-BUDGET",
+            "execution call depth budget is exhausted",
+            "increase max_frames or inspect recursive destructors",
+        ));
+    }
+    let mut called = FrameV2::new(verified, callee);
+    if let Some(handle) = env {
+        called.locals[0] = Some(VmValue::Pointer { handle });
+    }
+    called.is_cleanup_frame = true;
+    called.is_unwind_cleanup_frame = is_unwind;
+    called.stack_base = stack.len();
+    frames.push(called);
+    Ok(())
+}
+
+fn step_exc_unwind_frames(
+    verified: &VerifiedIrV2,
+    frames: &mut Vec<FrameV2>,
+    stack: &mut Vec<VmValue>,
+    mem: &mut MemoryStore,
+    active_exception: &mut Option<(TypeId, VmValue, SourceSpan)>,
+    max_frames: usize,
+) -> Option<Box<Diagnostic>> {
+    loop {
+        let depth = frames.len();
+        let Some(top) = frames.last_mut() else {
+            if let Some((_, val, span)) = active_exception.take() {
+                return Some(Diagnostic::runtime_fault(
+                    "E-VM-UNCAUGHT-EXCEPTION",
+                    format!("uncaught exception: {}", val.display_cli()),
+                    "handle the exception with a matching try/catch or try/except block",
+                    Some(&span),
+                ));
+            }
+            return None;
+        };
+        let target_scope = top.try_handlers.last().map(|h| h.scope_depth);
+        let should_run_cleanup = match (top.cleanups.last(), target_scope) {
+            (Some((sd, _)), Some(ts)) => *sd > ts,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if should_run_cleanup {
+            let (_, thunk) = top.cleanups.pop().expect("cleanup");
+            let source = active_exception
+                .as_ref()
+                .map(|(_, _, s)| s.clone())
+                .unwrap_or_else(|| SourceSpan {
+                    file: String::new(),
+                    start: 0,
+                    end: 0,
+                });
+            if let Err(err) =
+                push_cleanup_frame(verified, frames, stack, thunk, max_frames, true, &source)
+            {
+                return Some(err);
+            }
+            return None;
+        }
+        if let Some(handler) = top.try_handlers.pop() {
+            while top.scope_depth > handler.scope_depth {
+                mem.release_scope(depth, top.scope_depth);
+                top.scope_depth -= 1;
+            }
+            let matches_ty = active_exception
+                .as_ref()
+                .is_some_and(|(et, _, _)| *et == handler.exc_ty);
+            if !matches_ty {
+                continue;
+            }
+            top.exc_unwinding = false;
+            top.caught_exception = active_exception.take();
+            stack.truncate(handler.stack_height);
+            top.jump(handler.catch_block);
+            return None;
+        }
+        // No handler in this frame: release its stack allocations and unwind into caller.
+        mem.release_frame(depth);
+        let popped = frames.pop().expect("top frame");
+        stack.truncate(popped.stack_base);
+        if let Some(caller) = frames.last_mut() {
+            caller.exc_unwinding = true;
+            caller.pending_return = None;
+            stack.truncate(caller.stack_base);
         }
     }
 }

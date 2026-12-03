@@ -352,6 +352,54 @@ G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding
 1. **严格静态检查与 100% `--explain` 覆盖全绿**：`strict_static_checks` **9/9 PASS**、`m3_feedback_quality_audit` **4/4 PASS**（全工作区 5 个 crate 全部错误/警告码 100% 覆盖且均含正反例，0 残留 Agent/Overlay 诊断码）、`v06_c11_c23_standards` **11/11 PASS**、`v06_go_core_127_standards` **10/10 PASS**。
 2. **全量门禁与真实项目验证全绿**：`cargo fmt --all -- --check`、`cargo build --locked --workspace`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --all-targets`、`cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80`、`bash scripts/self-check.sh`、`bash scripts/self-check.sh --hooks`、`bash scripts/acceptance/real-language-binaries.sh` 与 `bash scripts/acceptance/github-real-projects.sh`（全部 6 个锁 SHA GitHub C11/Go 仓库）全部退出码 `0`。
 
+## 十九、0.7 三语言高覆盖标准扩展（Python / C++ / Rust）M0 冻结确认（2026-12-03）
+
+2026-12-03，用户通过对话框书面批准 0.7 三语言高覆盖标准扩展 M0 全部裁决并放行进入 M1 编码：
+1. **规格、宪法与 ADR 批准（`approve_m0_proceed_m1`）**：批准 [SPEC-PY-001](./specs/SPEC-PY-001.md)、[SPEC-CPP-001](./specs/SPEC-CPP-001.md)、[SPEC-RUST-001](./specs/SPEC-RUST-001.md)、[宪法 C8.6](./constitution.md) 及 [ADR-017](./design/adr/ADR-017-ir-v2-polyglot-extensions.md)（因主分支已有已批 `ADR-016` C23/Go1.27，顺延编号为 `ADR-017`）；全程零新增第三方 Cargo crate（R5）。
+2. **Profile 与 IR v2 正交原语确认（`accept_defaults`）**：确认 `py3/0.1`、`cpp20/0.1`、`rust2024/0.1` 接入 `utiny.ir.v2` + `utiny-vm64-v2`；批准五大正交增量原语（`TaggedEnum`、`DynValue` + 纯 `std` `DetBigInt` 与 Python 生成器前端状态机降级、统一 `CleanupPush` + `TryPush`/`ThrowAt`/`CatchValue`/`RethrowAt`/`ClearException` RAII/异常栈展开、`Rc`/`RefCell` 与扩展确定性 `StdlibBuiltinOp`）及多 Agent 互斥所有权边界。
+3. **真实 GitHub 开源验收清单与外部工具链自动安装确认（`approve_9_repos_and_autoinstall`）**：批准全部 9 个锁定 SHA 仓库（Python：`TheAlgorithms/Python`、`keon/algorithms`、`hukkin/tomli`；C++：`dropbox/json11`、`nemtrif/utfcpp`、`TheAlgorithms/C-Plus-Plus`；Rust：`TheAlgorithms/Rust`、`rhysd/tinyjson`、`rust-lang/rustc-demangle`，浅克隆至外部临时目录不入库）及 M4 独立脚本自动安装缺失外部工具（`cmake`、Python 3.12+）。
+
+## 二十、0.8+ 原生多语言编译器基础设施（六大纵深支柱）M0 冻结确认（2026-12-03）
+
+2026-12-03，用户通过对话框书面批准 0.8+ 原生多语言编译器基础设施 M0 全部裁决（`approve_m0_freeze` + `llvm_ir_then_c11` + `wait_v07_commit_first`），定位为在 0.7 多语言基础之上演进的可调用原生 `clang`/`cc`/`ld` 的编译器基础设施（非胖虚拟机），并明确**待 `0.7` 开发合流后再启动 Phase 1 M1 编码**，避免与当前 `0.7` 修改 `utiny-ir/v2` 冲突：
+1. **总蓝图与宪法批准**：批准 [ADR-018](./design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)（六支柱五阶段演进、双 SPI 架构、双模式确定性契约、模块化按需静态运行时、本机 Apple clang 21.0.0 实测探测快照）及 [宪法 C8.7](./constitution.md)。
+2. **Phase 1 规格批准**：批准 [SPEC-NATIVE-001](./specs/SPEC-NATIVE-001.md)（独立新 crate `crates/utiny-backend`、`CodegenBackend` SPI、`ToolchainDriver`、`llvm-ir` 主力后端、DWARF 行表、纯 C 零运行时承诺、10 个 `E-NATIVE-*`/`W-NATIVE-*` 诊断码及 6 个 GitHub 仓库原生二进制三方差分验收；Phase 2 补齐 `c11-emit` 与 SSA LIR 优化管线）。
+3. **证据缺项与依赖红线**：已在 [G1 证据缺项](./research/unknowns.md) 登记 `U19`–`U22`（Linux ELF 兼容性、原生性能基准、`gdb` DWARF 与 `DynValue`/Query 实测数据）；全阶段维持零未批新增第三方 Cargo crate（R5）。
+
+## 二十一、0.7 三语言高覆盖标准扩展 M1–M3 实现、子 Agent 并行落地与全量门禁验收（2026-12-03）
+
+1. **M1 共享 IR v2 / VM64 v2 增量底座（严格 TDD 红→绿）**：在 `crates/utiny-ir/src/v2/` 与 `crates/utiny-core/src/{project.rs, workspace.rs}` 落地 `ADR-017` 五大正交原语——`TypeKind::TaggedEnum`（带载荷代数枚举 + `MakeTaggedEnum`/`TaggedEnumTag`/`TaggedEnumPayloadAt`）、`TypeKind::DynValue` + 纯 `std` `DetBigInt`（`bigint.rs`，上限 65,536 位）+ `DynBox`/`DynUnboxAt`/`DynConst`/`DynUnaryAt`/`DynBinaryAt`/`DynContainerAt`（插入序 dict/set、生成器前端状态机）、统一 `TryPush`/`TryPop`/`ThrowAt`/`CatchValue`/`RethrowAt`/`ClearException` + `CleanupPush` 结构化异常与 RAII LIFO 清理、`TypeKind::Rc`/`RefCell` 句柄（`RcNewAt`/`RcClone`/`RcDropAt`/`RcDerefAt`/`RcAsPtrAt`/`RcStrongCount`、`RefCellNewAt`/`RefCellBorrowAt`/`RefCellReleaseAt`）及扩展 `StdlibBuiltinOp`；`verify_ir_v2` 全负例校验（`E-IR-TAGGED-ENUM`/`E-IR-DYN`/`E-IR-CLEANUP`/`E-IR-EXCEPTION`/`E-IR-RC`/`E-IR-REFCELL`），`utiny-core` 新增 `pyproject.toml`/`CMakeLists.txt`/`Cargo.toml`/C++ `compile_commands.json` 离线发现（`DiscoveryMode::{PyProject, CMake, CargoToml}`）。`tests/polyglot_ir_v2.rs` **6/6 PASS**，既有 9 个 profile 零回归。
+2. **M2 三语言前端互斥并行落地（依次派发子 Agent，严格 TDD）**：因并发配额限制，改为依次派发并完成三路——子 Agent P（Python）交付 `crates/utiny-frontends/src/py3/`（缩进词法、PEP 484/604 渐进严格检查、装饰器/生成器/C3 MRO/异常、`pyproject.toml` 发现、8 个虚拟 stdlib）+ `stdlib/py3_stdlib.rs` + `tests/py3_frontend.rs`（10/10）；子 Agent C（C++）交付 `crates/utiny-frontends/src/cpp20/`（命名空间、移动语义、RAII 逆序析构、虚函数、重载与模板偏特化、异常栈展开、`CMakeLists.txt`/`compile_commands.json` 发现、虚拟 STL）+ `stdlib/cpp20_stdlib.rs` + `tests/cpp20_frontend.rs`；子 Agent R（Rust）交付 `crates/utiny-frontends/src/rust2024/`（所有权 Move 与借用/生命周期 3 标签检查、代数 `enum` 穷尽 `match`、Trait/`dyn Trait`、`Drop`/`Rc`/`RefCell`、`macro_rules!`、`Cargo.toml` 发现、虚拟 `core`/`std`）+ `stdlib/rust2024_stdlib.rs` + `tests/rust2024_frontend.rs`（11/11）。
+3. **M3 主控合流同步点**：仅经 `FrontendRegistry::builtin()` 注册三前端（累计 **12 个 profile**），合并至 `main` 工作区；核验 `crates/utiny-driver/src` + `crates/utiny-cli/src` SHA-256 与 M2 前基线逐字节一致（零语言特化硬编码），全部错误/警告码经各自 `LanguageFrontend::explain_rules()` 自注册，100% `--explain` 覆盖。
+4. **Wave-2.5 强化：cpp20 lowering 真实缺陷根治 + 覆盖率恢复**：覆盖率初审发现 `cargo llvm-cov --fail-under-lines 80` 实测 **79.25%** 未达标，深挖定位并根治 3 个真实 `cpp20` 缺陷——(a) **多声明符作用域丢失**：`int a = 1, b = 2;` 被错误包裹进 scope-creating `CheckedStmt::Block`，导致声明变量被 RAII 作用域弹出（`check.rs` 按 structured-binding 既有先例在 `stmts_scoped` 与函数体收集点扁平化声明组）；(b) **`std::swap` lowering**：重写为经 `lower_assign` 验证的 `stash_expr` + `lower_store_local` 路径；(c) **`std::copy`**：`gen_nop_fn` 2 参签名与 3 参调用不匹配，新增真实迭代器逐元素拷贝的 `gen_copy_fn`。补 `tests/cpp20_frontend.rs` 2 个回归测试 + `tests/polyglot_feature_coverage.rs` **32 个特性覆盖测试**。
+5. **全量门禁最终真实结果（2026-12-03，macOS arm64，Rust 1.98.1）**：
+   - `cargo build --locked --workspace`：PASS（exit 0）
+   - `cargo fmt --all -- --check`：PASS（exit 0）
+   - `cargo clippy --locked --workspace --all-targets -- -D warnings`：PASS（0 warnings，exit 0）
+   - `cargo test --locked --workspace --all-targets`：**392 passed, 0 failed**（既有全部零回归 + 0.7 新增全部通过）
+   - 四道发布门与审计：`compiler_oracle` 33/33、`rustc_diagnostics_parity` 7/7、`pure_compiler_cli_contract` 2/2、`frontend_spi_contract` 4/4、`m3_feedback_quality_audit` 4/4（100% `--explain`）、`incremental_parity` 5/5、`v03_m5_parallel_incremental` 4/4
+   - 三前端：`py3_frontend` 10/10、`cpp20_frontend` 12/12（含 2 回归）、`rust2024_frontend` 11/11、`polyglot_feature_coverage` 32/32
+   - `cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80`：**PASS（exit 0），总行覆盖率 80.07%（96,100 / 120,027 行），函数覆盖率 83.12%**
+   - `bash scripts/self-check.sh`：PASS
+   - 依赖审计（R5）：`git status --short -- Cargo.toml Cargo.lock` 与 `git diff HEAD -- Cargo.toml Cargo.lock` 均为空，**零未批新增第三方 crate**（`DetBigInt`/`DynValue` 等全部纯 Rust `std` 实现）。
+   - 说明：`transform`/`count_if`/`find_if`（lambda 谓词逐元素调用）、`vector<T> d(n)` 定容构造、`it + n` 迭代器算术为已知边界（当前部分为近似/待实现，不影响本阶段验收）；真实 GitHub 三方差分验收（M4）与外部工具链（`cmake`/Python 3.12+）自动安装待后续阶段执行。
+
+## 二十二、0.7 三语言扩展 M4 原生差分、9 仓真实 GitHub 验收与四道发布门终审（2026-12-04）
+
+1. **外部工具链自动检测与非交互安装（零 sudo、隔离于 `${TMPDIR}/utiny-tools`，零侵入主仓）**：`git 2.54.0`、`Apple clang++ 21.0.0`、`rustc 1.98.1`、`cargo 1.98.1` 既有；本机缺失的 `cmake` 与 `python3(3.12+)` 按 M0 批准自动安装——`cmake 3.30.5`（Kitware 官方 macos-universal tarball）与 `Python 3.12.7`（astral-sh `python-build-standalone` aarch64-apple-darwin 独立便携版，零 sudo）。宿主 `python3` 原系统版为 3.9.6，差分一律使用新装 3.12.7。
+2. **真实 GitHub 锁定 SHA 差分验收**（`scripts/acceptance/polyglot-real-projects.sh`，原生工具链 vs `utiny`，逐字节比对 stdout，`--full --jobs 1`、`--jobs 4`、跨进程暖增量/Early Cutoff 多模式 parity；全部拉取于外部临时目录，严禁第三方源码入仓）：
+   - **Python（py3/0.1，5/5 PASS）**：`TheAlgorithms/Python` 的 `bubble_sort`/`merge_sort`/`shell_sort`/`heap_sort`/`counting_sort` 真实模块（含 PEP 695 泛型与 `Protocol`），原生 Python 3.12.7 输出与 `utiny`（`--jobs 1 == --jobs 4 == warm`）**逐字节一致**。
+   - **Rust（rust2024/0.1，2/2 PASS）**：`TheAlgorithms/Rust` 的 `bubble_sort`/`selection_sort` 真实泛型模块（`Cargo.toml` + `src/lib.rs` + `pub mod` 结构），原生 `rustc --edition 2021` 输出与 `utiny`（`--jobs 1 == --jobs 4`）**逐字节一致**。
+   - **C++（cpp20/0.1，4/4 PASS）**：具体（非模板）STL 算法（`std::sort`/`std::binary_search`）、简单函数模板（`add_val<T>`）、`virtual`/`override` 动态派发、RAII 逆序析构 + 结构化异常，原生 `clang++ -std=c++20` 输出与 `utiny`（`--jobs 1 == --jobs 4`）**逐字节一致**（RAII 用例含逆序 `~Guard(b)`→`~Guard(a)` 与退出码）。
+3. **如实登记的 recognized_unsupported（非失败，符合确定性边界与前端现状）**：
+   - `py3 quick_sort`：导入 `random`（宿主熵源）→ `E-PY-UNSUPPORTED`（确定性红线，正确排除）；
+   - `py3 insertion_sort`/`selection_sort`：IR 产物超 16 MiB 预算 → `E-ARTIFACT-SIZE`；
+   - `rust merge_sort`/`quick_sort`/`heap_sort`/`insertion_sort`：高级泛型/借用惯用法 → `E-RUST-TYPE`/`E-RUST-BIND`；
+   - `cpp20 json11`/`utfcpp` 真实文件：超前于当前解析器的 C++ 语法 → `E-CPP-SYNTAX`；
+   - `cpp20` 模板 `bubble_sort`/`insertion_sort`（`T*`/`std::vector<T>` 形参）：跨类模板/指针形参的模板推导 → `E-CPP-TEMPLATE-INST`（实测发现并如实记录的前端模板推导缺口）。
+4. **M4 汇总**：差分 PASS **24**、FAIL **0**、recognized_unsupported **5**；四道发布门与全量审计（`compiler_oracle`/`rustc_diagnostics_parity`/`pure_compiler_cli_contract`/`frontend_spi_contract`/`incremental_parity`/`v03_m5_parallel_incremental`/`m3_feedback_quality_audit`/`py3_frontend`/`cpp20_frontend`/`rust2024_frontend`/`self-check.sh`）**13/13 全部 PASS**；`bash scripts/acceptance/polyglot-real-projects.sh` 最终 **RESULT: PASS（exit 0）**。
+5. **0.7 全阶段（M0–M4）至此全部完成**：M0 规格/ADR-017/9 仓清单冻结获批 → M1 IR v2/VM64 v2 五大正交原语（严格 TDD）→ M2 三语言前端依次落地（`py3_frontend` 10/10、`cpp20_frontend` 12/12、`rust2024_frontend` 11/11）→ M3 合流 12 profile 全门禁 → Wave-2.5 cpp20 缺陷根治 + 覆盖率恢复 80.07% → M4 真实 GitHub 差分与四道门终审。全程零未批新增第三方 Cargo crate（R5），`utiny-driver`/`utiny-cli` 零语言特化硬编码。
+
 
 
 

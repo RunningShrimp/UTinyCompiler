@@ -262,6 +262,38 @@ fn format_canonical_type_inner(
             out.push(')');
             visited.remove(&ty);
         }
+        TypeKind::TaggedEnum {
+            nominal_id,
+            variants,
+        } => {
+            if !visited.insert(ty) {
+                out.push_str(&format!("tagged_enum({})", nominal_id.name));
+                return;
+            }
+            out.push_str(&format!("tagged_enum({}{{", nominal_id.name));
+            for v in variants {
+                out.push_str(&format!("{}#{}", v.name, v.tag));
+                out.push('(');
+                for p in &v.payload {
+                    format_canonical_type_inner(table, *p, out, depth + 1, visited);
+                    out.push(',');
+                }
+                out.push_str(");");
+            }
+            out.push_str("})");
+            visited.remove(&ty);
+        }
+        TypeKind::DynValue => out.push_str("dyn"),
+        TypeKind::Rc { elem } => {
+            out.push_str("rc(");
+            format_canonical_type_inner(table, *elem, out, depth + 1, visited);
+            out.push(')');
+        }
+        TypeKind::RefCell { elem } => {
+            out.push_str("refcell(");
+            format_canonical_type_inner(table, *elem, out, depth + 1, visited);
+            out.push(')');
+        }
     }
 }
 

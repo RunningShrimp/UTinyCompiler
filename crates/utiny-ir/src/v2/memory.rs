@@ -38,6 +38,8 @@ pub enum AllocKind {
     SliceBacking,
     StringConst,
     ClosureEnv,
+    RcBacking,
+    RefCellBacking,
 }
 
 #[derive(Debug, Clone)]
@@ -191,6 +193,20 @@ impl MemoryStore {
     pub fn mark_readonly(&mut self, ptr: PtrHandle) {
         if let Some(alloc) = self.get_alloc_mut(ptr.alloc_id) {
             alloc.readonly = true;
+        }
+    }
+
+    pub fn release_alloc(&mut self, alloc_id: u64) {
+        if let Some(alloc) = self.get_alloc_mut(alloc_id) {
+            if alloc.alive {
+                let freed = alloc.size;
+                alloc.alive = false;
+                alloc.bytes.clear();
+                alloc.provenance.clear();
+                alloc.func_provenance.clear();
+                alloc.value_provenance.clear();
+                self.live_bytes = self.live_bytes.saturating_sub(freed);
+            }
         }
     }
 
@@ -742,6 +758,19 @@ pub fn store_value_to_mem(
         (TypeKind::Chan { .. }, VmValue::Chan { .. }) => {
             mem.write_opaque_value(ptr, 8, value.clone(), source)
         }
+        (TypeKind::TaggedEnum { .. }, VmValue::TaggedEnum { .. }) => {
+            let sz = table.size_of(resolved).unwrap_or(8) as usize;
+            mem.write_opaque_value(ptr, sz, value.clone(), source)
+        }
+        (TypeKind::DynValue, VmValue::Dyn(_)) => {
+            mem.write_opaque_value(ptr, 8, value.clone(), source)
+        }
+        (TypeKind::Rc { .. }, VmValue::Rc { .. }) => {
+            mem.write_opaque_value(ptr, 8, value.clone(), source)
+        }
+        (TypeKind::RefCell { .. }, VmValue::RefCell { .. }) => {
+            mem.write_opaque_value(ptr, 8, value.clone(), source)
+        }
         (
             TypeKind::Union { size, align, .. },
             VmValue::Union {
@@ -957,6 +986,15 @@ pub fn load_value_from_mem(
             mem.read_opaque_value(ptr, 16, zero_value(table, resolved), source)
         }
         TypeKind::Chan { .. } => mem.read_opaque_value(ptr, 8, zero_value(table, resolved), source),
+        TypeKind::TaggedEnum { .. } => {
+            let sz = table.size_of(resolved).unwrap_or(8) as usize;
+            mem.read_opaque_value(ptr, sz, zero_value(table, resolved), source)
+        }
+        TypeKind::DynValue => mem.read_opaque_value(ptr, 8, zero_value(table, resolved), source),
+        TypeKind::Rc { .. } => mem.read_opaque_value(ptr, 8, zero_value(table, resolved), source),
+        TypeKind::RefCell { .. } => {
+            mem.read_opaque_value(ptr, 8, zero_value(table, resolved), source)
+        }
         TypeKind::Union { size, align, .. } => {
             let sz = *size as usize;
             let al = (*align as usize).max(1);

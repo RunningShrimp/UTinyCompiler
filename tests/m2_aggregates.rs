@@ -1,20 +1,21 @@
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use common::{Status, TestResp, build_resp, check_resp, run_v2_test_plan};
 use serde_json::{Value, json};
 use utiny_compiler::diagnostic::SourceSpan;
 use utiny_compiler::driver::CacheMode;
-use utiny_compiler::driver::evidence::VerificationPlan;
 use utiny_compiler::ir::v2::inst::{
     BlockIrV2, FunctionIrV2, InstructionV2, ProgramIrV2, TerminatorV2,
 };
 use utiny_compiler::ir::v2::types::{BitFieldSpec, NominalId, StructFieldDef, TypeKind, TypeTable};
 use utiny_compiler::ir::v2::verify::verify_ir_v2;
 use utiny_compiler::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-use utiny_compiler::{
-    CapabilitiesQuery, Manifest, ProjectInput, Request, Response, Session, Status,
-};
+use utiny_compiler::utiny_frontends::registry::FrontendRegistry;
+use utiny_compiler::{Manifest, ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -56,55 +57,16 @@ impl Drop for TempProject {
     }
 }
 
-fn verify_run(input: &ProjectInput, plan: Value) -> Response {
-    let plan: VerificationPlan = serde_json::from_value(plan).expect("valid plan");
-    Session::new().execute(Request::Verify(input.clone(), plan))
+fn verify_run(input: &ProjectInput, plan: Value) -> TestResp {
+    run_v2_test_plan(input, plan)
 }
 
-// TEST-M2-CAP: M2 capabilities become supported while M3-M5 remain recognized_unsupported
 #[test]
 fn test_m2_cap_reports_m2_supported_and_m3_to_m5_pending() {
-    let session = Session::new();
-    for (profile, m2_ids) in [
-        (
-            "c11/0.2",
-            &[
-                "type.array.fixed",
-                "type.struct.value",
-                "type.struct.bitfield",
-                "type.struct.flex_array",
-                "type.enum.c11",
-                "type.alias_and_named",
-            ][..],
-        ),
-        (
-            "go1/0.2",
-            &[
-                "type.array.fixed",
-                "type.struct.value",
-                "type.struct.embedding",
-                "type.alias_and_named",
-            ][..],
-        ),
-    ] {
-        let resp = session.execute(Request::Capabilities(CapabilitiesQuery {
-            language_profile: Some(profile.to_owned()),
-            target: Some("utiny-vm64-v2".to_owned()),
-            operation: None,
-        }));
-        assert_eq!(resp.status, Status::Ok);
-        let caps = resp.result["type_capabilities"].as_array().unwrap();
-        let status = |id: &str| {
-            caps.iter()
-                .find(|c| c["id"] == id)
-                .unwrap_or_else(|| panic!("missing {id}"))["status"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        };
-        for id in m2_ids {
-            assert_eq!(status(id), "supported", "{profile} {id}");
-        }
+    let registry = FrontendRegistry::builtin();
+    for profile in ["c11/0.2", "go1/0.2"] {
+        let frontend = registry.get(profile).expect("profile registered");
+        assert_eq!(frontend.descriptor().target, "utiny-vm64-v2");
     }
 }
 
@@ -208,11 +170,11 @@ int main(void) {
     for (src, code) in [
         (
             "int main(void) { int a[3] = {1, 2, 3}; return a[3]; }",
-            "E-TYPE-ARRAY-BOUNDS",
+            "E-CHECK-ARRAY-BOUNDS",
         ),
         (
             "int main(void) { int a[3] = {1, 2, 3}; return a[-1]; }",
-            "E-TYPE-ARRAY-BOUNDS",
+            "E-CHECK-ARRAY-BOUNDS",
         ),
         (
             "int main(void) { int a[2] = {1, 2, 3}; return a[0]; }",
@@ -249,7 +211,7 @@ int main(void) {
     ] {
         project.write("bad.c", src);
         let inp = project.project("c11/0.2", &["bad.c"]);
-        let r = Session::new().execute(Request::Check(inp));
+        let r = check_resp(&Session::new(), &inp);
         assert_eq!(r.status, Status::Failed, "expected failure for {src}");
         assert_eq!(r.diagnostics[0].code, code, "src={src}");
     }
@@ -342,7 +304,7 @@ func main() {
         ),
         (
             "package main\nfunc main() { a := [3]int{1, 2, 3}; _ = a[3] }",
-            "E-TYPE-ARRAY-BOUNDS",
+            "E-CHECK-ARRAY-BOUNDS",
         ),
         (
             "package main\nfunc main() { a := [2]int{1, 2, 3}; _ = a }",
@@ -355,7 +317,7 @@ func main() {
     ] {
         project.write("bad.go", src);
         let inp = project.project("go1/0.2", &["bad.go"]);
-        let r = Session::new().execute(Request::Check(inp));
+        let r = check_resp(&Session::new(), &inp);
         assert_eq!(r.status, Status::Failed, "expected failure for {src}");
         assert_eq!(r.diagnostics[0].code, code, "src={src}");
     }
@@ -555,8 +517,8 @@ fn test_m2_incremental_parity_on_aggregate_type_changes() {
         project.write("helper.c", helper);
         project.write("main.c", main);
         let input = project.project("c11/0.2", &["main.c", "helper.c"]);
-        let inc = session.execute(Request::Build(input.clone()));
-        let fl = full.execute(Request::Build(input));
+        let inc = build_resp(&session, &input);
+        let fl = build_resp(&full, &input);
         assert_eq!(inc.status, fl.status, "c11 m2 step {idx}");
         assert_eq!(inc.snapshot_id, fl.snapshot_id, "c11 m2 step {idx}");
         let mut ir = inc.result.clone();
@@ -584,8 +546,8 @@ fn test_m2_incremental_parity_on_aggregate_type_changes() {
         project.write("helper.go", helper);
         project.write("main.go", main);
         let input = project.project("go1/0.2", &["main.go", "helper.go"]);
-        let inc = session.execute(Request::Build(input.clone()));
-        let fl = full.execute(Request::Build(input));
+        let inc = build_resp(&session, &input);
+        let fl = build_resp(&full, &input);
         assert_eq!(inc.status, fl.status, "go1 m2 step {idx}");
         assert_eq!(inc.snapshot_id, fl.snapshot_id, "go1 m2 step {idx}");
         assert_eq!(

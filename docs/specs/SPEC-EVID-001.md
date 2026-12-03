@@ -1,5 +1,5 @@
 <!-- SuperProject template v0.1.0 -->
-# SPEC-EVID-001：快照绑定的验证证据
+# [DEPRECATED 2026-12-03] SPEC-EVID-001：快照绑定的验证证据
 
 | 字段 | 值 |
 |---|---|

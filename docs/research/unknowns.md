@@ -14,5 +14,11 @@
 | U7 | UNKNOWN，C11 宏预处理器（`#define`/`#include`）与显式 manifest 模型结合的产品边界与需求强度 | M0–M6（2026-12-02），`SPEC-TYPE-002` | 当前明确排除隐式头文件发现；后续仅在出现真实用户样本时立项评估。 |
 | U8 | UNKNOWN，纯 `std` 句柄内存、标记-清除 GC、`BTreeMap` 映射与单线程调度器在大规模真实项目下的时间/空间开销（200 步全类型增量回归在本地 <0.3s，生产级大规模基准待采集） | M0–M6（2026-12-02），`ADR-008` | 已在 `RunLimitsV2` 预算内通过 M3–M6 功能与 200 步回归验证；大规模生产级性能基准待后续实测归档。 |
 | U9 | UNKNOWN，真实外部用户对 C11/Go 全量类型（尤其位域、VLA、泛型、通道）的实际使用分布与故障修复收益 | M0 架构冻结（2026-12-02），承接 U1/U2 | 仍无外部访谈证据，不用于伪造范围结论；待首批试用采集。 |
+| U10 | UNKNOWN，大项目（≥50 模块 / ≥200 文件 / ≥2000 函数）下 `--jobs 1/2/4/8` 的实测并行加速比与跨进程 Early Cutoff 实际耗时降幅 | 0.3 M0 草案（2026-12-03），`ADR-011` | M5–M6 合成大项目压测与真实 GitHub 项目实测后归档真实数据。 |
+| U11 | UNKNOWN，真实 GitHub 开源仓库（`tinf`/`tiny-AES-c`/`cJSON`/`TheAlgorithms/Go`/`tidwall/match`/`emirpasic/gods`）中特定 GNU C 扩展或 Go 高级语法（如 `goto`/变参/`defer`/内联汇编）对虚拟标准库和前端的边界覆盖缺口 | 0.3 M0 草案（2026-12-03），`ADR-011` | M6 实际拉取并编译运行 6 个锁定 SHA 仓库后逐项记录通过情况与显式 `recognized_unsupported` 边界。 |
+| U12 | UNKNOWN，本机无 `brew` 时自动安装 `go` / `cargo-llvm-cov` / `llvm-tools-preview` 在离线或受限网络环境下的安装耗时与回退行为 | 0.3 M0 草案（2026-12-03），环境探测 | M6 运行 `scripts/acceptance/github-real-projects.sh` 时完整记录安装命令与实测版本。 |
+| U13 | UNKNOWN，真实外部 AI Agent / Loop Engine 接入 `overlay`、`loop_delta` 震荡截断与 `action_plan` 后的平均迭代轮次降幅与 token 成本节约基线 | 0.4 M0 草案（2026-12-03），`SPEC-LOOP-001` | 缺乏外部生产 Agent 遥测证据，待与真实 Harness 对照实验采集后补证。 |
+| U14 | UNKNOWN，外部第三方语言作者基于 `LanguageFrontend` SPI 接入非类 C/Go 语法语言（如函数式/缩进敏感语言）时的接口人体工学与缺失扩展点 | 0.4 M0 草案（2026-12-03），`SPEC-SPI-001` | 本轮以参考第三语言完成内部零侵入验证；外部语言生态适配待后续实测。 |
+| U15 | UNKNOWN，极端非结构化/受损大型 C11/Go1 真实代码库上多错误恢复的误报率与级联抑制召回率分布 | 0.4 M0 草案（2026-12-03），`SPEC-FEEDBACK-001` | 本轮通过 `rustc_diagnostics_parity` 与病态对抗用例验证有界不死循环与确定性；大样本真实误报统计待后续采集。 |
 
 U1–U4 限制用户行为和市场结论。U5 由实现与验收补证。G1 已确认的范围包括现有证据、候选方案和缺项记录。

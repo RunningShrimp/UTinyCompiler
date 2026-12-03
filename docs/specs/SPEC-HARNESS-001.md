@@ -1,5 +1,5 @@
 <!-- SuperProject template v0.1.0 -->
-# SPEC-HARNESS-001：两语言确定性 Harness 闭环
+# [DEPRECATED 2026-12-03] SPEC-HARNESS-001：两语言确定性 Harness 闭环
 
 | 字段 | 值 |
 |---|---|
@@ -41,3 +41,8 @@
 ## 验收与追溯
 
 验证命令：cargo test --locked --workspace --all-targets。发布门为 Compiler oracle 和 Harness contract。
+
+## 0.4 修订草案（待人工批准，2026-12-03）
+
+- 保留 C0/Go0 双语言 OMTM 2/2 与既有双发布门（`compiler_oracle`、`harness`）零回归。
+- 面向外部 Harness Engine 与 Loop Engine 的无落盘内存 `overlay` 预检、跨迭代 `loop_delta` 进展与震荡检测、根因拓扑 `action_plan`、输出预算裁剪及可选 `utiny.events.v1` JSONL 事件流由 [SPEC-LOOP-001](./SPEC-LOOP-001.md) 与 [ADR-013](../design/adr/ADR-013-overlay-loop-delta-action-plan-and-jsonl-events.md) 定义，并以独立 `loop_engine_contract` 与 `frontend_spi_contract` 套件验收。

@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use serde::{Deserialize, Serialize};
 use utiny_core::diagnostic::{Diagnostic, SourceSpan};
 use utiny_ir::MAX_LOCAL_SLOTS;
 
@@ -8,6 +9,10 @@ pub mod c11;
 pub mod facts;
 pub mod go0;
 pub mod go1;
+pub mod minilang;
+pub mod registry;
+pub mod spi;
+pub mod stdlib;
 
 use utiny_core::source::CapturedFile;
 use utiny_ir::FunctionIr;
@@ -29,10 +34,12 @@ pub struct CachedBody {
     pub facts: AnalysisFacts,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedBodyV2 {
     pub ir: Option<FunctionIrV2>,
     pub facts: AnalysisFacts,
+    #[serde(default)]
+    pub warnings: Vec<Diagnostic>,
 }
 
 pub trait BodyCache {
@@ -56,6 +63,7 @@ pub trait BodyCache {
 
 pub trait BodyCacheV2 {
     fn prepare(&mut self, declaration_environment: &[u8]);
+    fn register_synthetic_files(&mut self, _files: &[CapturedFile]) {}
     fn load_body(
         &mut self,
         file: &str,

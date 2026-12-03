@@ -34,12 +34,13 @@ cat > "$work/go-project.json" <<'EOF'
 {"language_profile":"go0/0.1","target":"utiny-vm32-v1","files":["main.go"]}
 EOF
 
-"$root/target/debug/utiny" --cache-dir "$work/cache-c" build \
+utiny="${CARGO_TARGET_DIR:-$root/target}/debug/utiny"
+"$utiny" --cache-dir "$work/cache-c" build \
   --manifest "$work/c-project.json" --out "$work/main-c.utir" >"$work/c-build.out"
-"$root/target/debug/utiny" run --artifact "$work/main-c.utir" >"$work/c-run.out"
-"$root/target/debug/utiny" --cache-dir "$work/cache-go" build \
+"$utiny" run --artifact "$work/main-c.utir" >"$work/c-run.out"
+"$utiny" --cache-dir "$work/cache-go" build \
   --manifest "$work/go-project.json" --out "$work/main-go.utir" >"$work/go-build.out"
-"$root/target/debug/utiny" run --artifact "$work/main-go.utir" >"$work/go-run.out"
+"$utiny" run --artifact "$work/main-go.utir" >"$work/go-run.out"
 
 grep -q '^language_result: 15$' "$work/c-run.out"
 grep -q '^language_result: unit$' "$work/go-run.out"

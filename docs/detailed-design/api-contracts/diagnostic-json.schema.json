@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://utinycompiler.local/schemas/diagnostic-json.v1.schema.json",
+  "title": "UTinyCompiler Pure Compiler Diagnostic JSON (v1, rustc-style)",
+  "description": "Single-diagnostic JSON object emitted by `utiny --error-format=json` (NDJSON, one diagnostic object per line). Contains zero Agent/Harness/Loop orchestration envelope fields.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "code",
+    "level",
+    "stage",
+    "message",
+    "spans",
+    "rendered"
+  ],
+  "properties": {
+    "code": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Stable diagnostic error or warning code (e.g. E-TYPE-ASSIGN, E-CHECK-MISSING-RETURN, W-UNUSED-LOCAL)."
+    },
+    "level": {
+      "type": "string",
+      "enum": ["error", "warning", "note"],
+      "description": "Diagnostic severity level. Under --deny-warnings, warnings are promoted to error."
+    },
+    "stage": {
+      "type": "string",
+      "enum": [
+        "project_input",
+        "preprocess",
+        "import",
+        "parse",
+        "bind",
+        "type_check",
+        "static_check",
+        "link",
+        "ir_verify",
+        "lower",
+        "runtime"
+      ],
+      "description": "Compiler pipeline stage that emitted this diagnostic."
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Concise, deterministic diagnostic headline."
+    },
+    "spans": {
+      "type": "array",
+      "description": "Primary and related source spans with 1-based line/column coordinates, UTF-8 byte offsets, and source line excerpts.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "file",
+          "line_start",
+          "column_start",
+          "line_end",
+          "column_end",
+          "byte_start",
+          "byte_end",
+          "is_primary"
+        ],
+        "properties": {
+          "file": { "type": "string" },
+          "line_start": { "type": "integer", "minimum": 1 },
+          "column_start": { "type": "integer", "minimum": 1 },
+          "line_end": { "type": "integer", "minimum": 1 },
+          "column_end": { "type": "integer", "minimum": 1 },
+          "byte_start": { "type": "integer", "minimum": 0 },
+          "byte_end": { "type": "integer", "minimum": 0 },
+          "is_primary": { "type": "boolean" },
+          "label": { "type": ["string", "null"] },
+          "text": { "type": ["string", "null"] },
+          "expansion": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["macro_name", "def_file", "def_line", "def_column"],
+            "properties": {
+              "macro_name": { "type": "string" },
+              "def_file": { "type": "string" },
+              "def_line": { "type": "integer", "minimum": 1 },
+              "def_column": { "type": "integer", "minimum": 1 }
+            }
+          }
+        }
+      }
+    },
+    "expected": {
+      "type": ["string", "null"],
+      "description": "Canonical expected type, arity, or signature string when applicable."
+    },
+    "actual": {
+      "type": ["string", "null"],
+      "description": "Canonical actual/found type, arity, or signature string when applicable."
+    },
+    "help": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Concise actionable guidance (e.g., typo suggestion or explicit cast syntax)."
+    },
+    "note": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Factual context notes (e.g., cascade suppression count, missing interface methods, or macro expansion notes)."
+    },
+    "suggestion": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["message", "file", "byte_start", "byte_end", "replacement", "applicability"],
+      "properties": {
+        "message": { "type": "string" },
+        "file": { "type": "string" },
+        "byte_start": { "type": "integer", "minimum": 0 },
+        "byte_end": { "type": "integer", "minimum": 0 },
+        "replacement": { "type": "string" },
+        "applicability": {
+          "type": "string",
+          "enum": ["machine_applicable", "maybe_applicable", "manual_only"]
+        }
+      }
+    },
+    "rendered": {
+      "type": "string",
+      "description": "Exact deterministic pure-ASCII rustc-style human rendering of this diagnostic."
+    }
+  }
+}

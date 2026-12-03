@@ -16,7 +16,7 @@ use crate::vm::{DEFAULT_MAX_FRAMES, MAX_FRAME_BUDGET, MAX_STEP_BUDGET};
 
 use super::inst::{
     CastMode, CompareOpV2, ComplexOp, FloatOp, InstructionV2, IntOp, OverflowMode, SelectCaseOp,
-    TerminatorV2, VerifiedIrV2,
+    StdlibBuiltinOp, TerminatorV2, VerifiedIrV2,
 };
 use super::memory::{
     AllocKind, MemoryStore, PtrHandle, decode_union_field, encode_union_field, load_value_from_mem,
@@ -30,6 +30,8 @@ pub const DEFAULT_MAX_GOROUTINES: usize = 256;
 pub const MAX_GOROUTINE_BUDGET: usize = 4_096;
 pub const DEFAULT_QUANTUM_STEPS: u64 = 64;
 pub const MAX_QUANTUM_STEPS: u64 = 1_024;
+pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+pub const MAX_OUTPUT_BUDGET: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub struct RunLimitsV2 {
@@ -38,6 +40,7 @@ pub struct RunLimitsV2 {
     pub max_memory_bytes: usize,
     pub max_goroutines: usize,
     pub quantum_steps: u64,
+    pub max_output_bytes: usize,
 }
 
 impl Default for RunLimitsV2 {
@@ -48,8 +51,16 @@ impl Default for RunLimitsV2 {
             max_memory_bytes: DEFAULT_MAX_MEMORY_BYTES,
             max_goroutines: DEFAULT_MAX_GOROUTINES,
             quantum_steps: DEFAULT_QUANTUM_STEPS,
+            max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VmExecResult {
+    pub values: Vec<VmValue>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -770,6 +781,7 @@ struct Goroutine {
     frames: Vec<FrameV2>,
     stack: Vec<VmValue>,
     state: GoroutineState,
+    active_panic: Option<(VmValue, SourceSpan)>,
 }
 
 fn splitmix64(mut x: u64) -> u64 {
@@ -966,12 +978,12 @@ fn build_deadlock_diag(goroutines: &[Goroutine]) -> Box<Diagnostic> {
         primary.as_ref(),
     );
     for (gid, sp) in blocked_spans.iter().skip(1) {
-        diag.related.push(RelatedSpan {
-            file: sp.file.clone(),
-            start: sp.start,
-            end: sp.end,
-            label: format!("goroutine {gid} blocked here"),
-        });
+        diag.related.push(RelatedSpan::new(
+            sp.file.clone(),
+            sp.start,
+            sp.end,
+            format!("goroutine {gid} blocked here"),
+        ));
     }
     diag
 }
@@ -982,6 +994,11 @@ struct FrameV2 {
     instruction: usize,
     scope_depth: usize,
     locals: Vec<Option<VmValue>>,
+    defers: Vec<VmValue>,
+    is_defer_frame: bool,
+    unwinding: bool,
+    recover_block: Option<usize>,
+    stack_base: usize,
 }
 
 impl FrameV2 {
@@ -992,6 +1009,11 @@ impl FrameV2 {
             instruction: 0,
             scope_depth: 0,
             locals: vec![None; program.local_count(function)],
+            defers: Vec::new(),
+            is_defer_frame: false,
+            unwinding: false,
+            recover_block: None,
+            stack_base: 0,
         }
     }
 
@@ -1002,6 +1024,13 @@ impl FrameV2 {
 }
 
 pub fn execute_v2(program: &VerifiedIrV2, limits: RunLimitsV2) -> DiagnosticResult<Vec<VmValue>> {
+    Ok(run_function_v2(program, 0, &[], limits)?.values)
+}
+
+pub fn execute_v2_with_output(
+    program: &VerifiedIrV2,
+    limits: RunLimitsV2,
+) -> DiagnosticResult<VmExecResult> {
     run_function_v2(program, 0, &[], limits)
 }
 
@@ -1011,6 +1040,15 @@ pub fn execute_v2_function(
     arguments: &[VmValue],
     limits: RunLimitsV2,
 ) -> DiagnosticResult<Vec<VmValue>> {
+    Ok(execute_v2_function_with_output(program, name, arguments, limits)?.values)
+}
+
+pub fn execute_v2_function_with_output(
+    program: &VerifiedIrV2,
+    name: &str,
+    arguments: &[VmValue],
+    limits: RunLimitsV2,
+) -> DiagnosticResult<VmExecResult> {
     let (entry, func) = program
         .program()
         .functions
@@ -1099,13 +1137,15 @@ fn run_function_v2(
     entry: usize,
     arguments: &[VmValue],
     limits: RunLimitsV2,
-) -> DiagnosticResult<Vec<VmValue>> {
+) -> DiagnosticResult<VmExecResult> {
     validate_limits(limits)?;
     let program = verified.program();
     let table = &program.type_table;
     let mut mem = MemoryStore::new(limits.max_memory_bytes);
     let mut maps: Vec<DeterministicMap> = Vec::new();
     let mut channels: Vec<Channel> = Vec::new();
+    let mut stdout_buf: Vec<u8> = Vec::new();
+    let mut stderr_buf: Vec<u8> = Vec::new();
 
     let mut entry_frame = FrameV2::new(verified, entry);
     for (slot, arg) in entry_frame.locals.iter_mut().zip(arguments) {
@@ -1115,11 +1155,13 @@ fn run_function_v2(
         frames: Vec::new(),
         stack: Vec::new(),
         state: GoroutineState::Runnable,
+        active_panic: None,
     }];
     let mut ready: VecDeque<usize> = VecDeque::new();
     let mut cur_gid: usize = 0;
     let mut frames = vec![entry_frame];
     let mut stack: Vec<VmValue> = Vec::new();
+    let mut active_panic: Option<(VmValue, SourceSpan)> = None;
     let mut remaining = limits.max_steps;
     let mut quantum_left = limits.quantum_steps;
     let mut total_steps: u64 = 0;
@@ -1129,11 +1171,13 @@ fn run_function_v2(
         if quantum_left == 0 && !ready.is_empty() {
             goroutines[cur_gid].frames = std::mem::take(&mut frames);
             goroutines[cur_gid].stack = std::mem::take(&mut stack);
+            goroutines[cur_gid].active_panic = active_panic.take();
             goroutines[cur_gid].state = GoroutineState::Runnable;
             ready.push_back(cur_gid);
             cur_gid = ready.pop_front().expect("non-empty ready queue");
             frames = std::mem::take(&mut goroutines[cur_gid].frames);
             stack = std::mem::take(&mut goroutines[cur_gid].stack);
+            active_panic = goroutines[cur_gid].active_panic.take();
             quantum_left = limits.quantum_steps;
         }
         let frame_depth = frames.len();
@@ -2103,7 +2147,11 @@ fn run_function_v2(
                     for param in called.locals[..count].iter_mut().rev() {
                         *param = Some(stack.pop().expect("stack"));
                     }
+                    called.stack_base = stack.len();
                     frames.push(called);
+                }
+                InstructionV2::CallExtern { .. } => {
+                    unreachable!("unlinked CallExtern is rejected by verify_ir_v2")
                 }
                 InstructionV2::CallIndirectAt { func_ty, source } => {
                     let TypeKind::Func { params, .. } =
@@ -2146,6 +2194,7 @@ fn run_function_v2(
                     {
                         *slot = Some(arg);
                     }
+                    called.stack_base = stack.len();
                     frames.push(called);
                 }
                 InstructionV2::MapMake { map_ty } => {
@@ -2405,6 +2454,7 @@ fn run_function_v2(
                     for (slot, arg) in called.locals[1..1 + argc].iter_mut().zip(args) {
                         *slot = Some(arg);
                     }
+                    called.stack_base = stack.len();
                     frames.push(called);
                 }
                 InstructionV2::TypeAssertAt {
@@ -2576,12 +2626,14 @@ fn run_function_v2(
                     if blocked {
                         goroutines[cur_gid].frames = std::mem::take(&mut frames);
                         goroutines[cur_gid].stack = std::mem::take(&mut stack);
+                        goroutines[cur_gid].active_panic = active_panic.take();
                         let Some(next_gid) = ready.pop_front() else {
                             return Err(build_deadlock_diag(&goroutines));
                         };
                         cur_gid = next_gid;
                         frames = std::mem::take(&mut goroutines[cur_gid].frames);
                         stack = std::mem::take(&mut goroutines[cur_gid].stack);
+                        active_panic = goroutines[cur_gid].active_panic.take();
                         quantum_left = limits.quantum_steps;
                     }
                 }
@@ -2645,12 +2697,14 @@ fn run_function_v2(
                     if blocked {
                         goroutines[cur_gid].frames = std::mem::take(&mut frames);
                         goroutines[cur_gid].stack = std::mem::take(&mut stack);
+                        goroutines[cur_gid].active_panic = active_panic.take();
                         let Some(next_gid) = ready.pop_front() else {
                             return Err(build_deadlock_diag(&goroutines));
                         };
                         cur_gid = next_gid;
                         frames = std::mem::take(&mut goroutines[cur_gid].frames);
                         stack = std::mem::take(&mut goroutines[cur_gid].stack);
+                        active_panic = goroutines[cur_gid].active_panic.take();
                         quantum_left = limits.quantum_steps;
                     }
                 }
@@ -2738,6 +2792,7 @@ fn run_function_v2(
                         frames: vec![child_frame],
                         stack: Vec::new(),
                         state: GoroutineState::Runnable,
+                        active_panic: None,
                     });
                     ready.push_back(new_gid);
                 }
@@ -2791,6 +2846,7 @@ fn run_function_v2(
                         frames: vec![child_frame],
                         stack: Vec::new(),
                         state: GoroutineState::Runnable,
+                        active_panic: None,
                     });
                     ready.push_back(new_gid);
                 }
@@ -2959,13 +3015,295 @@ fn run_function_v2(
                         };
                         goroutines[cur_gid].frames = std::mem::take(&mut frames);
                         goroutines[cur_gid].stack = std::mem::take(&mut stack);
+                        goroutines[cur_gid].active_panic = active_panic.take();
                         let Some(next_gid) = ready.pop_front() else {
                             return Err(build_deadlock_diag(&goroutines));
                         };
                         cur_gid = next_gid;
                         frames = std::mem::take(&mut goroutines[cur_gid].frames);
                         stack = std::mem::take(&mut goroutines[cur_gid].stack);
+                        active_panic = goroutines[cur_gid].active_panic.take();
                         quantum_left = limits.quantum_steps;
+                    }
+                }
+                InstructionV2::BuiltinAt { op, source, .. } => match op {
+                    StdlibBuiltinOp::WriteStdoutByte => {
+                        let b = pop_i64_int(stack.pop().expect("stack")) as u8;
+                        if stdout_buf.len() + 1 > limits.max_output_bytes {
+                            return Err(Diagnostic::runtime_fault(
+                                "E-VM-OUTPUT-BUDGET",
+                                "stdout buffer exceeded max_output_bytes",
+                                "reduce output volume or increase max_output_bytes",
+                                Some(source),
+                            ));
+                        }
+                        stdout_buf.push(b);
+                        stack.push(VmValue::Int {
+                            width: IntWidth::I32,
+                            signed: true,
+                            bits: u64::from(b),
+                        });
+                    }
+                    StdlibBuiltinOp::WriteStdoutStr => {
+                        let VmValue::String { bytes } = stack.pop().expect("stack") else {
+                            unreachable!()
+                        };
+                        if stdout_buf.len().saturating_add(bytes.len()) > limits.max_output_bytes {
+                            return Err(Diagnostic::runtime_fault(
+                                "E-VM-OUTPUT-BUDGET",
+                                "stdout buffer exceeded max_output_bytes",
+                                "reduce output volume or increase max_output_bytes",
+                                Some(source),
+                            ));
+                        }
+                        let n = bytes.len() as u64;
+                        stdout_buf.extend_from_slice(&bytes);
+                        stack.push(VmValue::Int {
+                            width: IntWidth::I64,
+                            signed: true,
+                            bits: n,
+                        });
+                    }
+                    StdlibBuiltinOp::WriteStderrStr => {
+                        let VmValue::String { bytes } = stack.pop().expect("stack") else {
+                            unreachable!()
+                        };
+                        if stderr_buf.len().saturating_add(bytes.len()) > limits.max_output_bytes {
+                            return Err(Diagnostic::runtime_fault(
+                                "E-VM-OUTPUT-BUDGET",
+                                "stderr buffer exceeded max_output_bytes",
+                                "reduce output volume or increase max_output_bytes",
+                                Some(source),
+                            ));
+                        }
+                        let n = bytes.len() as u64;
+                        stderr_buf.extend_from_slice(&bytes);
+                        stack.push(VmValue::Int {
+                            width: IntWidth::I64,
+                            signed: true,
+                            bits: n,
+                        });
+                    }
+                    StdlibBuiltinOp::AllocBytes => {
+                        let sz = pop_i64_int(stack.pop().expect("stack"));
+                        let handle = if sz <= 0 {
+                            mem.alloc(1, 8, AllocKind::Heap, false, source)?
+                        } else {
+                            mem.alloc(sz as usize, 8, AllocKind::Heap, false, source)?
+                        };
+                        stack.push(VmValue::Pointer { handle });
+                    }
+                    StdlibBuiltinOp::ReallocBytes => {
+                        let new_sz = pop_i64_int(stack.pop().expect("stack")).max(1) as usize;
+                        let VmValue::Pointer { handle: old } = stack.pop().expect("stack") else {
+                            unreachable!()
+                        };
+                        let new_h = mem.alloc(new_sz, 8, AllocKind::Heap, false, source)?;
+                        if !old.is_null() {
+                            let old_sz = mem.check_live(old, source)?.size;
+                            let copy_len = old_sz.min(new_sz);
+                            if copy_len > 0 {
+                                mem.copy_within_or_between(new_h, old, copy_len, source)?;
+                            }
+                            mem.free(old, source)?;
+                        }
+                        stack.push(VmValue::Pointer { handle: new_h });
+                    }
+                    StdlibBuiltinOp::FreeBytes => {
+                        let VmValue::Pointer { handle } = stack.pop().expect("stack") else {
+                            unreachable!()
+                        };
+                        mem.free(handle, source)?;
+                    }
+                    StdlibBuiltinOp::MathSqrt
+                    | StdlibBuiltinOp::MathFloor
+                    | StdlibBuiltinOp::MathCeil
+                    | StdlibBuiltinOp::MathFabs
+                    | StdlibBuiltinOp::MathSin
+                    | StdlibBuiltinOp::MathCos => {
+                        let VmValue::Float64 { bits } = stack.pop().expect("stack") else {
+                            unreachable!()
+                        };
+                        let x = f64::from_bits(bits);
+                        let y = match op {
+                            StdlibBuiltinOp::MathSqrt => x.sqrt(),
+                            StdlibBuiltinOp::MathFloor => x.floor(),
+                            StdlibBuiltinOp::MathCeil => x.ceil(),
+                            StdlibBuiltinOp::MathFabs => x.abs(),
+                            StdlibBuiltinOp::MathSin => x.sin(),
+                            StdlibBuiltinOp::MathCos => x.cos(),
+                            _ => unreachable!(),
+                        };
+                        stack.push(VmValue::Float64 {
+                            bits: canonicalize_f64(y),
+                        });
+                    }
+                    StdlibBuiltinOp::MathPow | StdlibBuiltinOp::MathFmod => {
+                        let VmValue::Float64 { bits: rb } = stack.pop().expect("stack") else {
+                            unreachable!()
+                        };
+                        let VmValue::Float64 { bits: lb } = stack.pop().expect("stack") else {
+                            unreachable!()
+                        };
+                        let (a, b) = (f64::from_bits(lb), f64::from_bits(rb));
+                        let y = if *op == StdlibBuiltinOp::MathPow {
+                            a.powf(b)
+                        } else {
+                            a % b
+                        };
+                        stack.push(VmValue::Float64 {
+                            bits: canonicalize_f64(y),
+                        });
+                    }
+                    StdlibBuiltinOp::FormatI64 => {
+                        let v = pop_i64_int(stack.pop().expect("stack"));
+                        stack.push(VmValue::String {
+                            bytes: v.to_string().into_bytes(),
+                        });
+                    }
+                    StdlibBuiltinOp::FormatF64 => {
+                        let VmValue::Float64 { bits } = stack.pop().expect("stack") else {
+                            unreachable!()
+                        };
+                        let x = f64::from_bits(bits);
+                        let s = if x.is_nan() {
+                            "NaN".to_owned()
+                        } else if x.is_infinite() {
+                            if x.is_sign_positive() {
+                                "+Inf".to_owned()
+                            } else {
+                                "-Inf".to_owned()
+                            }
+                        } else {
+                            format!("{x}")
+                        };
+                        stack.push(VmValue::String {
+                            bytes: s.into_bytes(),
+                        });
+                    }
+                    StdlibBuiltinOp::ParseI64 => {
+                        let VmValue::String { bytes } = stack.pop().expect("stack") else {
+                            unreachable!()
+                        };
+                        match std::str::from_utf8(&bytes)
+                            .ok()
+                            .and_then(|s| s.trim().parse::<i64>().ok())
+                        {
+                            Some(v) => {
+                                stack.push(VmValue::Int {
+                                    width: IntWidth::I64,
+                                    signed: true,
+                                    bits: v as u64,
+                                });
+                                stack.push(VmValue::Bool { value: true });
+                            }
+                            None => {
+                                stack.push(VmValue::Int {
+                                    width: IntWidth::I64,
+                                    signed: true,
+                                    bits: 0,
+                                });
+                                stack.push(VmValue::Bool { value: false });
+                            }
+                        }
+                    }
+                    StdlibBuiltinOp::ParseF64 => {
+                        let VmValue::String { bytes } = stack.pop().expect("stack") else {
+                            unreachable!()
+                        };
+                        match std::str::from_utf8(&bytes)
+                            .ok()
+                            .and_then(|s| s.trim().parse::<f64>().ok())
+                        {
+                            Some(v) => {
+                                stack.push(VmValue::Float64 {
+                                    bits: canonicalize_f64(v),
+                                });
+                                stack.push(VmValue::Bool { value: true });
+                            }
+                            None => {
+                                stack.push(VmValue::Float64 { bits: 0 });
+                                stack.push(VmValue::Bool { value: false });
+                            }
+                        }
+                    }
+                },
+                InstructionV2::DeferPush { recover_block, .. } => {
+                    let thunk = stack.pop().expect("stack");
+                    let cur = frames.last_mut().expect("active frame");
+                    cur.defers.push(thunk);
+                    if let Some(rb) = recover_block {
+                        cur.recover_block = Some(*rb);
+                    }
+                }
+                InstructionV2::DeferRun { source } => {
+                    let next_thunk = frames.last_mut().expect("active frame").defers.pop();
+                    if let Some(thunk) = next_thunk {
+                        // Re-execute DeferRun when this deferred thunk returns so all defers run in LIFO order.
+                        frames.last_mut().expect("active frame").instruction -= 1;
+                        push_defer_thunk_frame(
+                            verified,
+                            &mut frames,
+                            &stack,
+                            thunk,
+                            limits.max_frames,
+                            source,
+                        )?;
+                    }
+                }
+                InstructionV2::PanicAt { source, .. } => {
+                    let val = stack.pop().expect("stack");
+                    active_panic = Some((val, source.clone()));
+                    let cur = frames.last_mut().expect("active frame");
+                    cur.unwinding = true;
+                    stack.truncate(cur.stack_base);
+                    if let Some(err) = step_unwind_frames(
+                        verified,
+                        &mut frames,
+                        &mut stack,
+                        &mut mem,
+                        &mut active_panic,
+                        limits.max_frames,
+                    ) {
+                        return Err(err);
+                    }
+                    if frames.is_empty() {
+                        if cur_gid == 0 {
+                            return Ok(VmExecResult {
+                                values: Vec::new(),
+                                stdout: stdout_buf,
+                                stderr: stderr_buf,
+                            });
+                        }
+                        goroutines[cur_gid].state = GoroutineState::Finished;
+                        let Some(next_gid) = ready.pop_front() else {
+                            return Err(build_deadlock_diag(&goroutines));
+                        };
+                        cur_gid = next_gid;
+                        frames = std::mem::take(&mut goroutines[cur_gid].frames);
+                        stack = std::mem::take(&mut goroutines[cur_gid].stack);
+                        active_panic = goroutines[cur_gid].active_panic.take();
+                        quantum_left = limits.quantum_steps;
+                    }
+                }
+                InstructionV2::Recover { .. } => {
+                    let is_defer = frames.last().is_some_and(|f| f.is_defer_frame);
+                    if is_defer {
+                        if let Some((val, _)) = active_panic.take() {
+                            stack.push(val);
+                        } else {
+                            stack.push(VmValue::Interface {
+                                concrete_ty: None,
+                                itable_idx: None,
+                                payload: None,
+                            });
+                        }
+                    } else {
+                        stack.push(VmValue::Interface {
+                            concrete_ty: None,
+                            itable_idx: None,
+                            payload: None,
+                        });
                     }
                 }
                 InstructionV2::Drop => {
@@ -2986,11 +3324,27 @@ fn run_function_v2(
             TerminatorV2::Return { count } => {
                 mem.release_frame(frame_depth);
                 frames.pop();
+                if frames.last().is_some_and(|f| f.unwinding) {
+                    if let Some(err) = step_unwind_frames(
+                        verified,
+                        &mut frames,
+                        &mut stack,
+                        &mut mem,
+                        &mut active_panic,
+                        limits.max_frames,
+                    ) {
+                        return Err(err);
+                    }
+                }
                 if frames.is_empty() {
                     let split = stack.len().saturating_sub(count);
                     let ret_vals = stack.split_off(split);
                     if cur_gid == 0 {
-                        return Ok(ret_vals);
+                        return Ok(VmExecResult {
+                            values: ret_vals,
+                            stdout: stdout_buf,
+                            stderr: stderr_buf,
+                        });
                     }
                     goroutines[cur_gid].state = GoroutineState::Finished;
                     let Some(next_gid) = ready.pop_front() else {
@@ -2999,9 +3353,118 @@ fn run_function_v2(
                     cur_gid = next_gid;
                     frames = std::mem::take(&mut goroutines[cur_gid].frames);
                     stack = std::mem::take(&mut goroutines[cur_gid].stack);
+                    active_panic = goroutines[cur_gid].active_panic.take();
                     quantum_left = limits.quantum_steps;
                 }
             }
+        }
+    }
+}
+
+fn push_defer_thunk_frame(
+    verified: &VerifiedIrV2,
+    frames: &mut Vec<FrameV2>,
+    stack: &[VmValue],
+    thunk: VmValue,
+    max_frames: usize,
+    source: &SourceSpan,
+) -> DiagnosticResult<()> {
+    let (function, env) = match thunk {
+        VmValue::FuncPtr { function } => (function, None),
+        VmValue::Closure { function, env } => (function, env),
+        _ => unreachable!("DeferPush verified Func TypeId"),
+    };
+    let Some(callee) = function else {
+        return Err(Diagnostic::runtime_fault(
+            "E-VM-NULL-CALL",
+            "attempted deferred call through nil function value",
+            "check function value before deferring",
+            Some(source),
+        ));
+    };
+    if frames.len() >= max_frames {
+        return Err(Diagnostic::project_config(
+            "E-VM-FRAME-BUDGET",
+            "execution call depth budget is exhausted",
+            "increase max_frames or inspect recursive calls",
+        ));
+    }
+    let mut called = FrameV2::new(verified, callee);
+    if let Some(handle) = env {
+        called.locals[0] = Some(VmValue::Pointer { handle });
+    }
+    called.is_defer_frame = true;
+    called.stack_base = stack.len();
+    frames.push(called);
+    Ok(())
+}
+
+fn step_unwind_frames(
+    verified: &VerifiedIrV2,
+    frames: &mut Vec<FrameV2>,
+    stack: &mut Vec<VmValue>,
+    mem: &mut MemoryStore,
+    active_panic: &mut Option<(VmValue, SourceSpan)>,
+    max_frames: usize,
+) -> Option<Box<Diagnostic>> {
+    let program = verified.program();
+    loop {
+        let Some(top) = frames.last_mut() else {
+            if let Some((_, span)) = active_panic.take() {
+                return Some(Diagnostic::runtime_fault(
+                    "E-VM-PANIC",
+                    "unrecovered Go panic",
+                    "catch panics using recover() inside a deferred function",
+                    Some(&span),
+                ));
+            }
+            return None;
+        };
+        if let Some(thunk) = top.defers.pop() {
+            let source = active_panic
+                .as_ref()
+                .map(|(_, s)| s.clone())
+                .unwrap_or_else(|| SourceSpan {
+                    file: String::new(),
+                    start: 0,
+                    end: 0,
+                });
+            if let Err(err) =
+                push_defer_thunk_frame(verified, frames, stack, thunk, max_frames, &source)
+            {
+                return Some(err);
+            }
+            return None;
+        }
+        // All defers in `top` have completed.
+        if active_panic.is_none() {
+            top.unwinding = false;
+            if let Some(rb) = top.recover_block {
+                top.jump(rb);
+                return None;
+            }
+            // No recover block: return default zero values for this frame and resume caller.
+            let res_tys: Vec<TypeId> = program.functions[top.function].results.clone();
+            let depth = frames.len();
+            mem.release_frame(depth);
+            let popped = frames.pop().expect("top frame");
+            stack.truncate(popped.stack_base);
+            for rty in res_tys {
+                stack.push(zero_value(&program.type_table, rty));
+            }
+            if frames.last().is_some_and(|f| f.unwinding) {
+                continue;
+            }
+            return None;
+        }
+        // Still panicking: pop this frame and propagate to caller.
+        let depth = frames.len();
+        mem.release_frame(depth);
+        let popped = frames.pop().expect("top frame");
+        stack.truncate(popped.stack_base);
+        if let Some(caller) = frames.last_mut() {
+            caller.unwinding = true;
+            stack.truncate(caller.stack_base);
         }
     }
 }

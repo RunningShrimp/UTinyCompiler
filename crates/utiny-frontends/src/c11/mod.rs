@@ -1,13 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use utiny_core::diagnostic::{Diagnostic, DiagnosticResult, RelatedSpan, SourceSpan};
+use utiny_core::diagnostic::{
+    Diagnostic, DiagnosticLimits, DiagnosticResult, RelatedSpan, SourceSpan,
+};
+use utiny_core::diagnostic_bag::DiagnosticBag;
 use utiny_core::numerics::{
     BigInt, DATA_MODEL_VERSION, ExactFloat, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION,
 };
-use utiny_core::project::C11_PROFILE;
+use utiny_core::project::{C11_PROFILE, C11_V3_PROFILE};
 use utiny_core::source::{CapturedFile, digest_bytes};
-use utiny_ir::v2::inst::{FunctionIrV2, ProgramIrV2};
+use utiny_ir::v2::inst::{FunctionIrV2, InstructionV2, ProgramIrV2};
+use utiny_ir::v2::module::{ExportFunc, ImportFunc, ModuleIrV2};
 use utiny_ir::v2::types::{
     BitFieldSpec, FloatWidth, IntWidth, MAX_BY_VALUE_AGGREGATE_BYTES, NominalId, Qualifiers,
     StructFieldDef, TypeId, TypeKind, TypeTable, UnionFieldDef,
@@ -17,6 +21,9 @@ use crate::facts::{AnalysisFacts, EntityKind};
 use crate::{BodyCacheV2, CachedBodyV2, LexCache, TokenSpans};
 
 mod body;
+pub mod preproc;
+
+pub use preproc::CStandardMode;
 
 pub type C11Result<T> = DiagnosticResult<T>;
 
@@ -54,6 +61,8 @@ pub(crate) enum C11Type {
         return_type: Box<C11Type>,
     },
     Vla(Box<C11Type>),
+    /// Poison error type used during multi-error recovery to suppress cascading noise.
+    Error,
 }
 
 #[derive(Debug, Clone)]
@@ -101,6 +110,8 @@ pub(crate) struct C11EnumDef {
 
 #[derive(Debug, Clone)]
 pub(crate) struct C11TypeEnv {
+    #[allow(dead_code)]
+    pub(crate) mode: CStandardMode,
     pub(crate) table: TypeTable,
     pub(crate) structs: Vec<C11StructDef>,
     pub(crate) struct_by_name: BTreeMap<String, usize>,
@@ -114,7 +125,12 @@ pub(crate) struct C11TypeEnv {
 
 impl C11TypeEnv {
     pub(crate) fn new() -> Self {
+        Self::new_with_mode(CStandardMode::C11)
+    }
+
+    pub(crate) fn new_with_mode(mode: CStandardMode) -> Self {
         Self {
+            mode,
             table: TypeTable::new_v2(),
             structs: Vec::new(),
             struct_by_name: BTreeMap::new(),
@@ -164,6 +180,7 @@ impl C11TypeEnv {
                 let ps: Vec<String> = params.iter().map(|p| self.display_name(p)).collect();
                 format!("{} (*)({})", self.display_name(return_type), ps.join(", "))
             }
+            C11Type::Error => "<error>".to_owned(),
         }
     }
 
@@ -226,6 +243,7 @@ impl C11TypeEnv {
                     is_closure: false,
                 })
             }
+            C11Type::Error => self.table.unit_id(),
         }
     }
 
@@ -269,6 +287,7 @@ impl C11TypeEnv {
                 (u.size, u.align)
             }
             C11Type::Enum(id) => self.size_and_align(&self.enums[*id].underlying)?,
+            C11Type::Error => (0, 1),
         })
     }
 
@@ -321,6 +340,10 @@ impl C11Type {
 
     pub(crate) fn is_scalar(&self) -> bool {
         self.is_arithmetic() || self.is_pointer_or_func()
+    }
+
+    pub(crate) fn is_poisoned(&self) -> bool {
+        matches!(self, Self::Error)
     }
 
     pub(crate) fn int_info(&self, env: &C11TypeEnv) -> Option<(IntWidth, bool)> {
@@ -469,26 +492,97 @@ pub fn compile_with_cache(
     target: &str,
     snapshot_id: &str,
     require_entry: bool,
+    facts: Option<&mut AnalysisFacts>,
+    cache: Option<&mut dyn LexCache>,
+    body_cache: Option<&mut dyn BodyCacheV2>,
+) -> C11Result<Option<ProgramIrV2>> {
+    let (prog, bag) = compile_with_cache_bag(
+        files,
+        target,
+        snapshot_id,
+        require_entry,
+        facts,
+        cache,
+        body_cache,
+        DiagnosticLimits::default(),
+    );
+    if let Some(err) = bag.items().iter().find(|d| d.is_error()).cloned() {
+        return Err(Box::new(err));
+    }
+    Ok(prog)
+}
+
+/// Compiles a single preprocessed C11 translation unit into a standalone `ModuleIrV2` (`.utmod`).
+/// Prototypes without a local body become external `ImportFunc` references (`CallExtern`) to be
+/// resolved by the deterministic IR linker.
+pub fn compile_single_tu_module(
+    module_id: &str,
+    source: &str,
+    target: &str,
+    snapshot_id: &str,
+) -> C11Result<ModuleIrV2> {
+    let (module_opt, bag) = compile_single_tu_module_bag(
+        module_id,
+        source,
+        target,
+        snapshot_id,
+        DiagnosticLimits::default(),
+    );
+    if let Some(err) = bag.items().iter().find(|d| d.is_error()).cloned() {
+        return Err(Box::new(err));
+    }
+    Ok(module_opt.expect("successful module compilation yields ModuleIrV2"))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compile_with_cache_bag(
+    files: &[CapturedFile],
+    target: &str,
+    snapshot_id: &str,
+    require_entry: bool,
     mut facts: Option<&mut AnalysisFacts>,
     mut cache: Option<&mut dyn LexCache>,
     mut body_cache: Option<&mut dyn BodyCacheV2>,
-) -> C11Result<Option<ProgramIrV2>> {
+    limits: DiagnosticLimits,
+) -> (Option<ProgramIrV2>, DiagnosticBag) {
+    let mut bag = DiagnosticBag::new(limits);
+    let mut recovery_steps = bag.limits().max_recovery_steps;
     let mut env = C11TypeEnv::new();
     let mut declarations = Vec::new();
     let mut all_signatures: BTreeMap<String, Signature> = BTreeMap::new();
     let mut declaration_spans: BTreeMap<String, SourceSpan> = BTreeMap::new();
+    let mut globals: Vec<GlobalVarDecl> = Vec::new();
 
     for file in files {
-        let source = std::str::from_utf8(&file.bytes).map_err(|_| {
-            Diagnostic::project_config(
+        let Ok(source) = std::str::from_utf8(&file.bytes) else {
+            bag.push_boxed(Diagnostic::project_config(
                 "E-INPUT-UTF8",
                 format!("source file is not valid UTF-8: {}", file.logical_path),
                 "save the listed source file as UTF-8 and retry",
-            )
-        })?;
-        let tokens = match cache.as_mut() {
-            Some(c) => cached_tokens(source, file, *c)?,
-            None => tokenize(source, &file.logical_path)?,
+            ));
+            continue;
+        };
+        let tokens = if let Some(c) = cache.as_mut() {
+            if c.load(file).is_some() {
+                match cached_tokens(source, file, *c) {
+                    Ok(t) => t,
+                    Err(_) => {
+                        tokenize_bag(source, &file.logical_path, &mut bag, &mut recovery_steps)
+                    }
+                }
+            } else {
+                let before = bag.len();
+                let toks = tokenize_bag(source, &file.logical_path, &mut bag, &mut recovery_steps);
+                if bag.len() == before {
+                    c.store(
+                        file,
+                        toks.iter().map(|t| (t.span.start, t.span.end)).collect(),
+                    );
+                }
+                toks
+            }
+        } else {
+            tokenize_bag(source, &file.logical_path, &mut bag, &mut recovery_steps)
         };
         let mut parser = DeclParser::new(tokens, &file.logical_path, source.len());
         let mut visible: BTreeMap<String, Signature> = BTreeMap::new();
@@ -496,78 +590,104 @@ pub fn compile_with_cache(
             if parser.consume_sym(";") {
                 continue;
             }
+            let prev_idx = parser.index;
             if parser.peek_kw("typedef") {
-                parser.parse_typedef(&mut env)?;
-                continue;
-            }
-            if let Some(decl) = parser.parse_top_level(&mut visible, &mut env)? {
-                if let Some(prev) = all_signatures.get(&decl.signature.name) {
-                    if !signatures_compatible(prev, &decl.signature, &env) {
-                        let mut diag = parser.error_at(
-                            decl.span.clone(),
-                            "E-C11-SIGNATURE",
-                            "conflicting C11 function declarations",
-                            "type_check",
-                        );
-                        if let Some(prev_span) = declaration_spans.get(&decl.signature.name) {
-                            diag.related.push(RelatedSpan {
-                                file: prev_span.file.clone(),
-                                start: prev_span.start,
-                                end: prev_span.end,
-                                label: "previous declaration".to_owned(),
-                            });
-                        }
-                        return Err(diag);
+                if let Err(err) = parser.parse_typedef(&mut env) {
+                    bag.push_boxed(err);
+                    if !sync_c11_top_level(&mut parser, prev_idx, &mut recovery_steps) {
+                        break;
                     }
                 }
-                if decl.body.is_some()
-                    && declarations.iter().any(|item: &FunctionDecl| {
-                        item.signature.name == decl.signature.name && item.body.is_some()
-                    })
-                {
-                    return Err(parser.error_at(
-                        decl.span.clone(),
-                        "E-C11-DUPLICATE-DEFINITION",
-                        "function has more than one definition",
-                        "type_check",
-                    ));
-                }
-                all_signatures.insert(decl.signature.name.clone(), decl.signature.clone());
-                declaration_spans.insert(
-                    decl.signature.name.clone(),
-                    SourceSpan {
-                        file: decl.file.clone(),
-                        start: decl.span.start,
-                        end: decl.span.end,
-                    },
-                );
-                if let Some(facts) = facts.as_deref_mut() {
-                    facts.declare(
-                        &decl.signature.name,
-                        &decl.file,
-                        &decl.span,
-                        EntityKind::FunctionV2 {
-                            params: decl
-                                .signature
-                                .params
-                                .iter()
-                                .map(|t| env.display_name(t))
-                                .collect(),
-                            results: if decl.signature.return_type == C11Type::Void {
-                                Vec::new()
-                            } else {
-                                vec![env.display_name(&decl.signature.return_type)]
-                            },
-                            definition_digest: decl
-                                .body_span
-                                .as_ref()
-                                .map(|r| digest_bytes(&file.bytes[r.clone()])),
+                continue;
+            }
+            match parser.parse_top_level(&mut visible, &mut env) {
+                Ok(Some(decl)) => {
+                    if let Some(prev) = all_signatures.get(&decl.signature.name) {
+                        if !signatures_compatible(prev, &decl.signature, &env) {
+                            let mut diag = parser.error_at(
+                                decl.span.clone(),
+                                "E-C11-SIGNATURE",
+                                "conflicting C11 function declarations",
+                                "type_check",
+                            );
+                            diag.anchor = Some(format!("fn:{}", decl.signature.name));
+                            if let Some(prev_span) = declaration_spans.get(&decl.signature.name) {
+                                diag.related.push(RelatedSpan::new(
+                                    prev_span.file.clone(),
+                                    prev_span.start,
+                                    prev_span.end,
+                                    "previous declaration",
+                                ));
+                            }
+                            bag.push_boxed(diag);
+                            continue;
+                        }
+                    }
+                    if decl.body.is_some()
+                        && declarations.iter().any(|item: &FunctionDecl| {
+                            item.signature.name == decl.signature.name && item.body.is_some()
+                        })
+                    {
+                        let mut diag = parser.error_at(
+                            decl.span.clone(),
+                            "E-C11-DUPLICATE-DEFINITION",
+                            "function has more than one definition",
+                            "type_check",
+                        );
+                        diag.anchor = Some(format!("fn:{}", decl.signature.name));
+                        bag.push_boxed(diag);
+                        continue;
+                    }
+                    all_signatures.insert(decl.signature.name.clone(), decl.signature.clone());
+                    declaration_spans.insert(
+                        decl.signature.name.clone(),
+                        SourceSpan {
+                            file: decl.file.clone(),
+                            start: decl.span.start,
+                            end: decl.span.end,
                         },
                     );
+                    if let Some(facts) = facts.as_deref_mut() {
+                        facts.declare(
+                            &decl.signature.name,
+                            &decl.file,
+                            &decl.span,
+                            EntityKind::FunctionV2 {
+                                params: decl
+                                    .signature
+                                    .params
+                                    .iter()
+                                    .map(|t| env.display_name(t))
+                                    .collect(),
+                                results: if decl.signature.return_type == C11Type::Void {
+                                    Vec::new()
+                                } else {
+                                    vec![env.display_name(&decl.signature.return_type)]
+                                },
+                                definition_digest: decl
+                                    .body_span
+                                    .as_ref()
+                                    .and_then(|r| file.bytes.get(r.clone()))
+                                    .map(digest_bytes),
+                            },
+                        );
+                    }
+                    declarations.push(decl);
                 }
-                declarations.push(decl);
+                Ok(None) => {
+                    if parser.index <= prev_idx {
+                        parser.index = (prev_idx + 1).min(parser.tokens.len());
+                    }
+                }
+                Err(err) => {
+                    bag.push_boxed(err);
+                    if !sync_c11_top_level(&mut parser, prev_idx, &mut recovery_steps) {
+                        break;
+                    }
+                }
             }
         }
+        globals.extend(parser.globals);
     }
 
     let mut definitions: Vec<_> = declarations
@@ -578,8 +698,11 @@ pub fn compile_with_cache(
         (a.signature.name != "main", a.signature.name.as_str())
             .cmp(&(b.signature.name != "main", b.signature.name.as_str()))
     });
-    if require_entry && !definitions.first().is_some_and(FunctionDecl::is_entry) {
-        return Err(Diagnostic::project_config(
+    if require_entry
+        && !bag.has_errors()
+        && !definitions.first().is_some_and(FunctionDecl::is_entry)
+    {
+        bag.push_boxed(Diagnostic::project_config(
             "E-C11-ENTRY",
             "executable C11 target requires int main(void)",
             "define int main(void) before building an executable",
@@ -590,50 +713,562 @@ pub fn compile_with_cache(
     for (idx, def) in definitions.iter().enumerate() {
         function_indices.insert(def.signature.name.clone(), idx);
     }
+    let mut file_sources: BTreeMap<String, String> = BTreeMap::new();
+    for file in files {
+        if let Ok(s) = std::str::from_utf8(&file.bytes) {
+            file_sources.insert(file.logical_path.clone(), s.to_owned());
+        }
+    }
     let symbols = body::Symbols {
         indices: &function_indices,
         signatures: &all_signatures,
         spans: &declaration_spans,
+        extern_imports: None,
+        extern_thunks: None,
+        globals: &globals,
+        sources: &file_sources,
     };
-    if let Some(cache) = body_cache.as_deref_mut() {
-        cache.prepare(&declaration_environment(&symbols, &definitions, &env));
+    if !bag.has_errors() {
+        if let Some(cache) = body_cache.as_deref_mut() {
+            cache.prepare(&declaration_environment(&symbols, &definitions, &env));
+        }
     }
 
     let mut functions = Vec::new();
     for def in &definitions {
-        let lowered = match body_cache.as_deref_mut() {
-            Some(cache) => lower_cached(
-                def,
-                &symbols,
-                &mut env,
-                require_entry,
-                facts.as_deref_mut(),
-                cache,
-            )?,
-            None => body::lower(def, &symbols, &mut env, require_entry, facts.as_deref_mut())?,
+        let emit_this = require_entry && !bag.has_errors();
+        if !bag.has_errors() {
+            if let Some(cache) = body_cache.as_deref_mut() {
+                if let Ok(cached_fn) =
+                    try_load_cached_c11(def, &env, emit_this, facts.as_deref_mut(), cache, &mut bag)
+                {
+                    if let Some(f) = cached_fn {
+                        functions.push(f);
+                    }
+                    continue;
+                }
+            }
+        }
+        let pre_diag_len = bag.len();
+        let pre_errors = bag.error_count();
+        let collect_facts = facts.is_some();
+        let mut local_facts = AnalysisFacts::default();
+        let lowered = body::lower_bag(
+            def,
+            &symbols,
+            &mut env,
+            emit_this,
+            collect_facts.then_some(&mut local_facts),
+            &mut bag,
+            &mut recovery_steps,
+        );
+        if bag.error_count() == pre_errors && !bag.has_errors() {
+            let body_warnings: Vec<Diagnostic> = bag.items()[pre_diag_len..]
+                .iter()
+                .filter(|d| d.is_warning())
+                .cloned()
+                .collect();
+            if let Some(cache) = body_cache.as_deref_mut() {
+                cache.store_body(
+                    &def.file,
+                    &def.signature.name,
+                    emit_this,
+                    collect_facts,
+                    CachedBodyV2 {
+                        ir: lowered.clone(),
+                        facts: local_facts.clone(),
+                        warnings: body_warnings,
+                    },
+                );
+            }
+            if let Some(func) = lowered {
+                functions.push(func);
+            }
+        }
+        if let Some(facts_ref) = facts.as_deref_mut() {
+            facts_ref.entities.extend(local_facts.entities);
+            facts_ref.references.extend(local_facts.references);
+        }
+    }
+
+    if bag.has_errors() || !require_entry {
+        return (None, bag);
+    }
+    let type_table_digest = env.table.digest();
+    let aggregate_layout_digest = env.table.aggregate_layout_digest();
+    (
+        Some(ProgramIrV2 {
+            target: target.to_owned(),
+            snapshot_id: snapshot_id.to_owned(),
+            data_model_version: DATA_MODEL_VERSION.to_owned(),
+            type_rules_version: TYPE_RULES_VERSION.to_owned(),
+            numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
+            type_table_digest,
+            aggregate_layout_digest,
+            type_table: env.table,
+            functions,
+            itables: Vec::new(),
+        }),
+        bag,
+    )
+}
+
+pub fn compile_single_tu_module_bag(
+    module_id: &str,
+    source: &str,
+    target: &str,
+    snapshot_id: &str,
+    limits: DiagnosticLimits,
+) -> (Option<ModuleIrV2>, DiagnosticBag) {
+    compile_tu_module_with_facts_bag(
+        module_id,
+        &[(module_id.to_owned(), source.to_owned())],
+        target,
+        snapshot_id,
+        None,
+        limits,
+    )
+}
+
+pub fn compile_tu_module_with_facts_bag(
+    module_id: &str,
+    units: &[(String, String)],
+    target: &str,
+    snapshot_id: &str,
+    facts: Option<&mut AnalysisFacts>,
+    limits: DiagnosticLimits,
+) -> (Option<ModuleIrV2>, DiagnosticBag) {
+    compile_tu_module_with_mode_bag(
+        module_id,
+        units,
+        target,
+        snapshot_id,
+        facts,
+        limits,
+        CStandardMode::C11,
+        C11_V3_PROFILE,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compile_tu_module_with_mode_bag(
+    module_id: &str,
+    units: &[(String, String)],
+    target: &str,
+    snapshot_id: &str,
+    mut facts: Option<&mut AnalysisFacts>,
+    limits: DiagnosticLimits,
+    mode: CStandardMode,
+    language_profile: &str,
+) -> (Option<ModuleIrV2>, DiagnosticBag) {
+    let mut bag = DiagnosticBag::new(limits);
+    let mut recovery_steps = bag.limits().max_recovery_steps;
+    let mut env = C11TypeEnv::new_with_mode(mode);
+    let mut all_signatures: BTreeMap<String, Signature> = BTreeMap::new();
+    let mut declaration_spans: BTreeMap<String, SourceSpan> = BTreeMap::new();
+    let mut defined_names: BTreeSet<String> = BTreeSet::new();
+    let mut declarations: Vec<FunctionDecl> = Vec::new();
+    let mut all_globals: Vec<GlobalVarDecl> = Vec::new();
+
+    for (file_path, source) in units {
+        let tokens = tokenize_bag_with_mode(source, file_path, mode, &mut bag, &mut recovery_steps);
+        let mut visible: BTreeMap<String, Signature> = BTreeMap::new();
+        let mut parser = DeclParser::new(tokens, file_path, source.len());
+        while !parser.at_end() {
+            if parser.consume_sym(";") {
+                continue;
+            }
+            let prev_idx = parser.index;
+            if parser.peek_kw("typedef") {
+                if let Err(err) = parser.parse_typedef(&mut env) {
+                    bag.push_boxed(err);
+                    if !sync_c11_top_level(&mut parser, prev_idx, &mut recovery_steps) {
+                        break;
+                    }
+                }
+                continue;
+            }
+            match parser.parse_top_level(&mut visible, &mut env) {
+                Ok(Some(decl)) => {
+                    if let Some(prev) = all_signatures.get(&decl.signature.name) {
+                        if !signatures_compatible(prev, &decl.signature, &env) {
+                            let prev_span = &declaration_spans[&decl.signature.name];
+                            let mut err = c11_error(
+                                &decl.file,
+                                decl.span.clone(),
+                                "E-C11-CONFLICT",
+                                "bind",
+                                format!("conflicting declaration for {}", decl.signature.name),
+                            );
+                            err.anchor = Some(format!("fn:{}", decl.signature.name));
+                            err.related.push(RelatedSpan::new(
+                                prev_span.file.clone(),
+                                prev_span.start,
+                                prev_span.end,
+                                "previous declaration here",
+                            ));
+                            bag.push_boxed(err);
+                            continue;
+                        }
+                    } else {
+                        all_signatures.insert(decl.signature.name.clone(), decl.signature.clone());
+                        declaration_spans.insert(
+                            decl.signature.name.clone(),
+                            SourceSpan {
+                                file: decl.file.clone(),
+                                start: decl.span.start,
+                                end: decl.span.end,
+                            },
+                        );
+                    }
+                    if decl.body.is_some() && !defined_names.insert(decl.signature.name.clone()) {
+                        let mut err = c11_error(
+                            &decl.file,
+                            decl.span.clone(),
+                            "E-C11-DUPLICATE-DEFINITION",
+                            "bind",
+                            format!("duplicate definition of {}", decl.signature.name),
+                        );
+                        err.anchor = Some(format!("fn:{}", decl.signature.name));
+                        bag.push_boxed(err);
+                        continue;
+                    }
+                    if let Some(facts_ref) = facts.as_deref_mut() {
+                        facts_ref.declare(
+                            &decl.signature.name,
+                            &decl.file,
+                            &decl.span,
+                            EntityKind::FunctionV2 {
+                                params: decl
+                                    .signature
+                                    .params
+                                    .iter()
+                                    .map(|t| env.display_name(t))
+                                    .collect(),
+                                results: if decl.signature.return_type == C11Type::Void {
+                                    Vec::new()
+                                } else {
+                                    vec![env.display_name(&decl.signature.return_type)]
+                                },
+                                definition_digest: decl
+                                    .body_span
+                                    .as_ref()
+                                    .and_then(|r| source.as_bytes().get(r.clone()))
+                                    .map(digest_bytes),
+                            },
+                        );
+                    }
+                    declarations.push(decl);
+                }
+                Ok(None) => {
+                    if parser.index <= prev_idx {
+                        parser.index = (prev_idx + 1).min(parser.tokens.len());
+                    }
+                }
+                Err(err) => {
+                    bag.push_boxed(err);
+                    if !sync_c11_top_level(&mut parser, prev_idx, &mut recovery_steps) {
+                        break;
+                    }
+                }
+            }
+        }
+        all_globals.extend(parser.globals);
+    }
+
+    let mut definitions: Vec<_> = declarations
+        .into_iter()
+        .filter(|d| d.body.is_some())
+        .collect();
+    definitions.sort_unstable_by(|a, b| a.signature.name.cmp(&b.signature.name));
+
+    let mut function_indices = BTreeMap::new();
+    for (idx, def) in definitions.iter().enumerate() {
+        function_indices.insert(def.signature.name.clone(), idx);
+    }
+
+    let mut candidate_imports: Vec<ImportFunc> = Vec::new();
+    let mut extern_map: BTreeMap<String, usize> = BTreeMap::new();
+    for (name, sig) in &all_signatures {
+        if function_indices.contains_key(name) {
+            continue;
+        }
+        let params: Vec<_> = sig.params.iter().map(|t| env.intern_ir(t)).collect();
+        let results = if sig.return_type == C11Type::Void {
+            Vec::new()
+        } else {
+            vec![env.intern_ir(&sig.return_type)]
         };
-        if let Some(func) = lowered {
+        let idx = candidate_imports.len();
+        extern_map.insert(name.clone(), idx);
+        candidate_imports.push(ImportFunc {
+            symbol: name.clone(),
+            params,
+            results,
+            source: declaration_spans[name].clone(),
+        });
+    }
+
+    let mut addr_taken_externs: BTreeSet<String> = BTreeSet::new();
+    let mut scan_for_fptr = |toks: &[Token]| {
+        for (ti, tok) in toks.iter().enumerate() {
+            if let TokenKind::Ident(n) = &tok.kind {
+                if extern_map.contains_key(n) {
+                    let is_direct_call = matches!(
+                        toks.get(ti + 1),
+                        Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "("
+                    );
+                    if !is_direct_call {
+                        addr_taken_externs.insert(n.clone());
+                    }
+                }
+            }
+        }
+    };
+    for def in &definitions {
+        if let Some(btoks) = &def.body {
+            scan_for_fptr(btoks);
+        }
+    }
+    for gv in &all_globals {
+        if let Some(itoks) = &gv.init_tokens {
+            scan_for_fptr(itoks);
+        }
+    }
+    let mut extern_thunks: BTreeMap<String, usize> = BTreeMap::new();
+    let mut thunk_functions: Vec<FunctionIrV2> = Vec::new();
+    for sym in addr_taken_externs {
+        let imp_idx = extern_map[&sym];
+        let imp = &candidate_imports[imp_idx];
+        let fn_idx = definitions.len() + thunk_functions.len();
+        extern_thunks.insert(sym.clone(), fn_idx);
+        let mut insts = Vec::with_capacity(imp.params.len() + 1);
+        for p in 0..imp.params.len() {
+            insts.push(InstructionV2::LoadLocal(p));
+        }
+        insts.push(InstructionV2::CallExtern {
+            import_idx: imp_idx,
+        });
+        thunk_functions.push(FunctionIrV2 {
+            name: format!("__utiny_thunk_{sym}"),
+            params: imp.params.clone(),
+            results: imp.results.clone(),
+            entry: 0,
+            blocks: vec![utiny_ir::v2::inst::BlockIrV2 {
+                instructions: insts,
+                terminator: utiny_ir::v2::inst::TerminatorV2::Return {
+                    count: imp.results.len(),
+                },
+            }],
+        });
+    }
+
+    let file_sources: BTreeMap<String, String> =
+        units.iter().map(|(p, s)| (p.clone(), s.clone())).collect();
+    let symbols = body::Symbols {
+        indices: &function_indices,
+        signatures: &all_signatures,
+        spans: &declaration_spans,
+        extern_imports: Some(&extern_map),
+        extern_thunks: Some(&extern_thunks),
+        globals: &all_globals,
+        sources: &file_sources,
+    };
+
+    let mut functions = Vec::with_capacity(definitions.len() + thunk_functions.len());
+    for def in &definitions {
+        let emit_this = !bag.has_errors();
+        if let Some(func) = body::lower_bag(
+            def,
+            &symbols,
+            &mut env,
+            emit_this,
+            facts.as_deref_mut(),
+            &mut bag,
+            &mut recovery_steps,
+        ) {
             functions.push(func);
         }
     }
 
-    if !require_entry {
-        return Ok(None);
+    if bag.has_errors() {
+        return (None, bag);
     }
-    let type_table_digest = env.table.digest();
-    let aggregate_layout_digest = env.table.aggregate_layout_digest();
-    Ok(Some(ProgramIrV2 {
+
+    functions.extend(thunk_functions);
+    let mut used_imp_indices = BTreeSet::new();
+    for f in &functions {
+        for b in &f.blocks {
+            for inst in &b.instructions {
+                if let InstructionV2::CallExtern { import_idx } = *inst {
+                    used_imp_indices.insert(import_idx);
+                }
+            }
+        }
+    }
+    let mut imp_remap: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut imports = Vec::new();
+    for old_idx in used_imp_indices {
+        let new_idx = imports.len();
+        imp_remap.insert(old_idx, new_idx);
+        imports.push(candidate_imports[old_idx].clone());
+    }
+    for f in &mut functions {
+        for b in &mut f.blocks {
+            for inst in &mut b.instructions {
+                if let InstructionV2::CallExtern { import_idx } = inst {
+                    *import_idx = imp_remap[import_idx];
+                }
+            }
+        }
+    }
+
+    let mut exports = Vec::with_capacity(definitions.len());
+    for (idx, def) in definitions.iter().enumerate() {
+        let f = &functions[idx];
+        exports.push(ExportFunc {
+            symbol: def.signature.name.clone(),
+            local_fn_idx: idx,
+            params: f.params.clone(),
+            results: f.results.clone(),
+            is_public: !def.is_static,
+        });
+    }
+
+    let mut module = ModuleIrV2 {
+        module_id: module_id.to_owned(),
+        language_profile: language_profile.to_owned(),
         target: target.to_owned(),
         snapshot_id: snapshot_id.to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),
         numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
-        type_table_digest,
-        aggregate_layout_digest,
-        type_table: env.table,
+        interface_digest: String::new(),
+        local_type_table: env.table,
+        exports,
+        imports,
         functions,
+        init_functions: Vec::new(),
         itables: Vec::new(),
-    }))
+    };
+    module.interface_digest = module.compute_interface_digest();
+    (Some(module), bag)
+}
+
+fn sync_c11_top_level(
+    parser: &mut DeclParser,
+    prev_idx: usize,
+    recovery_steps: &mut usize,
+) -> bool {
+    if *recovery_steps == 0 {
+        return false;
+    }
+    *recovery_steps -= 1;
+    let mut depth = 0usize;
+    let end_consumed = parser.index.min(parser.tokens.len());
+    for tok in &parser.tokens[prev_idx.min(end_consumed)..end_consumed] {
+        match &tok.kind {
+            TokenKind::Symbol(s) if s == "{" => depth += 1,
+            TokenKind::Symbol(s) if s == "}" => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    if parser.index <= prev_idx {
+        parser.index = (prev_idx + 1).min(parser.tokens.len());
+    }
+    while let Some(tok) = parser.tokens.get(parser.index) {
+        match &tok.kind {
+            TokenKind::Symbol(s) if s == "{" => {
+                depth += 1;
+                parser.index += 1;
+            }
+            TokenKind::Symbol(s) if s == "}" => {
+                depth = depth.saturating_sub(1);
+                parser.index += 1;
+                if depth == 0 {
+                    while matches!(
+                        parser.tokens.get(parser.index).map(|t| &t.kind),
+                        Some(TokenKind::Symbol(s)) if s == ";"
+                    ) {
+                        parser.index += 1;
+                    }
+                    break;
+                }
+            }
+            TokenKind::Symbol(s) if s == ";" && depth == 0 => {
+                parser.index += 1;
+                break;
+            }
+            _ => {
+                parser.index += 1;
+            }
+        }
+    }
+    !parser.at_end()
+}
+
+fn try_load_cached_c11(
+    def: &FunctionDecl,
+    env: &C11TypeEnv,
+    emit_ir: bool,
+    facts: Option<&mut AnalysisFacts>,
+    cache: &mut dyn BodyCacheV2,
+    bag: &mut DiagnosticBag,
+) -> Result<Option<FunctionIrV2>, ()> {
+    let collect_facts = facts.is_some();
+    let Some(cached) = cache.load_body(&def.file, &def.signature.name, emit_ir, collect_facts)
+    else {
+        return Err(());
+    };
+    let limit = env.table.len() as u32;
+    let valid_for_table = cached.ir.as_ref().is_none_or(|ir| {
+        ir.params.iter().all(|t| t.0 < limit)
+            && ir.results.iter().all(|t| t.0 < limit)
+            && ir.blocks.iter().flat_map(|b| &b.instructions).all(|i| {
+                use utiny_ir::v2::InstructionV2;
+                match *i {
+                    InstructionV2::Local(_, t)
+                    | InstructionV2::ZeroInit(t)
+                    | InstructionV2::ConstNull(t)
+                    | InstructionV2::ConstFunc { ty: t, .. }
+                    | InstructionV2::MakeArray { ty: t, .. }
+                    | InstructionV2::MakeStruct { ty: t }
+                    | InstructionV2::MakeUnion { ty: t, .. }
+                    | InstructionV2::IndexArrayAt { ty: t, .. }
+                    | InstructionV2::SetArrayElemAt { ty: t, .. }
+                    | InstructionV2::ProjectField { ty: t, .. }
+                    | InstructionV2::SetField { ty: t, .. }
+                    | InstructionV2::ReadUnionFieldAt { ty: t, .. }
+                    | InstructionV2::WriteUnionFieldAt { ty: t, .. }
+                    | InstructionV2::StackAllocAt { ptr_ty: t, .. }
+                    | InstructionV2::HeapAllocAt { ptr_ty: t, .. }
+                    | InstructionV2::HeapFreeAt { ptr_ty: t, .. }
+                    | InstructionV2::MarkReadonly { ptr_ty: t }
+                    | InstructionV2::LoadPtrAt { ptr_ty: t, .. }
+                    | InstructionV2::StorePtrAt { ptr_ty: t, .. }
+                    | InstructionV2::PtrAddAt { ptr_ty: t, .. }
+                    | InstructionV2::PtrDiffAt { ptr_ty: t, .. }
+                    | InstructionV2::CallIndirectAt { func_ty: t, .. } => t.0 < limit,
+                    InstructionV2::FieldPtr {
+                        ptr_ty, out_ptr_ty, ..
+                    } => ptr_ty.0 < limit && out_ptr_ty.0 < limit,
+                    InstructionV2::CastAt { from, to, .. } => from.0 < limit && to.0 < limit,
+                    _ => true,
+                }
+            })
+    });
+    if valid_for_table {
+        if let Some(facts_ref) = facts {
+            facts_ref.entities.extend(cached.facts.entities);
+            facts_ref.references.extend(cached.facts.references);
+        }
+        for w in cached.warnings {
+            bag.push(w);
+        }
+        Ok(cached.ir)
+    } else {
+        Err(())
+    }
 }
 
 fn signatures_compatible(a: &Signature, b: &Signature, env: &C11TypeEnv) -> bool {
@@ -647,7 +1282,7 @@ fn signatures_compatible(a: &Signature, b: &Signature, env: &C11TypeEnv) -> bool
 }
 
 pub(crate) fn c11_types_compatible(a: &C11Type, b: &C11Type, env: &C11TypeEnv) -> bool {
-    if a == b {
+    if a == b || a.is_poisoned() || b.is_poisoned() {
         return true;
     }
     match (a, b) {
@@ -698,88 +1333,6 @@ pub(crate) fn c11_types_compatible(a: &C11Type, b: &C11Type, env: &C11TypeEnv) -
         }
         _ => false,
     }
-}
-
-fn lower_cached(
-    def: &FunctionDecl,
-    symbols: &body::Symbols<'_>,
-    env: &mut C11TypeEnv,
-    emit_ir: bool,
-    facts: Option<&mut AnalysisFacts>,
-    cache: &mut dyn BodyCacheV2,
-) -> C11Result<Option<FunctionIrV2>> {
-    let collect_facts = facts.is_some();
-    if let Some(cached) = cache.load_body(&def.file, &def.signature.name, emit_ir, collect_facts) {
-        let valid_for_table = cached.ir.as_ref().is_none_or(|ir| {
-            let limit = env.table.len() as u32;
-            ir.params.iter().all(|t| t.0 < limit)
-                && ir.results.iter().all(|t| t.0 < limit)
-                && ir.blocks.iter().flat_map(|b| &b.instructions).all(|i| {
-                    use utiny_ir::v2::InstructionV2;
-                    match *i {
-                        InstructionV2::Local(_, t)
-                        | InstructionV2::ZeroInit(t)
-                        | InstructionV2::ConstNull(t)
-                        | InstructionV2::ConstFunc { ty: t, .. }
-                        | InstructionV2::MakeArray { ty: t, .. }
-                        | InstructionV2::MakeStruct { ty: t }
-                        | InstructionV2::MakeUnion { ty: t, .. }
-                        | InstructionV2::IndexArrayAt { ty: t, .. }
-                        | InstructionV2::SetArrayElemAt { ty: t, .. }
-                        | InstructionV2::ProjectField { ty: t, .. }
-                        | InstructionV2::SetField { ty: t, .. }
-                        | InstructionV2::ReadUnionFieldAt { ty: t, .. }
-                        | InstructionV2::WriteUnionFieldAt { ty: t, .. }
-                        | InstructionV2::StackAllocAt { ptr_ty: t, .. }
-                        | InstructionV2::HeapAllocAt { ptr_ty: t, .. }
-                        | InstructionV2::HeapFreeAt { ptr_ty: t, .. }
-                        | InstructionV2::MarkReadonly { ptr_ty: t }
-                        | InstructionV2::LoadPtrAt { ptr_ty: t, .. }
-                        | InstructionV2::StorePtrAt { ptr_ty: t, .. }
-                        | InstructionV2::PtrAddAt { ptr_ty: t, .. }
-                        | InstructionV2::PtrDiffAt { ptr_ty: t, .. }
-                        | InstructionV2::CallIndirectAt { func_ty: t, .. } => t.0 < limit,
-                        InstructionV2::FieldPtr {
-                            ptr_ty, out_ptr_ty, ..
-                        } => ptr_ty.0 < limit && out_ptr_ty.0 < limit,
-                        InstructionV2::CastAt { from, to, .. } => from.0 < limit && to.0 < limit,
-                        _ => true,
-                    }
-                })
-        });
-        if valid_for_table {
-            if let Some(facts) = facts {
-                facts.entities.extend(cached.facts.entities);
-                facts.references.extend(cached.facts.references);
-            }
-            return Ok(cached.ir);
-        }
-    }
-    let mut body_facts = AnalysisFacts::default();
-    let result = body::lower(
-        def,
-        symbols,
-        env,
-        emit_ir,
-        collect_facts.then_some(&mut body_facts),
-    );
-    if let Ok(ir) = &result {
-        cache.store_body(
-            &def.file,
-            &def.signature.name,
-            emit_ir,
-            collect_facts,
-            CachedBodyV2 {
-                ir: ir.clone(),
-                facts: body_facts.clone(),
-            },
-        );
-    }
-    if let Some(facts) = facts {
-        facts.entities.extend(body_facts.entities);
-        facts.references.extend(body_facts.references);
-    }
-    result
 }
 
 fn declaration_environment(
@@ -836,6 +1389,7 @@ pub(crate) struct Signature {
     pub(crate) name: String,
     pub(crate) params: Vec<C11Type>,
     pub(crate) return_type: C11Type,
+    pub(crate) is_variadic: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -854,6 +1408,7 @@ pub(crate) struct FunctionDecl {
     pub(crate) span: Range<usize>,
     pub(crate) file: String,
     pub(crate) visible: BTreeMap<String, Signature>,
+    pub(crate) is_static: bool,
 }
 
 impl FunctionDecl {
@@ -871,6 +1426,7 @@ pub(crate) enum TokenKind {
     IntLit(String),
     FloatLit(String),
     CharLit(i32),
+    StringLit(Vec<u8>),
     Symbol(String),
 }
 
@@ -880,11 +1436,21 @@ pub(crate) struct Token {
     pub(crate) span: Range<usize>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct GlobalVarDecl {
+    pub(crate) name: String,
+    pub(crate) ty: C11Type,
+    pub(crate) quals: Qualifiers,
+    pub(crate) init_tokens: Option<Vec<Token>>,
+    pub(crate) span: Range<usize>,
+}
+
 struct DeclParser {
     tokens: Vec<Token>,
     index: usize,
     file: String,
     source_len: usize,
+    globals: Vec<GlobalVarDecl>,
 }
 
 impl DeclParser {
@@ -894,6 +1460,7 @@ impl DeclParser {
             index: 0,
             file: file.to_owned(),
             source_len,
+            globals: Vec::new(),
         }
     }
 
@@ -910,6 +1477,10 @@ impl DeclParser {
 
     fn peek_kw(&self, kw: &str) -> bool {
         matches!(self.tokens.get(self.index), Some(Token { kind: TokenKind::Keyword(k), .. }) if k == kw)
+    }
+
+    fn peek_sym(&self, sym: &str) -> bool {
+        matches!(self.tokens.get(self.index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == sym)
     }
 
     fn consume_sym(&mut self, sym: &str) -> bool {
@@ -998,6 +1569,24 @@ impl DeclParser {
         visible: &mut BTreeMap<String, Signature>,
         env: &mut C11TypeEnv,
     ) -> C11Result<Option<FunctionDecl>> {
+        let mut is_static = false;
+        while let Some(tok) = self.tokens.get(self.index) {
+            match &tok.kind {
+                TokenKind::Keyword(k) if k == "static" => {
+                    is_static = true;
+                    self.index += 1;
+                }
+                TokenKind::Keyword(k)
+                    if matches!(k.as_str(), "extern" | "inline" | "_Noreturn") =>
+                {
+                    self.index += 1;
+                }
+                TokenKind::Ident(id) if matches!(id.as_str(), "__inline" | "__inline__") => {
+                    self.index += 1;
+                }
+                _ => break,
+            }
+        }
         let (base_ret, base_quals) = parse_type_specifier_with_quals(
             &self.tokens,
             &mut self.index,
@@ -1009,7 +1598,7 @@ impl DeclParser {
             return Ok(None);
         }
         let (return_type, _ptr_quals) = parse_pointer_stars(
-            base_ret,
+            base_ret.clone(),
             base_quals,
             &self.tokens,
             &mut self.index,
@@ -1017,8 +1606,97 @@ impl DeclParser {
             env,
         )?;
         let (name, name_span) = self.expect_ident()?;
+        // If not followed by `(`, parse one or more file-scope variable declarations!
+        if !self.peek_sym("(") {
+            let mut cur_name = name;
+            let mut cur_span = name_span;
+            let mut cur_ty = return_type;
+            let mut cur_quals = base_quals;
+            loop {
+                // Support unsized `arr[] = { ... }` as well as `[N]` / `[M][N]`
+                let unsized_elem = if matches!(
+                    (self.tokens.get(self.index), self.tokens.get(self.index + 1)),
+                    (
+                        Some(Token { kind: TokenKind::Symbol(a), .. }),
+                        Some(Token { kind: TokenKind::Symbol(b), .. })
+                    ) if a == "[" && b == "]"
+                ) {
+                    self.index += 2;
+                    Some(cur_ty.clone())
+                } else {
+                    cur_ty = parse_array_suffixes(
+                        cur_ty,
+                        &self.tokens,
+                        &mut self.index,
+                        &self.file,
+                        self.source_len,
+                        env,
+                    )?;
+                    None
+                };
+                let init_tokens = if self.consume_sym("=") {
+                    let start = self.index;
+                    let mut depth = 0usize;
+                    while let Some(t) = self.tokens.get(self.index) {
+                        match &t.kind {
+                            TokenKind::Symbol(s) if matches!(s.as_str(), "{" | "(" | "[") => {
+                                depth += 1
+                            }
+                            TokenKind::Symbol(s) if matches!(s.as_str(), "}" | ")" | "]") => {
+                                depth = depth.saturating_sub(1)
+                            }
+                            TokenKind::Symbol(s)
+                                if depth == 0 && matches!(s.as_str(), ";" | ",") =>
+                            {
+                                break;
+                            }
+                            _ => {}
+                        }
+                        self.index += 1;
+                    }
+                    Some(self.tokens[start..self.index].to_vec())
+                } else {
+                    None
+                };
+                if let Some(elem_ty) = unsized_elem {
+                    let count = init_tokens
+                        .as_deref()
+                        .map(count_brace_init_items)
+                        .unwrap_or(1)
+                        .max(1);
+                    cur_ty = C11Type::Array(Box::new(elem_ty), count as u64);
+                    env.intern_ir(&cur_ty);
+                }
+                self.globals.push(GlobalVarDecl {
+                    name: cur_name,
+                    ty: cur_ty,
+                    quals: cur_quals,
+                    init_tokens,
+                    span: cur_span,
+                });
+                if !self.consume_sym(",") {
+                    break;
+                }
+                let (nt, nq) = parse_pointer_stars(
+                    base_ret.clone(),
+                    base_quals,
+                    &self.tokens,
+                    &mut self.index,
+                    &self.file,
+                    env,
+                )?;
+                let (nn, ns) = self.expect_ident()?;
+                cur_ty = nt;
+                cur_quals = nq;
+                cur_name = nn;
+                cur_span = ns;
+            }
+            self.expect_sym(";")?;
+            return Ok(None);
+        }
         self.expect_sym("(")?;
         let mut params = Vec::new();
+        let mut is_variadic = false;
         if matches!(
             (self.tokens.get(self.index), self.tokens.get(self.index + 1)),
             (
@@ -1029,6 +1707,11 @@ impl DeclParser {
             self.index += 2;
         } else if !self.consume_sym(")") {
             loop {
+                if self.consume_sym("...") {
+                    is_variadic = true;
+                    self.expect_sym(")")?;
+                    break;
+                }
                 let (pbase, pquals) = parse_type_specifier_with_quals(
                     &self.tokens,
                     &mut self.index,
@@ -1036,7 +1719,7 @@ impl DeclParser {
                     self.source_len,
                     env,
                 )?;
-                let (pname, pty, final_quals, pspan) = parse_declarator(
+                let (pname, pty, final_quals, pspan) = parse_param_declarator(
                     pbase,
                     pquals,
                     &self.tokens,
@@ -1061,12 +1744,12 @@ impl DeclParser {
                         "parameter name is declared more than once",
                         "type_check",
                     );
-                    err.related.push(RelatedSpan {
-                        file: self.file.clone(),
-                        start: prev.span.start,
-                        end: prev.span.end,
-                        label: "previous parameter".to_owned(),
-                    });
+                    err.related.push(RelatedSpan::new(
+                        self.file.clone(),
+                        prev.span.start,
+                        prev.span.end,
+                        "previous parameter",
+                    ));
                     return Err(err);
                 }
                 params.push(Parameter {
@@ -1086,6 +1769,7 @@ impl DeclParser {
             name: name.clone(),
             params: params.iter().map(|p| p.ty.clone()).collect(),
             return_type,
+            is_variadic,
         };
         visible.insert(name, signature.clone());
         if self.consume_sym(";") {
@@ -1097,6 +1781,7 @@ impl DeclParser {
                 span: name_span,
                 file: self.file.clone(),
                 visible: visible.clone(),
+                is_static,
             }));
         }
 
@@ -1124,6 +1809,7 @@ impl DeclParser {
             span: name_span,
             file: self.file.clone(),
             visible: visible.clone(),
+            is_static,
         }))
     }
 }
@@ -1150,6 +1836,9 @@ pub(crate) fn is_type_specifier_start(tok: Option<&Token>, env: &C11TypeEnv) -> 
                 | "volatile"
                 | "restrict"
                 | "_Atomic"
+                | "static"
+                | "register"
+                | "auto"
                 | "struct"
                 | "union"
                 | "enum"
@@ -1219,6 +1908,36 @@ pub(crate) fn parse_declarator(
     file: &str,
     source_len: usize,
     env: &mut C11TypeEnv,
+) -> C11Result<(String, C11Type, Qualifiers, Range<usize>)> {
+    parse_declarator_impl(
+        base_ty, base_quals, tokens, index, file, source_len, env, false,
+    )
+}
+
+fn parse_param_declarator(
+    base_ty: C11Type,
+    base_quals: Qualifiers,
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+) -> C11Result<(String, C11Type, Qualifiers, Range<usize>)> {
+    parse_declarator_impl(
+        base_ty, base_quals, tokens, index, file, source_len, env, true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_declarator_impl(
+    base_ty: C11Type,
+    base_quals: Qualifiers,
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+    decay_unsized_array: bool,
 ) -> C11Result<(String, C11Type, Qualifiers, Range<usize>)> {
     let (ty_after_stars, final_quals) =
         parse_pointer_stars(base_ty, base_quals, tokens, index, file, env)?;
@@ -1320,7 +2039,20 @@ pub(crate) fn parse_declarator(
             ));
         }
     };
-    let final_ty = parse_array_suffixes(ty_after_stars, tokens, index, file, source_len, env)?;
+    let final_ty = if decay_unsized_array
+        && matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "[")
+        && matches!(tokens.get(*index + 1), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "]")
+    {
+        *index += 2;
+        let ptr_ty = C11Type::Pointer {
+            target: Box::new(ty_after_stars),
+            quals: final_quals,
+        };
+        env.intern_ir(&ptr_ty);
+        ptr_ty
+    } else {
+        parse_array_suffixes(ty_after_stars, tokens, index, file, source_len, env)?
+    };
     if final_quals.is_atomic && matches!(final_ty, C11Type::Array(..)) {
         return Err(c11_error(
             file,
@@ -1410,17 +2142,187 @@ fn parse_const_i128(
     source_len: usize,
     env: &C11TypeEnv,
 ) -> C11Result<i128> {
-    let neg = if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "-")
-    {
+    parse_const_bitor(tokens, index, file, source_len, env)
+}
+
+fn parse_const_bitor(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &C11TypeEnv,
+) -> C11Result<i128> {
+    let mut lhs = parse_const_bitxor(tokens, index, file, source_len, env)?;
+    while matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "|") {
         *index += 1;
-        true
-    } else {
+        lhs |= parse_const_bitxor(tokens, index, file, source_len, env)?;
+    }
+    Ok(lhs)
+}
+
+fn parse_const_bitxor(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &C11TypeEnv,
+) -> C11Result<i128> {
+    let mut lhs = parse_const_bitand(tokens, index, file, source_len, env)?;
+    while matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "^") {
+        *index += 1;
+        lhs ^= parse_const_bitand(tokens, index, file, source_len, env)?;
+    }
+    Ok(lhs)
+}
+
+fn parse_const_bitand(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &C11TypeEnv,
+) -> C11Result<i128> {
+    let mut lhs = parse_const_shift(tokens, index, file, source_len, env)?;
+    while matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "&") {
+        *index += 1;
+        lhs &= parse_const_shift(tokens, index, file, source_len, env)?;
+    }
+    Ok(lhs)
+}
+
+fn parse_const_shift(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &C11TypeEnv,
+) -> C11Result<i128> {
+    let mut lhs = parse_const_add(tokens, index, file, source_len, env)?;
+    loop {
+        if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "<<")
+        {
+            *index += 1;
+            let rhs = parse_const_add(tokens, index, file, source_len, env)?;
+            lhs = lhs.wrapping_shl((rhs.clamp(0, 127)) as u32);
+        } else if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ">>")
+        {
+            *index += 1;
+            let rhs = parse_const_add(tokens, index, file, source_len, env)?;
+            lhs = lhs.wrapping_shr((rhs.clamp(0, 127)) as u32);
+        } else {
+            break;
+        }
+    }
+    Ok(lhs)
+}
+
+fn parse_const_add(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &C11TypeEnv,
+) -> C11Result<i128> {
+    let mut lhs = parse_const_mul(tokens, index, file, source_len, env)?;
+    loop {
         if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "+")
         {
             *index += 1;
+            lhs = lhs.wrapping_add(parse_const_mul(tokens, index, file, source_len, env)?);
+        } else if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "-")
+        {
+            *index += 1;
+            lhs = lhs.wrapping_sub(parse_const_mul(tokens, index, file, source_len, env)?);
+        } else {
+            break;
         }
-        false
-    };
+    }
+    Ok(lhs)
+}
+
+fn parse_const_mul(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &C11TypeEnv,
+) -> C11Result<i128> {
+    let mut lhs = parse_const_unary(tokens, index, file, source_len, env)?;
+    loop {
+        if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "*")
+        {
+            *index += 1;
+            lhs = lhs.wrapping_mul(parse_const_unary(tokens, index, file, source_len, env)?);
+        } else if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "/")
+        {
+            *index += 1;
+            let rhs = parse_const_unary(tokens, index, file, source_len, env)?;
+            if rhs == 0 {
+                return Err(c11_error(
+                    file,
+                    source_len..source_len,
+                    "E-TYPE-ARRAY-LENGTH",
+                    "type_check",
+                    "division by zero in constant expression",
+                ));
+            }
+            lhs = lhs.wrapping_div(rhs);
+        } else if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "%")
+        {
+            *index += 1;
+            let rhs = parse_const_unary(tokens, index, file, source_len, env)?;
+            if rhs == 0 {
+                return Err(c11_error(
+                    file,
+                    source_len..source_len,
+                    "E-TYPE-ARRAY-LENGTH",
+                    "type_check",
+                    "modulo by zero in constant expression",
+                ));
+            }
+            lhs = lhs.wrapping_rem(rhs);
+        } else {
+            break;
+        }
+    }
+    Ok(lhs)
+}
+
+fn parse_const_unary(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &C11TypeEnv,
+) -> C11Result<i128> {
+    if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "-") {
+        *index += 1;
+        return Ok(-parse_const_unary(tokens, index, file, source_len, env)?);
+    }
+    if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "+") {
+        *index += 1;
+        return parse_const_unary(tokens, index, file, source_len, env);
+    }
+    if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "~") {
+        *index += 1;
+        return Ok(!parse_const_unary(tokens, index, file, source_len, env)?);
+    }
+    if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "(") {
+        *index += 1;
+        let v = parse_const_i128(tokens, index, file, source_len, env)?;
+        if !matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ")")
+        {
+            return Err(c11_error(
+                file,
+                source_len..source_len,
+                "E-C11-SYNTAX",
+                "parse",
+                "expected ')' in constant expression",
+            ));
+        }
+        *index += 1;
+        return Ok(v);
+    }
     let tok = tokens.get(*index).ok_or_else(|| {
         c11_error(
             file,
@@ -1430,20 +2332,20 @@ fn parse_const_i128(
             "expected integer constant expression",
         )
     })?;
-    let val = match &tok.kind {
+    match &tok.kind {
         TokenKind::IntLit(text) => {
             let (ty, bits) = parse_c11_int_literal(text, file, tok.span.clone())?;
             *index += 1;
             let (w, signed) = ty.int_info(env).unwrap();
-            if signed {
+            Ok(if signed {
                 i128::from(utiny_core::numerics::sign_extend(bits, w.bits()))
             } else {
                 i128::from(bits)
-            }
+            })
         }
         TokenKind::CharLit(c) => {
             *index += 1;
-            i128::from(*c)
+            Ok(i128::from(*c))
         }
         TokenKind::Ident(name) => {
             let Some((_, v)) = env.enum_consts.get(name) else {
@@ -1456,19 +2358,16 @@ fn parse_const_i128(
                 ));
             };
             *index += 1;
-            *v
+            Ok(*v)
         }
-        _ => {
-            return Err(c11_error(
-                file,
-                tok.span.clone(),
-                "E-TYPE-ARRAY-LENGTH",
-                "type_check",
-                "expected integer constant expression",
-            ));
-        }
-    };
-    Ok(if neg { -val } else { val })
+        _ => Err(c11_error(
+            file,
+            tok.span.clone(),
+            "E-TYPE-ARRAY-LENGTH",
+            "type_check",
+            "expected integer constant expression",
+        )),
+    }
 }
 
 fn parse_const_u64(
@@ -1503,6 +2402,23 @@ fn parse_const_u64(
     })
 }
 
+fn consume_trailing_quals(tokens: &[Token], index: &mut usize, quals: &mut Qualifiers) {
+    while let Some(Token {
+        kind: TokenKind::Keyword(k),
+        ..
+    }) = tokens.get(*index)
+    {
+        match k.as_str() {
+            "const" => quals.is_const = true,
+            "volatile" => quals.is_volatile = true,
+            "restrict" => quals.is_restrict = true,
+            "_Atomic" => quals.is_atomic = true,
+            _ => break,
+        }
+        *index += 1;
+    }
+}
+
 pub(crate) fn parse_type_specifier_with_quals(
     tokens: &[Token],
     index: &mut usize,
@@ -1521,6 +2437,7 @@ pub(crate) fn parse_type_specifier_with_quals(
             "volatile" => quals.is_volatile = true,
             "restrict" => quals.is_restrict = true,
             "_Atomic" => quals.is_atomic = true,
+            "static" | "register" | "auto" => {}
             _ => break,
         }
         *index += 1;
@@ -1533,14 +2450,17 @@ pub(crate) fn parse_type_specifier_with_quals(
     {
         if k == "struct" {
             let t = parse_struct_specifier(tokens, index, file, source_len, env)?;
+            consume_trailing_quals(tokens, index, &mut quals);
             return Ok((t, quals));
         }
         if k == "union" {
             let t = parse_union_specifier(tokens, index, file, source_len, env)?;
+            consume_trailing_quals(tokens, index, &mut quals);
             return Ok((t, quals));
         }
         if k == "enum" {
             let t = parse_enum_specifier(tokens, index, file, source_len, env)?;
+            consume_trailing_quals(tokens, index, &mut quals);
             return Ok((t, quals));
         }
     }
@@ -1552,6 +2472,7 @@ pub(crate) fn parse_type_specifier_with_quals(
     {
         if let Some(resolved) = env.typedefs.get(name).cloned() {
             *index += 1;
+            consume_trailing_quals(tokens, index, &mut quals);
             return Ok((resolved, quals));
         }
     }
@@ -1807,18 +2728,69 @@ fn parse_struct_specifier(
     };
 
     if !matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "{") {
-        let Some(&id) = env.struct_by_name.get(&tag_name) else {
-            return Err(c11_error(
-                file,
-                tag_span,
-                "E-TYPE-STRUCT-FIELD",
-                "type_check",
-                format!("incomplete or recursive struct {tag_name}"),
-            ));
-        };
-        return Ok(C11Type::Struct(id));
+        if let Some(&id) = env.struct_by_name.get(&tag_name) {
+            return Ok(C11Type::Struct(id));
+        }
+        // Allow ISO C11 forward declaration (`struct Foo;` or `struct Foo *p;` / `typedef struct Foo *Bar;`)
+        let is_forward_ref = matches!(
+            tokens.get(*index),
+            Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "*" || s == ";"
+        );
+        if is_forward_ref {
+            let placeholder_ir = env.table.push_raw(TypeKind::Unit);
+            let id = env.structs.len();
+            env.structs.push(C11StructDef {
+                name: tag_name.clone(),
+                file: file.to_owned(),
+                span: tag_span.clone(),
+                fields: Vec::new(),
+                size: 0,
+                align: 0,
+                has_flex_array: false,
+                ir_id: placeholder_ir,
+                def_digest: "__incomplete__".to_owned(),
+                complete: false,
+            });
+            env.struct_by_name.insert(tag_name, id);
+            return Ok(C11Type::Struct(id));
+        }
+        return Err(c11_error(
+            file,
+            tag_span,
+            "E-TYPE-STRUCT-FIELD",
+            "type_check",
+            format!("incomplete or recursive struct {tag_name}"),
+        ));
     }
     *index += 1;
+
+    // Pre-reserve an incomplete placeholder (or reuse an existing forward-declared incomplete placeholder)
+    // so self-referential pointer fields (`struct Node *next`) and forward typedefs resolve cleanly.
+    let reserved_id: Option<(usize, TypeId)> =
+        if let Some(&existing_id) = env.struct_by_name.get(&tag_name) {
+            if !env.structs[existing_id].complete {
+                Some((existing_id, env.structs[existing_id].ir_id))
+            } else {
+                None
+            }
+        } else {
+            let placeholder_ir = env.table.push_raw(TypeKind::Unit);
+            let id = env.structs.len();
+            env.structs.push(C11StructDef {
+                name: tag_name.clone(),
+                file: file.to_owned(),
+                span: tag_span.clone(),
+                fields: Vec::new(),
+                size: 0,
+                align: 0,
+                has_flex_array: false,
+                ir_id: placeholder_ir,
+                def_digest: "__incomplete__".to_owned(),
+                complete: false,
+            });
+            env.struct_by_name.insert(tag_name.clone(), id);
+            Some((id, placeholder_ir))
+        };
 
     struct ParsedField {
         name: Option<String>,
@@ -1876,7 +2848,35 @@ fn parse_struct_specifier(
             });
             continue;
         }
-        let (fbase_ptr, _) = parse_pointer_stars(fbase, fquals, tokens, index, file, env)?;
+        let (fbase_ptr, fptr_quals) = parse_pointer_stars(fbase, fquals, tokens, index, file, env)?;
+        if matches!(
+            (tokens.get(*index), tokens.get(*index + 1)),
+            (
+                Some(Token { kind: TokenKind::Symbol(a), .. }),
+                Some(Token { kind: TokenKind::Symbol(b), .. })
+            ) if a == "(" && b == "*"
+        ) {
+            let (fname, fty, _, fspan) =
+                parse_declarator(fbase_ptr, fptr_quals, tokens, index, file, source_len, env)?;
+            if !seen_names.insert(fname.clone()) {
+                return Err(c11_error(
+                    file,
+                    fspan,
+                    "E-TYPE-STRUCT-FIELD",
+                    "type_check",
+                    format!("duplicate struct member {fname}"),
+                ));
+            }
+            expect_slice_sym(tokens, index, ";", file, source_len)?;
+            parsed_fields.push(ParsedField {
+                name: Some(fname),
+                ty: fty,
+                bf_width: None,
+                span: fspan,
+                is_flex: false,
+            });
+            continue;
+        }
         if fbase_ptr == C11Type::Void {
             return Err(c11_error(
                 file,
@@ -2091,12 +3091,17 @@ fn parse_struct_specifier(
         }
         active_bf = None;
         let (fsize, falign) = env.size_and_align(&fty).ok_or_else(|| {
+            let code = if matches!(fty, C11Type::Struct(id) if !env.structs[id].complete) {
+                "E-TYPE-STRUCT-FIELD"
+            } else {
+                "E-TYPE-INCOMPLETE"
+            };
             c11_error(
                 file,
                 fspan.clone(),
-                "E-TYPE-INCOMPLETE",
+                code,
                 "type_check",
-                "struct member has incomplete type",
+                "struct member has incomplete or recursive type",
             )
         })?;
         offset = align_up(offset, falign);
@@ -2141,6 +3146,37 @@ fn parse_struct_specifier(
     let def_digest = digest_bytes(
         format!("c11.struct:{tag_name}:{ir_fields:?}:{size}:{max_align}:{saw_flex}").as_bytes(),
     );
+
+    if let Some((id, placeholder_ir)) = reserved_id {
+        env.table.set_entry(
+            placeholder_ir,
+            TypeKind::Struct {
+                nominal_id: NominalId {
+                    profile: C11_PROFILE.to_owned(),
+                    file: file.to_owned(),
+                    name: tag_name.clone(),
+                    def_digest: def_digest.clone(),
+                },
+                fields: ir_fields,
+                size,
+                align: max_align,
+                has_flex_array: saw_flex,
+            },
+        );
+        env.structs[id] = C11StructDef {
+            name: tag_name,
+            file: file.to_owned(),
+            span: tag_span,
+            fields,
+            size,
+            align: max_align,
+            has_flex_array: saw_flex,
+            ir_id: placeholder_ir,
+            def_digest,
+            complete: true,
+        };
+        return Ok(C11Type::Struct(id));
+    }
 
     if let Some(&existing_id) = env.struct_by_name.get(&tag_name) {
         if env.structs[existing_id].def_digest == def_digest {
@@ -2723,11 +3759,19 @@ fn decode_char_literal(text: &str) -> Option<i32> {
             "n" => b'\n' as i32,
             "r" => b'\r' as i32,
             "t" => b'\t' as i32,
+            "a" => 0x07,
+            "b" => 0x08,
+            "f" => 0x0c,
+            "v" => 0x0b,
             "0" => 0,
             "\\" => b'\\' as i32,
             "'" => b'\'' as i32,
             "\"" => b'"' as i32,
+            "?" => b'?' as i32,
             _ if rest.starts_with('x') => i32::from_str_radix(&rest[1..], 16).ok()?,
+            _ if rest.bytes().all(|b| matches!(b, b'0'..=b'7')) && !rest.is_empty() => {
+                i32::from_str_radix(rest, 8).ok()?
+            }
             _ => return None,
         };
         Some(val)
@@ -2741,10 +3785,154 @@ fn decode_char_literal(text: &str) -> Option<i32> {
     }
 }
 
+fn count_brace_init_items(tokens: &[Token]) -> usize {
+    if let [
+        Token {
+            kind: TokenKind::StringLit(bytes),
+            ..
+        },
+    ] = tokens
+    {
+        return bytes.len() + 1;
+    }
+    if let [
+        Token {
+            kind: TokenKind::Symbol(l),
+            ..
+        },
+        Token {
+            kind: TokenKind::StringLit(bytes),
+            ..
+        },
+        Token {
+            kind: TokenKind::Symbol(r),
+            ..
+        },
+    ] = tokens
+    {
+        if l == "{" && r == "}" {
+            return bytes.len() + 1;
+        }
+    }
+    if !matches!(tokens.first(), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "{") {
+        return 1;
+    }
+    let mut depth = 0usize;
+    let mut items = 0usize;
+    let mut saw_token = false;
+    for tok in tokens {
+        match &tok.kind {
+            TokenKind::Symbol(s) if s == "{" => {
+                depth += 1;
+                if depth > 1 {
+                    saw_token = true;
+                }
+            }
+            TokenKind::Symbol(s) if s == "}" => {
+                if depth == 1 && saw_token {
+                    items += 1;
+                    saw_token = false;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            TokenKind::Symbol(s) if s == "," && depth == 1 => {
+                if saw_token {
+                    items += 1;
+                    saw_token = false;
+                }
+            }
+            _ => {
+                if depth >= 1 {
+                    saw_token = true;
+                }
+            }
+        }
+    }
+    items
+}
+
 fn tokenize(source: &str, file: &str) -> C11Result<Vec<Token>> {
+    let mut bag = DiagnosticBag::new(DiagnosticLimits::default());
+    let mut steps = bag.limits().max_recovery_steps;
+    let tokens = tokenize_bag(source, file, &mut bag, &mut steps);
+    if let Some(err) = bag.items().iter().find(|d| d.is_error()).cloned() {
+        return Err(Box::new(err));
+    }
+    Ok(tokens)
+}
+
+fn is_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "auto"
+            | "break"
+            | "case"
+            | "char"
+            | "const"
+            | "continue"
+            | "default"
+            | "do"
+            | "double"
+            | "else"
+            | "enum"
+            | "extern"
+            | "float"
+            | "for"
+            | "goto"
+            | "if"
+            | "inline"
+            | "int"
+            | "long"
+            | "register"
+            | "restrict"
+            | "return"
+            | "short"
+            | "signed"
+            | "sizeof"
+            | "static"
+            | "struct"
+            | "switch"
+            | "typedef"
+            | "union"
+            | "unsigned"
+            | "void"
+            | "volatile"
+            | "while"
+            | "_Alignas"
+            | "_Alignof"
+            | "_Atomic"
+            | "_Bool"
+            | "_Complex"
+            | "_Generic"
+            | "_Imaginary"
+            | "_Noreturn"
+            | "_Static_assert"
+            | "_Thread_local"
+            | "__real__"
+            | "__imag__"
+    )
+}
+
+fn tokenize_bag(
+    source: &str,
+    file: &str,
+    bag: &mut DiagnosticBag,
+    recovery_steps: &mut usize,
+) -> Vec<Token> {
+    tokenize_bag_with_mode(source, file, CStandardMode::C11, bag, recovery_steps)
+}
+
+fn tokenize_bag_with_mode(
+    source: &str,
+    file: &str,
+    mode: CStandardMode,
+    bag: &mut DiagnosticBag,
+    recovery_steps: &mut usize,
+) -> Vec<Token> {
+    let _ = mode;
     let bytes = source.as_bytes();
-    let mut i = 0;
     let mut tokens = Vec::new();
+    let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
         if b.is_ascii_whitespace() {
@@ -2752,31 +3940,38 @@ fn tokenize(source: &str, file: &str) -> C11Result<Vec<Token>> {
             continue;
         }
         let rest = &source[i..];
-        if let Some(comment) = rest.strip_prefix("//") {
-            i += 2 + comment.find('\n').unwrap_or(comment.len());
+        if rest.starts_with("//") {
+            i += rest.find('\n').unwrap_or(rest.len());
             continue;
         }
         if let Some(comment) = rest.strip_prefix("/*") {
-            let end = comment.find("*/").ok_or_else(|| {
-                c11_error(
+            let Some(end) = comment.find("*/") else {
+                bag.push_boxed(c11_error(
                     file,
                     i..source.len(),
                     "E-C11-SYNTAX",
                     "parse",
                     "unterminated block comment",
-                )
-            })?;
-            i += 4 + end;
+                ));
+                break;
+            };
+            i += end + 4;
             continue;
         }
         if b == b'#' {
-            return Err(crate::unsupported_feature(
+            bag.push_boxed(crate::unsupported_feature(
                 file,
                 i..i + 1,
                 "c11.preprocessor",
                 "preprocessor directives are excluded from explicit-manifest c11/0.2",
                 "list all source files explicitly in project.json",
             ));
+            i += rest.find('\n').unwrap_or(rest.len());
+            if *recovery_steps == 0 {
+                break;
+            }
+            *recovery_steps -= 1;
+            continue;
         }
         if b == b'\'' {
             let start = i;
@@ -2793,17 +3988,98 @@ fn tokenize(source: &str, file: &str) -> C11Result<Vec<Token>> {
                 i += 1;
             }
             let text = &source[start..i];
-            let val = decode_char_literal(text).ok_or_else(|| {
-                c11_error(
+            match decode_char_literal(text) {
+                Some(val) => tokens.push(Token {
+                    kind: TokenKind::CharLit(val),
+                    span: start..i,
+                }),
+                None => {
+                    bag.push_boxed(c11_error(
+                        file,
+                        start..i,
+                        "E-C11-SYNTAX",
+                        "parse",
+                        "invalid character literal",
+                    ));
+                    if *recovery_steps == 0 {
+                        break;
+                    }
+                    *recovery_steps -= 1;
+                }
+            }
+            continue;
+        }
+        if b == b'"' {
+            let start = i;
+            i += 1;
+            let mut decoded = Vec::new();
+            let mut closed = false;
+            while i < bytes.len() {
+                if bytes[i] == b'"' {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                if bytes[i] == b'\n' {
+                    break;
+                }
+                if bytes[i] == b'\\' {
+                    i += 1;
+                    if i >= bytes.len() {
+                        break;
+                    }
+                    let esc = match bytes[i] {
+                        b'n' => {
+                            i += 1;
+                            b'\n'
+                        }
+                        b'r' => {
+                            i += 1;
+                            b'\r'
+                        }
+                        b't' => {
+                            i += 1;
+                            b'\t'
+                        }
+                        b'\\' => {
+                            i += 1;
+                            b'\\'
+                        }
+                        b'"' => {
+                            i += 1;
+                            b'"'
+                        }
+                        b'\'' => {
+                            i += 1;
+                            b'\''
+                        }
+                        other => {
+                            i += 1;
+                            other
+                        }
+                    };
+                    decoded.push(esc);
+                    continue;
+                }
+                decoded.push(bytes[i]);
+                i += 1;
+            }
+            if !closed {
+                bag.push_boxed(c11_error(
                     file,
                     start..i,
                     "E-C11-SYNTAX",
                     "parse",
-                    "invalid character literal",
-                )
-            })?;
+                    "unterminated string literal",
+                ));
+                if *recovery_steps == 0 {
+                    break;
+                }
+                *recovery_steps -= 1;
+                continue;
+            }
             tokens.push(Token {
-                kind: TokenKind::CharLit(val),
+                kind: TokenKind::StringLit(decoded),
                 span: start..i,
             });
             continue;
@@ -2867,8 +4143,8 @@ fn tokenize(source: &str, file: &str) -> C11Result<Vec<Token>> {
             continue;
         }
         if let Some(op) = [
-            "<<=", ">>=", "&&", "||", "==", "!=", "<=", ">=", "<<", ">>", "++", "--", "+=", "-=",
-            "*=", "/=", "%=", "&=", "^=", "|=", "->",
+            "...", "<<=", ">>=", "&&", "||", "==", "!=", "<=", ">=", "<<", ">>", "++", "--", "+=",
+            "-=", "*=", "/=", "%=", "&=", "^=", "|=", "->",
         ]
         .into_iter()
         .find(|op| rest.starts_with(op))
@@ -2889,67 +4165,20 @@ fn tokenize(source: &str, file: &str) -> C11Result<Vec<Token>> {
             continue;
         }
         let ch = rest.chars().next().expect("non-empty rest");
-        return Err(c11_error(
+        bag.push_boxed(c11_error(
             file,
             i..i + ch.len_utf8(),
             "E-C11-SYNTAX",
             "parse",
             format!("unexpected character {ch:?}"),
         ));
+        i += ch.len_utf8();
+        if *recovery_steps == 0 {
+            break;
+        }
+        *recovery_steps -= 1;
     }
-    Ok(tokens)
-}
-
-fn is_keyword(word: &str) -> bool {
-    matches!(
-        word,
-        "auto"
-            | "break"
-            | "case"
-            | "char"
-            | "const"
-            | "continue"
-            | "default"
-            | "do"
-            | "double"
-            | "else"
-            | "enum"
-            | "extern"
-            | "float"
-            | "for"
-            | "goto"
-            | "if"
-            | "inline"
-            | "int"
-            | "long"
-            | "register"
-            | "restrict"
-            | "return"
-            | "short"
-            | "signed"
-            | "sizeof"
-            | "static"
-            | "struct"
-            | "switch"
-            | "typedef"
-            | "union"
-            | "unsigned"
-            | "void"
-            | "volatile"
-            | "while"
-            | "_Alignas"
-            | "_Alignof"
-            | "_Atomic"
-            | "_Bool"
-            | "_Complex"
-            | "_Generic"
-            | "_Imaginary"
-            | "_Noreturn"
-            | "_Static_assert"
-            | "_Thread_local"
-            | "__real__"
-            | "__imag__"
-    )
+    tokens
 }
 
 pub(crate) fn c11_error(

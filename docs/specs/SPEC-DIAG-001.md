@@ -42,3 +42,8 @@
 ## 验收与追溯
 
 验证命令：cargo test --locked --workspace --all-targets。主范围命中和可操作性按 M2/M3 记录。
+
+## 0.4 修订草案（待人工批准，2026-12-03）
+
+- 保持原 `AC-DIAG-01`–`AC-DIAG-04` 与全部既有字段语义 100% 兼容。
+- 多错误恢复收集、毒化级联抑制、跨编辑稳定 `fingerprint`、1-based `location`、纯 ASCII `rustc` 级源码片段渲染、全量错误码 `ExplainRegistry` 与通用 `SuggestionEngine` 由 [SPEC-FEEDBACK-001](./SPEC-FEEDBACK-001.md) 与 [ADR-012](../design/adr/ADR-012-diagnostic-bag-cascade-suppression-and-rustc-renderer.md) 规范定义。

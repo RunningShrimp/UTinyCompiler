@@ -1,6 +1,8 @@
 pub mod artifact;
 pub mod inst;
+pub mod linker;
 pub mod memory;
+pub mod module;
 pub mod types;
 pub mod verify;
 pub mod vm;
@@ -8,13 +10,21 @@ pub mod vm;
 pub use artifact::{ARTIFACT_FORMAT_V2, AnyVerifiedArtifact, ArtifactV2, VerifiedArtifactV2};
 pub use inst::{
     BlockIrV2, CastMode, CompareOpV2, ComplexOp, FloatOp, FunctionIrV2, ITableDef, InstructionV2,
-    IntOp, OverflowMode, ProgramIrV2, SelectCaseOp, TerminatorV2, VerifiedIrV2,
+    IntOp, OverflowMode, ProgramIrV2, SelectCaseOp, StdlibBuiltinOp, TerminatorV2, VerifiedIrV2,
 };
+pub use linker::{link_modules_v2, link_modules_v2_bag};
 pub use memory::{AllocKind, MemoryStore, PtrHandle};
+pub use module::{
+    ExportFunc, ImportFunc, LIBRARY_FORMAT_V1, LibraryArchive, MODULE_FORMAT_V1, ModuleArtifact,
+    ModuleIrV2, VerifiedLibraryArchive, VerifiedModuleIrV2, verify_module_ir_v2,
+};
 pub use types::{
     BitFieldSpec, ChanDir, FloatWidth, IntWidth, InterfaceMethodSig, MAX_BY_VALUE_AGGREGATE_BYTES,
     MAX_TYPE_DEPTH, MAX_TYPE_TABLE_ENTRIES, NominalId, Qualifiers, StructFieldDef, TypeId,
     TypeKind, TypeTable, UnionFieldDef,
 };
 pub use verify::verify_ir_v2;
-pub use vm::{RunLimitsV2, VmValue, execute_v2, execute_v2_function};
+pub use vm::{
+    RunLimitsV2, VmExecResult, VmValue, execute_v2, execute_v2_function,
+    execute_v2_function_with_output, execute_v2_with_output,
+};

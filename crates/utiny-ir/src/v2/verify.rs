@@ -2,13 +2,15 @@ use std::collections::{BTreeSet, VecDeque};
 
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult, SourceSpan};
 use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-use utiny_core::project::{C11_PROFILE, GO1_PROFILE, TARGET_VM64_V2, validate_logical_path};
+use utiny_core::project::{
+    EntrySignaturePolicy, IrVersion, TARGET_VM64_V2, lookup_profile, validate_logical_path,
+};
 
 use crate::MAX_LOCAL_SLOTS;
 
 use super::inst::{
     BlockIrV2, CastMode, CompareOpV2, ComplexOp, FloatOp, FunctionIrV2, ITableDef, InstructionV2,
-    IntOp, ProgramIrV2, SelectCaseOp, TerminatorV2, VerifiedIrV2,
+    IntOp, ProgramIrV2, SelectCaseOp, StdlibBuiltinOp, TerminatorV2, VerifiedIrV2,
 };
 use super::types::{ChanDir, IntWidth, TypeId, TypeKind, TypeTable};
 
@@ -25,12 +27,14 @@ pub fn verify_ir_v2(
             "build the program for utiny-vm64-v2",
         ));
     }
-    if !matches!(language_profile, C11_PROFILE | GO1_PROFILE) {
+    let Some(profile_desc) =
+        lookup_profile(language_profile).filter(|desc| desc.ir_version == IrVersion::V2)
+    else {
         return Err(invalid(
             "E-IR-PROFILE",
-            "IR v2 requires a 0.2 language profile (c11/0.2 or go1/0.2)",
+            "IR v2 requires a registered v2 language profile",
         ));
-    }
+    };
     if program.data_model_version != DATA_MODEL_VERSION
         || program.numeric_semantics_version != NUMERIC_SEMANTICS_VERSION
         || program.type_rules_version != TYPE_RULES_VERSION
@@ -63,8 +67,8 @@ pub fn verify_ir_v2(
             "main cannot have parameters",
         ));
     }
-    match language_profile {
-        C11_PROFILE => {
+    match profile_desc.entry_policy {
+        EntrySignaturePolicy::I32Return => {
             if entry_fn.results.len() != 1
                 || !matches!(
                     program.type_table.get(entry_fn.results[0]),
@@ -74,18 +78,39 @@ pub fn verify_ir_v2(
                     })
                 )
             {
-                return Err(invalid("E-IR-ENTRY", "c11/0.2 main must return int (i32)"));
-            }
-        }
-        GO1_PROFILE => {
-            if !entry_fn.results.is_empty() {
                 return Err(invalid(
                     "E-IR-ENTRY",
-                    "go1/0.2 main must have no return values",
+                    &format!("{language_profile} main must return int (i32)"),
                 ));
             }
         }
-        _ => unreachable!(),
+        EntrySignaturePolicy::UnitReturn => {
+            if !entry_fn.results.is_empty() {
+                return Err(invalid(
+                    "E-IR-ENTRY",
+                    &format!("{language_profile} main must have no return values"),
+                ));
+            }
+        }
+        EntrySignaturePolicy::AnyScalarOrUnit => {
+            if entry_fn.results.len() > 1 {
+                return Err(invalid(
+                    "E-IR-ENTRY",
+                    &format!("{language_profile} main must return at most one scalar value"),
+                ));
+            }
+            if let Some(&ret_ty) = entry_fn.results.first() {
+                if !matches!(
+                    program.type_table.get(ret_ty),
+                    Some(TypeKind::Int { .. } | TypeKind::Float { .. } | TypeKind::Bool)
+                ) {
+                    return Err(invalid(
+                        "E-IR-ENTRY",
+                        &format!("{language_profile} main return type must be scalar or unit"),
+                    ));
+                }
+            }
+        }
     }
 
     verify_itables(&program.itables, &program.type_table, &program.functions)?;
@@ -108,13 +133,14 @@ pub fn verify_ir_v2(
         let locals = collect_locals(func, &program.type_table)?;
         let mut effects = Vec::with_capacity(func.blocks.len());
         for block in &func.blocks {
-            effects.push(verify_block(
+            effects.push(verify_block_with_imports(
                 block,
                 func,
                 &locals,
                 &program.type_table,
                 &program.functions,
                 &program.itables,
+                None,
             )?);
         }
         verify_initialization(func, &effects)?;
@@ -228,13 +254,47 @@ fn verify_itables(
     Ok(())
 }
 
-fn verify_block(
+pub(crate) fn verify_functions_with_imports(
+    table: &TypeTable,
+    functions: &[FunctionIrV2],
+    itables: &[ITableDef],
+    imports: Option<&[(Vec<TypeId>, Vec<TypeId>)]>,
+) -> DiagnosticResult<()> {
+    verify_itables(itables, table, functions)?;
+    let mut names = BTreeSet::new();
+    for func in functions {
+        if !names.insert(func.name.as_str()) {
+            return Err(invalid("E-IR-FUNCTIONS", "function names must be unique"));
+        }
+        for &ret_ty in &func.results {
+            require_non_unit_type(table, ret_ty)?;
+        }
+        if func.entry >= func.blocks.len() {
+            return Err(invalid(
+                "E-IR-ENTRY-BLOCK",
+                "entry does not refer to a block",
+            ));
+        }
+        let locals = collect_locals(func, table)?;
+        let mut effects = Vec::with_capacity(func.blocks.len());
+        for block in &func.blocks {
+            effects.push(verify_block_with_imports(
+                block, func, &locals, table, functions, itables, imports,
+            )?);
+        }
+        verify_initialization(func, &effects)?;
+    }
+    Ok(())
+}
+
+fn verify_block_with_imports(
     block: &BlockIrV2,
     func: &FunctionIrV2,
     locals: &[Option<TypeId>],
     table: &TypeTable,
     functions: &[FunctionIrV2],
     itables: &[ITableDef],
+    imports: Option<&[(Vec<TypeId>, Vec<TypeId>)]>,
 ) -> DiagnosticResult<LocalEffects> {
     let mut stack: Vec<TypeId> = Vec::new();
     let mut effects = LocalEffects::default();
@@ -858,6 +918,23 @@ fn verify_block(
                     stack.push(ret_ty);
                 }
             }
+            InstructionV2::CallExtern { import_idx } => {
+                let Some(imps) = imports else {
+                    return Err(invalid(
+                        "E-IR-CALL",
+                        "unlinked CallExtern is forbidden in whole-program IR v2",
+                    ));
+                };
+                let (params, results) = imps
+                    .get(*import_idx)
+                    .ok_or_else(|| invalid("E-IR-CALL", "CallExtern import_idx out of bounds"))?;
+                for &param_ty in params.iter().rev() {
+                    pop_expect(&mut stack, param_ty)?;
+                }
+                for &ret_ty in results {
+                    stack.push(ret_ty);
+                }
+            }
             InstructionV2::CallIndirectAt { func_ty, source } => {
                 check_span(source)?;
                 let TypeKind::Func {
@@ -1309,6 +1386,129 @@ fn verify_block(
                 }
                 stack.push(table.i64_id());
             }
+            InstructionV2::BuiltinAt { op, aux_ty, source } => {
+                check_span(source)?;
+                match op {
+                    StdlibBuiltinOp::WriteStdoutByte => {
+                        pop_expect(&mut stack, table.i32_id())?;
+                        stack.push(table.i32_id());
+                    }
+                    StdlibBuiltinOp::WriteStdoutStr | StdlibBuiltinOp::WriteStderrStr => {
+                        pop_expect(&mut stack, table.string_id())?;
+                        stack.push(table.i64_id());
+                    }
+                    StdlibBuiltinOp::AllocBytes => {
+                        let ptr_ty = aux_ty.ok_or_else(|| {
+                            invalid("E-IR-TYPE", "AllocBytes requires pointer aux_ty")
+                        })?;
+                        if !matches!(require_type(table, ptr_ty)?, TypeKind::Pointer { .. }) {
+                            return Err(invalid("E-IR-TYPE", "AllocBytes aux_ty must be Pointer"));
+                        }
+                        pop_any_int(&mut stack, table)?;
+                        stack.push(ptr_ty);
+                    }
+                    StdlibBuiltinOp::ReallocBytes => {
+                        let ptr_ty = aux_ty.ok_or_else(|| {
+                            invalid("E-IR-TYPE", "ReallocBytes requires pointer aux_ty")
+                        })?;
+                        if !matches!(require_type(table, ptr_ty)?, TypeKind::Pointer { .. }) {
+                            return Err(invalid(
+                                "E-IR-TYPE",
+                                "ReallocBytes aux_ty must be Pointer",
+                            ));
+                        }
+                        pop_any_int(&mut stack, table)?;
+                        pop_expect(&mut stack, ptr_ty)?;
+                        stack.push(ptr_ty);
+                    }
+                    StdlibBuiltinOp::FreeBytes => {
+                        let ptr_ty = aux_ty.ok_or_else(|| {
+                            invalid("E-IR-TYPE", "FreeBytes requires pointer aux_ty")
+                        })?;
+                        if !matches!(require_type(table, ptr_ty)?, TypeKind::Pointer { .. }) {
+                            return Err(invalid("E-IR-TYPE", "FreeBytes aux_ty must be Pointer"));
+                        }
+                        pop_expect(&mut stack, ptr_ty)?;
+                    }
+                    StdlibBuiltinOp::MathSqrt
+                    | StdlibBuiltinOp::MathFloor
+                    | StdlibBuiltinOp::MathCeil
+                    | StdlibBuiltinOp::MathFabs
+                    | StdlibBuiltinOp::MathSin
+                    | StdlibBuiltinOp::MathCos => {
+                        pop_expect(&mut stack, table.f64_id())?;
+                        stack.push(table.f64_id());
+                    }
+                    StdlibBuiltinOp::MathPow | StdlibBuiltinOp::MathFmod => {
+                        pop_expect(&mut stack, table.f64_id())?;
+                        pop_expect(&mut stack, table.f64_id())?;
+                        stack.push(table.f64_id());
+                    }
+                    StdlibBuiltinOp::FormatI64 => {
+                        pop_expect(&mut stack, table.i64_id())?;
+                        stack.push(table.string_id());
+                    }
+                    StdlibBuiltinOp::FormatF64 => {
+                        pop_expect(&mut stack, table.f64_id())?;
+                        stack.push(table.string_id());
+                    }
+                    StdlibBuiltinOp::ParseI64 => {
+                        pop_expect(&mut stack, table.string_id())?;
+                        stack.push(table.i64_id());
+                        stack.push(table.bool_id());
+                    }
+                    StdlibBuiltinOp::ParseF64 => {
+                        pop_expect(&mut stack, table.string_id())?;
+                        stack.push(table.f64_id());
+                        stack.push(table.bool_id());
+                    }
+                }
+            }
+            InstructionV2::DeferPush {
+                func_ty,
+                recover_block,
+            } => {
+                let resolved = table.unwrap_named(*func_ty);
+                let TypeKind::Func {
+                    params, results, ..
+                } = require_type(table, resolved)?
+                else {
+                    return Err(invalid("E-IR-TYPE", "DeferPush requires Func TypeId"));
+                };
+                if !params.is_empty() || !results.is_empty() {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "DeferPush requires a zero-parameter, zero-result thunk Func TypeId",
+                    ));
+                }
+                if let Some(rb) = recover_block {
+                    if *rb >= func.blocks.len() {
+                        return Err(invalid(
+                            "E-IR-JUMP",
+                            "DeferPush recover_block does not refer to a valid block",
+                        ));
+                    }
+                }
+                pop_expect(&mut stack, *func_ty)?;
+            }
+            InstructionV2::DeferRun { source } => {
+                check_span(source)?;
+            }
+            InstructionV2::PanicAt { any_ty, source } => {
+                check_span(source)?;
+                let resolved = table.unwrap_named(*any_ty);
+                if !matches!(require_type(table, resolved)?, TypeKind::Interface { .. }) {
+                    return Err(invalid("E-IR-TYPE", "PanicAt requires Interface TypeId"));
+                }
+                pop_expect(&mut stack, *any_ty)?;
+            }
+            InstructionV2::Recover { any_ty } => {
+                let resolved = table.unwrap_named(*any_ty);
+                if !matches!(require_type(table, resolved)?, TypeKind::Interface { .. }) {
+                    return Err(invalid("E-IR-TYPE", "Recover requires Interface TypeId"));
+                }
+                stack.push(*any_ty);
+            }
             InstructionV2::Drop => {
                 stack.pop().ok_or_else(stack_err)?;
             }
@@ -1523,7 +1723,18 @@ fn verify_initialization(func: &FunctionIrV2, effects: &[LocalEffects]) -> Diagn
     let mut work = VecDeque::from([func.entry]);
     while let Some(block) = work.pop_front() {
         let outgoing = effects[block].apply(incoming[block].expect("reachable block"));
-        for target in successors(func.blocks[block].terminator) {
+        let recover_targets =
+            func.blocks[block]
+                .instructions
+                .iter()
+                .filter_map(|inst| match *inst {
+                    InstructionV2::DeferPush {
+                        recover_block: Some(rb),
+                        ..
+                    } => Some(rb),
+                    _ => None,
+                });
+        for target in successors(func.blocks[block].terminator).chain(recover_targets) {
             match &mut incoming[target] {
                 Some(prev) => {
                     if prev.intersect(outgoing) {

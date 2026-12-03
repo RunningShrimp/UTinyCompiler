@@ -2,28 +2,29 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod render;
+
+use render::ErrorFormat;
 use utiny_driver::artifact_io::{
-    self, ArtifactIdentity, CommandError, DEFAULT_MAX_FRAMES, MAX_FRAME_BUDGET, MAX_STEP_BUDGET,
-    RunLimits, RunOutcome, RunOutput,
+    self, ArtifactIdentity, CommandError, DEFAULT_MAX_FRAMES, DiagnosticReport, MAX_FRAME_BUDGET,
+    MAX_STEP_BUDGET, RunLimits, RunOutcome, RunOutput,
 };
-use utiny_driver::evidence::read_plan;
-use utiny_driver::{
-    CacheMode, CapabilitiesQuery, DiagnosticExplainQuery, ImpactRequest, QueryRequest, Request,
-    Response, Session, SourceSelector, Status, SymbolSelector,
-};
+use utiny_driver::diagnostics::MAX_DIAGNOSTICS_CAP;
+use utiny_driver::{CacheMode, ProjectInput, Session};
 
 const USAGE: &str = "Usage:
-  utiny [--cache-dir PATH] check --manifest PATH [--full]
-  utiny [--cache-dir PATH] build --manifest PATH --out PATH [--full]
+  utiny check (--manifest PATH | --root DIR | --compile-commands PATH)
+              [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
+              [--error-format short|human|json] [--max-errors N] [--deny-warnings]
+  utiny build (--manifest PATH | --root DIR | --compile-commands PATH) --out PATH
+              [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
+              [--error-format short|human|json] [--max-errors N] [--deny-warnings]
   utiny run --artifact PATH [--expect-snapshot ID] [--expect-digest DIGEST]
-            [--max-steps N] [--max-frames N]
-  utiny --format json capabilities [--language-profile PROFILE] [--target TARGET] [--operation NAME]
-  utiny --format json project inspect --manifest PATH
-  utiny --format json diagnostic explain ID [--language-profile PROFILE]
-  utiny --format json query KIND --manifest PATH [--at FILE:BYTE | --symbol-id ID --snapshot ID]
-  utiny --format json impact --manifest PATH --baseline-manifest PATH [--baseline-snapshot ID]
-  utiny --format json verify --manifest PATH --plan PATH
-  Add --format json before check, build or run for a machine-readable response.";
+            [--max-steps N] [--max-frames N] [--error-format short|human|json]
+  utiny graph (--manifest PATH | --root DIR | --compile-commands PATH)
+              [--format text|json|dot] [--error-format short|human|json]
+  utiny --explain CODE [--profile PROFILE]
+  utiny --help | --version";
 
 fn main() -> ExitCode {
     let result = dispatch(std::env::args_os().skip(1));
@@ -35,347 +36,513 @@ fn main() -> ExitCode {
 
 enum Error {
     Usage(String),
-    Command(CommandError),
+    Report(DiagnosticReport, ErrorFormat),
 }
 
 impl Error {
     fn report(self) -> ExitCode {
-        let (code, diagnostic) = match self {
+        match self {
             Self::Usage(message) => {
                 eprintln!("{message}\n{USAGE}");
-                return ExitCode::from(2);
+                ExitCode::from(2)
             }
-            Self::Command(CommandError::Failed(diagnostic)) => (1, diagnostic),
-            Self::Command(CommandError::Invalid(diagnostic)) => (2, diagnostic),
-        };
-        if let Some(span) = &diagnostic.primary {
-            eprint!("{}:{}..{}: ", span.file, span.start, span.end);
+            Self::Report(report, format) => {
+                let rendered = render::render_by_format(
+                    format,
+                    &report.diagnostics,
+                    &report.sources,
+                    report.suppressed_cascade_count,
+                    report.truncated_total,
+                );
+                eprint!("{rendered}");
+                ExitCode::from(report.exit_code)
+            }
         }
-        eprintln!(
-            "{}: {} [category={} stage={}]",
-            diagnostic.code, diagnostic.message, diagnostic.category, diagnostic.stage
-        );
-        for span in diagnostic.related.iter() {
-            eprintln!("{}:{}..{}: {}", span.file, span.start, span.end, span.label);
-        }
-        if let Some(expected) = &diagnostic.expected {
-            eprintln!("expected={expected}");
-        }
-        if let Some(actual) = &diagnostic.actual {
-            eprintln!("actual={actual}");
-        }
-        if let Some(constraint_id) = &diagnostic.constraint_id {
-            eprintln!("constraint_id={constraint_id}");
-        }
-        for help in diagnostic.help.iter() {
-            eprintln!("help: {help}");
-        }
-        ExitCode::from(code)
     }
 }
 
-impl From<CommandError> for Error {
-    fn from(error: CommandError) -> Self {
-        Self::Command(error)
+#[derive(Debug, Clone, Default)]
+struct CommonOpts {
+    cache_dir: Option<PathBuf>,
+    jobs: Option<usize>,
+    cache_max_bytes: Option<u64>,
+    max_errors: Option<usize>,
+    deny_warnings: bool,
+    error_format: Option<ErrorFormat>,
+    mode: CacheMode,
+}
+
+impl CommonOpts {
+    fn effective_error_format(&self) -> ErrorFormat {
+        self.error_format.unwrap_or(ErrorFormat::Human)
+    }
+}
+
+fn parse_jobs(val: &OsStr) -> Result<usize, Error> {
+    let s = val
+        .to_str()
+        .ok_or_else(|| Error::Usage("--jobs requires a UTF-8 integer".to_owned()))?;
+    let n: usize = s
+        .parse()
+        .map_err(|_| Error::Usage("--jobs requires a non-negative integer (0..=32)".to_owned()))?;
+    if n > 32 {
+        return Err(Error::Usage("--jobs must be between 0 and 32".to_owned()));
+    }
+    Ok(n)
+}
+
+fn parse_cache_max_bytes(val: &OsStr) -> Result<u64, Error> {
+    let s = val
+        .to_str()
+        .ok_or_else(|| Error::Usage("--cache-max-bytes requires a UTF-8 integer".to_owned()))?;
+    let n: u64 = s
+        .parse()
+        .map_err(|_| Error::Usage("--cache-max-bytes requires an integer >= 1024".to_owned()))?;
+    if n < 1024 {
+        return Err(Error::Usage(
+            "--cache-max-bytes must be at least 1024 bytes".to_owned(),
+        ));
+    }
+    Ok(n)
+}
+
+fn parse_max_errors(val: &OsStr) -> Result<usize, Error> {
+    let s = val
+        .to_str()
+        .ok_or_else(|| Error::Usage("--max-errors requires a UTF-8 integer".to_owned()))?;
+    let n: usize = s.parse().map_err(|_| {
+        Error::Usage(format!(
+            "--max-errors requires an integer between 1 and {MAX_DIAGNOSTICS_CAP}"
+        ))
+    })?;
+    if !(1..=MAX_DIAGNOSTICS_CAP).contains(&n) {
+        return Err(Error::Usage(format!(
+            "--max-errors must be between 1 and {MAX_DIAGNOSTICS_CAP}"
+        )));
+    }
+    Ok(n)
+}
+
+fn parse_error_format(val: &OsStr) -> Result<ErrorFormat, Error> {
+    match val.to_str() {
+        Some("short") => Ok(ErrorFormat::Short),
+        Some("human") => Ok(ErrorFormat::Human),
+        Some("json") => Ok(ErrorFormat::Json),
+        _ => Err(Error::Usage(
+            "--error-format accepts short, human or json".to_owned(),
+        )),
     }
 }
 
 fn dispatch(args: impl Iterator<Item = OsString>) -> Result<ExitCode, Error> {
     let mut args = args.peekable();
-    let mut json = false;
-    let mut cache_dir = None;
+    let mut opts = CommonOpts::default();
+
+    // Parse optional global flags before the subcommand
     loop {
         match args.peek().and_then(|arg| arg.to_str()) {
-            Some("--cache-dir") if cache_dir.is_none() => {
+            Some("--cache-dir") if opts.cache_dir.is_none() => {
                 args.next();
-                cache_dir = Some(value_after(&mut args, "--cache-dir")?);
+                opts.cache_dir = Some(PathBuf::from(value_after(&mut args, "--cache-dir")?));
             }
-            Some("--format") if !json => {
+            Some("--jobs") if opts.jobs.is_none() => {
                 args.next();
-                if value_after(&mut args, "--format")? != "json" {
-                    return Err(Error::Usage("--format accepts json".to_owned()));
-                }
-                json = true;
+                opts.jobs = Some(parse_jobs(&value_after(&mut args, "--jobs")?)?);
+            }
+            Some("--cache-max-bytes") if opts.cache_max_bytes.is_none() => {
+                args.next();
+                opts.cache_max_bytes = Some(parse_cache_max_bytes(&value_after(
+                    &mut args,
+                    "--cache-max-bytes",
+                )?)?);
+            }
+            Some("--max-errors") if opts.max_errors.is_none() => {
+                args.next();
+                opts.max_errors = Some(parse_max_errors(&value_after(&mut args, "--max-errors")?)?);
+            }
+            Some("--error-format") if opts.error_format.is_none() => {
+                args.next();
+                opts.error_format = Some(parse_error_format(&value_after(
+                    &mut args,
+                    "--error-format",
+                )?)?);
+            }
+            Some("--deny-warnings") if !opts.deny_warnings => {
+                args.next();
+                opts.deny_warnings = true;
+            }
+            Some(flag) if flag.starts_with("--error-format=") && opts.error_format.is_none() => {
+                let raw = args.next().expect("peeked");
+                let val = raw
+                    .to_str()
+                    .expect("utf8")
+                    .strip_prefix("--error-format=")
+                    .unwrap();
+                opts.error_format = Some(parse_error_format(OsStr::new(val))?);
             }
             _ => break,
         }
     }
+
     let command = args.next();
-    let command = command.as_deref().and_then(OsStr::to_str);
-    if json {
-        return Ok(dispatch_json(command, args, cache_dir.map(PathBuf::from)));
-    }
-    match command {
-        Some("check") => check(args, cache_dir.map(PathBuf::from)),
-        Some("build") => build(args, cache_dir.map(PathBuf::from)),
-        Some("run") => run(args),
+    match command.as_deref().and_then(OsStr::to_str) {
+        Some("check") => cmd_check(args, opts),
+        Some("build") => cmd_build(args, opts),
+        Some("run") => cmd_run(args, opts),
+        Some("graph") => cmd_graph(args, opts),
+        Some("--explain") => cmd_explain(args),
         Some("--help" | "-h") if args.peek().is_none() => {
             println!("{USAGE}");
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
-        _ => Err(Error::Usage("expected check, build or run".to_owned())),
-    }?;
+        Some("--version" | "-V") if args.peek().is_none() => {
+            println!("utiny {}", env!("CARGO_PKG_VERSION"));
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(other) => Err(Error::Usage(format!("unknown command or option: {other}"))),
+        None => Err(Error::Usage(
+            "expected check, build, run, graph or --explain".to_owned(),
+        )),
+    }
+}
+
+fn split_common_flags(
+    args: impl Iterator<Item = OsString>,
+    operation: &str,
+    opts: &mut CommonOpts,
+) -> Result<Vec<OsString>, Error> {
+    let mut rest = Vec::new();
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        let s = arg.to_str();
+        match s {
+            Some("--full") => {
+                if opts.mode == CacheMode::Full {
+                    return Err(Error::Usage("duplicate argument: --full".to_owned()));
+                }
+                if !matches!(operation, "check" | "build") {
+                    return Err(Error::Usage(format!(
+                        "--full is not supported by {operation}"
+                    )));
+                }
+                opts.mode = CacheMode::Full;
+            }
+            Some("--jobs") => {
+                if opts.jobs.is_some() {
+                    return Err(Error::Usage("duplicate argument: --jobs".to_owned()));
+                }
+                if !matches!(operation, "check" | "build") {
+                    return Err(Error::Usage(format!(
+                        "--jobs is not supported by {operation}"
+                    )));
+                }
+                let v = value_after(&mut iter, "--jobs")?;
+                opts.jobs = Some(parse_jobs(&v)?);
+            }
+            Some("--cache-dir") => {
+                if opts.cache_dir.is_some() {
+                    return Err(Error::Usage("duplicate argument: --cache-dir".to_owned()));
+                }
+                if !matches!(operation, "check" | "build") {
+                    return Err(Error::Usage(format!(
+                        "--cache-dir is not supported by {operation}"
+                    )));
+                }
+                opts.cache_dir = Some(PathBuf::from(value_after(&mut iter, "--cache-dir")?));
+            }
+            Some("--cache-max-bytes") => {
+                if opts.cache_max_bytes.is_some() {
+                    return Err(Error::Usage(
+                        "duplicate argument: --cache-max-bytes".to_owned(),
+                    ));
+                }
+                let v = value_after(&mut iter, "--cache-max-bytes")?;
+                opts.cache_max_bytes = Some(parse_cache_max_bytes(&v)?);
+            }
+            Some("--max-errors") => {
+                if opts.max_errors.is_some() {
+                    return Err(Error::Usage("duplicate argument: --max-errors".to_owned()));
+                }
+                if !matches!(operation, "check" | "build") {
+                    return Err(Error::Usage(format!(
+                        "--max-errors is not supported by {operation}"
+                    )));
+                }
+                let v = value_after(&mut iter, "--max-errors")?;
+                opts.max_errors = Some(parse_max_errors(&v)?);
+            }
+            Some("--deny-warnings") => {
+                if opts.deny_warnings {
+                    return Err(Error::Usage(
+                        "duplicate argument: --deny-warnings".to_owned(),
+                    ));
+                }
+                if !matches!(operation, "check" | "build") {
+                    return Err(Error::Usage(format!(
+                        "--deny-warnings is not supported by {operation}"
+                    )));
+                }
+                opts.deny_warnings = true;
+            }
+            Some("--error-format") => {
+                if opts.error_format.is_some() {
+                    return Err(Error::Usage(
+                        "duplicate argument: --error-format".to_owned(),
+                    ));
+                }
+                let v = value_after(&mut iter, "--error-format")?;
+                opts.error_format = Some(parse_error_format(&v)?);
+            }
+            Some(flag) if flag.starts_with("--error-format=") => {
+                if opts.error_format.is_some() {
+                    return Err(Error::Usage(
+                        "duplicate argument: --error-format".to_owned(),
+                    ));
+                }
+                let val = flag.strip_prefix("--error-format=").unwrap();
+                opts.error_format = Some(parse_error_format(OsStr::new(val))?);
+            }
+            _ => rest.push(arg),
+        }
+    }
+    Ok(rest)
+}
+
+fn cmd_check(
+    args: impl Iterator<Item = OsString>,
+    mut opts: CommonOpts,
+) -> Result<ExitCode, Error> {
+    let rest = split_common_flags(args, "check", &mut opts)?;
+    let [manifest, root, ccdb] = parse_options(
+        rest.into_iter(),
+        ["--manifest", "--root", "--compile-commands"],
+    )?;
+    let err_fmt = opts.effective_error_format();
+    let (input, default_cache_base) = resolve_cli_project(
+        manifest.as_deref(),
+        root.as_deref(),
+        ccdb.as_deref(),
+        err_fmt,
+    )?;
+    let session = compiler_session(&default_cache_base, &opts);
+    let outcome = session.check(&input);
+    if !outcome.diagnostics.is_empty() {
+        let rendered = render::render_by_format(
+            err_fmt,
+            &outcome.diagnostics,
+            &outcome.sources,
+            outcome.suppressed_cascade_count,
+            outcome
+                .truncation
+                .as_ref()
+                .filter(|t| t.truncated)
+                .map(|t| t.total_count),
+        );
+        eprint!("{rendered}");
+    }
+    if outcome.ok {
+        if let Some(snap) = outcome.snapshot_id {
+            println!("snapshot_id: {snap}");
+        }
+        Ok(ExitCode::SUCCESS)
+    } else {
+        Ok(ExitCode::from(if outcome.snapshot_id.is_some() {
+            1
+        } else {
+            2
+        }))
+    }
+}
+
+fn cmd_build(
+    args: impl Iterator<Item = OsString>,
+    mut opts: CommonOpts,
+) -> Result<ExitCode, Error> {
+    let rest = split_common_flags(args, "build", &mut opts)?;
+    let [manifest, root, ccdb, output] = parse_options(
+        rest.into_iter(),
+        ["--manifest", "--root", "--compile-commands", "--out"],
+    )?;
+    let output = required(output.as_deref(), "--out")?;
+    let err_fmt = opts.effective_error_format();
+    let (input, default_cache_base) = resolve_cli_project(
+        manifest.as_deref(),
+        root.as_deref(),
+        ccdb.as_deref(),
+        err_fmt,
+    )?;
+    let session = compiler_session(&default_cache_base, &opts);
+    let res = session
+        .build_project_artifact(&input, Path::new(output))
+        .map_err(|report| Error::Report(report, err_fmt))?;
+    if !res.warnings.is_empty() {
+        let rendered = render::render_by_format(err_fmt, &res.warnings, &res.sources, 0, None);
+        eprint!("{rendered}");
+    }
+    report_identity(&res.identity);
     Ok(ExitCode::SUCCESS)
 }
 
-fn dispatch_json(
-    command: Option<&str>,
-    mut args: impl Iterator<Item = OsString>,
-    cache_dir: Option<PathBuf>,
-) -> ExitCode {
-    let session = Session::new();
-    let operation = match command {
-        Some("project") if args.next().as_deref() == Some(OsStr::new("inspect")) => {
-            "project.inspect"
-        }
-        Some("diagnostic") if args.next().as_deref() == Some(OsStr::new("explain")) => {
-            "diagnostic.explain"
-        }
-        Some(
-            operation
-            @ ("capabilities" | "check" | "build" | "run" | "verify" | "query" | "impact"),
-        ) => operation,
-        _ => "cli",
-    };
-    let response = match json_response(&session, operation, args, cache_dir) {
-        Ok(response) => response,
-        Err(Error::Usage(message)) => session.invalid_request(operation, message),
-        Err(Error::Command(error)) => session.command_error(operation, None, error),
-    };
-    println!(
-        "{}",
-        serde_json::to_string(&response).expect("response is serializable")
-    );
-    ExitCode::from(match response.status {
-        Status::Ok => 0,
-        Status::Failed | Status::Partial => 1,
-        Status::Error => 2,
-    })
-}
-
-fn json_response(
-    session: &Session,
-    operation: &str,
-    mut args: impl Iterator<Item = OsString>,
-    cache_dir: Option<PathBuf>,
-) -> Result<Response, Error> {
-    let (args_without_full, mode) = split_full(args.by_ref(), operation)?;
-    let mut args = args_without_full.into_iter();
-    let project = |path| artifact_io::read_project(Path::new(path)).map_err(CommandError::Invalid);
-    let request = match operation {
-        "capabilities" => {
-            let [profile, target, operation] =
-                parse_options(args, ["--language-profile", "--target", "--operation"])?;
-            Request::Capabilities(CapabilitiesQuery {
-                language_profile: text_option(profile.as_deref(), "--language-profile")?
-                    .map(str::to_owned),
-                target: text_option(target.as_deref(), "--target")?.map(str::to_owned),
-                operation: text_option(operation.as_deref(), "--operation")?.map(str::to_owned),
-            })
-        }
-        "check" => {
-            let [manifest] = parse_options(args, ["--manifest"])?;
-            let manifest = required(manifest.as_deref(), "--manifest")?;
-            let input = project(manifest)?;
-            return Ok(compiler_session(Path::new(manifest), cache_dir, mode)
-                .execute(Request::Check(input)));
-        }
-        "project.inspect" => {
-            let [manifest] = parse_options(args, ["--manifest"])?;
-            let input = project(required(manifest.as_deref(), "--manifest")?)?;
-            Request::ProjectInspect(input)
-        }
-        "diagnostic.explain" => {
-            let id = value_after(&mut args, "diagnostic ID")?;
-            let [profile] = parse_options(args, ["--language-profile"])?;
-            Request::DiagnosticExplain(DiagnosticExplainQuery {
-                id: text_option(Some(&id), "diagnostic ID")?
-                    .expect("present diagnostic ID")
-                    .to_owned(),
-                language_profile: text_option(profile.as_deref(), "--language-profile")?
-                    .map(str::to_owned),
-            })
-        }
-        "query" => {
-            let kind = value_after(&mut args, "query kind")?;
-            let [manifest, at, symbol_id, snapshot] =
-                parse_options(args, ["--manifest", "--at", "--symbol-id", "--snapshot"])?;
-            let at = text_option(at.as_deref(), "--at")?
-                .map(source_selector)
-                .transpose()?;
-            let symbol = match (
-                at.is_some(),
-                text_option(symbol_id.as_deref(), "--symbol-id")?,
-                text_option(snapshot.as_deref(), "--snapshot")?,
-            ) {
-                (_, None, None) => None,
-                (false, Some(symbol_id), Some(snapshot_id)) => Some(SymbolSelector {
-                    symbol_id: symbol_id.to_owned(),
-                    snapshot_id: snapshot_id.to_owned(),
-                }),
-                _ => {
-                    return Err(Error::Usage(
-                        "use --at alone, or use --symbol-id with --snapshot".to_owned(),
-                    ));
-                }
-            };
-            let manifest = required(manifest.as_deref(), "--manifest")?;
-            let request = Request::Query(QueryRequest {
-                input: project(manifest)?,
-                kind: text_option(Some(&kind), "query kind")?
-                    .expect("present query kind")
-                    .to_owned(),
-                at,
-                symbol,
-            });
-            return Ok(compiler_session(Path::new(manifest), cache_dir, mode).execute(request));
-        }
-        "impact" => {
-            let [manifest, baseline, snapshot] = parse_options(
-                args,
-                ["--manifest", "--baseline-manifest", "--baseline-snapshot"],
-            )?;
-            let manifest = required(manifest.as_deref(), "--manifest")?;
-            let current = project(manifest)?;
-            let baseline = required(baseline.as_deref(), "--baseline-manifest")?;
-            let expected_baseline =
-                text_option(snapshot.as_deref(), "--baseline-snapshot")?.map(str::to_owned);
-            let session = compiler_session(Path::new(manifest), cache_dir, mode);
-            let baseline = match artifact_io::read_project(Path::new(baseline)) {
-                Ok(baseline) => baseline,
-                Err(diagnostic) => {
-                    return Ok(session.impact_baseline_unavailable(&current, diagnostic));
-                }
-            };
-            return Ok(session.execute(Request::Impact(ImpactRequest {
-                current,
-                baseline,
-                expected_baseline,
-            })));
-        }
-        "verify" => {
-            let [manifest, plan] = parse_options(args, ["--manifest", "--plan"])?;
-            let manifest = required(manifest.as_deref(), "--manifest")?;
-            let input = project(manifest)?;
-            let plan = read_plan(Path::new(required(plan.as_deref(), "--plan")?))
-                .map_err(CommandError::Invalid)?;
-            return Ok(compiler_session(Path::new(manifest), cache_dir, mode)
-                .execute(Request::Verify(input, plan)));
-        }
-        "build" => {
-            let [manifest, output] = parse_options(args, ["--manifest", "--out"])?;
-            let manifest = required(manifest.as_deref(), "--manifest")?;
-            let output = required(output.as_deref(), "--out")?;
-            let manifest = Path::new(manifest);
-            return Ok(compiler_session(manifest, cache_dir, mode)
-                .build_artifact(manifest, Path::new(output)));
-        }
-        "run" => {
-            let options = run_options(args)?;
-            return Ok(session.run_artifact(
-                options.path()?,
-                options.snapshot()?,
-                options.digest()?,
-                options.limits()?,
-                options.max_frames()?,
-            ));
-        }
-        _ => return Err(Error::Usage("expected a compiler operation".to_owned())),
-    };
-    Ok(session.execute(request))
-}
-
-fn source_selector(value: &str) -> Result<SourceSelector, Error> {
-    let malformed =
-        || Error::Usage("--at requires a source file and byte offset as FILE:BYTE".to_owned());
-    let (file, byte) = value.rsplit_once(':').ok_or_else(malformed)?;
-    if file.is_empty() || byte.is_empty() || !byte.bytes().all(|digit| digit.is_ascii_digit()) {
-        return Err(malformed());
-    }
-    let byte = byte.parse().map_err(|_| malformed())?;
-    Ok(SourceSelector {
-        file: file.to_owned(),
-        byte,
-    })
-}
-
-fn check(args: impl Iterator<Item = OsString>, cache_dir: Option<PathBuf>) -> Result<(), Error> {
-    let (args, mode) = split_full(args, "check")?;
-    let [manifest] = parse_options(args.into_iter(), ["--manifest"])?;
-    let manifest = required(manifest.as_deref(), "--manifest")?;
-    let manifest = Path::new(manifest);
-    let snapshot_id = compiler_session(manifest, cache_dir, mode).check_manifest(manifest)?;
-    println!("snapshot_id: {snapshot_id}");
-    Ok(())
-}
-
-fn build(args: impl Iterator<Item = OsString>, cache_dir: Option<PathBuf>) -> Result<(), Error> {
-    let (args, mode) = split_full(args, "build")?;
-    let [manifest, output] = parse_options(args.into_iter(), ["--manifest", "--out"])?;
-    let manifest = required(manifest.as_deref(), "--manifest")?;
-    let output = required(output.as_deref(), "--out")?;
-    let manifest = Path::new(manifest);
-    let identity =
-        compiler_session(manifest, cache_dir, mode).build_manifest(manifest, Path::new(output))?;
-    report_identity(&identity);
-    Ok(())
-}
-
-fn compiler_session(manifest: &Path, cache_dir: Option<PathBuf>, mode: CacheMode) -> Session {
-    let directory = cache_dir.unwrap_or_else(|| {
-        manifest
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join(".utiny/cache/parse-v1")
-    });
-    Session::with_cache_dir(directory).with_cache_mode(mode)
-}
-
-fn split_full(
-    args: impl Iterator<Item = OsString>,
-    operation: &str,
-) -> Result<(Vec<OsString>, CacheMode), Error> {
-    let mut mode = CacheMode::Default;
-    let mut options = Vec::new();
-    for arg in args {
-        if arg != "--full" {
-            options.push(arg);
-        } else if mode == CacheMode::Full {
-            return Err(Error::Usage("duplicate argument: --full".to_owned()));
-        } else if !matches!(operation, "check" | "build" | "query" | "verify" | "impact") {
-            return Err(Error::Usage(format!(
-                "--full is not supported by {operation}"
-            )));
-        } else {
-            mode = CacheMode::Full;
-        }
-    }
-    Ok((options, mode))
-}
-
-fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
-    let options = run_options(args)?;
+fn cmd_run(args: impl Iterator<Item = OsString>, mut opts: CommonOpts) -> Result<ExitCode, Error> {
+    let rest = split_common_flags(args, "run", &mut opts)?;
+    let options = run_options(rest.into_iter())?;
+    let err_fmt = opts.effective_error_format();
     let (identity, outcome) = artifact_io::run_any_with_frame_limit(
         options.path()?,
         options.snapshot()?,
         options.digest()?,
         options.limits()?,
         options.max_frames()?,
-    )?;
+    )
+    .map_err(|err| Error::Report(DiagnosticReport::from(err), err_fmt))?;
     report_identity(&identity);
     match outcome {
         RunOutput::V1(RunOutcome::I32(value)) => println!("language_result: {value}"),
         RunOutput::V1(RunOutcome::Unit) => println!("language_result: unit"),
-        RunOutput::V2(values) => {
-            if values.is_empty() {
+        RunOutput::V2(exec_res) => {
+            if !exec_res.stdout.is_empty() {
+                print!("{}", String::from_utf8_lossy(&exec_res.stdout));
+            }
+            if !exec_res.stderr.is_empty() {
+                eprint!("{}", String::from_utf8_lossy(&exec_res.stderr));
+            }
+            if exec_res.values.is_empty() {
                 println!("language_result: unit");
             } else {
-                let rendered: Vec<String> = values.iter().map(|v| v.display_cli()).collect();
+                let rendered: Vec<String> =
+                    exec_res.values.iter().map(|v| v.display_cli()).collect();
                 println!("language_result: {}", rendered.join(", "));
             }
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_graph(
+    args: impl Iterator<Item = OsString>,
+    mut opts: CommonOpts,
+) -> Result<ExitCode, Error> {
+    let rest = split_common_flags(args, "graph", &mut opts)?;
+    let [manifest, root, ccdb, format] = parse_options(
+        rest.into_iter(),
+        ["--manifest", "--root", "--compile-commands", "--format"],
+    )?;
+    let graph_fmt = match text_option(format.as_deref(), "--format")? {
+        None | Some("text") => "text",
+        Some("json") => "json",
+        Some("dot") => "dot",
+        Some(other) => {
+            return Err(Error::Usage(format!(
+                "graph --format accepts text, json or dot (got {other})"
+            )));
+        }
+    };
+    let err_fmt = opts.effective_error_format();
+    let (input, _) = resolve_cli_project(
+        manifest.as_deref(),
+        root.as_deref(),
+        ccdb.as_deref(),
+        err_fmt,
+    )?;
+    let session = Session::new();
+    let g = session
+        .graph(&input)
+        .map_err(|report| Error::Report(report, err_fmt))?;
+    match graph_fmt {
+        "text" => print!("{}", g.to_text()),
+        "dot" => print!("{}", g.to_dot()),
+        "json" => println!(
+            "{}",
+            serde_json::to_string_pretty(&g).expect("graph is serializable")
+        ),
+        _ => unreachable!(),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_explain(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, Error> {
+    let code = value_after(&mut args, "--explain")?;
+    let code_str = text_option(Some(&code), "--explain")?.expect("present explain code");
+    let [profile] = parse_options(args, ["--profile"])?;
+    let profile_str = text_option(profile.as_deref(), "--profile")?;
+    let session = Session::new();
+    match session.explain(code_str, profile_str) {
+        Some(rule) => {
+            print!("{}", rule.render_human());
+            Ok(ExitCode::SUCCESS)
+        }
+        None => {
+            eprintln!("error[E-DIAGNOSTIC-UNKNOWN]: unknown diagnostic code `{code_str}`");
+            Ok(ExitCode::from(1))
+        }
+    }
+}
+
+fn resolve_cli_project(
+    manifest: Option<&OsStr>,
+    root: Option<&OsStr>,
+    ccdb: Option<&OsStr>,
+    err_fmt: ErrorFormat,
+) -> Result<(ProjectInput, PathBuf), Error> {
+    match (manifest, root, ccdb) {
+        (Some(m), None, None) => {
+            let mp = Path::new(m);
+            let input = artifact_io::read_project(mp).map_err(|d| {
+                Error::Report(DiagnosticReport::from(CommandError::Invalid(d)), err_fmt)
+            })?;
+            let base = mp
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf();
+            Ok((input, base))
+        }
+        (None, Some(r), None) => {
+            let rp = PathBuf::from(r);
+            let input = ProjectInput::from_auto_root(rp.clone()).map_err(|d| {
+                Error::Report(DiagnosticReport::from(CommandError::Invalid(d)), err_fmt)
+            })?;
+            Ok((input, rp))
+        }
+        (None, r, Some(cc)) => {
+            let cc_path = PathBuf::from(cc);
+            let root_dir = r.map(PathBuf::from).unwrap_or_else(|| {
+                cc_path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."))
+                    .to_path_buf()
+            });
+            let input =
+                ProjectInput::from_compile_commands(root_dir.clone(), cc_path).map_err(|d| {
+                    Error::Report(DiagnosticReport::from(CommandError::Invalid(d)), err_fmt)
+                })?;
+            Ok((input, root_dir))
+        }
+        _ => Err(Error::Usage(
+            "provide exactly one of --manifest, --root, or --compile-commands".to_owned(),
+        )),
+    }
+}
+
+fn compiler_session(base_dir: &Path, opts: &CommonOpts) -> Session {
+    let directory = opts
+        .cache_dir
+        .clone()
+        .unwrap_or_else(|| base_dir.join(".utiny/cache/parse-v1"));
+    let mut s = Session::with_cache_dir(directory)
+        .with_cache_mode(opts.mode)
+        .with_deny_warnings(opts.deny_warnings);
+    if let Some(j) = opts.jobs {
+        s = s.with_jobs(j);
+    }
+    if let Some(max_bytes) = opts.cache_max_bytes {
+        s = s.with_cache_max_bytes(max_bytes);
+    }
+    if let Some(max_err) = opts.max_errors {
+        s = s.with_max_diagnostics(max_err);
+    }
+    s
 }
 
 struct RunOptions {
@@ -388,7 +555,7 @@ struct RunOptions {
 
 impl RunOptions {
     fn path(&self) -> Result<&Path, Error> {
-        required(self.artifact.as_deref(), "--artifact").map(Path::new)
+        Ok(Path::new(required(self.artifact.as_deref(), "--artifact")?))
     }
 
     fn snapshot(&self) -> Result<Option<&str>, Error> {
@@ -400,11 +567,12 @@ impl RunOptions {
     }
 
     fn limits(&self) -> Result<RunLimits, Error> {
-        let mut limits = RunLimits::default();
-        if let Some(steps) = budget(self.max_steps.as_deref(), "--max-steps", MAX_STEP_BUDGET)? {
-            limits.max_steps = steps;
-        }
-        Ok(limits)
+        Ok(
+            match budget(self.max_steps.as_deref(), "--max-steps", MAX_STEP_BUDGET)? {
+                Some(max_steps) => RunLimits { max_steps },
+                None => RunLimits::default(),
+            },
+        )
     }
 
     fn max_frames(&self) -> Result<usize, Error> {
@@ -413,7 +581,7 @@ impl RunOptions {
             "--max-frames",
             MAX_FRAME_BUDGET as u64,
         )?
-        .map_or(DEFAULT_MAX_FRAMES, |frames| frames as usize))
+        .map_or(DEFAULT_MAX_FRAMES, |value| value as usize))
     }
 }
 

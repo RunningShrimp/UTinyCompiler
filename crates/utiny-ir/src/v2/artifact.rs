@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
-use utiny_core::project::{C11_PROFILE, GO1_PROFILE};
+use utiny_core::project::{IrVersion, lookup_profile};
 use utiny_core::source::digest_bytes;
 
 use crate::artifact::{Artifact, MAX_ARTIFACT_BYTES, VerifiedArtifact};
@@ -49,11 +49,11 @@ impl ArtifactV2 {
         manifest_digest: &str,
     ) -> DiagnosticResult<Self> {
         let language_profile = language_profile.into();
-        if !matches!(language_profile.as_str(), C11_PROFILE | GO1_PROFILE) {
+        if !lookup_profile(&language_profile).is_some_and(|d| d.ir_version == IrVersion::V2) {
             return Err(Diagnostic::project_config(
                 "E-ARTIFACT-PROFILE",
                 format!("unsupported IR v2 artifact profile: {language_profile}"),
-                "use c11/0.2 or go1/0.2",
+                "use a registered IR v2 language profile",
             ));
         }
         if !manifest_digest.is_empty() && !is_sha256_digest(manifest_digest) {
@@ -135,17 +135,16 @@ impl ArtifactV2 {
                 "rebuild with artifact format utiny.ir.v2",
             ));
         }
-        if !matches!(
-            envelope.language_profile.as_str(),
-            C11_PROFILE | GO1_PROFILE
-        ) {
+        if !lookup_profile(&envelope.language_profile)
+            .is_some_and(|d| d.ir_version == IrVersion::V2)
+        {
             return Err(Diagnostic::project_config(
                 "E-ARTIFACT-PROFILE",
                 format!(
                     "unsupported IR v2 artifact profile: {}",
                     envelope.language_profile
                 ),
-                "use c11/0.2 or go1/0.2",
+                "use a registered IR v2 language profile",
             ));
         }
         if let Some(expected) = expected_profile {

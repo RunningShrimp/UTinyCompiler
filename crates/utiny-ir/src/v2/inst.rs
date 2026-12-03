@@ -3,6 +3,29 @@ use utiny_core::diagnostic::SourceSpan;
 
 use super::types::{TypeId, TypeTable};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StdlibBuiltinOp {
+    WriteStdoutByte, // i32 -> i32
+    WriteStdoutStr,  // String -> i64
+    WriteStderrStr,  // String -> i64
+    AllocBytes,      // u64 -> void* (out_ty)
+    ReallocBytes,    // (void*, u64) -> void* (out_ty)
+    FreeBytes,       // void* -> unit
+    MathSqrt,        // f64 -> f64
+    MathFloor,       // f64 -> f64
+    MathCeil,        // f64 -> f64
+    MathFabs,        // f64 -> f64
+    MathPow,         // (f64, f64) -> f64
+    MathFmod,        // (f64, f64) -> f64
+    MathSin,         // f64 -> f64
+    MathCos,         // f64 -> f64
+    FormatI64,       // i64 -> String
+    FormatF64,       // f64 -> String
+    ParseI64,        // String -> (i64, bool)
+    ParseF64,        // String -> (f64, bool)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum SelectCaseOp {
@@ -243,6 +266,9 @@ pub enum InstructionV2 {
     CallDirect {
         function: usize,
     },
+    CallExtern {
+        import_idx: usize,
+    },
     CallIndirectAt {
         func_ty: TypeId,
         source: SourceSpan,
@@ -329,6 +355,26 @@ pub enum InstructionV2 {
         has_default: bool,
         site_id: u32,
         source: SourceSpan,
+    },
+    BuiltinAt {
+        op: StdlibBuiltinOp,
+        aux_ty: Option<TypeId>,
+        source: SourceSpan,
+    },
+    // SPEC-STD-001: Deterministic Go defer / panic / recover unwinding
+    DeferPush {
+        func_ty: TypeId,
+        recover_block: Option<usize>,
+    },
+    DeferRun {
+        source: SourceSpan,
+    },
+    PanicAt {
+        any_ty: TypeId,
+        source: SourceSpan,
+    },
+    Recover {
+        any_ty: TypeId,
     },
     Drop,
 }

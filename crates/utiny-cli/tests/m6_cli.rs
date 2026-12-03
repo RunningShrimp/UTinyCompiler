@@ -183,4 +183,108 @@ func main() { _ = full_check() }
         .output()
         .expect("run cli");
     assert!(r.status.success());
+
+    // 5. 0.3 CLI graph --root (go.mod) and --compile-commands (c11)
+    let p_v3g = TempDir::new();
+    p_v3g.write("go.mod", "module example.com/cli\n");
+    p_v3g.write("main.go", "package main\nfunc main() {}\n");
+    let graph_g = Command::new(bin)
+        .args(["graph", "--format", "json", "--root"])
+        .arg(&p_v3g.0)
+        .output()
+        .expect("graph root");
+    assert!(graph_g.status.success());
+    let g_out = String::from_utf8_lossy(&graph_g.stdout);
+    assert!(g_out.contains("example.com/cli"), "{g_out}");
+
+    let p_v3c = TempDir::new();
+    p_v3c.write("main.c", "int main(void) { return 0; }\n");
+    let croot = p_v3c
+        .0
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    p_v3c.write(
+        "compile_commands.json",
+        &format!(
+            r#"[{{"directory":"{croot}","file":"main.c","arguments":["clang","-c","main.c"]}}]"#
+        ),
+    );
+    let graph_c = Command::new(bin)
+        .args(["graph", "--format", "json", "--compile-commands"])
+        .arg(p_v3c.0.join("compile_commands.json"))
+        .output()
+        .expect("graph ccdb");
+    assert!(graph_c.status.success());
+    let c_out = String::from_utf8_lossy(&graph_c.stdout);
+    assert!(c_out.contains("c11/0.3"), "{c_out}");
+
+    // 6. 0.3-M5 CLI --jobs N, --cache-max-bytes, and deterministic byte-identical output + stdout
+    let p_m5 = TempDir::new();
+    p_m5.write("helper.c", "int add2(int x) { return x + 2; }\n");
+    p_m5.write(
+        "main.c",
+        "#include <stdio.h>\nint add2(int x);\nint main(void) { puts(\"m5-ok\"); return add2(40); }\n",
+    );
+    p_m5.write(
+        "project.json",
+        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["helper.c","main.c"],"stdlib":true}"#,
+    );
+    let m5_manifest = p_m5.0.join("project.json");
+    let m5_cache = p_m5.0.join("cache");
+    let art_j1 = p_m5.0.join("j1.utir");
+    let art_j4 = p_m5.0.join("j4.utir");
+
+    let b1 = Command::new(bin)
+        .args(["--cache-dir"])
+        .arg(&m5_cache)
+        .args(["--jobs", "1", "build", "--manifest"])
+        .arg(&m5_manifest)
+        .args(["--out"])
+        .arg(&art_j1)
+        .args(["--full"])
+        .output()
+        .expect("build j1");
+    assert!(
+        b1.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&b1.stderr)
+    );
+
+    let b4 = Command::new(bin)
+        .args(["--cache-dir"])
+        .arg(&m5_cache)
+        .args(["--cache-max-bytes", "1048576", "build", "--manifest"])
+        .arg(&m5_manifest)
+        .args(["--out"])
+        .arg(&art_j4)
+        .args(["--jobs", "4"])
+        .output()
+        .expect("build j4");
+    assert!(
+        b4.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&b4.stdout),
+        String::from_utf8_lossy(&b4.stderr)
+    );
+    assert_eq!(fs::read(&art_j1).unwrap(), fs::read(&art_j4).unwrap());
+
+    let r_m5 = Command::new(bin)
+        .args(["run", "--artifact"])
+        .arg(&art_j4)
+        .output()
+        .expect("run m5");
+    assert!(r_m5.status.success());
+    let run_stdout = String::from_utf8_lossy(&r_m5.stdout);
+    assert!(run_stdout.contains("m5-ok"), "{run_stdout}");
+    assert!(run_stdout.contains("language_result: 42"), "{run_stdout}");
+
+    // Invalid --jobs 99 returns usage exit code 2
+    let bad_jobs = Command::new(bin)
+        .args(["--jobs", "99", "check", "--manifest"])
+        .arg(&m5_manifest)
+        .output()
+        .expect("bad jobs");
+    assert_eq!(bad_jobs.status.code(), Some(2));
 }

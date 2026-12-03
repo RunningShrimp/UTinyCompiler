@@ -1,4 +1,4 @@
-# ADR-004：Agent 面向的 CLI、库与机器输出契约
+# [DEPRECATED 2026-12-03] ADR-004：Agent 面向的 CLI、库与机器输出契约（已被 ADR-015 取代）
 
 ## 状态
 

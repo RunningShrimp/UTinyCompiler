@@ -1,0 +1,79 @@
+<!-- SuperProject template v0.1.0 -->
+# SPEC-STD-001：语言标准合规补齐与最新标准对齐（ISO C23 & Go 1.27）
+
+| 字段 | 值 |
+|---|---|
+| 需求 ID | P6-STD-ALIGN（M0–M3） |
+| 状态 | M0 已批准（2026-12-03，`add_v04_and_backport_core` + `full_spec_and_impl`） |
+| 验收人 | 用户与编译器架构师 |
+| 来源 | ISO/IEC 9899:2024（C23，Edition 5，2024-10，WG14 N3220）、Go Language Specification Go 1.27（2026-08-19，含 Go 1.22–1.26 规范演进）、`SPEC-TYPE-002`、`SPEC-MOD-001`、`SPEC-LINK-001`、`SPEC-CHECK-001`、`ADR-015`、`ADR-016` |
+| 发布门 | Compiler Oracle + Diagnostics Quality Oracle + Incremental/Parallel Parity + Frontend SPI Contract + Native Differential Oracle（`clang -std=c23` / `go`） |
+| 技术约束 | Rust 2024（≥ 1.85）、纯 `std` + 既有 4 依赖（`serde`/`serde_json`/`sha2`/`rayon`）零新增、纯编译器边界零 Agent 编排字段、100% 确定性执行与产物字节级等价 |
+
+## 1. Profile 版本隔离矩阵
+
+| Profile | 绑定 Target | IR 格式 | 语言标准基线 | 兼容与回补策略 |
+|---|---|---|---|---|
+| `c0-safe/0.1` | `utiny-vm32-v1` | `utiny.ir.v1` | UTiny C0 | **永久冻结**，零回归 |
+| `go0/0.1` | `utiny-vm32-v1` | `utiny.ir.v1` | UTiny Go0 | **永久冻结**，零回归 |
+| `c11/0.2` | `utiny-vm64-v2` | `utiny.ir.v2` | ISO C11 单工程 | **冻结兼容**，零回归 |
+| `go1/0.2` | `utiny-vm64-v2` | `utiny.ir.v2` | Go 1.22 单工程 | **冻结兼容**，零回归 |
+| `c11/0.3` | `utiny-vm64-v2` | `utiny.ir.v2` | ISO/IEC 9899:2011/2018（`__STDC_VERSION__ = 201112L`） | **回补 C11/C17 核心缺口**（不启用破坏性 C23 新关键字） |
+| `go1/0.3` | `utiny-vm64-v2` | `utiny.ir.v2` | Go 1.22+ 模块工程 | **回补 Go 核心规范缺口**（`defer`/`panic`/`recover`、`fallthrough`、标签跳转、字符串/数组 range、可变参数、分组 `var` 等） |
+| `c23/0.4` | `utiny-vm64-v2` | `utiny.ir.v2` | **ISO/IEC 9899:2024（C23）**（`__STDC_VERSION__ = 202311L`） | 全量 C11 核心 + ISO C23 关键字/类型/词法/属性/预处理器/标准头 |
+| `go1.27/0.4` | `utiny-vm64-v2` | `utiny.ir.v2` | **Go 1.27（2026-08）**（含 Go 1.22–1.26） | 全量 Go 核心 + Go 1.22–1.27 语言规范 + 确定性虚拟标准库扩展 |
+
+## 2. EARS 需求条款
+
+### 2.1 C11/C17 核心补齐（适用于 `c11/0.3` 与 `c23/0.4`）
+
+- **AC-STD-C11-01（匿名成员与聚合初始化）**：WHEN `struct`/`union` 包含匿名内嵌 `struct`/`union` 成员（ISO C11 §6.7.2.1p13），THEN 编译器 SHALL 将其子成员提升至外层命名空间并生成确定性 `LP64-det` 字段偏移；WHEN 表达式包含复合字面量 `(T){ ... }`（§6.5.2.5）或数组指派初始化器 `{ [idx] = val }`（§6.7.9），THEN 编译器 SHALL 按常量下标求值并执行确定性零填充初始化。
+- **AC-STD-C11-02（静态断言、对齐与泛型选择）**：WHEN 源码包含 `_Static_assert(expr, msg)`（§6.7.10），THEN 编译器 SHALL 在编译期求值常量表达式并在为 0 时报 `error[E-C11-STATIC-ASSERT]`；WHEN 包含 `_Alignas(T|N)`（§6.7.5），THEN 编译器 SHALL 解析并校验对齐约束；WHEN 包含 `_Generic(ctrl, T1: e1, ..., default: ed)`（§6.5.1.1），THEN 编译器 SHALL 按控制表达式去限定后的类型在编译期精确选择唯一匹配分支（不求值未选中分支），无匹配且无 `default` 时报 `error[E-C11-GENERIC-NO-MATCH]`。
+- **AC-STD-C11-03（指针强转左值与数组退化）**：WHEN 表达式对指针强转结果执行左值解引用赋值（如 `*(uint32_t *)p = v`，§6.5.3.2）、对数组执行显式指针转换 `(T *)arr`（§6.3.2.1p3）或将数组赋值给同元素指针 `T *p = arr`，THEN 编译器 SHALL 正确按数组首元素地址退化并保留内存溯源，不再误报 `E-IR-CAST`。
+
+### 2.2 ISO/IEC 9899:2024（C23）最新标准对齐（适用于 `c23/0.4`）
+
+- **AC-STD-C23-01（C23 原生关键字与 `nullptr`）**：WHEN `c23/0.4` 代码不引入 `<stdbool.h>` 即使用 `bool`/`true`/`false`、`nullptr`（类型为 `nullptr_t`）、`static_assert(expr)`（单参或双参）、`alignof`/`alignas`，THEN 编译器 SHALL 原生识别并按 C23 §6.4.1 / §6.5.3.4 / §6.7.10 正确编译；`nullptr` 可隐式转换为任意对象指针、`void *`、函数指针或 `bool`（值为 `false`），不可直接隐式转换为整型（报 `E-TYPE-ASSIGN`）。
+- **AC-STD-C23-02（`constexpr`、`typeof`、`auto` 与定宽枚举）**：WHEN `c23/0.4` 代码声明 `constexpr` 对象（§6.7.1），THEN 编译器 SHALL 强制其初始化器为编译期常量表达式并允许用于数组长度、`case` 标签、`_Static_assert` 等常量上下文；WHEN 使用 `typeof(expr_or_type)` / `typeof_unqual(expr_or_type)`（§6.7.2.5）或 `auto x = expr;`（§6.7.1），THEN 编译器 SHALL 按 C23 规则在编译期精确推导对象类型；WHEN 声明 `enum E : T { ... }`（§6.7.2.2），THEN 编译器 SHALL 使用 `T` 作为底层类型并校验枚举值可表示性。
+- **AC-STD-C23-03（C23 词法、空初始化、`[[attr]]` 与 `_BitInt(N)`）**：WHEN `c23/0.4` 代码使用二进制字面量 `0b`/`0B`、数字分隔符 `'`、`u8'x'`/`u8"..."`、空零初始化器 `{}`、函数定义匿名形参 `int f(int, int x)`、声明前/块尾标签、`_BitInt(N)` / `unsigned _BitInt(N)`（`1 <= N <= 64`，含 `wb`/`uwb` 后缀）或标准属性 `[[nodiscard]]`/`[[maybe_unused]]`/`[[fallthrough]]`/`[[deprecated]]`/`[[noreturn]]`/`[[reproducible]]`/`[[unsequenced]]`，THEN 编译器 SHALL 正确解析、降级并联动 `SPEC-CHECK-001` 警告规则（`[[maybe_unused]]` 抑制 `W-UNUSED-*`、`[[fallthrough]]` 抑制 `W-C11-SWITCH-FALLTHROUGH`、`[[nodiscard]]` 丢弃返回值触发 `W-C23-NODISCARD`、`[[deprecated]]` 调用触发 `W-C23-DEPRECATED`）。
+- **AC-STD-C23-04（C23 预处理器与虚拟标准头）**：WHEN `c23/0.4` 预处理器遇到 `#elifdef`、`#elifndef`、`#warning`、`__VA_OPT__(...)` 或宏 `__STDC_VERSION__`，THEN SHALL 展开 `__STDC_VERSION__` 为 `202311L`（`c11/0.3` 保持 `201112L`）并正确执行条件编译与可变参省略；虚拟标准库 SHALL 新增确定性 `<stdbit.h>`（`stdc_leading_zeros_*`、`stdc_trailing_zeros_*`、`stdc_count_ones_*`、`stdc_bit_width_*`、`stdc_has_single_bit_*` 及泛型封装宏）与 `<stdckdint.h>`（`ckd_add`/`ckd_sub`/`ckd_mul`），并在 `<limits.h>` 补全 `CHAR_BIT`/`LLONG_MIN`/`LLONG_MAX`/`ULLONG_MAX`/`BITINT_MAXWIDTH` 及 `<stddef.h>` 补全 `nullptr_t`。
+
+### 2.3 Go 核心规范补齐（适用于 `go1/0.3` 与 `go1.27/0.4`）
+
+- **AC-STD-GO-CORE-01（`defer`、`panic` 与 `recover` 确定性展开）**：WHEN 函数执行一条或多条 `defer call(...)` 语句，THEN 实参 SHALL 在 `defer` 语句执行点立即求值，延迟调用在函数返回（含显式 `return`、隐式落底及 `panic` 展开）前按 LIFO 逆序执行，且延迟闭包可直接读写外层命名返回值；WHEN `panic(v)` 触发且某层延迟函数中调用 `recover()`，THEN `recover()` SHALL 捕获该值、停止展开并从当前函数正常返回（未捕获时报告可定位 `E-VM-PANIC`）。
+- **AC-STD-GO-CORE-02（控制流、声明与复合字面量补齐）**：WHEN Go 代码使用 `switch` `fallthrough`、带标签 `break L`/`continue L`、包级或局部 `var (...)` 分组块、`if`/`switch` 多值短声明 init 子句（如 `if v, ok := m[k]; ok`）、`for range` 遍历 `string`（按 UTF-8 码点解码产生 `(byteIndex, rune)`）与定长数组 `[N]T`/`*[N]T`、嵌套复合字面量省略内层类型（`[][]int{{1,2}}` / `[]Point{{0,0}}`）、用户/泛型可变参数（`func f(xs ...T)` 与 `f(s...)`）及自引用结构体/泛型结构体/自引用接口，THEN 编译器 SHALL 严格按 Go 规范解析、类型检查并确定性执行。
+
+### 2.4 Go 1.22–1.27 最新语言规范对齐（适用于 `go1.27/0.4`）
+
+- **AC-STD-GO122-01（Go 1.22 整数范围循环）**：WHEN `for i := range N` 或 `for range N`（`N` 为整型）在 `go1.27/0.4`（及 `go1/0.3` 兼容）执行，THEN SHALL 按 `0, 1, ..., N-1` 迭代（`N <= 0` 时迭代 0 次）。
+- **AC-STD-GO123-01（Go 1.23 Range-over-Func 迭代器与 `iter` 包）**：WHEN `for v := range seq`（`seq` 类型为 `func(func(V) bool)` / `iter.Seq[V]`）或 `for k, v := range seq2`（`func(func(K, V) bool)` / `iter.Seq2[K, V]`）执行，THEN 编译器 SHALL 将循环体确定性降级为 `yield` 闭包，支持 `break`（返回 `false` 终止迭代）、`continue`（返回 `true` 继续）与 `return`（外层返回传播），并提供确定性虚拟标准库包 `iter` 与 `slices.All`/`slices.Values`/`slices.Collect`、`maps.Keys`/`maps.Values`。
+- **AC-STD-GO124-01（Go 1.24 泛型类型别名）**：WHEN 源码声明参数化类型别名 `type Set[T comparable] = map[T]struct{}` 或 `type Pair[A, B any] = Tuple[A, B]`，THEN 编译器 SHALL 校验类型参数约束并在实例化处透明展开为底层等价类型（而非新建名义类型）。
+- **AC-STD-GO126-01（Go 1.26 `new(expr)` 与自引用泛型约束）**：WHEN 源码调用 `new(expr)`（操作数为任意有值表达式而非类型名），THEN 编译器 SHALL 分配对应类型的新变量、初始化为 `expr` 的值并返回 `*T`（同时保持传统 `new(T)` 零值分配兼容）；WHEN 泛型类型约束引用正在声明的类型本身（如 `type Adder[A Adder[A]] interface { Add(A) A }`），THEN 编译器 SHALL 允许自引用约束并完成实例化校验。
+- **AC-STD-GO127-01（Go 1.27 泛型方法）**：WHEN 具名类型方法声明自带类型参数（如 `func (r *Box) Transform[U any](fn func(int) U) U`），THEN 编译器 SHALL 支持显式或推导调用 `b.Transform(f)` / `b.Transform[string](f)`；WHEN 接口方法尝试声明类型参数或期望以泛型方法满足接口约束，THEN 编译器 SHALL 按 Go 1.27 规范静态拒绝并报 `E-TYPE-GENERIC-METHOD-IFACE`。
+- **AC-STD-GO127-02（Go 1.27 结构体字面量提升/选择器字段键）**：WHEN 结构体字面量使用嵌入提升字段名或字段选择器作为键（如 `Gopher{Name: "G", Burrow: "B42"}` 其中 `Burrow` 来自嵌入结构体 `Habitat`），THEN 编译器 SHALL 静态解析唯一无歧义的嵌套路径并初始化对应内嵌字段（存在路径冲突或重复初始化时报错）。
+- **AC-STD-GO127-03（Go 1.27 赋值上下文泛型函数类型推导）**：WHEN 泛型函数未显式写类型实参而被直接赋值给具体函数类型变量、执行显式函数类型转换、放入复合字面量或发送到函数类型通道（如 `var fn func(int) string = GenericFmt`、`[]IntFmt{GenericFmt}`、`IntFmt(GenericFmt)`、`ch <- GenericFmt`），THEN 编译器 SHALL 按目标函数签名统一推导类型实参并完成单态化。
+- **AC-STD-GO-STD-01（确定性虚拟标准库扩展）**：虚拟 Go 标准库 SHALL 新增纯确定性包 `iter`、`math/bits`、`hash`（`Hash`/`Hash32`/`Hash64`）与 `encoding/binary`（`LittleEndian`/`BigEndian` 编解码），严禁引入任何非确定性宿主 I/O、时钟或随机源。
+
+## 3. 新增诊断码与 `--explain` 注册
+
+| 诊断码 | 级别 | 语言/Profile | 触发条件 |
+|---|---|---|---|
+| `E-C11-STATIC-ASSERT` | `error` | `c11/0.3`, `c23/0.4` | `_Static_assert` / `static_assert` 常量条件求值为 0 |
+| `E-C11-GENERIC-NO-MATCH` | `error` | `c11/0.3`, `c23/0.4` | `_Generic` 控制表达式无匹配分支且无 `default`（或存在重复兼容类型关联） |
+| `E-C23-CONSTEXPR` | `error` | `c23/0.4` | `constexpr` 对象初始化器非常量、或尝试修改 `constexpr` 对象 |
+| `E-C23-BITINT` | `error` | `c23/0.4` | `_BitInt(N)` 宽度非法（有符号 `< 2`、无符号 `< 1` 或 `> 64`） |
+| `W-C23-NODISCARD` | `warning` | `c23/0.4` | 丢弃带 `[[nodiscard]]` 属性的函数返回值（`--deny-warnings` 升格） |
+| `W-C23-DEPRECATED` | `warning` | `c23/0.4` | 调用带 `[[deprecated]]` 属性的函数或符号（`--deny-warnings` 升格） |
+| `E-TYPE-GENERIC-METHOD-IFACE` | `error` | `go1.27/0.4` | 接口方法声明类型参数，或试图以泛型方法实现接口方法 |
+| `E-TYPE-STRUCT-LIT-KEY` | `error` | `go1/0.3`, `go1.27/0.4` | 结构体字面量提升/选择器字段键不存在、存在歧义或与外层字段初始化冲突 |
+| `E-VM-PANIC` | `error` (runtime) | `go1/0.3`, `go1.27/0.4` | Go `panic` 未被任何 `defer` 中的 `recover()` 捕获 |
+
+所有新增诊断码 MUST 100% 注册于 `ExplainRegistry`（`utiny --explain CODE`）。
+
+## 4. 验收测试 ID 与门禁
+
+- C11 核心补齐：`TEST-STD-C11-ANON`、`TEST-STD-C11-COMPOUND`、`TEST-STD-C11-STATIC-ASSERT`、`TEST-STD-C11-GENERIC`、`TEST-STD-C11-CAST-LVALUE`
+- ISO C23 对齐：`TEST-STD-C23-KEYWORDS`、`TEST-STD-C23-CONSTEXPR-TYPEOF-AUTO`、`TEST-STD-C23-LITERALS-BITINT`、`TEST-STD-C23-ATTRS`、`TEST-STD-C23-PREPROC-STDLIB`、`TEST-STD-C23-ORACLE`（与 `clang -std=c23` 差分）
+- Go 核心补齐：`TEST-STD-GO-DEFER-PANIC-RECOVER`、`TEST-STD-GO-CONTROL-RANGE`、`TEST-STD-GO-VARIADIC-DECL-LIT`
+- Go 1.22–1.27 对齐：`TEST-STD-GO122-RANGE-INT`、`TEST-STD-GO123-ITER-SEQ`、`TEST-STD-GO124-GENERIC-ALIAS`、`TEST-STD-GO126-NEW-SELFREF`、`TEST-STD-GO127-GENERIC-METHOD`、`TEST-STD-GO127-STRUCT-KEY-INFER`、`TEST-STD-GO-STDLIB-EXT`
+- 全量门禁：`cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --all-targets`、`cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80`、`bash scripts/self-check.sh`、`bash scripts/acceptance/github-real-projects.sh`。

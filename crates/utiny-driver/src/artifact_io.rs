@@ -1,23 +1,26 @@
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
 use utiny_core::project::{Manifest, ProjectInput};
 use utiny_core::source::digest_bytes;
+use utiny_frontends::registry::ensure_builtin_registered;
 use utiny_ir::artifact::{Artifact, MAX_ARTIFACT_BYTES};
 use utiny_ir::v2::artifact::{AnyVerifiedArtifact, ArtifactV2};
-use utiny_ir::v2::{RunLimitsV2, VmValue, execute_v2};
+use utiny_ir::v2::{RunLimitsV2, VmExecResult, execute_v2_with_output};
 use utiny_ir::vm::execute_with_frame_limit;
 pub use utiny_ir::vm::{
     DEFAULT_MAX_FRAMES, MAX_FRAME_BUDGET, MAX_STEP_BUDGET, RunLimits, RunOutcome,
 };
 
+use crate::cache::Reuse;
 use crate::{
-    BUILD_ID, CompileFailure, CompiledProgram, Response, Session, Status, analyze_any, compile_any,
-    v2_outcome_to_json,
+    BUILD_ID, CompileFailure, CompiledProgram, Session, analyze_any_with_session,
+    compile_any_with_session,
 };
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -28,17 +31,74 @@ pub enum CommandError {
     Invalid(Box<Diagnostic>),
 }
 
-impl From<CompileFailure> for CommandError {
-    fn from(failure: CompileFailure) -> Self {
-        if failure.snapshot_id.is_some() {
-            Self::Failed(failure.diagnostic)
-        } else {
-            Self::Invalid(failure.diagnostic)
+/// Pure-compiler diagnostic report returned on failed CLI/library commands.
+#[derive(Debug, Clone)]
+pub struct DiagnosticReport {
+    pub exit_code: u8,
+    pub diagnostics: Vec<Diagnostic>,
+    pub sources: BTreeMap<String, String>,
+    pub suppressed_cascade_count: usize,
+    pub truncated_total: Option<usize>,
+}
+
+impl From<CommandError> for DiagnosticReport {
+    fn from(error: CommandError) -> Self {
+        let (exit_code, diag) = match error {
+            CommandError::Failed(d) => (1, *d),
+            CommandError::Invalid(d) => (2, *d),
+        };
+        Self {
+            exit_code,
+            diagnostics: vec![diag],
+            sources: BTreeMap::new(),
+            suppressed_cascade_count: 0,
+            truncated_total: None,
         }
     }
 }
 
-#[derive(Debug)]
+impl From<Box<CompileFailure>> for CommandError {
+    fn from(failure: Box<CompileFailure>) -> Self {
+        Self::from(*failure)
+    }
+}
+
+impl From<Box<CompileFailure>> for DiagnosticReport {
+    fn from(failure: Box<CompileFailure>) -> Self {
+        Self::from(*failure)
+    }
+}
+
+impl From<CompileFailure> for CommandError {
+    fn from(failure: CompileFailure) -> Self {
+        let diag = failure.primary_diagnostic();
+        if failure.snapshot_id.is_some() {
+            Self::Failed(diag)
+        } else {
+            Self::Invalid(diag)
+        }
+    }
+}
+
+impl From<CompileFailure> for DiagnosticReport {
+    fn from(failure: CompileFailure) -> Self {
+        let exit_code = if failure.snapshot_id.is_some() { 1 } else { 2 };
+        let truncated_total = failure
+            .truncation
+            .as_ref()
+            .filter(|t| t.truncated)
+            .map(|t| t.total_count);
+        Self {
+            exit_code,
+            diagnostics: failure.diagnostics,
+            sources: failure.sources,
+            suppressed_cascade_count: failure.suppressed_cascade_count,
+            truncated_total,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct ArtifactIdentity {
     pub snapshot_id: String,
     pub artifact_digest: String,
@@ -46,10 +106,18 @@ pub struct ArtifactIdentity {
     pub format: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct BuildArtifactResult {
+    pub identity: ArtifactIdentity,
+    pub warnings: Vec<Diagnostic>,
+    pub sources: BTreeMap<String, String>,
+    pub reuse: Reuse,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunOutput {
     V1(RunOutcome),
-    V2(Vec<VmValue>),
+    V2(VmExecResult),
 }
 
 pub fn check(manifest_path: &Path) -> Result<String, CommandError> {
@@ -63,7 +131,8 @@ pub fn build(manifest_path: &Path, output: &Path) -> Result<ArtifactIdentity, Co
 impl Session {
     pub fn check_manifest(&self, manifest_path: &Path) -> Result<String, CommandError> {
         let input = read_project(manifest_path).map_err(CommandError::Invalid)?;
-        let (snapshot_id, _) = analyze_any(&input, false, &mut self.cache_access(&input))?;
+        let (snapshot_id, _, _, _) =
+            analyze_any_with_session(self, &input, false, &mut self.cache_access(&input))?;
         Ok(snapshot_id)
     }
 
@@ -72,23 +141,40 @@ impl Session {
         manifest_path: &Path,
         output: &Path,
     ) -> Result<ArtifactIdentity, CommandError> {
-        self.build_with_context(manifest_path, output)
-            .map_err(|(error, _)| error)
+        let mut input = read_project(manifest_path).map_err(CommandError::Invalid)?;
+        let mut cache = self.cache_access(&input);
+        let (compiled, _, _) = compile_any_with_session(self, &input, &mut cache)?;
+        publish_build(&mut input, &compiled, output)
     }
 
-    fn build_with_context(
+    pub fn build_project_artifact(
+        &self,
+        input: &ProjectInput,
+        output: &Path,
+    ) -> Result<BuildArtifactResult, DiagnosticReport> {
+        let mut input = input.clone();
+        let mut cache = self.cache_access(&input);
+        let (compiled, warnings, sources) =
+            compile_any_with_session(self, &input, &mut cache).map_err(DiagnosticReport::from)?;
+        let reuse = cache.reuse;
+        let identity =
+            publish_build(&mut input, &compiled, output).map_err(DiagnosticReport::from)?;
+        Ok(BuildArtifactResult {
+            identity,
+            warnings,
+            sources,
+            reuse,
+        })
+    }
+
+    pub fn build_manifest_report(
         &self,
         manifest_path: &Path,
         output: &Path,
-    ) -> Result<ArtifactIdentity, (CommandError, Option<String>)> {
-        let mut input = read_project(manifest_path)
-            .map_err(|diagnostic| (CommandError::Invalid(diagnostic), None))?;
-        let compiled = compile_any(&input, &mut self.cache_access(&input)).map_err(|failure| {
-            let snapshot_id = failure.snapshot_id.clone();
-            (failure.into(), snapshot_id)
-        })?;
-        let snapshot_id = compiled.snapshot_id().to_owned();
-        publish_build(&mut input, &compiled, output).map_err(|error| (error, Some(snapshot_id)))
+    ) -> Result<BuildArtifactResult, DiagnosticReport> {
+        let input = read_project(manifest_path)
+            .map_err(|d| DiagnosticReport::from(CommandError::Invalid(d)))?;
+        self.build_project_artifact(&input, output)
     }
 }
 
@@ -195,7 +281,9 @@ pub fn run_any_with_frame_limit(
                 max_frames,
                 ..RunLimitsV2::default()
             };
-            RunOutput::V2(execute_v2(v2.verified(), limits_v2).map_err(CommandError::Failed)?)
+            RunOutput::V2(
+                execute_v2_with_output(v2.verified(), limits_v2).map_err(CommandError::Failed)?,
+            )
         }
     };
     Ok((identity, output))
@@ -206,6 +294,7 @@ fn load_artifact(
     expected_snapshot: Option<&str>,
     expected_digest: Option<&str>,
 ) -> Result<(ArtifactIdentity, AnyVerifiedArtifact), CommandError> {
+    ensure_builtin_registered();
     let bytes = read_artifact(path).map_err(CommandError::Invalid)?;
     let artifact_digest = digest_bytes(&bytes);
     check_expectation("digest", expected_digest, &artifact_digest)?;
@@ -226,122 +315,25 @@ fn load_artifact(
     ))
 }
 
-impl Session {
-    pub fn build_artifact(&self, manifest: &Path, output: &Path) -> Response {
-        match self.build_with_context(manifest, output) {
-            Ok(identity) => self.response(
-                "build",
-                Status::Ok,
-                Some(identity.snapshot_id),
-                Vec::new(),
-                json!({
-                    "artifact_format": identity.format,
-                    "artifact_digest": identity.artifact_digest,
-                    "target": identity.target,
-                }),
-            ),
-            Err((error, snapshot_id)) => self.command_error("build", snapshot_id, error),
-        }
-    }
-
-    pub fn run_artifact(
-        &self,
-        path: &Path,
-        expected_snapshot: Option<&str>,
-        expected_digest: Option<&str>,
-        limits: RunLimits,
-        max_frames: usize,
-    ) -> Response {
-        let (identity, artifact) = match load_artifact(path, expected_snapshot, expected_digest) {
-            Ok(artifact) => artifact,
-            Err(error) => return self.command_error("run", None, error),
-        };
-        let mut result = json!({
-            "target": identity.target,
-            "artifact_digest": identity.artifact_digest,
-            "max_steps": limits.max_steps,
-            "max_frames": max_frames,
-        });
-        let execution = match artifact {
-            AnyVerifiedArtifact::V1(v1) => {
-                execute_with_frame_limit(v1.verified(), limits, max_frames).map(|outcome| {
-                    match outcome {
-                        RunOutcome::I32(value) => json!(value),
-                        RunOutcome::Unit => json!("unit"),
-                    }
-                })
-            }
-            AnyVerifiedArtifact::V2(v2) => {
-                let limits_v2 = RunLimitsV2 {
-                    max_steps: limits.max_steps,
-                    max_frames,
-                    ..RunLimitsV2::default()
-                };
-                execute_v2(v2.verified(), limits_v2).map(|values| {
-                    if values.is_empty() {
-                        json!("unit")
-                    } else {
-                        v2_outcome_to_json(&values)
-                    }
-                })
-            }
-        };
-        match execution {
-            Ok(language_result) => {
-                result["language_result"] = language_result;
-                self.response(
-                    "run",
-                    Status::Ok,
-                    Some(identity.snapshot_id),
-                    Vec::new(),
-                    result,
-                )
-            }
-            Err(diagnostic) => self.response(
-                "run",
-                Status::Failed,
-                Some(identity.snapshot_id),
-                vec![*diagnostic],
-                result,
-            ),
-        }
-    }
-
-    pub fn invalid_request(&self, operation: &str, message: String) -> Response {
-        self.command_error(
-            operation,
-            None,
-            CommandError::Invalid(Diagnostic::project_config(
-                "E-CLI-USAGE",
-                message,
-                "use utiny --help to see the accepted arguments",
-            )),
-        )
-    }
-
-    pub fn command_error(
-        &self,
-        operation: &str,
-        snapshot_id: Option<String>,
-        error: CommandError,
-    ) -> Response {
-        let (status, diagnostic) = match error {
-            CommandError::Failed(diagnostic) => (Status::Failed, diagnostic),
-            CommandError::Invalid(diagnostic) => (Status::Error, diagnostic),
-        };
-        self.response(
-            operation,
-            status,
-            snapshot_id,
-            vec![*diagnostic],
-            Value::Null,
-        )
-    }
-}
-
 pub fn read_project(path: &Path) -> DiagnosticResult<ProjectInput> {
+    ensure_builtin_registered();
     let bytes =
         fs::read(path).map_err(|error| file_error("E-MANIFEST-READ", "read", path, error))?;
+    if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+        if val
+            .get("language_profile")
+            .and_then(Value::as_str)
+            .is_some_and(utiny_core::project::is_v3_profile)
+        {
+            return ProjectInput::from_manifest_file(path);
+        }
+    }
+    if let Ok(manifest) = serde_json::from_slice::<Manifest>(&bytes) {
+        return Ok(ProjectInput::from_manifest(
+            parent_directory(path).to_owned(),
+            manifest,
+        ));
+    }
     let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|error| {
         Diagnostic::project_config(
             "E-MANIFEST-DECODE",

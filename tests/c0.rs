@@ -3,15 +3,26 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use utiny_compiler::c0::compile_project;
-use utiny_compiler::c0::lower_main;
+use serde_json::{Value, json};
+use utiny_compiler::c0::{analyze_project, compile_project, lower_main};
+use utiny_compiler::ir::v2::RunLimitsV2;
 use utiny_compiler::ir::verify_ir;
 use utiny_compiler::source::{CapturedFile, digest_bytes};
+use utiny_compiler::utiny_frontends::facts::{AnalysisFacts, ReferenceTarget};
 use utiny_compiler::vm::{RunLimits, RunOutcome, execute};
-use utiny_compiler::{
-    Diagnostic, Manifest, ProjectInput, QueryRequest, Request, Response, Session, SourceSelector,
-    Status,
-};
+use utiny_compiler::{Diagnostic, Manifest, ProjectInput, RunOutput, Session};
+
+#[derive(Debug, PartialEq, Eq)]
+enum Status {
+    Ok,
+    Failed,
+}
+
+struct BuildResp {
+    status: Status,
+    diagnostics: Vec<Diagnostic>,
+    result: Value,
+}
 
 struct TempProject {
     path: PathBuf,
@@ -42,7 +53,7 @@ impl Drop for TempProject {
     }
 }
 
-fn build_source(filename: &str, source: &str) -> Response {
+fn build_source(filename: &str, source: &str) -> BuildResp {
     let project = TempProject::new();
     project.write(filename, source);
     let manifest = Manifest {
@@ -50,11 +61,37 @@ fn build_source(filename: &str, source: &str) -> Response {
         target: "utiny-vm32-v1".to_owned(),
         files: vec![filename.to_owned()],
     };
-
-    Session::new().execute(Request::Build(ProjectInput::from_manifest(
-        project.path.clone(),
-        manifest,
-    )))
+    let input = ProjectInput::from_manifest(project.path.clone(), manifest);
+    match Session::new().build(&input) {
+        Ok(built) => match built.program.execute_entry(RunLimitsV2::default()) {
+            Ok(RunOutput::V1(RunOutcome::I32(v))) => BuildResp {
+                status: Status::Ok,
+                diagnostics: built.warnings,
+                result: json!({
+                    "artifact_format": built.artifact_format,
+                    "language_result": v,
+                }),
+            },
+            Ok(_) => BuildResp {
+                status: Status::Ok,
+                diagnostics: built.warnings,
+                result: json!({
+                    "artifact_format": built.artifact_format,
+                    "language_result": Value::Null,
+                }),
+            },
+            Err(d) => BuildResp {
+                status: Status::Failed,
+                diagnostics: vec![*d],
+                result: Value::Null,
+            },
+        },
+        Err(report) => BuildResp {
+            status: Status::Failed,
+            diagnostics: report.diagnostics,
+            result: Value::Null,
+        },
+    }
 }
 
 #[test]
@@ -375,36 +412,26 @@ fn test_c0_05_short_circuit_still_checks_an_unreachable_operand() {
 
 #[test]
 fn test_sem_c0_assignments_and_reads_resolve_to_the_same_parameter() {
-    let project = TempProject::new();
     let source = "int helper(int x) { x = x + 1; return x; }";
-    project.write("lib.c0", source);
-    let manifest = Manifest {
-        language_profile: "c0-safe/0.1".to_owned(),
-        target: "utiny-vm32-v1".to_owned(),
-        files: vec!["lib.c0".to_owned()],
-    };
-    let response = Session::new().execute(Request::Query(QueryRequest {
-        input: ProjectInput::from_manifest(project.path.clone(), manifest),
-        kind: "references".to_owned(),
-        at: Some(SourceSelector {
-            file: "lib.c0".to_owned(),
-            byte: source.find("x)").unwrap(),
-        }),
-        symbol: None,
-    }));
-
-    assert_eq!(response.status, Status::Ok, "{:?}", response.diagnostics);
-    let references = response.result["items"].as_array().unwrap();
-    assert_eq!(references.len(), 3);
-    let id = references[0]["entity"]["id"]
-        .as_str()
-        .expect("parameter id");
-    for (reference, marker) in references.iter().zip(["x =", "x +", "x;"]) {
+    let mut facts = AnalysisFacts::default();
+    analyze_project(&[captured("lib.c0", source)], &mut facts).expect("analyze c0");
+    let param_start = source.find("x)").unwrap();
+    let param_refs: Vec<_> = facts
+        .references
+        .iter()
+        .filter(|r| {
+            matches!(
+                &r.target,
+                ReferenceTarget::Local(decl) if decl.file == "lib.c0" && decl.start == param_start
+            )
+        })
+        .collect();
+    assert_eq!(param_refs.len(), 3);
+    for (reference, marker) in param_refs.iter().zip(["x =", "x +", "x;"]) {
         let start = source.find(marker).unwrap();
-        assert_eq!(reference["source"]["file"], "lib.c0");
-        assert_eq!(reference["source"]["start"], start);
-        assert_eq!(reference["source"]["end"], start + 1);
-        assert_eq!(reference["entity"]["id"], id);
+        assert_eq!(reference.source.file, "lib.c0");
+        assert_eq!(reference.source.start, start);
+        assert_eq!(reference.source.end, start + 1);
     }
 }
 

@@ -3,8 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::Value;
-use utiny_compiler::{CapabilitiesQuery, Manifest, ProjectInput, Request, Session, Status};
+use utiny_compiler::{CheckOutcome, FrontendRegistry, Manifest, ProjectInput, Session};
 
 struct TempProject {
     path: PathBuf,
@@ -55,15 +54,12 @@ fn manifest(files: &[&str]) -> Manifest {
     }
 }
 
-fn inspect_request(project: &TempProject, files: &[&str]) -> Request {
-    Request::ProjectInspect(ProjectInput::from_manifest(
-        project.path.clone(),
-        manifest(files),
-    ))
+fn project_input(project: &TempProject, files: &[&str]) -> ProjectInput {
+    ProjectInput::from_manifest(project.path.clone(), manifest(files))
 }
 
-fn diagnostic_category(response: &utiny_compiler::Response) -> &str {
-    response
+fn diagnostic_category(outcome: &CheckOutcome) -> &str {
+    outcome
         .diagnostics
         .first()
         .map(|diagnostic| diagnostic.category.as_str())
@@ -71,42 +67,36 @@ fn diagnostic_category(response: &utiny_compiler::Response) -> &str {
 }
 
 #[test]
-fn test_cap_01_capabilities_returns_versioned_supported_features() {
-    let response = Session::new().execute(Request::Capabilities(CapabilitiesQuery {
-        language_profile: Some("c0-safe/0.1".to_owned()),
-        target: Some("utiny-vm32-v1".to_owned()),
-        operation: Some("project.inspect".to_owned()),
-    }));
-
-    assert_eq!(response.status, Status::Ok);
-    assert_eq!(response.snapshot_id, None);
-    assert_eq!(response.result["supported"], Value::Bool(true));
-    assert_eq!(response.result["language_profile"], "c0-safe/0.1");
-    assert_eq!(response.result["target"], "utiny-vm32-v1");
-    assert!(response.result["features"].as_array().is_some());
-    assert!(response.result["version"].as_str().is_some());
+fn test_snapshot_01_builtin_profiles_registered_deterministically() {
+    let reg = FrontendRegistry::builtin();
+    let profiles = reg.profiles();
+    assert!(profiles.contains(&"c0-safe/0.1"));
+    assert!(profiles.contains(&"go0/0.1"));
+    assert!(profiles.contains(&"c11/0.2"));
+    assert!(profiles.contains(&"go1/0.2"));
+    assert!(profiles.contains(&"c11/0.3"));
+    assert!(profiles.contains(&"go1/0.3"));
+    assert!(profiles.contains(&"c23/0.4"));
+    assert!(profiles.contains(&"go1.27/0.4"));
+    assert!(profiles.contains(&"minilang/0.1"));
 }
 
 #[test]
-fn test_cap_02_project_inspect_captures_explicit_snapshot_without_ir() {
+fn test_snapshot_02_capture_explicit_files_in_canonical_order() {
     let project = TempProject::new();
     project.write("main.c0", "int main(void) { return 6; }\n");
     project.write("lib.c0", "int helper(void) { return 1; }\n");
 
-    let response = Session::new().execute(inspect_request(&project, &["main.c0", "lib.c0"]));
-
-    assert_eq!(response.status, Status::Ok);
-    assert!(response.snapshot_id.is_some());
-    assert_eq!(
-        response.result["files"],
-        serde_json::json!(["lib.c0", "main.c0"])
-    );
-    assert!(response.result["constraints"].as_array().is_some());
-    assert!(response.result.get("ir").is_none() || response.result["ir"].is_null());
+    let snap = project_input(&project, &["main.c0", "lib.c0"])
+        .capture()
+        .expect("capture");
+    let names: Vec<&str> = snap.files.iter().map(|f| f.logical_path.as_str()).collect();
+    assert_eq!(names, vec!["lib.c0", "main.c0"]);
+    assert!(snap.id.starts_with("sha256:"));
 }
 
 #[test]
-fn test_cap_03_invalid_project_input_returns_classified_diagnostics() {
+fn test_snapshot_03_invalid_project_input_returns_classified_diagnostics() {
     let project = TempProject::new();
     project.write("main.c0", "int main(void) { return 6; }\n");
 
@@ -131,137 +121,133 @@ fn test_cap_03_invalid_project_input_returns_classified_diagnostics() {
     ];
 
     for (invalid_manifest, expected_category) in cases {
-        let response = Session::new().execute(Request::ProjectInspect(
-            ProjectInput::from_manifest(project.path.clone(), invalid_manifest),
+        let outcome = Session::new().check(&ProjectInput::from_manifest(
+            project.path.clone(),
+            invalid_manifest,
         ));
-
-        assert_eq!(response.status, Status::Failed);
-        assert_eq!(diagnostic_category(&response), expected_category);
+        assert!(!outcome.ok);
+        assert_eq!(diagnostic_category(&outcome), expected_category);
         assert!(
-            response
+            outcome
                 .diagnostics
                 .first()
                 .is_some_and(|diagnostic| !diagnostic.help.is_empty())
         );
-        assert!(response.snapshot_id.is_none());
+        assert!(outcome.snapshot_id.is_none());
     }
 }
 
 #[test]
-fn test_cap_04_project_inspect_reads_only_manifest_files() {
+fn test_snapshot_04_explicit_manifest_reads_only_listed_files() {
     let project = TempProject::new();
     project.write("main.c0", "int main(void) { return 6; }\n");
     project.write("unlisted.c0", "int hidden(void) { return 99; }\n");
 
-    let response = Session::new().execute(inspect_request(&project, &["main.c0"]));
-
-    assert_eq!(response.status, Status::Ok);
-    assert_eq!(response.result["files"], serde_json::json!(["main.c0"]));
-    assert!(
-        !response.result["files"]
-            .as_array()
-            .expect("inspect files must be an array")
-            .iter()
-            .any(|file| file == "unlisted.c0")
-    );
+    let snap = project_input(&project, &["main.c0"])
+        .capture()
+        .expect("capture");
+    assert_eq!(snap.files.len(), 1);
+    assert_eq!(snap.files[0].logical_path, "main.c0");
 }
 
 #[test]
-fn test_cap_02_same_sources_in_manifest_order_have_same_snapshot() {
+fn test_snapshot_05_same_sources_in_manifest_order_have_same_snapshot() {
     let project = TempProject::new();
     project.write("main.c0", "int main(void) { return 6; }\n");
     project.write("lib.c0", "int helper(void) { return 1; }\n");
 
-    let first = Session::new().execute(inspect_request(&project, &["main.c0", "lib.c0"]));
-    let second = Session::new().execute(inspect_request(&project, &["lib.c0", "main.c0"]));
+    let first = Session::new().check(&project_input(&project, &["main.c0", "lib.c0"]));
+    let second = Session::new().check(&project_input(&project, &["lib.c0", "main.c0"]));
 
-    assert_eq!(first.status, Status::Ok);
-    assert_eq!(second.status, Status::Ok);
+    assert!(first.ok);
+    assert!(second.ok);
     assert_eq!(first.snapshot_id, second.snapshot_id);
 }
 
 #[test]
-fn test_cap_02_source_change_changes_snapshot() {
+fn test_snapshot_06_source_change_changes_snapshot() {
     let project = TempProject::new();
     project.write("main.c0", "int main(void) { return 6; }\n");
 
-    let first = Session::new().execute(inspect_request(&project, &["main.c0"]));
+    let first = Session::new().check(&project_input(&project, &["main.c0"]));
     project.write("main.c0", "int main(void) { return 7; }\n");
-    let second = Session::new().execute(inspect_request(&project, &["main.c0"]));
+    let second = Session::new().check(&project_input(&project, &["main.c0"]));
 
-    assert_eq!(first.status, Status::Ok);
-    assert_eq!(second.status, Status::Ok);
+    assert!(first.ok);
+    assert!(second.ok);
     assert_ne!(first.snapshot_id, second.snapshot_id);
 }
 
 #[test]
-fn test_cap_02_invalid_utf8_keeps_snapshot_and_reports_diagnostic() {
+fn test_snapshot_07_invalid_utf8_keeps_snapshot_and_reports_diagnostic() {
     let project = TempProject::new();
     project.write_bytes("main.c0", &[0xff, 0xfe]);
 
-    let response = Session::new().execute(inspect_request(&project, &["main.c0"]));
+    let outcome = Session::new().check(&project_input(&project, &["main.c0"]));
 
-    assert_eq!(response.status, Status::Failed);
-    assert!(response.snapshot_id.is_some());
-    assert_eq!(response.diagnostics[0].code, "E-INPUT-UTF8");
+    assert!(!outcome.ok);
+    assert!(outcome.snapshot_id.is_some());
+    assert_eq!(outcome.diagnostics[0].code, "E-INPUT-UTF8");
 }
 
 #[test]
-fn test_cap_02_profile_change_changes_snapshot() {
+fn test_snapshot_08_profile_change_changes_snapshot() {
     let project = TempProject::new();
     project.write("main.src", "main\n");
 
-    let c0 = Session::new().execute(Request::ProjectInspect(ProjectInput::from_manifest(
+    let c0 = ProjectInput::from_manifest(
         project.path.clone(),
         Manifest {
             language_profile: "c0-safe/0.1".to_owned(),
             target: "utiny-vm32-v1".to_owned(),
             files: vec!["main.src".to_owned()],
         },
-    )));
-    let go0 = Session::new().execute(Request::ProjectInspect(ProjectInput::from_manifest(
+    )
+    .capture()
+    .expect("c0 snap");
+    let go0 = ProjectInput::from_manifest(
         project.path.clone(),
         Manifest {
             language_profile: "go0/0.1".to_owned(),
             target: "utiny-vm32-v1".to_owned(),
             files: vec!["main.src".to_owned()],
         },
-    )));
+    )
+    .capture()
+    .expect("go0 snap");
 
-    assert_eq!(c0.status, Status::Ok);
-    assert_eq!(go0.status, Status::Ok);
-    assert_ne!(c0.snapshot_id, go0.snapshot_id);
+    assert_ne!(c0.id, go0.id);
 }
 
 #[test]
-fn test_cap_02_invalid_utf8_preserves_snapshot_identity() {
+fn test_snapshot_09_invalid_utf8_preserves_snapshot_identity() {
     let project = TempProject::new();
     fs::write(project.path.join("main.c0"), [0xff, 0xfe, 0x00])
         .expect("invalid UTF-8 fixture must be written");
 
-    let response = Session::new().execute(inspect_request(&project, &["main.c0"]));
+    let outcome = Session::new().check(&project_input(&project, &["main.c0"]));
 
-    assert_eq!(response.status, Status::Failed);
-    assert!(response.snapshot_id.is_some());
-    assert_eq!(response.diagnostics[0].code, "E-INPUT-UTF8");
+    assert!(!outcome.ok);
+    assert!(outcome.snapshot_id.is_some());
+    assert_eq!(outcome.diagnostics[0].code, "E-INPUT-UTF8");
 }
 
 #[test]
-fn test_cap_03_rejects_unsafe_manifest_path_forms() {
+fn test_snapshot_10_rejects_unsafe_manifest_path_forms() {
     let project = TempProject::new();
     project.write("main.c0", "int main(void) { return 0; }\n");
     let absolute = project.path.join("main.c0").to_string_lossy().into_owned();
 
     for path in [absolute.as_str(), "main\\main.c0", "./main.c0", ""] {
-        let response = Session::new().execute(inspect_request(&project, &[path]));
-        assert_eq!(response.status, Status::Failed, "path {path:?} must fail");
-        assert_eq!(response.diagnostics[0].code, "E-PROJECT-INVALID-PATH");
+        let outcome = Session::new().check(&project_input(&project, &[path]));
+        assert!(!outcome.ok, "path {path:?} must fail");
+        assert_eq!(outcome.diagnostics[0].code, "E-PROJECT-INVALID-PATH");
     }
 }
 
 #[cfg(unix)]
 #[test]
-fn test_cap_03_rejects_symlink_and_duplicate_physical_file() {
+fn test_snapshot_11_rejects_symlink_and_duplicate_physical_file() {
     let project = TempProject::new();
     project.write("main.c0", "int main(void) { return 0; }\n");
     std::os::unix::fs::symlink("main.c0", project.path.join("alias.c0"))
@@ -269,12 +255,12 @@ fn test_cap_03_rejects_symlink_and_duplicate_physical_file() {
     fs::hard_link(project.path.join("main.c0"), project.path.join("hard.c0"))
         .expect("hard-link fixture must be created");
 
-    let symlink = Session::new().execute(inspect_request(&project, &["alias.c0"]));
-    assert_eq!(symlink.status, Status::Failed);
+    let symlink = Session::new().check(&project_input(&project, &["alias.c0"]));
+    assert!(!symlink.ok);
     assert_eq!(symlink.diagnostics[0].code, "E-PROJECT-NONREGULAR-FILE");
 
-    let duplicate = Session::new().execute(inspect_request(&project, &["main.c0", "hard.c0"]));
-    assert_eq!(duplicate.status, Status::Failed);
+    let duplicate = Session::new().check(&project_input(&project, &["main.c0", "hard.c0"]));
+    assert!(!duplicate.ok);
     assert_eq!(
         duplicate.diagnostics[0].code,
         "E-PROJECT-DUPLICATE-PHYSICAL-FILE"

@@ -240,3 +240,108 @@ G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding
    - 依赖红线：`git status --short -- Cargo.toml Cargo.lock` 为空，零新增第三方依赖。
    - 未验证项：`U6`（Linux x86_64 远端多宿主 CI 实跑）、`U7`（C11 宏预处理器边界）、`U8`（大规模生产级性能基准）、`U9`（外部真实用户分布）继续如实标记为 `UNKNOWN` 登记于 [G1 证据缺项](./research/unknowns.md)。
 
+## 十二、0.3 工程化升级 M0 规格、依赖与真实项目清单确认（2026-12-03）
+
+2026-12-03，用户通过对话框书面批准 0.3 工程化升级 M0 全部决策并放行进入 M1 编码：
+1. **规格与宪法批准**：批准 [SPEC-MOD-001](./specs/SPEC-MOD-001.md)、[SPEC-LINK-001](./specs/SPEC-LINK-001.md)、[SPEC-GRAPH-001](./specs/SPEC-GRAPH-001.md)、[ADR-009](./design/adr/ADR-009-workspace-discovery-preprocessor-and-imports.md)、[ADR-010](./design/adr/ADR-010-module-ir-linker-and-virtual-stdlib.md)、[ADR-011](./design/adr/ADR-011-dep-graph-parallel-driver-and-persistent-cache.md)、[宪法 C8.3](./constitution.md) 及对 `SPEC-CAP-001`/`SPEC-INC-001`/`SPEC-SEM-001`/`SPEC-TYPE-002` 的 `0.3` 兼容修订；以 `c11/0.3`、`go1/0.3` 严格隔离 `0.1`/`0.2` 基线。
+2. **第三方依赖书面批准（R5）**：用户书面批准在 M5 并行编译阶段向 `Cargo.toml`/`Cargo.lock` 引入 `rayon`（用于依赖图波次与模块内并行调度）；其他未经批准的第三方 Rust crate 仍禁止引入。
+3. **M6 真实 GitHub 项目与环境自动安装批准**：批准全部 6 个锁定 SHA 的真实开源仓库（C11：`jibsen/tinf`、`kokke/tiny-AES-c`、`DaveGamble/cJSON`；Go：`TheAlgorithms/Go`、`tidwall/match`、`emirpasic/gods`）及独立验收脚本自动检测并安装缺失外部工具（`go`、`llvm-tools-preview`、`cargo-llvm-cov` 等）。
+
+## 十三、0.3 工程化升级 M1–M6 实现、压测与真实 GitHub 项目差分验收（2026-12-03）
+
+1. **分里程碑严格 TDD 闭环（`0.3-M0` → `0.3-M6`）**：
+   - **M1（工作区清单与离线生态自动发现）**：实现 `c11/0.3`、`go1/0.3` 扩展清单、`go.mod` 多包目录树发现与 C `compile_commands.json` / `-I` / `-D` 发现，按规范路径排序并冻结不可变 `SnapshotId`，严禁越界路径、非法符号链接与重复模块（`tests/v03_m1_discovery.rs` 5/5）。
+   - **M2（C11 预处理器、Go 多包导入与一等公民依赖分析图）**：实现完整 C11 预处理器（`#include`/`#define` 对象与函数宏/`#`/`##`/`#undef`/`#if`–`#endif`/`#pragma once` 与宏展开双源定位）、Go 多包 `import`（标准/别名/点/空白、导出可见性、拓扑 `init()`、Tarjan SCC 环检测 `E-DEP-CYCLE`）与 `utiny.graph.v1` JSON/DOT 依赖图及 `impact --transitive`（`tests/v03_m2_preproc_imports_graph.rs` 5/5）。
+   - **M3（分模块编译 `.utmod`/`.utlib` 与确定性 IR 链接器）**：C11 各翻译单元独立编译为经校验 `.utmod`（含规范化 `InterfaceDigest` 与外部符号表），支持内容寻址 `.utlib` 库归档与确定性 IR 链接器（跨模块 `TypeTable` 归一化重映射含自引用结构体、`CallExtern` 重定位、重复/未解析/签名冲突校验、链接后强制 `verify_ir_v2`）（`tests/v03_m3_modules_linker.rs` 4/4）。
+   - **M4（可编译链接的确定性虚拟标准库与 VM 捕获输出缓冲）**：实现自举编译归档的 C11 虚拟标准库 `libc-utiny`（`<assert.h>`/`<stddef.h>`/`<stdint.h>`/`<stdbool.h>`/`<limits.h>`/`<float.h>`/`<stdarg.h>`/`<ctype.h>`/`<string.h>`/`<stdlib.h>`/`<math.h>`/`<stdio.h>` 确定性缓冲子集，含 `strtod`/`sprintf`/`sscanf` 与 `malloc`/`calloc`/`realloc`/`free`）与纯 Go 虚拟标准库（`errors`/`cmp`/`math`/`strings`/`bytes`/`strconv`/`sort`/`slices`/`maps`/`unicode/utf8`/`fmt`），`utiny-vm64-v2` 支持确定性 `stdout`/`stderr` 缓冲与 `max_output_bytes` 预算保护；宿主系统调用/网络/时钟头文件与包明确返回 `E-UNSUPPORTED-FEATURE` (`stdlib.host_excluded`)（`tests/v03_m4_virtual_stdlib.rs` 5/5）。
+   - **M5（依赖图波次并行编译与跨进程细粒度增量编译）**：经 M0 书面批准引入 `rayon`（v1.12.0），支持 CLI/Driver `--jobs N` 与 `--cache-max-bytes N`（默认 512 MiB，解除原 4096 函数体瓶颈），实现 `<cache-dir>/v3/{mod,iface,body,lex,lib}` 原子临时文件重命名持久化缓存、Early Cutoff（私有实现修改且 `InterfaceDigest` 不变时下游零重编译）、损坏自愈回退与确定性配额淘汰；`--jobs 1/2/4/8` 产物字节级一致（`tests/v03_m5_parallel_incremental.rs` 4/4）。
+   - **M6（合成大项目压测 + 6 个 GitHub 真实项目差分验收）**：
+     - **合成大项目压测**（`tests/v03_m6_large_stress.rs` 2/2 + `tests/v03_m6_real_idioms.rs` 2/2）：
+       - C11（50 模块 / 200 源文件 / 2001 函数 / 7 层 DAG）：`cold --jobs 1` = 354 ms，`cold --jobs 4` = 217 ms（1.63× 加速），`warm disk` = 197 ms，单文件私有改动 Early Cutoff = 129 ms（199/200 模块磁盘命中，99.5% 命中率）；`--jobs 1/2/4/8` 与损坏恢复及 `--full --jobs 1` 字节级一致。
+       - Go1（50 包 / 200 源文件 / 2001 函数 / 8 层 DAG）：`cold --jobs 1` = 325 ms，`cold --jobs 4` = 297 ms，跨进程暖构建命中 ≥ 2000 函数体，私有改动 Early Cutoff 命中 ≥ 1990 函数体，包循环导入 `E-DEP-CYCLE` 引入/修复恢复与 `--full --jobs 1` 字节级一致。
+     - **外部工具链自动检测与安装**（`scripts/acceptance/github-real-projects.sh`，2026-12-03，macOS arm64）：
+       - 自动安装 Go：`curl -fsSL https://go.dev/dl/go1.23.6.darwin-arm64.tar.gz` → `go version go1.23.6 darwin/arm64`；
+       - 自动安装 `llvm-tools-preview`：`rustup component add llvm-tools-preview` → `llvm-tools-aarch64-apple-darwin`；
+       - 自动安装 `cargo-llvm-cov`：官方 arm64 预编译包 → `cargo-llvm-cov 0.9.2`；
+       - 已有工具：`git version 2.54.0 (Apple Git-157)`、`Apple clang version 21.0.0 (clang-2100.4.1.1)`、`rustc 1.98.1`。
+     - **6 个锁定 SHA GitHub 真实开源项目差分验收**（全部拉取至临时外部目录，零第三方源码进入本仓库；每项均通过 `native == utiny` 输出与退出码一致、`--jobs 1 == --jobs 4 == warm == Early Cutoff` 产物字节级一致、`utiny graph` 零环路与 Early Cutoff 命中验证）：
+       - **C-1** `jibsen/tinf` @ `57ffa1f1d5e3dde19011b2127bd26d01689b694b`（zlib 协议；5 个上游 `.c` TU：`adler32.c`/`crc32.c`/`tinflate.c`/`tinfzlib.c`/`tinfgzip.c` + `tinf.h`）：真实 zlib 解压 + Adler-32 (`3501789611`) + CRC32 (`1780314945`) + 返回 `50`，与 `clang -std=c11` 完全一致。
+       - **C-2** `kokke/tiny-AES-c` @ `23856752fbd139da0b8ca6e471a13d5bcc99a08d`（Unlicense；上游 `aes.h` + `aes.c` 572 行）：AES-128 ECB（NIST SP 800-38A 向量）+ CBC + CTR 加解密，与 `clang -std=c11` 完全一致。
+       - **C-3** `DaveGamble/cJSON` @ `6d9f2443ab071f86e5d9b43025a40929ec41c46c`（MIT；上游 `cJSON.h` + `cJSON.c` ~3200 行）：真实 JSON 解析、`cJSON_ArrayForEach`、`cJSON_Version()` (`1.7.19`)、`cJSON_PrintUnformatted` 与内存释放，与 `clang -std=c11` 完全一致（返回 `46`）。
+       - **Go-1** `TheAlgorithms/Go` @ `5ba447ec5ff3d1213de65b92e726ee74c5d5cc19`（MIT；多包 `constraints`/`math/gcd`/`search`/`sort`）：泛型 `Quicksort`/`Bubble` + `Binary`/`BinaryIterative` + `gcd.Iterative`，输出 `440`，与 `go build` 完全一致。
+       - **Go-2** `tidwall/match` @ `afc69bce52e08c02e78156a7697bd808fc868ec5`（MIT；完整上游 `match.go` + 虚拟 `unicode/utf8`）：通配符、忽略大小写、`MatchLimit`、`IsPattern`、`Allowable`，10 行 stdout 与 `go build` 逐字节一致。
+       - **Go-3** `emirpasic/gods` @ `1d83d5ae39fbb0de45a60365791ff1c8b9bae953`（BSD-2-Clause；多包泛型容器 `containers`/`queues`/`queues/circularbuffer`/`maps`/`maps/hashmap` + 虚拟 `cmp`/`slices`/`strings`/`fmt`，宿主 `time.Time` 比较器按确定性边界剥离）：输出 `29`，与 `go build` 完全一致。
+2. **全量门禁最终真实结果**（2026-12-03，macOS arm64，Rust 1.98.1）：
+   - `cargo build --locked --workspace`：PASS（exit 0）
+   - `cargo fmt --all -- --check`：PASS（exit 0）
+   - `cargo clippy --locked --workspace --all-targets -- -D warnings`：PASS（0 warnings，exit 0）
+   - `cargo test --locked --workspace --all-targets`：**278/278 PASS**（`0.1` 208 项 + `0.2` 43 项零回归 + `0.3` M1–M6 新增 27 项）
+   - 核心与双发布门套件：`compiler_cli` 2/2、`compiler_oracle` 33/33、`ir_vm` 23/23、`incremental_parity` 5/5、`verification` 7/7、`harness` 3/3（OMTM 2/2）
+   - `cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80`：PASS，**总行覆盖率 82.58%（28,796 / 34,869 行）**
+   - `bash scripts/self-check.sh`：PASS
+   - `bash scripts/acceptance/real-language-binaries.sh`：PASS（`C native exit: 15 == UTiny 15`；`Go native exit: 0 == UTiny unit`）
+   - `bash scripts/acceptance/github-real-projects.sh`：PASS（6/6 真实 GitHub 项目全项通过）
+   - 依赖审计（R5）：仅新增经 M0 书面批准的 `rayon`（及其传递依赖）；无任何未经批准的第三方 crate。
+   - 持续登记为 `UNKNOWN` 的待观测项：Linux x86_64/CI 远端实跑数据与外部真实用户分布（见 `docs/research/unknowns.md`）。
+
+## 十四、0.5 纯编译器回归与严格静态检查 M0 冻结确认（2026-12-03）
+
+2026-12-03，用户通过对话框书面批准纯编译器回归与严格静态检查 M0 全部决策并放行进入 M1：
+1. **彻底剥离非编译器层（`approve_all_m0`）**：批准 [ADR-015](./design/adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md)、[SPEC-CHECK-001](./specs/SPEC-CHECK-001.md)、`diagnostic-json.schema.json` 及对 `constitution.md`（C3/C8.5/C10）、`AGENTS.md`、`scripts/self-check.sh` 的纯编译器修订；删除 `loop_engine`/`action_plan`/`overlay`/`events`/`semantics`/`evidence` 与所有 Agent/Harness 子命令、参数与信封字段；零新增第三方 Cargo 依赖。
+2. **C11 严格静态检查默认严重度（`c11_balanced_warnings`）**：安全/正确性违规（缺返回、未初始化读、栈指针逃逸、明显空解引用、常量数组越界、常量除零、const 写与限定符丢弃）恒为 `error`；风格与隐式风险（隐式窄化、有符号/无符号混算比较、未使用局部/参数/头文件、不可达代码、常量分支、`switch` 缺 `default`/fallthrough）默认为 `warning` 并支持 `--deny-warnings` 升格为 `error`；Go1 未使用局部与导入按 Go 规范恒为 `error`。
+3. **`rustc` 风格 `human` 渲染（`pure_rustc_human`）**：采用纯 `rustc` 风格默认 `human` 渲染（首行 `error[CODE]: msg` + `--> file:line:col`，去除旧 `[category=... stage=...]` 与 `fingerprint=` 噪声），并同步更新 `compiler_cli`/`compiler_oracle` 渲染格式断言。
+
+
+## 十四、0.4 平台化升级 M0 共享契约冻结确认（2026-12-03）
+
+2026-12-03，用户通过对话框书面批准 0.4 平台化与闭环反馈升级 M0 全部裁决并放行进入阶段 1 并行 TDD 编码：
+1. **规格、ADR 与冻结契约批准**：批准 [SPEC-FEEDBACK-001](./specs/SPEC-FEEDBACK-001.md)、[SPEC-LOOP-001](./specs/SPEC-LOOP-001.md)、[SPEC-SPI-001](./specs/SPEC-SPI-001.md)、[ADR-012](./design/adr/ADR-012-diagnostic-bag-cascade-suppression-and-rustc-renderer.md)、[ADR-013](./design/adr/ADR-013-overlay-loop-delta-action-plan-and-jsonl-events.md)、[ADR-014](./design/adr/ADR-014-language-frontend-spi-registry-and-minilang-proof.md)、[宪法 C8.4](./constitution.md) 及向后兼容的 `utiny.response.v1` / `utiny.events.v1` Schema；全程零新增第三方依赖。
+2. **参考第三语言选型**：确认采用 `minilang/0.1`（`.mlang`、多模块 `import`、`pub fn`/私有函数、`i32`/`i64`/`f64`/`bool`/`struct`、显式转换），在波次 2 仅限 `crates/utiny-frontends/src/minilang/` + 注册表 1 行注册内实现，零改动 `utiny-core`/`utiny-ir`/`utiny-driver`/`utiny-cli` 业务代码。
+3. **人读 `rustc` 渲染兼容策略**：首行保留 `{file}:{start}..{end}: error[CODE]: msg [category=... stage=...]`，紧随完整纯 ASCII `rustc` 源码窗口/行列槽/`^^^`/`---`/宏展开栈/建议 diff，确保既有 `compiler_cli`/`compiler_oracle` 零回归。
+
+## 十五、0.4 平台化升级多 Agent 并行实现与全量门禁验收（2026-12-03）
+
+1. **多 Agent 协同落地闭环（M0 → 波次 1 → 同步点 1 → 波次 2 → 终审验收）**：
+   - **波次 1（三路并行严格 TDD，100% 互斥文件所有权）**：
+     - 子 Agent A：落地全量 207+ 错误码 `ExplainRegistry`、`SuggestionEngine`（`machine_applicable` / `maybe_applicable` / `manual_only`）与纯 ASCII `rustc` 终端渲染器（`crates/utiny-driver/src/diagnostics.rs`、`crates/utiny-cli/src/render.rs`、`tests/v04_diagnostics_unit.rs` 5/5 + `render` 单测 7/7）。
+     - 子 Agent B：落地 `LanguageFrontend` SPI、`FrontendRegistry`（迁移全部 6 个内置 C/Go profile）与 C11/Go1 有界多错误恢复 + `GoType::Error`/`C11Type::Error` 毒化级联抑制（`tests/v04_frontend_recovery.rs` 8/8）。
+     - 子 Agent C：落地无落盘内存 `overlay` 与 `suggest-verify`、跨迭代 `loop_delta` 进展与震荡状态机、拓扑 `action_plan`、响应字节/条数预算裁剪与 `utiny.events.v1` JSONL 事件流（`tests/v04_loop_protocol_unit.rs` 7/7）。
+   - **同步点 1（主控合流）**：消除 `utiny-core`、`utiny-ir/v2`、`utiny-driver` 与 `utiny-cli` 全部语言硬编码分发，合流通用 `ModularV2` 波次并行与链接管道，既有 `0.1`/`0.2`/`0.3` 278 项测试零回归。
+   - **波次 2（两路并行零侵入证明 + 对抗审计）**：
+     - 子 Agent D：在**零改动 `utiny-core`/`utiny-ir`/`utiny-driver`/`utiny-cli` 任何字节**（波次 2 前后 4 核心 crate SHA-256 均为 `ac96e180e064252a887b004843688aeea67b34f981e30502aaa3574aca53d05c`）的前提下，仅于 `crates/utiny-frontends/src/minilang/` + `lib.rs`/`registry.rs` 各 1 行注册实现 `minilang/0.1`，端到端跑通 `tests/frontend_spi_contract.rs`（5/5）全部 8 类平台能力。
+     - 子 Agent E：落地 `tests/rustc_diagnostics_parity.rs`（7/7）与 `tests/loop_engine_contract.rs`（6/6），实测拦截 4 处真实缺陷（CLI/库最小 v3 清单 `SnapshotId` 分歧、`reuse.jobs` 泄漏至 JSON/JSONL、C11 预处理器非宏偏移映射缺失、Go1 `E-TYPE-ASSIGN` 重复建议与旧 note 矛盾），主控在终审阶段全部根治并回归全绿。
+2. **全量门禁最终真实结果（2026-12-03，macOS arm64，Rust 1.98.1）**：
+   - `cargo fmt --all -- --check`：PASS（exit 0）
+   - `cargo build --locked --workspace`：PASS（exit 0）
+   - `cargo clippy --locked --workspace --all-targets -- -D warnings`：PASS（0 warnings，exit 0）
+   - `cargo test --locked --workspace --all-targets`：**323/323 PASS**（`0.1` 208 + `0.2` 43 + `0.3` 27 零回归 + `0.4` 新增 45）
+   - 双发布门与契约门：`compiler_cli` 2/2、`compiler_oracle` 33/33、`ir_vm` 23/23、`incremental_parity` 5/5、`verification` 7/7、`harness` 3/3（OMTM 2/2）、`frontend_spi_contract` 5/5、`loop_engine_contract` 6/6、`rustc_diagnostics_parity` 7/7
+   - `cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80`：PASS（exit 0），**总行覆盖率 80.80%（39,834 / 49,299 行）**
+   - `bash scripts/self-check.sh` & `bash scripts/self-check.sh --hooks`：PASS
+   - 依赖审计（R5）：0 新增第三方依赖（`Cargo.toml`/`Cargo.lock` 仅保留 0.3 已批准的 `rayon`）。
+   - 未验证项：`U13`（真实外部 Agent 迭代成本基线）、`U14`（缩进敏感/函数式外部语言 SPI 人体工学）、`U15`（大型受损真实代码库误报统计）继续显式标为 `UNKNOWN` 登记于 `docs/research/unknowns.md`。
+
+## 十六、最新语言标准对齐（ISO C23 & Go 1.27）M0 冻结确认（2026-12-03）
+
+2026-12-03，用户书面批准 [SPEC-STD-001](./specs/SPEC-STD-001.md) 与 [ADR-016](./design/adr/ADR-016-c23-and-go127-standard-alignment.md) 并放行全量实施（`add_v04_and_backport_core` + `full_spec_and_impl`）：
+1. **Profile 版本隔离策略**：新增 `c23/0.4`（ISO/IEC 9899:2024，`__STDC_VERSION__ = 202311L`）与 `go1.27/0.4`（Go 1.27，含 Go 1.22–1.26），同时将不破坏向后兼容的 C11/Go 核心合规缺口回补到 `c11/0.3` 与 `go1/0.3`；`c0-safe/0.1`、`go0/0.1`、`c11/0.2`、`go1/0.2` 保持冻结零回归。
+2. **纯编译器边界与零新增依赖**：严格遵循 `ADR-015` 纯编译器边界与 R5（零新增第三方 Rust crate），所有新特性联动 `SPEC-CHECK-001` 警告规则与 `utiny --explain CODE`。
+
+## 十七、0.5 纯编译器回归与 `rustc` 级严格静态检查 M1–M3 全量验收归档（2026-12-03）
+
+在独立工作树 `/Users/mac/Desktop/UTinyCompiler-pure-m2`（分支 `feat/pure-compiler-strict-checks-m0-m3`）完成 M1–M3 全部落地与验收：
+1. **M1 彻底瘦身与治理对齐**：删除 14 个 Harness/Loop/Agent 冗余文件（`loop_engine`/`action_plan`/`overlay`/`events`/`semantics`/`evidence`、Agent 协议与 Harness 测试、`response-v1`/`events-v1` Schema）与 1,600+ 行单错误死代码副本；固化纯 `rustc` 风格 CLI（`check`/`build`/`run`/`graph`/`--explain`/`--error-format=short|human|json`/`--max-errors`/`--deny-warnings`）；同步修订 `docs/constitution.md`、`AGENTS.md`（≤ 100 行）、`scripts/self-check.sh`、`docs/validators/validation-matrix.md`、`docs/specs/README.md` 与 `scripts/acceptance/github-real-projects.sh`。
+2. **M2 严格静态检查全面强化（`SPEC-CHECK-001`）**：
+   - 控制流与确定性初始化：`E-CHECK-MISSING-RETURN`、`E-CHECK-UNINIT-READ`、`W-UNREACHABLE-CODE`、`W-CONST-CONDITION`（豁免 `while (1)`/`for (;;)`/`do {} while (0)`）。
+   - 死代码与未使用符号：Go1 `E-GO1-UNUSED-LOCAL`/`E-GO1-UNUSED-IMPORT`（恒为 `error`，`_` 豁免）；C11/`minilang` `W-UNUSED-LOCAL`/`W-UNUSED-PARAM`/`W-WRITE-ONLY-LOCAL`/`W-UNUSED-INCLUDE`（默认 `warning`，支持 `(void)x;` 与 `_` 前缀豁免，支持 `--deny-warnings` 升级为 `error` 并阻止 `.utir` 发布）。
+   - 严格类型、数值、Switch 与接口：C11 `W-C11-IMPLICIT-NARROWING`/`W-C11-SIGN-COMPARE`/`W-C11-SWITCH-DEFAULT`/`W-C11-SWITCH-FALLTHROUGH`、`E-CHECK-CONST-OVERFLOW`；Go1 `E-TYPE-INTERFACE-IMPL`（逐一列出全部缺失方法与签名差异并同时标注接口与结构体声明源码）；C11/Go1/`minilang` 编辑距离拼写纠错（`utiny_core::find_similar_name`）。
+   - 内存、指针、边界与并发：`E-CHECK-ESCAPING-LOCAL`、`E-CHECK-NULL-DEREF`、`E-CHECK-ARRAY-BOUNDS`、`E-CHECK-DIV-ZERO`、`E-TYPE-CONST-WRITE`、`E-TYPE-QUALIFIER-DISCARD`、`E-CHECK-CHAN-CLOSED-SEND`、`E-TYPE-CHAN-DIR`。
+   - 增量缓存持久化重放 `warnings`（`CachedBodyV2` 与 `ModuleCacheV3` `{key}.warn.json`），保障暖增量与 `--full` 及 `--jobs 1/2/4/8` 逐字节一致。
+3. **M3 反馈信噪比审计与 100% `--explain` 覆盖**：
+   - 新增 `tests/strict_static_checks.rs`（9/9）与 `tests/m3_feedback_quality_audit.rs`（4/4）；全工作区 5 个 crate 全部 239 个错误/警告码实现 **100.0%** `utiny --explain CODE` 覆盖（均含规则说明 + 最小错误示例 + 最小修复示例），0 残留 Agent/Overlay 诊断码。
+   - `short`/`human`/`json` 三格式纯 ASCII、零宿主绝对路径泄漏、零 Agent 编排字段；`minilang/0.1` 通过统一 `LanguageFrontend` SPI 获得同等反馈与并发/增量等价。
+4. **全量门禁最终验证**：`cargo build --locked --workspace`、`cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --all-targets`、`cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80`（81%+ 行覆盖率）、`bash scripts/self-check.sh`、`bash scripts/self-check.sh --hooks`、`bash scripts/acceptance/real-language-binaries.sh`、`bash scripts/acceptance/github-real-projects.sh`（全部 6 个真实 GitHub 仓库）均退出码 `0` 通过；零新增第三方依赖。
+
+
+
+

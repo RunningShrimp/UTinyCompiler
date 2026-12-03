@@ -2,13 +2,16 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use utiny_core::diagnostic::{Diagnostic, RelatedSpan, SourceSpan};
+use utiny_core::diagnostic::{Diagnostic, RelatedSpan, SourceSpan, find_similar_name};
+use utiny_core::diagnostic_bag::DiagnosticBag;
 use utiny_core::numerics::{BigInt, ExactFloat};
+
+const MAX_PARSE_DEPTH: usize = 48;
 use utiny_core::project::GO1_PROFILE;
 use utiny_core::source::digest_bytes;
 use utiny_ir::v2::inst::{
     BlockIrV2, CastMode, CompareOpV2, ComplexOp, FloatOp, FunctionIrV2, InstructionV2, IntOp,
-    OverflowMode, SelectCaseOp, TerminatorV2,
+    OverflowMode, SelectCaseOp, StdlibBuiltinOp, TerminatorV2,
 };
 use utiny_ir::v2::types::{ChanDir, NominalId, StructFieldDef, TypeKind};
 
@@ -19,6 +22,64 @@ use super::{
     GoStructField, GoType, GoTypeEnv, MethodSigInfo, Token, go1_error,
     instantiate_generic_type_struct, is_identifier, parse_go_array_len,
 };
+
+pub(super) fn infer_pkg_var_type<'a>(
+    file: &'a str,
+    tokens: &'a [Token<'a>],
+    definitions: &BTreeMap<String, FunctionDecl<'a>>,
+    pkg_consts: &BTreeMap<String, ConstDef>,
+    templates: &GenericTemplates<'a>,
+    env: &mut GoTypeEnv,
+    decl_span: Range<usize>,
+) -> Go1Result<GoType> {
+    let indices: BTreeMap<String, usize> = definitions
+        .keys()
+        .enumerate()
+        .map(|(i, k)| (k.clone(), i))
+        .collect();
+    let end = tokens.last().map_or(decl_span.end, |t| t.span.end);
+    let mut lowerer = FnLowerer {
+        cursor: Cursor::new(tokens, file, end),
+        definitions,
+        indices: &indices,
+        pkg_consts,
+        templates,
+        env,
+        results: &[],
+        function: "<var>",
+        facts: None,
+        emit_ir: false,
+        escaped: BTreeSet::new(),
+        captured_in_closure: BTreeSet::new(),
+        scopes: vec![BTreeMap::new()],
+        local_consts: vec![BTreeMap::new()],
+        loops: Vec::new(),
+        blocks: Vec::new(),
+        current_block: None,
+        next_slot: 0,
+        next_select_site: 0,
+        iota: None,
+        named_results: Vec::new(),
+        bag: None,
+        recovery_steps: 0,
+        expr_depth: 0,
+        block_depth: 0,
+    };
+    let expr = lowerer.parse_expr(1)?;
+    if let Some(ty) = expr.ty {
+        Ok(ty)
+    } else if let ExprKind::Const(c) = expr.kind {
+        Ok(c.default_go_type())
+    } else {
+        Err(go1_error(
+            file,
+            decl_span,
+            "E-GO1-TYPE",
+            "type_check",
+            "cannot infer package-level variable type",
+        ))
+    }
+}
 
 pub(super) fn eval_const_tokens(
     file: &str,
@@ -54,6 +115,11 @@ pub(super) fn eval_const_tokens(
         next_slot: 0,
         next_select_site: 0,
         iota: Some(iota),
+        named_results: Vec::new(),
+        bag: None,
+        recovery_steps: 0,
+        expr_depth: 0,
+        block_depth: 0,
     };
     let expr = lowerer.parse_expr(1)?;
     if lowerer.cursor.peek().is_some() {
@@ -90,7 +156,14 @@ pub(super) fn eval_const_tokens(
             Some(expected)
         }
         (Some(expected), None) => {
-            validate_const_representable(file, &expr.span, &val, &expected, lowerer.env)?;
+            validate_const_representable(
+                file,
+                &expr.span,
+                &val,
+                &expected,
+                lowerer.env,
+                "E-TYPE-ASSIGN",
+            )?;
             Some(expected)
         }
         (None, actual) => actual,
@@ -170,7 +243,7 @@ fn collect_escaped_names(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn lower_function<'a>(
+pub(super) fn lower_function_bag<'a>(
     decl: &FunctionDecl<'a>,
     definitions: &BTreeMap<String, FunctionDecl<'a>>,
     indices: &BTreeMap<String, usize>,
@@ -179,9 +252,104 @@ pub(super) fn lower_function<'a>(
     env: &mut GoTypeEnv,
     emit_ir: bool,
     facts: Option<&mut AnalysisFacts>,
-) -> Go1Result<Option<FunctionIrV2>> {
+    bag: &mut DiagnosticBag,
+    recovery_steps: &mut usize,
+) -> Option<FunctionIrV2> {
+    let steps_in = *recovery_steps;
+    match lower_function_impl(
+        decl,
+        definitions,
+        indices,
+        pkg_consts,
+        templates,
+        env,
+        emit_ir,
+        facts,
+        Some(bag),
+        steps_in,
+    ) {
+        Ok((ir, rem)) => {
+            *recovery_steps = rem;
+            ir
+        }
+        Err(err) => {
+            bag.push_boxed(err);
+            *recovery_steps = recovery_steps.saturating_sub(1);
+            None
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lower_function_impl<'a>(
+    decl: &FunctionDecl<'a>,
+    definitions: &BTreeMap<String, FunctionDecl<'a>>,
+    indices: &BTreeMap<String, usize>,
+    pkg_consts: &BTreeMap<String, ConstDef>,
+    templates: &GenericTemplates<'a>,
+    env: &mut GoTypeEnv,
+    emit_ir: bool,
+    facts: Option<&mut AnalysisFacts>,
+    mut bag: Option<&mut DiagnosticBag>,
+    recovery_steps: usize,
+) -> Go1Result<(Option<FunctionIrV2>, usize)> {
+    if let Some(init_toks) = decl.synth_init {
+        let source_len = init_toks.last().map_or(decl.name.span.end, |t| t.span.end);
+        let mut lowerer = FnLowerer {
+            cursor: Cursor::new(init_toks, decl.file, source_len),
+            definitions,
+            indices,
+            pkg_consts,
+            templates,
+            env,
+            results: &decl.results,
+            function: &decl.canonical_name,
+            facts,
+            emit_ir,
+            escaped: BTreeSet::new(),
+            captured_in_closure: BTreeSet::new(),
+            scopes: vec![BTreeMap::new()],
+            local_consts: vec![BTreeMap::new()],
+            loops: Vec::new(),
+            blocks: Vec::new(),
+            current_block: None,
+            next_slot: 0,
+            next_select_site: 0,
+            iota: None,
+            named_results: Vec::new(),
+            bag: bag.as_deref_mut(),
+            recovery_steps,
+            expr_depth: 0,
+            block_depth: 0,
+        };
+        if emit_ir {
+            lowerer.current_block = Some(lowerer.new_block());
+        }
+        let target_ty = decl.results[0].clone();
+        if init_toks.is_empty() {
+            let ir_ty = lowerer.env.intern_ir(&target_ty);
+            lowerer.emit(InstructionV2::ZeroInit(ir_ty));
+        } else {
+            let expr = lowerer.parse_expr(1)?;
+            lowerer.emit_expr(&expr, &target_ty)?;
+        }
+        lowerer.end_block(TerminatorV2::Return { count: 1 });
+        let rem = lowerer.recovery_steps;
+        let results_ir = vec![lowerer.env.intern_ir(&target_ty)];
+        return Ok((
+            emit_ir.then(|| FunctionIrV2 {
+                name: decl.canonical_name.clone(),
+                params: Vec::new(),
+                results: results_ir,
+                entry: 0,
+                blocks: lowerer.blocks,
+            }),
+            rem,
+        ));
+    }
     let source_len = decl.body.last().expect("body").span.end;
     let (escaped, captured_in_closure) = collect_escaped_names(decl.body, env);
+    let bag_err_before = bag.as_ref().map_or(0, |b| b.error_count());
     let mut lowerer = FnLowerer {
         cursor: Cursor::new(decl.body, decl.file, source_len),
         definitions,
@@ -203,6 +371,11 @@ pub(super) fn lower_function<'a>(
         next_slot: decl.params.len(),
         next_select_site: 0,
         iota: None,
+        named_results: Vec::new(),
+        bag,
+        recovery_steps,
+        expr_depth: 0,
+        block_depth: 0,
     };
 
     if emit_ir {
@@ -234,12 +407,12 @@ pub(super) fn lower_function<'a>(
         } else {
             (slot, false)
         };
-        let local = Local {
-            slot: final_slot,
-            ty: param.ty.clone(),
+        let local = Local::param(
+            final_slot,
+            param.ty.clone(),
             is_heap_cell,
-            declaration: param.name.span.clone(),
-        };
+            param.name.span.clone(),
+        );
         if let Some(prev) = lowerer.scopes[0].insert(param.name.text.to_owned(), local) {
             let mut err = go1_error(
                 decl.file,
@@ -248,12 +421,20 @@ pub(super) fn lower_function<'a>(
                 "bind",
                 format!("duplicate parameter {:?}", param.name.text),
             );
-            err.related.push(RelatedSpan {
-                file: decl.file.to_owned(),
-                start: prev.declaration.start,
-                end: prev.declaration.end,
-                label: "first declared here".to_owned(),
-            });
+            err.anchor = Some(format!(
+                "fn:{}/param:{}",
+                decl.canonical_name, param.name.text
+            ));
+            err.related.push(RelatedSpan::new(
+                decl.file,
+                prev.declaration.start,
+                prev.declaration.end,
+                "first declared here",
+            ));
+            if lowerer.in_recovery_mode() {
+                lowerer.push_diag(err);
+                continue;
+            }
             return Err(err);
         }
         if let Some(facts) = lowerer.facts.as_deref_mut() {
@@ -267,35 +448,70 @@ pub(super) fn lower_function<'a>(
     }
 
     let terminates = lowerer.parse_block_contents()?;
-    if !terminates && !decl.results.is_empty() {
+    if let Some(root_scope) = lowerer.scopes.first().cloned() {
+        lowerer.check_unused_scope(&root_scope)?;
+    }
+    let had_fn_errors = lowerer
+        .bag
+        .as_ref()
+        .is_some_and(|b| b.error_count() > bag_err_before);
+    if !terminates && !decl.results.is_empty() && !had_fn_errors {
+        let ret_list: Vec<String> = decl
+            .results
+            .iter()
+            .map(|r| lowerer.env.display_name(r))
+            .collect();
+        let ret_s = ret_list.join(", ");
         let mut err = go1_error(
             decl.file,
             decl.body.last().expect("closing brace").span.clone(),
-            "E-GO1-RETURN",
+            "E-CHECK-MISSING-RETURN",
             "type_check",
             format!(
-                "function {:?} can end without returning a value",
+                "not all control paths in function {:?} return a value",
                 decl.name.text
             ),
         );
         err.constraint_id = Some("return.paths".to_owned());
-        return Err(err);
+        err.anchor = Some(format!("fn:{}/return", decl.canonical_name));
+        err.related.push(
+            RelatedSpan::new(
+                decl.file,
+                decl.name.span.start,
+                decl.name.span.end,
+                format!("expected `{ret_s}` return value on all paths"),
+            )
+            .with_kind("declaration"),
+        );
+        *err.help = vec![format!(
+            "add a `return` statement returning `{ret_s}` on all control-flow paths"
+        )];
+        if lowerer.in_recovery_mode() {
+            lowerer.push_diag(err);
+        } else {
+            return Err(err);
+        }
     }
     if decl.results.is_empty() && lowerer.current_block.is_some() {
         lowerer.end_block(TerminatorV2::Return { count: 0 });
     }
 
+    let rem = lowerer.recovery_steps;
+    let should_emit = lowerer.emit_ir && !had_fn_errors;
     let blocks = lowerer.blocks;
     let params = decl.params.iter().map(|p| env.intern_ir(&p.ty)).collect();
     let results = decl.results.iter().map(|r| env.intern_ir(r)).collect();
 
-    Ok(emit_ir.then(|| FunctionIrV2 {
-        name: decl.canonical_name.clone(),
-        params,
-        results,
-        entry: 0,
-        blocks,
-    }))
+    Ok((
+        should_emit.then(|| FunctionIrV2 {
+            name: decl.canonical_name.clone(),
+            params,
+            results,
+            entry: 0,
+            blocks,
+        }),
+        rem,
+    ))
 }
 
 #[derive(Clone)]
@@ -303,7 +519,92 @@ struct Local {
     slot: usize,
     ty: GoType,
     is_heap_cell: bool,
+    is_param: bool,
+    is_named_result: bool,
     declaration: Range<usize>,
+    poison_root: Option<String>,
+    read_count: usize,
+    definitely_nil: bool,
+    nil_assign_span: Option<Range<usize>>,
+    definitely_closed: bool,
+    close_span: Option<Range<usize>>,
+}
+
+impl Local {
+    fn param(slot: usize, ty: GoType, is_heap_cell: bool, declaration: Range<usize>) -> Self {
+        Self {
+            slot,
+            ty,
+            is_heap_cell,
+            is_param: true,
+            is_named_result: false,
+            declaration,
+            poison_root: None,
+            read_count: 0,
+            definitely_nil: false,
+            nil_assign_span: None,
+            definitely_closed: false,
+            close_span: None,
+        }
+    }
+
+    fn named_result(slot: usize, ty: GoType, declaration: Range<usize>) -> Self {
+        Self {
+            slot,
+            ty,
+            is_heap_cell: false,
+            is_param: false,
+            is_named_result: true,
+            declaration,
+            poison_root: None,
+            read_count: 1,
+            definitely_nil: false,
+            nil_assign_span: None,
+            definitely_closed: false,
+            close_span: None,
+        }
+    }
+
+    fn variable(
+        slot: usize,
+        ty: GoType,
+        is_heap_cell: bool,
+        declaration: Range<usize>,
+        definitely_nil: bool,
+        nil_assign_span: Option<Range<usize>>,
+    ) -> Self {
+        Self {
+            slot,
+            ty,
+            is_heap_cell,
+            is_param: false,
+            is_named_result: false,
+            declaration,
+            poison_root: None,
+            read_count: 0,
+            definitely_nil,
+            nil_assign_span,
+            definitely_closed: false,
+            close_span: None,
+        }
+    }
+
+    fn poisoned(slot: usize, declaration: Range<usize>, poison_root: Option<String>) -> Self {
+        Self {
+            slot,
+            ty: GoType::Error,
+            is_heap_cell: false,
+            is_param: false,
+            is_named_result: false,
+            declaration,
+            poison_root,
+            read_count: 1,
+            definitely_nil: false,
+            nil_assign_span: None,
+            definitely_closed: false,
+            close_span: None,
+        }
+    }
 }
 
 struct LoopCtx {
@@ -386,10 +687,15 @@ enum ExprKind {
     },
     BuiltinLen(Box<Expr>),
     BuiltinCap(Box<Expr>),
+    BuiltinMinMax {
+        is_min: bool,
+        args: Vec<Expr>,
+    },
     BuiltinAppend {
         slice: Box<Expr>,
         elems: Vec<Expr>,
         slice_ty: GoType,
+        spread: bool,
     },
     BuiltinCopy {
         dst: Box<Expr>,
@@ -464,6 +770,11 @@ enum ExprKind {
         param_tys: Vec<GoType>,
         args: Vec<Expr>,
     },
+    StdlibIntrinsic {
+        op: StdlibBuiltinOp,
+        param_tys: Vec<GoType>,
+        args: Vec<Expr>,
+    },
     BuiltinComplex(Box<Expr>, Box<Expr>),
     BuiltinReal(Box<Expr>),
     BuiltinImag(Box<Expr>),
@@ -481,6 +792,10 @@ enum ExprKind {
         op_span: Range<usize>,
         left: Box<Expr>,
         right: Box<Expr>,
+    },
+    Error {
+        root_fp: Option<String>,
+        cascade_recorded: bool,
     },
 }
 
@@ -522,6 +837,33 @@ enum GoLvalueStep {
 }
 
 impl Expr {
+    fn is_poisoned(&self) -> bool {
+        matches!(self.kind, ExprKind::Error { .. })
+            || self.ty.as_ref().is_some_and(GoType::is_poisoned)
+    }
+
+    fn poison_info(&self) -> (Option<String>, bool) {
+        match &self.kind {
+            ExprKind::Error {
+                root_fp,
+                cascade_recorded,
+            } => (root_fp.clone(), *cascade_recorded),
+            _ => (None, false),
+        }
+    }
+
+    fn error_expr(span: Range<usize>, root_fp: Option<String>, cascade_recorded: bool) -> Self {
+        Self {
+            span,
+            ty: Some(GoType::Error),
+            multi: Vec::new(),
+            kind: ExprKind::Error {
+                root_fp,
+                cascade_recorded,
+            },
+        }
+    }
+
     fn concrete_ty(&self) -> GoType {
         match &self.ty {
             Some(t) => t.clone(),
@@ -563,8 +905,9 @@ impl Expr {
             | ExprKind::BuiltinReal(operand)
             | ExprKind::BuiltinImag(operand)
             | ExprKind::BuiltinLen(operand)
-            | ExprKind::BuiltinCap(operand)
-            | ExprKind::AddrOf(operand)
+            | ExprKind::BuiltinCap(operand) => operand.can_branch(),
+            ExprKind::BuiltinMinMax { .. } => true,
+            ExprKind::AddrOf(operand)
             | ExprKind::Deref(operand)
             | ExprKind::PtrField {
                 base_ptr: operand, ..
@@ -606,9 +949,9 @@ impl Expr {
                 base.can_branch()
             }
             ExprKind::ChanMake { cap, .. } => cap.as_ref().is_some_and(|e| e.can_branch()),
-            ExprKind::Call { args, .. } | ExprKind::CallDirectTyped { args, .. } => {
-                args.iter().any(Expr::can_branch)
-            }
+            ExprKind::Call { args, .. }
+            | ExprKind::CallDirectTyped { args, .. }
+            | ExprKind::StdlibIntrinsic { args, .. } => args.iter().any(Expr::can_branch),
             ExprKind::CallIndirect { callee, args, .. } => {
                 callee.can_branch() || args.iter().any(Expr::can_branch)
             }
@@ -621,7 +964,7 @@ impl Expr {
     }
 }
 
-struct FnLowerer<'a, 'proj, 'facts> {
+struct FnLowerer<'a, 'proj, 'facts, 'bag> {
     cursor: Cursor<'a>,
     definitions: &'proj BTreeMap<String, FunctionDecl<'a>>,
     indices: &'proj BTreeMap<String, usize>,
@@ -642,30 +985,537 @@ struct FnLowerer<'a, 'proj, 'facts> {
     next_slot: usize,
     next_select_site: u32,
     iota: Option<i64>,
+    named_results: Vec<String>,
+    bag: Option<&'bag mut DiagnosticBag>,
+    recovery_steps: usize,
+    expr_depth: usize,
+    block_depth: usize,
 }
 
-impl<'a> FnLowerer<'a, '_, '_> {
+impl<'a> FnLowerer<'a, '_, '_, '_> {
+    fn in_recovery_mode(&self) -> bool {
+        self.bag.is_some()
+    }
+
+    fn push_diag(&mut self, mut diag: Box<Diagnostic>) -> String {
+        let fp = diag
+            .fingerprint
+            .clone()
+            .unwrap_or_else(|| diag.compute_fingerprint().0);
+        diag.fingerprint = Some(fp.clone());
+        if let Some(bag) = self.bag.as_deref_mut() {
+            bag.push_boxed(diag);
+        }
+        self.emit_ir = false;
+        fp
+    }
+
+    fn push_warning(&mut self, mut diag: Box<Diagnostic>) {
+        let fp = diag
+            .fingerprint
+            .clone()
+            .unwrap_or_else(|| diag.compute_fingerprint().0);
+        diag.fingerprint = Some(fp);
+        if let Some(bag) = self.bag.as_deref_mut() {
+            bag.push_boxed(diag);
+        }
+    }
+
+    fn mark_local_read(&mut self, name: &str) {
+        if let Some(loc) = self.scopes.iter_mut().rev().find_map(|s| s.get_mut(name)) {
+            loc.read_count += 1;
+        }
+    }
+
+    fn mark_slot_read(&mut self, slot: usize) {
+        for sc in self.scopes.iter_mut().rev() {
+            for loc in sc.values_mut() {
+                if loc.slot == slot {
+                    loc.read_count += 1;
+                    return;
+                }
+            }
+        }
+    }
+
+    fn set_slot_nil(&mut self, slot: usize, is_nil: bool, span: Option<Range<usize>>) {
+        for sc in self.scopes.iter_mut().rev() {
+            for loc in sc.values_mut() {
+                if loc.slot == slot {
+                    loc.definitely_nil = is_nil;
+                    loc.nil_assign_span = span;
+                    return;
+                }
+            }
+        }
+    }
+
+    fn set_slot_closed(&mut self, slot: usize, closed: bool, span: Option<Range<usize>>) {
+        for sc in self.scopes.iter_mut().rev() {
+            for loc in sc.values_mut() {
+                if loc.slot == slot {
+                    loc.definitely_closed = closed;
+                    loc.close_span = span;
+                    return;
+                }
+            }
+        }
+    }
+
+    fn snapshot_nil_closed(&self) -> Vec<BTreeMap<String, (bool, bool)>> {
+        self.scopes
+            .iter()
+            .map(|sc| {
+                sc.iter()
+                    .map(|(k, v)| (k.clone(), (v.definitely_nil, v.definitely_closed)))
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn restore_nil_closed(&mut self, snap: &[BTreeMap<String, (bool, bool)>]) {
+        for (sc, saved) in self.scopes.iter_mut().zip(snap.iter()) {
+            for (k, (dnil, dclosed)) in saved {
+                if let Some(loc) = sc.get_mut(k) {
+                    loc.definitely_nil = *dnil;
+                    loc.definitely_closed = *dclosed;
+                }
+            }
+        }
+    }
+
+    fn merge_nil_closed(
+        &mut self,
+        then_snap: &[BTreeMap<String, (bool, bool)>],
+        else_snap: &[BTreeMap<String, (bool, bool)>],
+        then_term: bool,
+        else_term: bool,
+    ) {
+        for (idx, sc) in self.scopes.iter_mut().enumerate() {
+            let (Some(ts), Some(es)) = (then_snap.get(idx), else_snap.get(idx)) else {
+                continue;
+            };
+            for (k, loc) in sc.iter_mut() {
+                let (tn, tc) = ts
+                    .get(k)
+                    .copied()
+                    .unwrap_or((loc.definitely_nil, loc.definitely_closed));
+                let (en, ec) = es
+                    .get(k)
+                    .copied()
+                    .unwrap_or((loc.definitely_nil, loc.definitely_closed));
+                (loc.definitely_nil, loc.definitely_closed) = match (then_term, else_term) {
+                    (true, true) => (false, false),
+                    (true, false) => (en, ec),
+                    (false, true) => (tn, tc),
+                    (false, false) => (tn && en, tc && ec),
+                };
+            }
+        }
+    }
+
+    fn check_unused_scope(&mut self, scope: &BTreeMap<String, Local>) -> Go1Result<()> {
+        if self.cursor.file.starts_with("__stdlib/") {
+            return Ok(());
+        }
+        for (name, loc) in scope {
+            if loc.is_param
+                || loc.is_named_result
+                || loc.ty.is_poisoned()
+                || name == "_"
+                || self.captured_in_closure.contains(name)
+            {
+                continue;
+            }
+            if loc.read_count == 0 {
+                let mut err = go1_error(
+                    self.cursor.file,
+                    loc.declaration.clone(),
+                    "E-GO1-UNUSED-LOCAL",
+                    "type_check",
+                    format!("declared and not used: `{name}`"),
+                );
+                err.anchor = Some(format!("fn:{}/unused_local:{name}", self.function));
+                *err.help = vec![format!(
+                    "remove `{name}` or assign it to `_ = {name}` if intentionally unused"
+                )];
+                if self.in_recovery_mode() {
+                    self.push_diag(err);
+                } else {
+                    return Err(err);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn pop_scope_checked(&mut self) -> Go1Result<()> {
+        if let Some(popped) = self.scopes.pop() {
+            self.check_unused_scope(&popped)?;
+        }
+        Ok(())
+    }
+
+    fn check_nil_deref(&mut self, inner: &Expr, deref_span: &Range<usize>) -> Go1Result<()> {
+        let mut nil_decl: Option<Range<usize>> = None;
+        let is_nil = match &inner.kind {
+            ExprKind::Const(ConstValue::Nil) => true,
+            ExprKind::Load(slot) | ExprKind::LoadCell { slot, .. } => {
+                if let Some((_, loc)) = self.find_local_by_slot(*slot) {
+                    if loc.definitely_nil && !loc.ty.is_poisoned() {
+                        nil_decl = loc
+                            .nil_assign_span
+                            .clone()
+                            .or(Some(loc.declaration.clone()));
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        if is_nil {
+            let mut err = go1_error(
+                self.cursor.file,
+                deref_span.clone(),
+                "E-CHECK-NULL-DEREF",
+                "type_check",
+                "dereference of nil pointer",
+            );
+            err.anchor = Some(format!(
+                "fn:{}/nil_deref:{}",
+                self.function, deref_span.start
+            ));
+            if let Some(sp) = nil_decl {
+                err.related.push(
+                    RelatedSpan::new(self.cursor.file, sp.start, sp.end, "pointer is `nil` here")
+                        .with_kind("declaration"),
+                );
+            }
+            if self.in_recovery_mode() {
+                self.push_diag(err);
+                return Ok(());
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn attach_ident_typo_help(&self, name: &str, err: &mut Diagnostic) {
+        let mut local_cands: Vec<(String, Range<usize>)> = Vec::new();
+        for sc in self.scopes.iter().rev() {
+            for (k, loc) in sc {
+                if !loc.ty.is_poisoned() && k != "_" && !local_cands.iter().any(|(n, _)| n == k) {
+                    local_cands.push((k.clone(), loc.declaration.clone()));
+                }
+            }
+        }
+        if let Some(best) = find_similar_name(name, local_cands.iter().map(|(n, _)| n.as_str())) {
+            *err.help = vec![format!(
+                "a local variable with a similar name exists: '{best}'"
+            )];
+            if let Some((_, decl)) = local_cands.iter().find(|(n, _)| n == best) {
+                err.related.push(
+                    RelatedSpan::new(
+                        self.cursor.file,
+                        decl.start,
+                        decl.end,
+                        format!("similarly named variable `{best}` declared here"),
+                    )
+                    .with_kind("declaration"),
+                );
+            }
+            return;
+        }
+        let fn_cands: Vec<&str> = self
+            .definitions
+            .values()
+            .filter(|d| d.receiver.is_none() && !d.canonical_name.starts_with("__utiny_"))
+            .map(|d| d.name.text)
+            .collect();
+        if let Some(best) = find_similar_name(name, fn_cands.iter().copied()) {
+            *err.help = vec![format!("a function with a similar name exists: '{best}'")];
+            if let Some(def) = self.definitions.get(best) {
+                err.related.push(
+                    RelatedSpan::new(
+                        def.file,
+                        def.name.span.start,
+                        def.name.span.end,
+                        format!("similarly named function `{best}` declared here"),
+                    )
+                    .with_kind("declaration"),
+                );
+            }
+        }
+    }
+
+    fn record_suppressed(&mut self, root_fp: Option<&str>) {
+        if let Some(bag) = self.bag.as_deref_mut() {
+            bag.record_suppressed_cascade(root_fp);
+        }
+    }
+
+    fn poison_local_symbol(&mut self, name: &str, fp: &str) {
+        if let Some(bag) = self.bag.as_deref_mut() {
+            bag.poison_symbol(format!("local:{name}"), fp.to_owned());
+        }
+    }
+
+    fn find_local_by_slot(&self, slot: usize) -> Option<(&str, &Local)> {
+        for scope in self.scopes.iter().rev() {
+            for (name, loc) in scope {
+                if loc.slot == slot {
+                    return Some((name.as_str(), loc));
+                }
+            }
+        }
+        None
+    }
+
+    fn enrich_assign_diagnostic(&self, diag: &mut Diagnostic, expr: &Expr, expected: &GoType) {
+        let slot_opt = match &expr.kind {
+            ExprKind::Load(s) | ExprKind::LoadCell { slot: s, .. } => Some(*s),
+            _ => None,
+        };
+        if let Some(slot) = slot_opt {
+            if let Some((vname, loc)) = self.find_local_by_slot(slot) {
+                diag.related.push(
+                    RelatedSpan::new(
+                        self.cursor.file,
+                        loc.declaration.start,
+                        loc.declaration.end,
+                        format!("variable '{vname}' declared here"),
+                    )
+                    .with_kind("declaration"),
+                );
+                if let Some(ref actual_ty) = expr.ty {
+                    let src_u = self.env.underlying(actual_ty);
+                    let tgt_u = self.env.underlying(expected);
+                    let convertible = ((src_u.is_integer() || src_u.is_float())
+                        && (tgt_u.is_integer() || tgt_u.is_float()))
+                        || (src_u.is_complex() && tgt_u.is_complex());
+                    if convertible {
+                        let exp_name = self.env.display_name(expected);
+                        *diag.help = vec![format!("convert explicitly with {exp_name}({vname})")];
+                    }
+                }
+            }
+        }
+    }
+
+    fn bind_poisoned_local(&mut self, name: &Token<'a>, root_fp: Option<String>) -> Go1Result<()> {
+        let slot = self.next_slot;
+        self.next_slot += 1;
+        self.scopes.last_mut().expect("scope").insert(
+            name.text.to_owned(),
+            Local::poisoned(slot, name.span.clone(), root_fp),
+        );
+        Ok(())
+    }
+
+    fn recover_to_stmt_boundary(&mut self, prev_slice: &[Token<'a>]) -> bool {
+        if self.recovery_steps == 0 {
+            return false;
+        }
+        self.recovery_steps -= 1;
+        let prev_len = prev_slice.len();
+        let consumed = prev_len.saturating_sub(self.cursor.tokens.len());
+        let mut brace_depth = 0usize;
+        for tok in &prev_slice[..consumed] {
+            match tok.text {
+                "{" => brace_depth += 1,
+                "}" => brace_depth = brace_depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        while let Some(tok) = self.cursor.peek() {
+            match tok.text {
+                "{" => {
+                    brace_depth += 1;
+                    self.cursor.tokens.next();
+                }
+                "}" => {
+                    if brace_depth == 0 {
+                        break;
+                    }
+                    brace_depth -= 1;
+                    self.cursor.tokens.next();
+                }
+                ";" if brace_depth == 0 => {
+                    self.cursor.tokens.next();
+                    break;
+                }
+                _ => {
+                    self.cursor.tokens.next();
+                }
+            }
+        }
+        // STRICT MONOTONIC PROGRESS REDLINE
+        if self.cursor.tokens.len() >= prev_len && self.cursor.tokens.next().is_none() {
+            return false;
+        }
+        self.cursor.peek().is_some()
+    }
+
+    /// Consumes leftover tokens of an expression whose parsing aborted mid-way
+    /// (e.g. inside `S{Y: 1}`) up to, but not consuming, the statement separator `;`
+    /// or enclosing block `}`.
+    fn skip_failed_expr_tail(&mut self, expr_start: &[Token<'a>]) {
+        let consumed = expr_start.len().saturating_sub(self.cursor.tokens.len());
+        let mut brace_depth = 0usize;
+        let mut paren_depth = 0usize;
+        for tok in &expr_start[..consumed] {
+            match tok.text {
+                "{" => brace_depth += 1,
+                "}" => brace_depth = brace_depth.saturating_sub(1),
+                "(" => paren_depth += 1,
+                ")" => paren_depth = paren_depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        while let Some(tok) = self.cursor.peek() {
+            match tok.text {
+                "{" => {
+                    brace_depth += 1;
+                    self.cursor.tokens.next();
+                }
+                "}" => {
+                    if brace_depth == 0 {
+                        break;
+                    }
+                    brace_depth -= 1;
+                    self.cursor.tokens.next();
+                }
+                "(" => {
+                    paren_depth += 1;
+                    self.cursor.tokens.next();
+                }
+                ")" => {
+                    if paren_depth == 0 && brace_depth == 0 {
+                        break;
+                    }
+                    paren_depth = paren_depth.saturating_sub(1);
+                    self.cursor.tokens.next();
+                }
+                ";" if brace_depth == 0 && paren_depth == 0 => {
+                    break;
+                }
+                _ => {
+                    self.cursor.tokens.next();
+                }
+            }
+        }
+    }
+
     fn parse_block(&mut self) -> Go1Result<bool> {
+        if self.block_depth >= MAX_PARSE_DEPTH {
+            return Err(self.cursor.error("block nesting exceeds maximum depth"));
+        }
+        self.block_depth += 1;
         self.scopes.push(BTreeMap::new());
         self.local_consts.push(BTreeMap::new());
-        let term = self.parse_block_contents()?;
-        self.scopes.pop();
+        let term = self.parse_block_contents();
+        let unused_res = self.pop_scope_checked();
         self.local_consts.pop();
+        self.block_depth -= 1;
+        let term = term?;
+        unused_res?;
         Ok(term)
     }
 
     fn parse_block_contents(&mut self) -> Go1Result<bool> {
         self.cursor.expect("{")?;
         let mut terminates = false;
+        let mut terminated_at: Option<Range<usize>> = None;
+        let mut warned_unreachable = false;
         while !self.cursor.consume("}") {
+            if self.cursor.peek().is_none() {
+                if self.in_recovery_mode() {
+                    let err = self.cursor.error("expected '}'");
+                    self.push_diag(err);
+                    break;
+                }
+                return Err(self.cursor.error("expected '}'"));
+            }
             if self.cursor.consume(";") {
                 continue;
             }
-            terminates = self.parse_statement()?;
-            if self.cursor.consume("}") {
-                break;
+            if let Some(ref tspan) = terminated_at {
+                if !warned_unreachable && self.in_recovery_mode() {
+                    warned_unreachable = true;
+                    let stmt_span = self
+                        .cursor
+                        .peek()
+                        .map_or(self.cursor.source_len..self.cursor.source_len, |t| {
+                            t.span.clone()
+                        });
+                    let mut w = Diagnostic::warning_with_span(
+                        "W-UNREACHABLE-CODE",
+                        "type_check",
+                        "unreachable statement after terminating control flow",
+                        self.span(&stmt_span),
+                        "remove the dead statement or adjust control flow",
+                    );
+                    w.anchor = Some(format!(
+                        "fn:{}/unreachable:{}",
+                        self.function, stmt_span.start
+                    ));
+                    w.related.push(
+                        RelatedSpan::new(
+                            self.cursor.file,
+                            tspan.start,
+                            tspan.end,
+                            "control flow terminates here",
+                        )
+                        .with_kind("terminator"),
+                    );
+                    self.push_warning(w);
+                }
             }
-            self.cursor.expect(";")?;
+            let stmt_start_tok = self.cursor.peek().map(|t| (t.text, t.span.clone()));
+            let prev_slice = self.cursor.tokens.as_slice();
+            match self.parse_statement() {
+                Ok(t) => {
+                    if t {
+                        terminates = true;
+                    }
+                    if terminated_at.is_none()
+                        && (t
+                            || matches!(
+                                stmt_start_tok.as_ref().map(|(txt, _)| *txt),
+                                Some("break" | "continue")
+                            ))
+                    {
+                        terminated_at = stmt_start_tok.map(|(_, sp)| sp);
+                    }
+                    if self.cursor.consume("}") {
+                        break;
+                    }
+                    if let Err(err) = self.cursor.expect(";") {
+                        if self.in_recovery_mode() {
+                            self.push_diag(err);
+                            if !self.recover_to_stmt_boundary(prev_slice) {
+                                break;
+                            }
+                        } else {
+                            return Err(err);
+                        }
+                    }
+                }
+                Err(err) => {
+                    if self.in_recovery_mode() {
+                        self.push_diag(err);
+                        if !self.recover_to_stmt_boundary(prev_slice) {
+                            break;
+                        }
+                    } else {
+                        return Err(err);
+                    }
+                }
+            }
         }
         Ok(terminates)
     }
@@ -730,7 +1580,14 @@ impl<'a> FnLowerer<'a, '_, '_> {
                 ));
             }
             (Some(e), None) => {
-                validate_const_representable(self.cursor.file, &expr.span, &val, &e, self.env)?;
+                validate_const_representable(
+                    self.cursor.file,
+                    &expr.span,
+                    &val,
+                    &e,
+                    self.env,
+                    "E-TYPE-ASSIGN",
+                )?;
                 Some(e)
             }
             (Some(e), Some(_)) => Some(e),
@@ -755,6 +1612,9 @@ impl<'a> FnLowerer<'a, '_, '_> {
         }
         self.cursor.expect("=")?;
         let expr = self.parse_expr(1)?;
+        if expr.is_poisoned() {
+            return Ok(());
+        }
         let ty = self.resolve_expr_type(&expr, None)?;
         self.emit_expr(&expr, &ty)?;
         if ty != GoType::Unit {
@@ -782,6 +1642,74 @@ impl<'a> FnLowerer<'a, '_, '_> {
             self.cursor.expect("=")?;
         }
         let mut rhs = self.parse_expr(1)?;
+        if self.cursor.consume(",") {
+            let mut rhs_list = vec![rhs];
+            loop {
+                rhs_list.push(self.parse_expr(1)?);
+                if !self.cursor.consume(",") {
+                    break;
+                }
+            }
+            if rhs_list.len() != targets.len() {
+                return Err(go1_error(
+                    self.cursor.file,
+                    rhs_list[0].span.clone(),
+                    "E-TYPE-ASSIGN",
+                    "type_check",
+                    format!(
+                        "assignment count mismatch: {} variables but {} values",
+                        targets.len(),
+                        rhs_list.len()
+                    ),
+                ));
+            }
+            // Evaluate all RHS expressions into temp slots before mutating any LHS (handles swaps like `a, b = b, a%b`)
+            let mut temp_slots: Vec<(usize, GoType)> = Vec::with_capacity(targets.len());
+            for (target, rexpr) in targets.iter().zip(&rhs_list) {
+                let target_ty = match target {
+                    None => self.resolve_expr_type(rexpr, None)?,
+                    Some(tok) if is_short => {
+                        if let Some(existing) = self.scopes.last().and_then(|s| s.get(tok.text)) {
+                            let existing_ty = existing.ty.clone();
+                            self.check_assignable(rexpr, &existing_ty, None, "E-TYPE-ASSIGN")?;
+                            existing_ty
+                        } else {
+                            self.resolve_expr_type(rexpr, None)?
+                        }
+                    }
+                    Some(tok) => {
+                        let loc = self.lookup_local(tok)?;
+                        self.check_assignable(rexpr, &loc.ty, None, "E-TYPE-ASSIGN")?;
+                        loc.ty
+                    }
+                };
+                let slot = self.new_local(&target_ty, rexpr.span.clone())?;
+                self.emit_expr(rexpr, &target_ty)?;
+                self.emit(InstructionV2::StoreLocal(slot));
+                temp_slots.push((slot, target_ty));
+            }
+            for (target, (slot, rty)) in targets.iter().zip(temp_slots) {
+                match target {
+                    None => {}
+                    Some(tok) if is_short => {
+                        self.emit(InstructionV2::LoadLocal(slot));
+                        if let Some(existing) =
+                            self.scopes.last().and_then(|s| s.get(tok.text)).cloned()
+                        {
+                            self.store_existing_local_from_stack(&existing, &tok.span)?;
+                        } else {
+                            self.store_new_local_from_stack(tok, rty)?;
+                        }
+                    }
+                    Some(tok) => {
+                        let loc = self.lookup_local(tok)?;
+                        self.emit(InstructionV2::LoadLocal(slot));
+                        self.store_existing_local_from_stack(&loc, &tok.span)?;
+                    }
+                }
+            }
+            return Ok(());
+        }
         // Support comma-ok map lookup `v, ok := m[k]` and type assertion `v, ok := x.(T)`
         let mut rhs_types = rhs.multi.clone();
         if rhs_types.is_empty() && targets.len() == 2 {
@@ -908,15 +1836,76 @@ impl<'a> FnLowerer<'a, '_, '_> {
     fn parse_var(&mut self) -> Go1Result<()> {
         self.cursor.expect("var")?;
         let name = self.cursor.expect_identifier()?;
+        if self.cursor.consume(",") {
+            let mut names = vec![name];
+            loop {
+                names.push(self.cursor.expect_identifier()?);
+                if !self.cursor.consume(",") {
+                    break;
+                }
+            }
+            let explicit_ty = self.consume_type_with_generics()?;
+            let ty =
+                explicit_ty.ok_or_else(|| self.cursor.error("var requires type or initializer"))?;
+            for n in names {
+                self.declare_local(n, ty.clone(), None)?;
+            }
+            return Ok(());
+        }
         let explicit_ty = self.consume_type_with_generics()?;
         if self.cursor.consume("=") {
-            let expr = self.parse_expr(1)?;
+            let expr_start = self.cursor.tokens.as_slice();
+            let expr = match self.parse_expr(1) {
+                Ok(e) => e,
+                Err(mut err) if self.in_recovery_mode() => {
+                    if err.anchor.is_none() {
+                        err.anchor = Some(format!("fn:{}/var:{}", self.function, name.text));
+                    }
+                    let fp = self.push_diag(err);
+                    self.poison_local_symbol(name.text, &fp);
+                    self.skip_failed_expr_tail(expr_start);
+                    return self.bind_poisoned_local(name, Some(fp));
+                }
+                Err(err) => return Err(err),
+            };
             let target_ty = match explicit_ty {
                 Some(t) => {
-                    self.check_assignable(&expr, &t, Some(&name.span), "E-TYPE-ASSIGN")?;
-                    t
+                    if expr.is_poisoned() {
+                        let (root_fp, recorded) = expr.poison_info();
+                        if !recorded {
+                            self.record_suppressed(root_fp.as_deref());
+                        }
+                        if let Some(ref fp) = root_fp {
+                            self.poison_local_symbol(name.text, fp);
+                        }
+                        return self.bind_poisoned_local(name, root_fp);
+                    }
+                    match self.check_assignable(&expr, &t, Some(&name.span), "E-TYPE-ASSIGN") {
+                        Ok(()) => t,
+                        Err(mut err) if self.in_recovery_mode() => {
+                            err.anchor = Some(format!("fn:{}/var:{}", self.function, name.text));
+                            self.enrich_assign_diagnostic(&mut err, &expr, &t);
+                            let fp = self.push_diag(err);
+                            self.poison_local_symbol(name.text, &fp);
+                            return self.bind_poisoned_local(name, Some(fp));
+                        }
+                        Err(mut err) => {
+                            err.anchor = Some(format!("fn:{}/var:{}", self.function, name.text));
+                            self.enrich_assign_diagnostic(&mut err, &expr, &t);
+                            return Err(err);
+                        }
+                    }
                 }
-                None => self.resolve_expr_type(&expr, None)?,
+                None => {
+                    if expr.is_poisoned() {
+                        let (root_fp, _) = expr.poison_info();
+                        if let Some(ref fp) = root_fp {
+                            self.poison_local_symbol(name.text, fp);
+                        }
+                        return self.bind_poisoned_local(name, root_fp);
+                    }
+                    self.resolve_expr_type(&expr, None)?
+                }
             };
             self.declare_local(name, target_ty, Some(&expr))
         } else {
@@ -954,6 +1943,9 @@ impl<'a> FnLowerer<'a, '_, '_> {
                     "cannot close receive-only channel",
                 ));
             }
+            if let ExprKind::Load(slot) | ExprKind::LoadCell { slot, .. } = ch_expr.kind {
+                self.set_slot_closed(slot, true, Some(first.span.start..end));
+            }
             if self.emit_ir && self.current_block.is_some() {
                 self.emit_expr(&ch_expr, &cty)?;
                 let u = self.emit_unwrap_to_underlying(&cty);
@@ -963,6 +1955,236 @@ impl<'a> FnLowerer<'a, '_, '_> {
                     source: self.span(&(first.span.start..end)),
                 });
             }
+            return Ok(());
+        }
+        if first.text == "clear" && self.cursor.consume("(") {
+            let arg = self.parse_expr(1)?;
+            let end = self
+                .cursor
+                .peek()
+                .map_or(self.cursor.source_len, |t| t.span.end);
+            self.cursor.expect(")")?;
+            let ty = arg.concrete_ty();
+            let sp = self.span(&(first.span.start..end));
+            match self.env.underlying(&ty).clone() {
+                GoType::Map(kty, vty) => {
+                    if self.emit_ir && self.current_block.is_some() {
+                        let map_under = GoType::Map(kty.clone(), vty.clone());
+                        let map_ir = self.env.intern_ir(&map_under);
+                        let keys_slice_ty = GoType::Slice(kty);
+                        let vals_slice_ty = GoType::Slice(vty);
+                        let keys_ir = self.env.intern_ir(&keys_slice_ty);
+                        let vals_ir = self.env.intern_ir(&vals_slice_ty);
+                        let i64_id = self.env.table.i64_id();
+                        let map_slot = self.new_local(&map_under, arg.span.clone())?;
+                        self.emit_expr(&arg, &ty)?;
+                        self.emit_unwrap_to_underlying(&ty);
+                        self.emit(InstructionV2::StoreLocal(map_slot));
+                        let keys_slot = self.new_local(&keys_slice_ty, arg.span.clone())?;
+                        let vals_slot = self.new_local(&vals_slice_ty, arg.span.clone())?;
+                        self.emit(InstructionV2::LoadLocal(map_slot));
+                        self.emit(InstructionV2::MapEntriesAt {
+                            map_ty: map_ir,
+                            keys_slice_ty: keys_ir,
+                            vals_slice_ty: vals_ir,
+                            source: sp.clone(),
+                        });
+                        self.emit(InstructionV2::StoreLocal(vals_slot));
+                        self.emit(InstructionV2::StoreLocal(keys_slot));
+                        let len_slot = self.new_local(&GoType::Int, arg.span.clone())?;
+                        self.emit(InstructionV2::LoadLocal(keys_slot));
+                        self.emit(InstructionV2::SliceLen(keys_ir));
+                        self.emit(InstructionV2::StoreLocal(len_slot));
+                        let idx_slot = self.new_local(&GoType::Int, arg.span.clone())?;
+                        self.emit(InstructionV2::ConstInt {
+                            ty: i64_id,
+                            bits: 0,
+                        });
+                        self.emit(InstructionV2::StoreLocal(idx_slot));
+                        let head = self.current_block.map(|_| self.new_block());
+                        let body_b = self.current_block.map(|_| self.new_block());
+                        let done_b = self.current_block.map(|_| self.new_block());
+                        self.jump_to(head);
+                        self.current_block = head;
+                        self.emit(InstructionV2::LoadLocal(idx_slot));
+                        self.emit(InstructionV2::LoadLocal(len_slot));
+                        self.emit(InstructionV2::CompareAt {
+                            ty: i64_id,
+                            op: CompareOpV2::Lt,
+                            source: sp.clone(),
+                        });
+                        if let (Some(b), Some(d)) = (body_b, done_b) {
+                            self.end_block(TerminatorV2::Branch {
+                                if_true: b,
+                                if_false: d,
+                            });
+                        }
+                        self.current_block = body_b;
+                        self.emit(InstructionV2::LoadLocal(map_slot));
+                        self.emit(InstructionV2::LoadLocal(keys_slot));
+                        self.emit(InstructionV2::LoadLocal(idx_slot));
+                        self.emit(InstructionV2::SliceGetAt {
+                            slice_ty: keys_ir,
+                            source: sp.clone(),
+                        });
+                        self.emit(InstructionV2::MapDeleteAt {
+                            map_ty: map_ir,
+                            source: sp.clone(),
+                        });
+                        self.emit(InstructionV2::LoadLocal(idx_slot));
+                        self.emit(InstructionV2::ConstInt {
+                            ty: i64_id,
+                            bits: 1,
+                        });
+                        self.emit(InstructionV2::IntOpAt {
+                            ty: i64_id,
+                            op: IntOp::Add,
+                            overflow: OverflowMode::Wrapping,
+                            source: sp,
+                        });
+                        self.emit(InstructionV2::StoreLocal(idx_slot));
+                        self.jump_to(head);
+                        self.current_block = done_b;
+                    }
+                    return Ok(());
+                }
+                GoType::Slice(ety) => {
+                    if self.emit_ir && self.current_block.is_some() {
+                        let sir = self.env.intern_ir(&GoType::Slice(ety.clone()));
+                        let eir = self.env.intern_ir(&ety);
+                        let i64_id = self.env.table.i64_id();
+                        let s_slot = self.new_local(&GoType::Slice(ety), arg.span.clone())?;
+                        self.emit_expr(&arg, &ty)?;
+                        self.emit_unwrap_to_underlying(&ty);
+                        self.emit(InstructionV2::StoreLocal(s_slot));
+                        let len_slot = self.new_local(&GoType::Int, arg.span.clone())?;
+                        self.emit(InstructionV2::LoadLocal(s_slot));
+                        self.emit(InstructionV2::SliceLen(sir));
+                        self.emit(InstructionV2::StoreLocal(len_slot));
+                        let idx_slot = self.new_local(&GoType::Int, arg.span.clone())?;
+                        self.emit(InstructionV2::ConstInt {
+                            ty: i64_id,
+                            bits: 0,
+                        });
+                        self.emit(InstructionV2::StoreLocal(idx_slot));
+                        let head = self.current_block.map(|_| self.new_block());
+                        let body_b = self.current_block.map(|_| self.new_block());
+                        let done_b = self.current_block.map(|_| self.new_block());
+                        self.jump_to(head);
+                        self.current_block = head;
+                        self.emit(InstructionV2::LoadLocal(idx_slot));
+                        self.emit(InstructionV2::LoadLocal(len_slot));
+                        self.emit(InstructionV2::CompareAt {
+                            ty: i64_id,
+                            op: CompareOpV2::Lt,
+                            source: sp.clone(),
+                        });
+                        if let (Some(b), Some(d)) = (body_b, done_b) {
+                            self.end_block(TerminatorV2::Branch {
+                                if_true: b,
+                                if_false: d,
+                            });
+                        }
+                        self.current_block = body_b;
+                        self.emit(InstructionV2::LoadLocal(s_slot));
+                        self.emit(InstructionV2::LoadLocal(idx_slot));
+                        self.emit(InstructionV2::ZeroInit(eir));
+                        self.emit(InstructionV2::SliceSetAt {
+                            slice_ty: sir,
+                            source: sp.clone(),
+                        });
+                        self.emit(InstructionV2::LoadLocal(idx_slot));
+                        self.emit(InstructionV2::ConstInt {
+                            ty: i64_id,
+                            bits: 1,
+                        });
+                        self.emit(InstructionV2::IntOpAt {
+                            ty: i64_id,
+                            op: IntOp::Add,
+                            overflow: OverflowMode::Wrapping,
+                            source: sp,
+                        });
+                        self.emit(InstructionV2::StoreLocal(idx_slot));
+                        self.jump_to(head);
+                        self.current_block = done_b;
+                    }
+                    return Ok(());
+                }
+                _ => {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        arg.span,
+                        "E-TYPE-ARGUMENT",
+                        "type_check",
+                        "clear() requires a map or slice argument",
+                    ));
+                }
+            }
+        }
+        if first.text == "panic" && self.cursor.consume("(") {
+            let msg = self.parse_expr(1)?;
+            let end = self
+                .cursor
+                .peek()
+                .map_or(self.cursor.source_len, |t| t.span.end);
+            self.cursor.expect(")")?;
+            let mty = msg.concrete_ty();
+            if self.emit_ir && self.current_block.is_some() {
+                self.emit_expr(&msg, &mty)?;
+                if mty != GoType::Unit {
+                    self.emit(InstructionV2::Drop);
+                }
+                let i64_id = self.env.table.i64_id();
+                self.emit(InstructionV2::ConstInt {
+                    ty: i64_id,
+                    bits: 1,
+                });
+                self.emit(InstructionV2::ConstInt {
+                    ty: i64_id,
+                    bits: 0,
+                });
+                self.emit(InstructionV2::IntOpAt {
+                    ty: i64_id,
+                    op: IntOp::Div,
+                    overflow: OverflowMode::Wrapping,
+                    source: self.span(&(first.span.start..end)),
+                });
+                self.emit(InstructionV2::Drop);
+            }
+            return Ok(());
+        }
+        if first.text == "copy" && self.cursor.consume("(") {
+            let dst = self.parse_expr(1)?;
+            self.cursor.expect(",")?;
+            let src = self.parse_expr(1)?;
+            let end = self
+                .cursor
+                .peek()
+                .map_or(self.cursor.source_len, |t| t.span.end);
+            self.cursor.expect(")")?;
+            let dty = dst.concrete_ty();
+            let sty = src.concrete_ty();
+            if dty != sty || !matches!(self.env.underlying(&dty), GoType::Slice(_)) {
+                return Err(go1_error(
+                    self.cursor.file,
+                    first.span.start..end,
+                    "E-TYPE-ARGUMENT",
+                    "type_check",
+                    "copy() requires matching slice types",
+                ));
+            }
+            let copy_expr = Expr {
+                span: first.span.start..end,
+                ty: Some(GoType::Int),
+                multi: Vec::new(),
+                kind: ExprKind::BuiltinCopy {
+                    dst: Box::new(dst),
+                    src: Box::new(src),
+                    slice_ty: dty,
+                },
+            };
+            self.emit_expr(&copy_expr, &GoType::Int)?;
+            self.emit(InstructionV2::Drop);
             return Ok(());
         }
         if first.text == "delete" && self.cursor.consume("(") {
@@ -1020,6 +2242,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
         }
         if self.cursor.consume("(") {
             let call = if let Some(local) = self.find_local(first.text) {
+                self.mark_local_read(first.text);
                 let callee = Expr {
                     span: first.span.clone(),
                     ty: Some(local.ty.clone()),
@@ -1054,7 +2277,27 @@ impl<'a> FnLowerer<'a, '_, '_> {
             return self.parse_multi_assign_rest(vec![Some(first)]);
         }
         if self.cursor.consume(":=") {
-            let expr = self.parse_expr(1)?;
+            let expr_start = self.cursor.tokens.as_slice();
+            let expr = match self.parse_expr(1) {
+                Ok(e) => e,
+                Err(mut err) if self.in_recovery_mode() => {
+                    if err.anchor.is_none() {
+                        err.anchor = Some(format!("fn:{}/var:{}", self.function, first.text));
+                    }
+                    let fp = self.push_diag(err);
+                    self.poison_local_symbol(first.text, &fp);
+                    self.skip_failed_expr_tail(expr_start);
+                    return self.bind_poisoned_local(first, Some(fp));
+                }
+                Err(err) => return Err(err),
+            };
+            if expr.is_poisoned() {
+                let (root_fp, _) = expr.poison_info();
+                if let Some(ref fp) = root_fp {
+                    self.poison_local_symbol(first.text, fp);
+                }
+                return self.bind_poisoned_local(first, root_fp);
+            }
             let ty = self.resolve_expr_type(&expr, None)?;
             return self.declare_local(first, ty, Some(&expr));
         }
@@ -1064,20 +2307,90 @@ impl<'a> FnLowerer<'a, '_, '_> {
         if let Some(facts) = self.facts.as_deref_mut() {
             facts.local(self.cursor.file, &first.span, &loc.declaration);
         }
-        let mut lhs = Expr {
-            span: first.span.clone(),
-            ty: Some(loc.ty.clone()),
-            multi: Vec::new(),
-            kind: if loc.is_heap_cell {
-                ExprKind::LoadCell {
-                    slot: loc.slot,
-                    ty: loc.ty.clone(),
-                }
-            } else {
-                ExprKind::Load(loc.slot)
-            },
+        let mut lhs = if loc.ty.is_poisoned() {
+            Expr::error_expr(first.span.clone(), loc.poison_root.clone(), false)
+        } else {
+            Expr {
+                span: first.span.clone(),
+                ty: Some(loc.ty.clone()),
+                multi: Vec::new(),
+                kind: if loc.is_heap_cell {
+                    ExprKind::LoadCell {
+                        slot: loc.slot,
+                        ty: loc.ty.clone(),
+                    }
+                } else {
+                    ExprKind::Load(loc.slot)
+                },
+            }
         };
         lhs = self.parse_postfix(lhs)?;
+
+        if self.cursor.consume(",") {
+            // General multi-lvalue assignment: e.g. `arr[index], arr[i] = arr[i], arr[index]`
+            let mut lhs_items: Vec<(Expr, Local)> = vec![(lhs, loc)];
+            loop {
+                let next_tok = self.cursor.expect_identifier()?;
+                let next_loc = self.lookup_local(next_tok)?;
+                let base = Expr {
+                    span: next_tok.span.clone(),
+                    ty: Some(next_loc.ty.clone()),
+                    multi: Vec::new(),
+                    kind: if next_loc.is_heap_cell {
+                        ExprKind::LoadCell {
+                            slot: next_loc.slot,
+                            ty: next_loc.ty.clone(),
+                        }
+                    } else {
+                        ExprKind::Load(next_loc.slot)
+                    },
+                };
+                let full_lhs = self.parse_postfix(base)?;
+                lhs_items.push((full_lhs, next_loc));
+                if !self.cursor.consume(",") {
+                    break;
+                }
+            }
+            self.cursor.expect("=")?;
+            let mut rhs_list = Vec::new();
+            loop {
+                rhs_list.push(self.parse_expr(1)?);
+                if !self.cursor.consume(",") {
+                    break;
+                }
+            }
+            if rhs_list.len() != lhs_items.len() {
+                return Err(go1_error(
+                    self.cursor.file,
+                    rhs_list[0].span.clone(),
+                    "E-TYPE-ASSIGN",
+                    "type_check",
+                    format!(
+                        "assignment count mismatch: {} targets but {} values",
+                        lhs_items.len(),
+                        rhs_list.len()
+                    ),
+                ));
+            }
+            let mut temp_loads = Vec::with_capacity(lhs_items.len());
+            for ((l_expr, _), r_expr) in lhs_items.iter().zip(&rhs_list) {
+                let lty = l_expr.concrete_ty();
+                self.check_assignable(r_expr, &lty, None, "E-TYPE-ASSIGN")?;
+                let slot = self.new_local(&lty, r_expr.span.clone())?;
+                self.emit_expr(r_expr, &lty)?;
+                self.emit(InstructionV2::StoreLocal(slot));
+                temp_loads.push(Expr {
+                    span: r_expr.span.clone(),
+                    ty: Some(lty),
+                    multi: Vec::new(),
+                    kind: ExprKind::Load(slot),
+                });
+            }
+            for ((l_expr, l_loc), tmp) in lhs_items.iter().zip(&temp_loads) {
+                self.store_lvalue(l_expr, tmp, l_loc)?;
+            }
+            return Ok(());
+        }
 
         if self.cursor.consume("<-") {
             let val = self.parse_expr(1)?;
@@ -1103,6 +2416,38 @@ impl<'a> FnLowerer<'a, '_, '_> {
                     "cannot send to receive-only channel",
                 ));
             }
+            if let ExprKind::Load(slot) | ExprKind::LoadCell { slot, .. } = lhs.kind {
+                self.mark_slot_read(slot);
+                if let Some((cname, cloc)) = self.find_local_by_slot(slot) {
+                    if cloc.definitely_closed {
+                        let cspan = cloc.close_span.clone();
+                        let mut err = go1_error(
+                            self.cursor.file,
+                            lhs.span.start..val.span.end,
+                            "E-CHECK-CHAN-CLOSED-SEND",
+                            "type_check",
+                            format!("send on closed channel `{cname}`"),
+                        );
+                        err.anchor = Some(format!("fn:{}/closed_send:{cname}", self.function));
+                        if let Some(sp) = cspan {
+                            err.related.push(
+                                RelatedSpan::new(
+                                    self.cursor.file,
+                                    sp.start,
+                                    sp.end,
+                                    format!("channel `{cname}` closed here"),
+                                )
+                                .with_kind("close"),
+                            );
+                        }
+                        if self.in_recovery_mode() {
+                            self.push_diag(err);
+                            return Ok(());
+                        }
+                        return Err(err);
+                    }
+                }
+            }
             self.check_assignable(&val, &elem_ty, None, "E-TYPE-ASSIGN")?;
             if self.emit_ir && self.current_block.is_some() {
                 let sp = self.span(&(lhs.span.start..val.span.end));
@@ -1124,6 +2469,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
                 | ExprKind::CallInterface { .. }
                 | ExprKind::CallIndirect { .. }
         ) {
+            self.mark_local_read(first.text);
             self.emit_multi_expr(&lhs)?;
             let drop_count = if !lhs.multi.is_empty() {
                 lhs.multi.len()
@@ -1143,6 +2489,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
             Some("--") => Some(BinOp::Sub),
             _ => None,
         } {
+            self.mark_local_read(first.text);
             let op_span = self.cursor.tokens.next().unwrap().span.clone();
             let lty = lhs.concrete_ty();
             if !self.env.underlying(&lty).is_numeric() {
@@ -1179,6 +2526,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
             _ => None,
         };
         if let Some(op) = compound {
+            self.mark_local_read(first.text);
             let op_span = self.cursor.tokens.next().unwrap().span.clone();
             let rhs = self.parse_expr(1)?;
             let bin = self.check_binary(op, op_span, lhs.clone(), rhs)?;
@@ -1187,6 +2535,22 @@ impl<'a> FnLowerer<'a, '_, '_> {
 
         self.cursor.expect("=")?;
         let rhs = self.parse_expr(1)?;
+        let is_bare_local = matches!(lhs.kind, ExprKind::Load(_) | ExprKind::LoadCell { .. });
+        if is_bare_local {
+            let rhs_is_nil = matches!(rhs.kind, ExprKind::Const(ConstValue::Nil));
+            self.set_slot_nil(
+                loc.slot,
+                rhs_is_nil,
+                if rhs_is_nil {
+                    Some(rhs.span.clone())
+                } else {
+                    None
+                },
+            );
+            self.set_slot_closed(loc.slot, false, None);
+        } else {
+            self.mark_local_read(first.text);
+        }
         self.store_lvalue(&lhs, &rhs, &loc)
     }
 
@@ -1203,10 +2567,47 @@ impl<'a> FnLowerer<'a, '_, '_> {
                 "cannot dereference non-pointer expression",
             ));
         };
+        let ptr_ir = self.env.intern_ir(&ptr_ty);
+        if let Some(inc_op) = match self.cursor.peek().map(|t| t.text) {
+            Some("++") => Some(BinOp::Add),
+            Some("--") => Some(BinOp::Sub),
+            _ => None,
+        } {
+            let op_span = self.cursor.tokens.next().unwrap().span.clone();
+            let ptr_slot = self.new_local(&ptr_ty, ptr_expr.span.clone())?;
+            self.emit_expr(&ptr_expr, &ptr_ty)?;
+            self.emit(InstructionV2::StoreLocal(ptr_slot));
+            let deref_expr = Expr {
+                span: star.span.start..ptr_expr.span.end,
+                ty: Some((*target).clone()),
+                multi: Vec::new(),
+                kind: ExprKind::Deref(Box::new(Expr {
+                    span: ptr_expr.span.clone(),
+                    ty: Some(ptr_ty.clone()),
+                    multi: Vec::new(),
+                    kind: ExprKind::Load(ptr_slot),
+                })),
+            };
+            let one = Expr {
+                span: op_span.clone(),
+                ty: None,
+                multi: Vec::new(),
+                kind: ExprKind::Const(ConstValue::Int(BigInt::one())),
+            };
+            let bin = self.check_binary(inc_op, op_span, deref_expr, one)?;
+            self.emit(InstructionV2::LoadLocal(ptr_slot));
+            self.emit_expr(&bin, &target)?;
+            self.emit(InstructionV2::StorePtrAt {
+                ptr_ty: ptr_ir,
+                volatile: false,
+                atomic: false,
+                source: self.span(&star.span),
+            });
+            return Ok(());
+        }
         self.cursor.expect("=")?;
         let rhs = self.parse_expr(1)?;
         self.check_assignable(&rhs, &target, None, "E-TYPE-ASSIGN")?;
-        let ptr_ir = self.env.intern_ir(&ptr_ty);
         self.emit_expr(&ptr_expr, &ptr_ty)?;
         self.emit_expr(&rhs, &target)?;
         self.emit(InstructionV2::StorePtrAt {
@@ -1219,13 +2620,45 @@ impl<'a> FnLowerer<'a, '_, '_> {
     }
 
     fn store_lvalue(&mut self, lhs: &Expr, rhs: &Expr, root_local: &Local) -> Go1Result<()> {
+        if lhs.is_poisoned() || root_local.ty.is_poisoned() {
+            let (root_fp, recorded) = if lhs.is_poisoned() {
+                lhs.poison_info()
+            } else {
+                (root_local.poison_root.clone(), false)
+            };
+            if !recorded {
+                self.record_suppressed(root_fp.as_deref());
+            }
+            return Ok(());
+        }
+        if rhs.is_poisoned() {
+            let (root_fp, recorded) = rhs.poison_info();
+            if !recorded {
+                self.record_suppressed(root_fp.as_deref());
+            }
+            return Ok(());
+        }
         let leaf_ty = lhs.concrete_ty();
-        self.check_assignable(
+        match self.check_assignable(
             rhs,
             &leaf_ty,
             Some(&root_local.declaration),
             "E-TYPE-ASSIGN",
-        )?;
+        ) {
+            Ok(()) => {}
+            Err(mut err) if self.in_recovery_mode() => {
+                self.enrich_assign_diagnostic(&mut err, rhs, &leaf_ty);
+                if let Some((lname, _)) = self.find_local_by_slot(root_local.slot) {
+                    err.anchor = Some(format!("fn:{}/assign:{lname}", self.function));
+                }
+                self.push_diag(err);
+                return Ok(());
+            }
+            Err(mut err) => {
+                self.enrich_assign_diagnostic(&mut err, rhs, &leaf_ty);
+                return Err(err);
+            }
+        }
         match &lhs.kind {
             ExprKind::Load(_) => {
                 self.emit_expr(rhs, &leaf_ty)?;
@@ -1460,6 +2893,30 @@ impl<'a> FnLowerer<'a, '_, '_> {
             .is_none_or(|t| matches!(t.text, "}" | ";"));
         if empty {
             if !self.results.is_empty() {
+                if self.named_results.len() == self.results.len() {
+                    let names = self.named_results.clone();
+                    for n in &names {
+                        if let Some(loc) = self.find_local(n) {
+                            if loc.is_heap_cell {
+                                let ptr_ty = GoType::Pointer(Box::new(loc.ty.clone()));
+                                let ptr_ir = self.env.intern_ir(&ptr_ty);
+                                self.emit(InstructionV2::LoadLocal(loc.slot));
+                                self.emit(InstructionV2::LoadPtrAt {
+                                    ptr_ty: ptr_ir,
+                                    volatile: false,
+                                    atomic: false,
+                                    source: self.span(&kw.span),
+                                });
+                            } else {
+                                self.emit(InstructionV2::LoadLocal(loc.slot));
+                            }
+                        }
+                    }
+                    self.end_block(TerminatorV2::Return {
+                        count: self.results.len(),
+                    });
+                    return Ok(());
+                }
                 return Err(go1_error(
                     self.cursor.file,
                     kw.span.clone(),
@@ -1521,8 +2978,15 @@ impl<'a> FnLowerer<'a, '_, '_> {
         let need_spill = self.current_block.is_some() && exprs.iter().skip(1).any(Expr::can_branch);
         if need_spill {
             let mut slots = Vec::with_capacity(exprs.len());
-            for (expr, expected) in exprs.iter().zip(self.results) {
-                self.check_assignable(expr, expected, None, "E-TYPE-RETURN")?;
+            for (idx, (expr, expected)) in exprs.iter().zip(self.results).enumerate() {
+                if let Err(mut err) = self.check_assignable(expr, expected, None, "E-TYPE-RETURN") {
+                    err.anchor = Some(format!("fn:{}/return:{idx}", self.function));
+                    if self.in_recovery_mode() {
+                        self.push_diag(err);
+                        continue;
+                    }
+                    return Err(err);
+                }
                 self.emit_expr(expr, expected)?;
                 let slot = self.new_local(expected, expr.span.clone())?;
                 self.emit(InstructionV2::StoreLocal(slot));
@@ -1532,8 +2996,15 @@ impl<'a> FnLowerer<'a, '_, '_> {
                 self.emit(InstructionV2::LoadLocal(slot));
             }
         } else {
-            for (expr, expected) in exprs.iter().zip(self.results) {
-                self.check_assignable(expr, expected, None, "E-TYPE-RETURN")?;
+            for (idx, (expr, expected)) in exprs.iter().zip(self.results).enumerate() {
+                if let Err(mut err) = self.check_assignable(expr, expected, None, "E-TYPE-RETURN") {
+                    err.anchor = Some(format!("fn:{}/return:{idx}", self.function));
+                    if self.in_recovery_mode() {
+                        self.push_diag(err);
+                        continue;
+                    }
+                    return Err(err);
+                }
                 self.emit_expr(expr, expected)?;
             }
         }
@@ -1547,10 +3018,29 @@ impl<'a> FnLowerer<'a, '_, '_> {
         self.cursor.expect("if")?;
         let cond = self.parse_expr(1)?;
         self.check_assignable(&cond, &GoType::Bool, None, "E-TYPE-OPERATOR")?;
+        if self.in_recovery_mode() {
+            if let ExprKind::Const(ConstValue::Bool(b)) = cond.kind {
+                let mut w = Diagnostic::warning_with_span(
+                    "W-CONST-CONDITION",
+                    "type_check",
+                    format!("`if` condition is always {b}"),
+                    self.span(&cond.span),
+                    "simplify the branch or replace the constant condition with a runtime check",
+                );
+                w.anchor = Some(format!(
+                    "fn:{}/const_cond:{}",
+                    self.function, cond.span.start
+                ));
+                self.push_warning(w);
+            }
+        }
         let (then_blk, else_blk) = self.branch_on(&cond)?;
+        let pre_state = self.snapshot_nil_closed();
         self.current_block = then_blk;
         let then_term = self.parse_block()?;
         let then_end = self.current_block;
+        let then_state = self.snapshot_nil_closed();
+        self.restore_nil_closed(&pre_state);
         self.current_block = else_blk;
         let else_term = if self.cursor.consume("else") {
             if self.cursor.peek().is_some_and(|t| t.text == "if") {
@@ -1561,6 +3051,8 @@ impl<'a> FnLowerer<'a, '_, '_> {
         } else {
             false
         };
+        let else_state = self.snapshot_nil_closed();
+        self.merge_nil_closed(&then_state, &else_state, then_term, else_term);
         if let (Some(te), Some(ee)) = (then_end, self.current_block) {
             let join = self.new_block();
             self.blocks[te].terminator = TerminatorV2::Jump { target: join };
@@ -2012,6 +3504,137 @@ impl<'a> FnLowerer<'a, '_, '_> {
         res
     }
 
+    fn parse_value_switch(&mut self, sw_tok: &Token<'a>) -> Go1Result<bool> {
+        self.scopes.push(BTreeMap::new());
+        self.local_consts.push(BTreeMap::new());
+        let scrut_opt: Option<(usize, GoType)> =
+            if self.cursor.peek().is_some_and(|t| t.text != "{") {
+                let scrut = self.parse_expr(1)?;
+                let scrut_ty = scrut.concrete_ty();
+                let slot = self.new_local(&scrut_ty, scrut.span.clone())?;
+                self.emit_expr(&scrut, &scrut_ty)?;
+                self.emit(InstructionV2::StoreLocal(slot));
+                Some((slot, scrut_ty))
+            } else {
+                None
+            };
+        self.cursor.expect("{")?;
+        let mut has_default = false;
+        let mut all_term = true;
+        let mut join_ends: Vec<usize> = Vec::new();
+        let mut default_body: Option<(&'a [Token<'a>], usize)> = None;
+        let _ = default_body.take();
+
+        while !self.cursor.consume("}") {
+            if self.cursor.consume(";") {
+                continue;
+            }
+            if self.cursor.consume("case") {
+                let mut case_exprs = Vec::new();
+                loop {
+                    case_exprs.push(self.parse_expr(1)?);
+                    if !self.cursor.consume(",") {
+                        break;
+                    }
+                }
+                self.cursor.expect(":")?;
+                let case_span = case_exprs
+                    .first()
+                    .map(|e| e.span.clone())
+                    .unwrap_or(sw_tok.span.clone());
+                let body_blk = self.current_block.map(|_| self.new_block());
+                let next_blk = self.current_block.map(|_| self.new_block());
+                for (ci, ce) in case_exprs.iter().enumerate() {
+                    let is_last = ci + 1 == case_exprs.len();
+                    let miss_blk = if is_last {
+                        next_blk
+                    } else {
+                        self.current_block.map(|_| self.new_block())
+                    };
+                    if let Some((scrut_slot, scrut_ty)) = &scrut_opt {
+                        let scrut_ir = self.env.intern_ir(scrut_ty);
+                        self.emit(InstructionV2::LoadLocal(*scrut_slot));
+                        self.emit_expr(ce, scrut_ty)?;
+                        self.emit(InstructionV2::CompareAt {
+                            ty: scrut_ir,
+                            op: CompareOpV2::Eq,
+                            source: self.span(&case_span),
+                        });
+                    } else {
+                        self.emit_expr(ce, &GoType::Bool)?;
+                    }
+                    if let (Some(b), Some(m)) = (body_blk, miss_blk) {
+                        self.end_block(TerminatorV2::Branch {
+                            if_true: b,
+                            if_false: m,
+                        });
+                    }
+                    self.current_block = miss_blk;
+                }
+                self.current_block = body_blk;
+                self.scopes.push(BTreeMap::new());
+                self.local_consts.push(BTreeMap::new());
+                let mut case_term = false;
+                while self
+                    .cursor
+                    .peek()
+                    .is_some_and(|t| !matches!(t.text, "case" | "default" | "}"))
+                {
+                    if self.cursor.consume(";") {
+                        continue;
+                    }
+                    case_term = self.parse_statement()?;
+                    let _ = self.cursor.consume(";");
+                }
+                self.scopes.pop();
+                self.local_consts.pop();
+                all_term &= case_term;
+                if let Some(end_blk) = self.current_block.take() {
+                    join_ends.push(end_blk);
+                }
+                self.current_block = next_blk;
+            } else if self.cursor.consume("default") {
+                self.cursor.expect(":")?;
+                has_default = true;
+                self.scopes.push(BTreeMap::new());
+                self.local_consts.push(BTreeMap::new());
+                let mut def_term = false;
+                while self
+                    .cursor
+                    .peek()
+                    .is_some_and(|t| !matches!(t.text, "case" | "default" | "}"))
+                {
+                    if self.cursor.consume(";") {
+                        continue;
+                    }
+                    def_term = self.parse_statement()?;
+                    let _ = self.cursor.consume(";");
+                }
+                self.scopes.pop();
+                self.local_consts.pop();
+                all_term &= def_term;
+                if let Some(end_blk) = self.current_block.take() {
+                    join_ends.push(end_blk);
+                }
+            } else {
+                return Err(self.cursor.error("expected 'case' or 'default' in switch"));
+            }
+        }
+        if let Some(fall) = self.current_block.take() {
+            join_ends.push(fall);
+        }
+        if !join_ends.is_empty() {
+            let join = self.new_block();
+            for b in join_ends {
+                self.blocks[b].terminator = TerminatorV2::Jump { target: join };
+            }
+            self.current_block = Some(join);
+        }
+        self.scopes.pop();
+        self.local_consts.pop();
+        Ok(has_default && all_term)
+    }
+
     fn parse_switch(&mut self) -> Go1Result<bool> {
         let sw_tok = self.cursor.tokens.next().expect("switch");
         let is_type_switch = self
@@ -2022,13 +3645,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
             .take_while(|t| t.text != "{")
             .any(|t| t.text == "type");
         if !is_type_switch {
-            return Err(go1_error(
-                self.cursor.file,
-                sw_tok.span.clone(),
-                "E-GO1-SYNTAX",
-                "parse",
-                "only type switch `switch x.(type)` is implemented",
-            ));
+            return self.parse_value_switch(sw_tok);
         }
         self.scopes.push(BTreeMap::new());
         self.local_consts.push(BTreeMap::new());
@@ -2660,7 +4277,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
             return Ok((true, None));
         }
         let slice = self.cursor.tokens.as_slice();
-        if matches!(slice, [name, op, ..] if is_identifier(name.text) && matches!(op.text, "=" | ":=" | "+=" | "-=" | "*=" | "/="))
+        if matches!(slice, [name, op, ..] if is_identifier(name.text) && matches!(op.text, "=" | ":=" | "+=" | "-=" | "*=" | "/=" | ","))
         {
             let init_tok = if slice[1].text == ":=" {
                 Some(&slice[0])
@@ -2698,6 +4315,18 @@ impl<'a> FnLowerer<'a, '_, '_> {
     // ---- Expressions ----
 
     fn parse_expr(&mut self, min_prec: u8) -> Go1Result<Expr> {
+        if self.expr_depth >= MAX_PARSE_DEPTH {
+            return Err(self
+                .cursor
+                .error("expression nesting exceeds maximum depth"));
+        }
+        self.expr_depth += 1;
+        let res = self.parse_expr_inner(min_prec);
+        self.expr_depth -= 1;
+        res
+    }
+
+    fn parse_expr_inner(&mut self, min_prec: u8) -> Go1Result<Expr> {
         let mut left = self.parse_operand()?;
         while let Some((op, prec)) = self.cursor.peek().and_then(|t| binary_op(t.text)) {
             if prec < min_prec {
@@ -2716,7 +4345,11 @@ impl<'a> FnLowerer<'a, '_, '_> {
     }
 
     fn parse_postfix(&mut self, mut expr: Expr) -> Go1Result<Expr> {
-        loop {
+        while self
+            .cursor
+            .peek()
+            .is_some_and(|t| matches!(t.text, "." | "(" | "["))
+        {
             let before = self.cursor.tokens.len();
             expr = self.parse_postfix_step(expr)?;
             if self.cursor.tokens.len() == before {
@@ -2726,7 +4359,75 @@ impl<'a> FnLowerer<'a, '_, '_> {
         Ok(expr)
     }
 
+    #[inline(never)]
     fn parse_postfix_step(&mut self, expr: Expr) -> Go1Result<Expr> {
+        if expr.is_poisoned() {
+            let (root_fp, recorded) = expr.poison_info();
+            if self.cursor.consume(".") {
+                if self.cursor.consume("(") {
+                    let _ = self.cursor.expect_type(self.env);
+                    let end = self
+                        .cursor
+                        .peek()
+                        .map_or(self.cursor.source_len, |t| t.span.end);
+                    let _ = self.cursor.consume(")");
+                    if !recorded {
+                        self.record_suppressed(root_fp.as_deref());
+                    }
+                    return Ok(Expr::error_expr(expr.span.start..end, root_fp, true));
+                }
+                let end = self
+                    .cursor
+                    .tokens
+                    .next()
+                    .map_or(expr.span.end, |t| t.span.end);
+                if !recorded {
+                    self.record_suppressed(root_fp.as_deref());
+                }
+                return Ok(Expr::error_expr(expr.span.start..end, root_fp, true));
+            }
+            if self.cursor.consume("(") {
+                while let Some(t) = self.cursor.peek() {
+                    if t.text == ")" {
+                        let end = t.span.end;
+                        self.cursor.tokens.next();
+                        if !recorded {
+                            self.record_suppressed(root_fp.as_deref());
+                        }
+                        return Ok(Expr::error_expr(expr.span.start..end, root_fp, true));
+                    }
+                    let _ = self.parse_expr(1);
+                    if !self.cursor.consume(",") {
+                        let _ = self.cursor.consume(")");
+                        break;
+                    }
+                }
+                if !recorded {
+                    self.record_suppressed(root_fp.as_deref());
+                }
+                return Ok(Expr::error_expr(expr.span, root_fp, true));
+            }
+            if self.cursor.consume("[") {
+                let mut depth = 1usize;
+                let mut end = expr.span.end;
+                while depth > 0 {
+                    let Some(t) = self.cursor.tokens.next() else {
+                        break;
+                    };
+                    end = t.span.end;
+                    if t.text == "[" {
+                        depth += 1;
+                    } else if t.text == "]" {
+                        depth -= 1;
+                    }
+                }
+                if !recorded {
+                    self.record_suppressed(root_fp.as_deref());
+                }
+                return Ok(Expr::error_expr(expr.span.start..end, root_fp, true));
+            }
+            return Ok(expr);
+        }
         if self.cursor.consume(".") {
             // Type assertion: `x.(T)`
             if self.cursor.consume("(") {
@@ -2952,6 +4653,22 @@ impl<'a> FnLowerer<'a, '_, '_> {
                             slice_ty: under,
                         },
                     }),
+                    GoType::Array(elem_ty, _) => {
+                        let slice_ty = GoType::Slice(elem_ty);
+                        self.env.intern_ir(&slice_ty);
+                        Ok(Expr {
+                            span,
+                            ty: Some(slice_ty.clone()),
+                            multi: Vec::new(),
+                            kind: ExprKind::SliceSub {
+                                base: Box::new(expr),
+                                low: low.map(Box::new),
+                                high: high.map(Box::new),
+                                max: max.map(Box::new),
+                                slice_ty,
+                            },
+                        })
+                    }
                     GoType::String => {
                         if max.is_some() {
                             return Err(go1_error(
@@ -3006,7 +4723,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
                             return Err(go1_error(
                                 self.cursor.file,
                                 idx_expr.span.clone(),
-                                "E-TYPE-ARRAY-BOUNDS",
+                                "E-CHECK-ARRAY-BOUNDS",
                                 "type_check",
                                 format!("constant array index out of bounds for length {len}"),
                             ));
@@ -3166,11 +4883,32 @@ impl<'a> FnLowerer<'a, '_, '_> {
     }
 
     fn parse_primary(&mut self) -> Go1Result<Expr> {
+        if self.expr_depth >= MAX_PARSE_DEPTH {
+            return Err(self
+                .cursor
+                .error("expression nesting exceeds maximum depth"));
+        }
         let tok = self
             .cursor
             .tokens
             .next()
             .ok_or_else(|| self.cursor.error("expected expression"))?;
+        if tok.text == "(" {
+            let start = tok.span.start;
+            let mut inner = self.parse_expr(1)?;
+            let end = self
+                .cursor
+                .peek()
+                .map_or(self.cursor.source_len, |t| t.span.end);
+            self.cursor.expect(")")?;
+            inner.span = start..end;
+            return Ok(inner);
+        }
+        self.parse_primary_non_paren(tok)
+    }
+
+    #[inline(never)]
+    fn parse_primary_non_paren(&mut self, tok: &'a Token<'a>) -> Go1Result<Expr> {
         let span = tok.span.clone();
         match tok.text {
             "+" | "-" | "!" | "^" => self.parse_unary(tok),
@@ -3226,6 +4964,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
             "*" => {
                 let inner = self.parse_operand()?;
                 let end = inner.span.end;
+                let deref_span = span.start..end;
                 let inner_ty = inner.concrete_ty();
                 let GoType::Pointer(target) = self.env.underlying(&inner_ty).clone() else {
                     return Err(go1_error(
@@ -3239,8 +4978,9 @@ impl<'a> FnLowerer<'a, '_, '_> {
                         ),
                     ));
                 };
+                self.check_nil_deref(&inner, &deref_span)?;
                 Ok(Expr {
-                    span: span.start..end,
+                    span: deref_span,
                     ty: Some(*target),
                     multi: Vec::new(),
                     kind: ExprKind::Deref(Box::new(inner)),
@@ -3446,8 +5186,21 @@ impl<'a> FnLowerer<'a, '_, '_> {
                     ));
                 };
                 let mut elems = Vec::new();
+                let mut spread = false;
                 while self.cursor.consume(",") {
                     let e = self.parse_expr(1)?;
+                    if self.cursor.consume("...") {
+                        spread = true;
+                        let ety = e.concrete_ty();
+                        let ok_spread = self.env.underlying(&ety) == self.env.underlying(&st)
+                            || (*elem_ty == GoType::Uint8
+                                && *self.env.underlying(&ety) == GoType::String);
+                        if !ok_spread {
+                            self.check_assignable(&e, &st, None, "E-TYPE-ARGUMENT")?;
+                        }
+                        elems.push(e);
+                        break;
+                    }
                     self.check_assignable(&e, &elem_ty, None, "E-TYPE-ARGUMENT")?;
                     elems.push(e);
                 }
@@ -3464,6 +5217,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
                         slice: Box::new(slice),
                         elems,
                         slice_ty: st,
+                        spread,
                     },
                 })
             }
@@ -3518,6 +5272,53 @@ impl<'a> FnLowerer<'a, '_, '_> {
                     .map_or(self.cursor.source_len, |t| t.span.end);
                 self.cursor.expect(")")?;
                 self.check_builtin_real_imag(is_real, arg, span.start..end)
+            }
+            "min" | "max"
+                if self.scopes.iter().all(|s| !s.contains_key(tok.text))
+                    && !self.definitions.contains_key(tok.text)
+                    && self.cursor.consume("(") =>
+            {
+                let is_min = tok.text == "min";
+                let mut args = Vec::new();
+                while !self.cursor.consume(")") {
+                    args.push(self.parse_expr(1)?);
+                    if self.cursor.consume(")") {
+                        break;
+                    }
+                    self.cursor.expect(",")?;
+                }
+                let end = self
+                    .cursor
+                    .peek()
+                    .map_or(self.cursor.source_len, |t| t.span.start);
+                if args.is_empty() {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        span.start..end,
+                        "E-GO1-CALL-ARITY",
+                        "type_check",
+                        format!("{}() requires at least 1 argument", tok.text),
+                    ));
+                }
+                if args.iter().any(Expr::is_poisoned) {
+                    let root = args.iter().find_map(|a| a.poison_info().0);
+                    return Ok(Expr::error_expr(span.start..end, root, true));
+                }
+                // Determine unified target type from first typed argument (or default to first resolved type)
+                let target_ty = if let Some(typed) = args.iter().find_map(|a| a.ty.clone()) {
+                    typed
+                } else {
+                    self.resolve_expr_type(&args[0], None)?
+                };
+                for arg in &args {
+                    self.check_assignable(arg, &target_ty, None, "E-TYPE-ARGUMENT")?;
+                }
+                Ok(Expr {
+                    span: span.start..end,
+                    ty: Some(target_ty),
+                    multi: Vec::new(),
+                    kind: ExprKind::BuiltinMinMax { is_min, args },
+                })
             }
             "len" | "cap" if self.cursor.consume("(") => {
                 let is_len = tok.text == "len";
@@ -3602,7 +5403,11 @@ impl<'a> FnLowerer<'a, '_, '_> {
                     return self.parse_generic_call(tok);
                 }
                 if self.cursor.consume("(") {
+                    if let Some(intr) = self.try_parse_stdlib_intrinsic(tok)? {
+                        return Ok(intr);
+                    }
                     if let Some(local) = self.find_local(name) {
+                        self.mark_local_read(name);
                         let callee = Expr {
                             span: span.clone(),
                             ty: Some(local.ty.clone()),
@@ -3621,8 +5426,12 @@ impl<'a> FnLowerer<'a, '_, '_> {
                     return self.parse_call(tok);
                 }
                 if let Some(local) = self.find_local(name) {
+                    self.mark_local_read(name);
                     if let Some(facts) = self.facts.as_deref_mut() {
                         facts.local(self.cursor.file, &span, &local.declaration);
+                    }
+                    if local.ty.is_poisoned() {
+                        return Ok(Expr::error_expr(span, local.poison_root, false));
                     }
                     let kind = if local.is_heap_cell {
                         ExprKind::LoadCell {
@@ -3647,6 +5456,22 @@ impl<'a> FnLowerer<'a, '_, '_> {
                         kind: ExprKind::Const(cdef.value.clone()),
                     });
                 }
+                let pkgvar_name = format!("__utiny_pkgvar_{name}");
+                if let Some(vdecl) = self.definitions.get(&pkgvar_name) {
+                    if let Some(&vidx) = self.indices.get(&pkgvar_name) {
+                        let ty = vdecl.results.first().cloned().unwrap_or(GoType::Unit);
+                        return Ok(Expr {
+                            span,
+                            ty: Some(ty),
+                            multi: Vec::new(),
+                            kind: ExprKind::CallDirectTyped {
+                                function: vidx,
+                                param_tys: Vec::new(),
+                                args: Vec::new(),
+                            },
+                        });
+                    }
+                }
                 if let Some(fdecl) = self.definitions.get(name) {
                     if fdecl.receiver.is_none() {
                         let func_ty = GoType::Func {
@@ -3665,13 +5490,20 @@ impl<'a> FnLowerer<'a, '_, '_> {
                         });
                     }
                 }
-                Err(go1_error(
+                let mut err = go1_error(
                     self.cursor.file,
-                    span,
+                    span.clone(),
                     "E-GO1-BIND",
                     "bind",
                     format!("undeclared identifier {name:?}"),
-                ))
+                );
+                err.anchor = Some(format!("fn:{}/ident:{name}", self.function));
+                self.attach_ident_typo_help(name, &mut err);
+                if self.in_recovery_mode() {
+                    let fp = self.push_diag(err);
+                    return Ok(Expr::error_expr(span, Some(fp), true));
+                }
+                Err(err)
             }
             _ => Err(go1_error(
                 self.cursor.file,
@@ -3884,6 +5716,11 @@ impl<'a> FnLowerer<'a, '_, '_> {
             next_slot: param_offset + param_tokens.len(),
             next_select_site: 0,
             iota: None,
+            named_results: Vec::new(),
+            bag: None,
+            recovery_steps: 0,
+            expr_depth: self.expr_depth,
+            block_depth: self.block_depth,
         };
         if child.emit_ir {
             child.current_block = Some(child.new_block());
@@ -3924,12 +5761,12 @@ impl<'a> FnLowerer<'a, '_, '_> {
                 child.emit(InstructionV2::StoreLocal(cell_slot));
                 child.scopes[0].insert(
                     cname.clone(),
-                    Local {
-                        slot: cell_slot,
-                        ty: outer_loc.ty.clone(),
-                        is_heap_cell: true,
-                        declaration: outer_loc.declaration.clone(),
-                    },
+                    Local::param(
+                        cell_slot,
+                        outer_loc.ty.clone(),
+                        true,
+                        outer_loc.declaration.clone(),
+                    ),
                 );
             }
         }
@@ -3961,12 +5798,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
             };
             child.scopes[0].insert(
                 ptok.text.to_owned(),
-                Local {
-                    slot: final_slot.0,
-                    ty: pty.clone(),
-                    is_heap_cell: final_slot.1,
-                    declaration: ptok.span.clone(),
-                },
+                Local::param(final_slot.0, pty.clone(), final_slot.1, ptok.span.clone()),
             );
         }
         let terminates = child.parse_block_contents()?;
@@ -3974,7 +5806,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
             return Err(go1_error(
                 self.cursor.file,
                 start_span.start..end,
-                "E-GO1-RETURN",
+                "E-CHECK-MISSING-RETURN",
                 "type_check",
                 "closure can end without returning a value",
             ));
@@ -4017,6 +5849,34 @@ impl<'a> FnLowerer<'a, '_, '_> {
 
     fn consume_type_with_generics(&mut self) -> Go1Result<Option<GoType>> {
         if let Some(tok) = self.cursor.peek() {
+            if tok.text == "*" {
+                let saved = self.cursor.clone();
+                self.cursor.tokens.next();
+                if let Some(inner) = self.consume_type_with_generics()? {
+                    let ptr = GoType::Pointer(Box::new(inner));
+                    self.env.intern_ir(&ptr);
+                    return Ok(Some(ptr));
+                }
+                self.cursor = saved;
+            }
+            if tok.text == "["
+                && self
+                    .cursor
+                    .tokens
+                    .as_slice()
+                    .get(1)
+                    .is_some_and(|t| t.text == "]")
+            {
+                let saved = self.cursor.clone();
+                self.cursor.tokens.next();
+                self.cursor.tokens.next();
+                if let Some(inner) = self.consume_type_with_generics()? {
+                    let sl = GoType::Slice(Box::new(inner));
+                    self.env.intern_ir(&sl);
+                    return Ok(Some(sl));
+                }
+                self.cursor = saved;
+            }
             if self.templates.types.contains_key(tok.text) {
                 let name = tok.text;
                 let sp = tok.span.clone();
@@ -4025,6 +5885,20 @@ impl<'a> FnLowerer<'a, '_, '_> {
             }
         }
         self.cursor.consume_type(self.env)
+    }
+
+    fn resolve_type_slice_with_generics(
+        &mut self,
+        toks: &'a [Token<'a>],
+        file: &'a str,
+    ) -> Go1Result<GoType> {
+        let end = toks.last().map_or(0, |t| t.span.end);
+        let saved = std::mem::replace(&mut self.cursor, Cursor::new(toks, file, end));
+        let res = self
+            .consume_type_with_generics()?
+            .ok_or_else(|| self.cursor.error("expected Go type"));
+        self.cursor = saved;
+        res
     }
 
     fn parse_generic_type_instantiation(
@@ -4101,8 +5975,11 @@ impl<'a> FnLowerer<'a, '_, '_> {
             .instantiated_types
             .insert(mangled.clone(), concrete_ty.clone());
 
-        // Instantiate all generic methods attached to this generic type
+        // Two-pass instantiation of all generic methods attached to this generic type
+        // (Pass 1: register all method signatures & reserve fn indices so forward/mutual method calls resolve;
+        //  Pass 2: lower all method bodies!)
         if let Some(methods) = self.templates.methods.get(name) {
+            let mut prepared = Vec::with_capacity(methods.len());
             for mtpl in methods {
                 let mut msaved: Vec<(String, Option<GoType>)> = Vec::new();
                 for (pname, arg) in mtpl.recv_type_params.iter().zip(type_args) {
@@ -4118,17 +5995,15 @@ impl<'a> FnLowerer<'a, '_, '_> {
                 let mut explicit_params = Vec::new();
                 let mut full_param_toks = vec![(mtpl.recv_param_name, recv_ty.clone())];
                 for (ptok, pty_toks) in &mtpl.param_specs {
-                    let end = pty_toks.last().map_or(ptok.span.end, |t| t.span.end);
-                    let mut c = Cursor::new(pty_toks, mtpl.file, end);
-                    let pty = c.expect_type(self.env)?;
+                    let pty = self.resolve_type_slice_with_generics(pty_toks, mtpl.file)?;
                     explicit_params.push(pty.clone());
                     full_param_toks.push((*ptok, pty));
                 }
                 let mut res_tys = Vec::new();
-                for rtoks in &mtpl.result_specs {
-                    let end = rtoks.last().map_or(0, |t| t.span.end);
-                    let mut c = Cursor::new(rtoks, mtpl.file, end);
-                    res_tys.push(c.expect_type(self.env)?);
+                let mut res_names = Vec::new();
+                for (rname, rtoks) in &mtpl.result_specs {
+                    res_names.push(*rname);
+                    res_tys.push(self.resolve_type_slice_with_generics(rtoks, mtpl.file)?);
                 }
                 let canon_name = if mtpl.recv_is_ptr {
                     format!("(*{mangled}).{}", mtpl.method_name.text)
@@ -4151,11 +6026,34 @@ impl<'a> FnLowerer<'a, '_, '_> {
                         fn_index: fn_idx,
                     },
                 );
+                for (pname, prev) in msaved {
+                    if let Some(p) = prev {
+                        self.env.by_name.insert(pname, p);
+                    } else {
+                        self.env.by_name.remove(&pname);
+                    }
+                }
+                prepared.push((
+                    mtpl,
+                    canon_name,
+                    fn_idx,
+                    full_param_toks,
+                    res_tys,
+                    res_names,
+                ));
+            }
+            for (mtpl, canon_name, fn_idx, full_param_toks, res_tys, res_names) in prepared {
+                let mut msaved: Vec<(String, Option<GoType>)> = Vec::new();
+                for (pname, arg) in mtpl.recv_type_params.iter().zip(type_args) {
+                    let prev = self.env.by_name.insert(pname.clone(), arg.clone());
+                    msaved.push((pname.clone(), prev));
+                }
                 let ir_opt = self.lower_instantiated_body(
                     mtpl.file,
                     &canon_name,
                     &full_param_toks,
                     &res_tys,
+                    &res_names,
                     mtpl.body,
                 )?;
                 if let Some(ir) = ir_opt {
@@ -4292,17 +6190,15 @@ impl<'a> FnLowerer<'a, '_, '_> {
                 let mut param_tys = Vec::with_capacity(tpl.param_specs.len());
                 let mut param_toks = Vec::with_capacity(tpl.param_specs.len());
                 for (ptok, pty_toks) in &tpl.param_specs {
-                    let end = pty_toks.last().map_or(ptok.span.end, |t| t.span.end);
-                    let mut c = Cursor::new(pty_toks, tpl.file, end);
-                    let pty = c.expect_type(self.env)?;
+                    let pty = self.resolve_type_slice_with_generics(pty_toks, tpl.file)?;
                     param_tys.push(pty.clone());
                     param_toks.push((*ptok, pty));
                 }
                 let mut result_tys = Vec::with_capacity(tpl.result_specs.len());
-                for rtoks in &tpl.result_specs {
-                    let end = rtoks.last().map_or(0, |t| t.span.end);
-                    let mut c = Cursor::new(rtoks, tpl.file, end);
-                    result_tys.push(c.expect_type(self.env)?);
+                let mut result_names = Vec::with_capacity(tpl.result_specs.len());
+                for (rname, rtoks) in &tpl.result_specs {
+                    result_names.push(*rname);
+                    result_tys.push(self.resolve_type_slice_with_generics(rtoks, tpl.file)?);
                 }
                 let fn_idx = if self.emit_ir {
                     self.env.reserve_extra_fn()
@@ -4318,6 +6214,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
                     &mangled,
                     &param_toks,
                     &result_tys,
+                    &result_names,
                     tpl.body,
                 )?;
                 if let Some(ir) = ir_opt {
@@ -4359,6 +6256,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
         canonical_name: &str,
         params: &[(&'a Token<'a>, GoType)],
         results: &[GoType],
+        result_names: &[Option<&'a Token<'a>>],
         body_tokens: &'a [Token<'a>],
     ) -> Go1Result<Option<FunctionIrV2>> {
         let end = body_tokens.last().map_or(0, |t| t.span.end);
@@ -4384,6 +6282,11 @@ impl<'a> FnLowerer<'a, '_, '_> {
             next_slot: params.len(),
             next_select_site: 0,
             iota: None,
+            named_results: Vec::new(),
+            bag: None,
+            recovery_steps: 0,
+            expr_depth: self.expr_depth,
+            block_depth: self.block_depth,
         };
         if child.emit_ir {
             child.current_block = Some(child.new_block());
@@ -4414,20 +6317,30 @@ impl<'a> FnLowerer<'a, '_, '_> {
             };
             child.scopes[0].insert(
                 ptok.text.to_owned(),
-                Local {
-                    slot: final_slot,
-                    ty: pty.clone(),
-                    is_heap_cell,
-                    declaration: ptok.span.clone(),
-                },
+                Local::param(final_slot, pty.clone(), is_heap_cell, ptok.span.clone()),
             );
+        }
+        // Declare zero-initialized named return variables if present
+        if result_names.iter().all(Option::is_some) && !result_names.is_empty() {
+            for (opt_tok, rty) in result_names.iter().zip(results) {
+                let rtok = opt_tok.expect("named result");
+                let slot = child.new_local(rty, rtok.span.clone())?;
+                let ir_ty = child.env.intern_ir(rty);
+                child.emit(InstructionV2::ZeroInit(ir_ty));
+                child.emit(InstructionV2::StoreLocal(slot));
+                child.scopes[0].insert(
+                    rtok.text.to_owned(),
+                    Local::named_result(slot, rty.clone(), rtok.span.clone()),
+                );
+                child.named_results.push(rtok.text.to_owned());
+            }
         }
         let terminates = child.parse_block_contents()?;
         if !terminates && !results.is_empty() {
             return Err(go1_error(
                 file,
                 body_tokens.last().expect("brace").span.clone(),
-                "E-GO1-RETURN",
+                "E-CHECK-MISSING-RETURN",
                 "type_check",
                 format!("generic function {canonical_name:?} can end without returning"),
             ));
@@ -4680,10 +6593,24 @@ impl<'a> FnLowerer<'a, '_, '_> {
             "^" => UnaryOp::BitNot,
             _ => unreachable!(),
         };
+        if operand.is_poisoned() {
+            let (root_fp, recorded) = operand.poison_info();
+            if !recorded {
+                self.record_suppressed(root_fp.as_deref());
+            }
+            return Ok(Expr::error_expr(span, root_fp, true));
+        }
         if let ExprKind::Const(ref val) = operand.kind {
             let folded = fold_unary(op, val, self.cursor.file, &span)?;
             if let Some(ref ty) = operand.ty {
-                validate_const_representable(self.cursor.file, &span, &folded, ty, self.env)?;
+                validate_const_representable(
+                    self.cursor.file,
+                    &span,
+                    &folded,
+                    ty,
+                    self.env,
+                    "E-TYPE-ASSIGN",
+                )?;
             }
             return Ok(Expr {
                 span,
@@ -4746,6 +6673,99 @@ impl<'a> FnLowerer<'a, '_, '_> {
         })
     }
 
+    fn try_parse_stdlib_intrinsic(&mut self, name_tok: &Token<'a>) -> Go1Result<Option<Expr>> {
+        let (op, param_tys, results): (StdlibBuiltinOp, Vec<GoType>, Vec<GoType>) =
+            match name_tok.text {
+                "__utiny_write_stdout" => (
+                    StdlibBuiltinOp::WriteStdoutStr,
+                    vec![GoType::String],
+                    vec![GoType::Int],
+                ),
+                "__utiny_write_stderr" => (
+                    StdlibBuiltinOp::WriteStderrStr,
+                    vec![GoType::String],
+                    vec![GoType::Int],
+                ),
+                "__utiny_math_sqrt" => (
+                    StdlibBuiltinOp::MathSqrt,
+                    vec![GoType::Float64],
+                    vec![GoType::Float64],
+                ),
+                "__utiny_math_floor" => (
+                    StdlibBuiltinOp::MathFloor,
+                    vec![GoType::Float64],
+                    vec![GoType::Float64],
+                ),
+                "__utiny_math_ceil" => (
+                    StdlibBuiltinOp::MathCeil,
+                    vec![GoType::Float64],
+                    vec![GoType::Float64],
+                ),
+                "__utiny_math_fabs" => (
+                    StdlibBuiltinOp::MathFabs,
+                    vec![GoType::Float64],
+                    vec![GoType::Float64],
+                ),
+                "__utiny_math_sin" => (
+                    StdlibBuiltinOp::MathSin,
+                    vec![GoType::Float64],
+                    vec![GoType::Float64],
+                ),
+                "__utiny_math_cos" => (
+                    StdlibBuiltinOp::MathCos,
+                    vec![GoType::Float64],
+                    vec![GoType::Float64],
+                ),
+                "__utiny_math_pow" => (
+                    StdlibBuiltinOp::MathPow,
+                    vec![GoType::Float64, GoType::Float64],
+                    vec![GoType::Float64],
+                ),
+                "__utiny_math_mod" => (
+                    StdlibBuiltinOp::MathFmod,
+                    vec![GoType::Float64, GoType::Float64],
+                    vec![GoType::Float64],
+                ),
+                "__utiny_fmt_i64" => (
+                    StdlibBuiltinOp::FormatI64,
+                    vec![GoType::Int],
+                    vec![GoType::String],
+                ),
+                "__utiny_fmt_f64" => (
+                    StdlibBuiltinOp::FormatF64,
+                    vec![GoType::Float64],
+                    vec![GoType::String],
+                ),
+                "__utiny_parse_i64" => (
+                    StdlibBuiltinOp::ParseI64,
+                    vec![GoType::String],
+                    vec![GoType::Int, GoType::Bool],
+                ),
+                "__utiny_parse_f64" => (
+                    StdlibBuiltinOp::ParseF64,
+                    vec![GoType::String],
+                    vec![GoType::Float64, GoType::Bool],
+                ),
+                _ => return Ok(None),
+            };
+        let (args, end) = self.parse_call_arg_list(&param_tys, &name_tok.span)?;
+        let (ty, multi) = match results.as_slice() {
+            [] => (Some(GoType::Unit), Vec::new()),
+            [single] => (Some(single.clone()), Vec::new()),
+            many => (None, many.to_vec()),
+        };
+        Ok(Some(Expr {
+            span: name_tok.span.start..end,
+            ty,
+            multi,
+            kind: ExprKind::StdlibIntrinsic {
+                op,
+                param_tys,
+                args,
+            },
+        }))
+    }
+
     fn parse_call(&mut self, name: &Token<'a>) -> Go1Result<Expr> {
         let Some(callee) = self.definitions.get(name.text) else {
             return Err(go1_error(
@@ -4785,17 +6805,27 @@ impl<'a> FnLowerer<'a, '_, '_> {
             err.actual = Some(Box::new(args.len().into()));
             return Err(err);
         }
-        for (arg, param) in args.iter().zip(&callee.params) {
-            self.check_assignable(arg, &param.ty, None, "E-TYPE-ARGUMENT")
-                .map_err(|mut err| {
-                    err.related.push(RelatedSpan {
-                        file: callee.file.to_owned(),
-                        start: param.name.span.start,
-                        end: param.name.span.end,
-                        label: "parameter declared here".to_owned(),
-                    });
-                    err
-                })?;
+        for (arg_idx, (arg, param)) in args.iter().zip(&callee.params).enumerate() {
+            if let Err(mut err) = self.check_assignable(arg, &param.ty, None, "E-TYPE-ARGUMENT") {
+                err.anchor = Some(format!(
+                    "fn:{}/call:{}/arg:{arg_idx}",
+                    self.function, name.text
+                ));
+                err.related.push(
+                    RelatedSpan::new(
+                        callee.file,
+                        param.name.span.start,
+                        param.name.span.end,
+                        "parameter declared here",
+                    )
+                    .with_kind("parameter"),
+                );
+                if self.in_recovery_mode() {
+                    self.push_diag(err);
+                    continue;
+                }
+                return Err(err);
+            }
         }
         if let Some(facts) = self.facts.as_deref_mut() {
             facts.call(self.cursor.file, &name.span, self.function, name.text);
@@ -4817,6 +6847,10 @@ impl<'a> FnLowerer<'a, '_, '_> {
     }
 
     fn check_conversion(&self, target: GoType, inner: Expr, span: Range<usize>) -> Go1Result<Expr> {
+        if inner.is_poisoned() || target.is_poisoned() {
+            let (root, rec) = inner.poison_info();
+            return Ok(Expr::error_expr(span, root, rec));
+        }
         let tgt_u = self.env.underlying(&target);
         let is_bytes_slice = |t: &GoType| matches!(t, GoType::Slice(e) if **e == GoType::Uint8);
         let is_runes_slice = |t: &GoType| matches!(t, GoType::Slice(e) if **e == GoType::Int32);
@@ -4827,7 +6861,14 @@ impl<'a> FnLowerer<'a, '_, '_> {
                     || (matches!(val, ConstValue::Int(_) | ConstValue::Rune(_))
                         && *tgt_u == GoType::String);
                 if !is_runtime_str_conv {
-                    validate_const_representable(self.cursor.file, &span, val, &target, self.env)?;
+                    validate_const_representable(
+                        self.cursor.file,
+                        &span,
+                        val,
+                        &target,
+                        self.env,
+                        "E-TYPE-CONVERSION",
+                    )?;
                     return Ok(Expr {
                         span,
                         ty: Some(target),
@@ -4993,6 +7034,15 @@ impl<'a> FnLowerer<'a, '_, '_> {
         right: Expr,
     ) -> Go1Result<Expr> {
         let span = left.span.start..right.span.end;
+        if left.is_poisoned() || right.is_poisoned() {
+            let (lfp, lrec) = left.poison_info();
+            let (rfp, rrec) = right.poison_info();
+            let root_fp = lfp.or(rfp);
+            if !(lrec || rrec) {
+                self.record_suppressed(root_fp.as_deref());
+            }
+            return Ok(Expr::error_expr(span, root_fp, true));
+        }
         if let (ExprKind::Const(lv), ExprKind::Const(rv)) = (&left.kind, &right.kind) {
             if left.ty.is_none() && right.ty.is_none() {
                 let folded = fold_binary(op, lv, rv, self.cursor.file, &span)?;
@@ -5108,7 +7158,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
             return Err(go1_error(
                 self.cursor.file,
                 right.span,
-                "E-GO1-DIV-ZERO",
+                "E-CHECK-DIV-ZERO",
                 "type_check",
                 "division by constant zero",
             ));
@@ -5223,6 +7273,20 @@ impl<'a> FnLowerer<'a, '_, '_> {
         decl_span: Option<&Range<usize>>,
         code: &str,
     ) -> Go1Result<()> {
+        if expected.is_poisoned() || expr.is_poisoned() {
+            if expr.is_poisoned() {
+                let (root_fp, recorded) = expr.poison_info();
+                if !recorded {
+                    self.record_suppressed(root_fp.as_deref());
+                }
+            }
+            return Ok(());
+        }
+        let (constraint_id, explain_id) = match code {
+            "E-TYPE-ARGUMENT" => ("type.argument.exact", "type.argument.exact"),
+            "E-TYPE-RETURN" => ("type.return.exact", "type.return.exact"),
+            _ => ("type.assign.exact", "type.assign.exact"),
+        };
         if let Some(ref actual) = expr.ty {
             if actual == expected {
                 return Ok(());
@@ -5245,7 +7309,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
                             return Err(go1_error(
                                 self.cursor.file,
                                 expr.span.clone(),
-                                "E-TYPE-INTERFACE-MISSING-METHOD",
+                                "E-TYPE-INTERFACE-IMPL",
                                 "type_check",
                                 format!(
                                     "interface {} does not implement {} (missing method {})",
@@ -5273,16 +7337,14 @@ impl<'a> FnLowerer<'a, '_, '_> {
                 expected,
                 actual,
                 self.env,
-                "go1/0.2.assign.exact-type",
-                "type.assign.exact",
+                constraint_id,
+                explain_id,
             );
             if let Some(ds) = decl_span {
-                err.related.push(RelatedSpan {
-                    file: self.cursor.file.to_owned(),
-                    start: ds.start,
-                    end: ds.end,
-                    label: "target declared here".to_owned(),
-                });
+                err.related.push(
+                    RelatedSpan::new(self.cursor.file, ds.start, ds.end, "target declared here")
+                        .with_kind("declaration"),
+                );
             }
             return Err(err);
         }
@@ -5310,6 +7372,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
                         val,
                         &def_ty,
                         self.env,
+                        code,
                     );
                 }
             }
@@ -5319,6 +7382,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
                 val,
                 expected,
                 self.env,
+                code,
             );
         }
         Err(go1_error(
@@ -5366,7 +7430,11 @@ impl<'a> FnLowerer<'a, '_, '_> {
     }
 
     fn emit_expr(&mut self, expr: &Expr, target_ty: &GoType) -> Go1Result<()> {
-        if !self.emit_ir || self.current_block.is_none() {
+        if !self.emit_ir
+            || self.current_block.is_none()
+            || expr.is_poisoned()
+            || target_ty.is_poisoned()
+        {
             return Ok(());
         }
         // Directional channel narrowing: `chan T` -> `chan<- T` or `<-chan T`
@@ -5426,6 +7494,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
             }
         }
         match &expr.kind {
+            ExprKind::Error { .. } => Ok(()),
             ExprKind::Const(val) => {
                 let under = self.env.underlying(target_ty).clone();
                 self.emit_const(val, &under, &expr.span)?;
@@ -5571,9 +7640,52 @@ impl<'a> FnLowerer<'a, '_, '_> {
             } => {
                 let bty = base.concrete_ty();
                 self.emit_expr(base, &bty)?;
-                self.emit_unwrap_to_underlying(&bty);
+                let bunder = self.emit_unwrap_to_underlying(&bty);
                 let s_slot = self.new_local(slice_ty, base.span.clone())?;
-                self.emit(InstructionV2::StoreLocal(s_slot));
+                if let GoType::Array(_, arr_len) = bunder {
+                    let arr_slot = self.new_local(&bunder, base.span.clone())?;
+                    self.emit(InstructionV2::StoreLocal(arr_slot));
+                    let sir = self.env.intern_ir(slice_ty);
+                    let air = self.env.intern_ir(&bunder);
+                    let i64_id = self.env.table.i64_id();
+                    let sp = self.span(&expr.span);
+                    self.emit(InstructionV2::ConstInt {
+                        ty: i64_id,
+                        bits: arr_len,
+                    });
+                    self.emit(InstructionV2::ConstInt {
+                        ty: i64_id,
+                        bits: arr_len,
+                    });
+                    self.emit(InstructionV2::SliceMakeAt {
+                        slice_ty: sir,
+                        has_cap: true,
+                        source: sp.clone(),
+                    });
+                    self.emit(InstructionV2::StoreLocal(s_slot));
+                    for idx in 0..arr_len {
+                        self.emit(InstructionV2::LoadLocal(s_slot));
+                        self.emit(InstructionV2::ConstInt {
+                            ty: i64_id,
+                            bits: idx,
+                        });
+                        self.emit(InstructionV2::LoadLocal(arr_slot));
+                        self.emit(InstructionV2::ConstInt {
+                            ty: i64_id,
+                            bits: idx,
+                        });
+                        self.emit(InstructionV2::IndexArrayAt {
+                            ty: air,
+                            source: sp.clone(),
+                        });
+                        self.emit(InstructionV2::SliceSetAt {
+                            slice_ty: sir,
+                            source: sp.clone(),
+                        });
+                    }
+                } else {
+                    self.emit(InstructionV2::StoreLocal(s_slot));
+                }
                 self.emit(InstructionV2::LoadLocal(s_slot));
                 let i64_id = self.env.table.i64_id();
                 if let Some(lo) = low {
@@ -5730,16 +7842,131 @@ impl<'a> FnLowerer<'a, '_, '_> {
                 }
                 Ok(())
             }
+            ExprKind::BuiltinMinMax { is_min, args } => {
+                let best_slot = self.new_local(target_ty, expr.span.clone())?;
+                let cand_slot = self.new_local(target_ty, expr.span.clone())?;
+                self.emit_expr(&args[0], target_ty)?;
+                self.emit(InstructionV2::StoreLocal(best_slot));
+                let ir_ty = self.env.intern_ir(target_ty);
+                let cmp_op = if *is_min {
+                    CompareOpV2::Lt
+                } else {
+                    CompareOpV2::Gt
+                };
+                for arg in &args[1..] {
+                    self.emit_expr(arg, target_ty)?;
+                    self.emit(InstructionV2::StoreLocal(cand_slot));
+                    self.emit(InstructionV2::LoadLocal(cand_slot));
+                    self.emit(InstructionV2::LoadLocal(best_slot));
+                    self.emit(InstructionV2::CompareAt {
+                        ty: ir_ty,
+                        op: cmp_op,
+                        source: self.span(&expr.span),
+                    });
+                    let take_blk = self.new_block();
+                    let next_blk = self.new_block();
+                    self.end_block(TerminatorV2::Branch {
+                        if_true: take_blk,
+                        if_false: next_blk,
+                    });
+                    self.current_block = Some(take_blk);
+                    self.emit(InstructionV2::LoadLocal(cand_slot));
+                    self.emit(InstructionV2::StoreLocal(best_slot));
+                    self.end_block(TerminatorV2::Jump { target: next_blk });
+                    self.current_block = Some(next_blk);
+                }
+                self.emit(InstructionV2::LoadLocal(best_slot));
+                Ok(())
+            }
             ExprKind::BuiltinAppend {
                 slice,
                 elems,
                 slice_ty,
+                spread,
             } => {
                 let GoType::Slice(elem_ty) = self.env.underlying(slice_ty).clone() else {
                     unreachable!()
                 };
                 self.emit_expr(slice, slice_ty)?;
                 let sir = self.env.intern_ir(slice_ty);
+                if *spread {
+                    if let Some(src_expr) = elems.first() {
+                        let sp = self.span(&src_expr.span);
+                        let i64_id = self.env.table.i64_id();
+                        let dst_slot = self.new_local(slice_ty, slice.span.clone())?;
+                        self.emit(InstructionV2::StoreLocal(dst_slot));
+                        let src_ty = src_expr.concrete_ty();
+                        let is_str = *self.env.underlying(&src_ty) == GoType::String;
+                        let src_slot = self.new_local(&src_ty, src_expr.span.clone())?;
+                        self.emit_expr(src_expr, &src_ty)?;
+                        self.emit(InstructionV2::StoreLocal(src_slot));
+                        let len_slot = self.new_local(&GoType::Int, src_expr.span.clone())?;
+                        self.emit(InstructionV2::LoadLocal(src_slot));
+                        if is_str {
+                            self.emit(InstructionV2::StringLen);
+                        } else {
+                            self.emit(InstructionV2::SliceLen(sir));
+                        }
+                        self.emit(InstructionV2::StoreLocal(len_slot));
+                        let idx_slot = self.new_local(&GoType::Int, src_expr.span.clone())?;
+                        self.emit(InstructionV2::ConstInt {
+                            ty: i64_id,
+                            bits: 0,
+                        });
+                        self.emit(InstructionV2::StoreLocal(idx_slot));
+                        let head = self.current_block.map(|_| self.new_block());
+                        let body_b = self.current_block.map(|_| self.new_block());
+                        let done_b = self.current_block.map(|_| self.new_block());
+                        self.jump_to(head);
+                        self.current_block = head;
+                        self.emit(InstructionV2::LoadLocal(idx_slot));
+                        self.emit(InstructionV2::LoadLocal(len_slot));
+                        self.emit(InstructionV2::CompareAt {
+                            ty: i64_id,
+                            op: CompareOpV2::Lt,
+                            source: sp.clone(),
+                        });
+                        if let (Some(b), Some(d)) = (body_b, done_b) {
+                            self.end_block(TerminatorV2::Branch {
+                                if_true: b,
+                                if_false: d,
+                            });
+                        }
+                        self.current_block = body_b;
+                        self.emit(InstructionV2::LoadLocal(dst_slot));
+                        self.emit(InstructionV2::LoadLocal(src_slot));
+                        self.emit(InstructionV2::LoadLocal(idx_slot));
+                        if is_str {
+                            self.emit(InstructionV2::StringIndexAt { source: sp.clone() });
+                        } else {
+                            self.emit(InstructionV2::SliceGetAt {
+                                slice_ty: sir,
+                                source: sp.clone(),
+                            });
+                        }
+                        self.emit(InstructionV2::SliceAppendAt {
+                            slice_ty: sir,
+                            source: sp.clone(),
+                        });
+                        self.emit(InstructionV2::StoreLocal(dst_slot));
+                        self.emit(InstructionV2::LoadLocal(idx_slot));
+                        self.emit(InstructionV2::ConstInt {
+                            ty: i64_id,
+                            bits: 1,
+                        });
+                        self.emit(InstructionV2::IntOpAt {
+                            ty: i64_id,
+                            op: IntOp::Add,
+                            overflow: OverflowMode::Wrapping,
+                            source: sp,
+                        });
+                        self.emit(InstructionV2::StoreLocal(idx_slot));
+                        self.jump_to(head);
+                        self.current_block = done_b;
+                        self.emit(InstructionV2::LoadLocal(dst_slot));
+                    }
+                    return Ok(());
+                }
                 for e in elems {
                     self.emit_expr(e, &elem_ty)?;
                     self.emit(InstructionV2::SliceAppendAt {
@@ -6045,6 +8272,21 @@ impl<'a> FnLowerer<'a, '_, '_> {
                 }
                 self.emit(InstructionV2::CallDirect {
                     function: *function,
+                });
+                Ok(())
+            }
+            ExprKind::StdlibIntrinsic {
+                op,
+                param_tys,
+                args,
+            } => {
+                for (arg, pty) in args.iter().zip(param_tys) {
+                    self.emit_expr(arg, pty)?;
+                }
+                self.emit(InstructionV2::BuiltinAt {
+                    op: *op,
+                    aux_ty: None,
+                    source: self.span(&expr.span),
                 });
                 Ok(())
             }
@@ -6401,7 +8643,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
     }
 
     fn emit_multi_expr(&mut self, expr: &Expr) -> Go1Result<()> {
-        if !self.emit_ir || self.current_block.is_none() {
+        if !self.emit_ir || self.current_block.is_none() || expr.is_poisoned() {
             return Ok(());
         }
         match &expr.kind {
@@ -6442,6 +8684,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
             | ExprKind::CallMethod { .. }
             | ExprKind::CallInterface { .. }
             | ExprKind::CallDirectTyped { .. }
+            | ExprKind::StdlibIntrinsic { .. }
             | ExprKind::ChanRecv { .. } => {
                 let dummy = GoType::Unit;
                 self.emit_expr(expr, &dummy)
@@ -6618,14 +8861,24 @@ impl<'a> FnLowerer<'a, '_, '_> {
                 "bind",
                 format!("duplicate local {:?}", name.text),
             );
-            err.related.push(RelatedSpan {
-                file: self.cursor.file.to_owned(),
-                start: prev.declaration.start,
-                end: prev.declaration.end,
-                label: "first declared here".to_owned(),
-            });
+            err.related.push(RelatedSpan::new(
+                self.cursor.file,
+                prev.declaration.start,
+                prev.declaration.end,
+                "first declared here",
+            ));
             return Err(err);
         }
+        let init_is_nil = matches!(self.env.underlying(&ty), GoType::Pointer(_))
+            && match init {
+                None => true,
+                Some(e) => matches!(e.kind, ExprKind::Const(ConstValue::Nil)),
+            };
+        let nil_span = if init_is_nil {
+            Some(init.map_or_else(|| name.span.clone(), |e| e.span.clone()))
+        } else {
+            None
+        };
         let escapes = self.escaped.contains(name.text);
         if escapes {
             let ptr_ty = GoType::Pointer(Box::new(ty.clone()));
@@ -6647,7 +8900,7 @@ impl<'a> FnLowerer<'a, '_, '_> {
                     source: self.span(&name.span),
                 });
             }
-            return self.register_local_with_escape(name, slot, ty, true);
+            return self.register_local_full(name, slot, ty, true, init_is_nil, nil_span);
         }
         let slot = self.new_local(&ty, name.span.clone())?;
         if let Some(expr) = init {
@@ -6657,11 +8910,11 @@ impl<'a> FnLowerer<'a, '_, '_> {
             self.emit(InstructionV2::ZeroInit(ir_ty));
         }
         self.emit(InstructionV2::StoreLocal(slot));
-        self.register_local_with_escape(name, slot, ty, false)
+        self.register_local_full(name, slot, ty, false, init_is_nil, nil_span)
     }
 
     fn register_local(&mut self, name: &Token<'a>, slot: usize, ty: GoType) -> Go1Result<()> {
-        self.register_local_with_escape(name, slot, ty, false)
+        self.register_local_full(name, slot, ty, false, false, None)
     }
 
     fn register_local_with_escape(
@@ -6670,6 +8923,18 @@ impl<'a> FnLowerer<'a, '_, '_> {
         slot: usize,
         ty: GoType,
         is_heap_cell: bool,
+    ) -> Go1Result<()> {
+        self.register_local_full(name, slot, ty, is_heap_cell, false, None)
+    }
+
+    fn register_local_full(
+        &mut self,
+        name: &Token<'a>,
+        slot: usize,
+        ty: GoType,
+        is_heap_cell: bool,
+        definitely_nil: bool,
+        nil_assign_span: Option<Range<usize>>,
     ) -> Go1Result<()> {
         if let Some(facts) = self.facts.as_deref_mut() {
             facts.declare(
@@ -6681,12 +8946,14 @@ impl<'a> FnLowerer<'a, '_, '_> {
         }
         self.scopes.last_mut().expect("scope").insert(
             name.text.to_owned(),
-            Local {
+            Local::variable(
                 slot,
                 ty,
                 is_heap_cell,
-                declaration: name.span.clone(),
-            },
+                name.span.clone(),
+                definitely_nil,
+                nil_assign_span,
+            ),
         );
         Ok(())
     }
@@ -6779,7 +9046,17 @@ fn validate_const_representable(
     val: &ConstValue,
     target: &GoType,
     env: &GoTypeEnv,
+    code: &str,
 ) -> Go1Result<()> {
+    if target.is_poisoned() {
+        return Ok(());
+    }
+    let (constraint_id, explain_id) = match code {
+        "E-TYPE-ARGUMENT" => ("type.argument.exact", "type.argument.exact"),
+        "E-TYPE-RETURN" => ("type.return.exact", "type.return.exact"),
+        "E-TYPE-CONVERSION" => ("type.conversion.go_explicit", "type.conversion.go_explicit"),
+        _ => ("type.assign.exact", "type.assign.exact"),
+    };
     let under = env.underlying(target);
     match under {
         GoType::Bool => match val {
@@ -6787,12 +9064,12 @@ fn validate_const_representable(
             _ => Err(type_mismatch(
                 file,
                 span.clone(),
-                "E-TYPE-ASSIGN",
+                code,
                 target,
                 &val.default_go_type(),
                 env,
-                "go1/0.2.assign.exact-type",
-                "type.assign.exact",
+                constraint_id,
+                explain_id,
             )),
         },
         t if t.is_integer() => {
@@ -6800,12 +9077,12 @@ fn validate_const_representable(
                 return Err(type_mismatch(
                     file,
                     span.clone(),
-                    "E-TYPE-ASSIGN",
+                    code,
                     target,
                     &GoType::Bool,
                     env,
-                    "go1/0.2.assign.exact-type",
-                    "type.assign.exact",
+                    constraint_id,
+                    explain_id,
                 ));
             }
             let (width, signed) = t.int_info().unwrap();
@@ -6822,12 +9099,12 @@ fn validate_const_representable(
                 return Err(type_mismatch(
                     file,
                     span.clone(),
-                    "E-TYPE-ASSIGN",
+                    code,
                     target,
                     &GoType::Bool,
                     env,
-                    "go1/0.2.assign.exact-type",
-                    "type.assign.exact",
+                    constraint_id,
+                    explain_id,
                 ));
             }
             let Some(f) = val.as_exact_float() else {
@@ -6842,12 +9119,12 @@ fn validate_const_representable(
                 return Err(type_mismatch(
                     file,
                     span.clone(),
-                    "E-TYPE-ASSIGN",
+                    code,
                     target,
                     &GoType::Bool,
                     env,
-                    "go1/0.2.assign.exact-type",
-                    "type.assign.exact",
+                    constraint_id,
+                    explain_id,
                 ));
             }
             let Some(f) = val.as_exact_float() else {
@@ -6862,12 +9139,12 @@ fn validate_const_representable(
                 return Err(type_mismatch(
                     file,
                     span.clone(),
-                    "E-TYPE-ASSIGN",
+                    code,
                     target,
                     &val.default_go_type(),
                     env,
-                    "go1/0.2.assign.exact-type",
-                    "type.assign.exact",
+                    constraint_id,
+                    explain_id,
                 ));
             };
             re.to_f32_bits()
@@ -6880,12 +9157,12 @@ fn validate_const_representable(
                 return Err(type_mismatch(
                     file,
                     span.clone(),
-                    "E-TYPE-ASSIGN",
+                    code,
                     target,
                     &val.default_go_type(),
                     env,
-                    "go1/0.2.assign.exact-type",
-                    "type.assign.exact",
+                    constraint_id,
+                    explain_id,
                 ));
             };
             re.to_f64_bits()
@@ -6898,12 +9175,12 @@ fn validate_const_representable(
             _ => Err(type_mismatch(
                 file,
                 span.clone(),
-                "E-TYPE-ASSIGN",
+                code,
                 target,
                 &val.default_go_type(),
                 env,
-                "go1/0.2.assign.exact-type",
-                "type.assign.exact",
+                constraint_id,
+                explain_id,
             )),
         },
         GoType::Pointer(_)
@@ -6916,23 +9193,23 @@ fn validate_const_representable(
             _ => Err(type_mismatch(
                 file,
                 span.clone(),
-                "E-TYPE-ASSIGN",
+                code,
                 target,
                 &val.default_go_type(),
                 env,
-                "go1/0.2.assign.exact-type",
-                "type.assign.exact",
+                constraint_id,
+                explain_id,
             )),
         },
         _ => Err(type_mismatch(
             file,
             span.clone(),
-            "E-TYPE-ASSIGN",
+            code,
             target,
             &val.default_go_type(),
             env,
-            "go1/0.2.assign.exact-type",
-            "type.assign.exact",
+            constraint_id,
+            explain_id,
         )),
     }
 }
@@ -7035,7 +9312,7 @@ fn fold_binary(
             go1_error(
                 file,
                 span.clone(),
-                "E-TYPE-CONST-OVERFLOW",
+                "E-CHECK-CONST-OVERFLOW",
                 "type_check",
                 "invalid constant shift count",
             )
@@ -7044,7 +9321,7 @@ fn fold_binary(
             return Err(go1_error(
                 file,
                 span.clone(),
-                "E-TYPE-CONST-OVERFLOW",
+                "E-CHECK-CONST-OVERFLOW",
                 "type_check",
                 "constant shift count exceeds 4096",
             ));
@@ -7104,7 +9381,7 @@ fn fold_binary(
                         go1_error(
                             file,
                             span.clone(),
-                            "E-GO1-DIV-ZERO",
+                            "E-CHECK-DIV-ZERO",
                             "type_check",
                             "division by constant zero",
                         )
@@ -7116,7 +9393,7 @@ fn fold_binary(
                         go1_error(
                             file,
                             span.clone(),
-                            "E-GO1-DIV-ZERO",
+                            "E-CHECK-DIV-ZERO",
                             "type_check",
                             "remainder by constant zero",
                         )
@@ -7149,7 +9426,7 @@ fn fold_binary(
                     go1_error(
                         file,
                         span.clone(),
-                        "E-GO1-DIV-ZERO",
+                        "E-CHECK-DIV-ZERO",
                         "type_check",
                         "division by constant zero",
                     )
@@ -7186,7 +9463,7 @@ fn fold_binary(
                         go1_error(
                             file,
                             span.clone(),
-                            "E-GO1-DIV-ZERO",
+                            "E-CHECK-DIV-ZERO",
                             "type_check",
                             "division by constant zero",
                         )
@@ -7195,7 +9472,7 @@ fn fold_binary(
                         go1_error(
                             file,
                             span.clone(),
-                            "E-GO1-DIV-ZERO",
+                            "E-CHECK-DIV-ZERO",
                             "type_check",
                             "division by constant zero",
                         )
@@ -7413,6 +9690,30 @@ fn unify_type_pattern(
         if let GoType::Chan(inner, _) = actual {
             unify_type_pattern(&pat[1..], inner, tp_names, out);
         }
+        return;
+    }
+    if pat.len() >= 4 && pat[0].text == "map" && pat[1].text == "[" {
+        if let GoType::Map(key_ty, val_ty) = actual {
+            let mut depth = 0usize;
+            let mut close_idx = None;
+            for (idx, t) in pat.iter().enumerate().skip(1) {
+                if t.text == "[" {
+                    depth += 1;
+                } else if t.text == "]" {
+                    depth -= 1;
+                    if depth == 0 {
+                        close_idx = Some(idx);
+                        break;
+                    }
+                }
+            }
+            if let Some(cidx) = close_idx {
+                unify_type_pattern(&pat[2..cidx], key_ty, tp_names, out);
+                if cidx + 1 < pat.len() {
+                    unify_type_pattern(&pat[cidx + 1..], val_ty, tp_names, out);
+                }
+            }
+        }
     }
 }
 
@@ -7482,7 +9783,7 @@ fn const_overflow(
     let mut diag = go1_error(
         file,
         span,
-        "E-TYPE-CONST-OVERFLOW",
+        "E-CHECK-CONST-OVERFLOW",
         "type_check",
         format!("constant cannot be represented as {name}"),
     );

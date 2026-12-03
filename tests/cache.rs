@@ -5,8 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
 use serde_json::Value;
-use utiny_compiler::driver::CacheMode;
-use utiny_compiler::{Manifest, ProjectInput, Request, Response, Session, Status};
+use utiny_compiler::{CacheMode, CheckOutcome, Manifest, ProjectInput, Session};
 
 const SOURCE: &str = "int main(void) { return 7; }";
 
@@ -31,13 +30,10 @@ fn test_inc_04_concurrent_cold_sessions_publish_one_complete_entry() {
             .collect();
         let mut cold_misses = 0;
         for worker in workers {
-            let response = worker.join().unwrap();
-            assert_check_matches_full(&response, &full);
-            let reuse = &response.result["reuse"];
-            let hits = reuse["hits"].as_u64().unwrap();
-            let misses = reuse["misses"].as_u64().unwrap();
-            assert_eq!(hits + misses, 1);
-            cold_misses += misses;
+            let outcome = worker.join().unwrap();
+            assert_check_matches_full(&outcome, &full);
+            assert_eq!(outcome.reuse.hits + outcome.reuse.misses, 1);
+            cold_misses += outcome.reuse.misses;
         }
         assert!(cold_misses > 0);
     });
@@ -70,10 +66,7 @@ fn test_inc_04_ignores_staged_cache_and_replaces_mismatched_entry() {
 
     let other = Fixture::new("int main(void) { return 42; }");
     let other_cache = other.cache();
-    assert_eq!(
-        cached_check(&other.input(), &other_cache).status,
-        Status::Ok
-    );
+    assert!(cached_check(&other.input(), &other_cache).ok);
     fs::copy(sole_cache_entry(&other_cache), &correct_entry).unwrap();
     let recovered = cached_check(&input, &cache);
     assert_check_matches_full(&recovered, &full);
@@ -95,45 +88,37 @@ fn test_inc_04_blocked_cache_path_falls_back_without_changing_results() {
     fs::write(&cache, blocker).unwrap();
 
     let session = Session::with_cache_dir(cache.clone());
-    let fallback = session.execute(Request::Check(input.clone()));
+    let fallback = session.check(&input);
     assert_check_matches_full(&fallback, &full);
     assert_reuse(&fallback, 0, 1, "unreadable_entry");
     assert_eq!(fs::read(&cache).unwrap(), blocker);
 
-    let warm = session.execute(Request::Check(input));
+    let warm = session.check(&input);
     assert_check_matches_full(&warm, &full);
     assert_reuse(&warm, 1, 0, "session_hit");
 }
 
-fn cached_check(input: &ProjectInput, cache: &Path) -> Response {
-    Session::with_cache_dir(cache.to_path_buf()).execute(Request::Check(input.clone()))
+fn cached_check(input: &ProjectInput, cache: &Path) -> CheckOutcome {
+    Session::with_cache_dir(cache.to_path_buf()).check(input)
 }
 
-fn full_check(input: &ProjectInput) -> Response {
-    Session::new().execute(Request::CheckWithMode(input.clone(), CacheMode::Full))
+fn full_check(input: &ProjectInput) -> CheckOutcome {
+    Session::new().check_with_mode(input, CacheMode::Full)
 }
 
-fn assert_check_matches_full(actual: &Response, full: &Response) {
-    assert_eq!(full.status, Status::Ok, "{:?}", full.diagnostics);
-    assert_eq!(actual.status, full.status, "{:?}", actual.diagnostics);
+fn assert_check_matches_full(actual: &CheckOutcome, full: &CheckOutcome) {
+    assert!(full.ok, "{:?}", full.diagnostics);
+    assert_eq!(actual.ok, full.ok, "{:?}", actual.diagnostics);
     assert_eq!(actual.snapshot_id, full.snapshot_id);
-    assert_eq!(actual.coverage, full.coverage);
     assert!(actual.diagnostics.is_empty());
-    let without_reuse = |response: &Response| {
-        let mut result = response.result.as_object().unwrap().clone();
-        result.remove("reuse");
-        result
-    };
-    assert_eq!(without_reuse(actual), without_reuse(full));
 }
 
-fn assert_reuse(response: &Response, hits: usize, misses: usize, reason: &str) {
-    let reuse = &response.result["reuse"];
-    assert_eq!(reuse["hits"], hits);
-    assert_eq!(reuse["misses"], misses);
-    assert_eq!(reuse["files"][0]["file"], "main.c0");
-    assert_eq!(reuse["files"][0]["stage"], "lex");
-    assert_eq!(reuse["files"][0]["reason"], reason);
+fn assert_reuse(outcome: &CheckOutcome, hits: usize, misses: usize, reason: &str) {
+    assert_eq!(outcome.reuse.hits, hits);
+    assert_eq!(outcome.reuse.misses, misses);
+    assert_eq!(outcome.reuse.files[0].file, "main.c0");
+    assert_eq!(outcome.reuse.files[0].stage, "lex");
+    assert_eq!(outcome.reuse.files[0].reason, reason);
 }
 
 fn sole_cache_entry(cache: &Path) -> PathBuf {
@@ -153,16 +138,15 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new(source: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         let root = std::env::temp_dir().join(format!(
-            "utiny-cache-{}-{}",
+            "utiny-cache-test-{}-{}",
             std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&root).unwrap();
-        let fixture = Self(root);
-        fs::write(fixture.0.join("main.c0"), source).unwrap();
-        fixture
+        fs::write(root.join("main.c0"), source).unwrap();
+        Self(root)
     }
 
     fn input(&self) -> ProjectInput {

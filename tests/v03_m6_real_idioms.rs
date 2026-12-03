@@ -1,0 +1,369 @@
+mod common;
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use common::{Status, build_resp};
+use utiny_compiler::{ProjectInput, Session};
+
+struct TempProject(PathBuf);
+
+impl TempProject {
+    fn new(tag: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let path = std::env::temp_dir().join(format!(
+            "utiny-v03-m6-idioms-{tag}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self(path)
+    }
+
+    fn write(&self, rel: &str, contents: &str) {
+        let full = self.0.join(rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).expect("create parent");
+        }
+        fs::write(full, contents).expect("write");
+    }
+}
+
+impl Drop for TempProject {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Regression test covering every real-world C11 idiom exercised across
+/// jibsen/tinf, kokke/tiny-AES-c, and DaveGamble/cJSON (globals, self-referential
+/// structs, struct function-pointer hooks, external fn-ptr thunks, switch/do-while/goto,
+/// comma/inc/dec, sizeof(expr), array-to-ptr decay/casts, static locals, strtod/sprintf/sscanf).
+#[test]
+fn test_v03_m6_c11_real_world_idioms_comprehensive() {
+    let p = TempProject::new("c11-idioms");
+    p.write(
+        "node.h",
+        r#"#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct Node {
+    struct Node *next;
+    int val;
+    unsigned char tag[4];
+} Node;
+
+typedef struct Hooks {
+    void *(*alloc_fn)(size_t sz);
+    void (*free_fn)(void *ptr);
+} Hooks;
+
+typedef uint8_t grid_t[2][2];
+
+const char *lib_version(void);
+int run_lib_checks(int x);
+"#,
+    );
+    p.write(
+        "lib.c",
+        r#"#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "node.h"
+
+static const unsigned int lut[] = { 10, 20, 30, 40 };
+static const int g_a = 3, g_b = 4;
+static Hooks g_hooks = { malloc, free };
+
+const char *lib_version(void) {
+    static char ver[16];
+    sprintf(ver, "%i.%i.%i", 1, 7, 19);
+    return ver;
+}
+
+static int classify_switch(int k) {
+    switch (k) {
+        case 0:
+        case 1:
+            return 100;
+        case 2:
+            return 200;
+        default:
+            return 300;
+    }
+}
+
+static int bump_param(int p) {
+    int *pp = &p;
+    (*pp) += 5;
+    return p;
+}
+
+int run_lib_checks(int x) {
+    assert(x >= 0);
+
+    // Self-referential struct + external function pointer hooks + FuncPtr comparisons
+    Hooks h = g_hooks;
+    int hook_eq = (h.alloc_fn == malloc) && (h.alloc_fn != NULL) && (NULL != h.free_fn);
+    Node *n1 = (Node *)h.alloc_fn(sizeof(Node));
+    Node *n2 = (Node *)h.alloc_fn(sizeof(*n1));
+    n1->val = 10;
+    n1->next = n2;
+    n1->tag[0] = 7;
+    n2->val = 25;
+    n2->next = NULL;
+
+    // Ternary with NULL / pointer compatibility
+    Node *picked = (x > 0) ? n1 : NULL;
+    Node *picked2 = (x < 0) ? NULL : n2;
+    const Node *picked3 = (x > 0) ? (const Node *)n1 : n2;
+
+    // Array[1]->field decay + multi-dim array cast + sizeof(expr)
+    Node single[1];
+    single->val = (int)sizeof("abc") + (int)sizeof(x) + (int)sizeof(lut);
+    uint8_t raw[4] = { 1, 2, 3, 4 };
+    grid_t *gp = (grid_t *)raw;
+    int gsum = (*gp)[0][0] + (*gp)[1][1];
+
+    // Comma operator, prefix/postfix ++/--, do-while, non-terminating switch, goto/label
+    int acc = 0, i = 0;
+    for (i = 0, acc = 0; i < 4; ++i, acc += (int)lut[i - 1]) {
+        if (i == 2) {
+            continue;
+        }
+    }
+    const unsigned char *p_ptr = raw;
+    int deref_sum = *p_ptr++ + *p_ptr++;
+    int cnt = 3;
+    do {
+        --cnt;
+        acc++;
+    } while (cnt > 0);
+
+    int sw_val = classify_switch(1) + classify_switch(2) + classify_switch(9);
+    int sw2 = 0;
+    switch (x) {
+        case 1:
+            sw2 = 11;
+            break;
+        default:
+            sw2 = 22;
+            break;
+    }
+
+    int jumped = 0;
+    if (x == 1) {
+        goto done;
+    }
+    jumped = 999;
+done:
+    jumped += 1;
+
+    // Char escapes + strtod + sprintf (0, %d, %04x, %g) + sscanf
+    int esc = '\a' + '\b' + '\f' + '\v' + '\0' + '\x01' + '\010';
+    char *endp = NULL;
+    double d1 = strtod("  -12.5e1", &endp);
+    double d2 = strtod("3.25", NULL);
+    double d_bad = strtod("nope", &endp);
+    char sbuf[64];
+    int l0 = sprintf(sbuf, "null");
+    int li = sprintf(sbuf, "%d", -42);
+    int lx = sprintf(sbuf, "u%04x", 0x1a);
+    int ld = sprintf(sbuf, "%1.15g", 3.25);
+    double parsed = 0.0;
+    int sc_ok = sscanf("4.5", "%lg", &parsed);
+
+    int total = hook_eq + picked->val + picked2->val + picked3->val + n1->tag[0]
+        + single->val + gsum + deref_sum + sw_val + sw2 + jumped + bump_param(g_a + g_b)
+        + (esc > 0 ? 1 : 0) + (int)(-d1) + (int)(d2 * 4.0) + (int)d_bad
+        + l0 + li + lx + ld + sc_ok + (int)(parsed * 2.0);
+    h.free_fn(n2);
+    h.free_fn(n1);
+    return total;
+}
+"#,
+    );
+    p.write(
+        "main.c",
+        r#"#include <stdio.h>
+#include "node.h"
+
+int main(void) {
+    puts(lib_version());
+    return run_lib_checks(1);
+}
+"#,
+    );
+    p.write(
+        "project.json",
+        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["lib.c","main.c"],"stdlib":true}"#,
+    );
+    let inp = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load");
+    let resp = build_resp(&Session::new().with_jobs(2), &inp);
+    assert_eq!(resp.status, Status::Ok, "{:#?}", resp);
+    assert_eq!(resp.result["stdout"], "1.7.19\n");
+    assert!(resp.result["language_result"]["value"].as_i64().unwrap() > 800);
+}
+
+/// Regression test covering every real-world Go1 idiom exercised across
+/// TheAlgorithms/Go, tidwall/match, and emirpasic/gods (package-level var, blank var _,
+/// named returns + bare return, value/tagless switch, multi-assign & lvalue swaps,
+/// array slicing, append spread ..., *ptr++, clear(map/slice), panic trap,
+/// recursive type-set constraints, generic *Box[T] & cmp/slices.Sort/SortFunc/fmt.Sprintf).
+#[test]
+fn test_v03_m6_go1_real_world_idioms_comprehensive() {
+    let p = TempProject::new("go1-idioms");
+    p.write("go.mod", "module example.com/idioms\ngo 1.22\n");
+    p.write(
+        "box/box.go",
+        r#"package box
+
+import (
+    "cmp"
+    "errors"
+    "fmt"
+    "slices"
+)
+
+type Signed interface {
+    ~int | ~int64
+}
+type Ordered interface {
+    Signed | ~string
+}
+
+type Holder[T comparable] struct {
+    items []T
+    meta  map[string]T
+}
+
+var (
+    ErrEmpty = errors.New("empty")
+    seedArr  = [...]byte{1, 2, 3, 4}
+    _        = 0
+)
+
+func New[T comparable](capHint int) *Holder[T] {
+    if capHint < 0 {
+        panic("negative cap")
+    }
+    return &Holder[T]{
+        items: make([]T, 0, capHint),
+        meta:  make(map[string]T),
+    }
+}
+
+func (h *Holder[T]) Push(v T) {
+    h.items = append(h.items, v)
+}
+
+func (h *Holder[T]) First() (val T, ok bool) {
+    if len(h.items) == 0 {
+        return
+    }
+    val, ok = h.items[0], true
+    return
+}
+
+func (h *Holder[T]) ClearAll() {
+    clear(h.meta)
+    clear(h.items)
+}
+
+func SortOrdered[T Ordered](xs []T) []T {
+    slices.Sort(xs)
+    return xs
+}
+
+func DescSort(xs []int) []int {
+    slices.SortFunc(xs, func(a, b int) int { return cmp.Compare(b, a) })
+    return xs
+}
+
+func Classify(n int) string {
+    switch n {
+    case 0, 1:
+        return "low"
+    case 2:
+        return "mid"
+    default:
+        return "high"
+    }
+}
+
+func Tagless(n int) int {
+    switch {
+    case n < 0:
+        return -1
+    case n == 0:
+        return 0
+    default:
+        return 1
+    }
+}
+
+func Demo(x, y int,
+) (sum, diff int) {
+    a, b := x, y
+    a, b = b, a
+    arr := []int{9, 3, 7}
+    arr[0], arr[2] = arr[2], arr[0]
+    cnt := 0
+    ptr := &cnt
+    *ptr++
+    *ptr++
+    *ptr--
+    bs := []byte{0}
+    bs = append(bs, seedArr[:]...)
+    bs = append(bs, "ok"...)
+    s := fmt.Sprintf("%v", cmp.Less(1, 2))
+    _ = s
+    _ = ErrEmpty.Error()
+    return a + b + arr[0] + cnt + len(bs), a - b
+}
+"#,
+    );
+    p.write(
+        "main.go",
+        r#"package main
+
+import (
+    "fmt"
+    "example.com/idioms/box"
+)
+
+func main() {
+    h := box.New[int](4)
+    _, ok0 := h.First()
+    h.Push(10)
+    h.Push(20)
+    v1, ok1 := h.First()
+    h.ClearAll()
+
+    sorted := box.SortOrdered([]int{5, 1, 4, 2})
+    desc := box.DescSort([]int{5, 1, 4, 2})
+    s, d := box.Demo(3, 8)
+    if !ok0 && ok1 && sorted[0] == 1 && desc[0] == 5 && box.Classify(1) == "low" && box.Tagless(5) == 1 {
+        fmt.Println(v1 + s + d)
+    }
+}
+"#,
+    );
+    let inp = ProjectInput::from_go_mod_root(p.0.clone()).expect("discover");
+    let resp = build_resp(&Session::new().with_jobs(2), &inp);
+    assert_eq!(resp.status, Status::Ok, "{:#?}", resp);
+    // v1=10; Demo(3,8): a=8, b=3, arr[0]=7, cnt=1, len(bs)=1+4+2=7 => s=26, d=5 => 10+26+5=41
+    assert_eq!(resp.result["stdout"], "41\n");
+
+    // Verify panic() triggers a deterministic runtime trap
+    let p_panic = TempProject::new("go1-panic");
+    p_panic.write("go.mod", "module example.com/p\ngo 1.22\n");
+    p_panic.write("main.go", "package main\nfunc main() { panic(\"boom\") }\n");
+    let pinp = ProjectInput::from_go_mod_root(p_panic.0.clone()).expect("discover");
+    let pres = build_resp(&Session::new(), &pinp);
+    assert_eq!(pres.status, Status::Failed);
+    assert_eq!(pres.diagnostics[0].category, "runtime_fault");
+}

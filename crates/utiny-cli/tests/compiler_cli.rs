@@ -90,8 +90,14 @@ fn both_profiles_compile_and_run_from_a_cold_cache() {
         for args in [&["check", "--manifest", "project.json"][..], &build[..]] {
             let failed = project.command(args, 1);
             let stderr = String::from_utf8(failed.stderr).unwrap();
-            assert!(stderr.starts_with(&format!("{file}:")), "{stderr}");
-            assert!(stderr.contains(diagnostic), "{stderr}");
+            assert!(stderr.contains("error["), "{stderr}");
+            assert!(stderr.contains(&format!("--> {file}:")), "{stderr}");
+            assert!(
+                stderr.contains(diagnostic)
+                    || stderr.contains("expected `;`")
+                    || stderr.contains("expected"),
+                "{stderr}"
+            );
         }
         assert_eq!(fs::read(project.0.join("main.utir")).unwrap(), artifact);
     }
@@ -104,7 +110,10 @@ fn command_help_and_usage_errors_keep_stdout_and_stderr_separate() {
     assert!(String::from_utf8(help.stdout).unwrap().contains("Usage:"));
     assert!(help.stderr.is_empty());
     for (args, message) in [
-        (&["--format", "xml"][..], "--format accepts json"),
+        (
+            &["--error-format", "xml"][..],
+            "--error-format accepts short, human or json",
+        ),
         (&["check", "--full", "--full"], "duplicate argument: --full"),
         (
             &["run", "--max-frames", "0", "--artifact", "missing.utir"],

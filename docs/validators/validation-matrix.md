@@ -44,7 +44,7 @@ G4 只登记 AGENTS.md、工具映射、技能范围和当前文档事实。work
 | L-E | L 组·治理 | 生产级门禁、风险和架构债有记录 | 实例、风险和任务核对 | G5/G5.5 补运行时治理证据 | `rg -n 'production|质量门禁|风险|架构债|待后续' ../INSTANCE.md ../analyze.md ../design/09-risks-and-open-decisions.md` | `../analyze.md` |
 | L-F | L 组·中文实战 | 未确认国内团队或企业场景，保持 UNKNOWN | 轮 4 裁剪记录 | 不扩展场景 | `grep -q 'L-F 中文实战.*关闭' ../INSTANCE.md` | `../INSTANCE.md` |
 | D-A | D 组·责任设计 | 模块 CRC 卡有职责、协作者和测试 ID | 模块设计检索 | 补缺失字段 | `rg -n '模块 MC-|职责|协作者|对应测试 ID' ../detailed-design/module-design.md` | `../detailed-design/module-design.md` |
-| D-B | D 组·接口契约 | CLI、Rust 库和 JSON v1 有机器可读 schema | schema 与接口核对 | 先修 canonical schema | `test -s ../detailed-design/api-contracts/response-v1.schema.json && grep -q 'result' ../detailed-design/api-contracts/response-v1.schema.json` | `../detailed-design/api-contracts/response-v1.schema.json` |
+| D-B | D 组·接口契约 | CLI、Rust 库和纯诊断 NDJSON 有机器可读 schema | schema 与接口核对 | 先修 canonical schema | `test -s ../detailed-design/api-contracts/diagnostic-json.schema.json && grep -q 'rendered' ../detailed-design/api-contracts/diagnostic-json.schema.json` | `../detailed-design/api-contracts/diagnostic-json.schema.json` |
 | D-C | D 组·数据模型 | 无业务持久化和迁移脚本，保持关闭 | 轮 4 裁剪记录 | 不渲染迁移规则 | `grep -q 'D-C 数据模型.*关闭' ../INSTANCE.md` | `../INSTANCE.md` |
 | D-D | D 组·测试设计 | 每条 AC 有唯一测试 ID并先红后绿 | 测试设计和追溯核对 | 补孤儿映射 | `rg -n '验收标准到测试 ID|TEST-|先写失败测试|先测后码' ../detailed-design/test-design.md ../detailed-design/traceability.md` | `../detailed-design/test-design.md` |
 | D-E | D 组·状态并发 | Session、缓存和 VM 有状态、并发和回退边界 | 状态设计检索 | 补迁移或回退路径 | `rg -n '状态|并发|回退|Session|缓存|原子' ../detailed-design/state-and-concurrency.md` | `../detailed-design/state-and-concurrency.md` |

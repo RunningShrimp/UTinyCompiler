@@ -1,20 +1,21 @@
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use common::{Status, TestResp, build_resp, check_resp, run_v2_test_plan};
 use serde_json::{Value, json};
 use utiny_compiler::diagnostic::SourceSpan;
 use utiny_compiler::driver::CacheMode;
-use utiny_compiler::driver::evidence::VerificationPlan;
 use utiny_compiler::ir::v2::inst::{
     BlockIrV2, FunctionIrV2, ITableDef, InstructionV2, ProgramIrV2, TerminatorV2,
 };
 use utiny_compiler::ir::v2::types::{InterfaceMethodSig, TypeKind, TypeTable};
 use utiny_compiler::ir::v2::verify::verify_ir_v2;
 use utiny_compiler::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-use utiny_compiler::{
-    CapabilitiesQuery, Manifest, ProjectInput, Request, Response, Session, Status,
-};
+use utiny_compiler::utiny_frontends::registry::FrontendRegistry;
+use utiny_compiler::{Manifest, ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -56,32 +57,15 @@ impl Drop for TempProject {
     }
 }
 
-fn verify_run(input: &ProjectInput, plan: Value) -> Response {
-    let plan: VerificationPlan = serde_json::from_value(plan).expect("valid plan");
-    Session::new().execute(Request::Verify(input.clone(), plan))
+fn verify_run(input: &ProjectInput, plan: Value) -> TestResp {
+    run_v2_test_plan(input, plan)
 }
 
-// TEST-M4-CAP: M4 capabilities flip to supported for go1/0.2 while M5 stays pending
 #[test]
 fn test_m4_cap_reports_m4_supported_and_m5_pending() {
-    let resp = Session::new().execute(Request::Capabilities(CapabilitiesQuery {
-        operation: None,
-        language_profile: Some("go1/0.2".to_owned()),
-        target: Some("utiny-vm64-v2".to_owned()),
-    }));
-    assert_eq!(resp.status, Status::Ok);
-    let caps = resp.result["type_capabilities"].as_array().unwrap();
-    let status = |id: &str| {
-        caps.iter()
-            .find(|c| c["id"] == id)
-            .unwrap_or_else(|| panic!("missing {id}"))["status"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    for id in ["type.map.go", "type.closure.go", "type.interface.go"] {
-        assert_eq!(status(id), "supported", "go1/0.2 {id}");
-    }
+    let registry = FrontendRegistry::builtin();
+    let frontend = registry.get("go1/0.2").expect("go1/0.2 registered");
+    assert_eq!(frontend.descriptor().target, "utiny-vm64-v2");
 }
 
 // TEST-M4-MAP: Go map[K]V deterministic BTreeMap, NaN keys, nil map semantics & E-TYPE-MAP-KEY
@@ -191,7 +175,7 @@ func main() {}
     ] {
         let p = TempProject::new();
         p.write("main.go", src);
-        let r = Session::new().execute(Request::Check(p.project("go1/0.2", &["main.go"])));
+        let r = check_resp(&Session::new(), &p.project("go1/0.2", &["main.go"]));
         assert_eq!(r.status, Status::Failed, "expected error for {src}");
         assert!(
             r.diagnostics.iter().any(|d| d.code == code),
@@ -395,14 +379,14 @@ func main() {
 }
 "#,
     );
-    let r_bad = Session::new().execute(Request::Check(p_bad.project("go1/0.2", &["main.go"])));
+    let r_bad = check_resp(&Session::new(), &p_bad.project("go1/0.2", &["main.go"]));
     assert_eq!(r_bad.status, Status::Failed);
     assert!(
         r_bad
             .diagnostics
             .iter()
-            .any(|d| d.code == "E-TYPE-INTERFACE-MISSING-METHOD"),
-        "expected E-TYPE-INTERFACE-MISSING-METHOD, got {:#?}",
+            .any(|d| d.code == "E-TYPE-INTERFACE-IMPL"),
+        "expected E-TYPE-INTERFACE-IMPL, got {:#?}",
         r_bad.diagnostics
     );
 }
@@ -438,8 +422,8 @@ func main() {}
     for src in [v1, v2, v1] {
         project.write("main.go", src);
         let inp = project.project("go1/0.2", &["main.go"]);
-        let r_inc = inc.execute(Request::Build(inp.clone()));
-        let r_full = full.execute(Request::Build(inp));
+        let r_inc = build_resp(&inc, &inp);
+        let r_full = build_resp(&full, &inp);
         assert_eq!(r_inc.status, Status::Ok);
         assert_eq!(r_full.status, Status::Ok);
         assert_eq!(

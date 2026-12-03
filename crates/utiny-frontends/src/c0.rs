@@ -77,12 +77,12 @@ pub fn compile_with_cache(
                     );
                     if let Some(previous_span) = declaration_spans.get(&declaration.signature.name)
                     {
-                        diagnostic.related.push(RelatedSpan {
-                            file: previous_span.file.clone(),
-                            start: previous_span.start,
-                            end: previous_span.end,
-                            label: "previous declaration".to_owned(),
-                        });
+                        diagnostic.related.push(RelatedSpan::new(
+                            previous_span.file.clone(),
+                            previous_span.start,
+                            previous_span.end,
+                            "previous declaration",
+                        ));
                     }
                     return Err(diagnostic);
                 }
@@ -491,12 +491,12 @@ impl ProjectParser {
                         "type_check",
                     );
                     if let Some(previous) = params.iter().find(|item| item.name == parameter) {
-                        error.related.push(RelatedSpan {
-                            file: self.file.clone(),
-                            start: previous.span.start,
-                            end: previous.span.end,
-                            label: "previous parameter".to_owned(),
-                        });
+                        error.related.push(RelatedSpan::new(
+                            self.file.clone(),
+                            previous.span.start,
+                            previous.span.end,
+                            "previous parameter",
+                        ));
                     }
                     return Err(error);
                 }

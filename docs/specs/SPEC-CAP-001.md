@@ -1,5 +1,5 @@
 <!-- SuperProject template v0.1.0 -->
-# SPEC-CAP-001：能力发现与项目检查
+# [DEPRECATED 2026-12-03] SPEC-CAP-001：能力发现与项目检查
 
 | 字段 | 值 |
 |---|---|
@@ -43,3 +43,7 @@
 ## 验收与追溯
 
 验证命令：cargo test --locked --workspace --all-targets。证据绑定输入快照。未知用户行为证据见 ../research/unknowns.md。
+
+## 0.3 修订草案（待人工批准，2026-12-03）
+
+- **AC-CAP-04 兼容扩展**：`0.1`（`c0-safe/0.1`、`go0/0.1`）与 `0.2`（`c11/0.2`、`go1/0.2`）继续严格遵守原 `AC-CAP-04`（仅接受显式 `files` 清单，拒绝隐式目录扫描与环境覆盖）。在 `c11/0.3` / `go1/0.3`（见 `SPEC-MOD-001` 与 `ADR-009`）中，允许经由显式调用的生态配置适配器（`--root` 解析 `go.mod`、`--compile-commands` 解析 `compile_commands.json` 或扩展清单 `discovery` 字段）离线扫描项目根内源码与头文件并冻结为不可变 `SnapshotId`；仍严格禁止隐式环境变量覆盖、越出项目根的路径访问、符号链接逃逸与编译器本体联网。

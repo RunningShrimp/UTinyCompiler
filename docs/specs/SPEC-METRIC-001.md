@@ -1,5 +1,5 @@
 <!-- SuperProject template v0.1.0 -->
-# SPEC-METRIC-001：唯一 OMTM 与发布指标
+# [DEPRECATED 2026-12-03] SPEC-METRIC-001：唯一 OMTM 与发布指标
 
 | 字段 | 值 |
 |---|---|

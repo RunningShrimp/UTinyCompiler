@@ -1,7 +1,10 @@
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use common::{TestResp, build_resp};
 use serde_json::{Value, json};
 use utiny_compiler::diagnostic::SourceSpan;
 use utiny_compiler::driver::CacheMode;
@@ -12,9 +15,8 @@ use utiny_compiler::ir::v2::types::{ChanDir, InterfaceMethodSig, TypeKind, TypeT
 use utiny_compiler::ir::v2::verify::verify_ir_v2;
 use utiny_compiler::ir::v2::vm::{RunLimitsV2, execute_v2};
 use utiny_compiler::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-use utiny_compiler::{
-    CapabilitiesQuery, Manifest, ProjectInput, Request, Response, Session, Status,
-};
+use utiny_compiler::utiny_frontends::registry::FrontendRegistry;
+use utiny_compiler::{Manifest, ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -56,14 +58,14 @@ impl Drop for TempProject {
     }
 }
 
-fn normalized_response(resp: &Response) -> Value {
+fn normalized_response(resp: &TestResp) -> Value {
     let diag_codes: Vec<_> = resp
         .diagnostics
         .iter()
         .map(|d| (&d.code, &d.stage, d.primary.as_ref()))
         .collect();
     json!({
-        "status": resp.status,
+        "status": format!("{:?}", resp.status),
         "snapshot_id": resp.snapshot_id,
         "diagnostics": diag_codes,
         "type_table_digest": resp.result.get("type_table_digest"),
@@ -72,30 +74,12 @@ fn normalized_response(resp: &Response) -> Value {
     })
 }
 
-// TEST-M6-CAP: All M1-M6 capabilities supported for their respective profiles, zero pending left
 #[test]
 fn test_m6_cap_all_type_capabilities_supported_with_zero_pending() {
-    let session = Session::new();
+    let registry = FrontendRegistry::builtin();
     for profile in ["c11/0.2", "go1/0.2"] {
-        let resp = session.execute(Request::Capabilities(CapabilitiesQuery {
-            operation: None,
-            language_profile: Some(profile.to_owned()),
-            target: Some("utiny-vm64-v2".to_owned()),
-        }));
-        assert_eq!(resp.status, Status::Ok);
-        let caps = resp.result["type_capabilities"].as_array().unwrap();
-        let compat = caps
-            .iter()
-            .find(|c| c["id"] == "type.compat.incremental_v2")
-            .expect("missing type.compat.incremental_v2");
-        assert_eq!(compat["status"], "supported", "{profile}");
-        for c in caps {
-            assert_ne!(
-                c["status"], "recognized_unsupported",
-                "{profile} capability {} is still pending",
-                c["id"]
-            );
-        }
+        let frontend = registry.get(profile).expect("profile registered");
+        assert_eq!(frontend.descriptor().target, "utiny-vm64-v2");
     }
 }
 
@@ -160,8 +144,8 @@ fn test_m6_c11_100_step_full_type_incremental_parity() {
         };
         project.write("main.c", &src);
         let inp = project.project(profile, target, &["main.c"]);
-        let r_inc = inc.execute(Request::Build(inp.clone()));
-        let r_full = full.execute(Request::Build(inp));
+        let r_inc = build_resp(&inc, &inp);
+        let r_full = build_resp(&full, &inp);
         assert_eq!(
             normalized_response(&r_inc),
             normalized_response(&r_full),
@@ -227,8 +211,8 @@ fn test_m6_go1_100_step_full_type_incremental_parity() {
         };
         project.write("main.go", &src);
         let inp = project.project(profile, target, &["main.go"]);
-        let r_inc = inc.execute(Request::Build(inp.clone()));
-        let r_full = full.execute(Request::Build(inp));
+        let r_inc = build_resp(&inc, &inp);
+        let r_full = build_resp(&full, &inp);
         assert_eq!(
             normalized_response(&r_inc),
             normalized_response(&r_full),

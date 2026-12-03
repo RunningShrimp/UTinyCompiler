@@ -1,5 +1,5 @@
 <!-- SuperProject template v0.1.0 -->
-# SPEC-SEM-001：语义查询与直接影响
+# [DEPRECATED 2026-12-03] SPEC-SEM-001：语义查询与直接影响
 
 | 字段 | 值 |
 |---|---|
@@ -41,3 +41,7 @@
 ## 验收与追溯
 
 验证命令：cargo test --locked --workspace --all-targets。语义查询精确率与召回率按 M4 记录。
+
+## 0.3 修订草案（待人工批准，2026-12-03）
+
+- 在保留既有单包直接调用与直接影响行为不变的前提下，新增一等公民依赖分析图（`utiny graph` 与扩展 `query dependencies`，支持 JSON v1 与 DOT 导出、SCC 环检测与拓扑分层）以及传递影响闭包查询（`impact --transitive`，返回直接变化、直接依赖与传递受影响集合及最短路径证据），详见 `SPEC-GRAPH-001` 与 `ADR-011`。

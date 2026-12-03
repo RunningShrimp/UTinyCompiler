@@ -1,22 +1,23 @@
 use std::ops::Range;
 
+use serde::{Deserialize, Serialize};
 use utiny_core::diagnostic::SourceSpan;
 use utiny_ir::ValueType;
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct AnalysisFacts {
     pub entities: Vec<Entity>,
     pub references: Vec<Reference>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entity {
     pub name: String,
     pub source: SourceSpan,
     pub kind: EntityKind,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EntityKind {
     Function {
         params: Vec<ValueType>,
@@ -35,13 +36,13 @@ pub enum EntityKind {
     ConstantV2(String),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Reference {
     pub source: SourceSpan,
     pub target: ReferenceTarget,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ReferenceTarget {
     Call { caller: String, callee: String },
     Local(SourceSpan),

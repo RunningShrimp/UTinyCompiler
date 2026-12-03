@@ -156,3 +156,7 @@
   - `cargo test --locked --workspace --all-targets`
   - `cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80`
   - `bash scripts/self-check.sh`
+
+## 0.3 演进衔接（待人工批准，2026-12-03）
+
+- `c11/0.2` 与 `go1/0.2` 类型系统与 `utiny-vm64-v2` 核心已于 2026-12-02 验收固化。在此之上，`c11/0.3` 与 `go1/0.3` 扩展跨模块 `TypeTable` 归一化重映射、模块级全局/静态变量、C11 预处理器、Go 多包导入/包级 `var`/`init()` 与确定性虚拟标准库原语（含确定性 `stdout`/`stderr` 缓冲），具体规则见 `SPEC-MOD-001`、`SPEC-LINK-001` 与 `SPEC-GRAPH-001`。

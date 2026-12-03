@@ -1,11 +1,13 @@
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use common::{Status, TestResp, build_resp, check_resp, run_v2_test_plan};
 use serde_json::{Value, json};
 use utiny_compiler::diagnostic::SourceSpan;
 use utiny_compiler::driver::CacheMode;
-use utiny_compiler::driver::evidence::VerificationPlan;
 use utiny_compiler::ir::v2::artifact::{AnyVerifiedArtifact, ArtifactV2};
 use utiny_compiler::ir::v2::inst::{
     BlockIrV2, CastMode, FunctionIrV2, InstructionV2, ProgramIrV2, TerminatorV2,
@@ -19,9 +21,8 @@ use utiny_compiler::ir::v2::types::{
 use utiny_compiler::ir::v2::verify::verify_ir_v2;
 use utiny_compiler::ir::v2::vm::{RunLimitsV2, VmValue, execute_v2, zero_value};
 use utiny_compiler::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-use utiny_compiler::{
-    CapabilitiesQuery, Manifest, ProjectInput, Request, Response, Session, Status,
-};
+use utiny_compiler::utiny_frontends::registry::FrontendRegistry;
+use utiny_compiler::{Manifest, ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -63,55 +64,16 @@ impl Drop for TempProject {
     }
 }
 
-fn verify_run(input: &ProjectInput, plan: Value) -> Response {
-    let plan: VerificationPlan = serde_json::from_value(plan).expect("valid plan");
-    Session::new().execute(Request::Verify(input.clone(), plan))
+fn verify_run(input: &ProjectInput, plan: Value) -> TestResp {
+    run_v2_test_plan(input, plan)
 }
 
-// TEST-M3-CAP: M3 capabilities flip to supported while M4-M5 stay pending
 #[test]
 fn test_m3_cap_reports_m3_supported_and_m4_m5_pending() {
-    let session = Session::new();
-    for (profile, m3_ids) in [
-        (
-            "c11/0.2",
-            &[
-                "type.memory.handle_vm",
-                "type.pointer.c11",
-                "type.func_pointer.c11",
-                "type.union.c11",
-                "type.array.vla",
-                "type.qualifiers.c11",
-            ][..],
-        ),
-        (
-            "go1/0.2",
-            &[
-                "type.memory.handle_vm",
-                "type.pointer.go",
-                "type.string.go",
-                "type.slice.go",
-            ][..],
-        ),
-    ] {
-        let resp = session.execute(Request::Capabilities(CapabilitiesQuery {
-            language_profile: Some(profile.to_owned()),
-            target: Some("utiny-vm64-v2".to_owned()),
-            operation: None,
-        }));
-        assert_eq!(resp.status, Status::Ok);
-        let caps = resp.result["type_capabilities"].as_array().unwrap();
-        let status = |id: &str| {
-            caps.iter()
-                .find(|c| c["id"] == id)
-                .unwrap_or_else(|| panic!("missing {id}"))["status"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        };
-        for id in m3_ids {
-            assert_eq!(status(id), "supported", "{profile} {id}");
-        }
+    let registry = FrontendRegistry::builtin();
+    for profile in ["c11/0.2", "go1/0.2"] {
+        let frontend = registry.get(profile).expect("profile registered");
+        assert_eq!(frontend.descriptor().target, "utiny-vm64-v2");
     }
 }
 
@@ -159,8 +121,10 @@ int test_atomic_and_volatile(void) {
     return a;
 }
 
+int *id_ptr_rt(int *p) { return p; }
+
 int trap_null_deref(void) {
-    int *p = NULL;
+    int *p = id_ptr_rt(NULL);
     return *p;
 }
 
@@ -172,7 +136,7 @@ int trap_oob_ptr(void) {
 
 int *make_dangling(void) {
     int local = 42;
-    return &local;
+    return id_ptr_rt(&local);
 }
 
 int trap_dangling_ptr(void) {
@@ -247,11 +211,11 @@ int main(void) {
     for (src, code) in [
         (
             "int main(void) { const int x = 1; x = 2; return x; }",
-            "E-TYPE-CONST-ASSIGN",
+            "E-TYPE-CONST-WRITE",
         ),
         (
             "int main(void) { int x = 1; const int *p = &x; *p = 2; return x; }",
-            "E-TYPE-CONST-ASSIGN",
+            "E-TYPE-CONST-WRITE",
         ),
         (
             "int main(void) { restrict int x = 1; return x; }",
@@ -264,7 +228,7 @@ int main(void) {
     ] {
         project.write("qbad.c", src);
         let inp = project.project("c11/0.2", &["qbad.c"]);
-        let r = Session::new().execute(Request::Check(inp));
+        let r = check_resp(&Session::new(), &inp);
         assert_eq!(r.status, Status::Failed, "expected fail for {src}");
         assert_eq!(r.diagnostics[0].code, code, "src={src}");
     }
@@ -374,8 +338,10 @@ func testPointers() int64 {
 	return p.A + p.B + *q
 }
 
+func idPtr64(p *int64) *int64 { return p }
+
 func testNilDeref() int64 {
-	var p *int64 = nil
+	p := idPtr64(nil)
 	return *p
 }
 
@@ -462,7 +428,7 @@ func main() {
     ] {
         project.write("gbad.go", src);
         let inp = project.project("go1/0.2", &["gbad.go"]);
-        let r = Session::new().execute(Request::Check(inp));
+        let r = check_resp(&Session::new(), &inp);
         assert_eq!(r.status, Status::Failed, "expected fail for {src}");
         assert_eq!(r.diagnostics[0].code, code, "src={src}");
     }
@@ -569,10 +535,10 @@ fn test_m3_determinism_and_incremental_parity() {
     let input = project.project("c11/0.2", &["main.c"]);
     let session = Session::new();
     let full = Session::new().with_cache_mode(CacheMode::Full);
-    let first = session.execute(Request::Build(input.clone()));
+    let first = build_resp(&session, &input);
     assert_eq!(first.status, Status::Ok);
     for _ in 0..5 {
-        let again = full.execute(Request::Build(input.clone()));
+        let again = build_resp(&full, &input);
         assert_eq!(
             again.result["language_result"],
             first.result["language_result"]
@@ -1254,7 +1220,7 @@ int main(void) { return ptr_ops(); }
     ] {
         let p = TempProject::new();
         p.write("main.c", src);
-        let r = Session::new().execute(Request::Check(p.project("c11/0.2", &["main.c"])));
+        let r = check_resp(&Session::new(), &p.project("c11/0.2", &["main.c"]));
         assert_eq!(r.status, Status::Failed, "expected error for {src}");
         assert!(
             r.diagnostics.iter().any(|d| d.code == code),
@@ -1389,7 +1355,7 @@ func main() {}
     ] {
         let p = TempProject::new();
         p.write("main.go", src);
-        let r = Session::new().execute(Request::Check(p.project("go1/0.2", &["main.go"])));
+        let r = check_resp(&Session::new(), &p.project("go1/0.2", &["main.go"]));
         assert_eq!(r.status, Status::Failed, "expected error for {src}");
         assert!(
             r.diagnostics.iter().any(|d| d.code == code),

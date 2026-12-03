@@ -1,0 +1,944 @@
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use utiny_core::diagnostic::{Diagnostic, DiagnosticLimits, DiagnosticResult};
+use utiny_core::diagnostic_bag::DiagnosticBag;
+use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+
+use super::inst::{
+    BlockIrV2, FunctionIrV2, ITableDef, InstructionV2, ProgramIrV2, SelectCaseOp, VerifiedIrV2,
+};
+use super::module::{
+    ModuleIrV2, VerifiedLibraryArchive, VerifiedModuleIrV2, format_canonical_type,
+};
+use super::types::{
+    InterfaceMethodSig, StructFieldDef, TypeId, TypeKind, TypeTable, UnionFieldDef,
+};
+use super::verify::verify_ir_v2;
+
+/// Deterministically links verified `.utmod` modules and demand-pulled `.utlib` archive members
+/// into a single whole-program `VerifiedIrV2` (mandatorily verified by `verify_ir_v2`).
+pub fn link_modules_v2(
+    language_profile: &str,
+    target: &str,
+    snapshot_id: &str,
+    entry_symbol: &str,
+    modules: &[VerifiedModuleIrV2],
+    libraries: &[&VerifiedLibraryArchive],
+) -> DiagnosticResult<VerifiedIrV2> {
+    link_modules_v2_bag(
+        language_profile,
+        target,
+        snapshot_id,
+        entry_symbol,
+        modules,
+        libraries,
+        DiagnosticLimits::default(),
+    )
+    .map_err(|bag| {
+        let first = bag
+            .into_raw()
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| *Diagnostic::project_config("E-LINK-ENTRY", "link failed", ""));
+        Box::new(first)
+    })
+}
+
+/// Multi-error variant of `link_modules_v2` collecting all duplicate, unresolved,
+/// signature-mismatch, and missing-entry link diagnostics in a single deterministic pass.
+pub fn link_modules_v2_bag(
+    language_profile: &str,
+    target: &str,
+    snapshot_id: &str,
+    entry_symbol: &str,
+    modules: &[VerifiedModuleIrV2],
+    libraries: &[&VerifiedLibraryArchive],
+    limits: DiagnosticLimits,
+) -> Result<VerifiedIrV2, DiagnosticBag> {
+    let mut bag = DiagnosticBag::new(limits);
+
+    // 1. Index all library modules by exported symbol for deterministic demand-pull (DME)
+    let mut lib_mods: Vec<&ModuleIrV2> = Vec::new();
+    let mut lib_sym_to_idx: BTreeMap<String, usize> = BTreeMap::new();
+    for lib in libraries {
+        for vm in &lib.modules {
+            let m = vm.module();
+            let lidx = lib_mods.len();
+            lib_mods.push(m);
+            for exp in &m.exports {
+                if exp.is_public {
+                    lib_sym_to_idx.entry(exp.symbol.clone()).or_insert(lidx);
+                }
+            }
+        }
+    }
+
+    // Primary modules in deterministic sorted order by module_id
+    let mut active_mods: Vec<&ModuleIrV2> =
+        modules.iter().map(VerifiedModuleIrV2::module).collect();
+    active_mods.sort_by(|a, b| a.module_id.cmp(&b.module_id));
+
+    let mut active_exports: BTreeSet<String> = BTreeSet::new();
+    for m in &active_mods {
+        for exp in &m.exports {
+            if exp.is_public && !active_exports.insert(exp.symbol.clone()) {
+                let mut diag = Diagnostic::project_config(
+                    "E-LINK-DUPLICATE-SYMBOL",
+                    format!("duplicate exported symbol {:?}", exp.symbol),
+                    "ensure each exported symbol is defined in only one module",
+                );
+                diag.stage = "link".to_owned();
+                diag.anchor = Some(format!("link:dup:{}", exp.symbol));
+                bag.push_boxed(diag);
+            }
+        }
+    }
+
+    // Demand-pull reachable library modules
+    let mut pulled_lib_indices: BTreeSet<usize> = BTreeSet::new();
+    let mut pending_imports: VecDeque<String> = VecDeque::new();
+    for m in &active_mods {
+        for imp in &m.imports {
+            pending_imports.push_back(imp.symbol.clone());
+        }
+    }
+    while let Some(sym) = pending_imports.pop_front() {
+        if active_exports.contains(&sym) {
+            continue;
+        }
+        if let Some(&lidx) = lib_sym_to_idx.get(&sym) {
+            if pulled_lib_indices.insert(lidx) {
+                let lm = lib_mods[lidx];
+                for exp in &lm.exports {
+                    if exp.is_public {
+                        active_exports.insert(exp.symbol.clone());
+                    }
+                }
+                for imp in &lm.imports {
+                    pending_imports.push_back(imp.symbol.clone());
+                }
+                active_mods.push(lm);
+            }
+        }
+    }
+
+    // 2. Merge local TypeTables into one normalized global TypeTable
+    let mut global_table = TypeTable::new_v2();
+    let mut type_remaps: Vec<Vec<TypeId>> = Vec::with_capacity(active_mods.len());
+    for m in &active_mods {
+        let remap = merge_type_table(&m.local_type_table, &mut global_table);
+        type_remaps.push(remap);
+    }
+
+    // 3. Assign global function indices (placing `entry_symbol` at index 0!)
+    let mut entry_location: Option<(usize, usize)> = None;
+    for (midx, m) in active_mods.iter().enumerate() {
+        for exp in &m.exports {
+            if exp.is_public && exp.symbol == entry_symbol {
+                entry_location = Some((midx, exp.local_fn_idx));
+            }
+        }
+    }
+    if entry_location.is_none() {
+        let mut diag = Diagnostic::project_config(
+            "E-LINK-ENTRY",
+            format!("no module exports required entry symbol {entry_symbol:?}"),
+            "define the required entry function (e.g. main)",
+        );
+        diag.stage = "link".to_owned();
+        diag.anchor = Some(format!("link:entry:{entry_symbol}"));
+        bag.push_boxed(diag);
+    }
+
+    let mut fn_remaps: Vec<Vec<usize>> = active_mods
+        .iter()
+        .map(|m| vec![0; m.functions.len()])
+        .collect();
+    let mut next_fn_idx = 1_usize; // 0 is reserved for entry
+    for (midx, m) in active_mods.iter().enumerate() {
+        for (lidx, slot) in fn_remaps[midx]
+            .iter_mut()
+            .enumerate()
+            .take(m.functions.len())
+        {
+            if entry_location == Some((midx, lidx)) {
+                *slot = 0;
+            } else {
+                *slot = next_fn_idx;
+                next_fn_idx += 1;
+            }
+        }
+    }
+
+    // 4. Build global export map & check every ImportFunc resolves with matching signature
+    struct GlobalExport {
+        global_fn_idx: usize,
+        params: Vec<TypeId>,
+        results: Vec<TypeId>,
+        sig_key: String,
+    }
+    let mut symbol_map: BTreeMap<String, GlobalExport> = BTreeMap::new();
+    for (midx, m) in active_mods.iter().enumerate() {
+        let tremap = &type_remaps[midx];
+        for exp in &m.exports {
+            if !exp.is_public {
+                continue;
+            }
+            let params: Vec<TypeId> = exp.params.iter().map(|t| tremap[t.0 as usize]).collect();
+            let results: Vec<TypeId> = exp.results.iter().map(|t| tremap[t.0 as usize]).collect();
+            let sig_key = canonical_sig_key(&global_table, &params, &results);
+            symbol_map
+                .entry(exp.symbol.clone())
+                .or_insert(GlobalExport {
+                    global_fn_idx: fn_remaps[midx][exp.local_fn_idx],
+                    params,
+                    results,
+                    sig_key,
+                });
+        }
+    }
+
+    let mut import_resolutions: Vec<Vec<usize>> = Vec::with_capacity(active_mods.len());
+    for (midx, m) in active_mods.iter().enumerate() {
+        let tremap = &type_remaps[midx];
+        let mut resolved = Vec::with_capacity(m.imports.len());
+        for imp in &m.imports {
+            let Some(exp) = symbol_map.get(&imp.symbol) else {
+                let mut diag = Diagnostic::user_source_with_span(
+                    "E-LINK-UNRESOLVED-SYMBOL",
+                    "link",
+                    format!("unresolved external symbol {:?}", imp.symbol),
+                    imp.source.clone(),
+                    "provide a module or library defining this symbol",
+                );
+                diag.anchor = Some(format!("link:unresolved:{}:{}", m.module_id, imp.symbol));
+                bag.push_boxed(diag);
+                resolved.push(0);
+                continue;
+            };
+            let imp_params: Vec<TypeId> = imp.params.iter().map(|t| tremap[t.0 as usize]).collect();
+            let imp_results: Vec<TypeId> =
+                imp.results.iter().map(|t| tremap[t.0 as usize]).collect();
+            let imp_key = canonical_sig_key(&global_table, &imp_params, &imp_results);
+            if exp.params != imp_params || exp.results != imp_results || exp.sig_key != imp_key {
+                let mut diag = Diagnostic::user_source_with_span(
+                    "E-LINK-SIGNATURE-MISMATCH",
+                    "link",
+                    format!(
+                        "signature mismatch for external symbol {:?}: expected {} but definition has {}",
+                        imp.symbol, imp_key, exp.sig_key
+                    ),
+                    imp.source.clone(),
+                    "ensure declarations and definitions agree on parameter and return types",
+                );
+                diag.expected = Some(Box::new(imp_key.into()));
+                diag.actual = Some(Box::new(exp.sig_key.clone().into()));
+                diag.anchor = Some(format!("link:sig:{}:{}", m.module_id, imp.symbol));
+                bag.push_boxed(diag);
+                resolved.push(0);
+                continue;
+            }
+            resolved.push(exp.global_fn_idx);
+        }
+        import_resolutions.push(resolved);
+    }
+
+    if !bag.is_empty() {
+        return Err(bag);
+    }
+
+    // 5. Relocate all functions & itables into unified global arrays
+    let total_fns = next_fn_idx;
+    let mut global_fns: Vec<Option<FunctionIrV2>> = vec![None; total_fns];
+    let mut global_itables: Vec<ITableDef> = Vec::new();
+    let mut global_inits: Vec<usize> = Vec::new();
+
+    for (midx, m) in active_mods.iter().enumerate() {
+        let tremap = &type_remaps[midx];
+        let fremap = &fn_remaps[midx];
+        let imp_res = &import_resolutions[midx];
+        let itable_base = global_itables.len();
+        for it in &m.itables {
+            global_itables.push(ITableDef {
+                interface_ty: tremap[it.interface_ty.0 as usize],
+                concrete_ty: tremap[it.concrete_ty.0 as usize],
+                methods: it.methods.iter().map(|&f| fremap[f]).collect(),
+            });
+        }
+        for &init_lidx in &m.init_functions {
+            global_inits.push(fremap[init_lidx]);
+        }
+        for (lidx, func) in m.functions.iter().enumerate() {
+            let gidx = fremap[lidx];
+            let gname = if gidx == 0 {
+                entry_symbol.to_owned()
+            } else {
+                format!("__m{midx}_{}", func.name)
+            };
+            let relocated = relocate_function(func, gname, tremap, fremap, imp_res, itable_base);
+            global_fns[gidx] = Some(relocated);
+        }
+    }
+
+    let mut functions: Vec<FunctionIrV2> = global_fns
+        .into_iter()
+        .map(|f| f.expect("all global function slots filled"))
+        .collect();
+
+    // Prepend deterministic init() calls to entry block if any module registered init_functions
+    if !global_inits.is_empty() {
+        let entry_blk = functions[0].entry;
+        let mut prefix: Vec<InstructionV2> = global_inits
+            .into_iter()
+            .map(|f| InstructionV2::CallDirect { function: f })
+            .collect();
+        let existing = std::mem::take(&mut functions[0].blocks[entry_blk].instructions);
+        prefix.extend(existing);
+        functions[0].blocks[entry_blk].instructions = prefix;
+    }
+
+    let type_table_digest = global_table.digest();
+    let aggregate_layout_digest = global_table.aggregate_layout_digest();
+    let program = ProgramIrV2 {
+        target: target.to_owned(),
+        snapshot_id: snapshot_id.to_owned(),
+        data_model_version: DATA_MODEL_VERSION.to_owned(),
+        type_rules_version: TYPE_RULES_VERSION.to_owned(),
+        numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
+        type_table_digest,
+        aggregate_layout_digest,
+        type_table: global_table,
+        functions,
+        itables: global_itables,
+    };
+
+    // Mandatory whole-program verification before returning VerifiedIrV2!
+    verify_ir_v2(program, language_profile).map_err(|diag| {
+        let mut bag = DiagnosticBag::new(limits);
+        bag.push_boxed(diag);
+        bag
+    })
+}
+
+fn canonical_sig_key(table: &TypeTable, params: &[TypeId], results: &[TypeId]) -> String {
+    let mut out = String::from("(");
+    for (i, &p) in params.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        format_canonical_type(table, p, &mut out, 0);
+    }
+    out.push_str(")->(");
+    for (i, &r) in results.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        format_canonical_type(table, r, &mut out, 0);
+    }
+    out.push(')');
+    out
+}
+
+fn merge_type_table(local: &TypeTable, global: &mut TypeTable) -> Vec<TypeId> {
+    let n = local.len();
+    let mut memo: Vec<Option<TypeId>> = vec![None; n];
+    // Fixed v2 scalar/string prefix 0..=14 maps 1-to-1
+    for (i, slot) in memo.iter_mut().enumerate().take(15.min(n)) {
+        *slot = Some(TypeId(i as u32));
+    }
+    for i in 0..n {
+        remap_type_id(TypeId(i as u32), local, global, &mut memo);
+    }
+    memo.into_iter().map(|id| id.expect("remapped")).collect()
+}
+
+fn remap_type_id(
+    id: TypeId,
+    local: &TypeTable,
+    global: &mut TypeTable,
+    memo: &mut [Option<TypeId>],
+) -> TypeId {
+    if let Some(mapped) = memo[id.0 as usize] {
+        return mapped;
+    }
+    let kind = local.get(id).expect("verified local type").clone();
+    let mapped_kind = match kind {
+        TypeKind::Unit
+        | TypeKind::Bool
+        | TypeKind::Int { .. }
+        | TypeKind::Float { .. }
+        | TypeKind::Complex { .. }
+        | TypeKind::String => kind,
+        TypeKind::Array { elem, len } => TypeKind::Array {
+            elem: remap_type_id(elem, local, global, memo),
+            len,
+        },
+        TypeKind::Slice { elem } => TypeKind::Slice {
+            elem: remap_type_id(elem, local, global, memo),
+        },
+        TypeKind::Pointer {
+            target,
+            qualifiers,
+            allow_arithmetic,
+        } => TypeKind::Pointer {
+            target: remap_type_id(target, local, global, memo),
+            qualifiers,
+            allow_arithmetic,
+        },
+        TypeKind::Func {
+            params,
+            results,
+            is_closure,
+        } => TypeKind::Func {
+            params: params
+                .into_iter()
+                .map(|t| remap_type_id(t, local, global, memo))
+                .collect(),
+            results: results
+                .into_iter()
+                .map(|t| remap_type_id(t, local, global, memo))
+                .collect(),
+            is_closure,
+        },
+        TypeKind::Map { key, value } => TypeKind::Map {
+            key: remap_type_id(key, local, global, memo),
+            value: remap_type_id(value, local, global, memo),
+        },
+        TypeKind::Chan { elem, dir } => TypeKind::Chan {
+            elem: remap_type_id(elem, local, global, memo),
+            dir,
+        },
+        TypeKind::Struct {
+            mut nominal_id,
+            fields,
+            size,
+            align,
+            has_flex_array,
+        } => {
+            // Normalize file and local-TypeId-dependent def_digest so identical C header structs
+            // across separate translation units unify to a single canonical global TypeId!
+            nominal_id.file.clear();
+            let layout_key: Vec<(&str, u64)> = fields
+                .iter()
+                .map(|f| (f.name.as_str(), f.byte_offset))
+                .collect();
+            nominal_id.def_digest = utiny_core::source::digest_bytes(
+                format!(
+                    "{}:{}:{size}:{align}:{has_flex_array}:{layout_key:?}",
+                    nominal_id.profile, nominal_id.name
+                )
+                .as_bytes(),
+            );
+            if let Some(existing_idx) = global.entries().iter().position(|e| {
+                matches!(
+                    e,
+                    TypeKind::Struct {
+                        nominal_id: nid,
+                        size: s,
+                        align: a,
+                        has_flex_array: hf,
+                        fields: ef,
+                    } if *nid == nominal_id && *s == size && *a == align && *hf == has_flex_array && ef.len() == fields.len()
+                )
+            }) {
+                let gid = TypeId(existing_idx as u32);
+                memo[id.0 as usize] = Some(gid);
+                return gid;
+            }
+            let gid = global.push_raw(TypeKind::Unit);
+            memo[id.0 as usize] = Some(gid);
+            let fields = fields
+                .into_iter()
+                .map(|f| StructFieldDef {
+                    ty: remap_type_id(f.ty, local, global, memo),
+                    ..f
+                })
+                .collect();
+            global.set_entry(
+                gid,
+                TypeKind::Struct {
+                    nominal_id,
+                    fields,
+                    size,
+                    align,
+                    has_flex_array,
+                },
+            );
+            return gid;
+        }
+        TypeKind::Union {
+            mut nominal_id,
+            fields,
+            size,
+            align,
+        } => {
+            nominal_id.file.clear();
+            let fields = fields
+                .into_iter()
+                .map(|f| UnionFieldDef {
+                    ty: remap_type_id(f.ty, local, global, memo),
+                    ..f
+                })
+                .collect();
+            TypeKind::Union {
+                nominal_id,
+                fields,
+                size,
+                align,
+            }
+        }
+        TypeKind::Enum {
+            mut nominal_id,
+            underlying,
+            variants,
+        } => {
+            nominal_id.file.clear();
+            TypeKind::Enum {
+                nominal_id,
+                underlying: remap_type_id(underlying, local, global, memo),
+                variants,
+            }
+        }
+        TypeKind::Interface {
+            nominal_id,
+            methods,
+        } => TypeKind::Interface {
+            nominal_id,
+            methods: methods
+                .into_iter()
+                .map(|m| InterfaceMethodSig {
+                    name: m.name,
+                    params: m
+                        .params
+                        .into_iter()
+                        .map(|t| remap_type_id(t, local, global, memo))
+                        .collect(),
+                    results: m
+                        .results
+                        .into_iter()
+                        .map(|t| remap_type_id(t, local, global, memo))
+                        .collect(),
+                })
+                .collect(),
+        },
+        TypeKind::Named {
+            mut nominal_id,
+            underlying,
+        } => {
+            nominal_id.file.clear();
+            TypeKind::Named {
+                nominal_id,
+                underlying: remap_type_id(underlying, local, global, memo),
+            }
+        }
+    };
+    let gid = global.intern(mapped_kind);
+    memo[id.0 as usize] = Some(gid);
+    gid
+}
+
+fn relocate_function(
+    func: &FunctionIrV2,
+    new_name: String,
+    tremap: &[TypeId],
+    fremap: &[usize],
+    imp_res: &[usize],
+    itable_base: usize,
+) -> FunctionIrV2 {
+    let rt = |t: TypeId| tremap[t.0 as usize];
+    let blocks = func
+        .blocks
+        .iter()
+        .map(|b| BlockIrV2 {
+            instructions: b
+                .instructions
+                .iter()
+                .map(|inst| relocate_inst(inst, rt, fremap, imp_res, itable_base))
+                .collect(),
+            terminator: b.terminator,
+        })
+        .collect();
+    FunctionIrV2 {
+        name: new_name,
+        params: func.params.iter().copied().map(rt).collect(),
+        results: func.results.iter().copied().map(rt).collect(),
+        entry: func.entry,
+        blocks,
+    }
+}
+
+fn relocate_inst(
+    inst: &InstructionV2,
+    rt: impl Fn(TypeId) -> TypeId,
+    fremap: &[usize],
+    imp_res: &[usize],
+    itable_base: usize,
+) -> InstructionV2 {
+    match inst.clone() {
+        InstructionV2::ConstInt { ty, bits } => InstructionV2::ConstInt { ty: rt(ty), bits },
+        InstructionV2::ConstFloat { ty, bits } => InstructionV2::ConstFloat { ty: rt(ty), bits },
+        InstructionV2::ConstComplex {
+            ty,
+            re_bits,
+            im_bits,
+        } => InstructionV2::ConstComplex {
+            ty: rt(ty),
+            re_bits,
+            im_bits,
+        },
+        InstructionV2::ConstNull(ty) => InstructionV2::ConstNull(rt(ty)),
+        InstructionV2::ConstFunc { ty, function } => InstructionV2::ConstFunc {
+            ty: rt(ty),
+            function: fremap[function],
+        },
+        InstructionV2::ZeroInit(ty) => InstructionV2::ZeroInit(rt(ty)),
+        InstructionV2::Local(slot, ty) => InstructionV2::Local(slot, rt(ty)),
+        InstructionV2::MakeArray { ty, len } => InstructionV2::MakeArray { ty: rt(ty), len },
+        InstructionV2::MakeStruct { ty } => InstructionV2::MakeStruct { ty: rt(ty) },
+        InstructionV2::MakeUnion { ty, field_idx } => InstructionV2::MakeUnion {
+            ty: rt(ty),
+            field_idx,
+        },
+        InstructionV2::IndexArrayAt { ty, source } => {
+            InstructionV2::IndexArrayAt { ty: rt(ty), source }
+        }
+        InstructionV2::SetArrayElemAt { ty, source } => {
+            InstructionV2::SetArrayElemAt { ty: rt(ty), source }
+        }
+        InstructionV2::ProjectField { ty, field_idx } => InstructionV2::ProjectField {
+            ty: rt(ty),
+            field_idx,
+        },
+        InstructionV2::SetField { ty, field_idx } => InstructionV2::SetField {
+            ty: rt(ty),
+            field_idx,
+        },
+        InstructionV2::ReadUnionFieldAt {
+            ty,
+            field_idx,
+            source,
+        } => InstructionV2::ReadUnionFieldAt {
+            ty: rt(ty),
+            field_idx,
+            source,
+        },
+        InstructionV2::WriteUnionFieldAt {
+            ty,
+            field_idx,
+            source,
+        } => InstructionV2::WriteUnionFieldAt {
+            ty: rt(ty),
+            field_idx,
+            source,
+        },
+        InstructionV2::WrapNamed { from, to } => InstructionV2::WrapNamed {
+            from: rt(from),
+            to: rt(to),
+        },
+        InstructionV2::UnwrapNamed { from, to } => InstructionV2::UnwrapNamed {
+            from: rt(from),
+            to: rt(to),
+        },
+        InstructionV2::StackAllocAt {
+            ptr_ty,
+            count_on_stack,
+            readonly,
+            source,
+        } => InstructionV2::StackAllocAt {
+            ptr_ty: rt(ptr_ty),
+            count_on_stack,
+            readonly,
+            source,
+        },
+        InstructionV2::HeapAllocAt {
+            ptr_ty,
+            count_on_stack,
+            source,
+        } => InstructionV2::HeapAllocAt {
+            ptr_ty: rt(ptr_ty),
+            count_on_stack,
+            source,
+        },
+        InstructionV2::HeapFreeAt { ptr_ty, source } => InstructionV2::HeapFreeAt {
+            ptr_ty: rt(ptr_ty),
+            source,
+        },
+        InstructionV2::MarkReadonly { ptr_ty } => {
+            InstructionV2::MarkReadonly { ptr_ty: rt(ptr_ty) }
+        }
+        InstructionV2::LoadPtrAt {
+            ptr_ty,
+            volatile,
+            atomic,
+            source,
+        } => InstructionV2::LoadPtrAt {
+            ptr_ty: rt(ptr_ty),
+            volatile,
+            atomic,
+            source,
+        },
+        InstructionV2::StorePtrAt {
+            ptr_ty,
+            volatile,
+            atomic,
+            source,
+        } => InstructionV2::StorePtrAt {
+            ptr_ty: rt(ptr_ty),
+            volatile,
+            atomic,
+            source,
+        },
+        InstructionV2::PtrAddAt { ptr_ty, source } => InstructionV2::PtrAddAt {
+            ptr_ty: rt(ptr_ty),
+            source,
+        },
+        InstructionV2::PtrDiffAt { ptr_ty, source } => InstructionV2::PtrDiffAt {
+            ptr_ty: rt(ptr_ty),
+            source,
+        },
+        InstructionV2::FieldPtr {
+            ptr_ty,
+            field_idx,
+            out_ptr_ty,
+        } => InstructionV2::FieldPtr {
+            ptr_ty: rt(ptr_ty),
+            field_idx,
+            out_ptr_ty: rt(out_ptr_ty),
+        },
+        InstructionV2::SliceMakeAt {
+            slice_ty,
+            has_cap,
+            source,
+        } => InstructionV2::SliceMakeAt {
+            slice_ty: rt(slice_ty),
+            has_cap,
+            source,
+        },
+        InstructionV2::SliceSubAt {
+            slice_ty,
+            has_max,
+            source,
+        } => InstructionV2::SliceSubAt {
+            slice_ty: rt(slice_ty),
+            has_max,
+            source,
+        },
+        InstructionV2::SliceLen(ty) => InstructionV2::SliceLen(rt(ty)),
+        InstructionV2::SliceCap(ty) => InstructionV2::SliceCap(rt(ty)),
+        InstructionV2::SliceGetAt { slice_ty, source } => InstructionV2::SliceGetAt {
+            slice_ty: rt(slice_ty),
+            source,
+        },
+        InstructionV2::SliceSetAt { slice_ty, source } => InstructionV2::SliceSetAt {
+            slice_ty: rt(slice_ty),
+            source,
+        },
+        InstructionV2::SliceAppendAt { slice_ty, source } => InstructionV2::SliceAppendAt {
+            slice_ty: rt(slice_ty),
+            source,
+        },
+        InstructionV2::SliceCopyAt { slice_ty, source } => InstructionV2::SliceCopyAt {
+            slice_ty: rt(slice_ty),
+            source,
+        },
+        InstructionV2::IntOpAt {
+            ty,
+            op,
+            overflow,
+            source,
+        } => InstructionV2::IntOpAt {
+            ty: rt(ty),
+            op,
+            overflow,
+            source,
+        },
+        InstructionV2::FloatOpAt { ty, op, source } => InstructionV2::FloatOpAt {
+            ty: rt(ty),
+            op,
+            source,
+        },
+        InstructionV2::ComplexOpAt { ty, op, source } => InstructionV2::ComplexOpAt {
+            ty: rt(ty),
+            op,
+            source,
+        },
+        InstructionV2::CompareAt { ty, op, source } => InstructionV2::CompareAt {
+            ty: rt(ty),
+            op,
+            source,
+        },
+        InstructionV2::CastAt {
+            from,
+            to,
+            mode,
+            source,
+        } => InstructionV2::CastAt {
+            from: rt(from),
+            to: rt(to),
+            mode,
+            source,
+        },
+        InstructionV2::CallDirect { function } => InstructionV2::CallDirect {
+            function: fremap[function],
+        },
+        InstructionV2::CallExtern { import_idx } => InstructionV2::CallDirect {
+            function: imp_res[import_idx],
+        },
+        InstructionV2::CallIndirectAt { func_ty, source } => InstructionV2::CallIndirectAt {
+            func_ty: rt(func_ty),
+            source,
+        },
+        InstructionV2::MapMake { map_ty } => InstructionV2::MapMake { map_ty: rt(map_ty) },
+        InstructionV2::MapGetAt { map_ty, source } => InstructionV2::MapGetAt {
+            map_ty: rt(map_ty),
+            source,
+        },
+        InstructionV2::MapSetAt { map_ty, source } => InstructionV2::MapSetAt {
+            map_ty: rt(map_ty),
+            source,
+        },
+        InstructionV2::MapDeleteAt { map_ty, source } => InstructionV2::MapDeleteAt {
+            map_ty: rt(map_ty),
+            source,
+        },
+        InstructionV2::MapLen(ty) => InstructionV2::MapLen(rt(ty)),
+        InstructionV2::MapEntriesAt {
+            map_ty,
+            keys_slice_ty,
+            vals_slice_ty,
+            source,
+        } => InstructionV2::MapEntriesAt {
+            map_ty: rt(map_ty),
+            keys_slice_ty: rt(keys_slice_ty),
+            vals_slice_ty: rt(vals_slice_ty),
+            source,
+        },
+        InstructionV2::MakeClosure {
+            func_ty,
+            function,
+            env_ptr_ty,
+        } => InstructionV2::MakeClosure {
+            func_ty: rt(func_ty),
+            function: fremap[function],
+            env_ptr_ty: env_ptr_ty.map(&rt),
+        },
+        InstructionV2::MakeInterface {
+            iface_ty,
+            concrete_ty,
+            itable_idx,
+        } => InstructionV2::MakeInterface {
+            iface_ty: rt(iface_ty),
+            concrete_ty: rt(concrete_ty),
+            itable_idx: itable_idx.map(|i| i + itable_base),
+        },
+        InstructionV2::WidenInterface {
+            src_iface_ty,
+            dst_iface_ty,
+        } => InstructionV2::WidenInterface {
+            src_iface_ty: rt(src_iface_ty),
+            dst_iface_ty: rt(dst_iface_ty),
+        },
+        InstructionV2::CallInterfaceAt {
+            iface_ty,
+            method_idx,
+            source,
+        } => InstructionV2::CallInterfaceAt {
+            iface_ty: rt(iface_ty),
+            method_idx,
+            source,
+        },
+        InstructionV2::TypeAssertAt {
+            src_iface_ty,
+            target_ty,
+            checked,
+            source,
+        } => InstructionV2::TypeAssertAt {
+            src_iface_ty: rt(src_iface_ty),
+            target_ty: rt(target_ty),
+            checked,
+            source,
+        },
+        InstructionV2::InterfaceTypeId(ty) => InstructionV2::InterfaceTypeId(rt(ty)),
+        InstructionV2::ChanMakeAt { chan_ty, source } => InstructionV2::ChanMakeAt {
+            chan_ty: rt(chan_ty),
+            source,
+        },
+        InstructionV2::ChanSendAt { chan_ty, source } => InstructionV2::ChanSendAt {
+            chan_ty: rt(chan_ty),
+            source,
+        },
+        InstructionV2::ChanRecvAt {
+            chan_ty,
+            checked,
+            source,
+        } => InstructionV2::ChanRecvAt {
+            chan_ty: rt(chan_ty),
+            checked,
+            source,
+        },
+        InstructionV2::ChanCloseAt { chan_ty, source } => InstructionV2::ChanCloseAt {
+            chan_ty: rt(chan_ty),
+            source,
+        },
+        InstructionV2::ChanLen(ty) => InstructionV2::ChanLen(rt(ty)),
+        InstructionV2::ChanCap(ty) => InstructionV2::ChanCap(rt(ty)),
+        InstructionV2::SpawnGoroutineDirect { function, source } => {
+            InstructionV2::SpawnGoroutineDirect {
+                function: fremap[function],
+                source,
+            }
+        }
+        InstructionV2::SpawnGoroutineIndirect { func_ty, source } => {
+            InstructionV2::SpawnGoroutineIndirect {
+                func_ty: rt(func_ty),
+                source,
+            }
+        }
+        InstructionV2::SelectAt {
+            cases,
+            has_default,
+            site_id,
+            source,
+        } => InstructionV2::SelectAt {
+            cases: cases
+                .into_iter()
+                .map(|c| match c {
+                    SelectCaseOp::Send { chan_ty } => SelectCaseOp::Send {
+                        chan_ty: rt(chan_ty),
+                    },
+                    SelectCaseOp::Recv {
+                        chan_ty,
+                        dst_slot,
+                        ok_slot,
+                    } => SelectCaseOp::Recv {
+                        chan_ty: rt(chan_ty),
+                        dst_slot,
+                        ok_slot,
+                    },
+                })
+                .collect(),
+            has_default,
+            site_id,
+            source,
+        },
+        InstructionV2::BuiltinAt { op, aux_ty, source } => InstructionV2::BuiltinAt {
+            op,
+            aux_ty: aux_ty.map(&rt),
+            source,
+        },
+        InstructionV2::DeferPush {
+            func_ty,
+            recover_block,
+        } => InstructionV2::DeferPush {
+            func_ty: rt(func_ty),
+            recover_block,
+        },
+        InstructionV2::DeferRun { source } => InstructionV2::DeferRun { source },
+        InstructionV2::PanicAt { any_ty, source } => InstructionV2::PanicAt {
+            any_ty: rt(any_ty),
+            source,
+        },
+        InstructionV2::Recover { any_ty } => InstructionV2::Recover { any_ty: rt(any_ty) },
+        other => other,
+    }
+}

@@ -1,11 +1,13 @@
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use common::{Status, TestResp, build_resp, check_resp, run_v2_test_plan};
 use serde_json::{Value, json};
 use utiny_compiler::diagnostic::SourceSpan;
 use utiny_compiler::driver::CacheMode;
-use utiny_compiler::driver::evidence::VerificationPlan;
 use utiny_compiler::ir::v2::artifact::ArtifactV2;
 use utiny_compiler::ir::v2::inst::{
     BlockIrV2, CastMode, CompareOpV2, FloatOp, FunctionIrV2, InstructionV2, IntOp, OverflowMode,
@@ -20,9 +22,8 @@ use utiny_compiler::numerics::{
     CANONICAL_F32_QNAN, CANONICAL_F64_QNAN, DATA_MODEL_VERSION, ExactFloat, FloatClass,
     NUMERIC_SEMANTICS_VERSION, classify_f32, classify_f64,
 };
-use utiny_compiler::{
-    CapabilitiesQuery, Manifest, ProjectInput, Request, Response, Session, Status,
-};
+use utiny_compiler::utiny_frontends::registry::FrontendRegistry;
+use utiny_compiler::{Manifest, ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -64,63 +65,34 @@ impl Drop for TempProject {
     }
 }
 
-fn verify_run(input: &ProjectInput, plan: Value) -> Response {
-    let plan: VerificationPlan = serde_json::from_value(plan).expect("valid plan");
-    Session::new().execute(Request::Verify(input.clone(), plan))
+fn verify_run(input: &ProjectInput, plan: Value) -> TestResp {
+    run_v2_test_plan(input, plan)
 }
 
-// TEST-M1-CAP: capabilities reports LP64-det data model, M1 supported, M2-M5 recognized_unsupported
+// TEST-M1-CAP: builtin profiles register LP64-det data model & isolate v1/v2 targets
 #[test]
 fn test_m1_cap_capabilities_and_profile_target_isolation() {
     let session = Session::new();
+    let registry = FrontendRegistry::builtin();
+    assert_eq!(DATA_MODEL_VERSION, "lp64-det-v2");
+    assert_eq!(NUMERIC_SEMANTICS_VERSION, "ieee754-det-v2");
 
     for profile in ["c11/0.2", "go1/0.2"] {
-        let resp = session.execute(Request::Capabilities(CapabilitiesQuery {
-            language_profile: Some(profile.to_owned()),
-            target: Some("utiny-vm64-v2".to_owned()),
-            operation: None,
-        }));
-        assert_eq!(resp.status, Status::Ok, "{profile}: {:?}", resp.diagnostics);
-        assert_eq!(resp.result["supported"], true);
-        assert_eq!(resp.result["data_model"]["version"], DATA_MODEL_VERSION);
-        assert_eq!(
-            resp.result["data_model"]["numeric_semantics_version"],
-            NUMERIC_SEMANTICS_VERSION
-        );
-        assert_eq!(resp.result["data_model"]["c11_long_double_width"], 64);
-        assert_eq!(resp.result["data_model"]["endianness"], "little");
-
-        let caps = resp.result["type_capabilities"]
-            .as_array()
-            .expect("type_capabilities array");
-        let status_of = |id: &str| {
-            caps.iter()
-                .find(|c| c["id"] == id)
-                .unwrap_or_else(|| panic!("missing capability {id}"))["status"]
-                .as_str()
-                .expect("status str")
-                .to_owned()
-        };
-        assert_eq!(status_of("type.scalar.f32"), "supported");
-        assert_eq!(status_of("type.scalar.f64"), "supported");
-        assert_eq!(status_of("type.scalar.int_widths"), "supported");
-        assert_eq!(status_of("type.scalar.complex"), "supported");
-        if profile == "c11/0.2" {
-            assert_eq!(status_of("type.chan.go"), "outside_profile");
-            assert_eq!(status_of("type.generics.go"), "outside_profile");
-        }
+        let frontend = registry.get(profile).expect("profile registered");
+        assert_eq!(frontend.descriptor().profile, profile);
+        assert_eq!(frontend.descriptor().target, "utiny-vm64-v2");
     }
 
     // Mismatched profile/target must be rejected
     let project = TempProject::new();
     project.write("main.c", "int main(void) { return 0; }\n");
     let bad = project.project("c11/0.2", "utiny-vm32-v1", &["main.c"]);
-    let resp = session.execute(Request::Check(bad));
+    let resp = check_resp(&session, &bad);
     assert_eq!(resp.status, Status::Failed);
     assert_eq!(resp.diagnostics[0].code, "E-TARGET-PROFILE-MISMATCH");
 
     let bad2 = project.project("c0-safe/0.1", "utiny-vm64-v2", &["main.c"]);
-    let resp2 = session.execute(Request::Check(bad2));
+    let resp2 = check_resp(&session, &bad2);
     assert_eq!(resp2.status, Status::Failed);
     assert_eq!(resp2.diagnostics[0].code, "E-TARGET-PROFILE-MISMATCH");
 }
@@ -323,7 +295,7 @@ fn test_m1_go1_scalars_untyped_constants_and_strict_no_implicit_conversion() {
         "package main\nfunc main() {\n\tvar a int32 = 1\n\tvar b float32 = a\n\t_ = b\n}\n",
     );
     let bad_input = project.project("go1/0.2", "utiny-vm64-v2", &["bad.go"]);
-    let bad_resp = Session::new().execute(Request::Check(bad_input));
+    let bad_resp = check_resp(&Session::new(), &bad_input);
     assert_eq!(bad_resp.status, Status::Failed);
     let diag = &bad_resp.diagnostics[0];
     assert_eq!(diag.code, "E-TYPE-ASSIGN");
@@ -331,7 +303,7 @@ fn test_m1_go1_scalars_untyped_constants_and_strict_no_implicit_conversion() {
     assert_eq!(diag.actual.as_deref(), Some(&json!("int32")));
     assert!(diag.primary.is_some());
     assert!(diag.constraint_id.is_some());
-    assert!(diag.suggestions.is_empty());
+    assert!(diag.suggestion.is_none());
 
     // Positive test: full scalar widths, untyped constants > i64::MAX, rune/byte, complex, saturation
     project.write(
@@ -687,8 +659,8 @@ fn test_m1_incremental_parity_on_scalar_type_changes() {
         project.write("helper.c", helper);
         project.write("main.c", main);
         let input = project.project("c11/0.2", "utiny-vm64-v2", &["main.c", "helper.c"]);
-        let inc = session.execute(Request::Build(input.clone()));
-        let fl = full.execute(Request::Build(input));
+        let inc = build_resp(&session, &input);
+        let fl = build_resp(&full, &input);
         assert_eq!(inc.status, fl.status, "c11 step {idx}");
         assert_eq!(inc.snapshot_id, fl.snapshot_id, "c11 step {idx}");
         assert_eq!(
@@ -726,8 +698,8 @@ fn test_m1_incremental_parity_on_scalar_type_changes() {
         project.write("helper.go", helper);
         project.write("main.go", main);
         let input = project.project("go1/0.2", "utiny-vm64-v2", &["main.go", "helper.go"]);
-        let inc = session.execute(Request::Build(input.clone()));
-        let fl = full.execute(Request::Build(input));
+        let inc = build_resp(&session, &input);
+        let fl = build_resp(&full, &input);
         assert_eq!(inc.status, fl.status, "go1 step {idx}");
         assert_eq!(inc.snapshot_id, fl.snapshot_id, "go1 step {idx}");
         assert_eq!(
@@ -849,7 +821,7 @@ int main(void) {
         ),
         (
             "int f(void) { int x = 1; } int main(void) { return f(); }",
-            "E-C11-RETURN",
+            "E-CHECK-MISSING-RETURN",
         ),
         (
             "void f(void) { return 1; } int main(void) { f(); return 0; }",
@@ -862,7 +834,7 @@ int main(void) {
     ] {
         project.write("err.c", src);
         let inp = project.project("c11/0.2", "utiny-vm64-v2", &["err.c"]);
-        let r = Session::new().execute(Request::Check(inp));
+        let r = check_resp(&Session::new(), &inp);
         assert_eq!(r.status, Status::Failed, "expected failure for {src}");
         assert_eq!(r.diagnostics[0].code, expected_code, "src={src}");
     }
@@ -988,22 +960,8 @@ func main() {
     assert_eq!(resp.status, Status::Ok, "{:#?}", resp);
 
     let session = Session::new();
-    for kind in ["symbol", "type", "calls", "references"] {
-        let q = session.execute(Request::Query(utiny_compiler::QueryRequest {
-            input: input.clone(),
-            kind: kind.to_owned(),
-            at: None,
-            symbol: None,
-        }));
-        assert_eq!(q.status, Status::Ok, "query {kind}");
-    }
-    let expl = session.execute(Request::DiagnosticExplain(
-        utiny_compiler::DiagnosticExplainQuery {
-            id: "type.assign.exact".to_owned(),
-            language_profile: Some("go1/0.2".to_owned()),
-        },
-    ));
-    assert_eq!(expl.status, Status::Ok);
+    let expl = session.explain("type.assign.exact", Some("go1/0.2"));
+    assert!(expl.is_some());
 
     for (src, expected_code) in [
         (
@@ -1024,16 +982,16 @@ func main() {
         ),
         (
             "package main\nfunc main() { var x int8 = 300; _ = x }",
-            "E-TYPE-CONST-OVERFLOW",
+            "E-CHECK-CONST-OVERFLOW",
         ),
         (
             "package main\nfunc main() { var x int = 1 / 0; _ = x }",
-            "E-GO1-DIV-ZERO",
+            "E-CHECK-DIV-ZERO",
         ),
         ("package main\nfunc main() { break }", "E-GO1-LOOP-CONTROL"),
         (
             "package main\nfunc f() int { x := 1; _ = x }\nfunc main() {}",
-            "E-GO1-RETURN",
+            "E-CHECK-MISSING-RETURN",
         ),
         (
             "package main\nfunc f(a int) {}\nfunc main() { f(1, 2) }",
@@ -1042,7 +1000,7 @@ func main() {
     ] {
         project.write("bad.go", src);
         let inp = project.project("go1/0.2", "utiny-vm64-v2", &["bad.go"]);
-        let r = Session::new().execute(Request::Check(inp));
+        let r = check_resp(&Session::new(), &inp);
         assert_eq!(r.status, Status::Failed, "expected failure for {src}");
         assert_eq!(r.diagnostics[0].code, expected_code, "src={src}");
     }

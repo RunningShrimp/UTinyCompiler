@@ -3,10 +3,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use serde_json::json;
-use utiny_compiler::driver::CacheMode;
-use utiny_compiler::driver::evidence::VerificationPlan;
-use utiny_compiler::{Manifest, ProjectInput, QueryRequest, Request, Response, Session, Status};
+use utiny_compiler::ir::v2::RunLimitsV2;
+use utiny_compiler::{
+    CacheMode, CheckOutcome, Manifest, ProjectInput, RunOutcome, RunOutput, Session,
+};
 
 #[test]
 fn test_inc_01_file_reuse_matches_full_across_edits_for_both_languages() {
@@ -23,52 +23,57 @@ fn test_inc_01_file_reuse_matches_full_across_edits_for_both_languages() {
             let value = if edit == 10 { 2 } else { 1 };
             let (input, error) = edited_project(&fixture, profile, extension, index, value);
             fs::write(&manifest, serde_json::to_vec(&input.manifest).unwrap()).unwrap();
-            let incremental =
-                session.execute(Request::CheckWithMode(input.clone(), CacheMode::Default));
-            let full = session.execute(Request::CheckWithMode(input.clone(), CacheMode::Full));
-            assert_eq!(full.result["reuse"]["hits"], 0);
-            let scanned = full.result["reuse"]["files"].as_array().unwrap();
-            assert!(!scanned.is_empty());
-            assert!(scanned.iter().all(|file| file["reason"] == "forced_full"));
-            let hits = incremental.result["reuse"]["hits"].as_u64().unwrap();
-            assert_eq!(hits > 0, index > 0, "{profile} edit {index}");
+            let incremental = session.check_with_mode(&input, CacheMode::Default);
+            let full = session.check_with_mode(&input, CacheMode::Full);
+            assert_eq!(full.reuse.hits, 0);
+            assert!(!full.reuse.files.is_empty());
+            assert!(
+                full.reuse
+                    .files
+                    .iter()
+                    .all(|file| file.reason == "forced_full")
+            );
+            assert_eq!(
+                incremental.reuse.hits > 0,
+                index > 0,
+                "{profile} edit {index}"
+            );
             let code = incremental
                 .diagnostics
                 .first()
                 .map(|item| item.code.as_str());
             assert_eq!(code, error, "{profile} edit {index}");
-            assert_equal_results(incremental, full);
+            assert_equal_checks(&incremental, &full);
 
-            for kind in ["symbol", "type", "references", "calls", "dependencies"] {
-                let request = Request::Query(QueryRequest {
-                    input: input.clone(),
-                    kind: kind.to_owned(),
-                    at: None,
-                    symbol: None,
-                });
-                assert_equal_results(
-                    session.execute(request.clone()),
-                    full_session.execute(request),
-                );
+            let inc_build = session.build(&input);
+            let full_build = full_session.build(&input);
+            match (&inc_build, &full_build) {
+                (Ok(ib), Ok(fb)) => {
+                    assert!(error.is_none(), "{profile} edit {index}");
+                    assert_eq!(ib.snapshot_id, fb.snapshot_id);
+                    let inc_run = ib.program.execute_entry(RunLimitsV2::default()).unwrap();
+                    let full_run = fb.program.execute_entry(RunLimitsV2::default()).unwrap();
+                    assert_eq!(inc_run, full_run);
+                    if is_c0 {
+                        assert_eq!(inc_run, RunOutput::V1(RunOutcome::I32(value)));
+                    } else {
+                        assert_eq!(inc_run, RunOutput::V1(RunOutcome::Unit));
+                    }
+                }
+                (Err(ie), Err(fe)) => {
+                    assert!(error.is_some(), "{profile} edit {index}");
+                    assert_eq!(
+                        serde_json::to_value(&ie.diagnostics).unwrap(),
+                        serde_json::to_value(&fe.diagnostics).unwrap()
+                    );
+                }
+                _ => panic!("{profile} edit {index}: incremental vs full build status diverged"),
             }
-            let expected = if is_c0 { json!(value) } else { json!(null) };
-            let request = Request::Build(input.clone());
-            let build = session.execute(request.clone());
-            if error.is_none() {
-                assert_eq!(build.status, Status::Ok, "{profile} edit {index}");
-                assert_eq!(build.result["language_result"], expected);
-            }
-            assert_equal_results(build, full_session.execute(request));
-            let request = Request::Verify(input, plan(is_c0, value));
-            assert_equal_results(
-                session.execute(request.clone()),
-                full_session.execute(request),
-            );
 
-            let incremental = session.build_artifact(&manifest, &incremental_artifact);
-            let full = full_session.build_artifact(&manifest, &full_artifact);
-            let built = incremental.status == Status::Ok;
-            assert_equal_results(incremental, full);
+            let inc_art = session.build_manifest_report(&manifest, &incremental_artifact);
+            let full_art = full_session.build_manifest_report(&manifest, &full_artifact);
+            let built = inc_art.is_ok();
+            assert_eq!(built, full_art.is_ok());
             assert_eq!(built, error.is_none(), "{profile} edit {index}");
             if built {
                 assert_eq!(
@@ -171,31 +176,13 @@ fn edited_project(
     (input, error)
 }
 
-fn plan(is_c0: bool, value: i32) -> VerificationPlan {
-    serde_json::from_value(json!({
-        "checks": [
-            {"id":"frontend", "kind":"check", "required":true},
-            {"id":"execute", "kind":"run", "required":true, "dependencies":["frontend"],
-             "expected": if is_c0 { json!({"kind":"i32", "value":value}) } else { json!({"kind":"unit"}) }}
-        ]
-    })).unwrap()
-}
-
-fn assert_equal_results(mut incremental: Response, mut full: Response) {
-    assert_eq!(incremental.operation, full.operation);
+fn assert_equal_checks(incremental: &CheckOutcome, full: &CheckOutcome) {
     assert_eq!(incremental.snapshot_id, full.snapshot_id);
-    assert_eq!(incremental.status, full.status);
-    assert_eq!(incremental.coverage, full.coverage);
+    assert_eq!(incremental.ok, full.ok);
     assert_eq!(
         serde_json::to_value(&incremental.diagnostics).unwrap(),
         serde_json::to_value(&full.diagnostics).unwrap()
     );
-    for response in [&mut incremental, &mut full] {
-        if let Some(fields) = response.result.as_object_mut() {
-            fields.remove("reuse");
-        }
-    }
-    assert_eq!(incremental.result, full.result, "{}", incremental.operation);
 }
 
 #[test]
@@ -238,38 +225,31 @@ fn test_inc_03_session_reuses_unchanged_bodies_until_declarations_change() {
             ),
         ] {
             fs::write(fixture.0.join("main"), source).unwrap();
-            for (request, stage) in [
-                (Request::Check(input.clone()), "type_check"),
-                (Request::Build(input.clone()), "lower"),
-            ] {
-                let actual = session.execute(request.clone());
-                let forced = full.execute(request);
-                assert_eq!(
-                    actual.status,
-                    Status::Ok,
-                    "{profile}: {:?}",
-                    actual.diagnostics
-                );
-                assert_eq!(
-                    actual.result["reuse"]["bodies"]["hits"], hits,
-                    "{profile} {stage}"
-                );
-                assert_eq!(forced.result["reuse"]["bodies"]["hits"], 0);
-                if hits > 0 {
-                    assert!(
-                        actual.result["reuse"]["bodies"]["functions"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .any(|item| {
-                                item["file"] == "helper"
-                                    && item["stage"] == stage
-                                    && item["reason"] == "session_hit"
-                            })
-                    );
-                }
-                assert_equal_results(actual, forced);
+
+            let actual_check = session.check(&input);
+            let forced_check = full.check(&input);
+            assert!(actual_check.ok, "{profile}: {:?}", actual_check.diagnostics);
+            assert_eq!(actual_check.reuse.bodies.hits, hits, "{profile} type_check");
+            assert_eq!(forced_check.reuse.bodies.hits, 0);
+            if hits > 0 {
+                assert!(actual_check.reuse.bodies.functions.iter().any(|item| {
+                    item.file == "helper"
+                        && item.stage == "type_check"
+                        && item.reason == "session_hit"
+                }));
             }
+            assert_equal_checks(&actual_check, &forced_check);
+
+            let actual_build = session.build(&input).expect("build ok");
+            let forced_build = full.build(&input).expect("full build ok");
+            assert_eq!(actual_build.reuse.bodies.hits, hits, "{profile} lower");
+            assert_eq!(forced_build.reuse.bodies.hits, 0);
+            if hits > 0 {
+                assert!(actual_build.reuse.bodies.functions.iter().any(|item| {
+                    item.file == "helper" && item.stage == "lower" && item.reason == "session_hit"
+                }));
+            }
+            assert_eq!(actual_build.snapshot_id, forced_build.snapshot_id);
         }
     }
 }
@@ -303,19 +283,16 @@ fn test_inc_04_failed_analysis_does_not_publish_a_session_baseline() {
         );
         let session = Session::new();
         for _ in 0..2 {
-            let response = session.execute(Request::Check(input.clone()));
-            assert_eq!(response.status, Status::Failed, "{profile}");
-            assert_eq!(response.result["reuse"]["bodies"]["hits"], 0, "{profile}");
+            let outcome = session.check(&input);
+            assert!(!outcome.ok, "{profile}");
+            assert_eq!(outcome.reuse.bodies.hits, 0, "{profile}");
         }
 
         fs::write(fixture.0.join("helper"), corrected).unwrap();
         for hits in [0, 2] {
-            let response = session.execute(Request::Check(input.clone()));
-            assert_eq!(response.status, Status::Ok, "{profile}");
-            assert_eq!(
-                response.result["reuse"]["bodies"]["hits"], hits,
-                "{profile}"
-            );
+            let outcome = session.check(&input);
+            assert!(outcome.ok, "{profile}");
+            assert_eq!(outcome.reuse.bodies.hits, hits, "{profile}");
         }
     }
 }
@@ -351,14 +328,8 @@ fn test_inc_05_warm_incremental_is_measurable_against_warm_full() {
         );
         let incremental = Session::new();
         let full = Session::new().with_cache_mode(CacheMode::Full);
-        assert_eq!(
-            incremental.execute(Request::Check(input.clone())).status,
-            Status::Ok
-        );
-        assert_eq!(
-            full.execute(Request::Check(input.clone())).status,
-            Status::Ok
-        );
+        assert!(incremental.check(&input).ok);
+        assert!(full.check(&input).ok);
         let mut incremental_ns = 0u128;
         let mut full_ns = 0u128;
         for iteration in 0..30 {
@@ -368,21 +339,16 @@ fn test_inc_05_warm_incremental_is_measurable_against_warm_full() {
             )
             .unwrap();
             let start = Instant::now();
-            let warm = incremental.execute(Request::Check(input.clone()));
+            let warm = incremental.check(&input);
             incremental_ns += start.elapsed().as_nanos();
             let start = Instant::now();
-            let baseline = full.execute(Request::Check(input.clone()));
+            let baseline = full.check(&input);
             full_ns += start.elapsed().as_nanos();
-            assert_eq!(
-                warm.status, baseline.status,
-                "{profile} iteration {iteration}"
-            );
+            assert_eq!(warm.ok, baseline.ok, "{profile} iteration {iteration}");
             assert!(
-                warm.result["reuse"]["hits"]
-                    .as_u64()
-                    .is_some_and(|hits| hits > 0),
+                warm.reuse.hits > 0,
                 "{profile} iteration {iteration}: {:?}",
-                warm.result["reuse"]
+                warm.reuse
             );
         }
         eprintln!(
@@ -406,13 +372,11 @@ fn test_inc_02_disk_entries_survive_new_sessions_and_corruption_recovers() {
             files: vec!["main.c".to_owned()],
         },
     );
-    let check = || {
-        Session::with_cache_dir(cache.clone())
-            .execute(Request::CheckWithMode(input.clone(), CacheMode::Default))
-    };
+    let check =
+        || Session::with_cache_dir(cache.clone()).check_with_mode(&input, CacheMode::Default);
     let cold = check();
-    assert_eq!(cold.result["reuse"]["hits"], 0);
-    assert_eq!(check().result["reuse"]["hits"], 1);
+    assert_eq!(cold.reuse.hits, 0);
+    assert_eq!(check().reuse.hits, 1);
     let path = fs::read_dir(&cache)
         .unwrap()
         .next()
@@ -422,20 +386,17 @@ fn test_inc_02_disk_entries_survive_new_sessions_and_corruption_recovers() {
     fs::write(path, b"{").unwrap();
     let recovered = check();
     assert_eq!(recovered.snapshot_id, cold.snapshot_id);
-    assert_eq!(recovered.status, cold.status);
-    assert_eq!(recovered.result["reuse"]["hits"], 0);
-    assert_eq!(
-        recovered.result["reuse"]["files"][0]["reason"],
-        "invalid_entry"
-    );
-    assert_eq!(check().result["reuse"]["hits"], 1);
+    assert_eq!(recovered.ok, cold.ok);
+    assert_eq!(recovered.reuse.hits, 0);
+    assert_eq!(recovered.reuse.files[0].reason, "invalid_entry");
+    assert_eq!(check().reuse.hits, 1);
 }
 
 struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         let root = std::env::temp_dir().join(format!(
             "utiny-incremental-{}-{}",
             std::process::id(),

@@ -421,10 +421,8 @@ fn source_diagnostic_reports_structured_context() {
     let failed = project.build(&artifact);
     assert_exit(&failed, 1);
     let stderr = String::from_utf8_lossy(&failed.stderr);
-    assert!(stderr.contains("E-C0-SYNTAX"), "stderr: {stderr}");
-    assert!(stderr.contains("category=user_source"), "stderr: {stderr}");
-    assert!(stderr.contains("stage=parse"), "stderr: {stderr}");
-    assert!(stderr.contains("main.c0:24..25:"), "stderr: {stderr}");
+    assert!(stderr.contains("error[E-C0-SYNTAX]:"), "stderr: {stderr}");
+    assert!(stderr.contains("--> main.c0:1:25"), "stderr: {stderr}");
     assert!(!artifact.exists());
 }
 
@@ -440,16 +438,12 @@ fn type_diagnostic_reports_expected_and_actual_context() {
     let failed = project.build(&artifact);
     assert_exit(&failed, 1);
     let stderr = String::from_utf8_lossy(&failed.stderr);
-    assert!(stderr.contains("E-GO0-TYPE"), "stderr: {stderr}");
-    assert!(stderr.contains("category=user_source"), "stderr: {stderr}");
-    assert!(stderr.contains("stage=type_check"), "stderr: {stderr}");
-    assert!(stderr.contains("expected=\"bool\""), "stderr: {stderr}");
-    assert!(stderr.contains("actual=\"int\""), "stderr: {stderr}");
+    assert!(stderr.contains("error[E-GO0-TYPE]:"), "stderr: {stderr}");
     assert!(
-        stderr.contains("constraint_id=operator.conditions"),
+        stderr.contains("expected `bool`, found `int`"),
         "stderr: {stderr}"
     );
-    assert!(stderr.contains("main.go0:30..31:"), "stderr: {stderr}");
+    assert!(stderr.contains("--> main.go0:2:18"), "stderr: {stderr}");
     assert!(!artifact.exists());
 }
 
@@ -466,13 +460,11 @@ fn runtime_fault_reports_runtime_category_and_source_context() {
     let failed = project.run(&artifact);
     assert_exit(&failed, 1);
     let stderr = String::from_utf8_lossy(&failed.stderr);
-    assert!(stderr.contains("E-VM-DIVIDE-BY-ZERO"), "stderr: {stderr}");
     assert!(
-        stderr.contains("category=runtime_fault"),
+        stderr.contains("error[E-VM-DIVIDE-BY-ZERO]:"),
         "stderr: {stderr}"
     );
-    assert!(stderr.contains("stage=runtime"), "stderr: {stderr}");
-    assert!(stderr.contains("main.go0:50..51:"), "stderr: {stderr}");
+    assert!(stderr.contains("main.go0:50..51"), "stderr: {stderr}");
     assert!(failed.stdout.is_empty());
 }
 
@@ -495,10 +487,9 @@ fn c0_overflow_reports_the_operator_span() {
 
     let failed = project.run(&artifact);
     assert_exit(&failed, 1);
-    assert_stderr(&failed, "E-VM-OVERFLOW");
-    assert_stderr(&failed, "category=runtime_fault");
+    assert_stderr(&failed, "error[E-VM-OVERFLOW]:");
     let operator = source.find('+').unwrap();
-    assert_stderr(&failed, &format!("value.c0:{operator}..{}:", operator + 1));
+    assert_stderr(&failed, &format!("value.c0:{operator}..{}", operator + 1));
 }
 
 // TEST-IR-05: Library projects are checked without an executable entry or output.
@@ -589,9 +580,8 @@ fn c0_build_rejects_cross_file_calls_without_a_prototype() {
 
     let failed = project.build(&artifact);
     assert_exit(&failed, 1);
-    assert_stderr(&failed, "main.c0:");
-    assert_stderr(&failed, "E-C0-DECLARATION");
-    assert_stderr(&failed, "constraint_id=decl.function");
+    assert_stderr(&failed, "--> main.c0:");
+    assert_stderr(&failed, "error[E-C0-DECLARATION]:");
     assert!(!artifact.exists());
 }
 
@@ -612,14 +602,11 @@ fn c0_build_reports_cross_file_call_type_error() {
 
     let failed = project.build(&artifact);
     assert_exit(&failed, 1);
-    assert_stderr(&failed, "main.c0:");
+    assert_stderr(&failed, "--> main.c0:");
     assert_stderr(&failed, "math.c0:");
     assert_stderr(&failed, "function declared here");
-    assert_stderr(&failed, "E-C0-CALL-TYPE");
-    assert_stderr(&failed, "stage=type_check");
-    assert_stderr(&failed, "expected=1");
-    assert_stderr(&failed, "actual=0");
-    assert_stderr(&failed, "constraint_id=decl.parameter");
+    assert_stderr(&failed, "error[E-C0-CALL-TYPE]:");
+    assert_stderr(&failed, "expected `1`, found `0`");
     assert!(!artifact.exists());
 }
 
@@ -683,12 +670,10 @@ fn go0_build_rejects_a_source_in_another_package() {
 
     let failed = project.build(&artifact);
     assert_exit(&failed, 1);
-    assert_stderr(&failed, "math.go0:");
+    assert_stderr(&failed, "--> math.go0:");
     assert_stderr(&failed, "entry.go0:");
     assert_stderr(&failed, "package established here");
-    assert_stderr(&failed, "E-GO0-PACKAGE");
-    assert_stderr(&failed, "stage=bind");
-    assert_stderr(&failed, "constraint_id=project.file_scope");
+    assert_stderr(&failed, "error[E-GO0-PACKAGE]:");
     assert!(!artifact.exists());
 }
 
@@ -729,10 +714,8 @@ fn t04_recognized_c0_pointer_has_a_feature_diagnostic() {
         let star = source.find('*').unwrap();
 
         assert_exit(&failed, 1);
-        assert_stderr(&failed, "E-UNSUPPORTED-FEATURE");
-        assert_stderr(&failed, "category=unsupported_feature");
-        assert_stderr(&failed, "constraint_id=type.pointer");
-        assert_stderr(&failed, &format!("main.c0:{star}..{}:", star + 1));
+        assert_stderr(&failed, "error[E-UNSUPPORTED-FEATURE]:");
+        assert_stderr(&failed, &format!("--> main.c0:1:{}", star + 1));
         assert!(!artifact.exists());
     }
 }
@@ -745,13 +728,11 @@ fn t04_recognized_go0_range_has_a_feature_diagnostic() {
         let project = Project::new("go0/0.1", "main.go0", &source);
         let artifact = project.root.join("program.utir");
         let failed = project.build(&artifact);
-        let range = source.find("range").unwrap();
+        let col = source.lines().nth(1).unwrap().find("range").unwrap() + 1;
 
         assert_exit(&failed, 1);
-        assert_stderr(&failed, "E-UNSUPPORTED-FEATURE");
-        assert_stderr(&failed, "category=unsupported_feature");
-        assert_stderr(&failed, "constraint_id=stmt.range");
-        assert_stderr(&failed, &format!("main.go0:{range}..{}:", range + 5));
+        assert_stderr(&failed, "error[E-UNSUPPORTED-FEATURE]:");
+        assert_stderr(&failed, &format!("--> main.go0:2:{col}"));
         assert!(!artifact.exists());
     }
 
@@ -762,8 +743,7 @@ fn t04_recognized_go0_range_has_a_feature_diagnostic() {
     );
     let failed = malformed.check();
     assert_exit(&failed, 1);
-    assert_stderr(&failed, "E-GO0-SYNTAX");
-    assert_stderr(&failed, "category=user_source");
+    assert_stderr(&failed, "error[E-GO0-SYNTAX]:");
 }
 
 // TEST-IR-06: Source locals at the target limit check and build, and overflow is located.
@@ -810,23 +790,19 @@ fn t04_local_slot_limit_is_consistent_for_check_and_build() {
         assert_exit(&lowering.check(), 0);
         let failed = lowering.build(&artifact);
         assert_exit(&failed, 1);
-        assert_stderr(&failed, "E-LOCAL-SLOT-LIMIT");
-        assert_stderr(&failed, "category=compiler_limitation");
-        assert_stderr(&failed, "constraint_id=target.local_slots");
-        assert_stderr(&failed, &format!("{filename}:"));
+        assert_stderr(&failed, "error[E-LOCAL-SLOT-LIMIT]:");
+        assert_stderr(&failed, &format!("--> {filename}:"));
         assert!(!artifact.exists());
 
-        let start = source.len() + declaration.len();
         write_declaration(&mut source, 1024);
         source.push_str(end);
         let project = Project::new(profile, filename, &source);
         let artifact = project.root.join("program.utir");
+        let expected_line = if profile == "go0/0.1" { 1027 } else { 1026 };
         for failed in [project.check(), project.build(&artifact)] {
             assert_exit(&failed, 1);
-            assert_stderr(&failed, "E-LOCAL-SLOT-LIMIT");
-            assert_stderr(&failed, "category=compiler_limitation");
-            assert_stderr(&failed, "constraint_id=target.local_slots");
-            assert_stderr(&failed, &format!("{filename}:{start}..{}:", start + 5));
+            assert_stderr(&failed, "error[E-LOCAL-SLOT-LIMIT]:");
+            assert_stderr(&failed, &format!("--> {filename}:{expected_line}:"));
         }
         assert!(!artifact.exists());
     }

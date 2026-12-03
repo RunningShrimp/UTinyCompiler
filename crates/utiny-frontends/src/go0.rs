@@ -295,12 +295,7 @@ fn require_main(
 }
 
 fn related(file: &str, span: &Range<usize>, label: &str) -> RelatedSpan {
-    RelatedSpan {
-        file: file.to_owned(),
-        start: span.start,
-        end: span.end,
-        label: label.to_owned(),
-    }
+    RelatedSpan::new(file, span.start, span.end, label)
 }
 
 struct Token<'a> {

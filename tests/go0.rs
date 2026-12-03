@@ -3,10 +3,24 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde_json::{Value, json};
 use utiny_compiler::go0::{compile_project, lower_main};
+use utiny_compiler::ir::v2::RunLimitsV2;
 use utiny_compiler::ir::{RunLimits, RunOutcome, execute, verify_ir_go0};
 use utiny_compiler::source::{CapturedFile, digest_bytes};
-use utiny_compiler::{Manifest, ProjectInput, Request, Response, Session, Status};
+use utiny_compiler::{Diagnostic, Manifest, ProjectInput, RunOutput, Session};
+
+#[derive(Debug, PartialEq, Eq)]
+enum Status {
+    Ok,
+    Failed,
+}
+
+struct BuildResp {
+    status: Status,
+    diagnostics: Vec<Diagnostic>,
+    result: Value,
+}
 
 struct TempProject {
     path: PathBuf,
@@ -37,11 +51,11 @@ impl Drop for TempProject {
     }
 }
 
-fn build(source: &str) -> Response {
+fn build(source: &str) -> BuildResp {
     build_project(&[("main.go0", source)])
 }
 
-fn build_project(files: &[(&str, &str)]) -> Response {
+fn build_project(files: &[(&str, &str)]) -> BuildResp {
     let project = TempProject::new();
     for (name, source) in files {
         project.write(name, source);
@@ -51,11 +65,41 @@ fn build_project(files: &[(&str, &str)]) -> Response {
         target: "utiny-vm32-v1".to_owned(),
         files: files.iter().map(|(name, _)| (*name).to_owned()).collect(),
     };
-
-    Session::new().execute(Request::Build(ProjectInput::from_manifest(
-        project.path.clone(),
-        manifest,
-    )))
+    let input = ProjectInput::from_manifest(project.path.clone(), manifest);
+    match Session::new().build(&input) {
+        Ok(built) => match built.program.execute_entry(RunLimitsV2::default()) {
+            Ok(RunOutput::V1(RunOutcome::I32(v))) => BuildResp {
+                status: Status::Ok,
+                diagnostics: built.warnings,
+                result: json!({
+                    "language_profile": "go0/0.1",
+                    "target": built.target,
+                    "artifact_format": built.artifact_format,
+                    "language_result": v,
+                }),
+            },
+            Ok(_) => BuildResp {
+                status: Status::Ok,
+                diagnostics: built.warnings,
+                result: json!({
+                    "language_profile": "go0/0.1",
+                    "target": built.target,
+                    "artifact_format": built.artifact_format,
+                    "language_result": Value::Null,
+                }),
+            },
+            Err(d) => BuildResp {
+                status: Status::Failed,
+                diagnostics: vec![*d],
+                result: Value::Null,
+            },
+        },
+        Err(report) => BuildResp {
+            status: Status::Failed,
+            diagnostics: report.diagnostics,
+            result: Value::Null,
+        },
+    }
 }
 
 #[test]

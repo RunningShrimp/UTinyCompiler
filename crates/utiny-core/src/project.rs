@@ -1,21 +1,229 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
 use crate::diagnostic::{Diagnostic, DiagnosticResult};
 use crate::source::{CapturedFile, Snapshot, digest_bytes};
+use crate::workspace::{
+    WorkspaceConfig, WorkspaceSnapshot, capture_workspace, discover_auto_root,
+    discover_compile_commands, discover_go_mod_root, load_manifest_file,
+};
 
 pub const C0_PROFILE: &str = "c0-safe/0.1";
 pub const GO0_PROFILE: &str = "go0/0.1";
 pub const C11_PROFILE: &str = "c11/0.2";
 pub const GO1_PROFILE: &str = "go1/0.2";
+pub const C11_V3_PROFILE: &str = "c11/0.3";
+pub const GO1_V3_PROFILE: &str = "go1/0.3";
+pub const C23_V4_PROFILE: &str = "c23/0.4";
+pub const GO1_27_V4_PROFILE: &str = "go1.27/0.4";
 pub const TARGET: &str = "utiny-vm32-v1";
 pub const TARGET_VM64_V2: &str = "utiny-vm64-v2";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IrVersion {
+    V1,
+    V2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntrySignaturePolicy {
+    I32Return,
+    UnitReturn,
+    AnyScalarOrUnit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileDescriptor {
+    pub profile: String,
+    pub language_family: String,
+    pub target: String,
+    pub ir_version: IrVersion,
+    pub supports_workspace_manifest: bool,
+    pub allow_inserted_lex_spans: bool,
+    pub header_extensions: Vec<String>,
+    pub source_extensions: Vec<String>,
+    pub entry_policy: EntrySignaturePolicy,
+    pub supports_stdlib: bool,
+    pub supports_parallel_modules: bool,
+    pub supports_multi_error_recovery: bool,
+}
+
+fn profile_catalog() -> &'static RwLock<BTreeMap<String, ProfileDescriptor>> {
+    static CATALOG: OnceLock<RwLock<BTreeMap<String, ProfileDescriptor>>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let mut map = BTreeMap::new();
+        for desc in builtin_core_descriptors() {
+            map.insert(desc.profile.clone(), desc);
+        }
+        RwLock::new(map)
+    })
+}
+
+fn builtin_core_descriptors() -> Vec<ProfileDescriptor> {
+    vec![
+        ProfileDescriptor {
+            profile: C0_PROFILE.to_owned(),
+            language_family: "c".to_owned(),
+            target: TARGET.to_owned(),
+            ir_version: IrVersion::V1,
+            supports_workspace_manifest: false,
+            allow_inserted_lex_spans: false,
+            header_extensions: Vec::new(),
+            source_extensions: vec![".c0".to_owned(), ".c".to_owned()],
+            entry_policy: EntrySignaturePolicy::I32Return,
+            supports_stdlib: false,
+            supports_parallel_modules: false,
+            supports_multi_error_recovery: false,
+        },
+        ProfileDescriptor {
+            profile: GO0_PROFILE.to_owned(),
+            language_family: "go".to_owned(),
+            target: TARGET.to_owned(),
+            ir_version: IrVersion::V1,
+            supports_workspace_manifest: false,
+            allow_inserted_lex_spans: true,
+            header_extensions: Vec::new(),
+            source_extensions: vec![".go0".to_owned(), ".go".to_owned()],
+            entry_policy: EntrySignaturePolicy::UnitReturn,
+            supports_stdlib: false,
+            supports_parallel_modules: false,
+            supports_multi_error_recovery: false,
+        },
+        ProfileDescriptor {
+            profile: C11_PROFILE.to_owned(),
+            language_family: "c".to_owned(),
+            target: TARGET_VM64_V2.to_owned(),
+            ir_version: IrVersion::V2,
+            supports_workspace_manifest: false,
+            allow_inserted_lex_spans: false,
+            header_extensions: Vec::new(),
+            source_extensions: vec![".c".to_owned()],
+            entry_policy: EntrySignaturePolicy::I32Return,
+            supports_stdlib: false,
+            supports_parallel_modules: false,
+            supports_multi_error_recovery: true,
+        },
+        ProfileDescriptor {
+            profile: GO1_PROFILE.to_owned(),
+            language_family: "go".to_owned(),
+            target: TARGET_VM64_V2.to_owned(),
+            ir_version: IrVersion::V2,
+            supports_workspace_manifest: false,
+            allow_inserted_lex_spans: true,
+            header_extensions: Vec::new(),
+            source_extensions: vec![".go".to_owned()],
+            entry_policy: EntrySignaturePolicy::UnitReturn,
+            supports_stdlib: false,
+            supports_parallel_modules: false,
+            supports_multi_error_recovery: true,
+        },
+        ProfileDescriptor {
+            profile: C11_V3_PROFILE.to_owned(),
+            language_family: "c".to_owned(),
+            target: TARGET_VM64_V2.to_owned(),
+            ir_version: IrVersion::V2,
+            supports_workspace_manifest: true,
+            allow_inserted_lex_spans: false,
+            header_extensions: vec![".h".to_owned()],
+            source_extensions: vec![".c".to_owned()],
+            entry_policy: EntrySignaturePolicy::I32Return,
+            supports_stdlib: true,
+            supports_parallel_modules: true,
+            supports_multi_error_recovery: true,
+        },
+        ProfileDescriptor {
+            profile: GO1_V3_PROFILE.to_owned(),
+            language_family: "go".to_owned(),
+            target: TARGET_VM64_V2.to_owned(),
+            ir_version: IrVersion::V2,
+            supports_workspace_manifest: true,
+            allow_inserted_lex_spans: true,
+            header_extensions: Vec::new(),
+            source_extensions: vec![".go".to_owned()],
+            entry_policy: EntrySignaturePolicy::UnitReturn,
+            supports_stdlib: true,
+            supports_parallel_modules: true,
+            supports_multi_error_recovery: true,
+        },
+        ProfileDescriptor {
+            profile: C23_V4_PROFILE.to_owned(),
+            language_family: "c".to_owned(),
+            target: TARGET_VM64_V2.to_owned(),
+            ir_version: IrVersion::V2,
+            supports_workspace_manifest: true,
+            allow_inserted_lex_spans: false,
+            header_extensions: vec![".h".to_owned()],
+            source_extensions: vec![".c".to_owned()],
+            entry_policy: EntrySignaturePolicy::I32Return,
+            supports_stdlib: true,
+            supports_parallel_modules: true,
+            supports_multi_error_recovery: true,
+        },
+        ProfileDescriptor {
+            profile: GO1_27_V4_PROFILE.to_owned(),
+            language_family: "go".to_owned(),
+            target: TARGET_VM64_V2.to_owned(),
+            ir_version: IrVersion::V2,
+            supports_workspace_manifest: true,
+            allow_inserted_lex_spans: true,
+            header_extensions: Vec::new(),
+            source_extensions: vec![".go".to_owned()],
+            entry_policy: EntrySignaturePolicy::UnitReturn,
+            supports_stdlib: true,
+            supports_parallel_modules: true,
+            supports_multi_error_recovery: true,
+        },
+    ]
+}
+
+pub fn register_profile_descriptor(desc: ProfileDescriptor) {
+    if let Ok(mut guard) = profile_catalog().write() {
+        guard.insert(desc.profile.clone(), desc);
+    }
+}
+
+pub fn lookup_profile(profile: &str) -> Option<ProfileDescriptor> {
+    profile_catalog()
+        .read()
+        .ok()
+        .and_then(|guard| guard.get(profile).cloned())
+}
+
+pub fn all_registered_profiles() -> Vec<ProfileDescriptor> {
+    profile_catalog()
+        .read()
+        .map(|guard| guard.values().cloned().collect())
+        .unwrap_or_default()
+}
+
 pub fn is_v2_profile(profile: &str) -> bool {
-    matches!(profile, C11_PROFILE | GO1_PROFILE)
+    lookup_profile(profile).is_some_and(|d| d.ir_version == IrVersion::V2)
+}
+
+pub fn is_v3_profile(profile: &str) -> bool {
+    lookup_profile(profile).is_some_and(|d| d.supports_workspace_manifest)
+}
+
+pub fn is_c11_profile(profile: &str) -> bool {
+    matches!(profile, C11_PROFILE | C11_V3_PROFILE | C23_V4_PROFILE)
+}
+
+pub fn is_c23_profile(profile: &str) -> bool {
+    profile == C23_V4_PROFILE
+}
+
+pub fn is_go1_profile(profile: &str) -> bool {
+    matches!(profile, GO1_PROFILE | GO1_V3_PROFILE | GO1_27_V4_PROFILE)
+}
+
+pub fn is_go127_profile(profile: &str) -> bool {
+    profile == GO1_27_V4_PROFILE
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -30,14 +238,46 @@ pub struct Manifest {
 pub struct ProjectInput {
     pub root: PathBuf,
     pub manifest: Manifest,
+    pub workspace: Option<WorkspaceConfig>,
 }
 
 impl ProjectInput {
     pub fn from_manifest(root: PathBuf, manifest: Manifest) -> Self {
-        Self { root, manifest }
+        Self {
+            root,
+            manifest,
+            workspace: None,
+        }
+    }
+
+    pub fn from_manifest_file(path: impl AsRef<Path>) -> DiagnosticResult<Self> {
+        load_manifest_file(path.as_ref())
+    }
+
+    pub fn from_go_mod_root(root: PathBuf) -> DiagnosticResult<Self> {
+        discover_go_mod_root(root)
+    }
+
+    pub fn from_compile_commands(root: PathBuf, cc_path: PathBuf) -> DiagnosticResult<Self> {
+        discover_compile_commands(root, cc_path)
+    }
+
+    pub fn from_auto_root(root: PathBuf) -> DiagnosticResult<Self> {
+        discover_auto_root(root)
+    }
+
+    pub fn capture_workspace(&self) -> DiagnosticResult<WorkspaceSnapshot> {
+        capture_workspace(self)
     }
 
     pub fn capture(&self) -> DiagnosticResult<Snapshot> {
+        if self.workspace.is_some() {
+            return Ok(capture_workspace(self)?.snapshot);
+        }
+        self.capture_explicit()
+    }
+
+    pub(crate) fn capture_explicit(&self) -> DiagnosticResult<Snapshot> {
         validate_profile(&self.manifest.language_profile)?;
         validate_target(&self.manifest.target)?;
         validate_profile_target_pair(&self.manifest.language_profile, &self.manifest.target)?;
@@ -124,7 +364,7 @@ impl ProjectInput {
     }
 }
 
-fn physical_file_key(metadata: &fs::Metadata, _physical: &Path) -> String {
+pub(crate) fn physical_file_key(metadata: &fs::Metadata, _physical: &Path) -> String {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -136,7 +376,7 @@ fn physical_file_key(metadata: &fs::Metadata, _physical: &Path) -> String {
     }
 }
 
-fn read_stable_file(path: &Path, logical_path: &str) -> DiagnosticResult<Vec<u8>> {
+pub(crate) fn read_stable_file(path: &Path, logical_path: &str) -> DiagnosticResult<Vec<u8>> {
     for attempt in 0..2 {
         let before = fs::metadata(path).map_err(|error| {
             Diagnostic::project_config(
@@ -180,14 +420,18 @@ fn metadata_matches(before: &fs::Metadata, after: &fs::Metadata) -> bool {
 }
 
 pub fn validate_profile(profile: &str) -> DiagnosticResult<()> {
-    match profile {
-        C0_PROFILE | GO0_PROFILE | C11_PROFILE | GO1_PROFILE => Ok(()),
-        _ => Err(Diagnostic::project_config(
-            "E-PROJECT-UNKNOWN-PROFILE",
-            format!("unsupported language profile: {profile}"),
-            "use c0-safe/0.1, go0/0.1, c11/0.2 or go1/0.2",
-        )),
+    if lookup_profile(profile).is_some() {
+        return Ok(());
     }
+    let known: Vec<String> = all_registered_profiles()
+        .into_iter()
+        .map(|d| d.profile)
+        .collect();
+    Err(Diagnostic::project_config(
+        "E-PROJECT-UNKNOWN-PROFILE",
+        format!("unsupported language profile: {profile}"),
+        format!("use one of the registered profiles: {}", known.join(", ")),
+    ))
 }
 
 pub fn validate_target(target: &str) -> DiagnosticResult<()> {
@@ -202,18 +446,14 @@ pub fn validate_target(target: &str) -> DiagnosticResult<()> {
 }
 
 pub fn validate_profile_target_pair(profile: &str, target: &str) -> DiagnosticResult<()> {
-    let compatible = match profile {
-        C0_PROFILE | GO0_PROFILE => target == TARGET,
-        C11_PROFILE | GO1_PROFILE => target == TARGET_VM64_V2,
-        _ => false,
-    };
+    let compatible = lookup_profile(profile).is_some_and(|d| d.target == target);
     if compatible {
         Ok(())
     } else {
         Err(Diagnostic::target_limitation(
             "E-TARGET-PROFILE-MISMATCH",
             format!("language profile {profile} is incompatible with target {target}"),
-            "pair 0.1 profiles with utiny-vm32-v1 and 0.2 profiles with utiny-vm64-v2",
+            "pair each language profile with its declared target",
         ))
     }
 }

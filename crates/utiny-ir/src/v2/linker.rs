@@ -198,7 +198,8 @@ pub fn link_modules_v2_bag(
         }
     }
 
-    let mut import_resolutions: Vec<Vec<usize>> = Vec::with_capacity(active_mods.len());
+    let mut import_resolutions: Vec<Vec<ResolvedImportTarget>> =
+        Vec::with_capacity(active_mods.len());
     for (midx, m) in active_mods.iter().enumerate() {
         let tremap = &type_remaps[midx];
         let mut resolved = Vec::with_capacity(m.imports.len());
@@ -213,14 +214,27 @@ pub fn link_modules_v2_bag(
                 );
                 diag.anchor = Some(format!("link:unresolved:{}:{}", m.module_id, imp.symbol));
                 bag.push_boxed(diag);
-                resolved.push(0);
+                resolved.push(ResolvedImportTarget::exact(0));
                 continue;
             };
             let imp_params: Vec<TypeId> = imp.params.iter().map(|t| tremap[t.0 as usize]).collect();
             let imp_results: Vec<TypeId> =
                 imp.results.iter().map(|t| tremap[t.0 as usize]).collect();
             let imp_key = canonical_sig_key(&global_table, &imp_params, &imp_results);
-            if exp.params != imp_params || exp.results != imp_results || exp.sig_key != imp_key {
+            let exact_match =
+                exp.params == imp_params && exp.results == imp_results && exp.sig_key == imp_key;
+            let opaque_match = !exact_match
+                && imp_params.len() == exp.params.len()
+                && imp_results.len() == exp.results.len()
+                && imp_params
+                    .iter()
+                    .zip(&exp.params)
+                    .all(|(&a, &b)| opaque_link_type_compat(&global_table, a, b))
+                && imp_results
+                    .iter()
+                    .zip(&exp.results)
+                    .all(|(&a, &b)| opaque_link_type_compat(&global_table, a, b));
+            if !exact_match && !opaque_match {
                 let mut diag = Diagnostic::user_source_with_span(
                     "E-LINK-SIGNATURE-MISMATCH",
                     "link",
@@ -235,10 +249,18 @@ pub fn link_modules_v2_bag(
                 diag.actual = Some(Box::new(exp.sig_key.clone().into()));
                 diag.anchor = Some(format!("link:sig:{}:{}", m.module_id, imp.symbol));
                 bag.push_boxed(diag);
-                resolved.push(0);
+                resolved.push(ResolvedImportTarget::exact(0));
                 continue;
             }
-            resolved.push(exp.global_fn_idx);
+            resolved.push(ResolvedImportTarget {
+                global_fn_idx: exp.global_fn_idx,
+                imp_params,
+                exp_params: exp.params.clone(),
+                imp_results,
+                exp_results: exp.results.clone(),
+                needs_cast: opaque_match,
+                source: imp.source.clone(),
+            });
         }
         import_resolutions.push(resolved);
     }
@@ -537,25 +559,221 @@ fn remap_type_id(
     gid
 }
 
+struct ResolvedImportTarget {
+    global_fn_idx: usize,
+    imp_params: Vec<TypeId>,
+    exp_params: Vec<TypeId>,
+    imp_results: Vec<TypeId>,
+    exp_results: Vec<TypeId>,
+    needs_cast: bool,
+    source: utiny_core::diagnostic::SourceSpan,
+}
+
+impl ResolvedImportTarget {
+    fn exact(global_fn_idx: usize) -> Self {
+        Self {
+            global_fn_idx,
+            imp_params: Vec::new(),
+            exp_params: Vec::new(),
+            imp_results: Vec::new(),
+            exp_results: Vec::new(),
+            needs_cast: false,
+            source: utiny_core::diagnostic::SourceSpan {
+                file: String::new(),
+                start: 0,
+                end: 0,
+            },
+        }
+    }
+}
+
+/// Checks ISO C11 §6.2.7p1 cross-TU pointer compatibility:
+/// 1. Opaque forward-declared struct/union pointer (`Pointer { target: Unit }`) matches
+///    concrete `Pointer { target: Struct | Union }`.
+/// 2. Anonymous `typedef struct { ... }` / `typedef union { ... }` (`__anon_struct_*` /
+///    `__anon_union_*`) with identical member names, offsets, size, align, and compatible field types.
+fn opaque_link_type_compat(table: &TypeTable, a: TypeId, b: TypeId) -> bool {
+    if a == b {
+        return true;
+    }
+    match (table.get(a), table.get(b)) {
+        (
+            Some(TypeKind::Pointer {
+                target: t1,
+                qualifiers: q1,
+                ..
+            }),
+            Some(TypeKind::Pointer {
+                target: t2,
+                qualifiers: q2,
+                ..
+            }),
+        ) if q1.is_const == q2.is_const => {
+            let k1 = table.get(*t1);
+            let k2 = table.get(*t2);
+            if (matches!(k1, Some(TypeKind::Unit))
+                && matches!(k2, Some(TypeKind::Struct { .. } | TypeKind::Union { .. })))
+                || (matches!(k2, Some(TypeKind::Unit))
+                    && matches!(k1, Some(TypeKind::Struct { .. } | TypeKind::Union { .. })))
+            {
+                return true;
+            }
+            anon_aggregate_layout_compat(table, *t1, *t2)
+        }
+        _ => false,
+    }
+}
+
+fn anon_aggregate_layout_compat(table: &TypeTable, a: TypeId, b: TypeId) -> bool {
+    if a == b {
+        return true;
+    }
+    match (table.get(a), table.get(b)) {
+        (
+            Some(TypeKind::Struct {
+                nominal_id: n1,
+                fields: f1,
+                size: s1,
+                align: a1,
+                has_flex_array: fl1,
+            }),
+            Some(TypeKind::Struct {
+                nominal_id: n2,
+                fields: f2,
+                size: s2,
+                align: a2,
+                has_flex_array: fl2,
+            }),
+        ) if n1.name.starts_with("__anon_struct_")
+            && n2.name.starts_with("__anon_struct_")
+            && s1 == s2
+            && a1 == a2
+            && fl1 == fl2
+            && f1.len() == f2.len() =>
+        {
+            f1.iter().zip(f2.iter()).all(|(x, y)| {
+                x.name == y.name
+                    && x.byte_offset == y.byte_offset
+                    && x.bitfield == y.bitfield
+                    && (x.ty == y.ty
+                        || opaque_link_type_compat(table, x.ty, y.ty)
+                        || anon_aggregate_layout_compat(table, x.ty, y.ty))
+            })
+        }
+        (
+            Some(TypeKind::Union {
+                nominal_id: n1,
+                fields: f1,
+                size: s1,
+                align: a1,
+            }),
+            Some(TypeKind::Union {
+                nominal_id: n2,
+                fields: f2,
+                size: s2,
+                align: a2,
+            }),
+        ) if n1.name.starts_with("__anon_union_")
+            && n2.name.starts_with("__anon_union_")
+            && s1 == s2
+            && a1 == a2
+            && f1.len() == f2.len() =>
+        {
+            f1.iter().zip(f2.iter()).all(|(x, y)| {
+                x.name == y.name
+                    && (x.ty == y.ty
+                        || opaque_link_type_compat(table, x.ty, y.ty)
+                        || anon_aggregate_layout_compat(table, x.ty, y.ty))
+            })
+        }
+        _ => false,
+    }
+}
+
 fn relocate_function(
     func: &FunctionIrV2,
     new_name: String,
     tremap: &[TypeId],
     fremap: &[usize],
-    imp_res: &[usize],
+    imp_res: &[ResolvedImportTarget],
     itable_base: usize,
 ) -> FunctionIrV2 {
     let rt = |t: TypeId| tremap[t.0 as usize];
+    let mut next_slot = func.params.len();
+    for b in &func.blocks {
+        for inst in &b.instructions {
+            if let InstructionV2::Local(slot, _) = *inst {
+                next_slot = next_slot.max(slot + 1);
+            }
+        }
+    }
     let blocks = func
         .blocks
         .iter()
-        .map(|b| BlockIrV2 {
-            instructions: b
-                .instructions
-                .iter()
-                .map(|inst| relocate_inst(inst, rt, fremap, imp_res, itable_base))
-                .collect(),
-            terminator: b.terminator,
+        .map(|b| {
+            let mut out_insts = Vec::with_capacity(b.instructions.len());
+            for inst in &b.instructions {
+                if let InstructionV2::CallExtern { import_idx } = *inst {
+                    let target = &imp_res[import_idx];
+                    if !target.needs_cast {
+                        out_insts.push(InstructionV2::CallDirect {
+                            function: target.global_fn_idx,
+                        });
+                    } else {
+                        let any_param_cast = target
+                            .imp_params
+                            .iter()
+                            .zip(&target.exp_params)
+                            .any(|(a, b)| a != b);
+                        if any_param_cast {
+                            let mut slots = Vec::with_capacity(target.imp_params.len());
+                            for &imp_ty in target.imp_params.iter().rev() {
+                                let s = next_slot;
+                                next_slot += 1;
+                                out_insts.push(InstructionV2::Local(s, imp_ty));
+                                out_insts.push(InstructionV2::StoreLocal(s));
+                                slots.push(s);
+                            }
+                            slots.reverse();
+                            for ((slot, &imp_ty), &exp_ty) in slots
+                                .into_iter()
+                                .zip(&target.imp_params)
+                                .zip(&target.exp_params)
+                            {
+                                out_insts.push(InstructionV2::LoadLocal(slot));
+                                if imp_ty != exp_ty {
+                                    out_insts.push(InstructionV2::CastAt {
+                                        from: imp_ty,
+                                        to: exp_ty,
+                                        mode: super::inst::CastMode::PtrToPtr,
+                                        source: target.source.clone(),
+                                    });
+                                }
+                            }
+                        }
+                        out_insts.push(InstructionV2::CallDirect {
+                            function: target.global_fn_idx,
+                        });
+                        if target.imp_results.len() == 1
+                            && target.exp_results.len() == 1
+                            && target.exp_results[0] != target.imp_results[0]
+                        {
+                            out_insts.push(InstructionV2::CastAt {
+                                from: target.exp_results[0],
+                                to: target.imp_results[0],
+                                mode: super::inst::CastMode::PtrToPtr,
+                                source: target.source.clone(),
+                            });
+                        }
+                    }
+                } else {
+                    out_insts.push(relocate_inst(inst, rt, fremap, imp_res, itable_base));
+                }
+            }
+            BlockIrV2 {
+                instructions: out_insts,
+                terminator: b.terminator,
+            }
         })
         .collect();
     FunctionIrV2 {
@@ -571,7 +789,7 @@ fn relocate_inst(
     inst: &InstructionV2,
     rt: impl Fn(TypeId) -> TypeId,
     fremap: &[usize],
-    imp_res: &[usize],
+    imp_res: &[ResolvedImportTarget],
     itable_base: usize,
 ) -> InstructionV2 {
     match inst.clone() {
@@ -782,7 +1000,7 @@ fn relocate_inst(
             function: fremap[function],
         },
         InstructionV2::CallExtern { import_idx } => InstructionV2::CallDirect {
-            function: imp_res[import_idx],
+            function: imp_res[import_idx].global_fn_idx,
         },
         InstructionV2::CallIndirectAt { func_ty, source } => InstructionV2::CallIndirectAt {
             func_ty: rt(func_ty),
@@ -939,6 +1157,13 @@ fn relocate_inst(
             source,
         },
         InstructionV2::Recover { any_ty } => InstructionV2::Recover { any_ty: rt(any_ty) },
+        InstructionV2::SliceFromArrayPtr {
+            slice_ty,
+            array_ptr_ty,
+        } => InstructionV2::SliceFromArrayPtr {
+            slice_ty: rt(slice_ty),
+            array_ptr_ty: rt(array_ptr_ty),
+        },
         other => other,
     }
 }

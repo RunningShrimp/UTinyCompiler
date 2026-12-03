@@ -214,6 +214,12 @@ int utiny_isinf(double x);
 #ifndef isinf
 #define isinf(x) utiny_isinf((double)(x))
 #endif
+#ifndef INFINITY
+#define INFINITY (1.0 / 0.0)
+#endif
+#ifndef NAN
+#define NAN (0.0 / 0.0)
+#endif
 "#
         .to_owned(),
     );
@@ -314,6 +320,61 @@ static _Bool stdc_has_single_bit_ull(unsigned long long v) { return (_Bool)(v !=
         .to_owned(),
     );
     h.insert(
+        "<stdatomic.h>".to_owned(),
+        r#"#pragma once
+#include <stddef.h>
+#include <stdint.h>
+typedef int atomic_int;
+typedef unsigned int atomic_uint;
+typedef long atomic_long;
+typedef unsigned long atomic_ulong;
+typedef size_t atomic_size_t;
+typedef _Bool atomic_bool;
+typedef int memory_order;
+#define memory_order_relaxed 0
+#define memory_order_consume 1
+#define memory_order_acquire 2
+#define memory_order_release 3
+#define memory_order_acq_rel 4
+#define memory_order_seq_cst 5
+#ifndef __ATOMIC_RELAXED
+#define __ATOMIC_RELAXED 0
+#define __ATOMIC_CONSUME 1
+#define __ATOMIC_ACQUIRE 2
+#define __ATOMIC_RELEASE 3
+#define __ATOMIC_ACQ_REL 4
+#define __ATOMIC_SEQ_CST 5
+#endif
+#define atomic_init(obj, val) (*(obj) = (val))
+#define atomic_load(obj) (*(obj))
+#define atomic_load_explicit(obj, order) (*(obj))
+#define atomic_store(obj, val) (*(obj) = (val))
+#define atomic_store_explicit(obj, val, order) (*(obj) = (val))
+static int __utiny_atomic_fetch_add_int(int *obj, int arg) {
+    int old = *obj;
+    *obj = old + arg;
+    return old;
+}
+static int __utiny_atomic_fetch_sub_int(int *obj, int arg) {
+    int old = *obj;
+    *obj = old - arg;
+    return old;
+}
+static int __utiny_atomic_exchange_int(int *obj, int val) {
+    int old = *obj;
+    *obj = val;
+    return old;
+}
+#define atomic_fetch_add(obj, arg) __utiny_atomic_fetch_add_int((int *)(obj), (int)(arg))
+#define atomic_fetch_add_explicit(obj, arg, order) __utiny_atomic_fetch_add_int((int *)(obj), (int)(arg))
+#define atomic_fetch_sub(obj, arg) __utiny_atomic_fetch_sub_int((int *)(obj), (int)(arg))
+#define atomic_fetch_sub_explicit(obj, arg, order) __utiny_atomic_fetch_sub_int((int *)(obj), (int)(arg))
+#define atomic_exchange(obj, val) __utiny_atomic_exchange_int((int *)(obj), (int)(val))
+#define atomic_exchange_explicit(obj, val, order) __utiny_atomic_exchange_int((int *)(obj), (int)(val))
+"#
+        .to_owned(),
+    );
+    h.insert(
         "<stdckdint.h>".to_owned(),
         r#"#pragma once
 #define __STDC_VERSION_STDCKDINT_H__ 202311L
@@ -410,30 +471,8 @@ const LIBC_STRING_SRC: &str = r#"
 typedef unsigned long size_t;
 void *malloc(size_t size);
 void free(void *ptr);
-void *memcpy(void *dst, const void *src, size_t n) {
-    unsigned char *d = (unsigned char *)dst;
-    const unsigned char *s = (const unsigned char *)src;
-    for (size_t i = 0; i < n; i = i + 1) {
-        *(d + i) = *(s + i);
-    }
-    return dst;
-}
-void *memmove(void *dst, const void *src, size_t n) {
-    unsigned char *d = (unsigned char *)dst;
-    const unsigned char *s = (const unsigned char *)src;
-    if (n == 0) {
-        return dst;
-    }
-    unsigned char *tmp = (unsigned char *)malloc(n);
-    for (size_t i = 0; i < n; i = i + 1) {
-        *(tmp + i) = *(s + i);
-    }
-    for (size_t i = 0; i < n; i = i + 1) {
-        *(d + i) = *(tmp + i);
-    }
-    free(tmp);
-    return dst;
-}
+void *memcpy(void *dst, const void *src, size_t n);
+void *memmove(void *dst, const void *src, size_t n);
 void *memchr(const void *s, int c, size_t n) {
     const unsigned char *p = (const unsigned char *)s;
     unsigned char target = (unsigned char)c;
@@ -680,6 +719,9 @@ int utiny_sprintf_i(char *buf, const char *fmt, long val) {
                 }
                 i = i + 1;
             }
+            while (*(fmt + i) == 108 || *(fmt + i) == 104 || *(fmt + i) == 122) {
+                i = i + 1;
+            }
             char spec = *(fmt + i);
             if (spec == 120 || spec == 88) {
                 if (is_hex4) {
@@ -880,6 +922,14 @@ fn build_libc_builtins_module() -> ModuleIrV2 {
         qualifiers: Qualifiers::default(),
         allow_arithmetic: false,
     });
+    let const_void_ptr = table.intern(TypeKind::Pointer {
+        target: unit_id,
+        qualifiers: Qualifiers {
+            is_const: true,
+            ..Qualifiers::default()
+        },
+        allow_arithmetic: false,
+    });
     let span = SourceSpan {
         file: "libc_builtins.c".to_owned(),
         start: 0,
@@ -974,6 +1024,24 @@ fn build_libc_builtins_module() -> ModuleIrV2 {
             },
         ],
     );
+    // memcpy / memmove: provenance-preserving memory copy (`MemoryStore::copy_within_or_between`)
+    for name in ["memcpy", "memmove"] {
+        add_fn(
+            name,
+            vec![void_ptr, const_void_ptr, u64_id],
+            vec![void_ptr],
+            vec![
+                InstructionV2::LoadLocal(0),
+                InstructionV2::LoadLocal(1),
+                InstructionV2::LoadLocal(2),
+                InstructionV2::BuiltinAt {
+                    op: StdlibBuiltinOp::MemCopy,
+                    aux_ty: Some(void_ptr),
+                    source: span.clone(),
+                },
+            ],
+        );
+    }
     // putchar(int) -> int
     add_fn(
         "putchar",

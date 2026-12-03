@@ -438,13 +438,22 @@ impl<'a> Preprocessor<'a> {
         }
         let cleaned = strip_comments_and_splice(raw_source);
         let mut cond_stack: Vec<CondFrame> = Vec::new();
-        let mut line_start_offset = 0_usize;
-
-        for (line_idx, raw_line) in cleaned.split('\n').enumerate() {
+        let all_lines: Vec<&str> = cleaned.split('\n').collect();
+        let mut line_starts: Vec<usize> = Vec::with_capacity(all_lines.len());
+        {
+            let mut off = 0usize;
+            for l in &all_lines {
+                line_starts.push(off);
+                off += l.len() + 1;
+            }
+        }
+        let mut line_idx = 0usize;
+        while line_idx < all_lines.len() {
+            let raw_line = all_lines[line_idx];
             let line_no = line_idx + 1;
             let line_len = raw_line.len();
-            let line_span = line_start_offset..line_start_offset + line_len;
-            line_start_offset += line_len + 1;
+            let line_span = line_starts[line_idx]..line_starts[line_idx] + line_len;
+            line_idx += 1;
 
             let active = cond_stack.last().is_none_or(|c| c.this_active);
             let trimmed = raw_line.trim_start();
@@ -624,18 +633,46 @@ impl<'a> Preprocessor<'a> {
             }
 
             let out_start = self.output.len();
-            let mut hide = BTreeSet::new();
-            let expanded_line = self.expand_text(
-                file, line_no, &line_span, raw_line, &mut hide, 0, true, out_start,
-            )?;
+            let mut combined_buf: Option<String> = None;
+            let mut cur_span = line_span.clone();
+            let mut extra_newlines = 0usize;
+            let expanded_line = loop {
+                let mut hide = BTreeSet::new();
+                let candidate = combined_buf.as_deref().unwrap_or(raw_line);
+                match self.expand_text(
+                    file, line_no, &cur_span, candidate, &mut hide, 0, true, out_start,
+                ) {
+                    Ok(exp) => break exp,
+                    Err(err)
+                        if err.message.starts_with("unterminated invocation of macro ")
+                            && line_idx < all_lines.len()
+                            && extra_newlines < 64 =>
+                    {
+                        let next_l = all_lines[line_idx];
+                        if next_l.trim_start().starts_with('#') {
+                            return Err(err);
+                        }
+                        let buf = combined_buf.get_or_insert_with(|| raw_line.to_owned());
+                        buf.push(' ');
+                        buf.push_str(next_l);
+                        cur_span.end = line_starts[line_idx] + next_l.len();
+                        line_idx += 1;
+                        extra_newlines += 1;
+                    }
+                    Err(err) => return Err(err),
+                }
+            };
             self.output.push_str(&expanded_line);
             let out_end = self.output.len();
             self.line_origins.push(LineOrigin {
                 expanded_range: out_start..out_end,
                 file: file.to_owned(),
-                orig_range: line_span.clone(),
+                orig_range: cur_span,
             });
             self.output.push('\n');
+            for _ in 0..extra_newlines {
+                self.output.push('\n');
+            }
             if self.output.len() > MAX_PREPROC_OUTPUT_BYTES {
                 return Err(pp_err(
                     file,

@@ -1350,7 +1350,7 @@ pub fn core_explain_registry() -> ExplainRegistry {
                 "capabilities",
                 "language_profile",
             ),
-            // SPI & Standard-aligned extension codes
+            // SPI
             (
                 "E-SPI-DUPLICATE-PROFILE",
                 "project_config",
@@ -1360,96 +1360,6 @@ pub fn core_explain_registry() -> ExplainRegistry {
                 ALL_PROFILES,
                 "inspect",
                 "language_profiles",
-            ),
-            (
-                "E-C11-GENERIC-NO-MATCH",
-                "user_source",
-                "type_check",
-                "`_Generic` selection has no matching type association and no `default`",
-                "every C11/C23 `_Generic` controlling expression must match an association type or provide a `default:` branch",
-                C11_PROFILES,
-                "inspect",
-                "generic",
-            ),
-            (
-                "E-C11-STATIC-ASSERT",
-                "user_source",
-                "type_check",
-                "compile-time `_Static_assert` / `static_assert` condition failed",
-                "a static assertion requires a non-zero integer constant expression at compile time",
-                C11_PROFILES,
-                "inspect",
-                "static_assert",
-            ),
-            (
-                "E-C23-BITINT",
-                "user_source",
-                "type_check",
-                "invalid `_BitInt(N)` bit-width specification",
-                "C23 `_BitInt(N)` requires a valid constant bit width within supported bounds",
-                C11_PROFILES,
-                "inspect",
-                "bitint",
-            ),
-            (
-                "E-C23-CONSTEXPR",
-                "user_source",
-                "type_check",
-                "invalid C23 `constexpr` declaration or initializer",
-                "C23 `constexpr` objects require a compile-time constant initializer of compatible type",
-                C11_PROFILES,
-                "inspect",
-                "constexpr",
-            ),
-            (
-                "W-C23-DEPRECATED",
-                "user_source",
-                "type_check",
-                "use of `[[deprecated]]` C23 entity",
-                "avoid calling or referencing symbols marked with the `[[deprecated]]` attribute",
-                C11_PROFILES,
-                "inspect",
-                "attribute",
-            ),
-            (
-                "W-C23-NODISCARD",
-                "user_source",
-                "type_check",
-                "ignoring return value of `[[nodiscard]]` C23 function",
-                "consume or explicitly cast `(void)` the return value of functions marked `[[nodiscard]]`",
-                C11_PROFILES,
-                "inspect",
-                "attribute",
-            ),
-            (
-                "E-TYPE-STRUCT-LIT-KEY",
-                "user_source",
-                "type_check",
-                "invalid or duplicate field key in Go struct literal",
-                "struct literal keys must name valid fields of the struct type without duplicates",
-                GO1_PROFILES,
-                "inspect",
-                "struct_literal",
-            ),
-            (
-                "E-TYPE-GENERIC-METHOD-IFACE",
-                "user_source",
-                "type_check",
-                "invalid generic method or interface constraint usage",
-                "Go interfaces and methods must conform to Go type parameter restrictions",
-                GO1_PROFILES,
-                "inspect",
-                "generics",
-            ),
-            (
-                "E-VM-PANIC",
-                "runtime_fault",
-                "runtime",
-                "unrecovered Go `panic()` reached top of goroutine",
-                "recover panics inside a deferred function or avoid triggering `panic(...)` on reachable paths",
-                GO1_PROFILES,
-                "inspect",
-                "panic",
             ),
             (
                 "E-SPI-MODE",
@@ -2331,7 +2241,7 @@ pub fn core_explain_registry() -> ExplainRegistry {
     });
 
     // 11b. Strict static check rules (SPEC-CHECK-001, M2) with authoritative examples
-    type StrictRuleEntry = (
+    type StrictCheckRuleSpec = (
         &'static str,
         &'static str,
         &'static str,
@@ -2340,7 +2250,7 @@ pub fn core_explain_registry() -> ExplainRegistry {
         &'static str,
         &'static str,
     );
-    let strict_check_rules: &[StrictRuleEntry] = &[
+    let strict_check_rules: &[StrictCheckRuleSpec] = &[
         (
             "E-CHECK-MISSING-RETURN",
             "type_check",

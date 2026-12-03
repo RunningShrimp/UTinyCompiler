@@ -996,6 +996,7 @@ struct FrameV2 {
     locals: Vec<Option<VmValue>>,
     defers: Vec<VmValue>,
     is_defer_frame: bool,
+    is_defer_wrapper: bool,
     unwinding: bool,
     recover_block: Option<usize>,
     stack_base: usize,
@@ -1011,6 +1012,7 @@ impl FrameV2 {
             locals: vec![None; program.local_count(function)],
             defers: Vec::new(),
             is_defer_frame: false,
+            is_defer_wrapper: false,
             unwinding: false,
             recover_block: None,
             stack_base: 0,
@@ -2147,6 +2149,7 @@ fn run_function_v2(
                     for param in called.locals[..count].iter_mut().rev() {
                         *param = Some(stack.pop().expect("stack"));
                     }
+                    called.is_defer_frame = frames.last().is_some_and(|f| f.is_defer_wrapper);
                     called.stack_base = stack.len();
                     frames.push(called);
                 }
@@ -2194,6 +2197,7 @@ fn run_function_v2(
                     {
                         *slot = Some(arg);
                     }
+                    called.is_defer_frame = frames.last().is_some_and(|f| f.is_defer_wrapper);
                     called.stack_base = stack.len();
                     frames.push(called);
                 }
@@ -2454,6 +2458,7 @@ fn run_function_v2(
                     for (slot, arg) in called.locals[1..1 + argc].iter_mut().zip(args) {
                         *slot = Some(arg);
                     }
+                    called.is_defer_frame = frames.last().is_some_and(|f| f.is_defer_wrapper);
                     called.stack_base = stack.len();
                     frames.push(called);
                 }
@@ -3115,6 +3120,19 @@ fn run_function_v2(
                         };
                         mem.free(handle, source)?;
                     }
+                    StdlibBuiltinOp::MemCopy => {
+                        let n = pop_i64_int(stack.pop().expect("stack"));
+                        let VmValue::Pointer { handle: src } = stack.pop().expect("stack") else {
+                            unreachable!()
+                        };
+                        let VmValue::Pointer { handle: dst } = stack.pop().expect("stack") else {
+                            unreachable!()
+                        };
+                        if n > 0 {
+                            mem.copy_within_or_between(dst, src, n as usize, source)?;
+                        }
+                        stack.push(VmValue::Pointer { handle: dst });
+                    }
                     StdlibBuiltinOp::MathSqrt
                     | StdlibBuiltinOp::MathFloor
                     | StdlibBuiltinOp::MathCeil
@@ -3306,6 +3324,35 @@ fn run_function_v2(
                         });
                     }
                 }
+                InstructionV2::SliceFromArrayPtr {
+                    slice_ty,
+                    array_ptr_ty,
+                } => {
+                    let VmValue::Pointer { handle } = stack.pop().expect("stack") else {
+                        unreachable!()
+                    };
+                    let TypeKind::Slice { elem } =
+                        *table.get(table.unwrap_named(*slice_ty)).expect("slice")
+                    else {
+                        unreachable!()
+                    };
+                    let TypeKind::Pointer { target, .. } =
+                        *table.get(table.unwrap_named(*array_ptr_ty)).expect("ptr")
+                    else {
+                        unreachable!()
+                    };
+                    let TypeKind::Array { len, .. } =
+                        *table.get(table.unwrap_named(target)).expect("array")
+                    else {
+                        unreachable!()
+                    };
+                    stack.push(VmValue::Slice {
+                        elem_ty: elem,
+                        data: handle,
+                        len: len as usize,
+                        cap: len as usize,
+                    });
+                }
                 InstructionV2::Drop => {
                     stack.pop().expect("stack");
                 }
@@ -3394,6 +3441,7 @@ fn push_defer_thunk_frame(
         called.locals[0] = Some(VmValue::Pointer { handle });
     }
     called.is_defer_frame = true;
+    called.is_defer_wrapper = true;
     called.stack_base = stack.len();
     frames.push(called);
     Ok(())

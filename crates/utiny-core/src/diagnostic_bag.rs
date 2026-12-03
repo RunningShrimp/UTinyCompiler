@@ -71,6 +71,12 @@ impl DiagnosticBag {
         let hard_cap = self.limits.max_diagnostics.saturating_mul(8).max(64);
         if self.items.len() < hard_cap {
             self.items.push(diagnostic);
+        } else if diagnostic.is_error() {
+            // Warnings must never starve or drop an error (e.g. a linker error after many TU warnings).
+            if let Some(pos) = self.items.iter().rposition(|d| !d.is_error()) {
+                self.items.remove(pos);
+                self.items.push(diagnostic);
+            }
         }
     }
 

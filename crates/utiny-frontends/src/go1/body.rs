@@ -13,14 +13,14 @@ use utiny_ir::v2::inst::{
     BlockIrV2, CastMode, CompareOpV2, ComplexOp, FloatOp, FunctionIrV2, InstructionV2, IntOp,
     OverflowMode, SelectCaseOp, StdlibBuiltinOp, TerminatorV2,
 };
-use utiny_ir::v2::types::{ChanDir, NominalId, StructFieldDef, TypeKind};
+use utiny_ir::v2::types::{ChanDir, NominalId, StructFieldDef, TypeId, TypeKind};
 
 use crate::facts::{AnalysisFacts, EntityKind};
 
 use super::{
     ConstDef, ConstValue, Cursor, FunctionDecl, GenericTemplates, Go1Result, GoStructDef,
-    GoStructField, GoType, GoTypeEnv, MethodSigInfo, Token, go1_error,
-    instantiate_generic_type_struct, is_identifier, parse_go_array_len,
+    GoStructField, GoType, GoTypeEnv, MethodSigInfo, Token, align_up, go1_error,
+    instantiate_generic_type_struct_with_templates, is_identifier, parse_go_array_len,
 };
 
 pub(super) fn infer_pkg_var_type<'a>(
@@ -64,6 +64,10 @@ pub(super) fn infer_pkg_var_type<'a>(
         recovery_steps: 0,
         expr_depth: 0,
         block_depth: 0,
+        has_defer: false,
+        recover_block: None,
+        in_yield_range: false,
+        pending_label: None,
     };
     let expr = lowerer.parse_expr(1)?;
     if let Some(ty) = expr.ty {
@@ -120,6 +124,10 @@ pub(super) fn eval_const_tokens(
         recovery_steps: 0,
         expr_depth: 0,
         block_depth: 0,
+        has_defer: false,
+        recover_block: None,
+        in_yield_range: false,
+        pending_label: None,
     };
     let expr = lowerer.parse_expr(1)?;
     if lowerer.cursor.peek().is_some() {
@@ -202,6 +210,35 @@ fn collect_escaped_names(
                 match tokens[k].text {
                     "(" => pdepth += 1,
                     ")" => pdepth = pdepth.saturating_sub(1),
+                    "{" if pdepth == 0 => break,
+                    _ => {}
+                }
+                k += 1;
+            }
+            if k < tokens.len() && tokens[k].text == "{" {
+                let mut bdepth = 1_usize;
+                k += 1;
+                while k < tokens.len() && bdepth > 0 {
+                    match tokens[k].text {
+                        "{" => bdepth += 1,
+                        "}" => bdepth -= 1,
+                        id if is_identifier(id) => {
+                            captured_in_closure.insert(id.to_owned());
+                            escaped.insert(id.to_owned());
+                        }
+                        _ => {}
+                    }
+                    k += 1;
+                }
+            }
+        } else if tokens[i].text == "range" {
+            // Go 1.23 range-over-func lowers body into a yield closure; escape outer locals referenced inside body.
+            let mut k = i + 1;
+            let mut pdepth = 0_usize;
+            while k < tokens.len() {
+                match tokens[k].text {
+                    "(" | "[" => pdepth += 1,
+                    ")" | "]" => pdepth = pdepth.saturating_sub(1),
                     "{" if pdepth == 0 => break,
                     _ => {}
                 }
@@ -321,6 +358,10 @@ fn lower_function_impl<'a>(
             recovery_steps,
             expr_depth: 0,
             block_depth: 0,
+            has_defer: false,
+            recover_block: None,
+            in_yield_range: false,
+            pending_label: None,
         };
         if emit_ir {
             lowerer.current_block = Some(lowerer.new_block());
@@ -348,7 +389,13 @@ fn lower_function_impl<'a>(
         ));
     }
     let source_len = decl.body.last().expect("body").span.end;
-    let (escaped, captured_in_closure) = collect_escaped_names(decl.body, env);
+    let has_defer = decl.body.iter().any(|t| t.text == "defer");
+    let (mut escaped, captured_in_closure) = collect_escaped_names(decl.body, env);
+    if has_defer {
+        for rname in decl.result_names.iter().flatten() {
+            escaped.insert(rname.text.to_owned());
+        }
+    }
     let bag_err_before = bag.as_ref().map_or(0, |b| b.error_count());
     let mut lowerer = FnLowerer {
         cursor: Cursor::new(decl.body, decl.file, source_len),
@@ -376,6 +423,10 @@ fn lower_function_impl<'a>(
         recovery_steps,
         expr_depth: 0,
         block_depth: 0,
+        has_defer,
+        recover_block: None,
+        in_yield_range: false,
+        pending_label: None,
     };
 
     if emit_ir {
@@ -383,6 +434,12 @@ fn lower_function_impl<'a>(
     }
 
     for (slot, param) in decl.params.iter().enumerate() {
+        let is_unnamed_recv = slot == 0
+            && decl.receiver.is_some()
+            && (param.name.text == "*" || lowerer.env.lookup_type(param.name.text).is_some());
+        if param.name.text == "_" || is_unnamed_recv {
+            continue;
+        }
         let param_escapes = lowerer.escaped.contains(param.name.text);
         let (final_slot, is_heap_cell) = if param_escapes {
             let ptr_ty = GoType::Pointer(Box::new(param.ty.clone()));
@@ -447,6 +504,18 @@ fn lower_function_impl<'a>(
         }
     }
 
+    // Bind named return parameters as zero-initialized locals in function scope
+    for (rname_opt, rty) in decl.result_names.iter().zip(&decl.results) {
+        if let Some(rtok) = rname_opt {
+            lowerer.declare_local(rtok, rty.clone(), None)?;
+            if let Some(loc) = lowerer.scopes[0].get_mut(rtok.text) {
+                loc.is_named_result = true;
+                loc.read_count += 1;
+            }
+            lowerer.named_results.push(rtok.text.to_owned());
+        }
+    }
+
     let terminates = lowerer.parse_block_contents()?;
     if let Some(root_scope) = lowerer.scopes.first().cloned() {
         lowerer.check_unused_scope(&root_scope)?;
@@ -455,7 +524,7 @@ fn lower_function_impl<'a>(
         .bag
         .as_ref()
         .is_some_and(|b| b.error_count() > bag_err_before);
-    if !terminates && !decl.results.is_empty() && !had_fn_errors {
+    if !terminates && !decl.results.is_empty() && !had_fn_errors && !lowerer.has_defer {
         let ret_list: Vec<String> = decl
             .results
             .iter()
@@ -493,7 +562,15 @@ fn lower_function_impl<'a>(
         }
     }
     if decl.results.is_empty() && lowerer.current_block.is_some() {
+        if lowerer.has_defer {
+            let end_sp = decl.body.last().map_or(0..0, |t| t.span.clone());
+            let src = lowerer.span(&end_sp);
+            lowerer.emit(InstructionV2::DeferRun { source: src });
+        }
         lowerer.end_block(TerminatorV2::Return { count: 0 });
+    } else if !decl.results.is_empty() && lowerer.current_block.is_some() && lowerer.has_defer {
+        // Function ends after panic() with defer: emit unreachable recover/return tail
+        lowerer.emit_named_or_zero_return(&decl.body.last().map_or(0..0, |t| t.span.clone()));
     }
 
     let rem = lowerer.recovery_steps;
@@ -611,6 +688,7 @@ struct LoopCtx {
     continue_block: Option<usize>,
     breaks: Vec<usize>,
     has_break: bool,
+    label: Option<String>,
 }
 
 #[derive(Clone)]
@@ -680,6 +758,15 @@ enum ExprKind {
         fields: Vec<Option<Expr>>,
     },
     BuiltinNew(GoType),
+    /// Go 1.26: `new(expr)` allocates a variable initialized to `expr` and returns `*T`.
+    BuiltinNewExpr {
+        elem_ty: GoType,
+        init: Box<Expr>,
+    },
+    /// Go `recover()` built-in returning `any`.
+    BuiltinRecover,
+    /// Go 1.27: uninstantiated generic function reference awaiting expected concrete `func` type.
+    GenericFuncRef(String),
     BuiltinMakeSlice {
         slice_ty: GoType,
         len: Box<Expr>,
@@ -990,6 +1077,10 @@ struct FnLowerer<'a, 'proj, 'facts, 'bag> {
     recovery_steps: usize,
     expr_depth: usize,
     block_depth: usize,
+    has_defer: bool,
+    recover_block: Option<usize>,
+    in_yield_range: bool,
+    pending_label: Option<String>,
 }
 
 impl<'a> FnLowerer<'a, '_, '_, '_> {
@@ -1521,6 +1612,17 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
     }
 
     fn parse_statement(&mut self) -> Go1Result<bool> {
+        // Labeled statement: `label: stmt` (used for labeled break/continue)
+        if matches!(
+            self.cursor.tokens.as_slice(),
+            [id, colon, ..] if is_identifier(id.text) && colon.text == ":"
+        ) {
+            let lbl = self.cursor.expect_identifier()?;
+            self.cursor.expect(":")?;
+            self.pending_label = Some(lbl.text.to_owned());
+            let _ = self.cursor.consume(";");
+            return self.parse_statement();
+        }
         match self.cursor.peek().map(|t| t.text) {
             Some("{") => self.parse_block(),
             Some("if") => self.parse_if(),
@@ -1531,6 +1633,7 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
             Some("const") => self.parse_local_const().map(|()| false),
             Some("return") => self.parse_return().map(|()| true),
             Some("go") => self.parse_go_stmt().map(|()| false),
+            Some("defer") => self.parse_defer_stmt().map(|()| false),
             Some("select") => self.parse_select(),
             Some("<-") => {
                 let expr = self.parse_expr(1)?;
@@ -1835,6 +1938,20 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
 
     fn parse_var(&mut self) -> Go1Result<()> {
         self.cursor.expect("var")?;
+        if self.cursor.consume("(") {
+            while !self.cursor.consume(")") {
+                if self.cursor.consume(";") {
+                    continue;
+                }
+                self.parse_single_var_spec()?;
+                let _ = self.cursor.consume(";");
+            }
+            return Ok(());
+        }
+        self.parse_single_var_spec()
+    }
+
+    fn parse_single_var_spec(&mut self) -> Go1Result<()> {
         let name = self.cursor.expect_identifier()?;
         if self.cursor.consume(",") {
             let mut names = vec![name];
@@ -1855,7 +1972,7 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
         let explicit_ty = self.consume_type_with_generics()?;
         if self.cursor.consume("=") {
             let expr_start = self.cursor.tokens.as_slice();
-            let expr = match self.parse_expr(1) {
+            let raw_expr = match self.parse_expr(1) {
                 Ok(e) => e,
                 Err(mut err) if self.in_recovery_mode() => {
                     if err.anchor.is_none() {
@@ -1867,6 +1984,11 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                     return self.bind_poisoned_local(name, Some(fp));
                 }
                 Err(err) => return Err(err),
+            };
+            let expr = if let Some(ref t) = explicit_ty {
+                self.resolve_generic_func_ref(raw_expr, t)?
+            } else {
+                raw_expr
             };
             let target_ty = match explicit_ty {
                 Some(t) => {
@@ -2128,28 +2250,14 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 .peek()
                 .map_or(self.cursor.source_len, |t| t.span.end);
             self.cursor.expect(")")?;
-            let mty = msg.concrete_ty();
+            let any_ty = GoType::Interface(0);
             if self.emit_ir && self.current_block.is_some() {
-                self.emit_expr(&msg, &mty)?;
-                if mty != GoType::Unit {
-                    self.emit(InstructionV2::Drop);
-                }
-                let i64_id = self.env.table.i64_id();
-                self.emit(InstructionV2::ConstInt {
-                    ty: i64_id,
-                    bits: 1,
-                });
-                self.emit(InstructionV2::ConstInt {
-                    ty: i64_id,
-                    bits: 0,
-                });
-                self.emit(InstructionV2::IntOpAt {
-                    ty: i64_id,
-                    op: IntOp::Div,
-                    overflow: OverflowMode::Wrapping,
+                self.emit_expr(&msg, &any_ty)?;
+                let any_ir = self.env.intern_ir(&any_ty);
+                self.emit(InstructionV2::PanicAt {
+                    any_ty: any_ir,
                     source: self.span(&(first.span.start..end)),
                 });
-                self.emit(InstructionV2::Drop);
             }
             return Ok(());
         }
@@ -2302,7 +2410,46 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
             return self.declare_local(first, ty, Some(&expr));
         }
 
-        // Parse optional postfix selector/index/call chain on `first`
+        // Parse optional postfix selector/index/call chain on `first` (supports locals AND package-level vars!)
+        let pkgvar_name = format!("__utiny_pkgvar_{}", first.text);
+        if self.find_local(first.text).is_none() {
+            if let Some(vdecl) = self.definitions.get(&pkgvar_name) {
+                if let Some(&vidx) = self.indices.get(&pkgvar_name) {
+                    let ty = vdecl.results.first().cloned().unwrap_or(GoType::Unit);
+                    let mut lhs = Expr {
+                        span: first.span.clone(),
+                        ty: Some(ty),
+                        multi: Vec::new(),
+                        kind: ExprKind::CallDirectTyped {
+                            function: vidx,
+                            param_tys: Vec::new(),
+                            args: Vec::new(),
+                        },
+                    };
+                    lhs = self.parse_postfix(lhs)?;
+                    if matches!(
+                        lhs.kind,
+                        ExprKind::CallMethod { .. }
+                            | ExprKind::CallInterface { .. }
+                            | ExprKind::CallIndirect { .. }
+                            | ExprKind::CallDirectTyped { .. }
+                    ) {
+                        self.emit_multi_expr(&lhs)?;
+                        let drop_count = if !lhs.multi.is_empty() {
+                            lhs.multi.len()
+                        } else if lhs.ty.as_ref().is_some_and(|t| *t != GoType::Unit) {
+                            1
+                        } else {
+                            0
+                        };
+                        for _ in 0..drop_count {
+                            self.emit(InstructionV2::Drop);
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+        }
         let loc = self.lookup_local(first)?;
         if let Some(facts) = self.facts.as_deref_mut() {
             facts.local(self.cursor.file, &first.span, &loc.declaration);
@@ -2359,6 +2506,40 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                     break;
                 }
             }
+            if rhs_list.len() == 1 && rhs_list[0].multi.len() == lhs_items.len() {
+                let r_expr = &rhs_list[0];
+                let mut temp_slots = Vec::with_capacity(lhs_items.len());
+                for ((l_expr, _), actual_ty) in lhs_items.iter().zip(&r_expr.multi) {
+                    let lty = l_expr.concrete_ty();
+                    if actual_ty != &lty {
+                        return Err(type_mismatch(
+                            self.cursor.file,
+                            r_expr.span.clone(),
+                            "E-TYPE-ASSIGN",
+                            &lty,
+                            actual_ty,
+                            self.env,
+                            "type.assign.exact",
+                            "type.assign.exact",
+                        ));
+                    }
+                    temp_slots.push((self.new_local(&lty, r_expr.span.clone())?, lty));
+                }
+                self.emit_multi_expr(r_expr)?;
+                for (slot, _) in temp_slots.iter().rev() {
+                    self.emit(InstructionV2::StoreLocal(*slot));
+                }
+                for ((l_expr, l_loc), (slot, lty)) in lhs_items.iter().zip(temp_slots) {
+                    let tmp = Expr {
+                        span: r_expr.span.clone(),
+                        ty: Some(lty),
+                        multi: Vec::new(),
+                        kind: ExprKind::Load(slot),
+                    };
+                    self.store_lvalue(l_expr, &tmp, l_loc)?;
+                }
+                return Ok(());
+            }
             if rhs_list.len() != lhs_items.len() {
                 return Err(go1_error(
                     self.cursor.file,
@@ -2393,7 +2574,7 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
         }
 
         if self.cursor.consume("<-") {
-            let val = self.parse_expr(1)?;
+            let raw_val = self.parse_expr(1)?;
             let cty = lhs.concrete_ty();
             let GoType::Chan(elem_ty, dir) = self.env.underlying(&cty).clone() else {
                 return Err(go1_error(
@@ -2407,6 +2588,7 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                     ),
                 ));
             };
+            let val = self.resolve_generic_func_ref(raw_val, &elem_ty)?;
             if dir == ChanDir::RecvOnly {
                 return Err(go1_error(
                     self.cursor.file,
@@ -2609,7 +2791,13 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
         let rhs = self.parse_expr(1)?;
         self.check_assignable(&rhs, &target, None, "E-TYPE-ASSIGN")?;
         self.emit_expr(&ptr_expr, &ptr_ty)?;
+        let pslot = self.new_local(&ptr_ty, ptr_expr.span.clone())?;
+        self.emit(InstructionV2::StoreLocal(pslot));
         self.emit_expr(&rhs, &target)?;
+        let vslot = self.new_local(&target, rhs.span.clone())?;
+        self.emit(InstructionV2::StoreLocal(vslot));
+        self.emit(InstructionV2::LoadLocal(pslot));
+        self.emit(InstructionV2::LoadLocal(vslot));
         self.emit(InstructionV2::StorePtrAt {
             ptr_ty: ptr_ir,
             volatile: false,
@@ -2668,8 +2856,11 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
             ExprKind::LoadCell { slot, ty } => {
                 let ptr_ty = GoType::Pointer(Box::new(ty.clone()));
                 let ptr_ir = self.env.intern_ir(&ptr_ty);
-                self.emit(InstructionV2::LoadLocal(*slot));
                 self.emit_expr(rhs, &leaf_ty)?;
+                let val_slot = self.new_local(&leaf_ty, rhs.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(val_slot));
+                self.emit(InstructionV2::LoadLocal(*slot));
+                self.emit(InstructionV2::LoadLocal(val_slot));
                 self.emit(InstructionV2::StorePtrAt {
                     ptr_ty: ptr_ir,
                     volatile: false,
@@ -2695,7 +2886,13 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                     cur_ptr_ty = next_ptr_ty;
                 }
                 let final_ptr_ir = self.env.intern_ir(&cur_ptr_ty);
+                let ptr_slot = self.new_local(&cur_ptr_ty, lhs.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(ptr_slot));
                 self.emit_expr(rhs, &leaf_ty)?;
+                let val_slot = self.new_local(&leaf_ty, rhs.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(val_slot));
+                self.emit(InstructionV2::LoadLocal(ptr_slot));
+                self.emit(InstructionV2::LoadLocal(val_slot));
                 self.emit(InstructionV2::StorePtrAt {
                     ptr_ty: final_ptr_ir,
                     volatile: false,
@@ -2711,15 +2908,83 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
             } => {
                 let bty = base.concrete_ty();
                 self.emit_expr(base, &bty)?;
-                self.emit_unwrap_to_underlying(&bty);
+                let bunder = self.emit_unwrap_to_underlying(&bty);
+                let bslot = self.new_local(&bunder, base.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(bslot));
                 let idx_ty = index.ty.clone().unwrap_or(GoType::Int);
                 self.emit_expr(index, &idx_ty)?;
-                self.emit_unwrap_to_underlying(&idx_ty);
+                let idx_under = self.emit_unwrap_to_underlying(&idx_ty);
+                let islot = self.new_local(&idx_under, index.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(islot));
                 self.emit_expr(rhs, &leaf_ty)?;
+                let vslot = self.new_local(&leaf_ty, rhs.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(vslot));
+                self.emit(InstructionV2::LoadLocal(bslot));
+                self.emit(InstructionV2::LoadLocal(islot));
+                self.emit(InstructionV2::LoadLocal(vslot));
                 let sir = self.env.intern_ir(slice_ty);
                 self.emit(InstructionV2::SliceSetAt {
                     slice_ty: sir,
                     source: self.span(&index.span),
+                });
+                return Ok(());
+            }
+            ExprKind::Index {
+                base,
+                index,
+                array_ty,
+            } if matches!(base.kind, ExprKind::PtrField { .. }) => {
+                let ExprKind::PtrField { base_ptr, path } = &base.kind else {
+                    unreachable!()
+                };
+                let bty = base_ptr.concrete_ty();
+                self.emit_expr(base_ptr, &bty)?;
+                let mut cur_ptr_ty = bty;
+                for &(sid, fidx) in path {
+                    let fty = self.env.structs[sid].fields[fidx].ty.clone();
+                    let next_ptr_ty = GoType::Pointer(Box::new(fty));
+                    let cur_ir = self.env.intern_ir(&cur_ptr_ty);
+                    let next_ir = self.env.intern_ir(&next_ptr_ty);
+                    self.emit(InstructionV2::FieldPtr {
+                        ptr_ty: cur_ir,
+                        field_idx: fidx,
+                        out_ptr_ty: next_ir,
+                    });
+                    cur_ptr_ty = next_ptr_ty;
+                }
+                let arr_ptr_slot = self.new_local(&cur_ptr_ty, base.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(arr_ptr_slot));
+                let idx_ty = index.ty.clone().unwrap_or(GoType::Int);
+                self.emit_expr(index, &idx_ty)?;
+                self.emit_unwrap_to_underlying(&idx_ty);
+                let idx_slot = self.new_local(&idx_ty, index.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(idx_slot));
+                self.emit_expr(rhs, &leaf_ty)?;
+                let val_slot = self.new_local(&leaf_ty, rhs.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(val_slot));
+
+                let arr_ptr_ir = self.env.intern_ir(&cur_ptr_ty);
+                let arr_ir = self.env.intern_ir(array_ty);
+                let sp = self.span(&lhs.span);
+                self.emit(InstructionV2::LoadLocal(arr_ptr_slot));
+                self.emit(InstructionV2::LoadLocal(arr_ptr_slot));
+                self.emit(InstructionV2::LoadPtrAt {
+                    ptr_ty: arr_ptr_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: sp.clone(),
+                });
+                self.emit(InstructionV2::LoadLocal(idx_slot));
+                self.emit(InstructionV2::LoadLocal(val_slot));
+                self.emit(InstructionV2::SetArrayElemAt {
+                    ty: arr_ir,
+                    source: self.span(&index.span),
+                });
+                self.emit(InstructionV2::StorePtrAt {
+                    ptr_ty: arr_ptr_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: sp,
                 });
                 return Ok(());
             }
@@ -2884,6 +3149,416 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
         }
     }
 
+    fn emit_named_or_zero_return(&mut self, span: &Range<usize>) {
+        if self.named_results.len() == self.results.len() {
+            let names = self.named_results.clone();
+            for n in &names {
+                if let Some(loc) = self.find_local(n) {
+                    if loc.is_heap_cell {
+                        let ptr_ty = GoType::Pointer(Box::new(loc.ty.clone()));
+                        let ptr_ir = self.env.intern_ir(&ptr_ty);
+                        self.emit(InstructionV2::LoadLocal(loc.slot));
+                        self.emit(InstructionV2::LoadPtrAt {
+                            ptr_ty: ptr_ir,
+                            volatile: false,
+                            atomic: false,
+                            source: self.span(span),
+                        });
+                    } else {
+                        self.emit(InstructionV2::LoadLocal(loc.slot));
+                    }
+                }
+            }
+        } else {
+            for rty in self.results {
+                let rir = self.env.intern_ir(rty);
+                self.emit(InstructionV2::ZeroInit(rir));
+            }
+        }
+        self.end_block(TerminatorV2::Return {
+            count: self.results.len(),
+        });
+    }
+
+    fn ensure_recover_block(&mut self, span: &Range<usize>) -> Option<usize> {
+        if !self.emit_ir {
+            return None;
+        }
+        if let Some(rb) = self.recover_block {
+            return Some(rb);
+        }
+        let rb = self.new_block();
+        let saved = self.current_block.replace(rb);
+        self.emit_named_or_zero_return(span);
+        self.current_block = saved;
+        self.recover_block = Some(rb);
+        Some(rb)
+    }
+
+    fn parse_defer_stmt(&mut self) -> Go1Result<()> {
+        let defer_tok = self.cursor.tokens.next().expect("defer");
+        let call = self.parse_expr(1)?;
+        let span = defer_tok.span.start..call.span.end;
+        if !self.emit_ir || self.current_block.is_none() {
+            return Ok(());
+        }
+        let src = self.span(&span);
+        let rb = self.ensure_recover_block(&span);
+
+        // Eagerly evaluate callee (if indirect) and all arguments at the defer site into local slots
+        enum DeferTarget {
+            Direct {
+                function: usize,
+                result_count: usize,
+            },
+            Indirect {
+                callee_ty: GoType,
+                result_count: usize,
+            },
+            Interface {
+                iface_ty: GoType,
+                method_idx: usize,
+                result_count: usize,
+            },
+        }
+        let mut eval_slots: Vec<(usize, GoType)> = Vec::new();
+        let target = match &call.kind {
+            ExprKind::Call { function, args } => {
+                let callee_name = self
+                    .indices
+                    .iter()
+                    .find_map(|(name, &i)| (i == *function).then_some(name.as_str()))
+                    .expect("callee");
+                let fdecl = &self.definitions[callee_name];
+                let param_tys: Vec<GoType> = fdecl.params.iter().map(|p| p.ty.clone()).collect();
+                let res_cnt = fdecl.results.len();
+                for (arg, pty) in args.iter().zip(&param_tys) {
+                    let s = self.new_local(pty, arg.span.clone())?;
+                    self.emit_expr(arg, pty)?;
+                    self.emit(InstructionV2::StoreLocal(s));
+                    eval_slots.push((s, pty.clone()));
+                }
+                DeferTarget::Direct {
+                    function: *function,
+                    result_count: res_cnt,
+                }
+            }
+            ExprKind::CallDirectTyped {
+                function,
+                param_tys,
+                args,
+            } => {
+                let res_cnt = if !call.multi.is_empty() {
+                    call.multi.len()
+                } else if call.ty.as_ref().is_some_and(|t| *t != GoType::Unit) {
+                    1
+                } else {
+                    0
+                };
+                for (arg, pty) in args.iter().zip(param_tys) {
+                    let s = self.new_local(pty, arg.span.clone())?;
+                    self.emit_expr(arg, pty)?;
+                    self.emit(InstructionV2::StoreLocal(s));
+                    eval_slots.push((s, pty.clone()));
+                }
+                DeferTarget::Direct {
+                    function: *function,
+                    result_count: res_cnt,
+                }
+            }
+            ExprKind::CallIndirect {
+                callee,
+                func_ty,
+                args,
+            } => {
+                let GoType::Func { params, results } = self.env.underlying(func_ty).clone() else {
+                    unreachable!()
+                };
+                let cs = self.new_local(func_ty, callee.span.clone())?;
+                self.emit_expr(callee, func_ty)?;
+                self.emit(InstructionV2::StoreLocal(cs));
+                eval_slots.push((cs, func_ty.clone()));
+                for (arg, pty) in args.iter().zip(&params) {
+                    let s = self.new_local(pty, arg.span.clone())?;
+                    self.emit_expr(arg, pty)?;
+                    self.emit(InstructionV2::StoreLocal(s));
+                    eval_slots.push((s, pty.clone()));
+                }
+                DeferTarget::Indirect {
+                    callee_ty: func_ty.clone(),
+                    result_count: results.len(),
+                }
+            }
+            ExprKind::CallMethod {
+                receiver,
+                auto_addr,
+                auto_deref,
+                embed_path,
+                function,
+                param_tys,
+                args,
+            } => {
+                // Evaluate receiver + args eagerly
+                let rty = receiver.concrete_ty();
+                let mut cur_ty = rty.clone();
+                if *auto_addr {
+                    let addr_expr = Expr {
+                        span: receiver.span.clone(),
+                        ty: Some(GoType::Pointer(Box::new(rty.clone()))),
+                        multi: Vec::new(),
+                        kind: ExprKind::AddrOf(receiver.clone()),
+                    };
+                    cur_ty = GoType::Pointer(Box::new(rty));
+                    let rs = self.new_local(&cur_ty, receiver.span.clone())?;
+                    self.emit_expr(&addr_expr, &cur_ty)?;
+                    self.emit(InstructionV2::StoreLocal(rs));
+                    eval_slots.push((rs, cur_ty));
+                } else if *auto_deref {
+                    let GoType::Pointer(inner) = rty else {
+                        unreachable!()
+                    };
+                    let deref_expr = Expr {
+                        span: receiver.span.clone(),
+                        ty: Some((*inner).clone()),
+                        multi: Vec::new(),
+                        kind: ExprKind::Deref(receiver.clone()),
+                    };
+                    cur_ty = *inner;
+                    let rs = self.new_local(&cur_ty, receiver.span.clone())?;
+                    self.emit_expr(&deref_expr, &cur_ty)?;
+                    self.emit(InstructionV2::StoreLocal(rs));
+                    eval_slots.push((rs, cur_ty));
+                } else {
+                    let _ = embed_path;
+                    let rs = self.new_local(&cur_ty, receiver.span.clone())?;
+                    self.emit_expr(receiver, &cur_ty)?;
+                    self.emit(InstructionV2::StoreLocal(rs));
+                    eval_slots.push((rs, cur_ty));
+                }
+                for (arg, pty) in args.iter().zip(param_tys) {
+                    let s = self.new_local(pty, arg.span.clone())?;
+                    self.emit_expr(arg, pty)?;
+                    self.emit(InstructionV2::StoreLocal(s));
+                    eval_slots.push((s, pty.clone()));
+                }
+                let res_cnt = if !call.multi.is_empty() {
+                    call.multi.len()
+                } else if call.ty.as_ref().is_some_and(|t| *t != GoType::Unit) {
+                    1
+                } else {
+                    0
+                };
+                DeferTarget::Direct {
+                    function: *function,
+                    result_count: res_cnt,
+                }
+            }
+            ExprKind::CallInterface {
+                receiver,
+                iface_ty,
+                method_idx,
+                param_tys,
+                args,
+            } => {
+                let rs = self.new_local(iface_ty, receiver.span.clone())?;
+                self.emit_expr(receiver, iface_ty)?;
+                self.emit(InstructionV2::StoreLocal(rs));
+                eval_slots.push((rs, iface_ty.clone()));
+                for (arg, pty) in args.iter().zip(param_tys) {
+                    let s = self.new_local(pty, arg.span.clone())?;
+                    self.emit_expr(arg, pty)?;
+                    self.emit(InstructionV2::StoreLocal(s));
+                    eval_slots.push((s, pty.clone()));
+                }
+                let res_cnt = if !call.multi.is_empty() {
+                    call.multi.len()
+                } else if call.ty.as_ref().is_some_and(|t| *t != GoType::Unit) {
+                    1
+                } else {
+                    0
+                };
+                DeferTarget::Interface {
+                    iface_ty: iface_ty.clone(),
+                    method_idx: *method_idx,
+                    result_count: res_cnt,
+                }
+            }
+            _ => {
+                return Err(go1_error(
+                    self.cursor.file,
+                    span,
+                    "E-GO1-SYNTAX",
+                    "type_check",
+                    "defer statement requires a function or method call",
+                ));
+            }
+        };
+
+        // Build synthetic 0-param 0-result thunk function capturing pre-evaluated slots
+        let thunk_ty = GoType::Func {
+            params: Vec::new(),
+            results: Vec::new(),
+        };
+        let thunk_ir = self.env.intern_ir(&thunk_ty);
+
+        let (env_ptr_ty, thunk_params, mut thunk_insts) = if eval_slots.is_empty() {
+            (None, Vec::new(), Vec::new())
+        } else {
+            let env_name = format!("__defer_env_{}", self.env.structs.len());
+            let mut fields = Vec::with_capacity(eval_slots.len());
+            let mut ir_fields = Vec::with_capacity(eval_slots.len());
+            let mut offset = 0u64;
+            let mut max_align = 1u64;
+            for (idx, (_, ty)) in eval_slots.iter().enumerate() {
+                let (fsz, fal) = self.env.size_and_align(ty).unwrap_or((8, 8));
+                offset = align_up(offset, fal);
+                let fir = self.env.intern_ir(ty);
+                fields.push(GoStructField {
+                    name: format!("a{idx}"),
+                    ty: ty.clone(),
+                    embedded: false,
+                    byte_offset: offset,
+                });
+                ir_fields.push(StructFieldDef {
+                    name: format!("a{idx}"),
+                    ty: fir,
+                    byte_offset: offset,
+                    bitfield: None,
+                    embedded: false,
+                });
+                offset += fsz;
+                max_align = max_align.max(fal);
+            }
+            let size = align_up(offset, max_align);
+            let def_digest = digest_bytes(format!("go1.denv:{env_name}:{ir_fields:?}").as_bytes());
+            let env_ir = self.env.table.intern(TypeKind::Struct {
+                nominal_id: NominalId {
+                    profile: GO1_PROFILE.to_owned(),
+                    file: self.cursor.file.to_owned(),
+                    name: env_name.clone(),
+                    def_digest: def_digest.clone(),
+                },
+                fields: ir_fields,
+                size,
+                align: max_align,
+                has_flex_array: false,
+            });
+            let sid = self.env.structs.len();
+            self.env.structs.push(GoStructDef {
+                name: env_name,
+                file: self.cursor.file.to_owned(),
+                span: span.clone(),
+                fields,
+                size,
+                align: max_align,
+                ir_id: env_ir,
+                def_digest,
+            });
+            let env_struct_ty = GoType::Struct(sid);
+            let ptr_ty = GoType::Pointer(Box::new(env_struct_ty));
+            let ptr_ir = self.env.intern_ir(&ptr_ty);
+
+            // Allocate & initialize env struct on heap in outer frame
+            let env_slot = self.new_local(&ptr_ty, span.clone())?;
+            self.emit(InstructionV2::HeapAllocAt {
+                ptr_ty: ptr_ir,
+                count_on_stack: false,
+                source: src.clone(),
+            });
+            self.emit(InstructionV2::StoreLocal(env_slot));
+            self.emit(InstructionV2::LoadLocal(env_slot));
+            for (slot, _) in &eval_slots {
+                self.emit(InstructionV2::LoadLocal(*slot));
+            }
+            self.emit(InstructionV2::MakeStruct { ty: env_ir });
+            self.emit(InstructionV2::StorePtrAt {
+                ptr_ty: ptr_ir,
+                volatile: false,
+                atomic: false,
+                source: src.clone(),
+            });
+            self.emit(InstructionV2::LoadLocal(env_slot));
+
+            // Inside thunk: load all captured values from env ptr (local 0)
+            let mut insts = Vec::new();
+            for (idx, (_, ty)) in eval_slots.iter().enumerate() {
+                let fptr_ty = GoType::Pointer(Box::new(ty.clone()));
+                let fptr_ir = self.env.intern_ir(&fptr_ty);
+                insts.push(InstructionV2::LoadLocal(0));
+                insts.push(InstructionV2::FieldPtr {
+                    ptr_ty: ptr_ir,
+                    field_idx: idx,
+                    out_ptr_ty: fptr_ir,
+                });
+                insts.push(InstructionV2::LoadPtrAt {
+                    ptr_ty: fptr_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: src.clone(),
+                });
+            }
+            (Some(ptr_ir), vec![ptr_ir], insts)
+        };
+
+        let drop_cnt = match target {
+            DeferTarget::Direct {
+                function,
+                result_count,
+            } => {
+                thunk_insts.push(InstructionV2::CallDirect { function });
+                result_count
+            }
+            DeferTarget::Indirect {
+                callee_ty,
+                result_count,
+            } => {
+                let fir = self.env.intern_ir(&callee_ty);
+                thunk_insts.push(InstructionV2::CallIndirectAt {
+                    func_ty: fir,
+                    source: src.clone(),
+                });
+                result_count
+            }
+            DeferTarget::Interface {
+                iface_ty,
+                method_idx,
+                result_count,
+            } => {
+                let iir = self.env.intern_ir(&iface_ty);
+                thunk_insts.push(InstructionV2::CallInterfaceAt {
+                    iface_ty: iir,
+                    method_idx,
+                    source: src.clone(),
+                });
+                result_count
+            }
+        };
+        for _ in 0..drop_cnt {
+            thunk_insts.push(InstructionV2::Drop);
+        }
+        let thunk_name = format!("__defer_thunk_{}", self.env.extra_functions.len());
+        let thunk_fn_idx = self.env.alloc_extra_fn(FunctionIrV2 {
+            name: thunk_name,
+            params: thunk_params,
+            results: Vec::new(),
+            entry: 0,
+            blocks: vec![BlockIrV2 {
+                instructions: thunk_insts,
+                terminator: TerminatorV2::Return { count: 0 },
+            }],
+        });
+        self.emit(InstructionV2::MakeClosure {
+            func_ty: thunk_ir,
+            function: thunk_fn_idx,
+            env_ptr_ty,
+        });
+        self.emit(InstructionV2::DeferPush {
+            func_ty: thunk_ir,
+            recover_block: rb,
+        });
+        Ok(())
+    }
+
     fn parse_return(&mut self) -> Go1Result<()> {
         let kw = self.cursor.peek().expect("return");
         self.cursor.expect("return")?;
@@ -2894,27 +3569,11 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
         if empty {
             if !self.results.is_empty() {
                 if self.named_results.len() == self.results.len() {
-                    let names = self.named_results.clone();
-                    for n in &names {
-                        if let Some(loc) = self.find_local(n) {
-                            if loc.is_heap_cell {
-                                let ptr_ty = GoType::Pointer(Box::new(loc.ty.clone()));
-                                let ptr_ir = self.env.intern_ir(&ptr_ty);
-                                self.emit(InstructionV2::LoadLocal(loc.slot));
-                                self.emit(InstructionV2::LoadPtrAt {
-                                    ptr_ty: ptr_ir,
-                                    volatile: false,
-                                    atomic: false,
-                                    source: self.span(&kw.span),
-                                });
-                            } else {
-                                self.emit(InstructionV2::LoadLocal(loc.slot));
-                            }
-                        }
+                    if self.has_defer {
+                        let src = self.span(&kw.span);
+                        self.emit(InstructionV2::DeferRun { source: src });
                     }
-                    self.end_block(TerminatorV2::Return {
-                        count: self.results.len(),
-                    });
+                    self.emit_named_or_zero_return(&kw.span);
                     return Ok(());
                 }
                 return Err(go1_error(
@@ -2924,6 +3583,10 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                     "type_check",
                     "not enough return values",
                 ));
+            }
+            if self.has_defer {
+                let src = self.span(&kw.span);
+                self.emit(InstructionV2::DeferRun { source: src });
             }
             self.end_block(TerminatorV2::Return { count: 0 });
             return Ok(());
@@ -2957,6 +3620,33 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 }
             }
             self.emit_multi_expr(&exprs[0])?;
+            if self.has_defer {
+                let mut temp_slots = Vec::with_capacity(self.results.len());
+                for rty in self.results.iter().rev() {
+                    let s = self.new_local(rty, kw.span.clone())?;
+                    self.emit(InstructionV2::StoreLocal(s));
+                    temp_slots.push(s);
+                }
+                temp_slots.reverse();
+                if self.named_results.len() == self.results.len() {
+                    let names = self.named_results.clone();
+                    for (n, s) in names.iter().zip(&temp_slots) {
+                        if let Some(loc) = self.find_local(n) {
+                            self.emit(InstructionV2::LoadLocal(*s));
+                            self.store_existing_local_from_stack(&loc, &kw.span)?;
+                        }
+                    }
+                    let src = self.span(&kw.span);
+                    self.emit(InstructionV2::DeferRun { source: src });
+                    self.emit_named_or_zero_return(&kw.span);
+                    return Ok(());
+                }
+                let src = self.span(&kw.span);
+                self.emit(InstructionV2::DeferRun { source: src });
+                for s in temp_slots {
+                    self.emit(InstructionV2::LoadLocal(s));
+                }
+            }
             self.end_block(TerminatorV2::Return {
                 count: self.results.len(),
             });
@@ -2975,10 +3665,55 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 ),
             ));
         }
-        let need_spill = self.current_block.is_some() && exprs.iter().skip(1).any(Expr::can_branch);
+        let resolved_exprs: Vec<Expr> = exprs
+            .into_iter()
+            .zip(self.results)
+            .map(|(e, expected)| self.resolve_generic_func_ref(e, expected))
+            .collect::<Go1Result<Vec<_>>>()?;
+        if self.has_defer {
+            let mut temp_slots = Vec::with_capacity(resolved_exprs.len());
+            for (idx, (expr, expected)) in resolved_exprs.iter().zip(self.results).enumerate() {
+                if let Err(mut err) = self.check_assignable(expr, expected, None, "E-TYPE-RETURN") {
+                    err.anchor = Some(format!("fn:{}/return:{idx}", self.function));
+                    if self.in_recovery_mode() {
+                        self.push_diag(err);
+                        continue;
+                    }
+                    return Err(err);
+                }
+                self.emit_expr(expr, expected)?;
+                let slot = self.new_local(expected, expr.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(slot));
+                temp_slots.push(slot);
+            }
+            if self.named_results.len() == self.results.len() {
+                let names = self.named_results.clone();
+                for (n, s) in names.iter().zip(&temp_slots) {
+                    if let Some(loc) = self.find_local(n) {
+                        self.emit(InstructionV2::LoadLocal(*s));
+                        self.store_existing_local_from_stack(&loc, &kw.span)?;
+                    }
+                }
+                let src = self.span(&kw.span);
+                self.emit(InstructionV2::DeferRun { source: src });
+                self.emit_named_or_zero_return(&kw.span);
+                return Ok(());
+            }
+            let src = self.span(&kw.span);
+            self.emit(InstructionV2::DeferRun { source: src });
+            for slot in temp_slots {
+                self.emit(InstructionV2::LoadLocal(slot));
+            }
+            self.end_block(TerminatorV2::Return {
+                count: self.results.len(),
+            });
+            return Ok(());
+        }
+        let need_spill =
+            self.current_block.is_some() && resolved_exprs.iter().skip(1).any(Expr::can_branch);
         if need_spill {
-            let mut slots = Vec::with_capacity(exprs.len());
-            for (idx, (expr, expected)) in exprs.iter().zip(self.results).enumerate() {
+            let mut slots = Vec::with_capacity(resolved_exprs.len());
+            for (idx, (expr, expected)) in resolved_exprs.iter().zip(self.results).enumerate() {
                 if let Err(mut err) = self.check_assignable(expr, expected, None, "E-TYPE-RETURN") {
                     err.anchor = Some(format!("fn:{}/return:{idx}", self.function));
                     if self.in_recovery_mode() {
@@ -2996,7 +3731,7 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 self.emit(InstructionV2::LoadLocal(slot));
             }
         } else {
-            for (idx, (expr, expected)) in exprs.iter().zip(self.results).enumerate() {
+            for (idx, (expr, expected)) in resolved_exprs.iter().zip(self.results).enumerate() {
                 if let Err(mut err) = self.check_assignable(expr, expected, None, "E-TYPE-RETURN") {
                     err.anchor = Some(format!("fn:{}/return:{idx}", self.function));
                     if self.in_recovery_mode() {
@@ -3016,6 +3751,32 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
 
     fn parse_if(&mut self) -> Go1Result<bool> {
         self.cursor.expect("if")?;
+        // Detect optional Go init statement `if v, ok := m[k]; ok { ... }` before `{`
+        let has_init = {
+            let mut depth = 0usize;
+            let mut found_semi = false;
+            for t in self.cursor.tokens.as_slice() {
+                if depth == 0 && t.text == "{" {
+                    break;
+                }
+                if depth == 0 && t.text == ";" {
+                    found_semi = true;
+                    break;
+                }
+                match t.text {
+                    "(" | "[" | "{" => depth += 1,
+                    ")" | "]" | "}" => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            found_semi
+        };
+        if has_init {
+            self.scopes.push(BTreeMap::new());
+            self.local_consts.push(BTreeMap::new());
+            let _ = self.parse_statement()?;
+            self.cursor.expect(";")?;
+        }
         let cond = self.parse_expr(1)?;
         self.check_assignable(&cond, &GoType::Bool, None, "E-TYPE-OPERATOR")?;
         if self.in_recovery_mode() {
@@ -3060,6 +3821,10 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
             self.current_block = Some(join);
         } else {
             self.current_block = self.current_block.or(then_end);
+        }
+        if has_init {
+            self.scopes.pop();
+            self.local_consts.pop();
         }
         Ok(then_term && else_term)
     }
@@ -3522,8 +4287,7 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
         let mut has_default = false;
         let mut all_term = true;
         let mut join_ends: Vec<usize> = Vec::new();
-        let mut default_body: Option<(&'a [Token<'a>], usize)> = None;
-        let _ = default_body.take();
+        let mut pending_fallthrough_from: Option<usize> = None;
 
         while !self.cursor.consume("}") {
             if self.cursor.consume(";") {
@@ -3543,6 +4307,9 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                     .map(|e| e.span.clone())
                     .unwrap_or(sw_tok.span.clone());
                 let body_blk = self.current_block.map(|_| self.new_block());
+                if let (Some(ft_from), Some(b)) = (pending_fallthrough_from.take(), body_blk) {
+                    self.blocks[ft_from].terminator = TerminatorV2::Jump { target: b };
+                }
                 let next_blk = self.current_block.map(|_| self.new_block());
                 for (ci, ce) in case_exprs.iter().enumerate() {
                     let is_last = ci + 1 == case_exprs.len();
@@ -3575,6 +4342,7 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 self.scopes.push(BTreeMap::new());
                 self.local_consts.push(BTreeMap::new());
                 let mut case_term = false;
+                let mut did_fallthrough = false;
                 while self
                     .cursor
                     .peek()
@@ -3583,19 +4351,36 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                     if self.cursor.consume(";") {
                         continue;
                     }
+                    if self.cursor.consume("fallthrough") {
+                        did_fallthrough = true;
+                        let _ = self.cursor.consume(";");
+                        break;
+                    }
                     case_term = self.parse_statement()?;
                     let _ = self.cursor.consume(";");
                 }
                 self.scopes.pop();
                 self.local_consts.pop();
-                all_term &= case_term;
-                if let Some(end_blk) = self.current_block.take() {
-                    join_ends.push(end_blk);
+                if did_fallthrough {
+                    pending_fallthrough_from = self.current_block.take();
+                } else {
+                    all_term &= case_term;
+                    if let Some(end_blk) = self.current_block.take() {
+                        join_ends.push(end_blk);
+                    }
                 }
                 self.current_block = next_blk;
             } else if self.cursor.consume("default") {
                 self.cursor.expect(":")?;
                 has_default = true;
+                if let Some(ft_from) = pending_fallthrough_from.take() {
+                    let def_blk = self.new_block();
+                    if let Some(cur) = self.current_block.take() {
+                        self.blocks[cur].terminator = TerminatorV2::Jump { target: def_blk };
+                    }
+                    self.blocks[ft_from].terminator = TerminatorV2::Jump { target: def_blk };
+                    self.current_block = Some(def_blk);
+                }
                 self.scopes.push(BTreeMap::new());
                 self.local_consts.push(BTreeMap::new());
                 let mut def_term = false;
@@ -3943,6 +4728,7 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
             continue_block: cont_blk,
             breaks: Vec::new(),
             has_break: false,
+            label: self.pending_label.take(),
         });
         self.current_block = body_blk;
         // Go 1.22+ per-iteration loop variable capture: fresh heap cell per iteration
@@ -4078,6 +4864,7 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 continue_block: head,
                 breaks: Vec::new(),
                 has_break: false,
+                label: self.pending_label.take(),
             });
             self.current_block = body_blk;
             self.scopes.push(BTreeMap::new());
@@ -4094,6 +4881,952 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
             self.parse_block_contents()?;
             self.scopes.pop();
             self.local_consts.pop();
+            self.jump_to(head);
+
+            let ctx = self.loops.pop().expect("loop ctx");
+            if !ctx.breaks.is_empty() {
+                let target = *exit_blk.get_or_insert_with(|| self.new_block());
+                for b in ctx.breaks {
+                    self.blocks[b].terminator = TerminatorV2::Jump { target };
+                }
+            }
+            self.current_block = exit_blk;
+            self.scopes.pop();
+            self.local_consts.pop();
+            return Ok(false);
+        }
+
+        // Go 1.22: `for i := range N` / `for range N` (range over integer)
+        if under.is_integer() {
+            let n_slot = self.new_local(&GoType::Int, rspan.clone())?;
+            let idx_slot = self.new_local(&GoType::Int, rspan.clone())?;
+            self.emit_expr(&coll, &coll_ty)?;
+            self.emit_unwrap_to_underlying(&coll_ty);
+            let under_ir = self.env.intern_ir(&under);
+            if under_ir != i64_id {
+                self.emit(InstructionV2::CastAt {
+                    from: under_ir,
+                    to: i64_id,
+                    mode: CastMode::IntToInt,
+                    source: self.span(&rspan),
+                });
+            }
+            self.emit(InstructionV2::StoreLocal(n_slot));
+            self.emit(InstructionV2::ConstInt {
+                ty: i64_id,
+                bits: 0,
+            });
+            self.emit(InstructionV2::StoreLocal(idx_slot));
+            let head = self.current_block.map(|_| self.new_block());
+            let body_blk = self.current_block.map(|_| self.new_block());
+            let post_blk = self.current_block.map(|_| self.new_block());
+            let mut exit_blk = self.current_block.map(|_| self.new_block());
+            self.jump_to(head);
+
+            self.current_block = head;
+            self.emit(InstructionV2::LoadLocal(idx_slot));
+            self.emit(InstructionV2::LoadLocal(n_slot));
+            self.emit(InstructionV2::CompareAt {
+                ty: i64_id,
+                op: CompareOpV2::Lt,
+                source: self.span(&rspan),
+            });
+            if let (Some(b), Some(e)) = (body_blk, exit_blk) {
+                self.end_block(TerminatorV2::Branch {
+                    if_true: b,
+                    if_false: e,
+                });
+            }
+            self.loops.push(LoopCtx {
+                continue_block: post_blk,
+                breaks: Vec::new(),
+                has_break: false,
+                label: self.pending_label.take(),
+            });
+            self.current_block = body_blk;
+            self.scopes.push(BTreeMap::new());
+            self.local_consts.push(BTreeMap::new());
+            if let Some(Some(ktok)) = key_var {
+                self.emit(InstructionV2::LoadLocal(idx_slot));
+                if under_ir != i64_id {
+                    self.emit(InstructionV2::CastAt {
+                        from: i64_id,
+                        to: under_ir,
+                        mode: CastMode::IntToInt,
+                        source: self.span(&ktok.span),
+                    });
+                }
+                if is_short {
+                    self.store_new_local_from_stack(ktok, coll_ty.clone())?;
+                } else {
+                    let loc = self.lookup_local(ktok)?;
+                    self.store_existing_local_from_stack(&loc, &ktok.span)?;
+                }
+            }
+            self.parse_block_contents()?;
+            self.scopes.pop();
+            self.local_consts.pop();
+            self.jump_to(post_blk);
+
+            self.current_block = post_blk;
+            self.emit(InstructionV2::LoadLocal(idx_slot));
+            self.emit(InstructionV2::ConstInt {
+                ty: i64_id,
+                bits: 1,
+            });
+            self.emit(InstructionV2::IntOpAt {
+                ty: i64_id,
+                op: IntOp::Add,
+                overflow: OverflowMode::Wrapping,
+                source: self.span(&rspan),
+            });
+            self.emit(InstructionV2::StoreLocal(idx_slot));
+            self.jump_to(head);
+
+            let ctx = self.loops.pop().expect("loop ctx");
+            if !ctx.breaks.is_empty() {
+                let target = *exit_blk.get_or_insert_with(|| self.new_block());
+                for b in ctx.breaks {
+                    self.blocks[b].terminator = TerminatorV2::Jump { target };
+                }
+            }
+            self.current_block = exit_blk;
+            self.scopes.pop();
+            self.local_consts.pop();
+            return Ok(false);
+        }
+
+        // Go Core: `for idx, r := range str` (UTF-8 rune iteration with exact byte indices)
+        if under == GoType::String {
+            let s_slot = self.new_local(&GoType::String, rspan.clone())?;
+            let len_slot = self.new_local(&GoType::Int, rspan.clone())?;
+            let idx_slot = self.new_local(&GoType::Int, rspan.clone())?;
+            let rune_slot = self.new_local(&GoType::Int32, rspan.clone())?;
+            let width_slot = self.new_local(&GoType::Int, rspan.clone())?;
+            self.emit_expr(&coll, &coll_ty)?;
+            self.emit_unwrap_to_underlying(&coll_ty);
+            self.emit(InstructionV2::StoreLocal(s_slot));
+            self.emit(InstructionV2::LoadLocal(s_slot));
+            self.emit(InstructionV2::StringLen);
+            self.emit(InstructionV2::StoreLocal(len_slot));
+            self.emit(InstructionV2::ConstInt {
+                ty: i64_id,
+                bits: 0,
+            });
+            self.emit(InstructionV2::StoreLocal(idx_slot));
+
+            let head = self.current_block.map(|_| self.new_block());
+            let decode_blk = self.current_block.map(|_| self.new_block());
+            let body_blk = self.current_block.map(|_| self.new_block());
+            let post_blk = self.current_block.map(|_| self.new_block());
+            let mut exit_blk = self.current_block.map(|_| self.new_block());
+            self.jump_to(head);
+
+            self.current_block = head;
+            self.emit(InstructionV2::LoadLocal(idx_slot));
+            self.emit(InstructionV2::LoadLocal(len_slot));
+            self.emit(InstructionV2::CompareAt {
+                ty: i64_id,
+                op: CompareOpV2::Lt,
+                source: self.span(&rspan),
+            });
+            if let (Some(d), Some(e)) = (decode_blk, exit_blk) {
+                self.end_block(TerminatorV2::Branch {
+                    if_true: d,
+                    if_false: e,
+                });
+            }
+
+            // Decode UTF-8 sequence at s[idx] into (rune_slot: i32, width_slot: i64)
+            self.current_block = decode_blk;
+            let u8_id = self.env.table.u8_id();
+            let i32_id = self.env.table.i32_id();
+            let b0_slot = self.new_local(&GoType::Int32, rspan.clone())?;
+            let src_sp = self.span(&rspan);
+            self.emit(InstructionV2::LoadLocal(s_slot));
+            self.emit(InstructionV2::LoadLocal(idx_slot));
+            self.emit(InstructionV2::StringIndexAt {
+                source: src_sp.clone(),
+            });
+            self.emit(InstructionV2::CastAt {
+                from: u8_id,
+                to: i32_id,
+                mode: CastMode::IntToInt,
+                source: src_sp.clone(),
+            });
+            self.emit(InstructionV2::StoreLocal(b0_slot));
+
+            // Check 1-byte ASCII: b0 < 0x80
+            let ascii_blk = self.current_block.map(|_| self.new_block());
+            let non_ascii_blk = self.current_block.map(|_| self.new_block());
+            self.emit(InstructionV2::LoadLocal(b0_slot));
+            self.emit(InstructionV2::ConstInt {
+                ty: i32_id,
+                bits: 0x80,
+            });
+            self.emit(InstructionV2::CompareAt {
+                ty: i32_id,
+                op: CompareOpV2::Lt,
+                source: src_sp.clone(),
+            });
+            if let (Some(a), Some(na)) = (ascii_blk, non_ascii_blk) {
+                self.end_block(TerminatorV2::Branch {
+                    if_true: a,
+                    if_false: na,
+                });
+            }
+            self.current_block = ascii_blk;
+            self.emit(InstructionV2::LoadLocal(b0_slot));
+            self.emit(InstructionV2::StoreLocal(rune_slot));
+            self.emit(InstructionV2::ConstInt {
+                ty: i64_id,
+                bits: 1,
+            });
+            self.emit(InstructionV2::StoreLocal(width_slot));
+            self.jump_to(body_blk);
+
+            // Multi-byte UTF-8: check 2-byte `(b0 & 0xE0) == 0xC0`, 3-byte `(b0 & 0xF0) == 0xE0`, 4-byte `(b0 & 0xF8) == 0xF0`
+            self.current_block = non_ascii_blk;
+            let two_blk = self.current_block.map(|_| self.new_block());
+            let not_two_blk = self.current_block.map(|_| self.new_block());
+            self.emit(InstructionV2::LoadLocal(b0_slot));
+            self.emit(InstructionV2::ConstInt {
+                ty: i32_id,
+                bits: 0xE0,
+            });
+            self.emit(InstructionV2::IntOpAt {
+                ty: i32_id,
+                op: IntOp::BitAnd,
+                overflow: OverflowMode::Wrapping,
+                source: src_sp.clone(),
+            });
+            self.emit(InstructionV2::ConstInt {
+                ty: i32_id,
+                bits: 0xC0,
+            });
+            self.emit(InstructionV2::CompareAt {
+                ty: i32_id,
+                op: CompareOpV2::Eq,
+                source: src_sp.clone(),
+            });
+            if let (Some(t2), Some(nt2)) = (two_blk, not_two_blk) {
+                self.end_block(TerminatorV2::Branch {
+                    if_true: t2,
+                    if_false: nt2,
+                });
+            }
+            // 2-byte: ((b0 & 0x1F) << 6) | (s[idx+1] & 0x3F)
+            self.current_block = two_blk;
+            self.emit(InstructionV2::LoadLocal(b0_slot));
+            self.emit(InstructionV2::ConstInt {
+                ty: i32_id,
+                bits: 0x1F,
+            });
+            self.emit(InstructionV2::IntOpAt {
+                ty: i32_id,
+                op: IntOp::BitAnd,
+                overflow: OverflowMode::Wrapping,
+                source: src_sp.clone(),
+            });
+            self.emit(InstructionV2::ConstInt {
+                ty: i32_id,
+                bits: 6,
+            });
+            self.emit(InstructionV2::IntOpAt {
+                ty: i32_id,
+                op: IntOp::Shl,
+                overflow: OverflowMode::Wrapping,
+                source: src_sp.clone(),
+            });
+            self.emit(InstructionV2::LoadLocal(s_slot));
+            self.emit(InstructionV2::LoadLocal(idx_slot));
+            self.emit(InstructionV2::ConstInt {
+                ty: i64_id,
+                bits: 1,
+            });
+            self.emit(InstructionV2::IntOpAt {
+                ty: i64_id,
+                op: IntOp::Add,
+                overflow: OverflowMode::Wrapping,
+                source: src_sp.clone(),
+            });
+            self.emit(InstructionV2::StringIndexAt {
+                source: src_sp.clone(),
+            });
+            self.emit(InstructionV2::CastAt {
+                from: u8_id,
+                to: i32_id,
+                mode: CastMode::IntToInt,
+                source: src_sp.clone(),
+            });
+            self.emit(InstructionV2::ConstInt {
+                ty: i32_id,
+                bits: 0x3F,
+            });
+            self.emit(InstructionV2::IntOpAt {
+                ty: i32_id,
+                op: IntOp::BitAnd,
+                overflow: OverflowMode::Wrapping,
+                source: src_sp.clone(),
+            });
+            self.emit(InstructionV2::IntOpAt {
+                ty: i32_id,
+                op: IntOp::BitOr,
+                overflow: OverflowMode::Wrapping,
+                source: src_sp.clone(),
+            });
+            self.emit(InstructionV2::StoreLocal(rune_slot));
+            self.emit(InstructionV2::ConstInt {
+                ty: i64_id,
+                bits: 2,
+            });
+            self.emit(InstructionV2::StoreLocal(width_slot));
+            self.jump_to(body_blk);
+
+            // 3-byte or 4-byte / invalid fallback
+            self.current_block = not_two_blk;
+            let three_blk = self.current_block.map(|_| self.new_block());
+            let four_or_inv_blk = self.current_block.map(|_| self.new_block());
+            self.emit(InstructionV2::LoadLocal(b0_slot));
+            self.emit(InstructionV2::ConstInt {
+                ty: i32_id,
+                bits: 0xF0,
+            });
+            self.emit(InstructionV2::IntOpAt {
+                ty: i32_id,
+                op: IntOp::BitAnd,
+                overflow: OverflowMode::Wrapping,
+                source: src_sp.clone(),
+            });
+            self.emit(InstructionV2::ConstInt {
+                ty: i32_id,
+                bits: 0xE0,
+            });
+            self.emit(InstructionV2::CompareAt {
+                ty: i32_id,
+                op: CompareOpV2::Eq,
+                source: src_sp.clone(),
+            });
+            if let (Some(t3), Some(f4)) = (three_blk, four_or_inv_blk) {
+                self.end_block(TerminatorV2::Branch {
+                    if_true: t3,
+                    if_false: f4,
+                });
+            }
+            self.current_block = three_blk;
+            // ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+            self.emit(InstructionV2::LoadLocal(b0_slot));
+            self.emit(InstructionV2::ConstInt {
+                ty: i32_id,
+                bits: 0x0F,
+            });
+            self.emit(InstructionV2::IntOpAt {
+                ty: i32_id,
+                op: IntOp::BitAnd,
+                overflow: OverflowMode::Wrapping,
+                source: src_sp.clone(),
+            });
+            self.emit(InstructionV2::ConstInt {
+                ty: i32_id,
+                bits: 12,
+            });
+            self.emit(InstructionV2::IntOpAt {
+                ty: i32_id,
+                op: IntOp::Shl,
+                overflow: OverflowMode::Wrapping,
+                source: src_sp.clone(),
+            });
+            for (byte_off, shift) in [(1u64, 6u64), (2u64, 0u64)] {
+                self.emit(InstructionV2::LoadLocal(s_slot));
+                self.emit(InstructionV2::LoadLocal(idx_slot));
+                self.emit(InstructionV2::ConstInt {
+                    ty: i64_id,
+                    bits: byte_off,
+                });
+                self.emit(InstructionV2::IntOpAt {
+                    ty: i64_id,
+                    op: IntOp::Add,
+                    overflow: OverflowMode::Wrapping,
+                    source: src_sp.clone(),
+                });
+                self.emit(InstructionV2::StringIndexAt {
+                    source: src_sp.clone(),
+                });
+                self.emit(InstructionV2::CastAt {
+                    from: u8_id,
+                    to: i32_id,
+                    mode: CastMode::IntToInt,
+                    source: src_sp.clone(),
+                });
+                self.emit(InstructionV2::ConstInt {
+                    ty: i32_id,
+                    bits: 0x3F,
+                });
+                self.emit(InstructionV2::IntOpAt {
+                    ty: i32_id,
+                    op: IntOp::BitAnd,
+                    overflow: OverflowMode::Wrapping,
+                    source: src_sp.clone(),
+                });
+                if shift > 0 {
+                    self.emit(InstructionV2::ConstInt {
+                        ty: i32_id,
+                        bits: shift,
+                    });
+                    self.emit(InstructionV2::IntOpAt {
+                        ty: i32_id,
+                        op: IntOp::Shl,
+                        overflow: OverflowMode::Wrapping,
+                        source: src_sp.clone(),
+                    });
+                }
+                self.emit(InstructionV2::IntOpAt {
+                    ty: i32_id,
+                    op: IntOp::BitOr,
+                    overflow: OverflowMode::Wrapping,
+                    source: src_sp.clone(),
+                });
+            }
+            self.emit(InstructionV2::StoreLocal(rune_slot));
+            self.emit(InstructionV2::ConstInt {
+                ty: i64_id,
+                bits: 3,
+            });
+            self.emit(InstructionV2::StoreLocal(width_slot));
+            self.jump_to(body_blk);
+
+            self.current_block = four_or_inv_blk;
+            // 4-byte: ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+            self.emit(InstructionV2::LoadLocal(b0_slot));
+            self.emit(InstructionV2::ConstInt {
+                ty: i32_id,
+                bits: 0x07,
+            });
+            self.emit(InstructionV2::IntOpAt {
+                ty: i32_id,
+                op: IntOp::BitAnd,
+                overflow: OverflowMode::Wrapping,
+                source: src_sp.clone(),
+            });
+            self.emit(InstructionV2::ConstInt {
+                ty: i32_id,
+                bits: 18,
+            });
+            self.emit(InstructionV2::IntOpAt {
+                ty: i32_id,
+                op: IntOp::Shl,
+                overflow: OverflowMode::Wrapping,
+                source: src_sp.clone(),
+            });
+            for (byte_off, shift) in [(1u64, 12u64), (2u64, 6u64), (3u64, 0u64)] {
+                self.emit(InstructionV2::LoadLocal(s_slot));
+                self.emit(InstructionV2::LoadLocal(idx_slot));
+                self.emit(InstructionV2::ConstInt {
+                    ty: i64_id,
+                    bits: byte_off,
+                });
+                self.emit(InstructionV2::IntOpAt {
+                    ty: i64_id,
+                    op: IntOp::Add,
+                    overflow: OverflowMode::Wrapping,
+                    source: src_sp.clone(),
+                });
+                self.emit(InstructionV2::StringIndexAt {
+                    source: src_sp.clone(),
+                });
+                self.emit(InstructionV2::CastAt {
+                    from: u8_id,
+                    to: i32_id,
+                    mode: CastMode::IntToInt,
+                    source: src_sp.clone(),
+                });
+                self.emit(InstructionV2::ConstInt {
+                    ty: i32_id,
+                    bits: 0x3F,
+                });
+                self.emit(InstructionV2::IntOpAt {
+                    ty: i32_id,
+                    op: IntOp::BitAnd,
+                    overflow: OverflowMode::Wrapping,
+                    source: src_sp.clone(),
+                });
+                if shift > 0 {
+                    self.emit(InstructionV2::ConstInt {
+                        ty: i32_id,
+                        bits: shift,
+                    });
+                    self.emit(InstructionV2::IntOpAt {
+                        ty: i32_id,
+                        op: IntOp::Shl,
+                        overflow: OverflowMode::Wrapping,
+                        source: src_sp.clone(),
+                    });
+                }
+                self.emit(InstructionV2::IntOpAt {
+                    ty: i32_id,
+                    op: IntOp::BitOr,
+                    overflow: OverflowMode::Wrapping,
+                    source: src_sp.clone(),
+                });
+            }
+            self.emit(InstructionV2::StoreLocal(rune_slot));
+            self.emit(InstructionV2::ConstInt {
+                ty: i64_id,
+                bits: 4,
+            });
+            self.emit(InstructionV2::StoreLocal(width_slot));
+            self.jump_to(body_blk);
+
+            self.loops.push(LoopCtx {
+                continue_block: post_blk,
+                breaks: Vec::new(),
+                has_break: false,
+                label: self.pending_label.take(),
+            });
+            self.current_block = body_blk;
+            self.scopes.push(BTreeMap::new());
+            self.local_consts.push(BTreeMap::new());
+            if let Some(Some(ktok)) = key_var {
+                self.emit(InstructionV2::LoadLocal(idx_slot));
+                if is_short {
+                    self.store_new_local_from_stack(ktok, GoType::Int)?;
+                } else {
+                    let loc = self.lookup_local(ktok)?;
+                    self.store_existing_local_from_stack(&loc, &ktok.span)?;
+                }
+            }
+            if let Some(Some(vtok)) = val_var {
+                self.emit(InstructionV2::LoadLocal(rune_slot));
+                if is_short {
+                    self.store_new_local_from_stack(vtok, GoType::Int32)?;
+                } else {
+                    let loc = self.lookup_local(vtok)?;
+                    self.store_existing_local_from_stack(&loc, &vtok.span)?;
+                }
+            }
+            self.parse_block_contents()?;
+            self.scopes.pop();
+            self.local_consts.pop();
+            self.jump_to(post_blk);
+
+            self.current_block = post_blk;
+            self.emit(InstructionV2::LoadLocal(idx_slot));
+            self.emit(InstructionV2::LoadLocal(width_slot));
+            self.emit(InstructionV2::IntOpAt {
+                ty: i64_id,
+                op: IntOp::Add,
+                overflow: OverflowMode::Wrapping,
+                source: src_sp,
+            });
+            self.emit(InstructionV2::StoreLocal(idx_slot));
+            self.jump_to(head);
+
+            let ctx = self.loops.pop().expect("loop ctx");
+            if !ctx.breaks.is_empty() {
+                let target = *exit_blk.get_or_insert_with(|| self.new_block());
+                for b in ctx.breaks {
+                    self.blocks[b].terminator = TerminatorV2::Jump { target };
+                }
+            }
+            self.current_block = exit_blk;
+            self.scopes.pop();
+            self.local_consts.pop();
+            return Ok(false);
+        }
+
+        // Go 1.23: Range-over-function iterators (`iter.Seq[V]` / `iter.Seq2[K, V]` / `func(func(...) bool)`)
+        if let GoType::Func {
+            params: ref seq_params,
+            results: ref seq_results,
+        } = under
+        {
+            if seq_params.len() == 1 && seq_results.is_empty() {
+                if let GoType::Func {
+                    params: yield_params,
+                    results: yield_results,
+                } = self.env.underlying(&seq_params[0]).clone()
+                {
+                    if yield_results == vec![GoType::Bool] && yield_params.len() <= 2 {
+                        let yield_func_ty = seq_params[0].clone();
+                        let yield_func_ir = self.env.intern_ir(&yield_func_ty);
+                        // Capture loop body tokens `{ ... }`
+                        let remaining = self.cursor.tokens.as_slice();
+                        self.cursor.expect("{")?;
+                        let mut depth = 1_usize;
+                        while depth != 0 {
+                            let t = self
+                                .cursor
+                                .tokens
+                                .next()
+                                .ok_or_else(|| self.cursor.error("expected '}'"))?;
+                            match t.text {
+                                "{" => depth += 1,
+                                "}" => depth -= 1,
+                                _ => {}
+                            }
+                        }
+                        let body_tokens = &remaining[..remaining.len() - self.cursor.tokens.len()];
+
+                        // Determine outer captured locals referenced in body_tokens
+                        let mut referenced: BTreeSet<&str> = BTreeSet::new();
+                        for t in body_tokens {
+                            if is_identifier(t.text) {
+                                referenced.insert(t.text);
+                            }
+                        }
+                        let mut captured: Vec<(String, Local)> = Vec::new();
+                        let mut seen_cap: BTreeSet<String> = BTreeSet::new();
+                        let bound_k = key_var.flatten().map(|t| t.text);
+                        let bound_v = val_var.flatten().map(|t| t.text);
+                        for scope in self.scopes.iter().rev() {
+                            for (name, loc) in scope {
+                                if referenced.contains(name.as_str())
+                                    && bound_k != Some(name.as_str())
+                                    && bound_v != Some(name.as_str())
+                                    && !seen_cap.contains(name)
+                                {
+                                    seen_cap.insert(name.clone());
+                                    captured.push((name.clone(), loc.clone()));
+                                }
+                            }
+                        }
+                        captured.sort_by(|a, b| a.0.cmp(&b.0));
+
+                        type YieldEnvInfo = Option<(TypeId, GoType, Vec<(String, Local)>)>;
+                        let env_info: YieldEnvInfo = if captured.is_empty() {
+                            None
+                        } else {
+                            let env_name = format!("__yield_env_{}", self.env.structs.len());
+                            let mut fields = Vec::with_capacity(captured.len());
+                            let mut ir_fields = Vec::with_capacity(captured.len());
+                            let mut offset = 0u64;
+                            for (idx, (cname, loc)) in captured.iter().enumerate() {
+                                let cptr_ty = GoType::Pointer(Box::new(loc.ty.clone()));
+                                let cptr_ir = self.env.intern_ir(&cptr_ty);
+                                fields.push(GoStructField {
+                                    name: format!("c{idx}_{cname}"),
+                                    ty: cptr_ty,
+                                    embedded: false,
+                                    byte_offset: offset,
+                                });
+                                ir_fields.push(StructFieldDef {
+                                    name: format!("c{idx}_{cname}"),
+                                    ty: cptr_ir,
+                                    byte_offset: offset,
+                                    bitfield: None,
+                                    embedded: false,
+                                });
+                                offset += 8;
+                            }
+                            let def_digest = digest_bytes(
+                                format!("go1.yenv:{env_name}:{ir_fields:?}").as_bytes(),
+                            );
+                            let env_ir = self.env.table.intern(TypeKind::Struct {
+                                nominal_id: NominalId {
+                                    profile: GO1_PROFILE.to_owned(),
+                                    file: self.cursor.file.to_owned(),
+                                    name: env_name.clone(),
+                                    def_digest: def_digest.clone(),
+                                },
+                                fields: ir_fields,
+                                size: offset,
+                                align: 8,
+                                has_flex_array: false,
+                            });
+                            let sid = self.env.structs.len();
+                            self.env.structs.push(GoStructDef {
+                                name: env_name,
+                                file: self.cursor.file.to_owned(),
+                                span: rspan.clone(),
+                                fields,
+                                size: offset,
+                                align: 8,
+                                ir_id: env_ir,
+                                def_digest,
+                            });
+                            let env_ptr_ty = GoType::Pointer(Box::new(GoType::Struct(sid)));
+                            let env_ptr_ir = self.env.intern_ir(&env_ptr_ty);
+                            Some((env_ptr_ir, env_ptr_ty, captured))
+                        };
+
+                        let (child_escaped, child_captured) =
+                            collect_escaped_names(body_tokens, self.env);
+                        let end_pos = body_tokens.last().map_or(rspan.end, |t| t.span.end);
+                        let child_results = vec![GoType::Bool];
+                        let has_env = env_info.is_some();
+                        let mut child = FnLowerer {
+                            cursor: Cursor::new(body_tokens, self.cursor.file, end_pos),
+                            definitions: self.definitions,
+                            indices: self.indices,
+                            pkg_consts: self.pkg_consts,
+                            templates: self.templates,
+                            env: self.env,
+                            results: &child_results,
+                            function: self.function,
+                            facts: None,
+                            emit_ir: self.emit_ir,
+                            escaped: child_escaped,
+                            captured_in_closure: child_captured,
+                            scopes: vec![BTreeMap::new()],
+                            local_consts: self.local_consts.clone(),
+                            loops: Vec::new(),
+                            blocks: Vec::new(),
+                            current_block: None,
+                            next_slot: (if has_env { 1 } else { 0 }) + yield_params.len(),
+                            next_select_site: 0,
+                            iota: self.iota,
+                            named_results: Vec::new(),
+                            bag: None,
+                            recovery_steps: 0,
+                            expr_depth: 0,
+                            block_depth: 0,
+                            has_defer: false,
+                            recover_block: None,
+                            in_yield_range: true,
+                            pending_label: None,
+                        };
+                        if child.emit_ir {
+                            child.current_block = Some(child.new_block());
+                        }
+                        if let Some((env_ptr_ir, _, ref caps)) = env_info {
+                            for (idx, (cname, outer_loc)) in caps.iter().enumerate() {
+                                let cptr_ty = GoType::Pointer(Box::new(outer_loc.ty.clone()));
+                                let _cptr_ir = child.env.intern_ir(&cptr_ty);
+                                let ptr_to_cptr =
+                                    child.env.intern_ir(&GoType::Pointer(Box::new(cptr_ty)));
+                                let local_cell_slot = child.new_local(
+                                    &GoType::Pointer(Box::new(outer_loc.ty.clone())),
+                                    outer_loc.declaration.clone(),
+                                )?;
+                                child.emit(InstructionV2::LoadLocal(0));
+                                child.emit(InstructionV2::FieldPtr {
+                                    ptr_ty: env_ptr_ir,
+                                    field_idx: idx,
+                                    out_ptr_ty: ptr_to_cptr,
+                                });
+                                child.emit(InstructionV2::LoadPtrAt {
+                                    ptr_ty: ptr_to_cptr,
+                                    volatile: false,
+                                    atomic: false,
+                                    source: child.span(&outer_loc.declaration),
+                                });
+                                child.emit(InstructionV2::StoreLocal(local_cell_slot));
+                                child.scopes[0].insert(
+                                    cname.clone(),
+                                    Local::param(
+                                        local_cell_slot,
+                                        outer_loc.ty.clone(),
+                                        true,
+                                        outer_loc.declaration.clone(),
+                                    ),
+                                );
+                            }
+                        }
+                        let param_base = if has_env { 1 } else { 0 };
+                        if let Some(Some(ktok)) = key_var {
+                            if let Some(kty) = yield_params.first() {
+                                child.scopes[0].insert(
+                                    ktok.text.to_owned(),
+                                    Local::param(param_base, kty.clone(), false, ktok.span.clone()),
+                                );
+                            }
+                        }
+                        if let Some(Some(vtok)) = val_var {
+                            if let Some(vty) = yield_params.get(1) {
+                                child.scopes[0].insert(
+                                    vtok.text.to_owned(),
+                                    Local::param(
+                                        param_base + 1,
+                                        vty.clone(),
+                                        false,
+                                        vtok.span.clone(),
+                                    ),
+                                );
+                            }
+                        }
+                        child.parse_block_contents()?;
+                        if child.current_block.is_some() {
+                            child.emit(InstructionV2::ConstBool(true));
+                            child.end_block(TerminatorV2::Return { count: 1 });
+                        }
+                        let mut fn_params = Vec::new();
+                        if let Some((env_ptr_ir, _, _)) = &env_info {
+                            fn_params.push(*env_ptr_ir);
+                        }
+                        for pty in &yield_params {
+                            fn_params.push(child.env.intern_ir(pty));
+                        }
+                        let bool_ir = child.env.table.bool_id();
+                        let child_blocks = child.blocks;
+                        let yield_fn_name =
+                            format!("__yield_closure_{}", self.env.extra_functions.len());
+                        let yield_fn_idx = if self.emit_ir {
+                            self.env.alloc_extra_fn(FunctionIrV2 {
+                                name: yield_fn_name,
+                                params: fn_params,
+                                results: vec![bool_ir],
+                                entry: 0,
+                                blocks: child_blocks,
+                            })
+                        } else {
+                            0
+                        };
+
+                        // Emit `seq(yield_closure)` in outer function
+                        self.emit_expr(&coll, &coll_ty)?;
+                        self.emit_unwrap_to_underlying(&coll_ty);
+                        let env_ptr_ir_opt = if let Some((env_ptr_ir, env_ptr_ty, caps)) = env_info
+                        {
+                            let GoType::Pointer(ref inner_struct) = env_ptr_ty else {
+                                unreachable!()
+                            };
+                            let env_struct_ir = self.env.intern_ir(inner_struct);
+                            let env_slot = self.new_local(&env_ptr_ty, rspan.clone())?;
+                            let sp = self.span(&rspan);
+                            self.emit(InstructionV2::HeapAllocAt {
+                                ptr_ty: env_ptr_ir,
+                                count_on_stack: false,
+                                source: sp.clone(),
+                            });
+                            self.emit(InstructionV2::StoreLocal(env_slot));
+                            self.emit(InstructionV2::LoadLocal(env_slot));
+                            for (_, outer_loc) in &caps {
+                                self.emit(InstructionV2::LoadLocal(outer_loc.slot));
+                            }
+                            self.emit(InstructionV2::MakeStruct { ty: env_struct_ir });
+                            self.emit(InstructionV2::StorePtrAt {
+                                ptr_ty: env_ptr_ir,
+                                volatile: false,
+                                atomic: false,
+                                source: sp,
+                            });
+                            self.emit(InstructionV2::LoadLocal(env_slot));
+                            Some(env_ptr_ir)
+                        } else {
+                            None
+                        };
+                        self.emit(InstructionV2::MakeClosure {
+                            func_ty: yield_func_ir,
+                            function: yield_fn_idx,
+                            env_ptr_ty: env_ptr_ir_opt,
+                        });
+                        let seq_ir = self.env.intern_ir(&under);
+                        self.emit(InstructionV2::CallIndirectAt {
+                            func_ty: seq_ir,
+                            source: self.span(&rspan),
+                        });
+                        self.scopes.pop();
+                        self.local_consts.pop();
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+
+        // Go Core: Fixed array `[N]T` or pointer to fixed array `*[N]T`
+        let array_range_info = match &under {
+            GoType::Array(ety, len) => Some(((**ety).clone(), *len, false)),
+            GoType::Pointer(inner) => match self.env.underlying(inner) {
+                GoType::Array(ety, len) => Some(((**ety).clone(), *len, true)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((elem_ty, arr_len, is_ptr_arr)) = array_range_info {
+            let arr_ty = GoType::Array(Box::new(elem_ty.clone()), arr_len);
+            let arr_ir = self.env.intern_ir(&arr_ty);
+            let arr_slot = self.new_local(&arr_ty, rspan.clone())?;
+            let idx_slot = self.new_local(&GoType::Int, rspan.clone())?;
+            self.emit_expr(&coll, &coll_ty)?;
+            self.emit_unwrap_to_underlying(&coll_ty);
+            if is_ptr_arr {
+                let ptr_ir = self.env.intern_ir(&under);
+                self.emit(InstructionV2::LoadPtrAt {
+                    ptr_ty: ptr_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: self.span(&rspan),
+                });
+            }
+            self.emit(InstructionV2::StoreLocal(arr_slot));
+            self.emit(InstructionV2::ConstInt {
+                ty: i64_id,
+                bits: 0,
+            });
+            self.emit(InstructionV2::StoreLocal(idx_slot));
+            let head = self.current_block.map(|_| self.new_block());
+            let body_blk = self.current_block.map(|_| self.new_block());
+            let post_blk = self.current_block.map(|_| self.new_block());
+            let mut exit_blk = self.current_block.map(|_| self.new_block());
+            self.jump_to(head);
+
+            self.current_block = head;
+            self.emit(InstructionV2::LoadLocal(idx_slot));
+            self.emit(InstructionV2::ConstInt {
+                ty: i64_id,
+                bits: arr_len,
+            });
+            self.emit(InstructionV2::CompareAt {
+                ty: i64_id,
+                op: CompareOpV2::Lt,
+                source: self.span(&rspan),
+            });
+            if let (Some(b), Some(e)) = (body_blk, exit_blk) {
+                self.end_block(TerminatorV2::Branch {
+                    if_true: b,
+                    if_false: e,
+                });
+            }
+            self.loops.push(LoopCtx {
+                continue_block: post_blk,
+                breaks: Vec::new(),
+                has_break: false,
+                label: self.pending_label.take(),
+            });
+            self.current_block = body_blk;
+            self.scopes.push(BTreeMap::new());
+            self.local_consts.push(BTreeMap::new());
+            if let Some(Some(ktok)) = key_var {
+                self.emit(InstructionV2::LoadLocal(idx_slot));
+                if is_short {
+                    self.store_new_local_from_stack(ktok, GoType::Int)?;
+                } else {
+                    let loc = self.lookup_local(ktok)?;
+                    self.store_existing_local_from_stack(&loc, &ktok.span)?;
+                }
+            }
+            if let Some(Some(vtok)) = val_var {
+                self.emit(InstructionV2::LoadLocal(arr_slot));
+                self.emit(InstructionV2::LoadLocal(idx_slot));
+                self.emit(InstructionV2::IndexArrayAt {
+                    ty: arr_ir,
+                    source: self.span(&vtok.span),
+                });
+                if is_short {
+                    self.store_new_local_from_stack(vtok, elem_ty)?;
+                } else {
+                    let loc = self.lookup_local(vtok)?;
+                    self.store_existing_local_from_stack(&loc, &vtok.span)?;
+                }
+            }
+            self.parse_block_contents()?;
+            self.scopes.pop();
+            self.local_consts.pop();
+            self.jump_to(post_blk);
+
+            self.current_block = post_blk;
+            self.emit(InstructionV2::LoadLocal(idx_slot));
+            self.emit(InstructionV2::ConstInt {
+                ty: i64_id,
+                bits: 1,
+            });
+            self.emit(InstructionV2::IntOpAt {
+                ty: i64_id,
+                op: IntOp::Add,
+                overflow: OverflowMode::Wrapping,
+                source: self.span(&rspan),
+            });
+            self.emit(InstructionV2::StoreLocal(idx_slot));
             self.jump_to(head);
 
             let ctx = self.loops.pop().expect("loop ctx");
@@ -4213,6 +5946,7 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
             continue_block: post_blk,
             breaks: Vec::new(),
             has_break: false,
+            label: self.pending_label.take(),
         });
         self.current_block = body_blk;
         self.scopes.push(BTreeMap::new());
@@ -4293,14 +6027,45 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
 
     fn parse_loop_control(&mut self) -> Go1Result<()> {
         let tok = self.cursor.tokens.next().expect("loop control");
-        let Some(ctx) = self.loops.last_mut() else {
-            return Err(go1_error(
-                self.cursor.file,
-                tok.span.clone(),
-                "E-GO1-LOOP-CONTROL",
-                "bind",
-                format!("{} requires an enclosing loop", tok.text),
-            ));
+        let target_label = if self
+            .cursor
+            .peek()
+            .is_some_and(|t| is_identifier(t.text) && !matches!(t.text, "case" | "default"))
+        {
+            Some(self.cursor.expect_identifier()?.text.to_owned())
+        } else {
+            None
+        };
+        // Go 1.23 range-over-func yield closure: `break` returns false, `continue` returns true
+        if self.in_yield_range && self.loops.is_empty() && target_label.is_none() {
+            self.emit(InstructionV2::ConstBool(tok.text == "continue"));
+            self.end_block(TerminatorV2::Return { count: 1 });
+            return Ok(());
+        }
+        let ctx = if let Some(ref lbl) = target_label {
+            self.loops
+                .iter_mut()
+                .rev()
+                .find(|c| c.label.as_deref() == Some(lbl.as_str()))
+                .ok_or_else(|| {
+                    go1_error(
+                        self.cursor.file,
+                        tok.span.clone(),
+                        "E-GO1-LOOP-CONTROL",
+                        "bind",
+                        format!("unknown loop label {lbl:?}"),
+                    )
+                })?
+        } else {
+            self.loops.last_mut().ok_or_else(|| {
+                go1_error(
+                    self.cursor.file,
+                    tok.span.clone(),
+                    "E-GO1-LOOP-CONTROL",
+                    "bind",
+                    format!("{} requires an enclosing loop", tok.text),
+                )
+            })?
         };
         if tok.text == "break" {
             ctx.has_break = true;
@@ -4522,7 +6287,11 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 if let Some((embed_path, info)) = self.env.resolve_method(&base_ty, field_tok.text)
                 {
                     self.cursor.expect("(")?;
-                    let (args, end) = self.parse_call_arg_list(&info.params, &field_tok.span)?;
+                    let (args, end) = self.parse_call_arg_list_variadic(
+                        &info.params,
+                        info.variadic,
+                        &field_tok.span,
+                    )?;
                     let base_is_ptr = matches!(base_ty, GoType::Pointer(_));
                     let auto_addr = info.is_ptr_recv && !base_is_ptr;
                     let auto_deref = !info.is_ptr_recv && base_is_ptr;
@@ -4545,6 +6314,24 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                             args,
                         },
                     });
+                }
+            }
+
+            // Go 1.27: Generic method call `x.Method[T](...)` or `x.Method(...)`
+            if self
+                .cursor
+                .peek()
+                .is_some_and(|t| matches!(t.text, "(" | "["))
+            {
+                let base_inner = match &base_ty {
+                    GoType::Pointer(inner) => inner.as_ref(),
+                    other => other,
+                };
+                if let Some(base_name) = self.env.type_base_name(base_inner) {
+                    let gkey = (base_name.clone(), field_tok.text.to_owned());
+                    if self.templates.generic_methods.contains_key(&gkey) {
+                        return self.parse_generic_method_call(expr, &base_ty, &gkey, field_tok);
+                    }
                 }
             }
 
@@ -4820,34 +6607,117 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
         param_tys: &[GoType],
         callee_span: &Range<usize>,
     ) -> Go1Result<(Vec<Expr>, usize)> {
-        let mut args = Vec::new();
+        self.parse_call_arg_list_variadic(param_tys, false, callee_span)
+    }
+
+    fn parse_call_arg_list_variadic(
+        &mut self,
+        param_tys: &[GoType],
+        variadic: bool,
+        callee_span: &Range<usize>,
+    ) -> Go1Result<(Vec<Expr>, usize)> {
+        let mut raw_args = Vec::new();
+        let mut spread_last = false;
         let closing = loop {
             if let Some(t) = self.cursor.peek().filter(|t| t.text == ")") {
                 self.cursor.tokens.next();
                 break t;
             }
-            args.push(self.parse_expr(1)?);
+            let arg = self.parse_expr(1)?;
+            let is_spread = self.cursor.consume("...");
+            raw_args.push(arg);
+            if is_spread {
+                spread_last = true;
+            }
             if self.cursor.peek().is_none_or(|t| t.text != ")") {
                 self.cursor.expect(",")?;
             }
         };
-        if args.len() != param_tys.len() {
+        let call_span = callee_span.start..closing.span.end;
+        if variadic && !param_tys.is_empty() {
+            let fixed = param_tys.len() - 1;
+            let var_slice_ty = param_tys[fixed].clone();
+            let GoType::Slice(var_elem_ty) = self.env.underlying(&var_slice_ty).clone() else {
+                unreachable!("variadic parameter is always a slice")
+            };
+            if spread_last {
+                if raw_args.len() != param_tys.len() {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        call_span,
+                        "E-GO1-CALL-ARITY",
+                        "type_check",
+                        format!(
+                            "expected {} arguments with `...`, found {}",
+                            param_tys.len(),
+                            raw_args.len()
+                        ),
+                    ));
+                }
+                let mut out = Vec::with_capacity(raw_args.len());
+                for (arg, pty) in raw_args.into_iter().zip(param_tys) {
+                    let arg = self.resolve_generic_func_ref(arg, pty)?;
+                    self.check_assignable(&arg, pty, None, "E-TYPE-ARGUMENT")?;
+                    out.push(arg);
+                }
+                return Ok((out, closing.span.end));
+            }
+            if raw_args.len() < fixed {
+                return Err(go1_error(
+                    self.cursor.file,
+                    call_span,
+                    "E-GO1-CALL-ARITY",
+                    "type_check",
+                    format!(
+                        "expected at least {fixed} arguments, found {}",
+                        raw_args.len()
+                    ),
+                ));
+            }
+            let mut out = Vec::with_capacity(param_tys.len());
+            let mut rest_elems = Vec::new();
+            for (idx, arg) in raw_args.into_iter().enumerate() {
+                if idx < fixed {
+                    let arg = self.resolve_generic_func_ref(arg, &param_tys[idx])?;
+                    self.check_assignable(&arg, &param_tys[idx], None, "E-TYPE-ARGUMENT")?;
+                    out.push(arg);
+                } else {
+                    let arg = self.resolve_generic_func_ref(arg, &var_elem_ty)?;
+                    self.check_assignable(&arg, &var_elem_ty, None, "E-TYPE-ARGUMENT")?;
+                    rest_elems.push(arg);
+                }
+            }
+            out.push(Expr {
+                span: call_span,
+                ty: Some(var_slice_ty.clone()),
+                multi: Vec::new(),
+                kind: ExprKind::SliceLit {
+                    slice_ty: var_slice_ty,
+                    elems: rest_elems,
+                },
+            });
+            return Ok((out, closing.span.end));
+        }
+        if raw_args.len() != param_tys.len() {
             return Err(go1_error(
                 self.cursor.file,
-                callee_span.start..closing.span.end,
+                call_span,
                 "E-GO1-CALL-ARITY",
                 "type_check",
                 format!(
                     "expected {} arguments, found {}",
                     param_tys.len(),
-                    args.len()
+                    raw_args.len()
                 ),
             ));
         }
-        for (arg, pty) in args.iter().zip(param_tys) {
-            self.check_assignable(arg, pty, None, "E-TYPE-ARGUMENT")?;
+        let mut out = Vec::with_capacity(raw_args.len());
+        for (arg, pty) in raw_args.into_iter().zip(param_tys) {
+            let arg = self.resolve_generic_func_ref(arg, pty)?;
+            self.check_assignable(&arg, pty, None, "E-TYPE-ARGUMENT")?;
+            out.push(arg);
         }
-        Ok((args, closing.span.end))
+        Ok((out, closing.span.end))
     }
 
     fn parse_indirect_call(&mut self, callee: Expr) -> Go1Result<Expr> {
@@ -5076,20 +6946,106 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 })
             }
             "new" if self.cursor.consume("(") => {
-                let ty = self.cursor.expect_type(self.env)?;
+                // Go 1.26: `new` accepts either a type `new(T)` OR an arbitrary expression `new(expr)`.
+                let saved = self.cursor.clone();
+                let mut parsed_type_only: Option<GoType> = None;
+                if let Ok(Some(ty)) = self.consume_type_with_generics() {
+                    if self.cursor.peek().is_some_and(|t| t.text == ")") {
+                        parsed_type_only = Some(ty);
+                    } else {
+                        self.cursor = saved;
+                    }
+                } else {
+                    self.cursor = saved;
+                }
+                if let Some(ty) = parsed_type_only {
+                    let end = self
+                        .cursor
+                        .peek()
+                        .map_or(self.cursor.source_len, |t| t.span.end);
+                    self.cursor.expect(")")?;
+                    let ptr_ty = GoType::Pointer(Box::new(ty.clone()));
+                    self.env.intern_ir(&ptr_ty);
+                    Ok(Expr {
+                        span: span.start..end,
+                        ty: Some(ptr_ty),
+                        multi: Vec::new(),
+                        kind: ExprKind::BuiltinNew(ty),
+                    })
+                } else {
+                    let init_expr = self.parse_expr(1)?;
+                    let end = self
+                        .cursor
+                        .peek()
+                        .map_or(self.cursor.source_len, |t| t.span.end);
+                    self.cursor.expect(")")?;
+                    let elem_ty = self.resolve_expr_type(&init_expr, None)?;
+                    let ptr_ty = GoType::Pointer(Box::new(elem_ty.clone()));
+                    self.env.intern_ir(&ptr_ty);
+                    Ok(Expr {
+                        span: span.start..end,
+                        ty: Some(ptr_ty),
+                        multi: Vec::new(),
+                        kind: ExprKind::BuiltinNewExpr {
+                            elem_ty,
+                            init: Box::new(init_expr),
+                        },
+                    })
+                }
+            }
+            "recover" if self.cursor.consume("(") => {
                 let end = self
                     .cursor
                     .peek()
                     .map_or(self.cursor.source_len, |t| t.span.end);
                 self.cursor.expect(")")?;
-                let ptr_ty = GoType::Pointer(Box::new(ty.clone()));
-                self.env.intern_ir(&ptr_ty);
                 Ok(Expr {
                     span: span.start..end,
-                    ty: Some(ptr_ty),
+                    ty: Some(GoType::Interface(0)),
                     multi: Vec::new(),
-                    kind: ExprKind::BuiltinNew(ty),
+                    kind: ExprKind::BuiltinRecover,
                 })
+            }
+            "struct" => {
+                // Inline anonymous empty struct composite literal: `struct{}{}`
+                let ty = if self.cursor.consume("{") && self.cursor.consume("}") {
+                    let sname = "__empty_struct".to_owned();
+                    if let Some(existing) = self.env.by_name.get(&sname).cloned() {
+                        existing
+                    } else {
+                        let def_digest = digest_bytes(b"go1.struct:__empty_struct");
+                        let ir_id = self.env.table.intern(TypeKind::Struct {
+                            nominal_id: NominalId {
+                                profile: GO1_PROFILE.to_owned(),
+                                file: self.cursor.file.to_owned(),
+                                name: sname.clone(),
+                                def_digest: def_digest.clone(),
+                            },
+                            fields: Vec::new(),
+                            size: 0,
+                            align: 1,
+                            has_flex_array: false,
+                        });
+                        let sid = self.env.structs.len();
+                        self.env.structs.push(GoStructDef {
+                            name: sname.clone(),
+                            file: self.cursor.file.to_owned(),
+                            span: span.clone(),
+                            fields: Vec::new(),
+                            size: 0,
+                            align: 1,
+                            ir_id,
+                            def_digest,
+                        });
+                        let st = GoType::Struct(sid);
+                        self.env.by_name.insert(sname, st.clone());
+                        st
+                    }
+                } else {
+                    return Err(self.cursor.error("expected '{}' after inline struct"));
+                };
+                self.cursor.expect("{")?;
+                self.parse_struct_literal(ty, span)
             }
             "map" => self.parse_map_literal(span),
             "func" => self.parse_closure_literal(span),
@@ -5394,13 +7350,21 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 self.check_conversion(target, inner, span.start..end)
             }
             name if is_identifier(name) => {
-                if self.templates.funcs.contains_key(name)
-                    && self
+                if self.templates.funcs.contains_key(name) {
+                    if self
                         .cursor
                         .peek()
                         .is_some_and(|t| matches!(t.text, "(" | "["))
-                {
-                    return self.parse_generic_call(tok);
+                    {
+                        return self.parse_generic_call(tok);
+                    }
+                    // Go 1.27: uninstantiated generic function used as value (inferred in assignment/conversion/composite/send context)
+                    return Ok(Expr {
+                        span,
+                        ty: None,
+                        multi: Vec::new(),
+                        kind: ExprKind::GenericFuncRef(name.to_owned()),
+                    });
                 }
                 if self.cursor.consume("(") {
                     if let Some(intr) = self.try_parse_stdlib_intrinsic(tok)? {
@@ -5578,16 +7542,55 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
             self.cursor.expect(",")?;
         }
         let mut results = Vec::new();
+        let mut result_names: Vec<Option<&'a Token<'a>>> = Vec::new();
         if self.cursor.consume("(") {
             while !self.cursor.consume(")") {
-                results.push(self.cursor.expect_type(self.env)?);
+                let mut rnames: Vec<&'a Token<'a>> = Vec::new();
+                let saved = self.cursor.clone();
+                if let Some(first) = self.cursor.peek() {
+                    if is_identifier(first.text)
+                        && GoType::from_builtin_name(first.text).is_none()
+                        && self.env.lookup_type(first.text).is_none()
+                        && !self.templates.types.contains_key(first.text)
+                    {
+                        while self.cursor.peek().is_some_and(|t| is_identifier(t.text)) {
+                            rnames.push(self.cursor.tokens.next().unwrap());
+                            if !self.cursor.consume(",") {
+                                break;
+                            }
+                        }
+                        if self
+                            .cursor
+                            .peek()
+                            .is_some_and(|t| t.text != ")" && t.text != ",")
+                        {
+                            // named return parameter(s)
+                        } else {
+                            self.cursor = saved;
+                            rnames.clear();
+                        }
+                    }
+                }
+                let ty = self
+                    .consume_type_with_generics()?
+                    .ok_or_else(|| self.cursor.error("expected closure return type"))?;
+                if rnames.is_empty() {
+                    results.push(ty);
+                    result_names.push(None);
+                } else {
+                    for rn in rnames {
+                        results.push(ty.clone());
+                        result_names.push(Some(rn));
+                    }
+                }
                 if self.cursor.consume(")") {
                     break;
                 }
                 self.cursor.expect(",")?;
             }
-        } else if let Some(ty) = self.cursor.consume_type(self.env)? {
+        } else if let Some(ty) = self.consume_type_with_generics()? {
             results.push(ty);
+            result_names.push(None);
         }
 
         // Capture body token slice `{ ... }`
@@ -5610,7 +7613,11 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
         let end = body_tokens.last().map_or(start_span.end, |t| t.span.end);
 
         // Identify free outer variables referenced inside closure body
-        let param_names: BTreeSet<&str> = param_tokens.iter().map(|(t, _)| t.text).collect();
+        let param_names: BTreeSet<&str> = param_tokens
+            .iter()
+            .map(|(t, _)| t.text)
+            .chain(result_names.iter().flatten().map(|t| t.text))
+            .collect();
         let mut referenced: BTreeSet<&str> = BTreeSet::new();
         for tok in body_tokens {
             if is_identifier(tok.text) && !param_names.contains(tok.text) {
@@ -5721,9 +7728,19 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
             recovery_steps: 0,
             expr_depth: self.expr_depth,
             block_depth: self.block_depth,
+            has_defer: false,
+            recover_block: None,
+            in_yield_range: false,
+            pending_label: None,
         };
         if child.emit_ir {
             child.current_block = Some(child.new_block());
+        }
+        for (rname_opt, rty) in result_names.iter().zip(&results) {
+            if let Some(rtok) = rname_opt {
+                child.declare_local(rtok, rty.clone(), None)?;
+                child.named_results.push(rtok.text.to_owned());
+            }
         }
         // Unpack captured cell pointers from env_ptr (slot 0) into child locals
         if let Some(ref ept) = env_ptr_ty {
@@ -5892,13 +7909,25 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
         toks: &'a [Token<'a>],
         file: &'a str,
     ) -> Go1Result<GoType> {
-        let end = toks.last().map_or(0, |t| t.span.end);
-        let saved = std::mem::replace(&mut self.cursor, Cursor::new(toks, file, end));
+        let (is_variadic, actual_toks) = if toks.first().is_some_and(|t| t.text == "...") {
+            (true, &toks[1..])
+        } else {
+            (false, toks)
+        };
+        let end = actual_toks.last().map_or(0, |t| t.span.end);
+        let saved = std::mem::replace(&mut self.cursor, Cursor::new(actual_toks, file, end));
         let res = self
             .consume_type_with_generics()?
             .ok_or_else(|| self.cursor.error("expected Go type"));
         self.cursor = saved;
-        res
+        let ty = res?;
+        if is_variadic {
+            let sl = GoType::Slice(Box::new(ty));
+            self.env.intern_ir(&sl);
+            Ok(sl)
+        } else {
+            Ok(ty)
+        }
     }
 
     fn parse_generic_type_instantiation(
@@ -5909,7 +7938,10 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
         self.cursor.expect("[")?;
         let mut type_args = Vec::new();
         while !self.cursor.consume("]") {
-            type_args.push(self.cursor.expect_type(self.env)?);
+            type_args.push(
+                self.consume_type_with_generics()?
+                    .ok_or_else(|| self.cursor.error("expected Go type argument"))?,
+            );
             if self.cursor.consume("]") {
                 break;
             }
@@ -5938,14 +7970,6 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 ),
             ));
         }
-        for (arg, param) in type_args.iter().zip(&tpl.type_params) {
-            self.env.check_generic_constraint(
-                arg,
-                &param.constraint,
-                self.cursor.file,
-                span.clone(),
-            )?;
-        }
         let mangled = format!(
             "{name}${}",
             type_args
@@ -5957,13 +7981,41 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
         if let Some(existing) = self.env.instantiated_types.get(&mangled).cloned() {
             return Ok(existing);
         }
-        // Temporarily bind type parameter names into `env.by_name`
+        // Temporarily bind type parameter names into `env.by_name` BEFORE checking self-referential constraints
         let mut saved: Vec<(String, Option<GoType>)> = Vec::new();
         for (param, arg) in tpl.type_params.iter().zip(type_args) {
             let prev = self.env.by_name.insert(param.name.clone(), arg.clone());
             saved.push((param.name.clone(), prev));
         }
-        let concrete_ty = instantiate_generic_type_struct(&mangled, tpl, self.env)?;
+        let mut constraint_err = None;
+        for (arg, param) in type_args.iter().zip(&tpl.type_params) {
+            if let Err(e) = self.env.check_generic_constraint_with_templates(
+                arg,
+                &param.constraint,
+                Some(self.templates),
+                self.cursor.file,
+                span.clone(),
+            ) {
+                constraint_err = Some(e);
+                break;
+            }
+        }
+        if let Some(err) = constraint_err {
+            for (pname, prev) in saved {
+                if let Some(p) = prev {
+                    self.env.by_name.insert(pname, p);
+                } else {
+                    self.env.by_name.remove(&pname);
+                }
+            }
+            return Err(err);
+        }
+        let concrete_res = instantiate_generic_type_struct_with_templates(
+            &mangled,
+            tpl,
+            self.env,
+            Some(self.templates),
+        );
         for (pname, prev) in saved {
             if let Some(p) = prev {
                 self.env.by_name.insert(pname, p);
@@ -5971,13 +8023,12 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 self.env.by_name.remove(&pname);
             }
         }
+        let concrete_ty = concrete_res?;
         self.env
             .instantiated_types
             .insert(mangled.clone(), concrete_ty.clone());
 
         // Two-pass instantiation of all generic methods attached to this generic type
-        // (Pass 1: register all method signatures & reserve fn indices so forward/mutual method calls resolve;
-        //  Pass 2: lower all method bodies!)
         if let Some(methods) = self.templates.methods.get(name) {
             let mut prepared = Vec::with_capacity(methods.len());
             for mtpl in methods {
@@ -5993,7 +8044,8 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 };
                 self.env.intern_ir(&recv_ty);
                 let mut explicit_params = Vec::new();
-                let mut full_param_toks = vec![(mtpl.recv_param_name, recv_ty.clone())];
+                let recv_tok = mtpl.recv_param_name.unwrap_or(mtpl.method_name);
+                let mut full_param_toks = vec![(recv_tok, recv_ty.clone())];
                 for (ptok, pty_toks) in &mtpl.param_specs {
                     let pty = self.resolve_type_slice_with_generics(pty_toks, mtpl.file)?;
                     explicit_params.push(pty.clone());
@@ -6024,6 +8076,7 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                         params: explicit_params,
                         results: res_tys.clone(),
                         fn_index: fn_idx,
+                        variadic: mtpl.variadic,
                     },
                 );
                 for (pname, prev) in msaved {
@@ -6076,7 +8129,10 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
         let explicit_type_args = if self.cursor.consume("[") {
             let mut list = Vec::new();
             while !self.cursor.consume("]") {
-                list.push(self.cursor.expect_type(self.env)?);
+                list.push(
+                    self.consume_type_with_generics()?
+                        .ok_or_else(|| self.cursor.error("expected type argument"))?,
+                );
                 if self.cursor.consume("]") {
                     break;
                 }
@@ -6087,19 +8143,44 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
             None
         };
         self.cursor.expect("(")?;
-        let mut args = Vec::new();
+        let mut raw_args = Vec::new();
+        let mut spread_last = false;
         let closing = loop {
             if let Some(t) = self.cursor.peek().filter(|t| t.text == ")") {
                 self.cursor.tokens.next();
                 break t;
             }
-            args.push(self.parse_expr(1)?);
+            raw_args.push(self.parse_expr(1)?);
+            if self.cursor.consume("...") {
+                spread_last = true;
+            }
             if self.cursor.peek().is_none_or(|t| t.text != ")") {
                 self.cursor.expect(",")?;
             }
         };
         let call_span = name_tok.span.start..closing.span.end;
-        if args.len() != tpl.param_specs.len() {
+        let fixed_count = if tpl.variadic && !tpl.param_specs.is_empty() {
+            tpl.param_specs.len() - 1
+        } else {
+            tpl.param_specs.len()
+        };
+        if tpl.variadic {
+            if (spread_last && raw_args.len() != tpl.param_specs.len())
+                || (!spread_last && raw_args.len() < fixed_count)
+            {
+                return Err(go1_error(
+                    self.cursor.file,
+                    call_span,
+                    "E-GO1-CALL-ARITY",
+                    "type_check",
+                    format!(
+                        "generic function {:?} expects at least {fixed_count} arguments, found {}",
+                        name_tok.text,
+                        raw_args.len()
+                    ),
+                ));
+            }
+        } else if raw_args.len() != tpl.param_specs.len() {
             return Err(go1_error(
                 self.cursor.file,
                 call_span,
@@ -6109,7 +8190,7 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                     "generic function {:?} expects {} arguments, found {}",
                     name_tok.text,
                     tpl.param_specs.len(),
-                    args.len()
+                    raw_args.len()
                 ),
             ));
         }
@@ -6131,13 +8212,19 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
             }
             explicit
         } else {
-            // Type argument inference from argument concrete types
             let tp_names: BTreeSet<&str> =
                 tpl.type_params.iter().map(|p| p.name.as_str()).collect();
             let mut inferred: BTreeMap<String, GoType> = BTreeMap::new();
-            for ((_, pty_toks), arg) in tpl.param_specs.iter().zip(&args) {
-                let arg_ty = arg.concrete_ty();
-                unify_type_pattern(pty_toks, &arg_ty, &tp_names, &mut inferred);
+            for (idx, arg) in raw_args.iter().enumerate() {
+                let pspec_idx = if tpl.variadic && idx >= fixed_count {
+                    fixed_count
+                } else {
+                    idx
+                };
+                if let Some((_, pty_toks)) = tpl.param_specs.get(pspec_idx) {
+                    let arg_ty = arg.concrete_ty();
+                    unify_type_pattern(pty_toks, &arg_ty, &tp_names, &mut inferred);
+                }
             }
             let mut out = Vec::with_capacity(tpl.type_params.len());
             for tp in &tpl.type_params {
@@ -6158,81 +8245,42 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
             out
         };
 
-        // Check constraints
-        for (arg_ty, tp) in type_args.iter().zip(&tpl.type_params) {
-            self.env.check_generic_constraint(
-                arg_ty,
-                &tp.constraint,
-                self.cursor.file,
-                call_span.clone(),
-            )?;
-        }
-
-        let mangled = format!(
-            "{}${}",
-            name_tok.text,
-            type_args
-                .iter()
-                .map(|t| self.env.display_name(t))
-                .collect::<Vec<_>>()
-                .join("$")
-        );
-
         let (fn_idx, param_tys, result_tys) =
-            if let Some(existing) = self.env.instantiated_funcs.get(&mangled).cloned() {
-                existing
-            } else {
-                let mut saved: Vec<(String, Option<GoType>)> = Vec::new();
-                for (tp, arg_ty) in tpl.type_params.iter().zip(&type_args) {
-                    let prev = self.env.by_name.insert(tp.name.clone(), arg_ty.clone());
-                    saved.push((tp.name.clone(), prev));
-                }
-                let mut param_tys = Vec::with_capacity(tpl.param_specs.len());
-                let mut param_toks = Vec::with_capacity(tpl.param_specs.len());
-                for (ptok, pty_toks) in &tpl.param_specs {
-                    let pty = self.resolve_type_slice_with_generics(pty_toks, tpl.file)?;
-                    param_tys.push(pty.clone());
-                    param_toks.push((*ptok, pty));
-                }
-                let mut result_tys = Vec::with_capacity(tpl.result_specs.len());
-                let mut result_names = Vec::with_capacity(tpl.result_specs.len());
-                for (rname, rtoks) in &tpl.result_specs {
-                    result_names.push(*rname);
-                    result_tys.push(self.resolve_type_slice_with_generics(rtoks, tpl.file)?);
-                }
-                let fn_idx = if self.emit_ir {
-                    self.env.reserve_extra_fn()
-                } else {
-                    0
-                };
-                self.env.instantiated_funcs.insert(
-                    mangled.clone(),
-                    (fn_idx, param_tys.clone(), result_tys.clone()),
-                );
-                let ir_opt = self.lower_instantiated_body(
-                    tpl.file,
-                    &mangled,
-                    &param_toks,
-                    &result_tys,
-                    &result_names,
-                    tpl.body,
-                )?;
-                if let Some(ir) = ir_opt {
-                    self.env.set_extra_fn(fn_idx, ir);
-                }
-                for (pname, prev) in saved {
-                    if let Some(p) = prev {
-                        self.env.by_name.insert(pname, p);
-                    } else {
-                        self.env.by_name.remove(&pname);
-                    }
-                }
-                (fn_idx, param_tys, result_tys)
-            };
+            self.instantiate_generic_func_by_args(name_tok.text, &type_args, call_span.clone())?;
 
-        for (arg, pty) in args.iter().zip(&param_tys) {
-            self.check_assignable(arg, pty, None, "E-TYPE-ARGUMENT")?;
-        }
+        // Pack variadic trailing arguments into slice literal if needed
+        let args = if tpl.variadic && !spread_last && !param_tys.is_empty() {
+            let var_slice_ty = param_tys[fixed_count].clone();
+            let GoType::Slice(var_elem_ty) = self.env.underlying(&var_slice_ty).clone() else {
+                unreachable!()
+            };
+            let mut packed = Vec::with_capacity(param_tys.len());
+            let mut rest = Vec::new();
+            for (idx, arg) in raw_args.into_iter().enumerate() {
+                if idx < fixed_count {
+                    self.check_assignable(&arg, &param_tys[idx], None, "E-TYPE-ARGUMENT")?;
+                    packed.push(arg);
+                } else {
+                    self.check_assignable(&arg, &var_elem_ty, None, "E-TYPE-ARGUMENT")?;
+                    rest.push(arg);
+                }
+            }
+            packed.push(Expr {
+                span: call_span.clone(),
+                ty: Some(var_slice_ty.clone()),
+                multi: Vec::new(),
+                kind: ExprKind::SliceLit {
+                    slice_ty: var_slice_ty,
+                    elems: rest,
+                },
+            });
+            packed
+        } else {
+            for (arg, pty) in raw_args.iter().zip(&param_tys) {
+                self.check_assignable(arg, pty, None, "E-TYPE-ARGUMENT")?;
+            }
+            raw_args
+        };
         let (ty, multi) = match result_tys.as_slice() {
             [] => (Some(GoType::Unit), Vec::new()),
             [single] => (Some(single.clone()), Vec::new()),
@@ -6245,6 +8293,415 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
             kind: ExprKind::CallDirectTyped {
                 function: fn_idx,
                 param_tys,
+                args,
+            },
+        })
+    }
+
+    fn instantiate_generic_func_by_args(
+        &mut self,
+        name: &str,
+        type_args: &[GoType],
+        call_span: Range<usize>,
+    ) -> Go1Result<(usize, Vec<GoType>, Vec<GoType>)> {
+        let tpl = &self.templates.funcs[name];
+        // Bind type parameters into `env.by_name` BEFORE checking constraints so Go 1.26 self-referential constraints like `Adder[A]` resolve!
+        let mut saved: Vec<(String, Option<GoType>)> = Vec::new();
+        for (tp, arg_ty) in tpl.type_params.iter().zip(type_args) {
+            let prev = self.env.by_name.insert(tp.name.clone(), arg_ty.clone());
+            saved.push((tp.name.clone(), prev));
+        }
+        let mut check_err = None;
+        for (arg_ty, tp) in type_args.iter().zip(&tpl.type_params) {
+            if let Err(e) = self.env.check_generic_constraint_with_templates(
+                arg_ty,
+                &tp.constraint,
+                Some(self.templates),
+                self.cursor.file,
+                call_span.clone(),
+            ) {
+                check_err = Some(e);
+                break;
+            }
+        }
+        if let Some(err) = check_err {
+            for (pname, prev) in saved {
+                if let Some(p) = prev {
+                    self.env.by_name.insert(pname, p);
+                } else {
+                    self.env.by_name.remove(&pname);
+                }
+            }
+            return Err(err);
+        }
+
+        let mangled = format!(
+            "{name}${}",
+            type_args
+                .iter()
+                .map(|t| self.env.display_name(t))
+                .collect::<Vec<_>>()
+                .join("$")
+        );
+        if let Some(existing) = self.env.instantiated_funcs.get(&mangled).cloned() {
+            for (pname, prev) in saved {
+                if let Some(p) = prev {
+                    self.env.by_name.insert(pname, p);
+                } else {
+                    self.env.by_name.remove(&pname);
+                }
+            }
+            return Ok(existing);
+        }
+
+        let mut param_tys = Vec::with_capacity(tpl.param_specs.len());
+        let mut param_toks = Vec::with_capacity(tpl.param_specs.len());
+        for (ptok, pty_toks) in &tpl.param_specs {
+            let pty = self.resolve_type_slice_with_generics(pty_toks, tpl.file)?;
+            param_tys.push(pty.clone());
+            param_toks.push((*ptok, pty));
+        }
+        let mut result_tys = Vec::with_capacity(tpl.result_specs.len());
+        let mut result_names = Vec::with_capacity(tpl.result_specs.len());
+        for (rname, rtoks) in &tpl.result_specs {
+            result_names.push(*rname);
+            result_tys.push(self.resolve_type_slice_with_generics(rtoks, tpl.file)?);
+        }
+        let fn_idx = if self.emit_ir {
+            self.env.reserve_extra_fn()
+        } else {
+            0
+        };
+        self.env.instantiated_funcs.insert(
+            mangled.clone(),
+            (fn_idx, param_tys.clone(), result_tys.clone()),
+        );
+        let ir_opt = self.lower_instantiated_body(
+            tpl.file,
+            &mangled,
+            &param_toks,
+            &result_tys,
+            &result_names,
+            tpl.body,
+        )?;
+        if let Some(ir) = ir_opt {
+            self.env.set_extra_fn(fn_idx, ir);
+        }
+        for (pname, prev) in saved {
+            if let Some(p) = prev {
+                self.env.by_name.insert(pname, p);
+            } else {
+                self.env.by_name.remove(&pname);
+            }
+        }
+        Ok((fn_idx, param_tys, result_tys))
+    }
+
+    /// Go 1.27: Generalized function type inference when assigning/converting/sending a generic function to a concrete `func` type.
+    fn resolve_generic_func_ref(&mut self, expr: Expr, expected: &GoType) -> Go1Result<Expr> {
+        let ExprKind::GenericFuncRef(ref name) = expr.kind else {
+            return Ok(expr);
+        };
+        let GoType::Func { params, results } = self.env.underlying(expected).clone() else {
+            return Err(go1_error(
+                self.cursor.file,
+                expr.span,
+                "E-TYPE-GENERIC-INFER",
+                "type_check",
+                format!(
+                    "cannot instantiate generic function {name:?} for non-function target type {}",
+                    self.env.display_name(expected)
+                ),
+            ));
+        };
+        let tpl = &self.templates.funcs[name.as_str()];
+        let tp_names: BTreeSet<&str> = tpl.type_params.iter().map(|p| p.name.as_str()).collect();
+        let mut inferred: BTreeMap<String, GoType> = BTreeMap::new();
+        for ((_, pty_toks), exp_pty) in tpl.param_specs.iter().zip(&params) {
+            unify_type_pattern(pty_toks, exp_pty, &tp_names, &mut inferred);
+        }
+        for ((_, rty_toks), exp_rty) in tpl.result_specs.iter().zip(&results) {
+            unify_type_pattern(rty_toks, exp_rty, &tp_names, &mut inferred);
+        }
+        let mut type_args = Vec::with_capacity(tpl.type_params.len());
+        for tp in &tpl.type_params {
+            let Some(ty) = inferred.get(&tp.name).cloned() else {
+                return Err(go1_error(
+                    self.cursor.file,
+                    expr.span,
+                    "E-TYPE-GENERIC-INFER",
+                    "type_check",
+                    format!(
+                        "cannot infer type argument {} for generic function {name:?} from target type {}",
+                        tp.name,
+                        self.env.display_name(expected)
+                    ),
+                ));
+            };
+            type_args.push(ty);
+        }
+        let (fn_idx, inst_params, inst_results) =
+            self.instantiate_generic_func_by_args(name, &type_args, expr.span.clone())?;
+        let func_ty = GoType::Func {
+            params: inst_params,
+            results: inst_results,
+        };
+        self.env.intern_ir(&func_ty);
+        Ok(Expr {
+            span: expr.span,
+            ty: Some(func_ty.clone()),
+            multi: Vec::new(),
+            kind: ExprKind::FuncValue {
+                func_ty,
+                function: fn_idx,
+            },
+        })
+    }
+
+    /// Go 1.27: Generic method call `recv.Method[T](args)` or `recv.Method(args)`.
+    fn parse_generic_method_call(
+        &mut self,
+        recv_expr: Expr,
+        base_ty: &GoType,
+        gkey: &(String, String),
+        method_tok: &Token<'a>,
+    ) -> Go1Result<Expr> {
+        let mtpl = &self.templates.generic_methods[gkey];
+        let explicit_type_args = if self.cursor.consume("[") {
+            let mut list = Vec::new();
+            while !self.cursor.consume("]") {
+                list.push(
+                    self.consume_type_with_generics()?
+                        .ok_or_else(|| self.cursor.error("expected type argument"))?,
+                );
+                if self.cursor.consume("]") {
+                    break;
+                }
+                self.cursor.expect(",")?;
+            }
+            Some(list)
+        } else {
+            None
+        };
+        self.cursor.expect("(")?;
+        let mut raw_args = Vec::new();
+        let mut spread_last = false;
+        let closing = loop {
+            if let Some(t) = self.cursor.peek().filter(|t| t.text == ")") {
+                self.cursor.tokens.next();
+                break t;
+            }
+            raw_args.push(self.parse_expr(1)?);
+            if self.cursor.consume("...") {
+                spread_last = true;
+            }
+            if self.cursor.peek().is_none_or(|t| t.text != ")") {
+                self.cursor.expect(",")?;
+            }
+        };
+        let call_span = recv_expr.span.start..closing.span.end;
+        let fixed_count = if mtpl.variadic && !mtpl.param_specs.is_empty() {
+            mtpl.param_specs.len() - 1
+        } else {
+            mtpl.param_specs.len()
+        };
+        let type_args: Vec<GoType> = if let Some(explicit) = explicit_type_args {
+            if explicit.len() != mtpl.method_type_params.len() {
+                return Err(go1_error(
+                    self.cursor.file,
+                    call_span,
+                    "E-TYPE-GENERIC-ARITY",
+                    "type_check",
+                    format!(
+                        "generic method {:?} expects {} type arguments, found {}",
+                        method_tok.text,
+                        mtpl.method_type_params.len(),
+                        explicit.len()
+                    ),
+                ));
+            }
+            explicit
+        } else {
+            let tp_names: BTreeSet<&str> = mtpl
+                .method_type_params
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect();
+            let mut inferred: BTreeMap<String, GoType> = BTreeMap::new();
+            for (idx, arg) in raw_args.iter().enumerate() {
+                let pspec_idx = if mtpl.variadic && idx >= fixed_count {
+                    fixed_count
+                } else {
+                    idx
+                };
+                if let Some((_, pty_toks)) = mtpl.param_specs.get(pspec_idx) {
+                    let arg_ty = arg.concrete_ty();
+                    unify_type_pattern(pty_toks, &arg_ty, &tp_names, &mut inferred);
+                }
+            }
+            let mut out = Vec::with_capacity(mtpl.method_type_params.len());
+            for tp in &mtpl.method_type_params {
+                let Some(ty) = inferred.get(&tp.name).cloned() else {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        call_span,
+                        "E-TYPE-GENERIC-INFER",
+                        "type_check",
+                        format!(
+                            "cannot infer type argument {} for generic method {:?}",
+                            tp.name, method_tok.text
+                        ),
+                    ));
+                };
+                out.push(ty);
+            }
+            out
+        };
+
+        let mut saved: Vec<(String, Option<GoType>)> = Vec::new();
+        for (tp, arg_ty) in mtpl.method_type_params.iter().zip(&type_args) {
+            let prev = self.env.by_name.insert(tp.name.clone(), arg_ty.clone());
+            saved.push((tp.name.clone(), prev));
+        }
+        for (arg_ty, tp) in type_args.iter().zip(&mtpl.method_type_params) {
+            if let Err(err) = self.env.check_generic_constraint_with_templates(
+                arg_ty,
+                &tp.constraint,
+                Some(self.templates),
+                self.cursor.file,
+                call_span.clone(),
+            ) {
+                for (pname, prev) in saved {
+                    if let Some(p) = prev {
+                        self.env.by_name.insert(pname, p);
+                    } else {
+                        self.env.by_name.remove(&pname);
+                    }
+                }
+                return Err(err);
+            }
+        }
+
+        let mangled = format!(
+            "{}.{}${}",
+            gkey.0,
+            gkey.1,
+            type_args
+                .iter()
+                .map(|t| self.env.display_name(t))
+                .collect::<Vec<_>>()
+                .join("$")
+        );
+        let base_inner = match base_ty {
+            GoType::Pointer(inner) => (**inner).clone(),
+            other => other.clone(),
+        };
+        let recv_ty = if mtpl.recv_is_ptr {
+            GoType::Pointer(Box::new(base_inner))
+        } else {
+            base_inner
+        };
+        self.env.intern_ir(&recv_ty);
+
+        let (fn_idx, explicit_params, result_tys) =
+            if let Some(existing) = self.env.instantiated_funcs.get(&mangled).cloned() {
+                existing
+            } else {
+                let mut explicit_params = Vec::with_capacity(mtpl.param_specs.len());
+                let recv_tok = mtpl.recv_param_name.unwrap_or(mtpl.method_name);
+                let mut full_param_toks = vec![(recv_tok, recv_ty.clone())];
+                for (ptok, pty_toks) in &mtpl.param_specs {
+                    let pty = self.resolve_type_slice_with_generics(pty_toks, mtpl.file)?;
+                    explicit_params.push(pty.clone());
+                    full_param_toks.push((*ptok, pty));
+                }
+                let mut result_tys = Vec::with_capacity(mtpl.result_specs.len());
+                let mut result_names = Vec::with_capacity(mtpl.result_specs.len());
+                for (rname, rtoks) in &mtpl.result_specs {
+                    result_names.push(*rname);
+                    result_tys.push(self.resolve_type_slice_with_generics(rtoks, mtpl.file)?);
+                }
+                let fn_idx = if self.emit_ir {
+                    self.env.reserve_extra_fn()
+                } else {
+                    0
+                };
+                self.env.instantiated_funcs.insert(
+                    mangled.clone(),
+                    (fn_idx, explicit_params.clone(), result_tys.clone()),
+                );
+                let ir_opt = self.lower_instantiated_body(
+                    mtpl.file,
+                    &mangled,
+                    &full_param_toks,
+                    &result_tys,
+                    &result_names,
+                    mtpl.body,
+                )?;
+                if let Some(ir) = ir_opt {
+                    self.env.set_extra_fn(fn_idx, ir);
+                }
+                (fn_idx, explicit_params, result_tys)
+            };
+        for (pname, prev) in saved {
+            if let Some(p) = prev {
+                self.env.by_name.insert(pname, p);
+            } else {
+                self.env.by_name.remove(&pname);
+            }
+        }
+
+        let args = if mtpl.variadic && !spread_last && !explicit_params.is_empty() {
+            let var_slice_ty = explicit_params[fixed_count].clone();
+            let GoType::Slice(var_elem_ty) = self.env.underlying(&var_slice_ty).clone() else {
+                unreachable!()
+            };
+            let mut packed = Vec::with_capacity(explicit_params.len());
+            let mut rest = Vec::new();
+            for (idx, arg) in raw_args.into_iter().enumerate() {
+                if idx < fixed_count {
+                    self.check_assignable(&arg, &explicit_params[idx], None, "E-TYPE-ARGUMENT")?;
+                    packed.push(arg);
+                } else {
+                    self.check_assignable(&arg, &var_elem_ty, None, "E-TYPE-ARGUMENT")?;
+                    rest.push(arg);
+                }
+            }
+            packed.push(Expr {
+                span: call_span.clone(),
+                ty: Some(var_slice_ty.clone()),
+                multi: Vec::new(),
+                kind: ExprKind::SliceLit {
+                    slice_ty: var_slice_ty,
+                    elems: rest,
+                },
+            });
+            packed
+        } else {
+            for (arg, pty) in raw_args.iter().zip(&explicit_params) {
+                self.check_assignable(arg, pty, None, "E-TYPE-ARGUMENT")?;
+            }
+            raw_args
+        };
+        let base_is_ptr = matches!(base_ty, GoType::Pointer(_));
+        let auto_addr = mtpl.recv_is_ptr && !base_is_ptr;
+        let auto_deref = !mtpl.recv_is_ptr && base_is_ptr;
+        let (ty, multi) = match result_tys.as_slice() {
+            [] => (Some(GoType::Unit), Vec::new()),
+            [single] => (Some(single.clone()), Vec::new()),
+            many => (None, many.to_vec()),
+        };
+        Ok(Expr {
+            span: call_span,
+            ty,
+            multi,
+            kind: ExprKind::CallMethod {
+                receiver: Box::new(recv_expr),
+                auto_addr,
+                auto_deref,
+                embed_path: Vec::new(),
+                function: fn_idx,
+                param_tys: explicit_params,
                 args,
             },
         })
@@ -6287,6 +8744,10 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
             recovery_steps: 0,
             expr_depth: self.expr_depth,
             block_depth: self.block_depth,
+            has_defer: false,
+            recover_block: None,
+            in_yield_range: false,
+            pending_label: None,
         };
         if child.emit_ir {
             child.current_block = Some(child.new_block());
@@ -6380,7 +8841,7 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 if self.cursor.consume(";") {
                     continue;
                 }
-                let e = self.parse_expr(1)?;
+                let e = self.parse_composite_element(&elem_ty)?;
                 self.check_assignable(&e, &elem_ty, None, "E-TYPE-ARRAY-INIT")?;
                 elems.push(e);
                 if self.cursor.consume("}") {
@@ -6415,7 +8876,7 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
             if self.cursor.consume(";") {
                 continue;
             }
-            let e = self.parse_expr(1)?;
+            let e = self.parse_composite_element(&elem_ty)?;
             self.check_assignable(&e, &elem_ty, None, "E-TYPE-ARRAY-INIT")?;
             elems.push(e);
             if self.cursor.consume("}") {
@@ -6455,11 +8916,127 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
         })
     }
 
+    fn parse_composite_element(&mut self, elem_ty: &GoType) -> Go1Result<Expr> {
+        if self.cursor.peek().is_some_and(|t| t.text == "{") {
+            let span = self.cursor.peek().unwrap().span.clone();
+            self.cursor.expect("{")?;
+            let under = self.env.underlying(elem_ty).clone();
+            return match under {
+                GoType::Struct(_) | GoType::Map(..) => {
+                    self.parse_struct_literal(elem_ty.clone(), span)
+                }
+                GoType::Slice(inner_elem) => {
+                    let mut elems = Vec::new();
+                    while !self.cursor.consume("}") {
+                        if self.cursor.consume(";") {
+                            continue;
+                        }
+                        let e = self.parse_composite_element(&inner_elem)?;
+                        self.check_assignable(&e, &inner_elem, None, "E-TYPE-ARRAY-INIT")?;
+                        elems.push(e);
+                        if self.cursor.consume("}") {
+                            break;
+                        }
+                        self.cursor.expect(",")?;
+                        let _ = self.cursor.consume(";");
+                    }
+                    Ok(Expr {
+                        span,
+                        ty: Some(elem_ty.clone()),
+                        multi: Vec::new(),
+                        kind: ExprKind::SliceLit {
+                            slice_ty: elem_ty.clone(),
+                            elems,
+                        },
+                    })
+                }
+                GoType::Array(inner_elem, len) => {
+                    let mut elems = Vec::new();
+                    while !self.cursor.consume("}") {
+                        if self.cursor.consume(";") {
+                            continue;
+                        }
+                        let e = self.parse_composite_element(&inner_elem)?;
+                        self.check_assignable(&e, &inner_elem, None, "E-TYPE-ARRAY-INIT")?;
+                        elems.push(e);
+                        if self.cursor.consume("}") {
+                            break;
+                        }
+                        self.cursor.expect(",")?;
+                        let _ = self.cursor.consume(";");
+                    }
+                    if (elems.len() as u64) > len {
+                        return Err(go1_error(
+                            self.cursor.file,
+                            span,
+                            "E-TYPE-ARRAY-INIT",
+                            "type_check",
+                            format!(
+                                "array literal has {} elements but length is {len}",
+                                elems.len()
+                            ),
+                        ));
+                    }
+                    Ok(Expr {
+                        span,
+                        ty: Some(elem_ty.clone()),
+                        multi: Vec::new(),
+                        kind: ExprKind::ArrayLit {
+                            array_ty: elem_ty.clone(),
+                            elems,
+                        },
+                    })
+                }
+                _ => Err(go1_error(
+                    self.cursor.file,
+                    span,
+                    "E-TYPE-STRUCT-INIT",
+                    "type_check",
+                    format!(
+                        "cannot construct omitted-type composite literal for {}",
+                        self.env.display_name(elem_ty)
+                    ),
+                )),
+            };
+        }
+        let raw = self.parse_expr(1)?;
+        self.resolve_generic_func_ref(raw, elem_ty)
+    }
+
     fn parse_struct_literal(
         &mut self,
         target: GoType,
         start_span: Range<usize>,
     ) -> Go1Result<Expr> {
+        // Go 1.24: Generic type alias to map (e.g. `Set[string]{"go": true}`)
+        if let GoType::Map(kty, vty) = self.env.underlying(&target).clone() {
+            let mut entries = Vec::new();
+            while !self.cursor.consume("}") {
+                if self.cursor.consume(";") {
+                    continue;
+                }
+                let k = self.parse_expr(1)?;
+                self.check_assignable(&k, &kty, None, "E-TYPE-ASSIGN")?;
+                self.cursor.expect(":")?;
+                let v = self.parse_composite_element(&vty)?;
+                self.check_assignable(&v, &vty, None, "E-TYPE-ASSIGN")?;
+                entries.push((k, v));
+                if self.cursor.consume("}") {
+                    break;
+                }
+                self.cursor.expect(",")?;
+                let _ = self.cursor.consume(";");
+            }
+            return Ok(Expr {
+                span: start_span,
+                ty: Some(target.clone()),
+                multi: Vec::new(),
+                kind: ExprKind::MapLit {
+                    map_ty: target,
+                    entries,
+                },
+            });
+        }
         let GoType::Struct(sid) = *self.env.underlying(&target) else {
             return Err(go1_error(
                 self.cursor.file,
@@ -6474,6 +9051,8 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
         };
         let sdef = self.env.structs[sid].clone();
         let mut fields: Vec<Option<Expr>> = vec![None; sdef.fields.len()];
+        type PromotedInitMap = BTreeMap<usize, Vec<(Vec<(usize, usize)>, Expr, Range<usize>)>>;
+        let mut promoted_fields: PromotedInitMap = BTreeMap::new();
         let mut positional = 0_usize;
         let mut saw_keyed = false;
         let mut saw_pos = false;
@@ -6499,30 +9078,71 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 saw_keyed = true;
                 let fname = self.cursor.expect_identifier()?;
                 self.cursor.expect(":")?;
-                let Some(fidx) = sdef.fields.iter().position(|f| f.name == fname.text) else {
-                    return Err(go1_error(
-                        self.cursor.file,
+                if let Some(fidx) = sdef.fields.iter().position(|f| f.name == fname.text) {
+                    if fields[fidx].is_some() || promoted_fields.contains_key(&fidx) {
+                        return Err(go1_error(
+                            self.cursor.file,
+                            fname.span.clone(),
+                            "E-TYPE-STRUCT-LIT-KEY",
+                            "type_check",
+                            format!("duplicate field {:?} in struct literal", fname.text),
+                        ));
+                    }
+                    let val = self.parse_composite_element(&sdef.fields[fidx].ty)?;
+                    self.check_assignable(&val, &sdef.fields[fidx].ty, None, "E-TYPE-STRUCT-INIT")?;
+                    fields[fidx] = Some(val);
+                } else {
+                    // Go 1.27: promoted embedded field key (e.g. `Gopher{Name: "Gopher", Burrow: "B42"}`)
+                    let path = match self.env.resolve_promoted_struct_field_path(sid, fname.text) {
+                        Ok(Some(p)) if p.len() >= 2 => p,
+                        Ok(_) => {
+                            return Err(go1_error(
+                                self.cursor.file,
+                                fname.span.clone(),
+                                "E-TYPE-UNKNOWN-FIELD",
+                                "type_check",
+                                format!(
+                                    "unknown field {:?} in struct literal {}",
+                                    fname.text, sdef.name
+                                ),
+                            ));
+                        }
+                        Err(_) => {
+                            return Err(go1_error(
+                                self.cursor.file,
+                                fname.span.clone(),
+                                "E-TYPE-STRUCT-LIT-KEY",
+                                "type_check",
+                                format!(
+                                    "ambiguous promoted field {:?} in struct literal {}",
+                                    fname.text, sdef.name
+                                ),
+                            ));
+                        }
+                    };
+                    let top_idx = path[0].1;
+                    if fields[top_idx].is_some() {
+                        return Err(go1_error(
+                            self.cursor.file,
+                            fname.span.clone(),
+                            "E-TYPE-STRUCT-LIT-KEY",
+                            "type_check",
+                            format!(
+                                "promoted field {:?} conflicts with direct initialization of embedded field {}",
+                                fname.text, sdef.fields[top_idx].name
+                            ),
+                        ));
+                    }
+                    let (leaf_sid, leaf_idx) = *path.last().unwrap();
+                    let leaf_ty = self.env.structs[leaf_sid].fields[leaf_idx].ty.clone();
+                    let val = self.parse_composite_element(&leaf_ty)?;
+                    self.check_assignable(&val, &leaf_ty, None, "E-TYPE-STRUCT-INIT")?;
+                    promoted_fields.entry(top_idx).or_default().push((
+                        path[1..].to_vec(),
+                        val,
                         fname.span.clone(),
-                        "E-TYPE-UNKNOWN-FIELD",
-                        "type_check",
-                        format!(
-                            "unknown field {:?} in struct literal {}",
-                            fname.text, sdef.name
-                        ),
-                    ));
-                };
-                if fields[fidx].is_some() {
-                    return Err(go1_error(
-                        self.cursor.file,
-                        fname.span.clone(),
-                        "E-TYPE-STRUCT-INIT",
-                        "type_check",
-                        format!("duplicate field {:?} in struct literal", fname.text),
                     ));
                 }
-                let val = self.parse_expr(1)?;
-                self.check_assignable(&val, &sdef.fields[fidx].ty, None, "E-TYPE-STRUCT-INIT")?;
-                fields[fidx] = Some(val);
             } else {
                 if saw_keyed {
                     return Err(go1_error(
@@ -6543,7 +9163,7 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                         format!("too many values in struct literal {}", sdef.name),
                     ));
                 }
-                let val = self.parse_expr(1)?;
+                let val = self.parse_composite_element(&sdef.fields[positional].ty)?;
                 self.check_assignable(
                     &val,
                     &sdef.fields[positional].ty,
@@ -6571,6 +9191,43 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                     sdef.fields.len()
                 ),
             ));
+        }
+        // Materialize Go 1.27 promoted embedded field initializations into nested StructLits
+        for (top_idx, sub_inits) in promoted_fields {
+            let emb_ty = sdef.fields[top_idx].ty.clone();
+            let GoType::Struct(emb_sid) = *self.env.underlying(&emb_ty) else {
+                return Err(go1_error(
+                    self.cursor.file,
+                    start_span,
+                    "E-TYPE-STRUCT-LIT-KEY",
+                    "type_check",
+                    "promoted struct literal key requires value-embedded struct",
+                ));
+            };
+            let mut sub_fields: Vec<Option<Expr>> =
+                vec![None; self.env.structs[emb_sid].fields.len()];
+            for (sub_path, val, fspan) in sub_inits {
+                let leaf_idx = sub_path[0].1;
+                if sub_fields[leaf_idx].is_some() {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        fspan,
+                        "E-TYPE-STRUCT-LIT-KEY",
+                        "type_check",
+                        "duplicate promoted field initialization in struct literal",
+                    ));
+                }
+                sub_fields[leaf_idx] = Some(val);
+            }
+            fields[top_idx] = Some(Expr {
+                span: start_span.clone(),
+                ty: Some(emb_ty.clone()),
+                multi: Vec::new(),
+                kind: ExprKind::StructLit {
+                    struct_ty: emb_ty,
+                    fields: sub_fields,
+                },
+            });
         }
         Ok(Expr {
             span: start_span,
@@ -6776,61 +9433,142 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 format!("unknown function {:?}", name.text),
             ));
         };
-        let mut args = Vec::new();
+        let is_variadic = callee.variadic;
+        let param_tys: Vec<GoType> = callee.params.iter().map(|p| p.ty.clone()).collect();
+        let param_spans: Vec<(&str, Range<usize>)> = callee
+            .params
+            .iter()
+            .map(|p| (callee.file, p.name.span.clone()))
+            .collect();
+        let callee_results = callee.results.clone();
+        let mut raw_args = Vec::new();
+        let mut spread_last = false;
         let closing = loop {
             if let Some(t) = self.cursor.peek().filter(|t| t.text == ")") {
                 self.cursor.tokens.next();
                 break t;
             }
-            args.push(self.parse_expr(1)?);
+            raw_args.push(self.parse_expr(1)?);
+            if self.cursor.consume("...") {
+                spread_last = true;
+            }
             if self.cursor.peek().is_none_or(|t| t.text != ")") {
                 self.cursor.expect(",")?;
             }
         };
         let span = name.span.start..closing.span.end;
-        if args.len() != callee.params.len() {
-            let mut err = go1_error(
-                self.cursor.file,
-                span,
-                "E-GO1-CALL-ARITY",
-                "type_check",
-                format!(
-                    "function {:?} expects {} arguments, found {}",
-                    name.text,
-                    callee.params.len(),
-                    args.len()
-                ),
-            );
-            err.expected = Some(Box::new(callee.params.len().into()));
-            err.actual = Some(Box::new(args.len().into()));
-            return Err(err);
-        }
-        for (arg_idx, (arg, param)) in args.iter().zip(&callee.params).enumerate() {
-            if let Err(mut err) = self.check_assignable(arg, &param.ty, None, "E-TYPE-ARGUMENT") {
-                err.anchor = Some(format!(
-                    "fn:{}/call:{}/arg:{arg_idx}",
-                    self.function, name.text
-                ));
-                err.related.push(
-                    RelatedSpan::new(
-                        callee.file,
-                        param.name.span.start,
-                        param.name.span.end,
-                        "parameter declared here",
-                    )
-                    .with_kind("parameter"),
-                );
-                if self.in_recovery_mode() {
-                    self.push_diag(err);
-                    continue;
+        let args = if is_variadic && !param_tys.is_empty() {
+            let fixed = param_tys.len() - 1;
+            let var_slice_ty = param_tys[fixed].clone();
+            let GoType::Slice(var_elem_ty) = self.env.underlying(&var_slice_ty).clone() else {
+                unreachable!()
+            };
+            if spread_last {
+                if raw_args.len() != param_tys.len() {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        span,
+                        "E-GO1-CALL-ARITY",
+                        "type_check",
+                        format!(
+                            "function {:?} expects {} arguments with `...`, found {}",
+                            name.text,
+                            param_tys.len(),
+                            raw_args.len()
+                        ),
+                    ));
                 }
+                let mut out = Vec::with_capacity(raw_args.len());
+                for (arg, pty) in raw_args.into_iter().zip(&param_tys) {
+                    let arg = self.resolve_generic_func_ref(arg, pty)?;
+                    self.check_assignable(&arg, pty, None, "E-TYPE-ARGUMENT")?;
+                    out.push(arg);
+                }
+                out
+            } else {
+                if raw_args.len() < fixed {
+                    return Err(go1_error(
+                        self.cursor.file,
+                        span,
+                        "E-GO1-CALL-ARITY",
+                        "type_check",
+                        format!(
+                            "function {:?} expects at least {fixed} arguments, found {}",
+                            name.text,
+                            raw_args.len()
+                        ),
+                    ));
+                }
+                let mut out = Vec::with_capacity(param_tys.len());
+                let mut rest = Vec::new();
+                for (idx, arg) in raw_args.into_iter().enumerate() {
+                    if idx < fixed {
+                        let arg = self.resolve_generic_func_ref(arg, &param_tys[idx])?;
+                        self.check_assignable(&arg, &param_tys[idx], None, "E-TYPE-ARGUMENT")?;
+                        out.push(arg);
+                    } else {
+                        let arg = self.resolve_generic_func_ref(arg, &var_elem_ty)?;
+                        self.check_assignable(&arg, &var_elem_ty, None, "E-TYPE-ARGUMENT")?;
+                        rest.push(arg);
+                    }
+                }
+                out.push(Expr {
+                    span: span.clone(),
+                    ty: Some(var_slice_ty.clone()),
+                    multi: Vec::new(),
+                    kind: ExprKind::SliceLit {
+                        slice_ty: var_slice_ty,
+                        elems: rest,
+                    },
+                });
+                out
+            }
+        } else {
+            if raw_args.len() != param_tys.len() {
+                let mut err = go1_error(
+                    self.cursor.file,
+                    span,
+                    "E-GO1-CALL-ARITY",
+                    "type_check",
+                    format!(
+                        "function {:?} expects {} arguments, found {}",
+                        name.text,
+                        param_tys.len(),
+                        raw_args.len()
+                    ),
+                );
+                err.expected = Some(Box::new(param_tys.len().into()));
+                err.actual = Some(Box::new(raw_args.len().into()));
                 return Err(err);
             }
-        }
+            let mut out = Vec::with_capacity(raw_args.len());
+            for (arg_idx, (arg, pty)) in raw_args.into_iter().zip(&param_tys).enumerate() {
+                let arg = self.resolve_generic_func_ref(arg, pty)?;
+                if let Err(mut err) = self.check_assignable(&arg, pty, None, "E-TYPE-ARGUMENT") {
+                    err.anchor = Some(format!(
+                        "fn:{}/call:{}/arg:{arg_idx}",
+                        self.function, name.text
+                    ));
+                    let (pfile, psp) = &param_spans[arg_idx];
+                    err.related.push(
+                        RelatedSpan::new(*pfile, psp.start, psp.end, "parameter declared here")
+                            .with_kind("parameter"),
+                    );
+                    if self.in_recovery_mode() {
+                        self.push_diag(err);
+                        out.push(arg);
+                        continue;
+                    }
+                    return Err(err);
+                }
+                out.push(arg);
+            }
+            out
+        };
         if let Some(facts) = self.facts.as_deref_mut() {
             facts.call(self.cursor.file, &name.span, self.function, name.text);
         }
-        let (ty, multi) = match callee.results.as_slice() {
+        let (ty, multi) = match callee_results.as_slice() {
             [] => (Some(GoType::Unit), Vec::new()),
             [single] => (Some(single.clone()), Vec::new()),
             many => (None, many.to_vec()),
@@ -6846,7 +9584,13 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
         })
     }
 
-    fn check_conversion(&self, target: GoType, inner: Expr, span: Range<usize>) -> Go1Result<Expr> {
+    fn check_conversion(
+        &mut self,
+        target: GoType,
+        inner: Expr,
+        span: Range<usize>,
+    ) -> Go1Result<Expr> {
+        let inner = self.resolve_generic_func_ref(inner, &target)?;
         if inner.is_poisoned() || target.is_poisoned() {
             let (root, rec) = inner.poison_info();
             return Ok(Expr::error_expr(span, root, rec));
@@ -7291,6 +10035,27 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
             if actual == expected {
                 return Ok(());
             }
+            // Go Spec §Assignability: identical underlying types when at least one is an unnamed composite/function type
+            let is_unnamed_type = |t: &GoType| {
+                matches!(
+                    t,
+                    GoType::Func { .. }
+                        | GoType::Slice(_)
+                        | GoType::Array(..)
+                        | GoType::Map(..)
+                        | GoType::Chan(..)
+                        | GoType::Pointer(_)
+                )
+            };
+            if (matches!(expected, GoType::Named(_))
+                && is_unnamed_type(actual)
+                && self.env.underlying(expected) == actual)
+                || (matches!(actual, GoType::Named(_))
+                    && is_unnamed_type(expected)
+                    && self.env.underlying(actual) == expected)
+            {
+                return Ok(());
+            }
             // Bidirectional channel is assignable to directional channel with same element type
             if let (GoType::Chan(e1, ChanDir::Both), GoType::Chan(e2, _)) =
                 (self.env.underlying(actual), self.env.underlying(expected))
@@ -7440,6 +10205,39 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
         // Directional channel narrowing: `chan T` -> `chan<- T` or `<-chan T`
         if let Some(ref actual_ty) = expr.ty {
             if actual_ty != target_ty {
+                // Go Spec §Assignability: wrap/unwrap between named type and identical unnamed composite/function type
+                let is_unnamed_type = |t: &GoType| {
+                    matches!(
+                        t,
+                        GoType::Func { .. }
+                            | GoType::Slice(_)
+                            | GoType::Array(..)
+                            | GoType::Map(..)
+                            | GoType::Chan(..)
+                            | GoType::Pointer(_)
+                    )
+                };
+                if matches!(target_ty, GoType::Named(_))
+                    && is_unnamed_type(actual_ty)
+                    && self.env.underlying(target_ty) == actual_ty
+                {
+                    self.emit_expr(expr, actual_ty)?;
+                    let from_ir = self.env.intern_ir(actual_ty);
+                    let to_ir = self.env.intern_ir(target_ty);
+                    self.emit(InstructionV2::WrapNamed {
+                        from: from_ir,
+                        to: to_ir,
+                    });
+                    return Ok(());
+                }
+                if matches!(actual_ty, GoType::Named(_))
+                    && is_unnamed_type(target_ty)
+                    && self.env.underlying(actual_ty) == target_ty
+                {
+                    self.emit_expr(expr, actual_ty)?;
+                    self.emit_unwrap_to_underlying(actual_ty);
+                    return Ok(());
+                }
                 if let (
                     GoType::Chan(e1, ChanDir::Both),
                     GoType::Chan(e2, ChanDir::SendOnly | ChanDir::RecvOnly),
@@ -7639,52 +10437,100 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 slice_ty,
             } => {
                 let bty = base.concrete_ty();
-                self.emit_expr(base, &bty)?;
-                let bunder = self.emit_unwrap_to_underlying(&bty);
+                let bunder_static = self.env.underlying(&bty).clone();
                 let s_slot = self.new_local(slice_ty, base.span.clone())?;
-                if let GoType::Array(_, arr_len) = bunder {
-                    let arr_slot = self.new_local(&bunder, base.span.clone())?;
-                    self.emit(InstructionV2::StoreLocal(arr_slot));
-                    let sir = self.env.intern_ir(slice_ty);
-                    let air = self.env.intern_ir(&bunder);
-                    let i64_id = self.env.table.i64_id();
-                    let sp = self.span(&expr.span);
-                    self.emit(InstructionV2::ConstInt {
-                        ty: i64_id,
-                        bits: arr_len,
-                    });
-                    self.emit(InstructionV2::ConstInt {
-                        ty: i64_id,
-                        bits: arr_len,
-                    });
-                    self.emit(InstructionV2::SliceMakeAt {
-                        slice_ty: sir,
-                        has_cap: true,
-                        source: sp.clone(),
-                    });
-                    self.emit(InstructionV2::StoreLocal(s_slot));
-                    for idx in 0..arr_len {
-                        self.emit(InstructionV2::LoadLocal(s_slot));
-                        self.emit(InstructionV2::ConstInt {
-                            ty: i64_id,
-                            bits: idx,
-                        });
-                        self.emit(InstructionV2::LoadLocal(arr_slot));
-                        self.emit(InstructionV2::ConstInt {
-                            ty: i64_id,
-                            bits: idx,
-                        });
-                        self.emit(InstructionV2::IndexArrayAt {
-                            ty: air,
-                            source: sp.clone(),
-                        });
-                        self.emit(InstructionV2::SliceSetAt {
-                            slice_ty: sir,
-                            source: sp.clone(),
-                        });
+                // If slicing an addressable in-memory fixed array (`d.x[:]` or heap-escaped `arr[:]`), alias it in-place!
+                let aliased = if matches!(bunder_static, GoType::Array(..)) {
+                    match &base.kind {
+                        ExprKind::PtrField { base_ptr, path } => {
+                            let bp_ty = base_ptr.concrete_ty();
+                            self.emit_expr(base_ptr, &bp_ty)?;
+                            let mut cur_ptr_ty = bp_ty;
+                            for &(sid, fidx) in path {
+                                let fty = self.env.structs[sid].fields[fidx].ty.clone();
+                                let next_ptr_ty = GoType::Pointer(Box::new(fty));
+                                let cur_ir = self.env.intern_ir(&cur_ptr_ty);
+                                let next_ir = self.env.intern_ir(&next_ptr_ty);
+                                self.emit(InstructionV2::FieldPtr {
+                                    ptr_ty: cur_ir,
+                                    field_idx: fidx,
+                                    out_ptr_ty: next_ir,
+                                });
+                                cur_ptr_ty = next_ptr_ty;
+                            }
+                            let sir = self.env.intern_ir(slice_ty);
+                            let apir = self.env.intern_ir(&cur_ptr_ty);
+                            self.emit(InstructionV2::SliceFromArrayPtr {
+                                slice_ty: sir,
+                                array_ptr_ty: apir,
+                            });
+                            self.emit(InstructionV2::StoreLocal(s_slot));
+                            true
+                        }
+                        ExprKind::LoadCell { slot, ty } => {
+                            let arr_ptr_ty = GoType::Pointer(Box::new(ty.clone()));
+                            let sir = self.env.intern_ir(slice_ty);
+                            let apir = self.env.intern_ir(&arr_ptr_ty);
+                            self.emit(InstructionV2::LoadLocal(*slot));
+                            self.emit(InstructionV2::SliceFromArrayPtr {
+                                slice_ty: sir,
+                                array_ptr_ty: apir,
+                            });
+                            self.emit(InstructionV2::StoreLocal(s_slot));
+                            true
+                        }
+                        _ => false,
                     }
                 } else {
-                    self.emit(InstructionV2::StoreLocal(s_slot));
+                    false
+                };
+                if !aliased {
+                    self.emit_expr(base, &bty)?;
+                    let bunder = self.emit_unwrap_to_underlying(&bty);
+                    if let GoType::Array(_, arr_len) = bunder {
+                        let arr_slot = self.new_local(&bunder, base.span.clone())?;
+                        self.emit(InstructionV2::StoreLocal(arr_slot));
+                        let sir = self.env.intern_ir(slice_ty);
+                        let air = self.env.intern_ir(&bunder);
+                        let i64_id = self.env.table.i64_id();
+                        let sp = self.span(&expr.span);
+                        self.emit(InstructionV2::ConstInt {
+                            ty: i64_id,
+                            bits: arr_len,
+                        });
+                        self.emit(InstructionV2::ConstInt {
+                            ty: i64_id,
+                            bits: arr_len,
+                        });
+                        self.emit(InstructionV2::SliceMakeAt {
+                            slice_ty: sir,
+                            has_cap: true,
+                            source: sp.clone(),
+                        });
+                        self.emit(InstructionV2::StoreLocal(s_slot));
+                        for idx in 0..arr_len {
+                            self.emit(InstructionV2::LoadLocal(s_slot));
+                            self.emit(InstructionV2::ConstInt {
+                                ty: i64_id,
+                                bits: idx,
+                            });
+                            self.emit(InstructionV2::LoadLocal(arr_slot));
+                            self.emit(InstructionV2::ConstInt {
+                                ty: i64_id,
+                                bits: idx,
+                            });
+                            self.emit(InstructionV2::IndexArrayAt {
+                                ty: air,
+                                source: sp.clone(),
+                            });
+                            self.emit(InstructionV2::SliceSetAt {
+                                slice_ty: sir,
+                                source: sp.clone(),
+                            });
+                        }
+                    } else {
+                        self.emit(InstructionV2::StoreLocal(s_slot));
+                    }
                 }
                 self.emit(InstructionV2::LoadLocal(s_slot));
                 let i64_id = self.env.table.i64_id();
@@ -7788,6 +10634,40 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 });
                 Ok(())
             }
+            ExprKind::BuiltinNewExpr { elem_ty, init } => {
+                let ptr_ty = GoType::Pointer(Box::new(elem_ty.clone()));
+                let ptr_ir = self.env.intern_ir(&ptr_ty);
+                let pslot = self.new_local(&ptr_ty, expr.span.clone())?;
+                let sp = self.span(&expr.span);
+                self.emit(InstructionV2::HeapAllocAt {
+                    ptr_ty: ptr_ir,
+                    count_on_stack: false,
+                    source: sp.clone(),
+                });
+                self.emit(InstructionV2::StoreLocal(pslot));
+                self.emit(InstructionV2::LoadLocal(pslot));
+                self.emit_expr(init, elem_ty)?;
+                self.emit(InstructionV2::StorePtrAt {
+                    ptr_ty: ptr_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: sp,
+                });
+                self.emit(InstructionV2::LoadLocal(pslot));
+                Ok(())
+            }
+            ExprKind::BuiltinRecover => {
+                let any_ir = self.env.intern_ir(&GoType::Interface(0));
+                self.emit(InstructionV2::Recover { any_ty: any_ir });
+                Ok(())
+            }
+            ExprKind::GenericFuncRef(name) => Err(go1_error(
+                self.cursor.file,
+                expr.span.clone(),
+                "E-TYPE-GENERIC-INFER",
+                "type_check",
+                format!("cannot use generic function {name:?} without instantiation"),
+            )),
             ExprKind::BuiltinMakeSlice { slice_ty, len, cap } => {
                 let lty = len.ty.clone().unwrap_or(GoType::Int);
                 self.emit_expr(len, &lty)?;
@@ -8083,14 +10963,16 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 func_ty,
                 args,
             } => {
-                let GoType::Func { params, .. } = self.env.underlying(func_ty).clone() else {
+                let under = self.env.underlying(func_ty).clone();
+                let GoType::Func { ref params, .. } = under else {
                     unreachable!()
                 };
                 self.emit_expr(callee, func_ty)?;
-                let fn_slot = self.new_local(func_ty, callee.span.clone())?;
+                self.emit_unwrap_to_underlying(func_ty);
+                let fn_slot = self.new_local(&under, callee.span.clone())?;
                 self.emit(InstructionV2::StoreLocal(fn_slot));
                 let mut arg_slots = Vec::with_capacity(args.len());
-                for (arg, pty) in args.iter().zip(&params) {
+                for (arg, pty) in args.iter().zip(params) {
                     self.emit_expr(arg, pty)?;
                     let s = self.new_local(pty, arg.span.clone())?;
                     self.emit(InstructionV2::StoreLocal(s));
@@ -8100,7 +10982,7 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 for s in arg_slots {
                     self.emit(InstructionV2::LoadLocal(s));
                 }
-                let fir = self.env.intern_ir(func_ty);
+                let fir = self.env.intern_ir(&under);
                 self.emit(InstructionV2::CallIndirectAt {
                     func_ty: fir,
                     source: self.span(&expr.span),
@@ -8891,8 +11773,11 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
             });
             self.emit(InstructionV2::StoreLocal(slot));
             if let Some(expr) = init {
-                self.emit(InstructionV2::LoadLocal(slot));
                 self.emit_expr(expr, &ty)?;
+                let vslot = self.new_local(&ty, expr.span.clone())?;
+                self.emit(InstructionV2::StoreLocal(vslot));
+                self.emit(InstructionV2::LoadLocal(slot));
+                self.emit(InstructionV2::LoadLocal(vslot));
                 self.emit(InstructionV2::StorePtrAt {
                     ptr_ty: ptr_ir,
                     volatile: false,
@@ -9400,6 +12285,35 @@ fn fold_binary(
                     })?;
                     Ok(wrap(rem))
                 }
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::BitClear => {
+                    if let (Some(lu), Some(ru)) = (l.to_u64(), r.to_u64()) {
+                        let res = match op {
+                            BinOp::BitAnd => lu & ru,
+                            BinOp::BitOr => lu | ru,
+                            BinOp::BitXor => lu ^ ru,
+                            BinOp::BitClear => lu & !ru,
+                            _ => unreachable!(),
+                        };
+                        Ok(wrap(BigInt::from_u64(res)))
+                    } else if let (Some(li), Some(ri)) = (l.to_i64(), r.to_i64()) {
+                        let res = match op {
+                            BinOp::BitAnd => li & ri,
+                            BinOp::BitOr => li | ri,
+                            BinOp::BitXor => li ^ ri,
+                            BinOp::BitClear => li & !ri,
+                            _ => unreachable!(),
+                        };
+                        Ok(wrap(BigInt::from_i64(res)))
+                    } else {
+                        Err(go1_error(
+                            file,
+                            span.clone(),
+                            "E-CHECK-CONST-OVERFLOW",
+                            "type_check",
+                            "constant bitwise operand exceeds 64-bit range",
+                        ))
+                    }
+                }
                 BinOp::Eq => Ok(ConstValue::Bool(l == r)),
                 BinOp::Ne => Ok(ConstValue::Bool(l != r)),
                 BinOp::Lt => Ok(ConstValue::Bool(l < r)),
@@ -9657,6 +12571,14 @@ fn unify_type_pattern(
     tp_names: &BTreeSet<&str>,
     out: &mut BTreeMap<String, GoType>,
 ) {
+    if pat.len() >= 2 && pat[0].text == "..." {
+        if let GoType::Slice(inner) = actual {
+            unify_type_pattern(&pat[1..], inner, tp_names, out);
+        } else {
+            unify_type_pattern(&pat[1..], actual, tp_names, out);
+        }
+        return;
+    }
     if pat.len() == 1 && tp_names.contains(pat[0].text) {
         out.entry(pat[0].text.to_owned())
             .or_insert_with(|| actual.clone());

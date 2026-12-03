@@ -15,8 +15,10 @@ use crate::facts::{AnalysisFacts, EntityKind};
 
 use super::{
     C11Result, C11Type, C11TypeEnv, FunctionDecl, GlobalVarDecl, Signature, Token, TokenKind,
-    c11_error, c11_types_compatible, is_type_specifier_start, parse_c11_float_literal,
-    parse_c11_int_literal, parse_declarator, parse_pointer_stars, parse_type_specifier_with_quals,
+    c11_error, c11_types_compatible, is_type_specifier_start, parse_array_suffixes,
+    parse_c11_float_literal, parse_c11_int_literal, parse_c23_attributes, parse_const_i128,
+    parse_declarator, parse_pointer_stars, parse_static_assert_decl,
+    parse_type_specifier_with_quals,
 };
 
 pub(super) struct Symbols<'a> {
@@ -99,19 +101,18 @@ fn lower_impl(
 
     let mut initial_scope = BTreeMap::new();
     for (slot, param) in def.params.iter().enumerate() {
-        initial_scope.insert(
-            param.name.clone(),
-            Local::new(
-                slot,
-                param.ty.clone(),
-                param.quals,
-                false,
-                true,
-                false,
-                param.span.clone(),
-                InitState::Initialized,
-            ),
+        let mut loc = Local::new(
+            slot,
+            param.ty.clone(),
+            param.quals,
+            false,
+            true,
+            false,
+            param.span.clone(),
+            InitState::Initialized,
         );
+        loc.suppressed_unused = param.maybe_unused;
+        initial_scope.insert(param.name.clone(), loc);
     }
 
     let mut lowerer = BodyLowerer {
@@ -140,6 +141,7 @@ fn lower_impl(
         expr_depth: 0,
         block_depth: 0,
         last_terminator_span: None,
+        last_stmt_had_fallthrough_attr: false,
     };
     if emit_ir {
         lowerer.current = Some(lowerer.new_block());
@@ -389,17 +391,25 @@ struct LoopCtx {
 }
 
 #[derive(Debug, Clone)]
+enum InitDesig {
+    Field(String),
+    Index(i128),
+}
+
+#[derive(Debug, Clone)]
 enum InitItem {
     Expr(Expr),
-    List(Vec<(Option<String>, InitItem)>, Range<usize>),
+    List(Vec<(Option<InitDesig>, InitItem)>, Range<usize>),
 }
 
 #[derive(Debug, Clone)]
 enum Expr {
     IntLit(C11Type, u64, Range<usize>),
     FloatLit(C11Type, u64, bool, Range<usize>),
+    BoolLit(bool, Range<usize>),
     StringLit(Vec<u8>, Range<usize>),
     Null(Range<usize>),
+    Nullptr(Range<usize>),
     Var(String, Range<usize>),
     Field(Box<Expr>, String, Range<usize>),
     Arrow(Box<Expr>, String, Range<usize>),
@@ -408,6 +418,12 @@ enum Expr {
     SizeofValue(Box<Expr>, Range<usize>),
     AlignofType(C11Type, Range<usize>),
     Cast(C11Type, Box<Expr>, Range<usize>),
+    CompoundLiteral(C11Type, Box<InitItem>, Range<usize>),
+    Generic {
+        ctrl: Box<Expr>,
+        assocs: Vec<(Option<C11Type>, Expr)>,
+        span: Range<usize>,
+    },
     AddrOf(Box<Expr>, Range<usize>),
     Deref(Box<Expr>, Range<usize>),
     Unary(UnaryOp, Box<Expr>, Range<usize>),
@@ -456,8 +472,10 @@ impl Expr {
         match self {
             Self::IntLit(_, _, s)
             | Self::FloatLit(_, _, _, s)
+            | Self::BoolLit(_, s)
             | Self::StringLit(_, s)
             | Self::Null(s)
+            | Self::Nullptr(s)
             | Self::Var(_, s)
             | Self::Field(_, _, s)
             | Self::Arrow(_, _, s)
@@ -466,6 +484,8 @@ impl Expr {
             | Self::SizeofValue(_, s)
             | Self::AlignofType(_, s)
             | Self::Cast(_, _, s)
+            | Self::CompoundLiteral(_, _, s)
+            | Self::Generic { span: s, .. }
             | Self::AddrOf(_, s)
             | Self::Deref(_, s)
             | Self::Unary(_, _, s)
@@ -493,6 +513,7 @@ impl Expr {
             | Self::Binary(_, l, r, _)
             | Self::Comma(l, r, _) => l.can_branch() || r.can_branch(),
             Self::Call(callee, args, _) => callee.can_branch() || args.iter().any(Expr::can_branch),
+            Self::Generic { assocs, .. } => assocs.iter().any(|(_, e)| e.can_branch()),
             _ => false,
         }
     }
@@ -507,9 +528,44 @@ impl Expr {
                     i128::from(*bits)
                 })
             }
+            Self::BoolLit(b, _) => Some(i128::from(*b)),
+            Self::SizeofType(ty, _) => env.size_and_align(ty).map(|(sz, _)| i128::from(sz)),
+            Self::AlignofType(ty, _) => env.size_and_align(ty).map(|(_, al)| i128::from(al)),
             Self::Unary(UnaryOp::Neg, inner, _) => Some(-inner.const_int_value(env)?),
             Self::Unary(UnaryOp::Plus, inner, _) => inner.const_int_value(env),
-            Self::Var(name, _) => env.enum_consts.get(name).map(|(_, v)| *v),
+            Self::Unary(UnaryOp::BitNot, inner, _) => Some(!inner.const_int_value(env)?),
+            Self::Unary(UnaryOp::Not, inner, _) => {
+                Some(i128::from(inner.const_int_value(env)? == 0))
+            }
+            Self::Binary(op, l, r, _) => {
+                let lv = l.const_int_value(env)?;
+                let rv = r.const_int_value(env)?;
+                Some(match op {
+                    BinOp::Add => lv.checked_add(rv)?,
+                    BinOp::Sub => lv.checked_sub(rv)?,
+                    BinOp::Mul => lv.checked_mul(rv)?,
+                    BinOp::Div => lv.checked_div(rv)?,
+                    BinOp::Rem => lv.checked_rem(rv)?,
+                    BinOp::Shl => lv.wrapping_shl(rv.clamp(0, 127) as u32),
+                    BinOp::Shr => lv.wrapping_shr(rv.clamp(0, 127) as u32),
+                    BinOp::BitAnd => lv & rv,
+                    BinOp::BitXor => lv ^ rv,
+                    BinOp::BitOr => lv | rv,
+                    BinOp::Eq => i128::from(lv == rv),
+                    BinOp::Ne => i128::from(lv != rv),
+                    BinOp::Lt => i128::from(lv < rv),
+                    BinOp::Le => i128::from(lv <= rv),
+                    BinOp::Gt => i128::from(lv > rv),
+                    BinOp::Ge => i128::from(lv >= rv),
+                    BinOp::And => i128::from(lv != 0 && rv != 0),
+                    BinOp::Or => i128::from(lv != 0 || rv != 0),
+                })
+            }
+            Self::Var(name, _) => env
+                .enum_consts
+                .get(name)
+                .or_else(|| env.constexpr_vals.get(name))
+                .map(|(_, v)| *v),
             _ => None,
         }
     }
@@ -548,6 +604,7 @@ struct BodyLowerer<'a, 'facts, 'bag> {
     expr_depth: usize,
     block_depth: usize,
     last_terminator_span: Option<Range<usize>>,
+    last_stmt_had_fallthrough_attr: bool,
 }
 
 impl<'a> BodyLowerer<'a, '_, '_> {
@@ -1201,7 +1258,38 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.last_terminator_span = None;
             let prev_idx = self.index;
             let stmt_is_loop_jump = self.peek_kw("break") || self.peek_kw("continue");
-            let res = if is_type_specifier_start(self.peek(), self.env) {
+            let res = if self.peek_kw("_Static_assert") || self.peek_kw("static_assert") {
+                parse_static_assert_decl(
+                    self.tokens,
+                    &mut self.index,
+                    self.file,
+                    self.source_len,
+                    self.env,
+                )
+                .map(|()| false)
+            } else if matches!(
+                (self.tokens.get(self.index), self.tokens.get(self.index + 1)),
+                (
+                    Some(Token { kind: TokenKind::Symbol(a), .. }),
+                    Some(Token { kind: TokenKind::Symbol(b), .. })
+                ) if a == "[" && b == "["
+            ) {
+                match parse_c23_attributes(self.tokens, &mut self.index, self.file, self.source_len)
+                {
+                    Ok(attrs) => {
+                        if self.consume_sym(";") {
+                            self.last_stmt_had_fallthrough_attr = attrs.fallthrough;
+                            Ok(false)
+                        } else if is_type_specifier_start(self.peek(), self.env) {
+                            self.parse_local_decl_with_attrs(attrs)
+                                .and_then(|()| self.expect_sym(";").map(|_| false))
+                        } else {
+                            self.parse_statement()
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            } else if is_type_specifier_start(self.peek(), self.env) {
                 self.parse_local_decl()
                     .and_then(|()| self.expect_sym(";").map(|_| false))
             } else {
@@ -1244,14 +1332,175 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     fn parse_local_decl(&mut self) -> C11Result<()> {
+        self.parse_local_decl_with_attrs(super::C23Attrs::default())
+    }
+
+    fn parse_local_decl_with_attrs(&mut self, mut attrs: super::C23Attrs) -> C11Result<()> {
+        let extra_attrs =
+            parse_c23_attributes(self.tokens, &mut self.index, self.file, self.source_len)?;
+        attrs.merge(extra_attrs);
+        // ISO C23 §6.7.1: `auto x = expr;` object type inference
+        if self.env.mode.is_c23()
+            && self.peek_kw("auto")
+            && matches!(
+                (
+                    self.tokens.get(self.index + 1),
+                    self.tokens.get(self.index + 2)
+                ),
+                (
+                    Some(Token { kind: TokenKind::Ident(_), .. }),
+                    Some(Token { kind: TokenKind::Symbol(s), .. })
+                ) if s == "="
+            )
+        {
+            self.index += 1; // consume `auto`
+            let (name, span) = self.expect_ident()?;
+            self.expect_sym("=")?;
+            let init_expr = self.parse_expr_no_comma()?;
+            let init_ty = self.lower_expr(&init_expr)?;
+            let needs_cell = self.addressed.contains(&name)
+                || matches!(init_ty, C11Type::Array(..) | C11Type::Union(_));
+            if needs_cell {
+                let cell_ptr_ty = C11Type::Pointer {
+                    target: Box::new(init_ty.clone()),
+                    quals: Qualifiers::default(),
+                };
+                let cell_ptr_ir = self.env.intern_ir(&cell_ptr_ty);
+                let tmp_val = self.alloc_slot(&init_ty, span.clone())?;
+                self.emit(InstructionV2::StoreLocal(tmp_val));
+                let slot = self.alloc_slot(&cell_ptr_ty, span.clone())?;
+                self.emit(InstructionV2::StackAllocAt {
+                    ptr_ty: cell_ptr_ir,
+                    count_on_stack: false,
+                    readonly: false,
+                    source: self.span(&span),
+                });
+                self.emit(InstructionV2::StoreLocal(slot));
+                self.emit(InstructionV2::LoadLocal(slot));
+                self.emit(InstructionV2::LoadLocal(tmp_val));
+                self.emit(InstructionV2::StorePtrAt {
+                    ptr_ty: cell_ptr_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: self.span(&span),
+                });
+                self.register_local(
+                    name.clone(),
+                    slot,
+                    init_ty,
+                    Qualifiers::default(),
+                    true,
+                    false,
+                    InitState::Initialized,
+                    false,
+                    None,
+                    span,
+                )?;
+            } else {
+                let slot = self.alloc_slot(&init_ty, span.clone())?;
+                self.emit(InstructionV2::StoreLocal(slot));
+                self.register_local(
+                    name.clone(),
+                    slot,
+                    init_ty,
+                    Qualifiers::default(),
+                    false,
+                    false,
+                    InitState::Initialized,
+                    false,
+                    None,
+                    span,
+                )?;
+            }
+            if attrs.maybe_unused {
+                if let Some(loc) = self.find_local_mut(&name) {
+                    loc.suppressed_unused = true;
+                }
+            }
+            return Ok(());
+        }
+
         let is_static_local = self.peek_kw("static");
-        let (base_ty, base_quals) = parse_type_specifier_with_quals(
-            self.tokens,
-            &mut self.index,
-            self.file,
-            self.source_len,
-            self.env,
-        )?;
+        let is_constexpr_local = self.peek_kw("constexpr");
+        // Handle C23 `typeof(local_var)` / `typeof_unqual(local_var)` cleanly before global type parser
+        let (base_ty, mut base_quals) = if matches!(
+            self.peek(),
+            Some(Token { kind: TokenKind::Keyword(k), .. }) if k == "typeof" || k == "typeof_unqual"
+        ) {
+            let strip_quals = self.peek_kw("typeof_unqual");
+            let save = self.index;
+            self.index += 1;
+            if self.consume_sym("(") {
+                if let Some(Token {
+                    kind: TokenKind::Ident(vname),
+                    ..
+                }) = self.peek().cloned()
+                {
+                    if let Some(loc) = self.find_local(&vname) {
+                        if matches!(
+                            self.tokens.get(self.index + 1),
+                            Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ")"
+                        ) {
+                            self.index += 2;
+                            let q = if strip_quals {
+                                Qualifiers::default()
+                            } else {
+                                loc.quals
+                            };
+                            (loc.ty, q)
+                        } else {
+                            self.index = save;
+                            parse_type_specifier_with_quals(
+                                self.tokens,
+                                &mut self.index,
+                                self.file,
+                                self.source_len,
+                                self.env,
+                            )?
+                        }
+                    } else {
+                        self.index = save;
+                        parse_type_specifier_with_quals(
+                            self.tokens,
+                            &mut self.index,
+                            self.file,
+                            self.source_len,
+                            self.env,
+                        )?
+                    }
+                } else {
+                    self.index = save;
+                    parse_type_specifier_with_quals(
+                        self.tokens,
+                        &mut self.index,
+                        self.file,
+                        self.source_len,
+                        self.env,
+                    )?
+                }
+            } else {
+                self.index = save;
+                parse_type_specifier_with_quals(
+                    self.tokens,
+                    &mut self.index,
+                    self.file,
+                    self.source_len,
+                    self.env,
+                )?
+            }
+        } else {
+            parse_type_specifier_with_quals(
+                self.tokens,
+                &mut self.index,
+                self.file,
+                self.source_len,
+                self.env,
+            )?
+        };
+        if is_constexpr_local {
+            base_quals.is_const = true;
+        }
+        let mut declared_names: Vec<String> = Vec::new();
         loop {
             let saved = self.index;
             let (ty_stars, star_quals) = parse_pointer_stars(
@@ -1477,6 +1726,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     } else {
                         InitState::Uninitialized
                     };
+                    declared_names.push(name.clone());
                     self.register_local(
                         name,
                         slot,
@@ -1499,9 +1749,34 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 if self.consume_sym("=") {
                     has_init = true;
                     let init = self.parse_initializer()?;
+                    if is_constexpr_local {
+                        let is_const_ok = match &init {
+                            InitItem::Expr(e) => {
+                                e.const_int_value(self.env).is_some()
+                                    || matches!(e, Expr::FloatLit(..))
+                            }
+                            _ => true,
+                        };
+                        if !is_const_ok {
+                            return Err(c11_error(
+                                self.file,
+                                span.clone(),
+                                "E-C23-CONSTEXPR",
+                                "type_check",
+                                "constexpr local initializer must be a compile-time constant expression",
+                            ));
+                        }
+                        if let InitItem::Expr(e) = &init {
+                            if let Some(cv) = e.const_int_value(self.env) {
+                                self.env
+                                    .constexpr_vals
+                                    .insert(name.clone(), (ty.clone(), cv));
+                            }
+                        }
+                    }
                     if let InitItem::Expr(ref e) = init {
                         if matches!(ty, C11Type::Pointer { .. })
-                            && (matches!(e, Expr::Null(_))
+                            && (matches!(e, Expr::Null(_) | Expr::Nullptr(_))
                                 || e.const_int_value(self.env) == Some(0))
                         {
                             init_is_null = true;
@@ -1540,6 +1815,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         }
                     }
                 } else {
+                    if is_constexpr_local {
+                        return Err(c11_error(
+                            self.file,
+                            span.clone(),
+                            "E-C23-CONSTEXPR",
+                            "type_check",
+                            "constexpr local declaration requires a constant initializer",
+                        ));
+                    }
                     let ir_ty = self.env.intern_ir(&ty);
                     self.emit(InstructionV2::ZeroInit(ir_ty));
                 }
@@ -1556,6 +1840,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     } else {
                         InitState::Uninitialized
                     };
+                    declared_names.push(name.clone());
                     self.register_local(
                         name,
                         slot,
@@ -1572,6 +1857,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
             if !self.consume_sym(",") {
                 break;
+            }
+        }
+        if attrs.maybe_unused {
+            for dname in declared_names {
+                if let Some(loc) = self.find_local_mut(&dname) {
+                    loc.suppressed_unused = true;
+                }
             }
         }
         Ok(())
@@ -1623,7 +1915,18 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 let designator = if self.consume_sym(".") {
                     let (fname, _) = self.expect_ident()?;
                     self.expect_sym("=")?;
-                    Some(fname)
+                    Some(InitDesig::Field(fname))
+                } else if self.consume_sym("[") {
+                    let idx_val = parse_const_i128(
+                        self.tokens,
+                        &mut self.index,
+                        self.file,
+                        self.source_len,
+                        self.env,
+                    )?;
+                    self.expect_sym("]")?;
+                    self.expect_sym("=")?;
+                    Some(InitDesig::Index(idx_val))
                 } else {
                     None
                 };
@@ -1680,6 +1983,68 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         match (init, expected) {
             (InitItem::Expr(expr), _) => self.lower_expr_converted(expr, expected),
             (InitItem::List(items, lspan), C11Type::Array(elem_ty, len)) => {
+                let arr_ir = self.env.intern_ir(expected);
+                let elem_ir = self.env.intern_ir(elem_ty);
+                let has_index_desig = items
+                    .iter()
+                    .any(|(d, _)| matches!(d, Some(InitDesig::Index(_))));
+                if has_index_desig {
+                    let mut slots: Vec<Option<&InitItem>> = vec![None; *len as usize];
+                    let mut cursor = 0usize;
+                    for (desig, item) in items {
+                        let idx = match desig {
+                            Some(InitDesig::Index(ci)) => {
+                                if *ci < 0 || (*ci as u128) >= u128::from(*len) {
+                                    return Err(c11_error(
+                                        self.file,
+                                        lspan.clone(),
+                                        "E-TYPE-ARRAY-INIT",
+                                        "type_check",
+                                        format!(
+                                            "array designator index {ci} out of bounds for length {len}"
+                                        ),
+                                    ));
+                                }
+                                *ci as usize
+                            }
+                            Some(InitDesig::Field(_)) => {
+                                return Err(c11_error(
+                                    self.file,
+                                    lspan.clone(),
+                                    "E-TYPE-ARRAY-INIT",
+                                    "type_check",
+                                    "field designator cannot initialize an array",
+                                ));
+                            }
+                            None => {
+                                if (cursor as u64) >= *len {
+                                    return Err(c11_error(
+                                        self.file,
+                                        lspan.clone(),
+                                        "E-TYPE-ARRAY-INIT",
+                                        "type_check",
+                                        format!("too many initializers for array of length {len}"),
+                                    ));
+                                }
+                                cursor
+                            }
+                        };
+                        slots[idx] = Some(item);
+                        cursor = idx + 1;
+                    }
+                    for slot in slots {
+                        if let Some(item) = slot {
+                            self.lower_initializer(item, elem_ty, lspan)?;
+                        } else {
+                            self.emit(InstructionV2::ZeroInit(elem_ir));
+                        }
+                    }
+                    self.emit(InstructionV2::MakeArray {
+                        ty: arr_ir,
+                        len: *len,
+                    });
+                    return Ok(());
+                }
                 if (items.len() as u64) > *len {
                     return Err(c11_error(
                         self.file,
@@ -1692,8 +2057,6 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         ),
                     ));
                 }
-                let arr_ir = self.env.intern_ir(expected);
-                let elem_ir = self.env.intern_ir(elem_ty);
                 for (desig, item) in items {
                     if desig.is_some() {
                         return Err(c11_error(
@@ -1720,31 +2083,44 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 let mut field_inits: Vec<Option<&InitItem>> = vec![None; sdef.fields.len()];
                 let mut cursor = 0_usize;
                 for (desig, item) in items {
-                    let target_idx = if let Some(fname) = desig {
-                        let Some(idx) = sdef.fields.iter().position(|f| f.name == *fname) else {
-                            return Err(c11_error(
-                                self.file,
-                                lspan.clone(),
-                                "E-TYPE-UNKNOWN-FIELD",
-                                "type_check",
-                                format!("struct {} has no field {fname}", sdef.name),
-                            ));
-                        };
-                        cursor = idx + 1;
-                        idx
-                    } else {
-                        if cursor >= sdef.fields.len() {
+                    let target_idx = match desig {
+                        Some(InitDesig::Field(fname)) => {
+                            let Some(idx) = sdef.fields.iter().position(|f| f.name == *fname)
+                            else {
+                                return Err(c11_error(
+                                    self.file,
+                                    lspan.clone(),
+                                    "E-TYPE-UNKNOWN-FIELD",
+                                    "type_check",
+                                    format!("struct {} has no field {fname}", sdef.name),
+                                ));
+                            };
+                            cursor = idx + 1;
+                            idx
+                        }
+                        Some(InitDesig::Index(_)) => {
                             return Err(c11_error(
                                 self.file,
                                 lspan.clone(),
                                 "E-TYPE-STRUCT-INIT",
                                 "type_check",
-                                format!("too many initializers for struct {}", sdef.name),
+                                "array designator cannot initialize a struct",
                             ));
                         }
-                        let idx = cursor;
-                        cursor += 1;
-                        idx
+                        None => {
+                            if cursor >= sdef.fields.len() {
+                                return Err(c11_error(
+                                    self.file,
+                                    lspan.clone(),
+                                    "E-TYPE-STRUCT-INIT",
+                                    "type_check",
+                                    format!("too many initializers for struct {}", sdef.name),
+                                ));
+                            }
+                            let idx = cursor;
+                            cursor += 1;
+                            idx
+                        }
                     };
                     field_inits[target_idx] = Some(item);
                 }
@@ -1775,8 +2151,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     ));
                 }
                 let (desig, item) = &items[0];
-                let fidx = if let Some(fname) = desig {
-                    udef.fields
+                let fidx = match desig {
+                    Some(InitDesig::Field(fname)) => udef
+                        .fields
                         .iter()
                         .position(|(n, _)| n == fname)
                         .ok_or_else(|| {
@@ -1787,9 +2164,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                                 "type_check",
                                 format!("union {} has no field {fname}", udef.name),
                             )
-                        })?
-                } else {
-                    0
+                        })?,
+                    Some(InitDesig::Index(_)) => {
+                        return Err(c11_error(
+                            self.file,
+                            lspan.clone(),
+                            "E-TYPE-UNION-INIT",
+                            "type_check",
+                            "array designator cannot initialize a union",
+                        ));
+                    }
+                    None => 0,
                 };
                 self.lower_initializer(item, &udef.fields[fidx].1, lspan)?;
                 self.emit(InstructionV2::MakeUnion {
@@ -1799,6 +2184,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 Ok(())
             }
             (InitItem::List(items, lspan), scalar) => {
+                if items.is_empty() {
+                    let ir = self.env.intern_ir(scalar);
+                    self.emit(InstructionV2::ZeroInit(ir));
+                    return Ok(());
+                }
                 if items.len() != 1 || items[0].0.is_some() {
                     return Err(c11_error(
                         self.file,
@@ -1827,6 +2217,36 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     fn parse_statement(&mut self) -> C11Result<bool> {
+        self.last_stmt_had_fallthrough_attr = false;
+        if self.peek_kw("_Static_assert") || self.peek_kw("static_assert") {
+            parse_static_assert_decl(
+                self.tokens,
+                &mut self.index,
+                self.file,
+                self.source_len,
+                self.env,
+            )?;
+            return Ok(false);
+        }
+        if matches!(
+            (self.tokens.get(self.index), self.tokens.get(self.index + 1)),
+            (
+                Some(Token { kind: TokenKind::Symbol(a), .. }),
+                Some(Token { kind: TokenKind::Symbol(b), .. })
+            ) if a == "[" && b == "["
+        ) {
+            let attrs =
+                parse_c23_attributes(self.tokens, &mut self.index, self.file, self.source_len)?;
+            if self.consume_sym(";") {
+                self.last_stmt_had_fallthrough_attr = attrs.fallthrough;
+                return Ok(false);
+            }
+            if is_type_specifier_start(self.peek(), self.env) {
+                self.parse_local_decl_with_attrs(attrs)?;
+                self.expect_sym(";")?;
+                return Ok(false);
+            }
+        }
         if self.peek_sym("{") {
             return self.parse_block(true);
         }
@@ -1856,6 +2276,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.jump(target);
             self.current = target;
             if self.peek_sym("}") {
+                return Ok(false);
+            }
+            if is_type_specifier_start(self.peek(), self.env) {
+                self.parse_local_decl()?;
+                self.expect_sym(";")?;
                 return Ok(false);
             }
             return self.parse_statement();
@@ -1957,6 +2382,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             let mut next_test_blk = self.current;
             let mut prev_fallthrough: Option<usize> = None;
             let mut prev_case_fell_through_stmt: Option<Range<usize>> = None;
+            let mut prev_case_had_ft_attr = false;
             let mut default_blk: Option<usize> = None;
             let mut has_default = false;
             let mut case_values: BTreeSet<i128> = BTreeSet::new();
@@ -1969,16 +2395,18 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             while !self.consume_sym("}") {
                 if self.consume_kw("case") {
                     let case_kw_span = self.tokens[self.index - 1].span.clone();
+                    let had_attr = std::mem::take(&mut prev_case_had_ft_attr);
                     if let Some(prev_end_span) = prev_case_fell_through_stmt.take() {
-                        let has_ft_comment = self
-                            .symbols
-                            .sources
-                            .get(self.file)
-                            .and_then(|src| src.get(prev_end_span.end..case_kw_span.start))
-                            .is_some_and(|gap| {
-                                let lo = gap.to_ascii_lowercase();
-                                lo.contains("fallthrough") || lo.contains("falls through")
-                            });
+                        let has_ft_comment = had_attr
+                            || self
+                                .symbols
+                                .sources
+                                .get(self.file)
+                                .and_then(|src| src.get(prev_end_span.end..case_kw_span.start))
+                                .is_some_and(|gap| {
+                                    let lo = gap.to_ascii_lowercase();
+                                    lo.contains("fallthrough") || lo.contains("falls through")
+                                });
                         if !has_ft_comment && self.in_recovery_mode() {
                             let mut w = Diagnostic::warning_with_span(
                                 "W-C11-SWITCH-FALLTHROUGH",
@@ -2032,12 +2460,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.current = Some(body_blk);
                     let mut stmt_count = 0usize;
                     let mut case_terminated = false;
+                    let mut case_had_ft_attr = false;
                     let mut last_span: Option<Range<usize>> = None;
                     while !self.peek_sym("}") && !self.peek_kw("case") && !self.peek_kw("default") {
                         stmt_count += 1;
                         self.last_terminator_span = None;
                         let st_start = self.current_span();
                         let t = self.parse_statement()?;
+                        if self.last_stmt_had_fallthrough_attr {
+                            case_had_ft_attr = true;
+                        }
                         let st_end = self
                             .tokens
                             .get(self.index.saturating_sub(1))
@@ -2050,19 +2482,22 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     prev_fallthrough = self.current.take();
                     if stmt_count > 0 && !case_terminated {
                         prev_case_fell_through_stmt = last_span;
+                        prev_case_had_ft_attr = case_had_ft_attr;
                     }
                 } else if self.consume_kw("default") {
                     let def_kw_span = self.tokens[self.index - 1].span.clone();
+                    let had_attr = std::mem::take(&mut prev_case_had_ft_attr);
                     if let Some(prev_end_span) = prev_case_fell_through_stmt.take() {
-                        let has_ft_comment = self
-                            .symbols
-                            .sources
-                            .get(self.file)
-                            .and_then(|src| src.get(prev_end_span.end..def_kw_span.start))
-                            .is_some_and(|gap| {
-                                let lo = gap.to_ascii_lowercase();
-                                lo.contains("fallthrough") || lo.contains("falls through")
-                            });
+                        let has_ft_comment = had_attr
+                            || self
+                                .symbols
+                                .sources
+                                .get(self.file)
+                                .and_then(|src| src.get(prev_end_span.end..def_kw_span.start))
+                                .is_some_and(|gap| {
+                                    let lo = gap.to_ascii_lowercase();
+                                    lo.contains("fallthrough") || lo.contains("falls through")
+                                });
                         if !has_ft_comment && self.in_recovery_mode() {
                             let mut w = Diagnostic::warning_with_span(
                                 "W-C11-SWITCH-FALLTHROUGH",
@@ -2172,6 +2607,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 ));
                 self.push_warning(w);
             }
+            let always_true = cond.const_int_value(self.env).is_some_and(|v| v != 0);
             let head = self.new_reachable_block();
             self.jump(head);
             self.current = head;
@@ -2191,6 +2627,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 for b in ctx.breaks {
                     self.blocks[b].terminator = TerminatorV2::Jump { target };
                 }
+            }
+            if always_true && !ctx.has_break {
+                self.current = None;
+                return Ok(true);
             }
             self.current = exit;
             return Ok(false);
@@ -2360,6 +2800,27 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
             }
         }
+        // ISO C23 §6.7.12.7: warn if return value of a `[[nodiscard]]` function is discarded
+        if let Expr::Call(callee, _, cspan) = &expr {
+            if let Expr::Var(fname, _) = callee.as_ref() {
+                if self.in_recovery_mode()
+                    && self.env.fn_attrs.get(fname).is_some_and(|a| a.nodiscard)
+                {
+                    let mut w = Diagnostic::warning_with_span(
+                        "W-C23-NODISCARD",
+                        "type_check",
+                        format!("ignoring return value of `[[nodiscard]]` function `{fname}`"),
+                        self.span(cspan),
+                        format!("assign the return value or explicitly cast `(void){fname}(...)`"),
+                    );
+                    w.anchor = Some(format!(
+                        "fn:{}/nodiscard:{fname}:{}",
+                        self.function, cspan.start
+                    ));
+                    self.push_warning(w);
+                }
+            }
+        }
         match self.lower_expr(&expr) {
             Ok(ty) => {
                 if ty != C11Type::Void {
@@ -2496,7 +2957,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             let end = operand.span().end;
             return Ok(Expr::SizeofValue(Box::new(operand), span.start..end));
         }
-        if self.consume_kw("_Alignof") {
+        if self.consume_kw("_Alignof") || self.consume_kw("alignof") {
             self.expect_sym("(")?;
             let (ty, q) = parse_type_specifier_with_quals(
                 self.tokens,
@@ -2538,9 +2999,47 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.source_len,
                 self.env,
             )?;
-            let (ty, _) =
+            let (mut ty, _) =
                 parse_pointer_stars(ty, q, self.tokens, &mut self.index, self.file, self.env)?;
+            // Optional array suffix for compound literal `(int[]){ 1, 2, 3 }` or `(int[4]){ ... }`
+            let mut is_unsized_array_lit = false;
+            if matches!(
+                (self.tokens.get(self.index), self.tokens.get(self.index + 1)),
+                (
+                    Some(Token { kind: TokenKind::Symbol(a), .. }),
+                    Some(Token { kind: TokenKind::Symbol(b), .. })
+                ) if a == "[" && b == "]"
+            ) {
+                self.index += 2;
+                is_unsized_array_lit = true;
+            } else if self.peek_sym("[") {
+                ty = parse_array_suffixes(
+                    ty,
+                    self.tokens,
+                    &mut self.index,
+                    self.file,
+                    self.source_len,
+                    self.env,
+                )?;
+            }
             self.expect_sym(")")?;
+            if self.peek_sym("{") {
+                let init = self.parse_initializer()?;
+                let end = match &init {
+                    InitItem::List(_, sp) => sp.end,
+                    InitItem::Expr(e) => e.span().end,
+                };
+                if is_unsized_array_lit {
+                    let count = match &init {
+                        InitItem::List(items, _) => items.len().max(1) as u64,
+                        InitItem::Expr(Expr::StringLit(bytes, _)) => (bytes.len() + 1) as u64,
+                        _ => 1,
+                    };
+                    ty = C11Type::Array(Box::new(ty), count);
+                    self.env.intern_ir(&ty);
+                }
+                return Ok(Expr::CompoundLiteral(ty, Box::new(init), span.start..end));
+            }
             let operand = self.parse_unary()?;
             let end = operand.span().end;
             return Ok(Expr::Cast(ty, Box::new(operand), span.start..end));
@@ -2697,6 +3196,60 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.index += 1;
                 }
                 Ok(Expr::StringLit(combined, span.start..end))
+            }
+            TokenKind::Keyword(k) if k == "true" => {
+                self.index += 1;
+                Ok(Expr::BoolLit(true, span))
+            }
+            TokenKind::Keyword(k) if k == "false" => {
+                self.index += 1;
+                Ok(Expr::BoolLit(false, span))
+            }
+            TokenKind::Keyword(k) if k == "nullptr" => {
+                self.index += 1;
+                Ok(Expr::Nullptr(span))
+            }
+            TokenKind::Keyword(k) if k == "_Generic" => {
+                self.index += 1;
+                self.expect_sym("(")?;
+                let ctrl = self.parse_expr_no_comma()?;
+                self.expect_sym(",")?;
+                let mut assocs = Vec::new();
+                loop {
+                    let assoc_ty = if self.consume_kw("default") {
+                        None
+                    } else {
+                        let (base, q) = parse_type_specifier_with_quals(
+                            self.tokens,
+                            &mut self.index,
+                            self.file,
+                            self.source_len,
+                            self.env,
+                        )?;
+                        let (t, _) = parse_pointer_stars(
+                            base,
+                            q,
+                            self.tokens,
+                            &mut self.index,
+                            self.file,
+                            self.env,
+                        )?;
+                        Some(t)
+                    };
+                    self.expect_sym(":")?;
+                    let aexpr = self.parse_expr_no_comma()?;
+                    assocs.push((assoc_ty, aexpr));
+                    if self.consume_sym(")") {
+                        break;
+                    }
+                    self.expect_sym(",")?;
+                }
+                let end = self.tokens[self.index - 1].span.end;
+                Ok(Expr::Generic {
+                    ctrl: Box::new(ctrl),
+                    assocs,
+                    span: span.start..end,
+                })
             }
             TokenKind::Ident(name) if name == "NULL" => {
                 self.index += 1;
@@ -2905,6 +3458,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         }
                     }
                 };
+                let spilled_base = if self.current.is_some() && idx_expr.can_branch() {
+                    let s = self.alloc_slot(&elem_ptr_ty, base.span())?;
+                    self.emit(InstructionV2::StoreLocal(s));
+                    Some(s)
+                } else {
+                    None
+                };
                 let idx_ty = self.lower_expr(idx_expr)?;
                 if !idx_ty.is_integer() {
                     return Err(c11_error(
@@ -2914,6 +3474,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         "type_check",
                         "array index must be integer",
                     ));
+                }
+                if let Some(bs) = spilled_base {
+                    let islot = self.alloc_slot(&idx_ty, idx_expr.span())?;
+                    self.emit(InstructionV2::StoreLocal(islot));
+                    self.emit(InstructionV2::LoadLocal(bs));
+                    self.emit(InstructionV2::LoadLocal(islot));
                 }
                 self.emit(InstructionV2::PtrAddAt {
                     ptr_ty: elem_ptr_ir,
@@ -2947,83 +3513,105 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 "arrow operator '->' requires pointer to struct or union",
             ));
         };
-        let ptr_ir = self.env.intern_ir(ptr_ty);
-        match target.as_ref() {
+        let (is_union, agg_id, agg_desc) = match target.as_ref() {
             C11Type::Struct(sid) => {
-                let sdef = &self.env.structs[*sid];
-                let Some((fidx, fdef)) = sdef
-                    .fields
-                    .iter()
-                    .enumerate()
-                    .find(|(_, f)| f.name == fname)
-                else {
-                    return Err(c11_error(
-                        self.file,
-                        span.clone(),
-                        "E-TYPE-UNKNOWN-FIELD",
-                        "type_check",
-                        format!("struct {} has no field {fname}", sdef.name),
-                    ));
-                };
-                if fdef.bitfield.is_some() {
-                    return Err(c11_error(
-                        self.file,
-                        span.clone(),
-                        "E-TYPE-BITFIELD",
-                        "type_check",
-                        "cannot take address of a bit-field",
-                    ));
+                if let Some((_, elem_ty, flex_off)) = self.env.structs[*sid]
+                    .flex_member
+                    .as_ref()
+                    .filter(|(n, _, _)| n == fname)
+                    .cloned()
+                {
+                    let src_ir = self.env.intern_ir(ptr_ty);
+                    let byte_ptr_ty = C11Type::Pointer {
+                        target: Box::new(C11Type::UChar),
+                        quals: *quals,
+                    };
+                    let byte_ptr_ir = self.env.intern_ir(&byte_ptr_ty);
+                    let out_ptr_ty = C11Type::Pointer {
+                        target: Box::new(C11Type::Array(Box::new(elem_ty), 0)),
+                        quals: *quals,
+                    };
+                    let out_ptr_ir = self.env.intern_ir(&out_ptr_ty);
+                    let i64_id = self.env.table.i64_id();
+                    self.emit(InstructionV2::CastAt {
+                        from: src_ir,
+                        to: byte_ptr_ir,
+                        mode: CastMode::PtrToPtr,
+                        source: self.span(span),
+                    });
+                    if flex_off > 0 {
+                        self.emit(InstructionV2::ConstInt {
+                            ty: i64_id,
+                            bits: flex_off,
+                        });
+                        self.emit(InstructionV2::PtrAddAt {
+                            ptr_ty: byte_ptr_ir,
+                            source: self.span(span),
+                        });
+                    }
+                    self.emit(InstructionV2::CastAt {
+                        from: byte_ptr_ir,
+                        to: out_ptr_ir,
+                        mode: CastMode::PtrToPtr,
+                        source: self.span(span),
+                    });
+                    return Ok(out_ptr_ty);
                 }
-                let fty = fdef.ty.clone();
-                let out_ptr_ty = C11Type::Pointer {
-                    target: Box::new(fty),
-                    quals: *quals,
-                };
-                let out_ptr_ir = self.env.intern_ir(&out_ptr_ty);
-                self.emit(InstructionV2::FieldPtr {
-                    ptr_ty: ptr_ir,
-                    field_idx: fidx,
-                    out_ptr_ty: out_ptr_ir,
-                });
-                Ok(out_ptr_ty)
+                (
+                    false,
+                    *sid,
+                    format!("struct {}", self.env.structs[*sid].name),
+                )
             }
-            C11Type::Union(uid) => {
-                let udef = &self.env.unions[*uid];
-                let Some((fidx, (_, fty))) = udef
-                    .fields
-                    .iter()
-                    .enumerate()
-                    .find(|(_, (n, _))| n == fname)
-                else {
-                    return Err(c11_error(
-                        self.file,
-                        span.clone(),
-                        "E-TYPE-UNKNOWN-FIELD",
-                        "type_check",
-                        format!("union {} has no field {fname}", udef.name),
-                    ));
-                };
-                let fty = fty.clone();
-                let out_ptr_ty = C11Type::Pointer {
-                    target: Box::new(fty),
-                    quals: *quals,
-                };
-                let out_ptr_ir = self.env.intern_ir(&out_ptr_ty);
-                self.emit(InstructionV2::FieldPtr {
-                    ptr_ty: ptr_ir,
-                    field_idx: fidx,
-                    out_ptr_ty: out_ptr_ir,
-                });
-                Ok(out_ptr_ty)
+            C11Type::Union(uid) => (true, *uid, format!("union {}", self.env.unions[*uid].name)),
+            _ => {
+                return Err(c11_error(
+                    self.file,
+                    span.clone(),
+                    "E-TYPE-UNKNOWN-FIELD",
+                    "type_check",
+                    "member access requires struct or union type",
+                ));
             }
-            _ => Err(c11_error(
+        };
+        let Some(path) = self.env.resolve_member_path(is_union, agg_id, fname) else {
+            return Err(c11_error(
                 self.file,
                 span.clone(),
                 "E-TYPE-UNKNOWN-FIELD",
                 "type_check",
-                "member access requires struct or union type",
-            )),
+                format!("{agg_desc} has no field {fname}"),
+            ));
+        };
+        let mut cur_ptr_ty = ptr_ty.clone();
+        for (step_is_union, step_agg_id, fidx, fty) in path {
+            if !step_is_union
+                && self.env.structs[step_agg_id].fields[fidx]
+                    .bitfield
+                    .is_some()
+            {
+                return Err(c11_error(
+                    self.file,
+                    span.clone(),
+                    "E-TYPE-BITFIELD",
+                    "type_check",
+                    "cannot take address of a bit-field",
+                ));
+            }
+            let cur_ptr_ir = self.env.intern_ir(&cur_ptr_ty);
+            let next_ptr_ty = C11Type::Pointer {
+                target: Box::new(fty),
+                quals: *quals,
+            };
+            let next_ptr_ir = self.env.intern_ir(&next_ptr_ty);
+            self.emit(InstructionV2::FieldPtr {
+                ptr_ty: cur_ptr_ir,
+                field_idx: fidx,
+                out_ptr_ty: next_ptr_ir,
+            });
+            cur_ptr_ty = next_ptr_ty;
         }
+        Ok(cur_ptr_ty)
     }
 
     fn lower_expr(&mut self, expr: &Expr) -> C11Result<C11Type> {
@@ -3104,6 +3692,85 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     source: self.span(span),
                 });
                 Ok(const_char_ptr)
+            }
+            Expr::BoolLit(b, _) => {
+                self.emit(InstructionV2::ConstBool(*b));
+                Ok(C11Type::Bool)
+            }
+            Expr::Nullptr(_) => {
+                let ir = self.env.intern_ir(&C11Type::Nullptr);
+                self.emit(InstructionV2::ConstNull(ir));
+                Ok(C11Type::Nullptr)
+            }
+            Expr::CompoundLiteral(ty, init, span) => {
+                if let C11Type::Array(elem, _) = ty {
+                    let arr_ptr_ty = C11Type::Pointer {
+                        target: Box::new(ty.clone()),
+                        quals: Qualifiers::default(),
+                    };
+                    let arr_ptr_ir = self.env.intern_ir(&arr_ptr_ty);
+                    let elem_ptr_ty = C11Type::Pointer {
+                        target: elem.clone(),
+                        quals: Qualifiers::default(),
+                    };
+                    let elem_ptr_ir = self.env.intern_ir(&elem_ptr_ty);
+                    let cell_slot = self.alloc_slot(&arr_ptr_ty, span.clone())?;
+                    self.emit(InstructionV2::StackAllocAt {
+                        ptr_ty: arr_ptr_ir,
+                        count_on_stack: false,
+                        readonly: false,
+                        source: self.span(span),
+                    });
+                    self.emit(InstructionV2::StoreLocal(cell_slot));
+                    self.emit(InstructionV2::LoadLocal(cell_slot));
+                    self.lower_initializer(init, ty, span)?;
+                    self.emit(InstructionV2::StorePtrAt {
+                        ptr_ty: arr_ptr_ir,
+                        volatile: false,
+                        atomic: false,
+                        source: self.span(span),
+                    });
+                    self.emit(InstructionV2::LoadLocal(cell_slot));
+                    self.emit(InstructionV2::CastAt {
+                        from: arr_ptr_ir,
+                        to: elem_ptr_ir,
+                        mode: CastMode::PtrToPtr,
+                        source: self.span(span),
+                    });
+                    Ok(elem_ptr_ty)
+                } else {
+                    self.lower_initializer(init, ty, span)?;
+                    Ok(ty.clone())
+                }
+            }
+            Expr::Generic { ctrl, assocs, span } => {
+                let ctrl_ty = self.infer_generic_ctrl_type(ctrl)?;
+                let mut matched: Option<&Expr> = None;
+                let mut default_expr: Option<&Expr> = None;
+                for (opt_ty, aexpr) in assocs {
+                    match opt_ty {
+                        None => default_expr = Some(aexpr),
+                        Some(cand) => {
+                            if c11_types_compatible(&ctrl_ty, cand, self.env) {
+                                matched = Some(aexpr);
+                                break;
+                            }
+                        }
+                    }
+                }
+                let Some(chosen) = matched.or(default_expr) else {
+                    let cname = self.env.display_name(&ctrl_ty);
+                    return Err(c11_error(
+                        self.file,
+                        span.clone(),
+                        "E-C11-GENERIC-NO-MATCH",
+                        "type_check",
+                        format!(
+                            "controlling expression type `{cname}` has no matching `_Generic` association"
+                        ),
+                    ));
+                };
+                self.lower_expr(chosen)
             }
             Expr::Null(_) => {
                 let void_ptr = C11Type::Pointer {
@@ -3226,7 +3893,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                     return Ok(local.ty);
                 }
-                if let Some((ty, val)) = self.env.enum_consts.get(name).cloned() {
+                if let Some((ty, val)) = self
+                    .env
+                    .enum_consts
+                    .get(name)
+                    .or_else(|| self.env.constexpr_vals.get(name))
+                    .cloned()
+                {
                     let ir_ty = self.env.intern_ir(&ty);
                     self.emit(InstructionV2::ConstInt {
                         ty: ir_ty,
@@ -3308,8 +3981,125 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     )),
                 }
             }
-            Expr::Arrow(base, _, span) => {
+            Expr::Arrow(base, fname, span) => {
                 self.check_null_pointer_deref(base, span)?;
+                // ISO C11 §6.7.2.1p18: flexible array member `ptr->flex` decays to `elem_ty *` at `(uint8_t*)ptr + flex_off`
+                let flex_info = match self.infer_generic_ctrl_type(base) {
+                    Ok(C11Type::Pointer { target, .. }) => match *target {
+                        C11Type::Struct(sid) => self.env.structs[sid]
+                            .flex_member
+                            .as_ref()
+                            .filter(|(n, _, _)| n == fname)
+                            .map(|(_, elem_ty, off)| (elem_ty.clone(), *off)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some((elem_ty, flex_off)) = flex_info {
+                    let pty = self.lower_expr_decayed(base)?;
+                    let C11Type::Pointer { quals, .. } = pty else {
+                        unreachable!()
+                    };
+                    let src_ir = self.env.intern_ir(&pty);
+                    let byte_ptr_ty = C11Type::Pointer {
+                        target: Box::new(C11Type::UChar),
+                        quals,
+                    };
+                    let byte_ptr_ir = self.env.intern_ir(&byte_ptr_ty);
+                    let out_ptr_ty = C11Type::Pointer {
+                        target: Box::new(elem_ty),
+                        quals,
+                    };
+                    let out_ptr_ir = self.env.intern_ir(&out_ptr_ty);
+                    let i64_id = self.env.table.i64_id();
+                    self.emit(InstructionV2::CastAt {
+                        from: src_ir,
+                        to: byte_ptr_ir,
+                        mode: CastMode::PtrToPtr,
+                        source: self.span(span),
+                    });
+                    if flex_off > 0 {
+                        self.emit(InstructionV2::ConstInt {
+                            ty: i64_id,
+                            bits: flex_off,
+                        });
+                        self.emit(InstructionV2::PtrAddAt {
+                            ptr_ty: byte_ptr_ir,
+                            source: self.span(span),
+                        });
+                    }
+                    self.emit(InstructionV2::CastAt {
+                        from: byte_ptr_ir,
+                        to: out_ptr_ir,
+                        mode: CastMode::PtrToPtr,
+                        source: self.span(span),
+                    });
+                    return Ok(out_ptr_ty);
+                }
+                // Check if target field is a bitfield (cannot take FieldPtr; load struct + ProjectField instead!)
+                let is_bf = match self.infer_generic_ctrl_type(base) {
+                    Ok(C11Type::Pointer { target, .. }) => match *target {
+                        C11Type::Struct(sid) => self
+                            .env
+                            .resolve_member_path(false, sid, fname)
+                            .and_then(|p| {
+                                p.last().map(|(u, aid, fi, _)| {
+                                    !*u && self.env.structs[*aid].fields[*fi].bitfield.is_some()
+                                })
+                            })
+                            .unwrap_or(false),
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                if is_bf {
+                    let pty = self.lower_expr_decayed(base)?;
+                    let C11Type::Pointer {
+                        ref target, quals, ..
+                    } = pty
+                    else {
+                        return Err(c11_error(
+                            self.file,
+                            span.clone(),
+                            "E-TYPE-UNKNOWN-FIELD",
+                            "type_check",
+                            "arrow operator '->' requires pointer to struct or union",
+                        ));
+                    };
+                    let C11Type::Struct(sid) = **target else {
+                        unreachable!()
+                    };
+                    let ptr_ir = self.env.intern_ir(&pty);
+                    self.emit(InstructionV2::LoadPtrAt {
+                        ptr_ty: ptr_ir,
+                        volatile: quals.is_volatile,
+                        atomic: quals.is_atomic,
+                        source: self.span(span),
+                    });
+                    let path = self
+                        .env
+                        .resolve_member_path(false, sid, fname)
+                        .expect("bitfield path");
+                    let mut cur_ty = (**target).clone();
+                    for (step_u, step_aid, fidx, fty) in path {
+                        if !step_u {
+                            let ir_ty = self.env.structs[step_aid].ir_id;
+                            self.emit(InstructionV2::ProjectField {
+                                ty: ir_ty,
+                                field_idx: fidx,
+                            });
+                        } else {
+                            let ir_ty = self.env.unions[step_aid].ir_id;
+                            self.emit(InstructionV2::ReadUnionFieldAt {
+                                ty: ir_ty,
+                                field_idx: fidx,
+                                source: self.span(span),
+                            });
+                        }
+                        cur_ty = fty;
+                    }
+                    return Ok(cur_ty);
+                }
                 let fptr_ty = self.lower_addr_of(expr, span)?;
                 let C11Type::Pointer {
                     ref target, quals, ..
@@ -3352,53 +4142,66 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
                 match base_ty {
                     C11Type::Struct(sid) => {
-                        let sdef = &self.env.structs[sid];
-                        let Some((fidx, fdef)) = sdef
-                            .fields
-                            .iter()
-                            .enumerate()
-                            .find(|(_, f)| f.name == *fname)
-                        else {
+                        let sname = self.env.structs[sid].name.clone();
+                        let Some(path) = self.env.resolve_member_path(false, sid, fname) else {
                             return Err(c11_error(
                                 self.file,
                                 span.clone(),
                                 "E-TYPE-UNKNOWN-FIELD",
                                 "type_check",
-                                format!("struct {} has no field {fname}", sdef.name),
+                                format!("struct {sname} has no field {fname}"),
                             ));
                         };
-                        let ir_ty = sdef.ir_id;
-                        let fty = fdef.ty.clone();
-                        self.emit(InstructionV2::ProjectField {
-                            ty: ir_ty,
-                            field_idx: fidx,
-                        });
-                        Ok(fty)
+                        let mut cur_ty = base_ty;
+                        for (step_is_union, step_agg_id, fidx, fty) in path {
+                            if !step_is_union {
+                                let ir_ty = self.env.structs[step_agg_id].ir_id;
+                                self.emit(InstructionV2::ProjectField {
+                                    ty: ir_ty,
+                                    field_idx: fidx,
+                                });
+                            } else {
+                                let ir_ty = self.env.unions[step_agg_id].ir_id;
+                                self.emit(InstructionV2::ReadUnionFieldAt {
+                                    ty: ir_ty,
+                                    field_idx: fidx,
+                                    source: self.span(span),
+                                });
+                            }
+                            cur_ty = fty;
+                        }
+                        Ok(cur_ty)
                     }
                     C11Type::Union(uid) => {
-                        let udef = &self.env.unions[uid];
-                        let Some((fidx, (_, fty))) = udef
-                            .fields
-                            .iter()
-                            .enumerate()
-                            .find(|(_, (n, _))| n == fname)
-                        else {
+                        let uname = self.env.unions[uid].name.clone();
+                        let Some(path) = self.env.resolve_member_path(true, uid, fname) else {
                             return Err(c11_error(
                                 self.file,
                                 span.clone(),
                                 "E-TYPE-UNKNOWN-FIELD",
                                 "type_check",
-                                format!("union {} has no field {fname}", udef.name),
+                                format!("union {uname} has no field {fname}"),
                             ));
                         };
-                        let ir_ty = udef.ir_id;
-                        let fty = fty.clone();
-                        self.emit(InstructionV2::ReadUnionFieldAt {
-                            ty: ir_ty,
-                            field_idx: fidx,
-                            source: self.span(span),
-                        });
-                        Ok(fty)
+                        let mut cur_ty = base_ty;
+                        for (step_is_union, step_agg_id, fidx, fty) in path {
+                            if !step_is_union {
+                                let ir_ty = self.env.structs[step_agg_id].ir_id;
+                                self.emit(InstructionV2::ProjectField {
+                                    ty: ir_ty,
+                                    field_idx: fidx,
+                                });
+                            } else {
+                                let ir_ty = self.env.unions[step_agg_id].ir_id;
+                                self.emit(InstructionV2::ReadUnionFieldAt {
+                                    ty: ir_ty,
+                                    field_idx: fidx,
+                                    source: self.span(span),
+                                });
+                            }
+                            cur_ty = fty;
+                        }
+                        Ok(cur_ty)
                     }
                     _ => Err(c11_error(
                         self.file,
@@ -3470,6 +4273,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                                 return Err(err);
                             }
                         }
+                        let spilled_arr = if self.current.is_some() && idx_expr.can_branch() {
+                            let s = self.alloc_slot(&base_ty, base.span())?;
+                            self.emit(InstructionV2::StoreLocal(s));
+                            Some(s)
+                        } else {
+                            None
+                        };
                         let idx_ty = self.lower_expr(idx_expr)?;
                         if !idx_ty.is_integer() {
                             return Err(c11_error(
@@ -3483,6 +4293,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         if matches!(idx_ty, C11Type::Enum(_)) {
                             let under = self.env.unwrap_enum(&idx_ty).clone();
                             self.emit_unwrap_enum(&idx_ty, &under);
+                        }
+                        if let Some(aslot) = spilled_arr {
+                            let eff_idx_ty = if matches!(idx_ty, C11Type::Enum(_)) {
+                                self.env.unwrap_enum(&idx_ty).clone()
+                            } else {
+                                idx_ty
+                            };
+                            let islot = self.alloc_slot(&eff_idx_ty, idx_expr.span())?;
+                            self.emit(InstructionV2::StoreLocal(islot));
+                            self.emit(InstructionV2::LoadLocal(aslot));
+                            self.emit(InstructionV2::LoadLocal(islot));
                         }
                         let arr_ir = self.env.intern_ir(&base_ty);
                         self.emit(InstructionV2::IndexArrayAt {
@@ -3502,6 +4323,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                             ));
                         }
                         let ptr_ir = self.env.intern_ir(&base_ty);
+                        let spilled_ptr = if self.current.is_some() && idx_expr.can_branch() {
+                            let s = self.alloc_slot(&base_ty, base.span())?;
+                            self.emit(InstructionV2::StoreLocal(s));
+                            Some(s)
+                        } else {
+                            None
+                        };
                         let idx_ty = self.lower_expr(idx_expr)?;
                         if !idx_ty.is_integer() {
                             return Err(c11_error(
@@ -3511,6 +4339,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                                 "type_check",
                                 "pointer subscript index must be integer",
                             ));
+                        }
+                        if let Some(pslot) = spilled_ptr {
+                            let islot = self.alloc_slot(&idx_ty, idx_expr.span())?;
+                            self.emit(InstructionV2::StoreLocal(islot));
+                            self.emit(InstructionV2::LoadLocal(pslot));
+                            self.emit(InstructionV2::LoadLocal(islot));
                         }
                         self.emit(InstructionV2::PtrAddAt {
                             ptr_ty: ptr_ir,
@@ -3623,20 +4457,145 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
             }
         }
+        // Support assigning to a struct bit-field via pointer arrow `ptr->bf = val` / `ptr->bf += val`
+        if let Expr::Arrow(base, fname, aspan) = lhs {
+            let bf_info = match self.infer_generic_ctrl_type(base) {
+                Ok(C11Type::Pointer { target, .. }) => match *target {
+                    C11Type::Struct(sid) => self
+                        .env
+                        .resolve_member_path(false, sid, fname)
+                        .and_then(|path| {
+                            if path.len() == 1 {
+                                let (u, aid, fi, ref fty) = path[0];
+                                if !u && self.env.structs[aid].fields[fi].bitfield.is_some() {
+                                    return Some((aid, fi, fty.clone()));
+                                }
+                            }
+                            None
+                        }),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some((sid, fidx, fty)) = bf_info {
+                self.check_null_pointer_deref(base, aspan)?;
+                let pty = self.lower_expr_decayed(base)?;
+                let C11Type::Pointer { quals, .. } = pty else {
+                    unreachable!()
+                };
+                if quals.is_const {
+                    return Err(c11_error(
+                        self.file,
+                        lhs.span(),
+                        "E-TYPE-CONST-WRITE",
+                        "type_check",
+                        "cannot assign to const-qualified bit-field",
+                    ));
+                }
+                let ptr_ir = self.env.intern_ir(&pty);
+                let ptr_slot = self.alloc_slot(&pty, base.span())?;
+                self.emit(InstructionV2::StoreLocal(ptr_slot));
+                let struct_ir = self.env.structs[sid].ir_id;
+                let val_slot = self.alloc_slot(&fty, span.clone())?;
+                if let Some(op) = compound {
+                    let old_ty = fty.clone();
+                    let old_slot = self.alloc_slot(&old_ty, span.clone())?;
+                    self.emit(InstructionV2::LoadLocal(ptr_slot));
+                    self.emit(InstructionV2::LoadPtrAt {
+                        ptr_ty: ptr_ir,
+                        volatile: quals.is_volatile,
+                        atomic: quals.is_atomic,
+                        source: self.span(aspan),
+                    });
+                    self.emit(InstructionV2::ProjectField {
+                        ty: struct_ir,
+                        field_idx: fidx,
+                    });
+                    self.emit(InstructionV2::StoreLocal(old_slot));
+                    let rty = self.lower_expr_decayed(rhs)?;
+                    let rslot = self.alloc_slot(&rty, rhs.span())?;
+                    self.emit(InstructionV2::StoreLocal(rslot));
+                    let common = C11Type::usual_arith_conv(&old_ty, &rty, self.env);
+                    self.emit(InstructionV2::LoadLocal(old_slot));
+                    self.emit_implicit_convert(&old_ty, &common, span)?;
+                    self.emit(InstructionV2::LoadLocal(rslot));
+                    self.emit_implicit_convert(&rty, &common, &rhs.span())?;
+                    let iop = match op {
+                        BinOp::Add => IntOp::Add,
+                        BinOp::Sub => IntOp::Sub,
+                        BinOp::Mul => IntOp::Mul,
+                        BinOp::Div => IntOp::Div,
+                        BinOp::Rem => IntOp::Rem,
+                        BinOp::Shl => IntOp::Shl,
+                        BinOp::Shr => IntOp::Shr,
+                        BinOp::BitAnd => IntOp::BitAnd,
+                        BinOp::BitXor => IntOp::BitXor,
+                        BinOp::BitOr => IntOp::BitOr,
+                        _ => unreachable!(),
+                    };
+                    let cir = self.env.intern_ir(&common);
+                    let ovf = self.int_overflow(&common);
+                    self.emit(InstructionV2::IntOpAt {
+                        ty: cir,
+                        op: iop,
+                        overflow: ovf,
+                        source: self.span(span),
+                    });
+                    self.emit_implicit_convert(&common, &fty, span)?;
+                } else {
+                    self.lower_expr_converted(rhs, &fty)?;
+                }
+                self.emit(InstructionV2::StoreLocal(val_slot));
+                self.emit(InstructionV2::LoadLocal(ptr_slot));
+                self.emit(InstructionV2::LoadLocal(ptr_slot));
+                self.emit(InstructionV2::LoadPtrAt {
+                    ptr_ty: ptr_ir,
+                    volatile: quals.is_volatile,
+                    atomic: quals.is_atomic,
+                    source: self.span(aspan),
+                });
+                self.emit(InstructionV2::LoadLocal(val_slot));
+                self.emit(InstructionV2::SetField {
+                    ty: struct_ir,
+                    field_idx: fidx,
+                });
+                self.emit(InstructionV2::StorePtrAt {
+                    ptr_ty: ptr_ir,
+                    volatile: quals.is_volatile,
+                    atomic: quals.is_atomic,
+                    source: self.span(span),
+                });
+                self.emit(InstructionV2::LoadLocal(val_slot));
+                return Ok(fty);
+            }
+        }
         let use_mem_store = match lhs {
             Expr::Deref(..) | Expr::Arrow(..) => true,
             Expr::Var(name, _) => self.find_local(name).is_some_and(|l| l.is_stack_cell),
-            Expr::Field(base, _, _) | Expr::Index(base, _, _) => self.lvalue_root_uses_memory(base),
+            Expr::Field(base, _, _) => self.lvalue_root_uses_memory(base),
+            Expr::Index(base, _, _) => {
+                self.lvalue_root_uses_memory(base) || !self.expr_is_array_lvalue(base)
+            }
             _ => false,
         };
 
         if use_mem_store {
             let ptr_ty = self.lower_addr_of(lhs, span)?;
+            if ptr_ty.is_poisoned() {
+                self.record_suppressed_once();
+                return Ok(C11Type::Error);
+            }
             let C11Type::Pointer {
                 ref target, quals, ..
             } = ptr_ty
             else {
-                unreachable!()
+                return Err(c11_error(
+                    self.file,
+                    lhs.span(),
+                    "E-C11-LVALUE",
+                    "type_check",
+                    "left-hand side of assignment must be a modifiable lvalue",
+                ));
             };
             if quals.is_const {
                 let mut err = c11_error(
@@ -3723,9 +4682,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             let res_ty = self.lower_binary(op, lhs, rhs, span)?;
             self.emit_implicit_convert(&res_ty, &leaf_ty, span)?;
         } else {
-            let rty = self.lower_expr(rhs)?;
-            self.check_implicit_narrowing(rhs, &rty, &leaf_ty, Some(&root_local.declaration));
-            self.emit_implicit_convert(&rty, &leaf_ty, span)?;
+            self.lower_expr_converted(rhs, &leaf_ty)?;
         }
         if let Expr::Var(vname, _) = lhs {
             let rhs_is_null = matches!(leaf_ty, C11Type::Pointer { .. })
@@ -3876,55 +4833,42 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
             Expr::Field(base, fname, span) => {
                 let (root, mut steps, base_ty) = self.decompose_value_lvalue(base)?;
-                match base_ty.clone() {
+                let (is_union, agg_id, agg_desc) = match base_ty {
                     C11Type::Struct(sid) => {
-                        let sdef = &self.env.structs[sid];
-                        let Some((fidx, fdef)) = sdef
-                            .fields
-                            .iter()
-                            .enumerate()
-                            .find(|(_, f)| f.name == *fname)
-                        else {
-                            return Err(c11_error(
-                                self.file,
-                                span.clone(),
-                                "E-TYPE-UNKNOWN-FIELD",
-                                "type_check",
-                                format!("struct {} has no field {fname}", sdef.name),
-                            ));
-                        };
-                        let fty = fdef.ty.clone();
-                        steps.push(LvalueStep::Field(base_ty, fidx));
-                        Ok((root, steps, fty))
+                        (false, sid, format!("struct {}", self.env.structs[sid].name))
                     }
                     C11Type::Union(uid) => {
-                        let udef = &self.env.unions[uid];
-                        let Some((fidx, (_, fty))) = udef
-                            .fields
-                            .iter()
-                            .enumerate()
-                            .find(|(_, (n, _))| n == fname)
-                        else {
-                            return Err(c11_error(
-                                self.file,
-                                span.clone(),
-                                "E-TYPE-UNKNOWN-FIELD",
-                                "type_check",
-                                format!("union {} has no field {fname}", udef.name),
-                            ));
-                        };
-                        let fty = fty.clone();
-                        steps.push(LvalueStep::UnionField(base_ty, fidx, span.clone()));
-                        Ok((root, steps, fty))
+                        (true, uid, format!("union {}", self.env.unions[uid].name))
                     }
-                    _ => Err(c11_error(
+                    _ => {
+                        return Err(c11_error(
+                            self.file,
+                            span.clone(),
+                            "E-TYPE-UNKNOWN-FIELD",
+                            "type_check",
+                            format!("cannot assign field {fname} on non-struct/union"),
+                        ));
+                    }
+                };
+                let Some(path) = self.env.resolve_member_path(is_union, agg_id, fname) else {
+                    return Err(c11_error(
                         self.file,
                         span.clone(),
                         "E-TYPE-UNKNOWN-FIELD",
                         "type_check",
-                        format!("cannot assign field {fname} on non-struct/union"),
-                    )),
+                        format!("{agg_desc} has no field {fname}"),
+                    ));
+                };
+                let mut cur_ty = base_ty;
+                for (step_is_union, _step_agg_id, fidx, fty) in path {
+                    if !step_is_union {
+                        steps.push(LvalueStep::Field(cur_ty, fidx));
+                    } else {
+                        steps.push(LvalueStep::UnionField(cur_ty, fidx, span.clone()));
+                    }
+                    cur_ty = fty;
                 }
+                Ok((root, steps, cur_ty))
             }
             Expr::Index(base, idx_expr, span) => {
                 let (root, mut steps, base_ty) = self.decompose_value_lvalue(base)?;
@@ -4229,7 +5173,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             return Ok(C11Type::Int);
         }
 
-        if matches!(lty, C11Type::Pointer { .. }) || matches!(rty, C11Type::Pointer { .. }) {
+        if matches!(lty, C11Type::Pointer { .. } | C11Type::Nullptr)
+            || matches!(rty, C11Type::Pointer { .. } | C11Type::Nullptr)
+        {
             if let (Some(sl), Some(sr)) = (spilled_left, spilled_right) {
                 self.emit(InstructionV2::LoadLocal(sl));
                 self.emit(InstructionV2::LoadLocal(sr));
@@ -4318,12 +5264,28 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     return Ok(C11Type::Long);
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                    let pir = self.env.intern_ir(&lty);
+                    let mut cmp_ir = self.env.intern_ir(&lty);
                     let rir = self.env.intern_ir(&rty);
-                    if pir != rir {
+                    if matches!(lty, C11Type::Pointer { .. } | C11Type::Nullptr)
+                        && rty.is_integer()
+                        && right.const_int_value(self.env) == Some(0)
+                    {
+                        self.emit(InstructionV2::Drop);
+                        self.emit(InstructionV2::ConstNull(cmp_ir));
+                    } else if matches!(rty, C11Type::Pointer { .. } | C11Type::Nullptr)
+                        && lty.is_integer()
+                        && left.const_int_value(self.env) == Some(0)
+                    {
+                        let rslot = self.alloc_slot(&rty, right.span())?;
+                        self.emit(InstructionV2::StoreLocal(rslot));
+                        self.emit(InstructionV2::Drop);
+                        self.emit(InstructionV2::ConstNull(rir));
+                        self.emit(InstructionV2::LoadLocal(rslot));
+                        cmp_ir = rir;
+                    } else if cmp_ir != rir {
                         self.emit(InstructionV2::CastAt {
                             from: rir,
-                            to: pir,
+                            to: cmp_ir,
                             mode: CastMode::PtrToPtr,
                             source: self.span(span),
                         });
@@ -4340,7 +5302,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     let bool_id = self.env.table.bool_id();
                     let i32_id = self.env.table.i32_id();
                     self.emit(InstructionV2::CompareAt {
-                        ty: pir,
+                        ty: cmp_ir,
                         op: cmp,
                         source: self.span(span),
                     });
@@ -4610,6 +5572,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         overflow: ovf,
                         source: self.span(span),
                     });
+                    if let Some((bits, signed)) = common.bitint_width() {
+                        self.emit_bitint_mask(bits, signed, span);
+                    }
                 }
                 Ok(common)
             }
@@ -4877,6 +5842,22 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     ) -> C11Result<C11Type> {
         if let Expr::Var(name, nspan) = callee {
             if self.find_local(name).is_none() {
+                if self.in_recovery_mode()
+                    && self.env.fn_attrs.get(name).is_some_and(|a| a.deprecated)
+                {
+                    let mut w = Diagnostic::warning_with_span(
+                        "W-C23-DEPRECATED",
+                        "type_check",
+                        format!("use of `[[deprecated]]` function `{name}`"),
+                        self.span(nspan),
+                        format!("migrate away from deprecated function `{name}`"),
+                    );
+                    w.anchor = Some(format!(
+                        "fn:{}/deprecated:{name}:{}",
+                        self.function, nspan.start
+                    ));
+                    self.push_warning(w);
+                }
                 let Some(sig) = self.visible.get(name) else {
                     return Err(c11_error(
                         self.file,
@@ -4980,6 +5961,151 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             source: self.span(span),
         });
         Ok(*return_type)
+    }
+
+    fn infer_generic_ctrl_type(&self, expr: &Expr) -> C11Result<C11Type> {
+        let raw = match expr {
+            Expr::IntLit(t, _, _) | Expr::FloatLit(t, _, _, _) => t.clone(),
+            Expr::BoolLit(..) => C11Type::Bool,
+            Expr::Null(_) => C11Type::Pointer {
+                target: Box::new(C11Type::Void),
+                quals: Qualifiers::default(),
+            },
+            Expr::Nullptr(_) => C11Type::Nullptr,
+            Expr::StringLit(..) => C11Type::Pointer {
+                target: Box::new(C11Type::Char),
+                quals: Qualifiers::default(),
+            },
+            Expr::SizeofType(..) | Expr::SizeofValue(..) | Expr::AlignofType(..) => C11Type::ULong,
+            Expr::Cast(t, _, _) | Expr::CompoundLiteral(t, _, _) => t.clone(),
+            Expr::Var(name, _) => {
+                if let Some(loc) = self.find_local(name) {
+                    loc.ty
+                } else if let Some((t, _)) = self
+                    .env
+                    .enum_consts
+                    .get(name)
+                    .or_else(|| self.env.constexpr_vals.get(name))
+                {
+                    t.clone()
+                } else if let Some(sig) = self.visible.get(name) {
+                    C11Type::FuncPtr {
+                        params: sig.params.clone(),
+                        return_type: Box::new(sig.return_type.clone()),
+                    }
+                } else {
+                    C11Type::Int
+                }
+            }
+            Expr::AddrOf(inner, _) => {
+                let it = self.infer_generic_ctrl_type(inner)?;
+                C11Type::Pointer {
+                    target: Box::new(it),
+                    quals: Qualifiers::default(),
+                }
+            }
+            Expr::Deref(inner, _) => match self.infer_generic_ctrl_type(inner)? {
+                C11Type::Pointer { target, .. } | C11Type::Array(target, _) => *target,
+                _ => C11Type::Int,
+            },
+            Expr::Index(base, _, _) => match self.infer_generic_ctrl_type(base)? {
+                C11Type::Pointer { target, .. }
+                | C11Type::Array(target, _)
+                | C11Type::Vla(target) => *target,
+                _ => C11Type::Int,
+            },
+            Expr::Field(base, fname, _) => match self.infer_generic_ctrl_type(base)? {
+                C11Type::Struct(sid) => self
+                    .env
+                    .resolve_member_path(false, sid, fname)
+                    .and_then(|p| p.last().map(|(_, _, _, t)| t.clone()))
+                    .unwrap_or(C11Type::Int),
+                C11Type::Union(uid) => self
+                    .env
+                    .resolve_member_path(true, uid, fname)
+                    .and_then(|p| p.last().map(|(_, _, _, t)| t.clone()))
+                    .unwrap_or(C11Type::Int),
+                _ => C11Type::Int,
+            },
+            Expr::Arrow(base, fname, _) => match self.infer_generic_ctrl_type(base)? {
+                C11Type::Pointer { target, .. } => match *target {
+                    C11Type::Struct(sid) => self.env.structs[sid]
+                        .flex_member
+                        .as_ref()
+                        .filter(|(n, _, _)| n == fname)
+                        .map(|(_, elem_ty, _)| C11Type::Pointer {
+                            target: Box::new(elem_ty.clone()),
+                            quals: Qualifiers::default(),
+                        })
+                        .or_else(|| {
+                            self.env
+                                .resolve_member_path(false, sid, fname)
+                                .and_then(|p| p.last().map(|(_, _, _, t)| t.clone()))
+                        })
+                        .unwrap_or(C11Type::Int),
+                    C11Type::Union(uid) => self
+                        .env
+                        .resolve_member_path(true, uid, fname)
+                        .and_then(|p| p.last().map(|(_, _, _, t)| t.clone()))
+                        .unwrap_or(C11Type::Int),
+                    _ => C11Type::Int,
+                },
+                _ => C11Type::Int,
+            },
+            Expr::Call(callee, _, _) => {
+                if let Expr::Var(name, _) = callee.as_ref() {
+                    self.visible
+                        .get(name)
+                        .map(|s| s.return_type.clone())
+                        .unwrap_or(C11Type::Int)
+                } else {
+                    C11Type::Int
+                }
+            }
+            Expr::Unary(UnaryOp::Not, _, _) => C11Type::Int,
+            Expr::Unary(_, inner, _) => self.infer_generic_ctrl_type(inner)?,
+            Expr::Binary(op, l, r, _) => {
+                if matches!(
+                    op,
+                    BinOp::Eq
+                        | BinOp::Ne
+                        | BinOp::Lt
+                        | BinOp::Le
+                        | BinOp::Gt
+                        | BinOp::Ge
+                        | BinOp::And
+                        | BinOp::Or
+                ) {
+                    C11Type::Int
+                } else {
+                    let lt = self.infer_generic_ctrl_type(l)?;
+                    let rt = self.infer_generic_ctrl_type(r)?;
+                    C11Type::usual_arith_conv(&lt, &rt, self.env)
+                }
+            }
+            Expr::Ternary(_, y, n, _) => {
+                let yt = self.infer_generic_ctrl_type(y)?;
+                let nt = self.infer_generic_ctrl_type(n)?;
+                if yt.is_arithmetic() && nt.is_arithmetic() {
+                    C11Type::usual_arith_conv(&yt, &nt, self.env)
+                } else {
+                    yt
+                }
+            }
+            Expr::Comma(_, r, _) => self.infer_generic_ctrl_type(r)?,
+            Expr::PostIncDec(inner, _, _) | Expr::Assign(inner, _, _, _) => {
+                self.infer_generic_ctrl_type(inner)?
+            }
+            Expr::Generic { .. } => C11Type::Int,
+        };
+        // C11 §6.5.1.1p2: array-to-pointer decay + strip top-level pointer target const
+        Ok(match raw {
+            C11Type::Array(elem, _) | C11Type::Vla(elem) => C11Type::Pointer {
+                target: elem,
+                quals: Qualifiers::default(),
+            },
+            other => other,
+        })
     }
 
     fn eval_sizeof_expr(&self, expr: &Expr, span: &Range<usize>) -> C11Result<u64> {
@@ -5258,6 +6384,32 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if c11_types_compatible(from, to, self.env) {
             return Ok(());
         }
+        if *from == C11Type::Nullptr {
+            match to {
+                C11Type::Nullptr => return Ok(()),
+                C11Type::Pointer { .. } | C11Type::FuncPtr { .. } => {
+                    self.emit(InstructionV2::Drop);
+                    let tir = self.env.intern_ir(to);
+                    self.emit(InstructionV2::ConstNull(tir));
+                    return Ok(());
+                }
+                C11Type::Bool => {
+                    self.emit(InstructionV2::Drop);
+                    self.emit(InstructionV2::ConstBool(false));
+                    return Ok(());
+                }
+                _ => {
+                    let exp_s = self.env.display_name(to);
+                    return Err(c11_error(
+                        self.file,
+                        span.clone(),
+                        "E-TYPE-ASSIGN",
+                        "type_check",
+                        format!("cannot implicitly convert `nullptr_t` to `{exp_s}`"),
+                    ));
+                }
+            }
+        }
         if matches!(from, C11Type::Pointer { target, .. } if **target == C11Type::Void) {
             if matches!(to, C11Type::Pointer { .. }) {
                 let fir = self.env.intern_ir(from);
@@ -5524,6 +6676,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 });
             }
         }
+        if let Some((bits, signed)) = to_unwrapped.bitint_width() {
+            self.emit_bitint_mask(bits, signed, span);
+        }
         if let Some(enum_target) = wrap_enum_back {
             let enum_ir = self.env.intern_ir(&enum_target);
             self.emit(InstructionV2::WrapNamed {
@@ -5566,7 +6721,54 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
     }
 
+    fn emit_bitint_mask(&mut self, bits: u8, signed: bool, span: &Range<usize>) {
+        if bits >= 64 {
+            return;
+        }
+        let src = self.span(span);
+        if signed {
+            let i64_id = self.env.table.i64_id();
+            let shift = 64u64 - u64::from(bits);
+            self.emit(InstructionV2::ConstInt {
+                ty: i64_id,
+                bits: shift,
+            });
+            self.emit(InstructionV2::IntOpAt {
+                ty: i64_id,
+                op: IntOp::Shl,
+                overflow: OverflowMode::Wrapping,
+                source: src.clone(),
+            });
+            self.emit(InstructionV2::ConstInt {
+                ty: i64_id,
+                bits: shift,
+            });
+            self.emit(InstructionV2::IntOpAt {
+                ty: i64_id,
+                op: IntOp::Shr,
+                overflow: OverflowMode::Wrapping,
+                source: src,
+            });
+        } else {
+            let u64_id = self.env.table.u64_id();
+            let mask = (1u64 << bits) - 1;
+            self.emit(InstructionV2::ConstInt {
+                ty: u64_id,
+                bits: mask,
+            });
+            self.emit(InstructionV2::IntOpAt {
+                ty: u64_id,
+                op: IntOp::BitAnd,
+                overflow: OverflowMode::UnsignedWrap,
+                source: src,
+            });
+        }
+    }
+
     fn int_overflow(&self, ty: &C11Type) -> OverflowMode {
+        if matches!(ty, C11Type::BitInt { .. }) {
+            return OverflowMode::Wrapping;
+        }
         if ty.int_info(self.env).is_some_and(|(_, signed)| signed) {
             OverflowMode::Checked
         } else {

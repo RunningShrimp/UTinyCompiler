@@ -615,7 +615,7 @@ fn test_m1_irv2_verifier_rejects_malformed_types_and_instructions() {
         }]
     );
 
-    let needle = b"\"bits\": 7";
+    let needle = b"\"bits\":7";
     let pos = encoded
         .windows(needle.len())
         .position(|w| w == needle)

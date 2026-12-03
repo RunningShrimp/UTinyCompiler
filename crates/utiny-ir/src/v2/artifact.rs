@@ -82,7 +82,7 @@ impl ArtifactV2 {
     }
 
     pub fn encode(&self) -> DiagnosticResult<Vec<u8>> {
-        let bytes = serde_json::to_vec_pretty(&self.envelope).map_err(|error| {
+        let bytes = serde_json::to_vec(&self.envelope).map_err(|error| {
             Diagnostic::project_config(
                 "E-ARTIFACT-ENCODE",
                 format!("IR v2 artifact encoding failed: {error}"),

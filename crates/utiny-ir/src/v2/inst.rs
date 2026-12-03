@@ -12,6 +12,7 @@ pub enum StdlibBuiltinOp {
     AllocBytes,      // u64 -> void* (out_ty)
     ReallocBytes,    // (void*, u64) -> void* (out_ty)
     FreeBytes,       // void* -> unit
+    MemCopy,         // (void* dst, const void* src, u64 n) -> void* (dst, provenance-preserving!)
     MathSqrt,        // f64 -> f64
     MathFloor,       // f64 -> f64
     MathCeil,        // f64 -> f64
@@ -375,6 +376,11 @@ pub enum InstructionV2 {
     },
     Recover {
         any_ty: TypeId,
+    },
+    /// Creates a Go slice view aliasing an in-memory fixed array pointer (`arr_ptr -> []T`).
+    SliceFromArrayPtr {
+        slice_ty: TypeId,
+        array_ptr_ty: TypeId,
     },
     Drop,
 }

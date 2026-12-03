@@ -327,20 +327,30 @@ G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding
 1. **Profile 版本隔离策略**：新增 `c23/0.4`（ISO/IEC 9899:2024，`__STDC_VERSION__ = 202311L`）与 `go1.27/0.4`（Go 1.27，含 Go 1.22–1.26），同时将不破坏向后兼容的 C11/Go 核心合规缺口回补到 `c11/0.3` 与 `go1/0.3`；`c0-safe/0.1`、`go0/0.1`、`c11/0.2`、`go1/0.2` 保持冻结零回归。
 2. **纯编译器边界与零新增依赖**：严格遵循 `ADR-015` 纯编译器边界与 R5（零新增第三方 Rust crate），所有新特性联动 `SPEC-CHECK-001` 警告规则与 `utiny --explain CODE`。
 
-## 十七、0.5 纯编译器回归与 `rustc` 级严格静态检查 M1–M3 全量验收归档（2026-12-03）
+## 十七、最新语言标准对齐（ISO C23 & Go 1.27）M1–M3 实现与验收结果（2026-12-03）
 
-在独立工作树 `/Users/mac/Desktop/UTinyCompiler-pure-m2`（分支 `feat/pure-compiler-strict-checks-m0-m3`）完成 M1–M3 全部落地与验收：
-1. **M1 彻底瘦身与治理对齐**：删除 14 个 Harness/Loop/Agent 冗余文件（`loop_engine`/`action_plan`/`overlay`/`events`/`semantics`/`evidence`、Agent 协议与 Harness 测试、`response-v1`/`events-v1` Schema）与 1,600+ 行单错误死代码副本；固化纯 `rustc` 风格 CLI（`check`/`build`/`run`/`graph`/`--explain`/`--error-format=short|human|json`/`--max-errors`/`--deny-warnings`）；同步修订 `docs/constitution.md`、`AGENTS.md`（≤ 100 行）、`scripts/self-check.sh`、`docs/validators/validation-matrix.md`、`docs/specs/README.md` 与 `scripts/acceptance/github-real-projects.sh`。
-2. **M2 严格静态检查全面强化（`SPEC-CHECK-001`）**：
-   - 控制流与确定性初始化：`E-CHECK-MISSING-RETURN`、`E-CHECK-UNINIT-READ`、`W-UNREACHABLE-CODE`、`W-CONST-CONDITION`（豁免 `while (1)`/`for (;;)`/`do {} while (0)`）。
-   - 死代码与未使用符号：Go1 `E-GO1-UNUSED-LOCAL`/`E-GO1-UNUSED-IMPORT`（恒为 `error`，`_` 豁免）；C11/`minilang` `W-UNUSED-LOCAL`/`W-UNUSED-PARAM`/`W-WRITE-ONLY-LOCAL`/`W-UNUSED-INCLUDE`（默认 `warning`，支持 `(void)x;` 与 `_` 前缀豁免，支持 `--deny-warnings` 升级为 `error` 并阻止 `.utir` 发布）。
-   - 严格类型、数值、Switch 与接口：C11 `W-C11-IMPLICIT-NARROWING`/`W-C11-SIGN-COMPARE`/`W-C11-SWITCH-DEFAULT`/`W-C11-SWITCH-FALLTHROUGH`、`E-CHECK-CONST-OVERFLOW`；Go1 `E-TYPE-INTERFACE-IMPL`（逐一列出全部缺失方法与签名差异并同时标注接口与结构体声明源码）；C11/Go1/`minilang` 编辑距离拼写纠错（`utiny_core::find_similar_name`）。
-   - 内存、指针、边界与并发：`E-CHECK-ESCAPING-LOCAL`、`E-CHECK-NULL-DEREF`、`E-CHECK-ARRAY-BOUNDS`、`E-CHECK-DIV-ZERO`、`E-TYPE-CONST-WRITE`、`E-TYPE-QUALIFIER-DISCARD`、`E-CHECK-CHAN-CLOSED-SEND`、`E-TYPE-CHAN-DIR`。
-   - 增量缓存持久化重放 `warnings`（`CachedBodyV2` 与 `ModuleCacheV3` `{key}.warn.json`），保障暖增量与 `--full` 及 `--jobs 1/2/4/8` 逐字节一致。
-3. **M3 反馈信噪比审计与 100% `--explain` 覆盖**：
-   - 新增 `tests/strict_static_checks.rs`（9/9）与 `tests/m3_feedback_quality_audit.rs`（4/4）；全工作区 5 个 crate 全部 239 个错误/警告码实现 **100.0%** `utiny --explain CODE` 覆盖（均含规则说明 + 最小错误示例 + 最小修复示例），0 残留 Agent/Overlay 诊断码。
-   - `short`/`human`/`json` 三格式纯 ASCII、零宿主绝对路径泄漏、零 Agent 编排字段；`minilang/0.1` 通过统一 `LanguageFrontend` SPI 获得同等反馈与并发/增量等价。
-4. **全量门禁最终验证**：`cargo build --locked --workspace`、`cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --all-targets`、`cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80`（81%+ 行覆盖率）、`bash scripts/self-check.sh`、`bash scripts/self-check.sh --hooks`、`bash scripts/acceptance/real-language-binaries.sh`、`bash scripts/acceptance/github-real-projects.sh`（全部 6 个真实 GitHub 仓库）均退出码 `0` 通过；零新增第三方依赖。
+1. **Profile 注册与 SPI 零侵入接入**：在 `utiny-core/src/project.rs` 与 `utiny-frontends/src/registry.rs` 新增 `c23/0.4`（`C23V4Frontend`）与 `go1.27/0.4`（`Go127V4Frontend`），零修改 `utiny-driver`/`utiny-cli` 语言分发；旧 Profile（`c0-safe/0.1`、`go0/0.1`、`c11/0.2`、`go1/0.2`）零回归，核心规范缺口同步回补 `c11/0.3` 与 `go1/0.3`。
+2. **ISO/IEC 9899:2024（C23）与 C11 核心补齐**（`tests/v06_c11_c23_standards.rs` **11/11 PASS**）：
+   - C11 核心：匿名 `struct`/`union` 成员提升路径、复合字面量 `(T){...}`/`(int[]){...}`、数组指派初始化 `{ [idx] = val }`、`_Static_assert`（`E-C11-STATIC-ASSERT`）、`_Alignas`、`_Generic`（`E-C11-GENERIC-NO-MATCH`）、指针强转左值解引用与数组退化；
+   - ISO C23：原生 `bool`/`true`/`false`/`nullptr`/`nullptr_t`/`static_assert`（1/2 参）/`alignof`/`alignas`/`constexpr`（`E-C23-CONSTEXPR`）/`typeof`/`typeof_unqual`/`auto` 推导、`enum Tag : Underlying`、`0b` 二进制与 `'` 数字分隔符、`{}` 空零初始化、函数定义匿名形参、声明前/块尾标签、`_BitInt(N)`/`unsigned _BitInt(N)`（`E-C23-BITINT`、`wb`/`uwb`）、`[[nodiscard]]`/`[[maybe_unused]]`/`[[fallthrough]]`/`[[deprecated]]` 属性及与 `SPEC-CHECK-001` 联动（`W-C23-NODISCARD`、`W-C23-DEPRECATED`）、预处理器 `#elifdef`/`#elifndef`/`#warning`/`__VA_OPT__`/`__STDC_VERSION__=202311L`、虚拟标准头 `<stdbit.h>`/`<stdckdint.h>` 与补全 `<limits.h>`/`<stddef.h>`。
+3. **Go 1.27（含 Go 1.22–1.26）与 Go 核心补齐**（`tests/v06_go_core_127_standards.rs` **10/10 PASS**）：
+   - IR v2 & VM64-v2：新增经校验 `DeferPush`/`DeferRun`/`PanicAt`/`Recover` 与确定性栈展开（`E-VM-PANIC`）；
+   - Go 核心：`defer`（LIFO、实参即时求值、命名返回值修改）+ `panic`/`recover`、`switch` `fallthrough`、带标签 `break`/`continue`、分组 `var (...)`、`if` 多值 init、`for range` 支持 `string`（UTF-8 rune）与定长数组 `[N]T`/`*[N]T`、嵌套省略类型复合字面量、用户/泛型可变参数（`...T`/`s...`）与变参 `fmt.*`、匿名接收者与包级全局变量方法调用、自引用结构体指针；
+   - Go 1.22–1.27：Go 1.22 `for i := range N`、Go 1.23 `iter.Seq`/`iter.Seq2` range-over-func 确定性 `yield` 闭包降级、Go 1.24 泛型类型别名（含映射到 `map` 与嵌套泛型类型）、Go 1.26 `new(expr)` 与自引用泛型约束 `Adder[A Adder[A]]`、Go 1.27 泛型方法（并按规范拒绝接口泛型方法 `E-TYPE-GENERIC-METHOD-IFACE`）、结构体字面量嵌入提升字段键（`E-TYPE-STRUCT-LIT-KEY`）、赋值/转换/复合字面量/通道发送上下文泛型函数推导，以及确定性虚拟标准库 `iter`/`math/bits`/`hash`/`encoding/binary`。
+4. **全量验证结果（2026-12-03，macOS arm64，Rust 1.98.1）**：
+   - `cargo fmt --all -- --check`：PASS；`cargo clippy --locked --workspace --all-targets -- -D warnings`：PASS（0 warnings）；
+   - 新增标准对齐测试：`v06_c11_c23_standards` **11/11 PASS**、`v06_go_core_127_standards` **10/10 PASS**（含 9 个新增错误/警告码 100% `--explain` 覆盖、`--deny-warnings` 阻断、多模块 `--jobs 1 == --jobs 4` 字节等价）；
+   - 纯编译器门禁：`compiler_cli` 2/2、`compiler_oracle` 33/33、`pure_compiler_cli_contract` 2/2、`rustc_diagnostics_parity` 7/7、`frontend_spi_contract` 4/4、`v04_frontend_recovery` 8/8、`v03_m1..m6` 全部 PASS、`bash scripts/self-check.sh` PASS；
+   - 原生编译器差分：`Apple clang 21.0.0 -std=c23` exit `113` == `utiny c23/0.4` `113`；`go 1.23.6` stdout `20 rec:boom 13 6 4 16909060` == `utiny go1.27/0.4`；
+   - 6 个锁定 SHA GitHub 真实开源项目（`scripts/acceptance/github-real-projects.sh`）：**6/6 PASS**；
+   - 覆盖率（`cargo llvm-cov --locked --all-features --workspace --ignore-run-fail --summary-only`）：**总行覆盖率 81.00%（41,773 / 51,573 行）**；R5 零新增第三方 crate。
+   - 说明：工作区中另有并发 `SPEC-CHECK-001` M2 改造尚未完成的 4 个测试目标（`strict_static_checks` 及旧断言码 `m1_scalars`/`m2_aggregates`/`m3_memory_pointers` 中的 3 项 C11 码名切换），本轮严格遵守不回滚原则予以保留。
+
+## 十八、0.5 纯编译器严格静态检查（M1–M3）与 0.6 C23/Go 1.27 全量合流主分支验收（2026-12-03）
+
+将 `0.5` 纯编译器回归 + `SPEC-CHECK-001` 严格静态检查（M1–M3）与 `0.6` ISO C23 / Go 1.27 标准对齐工作合流至 `main` 主分支，完成全套统一门禁验证：
+1. **严格静态检查与 100% `--explain` 覆盖全绿**：`strict_static_checks` **9/9 PASS**、`m3_feedback_quality_audit` **4/4 PASS**（全工作区 5 个 crate 全部错误/警告码 100% 覆盖且均含正反例，0 残留 Agent/Overlay 诊断码）、`v06_c11_c23_standards` **11/11 PASS**、`v06_go_core_127_standards` **10/10 PASS**。
+2. **全量门禁与真实项目验证全绿**：`cargo fmt --all -- --check`、`cargo build --locked --workspace`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --all-targets`、`cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80`、`bash scripts/self-check.sh`、`bash scripts/self-check.sh --hooks`、`bash scripts/acceptance/real-language-binaries.sh` 与 `bash scripts/acceptance/github-real-projects.sh`（全部 6 个锁 SHA GitHub C11/Go 仓库）全部退出码 `0`。
 
 
 

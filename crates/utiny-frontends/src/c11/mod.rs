@@ -61,8 +61,34 @@ pub(crate) enum C11Type {
         return_type: Box<C11Type>,
     },
     Vla(Box<C11Type>),
+    /// C23 `nullptr_t` (`SPEC-STD-001`, ISO/IEC 9899:2024 §6.2.5).
+    Nullptr,
+    /// C23 `_BitInt(N)` / `unsigned _BitInt(N)` (`1 <= N <= 64`).
+    BitInt {
+        bits: u8,
+        signed: bool,
+    },
     /// Poison error type used during multi-error recovery to suppress cascading noise.
     Error,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct C23Attrs {
+    pub(crate) nodiscard: bool,
+    pub(crate) maybe_unused: bool,
+    pub(crate) deprecated: bool,
+    pub(crate) noreturn: bool,
+    pub(crate) fallthrough: bool,
+}
+
+impl C23Attrs {
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.nodiscard |= other.nodiscard;
+        self.maybe_unused |= other.maybe_unused;
+        self.deprecated |= other.deprecated;
+        self.noreturn |= other.noreturn;
+        self.fallthrough |= other.fallthrough;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -72,6 +98,7 @@ pub(crate) struct C11Field {
     #[allow(dead_code)]
     pub(crate) byte_offset: u64,
     pub(crate) bitfield: Option<BitFieldSpec>,
+    pub(crate) is_anonymous: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -85,6 +112,7 @@ pub(crate) struct C11StructDef {
     pub(crate) size: u64,
     pub(crate) align: u64,
     pub(crate) has_flex_array: bool,
+    pub(crate) flex_member: Option<(String, C11Type, u64)>,
     pub(crate) ir_id: TypeId,
     pub(crate) def_digest: String,
     pub(crate) complete: bool,
@@ -94,6 +122,7 @@ pub(crate) struct C11StructDef {
 pub(crate) struct C11UnionDef {
     pub(crate) name: String,
     pub(crate) fields: Vec<(String, C11Type)>,
+    pub(crate) anon_flags: Vec<bool>,
     pub(crate) size: u64,
     pub(crate) align: u64,
     pub(crate) ir_id: TypeId,
@@ -110,7 +139,6 @@ pub(crate) struct C11EnumDef {
 
 #[derive(Debug, Clone)]
 pub(crate) struct C11TypeEnv {
-    #[allow(dead_code)]
     pub(crate) mode: CStandardMode,
     pub(crate) table: TypeTable,
     pub(crate) structs: Vec<C11StructDef>,
@@ -120,6 +148,8 @@ pub(crate) struct C11TypeEnv {
     pub(crate) enums: Vec<C11EnumDef>,
     pub(crate) enum_by_name: BTreeMap<String, usize>,
     pub(crate) enum_consts: BTreeMap<String, (C11Type, i128)>,
+    pub(crate) constexpr_vals: BTreeMap<String, (C11Type, i128)>,
+    pub(crate) fn_attrs: BTreeMap<String, C23Attrs>,
     pub(crate) typedefs: BTreeMap<String, C11Type>,
 }
 
@@ -139,7 +169,71 @@ impl C11TypeEnv {
             enums: Vec::new(),
             enum_by_name: BTreeMap::new(),
             enum_consts: BTreeMap::new(),
+            constexpr_vals: BTreeMap::new(),
+            fn_attrs: BTreeMap::new(),
             typedefs: BTreeMap::new(),
+        }
+    }
+
+    /// Resolves a direct or anonymous-member-promoted field path starting from a `struct` or `union`.
+    /// Each step is `(is_union, aggregate_id, field_idx, field_ty)`.
+    pub(crate) fn resolve_member_path(
+        &self,
+        is_union: bool,
+        agg_id: usize,
+        field_name: &str,
+    ) -> Option<Vec<(bool, usize, usize, C11Type)>> {
+        if !is_union {
+            let def = &self.structs[agg_id];
+            if let Some((idx, f)) = def
+                .fields
+                .iter()
+                .enumerate()
+                .find(|(_, f)| !f.is_anonymous && f.name == field_name)
+            {
+                return Some(vec![(false, agg_id, idx, f.ty.clone())]);
+            }
+            for (idx, f) in def.fields.iter().enumerate() {
+                if !f.is_anonymous {
+                    continue;
+                }
+                let sub = match f.ty {
+                    C11Type::Struct(sub_id) => self.resolve_member_path(false, sub_id, field_name),
+                    C11Type::Union(sub_id) => self.resolve_member_path(true, sub_id, field_name),
+                    _ => None,
+                };
+                if let Some(mut rest) = sub {
+                    let mut path = Vec::with_capacity(1 + rest.len());
+                    path.push((false, agg_id, idx, f.ty.clone()));
+                    path.append(&mut rest);
+                    return Some(path);
+                }
+            }
+            None
+        } else {
+            let def = &self.unions[agg_id];
+            if let Some((idx, (_, ty))) = def.fields.iter().enumerate().find(|(idx, (n, _))| {
+                !def.anon_flags.get(*idx).copied().unwrap_or(false) && n == field_name
+            }) {
+                return Some(vec![(true, agg_id, idx, ty.clone())]);
+            }
+            for (idx, (_, ty)) in def.fields.iter().enumerate() {
+                if !def.anon_flags.get(idx).copied().unwrap_or(false) {
+                    continue;
+                }
+                let sub = match ty {
+                    C11Type::Struct(sub_id) => self.resolve_member_path(false, *sub_id, field_name),
+                    C11Type::Union(sub_id) => self.resolve_member_path(true, *sub_id, field_name),
+                    _ => None,
+                };
+                if let Some(mut rest) = sub {
+                    let mut path = Vec::with_capacity(1 + rest.len());
+                    path.push((true, agg_id, idx, ty.clone()));
+                    path.append(&mut rest);
+                    return Some(path);
+                }
+            }
+            None
         }
     }
 
@@ -180,6 +274,14 @@ impl C11TypeEnv {
                 let ps: Vec<String> = params.iter().map(|p| self.display_name(p)).collect();
                 format!("{} (*)({})", self.display_name(return_type), ps.join(", "))
             }
+            C11Type::Nullptr => "nullptr_t".to_owned(),
+            C11Type::BitInt { bits, signed } => {
+                if *signed {
+                    format!("_BitInt({bits})")
+                } else {
+                    format!("unsigned _BitInt({bits})")
+                }
+            }
             C11Type::Error => "<error>".to_owned(),
         }
     }
@@ -196,6 +298,16 @@ impl C11TypeEnv {
             C11Type::UInt => self.table.u32_id(),
             C11Type::Long | C11Type::LongLong => self.table.i64_id(),
             C11Type::ULong | C11Type::ULongLong => self.table.u64_id(),
+            C11Type::BitInt { signed: true, .. } => self.table.i64_id(),
+            C11Type::BitInt { signed: false, .. } => self.table.u64_id(),
+            C11Type::Nullptr => {
+                let void_id = self.table.unit_id();
+                self.table.intern(TypeKind::Pointer {
+                    target: void_id,
+                    qualifiers: Qualifiers::default(),
+                    allow_arithmetic: false,
+                })
+            }
             C11Type::Float => self.table.f32_id(),
             C11Type::Double | C11Type::LongDouble => self.table.f64_id(),
             C11Type::FloatComplex => self.table.complex64_id(),
@@ -268,7 +380,12 @@ impl C11TypeEnv {
             | C11Type::Double
             | C11Type::LongDouble
             | C11Type::Pointer { .. }
-            | C11Type::FuncPtr { .. } => (8, 8),
+            | C11Type::FuncPtr { .. }
+            | C11Type::Nullptr => (8, 8),
+            C11Type::BitInt { bits, .. } => {
+                let bytes = u64::from(*bits).div_ceil(8).next_power_of_two().clamp(1, 8);
+                (bytes, bytes)
+            }
             C11Type::FloatComplex => (8, 4),
             C11Type::DoubleComplex | C11Type::LongDoubleComplex => (16, 8),
             C11Type::Array(elem, len) => {
@@ -316,6 +433,7 @@ impl C11Type {
                 | Self::LongLong
                 | Self::ULongLong
                 | Self::Enum(_)
+                | Self::BitInt { .. }
         )
     }
 
@@ -339,11 +457,18 @@ impl C11Type {
     }
 
     pub(crate) fn is_scalar(&self) -> bool {
-        self.is_arithmetic() || self.is_pointer_or_func()
+        self.is_arithmetic() || self.is_pointer_or_func() || matches!(self, Self::Nullptr)
     }
 
     pub(crate) fn is_poisoned(&self) -> bool {
         matches!(self, Self::Error)
+    }
+
+    pub(crate) fn bitint_width(&self) -> Option<(u8, bool)> {
+        match *self {
+            Self::BitInt { bits, signed } => Some((bits, signed)),
+            _ => None,
+        }
     }
 
     pub(crate) fn int_info(&self, env: &C11TypeEnv) -> Option<(IntWidth, bool)> {
@@ -356,6 +481,7 @@ impl C11Type {
             Self::UInt => Some((IntWidth::I32, false)),
             Self::Long | Self::LongLong => Some((IntWidth::I64, true)),
             Self::ULong | Self::ULongLong => Some((IntWidth::I64, false)),
+            Self::BitInt { signed, .. } => Some((IntWidth::I64, *signed)),
             _ => None,
         }
     }
@@ -447,6 +573,32 @@ impl C11Type {
         let pa = a.integer_promotion(env);
         let pb = b.integer_promotion(env);
         if pa == pb {
+            return pa;
+        }
+        if matches!(pa, Self::BitInt { .. }) || matches!(pb, Self::BitInt { .. }) {
+            let bw_of = |t: &Self| -> (u8, bool) {
+                match *t {
+                    Self::BitInt { bits, signed } => (bits, signed),
+                    _ => {
+                        let (w, s) = t.int_info(env).unwrap_or((IntWidth::I32, true));
+                        (w.bits(), s)
+                    }
+                }
+            };
+            let (ba, sa) = bw_of(&pa);
+            let (bb, sb) = bw_of(&pb);
+            if ba > bb {
+                return pa;
+            }
+            if bb > ba {
+                return pb;
+            }
+            if !sa && sb {
+                return pa;
+            }
+            if sa && !sb {
+                return pb;
+            }
             return pa;
         }
         if pa.is_signed_int() == pb.is_signed_int() {
@@ -1398,6 +1550,7 @@ pub(crate) struct Parameter {
     pub(crate) ty: C11Type,
     pub(crate) quals: Qualifiers,
     pub(crate) span: Range<usize>,
+    pub(crate) maybe_unused: bool,
 }
 
 pub(crate) struct FunctionDecl {
@@ -1409,6 +1562,8 @@ pub(crate) struct FunctionDecl {
     pub(crate) file: String,
     pub(crate) visible: BTreeMap<String, Signature>,
     pub(crate) is_static: bool,
+    #[allow(dead_code)]
+    pub(crate) attrs: C23Attrs,
 }
 
 impl FunctionDecl {
@@ -1569,16 +1724,42 @@ impl DeclParser {
         visible: &mut BTreeMap<String, Signature>,
         env: &mut C11TypeEnv,
     ) -> C11Result<Option<FunctionDecl>> {
+        let mut decl_attrs =
+            parse_c23_attributes(&self.tokens, &mut self.index, &self.file, self.source_len)?;
+        if self.peek_kw("_Static_assert") || self.peek_kw("static_assert") {
+            parse_static_assert_decl(
+                &self.tokens,
+                &mut self.index,
+                &self.file,
+                self.source_len,
+                env,
+            )?;
+            return Ok(None);
+        }
         let mut is_static = false;
-        while let Some(tok) = self.tokens.get(self.index) {
+        let mut is_constexpr = false;
+        while self.tokens.get(self.index).is_some() {
+            let a =
+                parse_c23_attributes(&self.tokens, &mut self.index, &self.file, self.source_len)?;
+            decl_attrs.merge(a);
+            let Some(tok) = self.tokens.get(self.index) else {
+                break;
+            };
             match &tok.kind {
                 TokenKind::Keyword(k) if k == "static" => {
                     is_static = true;
                     self.index += 1;
                 }
+                TokenKind::Keyword(k) if k == "constexpr" => {
+                    is_constexpr = true;
+                    self.index += 1;
+                }
                 TokenKind::Keyword(k)
                     if matches!(k.as_str(), "extern" | "inline" | "_Noreturn") =>
                 {
+                    if k == "_Noreturn" {
+                        decl_attrs.noreturn = true;
+                    }
                     self.index += 1;
                 }
                 TokenKind::Ident(id) if matches!(id.as_str(), "__inline" | "__inline__") => {
@@ -1587,13 +1768,16 @@ impl DeclParser {
                 _ => break,
             }
         }
-        let (base_ret, base_quals) = parse_type_specifier_with_quals(
+        let (base_ret, mut base_quals) = parse_type_specifier_with_quals(
             &self.tokens,
             &mut self.index,
             &self.file,
             self.source_len,
             env,
         )?;
+        if is_constexpr {
+            base_quals.is_const = true;
+        }
         if self.consume_sym(";") {
             return Ok(None);
         }
@@ -1605,6 +1789,51 @@ impl DeclParser {
             &self.file,
             env,
         )?;
+        // Support file-scope function pointer variable declarations: `static void *(*__malloc)(size_t) = NULL;`
+        if matches!(
+            (self.tokens.get(self.index), self.tokens.get(self.index + 1)),
+            (
+                Some(Token { kind: TokenKind::Symbol(a), .. }),
+                Some(Token { kind: TokenKind::Symbol(b), .. })
+            ) if a == "(" && b == "*"
+        ) {
+            let (fp_name, fp_ty, fp_quals, fp_span) = parse_declarator(
+                return_type,
+                base_quals,
+                &self.tokens,
+                &mut self.index,
+                &self.file,
+                self.source_len,
+                env,
+            )?;
+            let init_tokens = if self.consume_sym("=") {
+                let start = self.index;
+                let mut depth = 0usize;
+                while let Some(t) = self.tokens.get(self.index) {
+                    match &t.kind {
+                        TokenKind::Symbol(s) if matches!(s.as_str(), "{" | "(" | "[") => depth += 1,
+                        TokenKind::Symbol(s) if matches!(s.as_str(), "}" | ")" | "]") => {
+                            depth = depth.saturating_sub(1)
+                        }
+                        TokenKind::Symbol(s) if depth == 0 && s == ";" => break,
+                        _ => {}
+                    }
+                    self.index += 1;
+                }
+                Some(self.tokens[start..self.index].to_vec())
+            } else {
+                None
+            };
+            self.expect_sym(";")?;
+            self.globals.push(GlobalVarDecl {
+                name: fp_name,
+                ty: fp_ty,
+                quals: fp_quals,
+                init_tokens,
+                span: fp_span,
+            });
+            return Ok(None);
+        }
         let (name, name_span) = self.expect_ident()?;
         // If not followed by `(`, parse one or more file-scope variable declarations!
         if !self.peek_sym("(") {
@@ -1667,6 +1896,39 @@ impl DeclParser {
                     cur_ty = C11Type::Array(Box::new(elem_ty), count as u64);
                     env.intern_ir(&cur_ty);
                 }
+                if is_constexpr {
+                    let Some(ref itoks) = init_tokens else {
+                        return Err(self.error_at(
+                            cur_span,
+                            "E-C23-CONSTEXPR",
+                            "constexpr object declaration requires a constant initializer",
+                            "type_check",
+                        ));
+                    };
+                    if cur_ty.is_integer() {
+                        let mut cidx = 0usize;
+                        let Ok(val) =
+                            parse_const_i128(itoks, &mut cidx, &self.file, self.source_len, env)
+                        else {
+                            return Err(self.error_at(
+                                cur_span,
+                                "E-C23-CONSTEXPR",
+                                "constexpr object initializer must be a compile-time constant expression",
+                                "type_check",
+                            ));
+                        };
+                        if cidx != itoks.len() {
+                            return Err(self.error_at(
+                                cur_span,
+                                "E-C23-CONSTEXPR",
+                                "constexpr object initializer must be a compile-time constant expression",
+                                "type_check",
+                            ));
+                        }
+                        env.constexpr_vals
+                            .insert(cur_name.clone(), (cur_ty.clone(), val));
+                    }
+                }
                 self.globals.push(GlobalVarDecl {
                     name: cur_name,
                     ty: cur_ty,
@@ -1712,6 +1974,12 @@ impl DeclParser {
                     self.expect_sym(")")?;
                     break;
                 }
+                let pattrs = parse_c23_attributes(
+                    &self.tokens,
+                    &mut self.index,
+                    &self.file,
+                    self.source_len,
+                )?;
                 let (pbase, pquals) = parse_type_specifier_with_quals(
                     &self.tokens,
                     &mut self.index,
@@ -1719,7 +1987,7 @@ impl DeclParser {
                     self.source_len,
                     env,
                 )?;
-                let (pname, pty, final_quals, pspan) = parse_param_declarator(
+                let (raw_pname, pty, final_quals, pspan) = parse_param_declarator(
                     pbase,
                     pquals,
                     &self.tokens,
@@ -1728,6 +1996,19 @@ impl DeclParser {
                     self.source_len,
                     env,
                 )?;
+                let pattrs_post = parse_c23_attributes(
+                    &self.tokens,
+                    &mut self.index,
+                    &self.file,
+                    self.source_len,
+                )?;
+                let is_unnamed = raw_pname.is_empty();
+                let pname = if is_unnamed {
+                    format!("__unnamed_param_{}", params.len())
+                } else {
+                    raw_pname
+                };
+                let maybe_unused = is_unnamed || pattrs.maybe_unused || pattrs_post.maybe_unused;
                 if pty == C11Type::Void {
                     return Err(self.error_at(
                         pspan,
@@ -1737,26 +2018,29 @@ impl DeclParser {
                     ));
                 }
                 crate::local_slot_limit(&self.file, pspan.clone(), params.len())?;
-                if let Some(prev) = params.iter().find(|p: &&Parameter| p.name == pname) {
-                    let mut err = self.error_at(
-                        pspan,
-                        "E-C11-DUPLICATE-PARAMETER",
-                        "parameter name is declared more than once",
-                        "type_check",
-                    );
-                    err.related.push(RelatedSpan::new(
-                        self.file.clone(),
-                        prev.span.start,
-                        prev.span.end,
-                        "previous parameter",
-                    ));
-                    return Err(err);
+                if !is_unnamed {
+                    if let Some(prev) = params.iter().find(|p: &&Parameter| p.name == pname) {
+                        let mut err = self.error_at(
+                            pspan,
+                            "E-C11-DUPLICATE-PARAMETER",
+                            "parameter name is declared more than once",
+                            "type_check",
+                        );
+                        err.related.push(RelatedSpan::new(
+                            self.file.clone(),
+                            prev.span.start,
+                            prev.span.end,
+                            "previous parameter",
+                        ));
+                        return Err(err);
+                    }
                 }
                 params.push(Parameter {
                     name: pname,
                     ty: pty,
                     quals: final_quals,
                     span: pspan,
+                    maybe_unused,
                 });
                 if self.consume_sym(")") {
                     break;
@@ -1771,6 +2055,10 @@ impl DeclParser {
             return_type,
             is_variadic,
         };
+        env.fn_attrs
+            .entry(name.clone())
+            .or_default()
+            .merge(decl_attrs);
         visible.insert(name, signature.clone());
         if self.consume_sym(";") {
             return Ok(Some(FunctionDecl {
@@ -1782,6 +2070,7 @@ impl DeclParser {
                 file: self.file.clone(),
                 visible: visible.clone(),
                 is_static,
+                attrs: decl_attrs,
             }));
         }
 
@@ -1810,6 +2099,7 @@ impl DeclParser {
             file: self.file.clone(),
             visible: visible.clone(),
             is_static,
+            attrs: decl_attrs,
         }))
     }
 }
@@ -1823,6 +2113,7 @@ pub(crate) fn is_type_specifier_start(tok: Option<&Token>, env: &C11TypeEnv) -> 
             k.as_str(),
             "void"
                 | "_Bool"
+                | "bool"
                 | "char"
                 | "short"
                 | "int"
@@ -1832,10 +2123,18 @@ pub(crate) fn is_type_specifier_start(tok: Option<&Token>, env: &C11TypeEnv) -> 
                 | "float"
                 | "double"
                 | "_Complex"
+                | "_BitInt"
                 | "const"
+                | "constexpr"
                 | "volatile"
                 | "restrict"
                 | "_Atomic"
+                | "_Alignas"
+                | "alignas"
+                | "_Thread_local"
+                | "thread_local"
+                | "typeof"
+                | "typeof_unqual"
                 | "static"
                 | "register"
                 | "auto"
@@ -1942,15 +2241,47 @@ fn parse_declarator_impl(
     let (ty_after_stars, final_quals) =
         parse_pointer_stars(base_ty, base_quals, tokens, index, file, env)?;
 
-    // Check function pointer declarator: `(*name)(param_types)`
-    if matches!(
+    // Check function pointer declarator: `(*[const] name[[N]...])(param_types)`
+    // and ISO C11 §6.7.6.3p8 function-parameter decay: `(name)(param_types)`
+    let is_paren_fp = matches!(
         (tokens.get(*index), tokens.get(*index + 1)),
         (
             Some(Token { kind: TokenKind::Symbol(a), .. }),
             Some(Token { kind: TokenKind::Symbol(b), .. })
         ) if a == "(" && b == "*"
-    ) {
-        *index += 2; // consume `(` `*`
+    );
+    let is_param_fn_decay = !is_paren_fp
+        && decay_unsized_array
+        && matches!(
+            (
+                tokens.get(*index),
+                tokens.get(*index + 1),
+                tokens.get(*index + 2),
+                tokens.get(*index + 3)
+            ),
+            (
+                Some(Token { kind: TokenKind::Symbol(a), .. }),
+                Some(Token { kind: TokenKind::Ident(_), .. }),
+                Some(Token { kind: TokenKind::Symbol(b), .. }),
+                Some(Token { kind: TokenKind::Symbol(c), .. })
+            ) if a == "(" && b == ")" && c == "("
+        );
+    if is_paren_fp || is_param_fn_decay {
+        *index += if is_paren_fp { 2 } else { 1 }; // consume `(` `*` or `(`
+        let mut fp_quals = final_quals;
+        while let Some(Token {
+            kind: TokenKind::Keyword(k),
+            ..
+        }) = tokens.get(*index)
+        {
+            match k.as_str() {
+                "const" => fp_quals.is_const = true,
+                "volatile" => fp_quals.is_volatile = true,
+                "restrict" => fp_quals.is_restrict = true,
+                _ => break,
+            }
+            *index += 1;
+        }
         let (name, span) = match tokens.get(*index) {
             Some(Token {
                 kind: TokenKind::Ident(n),
@@ -1972,6 +2303,14 @@ fn parse_declarator_impl(
                 ));
             }
         };
+        let mut array_dims: Vec<u64> = Vec::new();
+        while matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "[")
+        {
+            *index += 1;
+            let len = parse_const_u64(tokens, index, file, source_len, env)?;
+            expect_slice_sym(tokens, index, "]", file, source_len)?;
+            array_dims.push(len);
+        }
         expect_slice_sym(tokens, index, ")", file, source_len)?;
         expect_slice_sym(tokens, index, "(", file, source_len)?;
         let mut params = Vec::new();
@@ -1999,6 +2338,24 @@ fn parse_declarator_impl(
                 ) {
                     *index += 1;
                 }
+                // Optional unsized array parameter decay `T name[]` -> `T *`
+                let pt = if matches!(
+                    (tokens.get(*index), tokens.get(*index + 1)),
+                    (
+                        Some(Token { kind: TokenKind::Symbol(a), .. }),
+                        Some(Token { kind: TokenKind::Symbol(b), .. })
+                    ) if a == "[" && b == "]"
+                ) {
+                    *index += 2;
+                    let ptr = C11Type::Pointer {
+                        target: Box::new(pt),
+                        quals: pq,
+                    };
+                    env.intern_ir(&ptr);
+                    ptr
+                } else {
+                    pt
+                };
                 params.push(pt);
                 if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ")")
                 {
@@ -2010,12 +2367,15 @@ fn parse_declarator_impl(
         } else {
             *index += 1;
         }
-        let fptr = C11Type::FuncPtr {
+        let mut fptr = C11Type::FuncPtr {
             params,
             return_type: Box::new(ty_after_stars),
         };
+        for &dim in array_dims.iter().rev() {
+            fptr = C11Type::Array(Box::new(fptr), dim);
+        }
         env.intern_ir(&fptr);
-        return Ok((name, fptr, final_quals, span));
+        return Ok((name, fptr, fp_quals, span));
     }
 
     let (name, span) = match tokens.get(*index) {
@@ -2025,6 +2385,12 @@ fn parse_declarator_impl(
         }) => {
             *index += 1;
             (n.clone(), span.clone())
+        }
+        Some(Token {
+            kind: TokenKind::Symbol(s),
+            span,
+        }) if decay_unsized_array && matches!(s.as_str(), "," | ")" | "[") => {
+            (String::new(), span.clone())
         }
         _ => {
             return Err(c11_error(
@@ -2044,8 +2410,9 @@ fn parse_declarator_impl(
         && matches!(tokens.get(*index + 1), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "]")
     {
         *index += 2;
+        let elem_ty = parse_array_suffixes(ty_after_stars, tokens, index, file, source_len, env)?;
         let ptr_ty = C11Type::Pointer {
-            target: Box::new(ty_after_stars),
+            target: Box::new(elem_ty),
             quals: final_quals,
         };
         env.intern_ir(&ptr_ty);
@@ -2135,14 +2502,226 @@ pub(crate) fn parse_array_suffixes(
     Ok(ty)
 }
 
-fn parse_const_i128(
+pub(crate) fn parse_c23_attributes(
     tokens: &[Token],
     index: &mut usize,
     file: &str,
     source_len: usize,
-    env: &C11TypeEnv,
+) -> C11Result<C23Attrs> {
+    let mut attrs = C23Attrs::default();
+    while matches!(
+        (tokens.get(*index), tokens.get(*index + 1)),
+        (
+            Some(Token { kind: TokenKind::Symbol(a), .. }),
+            Some(Token { kind: TokenKind::Symbol(b), .. })
+        ) if a == "[" && b == "["
+    ) {
+        *index += 2;
+        loop {
+            if matches!(
+                (tokens.get(*index), tokens.get(*index + 1)),
+                (
+                    Some(Token { kind: TokenKind::Symbol(a), .. }),
+                    Some(Token { kind: TokenKind::Symbol(b), .. })
+                ) if a == "]" && b == "]"
+            ) {
+                *index += 2;
+                break;
+            }
+            if *index >= tokens.len() {
+                return Err(c11_error(
+                    file,
+                    source_len..source_len,
+                    "E-C11-SYNTAX",
+                    "parse",
+                    "unterminated C23 attribute `[[...]]`",
+                ));
+            }
+            // Optional vendor prefix `prefix::attr`
+            let mut attr_name = match tokens.get(*index) {
+                Some(Token {
+                    kind: TokenKind::Ident(n) | TokenKind::Keyword(n),
+                    ..
+                }) => {
+                    *index += 1;
+                    n.clone()
+                }
+                _ => {
+                    return Err(c11_error(
+                        file,
+                        tokens
+                            .get(*index)
+                            .map(|t| t.span.clone())
+                            .unwrap_or(source_len..source_len),
+                        "E-C11-SYNTAX",
+                        "parse",
+                        "expected attribute identifier inside `[[...]]`",
+                    ));
+                }
+            };
+            if matches!(
+                (tokens.get(*index), tokens.get(*index + 1)),
+                (
+                    Some(Token { kind: TokenKind::Symbol(a), .. }),
+                    Some(Token { kind: TokenKind::Symbol(b), .. })
+                ) if a == ":" && b == ":"
+            ) {
+                *index += 2;
+                if let Some(Token {
+                    kind: TokenKind::Ident(n) | TokenKind::Keyword(n),
+                    ..
+                }) = tokens.get(*index)
+                {
+                    attr_name = n.clone();
+                    *index += 1;
+                }
+            }
+            // Optional attribute argument clause `(...)`
+            if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "(")
+            {
+                *index += 1;
+                let mut depth = 1usize;
+                while *index < tokens.len() && depth > 0 {
+                    match &tokens[*index].kind {
+                        TokenKind::Symbol(s) if s == "(" => depth += 1,
+                        TokenKind::Symbol(s) if s == ")" => depth -= 1,
+                        _ => {}
+                    }
+                    *index += 1;
+                }
+            }
+            let norm = attr_name.trim_matches('_');
+            match norm {
+                "nodiscard" => attrs.nodiscard = true,
+                "maybe_unused" => attrs.maybe_unused = true,
+                "deprecated" => attrs.deprecated = true,
+                "noreturn" => attrs.noreturn = true,
+                "fallthrough" => attrs.fallthrough = true,
+                _ => {}
+            }
+            if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ",")
+            {
+                *index += 1;
+            }
+        }
+    }
+    Ok(attrs)
+}
+
+pub(crate) fn parse_static_assert_decl(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+) -> C11Result<()> {
+    let kw_span = tokens[*index].span.clone();
+    let is_c23_kw = matches!(
+        tokens.get(*index),
+        Some(Token { kind: TokenKind::Keyword(k), .. }) if k == "static_assert"
+    );
+    *index += 1;
+    expect_slice_sym(tokens, index, "(", file, source_len)?;
+    let cond_span = tokens
+        .get(*index)
+        .map(|t| t.span.clone())
+        .unwrap_or_else(|| kw_span.clone());
+    let cond = parse_const_i128(tokens, index, file, source_len, env)?;
+    let msg = if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ",")
+    {
+        *index += 1;
+        let mut s = String::new();
+        while let Some(Token {
+            kind: TokenKind::StringLit(bytes),
+            ..
+        }) = tokens.get(*index)
+        {
+            s.push_str(&String::from_utf8_lossy(bytes));
+            *index += 1;
+        }
+        Some(s)
+    } else {
+        let _ = (is_c23_kw, env.mode.is_c23());
+        None
+    };
+    expect_slice_sym(tokens, index, ")", file, source_len)?;
+    expect_slice_sym(tokens, index, ";", file, source_len)?;
+    if cond == 0 {
+        let detail = match msg {
+            Some(m) if !m.is_empty() => format!("static assertion failed: {m}"),
+            _ => "static assertion failed".to_owned(),
+        };
+        return Err(c11_error(
+            file,
+            cond_span,
+            "E-C11-STATIC-ASSERT",
+            "type_check",
+            detail,
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn parse_const_i128(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
 ) -> C11Result<i128> {
-    parse_const_bitor(tokens, index, file, source_len, env)
+    parse_const_ternary(tokens, index, file, source_len, env)
+}
+
+fn parse_const_ternary(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+) -> C11Result<i128> {
+    let cond = parse_const_logor(tokens, index, file, source_len, env)?;
+    if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "?") {
+        *index += 1;
+        let t = parse_const_i128(tokens, index, file, source_len, env)?;
+        expect_slice_sym(tokens, index, ":", file, source_len)?;
+        let f = parse_const_ternary(tokens, index, file, source_len, env)?;
+        return Ok(if cond != 0 { t } else { f });
+    }
+    Ok(cond)
+}
+
+fn parse_const_logor(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+) -> C11Result<i128> {
+    let mut lhs = parse_const_logand(tokens, index, file, source_len, env)?;
+    while matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "||")
+    {
+        *index += 1;
+        let rhs = parse_const_logand(tokens, index, file, source_len, env)?;
+        lhs = i128::from(lhs != 0 || rhs != 0);
+    }
+    Ok(lhs)
+}
+
+fn parse_const_logand(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+) -> C11Result<i128> {
+    let mut lhs = parse_const_bitor(tokens, index, file, source_len, env)?;
+    while matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "&&")
+    {
+        *index += 1;
+        let rhs = parse_const_bitor(tokens, index, file, source_len, env)?;
+        lhs = i128::from(lhs != 0 && rhs != 0);
+    }
+    Ok(lhs)
 }
 
 fn parse_const_bitor(
@@ -2150,7 +2729,7 @@ fn parse_const_bitor(
     index: &mut usize,
     file: &str,
     source_len: usize,
-    env: &C11TypeEnv,
+    env: &mut C11TypeEnv,
 ) -> C11Result<i128> {
     let mut lhs = parse_const_bitxor(tokens, index, file, source_len, env)?;
     while matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "|") {
@@ -2165,7 +2744,7 @@ fn parse_const_bitxor(
     index: &mut usize,
     file: &str,
     source_len: usize,
-    env: &C11TypeEnv,
+    env: &mut C11TypeEnv,
 ) -> C11Result<i128> {
     let mut lhs = parse_const_bitand(tokens, index, file, source_len, env)?;
     while matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "^") {
@@ -2180,12 +2759,74 @@ fn parse_const_bitand(
     index: &mut usize,
     file: &str,
     source_len: usize,
-    env: &C11TypeEnv,
+    env: &mut C11TypeEnv,
 ) -> C11Result<i128> {
-    let mut lhs = parse_const_shift(tokens, index, file, source_len, env)?;
+    let mut lhs = parse_const_eq(tokens, index, file, source_len, env)?;
     while matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "&") {
         *index += 1;
-        lhs &= parse_const_shift(tokens, index, file, source_len, env)?;
+        lhs &= parse_const_eq(tokens, index, file, source_len, env)?;
+    }
+    Ok(lhs)
+}
+
+fn parse_const_eq(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+) -> C11Result<i128> {
+    let mut lhs = parse_const_rel(tokens, index, file, source_len, env)?;
+    loop {
+        if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "==")
+        {
+            *index += 1;
+            let rhs = parse_const_rel(tokens, index, file, source_len, env)?;
+            lhs = i128::from(lhs == rhs);
+        } else if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "!=")
+        {
+            *index += 1;
+            let rhs = parse_const_rel(tokens, index, file, source_len, env)?;
+            lhs = i128::from(lhs != rhs);
+        } else {
+            break;
+        }
+    }
+    Ok(lhs)
+}
+
+fn parse_const_rel(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+) -> C11Result<i128> {
+    let mut lhs = parse_const_shift(tokens, index, file, source_len, env)?;
+    loop {
+        if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "<")
+        {
+            *index += 1;
+            let rhs = parse_const_shift(tokens, index, file, source_len, env)?;
+            lhs = i128::from(lhs < rhs);
+        } else if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "<=")
+        {
+            *index += 1;
+            let rhs = parse_const_shift(tokens, index, file, source_len, env)?;
+            lhs = i128::from(lhs <= rhs);
+        } else if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ">")
+        {
+            *index += 1;
+            let rhs = parse_const_shift(tokens, index, file, source_len, env)?;
+            lhs = i128::from(lhs > rhs);
+        } else if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ">=")
+        {
+            *index += 1;
+            let rhs = parse_const_shift(tokens, index, file, source_len, env)?;
+            lhs = i128::from(lhs >= rhs);
+        } else {
+            break;
+        }
     }
     Ok(lhs)
 }
@@ -2195,7 +2836,7 @@ fn parse_const_shift(
     index: &mut usize,
     file: &str,
     source_len: usize,
-    env: &C11TypeEnv,
+    env: &mut C11TypeEnv,
 ) -> C11Result<i128> {
     let mut lhs = parse_const_add(tokens, index, file, source_len, env)?;
     loop {
@@ -2221,7 +2862,7 @@ fn parse_const_add(
     index: &mut usize,
     file: &str,
     source_len: usize,
-    env: &C11TypeEnv,
+    env: &mut C11TypeEnv,
 ) -> C11Result<i128> {
     let mut lhs = parse_const_mul(tokens, index, file, source_len, env)?;
     loop {
@@ -2245,7 +2886,7 @@ fn parse_const_mul(
     index: &mut usize,
     file: &str,
     source_len: usize,
-    env: &C11TypeEnv,
+    env: &mut C11TypeEnv,
 ) -> C11Result<i128> {
     let mut lhs = parse_const_unary(tokens, index, file, source_len, env)?;
     loop {
@@ -2293,7 +2934,7 @@ fn parse_const_unary(
     index: &mut usize,
     file: &str,
     source_len: usize,
-    env: &C11TypeEnv,
+    env: &mut C11TypeEnv,
 ) -> C11Result<i128> {
     if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "-") {
         *index += 1;
@@ -2306,6 +2947,62 @@ fn parse_const_unary(
     if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "~") {
         *index += 1;
         return Ok(!parse_const_unary(tokens, index, file, source_len, env)?);
+    }
+    if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "!") {
+        *index += 1;
+        return Ok(i128::from(
+            parse_const_unary(tokens, index, file, source_len, env)? == 0,
+        ));
+    }
+    if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Keyword(k), .. }) if k == "sizeof")
+    {
+        let sp = tokens[*index].span.clone();
+        *index += 1;
+        expect_slice_sym(tokens, index, "(", file, source_len)?;
+        let (base, quals) = parse_type_specifier_with_quals(tokens, index, file, source_len, env)?;
+        let (ty, _) = parse_pointer_stars(base, quals, tokens, index, file, env)?;
+        let ty = parse_array_suffixes(ty, tokens, index, file, source_len, env)?;
+        expect_slice_sym(tokens, index, ")", file, source_len)?;
+        let (sz, _) = env.size_and_align(&ty).ok_or_else(|| {
+            c11_error(
+                file,
+                sp,
+                "E-TYPE-INCOMPLETE",
+                "type_check",
+                "cannot apply sizeof to incomplete type",
+            )
+        })?;
+        return Ok(i128::from(sz));
+    }
+    if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Keyword(k), .. }) if matches!(k.as_str(), "_Alignof" | "alignof"))
+    {
+        let sp = tokens[*index].span.clone();
+        *index += 1;
+        expect_slice_sym(tokens, index, "(", file, source_len)?;
+        let (base, quals) = parse_type_specifier_with_quals(tokens, index, file, source_len, env)?;
+        let (ty, _) = parse_pointer_stars(base, quals, tokens, index, file, env)?;
+        let ty = parse_array_suffixes(ty, tokens, index, file, source_len, env)?;
+        expect_slice_sym(tokens, index, ")", file, source_len)?;
+        let (_, al) = env.size_and_align(&ty).ok_or_else(|| {
+            c11_error(
+                file,
+                sp,
+                "E-TYPE-INCOMPLETE",
+                "type_check",
+                "cannot apply alignof to incomplete type",
+            )
+        })?;
+        return Ok(i128::from(al));
+    }
+    if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Keyword(k), .. }) if k == "true")
+    {
+        *index += 1;
+        return Ok(1);
+    }
+    if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Keyword(k), .. }) if k == "false")
+    {
+        *index += 1;
+        return Ok(0);
     }
     if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "(") {
         *index += 1;
@@ -2348,17 +3045,22 @@ fn parse_const_unary(
             Ok(i128::from(*c))
         }
         TokenKind::Ident(name) => {
-            let Some((_, v)) = env.enum_consts.get(name) else {
-                return Err(c11_error(
-                    file,
-                    tok.span.clone(),
-                    "E-TYPE-ARRAY-LENGTH",
-                    "type_check",
-                    format!("expected integer constant, found {name}"),
-                ));
-            };
-            *index += 1;
-            Ok(*v)
+            if let Some((_, v)) = env
+                .enum_consts
+                .get(name)
+                .or_else(|| env.constexpr_vals.get(name))
+            {
+                let v = *v;
+                *index += 1;
+                return Ok(v);
+            }
+            Err(c11_error(
+                file,
+                tok.span.clone(),
+                "E-TYPE-ARRAY-LENGTH",
+                "type_check",
+                format!("expected integer constant, found {name}"),
+            ))
         }
         _ => Err(c11_error(
             file,
@@ -2375,7 +3077,7 @@ fn parse_const_u64(
     index: &mut usize,
     file: &str,
     source_len: usize,
-    env: &C11TypeEnv,
+    env: &mut C11TypeEnv,
 ) -> C11Result<u64> {
     let sp = tokens
         .get(*index)
@@ -2427,20 +3129,55 @@ pub(crate) fn parse_type_specifier_with_quals(
     env: &mut C11TypeEnv,
 ) -> C11Result<(C11Type, Qualifiers)> {
     let mut quals = Qualifiers::default();
-    while let Some(Token {
-        kind: TokenKind::Keyword(k),
-        ..
-    }) = tokens.get(*index)
-    {
-        match k.as_str() {
-            "const" => quals.is_const = true,
-            "volatile" => quals.is_volatile = true,
-            "restrict" => quals.is_restrict = true,
-            "_Atomic" => quals.is_atomic = true,
-            "static" | "register" | "auto" => {}
-            _ => break,
+    loop {
+        let _ = parse_c23_attributes(tokens, index, file, source_len)?;
+        if let Some(Token {
+            kind: TokenKind::Keyword(k),
+            ..
+        }) = tokens.get(*index)
+        {
+            match k.as_str() {
+                "const" => {
+                    quals.is_const = true;
+                    *index += 1;
+                }
+                "constexpr" => {
+                    quals.is_const = true;
+                    *index += 1;
+                }
+                "volatile" => {
+                    quals.is_volatile = true;
+                    *index += 1;
+                }
+                "restrict" => {
+                    quals.is_restrict = true;
+                    *index += 1;
+                }
+                "_Atomic" => {
+                    quals.is_atomic = true;
+                    *index += 1;
+                }
+                "static" | "register" | "auto" | "_Thread_local" | "thread_local" => {
+                    *index += 1;
+                }
+                "_Alignas" | "alignas" => {
+                    *index += 1;
+                    expect_slice_sym(tokens, index, "(", file, source_len)?;
+                    // Accept either constant integer expression or type name
+                    let save = *index;
+                    if parse_const_i128(tokens, index, file, source_len, env).is_err() {
+                        *index = save;
+                        let (base, q) =
+                            parse_type_specifier_with_quals(tokens, index, file, source_len, env)?;
+                        let _ = parse_pointer_stars(base, q, tokens, index, file, env)?;
+                    }
+                    expect_slice_sym(tokens, index, ")", file, source_len)?;
+                }
+                _ => break,
+            }
+        } else {
+            break;
         }
-        *index += 1;
     }
 
     if let Some(Token {
@@ -2462,6 +3199,75 @@ pub(crate) fn parse_type_specifier_with_quals(
             let t = parse_enum_specifier(tokens, index, file, source_len, env)?;
             consume_trailing_quals(tokens, index, &mut quals);
             return Ok((t, quals));
+        }
+        if k == "typeof" || k == "typeof_unqual" {
+            let strip_quals = k == "typeof_unqual";
+            *index += 1;
+            expect_slice_sym(tokens, index, "(", file, source_len)?;
+            let (ty, inner_quals) = if matches!(
+                tokens.get(*index),
+                Some(Token { kind: TokenKind::Keyword(kw), .. }) if kw == "nullptr"
+            ) {
+                *index += 1;
+                (C11Type::Nullptr, Qualifiers::default())
+            } else {
+                let save = *index;
+                match parse_type_specifier_with_quals(tokens, index, file, source_len, env) {
+                    Ok((base, q)) => {
+                        let (t, pq) = parse_pointer_stars(base, q, tokens, index, file, env)?;
+                        let t = parse_array_suffixes(t, tokens, index, file, source_len, env)?;
+                        (t, pq)
+                    }
+                    Err(_) => {
+                        *index = save;
+                        match tokens.get(*index) {
+                            Some(Token {
+                                kind: TokenKind::IntLit(lit),
+                                span,
+                            }) => {
+                                let (t, _) = parse_c11_int_literal(lit, file, span.clone())?;
+                                *index += 1;
+                                (t, Qualifiers::default())
+                            }
+                            Some(Token {
+                                kind: TokenKind::Ident(name),
+                                ..
+                            }) => {
+                                let t = env
+                                    .constexpr_vals
+                                    .get(name)
+                                    .or_else(|| env.enum_consts.get(name))
+                                    .map(|(t, _)| t.clone())
+                                    .unwrap_or(C11Type::Int);
+                                *index += 1;
+                                (t, Qualifiers::default())
+                            }
+                            _ => {
+                                return Err(c11_error(
+                                    file,
+                                    tokens
+                                        .get(*index)
+                                        .map(|t| t.span.clone())
+                                        .unwrap_or(source_len..source_len),
+                                    "E-C11-SYNTAX",
+                                    "parse",
+                                    "expected type or expression inside typeof(...)",
+                                ));
+                            }
+                        }
+                    }
+                }
+            };
+            expect_slice_sym(tokens, index, ")", file, source_len)?;
+            let mut out_q = if strip_quals {
+                Qualifiers::default()
+            } else {
+                inner_quals
+            };
+            out_q.is_const |= quals.is_const;
+            out_q.is_volatile |= quals.is_volatile;
+            consume_trailing_quals(tokens, index, &mut out_q);
+            return Ok((ty, out_q));
         }
     }
 
@@ -2492,6 +3298,7 @@ pub(crate) fn parse_type_specifier_with_quals(
     let mut saw_float = false;
     let mut saw_double = false;
     let mut saw_complex = false;
+    let mut bitint_bits: Option<(u8, Range<usize>)> = None;
     let mut any = false;
 
     while let Some(Token {
@@ -2499,13 +3306,14 @@ pub(crate) fn parse_type_specifier_with_quals(
         span,
     }) = tokens.get(*index)
     {
+        let span = span.clone();
         match k.as_str() {
-            "const" => quals.is_const = true,
+            "const" | "constexpr" => quals.is_const = true,
             "volatile" => quals.is_volatile = true,
             "restrict" => quals.is_restrict = true,
             "_Atomic" => quals.is_atomic = true,
             "void" => saw_void = true,
-            "_Bool" => saw_bool = true,
+            "_Bool" | "bool" => saw_bool = true,
             "char" => saw_char = true,
             "short" => saw_short = true,
             "int" => saw_int = true,
@@ -2514,7 +3322,7 @@ pub(crate) fn parse_type_specifier_with_quals(
                 if long_count > 2 {
                     return Err(c11_error(
                         file,
-                        span.clone(),
+                        span,
                         "E-C11-SYNTAX",
                         "parse",
                         "too many 'long' type specifiers",
@@ -2526,10 +3334,51 @@ pub(crate) fn parse_type_specifier_with_quals(
             "float" => saw_float = true,
             "double" => saw_double = true,
             "_Complex" => saw_complex = true,
+            "_BitInt" => {
+                *index += 1;
+                expect_slice_sym(tokens, index, "(", file, source_len)?;
+                let w = parse_const_i128(tokens, index, file, source_len, env)?;
+                expect_slice_sym(tokens, index, ")", file, source_len)?;
+                if !(1..=64).contains(&w) {
+                    return Err(c11_error(
+                        file,
+                        span,
+                        "E-C23-BITINT",
+                        "type_check",
+                        format!("_BitInt width {w} is out of supported range 1..=64"),
+                    ));
+                }
+                bitint_bits = Some((w as u8, span));
+                any = true;
+                continue;
+            }
             _ => break,
         }
         any = true;
         *index += 1;
+    }
+
+    if let Some((bits, bspan)) = bitint_bits {
+        let signed = !saw_unsigned;
+        if signed && bits < 2 {
+            return Err(c11_error(
+                file,
+                bspan,
+                "E-C23-BITINT",
+                "type_check",
+                "signed _BitInt(N) requires N >= 2",
+            ));
+        }
+        if saw_signed && saw_unsigned {
+            return Err(c11_error(
+                file,
+                bspan,
+                "E-C11-TYPE",
+                "type_check",
+                "cannot combine 'signed' and 'unsigned'",
+            ));
+        }
+        return Ok((C11Type::BitInt { bits, signed }, quals));
     }
 
     if !any {
@@ -2747,6 +3596,7 @@ fn parse_struct_specifier(
                 size: 0,
                 align: 0,
                 has_flex_array: false,
+                flex_member: None,
                 ir_id: placeholder_ir,
                 def_digest: "__incomplete__".to_owned(),
                 complete: false,
@@ -2784,6 +3634,7 @@ fn parse_struct_specifier(
                 size: 0,
                 align: 0,
                 has_flex_array: false,
+                flex_member: None,
                 ir_id: placeholder_ir,
                 def_digest: "__incomplete__".to_owned(),
                 complete: false,
@@ -2798,6 +3649,7 @@ fn parse_struct_specifier(
         bf_width: Option<u32>,
         span: Range<usize>,
         is_flex: bool,
+        is_anon: bool,
     }
     let mut parsed_fields: Vec<ParsedField> = Vec::new();
     let mut seen_names = BTreeSet::new();
@@ -2813,6 +3665,11 @@ fn parse_struct_specifier(
                 "unterminated struct definition",
             ));
         }
+        if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Keyword(k), .. }) if matches!(k.as_str(), "_Static_assert" | "static_assert"))
+        {
+            parse_static_assert_decl(tokens, index, file, source_len, env)?;
+            continue;
+        }
         if saw_flex {
             return Err(c11_error(
                 file,
@@ -2822,8 +3679,25 @@ fn parse_struct_specifier(
                 "flexible array member must be the last member of a struct",
             ));
         }
+        let field_start_span = tokens[*index].span.clone();
         let (fbase, fquals) =
             parse_type_specifier_with_quals(tokens, index, file, source_len, env)?;
+        // ISO C11 §6.7.2.1p13: anonymous struct/union member `struct { ... };` / `union { ... };`
+        if matches!(fbase, C11Type::Struct(_) | C11Type::Union(_))
+            && matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ";")
+        {
+            *index += 1;
+            let anon_name = format!("__anon_member_{}", parsed_fields.len());
+            parsed_fields.push(ParsedField {
+                name: Some(anon_name),
+                ty: fbase,
+                bf_width: None,
+                span: field_start_span,
+                is_flex: false,
+                is_anon: true,
+            });
+            continue;
+        }
         if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ":")
         {
             let colon_span = tokens[*index].span.clone();
@@ -2845,6 +3719,7 @@ fn parse_struct_specifier(
                 bf_width: Some(width as u32),
                 span: colon_span,
                 is_flex: false,
+                is_anon: false,
             });
             continue;
         }
@@ -2874,6 +3749,7 @@ fn parse_struct_specifier(
                 bf_width: None,
                 span: fspan,
                 is_flex: false,
+                is_anon: false,
             });
             continue;
         }
@@ -2941,6 +3817,7 @@ fn parse_struct_specifier(
                 bf_width: None,
                 span: fspan,
                 is_flex: true,
+                is_anon: false,
             });
             continue;
         }
@@ -2964,6 +3841,7 @@ fn parse_struct_specifier(
                 bf_width: Some(width as u32),
                 span: fspan,
                 is_flex: false,
+                is_anon: false,
             });
             continue;
         }
@@ -2984,6 +3862,7 @@ fn parse_struct_specifier(
             bf_width: None,
             span: fspan,
             is_flex: false,
+            is_anon: false,
         });
     }
     *index += 1;
@@ -3003,6 +3882,7 @@ fn parse_struct_specifier(
     let mut active_bf: Option<(u64, u8, u32)> = None;
     let mut fields = Vec::new();
     let mut ir_fields = Vec::new();
+    let mut flex_member: Option<(String, C11Type, u64)> = None;
 
     for ParsedField {
         name: opt_name,
@@ -3010,12 +3890,16 @@ fn parse_struct_specifier(
         bf_width: opt_bf_width,
         span: fspan,
         is_flex,
+        is_anon,
     } in parsed_fields
     {
         if is_flex {
             active_bf = None;
-            if let Some((_, fa)) = env.size_and_align(&fty) {
-                max_align = max_align.max(fa);
+            let fa = env.size_and_align(&fty).map_or(1, |(_, a)| a);
+            let flex_off = align_up(offset, fa);
+            max_align = max_align.max(fa);
+            if let Some(fname) = opt_name {
+                flex_member = Some((fname, fty, flex_off));
             }
             continue;
         }
@@ -3085,6 +3969,7 @@ fn parse_struct_specifier(
                     ty: fty,
                     byte_offset: unit_offset,
                     bitfield: Some(bf_spec),
+                    is_anonymous: false,
                 });
             }
             continue;
@@ -3130,6 +4015,7 @@ fn parse_struct_specifier(
             ty: fty,
             byte_offset,
             bitfield: None,
+            is_anonymous: is_anon,
         });
     }
 
@@ -3171,6 +4057,7 @@ fn parse_struct_specifier(
             size,
             align: max_align,
             has_flex_array: saw_flex,
+            flex_member,
             ir_id: placeholder_ir,
             def_digest,
             complete: true,
@@ -3212,6 +4099,7 @@ fn parse_struct_specifier(
         size,
         align: max_align,
         has_flex_array: saw_flex,
+        flex_member,
         ir_id,
         def_digest,
         complete: true,
@@ -3257,26 +4145,48 @@ fn parse_union_specifier(
     *index += 1;
 
     let mut fields = Vec::new();
+    let mut anon_flags = Vec::new();
     let mut ir_fields = Vec::new();
     let mut seen = BTreeSet::new();
     let mut max_size = 0_u64;
     let mut max_align = 1_u64;
     while !matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "}")
     {
+        if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Keyword(k), .. }) if matches!(k.as_str(), "_Static_assert" | "static_assert"))
+        {
+            parse_static_assert_decl(tokens, index, file, source_len, env)?;
+            continue;
+        }
+        let fstart = tokens[*index].span.clone();
         let (fbase, fquals) =
             parse_type_specifier_with_quals(tokens, index, file, source_len, env)?;
-        let (fname, fty, _, fspan) =
-            parse_declarator(fbase, fquals, tokens, index, file, source_len, env)?;
-        expect_slice_sym(tokens, index, ";", file, source_len)?;
-        if !seen.insert(fname.clone()) {
-            return Err(c11_error(
-                file,
-                fspan,
-                "E-TYPE-STRUCT-FIELD",
-                "type_check",
-                format!("duplicate union member {fname}"),
-            ));
-        }
+        let (fname, fty, fspan, is_anon) = if matches!(
+            fbase,
+            C11Type::Struct(_) | C11Type::Union(_)
+        ) && matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ";")
+        {
+            *index += 1;
+            (
+                format!("__anon_member_{}", fields.len()),
+                fbase,
+                fstart,
+                true,
+            )
+        } else {
+            let (fname, fty, _, fspan) =
+                parse_declarator(fbase, fquals, tokens, index, file, source_len, env)?;
+            expect_slice_sym(tokens, index, ";", file, source_len)?;
+            if !seen.insert(fname.clone()) {
+                return Err(c11_error(
+                    file,
+                    fspan,
+                    "E-TYPE-STRUCT-FIELD",
+                    "type_check",
+                    format!("duplicate union member {fname}"),
+                ));
+            }
+            (fname, fty, fspan, false)
+        };
         let (fsz, fal) = env.size_and_align(&fty).ok_or_else(|| {
             c11_error(
                 file,
@@ -3294,6 +4204,7 @@ fn parse_union_specifier(
             ty: fir,
         });
         fields.push((fname, fty));
+        anon_flags.push(is_anon);
     }
     *index += 1;
     if fields.is_empty() {
@@ -3337,6 +4248,7 @@ fn parse_union_specifier(
     env.unions.push(C11UnionDef {
         name: tag_name.clone(),
         fields,
+        anon_flags,
         size,
         align: max_align,
         ir_id,
@@ -3364,6 +4276,26 @@ fn parse_enum_specifier(
             (n.clone(), span.clone())
         }
         _ => (format!("__anon_enum_{}", env.enums.len()), kw_span.clone()),
+    };
+
+    // ISO C23 §6.7.2.2: optional fixed underlying type `enum Tag : uint8_t { ... }`
+    let explicit_underlying = if env.mode.is_c23()
+        && matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ":")
+    {
+        *index += 1;
+        let (ut, _) = parse_type_specifier_with_quals(tokens, index, file, source_len, env)?;
+        if !ut.is_integer() || matches!(ut, C11Type::Enum(_)) {
+            return Err(c11_error(
+                file,
+                tag_span.clone(),
+                "E-TYPE-ENUM",
+                "type_check",
+                "enum underlying type must be an integer type",
+            ));
+        }
+        Some(ut)
+    } else {
+        None
     };
 
     if !matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "{") {
@@ -3448,7 +4380,9 @@ fn parse_enum_specifier(
         ));
     }
 
-    let underlying = if min_val >= i128::from(i32::MIN) && max_val <= i128::from(i32::MAX) {
+    let underlying = if let Some(ut) = explicit_underlying {
+        ut
+    } else if min_val >= i128::from(i32::MIN) && max_val <= i128::from(i32::MAX) {
         C11Type::Int
     } else if min_val >= 0 && max_val <= i128::from(u32::MAX) {
         C11Type::UInt
@@ -3532,6 +4466,76 @@ pub(crate) fn parse_c11_int_literal(
     file: &str,
     span: Range<usize>,
 ) -> C11Result<(C11Type, u64)> {
+    let cleaned_owned: String;
+    let text = if text.contains('\'') {
+        cleaned_owned = text.replace('\'', "");
+        cleaned_owned.as_str()
+    } else {
+        text
+    };
+    // Check C23 _BitInt suffixes: wb / WB / uwb / UWB / wbu / WBU
+    let lower_suffix = text.to_ascii_lowercase();
+    let (is_bitint, bitint_unsigned, body_without_suffix) =
+        if lower_suffix.ends_with("uwb") || lower_suffix.ends_with("wbu") {
+            (true, true, &text[..text.len() - 3])
+        } else if lower_suffix.ends_with("wb") {
+            (true, false, &text[..text.len() - 2])
+        } else {
+            (false, false, text)
+        };
+    if is_bitint {
+        let (radix, digits) = if let Some(h) = body_without_suffix
+            .strip_prefix("0x")
+            .or_else(|| body_without_suffix.strip_prefix("0X"))
+        {
+            (16, h)
+        } else if let Some(b) = body_without_suffix
+            .strip_prefix("0b")
+            .or_else(|| body_without_suffix.strip_prefix("0B"))
+        {
+            (2, b)
+        } else if body_without_suffix.len() > 1 && body_without_suffix.starts_with('0') {
+            (8, &body_without_suffix[1..])
+        } else {
+            (10, body_without_suffix)
+        };
+        let big = BigInt::from_radix(digits, radix).ok_or_else(|| {
+            c11_error(
+                file,
+                span.clone(),
+                "E-C11-SYNTAX",
+                "parse",
+                format!("invalid integer literal {text:?}"),
+            )
+        })?;
+        let Some(bits) = big.to_bits_checked(64, !bitint_unsigned) else {
+            return Err(c11_error(
+                file,
+                span,
+                "E-TYPE-CONST-OVERFLOW",
+                "type_check",
+                format!("_BitInt literal {text} exceeds 64-bit BITINT_MAXWIDTH"),
+            ));
+        };
+        let needed_mag_bits = if bits == 0 {
+            1u8
+        } else {
+            (64 - bits.leading_zeros()) as u8
+        };
+        let width = if bitint_unsigned {
+            needed_mag_bits.clamp(1, 64)
+        } else {
+            (needed_mag_bits + 1).clamp(2, 64)
+        };
+        return Ok((
+            C11Type::BitInt {
+                bits: width,
+                signed: !bitint_unsigned,
+            },
+            bits,
+        ));
+    }
+
     let mut end = text.len();
     let mut unsigned = false;
     let mut long_count = 0_u8;
@@ -3615,7 +4619,13 @@ pub(crate) fn parse_c11_float_literal(
     file: &str,
     span: Range<usize>,
 ) -> C11Result<(C11Type, u64, bool)> {
-    let mut s = text;
+    let cleaned_owned: String;
+    let mut s = if text.contains('\'') {
+        cleaned_owned = text.replace('\'', "");
+        cleaned_owned.as_str()
+    } else {
+        text
+    };
     let mut is_imag = false;
     let mut is_float = false;
     let mut is_long_double = false;
@@ -3862,7 +4872,11 @@ fn tokenize(source: &str, file: &str) -> C11Result<Vec<Token>> {
 }
 
 fn is_keyword(word: &str) -> bool {
-    matches!(
+    is_keyword_for_mode(word, CStandardMode::C11)
+}
+
+fn is_keyword_for_mode(word: &str, mode: CStandardMode) -> bool {
+    let base = matches!(
         word,
         "auto"
             | "break"
@@ -3910,7 +4924,26 @@ fn is_keyword(word: &str) -> bool {
             | "_Thread_local"
             | "__real__"
             | "__imag__"
-    )
+    );
+    if base {
+        return true;
+    }
+    mode.is_c23()
+        && matches!(
+            word,
+            "bool"
+                | "true"
+                | "false"
+                | "nullptr"
+                | "alignas"
+                | "alignof"
+                | "static_assert"
+                | "constexpr"
+                | "typeof"
+                | "typeof_unqual"
+                | "_BitInt"
+                | "thread_local"
+        )
 }
 
 fn tokenize_bag(
@@ -3929,7 +4962,6 @@ fn tokenize_bag_with_mode(
     bag: &mut DiagnosticBag,
     recovery_steps: &mut usize,
 ) -> Vec<Token> {
-    let _ = mode;
     let bytes = source.as_bytes();
     let mut tokens = Vec::new();
     let mut i = 0;
@@ -4084,6 +5116,11 @@ fn tokenize_bag_with_mode(
             });
             continue;
         }
+        // C23 u8'x' / u8"..." UTF-8 literal prefix
+        if rest.starts_with("u8'") || rest.starts_with("u8\"") {
+            i += 2;
+            continue;
+        }
         if b.is_ascii_alphabetic() || b == b'_' {
             let start = i;
             i += 1;
@@ -4091,7 +5128,7 @@ fn tokenize_bag_with_mode(
                 i += 1;
             }
             let word = &source[start..i];
-            let kind = if is_keyword(word) {
+            let kind = if is_keyword_for_mode(word, mode) {
                 TokenKind::Keyword(word.to_owned())
             } else {
                 TokenKind::Ident(word.to_owned())
@@ -4105,14 +5142,20 @@ fn tokenize_bag_with_mode(
         if b.is_ascii_digit() || (b == b'.' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)) {
             let start = i;
             let is_hex = rest.starts_with("0x") || rest.starts_with("0X");
-            if is_hex {
+            let is_bin = rest.starts_with("0b") || rest.starts_with("0B");
+            if is_hex || is_bin {
                 i += 2;
             }
             while i < bytes.len() {
                 let c = bytes[i];
+                if c == b'\'' && bytes.get(i + 1).is_some_and(|n| n.is_ascii_alphanumeric()) {
+                    i += 1;
+                    continue;
+                }
                 if c.is_ascii_alphanumeric() || c == b'.' {
                     if matches!(c, b'e' | b'E')
                         && !is_hex
+                        && !is_bin
                         && bytes.get(i + 1).is_some_and(|n| matches!(n, b'+' | b'-'))
                     {
                         i += 2;

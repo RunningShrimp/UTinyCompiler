@@ -93,13 +93,15 @@ pub(crate) struct GenericTypeTemplate<'a> {
 
 pub(crate) struct GenericMethodTemplate<'a> {
     pub(crate) file: &'a str,
-    pub(crate) recv_param_name: &'a Token<'a>,
+    pub(crate) recv_param_name: Option<&'a Token<'a>>,
     pub(crate) recv_is_ptr: bool,
     pub(crate) recv_type_params: Vec<String>,
+    pub(crate) method_type_params: Vec<GenericTypeParam>,
     pub(crate) method_name: &'a Token<'a>,
     pub(crate) param_specs: Vec<(&'a Token<'a>, &'a [Token<'a>])>,
     pub(crate) result_specs: Vec<(Option<&'a Token<'a>>, &'a [Token<'a>])>,
     pub(crate) body: &'a [Token<'a>],
+    pub(crate) variadic: bool,
 }
 
 pub(crate) struct GenericFuncTemplate<'a> {
@@ -108,12 +110,15 @@ pub(crate) struct GenericFuncTemplate<'a> {
     pub(crate) param_specs: Vec<(&'a Token<'a>, &'a [Token<'a>])>,
     pub(crate) result_specs: Vec<(Option<&'a Token<'a>>, &'a [Token<'a>])>,
     pub(crate) body: &'a [Token<'a>],
+    pub(crate) variadic: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct GenericTemplates<'a> {
     pub(crate) types: BTreeMap<String, GenericTypeTemplate<'a>>,
     pub(crate) methods: BTreeMap<String, Vec<GenericMethodTemplate<'a>>>,
+    /// Go 1.27: generic methods declared on concrete receiver types `(base_type, method_name)`.
+    pub(crate) generic_methods: BTreeMap<(String, String), GenericMethodTemplate<'a>>,
     pub(crate) funcs: BTreeMap<String, GenericFuncTemplate<'a>>,
 }
 
@@ -143,6 +148,7 @@ pub(crate) struct MethodSigInfo {
     pub(crate) params: Vec<GoType>,
     pub(crate) results: Vec<GoType>,
     pub(crate) fn_index: usize,
+    pub(crate) variadic: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -282,6 +288,65 @@ impl GoTypeEnv {
         self.extra_functions[pos] = func;
     }
 
+    /// Resolves a promoted embedded struct field path `[(struct_id, field_idx), ...]` for Go 1.27 struct literal keys.
+    pub(crate) fn resolve_promoted_struct_field_path(
+        &self,
+        root_sid: usize,
+        key: &str,
+    ) -> Result<Option<Vec<(usize, usize)>>, &'static str> {
+        let mut queue: VecDeque<(usize, Vec<(usize, usize)>)> = VecDeque::new();
+        queue.push_back((root_sid, Vec::new()));
+        let mut visited: BTreeSet<usize> = BTreeSet::new();
+        let mut found_depth: Option<usize> = None;
+        let mut matches: Vec<Vec<(usize, usize)>> = Vec::new();
+        while let Some((sid, path)) = queue.pop_front() {
+            let depth = path.len();
+            if let Some(fd) = found_depth {
+                if depth > fd {
+                    break;
+                }
+            }
+            if !visited.insert(sid) {
+                continue;
+            }
+            let sdef = &self.structs[sid];
+            for (idx, field) in sdef.fields.iter().enumerate() {
+                if field.name == key {
+                    let mut p = path.clone();
+                    p.push((sid, idx));
+                    found_depth = Some(depth);
+                    matches.push(p);
+                }
+            }
+            if found_depth.is_none() {
+                for (idx, field) in sdef.fields.iter().enumerate() {
+                    if !field.embedded {
+                        continue;
+                    }
+                    let inner_sid = match self.underlying(&field.ty) {
+                        GoType::Struct(id) => Some(*id),
+                        GoType::Pointer(inner) => match self.underlying(inner) {
+                            GoType::Struct(id) => Some(*id),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(sub_id) = inner_sid {
+                        let mut p = path.clone();
+                        p.push((sid, idx));
+                        queue.push_back((sub_id, p));
+                    }
+                }
+            }
+        }
+        match matches.len() {
+            0 => Ok(None),
+            1 => Ok(Some(matches.remove(0))),
+            _ => Err("ambiguous promoted field"),
+        }
+    }
+
+    #[allow(dead_code)]
     pub(crate) fn check_generic_constraint(
         &mut self,
         arg_ty: &GoType,
@@ -289,6 +354,110 @@ impl GoTypeEnv {
         file: &str,
         span: Range<usize>,
     ) -> Go1Result<()> {
+        self.check_generic_constraint_with_templates(arg_ty, constraint, None, file, span)
+    }
+
+    pub(crate) fn check_generic_constraint_with_templates(
+        &mut self,
+        arg_ty: &GoType,
+        constraint: &str,
+        templates: Option<&GenericTemplates<'_>>,
+        file: &str,
+        span: Range<usize>,
+    ) -> Go1Result<()> {
+        // Go 1.26: parameterized / self-referential generic interface constraint like `Adder[A]`
+        if let Some(lb) = constraint.find('[') {
+            if constraint.ends_with(']') {
+                let base_name = constraint[..lb].trim();
+                let args_str = &constraint[lb + 1..constraint.len() - 1];
+                if let Some(tpls) = templates {
+                    if let Some(tpl) = tpls.types.get(base_name) {
+                        let mut resolved_args = Vec::new();
+                        for piece in args_str.split(',') {
+                            let piece = piece.trim();
+                            if let Some(t) = self.lookup_type(piece) {
+                                resolved_args.push(t);
+                            } else {
+                                return Err(go1_error(
+                                    file,
+                                    span,
+                                    "E-TYPE-GENERIC-CONSTRAINT",
+                                    "type_check",
+                                    format!("unknown type {piece:?} in constraint {constraint}"),
+                                ));
+                            }
+                        }
+                        if resolved_args.len() != tpl.type_params.len() {
+                            return Err(go1_error(
+                                file,
+                                span,
+                                "E-TYPE-GENERIC-ARITY",
+                                "type_check",
+                                format!("constraint {constraint} has wrong type argument count"),
+                            ));
+                        }
+                        let mangled = format!(
+                            "{base_name}${}",
+                            resolved_args
+                                .iter()
+                                .map(|t| self.display_name(t))
+                                .collect::<Vec<_>>()
+                                .join("$")
+                        );
+                        let iface_ty =
+                            if let Some(ex) = self.instantiated_types.get(&mangled).cloned() {
+                                ex
+                            } else {
+                                let mut saved = Vec::new();
+                                for (tp, arg) in tpl.type_params.iter().zip(&resolved_args) {
+                                    let prev = self.by_name.insert(tp.name.clone(), arg.clone());
+                                    saved.push((tp.name.clone(), prev));
+                                }
+                                let built = instantiate_generic_type_struct_with_templates(
+                                    &mangled,
+                                    tpl,
+                                    self,
+                                    Some(tpls),
+                                );
+                                for (pname, prev) in saved {
+                                    if let Some(p) = prev {
+                                        self.by_name.insert(pname, p);
+                                    } else {
+                                        self.by_name.remove(&pname);
+                                    }
+                                }
+                                let built = built?;
+                                self.instantiated_types.insert(mangled, built.clone());
+                                built
+                            };
+                        if let GoType::Interface(iid) = iface_ty {
+                            if !self.interfaces[iid].type_terms.is_empty()
+                                && !self.matches_interface_type_terms(iid, arg_ty, 0)
+                            {
+                                return Err(go1_error(
+                                    file,
+                                    span,
+                                    "E-TYPE-GENERIC-CONSTRAINT",
+                                    "type_check",
+                                    format!(
+                                        "type {} does not satisfy constraint {constraint}",
+                                        self.display_name(arg_ty)
+                                    ),
+                                ));
+                            }
+                            if !self.interfaces[iid].methods.is_empty() {
+                                self.check_interface_impl(iid, arg_ty, file, span.clone())
+                                    .map_err(|mut err| {
+                                        err.code = "E-TYPE-GENERIC-CONSTRAINT".to_owned();
+                                        err
+                                    })?;
+                            }
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
         if constraint == "any" {
             return Ok(());
         }
@@ -307,7 +476,7 @@ impl GoTypeEnv {
                 ),
             ));
         }
-        if constraint.contains('|') || constraint.starts_with('~') {
+        if constraint.contains('|') || constraint.starts_with('~') || constraint.starts_with('[') {
             let mut matched = false;
             for raw_term in constraint.split('|') {
                 let (tilde, name) = if let Some(rest) = raw_term.strip_prefix('~') {
@@ -315,7 +484,25 @@ impl GoTypeEnv {
                 } else {
                     (false, raw_term.trim())
                 };
-                if let Some(term_ty) = self.lookup_type(name) {
+                let term_opt = if let Some(rest) = name.strip_prefix('[') {
+                    if let Some(rb) = rest.find(']') {
+                        let len_s = rest[..rb].trim();
+                        let elem_s = rest[rb + 1..].trim();
+                        if len_s.is_empty() {
+                            self.lookup_type(elem_s).map(|e| GoType::Slice(Box::new(e)))
+                        } else if let Ok(n) = len_s.parse::<u64>() {
+                            self.lookup_type(elem_s)
+                                .map(|e| GoType::Array(Box::new(e), n))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    self.lookup_type(name)
+                };
+                if let Some(term_ty) = term_opt {
                     let ok = if tilde {
                         self.underlying(arg_ty) == self.underlying(&term_ty)
                     } else {
@@ -1472,7 +1659,7 @@ fn compile_with_cache_bag_inner(
             }
         }
         let mut cursor = Cursor::new(raw.all_tokens, raw.file, end);
-        match FunctionDecl::parse(&mut cursor, &mut env) {
+        match FunctionDecl::parse(&mut cursor, &mut env, &templates) {
             Ok(func) => {
                 if let Some(prev) = definitions.get(&func.canonical_name) {
                     let mut err = func.duplicate(prev);
@@ -1558,8 +1745,10 @@ fn compile_with_cache_bag_inner(
                 receiver: None,
                 params: Vec::new(),
                 results: vec![var_ty],
+                result_names: vec![None],
                 body: init_slice,
                 synth_init: Some(init_slice),
+                variadic: false,
             },
         );
     }
@@ -1602,6 +1791,7 @@ fn compile_with_cache_bag_inner(
                     params: explicit_params,
                     results: func.results.clone(),
                     fn_index: idx,
+                    variadic: func.variadic,
                 },
             );
         }
@@ -1619,9 +1809,13 @@ fn compile_with_cache_bag_inner(
     for func in functions {
         let emit_this = require_entry && !bag.has_errors();
         if !bag.has_errors() {
-            let has_closure_or_generics = func.body.iter().any(|t| t.text == "func")
+            let has_closure_or_generics = func
+                .body
+                .iter()
+                .any(|t| matches!(t.text, "func" | "defer" | "range"))
                 || !templates.funcs.is_empty()
-                || !templates.types.is_empty();
+                || !templates.types.is_empty()
+                || !templates.generic_methods.is_empty();
             if !has_closure_or_generics {
                 if let Some(cache) = body_cache.as_deref_mut() {
                     let collect_facts = facts.is_some();
@@ -1937,8 +2131,38 @@ fn parse_raw_type_decl<'a>(
     templates: &mut GenericTemplates<'a>,
 ) -> Go1Result<()> {
     cursor.expect("type")?;
+    if cursor.consume("(") {
+        while !cursor.consume(")") {
+            if cursor.consume(";") {
+                continue;
+            }
+            parse_single_raw_type_spec(cursor, out, templates)?;
+            let _ = cursor.consume(";");
+        }
+        let _ = cursor.consume(";");
+        return Ok(());
+    }
+    parse_single_raw_type_spec(cursor, out, templates)
+}
+
+fn parse_single_raw_type_spec<'a>(
+    cursor: &mut Cursor<'a>,
+    out: &mut Vec<RawTypeDecl<'a>>,
+    templates: &mut GenericTemplates<'a>,
+) -> Go1Result<()> {
     let name = cursor.expect_identifier()?;
-    if cursor.peek().is_some_and(|t| t.text == "[") {
+    // Distinguish generic type params `type Box[T any]` from slice `type Edges []edge` or array `type Vec [3]int`
+    let is_generic_params = {
+        let slice = cursor.tokens.as_slice();
+        matches!(
+            slice,
+            [lb, first, second, ..]
+                if lb.text == "["
+                    && is_identifier(first.text)
+                    && second.text != "]"
+        )
+    };
+    if is_generic_params {
         let type_params = parse_generic_type_params(cursor)?;
         let is_alias = cursor.consume("=");
         let rhs_tokens = capture_type_expr_tokens(cursor)?;
@@ -1985,19 +2209,79 @@ fn parse_generic_type_params(cursor: &mut Cursor<'_>) -> Go1Result<Vec<GenericTy
             }
         }
         let mut constraint = String::new();
-        loop {
-            if cursor.consume("~") {
-                constraint.push('~');
+        if cursor.consume("interface") && cursor.consume("{") {
+            // Support inline interface constraint `interface{ [3]int | [4]int }` (e.g. rivo/uniseg)
+            let mut bdepth = 1usize;
+            while bdepth > 0 {
+                let t = cursor
+                    .tokens
+                    .next()
+                    .ok_or_else(|| cursor.error("unterminated inline interface constraint"))?;
+                match t.text {
+                    "{" => {
+                        bdepth += 1;
+                        constraint.push('{');
+                    }
+                    "}" => {
+                        bdepth -= 1;
+                        if bdepth > 0 {
+                            constraint.push('}');
+                        }
+                    }
+                    ";" => {}
+                    other => constraint.push_str(other),
+                }
             }
-            let ctok = cursor
-                .tokens
-                .next()
-                .ok_or_else(|| cursor.error("expected type parameter constraint"))?;
-            constraint.push_str(ctok.text);
-            if cursor.consume("|") {
-                constraint.push('|');
-            } else {
-                break;
+            if constraint.is_empty() {
+                constraint.push_str("any");
+            }
+        } else {
+            loop {
+                if cursor.consume("~") {
+                    constraint.push('~');
+                }
+                if cursor.consume("[") {
+                    constraint.push('[');
+                    let mut depth = 1usize;
+                    while depth > 0 {
+                        let t = cursor
+                            .tokens
+                            .next()
+                            .ok_or_else(|| cursor.error("unterminated constraint array/slice"))?;
+                        match t.text {
+                            "[" => depth += 1,
+                            "]" => depth -= 1,
+                            _ => {}
+                        }
+                        constraint.push_str(t.text);
+                    }
+                }
+                let ctok = cursor
+                    .tokens
+                    .next()
+                    .ok_or_else(|| cursor.error("expected type parameter constraint"))?;
+                constraint.push_str(ctok.text);
+                // Go 1.26: parameterized / self-referential constraints like `Adder[A]`
+                if cursor.consume("[") {
+                    constraint.push('[');
+                    let mut depth = 1usize;
+                    while depth > 0 {
+                        let t = cursor.tokens.next().ok_or_else(|| {
+                            cursor.error("unterminated constraint type argument list")
+                        })?;
+                        match t.text {
+                            "[" => depth += 1,
+                            "]" => depth -= 1,
+                            _ => {}
+                        }
+                        constraint.push_str(t.text);
+                    }
+                }
+                if cursor.consume("|") {
+                    constraint.push('|');
+                } else {
+                    break;
+                }
             }
         }
         for n in names {
@@ -2019,39 +2303,69 @@ fn try_parse_generic_func_or_method<'a>(
     templates: &mut GenericTemplates<'a>,
 ) -> Go1Result<bool> {
     cursor.expect("func")?;
-    // Case 1: Method on generic receiver `func (b Box[T]) Get() T { ... }`
+    // Case 1: Method on generic receiver `func (b Box[T]) Get() T` OR Go 1.27 generic method `func (c *Calc) Apply[T C](x T) T`
     if cursor.consume("(") {
-        let recv_param_name = cursor.expect_identifier()?;
-        let recv_is_ptr = cursor.consume("*");
-        let base_tok = cursor.expect_identifier()?;
-        if !cursor.consume("[") {
-            return Ok(false);
+        let mut recv_param_name: Option<&'a Token<'a>> = None;
+        let mut recv_is_ptr = false;
+        let base_tok: &'a Token<'a>;
+        // Handle both named `(r [*]T[...])` and unnamed `([*]T[...])` receivers
+        if cursor.consume("*") {
+            recv_is_ptr = true;
+            base_tok = cursor.expect_identifier()?;
+        } else {
+            let first = cursor.expect_identifier()?;
+            if cursor.peek().is_some_and(|t| matches!(t.text, ")" | "[")) {
+                base_tok = first;
+            } else {
+                recv_param_name = Some(first);
+                recv_is_ptr = cursor.consume("*");
+                base_tok = cursor.expect_identifier()?;
+            }
         }
         let mut recv_type_params = Vec::new();
-        while !cursor.consume("]") {
-            recv_type_params.push(cursor.expect_identifier()?.text.to_owned());
-            if cursor.consume("]") {
-                break;
+        if cursor.consume("[") {
+            while !cursor.consume("]") {
+                recv_type_params.push(cursor.expect_identifier()?.text.to_owned());
+                if cursor.consume("]") {
+                    break;
+                }
+                cursor.expect(",")?;
             }
-            cursor.expect(",")?;
         }
         cursor.expect(")")?;
         let method_name = cursor.expect_identifier()?;
-        let (param_specs, result_specs, body) = capture_generic_sig_and_body(cursor)?;
-        templates
-            .methods
-            .entry(base_tok.text.to_owned())
-            .or_default()
-            .push(GenericMethodTemplate {
-                file: cursor.file,
-                recv_param_name,
-                recv_is_ptr,
-                recv_type_params,
-                method_name,
-                param_specs,
-                result_specs,
-                body,
-            });
+        let method_type_params = if cursor.peek().is_some_and(|t| t.text == "[") {
+            parse_generic_type_params(cursor)?
+        } else {
+            Vec::new()
+        };
+        if recv_type_params.is_empty() && method_type_params.is_empty() {
+            return Ok(false);
+        }
+        let (param_specs, result_specs, body, variadic) = capture_generic_sig_and_body(cursor)?;
+        let tpl = GenericMethodTemplate {
+            file: cursor.file,
+            recv_param_name,
+            recv_is_ptr,
+            recv_type_params,
+            method_type_params,
+            method_name,
+            param_specs,
+            result_specs,
+            body,
+            variadic,
+        };
+        if !tpl.recv_type_params.is_empty() {
+            templates
+                .methods
+                .entry(base_tok.text.to_owned())
+                .or_default()
+                .push(tpl);
+        } else {
+            templates
+                .generic_methods
+                .insert((base_tok.text.to_owned(), method_name.text.to_owned()), tpl);
+        }
         return Ok(true);
     }
     // Case 2: Generic function `func Name[T C](...) ... { ... }`
@@ -2060,7 +2374,7 @@ fn try_parse_generic_func_or_method<'a>(
         return Ok(false);
     }
     let type_params = parse_generic_type_params(cursor)?;
-    let (param_specs, result_specs, body) = capture_generic_sig_and_body(cursor)?;
+    let (param_specs, result_specs, body, variadic) = capture_generic_sig_and_body(cursor)?;
     templates.funcs.insert(
         name.text.to_owned(),
         GenericFuncTemplate {
@@ -2069,6 +2383,7 @@ fn try_parse_generic_func_or_method<'a>(
             param_specs,
             result_specs,
             body,
+            variadic,
         },
     );
     Ok(true)
@@ -2081,15 +2396,20 @@ fn capture_generic_sig_and_body<'a>(
     Vec<(&'a Token<'a>, &'a [Token<'a>])>,
     Vec<(Option<&'a Token<'a>>, &'a [Token<'a>])>,
     &'a [Token<'a>],
+    bool,
 )> {
     cursor.expect("(")?;
     let mut param_specs = Vec::new();
+    let mut variadic = false;
     while !cursor.consume(")") {
         let mut names = vec![cursor.expect_identifier()?];
         while cursor.consume(",") {
             names.push(cursor.expect_identifier()?);
         }
         let ty_toks = capture_type_until(cursor, &[",", ")"]);
+        if ty_toks.first().is_some_and(|t| t.text == "...") {
+            variadic = true;
+        }
         for n in names {
             param_specs.push((n, ty_toks));
         }
@@ -2141,7 +2461,7 @@ fn capture_generic_sig_and_body<'a>(
         }
     }
     let body = &remaining[..remaining.len() - cursor.tokens.len()];
-    Ok((param_specs, result_specs, body))
+    Ok((param_specs, result_specs, body, variadic))
 }
 
 fn capture_type_until<'a>(cursor: &mut Cursor<'a>, stops: &[&str]) -> &'a [Token<'a>] {
@@ -2163,10 +2483,20 @@ fn capture_type_until<'a>(cursor: &mut Cursor<'a>, stops: &[&str]) -> &'a [Token
     &start[..consumed]
 }
 
+#[allow(dead_code)]
 pub(crate) fn instantiate_generic_type_struct(
     name: &str,
     tpl: &GenericTypeTemplate<'_>,
     env: &mut GoTypeEnv,
+) -> Go1Result<GoType> {
+    instantiate_generic_type_struct_with_templates(name, tpl, env, None)
+}
+
+pub(crate) fn instantiate_generic_type_struct_with_templates(
+    name: &str,
+    tpl: &GenericTypeTemplate<'_>,
+    env: &mut GoTypeEnv,
+    templates: Option<&GenericTemplates<'_>>,
 ) -> Go1Result<GoType> {
     let empty_raw: [RawTypeDecl<'_>; 0] = [];
     let empty_by = BTreeMap::new();
@@ -2174,7 +2504,7 @@ pub(crate) fn instantiate_generic_type_struct(
     let end = tpl.rhs_tokens.last().map_or(tpl.span.end, |t| t.span.end);
     let mut cursor = Cursor::new(tpl.rhs_tokens, tpl.file, end);
     if !tpl.is_alias && cursor.peek().is_some_and(|t| t.text == "struct") {
-        parse_named_struct_type(
+        parse_named_struct_type_with_templates(
             &mut cursor,
             name,
             tpl.file,
@@ -2183,10 +2513,27 @@ pub(crate) fn instantiate_generic_type_struct(
             &empty_by,
             &mut empty_state,
             env,
+            templates,
+        )
+    } else if !tpl.is_alias && cursor.peek().is_some_and(|t| t.text == "interface") {
+        parse_interface_type(
+            &mut cursor,
+            Some(name),
+            tpl.file,
+            &empty_raw,
+            &empty_by,
+            &mut empty_state,
+            env,
         )
     } else {
-        let underlying =
-            parse_type_with_resolver(&mut cursor, &empty_raw, &empty_by, &mut empty_state, env)?;
+        let underlying = parse_type_with_resolver_and_templates(
+            &mut cursor,
+            &empty_raw,
+            &empty_by,
+            &mut empty_state,
+            env,
+            templates,
+        )?;
         if tpl.is_alias {
             Ok(underlying)
         } else {
@@ -2349,8 +2696,37 @@ fn parse_named_struct_type(
     state: &mut [u8],
     env: &mut GoTypeEnv,
 ) -> Go1Result<GoType> {
+    parse_named_struct_type_with_templates(cursor, name, file, span, raw, by_name, state, env, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_named_struct_type_with_templates(
+    cursor: &mut Cursor<'_>,
+    name: &str,
+    file: &str,
+    span: Range<usize>,
+    raw: &[RawTypeDecl<'_>],
+    by_name: &BTreeMap<&str, usize>,
+    state: &mut [u8],
+    env: &mut GoTypeEnv,
+    templates: Option<&GenericTemplates<'_>>,
+) -> Go1Result<GoType> {
     cursor.expect("struct")?;
     cursor.expect("{")?;
+    // Reserve placeholder struct entry so self-referential pointer fields `next *Node` resolve cleanly
+    let placeholder_ir = env.table.push_raw(TypeKind::Unit);
+    let sid = env.structs.len();
+    env.structs.push(GoStructDef {
+        name: name.to_owned(),
+        file: file.to_owned(),
+        span: span.clone(),
+        fields: Vec::new(),
+        size: 0,
+        align: 1,
+        ir_id: placeholder_ir,
+        def_digest: "__in_progress__".to_owned(),
+    });
+    let prev_binding = env.by_name.insert(name.to_owned(), GoType::Struct(sid));
     let mut fields = Vec::new();
     let mut ir_fields = Vec::new();
     let mut seen = BTreeSet::new();
@@ -2373,6 +2749,15 @@ fn parse_named_struct_type(
         if is_embedded {
             let emb_tok = cursor.expect_identifier()?;
             let emb_ty = resolve_type_name(emb_tok, file, raw, by_name, state, env)?;
+            if matches!(emb_ty, GoType::Struct(id) if id == sid) {
+                return Err(go1_error(
+                    file,
+                    emb_tok.span.clone(),
+                    "E-TYPE-STRUCT-FIELD",
+                    "type_check",
+                    format!("invalid recursive type {:?}", name),
+                ));
+            }
             let emb_field_name = strip_pkg_mangle_prefix(emb_tok.text).to_owned();
             if !seen.insert(emb_field_name.clone()) {
                 return Err(go1_error(
@@ -2410,7 +2795,18 @@ fn parse_named_struct_type(
         while cursor.consume(",") {
             names.push(cursor.expect_identifier()?);
         }
-        let fty = parse_type_with_resolver(cursor, raw, by_name, state, env)?;
+        let fty =
+            parse_type_with_resolver_and_templates(cursor, raw, by_name, state, env, templates)?;
+        // Reject direct by-value self-recursion `type S struct { x S }` while permitting `x *S` / `[]S`
+        if matches!(fty, GoType::Struct(id) if id == sid) {
+            return Err(go1_error(
+                file,
+                names[0].span.clone(),
+                "E-TYPE-STRUCT-FIELD",
+                "type_check",
+                format!("invalid recursive type {:?}", name),
+            ));
+        }
         let (fsize, falign) = env.size_and_align(&fty).unwrap_or((0, 1));
         let fir = env.intern_ir(&fty);
         for ftok in names {
@@ -2460,29 +2856,38 @@ fn parse_named_struct_type(
     }
     let def_digest =
         digest_bytes(format!("go1.struct:{name}:{ir_fields:?}:{size}:{max_align}").as_bytes());
-    let ir_id = env.table.intern(TypeKind::Struct {
-        nominal_id: NominalId {
-            profile: GO1_PROFILE.to_owned(),
-            file: file.to_owned(),
-            name: name.to_owned(),
-            def_digest: def_digest.clone(),
+    env.table.set_entry(
+        placeholder_ir,
+        TypeKind::Struct {
+            nominal_id: NominalId {
+                profile: GO1_PROFILE.to_owned(),
+                file: file.to_owned(),
+                name: name.to_owned(),
+                def_digest: def_digest.clone(),
+            },
+            fields: ir_fields,
+            size,
+            align: max_align,
+            has_flex_array: false,
         },
-        fields: ir_fields,
-        size,
-        align: max_align,
-        has_flex_array: false,
-    });
-    let sid = env.structs.len();
-    env.structs.push(GoStructDef {
+    );
+    env.structs[sid] = GoStructDef {
         name: name.to_owned(),
         file: file.to_owned(),
         span,
         fields,
         size,
         align: max_align,
-        ir_id,
+        ir_id: placeholder_ir,
         def_digest,
-    });
+    };
+    if let Some(prev) = prev_binding {
+        if name.starts_with("__anon_struct_") {
+            env.by_name.insert(name.to_owned(), prev);
+        }
+    } else if name.starts_with("__anon_struct_") {
+        env.by_name.remove(name);
+    }
     Ok(GoType::Struct(sid))
 }
 
@@ -2493,12 +2898,24 @@ fn parse_type_with_resolver(
     state: &mut [u8],
     env: &mut GoTypeEnv,
 ) -> Go1Result<GoType> {
+    parse_type_with_resolver_and_templates(cursor, raw, by_name, state, env, None)
+}
+
+fn parse_type_with_resolver_and_templates(
+    cursor: &mut Cursor<'_>,
+    raw: &[RawTypeDecl<'_>],
+    by_name: &BTreeMap<&str, usize>,
+    state: &mut [u8],
+    env: &mut GoTypeEnv,
+    templates: Option<&GenericTemplates<'_>>,
+) -> Go1Result<GoType> {
     let Some(tok) = cursor.peek() else {
         return Err(cursor.error("expected Go type"));
     };
     if tok.text == "*" {
         cursor.tokens.next();
-        let target = parse_type_with_resolver(cursor, raw, by_name, state, env)?;
+        let target =
+            parse_type_with_resolver_and_templates(cursor, raw, by_name, state, env, templates)?;
         let ptr = GoType::Pointer(Box::new(target));
         env.intern_ir(&ptr);
         return Ok(ptr);
@@ -2507,7 +2924,9 @@ fn parse_type_with_resolver(
         let open_span = tok.span.clone();
         cursor.tokens.next();
         if cursor.consume("]") {
-            let elem = parse_type_with_resolver(cursor, raw, by_name, state, env)?;
+            let elem = parse_type_with_resolver_and_templates(
+                cursor, raw, by_name, state, env, templates,
+            )?;
             let slice = GoType::Slice(Box::new(elem));
             env.intern_ir(&slice);
             return Ok(slice);
@@ -2518,7 +2937,8 @@ fn parse_type_with_resolver(
             .ok_or_else(|| cursor.error("expected array length"))?;
         let len = parse_go_array_len(len_tok, cursor.file)?;
         cursor.expect("]")?;
-        let elem = parse_type_with_resolver(cursor, raw, by_name, state, env)?;
+        let elem =
+            parse_type_with_resolver_and_templates(cursor, raw, by_name, state, env, templates)?;
         let arr = GoType::Array(Box::new(elem), len);
         let (sz, _) = env.size_and_align(&arr).ok_or_else(|| {
             go1_error(
@@ -2543,7 +2963,7 @@ fn parse_type_with_resolver(
     }
     if tok.text == "struct" {
         let name = format!("__anon_struct_{}", env.structs.len());
-        return parse_named_struct_type(
+        return parse_named_struct_type_with_templates(
             cursor,
             &name,
             cursor.file,
@@ -2552,6 +2972,7 @@ fn parse_type_with_resolver(
             by_name,
             state,
             env,
+            templates,
         );
     }
     if tok.text == "interface" {
@@ -2561,7 +2982,8 @@ fn parse_type_with_resolver(
         let mspan = tok.span.clone();
         cursor.tokens.next();
         cursor.expect("[")?;
-        let key = parse_type_with_resolver(cursor, raw, by_name, state, env)?;
+        let key =
+            parse_type_with_resolver_and_templates(cursor, raw, by_name, state, env, templates)?;
         cursor.expect("]")?;
         if !env.is_comparable(&key) {
             return Err(go1_error(
@@ -2575,7 +2997,8 @@ fn parse_type_with_resolver(
                 ),
             ));
         }
-        let val = parse_type_with_resolver(cursor, raw, by_name, state, env)?;
+        let val =
+            parse_type_with_resolver_and_templates(cursor, raw, by_name, state, env, templates)?;
         let mt = GoType::Map(Box::new(key), Box::new(val));
         env.intern_ir(&mt);
         return Ok(mt);
@@ -2595,7 +3018,8 @@ fn parse_type_with_resolver(
         } else {
             ChanDir::Both
         };
-        let elem = parse_type_with_resolver(cursor, raw, by_name, state, env)?;
+        let elem =
+            parse_type_with_resolver_and_templates(cursor, raw, by_name, state, env, templates)?;
         let ct = GoType::Chan(Box::new(elem), dir);
         env.intern_ir(&ct);
         return Ok(ct);
@@ -2603,7 +3027,8 @@ fn parse_type_with_resolver(
     if tok.text == "<-" {
         cursor.tokens.next();
         cursor.expect("chan")?;
-        let elem = parse_type_with_resolver(cursor, raw, by_name, state, env)?;
+        let elem =
+            parse_type_with_resolver_and_templates(cursor, raw, by_name, state, env, templates)?;
         let ct = GoType::Chan(Box::new(elem), ChanDir::RecvOnly);
         env.intern_ir(&ct);
         return Ok(ct);
@@ -2614,6 +3039,78 @@ fn parse_type_with_resolver(
     }
     if is_identifier(tok.text) {
         let id_tok = cursor.tokens.next().unwrap();
+        if let Some(tpls) = templates {
+            if let Some(tpl) = tpls.types.get(id_tok.text) {
+                if cursor.consume("[") {
+                    let mut type_args = Vec::new();
+                    while !cursor.consume("]") {
+                        type_args.push(parse_type_with_resolver_and_templates(
+                            cursor, raw, by_name, state, env, templates,
+                        )?);
+                        if cursor.consume("]") {
+                            break;
+                        }
+                        cursor.expect(",")?;
+                    }
+                    if type_args.len() != tpl.type_params.len() {
+                        return Err(go1_error(
+                            cursor.file,
+                            id_tok.span.clone(),
+                            "E-TYPE-GENERIC-ARITY",
+                            "type_check",
+                            format!(
+                                "generic type {} expects {} type arguments, found {}",
+                                id_tok.text,
+                                tpl.type_params.len(),
+                                type_args.len()
+                            ),
+                        ));
+                    }
+                    for (arg, param) in type_args.iter().zip(&tpl.type_params) {
+                        env.check_generic_constraint_with_templates(
+                            arg,
+                            &param.constraint,
+                            Some(tpls),
+                            cursor.file,
+                            id_tok.span.clone(),
+                        )?;
+                    }
+                    let mangled = format!(
+                        "{}${}",
+                        id_tok.text,
+                        type_args
+                            .iter()
+                            .map(|t| env.display_name(t))
+                            .collect::<Vec<_>>()
+                            .join("$")
+                    );
+                    if let Some(existing) = env.instantiated_types.get(&mangled).cloned() {
+                        return Ok(existing);
+                    }
+                    let mut saved = Vec::new();
+                    for (param, arg) in tpl.type_params.iter().zip(&type_args) {
+                        let prev = env.by_name.insert(param.name.clone(), arg.clone());
+                        saved.push((param.name.clone(), prev));
+                    }
+                    let concrete = instantiate_generic_type_struct_with_templates(
+                        &mangled,
+                        tpl,
+                        env,
+                        Some(tpls),
+                    );
+                    for (pname, prev) in saved {
+                        if let Some(p) = prev {
+                            env.by_name.insert(pname, p);
+                        } else {
+                            env.by_name.remove(&pname);
+                        }
+                    }
+                    let concrete = concrete?;
+                    env.instantiated_types.insert(mangled, concrete.clone());
+                    return Ok(concrete);
+                }
+            }
+        }
         return resolve_type_name(id_tok, cursor.file, raw, by_name, state, env);
     }
     cursor.expect_type(env)
@@ -2655,7 +3152,7 @@ pub(crate) fn parse_go_array_len(tok: &Token<'_>, file: &str) -> Go1Result<u64> 
     })
 }
 
-fn align_up(offset: u64, align: u64) -> u64 {
+pub(crate) fn align_up(offset: u64, align: u64) -> u64 {
     if align <= 1 {
         return offset;
     }
@@ -2685,15 +3182,53 @@ fn parse_interface_type(
     let iface_span = cursor.peek().map_or(0..0, |t| t.span.clone());
     cursor.expect("interface")?;
     cursor.expect("{")?;
+    // Reserve placeholder interface entry so self-referential interfaces like `type Item interface { Less(Item) bool }` resolve cleanly
+    let reserved = name.map(|n| {
+        let placeholder_ir = env.table.push_raw(TypeKind::Interface {
+            nominal_id: None,
+            methods: Vec::new(),
+        });
+        let id = env.interfaces.len();
+        env.interfaces.push(GoInterfaceDef {
+            name: Some(n.to_owned()),
+            decl_file: file.to_owned(),
+            decl_span: iface_span.clone(),
+            methods: Vec::new(),
+            type_terms: Vec::new(),
+            ir_id: placeholder_ir,
+            def_digest: "__in_progress__".to_owned(),
+        });
+        env.by_name.insert(n.to_owned(), GoType::Interface(id));
+        (id, placeholder_ir)
+    });
     let mut methods: Vec<GoInterfaceMethod> = Vec::new();
     let mut type_terms: Vec<(bool, GoType)> = Vec::new();
     while !cursor.consume("}") {
         if cursor.consume(";") {
             continue;
         }
-        // Check for type-set union element (`~T | ...` or `T | ...` where not followed by `(`)
-        let is_type_term = cursor.peek().is_some_and(|t| t.text == "~")
-            || !matches!(cursor.tokens.as_slice(), [id, lp, ..] if is_identifier(id.text) && lp.text == "(");
+        // Check for type-set union element (`~T | ...` or `T | ...` where not followed by `(` or generic `[`)
+        let is_generic_method_attempt = {
+            let slice = cursor.tokens.as_slice();
+            if slice.len() >= 3 && is_identifier(slice[0].text) && slice[1].text == "[" {
+                let mut depth = 1usize;
+                let mut pos = 2usize;
+                while pos < slice.len() && depth > 0 {
+                    match slice[pos].text {
+                        "[" => depth += 1,
+                        "]" => depth -= 1,
+                        _ => {}
+                    }
+                    pos += 1;
+                }
+                slice.get(pos).is_some_and(|t| t.text == "(")
+            } else {
+                false
+            }
+        };
+        let is_type_term = !is_generic_method_attempt
+            && (cursor.peek().is_some_and(|t| t.text == "~")
+                || !matches!(cursor.tokens.as_slice(), [id, lp, ..] if is_identifier(id.text) && lp.text == "("));
         if is_type_term {
             loop {
                 let tilde = cursor.consume("~");
@@ -2707,6 +3242,18 @@ fn parse_interface_type(
             continue;
         }
         let mtok = cursor.expect_identifier()?;
+        if cursor.peek().is_some_and(|t| t.text == "[") {
+            return Err(go1_error(
+                file,
+                mtok.span.clone(),
+                "E-TYPE-GENERIC-METHOD-IFACE",
+                "type_check",
+                format!(
+                    "interface method {:?} cannot declare type parameters (prohibited by Go 1.27 specification)",
+                    mtok.text
+                ),
+            ));
+        }
         let (params, results) =
             parse_func_type_sig_with_resolver(cursor, raw, by_name, state, env)?;
         if methods.iter().any(|m| m.name == mtok.text) {
@@ -2745,6 +3292,25 @@ fn parse_interface_type(
         name: n.to_owned(),
         def_digest: def_digest.clone(),
     });
+    if let Some((id, placeholder_ir)) = reserved {
+        env.table.set_entry(
+            placeholder_ir,
+            TypeKind::Interface {
+                nominal_id,
+                methods: ir_methods,
+            },
+        );
+        env.interfaces[id] = GoInterfaceDef {
+            name: name.map(ToOwned::to_owned),
+            decl_file: file.to_owned(),
+            decl_span: iface_span,
+            methods,
+            type_terms,
+            ir_id: placeholder_ir,
+            def_digest,
+        };
+        return Ok(GoType::Interface(id));
+    }
     let ir_id = env.table.intern(TypeKind::Interface {
         nominal_id,
         methods: ir_methods,
@@ -3215,8 +3781,10 @@ pub(crate) struct FunctionDecl<'a> {
     pub(crate) receiver: Option<ReceiverSpec>,
     pub(crate) params: Vec<Parameter<'a>>,
     pub(crate) results: Vec<GoType>,
+    pub(crate) result_names: Vec<Option<&'a Token<'a>>>,
     pub(crate) body: &'a [Token<'a>],
     pub(crate) synth_init: Option<&'a [Token<'a>]>,
+    pub(crate) variadic: bool,
 }
 
 pub(crate) struct Parameter<'a> {
@@ -3225,12 +3793,31 @@ pub(crate) struct Parameter<'a> {
 }
 
 impl<'a> FunctionDecl<'a> {
-    fn parse(cursor: &mut Cursor<'a>, env: &mut GoTypeEnv) -> Go1Result<Self> {
+    fn parse(
+        cursor: &mut Cursor<'a>,
+        env: &mut GoTypeEnv,
+        templates: &GenericTemplates<'a>,
+    ) -> Go1Result<Self> {
         cursor.expect("func")?;
         let mut params = Vec::new();
         let receiver = if cursor.consume("(") {
-            let rname = cursor.expect_identifier()?;
-            let rty = cursor.expect_type(env)?;
+            // Support both named `(r [*]T)` and unnamed `([*]T)` method receivers per Go spec
+            let saved = cursor.clone();
+            let (rname, rty) = if cursor.peek().is_some_and(|t| t.text == "*") {
+                let star_tok = cursor.peek().unwrap();
+                let rty = cursor.expect_type_with_templates(env, templates)?;
+                (star_tok, rty)
+            } else {
+                let first = cursor.expect_identifier()?;
+                if cursor.peek().is_some_and(|t| t.text == ")") {
+                    *cursor = saved;
+                    let rty = cursor.expect_type_with_templates(env, templates)?;
+                    (first, rty)
+                } else {
+                    let rty = cursor.expect_type_with_templates(env, templates)?;
+                    (first, rty)
+                }
+            };
             cursor.expect(")")?;
             let (is_pointer, base_ty) = match &rty {
                 GoType::Pointer(inner) => (true, inner.as_ref()),
@@ -3271,17 +3858,26 @@ impl<'a> FunctionDecl<'a> {
                 cursor.file,
                 cursor.peek().unwrap().span.clone(),
                 "type.generics.go",
-                "generic type parameters are scheduled for milestone M5",
-                "use concrete types in M2",
+                "generic type parameters must be parsed via generic template parser",
+                "declare generic parameters on the function or method",
             ));
         }
         cursor.expect("(")?;
+        let mut variadic = false;
         while !cursor.consume(")") {
             let mut names = vec![cursor.expect_identifier()?];
             while cursor.consume(",") {
                 names.push(cursor.expect_identifier()?);
             }
-            let ty = cursor.expect_type(env)?;
+            let ty = if cursor.consume("...") {
+                variadic = true;
+                let elem = cursor.expect_type_with_templates(env, templates)?;
+                let sl = GoType::Slice(Box::new(elem));
+                env.intern_ir(&sl);
+                sl
+            } else {
+                cursor.expect_type_with_templates(env, templates)?
+            };
             for n in names {
                 crate::local_slot_limit(cursor.file, n.span.clone(), params.len())?;
                 params.push(Parameter {
@@ -3298,20 +3894,20 @@ impl<'a> FunctionDecl<'a> {
             }
         }
         let mut results = Vec::new();
+        let mut result_names: Vec<Option<&'a Token<'a>>> = Vec::new();
         if cursor.consume("(") {
             while !cursor.consume(")") {
-                let mut names_count = 0usize;
-                // Handle named return parameters like `(matched, stopped bool)` or `(r rune, sz int)`
+                let mut rnames: Vec<&'a Token<'a>> = Vec::new();
+                // Handle named return parameters like `(matched, stopped bool)` or `(res int)`
                 let saved = cursor.clone();
                 if let Some(first) = cursor.peek() {
                     if is_identifier(first.text)
                         && GoType::from_builtin_name(first.text).is_none()
                         && !env.by_name.contains_key(first.text)
+                        && !templates.types.contains_key(first.text)
                     {
-                        let mut cnt = 0usize;
                         while cursor.peek().is_some_and(|t| is_identifier(t.text)) {
-                            cursor.tokens.next();
-                            cnt += 1;
+                            rnames.push(cursor.tokens.next().unwrap());
                             if !cursor.consume(",") {
                                 break;
                             }
@@ -3320,15 +3916,22 @@ impl<'a> FunctionDecl<'a> {
                             .peek()
                             .is_some_and(|t| t.text != ")" && t.text != ",")
                         {
-                            names_count = cnt;
+                            // valid named return group
                         } else {
                             *cursor = saved;
+                            rnames.clear();
                         }
                     }
                 }
-                let ty = cursor.expect_type(env)?;
-                for _ in 0..names_count.max(1) {
-                    results.push(ty.clone());
+                let ty = cursor.expect_type_with_templates(env, templates)?;
+                if rnames.is_empty() {
+                    results.push(ty);
+                    result_names.push(None);
+                } else {
+                    for rn in rnames {
+                        results.push(ty.clone());
+                        result_names.push(Some(rn));
+                    }
                 }
                 if cursor.consume(")") {
                     break;
@@ -3338,8 +3941,9 @@ impl<'a> FunctionDecl<'a> {
                     break;
                 }
             }
-        } else if let Some(ty) = cursor.consume_type(env)? {
+        } else if let Some(ty) = cursor.consume_type_with_templates(env, templates)? {
             results.push(ty);
+            result_names.push(None);
         }
 
         let remaining = cursor.tokens.as_slice();
@@ -3364,8 +3968,10 @@ impl<'a> FunctionDecl<'a> {
             receiver,
             params,
             results,
+            result_names,
             body,
             synth_init: None,
+            variadic,
         })
     }
 
@@ -3434,6 +4040,66 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    pub(crate) fn consume_type_with_templates(
+        &mut self,
+        env: &mut GoTypeEnv,
+        templates: &GenericTemplates<'a>,
+    ) -> Go1Result<Option<GoType>> {
+        let Some(tok) = self.peek() else {
+            return Ok(None);
+        };
+        if is_identifier(tok.text)
+            && templates.types.contains_key(tok.text)
+            && self.tokens.as_slice().get(1).is_some_and(|t| t.text == "[")
+        {
+            let empty_raw: [RawTypeDecl<'_>; 0] = [];
+            let empty_by = BTreeMap::new();
+            let mut empty_state = Vec::new();
+            let ty = parse_type_with_resolver_and_templates(
+                self,
+                &empty_raw,
+                &empty_by,
+                &mut empty_state,
+                env,
+                Some(templates),
+            )?;
+            return Ok(Some(ty));
+        }
+        if tok.text == "*"
+            || tok.text == "["
+            || tok.text == "map"
+            || tok.text == "func"
+            || tok.text == "chan"
+            || tok.text == "<-"
+            || tok.text == "struct"
+            || tok.text == "interface"
+            || env.lookup_type(tok.text).is_some()
+        {
+            let empty_raw: [RawTypeDecl<'_>; 0] = [];
+            let empty_by = BTreeMap::new();
+            let mut empty_state = Vec::new();
+            let ty = parse_type_with_resolver_and_templates(
+                self,
+                &empty_raw,
+                &empty_by,
+                &mut empty_state,
+                env,
+                Some(templates),
+            )?;
+            return Ok(Some(ty));
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn expect_type_with_templates(
+        &mut self,
+        env: &mut GoTypeEnv,
+        templates: &GenericTemplates<'a>,
+    ) -> Go1Result<GoType> {
+        self.consume_type_with_templates(env, templates)?
+            .ok_or_else(|| self.error("expected a Go type"))
+    }
+
     pub(crate) fn consume_type(&mut self, env: &mut GoTypeEnv) -> Go1Result<Option<GoType>> {
         let Some(tok) = self.peek() else {
             return Ok(None);
@@ -3488,6 +4154,63 @@ impl<'a> Cursor<'a> {
             return Ok(Some(ty));
         }
         match tok.text {
+            "struct" => {
+                let sspan = tok.span.clone();
+                if matches!(
+                    self.tokens.as_slice(),
+                    [s, lb, rb, ..] if s.text == "struct" && lb.text == "{" && rb.text == "}"
+                ) {
+                    self.tokens.next();
+                    self.tokens.next();
+                    self.tokens.next();
+                    let sname = "__empty_struct".to_owned();
+                    if let Some(existing) = env.by_name.get(&sname).cloned() {
+                        return Ok(Some(existing));
+                    }
+                    let def_digest = digest_bytes(b"go1.struct:__empty_struct");
+                    let ir_id = env.table.intern(TypeKind::Struct {
+                        nominal_id: NominalId {
+                            profile: GO1_PROFILE.to_owned(),
+                            file: self.file.to_owned(),
+                            name: sname.clone(),
+                            def_digest: def_digest.clone(),
+                        },
+                        fields: Vec::new(),
+                        size: 0,
+                        align: 1,
+                        has_flex_array: false,
+                    });
+                    let sid = env.structs.len();
+                    env.structs.push(GoStructDef {
+                        name: sname.clone(),
+                        file: self.file.to_owned(),
+                        span: sspan,
+                        fields: Vec::new(),
+                        size: 0,
+                        align: 1,
+                        ir_id,
+                        def_digest,
+                    });
+                    let st = GoType::Struct(sid);
+                    env.by_name.insert(sname, st.clone());
+                    return Ok(Some(st));
+                }
+                let empty_raw: [RawTypeDecl<'_>; 0] = [];
+                let empty_by = BTreeMap::new();
+                let mut empty_state = Vec::new();
+                let name = format!("__anon_struct_{}", env.structs.len());
+                let ty = parse_named_struct_type(
+                    self,
+                    &name,
+                    self.file,
+                    sspan,
+                    &empty_raw,
+                    &empty_by,
+                    &mut empty_state,
+                    env,
+                )?;
+                Ok(Some(ty))
+            }
             "map" => {
                 let mspan = tok.span.clone();
                 self.tokens.next();

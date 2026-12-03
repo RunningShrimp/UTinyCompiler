@@ -731,7 +731,32 @@ fn collect_top_level_decls(toks: &[Token<'_>], syms: &mut BTreeSet<String>, init
                 }
             }
             "type" if depth == 0 => {
-                if let Some(n) = toks.get(i + 1) {
+                if toks.get(i + 1).map(|t| t.text) == Some("(") {
+                    let mut j = i + 2;
+                    let mut pdepth = 1usize;
+                    let mut at_stmt_start = true;
+                    while j < toks.len() && pdepth > 0 {
+                        match toks[j].text {
+                            "(" => pdepth += 1,
+                            ")" => {
+                                pdepth -= 1;
+                                if pdepth == 0 {
+                                    break;
+                                }
+                            }
+                            ";" if pdepth == 1 => at_stmt_start = true,
+                            t if pdepth == 1 && at_stmt_start && is_identifier(t) => {
+                                if t != "_" {
+                                    syms.insert(t.to_owned());
+                                }
+                                at_stmt_start = false;
+                            }
+                            _ => {}
+                        }
+                        j += 1;
+                    }
+                    i = j;
+                } else if let Some(n) = toks.get(i + 1) {
                     if is_identifier(n.text) {
                         syms.insert(n.text.to_owned());
                     }
@@ -740,18 +765,29 @@ fn collect_top_level_decls(toks: &[Token<'_>], syms: &mut BTreeSet<String>, init
             "const" | "var" if depth == 0 => {
                 if toks.get(i + 1).map(|t| t.text) == Some("(") {
                     let mut j = i + 2;
+                    let mut pdepth = 1usize;
                     let mut at_stmt_start = true;
-                    while j < toks.len() && toks[j].text != ")" {
-                        if toks[j].text == ";" {
-                            at_stmt_start = true;
-                        } else if at_stmt_start && is_identifier(toks[j].text) {
-                            if toks[j].text != "_" {
-                                syms.insert(toks[j].text.to_owned());
+                    while j < toks.len() && pdepth > 0 {
+                        match toks[j].text {
+                            "(" => pdepth += 1,
+                            ")" => {
+                                pdepth -= 1;
+                                if pdepth == 0 {
+                                    break;
+                                }
                             }
-                            at_stmt_start = false;
+                            ";" if pdepth == 1 => at_stmt_start = true,
+                            t if pdepth == 1 && at_stmt_start && is_identifier(t) => {
+                                if t != "_" {
+                                    syms.insert(t.to_owned());
+                                }
+                                at_stmt_start = false;
+                            }
+                            _ => {}
                         }
                         j += 1;
                     }
+                    i = j;
                 } else if let Some(n) = toks.get(i + 1) {
                     if is_identifier(n.text) && n.text != "_" {
                         syms.insert(n.text.to_owned());
@@ -856,6 +892,7 @@ fn rewrite_go_file(
     let mut brace_depth = 0_usize;
     let mut prev_text = "";
     let mut in_main_header = false;
+    let mut in_case_clause = false;
 
     while i < toks.len() {
         let tok = &toks[i];
@@ -967,8 +1004,16 @@ fn rewrite_go_file(
         }
 
         // Rename local package-level symbols (avoiding struct fields after `.` and keyed field `Name:`)
+        if tok.text == "case" {
+            in_case_clause = true;
+        } else if tok.text == ":" {
+            in_case_clause = false;
+        }
         let is_selector_rhs = prev_text == ".";
-        let is_struct_key = toks.get(i + 1).map(|t| t.text) == Some(":") && brace_depth > 0;
+        let is_struct_key = !in_case_clause
+            && prev_text != "["
+            && toks.get(i + 1).map(|t| t.text) == Some(":")
+            && brace_depth > 0;
         let is_method_name = brace_depth == 0
             && prev_text == ")"
             && toks.get(i + 1).is_some_and(|t| matches!(t.text, "(" | "["));

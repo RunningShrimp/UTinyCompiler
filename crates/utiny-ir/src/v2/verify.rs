@@ -132,16 +132,27 @@ pub fn verify_ir_v2(
         }
         let locals = collect_locals(func, &program.type_table)?;
         let mut effects = Vec::with_capacity(func.blocks.len());
-        for block in &func.blocks {
-            effects.push(verify_block_with_imports(
-                block,
-                func,
-                &locals,
-                &program.type_table,
-                &program.functions,
-                &program.itables,
-                None,
-            )?);
+        for (bidx, block) in func.blocks.iter().enumerate() {
+            effects.push(
+                verify_block_with_imports(
+                    block,
+                    func,
+                    &locals,
+                    &program.type_table,
+                    &program.functions,
+                    &program.itables,
+                    None,
+                )
+                .map_err(|mut diag| {
+                    diag.note.push(format!(
+                        "in IR function `{}` block #{bidx} (insts={}, term={:?})",
+                        func.name,
+                        block.instructions.len(),
+                        block.terminator
+                    ));
+                    diag
+                })?,
+            );
         }
         verify_initialization(func, &effects)?;
         local_counts.push(locals.len());
@@ -277,10 +288,15 @@ pub(crate) fn verify_functions_with_imports(
         }
         let locals = collect_locals(func, table)?;
         let mut effects = Vec::with_capacity(func.blocks.len());
-        for block in &func.blocks {
-            effects.push(verify_block_with_imports(
-                block, func, &locals, table, functions, itables, imports,
-            )?);
+        for (bidx, block) in func.blocks.iter().enumerate() {
+            effects.push(
+                verify_block_with_imports(block, func, &locals, table, functions, itables, imports)
+                    .map_err(|mut diag| {
+                        diag.note
+                            .push(format!("in IR function `{}` block #{bidx}", func.name));
+                        diag
+                    })?,
+            );
         }
         verify_initialization(func, &effects)?;
     }
@@ -1430,6 +1446,24 @@ fn verify_block_with_imports(
                         }
                         pop_expect(&mut stack, ptr_ty)?;
                     }
+                    StdlibBuiltinOp::MemCopy => {
+                        let dst_ty = aux_ty.ok_or_else(|| {
+                            invalid("E-IR-TYPE", "MemCopy requires pointer aux_ty")
+                        })?;
+                        if !matches!(require_type(table, dst_ty)?, TypeKind::Pointer { .. }) {
+                            return Err(invalid("E-IR-TYPE", "MemCopy aux_ty must be Pointer"));
+                        }
+                        pop_any_int(&mut stack, table)?;
+                        let src_ty = stack.pop().ok_or_else(stack_err)?;
+                        if !matches!(require_type(table, src_ty)?, TypeKind::Pointer { .. }) {
+                            return Err(invalid(
+                                "E-IR-TYPE",
+                                "MemCopy src operand must be Pointer",
+                            ));
+                        }
+                        pop_expect(&mut stack, dst_ty)?;
+                        stack.push(dst_ty);
+                    }
                     StdlibBuiltinOp::MathSqrt
                     | StdlibBuiltinOp::MathFloor
                     | StdlibBuiltinOp::MathCeil
@@ -1508,6 +1542,43 @@ fn verify_block_with_imports(
                     return Err(invalid("E-IR-TYPE", "Recover requires Interface TypeId"));
                 }
                 stack.push(*any_ty);
+            }
+            InstructionV2::SliceFromArrayPtr {
+                slice_ty,
+                array_ptr_ty,
+            } => {
+                let TypeKind::Slice { elem: s_elem } =
+                    *require_type(table, table.unwrap_named(*slice_ty))?
+                else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "SliceFromArrayPtr requires Slice TypeId",
+                    ));
+                };
+                let TypeKind::Pointer { target, .. } =
+                    *require_type(table, table.unwrap_named(*array_ptr_ty))?
+                else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "SliceFromArrayPtr requires Pointer TypeId",
+                    ));
+                };
+                let TypeKind::Array { elem: a_elem, .. } =
+                    *require_type(table, table.unwrap_named(target))?
+                else {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "SliceFromArrayPtr pointer must point to Array TypeId",
+                    ));
+                };
+                if s_elem != a_elem {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "SliceFromArrayPtr slice and array element types must match",
+                    ));
+                }
+                pop_expect(&mut stack, *array_ptr_ty)?;
+                stack.push(*slice_ty);
             }
             InstructionV2::Drop => {
                 stack.pop().ok_or_else(stack_err)?;

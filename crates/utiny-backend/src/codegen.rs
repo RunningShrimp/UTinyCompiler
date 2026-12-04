@@ -1,0 +1,4840 @@
+//! Full LLVM IR code generator for the C-family subset of `utiny.ir.v2`
+//! (`SPEC-NATIVE-001` AC-NATIVE-04, AC-NATIVE-06).
+//!
+//! Emits deterministic, modern opaque-pointer LLVM IR purely in Rust `std`.
+//! Value model:
+//! - Scalars (`Bool`/`Int`/`Float`) map to native LLVM SSA values;
+//! - `Complex` → `{re, im}` struct, `String` → `{ptr, i64}`, `Slice` → `{ptr, i64, i64}`,
+//!   closure `Func` → `{ptr fn, ptr env}`, plain `Func` → `ptr`;
+//! - `Array`/non-bitfield `Struct` → first-class LLVM aggregates (SSA);
+//! - `Union` and bitfield-containing `Struct` → `[size x i8]` byte arrays with
+//!   explicit byte-offset memory semantics via scratch allocas (exact C layout);
+//! - deterministic safety traps (`div0`/`overflow`/`bounds`/`null`/`shift`/`cast`/`slice`)
+//!   via `libutiny_rt_core` when `--safety-checks on`;
+//! - optional DWARF line tables (`!DICompileUnit`/`!DILocation`) when `--debug`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use utiny_core::diagnostic::{DiagnosticResult, LineIndex};
+use utiny_core::project::{EntrySignaturePolicy, lookup_profile};
+use utiny_ir::v2::inst::{
+    CastMode, CompareOpV2, ComplexOp, FloatOp, InstructionV2, IntOp, OverflowMode, StdlibBuiltinOp,
+};
+use utiny_ir::v2::module::VerifiedModuleIrV2;
+use utiny_ir::v2::types::{FloatWidth, IntWidth, TypeId, TypeKind, TypeTable};
+use utiny_ir::v2::{FunctionIrV2, ProgramIrV2, TerminatorV2, VerifiedIrV2};
+
+use crate::spi::{CodegenOptions, native_codegen_error};
+
+// ============================================================================
+// Public entry points
+// ============================================================================
+
+pub struct EmitResult {
+    pub text: String,
+}
+
+pub fn emit_program(program: &VerifiedIrV2, opts: &CodegenOptions) -> DiagnosticResult<String> {
+    let ir = program.program();
+    let profile = program.language_profile();
+    let entry_policy = lookup_profile(profile)
+        .map(|d| d.entry_policy)
+        .unwrap_or(EntrySignaturePolicy::I32Return);
+    let mut em = Emitter::new(&ir.type_table, opts, entry_policy);
+    em.scan_closures(ir)?;
+    let mut out = String::new();
+    em.emit_header(&mut out, &ir.snapshot_id);
+    em.emit_runtime_decls(&mut out);
+    for (idx, f) in ir.functions.iter().enumerate() {
+        em.emit_function(&mut out, ir, idx, f)?;
+    }
+    em.emit_entry_wrapper(&mut out, ir)?;
+    em.emit_spawn_stubs(&mut out);
+    em.emit_itables(&mut out, ir)?;
+    em.emit_string_globals(&mut out);
+    em.emit_dwarf_footer(&mut out);
+    Ok(out)
+}
+
+pub fn emit_module(module: &VerifiedModuleIrV2, opts: &CodegenOptions) -> DiagnosticResult<String> {
+    let m = module.module();
+    let entry_policy = lookup_profile(&m.language_profile)
+        .map(|d| d.entry_policy)
+        .unwrap_or(EntrySignaturePolicy::I32Return);
+    let mut em = Emitter::new(&m.local_type_table, opts, entry_policy);
+    let program_view = ProgramIrV2 {
+        target: m.target.clone(),
+        snapshot_id: m.snapshot_id.clone(),
+        data_model_version: m.data_model_version.clone(),
+        type_rules_version: m.type_rules_version.clone(),
+        numeric_semantics_version: m.numeric_semantics_version.clone(),
+        type_table_digest: String::new(),
+        aggregate_layout_digest: String::new(),
+        type_table: m.local_type_table.clone(),
+        functions: m.functions.clone(),
+        itables: m.itables.clone(),
+    };
+    em.scan_closures(&program_view)?;
+    let mut out = String::new();
+    em.emit_header(&mut out, &m.module_id);
+    for imp in &m.imports {
+        let mut ctx = TyLower::new(&m.local_type_table);
+        let ret = ctx.ret_ty(&imp.results)?;
+        let mut params = Vec::with_capacity(imp.params.len());
+        for &p in &imp.params {
+            params.push(ctx.ty(p)?);
+        }
+        let _ = writeln!(
+            out,
+            "declare {} {}({})",
+            ret,
+            llvm_name(&imp.symbol),
+            params.join(", ")
+        );
+    }
+    let _ = writeln!(out);
+    em.emit_runtime_decls(&mut out);
+    for (idx, f) in m.functions.iter().enumerate() {
+        em.emit_function(&mut out, &program_view, idx, f)?;
+    }
+    em.emit_string_globals(&mut out);
+    em.emit_dwarf_footer(&mut out);
+    Ok(out)
+}
+
+// ============================================================================
+// Type lowering
+// ============================================================================
+
+struct TyLower<'a> {
+    table: &'a TypeTable,
+    cache: BTreeMap<TypeId, String>,
+}
+
+impl<'a> TyLower<'a> {
+    fn new(table: &'a TypeTable) -> Self {
+        Self {
+            table,
+            cache: BTreeMap::new(),
+        }
+    }
+
+    fn kind(&self, ty: TypeId) -> DiagnosticResult<&'a TypeKind> {
+        self.table
+            .get(self.table.unwrap_named(ty))
+            .ok_or_else(|| native_codegen_error("E-IR-TYPE-ID", "type id out of bounds", ""))
+    }
+
+    fn resolved(&self, ty: TypeId) -> TypeId {
+        self.table.unwrap_named(ty)
+    }
+
+    fn ty(&mut self, ty: TypeId) -> DiagnosticResult<String> {
+        if let Some(c) = self.cache.get(&ty) {
+            return Ok(c.clone());
+        }
+        let resolved = self.resolved(ty);
+        if resolved != ty {
+            let inner = self.ty(resolved)?;
+            self.cache.insert(ty, inner.clone());
+            return Ok(inner);
+        }
+        let text = match self.kind(ty)? {
+            TypeKind::Unit => "void".to_owned(),
+            TypeKind::Bool => "i1".to_owned(),
+            TypeKind::Int { width, .. } => match width {
+                IntWidth::I8 => "i8".to_owned(),
+                IntWidth::I16 => "i16".to_owned(),
+                IntWidth::I32 => "i32".to_owned(),
+                IntWidth::I64 => "i64".to_owned(),
+            },
+            TypeKind::Float { width } => match width {
+                FloatWidth::F32 => "float".to_owned(),
+                FloatWidth::F64 => "double".to_owned(),
+            },
+            TypeKind::Complex { elem } => match elem {
+                FloatWidth::F32 => "{float, float}".to_owned(),
+                FloatWidth::F64 => "{double, double}".to_owned(),
+            },
+            TypeKind::String => "{ptr, i64}".to_owned(),
+            TypeKind::Slice { .. } => "{ptr, i64, i64}".to_owned(),
+            TypeKind::Array { elem, len } => {
+                let e = self.ty(*elem)?;
+                format!("[{len} x {e}]")
+            }
+            TypeKind::Struct { fields, size, .. } => {
+                if fields.iter().any(|f| f.bitfield.is_some()) {
+                    format!("[{size} x i8]")
+                } else {
+                    let mut parts = Vec::with_capacity(fields.len());
+                    for f in fields {
+                        parts.push(self.ty(f.ty)?);
+                    }
+                    format!("{{{}}}", parts.join(", "))
+                }
+            }
+            TypeKind::Union { size, .. } => format!("[{size} x i8]"),
+            TypeKind::Enum { underlying, .. } => self.ty(*underlying)?,
+            TypeKind::Pointer { .. } => "ptr".to_owned(),
+            TypeKind::Func { is_closure, .. } => {
+                if *is_closure {
+                    "{ptr, ptr}".to_owned()
+                } else {
+                    "ptr".to_owned()
+                }
+            }
+            TypeKind::Named { .. } => unreachable!("named resolved above"),
+            TypeKind::Map { .. } => "ptr".to_owned(),
+            TypeKind::Interface { .. } => "{ptr, ptr}".to_owned(),
+            TypeKind::Chan { .. } => "ptr".to_owned(),
+            TypeKind::Rc { .. } | TypeKind::RefCell { .. } => "ptr".to_owned(),
+            TypeKind::TaggedEnum { .. } => {
+                let size = self.size_of(ty);
+                format!("[{size} x i8]")
+            }
+            TypeKind::DynValue => {
+                return Err(native_codegen_error(
+                    "E-NATIVE-UNSUPPORTED-TYPE",
+                    "type requires the Phase 1 M3 Go/polyglot runtime lowering (dyn values)",
+                    "this type will be supported by the native lowering pipeline in Phase 1 M3",
+                ));
+            }
+        };
+        self.cache.insert(ty, text.clone());
+        Ok(text)
+    }
+
+    fn ret_ty(&mut self, results: &[TypeId]) -> DiagnosticResult<String> {
+        match results.len() {
+            0 => Ok("void".to_owned()),
+            1 => self.ty(results[0]),
+            _ => {
+                let mut parts = Vec::with_capacity(results.len());
+                for &r in results {
+                    parts.push(self.ty(r)?);
+                }
+                Ok(format!("{{{}}}", parts.join(", ")))
+            }
+        }
+    }
+
+    fn int_bits_signed(&self, ty: TypeId) -> DiagnosticResult<(u8, bool)> {
+        match self.kind(ty)? {
+            TypeKind::Int { width, signed } => Ok((width.bits(), *signed)),
+            TypeKind::Bool => Ok((1, false)),
+            TypeKind::Enum { underlying, .. } => self.int_bits_signed(*underlying),
+            _ => Err(native_codegen_error(
+                "E-IR-TYPE",
+                "expected integer type",
+                "",
+            )),
+        }
+    }
+
+    fn size_of(&self, ty: TypeId) -> u64 {
+        self.table.size_of(ty).unwrap_or(1)
+    }
+
+    fn align_of(&self, ty: TypeId) -> u64 {
+        self.table.align_of(ty).unwrap_or(1)
+    }
+}
+
+// ============================================================================
+// Closure analysis
+// ============================================================================
+
+#[derive(Default)]
+struct ClosurePlan {
+    /// Functions whose declared `params[0]` IS the captured env pointer (Go closure literals).
+    expects_env: BTreeSet<usize>,
+    /// Functions needing a `$clo` env-compatible trampoline (Go plain func values).
+    trampoline: BTreeSet<usize>,
+}
+
+// ============================================================================
+// Emitter
+// ============================================================================
+
+struct Emitter<'a> {
+    table: &'a TypeTable,
+    opts: &'a CodegenOptions,
+    entry_policy: EntrySignaturePolicy,
+    plan: ClosurePlan,
+    strings: BTreeMap<Vec<u8>, usize>,
+    decls: BTreeSet<String>,
+    uses_rt: BTreeSet<&'static str>,
+    dwarf_files: BTreeMap<String, usize>,
+    dwarf_nodes: Vec<String>,
+    dwarf_next: usize,
+    line_indices: BTreeMap<String, LineIndex>,
+    triple: String,
+    datalayout: String,
+    /// Concrete type ids that need a no-methods identity descriptor (`@__idesc_N`)
+    /// (empty-interface `MakeInterface` / `WidenInterface` / `TypeAssertAt` targets).
+    idesc_types: BTreeSet<u32>,
+    /// The program spawns goroutines: loop back-edges get cooperative yield points.
+    has_goroutines: bool,
+    /// Per-spawn-site starter shims emitted after all functions.
+    spawn_stubs: Vec<String>,
+    /// Functions containing `DeferPush { recover_block: Some(rb) }`: fn idx -> rb block idx.
+    defer_recover_blocks: BTreeMap<usize, usize>,
+    /// Functions containing `CleanupPush`: need the RAII frame drain at every `ret`.
+    cleanup_frame_fns: BTreeSet<usize>,
+}
+
+impl<'a> Emitter<'a> {
+    fn new(
+        table: &'a TypeTable,
+        opts: &'a CodegenOptions,
+        entry_policy: EntrySignaturePolicy,
+    ) -> Self {
+        let (triple, datalayout) = target_triple_and_datalayout();
+        Self {
+            table,
+            opts,
+            entry_policy,
+            plan: ClosurePlan::default(),
+            strings: BTreeMap::new(),
+            decls: BTreeSet::new(),
+            uses_rt: BTreeSet::new(),
+            dwarf_files: BTreeMap::new(),
+            dwarf_nodes: Vec::new(),
+            dwarf_next: 512,
+            line_indices: BTreeMap::new(),
+            triple,
+            datalayout,
+            idesc_types: BTreeSet::new(),
+            has_goroutines: false,
+            spawn_stubs: Vec::new(),
+            defer_recover_blocks: BTreeMap::new(),
+            cleanup_frame_fns: BTreeSet::new(),
+        }
+    }
+
+    fn scan_closures(&mut self, ir: &ProgramIrV2) -> DiagnosticResult<()> {
+        for (fn_idx, f) in ir.functions.iter().enumerate() {
+            for b in &f.blocks {
+                for inst in &b.instructions {
+                    match inst {
+                        InstructionV2::MakeClosure {
+                            func_ty,
+                            function,
+                            env_ptr_ty,
+                        } => {
+                            let is_clo = matches!(
+                                self.table.get(self.table.unwrap_named(*func_ty)),
+                                Some(TypeKind::Func {
+                                    is_closure: true,
+                                    ..
+                                })
+                            );
+                            if env_ptr_ty.is_some() {
+                                self.plan.expects_env.insert(*function);
+                            } else if is_clo {
+                                self.plan.trampoline.insert(*function);
+                            }
+                        }
+                        // NOTE: `ConstFunc` with a closure-capable Func TypeId is rejected by
+                        // `verify_ir_v2` (closures must be built via `MakeClosure`), so no
+                        // trampoline planning is needed for `ConstFunc` here.
+                        InstructionV2::MakeInterface {
+                            concrete_ty,
+                            itable_idx,
+                            ..
+                        } => {
+                            if itable_idx.is_none() {
+                                self.idesc_types.insert(concrete_ty.0);
+                            }
+                        }
+                        InstructionV2::SpawnGoroutineDirect { .. }
+                        | InstructionV2::SpawnGoroutineIndirect { .. } => {
+                            self.has_goroutines = true;
+                        }
+                        InstructionV2::DeferPush {
+                            recover_block: Some(rb),
+                            ..
+                        } => {
+                            self.defer_recover_blocks.insert(fn_idx, *rb);
+                        }
+                        InstructionV2::CleanupPush { .. } => {
+                            self.cleanup_frame_fns.insert(fn_idx);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        // Every concrete type appearing in program itables may also be widened/asserted
+        // into the empty interface (`any`): pre-register its identity descriptor.
+        for it in &ir.itables {
+            self.idesc_types.insert(it.concrete_ty.0);
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ spawn stubs
+
+    fn emit_spawn_stubs(&mut self, out: &mut String) {
+        for stub in std::mem::take(&mut self.spawn_stubs) {
+            out.push_str(&stub);
+            let _ = writeln!(out);
+        }
+    }
+
+    // ------------------------------------------------------------ itables
+
+    fn emit_itables(&mut self, out: &mut String, ir: &ProgramIrV2) -> DiagnosticResult<()> {
+        if ir.itables.is_empty() && self.idesc_types.is_empty() {
+            return Ok(());
+        }
+        // 1. Method receiver thunks + method tables.
+        // Each thunk unwraps the boxed concrete receiver (pointer) and tail-calls the
+        // real method with the receiver passed by value — making the itable call
+        // convention uniform (`fn(ptr recv, sig...) -> sig_results`) regardless of
+        // the concrete receiver type known only at runtime at the call site.
+        for (i, it) in ir.itables.iter().enumerate() {
+            for (j, &midx) in it.methods.iter().enumerate() {
+                let callee = &ir.functions[midx];
+                let mut ctx = TyLower::new(self.table);
+                let ret = ctx.ret_ty(&callee.results)?;
+                let recv_ty = callee.params[0];
+                let recv_llvm = ctx.ty(recv_ty)?;
+                let recv_align = self.table.align_of(recv_ty).unwrap_or(8);
+                let sig_params: DiagnosticResult<Vec<String>> =
+                    callee.params[1..].iter().map(|&p| ctx.ty(p)).collect();
+                let sig_params = sig_params?;
+                let mut param_list = vec!["ptr %recv_ptr".to_owned()];
+                param_list.extend(
+                    sig_params
+                        .iter()
+                        .enumerate()
+                        .map(|(k, t)| format!("{t} %a{k}")),
+                );
+                let call_args: Vec<String> = std::iter::once(format!("{recv_llvm} %recv"))
+                    .chain(
+                        sig_params
+                            .iter()
+                            .enumerate()
+                            .map(|(k, t)| format!("{t} %a{k}")),
+                    )
+                    .collect();
+                let mname = self.llvm_fn_name(ir, midx);
+                let _ = writeln!(
+                    out,
+                    "define {ret} @\"__imthunk_{i}_{j}\"({}) {{",
+                    param_list.join(", ")
+                );
+                let _ = writeln!(out, "entry:");
+                let _ = writeln!(
+                    out,
+                    "  %recv = load {recv_llvm}, ptr %recv_ptr, align {recv_align}"
+                );
+                if callee.results.is_empty() {
+                    let _ = writeln!(
+                        out,
+                        "  call void {}({})",
+                        llvm_name(&mname),
+                        call_args.join(", ")
+                    );
+                    let _ = writeln!(out, "  ret void");
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "  %r = call {ret} {}({})",
+                        llvm_name(&mname),
+                        call_args.join(", ")
+                    );
+                    let _ = writeln!(out, "  ret {ret} %r");
+                }
+                let _ = writeln!(out, "}}");
+                let _ = writeln!(out);
+            }
+        }
+        // 2. Method tables: {i32 concrete_ty, i32 method_count, [N x ptr]} (of thunks)
+        for (i, it) in ir.itables.iter().enumerate() {
+            let n = it.methods.len();
+            let mut methods = String::new();
+            for (j, _) in it.methods.iter().enumerate() {
+                if j > 0 {
+                    methods.push_str(", ");
+                }
+                methods.push_str(&format!("ptr @\"__imthunk_{i}_{j}\""));
+            }
+            let _ = writeln!(
+                out,
+                "@\"__itab_{i}\" = constant {{i32, i32, [{n} x ptr]}} {{i32 {}, i32 {n}, [{n} x ptr] [{}]}}",
+                it.concrete_ty.0, methods
+            );
+        }
+        // 2. Identity descriptors for empty-interface targets: {i32 concrete_ty, i32 0, [0 x ptr]}
+        for c in std::mem::take(&mut self.idesc_types.clone()) {
+            let _ = writeln!(
+                out,
+                "@\"__idesc_{c}\" = constant {{i32, i32, [0 x ptr]}} {{i32 {c}, i32 0, [0 x ptr] []}}"
+            );
+        }
+        // 3. Lookup registry: {i32 count, [K x {i32 iface, i32 concrete, ptr desc}]}
+        if !ir.itables.is_empty() {
+            let k = ir.itables.len();
+            let mut rows = String::new();
+            for (i, it) in ir.itables.iter().enumerate() {
+                if i > 0 {
+                    rows.push_str(", ");
+                }
+                let iface = self.table.unwrap_named(it.interface_ty);
+                rows.push_str(&format!(
+                    "{{i32, i32, ptr}} {{i32 {}, i32 {}, ptr @\"__itab_{i}\"}}",
+                    iface.0, it.concrete_ty.0
+                ));
+            }
+            let _ = writeln!(
+                out,
+                "@\"__itab_registry\" = constant {{i32, [{k} x {{i32, i32, ptr}}]}} {{i32 {k}, [{k} x {{i32, i32, ptr}}] [{rows}]}}"
+            );
+        }
+        // 4. Identity descriptor table: {i32 count, [M x {i32 concrete, ptr desc}]}
+        let idescs: Vec<u32> = self.idesc_types.iter().copied().collect();
+        if !idescs.is_empty() {
+            let m = idescs.len();
+            let mut rows = String::new();
+            for (i, c) in idescs.iter().enumerate() {
+                if i > 0 {
+                    rows.push_str(", ");
+                }
+                rows.push_str(&format!("{{i32, ptr}} {{i32 {c}, ptr @\"__idesc_{c}\"}}"));
+            }
+            let _ = writeln!(
+                out,
+                "@\"__itab_idescs\" = constant {{i32, [{m} x {{i32, ptr}}]}} {{i32 {m}, [{m} x {{i32, ptr}}] [{rows}]}}"
+            );
+        }
+        let _ = writeln!(out);
+        Ok(())
+    }
+
+    fn emit_header(&mut self, out: &mut String, module_id: &str) {
+        let _ = writeln!(out, "; ModuleID = '{}'", escape_comment(module_id));
+        let _ = writeln!(
+            out,
+            "source_filename = \"{}\"",
+            escape_llvm_string(module_id.as_bytes())
+        );
+        let _ = writeln!(out, "target datalayout = \"{}\"", self.datalayout);
+        let _ = writeln!(out, "target triple = \"{}\"", self.triple);
+        let _ = writeln!(out);
+    }
+
+    fn decl(&mut self, d: impl Into<String>) {
+        self.decls.insert(d.into());
+    }
+
+    fn decl_malloc(&mut self) {
+        self.decls.insert("declare ptr @malloc(i64)".to_owned());
+    }
+
+    fn rt(&mut self, name: &'static str) {
+        self.uses_rt.insert(name);
+    }
+
+    fn emit_runtime_decls(&mut self, out: &mut String) {
+        let _ = out;
+    }
+
+    fn flush_decls(&mut self, out: &mut String) {
+        let decls = std::mem::take(&mut self.decls);
+        let had = !decls.is_empty();
+        for d in &decls {
+            let _ = writeln!(out, "{d}");
+        }
+        if had {
+            let _ = writeln!(out);
+        }
+    }
+
+    fn clear_decls(&mut self) {
+        self.decls.clear();
+    }
+
+    // ------------------------------------------------------------------ fns
+
+    fn llvm_fn_name(&self, ir: &ProgramIrV2, idx: usize) -> String {
+        let f = &ir.functions[idx];
+        if f.name == "main" && self.entry_policy == EntrySignaturePolicy::UnitReturn {
+            "utiny_user_main".to_owned()
+        } else {
+            f.name.clone()
+        }
+    }
+
+    fn fn_sig(
+        &self,
+        ir: &ProgramIrV2,
+        idx: usize,
+        ctx: &mut TyLower<'_>,
+    ) -> DiagnosticResult<(String, Vec<String>, String)> {
+        let f = &ir.functions[idx];
+        let ret = ctx.ret_ty(&f.results)?;
+        let mut params = Vec::with_capacity(f.params.len());
+        for &p in &f.params {
+            params.push(ctx.ty(p)?);
+        }
+        let name = self.llvm_fn_name(ir, idx);
+        Ok((ret, params, name))
+    }
+
+    fn emit_entry_wrapper(&mut self, out: &mut String, ir: &ProgramIrV2) -> DiagnosticResult<()> {
+        if self.entry_policy != EntrySignaturePolicy::UnitReturn {
+            return Ok(());
+        }
+        let Some(main_idx) = ir.functions.iter().position(|f| f.name == "main") else {
+            return Ok(());
+        };
+        let mut ctx = TyLower::new(self.table);
+        let (ret, _params, name) = self.fn_sig(ir, main_idx, &mut ctx)?;
+        debug_assert_eq!(ret, "void");
+        let _ = writeln!(out, "define i32 @main() {{");
+        let _ = writeln!(out, "entry:");
+        let _ = writeln!(out, "  call void {}()", llvm_name(&name));
+        let _ = writeln!(out, "  ret i32 0");
+        let _ = writeln!(out, "}}");
+        let _ = writeln!(out);
+        Ok(())
+    }
+
+    fn emit_function(
+        &mut self,
+        out: &mut String,
+        ir: &ProgramIrV2,
+        idx: usize,
+        f: &FunctionIrV2,
+    ) -> DiagnosticResult<()> {
+        let mut ctx = TyLower::new(self.table);
+        let (ret, params, name) = self.fn_sig(ir, idx, &mut ctx)?;
+        let dbg_ref = if self.opts.debug {
+            Some(self.dwarf_subprogram(out, f))
+        } else {
+            None
+        };
+        let param_list = params
+            .iter()
+            .enumerate()
+            .map(|(i, t)| format!("{t} %arg{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        match dbg_ref {
+            Some(dbg) => {
+                let _ = writeln!(
+                    out,
+                    "define {ret} {}({param_list}) !dbg !{dbg} {{",
+                    llvm_name(&name)
+                );
+            }
+            None => {
+                let _ = writeln!(out, "define {ret} {}({param_list}) {{", llvm_name(&name));
+            }
+        }
+
+        // Local slot allocation (params + Local declarations)
+        let locals = collect_local_tys(f, self.table)?;
+        let defer_frame_block = self.defer_recover_blocks.get(&idx).copied();
+        let needs_cleanup_frame = self.cleanup_frame_fns.contains(&idx);
+        let mut fc = FuncCodegen {
+            em: self,
+            ir,
+            dbg_scope: dbg_ref,
+            cur_dbg: None,
+            has_defer_frame: defer_frame_block.is_some(),
+            needs_cleanup_frame,
+            cleanup_marker_slot: None,
+            ctx,
+            vstack: Vec::new(),
+            locals: Vec::with_capacity(locals.len()),
+            vcounter: 0,
+            trap_counter: 0,
+            out: String::new(),
+        };
+        let _ = writeln!(fc.out, "entry:");
+        for (slot, ty_opt) in locals.iter().enumerate() {
+            if let Some(ty) = ty_opt {
+                let llvm_ty = fc.ctx.ty(*ty)?;
+                let align = fc.ctx.align_of(*ty);
+                let _ = writeln!(fc.out, "  %slot{slot} = alloca {llvm_ty}, align {align}");
+                fc.locals.push(Some((*ty, format!("%slot{slot}"))));
+            } else {
+                fc.locals.push(None);
+            }
+        }
+        for (pidx, &pty) in f.params.iter().enumerate() {
+            let llvm_ty = fc.ctx.ty(pty)?;
+            let align = fc.ctx.align_of(pty);
+            let _ = writeln!(
+                fc.out,
+                "  store {llvm_ty} %arg{pidx}, ptr %slot{pidx}, align {align}"
+            );
+        }
+        // defer-recover landing pad: setjmp at entry, branch to recover_block on recover
+        if let Some(rb) = defer_frame_block {
+            fc.emit_defer_frame_setup(rb)?;
+        }
+        // RAII frame marker: drain this frame's cleanups at every `ret` (VM parity)
+        if needs_cleanup_frame {
+            fc.rt_str_fn("utiny_cleanup_frame_enter", "ptr", &[]);
+            let marker_slot = fc.v();
+            let _ = writeln!(fc.out, "  {marker_slot} = alloca ptr, align 8");
+            let m = fc.v();
+            let _ = writeln!(fc.out, "  {m} = call ptr @utiny_cleanup_frame_enter()");
+            let _ = writeln!(fc.out, "  store ptr {m}, ptr {marker_slot}, align 8");
+            fc.cleanup_marker_slot = Some(marker_slot);
+        }
+
+        for (bidx, block) in f.blocks.iter().enumerate() {
+            if bidx != 0 {
+                let _ = writeln!(fc.out, "bb{bidx}:");
+            }
+            for inst in &block.instructions {
+                fc.emit_inst(inst)?;
+            }
+            fc.emit_terminator(&block.terminator)?;
+        }
+        out.push_str(&fc.out);
+        let _ = writeln!(out, "}}");
+        let _ = writeln!(out);
+
+        // Optional env-compatible trampoline `$clo`
+        if self.plan.trampoline.contains(&idx) {
+            let mut ctx2 = TyLower::new(self.table);
+            let ret2 = ctx2.ret_ty(&f.results)?;
+            let real_params = f
+                .params
+                .iter()
+                .map(|&p| ctx2.ty(p))
+                .collect::<DiagnosticResult<Vec<_>>>()?;
+            let clo_params = std::iter::once("ptr %env".to_owned())
+                .chain(
+                    real_params
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| format!("{t} %a{i}")),
+                )
+                .collect::<Vec<_>>()
+                .join(", ");
+            let call_args = real_params
+                .iter()
+                .enumerate()
+                .map(|(i, t)| format!("{t} %a{i}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let clo_name = llvm_name(&format!("{name}$clo"));
+            let plain_name = llvm_name(&name);
+            let _ = writeln!(out, "define {ret2} {clo_name}({clo_params}) {{");
+            let _ = writeln!(out, "entry:");
+            if f.results.is_empty() {
+                let _ = writeln!(out, "  call void {plain_name}({call_args})");
+                let _ = writeln!(out, "  ret void");
+            } else {
+                let _ = writeln!(out, "  %r = call {ret2} {}({call_args})", llvm_name(&name));
+                let _ = writeln!(out, "  ret {ret2} %r");
+            }
+            let _ = writeln!(out, "}}");
+            let _ = writeln!(out);
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- dwarf
+
+    fn dwarf_subprogram(&mut self, _out: &mut String, f: &FunctionIrV2) -> usize {
+        // Associate the subprogram with the first known source file (or lazily create one).
+        let fallback = self
+            .opts
+            .sources
+            .keys()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| "unknown".to_owned());
+        let file_id = self.dwarf_file(&fallback);
+        let node_id = self.next_dwarf_node();
+        self.dwarf_nodes.push(format!(
+            "!{node_id} = distinct !DISubprogram(name: \"{}\", scope: !{file_id}, file: !{file_id}, line: 1, type: !999, spFlags: DISPFlagDefinition, unit: !998)",
+            f.name.replace('\\', "\\\\").replace('"', "\\\"")
+        ));
+        node_id
+    }
+
+    fn next_dwarf_node(&mut self) -> usize {
+        let id = self.dwarf_next;
+        self.dwarf_next += 1;
+        id
+    }
+
+    fn dwarf_location(
+        &mut self,
+        span: &utiny_core::diagnostic::SourceSpan,
+        scope: usize,
+    ) -> Option<usize> {
+        if !self.opts.debug {
+            return None;
+        }
+        let src = self.opts.sources.get(&span.file)?;
+        let idx = self
+            .line_indices
+            .entry(span.file.clone())
+            .or_insert_with(|| LineIndex::from_str(src));
+        let loc = idx.location(src, span.start, span.end.max(span.start + 1));
+        self.dwarf_file(&span.file);
+        let node_id = self.next_dwarf_node();
+        self.dwarf_nodes.push(format!(
+            "!{node_id} = !DILocation(line: {}, column: {}, scope: !{scope})",
+            loc.line, loc.column
+        ));
+        Some(node_id)
+    }
+
+    fn dwarf_file(&mut self, path: &str) -> usize {
+        if let Some(id) = self.dwarf_files.get(path) {
+            return *id;
+        }
+        let id = self.next_dwarf_node();
+        self.dwarf_files.insert(path.to_owned(), id);
+        let name = escape_llvm_string(path.as_bytes());
+        self.dwarf_nodes.push(format!(
+            "!{id} = !DIFile(filename: \"{name}\", directory: \".\")"
+        ));
+        id
+    }
+
+    fn emit_dwarf_footer(&mut self, out: &mut String) {
+        if !self.opts.debug {
+            self.clear_decls();
+            return;
+        }
+        let _ = writeln!(out, "!llvm.dbg.cu = !{{!998}}");
+        let _ = writeln!(out, "!llvm.module.flags = !{{!996, !997}}");
+        let _ = writeln!(out, "!996 = !{{i32 2, !\"Dwarf Version\", i32 4}}");
+        let _ = writeln!(out, "!997 = !{{i32 2, !\"Debug Info Version\", i32 3}}");
+        let main_file = self
+            .dwarf_files
+            .keys()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| "unknown".to_owned());
+        let fid = self.dwarf_file(&main_file);
+        let _ = writeln!(
+            out,
+            "!998 = distinct !DICompileUnit(language: DW_LANG_C11, file: !{fid}, producer: \"utiny 0.1\", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)"
+        );
+        let _ = writeln!(out, "!999 = !{{}}");
+        let nodes = std::mem::take(&mut self.dwarf_nodes);
+        for n in nodes {
+            let _ = writeln!(out, "{n}");
+        }
+    }
+
+    fn emit_string_globals(&mut self, out: &mut String) {
+        self.flush_decls(out);
+        let strings = std::mem::take(&mut self.strings);
+        let had_strings = !strings.is_empty();
+        for (bytes, id) in strings {
+            let escaped = escape_llvm_string(&bytes);
+            let _ = writeln!(
+                out,
+                "@\"str{id}\" = private unnamed_addr constant [{} x i8] c\"{escaped}\", align 1",
+                bytes.len()
+            );
+        }
+        if had_strings {
+            let _ = writeln!(out);
+        }
+    }
+
+    fn intern_string(&mut self, bytes: &[u8]) -> usize {
+        if let Some(id) = self.strings.get(bytes) {
+            return *id;
+        }
+        let id = self.strings.len();
+        self.strings.insert(bytes.to_vec(), id);
+        id
+    }
+}
+
+// ============================================================================
+// Per-function codegen
+// ============================================================================
+
+struct FuncCodegen<'e, 'a> {
+    em: &'e mut Emitter<'a>,
+    ir: &'e ProgramIrV2,
+    dbg_scope: Option<usize>,
+    cur_dbg: Option<usize>,
+    has_defer_frame: bool,
+    needs_cleanup_frame: bool,
+    cleanup_marker_slot: Option<String>,
+    ctx: TyLower<'a>,
+    vstack: Vec<(TypeId, String)>,
+    locals: Vec<Option<(TypeId, String)>>,
+    vcounter: usize,
+    trap_counter: usize,
+    out: String,
+}
+
+impl<'e, 'a> FuncCodegen<'e, 'a> {
+    fn v(&mut self) -> String {
+        let n = self.vcounter;
+        self.vcounter += 1;
+        format!("%v{n}")
+    }
+
+    fn line(&mut self, text: impl AsRef<str>) {
+        match self.cur_dbg {
+            Some(node) => {
+                let _ = writeln!(self.out, "  {}, !dbg !{node}", text.as_ref());
+            }
+            None => {
+                let _ = writeln!(self.out, "  {}", text.as_ref());
+            }
+        }
+    }
+
+    fn pop(&mut self) -> DiagnosticResult<(TypeId, String)> {
+        self.vstack.pop().ok_or_else(|| {
+            native_codegen_error(
+                "E-NATIVE-STACK-UNDERFLOW",
+                "operand stack underflow",
+                "internal compiler invariant violated; verified IR must keep a balanced stack",
+            )
+        })
+    }
+
+    fn push(&mut self, ty: TypeId, val: String) {
+        self.vstack.push((ty, val));
+    }
+
+    fn llvm_ty(&mut self, ty: TypeId) -> DiagnosticResult<String> {
+        self.ctx.ty(ty)
+    }
+
+    // ------------------------------------------------------------- helpers
+
+    /// Emits a conditional trap: `%cond` true → continue, false → call trap + unreachable.
+    fn guard(&mut self, cond: String, trap_fn: &'static str) {
+        let n = self.trap_counter;
+        self.trap_counter += 1;
+        self.em.rt(trap_fn);
+        self.em
+            .decl(format!("declare void @{trap_fn}() cold noreturn"));
+        self.line(format!("br i1 {cond}, label %cont{n}, label %trap{n}"));
+        let _ = writeln!(self.out, "trap{n}:");
+        self.line(format!("call void @{trap_fn}()"));
+        self.line("unreachable");
+        let _ = writeln!(self.out, "cont{n}:");
+    }
+
+    fn null_guard(&mut self, ptr: &str) {
+        let c = self.v();
+        self.line(format!("{c} = icmp ne ptr {ptr}, null"));
+        self.guard(c, "utiny_rt_trap_null");
+    }
+
+    fn spill(&mut self, ty: TypeId, val: &str) -> DiagnosticResult<String> {
+        let llvm_ty = self.ctx.ty(ty)?;
+        let align = self.ctx.align_of(ty);
+        let slot = self.v();
+        self.line(format!("{slot} = alloca {llvm_ty}, align {align}"));
+        self.line(format!("store {llvm_ty} {val}, ptr {slot}, align {align}"));
+        Ok(slot)
+    }
+
+    fn gep_byte_offset(&mut self, base: &str, offset: u64) -> String {
+        let r = self.v();
+        self.line(format!("{r} = getelementptr i8, ptr {base}, i64 {offset}"));
+        r
+    }
+
+    fn canon_nan(&mut self, val: &str, width: FloatWidth) -> String {
+        let ft = match width {
+            FloatWidth::F32 => "float",
+            FloatWidth::F64 => "double",
+        };
+        let c = self.v();
+        self.line(format!("{c} = fcmp uno {ft} {val}, {val}"));
+        let r = self.v();
+        let nan_bits = match width {
+            FloatWidth::F32 => 0x7FC0_0000_u64,
+            FloatWidth::F64 => 0x7FF8_0000_0000_0000_u64,
+        };
+        self.line(format!(
+            "{r} = select i1 {c}, {ft} {nan_const}, {ft} {val}",
+            nan_const = float_hex_const(width, nan_bits)
+        ));
+        r
+    }
+
+    // ------------------------------------------------------------- instructions
+
+    fn emit_inst(&mut self, inst: &InstructionV2) -> DiagnosticResult<()> {
+        self.cur_dbg = self
+            .dbg_scope
+            .and_then(|scope| span_of_inst(inst).and_then(|s| self.em.dwarf_location(s, scope)));
+        match inst {
+            InstructionV2::ConstUnit => {}
+            InstructionV2::ConstBool(b) => {
+                let ty = self.em.table.get(TypeId(1)).map(|_| TypeId(1)).unwrap();
+                self.push(ty, if *b { "1".to_owned() } else { "0".to_owned() });
+            }
+            InstructionV2::ConstInt { ty, bits } => {
+                let (w, _) = self.ctx.int_bits_signed(*ty)?;
+                let masked = mask_bits(*bits, w);
+                self.push(*ty, masked.to_string());
+            }
+            InstructionV2::ConstFloat { ty, bits } => {
+                let _fty = self.llvm_ty(*ty)?;
+                let width = match self.ctx.kind(*ty)? {
+                    TypeKind::Float { width } => *width,
+                    _ => unreachable!(),
+                };
+                self.push(*ty, float_hex_const(width, *bits));
+            }
+            InstructionV2::ConstComplex {
+                ty,
+                re_bits,
+                im_bits,
+            } => {
+                let llvm_ty = self.llvm_ty(*ty)?;
+                let width = match self.ctx.kind(*ty)? {
+                    TypeKind::Complex { elem } => *elem,
+                    _ => unreachable!(),
+                };
+                let re = float_hex_const(width, *re_bits);
+                let im = float_hex_const(width, *im_bits);
+                let ft = match width {
+                    FloatWidth::F32 => "float",
+                    FloatWidth::F64 => "double",
+                };
+                let a = self.v();
+                self.line(format!("{a} = insertvalue {llvm_ty} undef, {ft} {re}, 0"));
+                let b = self.v();
+                self.line(format!("{b} = insertvalue {llvm_ty} {a}, {ft} {im}, 1"));
+                self.push(*ty, b);
+            }
+            InstructionV2::ConstString(bytes) => {
+                let id = self.em.intern_string(bytes);
+                let n = bytes.len();
+                let gep = self.v();
+                self.line(format!(
+                    "{gep} = getelementptr [{n} x i8], ptr @\"str{id}\", i64 0, i64 0"
+                ));
+                let a = self.v();
+                self.line(format!(
+                    "{a} = insertvalue {{ptr, i64}} undef, ptr {gep}, 0"
+                ));
+                let b = self.v();
+                self.line(format!("{b} = insertvalue {{ptr, i64}} {a}, i64 {n}, 1"));
+                let str_ty = self.find_type_id(TypeKind::String)?;
+                self.push(str_ty, b);
+            }
+            InstructionV2::ConstNull(ty) => {
+                // LLVM `null` is only valid for pointer-typed values; aggregate
+                // nulls (closures, strings, slices) lower to `zeroinitializer`.
+                let is_ptr = matches!(
+                    self.ctx.kind(*ty)?,
+                    TypeKind::Pointer { .. }
+                        | TypeKind::Func {
+                            is_closure: false,
+                            ..
+                        }
+                );
+                self.push(
+                    *ty,
+                    if is_ptr {
+                        "null".to_owned()
+                    } else {
+                        "zeroinitializer".to_owned()
+                    },
+                );
+            }
+            InstructionV2::ConstFunc { ty, function } => {
+                // `ConstFunc` with a closure-capable Func TypeId is rejected by
+                // `verify_ir_v2`; only plain function pointers reach codegen.
+                let name = self.fn_ref_name(*function);
+                debug_assert!(matches!(
+                    self.em.table.get(self.em.table.unwrap_named(*ty)),
+                    Some(TypeKind::Func {
+                        is_closure: false,
+                        ..
+                    })
+                ));
+                self.push(*ty, name.clone());
+            }
+            InstructionV2::ZeroInit(ty) => {
+                let llvm_ty = self.llvm_ty(*ty)?;
+                self.push(*ty, "zeroinitializer".to_owned());
+                let _ = llvm_ty;
+            }
+            InstructionV2::Local(..) => {}
+            InstructionV2::LoadLocal(slot) => {
+                let (ty, ptr) =
+                    self.locals
+                        .get(*slot)
+                        .and_then(|l| l.clone())
+                        .ok_or_else(|| {
+                            native_codegen_error("E-IR-LOCAL", "local slot not declared", "")
+                        })?;
+                let llvm_ty = self.llvm_ty(ty)?;
+                let align = self.ctx.align_of(ty);
+                let v = self.v();
+                self.line(format!("{v} = load {llvm_ty}, ptr {ptr}, align {align}"));
+                self.push(ty, v);
+            }
+            InstructionV2::StoreLocal(slot) => {
+                let (ty, val) = self.pop()?;
+                let (lty, ptr) =
+                    self.locals
+                        .get(*slot)
+                        .and_then(|l| l.clone())
+                        .ok_or_else(|| {
+                            native_codegen_error("E-IR-LOCAL", "local slot not declared", "")
+                        })?;
+                debug_assert_eq!(ty, lty);
+                let llvm_ty = self.llvm_ty(lty)?;
+                let align = self.ctx.align_of(lty);
+                self.line(format!("store {llvm_ty} {val}, ptr {ptr}, align {align}"));
+            }
+            InstructionV2::Drop => {
+                let _ = self.pop()?;
+            }
+            InstructionV2::MakeArray { ty, len } => {
+                let llvm_ty = self.llvm_ty(*ty)?;
+                let mut elems = Vec::with_capacity(*len as usize);
+                for _ in 0..*len {
+                    elems.push(self.pop()?);
+                }
+                elems.reverse();
+                let mut cur = "undef".to_owned();
+                for (i, (ety, ev)) in elems.iter().enumerate() {
+                    let elt = self.llvm_ty(*ety)?;
+                    let n = self.v();
+                    self.line(format!(
+                        "{n} = insertvalue {llvm_ty} {cur}, {elt} {ev}, {i}"
+                    ));
+                    cur = n;
+                }
+                self.push(*ty, cur);
+            }
+            InstructionV2::MakeStruct { ty } => {
+                let llvm_ty = self.llvm_ty(*ty)?;
+                let fields = match self.ctx.kind(*ty)? {
+                    TypeKind::Struct { fields, .. } => fields.clone(),
+                    _ => unreachable!(),
+                };
+                let has_bf = fields.iter().any(|f| f.bitfield.is_some());
+                if has_bf {
+                    // Byte-array representation: spill field values at byte offsets.
+                    let size = self.ctx.size_of(*ty);
+                    let slot = self.v();
+                    self.line(format!("{slot} = alloca [{size} x i8], align 8"));
+                    self.line(format!(
+                        "store [{size} x i8] zeroinitializer, ptr {slot}, align 8"
+                    ));
+                    let mut vals = Vec::with_capacity(fields.len());
+                    for _ in &fields {
+                        vals.push(self.pop()?);
+                    }
+                    vals.reverse();
+                    for (f, (vty, vv)) in fields.iter().zip(vals) {
+                        self.store_struct_field_bytes(*ty, &slot, f, vty, &vv)?;
+                    }
+                    let r = self.v();
+                    self.line(format!("{r} = load [{size} x i8], ptr {slot}, align 8"));
+                    self.push(*ty, r);
+                } else {
+                    let mut vals = Vec::with_capacity(fields.len());
+                    for _ in &fields {
+                        vals.push(self.pop()?);
+                    }
+                    vals.reverse();
+                    let mut cur = "undef".to_owned();
+                    for (i, (vty, vv)) in vals.iter().enumerate() {
+                        let vt = self.llvm_ty(*vty)?;
+                        let n = self.v();
+                        self.line(format!("{n} = insertvalue {llvm_ty} {cur}, {vt} {vv}, {i}"));
+                        cur = n;
+                    }
+                    self.push(*ty, cur);
+                }
+            }
+            InstructionV2::MakeUnion { ty, field_idx } => {
+                let llvm_ty = self.llvm_ty(*ty)?;
+                let (vty, vv) = self.pop()?;
+                let _size = self.ctx.size_of(*ty);
+                let slot = self.v();
+                self.line(format!("{slot} = alloca {llvm_ty}, align 8"));
+                self.line(format!(
+                    "store {llvm_ty} zeroinitializer, ptr {slot}, align 8"
+                ));
+                let vt = self.llvm_ty(vty)?;
+                let align = self.ctx.align_of(vty);
+                self.line(format!("store {vt} {vv}, ptr {slot}, align {align}"));
+                let _ = field_idx;
+                let r = self.v();
+                self.line(format!("{r} = load {llvm_ty}, ptr {slot}, align 8"));
+                self.push(*ty, r);
+            }
+            InstructionV2::IndexArrayAt { ty, source: _ } => {
+                let (idx_ty, idx) = self.pop()?;
+                let (_, arr) = self.pop()?;
+                let (elem, len) = match self.ctx.kind(*ty)? {
+                    TypeKind::Array { elem, len } => (*elem, *len),
+                    _ => unreachable!(),
+                };
+                let elem_llvm = self.llvm_ty(elem)?;
+                let idx64 = self.widen_i64(idx_ty, &idx)?;
+                if self.em.opts.safety_checks {
+                    let c = self.v();
+                    self.line(format!("{c} = icmp ult i64 {idx64}, {len}"));
+                    self.guard(c, "utiny_rt_trap_bounds");
+                }
+                let arr_llvm = self.llvm_ty(*ty)?;
+                let slot = self.spill(*ty, &arr)?;
+                let g = self.v();
+                self.line(format!(
+                    "{g} = getelementptr {arr_llvm}, ptr {slot}, i64 0, i64 {idx64}"
+                ));
+                let r = self.v();
+                let align = self.ctx.align_of(elem);
+                self.line(format!("{r} = load {elem_llvm}, ptr {g}, align {align}"));
+                self.push(elem, r);
+            }
+            InstructionV2::SetArrayElemAt { ty, source: _ } => {
+                let (vty, val) = self.pop()?;
+                let (idx_ty, idx) = self.pop()?;
+                let (_, arr) = self.pop()?;
+                let (elem, len) = match self.ctx.kind(*ty)? {
+                    TypeKind::Array { elem, len } => (*elem, *len),
+                    _ => unreachable!(),
+                };
+                debug_assert_eq!(vty, elem);
+                let idx64 = self.widen_i64(idx_ty, &idx)?;
+                if self.em.opts.safety_checks {
+                    let c = self.v();
+                    self.line(format!("{c} = icmp ult i64 {idx64}, {len}"));
+                    self.guard(c, "utiny_rt_trap_bounds");
+                }
+                let arr_llvm = self.llvm_ty(*ty)?;
+                let slot = self.spill(*ty, &arr)?;
+                let elem_llvm = self.llvm_ty(elem)?;
+                let g = self.v();
+                self.line(format!(
+                    "{g} = getelementptr {arr_llvm}, ptr {slot}, i64 0, i64 {idx64}"
+                ));
+                let align = self.ctx.align_of(elem);
+                self.line(format!("store {elem_llvm} {val}, ptr {g}, align {align}"));
+                let r = self.v();
+                self.line(format!("{r} = load {arr_llvm}, ptr {slot}, align 8"));
+                self.push(*ty, r);
+            }
+            InstructionV2::ProjectField { ty, field_idx } => {
+                let (_, st) = self.pop()?;
+                let fields = match self.ctx.kind(*ty)? {
+                    TypeKind::Struct { fields, .. } => fields.clone(),
+                    _ => unreachable!(),
+                };
+                let f = &fields[*field_idx];
+                if fields.iter().any(|x| x.bitfield.is_some()) {
+                    let slot = self.spill(*ty, &st)?;
+                    let v = self.load_struct_field_bytes(*ty, &slot, f)?;
+                    self.push(f.ty, v);
+                } else {
+                    let st_llvm = self.llvm_ty(*ty)?;
+                    let r = self.v();
+                    self.line(format!("{r} = extractvalue {st_llvm} {st}, {field_idx}"));
+                    self.push(f.ty, r);
+                }
+            }
+            InstructionV2::SetField { ty, field_idx } => {
+                let (vty, val) = self.pop()?;
+                let (_, st) = self.pop()?;
+                let fields = match self.ctx.kind(*ty)? {
+                    TypeKind::Struct { fields, .. } => fields.clone(),
+                    _ => unreachable!(),
+                };
+                let f = &fields[*field_idx];
+                debug_assert_eq!(vty, f.ty);
+                if fields.iter().any(|x| x.bitfield.is_some()) {
+                    let slot = self.spill(*ty, &st)?;
+                    self.store_struct_field_bytes(*ty, &slot, f, vty, &val)?;
+                    let size = self.ctx.size_of(*ty);
+                    let r = self.v();
+                    self.line(format!("{r} = load [{size} x i8], ptr {slot}, align 8"));
+                    self.push(*ty, r);
+                } else {
+                    let st_llvm = self.llvm_ty(*ty)?;
+                    let vt = self.llvm_ty(vty)?;
+                    let r = self.v();
+                    self.line(format!(
+                        "{r} = insertvalue {st_llvm} {st}, {vt} {val}, {field_idx}"
+                    ));
+                    self.push(*ty, r);
+                }
+            }
+            InstructionV2::ReadUnionFieldAt { ty, field_idx, .. } => {
+                let (_, u) = self.pop()?;
+                let fields = match self.ctx.kind(*ty)? {
+                    TypeKind::Union { fields, .. } => fields.clone(),
+                    _ => unreachable!(),
+                };
+                let f = &fields[*field_idx];
+                let slot = self.spill(*ty, &u)?;
+                let ft = self.llvm_ty(f.ty)?;
+                let align = self.ctx.align_of(f.ty);
+                let r = self.v();
+                self.line(format!("{r} = load {ft}, ptr {slot}, align {align}"));
+                self.push(f.ty, r);
+            }
+            InstructionV2::WriteUnionFieldAt { ty, field_idx, .. } => {
+                let (vty, val) = self.pop()?;
+                let (_, u) = self.pop()?;
+                let slot = self.spill(*ty, &u)?;
+                let vt = self.llvm_ty(vty)?;
+                let align = self.ctx.align_of(vty);
+                self.line(format!("store {vt} {val}, ptr {slot}, align {align}"));
+                let u_llvm = self.llvm_ty(*ty)?;
+                let r = self.v();
+                self.line(format!("{r} = load {u_llvm}, ptr {slot}, align 8"));
+                let _ = field_idx;
+                self.push(*ty, r);
+            }
+            InstructionV2::WrapNamed { to, .. } => {
+                let (vty, v) = self.pop()?;
+                self.push(*to, v);
+                let _ = vty;
+            }
+            InstructionV2::UnwrapNamed { to, .. } => {
+                let (vty, v) = self.pop()?;
+                self.push(*to, v);
+                let _ = vty;
+            }
+            InstructionV2::StackAllocAt {
+                ptr_ty,
+                count_on_stack,
+                ..
+            } => {
+                let target = match self.ctx.kind(*ptr_ty)? {
+                    TypeKind::Pointer { target, .. } => *target,
+                    _ => unreachable!(),
+                };
+                let elem_llvm = self.llvm_ty(target)?;
+                let align = self.ctx.align_of(target);
+                let esize = self.ctx.size_of(target);
+                let slot = self.v();
+                let total_bytes = if *count_on_stack {
+                    let (cty, cv) = self.pop()?;
+                    let c64 = self.widen_i64(cty, &cv)?;
+                    self.line(format!(
+                        "{slot} = alloca {elem_llvm}, i64 {c64}, align {align}"
+                    ));
+                    let m = self.v();
+                    self.line(format!("{m} = mul i64 {c64}, {esize}"));
+                    m
+                } else {
+                    self.line(format!("{slot} = alloca {elem_llvm}, align {align}"));
+                    format!("{esize}")
+                };
+                // VM contract: all allocations are zero-initialized
+                self.em.decl("declare ptr @memset(ptr, i32, i64)");
+                self.line(format!(
+                    "call ptr @memset(ptr {slot}, i32 0, i64 {total_bytes})"
+                ));
+                self.push(*ptr_ty, slot);
+            }
+            InstructionV2::HeapAllocAt {
+                ptr_ty,
+                count_on_stack,
+                ..
+            } => {
+                let target = match self.ctx.kind(*ptr_ty)? {
+                    TypeKind::Pointer { target, .. } => *target,
+                    _ => unreachable!(),
+                };
+                let esize = self.ctx.size_of(target);
+                let total = if *count_on_stack {
+                    let (cty, cv) = self.pop()?;
+                    let c64 = self.widen_i64(cty, &cv)?;
+                    let m = self.v();
+                    self.line(format!("{m} = mul i64 {c64}, {esize}"));
+                    m
+                } else {
+                    format!("{esize}")
+                };
+                self.em.decl_malloc();
+                let sz = self.v();
+                self.line(format!(
+                    "{sz} = call i64 @llvm.umax.i64(i64 {total}, i64 1)"
+                ));
+                self.em.decl("declare i64 @llvm.umax.i64(i64, i64)");
+                let p = self.v();
+                self.line(format!("{p} = call ptr @malloc(i64 {sz})"));
+                // VM contract: all allocations are zero-initialized
+                self.em.decl("declare ptr @memset(ptr, i32, i64)");
+                self.line(format!("call ptr @memset(ptr {p}, i32 0, i64 {sz})"));
+                self.push(*ptr_ty, p);
+            }
+            InstructionV2::HeapFreeAt { .. } => {
+                let (_, p) = self.pop()?;
+                self.em.decl("declare void @free(ptr)");
+                self.line(format!("call void @free(ptr {p})"));
+            }
+            InstructionV2::MarkReadonly { .. } => {
+                // Pops the pointer from the operand stack (matches VM semantics);
+                // read-only tracking is a VM-memory-model concern, a native no-op.
+                let _ = self.pop()?;
+            }
+            InstructionV2::LoadPtrAt {
+                ptr_ty,
+                volatile,
+                atomic,
+                source: _,
+            } => {
+                let (_, p) = self.pop()?;
+                let target = match self.ctx.kind(*ptr_ty)? {
+                    TypeKind::Pointer { target, .. } => *target,
+                    _ => unreachable!(),
+                };
+                if self.em.opts.safety_checks {
+                    self.null_guard(&p);
+                }
+                let t_llvm = self.llvm_ty(target)?;
+                let align = self.ctx.align_of(target);
+                let r = self.v();
+                if *atomic {
+                    self.line(format!(
+                        "{r} = load atomic {t_llvm}, ptr {p} monotonic, align {align}"
+                    ));
+                } else if *volatile {
+                    self.line(format!(
+                        "{r} = load volatile {t_llvm}, ptr {p}, align {align}"
+                    ));
+                } else {
+                    self.line(format!("{r} = load {t_llvm}, ptr {p}, align {align}"));
+                }
+                self.push(target, r);
+            }
+            InstructionV2::StorePtrAt {
+                ptr_ty,
+                volatile,
+                atomic,
+                source: _,
+            } => {
+                let (vty, val) = self.pop()?;
+                let (_, p) = self.pop()?;
+                if self.em.opts.safety_checks {
+                    self.null_guard(&p);
+                }
+                let vt = self.llvm_ty(vty)?;
+                let align = self.ctx.align_of(vty);
+                if *atomic {
+                    self.line(format!(
+                        "store atomic {vt} {val}, ptr {p} monotonic, align {align}"
+                    ));
+                } else if *volatile {
+                    self.line(format!("store volatile {vt} {val}, ptr {p}, align {align}"));
+                } else {
+                    self.line(format!("store {vt} {val}, ptr {p}, align {align}"));
+                }
+                let _ = ptr_ty;
+            }
+            InstructionV2::PtrAddAt { ptr_ty, .. } => {
+                let (ity, iv) = self.pop()?;
+                let (_, p) = self.pop()?;
+                let target = match self.ctx.kind(*ptr_ty)? {
+                    TypeKind::Pointer { target, .. } => *target,
+                    _ => unreachable!(),
+                };
+                let t_llvm = self.llvm_ty(target)?;
+                let i64v = self.widen_i64(ity, &iv)?;
+                let r = self.v();
+                self.line(format!("{r} = getelementptr {t_llvm}, ptr {p}, i64 {i64v}"));
+                self.push(*ptr_ty, r);
+            }
+            InstructionV2::PtrDiffAt { ptr_ty, .. } => {
+                let (_, b) = self.pop()?;
+                let (_, a) = self.pop()?;
+                let target = match self.ctx.kind(*ptr_ty)? {
+                    TypeKind::Pointer { target, .. } => *target,
+                    _ => unreachable!(),
+                };
+                let esize = self.ctx.size_of(target).max(1);
+                let ia = self.v();
+                self.line(format!("{ia} = ptrtoint ptr {a} to i64"));
+                let ib = self.v();
+                self.line(format!("{ib} = ptrtoint ptr {b} to i64"));
+                let d = self.v();
+                self.line(format!("{d} = sub i64 {ia}, {ib}"));
+                let q = self.v();
+                self.line(format!("{q} = sdiv exact i64 {d}, {esize}"));
+                let i64_ty = self.find_int_ty(IntWidth::I64, true)?;
+                self.push(i64_ty, q);
+            }
+            InstructionV2::FieldPtr {
+                ptr_ty,
+                field_idx,
+                out_ptr_ty,
+            } => {
+                let (_, p) = self.pop()?;
+                let pointee = match self.ctx.kind(*ptr_ty)? {
+                    TypeKind::Pointer { target, .. } => *target,
+                    _ => unreachable!(),
+                };
+                let byte_offset = match self.ctx.kind(pointee)? {
+                    TypeKind::Struct { fields, .. } => fields[*field_idx].byte_offset,
+                    TypeKind::Union { .. } => 0,
+                    _ => unreachable!(),
+                };
+                let g = self.gep_byte_offset(&p, byte_offset);
+                self.push(*out_ptr_ty, g);
+            }
+            InstructionV2::SliceMakeAt {
+                slice_ty,
+                has_cap,
+                source: _,
+            } => {
+                let elem = match self.ctx.kind(*slice_ty)? {
+                    TypeKind::Slice { elem } => *elem,
+                    _ => unreachable!(),
+                };
+                let cap_v = if *has_cap {
+                    let (cty, cv) = self.pop()?;
+                    Some(self.widen_i64(cty, &cv)?)
+                } else {
+                    None
+                };
+                let (lty, lv) = self.pop()?;
+                let len64 = self.widen_i64(lty, &lv)?;
+                let cap64 = cap_v.unwrap_or_else(|| len64.clone());
+                if self.em.opts.safety_checks {
+                    let c1 = self.v();
+                    self.line(format!("{c1} = icmp sge i64 {len64}, 0"));
+                    let c2 = self.v();
+                    self.line(format!("{c2} = icmp sge i64 {cap64}, {len64}"));
+                    let c3 = self.v();
+                    self.line(format!("{c3} = and i1 {c1}, {c2}"));
+                    self.guard(c3, "utiny_rt_trap_slice");
+                }
+                let esize = self.ctx.size_of(elem).max(1);
+                self.em.decl_malloc();
+                let bytes = self.v();
+                self.line(format!("{bytes} = mul i64 {cap64}, {esize}"));
+                let sz = self.v();
+                self.line(format!(
+                    "{sz} = call i64 @llvm.umax.i64(i64 {bytes}, i64 1)"
+                ));
+                self.em.decl("declare i64 @llvm.umax.i64(i64, i64)");
+                let p = self.v();
+                self.line(format!("{p} = call ptr @malloc(i64 {sz})"));
+                self.em.decl("declare ptr @memset(ptr, i32, i64)");
+                self.line(format!("call ptr @memset(ptr {p}, i32 0, i64 {sz})"));
+                let a = self.v();
+                self.line(format!(
+                    "{a} = insertvalue {{ptr, i64, i64}} undef, ptr {p}, 0"
+                ));
+                let b = self.v();
+                self.line(format!(
+                    "{b} = insertvalue {{ptr, i64, i64}} {a}, i64 {len64}, 1"
+                ));
+                let c = self.v();
+                self.line(format!(
+                    "{c} = insertvalue {{ptr, i64, i64}} {b}, i64 {cap64}, 2"
+                ));
+                self.push(*slice_ty, c);
+            }
+            InstructionV2::SliceSubAt {
+                slice_ty,
+                has_max,
+                source: _,
+            } => {
+                let elem = match self.ctx.kind(*slice_ty)? {
+                    TypeKind::Slice { elem } => *elem,
+                    _ => unreachable!(),
+                };
+                let max_v = if *has_max {
+                    let (mty, mv) = self.pop()?;
+                    Some(self.widen_i64(mty, &mv)?)
+                } else {
+                    None
+                };
+                let (hty, hv) = self.pop()?;
+                let high = self.widen_i64(hty, &hv)?;
+                let (lty, lv) = self.pop()?;
+                let low = self.widen_i64(lty, &lv)?;
+                let (_, s) = self.pop()?;
+                let sp = self.v();
+                self.line(format!("{sp} = extractvalue {{ptr, i64, i64}} {s}, 0"));
+                let scap = self.v();
+                self.line(format!("{scap} = extractvalue {{ptr, i64, i64}} {s}, 2"));
+                let max = max_v.unwrap_or_else(|| scap.clone());
+                if self.em.opts.safety_checks {
+                    let c1 = self.v();
+                    self.line(format!("{c1} = icmp sge i64 {low}, 0"));
+                    let c2 = self.v();
+                    self.line(format!("{c2} = icmp sge i64 {high}, {low}"));
+                    let c3 = self.v();
+                    self.line(format!("{c3} = icmp sge i64 {max}, {high}"));
+                    let c4 = self.v();
+                    self.line(format!("{c4} = icmp sge i64 {scap}, {max}"));
+                    let a1 = self.v();
+                    self.line(format!("{a1} = and i1 {c1}, {c2}"));
+                    let a2 = self.v();
+                    self.line(format!("{a2} = and i1 {c3}, {c4}"));
+                    let a3 = self.v();
+                    self.line(format!("{a3} = and i1 {a1}, {a2}"));
+                    self.guard(a3, "utiny_rt_trap_slice");
+                }
+                let esize = self.ctx.size_of(elem).max(1);
+                let off = self.v();
+                self.line(format!("{off} = mul i64 {low}, {esize}"));
+                let np = self.v();
+                self.line(format!("{np} = getelementptr i8, ptr {sp}, i64 {off}"));
+                let nl = self.v();
+                self.line(format!("{nl} = sub i64 {high}, {low}"));
+                let nc = self.v();
+                self.line(format!("{nc} = sub i64 {max}, {low}"));
+                let a = self.v();
+                self.line(format!(
+                    "{a} = insertvalue {{ptr, i64, i64}} undef, ptr {np}, 0"
+                ));
+                let b = self.v();
+                self.line(format!(
+                    "{b} = insertvalue {{ptr, i64, i64}} {a}, i64 {nl}, 1"
+                ));
+                let c = self.v();
+                self.line(format!(
+                    "{c} = insertvalue {{ptr, i64, i64}} {b}, i64 {nc}, 2"
+                ));
+                self.push(*slice_ty, c);
+            }
+            InstructionV2::SliceLen(ty) => {
+                let (_, s) = self.pop()?;
+                let r = self.v();
+                self.line(format!("{r} = extractvalue {{ptr, i64, i64}} {s}, 1"));
+                let i64_ty = self.find_int_ty(IntWidth::I64, true)?;
+                self.push(i64_ty, r);
+                let _ = ty;
+            }
+            InstructionV2::SliceCap(ty) => {
+                let (_, s) = self.pop()?;
+                let r = self.v();
+                self.line(format!("{r} = extractvalue {{ptr, i64, i64}} {s}, 2"));
+                let i64_ty = self.find_int_ty(IntWidth::I64, true)?;
+                self.push(i64_ty, r);
+                let _ = ty;
+            }
+            InstructionV2::SliceGetAt {
+                slice_ty,
+                source: _,
+            } => {
+                let (ity, iv) = self.pop()?;
+                let (_, s) = self.pop()?;
+                let elem = match self.ctx.kind(*slice_ty)? {
+                    TypeKind::Slice { elem } => *elem,
+                    _ => unreachable!(),
+                };
+                let idx = self.widen_i64(ity, &iv)?;
+                let sp = self.v();
+                self.line(format!("{sp} = extractvalue {{ptr, i64, i64}} {s}, 0"));
+                let sl = self.v();
+                self.line(format!("{sl} = extractvalue {{ptr, i64, i64}} {s}, 1"));
+                if self.em.opts.safety_checks {
+                    let c1 = self.v();
+                    self.line(format!("{c1} = icmp sge i64 {idx}, 0"));
+                    let c2 = self.v();
+                    self.line(format!("{c2} = icmp slt i64 {idx}, {sl}"));
+                    let c3 = self.v();
+                    self.line(format!("{c3} = and i1 {c1}, {c2}"));
+                    self.guard(c3, "utiny_rt_trap_bounds");
+                }
+                let elem_llvm = self.llvm_ty(elem)?;
+                let g = self.v();
+                self.line(format!(
+                    "{g} = getelementptr {elem_llvm}, ptr {sp}, i64 {idx}"
+                ));
+                let align = self.ctx.align_of(elem);
+                let r = self.v();
+                self.line(format!("{r} = load {elem_llvm}, ptr {g}, align {align}"));
+                self.push(elem, r);
+            }
+            InstructionV2::SliceSetAt {
+                slice_ty,
+                source: _,
+            } => {
+                let (vty, val) = self.pop()?;
+                let (ity, iv) = self.pop()?;
+                let (_, s) = self.pop()?;
+                let elem = match self.ctx.kind(*slice_ty)? {
+                    TypeKind::Slice { elem } => *elem,
+                    _ => unreachable!(),
+                };
+                debug_assert_eq!(vty, elem);
+                let idx = self.widen_i64(ity, &iv)?;
+                let sp = self.v();
+                self.line(format!("{sp} = extractvalue {{ptr, i64, i64}} {s}, 0"));
+                let sl = self.v();
+                self.line(format!("{sl} = extractvalue {{ptr, i64, i64}} {s}, 1"));
+                if self.em.opts.safety_checks {
+                    let c1 = self.v();
+                    self.line(format!("{c1} = icmp sge i64 {idx}, 0"));
+                    let c2 = self.v();
+                    self.line(format!("{c2} = icmp slt i64 {idx}, {sl}"));
+                    let c3 = self.v();
+                    self.line(format!("{c3} = and i1 {c1}, {c2}"));
+                    self.guard(c3, "utiny_rt_trap_bounds");
+                }
+                let elem_llvm = self.llvm_ty(elem)?;
+                let g = self.v();
+                self.line(format!(
+                    "{g} = getelementptr {elem_llvm}, ptr {sp}, i64 {idx}"
+                ));
+                let align = self.ctx.align_of(elem);
+                self.line(format!("store {elem_llvm} {val}, ptr {g}, align {align}"));
+            }
+            InstructionV2::SliceAppendAt {
+                slice_ty,
+                source: _,
+            } => {
+                let (vty, val) = self.pop()?;
+                let (_, s) = self.pop()?;
+                let elem = match self.ctx.kind(*slice_ty)? {
+                    TypeKind::Slice { elem } => *elem,
+                    _ => unreachable!(),
+                };
+                debug_assert_eq!(vty, elem);
+                let esize = self.ctx.size_of(elem).max(1);
+                let elem_llvm = self.llvm_ty(elem)?;
+                let align = self.ctx.align_of(elem);
+                let sp = self.v();
+                self.line(format!("{sp} = extractvalue {{ptr, i64, i64}} {s}, 0"));
+                let sl = self.v();
+                self.line(format!("{sl} = extractvalue {{ptr, i64, i64}} {s}, 1"));
+                let sc = self.v();
+                self.line(format!("{sc} = extractvalue {{ptr, i64, i64}} {s}, 2"));
+                let need = self.v();
+                self.line(format!("{need} = icmp ule i64 {sl}, {sc}"));
+                let isnull = self.v();
+                self.line(format!("{isnull} = icmp eq ptr {sp}, null"));
+                let grow = self.v();
+                self.line(format!("{grow} = or i1 {isnull}, {need}"));
+                let n = self.trap_counter;
+                self.trap_counter += 1;
+                self.line(format!("br i1 {grow}, label %grow{n}, label %keep{n}"));
+                let _ = writeln!(self.out, "grow{n}:");
+                let nc = self.v();
+                self.line(format!("{nc} = mul i64 {sc}, 2"));
+                let nc2 = self.v();
+                self.line(format!("{nc2} = call i64 @llvm.umax.i64(i64 {nc}, i64 1)"));
+                self.em.decl("declare i64 @llvm.umax.i64(i64, i64)");
+                let nbytes = self.v();
+                self.line(format!("{nbytes} = mul i64 {nc2}, {esize}"));
+                self.em.decl("declare ptr @realloc(ptr, i64)");
+                let npp = self.v();
+                self.line(format!("{npp} = call ptr @realloc(ptr {sp}, i64 {nbytes})"));
+                self.line(format!("br label %merge{n}"));
+                let _ = writeln!(self.out, "keep{n}:");
+                self.line(format!("br label %merge{n}"));
+                let _ = writeln!(self.out, "merge{n}:");
+                let fp = self.v();
+                self.line(format!(
+                    "{fp} = phi ptr [ {npp}, %grow{n} ], [ {sp}, %keep{n} ]"
+                ));
+                let fc = self.v();
+                self.line(format!(
+                    "{fc} = phi i64 [ {nc2}, %grow{n} ], [ {sc}, %keep{n} ]"
+                ));
+                let g = self.v();
+                self.line(format!(
+                    "{g} = getelementptr {elem_llvm}, ptr {fp}, i64 {sl}"
+                ));
+                self.line(format!("store {elem_llvm} {val}, ptr {g}, align {align}"));
+                let nl = self.v();
+                self.line(format!("{nl} = add i64 {sl}, 1"));
+                let a = self.v();
+                self.line(format!(
+                    "{a} = insertvalue {{ptr, i64, i64}} undef, ptr {fp}, 0"
+                ));
+                let b = self.v();
+                self.line(format!(
+                    "{b} = insertvalue {{ptr, i64, i64}} {a}, i64 {nl}, 1"
+                ));
+                let c = self.v();
+                self.line(format!(
+                    "{c} = insertvalue {{ptr, i64, i64}} {b}, i64 {fc}, 2"
+                ));
+                self.push(*slice_ty, c);
+            }
+            InstructionV2::SliceCopyAt {
+                slice_ty,
+                source: _,
+            } => {
+                let (_, src) = self.pop()?;
+                let (_, dst) = self.pop()?;
+                let elem = match self.ctx.kind(*slice_ty)? {
+                    TypeKind::Slice { elem } => *elem,
+                    _ => unreachable!(),
+                };
+                let esize = self.ctx.size_of(elem).max(1);
+                let sp = self.v();
+                self.line(format!("{sp} = extractvalue {{ptr, i64, i64}} {src}, 0"));
+                let sl = self.v();
+                self.line(format!("{sl} = extractvalue {{ptr, i64, i64}} {src}, 1"));
+                let dp = self.v();
+                self.line(format!("{dp} = extractvalue {{ptr, i64, i64}} {dst}, 0"));
+                let dl = self.v();
+                self.line(format!("{dl} = extractvalue {{ptr, i64, i64}} {dst}, 1"));
+                let mn = self.v();
+                self.line(format!(
+                    "{mn} = call i64 @llvm.umin.i64(i64 {dl}, i64 {sl})"
+                ));
+                self.em.decl("declare i64 @llvm.umin.i64(i64, i64)");
+                let nb = self.v();
+                self.line(format!("{nb} = mul i64 {mn}, {esize}"));
+                self.em.decl("declare ptr @memcpy(ptr, ptr, i64)");
+                self.line(format!("call ptr @memcpy(ptr {dp}, ptr {sp}, i64 {nb})"));
+                let i64_ty = self.find_int_ty(IntWidth::I64, true)?;
+                self.push(i64_ty, mn);
+            }
+            InstructionV2::SliceFromArrayPtr {
+                slice_ty,
+                array_ptr_ty,
+            } => {
+                let (_, p) = self.pop()?;
+                let target = self.ctx.resolved(*array_ptr_ty);
+                let len = match self.ctx.kind(target)? {
+                    TypeKind::Pointer { target, .. } => {
+                        let t = self.ctx.resolved(*target);
+                        match self.ctx.kind(t)? {
+                            TypeKind::Array { len, .. } => *len,
+                            _ => unreachable!(),
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                let a = self.v();
+                self.line(format!(
+                    "{a} = insertvalue {{ptr, i64, i64}} undef, ptr {p}, 0"
+                ));
+                let b = self.v();
+                self.line(format!(
+                    "{b} = insertvalue {{ptr, i64, i64}} {a}, i64 {len}, 1"
+                ));
+                let c = self.v();
+                self.line(format!(
+                    "{c} = insertvalue {{ptr, i64, i64}} {b}, i64 {len}, 2"
+                ));
+                self.push(*slice_ty, c);
+            }
+            InstructionV2::StringLen => {
+                let (_, s) = self.pop()?;
+                let r = self.v();
+                self.line(format!("{r} = extractvalue {{ptr, i64}} {s}, 1"));
+                let i64_ty = self.find_int_ty(IntWidth::I64, true)?;
+                self.push(i64_ty, r);
+            }
+            InstructionV2::StringIndexAt { source: _ } => {
+                let (ity, iv) = self.pop()?;
+                let (_, s) = self.pop()?;
+                let idx = self.widen_i64(ity, &iv)?;
+                let sp = self.v();
+                self.line(format!("{sp} = extractvalue {{ptr, i64}} {s}, 0"));
+                let sl = self.v();
+                self.line(format!("{sl} = extractvalue {{ptr, i64}} {s}, 1"));
+                if self.em.opts.safety_checks {
+                    let c1 = self.v();
+                    self.line(format!("{c1} = icmp sge i64 {idx}, 0"));
+                    let c2 = self.v();
+                    self.line(format!("{c2} = icmp slt i64 {idx}, {sl}"));
+                    let c3 = self.v();
+                    self.line(format!("{c3} = and i1 {c1}, {c2}"));
+                    self.guard(c3, "utiny_rt_trap_bounds");
+                }
+                let g = self.v();
+                self.line(format!("{g} = getelementptr i8, ptr {sp}, i64 {idx}"));
+                let r = self.v();
+                self.line(format!("{r} = load i8, ptr {g}, align 1"));
+                let u8_ty = self.find_int_ty(IntWidth::I8, false)?;
+                self.push(u8_ty, r);
+            }
+            InstructionV2::StringSliceAt { source: _ } => {
+                let (hty, hv) = self.pop()?;
+                let high = self.widen_i64(hty, &hv)?;
+                let (lty, lv) = self.pop()?;
+                let low = self.widen_i64(lty, &lv)?;
+                let (sty, s) = self.pop()?;
+                self.rt_str_fn(
+                    "utiny_str_slice",
+                    "{ptr, i64}",
+                    &["{ptr, i64}", "i64", "i64"],
+                );
+                let r = self.v();
+                self.line(format!(
+                    "{r} = call {{ptr, i64}} @utiny_str_slice({{ptr, i64}} {s}, i64 {low}, i64 {high})"
+                ));
+                self.push(sty, r);
+            }
+            InstructionV2::StringConcatAt { source: _ } => {
+                let (_, b) = self.pop()?;
+                let (sty, a) = self.pop()?;
+                self.rt_str_fn(
+                    "utiny_str_concat",
+                    "{ptr, i64}",
+                    &["{ptr, i64}", "{ptr, i64}"],
+                );
+                let r = self.v();
+                self.line(format!(
+                    "{r} = call {{ptr, i64}} @utiny_str_concat({{ptr, i64}} {a}, {{ptr, i64}} {b})"
+                ));
+                self.push(sty, r);
+            }
+            InstructionV2::IntOpAt {
+                ty,
+                op,
+                overflow,
+                source,
+            } => {
+                self.emit_int_op(*ty, *op, *overflow, source)?;
+            }
+            InstructionV2::FloatOpAt { ty, op, .. } => {
+                let width = match self.ctx.kind(*ty)? {
+                    TypeKind::Float { width } => *width,
+                    _ => unreachable!(),
+                };
+                let ft = match width {
+                    FloatWidth::F32 => "float",
+                    FloatWidth::F64 => "double",
+                };
+                match op {
+                    FloatOp::Neg => {
+                        let (_, a) = self.pop()?;
+                        let r = self.v();
+                        self.line(format!("{r} = fneg {ft} {a}"));
+                        self.push(*ty, r);
+                    }
+                    _ => {
+                        let (_, b) = self.pop()?;
+                        let (_, a) = self.pop()?;
+                        let name = match op {
+                            FloatOp::Add => "fadd",
+                            FloatOp::Sub => "fsub",
+                            FloatOp::Mul => "fmul",
+                            FloatOp::Div => "fdiv",
+                            FloatOp::Neg => unreachable!(),
+                        };
+                        let r = self.v();
+                        self.line(format!("{r} = {name} {ft} {a}, {b}"));
+                        let c = self.canon_nan(&r, width);
+                        self.push(*ty, c);
+                    }
+                }
+            }
+            InstructionV2::ComplexOpAt { ty, op, .. } => {
+                self.emit_complex_op(*ty, *op)?;
+            }
+            InstructionV2::CompareAt { ty, op, .. } => {
+                let (_, b) = self.pop()?;
+                let (_, a) = self.pop()?;
+                let resolved = self.ctx.resolved(*ty);
+                let r = self.v();
+                match self.ctx.kind(resolved)? {
+                    TypeKind::Interface { .. } => {
+                        // Interface equality: nil-nil (both zero) exact; non-nil compares
+                        // descriptor hdr + payload pointer identity (deep structural equality
+                        // for payloads is a recognized boundary tracked for Phase 1 M3-d).
+                        match op {
+                            CompareOpV2::Eq | CompareOpV2::Ne => {
+                                let h1 = self.v();
+                                self.line(format!("{h1} = extractvalue {{ptr, ptr}} {a}, 0"));
+                                let p1 = self.v();
+                                self.line(format!("{p1} = extractvalue {{ptr, ptr}} {a}, 1"));
+                                let h2 = self.v();
+                                self.line(format!("{h2} = extractvalue {{ptr, ptr}} {b}, 0"));
+                                let p2 = self.v();
+                                self.line(format!("{p2} = extractvalue {{ptr, ptr}} {b}, 1"));
+                                let hn1 = self.v();
+                                self.line(format!("{hn1} = icmp eq ptr {h1}, null"));
+                                let hn2 = self.v();
+                                self.line(format!("{hn2} = icmp eq ptr {h2}, null"));
+                                let both_nil = self.v();
+                                self.line(format!("{both_nil} = and i1 {hn1}, {hn2}"));
+                                let hsame = self.v();
+                                self.line(format!("{hsame} = icmp eq ptr {h1}, {h2}"));
+                                let psame = self.v();
+                                self.line(format!("{psame} = icmp eq ptr {p1}, {p2}"));
+                                let id_same = self.v();
+                                self.line(format!("{id_same} = and i1 {hsame}, {psame}"));
+                                let both_nonnull = self.v();
+                                self.line(format!("{both_nonnull} = and i1 {hsame}, {psame}"));
+                                let eq = self.v();
+                                self.line(format!("{eq} = or i1 {both_nil}, {both_nonnull}"));
+                                if matches!(op, CompareOpV2::Ne) {
+                                    self.line(format!("{r} = xor i1 {eq}, 1"));
+                                } else {
+                                    self.line(format!("{r} = and i1 {eq}, 1"));
+                                }
+                                let _ = id_same;
+                            }
+                            _ => {
+                                return Err(native_codegen_error(
+                                    "E-NATIVE-UNSUPPORTED-INST",
+                                    "ordered comparison on interface values is not supported",
+                                    "Go forbids ordering on interface types",
+                                ));
+                            }
+                        }
+                    }
+                    TypeKind::String => {
+                        // deterministic byte-wise string comparison via rt_core
+                        match op {
+                            CompareOpV2::Eq | CompareOpV2::Ne => {
+                                self.rt_str_fn("utiny_str_eq", "i8", &["{ptr, i64}", "{ptr, i64}"]);
+                                let c = self.v();
+                                self.line(format!(
+                                    "{c} = call i8 @utiny_str_eq({{ptr, i64}} {a}, {{ptr, i64}} {b})"
+                                ));
+                                let e = self.v();
+                                self.line(format!("{e} = icmp ne i8 {c}, 0"));
+                                if matches!(op, CompareOpV2::Ne) {
+                                    self.line(format!("{r} = xor i1 {e}, 1"));
+                                } else {
+                                    self.line(format!("{r} = and i1 {e}, 1"));
+                                }
+                            }
+                            _ => {
+                                self.rt_str_fn(
+                                    "utiny_str_cmp",
+                                    "i32",
+                                    &["{ptr, i64}", "{ptr, i64}"],
+                                );
+                                let c = self.v();
+                                self.line(format!(
+                                    "{c} = call i32 @utiny_str_cmp({{ptr, i64}} {a}, {{ptr, i64}} {b})"
+                                ));
+                                let pred = match op {
+                                    CompareOpV2::Lt => "slt",
+                                    CompareOpV2::Le => "sle",
+                                    CompareOpV2::Gt => "sgt",
+                                    CompareOpV2::Ge => "sge",
+                                    _ => unreachable!(),
+                                };
+                                self.line(format!("{r} = icmp {pred} i32 {c}, 0"));
+                            }
+                        }
+                    }
+                    TypeKind::Float { width } => {
+                        let ft = match width {
+                            FloatWidth::F32 => "float",
+                            FloatWidth::F64 => "double",
+                        };
+                        let pred = match op {
+                            CompareOpV2::Eq => "oeq",
+                            CompareOpV2::Ne => "one",
+                            CompareOpV2::Lt => "olt",
+                            CompareOpV2::Le => "ole",
+                            CompareOpV2::Gt => "ogt",
+                            CompareOpV2::Ge => "oge",
+                        };
+                        self.line(format!("{r} = fcmp {pred} {ft} {a}, {b}"));
+                    }
+                    TypeKind::Pointer { .. } | TypeKind::Func { .. } => {
+                        let pred = match op {
+                            CompareOpV2::Eq => "eq",
+                            CompareOpV2::Ne => "ne",
+                            _ => {
+                                return Err(native_codegen_error(
+                                    "E-IR-TYPE",
+                                    "ordered pointer comparison is not supported",
+                                    "",
+                                ));
+                            }
+                        };
+                        let pt = self.llvm_ty(resolved)?;
+                        self.line(format!("{r} = icmp {pred} {pt} {a}, {b}"));
+                    }
+                    _ => {
+                        let (_, signed) = self.ctx.int_bits_signed(resolved)?;
+                        let it = self.llvm_ty(resolved)?;
+                        let pred = match (op, signed) {
+                            (CompareOpV2::Eq, _) => "eq".to_owned(),
+                            (CompareOpV2::Ne, _) => "ne".to_owned(),
+                            (CompareOpV2::Lt, true) => "slt".to_owned(),
+                            (CompareOpV2::Le, true) => "sle".to_owned(),
+                            (CompareOpV2::Gt, true) => "sgt".to_owned(),
+                            (CompareOpV2::Ge, true) => "sge".to_owned(),
+                            (CompareOpV2::Lt, false) => "ult".to_owned(),
+                            (CompareOpV2::Le, false) => "ule".to_owned(),
+                            (CompareOpV2::Gt, false) => "ugt".to_owned(),
+                            (CompareOpV2::Ge, false) => "uge".to_owned(),
+                        };
+                        self.line(format!("{r} = icmp {pred} {it} {a}, {b}"));
+                    }
+                }
+                let bool_ty = TypeId(1);
+                self.push(bool_ty, r);
+            }
+            InstructionV2::Not => {
+                let (_, a) = self.pop()?;
+                let r = self.v();
+                self.line(format!("{r} = xor i1 {a}, 1"));
+                self.push(TypeId(1), r);
+            }
+            InstructionV2::CastAt {
+                from,
+                to,
+                mode,
+                source,
+            } => {
+                self.emit_cast(*from, *to, *mode, source)?;
+            }
+            InstructionV2::CallDirect { function } => {
+                self.emit_call_direct(*function)?;
+            }
+            InstructionV2::CallIndirectAt { func_ty, source } => {
+                self.emit_call_indirect(*func_ty, source)?;
+            }
+            InstructionV2::CallExtern { .. } => {
+                return Err(native_codegen_error(
+                    "E-NATIVE-UNSUPPORTED-INST",
+                    "CallExtern must be resolved by the IR linker before native codegen",
+                    "link modules into a whole program first",
+                ));
+            }
+            InstructionV2::MakeClosure {
+                func_ty,
+                function,
+                env_ptr_ty,
+            } => {
+                let name = if env_ptr_ty.is_some() {
+                    self.fn_ref_name(*function)
+                } else if self.em.plan.trampoline.contains(function) {
+                    self.fn_ref_clo_name(*function)
+                } else {
+                    self.fn_ref_name(*function)
+                };
+                let env = if env_ptr_ty.is_some() {
+                    let (_, e) = self.pop()?;
+                    e
+                } else {
+                    "null".to_owned()
+                };
+                let a = self.v();
+                self.line(format!(
+                    "{a} = insertvalue {{ptr, ptr}} undef, ptr {name}, 0"
+                ));
+                let b = self.v();
+                self.line(format!("{b} = insertvalue {{ptr, ptr}} {a}, ptr {env}, 1"));
+                self.push(*func_ty, b);
+            }
+            InstructionV2::BuiltinAt { op, aux_ty, source } => {
+                self.emit_builtin(*op, *aux_ty, source)?;
+            }
+            InstructionV2::MakeInterface {
+                iface_ty,
+                concrete_ty,
+                itable_idx,
+            } => {
+                let (vty, val) = self.pop()?;
+                debug_assert_eq!(vty, *concrete_ty);
+                // box the concrete value on the heap
+                let size = self.ctx.size_of(*concrete_ty).max(1);
+                let val_llvm = self.llvm_ty(*concrete_ty)?;
+                self.em.decl_malloc();
+                let p = self.v();
+                self.line(format!("{p} = call ptr @malloc(i64 {size})"));
+                let align = self.ctx.align_of(*concrete_ty);
+                self.line(format!("store {val_llvm} {val}, ptr {p}, align {align}"));
+                let hdr = match itable_idx {
+                    Some(i) => format!("@\"__itab_{i}\""),
+                    None => format!("@\"__idesc_{}\"", concrete_ty.0),
+                };
+                let a = self.v();
+                self.line(format!(
+                    "{a} = insertvalue {{ptr, ptr}} undef, ptr {hdr}, 0"
+                ));
+                let b = self.v();
+                self.line(format!("{b} = insertvalue {{ptr, ptr}} {a}, ptr {p}, 1"));
+                self.push(*iface_ty, b);
+            }
+            InstructionV2::CallInterfaceAt {
+                iface_ty,
+                method_idx,
+                source: _,
+            } => {
+                let methods = match self.em.table.get(self.em.table.unwrap_named(*iface_ty)) {
+                    Some(TypeKind::Interface { methods, .. }) => methods.clone(),
+                    _ => unreachable!(),
+                };
+                let sig = &methods[*method_idx];
+                let argc = sig.params.len();
+                let mut args = Vec::with_capacity(argc);
+                for _ in 0..argc {
+                    args.push(self.pop()?);
+                }
+                args.reverse();
+                let (_, iv) = self.pop()?;
+                // nil interface check: hdr null OR payload null -> trap
+                let hdr = self.v();
+                self.line(format!("{hdr} = extractvalue {{ptr, ptr}} {iv}, 0"));
+                let payload = self.v();
+                self.line(format!("{payload} = extractvalue {{ptr, ptr}} {iv}, 1"));
+                let hnull = self.v();
+                self.line(format!("{hnull} = icmp ne ptr {hdr}, null"));
+                let pnull = self.v();
+                self.line(format!("{pnull} = icmp ne ptr {payload}, null"));
+                let both = self.v();
+                self.line(format!("{both} = and i1 {hnull}, {pnull}"));
+                self.guard(both, "utiny_rt_trap_nil_iface");
+                // method thunk ptr at hdr offset 8 + method_idx * 8
+                let off = 8 + (*method_idx as u64) * 8;
+                let mp = self.gep_byte_offset(&hdr, off);
+                let mfn = self.v();
+                self.line(format!("{mfn} = load ptr, ptr {mp}, align 8"));
+                // call thunk(payload_ptr, sig_args...) — receiver unwrap happens in the thunk
+                let results = sig.results.clone();
+                let ret = self.ctx.ret_ty(&results)?;
+                let mut arg_text = vec![format!("ptr {payload}")];
+                for (t, v) in &args {
+                    let lt = self.ctx.ty(*t)?;
+                    arg_text.push(format!("{lt} {v}"));
+                }
+                self.push_call_result(&ret, &results, |rcvr| {
+                    if results.is_empty() {
+                        format!("call void {mfn}({})", arg_text.join(", "))
+                    } else {
+                        format!("{rcvr} = call {ret} {mfn}({})", arg_text.join(", "))
+                    }
+                })?;
+            }
+            InstructionV2::TypeAssertAt {
+                target_ty, checked, ..
+            } => {
+                let (_src_iface, iv) = self.pop()?;
+                let hdr = self.v();
+                self.line(format!("{hdr} = extractvalue {{ptr, ptr}} {iv}, 0"));
+                let payload = self.v();
+                self.line(format!("{payload} = extractvalue {{ptr, ptr}} {iv}, 1"));
+                let cp = self.v();
+                self.line(format!("{cp} = getelementptr i8, ptr {hdr}, i64 0"));
+                let ct = self.v();
+                self.line(format!("{ct} = load i32, ptr {cp}, align 4"));
+                let target_resolved = self.ctx.resolved(*target_ty);
+                let target_is_iface = matches!(
+                    self.em.table.get(target_resolved),
+                    Some(TypeKind::Interface { .. })
+                );
+                if target_is_iface {
+                    // lookup (dst_iface, concrete) in registry; empty iface -> idesc
+                    let dst_id = target_resolved.0;
+                    let methods_empty = matches!(
+                        self.em.table.get(target_resolved),
+                        Some(TypeKind::Interface { methods, .. }) if methods.is_empty()
+                    );
+                    self.rt_str_fn("utiny_iface_lookup", "ptr", &["ptr", "i32", "i32"]);
+                    let reg = if self.ir.itables.is_empty() {
+                        "null".to_owned()
+                    } else {
+                        "@\"__itab_registry\"".to_owned()
+                    };
+                    let found = self.v();
+                    self.line(format!(
+                        "{found} = call ptr @utiny_iface_lookup(ptr {reg}, i32 {dst_id}, i32 {ct})"
+                    ));
+                    let new_hdr = if methods_empty {
+                        self.rt_str_fn("utiny_iface_idesc", "ptr", &["ptr", "i32"]);
+                        let idesc_tab = if self.em.idesc_types.is_empty() {
+                            "null".to_owned()
+                        } else {
+                            "@\"__itab_idescs\"".to_owned()
+                        };
+                        let h = self.v();
+                        self.line(format!(
+                            "{h} = call ptr @utiny_iface_idesc(ptr {idesc_tab}, i32 {ct})"
+                        ));
+                        h
+                    } else {
+                        found
+                    };
+                    let okc = self.v();
+                    self.line(format!("{okc} = icmp ne ptr {new_hdr}, null"));
+                    // VM contract: checked=true -> comma-ok (value+bool, zero+false on miss);
+                    // checked=false -> direct assertion (E-VM-TYPE-ASSERT trap on miss).
+                    if *checked {
+                        self.emit_iface_assert_comma_ok(target_resolved, &new_hdr, &payload, &okc)?;
+                    } else {
+                        self.guard(okc, "utiny_rt_trap_iface_conv");
+                        let a = self.v();
+                        self.line(format!(
+                            "{a} = insertvalue {{ptr, ptr}} undef, ptr {new_hdr}, 0"
+                        ));
+                        let b = self.v();
+                        self.line(format!(
+                            "{b} = insertvalue {{ptr, ptr}} {a}, ptr {payload}, 1"
+                        ));
+                        self.push(target_resolved, b);
+                    }
+                } else {
+                    let want = self.ctx.resolved(*target_ty).0;
+                    let okc = self.v();
+                    self.line(format!("{okc} = icmp eq i32 {ct}, {want}"));
+                    let hdr_ok = self.v();
+                    self.line(format!("{hdr_ok} = icmp ne ptr {hdr}, null"));
+                    let ok2 = self.v();
+                    self.line(format!("{ok2} = and i1 {okc}, {hdr_ok}"));
+                    if *checked {
+                        self.emit_concrete_assert_comma_ok(target_resolved, &payload, &ok2)?;
+                    } else {
+                        self.guard(ok2, "utiny_rt_trap_iface_conv");
+                        let t_llvm = self.llvm_ty(target_resolved)?;
+                        let align = self.ctx.align_of(target_resolved);
+                        let loaded = self.v();
+                        self.line(format!(
+                            "{loaded} = load {t_llvm}, ptr {payload}, align {align}"
+                        ));
+                        self.push(target_resolved, loaded);
+                    }
+                }
+            }
+            InstructionV2::WidenInterface { dst_iface_ty, .. } => {
+                let (_src_iface, iv) = self.pop()?;
+                let hdr = self.v();
+                self.line(format!("{hdr} = extractvalue {{ptr, ptr}} {iv}, 0"));
+                let payload = self.v();
+                self.line(format!("{payload} = extractvalue {{ptr, ptr}} {iv}, 1"));
+                let cp = self.v();
+                self.line(format!("{cp} = getelementptr i8, ptr {hdr}, i64 0"));
+                let ct = self.v();
+                self.line(format!("{ct} = load i32, ptr {cp}, align 4"));
+                let dst_resolved = self.ctx.resolved(*dst_iface_ty);
+                let methods_empty = matches!(
+                    self.em.table.get(dst_resolved),
+                    Some(TypeKind::Interface { methods, .. }) if methods.is_empty()
+                );
+                let new_hdr = if methods_empty {
+                    self.rt_str_fn("utiny_iface_idesc", "ptr", &["ptr", "i32"]);
+                    let idesc_tab = if self.em.idesc_types.is_empty() {
+                        "null".to_owned()
+                    } else {
+                        "@\"__itab_idescs\"".to_owned()
+                    };
+                    let h = self.v();
+                    self.line(format!(
+                        "{h} = call ptr @utiny_iface_idesc(ptr {idesc_tab}, i32 {ct})"
+                    ));
+                    h
+                } else {
+                    self.rt_str_fn("utiny_iface_lookup", "ptr", &["ptr", "i32", "i32"]);
+                    let reg = if self.ir.itables.is_empty() {
+                        "null".to_owned()
+                    } else {
+                        "@\"__itab_registry\"".to_owned()
+                    };
+                    let h = self.v();
+                    self.line(format!(
+                        "{h} = call ptr @utiny_iface_lookup(ptr {reg}, i32 {}, i32 {ct})",
+                        dst_resolved.0
+                    ));
+                    h
+                };
+                let a = self.v();
+                self.line(format!(
+                    "{a} = insertvalue {{ptr, ptr}} undef, ptr {new_hdr}, 0"
+                ));
+                let b = self.v();
+                self.line(format!(
+                    "{b} = insertvalue {{ptr, ptr}} {a}, ptr {payload}, 1"
+                ));
+                self.push(dst_resolved, b);
+            }
+            InstructionV2::InterfaceTypeId(_) => {
+                let (_, iv) = self.pop()?;
+                let hdr = self.v();
+                self.line(format!("{hdr} = extractvalue {{ptr, ptr}} {iv}, 0"));
+                let isnull = self.v();
+                self.line(format!("{isnull} = icmp eq ptr {hdr}, null"));
+                let cp = self.v();
+                self.line(format!("{cp} = getelementptr i8, ptr {hdr}, i64 0"));
+                let ct = self.v();
+                self.line(format!("{ct} = load i32, ptr {cp}, align 4"));
+                let z = self.v();
+                self.line(format!("{z} = zext i32 {ct} to i64"));
+                let r = self.v();
+                self.line(format!("{r} = select i1 {isnull}, i64 0, i64 {z}"));
+                let i64_ty = self.find_int_ty(IntWidth::I64, true)?;
+                self.push(i64_ty, r);
+            }
+            InstructionV2::MapMake { map_ty } => {
+                let (kind, ksize, vsize) = self.map_kind_info(*map_ty)?;
+                self.rt_str_fn("utiny_map_make", "ptr", &["i32", "i32", "i32"]);
+                let m = self.v();
+                self.line(format!(
+                    "{m} = call ptr @utiny_map_make(i32 {kind}, i32 {ksize}, i32 {vsize})"
+                ));
+                self.push(*map_ty, m);
+            }
+            InstructionV2::MapGetAt { map_ty, source: _ } => {
+                let (key_ty, key) = self.pop()?;
+                let (_, m) = self.pop()?;
+                let (kind, _, _) = self.map_kind_info(*map_ty)?;
+                let (kty, vty) = self.map_kv_tys(*map_ty)?;
+                debug_assert_eq!(key_ty, kty);
+                let kptr = self.spill(key_ty, &key)?;
+                self.rt_str_fn("utiny_map_get", "{ptr, i1}", &["ptr", "i32", "ptr"]);
+                let r = self.v();
+                self.line(format!(
+                    "{r} = call {{ptr, i1}} @utiny_map_get(ptr {m}, i32 {kind}, ptr {kptr})"
+                ));
+                let vp = self.v();
+                self.line(format!("{vp} = extractvalue {{ptr, i1}} {r}, 0"));
+                let ok = self.v();
+                self.line(format!("{ok} = extractvalue {{ptr, i1}} {r}, 1"));
+                let val_llvm = self.llvm_ty(vty)?;
+                let val_align = self.ctx.align_of(vty);
+                // a missing key yields a null value pointer: route through a zero page
+                // so the comma-ok path never dereferences null
+                self.em.decl("@\"__zero_page\" = private unnamed_addr constant [65536 x i8] zeroinitializer, align 16");
+                let sp = self.v();
+                self.line(format!(
+                    "{sp} = select i1 {ok}, ptr {vp}, ptr @\"__zero_page\""
+                ));
+                let loaded = self.v();
+                self.line(format!(
+                    "{loaded} = load {val_llvm}, ptr {sp}, align {val_align}"
+                ));
+                let sel = self.v();
+                self.line(format!(
+                    "{sel} = select i1 {ok}, {val_llvm} {loaded}, {val_llvm} zeroinitializer"
+                ));
+                self.push(vty, sel);
+                self.push(TypeId(1), ok);
+            }
+            InstructionV2::MapSetAt { map_ty, source: _ } => {
+                let (vty, val) = self.pop()?;
+                let (key_ty, key) = self.pop()?;
+                let (_, m) = self.pop()?;
+                let (kind, _, _) = self.map_kind_info(*map_ty)?;
+                let (kty, vty2) = self.map_kv_tys(*map_ty)?;
+                debug_assert_eq!((key_ty, vty), (kty, vty2));
+                let kptr = self.spill(key_ty, &key)?;
+                let vptr = self.spill(vty, &val)?;
+                self.rt_str_fn("utiny_map_set", "void", &["ptr", "i32", "ptr", "ptr"]);
+                self.line(format!(
+                    "call void @utiny_map_set(ptr {m}, i32 {kind}, ptr {kptr}, ptr {vptr})"
+                ));
+            }
+            InstructionV2::MapDeleteAt { .. } => {
+                let (key_ty, key) = self.pop()?;
+                let (mty, m) = self.pop()?;
+                let (kind, _, _) = self.map_kind_info(mty)?;
+                let kptr = self.spill(key_ty, &key)?;
+                self.rt_str_fn("utiny_map_delete", "void", &["ptr", "i32", "ptr"]);
+                self.line(format!(
+                    "call void @utiny_map_delete(ptr {m}, i32 {kind}, ptr {kptr})"
+                ));
+            }
+            InstructionV2::MapLen(map_ty) => {
+                let (_, m) = self.pop()?;
+                self.rt_str_fn("utiny_map_len", "i64", &["ptr"]);
+                let r = self.v();
+                self.line(format!("{r} = call i64 @utiny_map_len(ptr {m})"));
+                let i64_ty = self.find_int_ty(IntWidth::I64, true)?;
+                self.push(i64_ty, r);
+                let _ = map_ty;
+            }
+            InstructionV2::MapEntriesAt {
+                map_ty,
+                keys_slice_ty,
+                vals_slice_ty,
+                source: _,
+            } => {
+                let (_, m) = self.pop()?;
+                let (kty, vty) = self.map_kv_tys(*map_ty)?;
+                let (kind, ksize, vsize) = self.map_kind_info(*map_ty)?;
+                let _ = kind;
+                self.rt_str_fn("utiny_map_len", "i64", &["ptr"]);
+                let n = self.v();
+                self.line(format!("{n} = call i64 @utiny_map_len(ptr {m})"));
+                // allocate key/val backing arrays (max(count,1) * size)
+                self.em.decl_malloc();
+                let kbytes = self.v();
+                self.line(format!("{kbytes} = mul i64 {n}, {ksize}"));
+                let ksmax = self.v();
+                self.line(format!(
+                    "{ksmax} = call i64 @llvm.umax.i64(i64 {kbytes}, i64 1)"
+                ));
+                self.em.decl("declare i64 @llvm.umax.i64(i64, i64)");
+                let kp = self.v();
+                self.line(format!("{kp} = call ptr @malloc(i64 {ksmax})"));
+                let vbytes = self.v();
+                self.line(format!("{vbytes} = mul i64 {n}, {vsize}"));
+                let vsmax = self.v();
+                self.line(format!(
+                    "{vsmax} = call i64 @llvm.umax.i64(i64 {vbytes}, i64 1)"
+                ));
+                let vp = self.v();
+                self.line(format!("{vp} = call ptr @malloc(i64 {vsmax})"));
+                self.rt_str_fn("utiny_map_entries", "i64", &["ptr", "ptr", "ptr"]);
+                self.line(format!(
+                    "call i64 @utiny_map_entries(ptr {m}, ptr {kp}, ptr {vp})"
+                ));
+                // build two slice values
+                let ks = self.build_slice_value(*keys_slice_ty, &kp, &n, &n)?;
+                let vs = self.build_slice_value(*vals_slice_ty, &vp, &n, &n)?;
+                self.push(*keys_slice_ty, ks);
+                self.push(*vals_slice_ty, vs);
+                let _ = (kty, vty);
+            }
+            InstructionV2::ChanMakeAt { chan_ty, .. } => {
+                let (cty, cv) = self.pop()?;
+                let elem = match self.ctx.kind(*chan_ty)? {
+                    TypeKind::Chan { elem, .. } => *elem,
+                    _ => unreachable!(),
+                };
+                let cap = self.widen_i64(cty, &cv)?;
+                let esize = self.ctx.size_of(elem).max(1);
+                self.rt_str_fn("utiny_chan_make", "ptr", &["i64", "i64"]);
+                let ch = self.v();
+                self.line(format!(
+                    "{ch} = call ptr @utiny_chan_make(i64 {cap}, i64 {esize})"
+                ));
+                self.push(*chan_ty, ch);
+            }
+            InstructionV2::ChanSendAt { chan_ty, .. } => {
+                let (vty, val) = self.pop()?;
+                let (_, ch) = self.pop()?;
+                let elem = match self.ctx.kind(*chan_ty)? {
+                    TypeKind::Chan { elem, .. } => *elem,
+                    _ => unreachable!(),
+                };
+                debug_assert_eq!(vty, elem);
+                let vptr = self.spill(vty, &val)?;
+                self.rt_str_fn("utiny_chan_send", "void", &["ptr", "ptr"]);
+                self.line(format!("call void @utiny_chan_send(ptr {ch}, ptr {vptr})"));
+            }
+            InstructionV2::ChanRecvAt {
+                chan_ty, checked, ..
+            } => {
+                let (_, ch) = self.pop()?;
+                let elem = match self.ctx.kind(*chan_ty)? {
+                    TypeKind::Chan { elem, .. } => *elem,
+                    _ => unreachable!(),
+                };
+                let elem_llvm = self.llvm_ty(elem)?;
+                let align = self.ctx.align_of(elem);
+                let outp = self.v();
+                self.line(format!("{outp} = alloca {elem_llvm}, align {align}"));
+                let okp = self.v();
+                self.line(format!("{okp} = alloca i8, align 1"));
+                self.rt_str_fn("utiny_chan_recv", "void", &["ptr", "ptr", "ptr"]);
+                self.line(format!(
+                    "call void @utiny_chan_recv(ptr {ch}, ptr {outp}, ptr {okp})"
+                ));
+                let r = self.v();
+                self.line(format!("{r} = load {elem_llvm}, ptr {outp}, align {align}"));
+                self.push(elem, r);
+                if *checked {
+                    let ok8 = self.v();
+                    self.line(format!("{ok8} = load i8, ptr {okp}, align 1"));
+                    let ok1 = self.v();
+                    self.line(format!("{ok1} = icmp ne i8 {ok8}, 0"));
+                    self.push(TypeId(1), ok1);
+                }
+            }
+            InstructionV2::ChanCloseAt { .. } => {
+                let (_, ch) = self.pop()?;
+                let c = self.v();
+                self.line(format!("{c} = icmp ne ptr {ch}, null"));
+                self.guard(c, "utiny_rt_trap_null");
+                self.rt_str_fn("utiny_chan_close", "void", &["ptr"]);
+                self.line(format!("call void @utiny_chan_close(ptr {ch})"));
+            }
+            InstructionV2::ChanLen(_) => {
+                let (_, ch) = self.pop()?;
+                self.rt_str_fn("utiny_chan_len", "i64", &["ptr"]);
+                let r = self.v();
+                self.line(format!("{r} = call i64 @utiny_chan_len(ptr {ch})"));
+                let i64_ty = self.find_int_ty(IntWidth::I64, true)?;
+                self.push(i64_ty, r);
+            }
+            InstructionV2::ChanCap(_) => {
+                let (_, ch) = self.pop()?;
+                self.rt_str_fn("utiny_chan_cap", "i64", &["ptr"]);
+                let r = self.v();
+                self.line(format!("{r} = call i64 @utiny_chan_cap(ptr {ch})"));
+                let i64_ty = self.find_int_ty(IntWidth::I64, true)?;
+                self.push(i64_ty, r);
+            }
+            InstructionV2::SpawnGoroutineDirect { function, .. } => {
+                let callee = &self.ir.functions[*function];
+                let argc = callee.params.len();
+                let mut args = Vec::with_capacity(argc);
+                for _ in 0..argc {
+                    args.push(self.pop()?);
+                }
+                args.reverse();
+                // pack args into a heap-allocated struct
+                let (argp, stub) = self.emit_spawn_stub_direct(*function, &args)?;
+                self.em.spawn_stubs.push(stub);
+                self.rt_str_fn("utiny_sched_spawn", "void", &["ptr", "ptr"]);
+                self.line(format!(
+                    "call void @utiny_sched_spawn(ptr @\"{}\", ptr {argp})",
+                    stub_name_direct(*function)
+                ));
+            }
+            InstructionV2::SpawnGoroutineIndirect { func_ty, .. } => {
+                let (params, is_closure) =
+                    match self.em.table.get(self.em.table.unwrap_named(*func_ty)) {
+                        Some(TypeKind::Func {
+                            params, is_closure, ..
+                        }) => (params.clone(), *is_closure),
+                        _ => unreachable!(),
+                    };
+                let mut args = Vec::with_capacity(params.len());
+                for _ in 0..params.len() {
+                    args.push(self.pop()?);
+                }
+                args.reverse();
+                let (_, fval) = self.pop()?;
+                let (argp, stub) =
+                    self.emit_spawn_stub_indirect(*func_ty, &params, is_closure, &args, &fval)?;
+                self.em.spawn_stubs.push(stub);
+                self.rt_str_fn("utiny_sched_spawn", "void", &["ptr", "ptr"]);
+                let stub_id = self.em.spawn_stubs.len() - 1;
+                self.line(format!(
+                    "call void @utiny_sched_spawn(ptr @\"__gostart_{stub_id}\", ptr {argp})"
+                ));
+            }
+            InstructionV2::SelectAt {
+                cases,
+                has_default,
+                site_id,
+                ..
+            } => {
+                self.emit_select(cases, *has_default, *site_id)?;
+            }
+            InstructionV2::DeferPush { .. } => {
+                let (_, clo) = self.pop()?;
+                let fnp = self.v();
+                self.line(format!("{fnp} = extractvalue {{ptr, ptr}} {clo}, 0"));
+                let env = self.v();
+                self.line(format!("{env} = extractvalue {{ptr, ptr}} {clo}, 1"));
+                self.rt_str_fn("utiny_defer_push", "void", &["ptr", "ptr"]);
+                self.line(format!("call void @utiny_defer_push(ptr {fnp}, ptr {env})"));
+            }
+            InstructionV2::DeferRun { .. } => {
+                self.rt_str_fn("utiny_defer_run", "void", &[]);
+                self.line("call void @utiny_defer_run()");
+            }
+            InstructionV2::PanicAt { any_ty, .. } => {
+                let (vty, val) = self.pop()?;
+                debug_assert_eq!(vty, *any_ty);
+                let sp = self.spill(vty, &val)?;
+                self.rt_str_fn("utiny_panic", "void", &["ptr"]);
+                self.line(format!("call void @utiny_panic(ptr {sp})"));
+                self.line("unreachable");
+            }
+            InstructionV2::Recover { any_ty } => {
+                let buf = self.v();
+                self.line(format!("{buf} = alloca {{ptr, ptr}}, align 8"));
+                self.rt_str_fn("utiny_recover", "i8", &["ptr"]);
+                let r = self.v();
+                self.line(format!("{r} = call i8 @utiny_recover(ptr {buf})"));
+                let iv = self.v();
+                self.line(format!("{iv} = load {{ptr, ptr}}, ptr {buf}, align 8"));
+                self.push(*any_ty, iv);
+                let _ = r;
+            }
+            InstructionV2::TryPush {
+                catch_block,
+                exc_ty,
+            } => {
+                self.rt_str_fn("utiny_try_push", "ptr", &["ptr", "i32"]);
+                self.em.decl("declare i32 @setjmp(ptr) returns_twice");
+                let jb = self.v();
+                self.line(format!("{jb} = alloca [1024 x i8], align 16"));
+                let t = self.v();
+                self.line(format!(
+                    "{t} = call ptr @utiny_try_push(ptr {jb}, i32 {})",
+                    exc_ty.0
+                ));
+                let c = self.v();
+                self.line(format!("{c} = call i32 @setjmp(ptr {jb}) returns_twice"));
+                let isc = self.v();
+                self.line(format!("{isc} = icmp eq i32 {c}, 1"));
+                self.line(format!(
+                    "br i1 {isc}, label %bb{catch_block}, label %trycont{catch_block}"
+                ));
+                let _ = writeln!(self.out, "trycont{catch_block}:");
+                let _ = t;
+            }
+            InstructionV2::TryPop => {
+                self.rt_str_fn("utiny_try_pop", "void", &[]);
+                self.line("call void @utiny_try_pop()");
+            }
+            InstructionV2::ThrowAt { exc_ty, .. } => {
+                let (vty, val) = self.pop()?;
+                debug_assert_eq!(vty, *exc_ty);
+                let sp = self.spill(vty, &val)?;
+                let size = self.ctx.size_of(vty).max(1);
+                self.rt_str_fn("utiny_throw", "void", &["i32", "ptr", "i64"]);
+                self.line(format!(
+                    "call void @utiny_throw(i32 {}, ptr {sp}, i64 {size})",
+                    exc_ty.0
+                ));
+                self.line("unreachable");
+            }
+            InstructionV2::CatchValue { exc_ty } => {
+                let e_llvm = self.llvm_ty(*exc_ty)?;
+                let align = self.ctx.align_of(*exc_ty);
+                let outp = self.v();
+                self.line(format!("{outp} = alloca {e_llvm}, align {align}"));
+                self.rt_str_fn("utiny_catch_value", "void", &["ptr", "i32"]);
+                self.line(format!(
+                    "call void @utiny_catch_value(ptr {outp}, i32 {})",
+                    exc_ty.0
+                ));
+                let r = self.v();
+                self.line(format!("{r} = load {e_llvm}, ptr {outp}, align {align}"));
+                self.push(*exc_ty, r);
+            }
+            InstructionV2::RethrowAt { .. } => {
+                self.rt_str_fn("utiny_rethrow", "void", &[]);
+                self.line("call void @utiny_rethrow()");
+                self.line("unreachable");
+            }
+            InstructionV2::ClearException => {
+                self.rt_str_fn("utiny_clear_exception", "void", &[]);
+                self.line("call void @utiny_clear_exception()");
+            }
+            InstructionV2::CleanupPush { .. } => {
+                let (_, clo) = self.pop()?;
+                let fnp = self.v();
+                self.line(format!("{fnp} = extractvalue {{ptr, ptr}} {clo}, 0"));
+                let env = self.v();
+                self.line(format!("{env} = extractvalue {{ptr, ptr}} {clo}, 1"));
+                self.rt_str_fn("utiny_cleanup_push", "void", &["ptr", "ptr"]);
+                self.line(format!(
+                    "call void @utiny_cleanup_push(ptr {fnp}, ptr {env})"
+                ));
+            }
+            InstructionV2::RcNewAt { rc_ty, mutable, .. } => {
+                let (vty, val) = self.pop()?;
+                let elem = match self.ctx.kind(*rc_ty)? {
+                    TypeKind::Rc { elem } => *elem,
+                    _ => unreachable!(),
+                };
+                debug_assert_eq!(vty, elem);
+                let sp = self.spill(vty, &val)?;
+                let size = self.ctx.size_of(elem).max(1);
+                let mf = if *mutable { 1 } else { 0 };
+                self.rt_str_fn("utiny_rc_new", "ptr", &["ptr", "i64", "i32"]);
+                let r = self.v();
+                self.line(format!(
+                    "{r} = call ptr @utiny_rc_new(ptr {sp}, i64 {size}, i32 {mf})"
+                ));
+                self.push(*rc_ty, r);
+            }
+            InstructionV2::RcClone { rc_ty } => {
+                let (_, rc) = self.pop()?;
+                self.rt_str_fn("utiny_rc_clone", "ptr", &["ptr"]);
+                let r = self.v();
+                self.line(format!("{r} = call ptr @utiny_rc_clone(ptr {rc})"));
+                self.push(*rc_ty, r);
+            }
+            InstructionV2::RcDropAt { .. } => {
+                let (_, rc) = self.pop()?;
+                self.rt_str_fn("utiny_rc_drop", "void", &["ptr"]);
+                self.line(format!("call void @utiny_rc_drop(ptr {rc})"));
+            }
+            InstructionV2::RcDerefAt { rc_ty, .. } => {
+                let (_, rc) = self.pop()?;
+                let elem = match self.ctx.kind(*rc_ty)? {
+                    TypeKind::Rc { elem } => *elem,
+                    _ => unreachable!(),
+                };
+                let e_llvm = self.llvm_ty(elem)?;
+                let align = self.ctx.align_of(elem);
+                let outp = self.v();
+                self.line(format!("{outp} = alloca {e_llvm}, align {align}"));
+                self.rt_str_fn("utiny_rc_deref", "void", &["ptr", "ptr"]);
+                self.line(format!("call void @utiny_rc_deref(ptr {rc}, ptr {outp})"));
+                let r = self.v();
+                self.line(format!("{r} = load {e_llvm}, ptr {outp}, align {align}"));
+                self.push(elem, r);
+            }
+            InstructionV2::RcAsPtrAt { out_ptr_ty, .. } => {
+                let (_, rc) = self.pop()?;
+                self.rt_str_fn("utiny_rc_as_ptr", "ptr", &["ptr"]);
+                let r = self.v();
+                self.line(format!("{r} = call ptr @utiny_rc_as_ptr(ptr {rc})"));
+                self.push(*out_ptr_ty, r);
+            }
+            InstructionV2::RcStrongCount { .. } => {
+                let (_, rc) = self.pop()?;
+                self.rt_str_fn("utiny_rc_strong_count", "i64", &["ptr"]);
+                let r = self.v();
+                self.line(format!("{r} = call i64 @utiny_rc_strong_count(ptr {rc})"));
+                let u64_ty = self.find_int_ty(IntWidth::I64, false)?;
+                self.push(u64_ty, r);
+            }
+            InstructionV2::RefCellNewAt { cell_ty, .. } => {
+                let (vty, val) = self.pop()?;
+                let elem = match self.ctx.kind(*cell_ty)? {
+                    TypeKind::RefCell { elem } => *elem,
+                    _ => unreachable!(),
+                };
+                debug_assert_eq!(vty, elem);
+                let sp = self.spill(vty, &val)?;
+                let size = self.ctx.size_of(elem).max(1);
+                self.rt_str_fn("utiny_refcell_new", "ptr", &["ptr", "i64"]);
+                let r = self.v();
+                self.line(format!(
+                    "{r} = call ptr @utiny_refcell_new(ptr {sp}, i64 {size})"
+                ));
+                self.push(*cell_ty, r);
+            }
+            InstructionV2::RefCellBorrowAt {
+                cell_ty,
+                ptr_ty,
+                mutable,
+                ..
+            } => {
+                let (_, c) = self.pop()?;
+                let mf = if *mutable { 1 } else { 0 };
+                self.rt_str_fn("utiny_refcell_borrow", "ptr", &["ptr", "i32"]);
+                let r = self.v();
+                self.line(format!(
+                    "{r} = call ptr @utiny_refcell_borrow(ptr {c}, i32 {mf})"
+                ));
+                self.push(*ptr_ty, r);
+                let _ = cell_ty;
+            }
+            InstructionV2::RefCellReleaseAt { mutable, .. } => {
+                let (_, c) = self.pop()?;
+                let mf = if *mutable { 1 } else { 0 };
+                self.rt_str_fn("utiny_refcell_release", "void", &["ptr", "i32"]);
+                self.line(format!(
+                    "call void @utiny_refcell_release(ptr {c}, i32 {mf})"
+                ));
+            }
+            InstructionV2::ScopeEnter => {
+                self.rt_str_fn("utiny_scope_enter", "void", &[]);
+                self.line("call void @utiny_scope_enter()");
+            }
+            InstructionV2::ScopeExit => {
+                self.rt_str_fn("utiny_scope_exit", "void", &[]);
+                self.line("call void @utiny_scope_exit()");
+            }
+            InstructionV2::MakeTaggedEnum { ty, variant_idx } => {
+                let (variants, size) = match self.ctx.kind(*ty)? {
+                    TypeKind::TaggedEnum { variants, .. } => {
+                        (variants.clone(), self.ctx.size_of(*ty))
+                    }
+                    _ => unreachable!(),
+                };
+                let variant = &variants[*variant_idx];
+                let llvm_ty = self.llvm_ty(*ty)?;
+                // build: alloca + zero + tag + payload fields packed from offset 4
+                let slot = self.v();
+                self.line(format!("{slot} = alloca {llvm_ty}, align 8"));
+                self.line(format!(
+                    "store {llvm_ty} zeroinitializer, ptr {slot}, align 8"
+                ));
+                let tagp = self.v();
+                self.line(format!("{tagp} = getelementptr i8, ptr {slot}, i64 0"));
+                self.line(format!("store i32 {}, ptr {tagp}, align 4", variant.tag));
+                let mut vals = Vec::with_capacity(variant.payload.len());
+                for _ in &variant.payload {
+                    vals.push(self.pop()?);
+                }
+                vals.reverse();
+                let mut off = 4_u64;
+                for ((pty, pv), fty) in vals.iter().zip(&variant.payload) {
+                    debug_assert_eq!(pty, fty);
+                    let f_llvm = self.llvm_ty(*fty)?;
+                    let gp = self.v();
+                    self.line(format!("{gp} = getelementptr i8, ptr {slot}, i64 {off}"));
+                    let align = self.ctx.align_of(*fty);
+                    self.line(format!("store {f_llvm} {pv}, ptr {gp}, align {align}"));
+                    off += self.ctx.size_of(*fty).max(1);
+                }
+                let r = self.v();
+                self.line(format!("{r} = load {llvm_ty}, ptr {slot}, align 8"));
+                self.push(*ty, r);
+                let _ = size;
+            }
+            InstructionV2::TaggedEnumTag { ty } => {
+                let (_, e) = self.pop()?;
+                let slot = self.spill(*ty, &e)?;
+                let tagp = self.v();
+                self.line(format!("{tagp} = getelementptr i8, ptr {slot}, i64 0"));
+                let r = self.v();
+                self.line(format!("{r} = load i32, ptr {tagp}, align 4"));
+                let u32_ty = self.find_int_ty(IntWidth::I32, false)?;
+                self.push(u32_ty, r);
+            }
+            InstructionV2::TaggedEnumPayloadAt {
+                ty,
+                variant_idx,
+                field_idx,
+                ..
+            } => {
+                let (_, e) = self.pop()?;
+                let variants = match self.ctx.kind(*ty)? {
+                    TypeKind::TaggedEnum { variants, .. } => variants.clone(),
+                    _ => unreachable!(),
+                };
+                let variant = &variants[*variant_idx];
+                let fty = variant.payload[*field_idx];
+                let slot = self.spill(*ty, &e)?;
+                // runtime tag check (E-VM-ENUM-TAG on mismatch)
+                let tagp = self.v();
+                self.line(format!("{tagp} = getelementptr i8, ptr {slot}, i64 0"));
+                let tag = self.v();
+                self.line(format!("{tag} = load i32, ptr {tagp}, align 4"));
+                let okc = self.v();
+                self.line(format!("{okc} = icmp eq i32 {tag}, {}", variant.tag));
+                self.guard(okc, "utiny_rt_trap_enum_tag");
+                let off = 4_u64
+                    + variant
+                        .payload
+                        .iter()
+                        .take(*field_idx)
+                        .map(|&p| self.ctx.size_of(p).max(1))
+                        .sum::<u64>();
+                let gp = self.v();
+                self.line(format!("{gp} = getelementptr i8, ptr {slot}, i64 {off}"));
+                let f_llvm = self.llvm_ty(fty)?;
+                let align = self.ctx.align_of(fty);
+                let r = self.v();
+                self.line(format!("{r} = load {f_llvm}, ptr {gp}, align {align}"));
+                self.push(fty, r);
+            }
+            other => {
+                return Err(native_codegen_error(
+                    "E-NATIVE-UNSUPPORTED-INST",
+                    format!(
+                        "instruction requires the Phase 1 M3 Go/polyglot runtime lowering: {}",
+                        inst_name(other)
+                    ),
+                    "defer/panic, tagged enums, dyn values, Rc/RefCell and exceptions are lowered in Phase 1 M3",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn fn_ref_name(&self, idx: usize) -> String {
+        llvm_name(&self.em.llvm_fn_name(self.ir, idx))
+    }
+
+    fn fn_ref_clo_name(&self, idx: usize) -> String {
+        llvm_name(&format!("{}$clo", self.em.llvm_fn_name(self.ir, idx)))
+    }
+
+    // ------------------------------------------------------------- map helpers
+
+    fn map_kv_tys(&self, map_ty: TypeId) -> DiagnosticResult<(TypeId, TypeId)> {
+        match self.ctx.kind(map_ty)? {
+            TypeKind::Map { key, value } => Ok((*key, *value)),
+            _ => unreachable!(),
+        }
+    }
+
+    /// Returns `(kind, key_size, value_size)` for the rt_go map object.
+    fn map_kind_info(&self, map_ty: TypeId) -> DiagnosticResult<(i32, u64, u64)> {
+        let (key_ty, val_ty) = self.map_kv_tys(map_ty)?;
+        let key_resolved = self.ctx.resolved(key_ty);
+        let kind = match self.ctx.kind(key_resolved)? {
+            TypeKind::Bool => 0,
+            TypeKind::Int { signed: true, .. } => 1,
+            TypeKind::Int { signed: false, .. } => 2,
+            TypeKind::Float { .. } => 3,
+            TypeKind::Complex { .. } => 4,
+            TypeKind::String => 5,
+            other => {
+                return Err(native_codegen_error(
+                    "E-NATIVE-UNSUPPORTED-TYPE",
+                    format!("map key type is not supported by the native ordered map: {other:?}"),
+                    "scalar (bool/int/float/complex) and string map keys are supported; composite or pointer keys are a recognized boundary",
+                ));
+            }
+        };
+        let ksize = self.ctx.size_of(key_ty).max(1);
+        let vsize = self.ctx.size_of(val_ty).max(1);
+        Ok((kind, ksize, vsize))
+    }
+
+    fn build_slice_value(
+        &mut self,
+        _slice_ty: TypeId,
+        ptr: &str,
+        len: &str,
+        cap: &str,
+    ) -> DiagnosticResult<String> {
+        let a = self.v();
+        self.line(format!(
+            "{a} = insertvalue {{ptr, i64, i64}} undef, ptr {ptr}, 0"
+        ));
+        let b = self.v();
+        self.line(format!(
+            "{b} = insertvalue {{ptr, i64, i64}} {a}, i64 {len}, 1"
+        ));
+        let c = self.v();
+        self.line(format!(
+            "{c} = insertvalue {{ptr, i64, i64}} {b}, i64 {cap}, 2"
+        ));
+        Ok(c)
+    }
+
+    // ------------------------------------------------------------- spawn helpers
+
+    /// Packs spawn arguments into a heap block and returns `(arg_ptr, stub_llvm_text)`.
+    fn emit_spawn_stub_direct(
+        &mut self,
+        function: usize,
+        args: &[(TypeId, String)],
+    ) -> DiagnosticResult<(String, String)> {
+        let callee = &self.ir.functions[function];
+        let results = callee.results.clone();
+        let ret = self.ctx.ret_ty(&results)?;
+        let name = self.fn_ref_name(function);
+        self.em.decl_malloc();
+        // pack args: layout each at 8-byte aligned offsets, load back in the stub
+        let argp = self.v();
+        let total = (args.len().max(1) * 8) as u64;
+        self.line(format!("{argp} = call ptr @malloc(i64 {total})"));
+        let mut stub_body = String::new();
+        for (i, (ty, val)) in args.iter().enumerate() {
+            let lt = self.ctx.ty(*ty)?;
+            let off = (i * 8) as u64;
+            let gp = self.v();
+            self.line(format!("{gp} = getelementptr i8, ptr {argp}, i64 {off}"));
+            self.line(format!("store {lt} {val}, ptr {gp}, align 8"));
+            let _ = writeln!(
+                stub_body,
+                "  %ap{off} = getelementptr i8, ptr %argp, i64 {off}"
+            );
+            let _ = writeln!(stub_body, "  %a{off} = load {lt}, ptr %ap{off}, align 8");
+        }
+        let call_args: Vec<String> = args
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| {
+                let lt = self.ctx.ty(ty.0)?;
+                Ok(format!("{lt} %a{}", i * 8))
+            })
+            .collect::<DiagnosticResult<Vec<_>>>()?;
+        let mut stub = String::new();
+        let stub_name = stub_name_direct(function);
+        let _ = writeln!(stub, "define void @\"{stub_name}\"(ptr %argp) {{");
+        let _ = writeln!(stub, "entry:");
+        stub.push_str(&stub_body);
+        if results.is_empty() {
+            let _ = writeln!(stub, "  call void {name}({})", call_args.join(", "));
+        } else {
+            let _ = writeln!(stub, "  %r = call {ret} {name}({})", call_args.join(", "));
+        }
+        let _ = writeln!(stub, "  ret void");
+        let _ = writeln!(stub, "}}");
+        Ok((argp, stub))
+    }
+
+    fn emit_spawn_stub_indirect(
+        &mut self,
+        func_ty: TypeId,
+        params: &[TypeId],
+        is_closure: bool,
+        args: &[(TypeId, String)],
+        fval: &str,
+    ) -> DiagnosticResult<(String, String)> {
+        let results = match self.em.table.get(self.em.table.unwrap_named(func_ty)) {
+            Some(TypeKind::Func { results, .. }) => results.clone(),
+            _ => unreachable!(),
+        };
+        let ret = self.ctx.ret_ty(&results)?;
+        self.em.decl_malloc();
+        // pack {fn, env, args...}
+        let argp = self.v();
+        let total = ((args.len() + 2).max(1) * 8) as u64;
+        self.line(format!("{argp} = call ptr @malloc(i64 {total})"));
+        let (fnv, envv) = if is_closure {
+            let f = self.v();
+            self.line(format!("{f} = extractvalue {{ptr, ptr}} {fval}, 0"));
+            let e = self.v();
+            self.line(format!("{e} = extractvalue {{ptr, ptr}} {fval}, 1"));
+            (f, e)
+        } else {
+            (fval.to_owned(), "null".to_owned())
+        };
+        self.line(format!("store ptr {fnv}, ptr {argp}, align 8"));
+        let env_off = 8_u64;
+        let egp = self.v();
+        self.line(format!(
+            "{egp} = getelementptr i8, ptr {argp}, i64 {env_off}"
+        ));
+        self.line(format!("store ptr {envv}, ptr {egp}, align 8"));
+        let mut stub_body = String::new();
+        let _ = writeln!(stub_body, "  %fn = load ptr, ptr %argp, align 8");
+        let _ = writeln!(
+            stub_body,
+            "  %envp = getelementptr i8, ptr %argp, i64 {env_off}"
+        );
+        let _ = writeln!(stub_body, "  %env = load ptr, ptr %envp, align 8");
+        for (i, (ty, val)) in args.iter().enumerate() {
+            let lt = self.ctx.ty(*ty)?;
+            let off = ((i + 2) * 8) as u64;
+            let gp = self.v();
+            self.line(format!("{gp} = getelementptr i8, ptr {argp}, i64 {off}"));
+            self.line(format!("store {lt} {val}, ptr {gp}, align 8"));
+            let _ = writeln!(
+                stub_body,
+                "  %ap{off} = getelementptr i8, ptr %argp, i64 {off}"
+            );
+            let _ = writeln!(stub_body, "  %a{off} = load {lt}, ptr %ap{off}, align 8");
+        }
+        let mut call_args: Vec<String> = Vec::new();
+        if is_closure {
+            call_args.push("ptr %env".to_owned());
+        }
+        for (i, ty) in args.iter().enumerate() {
+            let lt = self.ctx.ty(ty.0)?;
+            call_args.push(format!("{lt} %a{}", (i + 2) * 8));
+        }
+        let _ = params;
+        let stub_id = self.em.spawn_stubs.len();
+        let mut stub = String::new();
+        let _ = writeln!(stub, "define void @\"__gostart_{stub_id}\"(ptr %argp) {{");
+        let _ = writeln!(stub, "entry:");
+        stub.push_str(&stub_body);
+        if results.is_empty() {
+            let _ = writeln!(stub, "  call void %fn({})", call_args.join(", "));
+        } else {
+            let _ = writeln!(stub, "  %r = call {ret} %fn({})", call_args.join(", "));
+        }
+        let _ = writeln!(stub, "  ret void");
+        let _ = writeln!(stub, "}}");
+        Ok((argp, stub))
+    }
+
+    // ------------------------------------------------------------- select lowering
+
+    fn emit_select(
+        &mut self,
+        cases: &[utiny_ir::v2::inst::SelectCaseOp],
+        has_default: bool,
+        site_id: u32,
+    ) -> DiagnosticResult<()> {
+        use utiny_ir::v2::inst::SelectCaseOp;
+        // 1. pop operands per case (VM reverse order) and park them in allocas
+        struct CaseCtx {
+            chan: String,
+            val_ptr: Option<String>,
+            esize: u64,
+            is_send: bool,
+            dst_slot: Option<usize>,
+            ok_slot: Option<usize>,
+            elem_ty: TypeId,
+        }
+        let mut ctxs: Vec<CaseCtx> = Vec::with_capacity(cases.len());
+        for c in cases.iter().rev() {
+            match c {
+                SelectCaseOp::Send { chan_ty } => {
+                    let (vty, val) = self.pop()?;
+                    let (_, ch) = self.pop()?;
+                    let elem = match self.ctx.kind(*chan_ty)? {
+                        TypeKind::Chan { elem, .. } => *elem,
+                        _ => unreachable!(),
+                    };
+                    debug_assert_eq!(vty, elem);
+                    let vptr = self.spill(vty, &val)?;
+                    ctxs.push(CaseCtx {
+                        chan: ch,
+                        val_ptr: Some(vptr),
+                        esize: self.ctx.size_of(elem).max(1),
+                        is_send: true,
+                        dst_slot: None,
+                        ok_slot: None,
+                        elem_ty: elem,
+                    });
+                }
+                SelectCaseOp::Recv {
+                    chan_ty,
+                    dst_slot,
+                    ok_slot,
+                } => {
+                    let (_, ch) = self.pop()?;
+                    let elem = match self.ctx.kind(*chan_ty)? {
+                        TypeKind::Chan { elem, .. } => *elem,
+                        _ => unreachable!(),
+                    };
+                    ctxs.push(CaseCtx {
+                        chan: ch,
+                        val_ptr: None,
+                        esize: self.ctx.size_of(elem).max(1),
+                        is_send: false,
+                        dst_slot: *dst_slot,
+                        ok_slot: *ok_slot,
+                        elem_ty: elem,
+                    });
+                }
+            }
+        }
+        ctxs.reverse();
+        let sid = site_id as usize;
+        // VM contract: SelectAt pushes the selected case index (i64), or cases.len()
+        // when the default case is taken. Route it through a temp alloca across branches.
+        let sel_idx_slot = self.v();
+        self.line(format!("{sel_idx_slot} = alloca i64, align 8"));
+        // 2. evaluation loop: first ready case wins; else default or park+retry
+        self.line(format!("br label %select_{sid}_check0"));
+        for (i, cc) in ctxs.iter().enumerate() {
+            let _ = writeln!(self.out, "select_{sid}_check{i}:");
+            let probe = if cc.is_send {
+                "utiny_chan_send_ready"
+            } else {
+                "utiny_chan_recv_ready"
+            };
+            self.rt_str_fn(probe, "i1", &["ptr"]);
+            let r = self.v();
+            self.line(format!(
+                "{r} = call i1 @{probe}(ptr {chan})",
+                chan = cc.chan
+            ));
+            let next = if i + 1 < ctxs.len() {
+                format!("select_{sid}_check{}", i + 1)
+            } else if has_default {
+                format!("select_{sid}_default")
+            } else {
+                format!("select_{sid}_park")
+            };
+            self.line(format!(
+                "br i1 {r}, label %select_{sid}_case{i}, label %{next}"
+            ));
+        }
+        if has_default {
+            let _ = writeln!(self.out, "select_{sid}_default:");
+            self.line(format!(
+                "store i64 {}, ptr {sel_idx_slot}, align 8",
+                ctxs.len()
+            ));
+            self.line(format!("br label %select_{sid}_done"));
+        } else {
+            let _ = writeln!(self.out, "select_{sid}_park:");
+            for cc in &ctxs {
+                self.rt_str_fn(
+                    "utiny_select_wait_register",
+                    "void",
+                    &["ptr", "i32", "ptr", "i64"],
+                );
+                let vp = cc.val_ptr.clone().unwrap_or_else(|| "null".to_owned());
+                let is_send = if cc.is_send { 1 } else { 0 };
+                self.line(format!(
+                    "call void @utiny_select_wait_register(ptr {chan}, i32 {is_send}, ptr {vp}, i64 {esize})",
+                    chan = cc.chan,
+                    esize = cc.esize
+                ));
+            }
+            self.rt_str_fn("utiny_select_wait_park", "void", &[]);
+            self.line("call void @utiny_select_wait_park()");
+            self.rt_str_fn("utiny_select_wait_cleanup", "void", &[]);
+            self.line("call void @utiny_select_wait_cleanup()");
+            self.line(format!("br label %select_{sid}_check0"));
+        }
+        // 3. case bodies
+        for (i, cc) in ctxs.iter().enumerate() {
+            let _ = writeln!(self.out, "select_{sid}_case{i}:");
+            if cc.is_send {
+                self.rt_str_fn("utiny_chan_send", "void", &["ptr", "ptr"]);
+                let vp = cc.val_ptr.clone().expect("send case has val");
+                self.line(format!(
+                    "call void @utiny_chan_send(ptr {chan}, ptr {vp})",
+                    chan = cc.chan
+                ));
+            } else {
+                let elem_llvm = self.llvm_ty(cc.elem_ty)?;
+                let align = self.ctx.align_of(cc.elem_ty);
+                let outp = self.v();
+                self.line(format!("{outp} = alloca {elem_llvm}, align {align}"));
+                let okp = self.v();
+                self.line(format!("{okp} = alloca i8, align 1"));
+                self.rt_str_fn("utiny_chan_recv", "void", &["ptr", "ptr", "ptr"]);
+                self.line(format!(
+                    "call void @utiny_chan_recv(ptr {chan}, ptr {outp}, ptr {okp})",
+                    chan = cc.chan
+                ));
+                if let Some(dst) = cc.dst_slot {
+                    let r = self.v();
+                    self.line(format!("{r} = load {elem_llvm}, ptr {outp}, align {align}"));
+                    let (_, ptr) = self.locals[dst].clone().ok_or_else(|| {
+                        native_codegen_error("E-IR-LOCAL", "select dst slot missing", "")
+                    })?;
+                    self.line(format!("store {elem_llvm} {r}, ptr {ptr}, align {align}"));
+                }
+                if let Some(ok_slot) = cc.ok_slot {
+                    let ok8 = self.v();
+                    self.line(format!("{ok8} = load i8, ptr {okp}, align 1"));
+                    let ok1 = self.v();
+                    self.line(format!("{ok1} = icmp ne i8 {ok8}, 0"));
+                    let (_, ptr) = self.locals[ok_slot].clone().ok_or_else(|| {
+                        native_codegen_error("E-IR-LOCAL", "select ok slot missing", "")
+                    })?;
+                    self.line(format!("store i1 {ok1}, ptr {ptr}, align 1"));
+                }
+            }
+            self.line(format!("store i64 {i}, ptr {sel_idx_slot}, align 8"));
+            self.line(format!("br label %select_{sid}_done"));
+        }
+        let _ = writeln!(self.out, "select_{sid}_done:");
+        let idx = self.v();
+        self.line(format!("{idx} = load i64, ptr {sel_idx_slot}, align 8"));
+        let i64_ty = self.find_int_ty(IntWidth::I64, true)?;
+        self.push(i64_ty, idx);
+        Ok(())
+    }
+
+    // ------------------------------------------------------------- assert helpers
+
+    fn emit_iface_assert_comma_ok(
+        &mut self,
+        target_iface: TypeId,
+        new_hdr: &str,
+        payload: &str,
+        okc: &str,
+    ) -> DiagnosticResult<()> {
+        let a = self.v();
+        self.line(format!(
+            "{a} = insertvalue {{ptr, ptr}} undef, ptr {new_hdr}, 0"
+        ));
+        let b = self.v();
+        self.line(format!(
+            "{b} = insertvalue {{ptr, ptr}} {a}, ptr {payload}, 1"
+        ));
+        let sel = self.v();
+        self.line(format!(
+            "{sel} = select i1 {okc}, {{ptr, ptr}} {b}, {{ptr, ptr}} zeroinitializer"
+        ));
+        self.push(target_iface, sel);
+        self.push(TypeId(1), okc.to_owned());
+        Ok(())
+    }
+
+    fn emit_concrete_assert_comma_ok(
+        &mut self,
+        target_ty: TypeId,
+        payload: &str,
+        okc: &str,
+    ) -> DiagnosticResult<()> {
+        let t_llvm = self.llvm_ty(target_ty)?;
+        let align = self.ctx.align_of(target_ty);
+        // nil-interface payloads are null: route the load through a zero page so the
+        // comma-ok path never dereferences null (loaded bytes are discarded by select).
+        self.em.decl("@\"__zero_page\" = private unnamed_addr constant [65536 x i8] zeroinitializer, align 16");
+        let sp = self.v();
+        self.line(format!(
+            "{sp} = select i1 {okc}, ptr {payload}, ptr @\"__zero_page\""
+        ));
+        let loaded = self.v();
+        self.line(format!("{loaded} = load {t_llvm}, ptr {sp}, align {align}"));
+        let sel = self.v();
+        self.line(format!(
+            "{sel} = select i1 {okc}, {t_llvm} {loaded}, {t_llvm} zeroinitializer"
+        ));
+        self.push(target_ty, sel);
+        self.push(TypeId(1), okc.to_owned());
+        Ok(())
+    }
+
+    fn find_type_id(&self, kind: TypeKind) -> DiagnosticResult<TypeId> {
+        // Fixed prefix slots for canonical scalars.
+        match kind {
+            TypeKind::String => Ok(TypeId(14)),
+            _ => Err(native_codegen_error(
+                "E-IR-TYPE",
+                "unsupported canonical type",
+                "",
+            )),
+        }
+    }
+
+    fn find_int_ty(&self, width: IntWidth, signed: bool) -> DiagnosticResult<TypeId> {
+        let slot = match (width, signed) {
+            (IntWidth::I8, true) => 2,
+            (IntWidth::I8, false) => 3,
+            (IntWidth::I16, true) => 4,
+            (IntWidth::I16, false) => 5,
+            (IntWidth::I32, true) => 6,
+            (IntWidth::I32, false) => 7,
+            (IntWidth::I64, true) => 8,
+            (IntWidth::I64, false) => 9,
+        };
+        Ok(TypeId(slot))
+    }
+
+    /// Converts an integer/bool SSA value to the exact LLVM integer type of `to_ty`
+    /// (sign/zero extension or truncation as required).
+    fn coerce_int(
+        &mut self,
+        from_ty: TypeId,
+        val: &str,
+        to_ty: TypeId,
+    ) -> DiagnosticResult<String> {
+        let from_r = self.ctx.resolved(from_ty);
+        let to_r = self.ctx.resolved(to_ty);
+        if from_r == to_r {
+            return Ok(val.to_owned());
+        }
+        let (fbits, fsigned) = self.ctx.int_bits_signed(from_r)?;
+        let (tbits, _) = self.ctx.int_bits_signed(to_r)?;
+        let fit = self.llvm_ty(from_r)?;
+        let tit = self.llvm_ty(to_r)?;
+        if fit == tit {
+            return Ok(val.to_owned());
+        }
+        let r = self.v();
+        if tbits < fbits {
+            self.line(format!("{r} = trunc {fit} {val} to {tit}"));
+        } else if fsigned {
+            self.line(format!("{r} = sext {fit} {val} to {tit}"));
+        } else {
+            self.line(format!("{r} = zext {fit} {val} to {tit}"));
+        }
+        Ok(r)
+    }
+
+    fn widen_i64(&mut self, from_ty: TypeId, val: &str) -> DiagnosticResult<String> {
+        let resolved = self.ctx.resolved(from_ty);
+        match self.ctx.kind(resolved)? {
+            TypeKind::Int { width: _, signed } => {
+                let it = self.llvm_ty(resolved)?;
+                if it == "i64" {
+                    return Ok(val.to_owned());
+                }
+                let r = self.v();
+                if *signed {
+                    self.line(format!("{r} = sext {it} {val} to i64"));
+                } else {
+                    self.line(format!("{r} = zext {it} {val} to i64"));
+                }
+                Ok(r)
+            }
+            TypeKind::Bool => {
+                let r = self.v();
+                self.line(format!("{r} = zext i1 {val} to i64"));
+                Ok(r)
+            }
+            _ => Ok(val.to_owned()),
+        }
+    }
+
+    // ------------------------------------------------------------- int ops
+
+    fn emit_int_op(
+        &mut self,
+        ty: TypeId,
+        op: IntOp,
+        overflow: OverflowMode,
+        _source: &utiny_core::diagnostic::SourceSpan,
+    ) -> DiagnosticResult<()> {
+        let (bits, signed) = self.ctx.int_bits_signed(ty)?;
+        let it = self.llvm_ty(ty)?;
+        let safety = self.em.opts.safety_checks;
+        match op {
+            IntOp::Neg => {
+                let (_, a) = self.pop()?;
+                if safety && signed && matches!(overflow, OverflowMode::Checked) {
+                    let min_val = sign_bit_value(bits);
+                    let c = self.v();
+                    self.line(format!("{c} = icmp ne {it} {a}, {min_val}"));
+                    self.guard(c, "utiny_rt_trap_overflow");
+                }
+                let r = self.v();
+                self.line(format!("{r} = sub {it} 0, {a}"));
+                self.push(ty, r);
+            }
+            IntOp::BitNot => {
+                let (_, a) = self.pop()?;
+                let r = self.v();
+                self.line(format!("{r} = xor {it} {a}, -1"));
+                self.push(ty, r);
+            }
+            IntOp::Shl | IntOp::Shr => {
+                let (bty, b0) = self.pop()?;
+                let (_, a) = self.pop()?;
+                // LLVM requires both shift operands to share the same integer type.
+                let b = self.coerce_int(bty, &b0, ty)?;
+                if safety {
+                    let c = self.v();
+                    self.line(format!("{c} = icmp ult {it} {b}, {bits}"));
+                    self.guard(c, "utiny_rt_trap_shift");
+                }
+                let r = self.v();
+                let name = match (op, signed) {
+                    (IntOp::Shl, _) => "shl",
+                    (IntOp::Shr, true) => "ashr",
+                    (IntOp::Shr, false) => "lshr",
+                    _ => unreachable!(),
+                };
+                self.line(format!("{r} = {name} {it} {a}, {b}"));
+                self.push(ty, r);
+            }
+            IntOp::Div | IntOp::Rem => {
+                let (_, b) = self.pop()?;
+                let (_, a) = self.pop()?;
+                if safety {
+                    let c = self.v();
+                    self.line(format!("{c} = icmp ne {it} {b}, 0"));
+                    self.guard(c, "utiny_rt_trap_div0");
+                    if signed {
+                        let min_val = sign_bit_value(bits);
+                        let c1 = self.v();
+                        self.line(format!("{c1} = icmp ne {it} {a}, {min_val}"));
+                        let c2 = self.v();
+                        self.line(format!("{c2} = icmp ne {it} {b}, -1"));
+                        let c3 = self.v();
+                        self.line(format!("{c3} = or i1 {c1}, {c2}"));
+                        self.guard(c3, "utiny_rt_trap_overflow");
+                    }
+                }
+                let r = self.v();
+                let name = match (op, signed) {
+                    (IntOp::Div, true) => "sdiv",
+                    (IntOp::Rem, true) => "srem",
+                    (IntOp::Div, false) => "udiv",
+                    (IntOp::Rem, false) => "urem",
+                    _ => unreachable!(),
+                };
+                self.line(format!("{r} = {name} {it} {a}, {b}"));
+                self.push(ty, r);
+            }
+            IntOp::Add | IntOp::Sub | IntOp::Mul => {
+                let (_, b) = self.pop()?;
+                let (_, a) = self.pop()?;
+                let base = match op {
+                    IntOp::Add => "add",
+                    IntOp::Sub => "sub",
+                    IntOp::Mul => "mul",
+                    _ => unreachable!(),
+                };
+                if safety && signed && matches!(overflow, OverflowMode::Checked) {
+                    let p = if signed { "s" } else { "u" };
+                    self.em.decl(format!(
+                        "declare {{{it}, i1}} @llvm.{p}{base}.with.overflow.i{bits}({it}, {it})"
+                    ));
+                    let r = self.v();
+                    self.line(format!(
+                        "{r} = call {{{it}, i1}} @llvm.{p}{base}.with.overflow.i{bits}({it} {a}, {it} {b})"
+                    ));
+                    let ov = self.v();
+                    self.line(format!("{ov} = extractvalue {{{it}, i1}} {r}, 1"));
+                    let notov = self.v();
+                    self.line(format!("{notov} = xor i1 {ov}, 1"));
+                    self.guard(notov, "utiny_rt_trap_overflow");
+                    let val = self.v();
+                    self.line(format!("{val} = extractvalue {{{it}, i1}} {r}, 0"));
+                    self.push(ty, val);
+                } else {
+                    let r = self.v();
+                    self.line(format!("{r} = {base} {it} {a}, {b}"));
+                    self.push(ty, r);
+                }
+            }
+            IntOp::BitAnd | IntOp::BitOr | IntOp::BitXor => {
+                let (_, b) = self.pop()?;
+                let (_, a) = self.pop()?;
+                let name = match op {
+                    IntOp::BitAnd => "and",
+                    IntOp::BitOr => "or",
+                    IntOp::BitXor => "xor",
+                    _ => unreachable!(),
+                };
+                let r = self.v();
+                self.line(format!("{r} = {name} {it} {a}, {b}"));
+                self.push(ty, r);
+            }
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------- complex ops
+
+    fn emit_complex_op(&mut self, ty: TypeId, op: ComplexOp) -> DiagnosticResult<()> {
+        let width = match self.ctx.kind(ty)? {
+            TypeKind::Complex { elem } => *elem,
+            _ => unreachable!(),
+        };
+        let ft = match width {
+            FloatWidth::F32 => "float",
+            FloatWidth::F64 => "double",
+        };
+        let ct = self.llvm_ty(ty)?;
+        let fty = match width {
+            FloatWidth::F32 => self.find_float_ty(FloatWidth::F32)?,
+            FloatWidth::F64 => self.find_float_ty(FloatWidth::F64)?,
+        };
+        match op {
+            ComplexOp::Make => {
+                let (_, im) = self.pop()?;
+                let (_, re) = self.pop()?;
+                let a = self.v();
+                self.line(format!("{a} = insertvalue {ct} undef, {ft} {re}, 0"));
+                let b = self.v();
+                self.line(format!("{b} = insertvalue {ct} {a}, {ft} {im}, 1"));
+                self.push(ty, b);
+            }
+            ComplexOp::Real => {
+                let (_, c) = self.pop()?;
+                let r = self.v();
+                self.line(format!("{r} = extractvalue {ct} {c}, 0"));
+                self.push(fty, r);
+            }
+            ComplexOp::Imag => {
+                let (_, c) = self.pop()?;
+                let r = self.v();
+                self.line(format!("{r} = extractvalue {ct} {c}, 1"));
+                self.push(fty, r);
+            }
+            ComplexOp::Neg => {
+                let (_, c) = self.pop()?;
+                let re = self.v();
+                self.line(format!("{re} = extractvalue {ct} {c}, 0"));
+                let im = self.v();
+                self.line(format!("{im} = extractvalue {ct} {c}, 1"));
+                let nre = self.v();
+                self.line(format!("{nre} = fneg {ft} {re}"));
+                let nim = self.v();
+                self.line(format!("{nim} = fneg {ft} {im}"));
+                let a = self.v();
+                self.line(format!("{a} = insertvalue {ct} undef, {ft} {nre}, 0"));
+                let b = self.v();
+                self.line(format!("{b} = insertvalue {ct} {a}, {ft} {nim}, 1"));
+                self.push(ty, b);
+            }
+            ComplexOp::Add | ComplexOp::Sub => {
+                let (_, y) = self.pop()?;
+                let (_, x) = self.pop()?;
+                let fname = match op {
+                    ComplexOp::Add => "fadd",
+                    _ => "fsub",
+                };
+                let xr = self.v();
+                self.line(format!("{xr} = extractvalue {ct} {x}, 0"));
+                let xi = self.v();
+                self.line(format!("{xi} = extractvalue {ct} {x}, 1"));
+                let yr = self.v();
+                self.line(format!("{yr} = extractvalue {ct} {y}, 0"));
+                let yi = self.v();
+                self.line(format!("{yi} = extractvalue {ct} {y}, 1"));
+                let rr = self.v();
+                self.line(format!("{rr} = {fname} {ft} {xr}, {yr}"));
+                let ri = self.v();
+                self.line(format!("{ri} = {fname} {ft} {xi}, {yi}"));
+                let cr = self.canon_nan(&rr, width);
+                let ci = self.canon_nan(&ri, width);
+                let a = self.v();
+                self.line(format!("{a} = insertvalue {ct} undef, {ft} {cr}, 0"));
+                let b = self.v();
+                self.line(format!("{b} = insertvalue {ct} {a}, {ft} {ci}, 1"));
+                self.push(ty, b);
+            }
+            ComplexOp::Mul | ComplexOp::Div => {
+                let (_, y) = self.pop()?;
+                let (_, x) = self.pop()?;
+                let xr = self.v();
+                self.line(format!("{xr} = extractvalue {ct} {x}, 0"));
+                let xi = self.v();
+                self.line(format!("{xi} = extractvalue {ct} {x}, 1"));
+                let yr = self.v();
+                self.line(format!("{yr} = extractvalue {ct} {y}, 0"));
+                let yi = self.v();
+                self.line(format!("{yi} = extractvalue {ct} {y}, 1"));
+                let (rr, ri);
+                if matches!(op, ComplexOp::Mul) {
+                    let t1 = self.v();
+                    self.line(format!("{t1} = fmul {ft} {xr}, {yr}"));
+                    let t2 = self.v();
+                    self.line(format!("{t2} = fmul {ft} {xi}, {yi}"));
+                    let t3 = self.v();
+                    self.line(format!("{t3} = fmul {ft} {xr}, {yi}"));
+                    let t4 = self.v();
+                    self.line(format!("{t4} = fmul {ft} {xi}, {yr}"));
+                    let r1 = self.v();
+                    self.line(format!("{r1} = fsub {ft} {t1}, {t2}"));
+                    let r2 = self.v();
+                    self.line(format!("{r2} = fadd {ft} {t3}, {t4}"));
+                    rr = r1;
+                    ri = r2;
+                } else {
+                    let d1 = self.v();
+                    self.line(format!("{d1} = fmul {ft} {yr}, {yr}"));
+                    let d2 = self.v();
+                    self.line(format!("{d2} = fmul {ft} {yi}, {yi}"));
+                    let den = self.v();
+                    self.line(format!("{den} = fadd {ft} {d1}, {d2}"));
+                    let n1 = self.v();
+                    self.line(format!("{n1} = fmul {ft} {xr}, {yr}"));
+                    let n2 = self.v();
+                    self.line(format!("{n2} = fmul {ft} {xi}, {yi}"));
+                    let nre = self.v();
+                    self.line(format!("{nre} = fadd {ft} {n1}, {n2}"));
+                    let n3 = self.v();
+                    self.line(format!("{n3} = fmul {ft} {xi}, {yr}"));
+                    let n4 = self.v();
+                    self.line(format!("{n4} = fmul {ft} {xr}, {yi}"));
+                    let nim = self.v();
+                    self.line(format!("{nim} = fsub {ft} {n3}, {n4}"));
+                    let r1 = self.v();
+                    self.line(format!("{r1} = fdiv {ft} {nre}, {den}"));
+                    let r2 = self.v();
+                    self.line(format!("{r2} = fdiv {ft} {nim}, {den}"));
+                    rr = r1;
+                    ri = r2;
+                }
+                let cr = self.canon_nan(&rr, width);
+                let ci = self.canon_nan(&ri, width);
+                let a = self.v();
+                self.line(format!("{a} = insertvalue {ct} undef, {ft} {cr}, 0"));
+                let b = self.v();
+                self.line(format!("{b} = insertvalue {ct} {a}, {ft} {ci}, 1"));
+                self.push(ty, b);
+            }
+        }
+        Ok(())
+    }
+
+    fn find_float_ty(&self, width: FloatWidth) -> DiagnosticResult<TypeId> {
+        Ok(match width {
+            FloatWidth::F32 => TypeId(10),
+            FloatWidth::F64 => TypeId(11),
+        })
+    }
+
+    // ------------------------------------------------------------- casts
+
+    fn emit_cast(
+        &mut self,
+        from: TypeId,
+        to: TypeId,
+        mode: CastMode,
+        _source: &utiny_core::diagnostic::SourceSpan,
+    ) -> DiagnosticResult<()> {
+        let (_, v) = self.pop()?;
+        let from_r = self.ctx.resolved(from);
+        let to_r = self.ctx.resolved(to);
+        let to_llvm = self.llvm_ty(to_r)?;
+        match mode {
+            CastMode::IntToInt => {
+                let (fbits, fsigned) = self.ctx.int_bits_signed(from_r)?;
+                let (tbits, _) = self.ctx.int_bits_signed(to_r)?;
+                let from_llvm = self.llvm_ty(from_r)?;
+                let r = self.v();
+                if tbits < fbits {
+                    self.line(format!("{r} = trunc {from_llvm} {v} to {to_llvm}"));
+                } else if tbits > fbits {
+                    if fsigned {
+                        self.line(format!("{r} = sext {from_llvm} {v} to {to_llvm}"));
+                    } else {
+                        self.line(format!("{r} = zext {from_llvm} {v} to {to_llvm}"));
+                    }
+                } else {
+                    self.push(to_r, v);
+                    return Ok(());
+                }
+                self.push(to_r, r);
+            }
+            CastMode::IntToFloat => {
+                let (_, fsigned) = self.ctx.int_bits_signed(from_r)?;
+                let from_llvm = self.llvm_ty(from_r)?;
+                let r = self.v();
+                if fsigned {
+                    self.line(format!("{r} = sitofp {from_llvm} {v} to {to_llvm}"));
+                } else {
+                    self.line(format!("{r} = uitofp {from_llvm} {v} to {to_llvm}"));
+                }
+                self.push(to_r, r);
+            }
+            CastMode::FloatToIntC11 => {
+                let from_llvm = self.llvm_ty(from_r)?;
+                let from_width = match self.ctx.kind(from_r)? {
+                    TypeKind::Float { width } => *width,
+                    _ => unreachable!(),
+                };
+                let (tbits, tsigned) = self.ctx.int_bits_signed(to_r)?;
+                if self.em.opts.safety_checks {
+                    let (min_fp, max_fp) = float_int_bounds(from_width, tbits, tsigned);
+                    let c1 = self.v();
+                    self.line(format!("{c1} = fcmp oge {from_llvm} {v}, {min_fp}"));
+                    let c2 = self.v();
+                    self.line(format!("{c2} = fcmp olt {from_llvm} {v}, {max_fp}"));
+                    let c3 = self.v();
+                    self.line(format!("{c3} = and i1 {c1}, {c2}"));
+                    self.guard(c3, "utiny_rt_trap_cast");
+                }
+                let r = self.v();
+                if tsigned {
+                    self.line(format!("{r} = fptosi {from_llvm} {v} to {to_llvm}"));
+                } else {
+                    self.line(format!("{r} = fptoui {from_llvm} {v} to {to_llvm}"));
+                }
+                self.push(to_r, r);
+            }
+            CastMode::FloatToIntGo => {
+                let from_llvm = self.llvm_ty(from_r)?;
+                let from_width = match self.ctx.kind(from_r)? {
+                    TypeKind::Float { width } => *width,
+                    _ => unreachable!(),
+                };
+                let (tbits, tsigned) = self.ctx.int_bits_signed(to_r)?;
+                let (min_fp, max_fp) = float_int_bounds(from_width, tbits, tsigned);
+                let isnan = self.v();
+                self.line(format!("{isnan} = fcmp uno {from_llvm} {v}, {v}"));
+                let lo = self.v();
+                self.line(format!("{lo} = fcmp olt {from_llvm} {v}, {min_fp}"));
+                let hi = self.v();
+                self.line(format!("{hi} = fcmp oge {from_llvm} {v}, {max_fp}"));
+                let min_c = go_int_min_const(tbits, tsigned);
+                let max_c = go_int_max_const(tbits, tsigned);
+                // convert for the in-range case
+                let conv = self.v();
+                if tsigned {
+                    self.line(format!("{conv} = fptosi {from_llvm} {v} to {to_llvm}"));
+                } else {
+                    self.line(format!("{conv} = fptoui {from_llvm} {v} to {to_llvm}"));
+                }
+                let s1b = self.v();
+                self.line(format!(
+                    "{s1b} = select i1 {lo}, {to_llvm} {min_c}, {to_llvm} {conv}"
+                ));
+                let s2 = self.v();
+                self.line(format!(
+                    "{s2} = select i1 {hi}, {to_llvm} {max_c}, {to_llvm} {s1b}"
+                ));
+                let s3 = self.v();
+                self.line(format!(
+                    "{s3} = select i1 {isnan}, {to_llvm} 0, {to_llvm} {s2}"
+                ));
+                self.push(to_r, s3);
+            }
+            CastMode::FloatToFloat => {
+                let from_llvm = self.llvm_ty(from_r)?;
+                let to_width = match self.ctx.kind(to_r)? {
+                    TypeKind::Float { width } => *width,
+                    _ => unreachable!(),
+                };
+                let from_width = match self.ctx.kind(from_r)? {
+                    TypeKind::Float { width } => *width,
+                    _ => unreachable!(),
+                };
+                if from_width == to_width {
+                    self.push(to_r, v);
+                    return Ok(());
+                }
+                let r = self.v();
+                match (from_width, to_width) {
+                    (FloatWidth::F64, FloatWidth::F32) => {
+                        self.line(format!("{r} = fptrunc {from_llvm} {v} to {to_llvm}"));
+                        let c = self.canon_nan(&r, FloatWidth::F32);
+                        self.push(to_r, c);
+                    }
+                    _ => {
+                        self.line(format!("{r} = fpext {from_llvm} {v} to {to_llvm}"));
+                        self.push(to_r, r);
+                    }
+                }
+            }
+            CastMode::ScalarToBool => {
+                let from_llvm = self.llvm_ty(from_r)?;
+                let r = self.v();
+                match self.ctx.kind(from_r)? {
+                    TypeKind::Float { .. } => {
+                        self.line(format!("{r} = fcmp une {from_llvm} {v}, 0.0"));
+                    }
+                    _ => {
+                        self.line(format!("{r} = icmp ne {from_llvm} {v}, 0"));
+                    }
+                }
+                self.push(to_r, r);
+            }
+            CastMode::BoolToInt => {
+                let r = self.v();
+                self.line(format!("{r} = zext i1 {v} to {to_llvm}"));
+                self.push(to_r, r);
+            }
+            CastMode::FloatToComplex => {
+                let ft = match self.ctx.kind(to_r)? {
+                    TypeKind::Complex { elem } => match elem {
+                        FloatWidth::F32 => "float",
+                        FloatWidth::F64 => "double",
+                    },
+                    _ => unreachable!(),
+                };
+                let a = self.v();
+                self.line(format!("{a} = insertvalue {to_llvm} undef, {ft} {v}, 0"));
+                let b = self.v();
+                self.line(format!("{b} = insertvalue {to_llvm} {a}, {ft} 0.0, 1"));
+                self.push(to_r, b);
+            }
+            CastMode::ComplexToComplex => {
+                let from_width = match self.ctx.kind(from_r)? {
+                    TypeKind::Complex { elem } => *elem,
+                    _ => unreachable!(),
+                };
+                let to_width = match self.ctx.kind(to_r)? {
+                    TypeKind::Complex { elem } => *elem,
+                    _ => unreachable!(),
+                };
+                if from_width == to_width {
+                    self.push(to_r, v);
+                    return Ok(());
+                }
+                let fft = match from_width {
+                    FloatWidth::F32 => "float",
+                    FloatWidth::F64 => "double",
+                };
+                let tft = match to_width {
+                    FloatWidth::F32 => "float",
+                    FloatWidth::F64 => "double",
+                };
+                let conv = if matches!((from_width, to_width), (FloatWidth::F64, FloatWidth::F32)) {
+                    "fptrunc"
+                } else {
+                    "fpext"
+                };
+                let from_llvm = self.llvm_ty(from_r)?;
+                let re = self.v();
+                self.line(format!("{re} = extractvalue {from_llvm} {v}, 0"));
+                let im = self.v();
+                self.line(format!("{im} = extractvalue {from_llvm} {v}, 1"));
+                let re2 = self.v();
+                self.line(format!("{re2} = {conv} {fft} {re} to {tft}"));
+                let im2 = self.v();
+                self.line(format!("{im2} = {conv} {fft} {im} to {tft}"));
+                let a = self.v();
+                self.line(format!("{a} = insertvalue {to_llvm} undef, {tft} {re2}, 0"));
+                let b = self.v();
+                self.line(format!("{b} = insertvalue {to_llvm} {a}, {tft} {im2}, 1"));
+                self.push(to_r, b);
+            }
+            CastMode::PtrToPtr => {
+                self.push(to_r, v);
+            }
+            CastMode::BytesToString => {
+                // []byte slice {ptr, len, cap} -> string {ptr, len} (drop cap)
+                let sp = self.v();
+                self.line(format!("{sp} = extractvalue {{ptr, i64, i64}} {v}, 0"));
+                let sl = self.v();
+                self.line(format!("{sl} = extractvalue {{ptr, i64, i64}} {v}, 1"));
+                let a = self.v();
+                self.line(format!("{a} = insertvalue {{ptr, i64}} undef, ptr {sp}, 0"));
+                let b = self.v();
+                self.line(format!("{b} = insertvalue {{ptr, i64}} {a}, i64 {sl}, 1"));
+                self.push(to_r, b);
+            }
+            CastMode::StringToBytes => {
+                // string {ptr, len} -> []byte slice {ptr, len, cap=len}
+                let sp = self.v();
+                self.line(format!("{sp} = extractvalue {{ptr, i64}} {v}, 0"));
+                let sl = self.v();
+                self.line(format!("{sl} = extractvalue {{ptr, i64}} {v}, 1"));
+                let a = self.v();
+                self.line(format!(
+                    "{a} = insertvalue {{ptr, i64, i64}} undef, ptr {sp}, 0"
+                ));
+                let b = self.v();
+                self.line(format!(
+                    "{b} = insertvalue {{ptr, i64, i64}} {a}, i64 {sl}, 1"
+                ));
+                let c = self.v();
+                self.line(format!(
+                    "{c} = insertvalue {{ptr, i64, i64}} {b}, i64 {sl}, 2"
+                ));
+                self.push(to_r, c);
+            }
+            CastMode::RunesToString => {
+                // pops []rune slice -> build UTF-8 string via rt_core helper
+                self.rt_str_fn("utiny_runes_to_str", "{ptr, i64}", &["ptr", "i64"]);
+                let sp = self.v();
+                self.line(format!("{sp} = extractvalue {{ptr, i64, i64}} {v}, 0"));
+                let sl = self.v();
+                self.line(format!("{sl} = extractvalue {{ptr, i64, i64}} {v}, 1"));
+                let r = self.v();
+                self.line(format!(
+                    "{r} = call {{ptr, i64}} @utiny_runes_to_str(ptr {sp}, i64 {sl})"
+                ));
+                self.push(to_r, r);
+            }
+            CastMode::StringToRunes => {
+                // 24-byte slice results are passed through an explicit out-pointer
+                // (ABI-safe on arm64 & x86_64; avoids sret vs register-return mismatch).
+                self.rt_str_fn("utiny_str_to_runes", "void", &["{ptr, i64}", "ptr"]);
+                let slot = self.v();
+                self.line(format!("{slot} = alloca {{ptr, i64, i64}}, align 8"));
+                self.line(format!(
+                    "call void @utiny_str_to_runes({{ptr, i64}} {v}, ptr {slot})"
+                ));
+                let r = self.v();
+                self.line(format!("{r} = load {{ptr, i64, i64}}, ptr {slot}, align 8"));
+                self.push(to_r, r);
+            }
+            CastMode::RuneToString => {
+                self.rt_str_fn("utiny_utf8_encode", "{ptr, i64}", &["i32"]);
+                let r = self.v();
+                self.line(format!(
+                    "{r} = call {{ptr, i64}} @utiny_utf8_encode(i32 {v})"
+                ));
+                self.push(to_r, r);
+            }
+            CastMode::ChanToDir => {
+                return Err(native_codegen_error(
+                    "E-NATIVE-UNSUPPORTED-INST",
+                    "channel casts require the Phase 1 M3 Go runtime",
+                    "",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn rt_str_fn(&mut self, name: &'static str, ret: &str, params: &[&str]) {
+        self.em.rt(name);
+        self.em
+            .decl(format!("declare {} @{}({})", ret, name, params.join(", ")));
+    }
+
+    // ------------------------------------------------------------- calls
+
+    fn emit_call_direct(&mut self, idx: usize) -> DiagnosticResult<()> {
+        let callee = &self.ir.functions[idx];
+        let results = callee.results.clone();
+        let mut args = Vec::with_capacity(callee.params.len());
+        for _ in &callee.params {
+            args.push(self.pop()?);
+        }
+        args.reverse();
+        let ret = self.ctx.ret_ty(&results)?;
+        let name = self.fn_ref_name(idx);
+        let arg_text = args
+            .iter()
+            .map(|(t, v)| {
+                let lt = self.ctx.ty(*t);
+                lt.map(|lt| format!("{lt} {v}"))
+            })
+            .collect::<DiagnosticResult<Vec<_>>>()?
+            .join(", ");
+        self.push_call_result(&ret, &results, |rcvr| {
+            if results.is_empty() {
+                format!("call void {name}({arg_text})")
+            } else {
+                let r = rcvr;
+                format!("{r} = call {ret} {name}({arg_text})")
+            }
+        })
+    }
+
+    fn push_call_result(
+        &mut self,
+        ret: &str,
+        results: &[TypeId],
+        emit: impl FnOnce(String) -> String,
+    ) -> DiagnosticResult<()> {
+        if results.is_empty() {
+            self.line(emit(String::new()));
+            return Ok(());
+        }
+        let r = self.v();
+        self.line(emit(r.clone()));
+        if results.len() == 1 {
+            self.push(results[0], r);
+        } else {
+            for (i, &rt) in results.iter().enumerate() {
+                let _lt = self.ctx.ty(rt)?;
+                let e = self.v();
+                self.line(format!("{e} = extractvalue {ret} {r}, {i}"));
+                self.push(rt, e);
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_call_indirect(
+        &mut self,
+        func_ty: TypeId,
+        _source: &utiny_core::diagnostic::SourceSpan,
+    ) -> DiagnosticResult<()> {
+        let (params, results, is_closure) =
+            match self.em.table.get(self.em.table.unwrap_named(func_ty)) {
+                Some(TypeKind::Func {
+                    params,
+                    results,
+                    is_closure,
+                }) => (params.clone(), results.clone(), *is_closure),
+                _ => unreachable!(),
+            };
+        let mut args = Vec::with_capacity(params.len());
+        for _ in &params {
+            args.push(self.pop()?);
+        }
+        args.reverse();
+        let (_, fval) = self.pop()?;
+        let ret = self.ctx.ret_ty(&results)?;
+        if is_closure {
+            let fnp = self.v();
+            self.line(format!("{fnp} = extractvalue {{ptr, ptr}} {fval}, 0"));
+            let env = self.v();
+            self.line(format!("{env} = extractvalue {{ptr, ptr}} {fval}, 1"));
+            let mut sig_params = vec!["ptr".to_owned()];
+            let mut arg_text = vec![format!("ptr {env}")];
+            for (t, v) in &args {
+                let lt = self.ctx.ty(*t)?;
+                sig_params.push(lt.clone());
+                arg_text.push(format!("{lt} {v}"));
+            }
+            let fnty = format!("{ret} ({})", sig_params.join(", "));
+            self.push_call_result(&ret, &results, |rcvr| {
+                if results.is_empty() {
+                    format!("call void {fnp}({})", arg_text.join(", "))
+                } else {
+                    format!("{rcvr} = call {ret} {fnp}({})", arg_text.join(", "))
+                }
+            })?;
+            let _ = fnty;
+        } else {
+            let mut arg_text = Vec::with_capacity(args.len());
+            for (t, v) in &args {
+                let lt = self.ctx.ty(*t)?;
+                arg_text.push(format!("{lt} {v}"));
+            }
+            self.push_call_result(&ret, &results, |rcvr| {
+                if results.is_empty() {
+                    format!("call void {fval}({})", arg_text.join(", "))
+                } else {
+                    format!("{rcvr} = call {ret} {fval}({})", arg_text.join(", "))
+                }
+            })?;
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------- builtins
+
+    fn emit_builtin(
+        &mut self,
+        op: StdlibBuiltinOp,
+        aux_ty: Option<TypeId>,
+        _source: &utiny_core::diagnostic::SourceSpan,
+    ) -> DiagnosticResult<()> {
+        match op {
+            StdlibBuiltinOp::WriteStdoutByte => {
+                let (ity, v) = self.pop()?;
+                let v32 = self.widen_i32(ity, &v)?;
+                self.em.decl("declare i32 @putchar(i32)");
+                self.line(format!("call i32 @putchar(i32 {v32})"));
+                let i32_ty = self.find_int_ty(IntWidth::I32, true)?;
+                self.push(i32_ty, v32);
+            }
+            StdlibBuiltinOp::WriteStdoutStr | StdlibBuiltinOp::WriteStderrStr => {
+                let (_, s) = self.pop()?;
+                let sp = self.v();
+                self.line(format!("{sp} = extractvalue {{ptr, i64}} {s}, 0"));
+                let sl = self.v();
+                self.line(format!("{sl} = extractvalue {{ptr, i64}} {s}, 1"));
+                self.em.decl("declare i64 @fwrite(ptr, i64, i64, ptr)");
+                let stream_global = stdout_global(matches!(op, StdlibBuiltinOp::WriteStderrStr));
+                self.em
+                    .decl(format!("@\"{stream_global}\" = external global ptr"));
+                let sg = self.v();
+                self.line(format!("{sg} = load ptr, ptr @\"{stream_global}\""));
+                self.line(format!(
+                    "call i64 @fwrite(ptr {sp}, i64 1, i64 {sl}, ptr {sg})"
+                ));
+                let i64_ty = self.find_int_ty(IntWidth::I64, true)?;
+                self.push(i64_ty, sl);
+            }
+            StdlibBuiltinOp::AllocBytes => {
+                let (ity, v) = self.pop()?;
+                let v64 = self.widen_i64(ity, &v)?;
+                self.em.decl_malloc();
+                let sz = self.v();
+                self.line(format!("{sz} = call i64 @llvm.umax.i64(i64 {v64}, i64 1)"));
+                self.em.decl("declare i64 @llvm.umax.i64(i64, i64)");
+                let p = self.v();
+                self.line(format!("{p} = call ptr @malloc(i64 {sz})"));
+                self.push(aux_ty.unwrap_or(TypeId(13)), p);
+            }
+            StdlibBuiltinOp::ReallocBytes => {
+                let (ity, sz) = self.pop()?;
+                let (_, p) = self.pop()?;
+                let sz64 = self.widen_i64(ity, &sz)?;
+                self.em.decl("declare ptr @realloc(ptr, i64)");
+                let r = self.v();
+                self.line(format!("{r} = call ptr @realloc(ptr {p}, i64 {sz64})"));
+                self.push(aux_ty.unwrap_or(TypeId(13)), r);
+            }
+            StdlibBuiltinOp::FreeBytes => {
+                let (_, p) = self.pop()?;
+                self.em.decl("declare void @free(ptr)");
+                self.line(format!("call void @free(ptr {p})"));
+            }
+            StdlibBuiltinOp::MemCopy => {
+                let (nty, n) = self.pop()?;
+                let (_, src) = self.pop()?;
+                let (_, dst) = self.pop()?;
+                let n64 = self.widen_i64(nty, &n)?;
+                self.em.decl("declare ptr @memcpy(ptr, ptr, i64)");
+                self.line(format!("call ptr @memcpy(ptr {dst}, ptr {src}, i64 {n64})"));
+                self.push(aux_ty.unwrap_or(TypeId(13)), dst);
+            }
+            StdlibBuiltinOp::MathSqrt
+            | StdlibBuiltinOp::MathFloor
+            | StdlibBuiltinOp::MathCeil
+            | StdlibBuiltinOp::MathFabs
+            | StdlibBuiltinOp::MathSin
+            | StdlibBuiltinOp::MathCos
+            | StdlibBuiltinOp::MathLog
+            | StdlibBuiltinOp::MathExp
+            | StdlibBuiltinOp::MathTan
+            | StdlibBuiltinOp::MathRound
+            | StdlibBuiltinOp::MathTrunc => {
+                let (_, a) = self.pop()?;
+                let name = match op {
+                    StdlibBuiltinOp::MathSqrt => "sqrt",
+                    StdlibBuiltinOp::MathFloor => "floor",
+                    StdlibBuiltinOp::MathCeil => "ceil",
+                    StdlibBuiltinOp::MathFabs => "fabs",
+                    StdlibBuiltinOp::MathSin => "sin",
+                    StdlibBuiltinOp::MathCos => "cos",
+                    StdlibBuiltinOp::MathLog => "log",
+                    StdlibBuiltinOp::MathExp => "exp",
+                    StdlibBuiltinOp::MathTan => "tan",
+                    StdlibBuiltinOp::MathRound => "round",
+                    StdlibBuiltinOp::MathTrunc => "trunc",
+                    _ => unreachable!(),
+                };
+                self.em.decl(format!("declare double @{name}(double)"));
+                let r = self.v();
+                self.line(format!("{r} = call double @{name}(double {a})"));
+                let c = self.canon_nan(&r, FloatWidth::F64);
+                let f64_ty = TypeId(11);
+                self.push(f64_ty, c);
+            }
+            StdlibBuiltinOp::MathPow | StdlibBuiltinOp::MathFmod | StdlibBuiltinOp::MathAtan2 => {
+                let (_, b) = self.pop()?;
+                let (_, a) = self.pop()?;
+                let name = match op {
+                    StdlibBuiltinOp::MathPow => "pow",
+                    StdlibBuiltinOp::MathFmod => "fmod",
+                    StdlibBuiltinOp::MathAtan2 => "atan2",
+                    _ => unreachable!(),
+                };
+                self.em
+                    .decl(format!("declare double @{name}(double, double)"));
+                let r = self.v();
+                self.line(format!("{r} = call double @{name}(double {a}, double {b})"));
+                let c = self.canon_nan(&r, FloatWidth::F64);
+                self.push(TypeId(11), c);
+            }
+            StdlibBuiltinOp::FormatI64 => {
+                let (ity, v) = self.pop()?;
+                let v64 = self.widen_i64(ity, &v)?;
+                self.rt_str_fn("utiny_format_i64", "{ptr, i64}", &["i64"]);
+                let r = self.v();
+                self.line(format!(
+                    "{r} = call {{ptr, i64}} @utiny_format_i64(i64 {v64})"
+                ));
+                self.push(TypeId(14), r);
+            }
+            StdlibBuiltinOp::FormatU64 => {
+                let (_, v) = self.pop()?;
+                let to = self.llvm_ty(TypeId(9))?;
+                let mut val = v;
+                if to != "i64" {
+                    let r = self.v();
+                    let from_ty = self.pop().map(|x| x.0).unwrap_or(TypeId(9));
+                    let _ = from_ty;
+                    self.line(format!("{r} = zext i32 {val} to i64"));
+                    val = r;
+                }
+                self.rt_str_fn("utiny_format_u64", "{ptr, i64}", &["i64"]);
+                let r = self.v();
+                self.line(format!(
+                    "{r} = call {{ptr, i64}} @utiny_format_u64(i64 {val})"
+                ));
+                self.push(TypeId(14), r);
+            }
+            StdlibBuiltinOp::FormatF64 => {
+                let (_, v) = self.pop()?;
+                self.rt_str_fn("utiny_format_f64", "{ptr, i64}", &["double"]);
+                let r = self.v();
+                self.line(format!(
+                    "{r} = call {{ptr, i64}} @utiny_format_f64(double {v})"
+                ));
+                self.push(TypeId(14), r);
+            }
+            StdlibBuiltinOp::FormatF64Prec => {
+                let (pty, pv) = self.pop()?;
+                let (_, v) = self.pop()?;
+                let p32 = self.widen_i32(pty, &pv)?;
+                self.rt_str_fn("utiny_format_f64_prec", "{ptr, i64}", &["double", "i32"]);
+                let r = self.v();
+                self.line(format!(
+                    "{r} = call {{ptr, i64}} @utiny_format_f64_prec(double {v}, i32 {p32})"
+                ));
+                self.push(TypeId(14), r);
+            }
+            StdlibBuiltinOp::ParseI64 => {
+                let (_, s) = self.pop()?;
+                self.rt_str_fn("utiny_parse_i64", "{i64, i1}", &["{ptr, i64}"]);
+                let r = self.v();
+                self.line(format!(
+                    "{r} = call {{i64, i1}} @utiny_parse_i64({{ptr, i64}} {s})"
+                ));
+                let iv = self.v();
+                self.line(format!("{iv} = extractvalue {{i64, i1}} {r}, 0"));
+                let ok = self.v();
+                self.line(format!("{ok} = extractvalue {{i64, i1}} {r}, 1"));
+                let i64_ty = self.find_int_ty(IntWidth::I64, true)?;
+                self.push(i64_ty, iv);
+                self.push(TypeId(1), ok);
+            }
+            StdlibBuiltinOp::ParseF64 => {
+                let (_, s) = self.pop()?;
+                self.rt_str_fn("utiny_parse_f64", "{double, i1}", &["{ptr, i64}"]);
+                let r = self.v();
+                self.line(format!(
+                    "{r} = call {{double, i1}} @utiny_parse_f64({{ptr, i64}} {s})"
+                ));
+                let fv = self.v();
+                self.line(format!("{fv} = extractvalue {{double, i1}} {r}, 0"));
+                let ok = self.v();
+                self.line(format!("{ok} = extractvalue {{double, i1}} {r}, 1"));
+                self.push(TypeId(11), fv);
+                self.push(TypeId(1), ok);
+            }
+            StdlibBuiltinOp::Utf8CharLen => {
+                let (_, s) = self.pop()?;
+                self.rt_str_fn("utiny_utf8_len", "i64", &["{ptr, i64}"]);
+                let r = self.v();
+                self.line(format!("{r} = call i64 @utiny_utf8_len({{ptr, i64}} {s})"));
+                let i64_ty = self.find_int_ty(IntWidth::I64, true)?;
+                self.push(i64_ty, r);
+            }
+            StdlibBuiltinOp::Utf8DecodeChar => {
+                let (ity, iv) = self.pop()?;
+                let (_, s) = self.pop()?;
+                let off = self.widen_i64(ity, &iv)?;
+                self.rt_str_fn("utiny_utf8_decode", "{i32, i64}", &["{ptr, i64}", "i64"]);
+                let r = self.v();
+                self.line(format!(
+                    "{r} = call {{i32, i64}} @utiny_utf8_decode({{ptr, i64}} {s}, i64 {off})"
+                ));
+                let cp = self.v();
+                self.line(format!("{cp} = extractvalue {{i32, i64}} {r}, 0"));
+                let w = self.v();
+                self.line(format!("{w} = extractvalue {{i32, i64}} {r}, 1"));
+                let u32_ty = self.find_int_ty(IntWidth::I32, false)?;
+                let i64_ty = self.find_int_ty(IntWidth::I64, true)?;
+                self.push(u32_ty, cp);
+                self.push(i64_ty, w);
+            }
+            StdlibBuiltinOp::Utf8EncodeChar => {
+                let (ity, v) = self.pop()?;
+                let v32 = self.widen_i32(ity, &v)?;
+                self.rt_str_fn("utiny_utf8_encode", "{ptr, i64}", &["i32"]);
+                let r = self.v();
+                self.line(format!(
+                    "{r} = call {{ptr, i64}} @utiny_utf8_encode(i32 {v32})"
+                ));
+                self.push(TypeId(14), r);
+            }
+        }
+        Ok(())
+    }
+
+    fn widen_i32(&mut self, from_ty: TypeId, val: &str) -> DiagnosticResult<String> {
+        let resolved = self.ctx.resolved(from_ty);
+        let it = self.llvm_ty(resolved)?;
+        if it == "i32" {
+            return Ok(val.to_owned());
+        }
+        let r = self.v();
+        match self.ctx.kind(resolved)? {
+            TypeKind::Int { signed, .. } => {
+                if *signed {
+                    self.line(format!("{r} = sext {it} {val} to i32"));
+                } else {
+                    self.line(format!("{r} = zext {it} {val} to i32"));
+                }
+            }
+            TypeKind::Bool => {
+                self.line(format!("{r} = zext i1 {val} to i32"));
+            }
+            _ => {
+                self.line(format!("{r} = trunc {it} {val} to i32"));
+            }
+        }
+        Ok(r)
+    }
+
+    // ------------------------------------------------------------- struct byte ops
+
+    fn load_struct_field_bytes(
+        &mut self,
+        _struct_ty: TypeId,
+        slot: &str,
+        f: &utiny_ir::v2::types::StructFieldDef,
+    ) -> DiagnosticResult<String> {
+        if let Some(bf) = &f.bitfield {
+            let unit_bits = u32::from(bf.storage_unit_bytes) * 8;
+            let unit_ty = format!("i{unit_bits}");
+            let g = self.gep_byte_offset(slot, bf.storage_unit_offset);
+            let raw = self.v();
+            self.line(format!("{raw} = load {unit_ty}, ptr {g}, align 1"));
+            let shifted = self.v();
+            self.line(format!(
+                "{shifted} = lshr {unit_ty} {raw}, {}",
+                bf.bit_offset
+            ));
+            let mask = if bf.bit_width >= unit_bits {
+                -1i64 as u64
+            } else {
+                (1u64 << bf.bit_width) - 1
+            };
+            let masked = self.v();
+            self.line(format!("{masked} = and {unit_ty} {shifted}, {mask}"));
+            let f_llvm = self.llvm_ty(f.ty)?;
+            let (fbits, fsigned) = self.ctx.int_bits_signed(f.ty)?;
+            let _ = fbits;
+            let r = self.v();
+            if bf.signed && fsigned {
+                // sign-extend from bit_width
+                let shift_left = 64 - bf.bit_width;
+                let wide = self.v();
+                self.line(format!("{wide} = zext {unit_ty} {masked} to i64"));
+                let sl = self.v();
+                self.line(format!("{sl} = shl i64 {wide}, {shift_left}"));
+                let sr = self.v();
+                self.line(format!("{sr} = ashr i64 {sl}, {shift_left}"));
+                self.line(format!("{r} = trunc i64 {sr} to {f_llvm}"));
+                Ok(r)
+            } else if unit_ty == f_llvm {
+                Ok(masked)
+            } else {
+                self.line(format!("{r} = zext {unit_ty} {masked} to {f_llvm}"));
+                Ok(r)
+            }
+        } else {
+            let g = self.gep_byte_offset(slot, f.byte_offset);
+            let f_llvm = self.llvm_ty(f.ty)?;
+            let align = self.ctx.align_of(f.ty);
+            let r = self.v();
+            self.line(format!("{r} = load {f_llvm}, ptr {g}, align {align}"));
+            Ok(r)
+        }
+    }
+
+    fn store_struct_field_bytes(
+        &mut self,
+        _struct_ty: TypeId,
+        slot: &str,
+        f: &utiny_ir::v2::types::StructFieldDef,
+        vty: TypeId,
+        val: &str,
+    ) -> DiagnosticResult<()> {
+        if let Some(bf) = &f.bitfield {
+            let unit_bits = u32::from(bf.storage_unit_bytes) * 8;
+            let unit_ty = format!("i{unit_bits}");
+            let g = self.gep_byte_offset(slot, bf.storage_unit_offset);
+            let f_llvm = self.llvm_ty(vty)?;
+            let z = if f_llvm == unit_ty {
+                val.to_owned()
+            } else {
+                let z = self.v();
+                self.line(format!("{z} = zext {f_llvm} {val} to {unit_ty}"));
+                z
+            };
+            let mask_val = if bf.bit_width >= 64 {
+                -1i64 as u64
+            } else {
+                (1u64 << bf.bit_width) - 1
+            };
+            let m = self.v();
+            self.line(format!("{m} = and {unit_ty} {z}, {mask_val}"));
+            let shl = self.v();
+            self.line(format!("{shl} = shl {unit_ty} {m}, {}", bf.bit_offset));
+            let keep_mask = !(mask_val << bf.bit_offset);
+            let old = self.v();
+            self.line(format!("{old} = load {unit_ty}, ptr {g}, align 1"));
+            let cleared = self.v();
+            self.line(format!("{cleared} = and {unit_ty} {old}, {keep_mask}"));
+            let merged = self.v();
+            self.line(format!("{merged} = or {unit_ty} {cleared}, {shl}"));
+            self.line(format!("store {unit_ty} {merged}, ptr {g}, align 1"));
+        } else {
+            let g = self.gep_byte_offset(slot, f.byte_offset);
+            let f_llvm = self.llvm_ty(f.ty)?;
+            let align = self.ctx.align_of(f.ty);
+            self.line(format!("store {f_llvm} {val}, ptr {g}, align {align}"));
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------- defer frame
+
+    fn emit_defer_frame_setup(&mut self, recover_block: usize) -> DiagnosticResult<()> {
+        self.rt_str_fn("utiny_frame_push", "ptr", &["ptr"]);
+        self.em.decl("declare i32 @setjmp(ptr) returns_twice");
+        let jb = self.v();
+        self.line(format!("{jb} = alloca [1024 x i8], align 16"));
+        let f = self.v();
+        self.line(format!("{f} = call ptr @utiny_frame_push(ptr {jb})"));
+        let c = self.v();
+        self.line(format!("{c} = call i32 @setjmp(ptr {jb}) returns_twice"));
+        let isrec = self.v();
+        self.line(format!("{isrec} = icmp eq i32 {c}, 1"));
+        self.line(format!(
+            "br i1 {isrec}, label %defer_recover, label %defer_body"
+        ));
+        let _ = writeln!(self.out, "defer_recover:");
+        self.line(format!("br label %bb{recover_block}"));
+        let _ = writeln!(self.out, "defer_body:");
+        let _ = f;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------- terminators
+
+    fn emit_terminator(&mut self, term: &TerminatorV2) -> DiagnosticResult<()> {
+        match term {
+            TerminatorV2::Return { count } => {
+                // RAII frame drain (VM: `Return` drains ALL remaining cleanups of the frame)
+                if self.needs_cleanup_frame {
+                    if let Some(slot) = self.cleanup_marker_slot.clone() {
+                        self.rt_str_fn("utiny_cleanup_frame_exit", "void", &["ptr"]);
+                        let m = self.v();
+                        self.line(format!("{m} = load ptr, ptr {slot}, align 8"));
+                        self.line(format!("call void @utiny_cleanup_frame_exit(ptr {m})"));
+                    }
+                }
+                // frame chain hygiene for functions with a registered defer frame
+                if self.has_defer_frame {
+                    self.rt_str_fn("utiny_frame_pop", "void", &[]);
+                    self.line("call void @utiny_frame_pop()");
+                }
+                if *count == 0 {
+                    self.line("ret void");
+                    return Ok(());
+                }
+                let mut vals = Vec::with_capacity(*count);
+                for _ in 0..*count {
+                    vals.push(self.pop()?);
+                }
+                vals.reverse();
+                if *count == 1 {
+                    let (ty, v) = &vals[0];
+                    let lt = self.ctx.ty(*ty)?;
+                    self.line(format!("ret {lt} {v}"));
+                } else {
+                    let results: Vec<TypeId> = vals.iter().map(|(t, _)| *t).collect();
+                    let ret = self.ctx.ret_ty(&results)?;
+                    let mut cur = "undef".to_owned();
+                    for (i, (ty, v)) in vals.iter().enumerate() {
+                        let lt = self.ctx.ty(*ty)?;
+                        let n = self.v();
+                        self.line(format!("{n} = insertvalue {ret} {cur}, {lt} {v}, {i}"));
+                        cur = n;
+                    }
+                    self.line(format!("ret {ret} {cur}"));
+                }
+            }
+            TerminatorV2::Jump { target } => {
+                self.line(format!("br label %bb{target}"));
+            }
+            TerminatorV2::Branch { if_true, if_false } => {
+                let (_, cond) = self.pop()?;
+                self.line(format!(
+                    "br i1 {cond}, label %bb{if_true}, label %bb{if_false}"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+// ============================================================================
+// Utilities
+// ============================================================================
+
+fn collect_local_tys(f: &FunctionIrV2, table: &TypeTable) -> DiagnosticResult<Vec<Option<TypeId>>> {
+    let mut locals: Vec<Option<TypeId>> = f.params.iter().map(|&p| Some(p)).collect();
+    for inst in f.blocks.iter().flat_map(|b| &b.instructions) {
+        if let InstructionV2::Local(slot, ty) = *inst {
+            if slot >= locals.len() {
+                locals.resize(slot + 1, None);
+            }
+            locals[slot] = Some(ty);
+        }
+    }
+    let _ = table;
+    Ok(locals)
+}
+
+fn mask_bits(bits: u64, width: u8) -> u64 {
+    if width >= 64 {
+        bits
+    } else {
+        bits & ((1u64 << width) - 1)
+    }
+}
+
+fn sign_bit_value(width: u8) -> i128 {
+    match width {
+        8 => i128::from(i8::MIN),
+        16 => i128::from(i16::MIN),
+        32 => i128::from(i32::MIN),
+        _ => i128::from(i64::MIN),
+    }
+}
+
+fn float_hex_const(width: FloatWidth, bits: u64) -> String {
+    match width {
+        // LLVM hexadecimal float constants for `float` use the 16-digit DOUBLE
+        // bit pattern (the value must be exactly representable as f32; f32->f64
+        // widening is exact for every IEEE-754 single, including qNaN payloads).
+        FloatWidth::F32 => {
+            let v64 = f64::from(f32::from_bits(bits as u32));
+            format!("0x{:016X}", v64.to_bits())
+        }
+        FloatWidth::F64 => format!("0x{bits:016X}"),
+    }
+}
+
+fn float_int_bounds(from_width: FloatWidth, tbits: u8, tsigned: bool) -> (String, String) {
+    // Valid C11 float->int range: min (exclusive lower guard) and max+1 (exclusive).
+    // Constants must be exactly representable in the SOURCE float width:
+    // - f64 (53-bit mantissa): tight decimal bounds are exact;
+    // - f32 (24-bit mantissa): only power-of-two bounds are exactly representable,
+    //   and they coincide with the exact safe range at f32 granularity.
+    let tight = matches!(from_width, FloatWidth::F64);
+    let min = if tsigned {
+        if tight {
+            match tbits {
+                8 => "-129.0".to_owned(),
+                16 => "-32769.0".to_owned(),
+                32 => "-2147483649.0".to_owned(),
+                _ => "-9223372036854775809.0".to_owned(),
+            }
+        } else {
+            match tbits {
+                8 => "-128.0".to_owned(),
+                16 => "-32768.0".to_owned(),
+                32 => "-2147483648.0".to_owned(),
+                _ => "-9223372036854775808.0".to_owned(),
+            }
+        }
+    } else {
+        "-1.0".to_owned()
+    };
+    let max_plus_1 = if tsigned {
+        match tbits {
+            8 => "128.0".to_owned(),
+            16 => "32768.0".to_owned(),
+            32 => "2147483648.0".to_owned(),
+            _ => "9223372036854775808.0".to_owned(),
+        }
+    } else {
+        match tbits {
+            8 => "256.0".to_owned(),
+            16 => "65536.0".to_owned(),
+            32 => "4294967296.0".to_owned(),
+            _ => "18446744073709551616.0".to_owned(),
+        }
+    };
+    (min, max_plus_1)
+}
+
+fn go_int_min_const(tbits: u8, tsigned: bool) -> String {
+    if !tsigned {
+        return "0".to_owned();
+    }
+    match tbits {
+        8 => "-128".to_owned(),
+        16 => "-32768".to_owned(),
+        32 => "-2147483648".to_owned(),
+        _ => "-9223372036854775808".to_owned(),
+    }
+}
+
+fn go_int_max_const(tbits: u8, tsigned: bool) -> String {
+    match (tbits, tsigned) {
+        (8, true) => "127".to_owned(),
+        (16, true) => "32767".to_owned(),
+        (32, true) => "2147483647".to_owned(),
+        (_, true) => "9223372036854775807".to_owned(),
+        (8, false) => "255".to_owned(),
+        (16, false) => "65535".to_owned(),
+        (32, false) => "4294967295".to_owned(),
+        (_, false) => "-1".to_owned(),
+    }
+}
+
+fn stdout_global(stderr: bool) -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        if stderr { "__stderrp" } else { "__stdoutp" }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if stderr { "stderr" } else { "stdout" }
+    }
+}
+
+fn stub_name_direct(function: usize) -> String {
+    format!("__gostart_fn_{function}")
+}
+
+fn target_triple_and_datalayout() -> (String, String) {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        (
+            "arm64-apple-macosx27.0.0".to_owned(),
+            "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32".to_owned(),
+        )
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        (
+            "x86_64-unknown-linux-gnu".to_owned(),
+            "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+                .to_owned(),
+        )
+    }
+    #[cfg(not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "linux", target_arch = "x86_64")
+    )))]
+    {
+        ("unknown-unknown-unknown".to_owned(), "e".to_owned())
+    }
+}
+
+fn llvm_name(name: &str) -> String {
+    let bare = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$' | '-'))
+        && !name.chars().next().is_some_and(|c| c.is_ascii_digit());
+    if bare {
+        format!("@{name}")
+    } else {
+        format!("@\"{}\"", name.replace('\\', "\\\\").replace('"', "\\22"))
+    }
+}
+
+fn escape_llvm_string(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for &b in bytes {
+        match b {
+            0x20..=0x21 | 0x23..=0x5b | 0x5d..=0x7e => out.push(b as char),
+            b'"' | b'\\' => out.push_str(&format!("\\{b:02X}")),
+            _ => out.push_str(&format!("\\{b:02X}")),
+        }
+    }
+    out
+}
+
+fn escape_comment(text: &str) -> String {
+    text.replace(['\n', '\r'], " ")
+}
+
+fn span_of_inst(inst: &InstructionV2) -> Option<&utiny_core::diagnostic::SourceSpan> {
+    match inst {
+        InstructionV2::IndexArrayAt { source, .. }
+        | InstructionV2::SetArrayElemAt { source, .. }
+        | InstructionV2::ReadUnionFieldAt { source, .. }
+        | InstructionV2::WriteUnionFieldAt { source, .. }
+        | InstructionV2::StackAllocAt { source, .. }
+        | InstructionV2::HeapAllocAt { source, .. }
+        | InstructionV2::HeapFreeAt { source, .. }
+        | InstructionV2::LoadPtrAt { source, .. }
+        | InstructionV2::StorePtrAt { source, .. }
+        | InstructionV2::PtrAddAt { source, .. }
+        | InstructionV2::PtrDiffAt { source, .. }
+        | InstructionV2::SliceMakeAt { source, .. }
+        | InstructionV2::SliceSubAt { source, .. }
+        | InstructionV2::SliceGetAt { source, .. }
+        | InstructionV2::SliceSetAt { source, .. }
+        | InstructionV2::SliceAppendAt { source, .. }
+        | InstructionV2::SliceCopyAt { source, .. }
+        | InstructionV2::StringIndexAt { source }
+        | InstructionV2::StringSliceAt { source }
+        | InstructionV2::StringConcatAt { source }
+        | InstructionV2::IntOpAt { source, .. }
+        | InstructionV2::FloatOpAt { source, .. }
+        | InstructionV2::ComplexOpAt { source, .. }
+        | InstructionV2::CompareAt { source, .. }
+        | InstructionV2::CastAt { source, .. }
+        | InstructionV2::CallIndirectAt { source, .. }
+        | InstructionV2::BuiltinAt { source, .. } => Some(source),
+        _ => None,
+    }
+}
+
+fn inst_name(inst: &InstructionV2) -> &'static str {
+    match inst {
+        InstructionV2::MapMake { .. }
+        | InstructionV2::MapGetAt { .. }
+        | InstructionV2::MapSetAt { .. }
+        | InstructionV2::MapDeleteAt { .. }
+        | InstructionV2::MapLen(_)
+        | InstructionV2::MapEntriesAt { .. } => "map operation",
+        InstructionV2::MakeInterface { .. }
+        | InstructionV2::WidenInterface { .. }
+        | InstructionV2::CallInterfaceAt { .. }
+        | InstructionV2::TypeAssertAt { .. }
+        | InstructionV2::InterfaceTypeId(_) => "interface dynamic dispatch",
+        InstructionV2::ChanMakeAt { .. }
+        | InstructionV2::ChanSendAt { .. }
+        | InstructionV2::ChanRecvAt { .. }
+        | InstructionV2::ChanCloseAt { .. }
+        | InstructionV2::ChanLen(_)
+        | InstructionV2::ChanCap(_)
+        | InstructionV2::SelectAt { .. }
+        | InstructionV2::SpawnGoroutineDirect { .. }
+        | InstructionV2::SpawnGoroutineIndirect { .. } => "channel/goroutine operation",
+        InstructionV2::DeferPush { .. }
+        | InstructionV2::DeferRun { .. }
+        | InstructionV2::PanicAt { .. }
+        | InstructionV2::Recover { .. } => "defer/panic unwinding",
+        InstructionV2::MakeTaggedEnum { .. }
+        | InstructionV2::TaggedEnumTag { .. }
+        | InstructionV2::TaggedEnumPayloadAt { .. } => "tagged enum operation",
+        InstructionV2::DynBox { .. }
+        | InstructionV2::DynUnboxAt { .. }
+        | InstructionV2::DynConst { .. }
+        | InstructionV2::DynUnaryAt { .. }
+        | InstructionV2::DynBinaryAt { .. }
+        | InstructionV2::DynContainerAt { .. } => "dynamic value operation",
+        InstructionV2::CleanupPush { .. }
+        | InstructionV2::TryPush { .. }
+        | InstructionV2::TryPop
+        | InstructionV2::ThrowAt { .. }
+        | InstructionV2::CatchValue { .. }
+        | InstructionV2::RethrowAt { .. }
+        | InstructionV2::ClearException => "structured exception unwinding",
+        InstructionV2::RcNewAt { .. }
+        | InstructionV2::RcClone { .. }
+        | InstructionV2::RcDropAt { .. }
+        | InstructionV2::RcDerefAt { .. }
+        | InstructionV2::RcAsPtrAt { .. }
+        | InstructionV2::RcStrongCount { .. }
+        | InstructionV2::RefCellNewAt { .. }
+        | InstructionV2::RefCellBorrowAt { .. }
+        | InstructionV2::RefCellReleaseAt { .. } => "Rc/RefCell handle operation",
+        _ => "extended instruction",
+    }
+}

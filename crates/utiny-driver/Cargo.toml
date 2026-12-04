@@ -11,3 +11,4 @@ serde_json.workspace = true
 utiny-core.workspace = true
 utiny-frontends.workspace = true
 utiny-ir.workspace = true
+utiny-backend.workspace = true

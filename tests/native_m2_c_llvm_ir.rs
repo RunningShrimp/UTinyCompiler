@@ -1,0 +1,2291 @@
+//! Phase 1 M2 red tests: full `llvm-ir` code generation for the C-family subset
+//! of `utiny.ir.v2` (scalars / aggregates / pointers / closures / strings /
+//! slices / builtins), DWARF line tables, zero-runtime pure-C path and
+//! `libutiny_rt_core.a` lazy compilation (`SPEC-NATIVE-001` AC-NATIVE-04/05/06).
+//!
+//! Strict TDD (AGENTS.md R2): this suite must FAIL before M2 implementation
+//! (missing `utiny_backend::pipeline` / `CodegenOptions`) and PASS after.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use utiny_backend::pipeline::{NativeBuildOptions, build_native_executable};
+use utiny_backend::runtime::{RuntimeComponent, required_components};
+use utiny_backend::spi::CodegenOptions;
+use utiny_compiler::ir::v2::vm::{RunLimitsV2, VmValue, execute_v2_with_output};
+use utiny_compiler::{CompiledProgram, ProjectInput, Session};
+
+struct TempProject(PathBuf);
+
+impl TempProject {
+    fn new(tag: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let path = std::env::temp_dir().join(format!(
+            "utiny-native-m2-{tag}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self(path)
+    }
+
+    fn write(&self, rel: &str, contents: &str) {
+        let full = self.0.join(rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).expect("create parent");
+        }
+        fs::write(full, contents).expect("write");
+    }
+}
+
+impl Drop for TempProject {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct NativeRun {
+    exit_code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn build_c11_v2(p: &TempProject, files: &[&str]) -> utiny_compiler::BuildOutcome {
+    let file_list = files
+        .iter()
+        .map(|f| format!("\"{f}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    p.write(
+        "project.json",
+        &format!(
+            "{{\"language_profile\":\"c11/0.3\",\"target\":\"utiny-vm64-v2\",\"files\":[{file_list}],\"stdlib\":true}}"
+        ),
+    );
+    let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
+    Session::new()
+        .build(&input)
+        .expect("c11 frontend build must succeed")
+}
+
+fn build_go1_v2(p: &TempProject) -> utiny_compiler::BuildOutcome {
+    let input = ProjectInput::from_go_mod_root(p.0.clone()).expect("discover go.mod");
+    Session::new()
+        .build(&input)
+        .expect("go1 frontend build must succeed")
+}
+
+fn verified_v2(outcome: &utiny_compiler::BuildOutcome) -> &utiny_compiler::ir::v2::VerifiedIrV2 {
+    match &outcome.program {
+        CompiledProgram::V2(v) => v,
+        _ => panic!("expected V2 program"),
+    }
+}
+
+fn vm_exec(outcome: &utiny_compiler::BuildOutcome) -> (i32, String) {
+    let verified = verified_v2(outcome);
+    let result = execute_v2_with_output(verified, RunLimitsV2::default())
+        .expect("VM execution must succeed");
+    let exit = match result.values.first() {
+        Some(VmValue::Int { bits, .. }) => *bits as i64 as i32,
+        _ => 0,
+    };
+    (exit, String::from_utf8(result.stdout).expect("utf8 stdout"))
+}
+
+fn native_opts(p: &TempProject, outcome: &utiny_compiler::BuildOutcome) -> NativeBuildOptions {
+    NativeBuildOptions {
+        cache_dir: p.0.join("cache"),
+        debug: false,
+        opt_level: 0,
+        safety_checks: true,
+        sources: outcome.sources.clone(),
+        cc_override: None,
+    }
+}
+
+fn native_build_run(
+    p: &TempProject,
+    outcome: &utiny_compiler::BuildOutcome,
+    opts: &NativeBuildOptions,
+) -> (NativeRun, utiny_backend::pipeline::NativeBuildInfo) {
+    let verified = verified_v2(outcome);
+    let exe = p.0.join("app.bin");
+    let info = build_native_executable(verified, &exe, opts).expect("native build must succeed");
+    assert!(
+        exe.is_file(),
+        "native executable must exist at {}",
+        exe.display()
+    );
+    let out = Command::new(&exe).output().expect("run native exe");
+    (
+        NativeRun {
+            exit_code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        },
+        info,
+    )
+}
+
+fn clang_reference_run(p: &TempProject, sources: &[&str], std: &str) -> NativeRun {
+    let exe = p.0.join("ref.bin");
+    let mut cmd = Command::new("clang");
+    cmd.arg(format!("-std={std}"))
+        .arg("-O0")
+        .arg("-o")
+        .arg(&exe);
+    for s in sources {
+        cmd.arg(p.0.join(s));
+    }
+    let out = cmd.output().expect("invoke clang");
+    assert!(
+        out.status.success(),
+        "clang reference build failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&exe).output().expect("run clang reference");
+    NativeRun {
+        exit_code: run.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&run.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&run.stderr).into_owned(),
+    }
+}
+
+// M2-01: scalar arithmetic, control flow, recursion → three-way exit parity (VM == native == clang)
+#[test]
+fn test_native_m2_01_c11_arithmetic_control_flow_recursion() {
+    let p = TempProject::new("arith");
+    p.write(
+        "main.c",
+        r#"int fib(int n) {
+    if (n <= 1) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+int sum_to(int n) {
+    int acc = 0;
+    for (int i = 1; i <= n; i = i + 1) { acc = acc + i; }
+    return acc;
+}
+int main(void) {
+    int f = fib(10);
+    int s = sum_to(20);
+    int mix = (f * 3 + s % 7) ^ 0x1f;
+    return mix & 0x7f;
+}
+"#,
+    );
+    let outcome = build_c11_v2(&p, &["main.c"]);
+    let (vm_exit, _) = vm_exec(&outcome);
+    let opts = native_opts(&p, &outcome);
+    let (native, info) = native_build_run(&p, &outcome, &opts);
+    let clang = clang_reference_run(&p, &["main.c"], "c11");
+    assert_eq!(vm_exit, native.exit_code, "VM exit must equal native exit");
+    assert_eq!(
+        clang.exit_code, native.exit_code,
+        "clang exit must equal native exit"
+    );
+    assert_ne!(native.exit_code, 0, "expect a non-trivial exit code");
+    assert!(info.llvm_ir.contains("define i32 @main()"));
+    assert!(info.llvm_ir.contains("@llvm.sadd.with.overflow.i32"));
+}
+
+// M2-02: aggregates (struct/array/bitfield), pointers, union round-trip
+#[test]
+fn test_native_m2_02_c11_aggregates_pointers_unions_bitfields() {
+    let p = TempProject::new("agg");
+    p.write(
+        "main.c",
+        r#"struct Flags { unsigned int a : 3; unsigned int b : 5; unsigned int : 0; unsigned int c : 2; };
+union Pun { int i; unsigned char b[4]; };
+struct Pt { int x; int y; };
+int sum_pts(struct Pt *pts, int n) {
+    int acc = 0;
+    for (int i = 0; i < n; i = i + 1) { acc += pts[i].x * 10 + pts[i].y; }
+    return acc;
+}
+int main(void) {
+    struct Flags fl;
+    fl.a = 5; fl.b = 17; fl.c = 2;
+    union Pun u;
+    u.i = 0x01020304;
+    struct Pt pts[3];
+    for (int i = 0; i < 3; i = i + 1) { pts[i].x = i + 1; pts[i].y = i * 2; }
+    int via_ptr = sum_pts(pts, 3);
+    int total = fl.a * 100 + fl.b * 10 + fl.c + u.b[0] + via_ptr;
+    return total & 0x7f;
+}
+"#,
+    );
+    let outcome = build_c11_v2(&p, &["main.c"]);
+    let (vm_exit, _) = vm_exec(&outcome);
+    let opts = native_opts(&p, &outcome);
+    let (native, _) = native_build_run(&p, &outcome, &opts);
+    let clang = clang_reference_run(&p, &["main.c"], "c11");
+    assert_eq!(vm_exit, native.exit_code, "VM exit must equal native exit");
+    assert_eq!(
+        clang.exit_code, native.exit_code,
+        "clang exit must equal native exit"
+    );
+}
+
+// M2-03: deterministic traps for div-by-zero and signed overflow (safety on)
+#[test]
+fn test_native_m2_03_c11_deterministic_traps_safety_on() {
+    let p = TempProject::new("trap");
+    p.write("main.c", "int main(void) { int z = 0; return 42 / z; }\n");
+    let outcome = build_c11_v2(&p, &["main.c"]);
+    let vm_err = execute_v2_with_output(verified_v2(&outcome), RunLimitsV2::default())
+        .expect_err("VM must fault on division by zero");
+    assert_eq!(vm_err.code, "E-VM-DIVIDE-BY-ZERO");
+    let opts = native_opts(&p, &outcome);
+    let (native, _) = native_build_run(&p, &outcome, &opts);
+    assert_ne!(native.exit_code, 0, "native trap must exit non-zero");
+    assert!(
+        native.stderr.contains("utiny runtime trap"),
+        "trap stderr must carry the deterministic marker, got: {}",
+        native.stderr
+    );
+
+    let p2 = TempProject::new("trap-ovf");
+    p2.write(
+        "main.c",
+        "int main(void) { int big = 2147483647; return big + 1; }\n",
+    );
+    let outcome2 = build_c11_v2(&p2, &["main.c"]);
+    let vm_err2 = execute_v2_with_output(verified_v2(&outcome2), RunLimitsV2::default())
+        .expect_err("VM must fault on signed overflow");
+    assert_eq!(vm_err2.code, "E-VM-OVERFLOW");
+    let opts2 = native_opts(&p2, &outcome2);
+    let (native2, _) = native_build_run(&p2, &outcome2, &opts2);
+    assert_ne!(native2.exit_code, 0);
+    assert!(native2.stderr.contains("utiny runtime trap"));
+}
+
+// M2-04: C11 stdio printf stdout text parity (VM == native == clang)
+#[test]
+fn test_native_m2_04_c11_printf_stdout_parity() {
+    let p = TempProject::new("printf");
+    p.write(
+        "main.c",
+        r#"#include <stdio.h>
+int main(void) {
+    printf("fib=%d\n", 55);
+    printf("hex=%04x\n", 0x1a);
+    printf("str=%s\n", "ok");
+    return 7;
+}
+"#,
+    );
+    let outcome = build_c11_v2(&p, &["main.c"]);
+    let (vm_exit, vm_stdout) = vm_exec(&outcome);
+    let opts = native_opts(&p, &outcome);
+    let (native, _) = native_build_run(&p, &outcome, &opts);
+    let clang = clang_reference_run(&p, &["main.c"], "c11");
+    assert_eq!(vm_exit, native.exit_code);
+    assert_eq!(
+        vm_stdout, native.stdout,
+        "VM stdout must equal native stdout byte-for-byte"
+    );
+    assert_eq!(
+        clang.stdout, native.stdout,
+        "clang stdout must equal native stdout byte-for-byte"
+    );
+    assert!(native.stdout.contains("fib=55"));
+    assert!(native.stdout.contains("hex=001a"));
+    assert!(native.stdout.contains("str=ok"));
+}
+
+// M2-05: libm-backed math builtins through virtual <math.h>
+#[test]
+fn test_native_m2_05_c11_float_math_builtins() {
+    let p = TempProject::new("math");
+    p.write(
+        "main.c",
+        r#"#include <math.h>
+#include <stdio.h>
+int main(void) {
+    double r = sqrt(144.0) + pow(2.0, 5.0) + fmod(17.0, 5.0);
+    double t = floor(-2.5) + ceil(-2.5) + fabs(-3.5);
+    printf("r=%1.15g\n", r);
+    printf("t=%1.15g\n", t);
+    return (int)(r + t);
+}
+"#,
+    );
+    let outcome = build_c11_v2(&p, &["main.c"]);
+    let (vm_exit, vm_stdout) = vm_exec(&outcome);
+    let opts = native_opts(&p, &outcome);
+    let (native, _) = native_build_run(&p, &outcome, &opts);
+    assert_eq!(vm_exit, native.exit_code);
+    assert_eq!(vm_stdout, native.stdout);
+}
+
+// M2-06: Go closures (capture env), slices, string concat — semantics observed
+// through deterministic bounds-index assertion (fmt/any-interfaces are M3 scope)
+#[test]
+fn test_native_m2_06_go_closures_slices_strings() {
+    let p = TempProject::new("goclo");
+    p.write("go.mod", "module example.com/m2\ngo 1.22\n");
+    p.write(
+        "main.go",
+        r#"package main
+
+func adder(base int) func(int) int {
+	return func(x int) int {
+		return base + x
+	}
+}
+
+func inc(x int) int {
+	return x + 1
+}
+
+func twice(f func(int) int, x int) int {
+	return f(x) * 2
+}
+
+func main() {
+	f := adder(40)
+	vals := []int{1, 2, 3}
+	vals = append(vals, f(2))
+	var g func(int) int = inc // plain func value -> $clo trampoline path
+	total := twice(g, -1)
+	for _, v := range vals {
+		total += v
+	}
+	msg := "go" + "-native"
+	// total must be 80+48=128, len(vals) == 4, len(msg) == 9; a wrong native
+	// lowering deterministically traps out-of-bounds instead of exiting cleanly.
+	probe := [129]int{}
+	probe[total] = 1
+	probe[len(vals)*15] = 2
+	probe[len(msg)*7] = 3
+	_ = probe
+}
+"#,
+    );
+    let outcome = build_go1_v2(&p);
+    let (vm_exit, _) = vm_exec(&outcome);
+    assert_eq!(vm_exit, 0);
+    let opts = native_opts(&p, &outcome);
+    let (native, info) = native_build_run(&p, &outcome, &opts);
+    assert_eq!(
+        native.exit_code, 0,
+        "native Go program must exit cleanly (bounds assertions passed)"
+    );
+    assert!(
+        info.llvm_ir.contains("$clo"),
+        "expected closure trampoline in .ll"
+    );
+}
+
+// M2-07: zero-runtime pure C path (--safety-checks off, scalar-only code)
+#[test]
+fn test_native_m2_07_zero_runtime_pure_c() {
+    let p = TempProject::new("zerort");
+    p.write(
+        "main.c",
+        "int square(int x) { return x * x; }\nint main(void) { return square(6) & 0x1f; }\n",
+    );
+    let outcome = build_c11_v2(&p, &["main.c"]);
+    let verified = verified_v2(&outcome);
+    let comps = required_components(verified.program(), false);
+    assert!(
+        comps.is_empty() || comps.iter().all(|c| *c == RuntimeComponent::None),
+        "pure scalar C with safety off must require zero utiny runtime, got {comps:?}"
+    );
+    let mut opts = native_opts(&p, &outcome);
+    opts.safety_checks = false;
+    let (native, info) = native_build_run(&p, &outcome, &opts);
+    assert!(
+        info.zero_runtime,
+        "build info must record zero-runtime link"
+    );
+    assert!(info.runtime_archives.is_empty());
+    assert!(!info.llvm_ir.contains("utiny_rt_"));
+    let (vm_exit, _) = vm_exec(&outcome);
+    assert_eq!(vm_exit, native.exit_code);
+}
+
+// M2-08: DWARF debug metadata with correct source lines (--debug)
+#[test]
+fn test_native_m2_08_dwarf_line_table() {
+    let p = TempProject::new("dwarf");
+    let src = "int helper(int x) {\n    return x + 1;\n}\nint main(void) {\n    int r = helper(41);\n    return r;\n}\n";
+    p.write("main.c", src);
+    let outcome = build_c11_v2(&p, &["main.c"]);
+    let mut opts = native_opts(&p, &outcome);
+    opts.debug = true;
+    let verified = verified_v2(&outcome);
+    let exe = p.0.join("app.bin");
+    let info = build_native_executable(verified, &exe, &opts).expect("debug build");
+    assert!(
+        info.llvm_ir.contains("!DICompileUnit"),
+        "missing DICompileUnit:\n{}",
+        &info.llvm_ir[..4000.min(info.llvm_ir.len())]
+    );
+    assert!(info.llvm_ir.contains("!DISubprogram"));
+    assert!(info.llvm_ir.contains("!DILocation"));
+    assert!(
+        info.llvm_ir.contains("main.c"),
+        "DIFile must reference main.c"
+    );
+    // the `x + 1` IntOpAt in helper is on line 2 of main.c
+    assert!(
+        info.llvm_ir.contains("line: 2"),
+        "expected a DILocation with line: 2 (x + 1 arithmetic site)"
+    );
+    let run = Command::new(&exe).output().expect("run debug exe");
+    assert_eq!(run.status.code(), Some(42));
+}
+
+// M2-09: lazy runtime archive caching & reuse across builds
+#[test]
+fn test_native_m2_09_runtime_archive_cache_reuse() {
+    let p = TempProject::new("rtcache");
+    p.write(
+        "main.c",
+        "#include <stdio.h>\nint main(void) { printf(\"x\\n\"); return 3; }\n",
+    );
+    let outcome = build_c11_v2(&p, &["main.c"]);
+    let opts = native_opts(&p, &outcome);
+    let verified = verified_v2(&outcome);
+    let exe1 = p.0.join("a1.bin");
+    let info1 = build_native_executable(verified, &exe1, &opts).expect("first build");
+    assert!(
+        !info1.runtime_archives.is_empty(),
+        "printf program must link rt_core"
+    );
+    let rt_path = info1.runtime_archives[0].clone();
+    assert!(rt_path.is_file());
+    let mtime1 = fs::metadata(&rt_path)
+        .expect("stat")
+        .modified()
+        .expect("mtime");
+    let exe2 = p.0.join("a2.bin");
+    let info2 = build_native_executable(verified, &exe2, &opts).expect("second build");
+    assert_eq!(info2.runtime_archives, info1.runtime_archives);
+    let mtime2 = fs::metadata(&rt_path)
+        .expect("stat")
+        .modified()
+        .expect("mtime");
+    assert_eq!(mtime1, mtime2, "cached runtime archive must not be rebuilt");
+}
+
+// M2-10: frontend errors reject before any toolchain invocation (no exe, no clang)
+#[test]
+fn test_native_m2_10_error_rejected_before_toolchain() {
+    let p = TempProject::new("reject");
+    p.write("main.c", "int main(void) { return undefined_var + 1; }\n");
+    p.write(
+        "project.json",
+        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"],"stdlib":true}"#,
+    );
+    let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
+    let err = Session::new()
+        .build(&input)
+        .expect_err("build must fail on type error");
+    assert_eq!(err.exit_code, 1);
+    assert!(
+        !p.0.join("app.bin").exists(),
+        "no native executable may be published on error"
+    );
+    assert!(
+        err.diagnostics
+            .iter()
+            .any(|d| d.code == "E-C11-DECLARATION")
+    );
+}
+
+// M2-11: multi-TU cross-calls through modular compile + IR link
+#[test]
+fn test_native_m2_11_multi_tu_cross_calls() {
+    let p = TempProject::new("multitu");
+    p.write(
+        "lib.c",
+        "int triple(int x);\nstatic int bias(void) { return 6; }\nint triple(int x) { return x * 3 + bias(); }\n",
+    );
+    p.write(
+        "main.c",
+        "int triple(int x);\nint main(void) { return triple(12); }\n",
+    );
+    let outcome = build_c11_v2(&p, &["lib.c", "main.c"]);
+    let (vm_exit, _) = vm_exec(&outcome);
+    assert_eq!(vm_exit, 42);
+    let opts = native_opts(&p, &outcome);
+    let (native, _) = native_build_run(&p, &outcome, &opts);
+    assert_eq!(native.exit_code, 42);
+    let clang = clang_reference_run(&p, &["lib.c", "main.c"], "c11");
+    assert_eq!(clang.exit_code, 42);
+}
+
+// M2-12: Go wrapping unsigned arithmetic (no trap) + strconv.Itoa via FormatI64 builtin
+#[test]
+fn test_native_m2_12_go_wrapping_and_strconv() {
+    let p = TempProject::new("gowrap");
+    p.write("go.mod", "module example.com/m2w\ngo 1.22\n");
+    p.write(
+        "main.go",
+        r#"package main
+
+import "strconv"
+
+func main() {
+	var u uint8 = 255
+	u = u + 1 // wraps to 0 (Go unsigned wrap semantics; must NOT trap)
+	s := strconv.Itoa(int(u))
+	probe := [8]int{}
+	probe[len(s)] = 1 // len("0") == 1
+	probe[int(u)] = 2 // index 0
+	_ = probe
+}
+"#,
+    );
+    let outcome = build_go1_v2(&p);
+    let (vm_exit, _) = vm_exec(&outcome);
+    assert_eq!(vm_exit, 0);
+    let opts = native_opts(&p, &outcome);
+    let (native, info) = native_build_run(&p, &outcome, &opts);
+    assert_eq!(native.exit_code, 0);
+    assert!(info.llvm_ir.contains("utiny_format_i64"));
+}
+
+// M2-13: CodegenOptions defaults & required_components scan on string-heavy IR
+#[test]
+fn test_native_m2_13_options_and_component_scan() {
+    let defaults = CodegenOptions::default();
+    assert!(!defaults.debug);
+    assert!(defaults.safety_checks);
+
+    let p = TempProject::new("scan");
+    p.write(
+        "main.c",
+        "#include <stdio.h>\nint main(void) { printf(\"hi\\n\"); return 0; }\n",
+    );
+    let outcome = build_c11_v2(&p, &["main.c"]);
+    let comps = required_components(verified_v2(&outcome).program(), true);
+    assert!(comps.contains(&RuntimeComponent::Core));
+
+    let p2 = TempProject::new("scan2");
+    p2.write("main.c", "int main(void) { return 1; }\n");
+    let outcome2 = build_c11_v2(&p2, &["main.c"]);
+    let comps2 = required_components(verified_v2(&outcome2).program(), false);
+    assert!(comps2.is_empty() || comps2.iter().all(|c| *c == RuntimeComponent::None));
+}
+
+// M2-14: determinism — identical .ll across repeated builds (jobs-insensitive)
+#[test]
+fn test_native_m2_14_llvm_ir_determinism() {
+    let p = TempProject::new("det");
+    p.write(
+        "main.c",
+        "int f(int x) { return x * 2; }\nint main(void) { return f(21); }\n",
+    );
+    let outcome = build_c11_v2(&p, &["main.c"]);
+    let verified = verified_v2(&outcome);
+    let opts = native_opts(&p, &outcome);
+    let exe1 = p.0.join("d1.bin");
+    let info1 = build_native_executable(verified, &exe1, &opts).expect("build 1");
+    let exe2 = p.0.join("d2.bin");
+    let info2 = build_native_executable(verified, &exe2, &opts).expect("build 2");
+    assert_eq!(
+        info1.llvm_ir, info2.llvm_ir,
+        ".ll emission must be byte-identical"
+    );
+}
+
+// M2-15: dense C11 coverage — casts, unions RMW, unsigned/shift ops,
+// division/remainder, stack arrays, pointer diff, char<->bool conversions
+#[test]
+fn test_native_m2_15_c11_casts_unions_shifts() {
+    let p = TempProject::new("dense");
+    p.write(
+        "main.c",
+        r#"union Mix { long l; double d; unsigned char b[8]; };
+int main(void) {
+    union Mix m;
+    m.l = 0x3ff0000000000000L;
+    double dv = m.d;
+    m.d = 2.5;
+    long bits = m.l;
+    int di = (int)(dv * 4.0);
+    unsigned int ux = 0xfffffff0u;
+    ux = ux >> 2;
+    ux = ux << 1;
+    int sx = -64;
+    sx = sx >> 2;
+    unsigned char uc = (unsigned char)(sx & 0xff);
+    _Bool b1 = (uc != 0);
+    int bi = b1 ? 1 : 0;
+    int arr[4];
+    for (int i = 0; i < 4; i = i + 1) { arr[i] = i * i; }
+    int *p0 = &arr[0];
+    int *p3 = &arr[3];
+    long pdiff = p3 - p0;
+    int rem = 97 % 10;
+    int q = 97 / 10;
+    double dd = -12.75;
+    int di2 = (int)dd;
+    long total = (long)(di + (int)(ux & 0xffff) + (int)uc + bi + (int)pdiff + rem + q + (int)(bits & 0x7f) + di2);
+    return (int)(total & 0x7f);
+}
+"#,
+    );
+    let outcome = build_c11_v2(&p, &["main.c"]);
+    let (vm_exit, _) = vm_exec(&outcome);
+    let opts = native_opts(&p, &outcome);
+    let (native, _) = native_build_run(&p, &outcome, &opts);
+    assert_eq!(vm_exit, native.exit_code);
+    let clang = clang_reference_run(&p, &["main.c"], "c11");
+    assert_eq!(clang.exit_code, native.exit_code);
+}
+
+// M2-16: Go multi-value returns, sub-slices, copy, cap, runes conversions
+#[test]
+fn test_native_m2_16_go_multireturn_subslice_runes() {
+    let p = TempProject::new("gomulti");
+    p.write("go.mod", "module example.com/m2m\ngo 1.22\n");
+    p.write(
+        "main.go",
+        r#"package main
+
+func divmod(a, b int) (int, int) {
+	return a / b, a % b
+}
+
+func main() {
+	q, r := divmod(97, 10)
+	src := []int{1, 2, 3, 4, 5}
+	sub := src[1:4]
+	dst := make([]int, 3)
+	n := copy(dst, sub)
+	s := "héllo"
+	runes := []rune(s)
+	back := string(runes)
+	z := complex(3.0, 4.0)
+	w := z * z
+	probe := [64]int{}
+	probe[q] = 1   // 9
+	probe[r+30] = 2  // 37
+	probe[n*10] = 3  // 30
+	probe[cap(dst)+40] = 4  // 43
+	probe[len(sub)+50] = 5  // 53
+	probe[len(runes)+5] = 6  // 11
+	probe[len(back)] = 7  // 6
+	probe[int(-real(w))+50] = 8  // 57
+	probe[int(imag(w))+30] = 9  // 54
+	_ = probe
+}
+"#,
+    );
+    let outcome = build_go1_v2(&p);
+    let (vm_exit, _) = vm_exec(&outcome);
+    assert_eq!(vm_exit, 0);
+    let opts = native_opts(&p, &outcome);
+    let (native, _) = native_build_run(&p, &outcome, &opts);
+    assert_eq!(native.exit_code, 0);
+}
+
+// M2-17: stderr builtin via hand-built IR module (WriteStderrStr/WriteStdoutStr)
+// + strconv-heavy Go (FormatU64 / ParseF64 / Utf8 rt_core helpers)
+#[test]
+fn test_native_m2_17_stderr_builtin_and_strconv() {
+    use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_core::project::TARGET_VM64_V2;
+    use utiny_ir::v2::{
+        BlockIrV2, FunctionIrV2, InstructionV2, ProgramIrV2, StdlibBuiltinOp, TerminatorV2, TypeId,
+        TypeTable, verify_ir_v2,
+    };
+
+    let span = utiny_core::diagnostic::SourceSpan {
+        file: "main.mlang".to_owned(),
+        start: 0,
+        end: 1,
+    };
+    let i32_ty = TypeId(6);
+    let table = TypeTable::new_v2();
+    let prog = ProgramIrV2 {
+        target: TARGET_VM64_V2.to_owned(),
+        snapshot_id: "sha256:m2-stderr".to_owned(),
+        data_model_version: DATA_MODEL_VERSION.to_owned(),
+        type_rules_version: TYPE_RULES_VERSION.to_owned(),
+        numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
+        type_table_digest: table.digest(),
+        aggregate_layout_digest: table.aggregate_layout_digest(),
+        type_table: table,
+        functions: vec![FunctionIrV2 {
+            name: "main".to_owned(),
+            params: vec![],
+            results: vec![i32_ty],
+            entry: 0,
+            blocks: vec![BlockIrV2 {
+                instructions: vec![
+                    InstructionV2::ConstString(b"warn=7\n".to_vec()),
+                    InstructionV2::BuiltinAt {
+                        op: StdlibBuiltinOp::WriteStderrStr,
+                        aux_ty: None,
+                        source: span.clone(),
+                    },
+                    InstructionV2::Drop,
+                    InstructionV2::ConstString(b"done\n".to_vec()),
+                    InstructionV2::BuiltinAt {
+                        op: StdlibBuiltinOp::WriteStdoutStr,
+                        aux_ty: None,
+                        source: span.clone(),
+                    },
+                    InstructionV2::Drop,
+                    InstructionV2::ConstInt {
+                        ty: i32_ty,
+                        bits: 5,
+                    },
+                ],
+                terminator: TerminatorV2::Return { count: 1 },
+            }],
+        }],
+        itables: vec![],
+    };
+    let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid program");
+    let vm_result = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("vm run");
+    let vm_stderr = String::from_utf8(vm_result.stderr).expect("utf8");
+    assert_eq!(vm_stderr, "warn=7\n");
+
+    let p = TempProject::new("stderr-ir");
+    let opts = NativeBuildOptions {
+        cache_dir: p.0.join("cache"),
+        ..NativeBuildOptions::default()
+    };
+    let exe = p.0.join("app.bin");
+    build_native_executable(&verified, &exe, &opts).expect("native build");
+    let out = Command::new(&exe).output().expect("run native exe");
+    assert_eq!(out.status.code(), Some(5));
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "warn=7\n");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "done\n");
+
+    // strconv-heavy Go: FormatU64 / ParseF64 / Utf8 helpers via stdlib
+    let p2 = TempProject::new("strconv2");
+    p2.write("go.mod", "module example.com/m2s\ngo 1.22\n");
+    p2.write(
+        "main.go",
+        r#"package main
+
+import (
+	"strconv"
+	"unicode/utf8"
+)
+
+func main() {
+	u := strconv.FormatInt(12345678901, 10)
+	f, fok := strconv.ParseFloat("2.5", 64)
+	n := utf8.RuneCountInString("héllo")
+	probe := [32]int{}
+	if fok {
+		probe[int(f*4)] = 1 // 10
+	}
+	probe[len(u)] = 2     // 11
+	probe[n*4] = 3        // 20
+	_ = probe
+}
+"#,
+    );
+    let outcome2 = build_go1_v2(&p2);
+    let (vm_exit2, _) = vm_exec(&outcome2);
+    assert_eq!(vm_exit2, 0);
+    let opts2 = native_opts(&p2, &outcome2);
+    let (native2, _) = native_build_run(&p2, &outcome2, &opts2);
+    assert_eq!(native2.exit_code, 0);
+}
+
+// M2-18: module-level emission with extern import declarations + full TyLower
+// type branch coverage + backend SPI utility contracts
+#[test]
+fn test_native_m2_18_module_imports_and_type_lowering() {
+    use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_core::project::TARGET_VM64_V2;
+    use utiny_ir::v2::module::{ExportFunc, ImportFunc, verify_module_ir_v2};
+    use utiny_ir::v2::{
+        BlockIrV2, FunctionIrV2, InstructionV2, ModuleIrV2, NominalId, StructFieldDef,
+        TerminatorV2, TypeId, TypeKind, TypeTable,
+    };
+
+    let span = utiny_core::diagnostic::SourceSpan {
+        file: "main.mlang".to_owned(),
+        start: 0,
+        end: 1,
+    };
+    let i32_ty = TypeId(6);
+    let i64_ty = TypeId(8);
+    let mut table = TypeTable::new_v2();
+    // Union + enum + named + struct + array + closure Func types for TyLower branches
+    let union_ty = table.intern(TypeKind::Union {
+        nominal_id: NominalId {
+            profile: "minilang/0.1".to_owned(),
+            file: "m".to_owned(),
+            name: "U".to_owned(),
+            def_digest: "d".to_owned(),
+        },
+        fields: vec![utiny_ir::v2::UnionFieldDef {
+            name: "x".to_owned(),
+            ty: i32_ty,
+        }],
+        size: 4,
+        align: 4,
+    });
+    let enum_ty = table.intern(TypeKind::Enum {
+        nominal_id: NominalId {
+            profile: "minilang/0.1".to_owned(),
+            file: "m".to_owned(),
+            name: "E".to_owned(),
+            def_digest: "d".to_owned(),
+        },
+        underlying: i32_ty,
+        variants: vec![("A".to_owned(), 0)],
+    });
+    let struct_ty = table.intern(TypeKind::Struct {
+        nominal_id: NominalId {
+            profile: "minilang/0.1".to_owned(),
+            file: "m".to_owned(),
+            name: "S".to_owned(),
+            def_digest: "d".to_owned(),
+        },
+        fields: vec![
+            StructFieldDef {
+                name: "a".to_owned(),
+                ty: i32_ty,
+                byte_offset: 0,
+                bitfield: None,
+                embedded: false,
+            },
+            StructFieldDef {
+                name: "b".to_owned(),
+                ty: i64_ty,
+                byte_offset: 8,
+                bitfield: None,
+                embedded: false,
+            },
+        ],
+        size: 16,
+        align: 8,
+        has_flex_array: false,
+    });
+    let arr_ty = table.intern(TypeKind::Array {
+        elem: i32_ty,
+        len: 2,
+    });
+    let clo_ty = table.intern(TypeKind::Func {
+        params: vec![i32_ty],
+        results: vec![i32_ty],
+        is_closure: true,
+    });
+    let fn_ty = table.intern(TypeKind::Func {
+        params: vec![i32_ty],
+        results: vec![i32_ty],
+        is_closure: false,
+    });
+    let named_ty = table.intern(TypeKind::Named {
+        nominal_id: NominalId {
+            profile: "minilang/0.1".to_owned(),
+            file: "m".to_owned(),
+            name: "MyInt".to_owned(),
+            def_digest: "d".to_owned(),
+        },
+        underlying: i32_ty,
+    });
+    let main_blocks = vec![BlockIrV2 {
+        instructions: vec![
+            // exercise TyLower for every interned type
+            InstructionV2::Local(0, union_ty),
+            InstructionV2::Local(1, enum_ty),
+            InstructionV2::Local(2, struct_ty),
+            InstructionV2::Local(3, arr_ty),
+            InstructionV2::Local(4, clo_ty),
+            InstructionV2::Local(5, fn_ty),
+            InstructionV2::Local(6, named_ty),
+            InstructionV2::ConstNull(clo_ty),
+            InstructionV2::StoreLocal(4),
+            InstructionV2::ConstNull(fn_ty),
+            InstructionV2::StoreLocal(5),
+            InstructionV2::ConstInt {
+                ty: i32_ty,
+                bits: 11,
+            },
+        ],
+        terminator: TerminatorV2::Return { count: 1 },
+    }];
+
+    let mut m = ModuleIrV2 {
+        module_id: "main".to_owned(),
+        language_profile: "minilang/0.1".to_owned(),
+        target: TARGET_VM64_V2.to_owned(),
+        snapshot_id: "sha256:m2-mod".to_owned(),
+        data_model_version: DATA_MODEL_VERSION.to_owned(),
+        type_rules_version: TYPE_RULES_VERSION.to_owned(),
+        numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
+        interface_digest: String::new(),
+        local_type_table: table,
+        exports: vec![ExportFunc {
+            symbol: "main".to_owned(),
+            local_fn_idx: 0,
+            params: vec![],
+            results: vec![i32_ty],
+            is_public: true,
+        }],
+        imports: vec![ImportFunc {
+            symbol: "extern_helper".to_owned(),
+            params: vec![i64_ty],
+            results: vec![i64_ty],
+            source: span.clone(),
+        }],
+        functions: vec![FunctionIrV2 {
+            name: "main".to_owned(),
+            params: vec![],
+            results: vec![i32_ty],
+            entry: 0,
+            blocks: main_blocks,
+        }],
+        init_functions: vec![],
+        itables: vec![],
+    };
+    m.interface_digest = m.compute_interface_digest();
+    let verified = verify_module_ir_v2(m).expect("valid module");
+    let backend = utiny_backend::llvm_ir::LlvmIrBackend;
+    use utiny_backend::spi::CodegenBackend;
+    let out = backend
+        .compile_module_ir(
+            &verified,
+            utiny_backend::spi::EmitKind::LlvmIr,
+            &CodegenOptions::default(),
+        )
+        .expect("module emit");
+    assert!(out.text.contains("declare i64 @extern_helper(i64)"));
+    assert!(out.text.contains("define i32 @main()"));
+
+    // program-level Object emit returns .ll text with a warning (object bytes via driver)
+    let prog = utiny_ir::v2::ProgramIrV2 {
+        target: TARGET_VM64_V2.to_owned(),
+        snapshot_id: "sha256:m2-obj".to_owned(),
+        data_model_version: DATA_MODEL_VERSION.to_owned(),
+        type_rules_version: TYPE_RULES_VERSION.to_owned(),
+        numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
+        type_table_digest: verified.module().local_type_table.digest(),
+        aggregate_layout_digest: verified.module().local_type_table.aggregate_layout_digest(),
+        type_table: verified.module().local_type_table.clone(),
+        functions: verified.module().functions.clone(),
+        itables: vec![],
+    };
+    let verified_prog = utiny_ir::v2::verify_ir_v2(prog, "minilang/0.1").expect("valid program");
+    let obj_out = backend
+        .compile_program_ir(
+            &verified_prog,
+            utiny_backend::spi::EmitKind::Object,
+            &CodegenOptions::default(),
+        )
+        .expect("object emit");
+    assert!(!obj_out.warnings.is_empty());
+    let err = backend
+        .compile_program_ir(
+            &verified_prog,
+            utiny_backend::spi::EmitKind::SharedLib,
+            &CodegenOptions::default(),
+        )
+        .expect_err("shared lib must be rejected at SPI level");
+    assert_eq!(err.code, "E-NATIVE-EMIT-UNSUPPORTED");
+
+    // CodegenOptions::with_debug + EmitKind::as_str variants
+    let dbg = CodegenOptions::with_debug(BTreeMap::new());
+    assert!(dbg.debug);
+    use utiny_backend::spi::EmitKind;
+    assert_eq!(EmitKind::LlvmIr.as_str(), "llvm-ir");
+    assert_eq!(EmitKind::Object.as_str(), "obj");
+    assert_eq!(EmitKind::StaticLib.as_str(), "staticlib");
+    assert_eq!(EmitKind::SharedLib.as_str(), "cdylib");
+    assert_eq!(EmitKind::Executable.as_str(), "exe");
+}
+
+// M2-19: driver-level edge paths — offline runtime rejection, unsupported
+// component source, debug link flag, ensure-runtime determinism
+#[test]
+fn test_native_m2_19_driver_edge_paths() {
+    use utiny_backend::driver::{ToolchainDriver, ToolchainOptions};
+    let p = TempProject::new("dredge");
+    let off = ToolchainDriver::offline_emitter();
+    let err = off
+        .ensure_runtime_object(RuntimeComponent::Core, &p.0.join("c"), 0, true)
+        .expect_err("offline emitter must reject runtime compilation");
+    assert_eq!(err.code, "E-NATIVE-TOOLCHAIN-NOT-FOUND");
+
+    let driver = ToolchainDriver::discover(ToolchainOptions::default()).expect("host toolchain");
+    let err2 = driver
+        .ensure_runtime_object(RuntimeComponent::None, &p.0.join("c2"), 0, true)
+        .expect_err("`None` runtime component has no C source by definition");
+    assert_eq!(err2.code, "E-NATIVE-UNSUPPORTED-INST");
+
+    // Core / Go / Poly runtime sources are all available after M3-c
+    for comp in [
+        RuntimeComponent::Core,
+        RuntimeComponent::Go,
+        RuntimeComponent::Poly,
+    ] {
+        driver
+            .ensure_runtime_object(comp, &p.0.join(format!("c3-{comp:?}")), 1, true)
+            .expect("runtime source must compile");
+    }
+
+    // ensure_runtime_object is deterministic & cached (same key path twice)
+    let a = driver
+        .ensure_runtime_object(RuntimeComponent::Core, &p.0.join("c3"), 1, true)
+        .expect("rt build");
+    let m1 = std::fs::metadata(&a)
+        .expect("stat")
+        .modified()
+        .expect("mtime");
+    let b = driver
+        .ensure_runtime_object(RuntimeComponent::Core, &p.0.join("c3"), 1, true)
+        .expect("rt build 2");
+    assert_eq!(a, b);
+    let m2 = std::fs::metadata(&a)
+        .expect("stat")
+        .modified()
+        .expect("mtime");
+    assert_eq!(m1, m2);
+
+    // debug link adds -g and still produces a working exe
+    p.write("main.c", "int main(void) { return 3; }\n");
+    let outcome = build_c11_v2(&p, &["main.c"]);
+    let mut opts = native_opts(&p, &outcome);
+    opts.debug = true;
+    let (native, _) = native_build_run(&p, &outcome, &opts);
+    assert_eq!(native.exit_code, 3);
+}
+
+// M2-20: Go three-index slices, utf8 Encode/DecodeRune (Utf8 rt_core helpers)
+#[test]
+fn test_native_m2_20_go_three_index_slice_utf8() {
+    let p = TempProject::new("goutf8");
+    p.write("go.mod", "module example.com/m2u\ngo 1.22\n");
+    p.write(
+        "main.go",
+        r#"package main
+
+import "unicode/utf8"
+
+func main() {
+	src := []int{1, 2, 3, 4, 5}
+	sub := src[1:3:4]
+	r, size := utf8.DecodeRuneInString("héllo")
+	buf := make([]byte, 4)
+	n := utf8.EncodeRune(buf, '世')
+	probe := [64]int{}
+	probe[len(sub)*10] = 1     // 20
+	probe[cap(sub)*10] = 2     // 40
+	probe[size*6] = 3          // 12
+	probe[n*9] = 4             // 27
+	probe[int(r%47)] = 5       // 101 % 47 = 7
+	_ = probe
+}
+"#,
+    );
+    let outcome = build_go1_v2(&p);
+    let (vm_exit, _) = vm_exec(&outcome);
+    assert_eq!(vm_exit, 0);
+    let opts = native_opts(&p, &outcome);
+    let (native, _) = native_build_run(&p, &outcome, &opts);
+    assert_eq!(native.exit_code, 0);
+}
+
+// M2-21: C11 VLA, float->int cast trap, volatile/atomic accesses
+#[test]
+fn test_native_m2_21_c11_vla_cast_trap_volatile_atomic() {
+    let p = TempProject::new("vla");
+    p.write(
+        "main.c",
+        r#"int main(void) {
+    int n = 4;
+    int vla[n];
+    for (int i = 0; i < n; i = i + 1) { vla[i] = i * 3; }
+    volatile int v = 7;
+    v = v + 1;
+    _Atomic int a = 9;
+    a = a + vla[2];
+    return vla[1] + v + a - 23;
+}
+"#,
+    );
+    let outcome = build_c11_v2(&p, &["main.c"]);
+    let (vm_exit, _) = vm_exec(&outcome);
+    assert_eq!(vm_exit, 3);
+    let opts = native_opts(&p, &outcome);
+    let (native, _) = native_build_run(&p, &outcome, &opts);
+    assert_eq!(native.exit_code, 3);
+
+    // FloatToIntC11 trap with safety checks on
+    let p2 = TempProject::new("casttrap");
+    p2.write("main.c", "int main(void) { return (int)1e30; }\n");
+    let outcome2 = build_c11_v2(&p2, &["main.c"]);
+    let vm_err = execute_v2_with_output(verified_v2(&outcome2), RunLimitsV2::default())
+        .expect_err("VM must fault on out-of-range float->int");
+    assert_eq!(vm_err.category, "runtime_fault");
+    let opts2 = native_opts(&p2, &outcome2);
+    let (native2, _) = native_build_run(&p2, &outcome2, &opts2);
+    assert_ne!(native2.exit_code, 0);
+    assert!(native2.stderr.contains("utiny runtime trap"));
+}
+
+// M2-22: hand-built IR mega coverage — f32 const/ops + canon_nan f32, complex64
+// const/mul/real, ConstNull + pointer compare, Not, void-result `$clo`
+// trampoline via ConstFunc, local-slot gaps, string intern cache hits, ZeroInit
+#[test]
+fn test_native_m2_22_ir_level_mega_coverage() {
+    use utiny_core::diagnostic::SourceSpan;
+    use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_core::project::TARGET_VM64_V2;
+    use utiny_ir::v2::{
+        BlockIrV2, CompareOpV2, ComplexOp, FloatOp, FunctionIrV2, InstructionV2, IntOp, NominalId,
+        OverflowMode, ProgramIrV2, StructFieldDef, TerminatorV2, TypeId, TypeKind, TypeTable,
+        verify_ir_v2,
+    };
+
+    let span = SourceSpan {
+        file: "mega.mlang".to_owned(),
+        start: 0,
+        end: 1,
+    };
+    let i32_ty = TypeId(6);
+    let bool_ty = TypeId(1);
+    let f32_ty = TypeId(10);
+    let c64_ty = TypeId(12);
+    let mut table = TypeTable::new_v2();
+    let ptr_i32 = table.intern(TypeKind::Pointer {
+        target: i32_ty,
+        qualifiers: Default::default(),
+        allow_arithmetic: true,
+    });
+    let void_clo_ty = table.intern(TypeKind::Func {
+        params: vec![],
+        results: vec![],
+        is_closure: true,
+    });
+    let pair_ty = table.intern(TypeKind::Struct {
+        nominal_id: NominalId {
+            profile: "minilang/0.1".to_owned(),
+            file: "mega".to_owned(),
+            name: "Pair".to_owned(),
+            def_digest: "d".to_owned(),
+        },
+        fields: vec![
+            StructFieldDef {
+                name: "a".to_owned(),
+                ty: i32_ty,
+                byte_offset: 0,
+                bitfield: None,
+                embedded: false,
+            },
+            StructFieldDef {
+                name: "b".to_owned(),
+                ty: i32_ty,
+                byte_offset: 4,
+                bitfield: None,
+                embedded: false,
+            },
+        ],
+        size: 8,
+        align: 4,
+        has_flex_array: false,
+    });
+
+    // fn f32work() -> i32  (idx 0)
+    let f32work = FunctionIrV2 {
+        name: "f32work".to_owned(),
+        params: vec![],
+        results: vec![i32_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                // f32: 2.5 + 1.5 = 4.0 (canon_nan f32) -> i32 4
+                InstructionV2::ConstFloat {
+                    ty: f32_ty,
+                    bits: 0x4020_0000,
+                },
+                InstructionV2::ConstFloat {
+                    ty: f32_ty,
+                    bits: 0x3fc0_0000,
+                },
+                InstructionV2::FloatOpAt {
+                    ty: f32_ty,
+                    op: FloatOp::Add,
+                    source: span.clone(),
+                },
+                InstructionV2::CastAt {
+                    from: f32_ty,
+                    to: i32_ty,
+                    mode: utiny_ir::v2::CastMode::FloatToIntC11,
+                    source: span.clone(),
+                },
+                // complex64: (1+2i) * (3+4i) = -5+10i -> real -5 (f32 bit patterns)
+                InstructionV2::ConstComplex {
+                    ty: c64_ty,
+                    re_bits: 0x3f80_0000,
+                    im_bits: 0x4000_0000,
+                },
+                InstructionV2::ConstComplex {
+                    ty: c64_ty,
+                    re_bits: 0x4040_0000,
+                    im_bits: 0x4080_0000,
+                },
+                InstructionV2::ComplexOpAt {
+                    ty: c64_ty,
+                    op: ComplexOp::Mul,
+                    source: span.clone(),
+                },
+                InstructionV2::ComplexOpAt {
+                    ty: c64_ty,
+                    op: ComplexOp::Real,
+                    source: span.clone(),
+                },
+                InstructionV2::CastAt {
+                    from: f32_ty,
+                    to: i32_ty,
+                    mode: utiny_ir::v2::CastMode::FloatToIntC11,
+                    source: span.clone(),
+                },
+                InstructionV2::IntOpAt {
+                    ty: i32_ty,
+                    op: IntOp::Add,
+                    overflow: OverflowMode::UnsignedWrap,
+                    source: span.clone(),
+                },
+                // pointer compare: null == null -> 1
+                InstructionV2::ConstNull(ptr_i32),
+                InstructionV2::ConstNull(ptr_i32),
+                InstructionV2::CompareAt {
+                    ty: ptr_i32,
+                    op: CompareOpV2::Eq,
+                    source: span.clone(),
+                },
+                // Not(bool) chain: !(null==null) -> 0; !(...) again -> 1
+                InstructionV2::Not,
+                InstructionV2::Not,
+                InstructionV2::CastAt {
+                    from: bool_ty,
+                    to: i32_ty,
+                    mode: utiny_ir::v2::CastMode::BoolToInt,
+                    source: span.clone(),
+                },
+                InstructionV2::IntOpAt {
+                    ty: i32_ty,
+                    op: IntOp::Add,
+                    overflow: OverflowMode::UnsignedWrap,
+                    source: span.clone(),
+                },
+                // ZeroInit struct + ProjectField(1) -> 0
+                InstructionV2::ZeroInit(pair_ty),
+                InstructionV2::ProjectField {
+                    ty: pair_ty,
+                    field_idx: 1,
+                },
+                InstructionV2::IntOpAt {
+                    ty: i32_ty,
+                    op: IntOp::Add,
+                    overflow: OverflowMode::UnsignedWrap,
+                    source: span.clone(),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    // fn voidfn() -> unit  (idx 1)
+    let voidfn = FunctionIrV2 {
+        name: "voidfn".to_owned(),
+        params: vec![],
+        results: vec![],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![],
+            terminator: TerminatorV2::Return { count: 0 },
+        }],
+    };
+    // fn usevoid() -> i32  (idx 3): MakeClosure(no env) + CallIndirectAt -> $clo void trampoline
+    let usevoid = FunctionIrV2 {
+        name: "usevoid".to_owned(),
+        params: vec![],
+        results: vec![i32_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::MakeClosure {
+                    func_ty: void_clo_ty,
+                    function: 2,
+                    env_ptr_ty: None,
+                },
+                InstructionV2::CallIndirectAt {
+                    func_ty: void_clo_ty,
+                    source: span.clone(),
+                },
+                InstructionV2::ConstInt {
+                    ty: i32_ty,
+                    bits: 7,
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    // fn withlocals() -> i32  (idx 3): Local(2) gap slots 0/1
+    let withlocals = FunctionIrV2 {
+        name: "withlocals".to_owned(),
+        params: vec![],
+        results: vec![i32_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(2, i32_ty),
+                InstructionV2::ConstInt {
+                    ty: i32_ty,
+                    bits: 42,
+                },
+                InstructionV2::StoreLocal(2),
+                InstructionV2::LoadLocal(2),
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    // fn strs() -> i32  (idx 4): identical ConstString twice (intern cache hit)
+    let strs = FunctionIrV2 {
+        name: "strs".to_owned(),
+        params: vec![],
+        results: vec![i32_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::ConstString(b"abc".to_vec()),
+                InstructionV2::Drop,
+                InstructionV2::ConstString(b"abc".to_vec()),
+                InstructionV2::StringLen,
+                InstructionV2::CastAt {
+                    from: TypeId(8),
+                    to: i32_ty,
+                    mode: utiny_ir::v2::CastMode::IntToInt,
+                    source: span.clone(),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    // fn main() -> i32  (idx 0 — entry must be first)
+    let main_fn = FunctionIrV2 {
+        name: "main".to_owned(),
+        params: vec![],
+        results: vec![i32_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::CallDirect { function: 1 },
+                InstructionV2::CallDirect { function: 3 },
+                InstructionV2::IntOpAt {
+                    ty: i32_ty,
+                    op: IntOp::Add,
+                    overflow: OverflowMode::UnsignedWrap,
+                    source: span.clone(),
+                },
+                InstructionV2::CallDirect { function: 4 },
+                InstructionV2::IntOpAt {
+                    ty: i32_ty,
+                    op: IntOp::Add,
+                    overflow: OverflowMode::UnsignedWrap,
+                    source: span.clone(),
+                },
+                InstructionV2::CallDirect { function: 5 },
+                InstructionV2::IntOpAt {
+                    ty: i32_ty,
+                    op: IntOp::Add,
+                    overflow: OverflowMode::UnsignedWrap,
+                    source: span.clone(),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+
+    let prog = ProgramIrV2 {
+        target: TARGET_VM64_V2.to_owned(),
+        snapshot_id: "sha256:mega".to_owned(),
+        data_model_version: DATA_MODEL_VERSION.to_owned(),
+        type_rules_version: TYPE_RULES_VERSION.to_owned(),
+        numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
+        type_table_digest: table.digest(),
+        aggregate_layout_digest: table.aggregate_layout_digest(),
+        type_table: table,
+        functions: vec![main_fn, f32work, voidfn, usevoid, withlocals, strs],
+        itables: vec![],
+    };
+    let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid mega program");
+    let vm_result = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("vm run");
+    let vm_exit = match vm_result.values.first() {
+        Some(VmValue::Int { bits, .. }) => *bits as i64 as i32,
+        _ => -1,
+    };
+    assert_eq!(vm_exit, 52, "VM must compute the expected total");
+
+    let p = TempProject::new("mega");
+    let opts = NativeBuildOptions {
+        cache_dir: p.0.join("cache"),
+        ..NativeBuildOptions::default()
+    };
+    let exe = p.0.join("app.bin");
+    let info = build_native_executable(&verified, &exe, &opts).expect("native build");
+    assert!(info.llvm_ir.contains("$clo"));
+    let out = Command::new(&exe).output().expect("run native exe");
+    assert_eq!(out.status.code(), Some(52));
+}
+
+// M2-23: C typedef (Named chains), enum, function pointers (ConstFunc plain),
+// struct-with-bitfield initializer
+#[test]
+fn test_native_m2_23_c11_typedef_enum_funcptr_bitfield_init() {
+    let p = TempProject::new("typedefs");
+    p.write(
+        "main.c",
+        r#"typedef int myint;
+typedef unsigned int uint32_t_;
+enum Color { RED = 1, GREEN = 2, BLUE = 4 };
+struct Flags { unsigned int a : 3; unsigned int b : 5; };
+int triple(myint x) { return x * 3; }
+int main(void) {
+    myint v = 14;
+    enum Color c = GREEN;
+    int (*fp)(myint) = triple;
+    struct Flags fl = { 5, 17 };
+    long total = fp(v) + (int)c * 10 + fl.a * 100 + fl.b;
+    return (int)(total & 0x7f);
+}
+"#,
+    );
+    let outcome = build_c11_v2(&p, &["main.c"]);
+    let (vm_exit, _) = vm_exec(&outcome);
+    let opts = native_opts(&p, &outcome);
+    let (native, _) = native_build_run(&p, &outcome, &opts);
+    assert_eq!(vm_exit, native.exit_code);
+    let clang = clang_reference_run(&p, &["main.c"], "c11");
+    assert_eq!(clang.exit_code, native.exit_code);
+}
+
+// M2-24: hand-built IR — MakeUnion / WriteUnionFieldAt / ReadUnionFieldAt RMW,
+// ZeroInit union, ConstBool, Unit-typed edges
+#[test]
+fn test_native_m2_24_ir_union_rmw_and_const_bool() {
+    use utiny_core::diagnostic::SourceSpan;
+    use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_core::project::TARGET_VM64_V2;
+    use utiny_ir::v2::{
+        BlockIrV2, FunctionIrV2, InstructionV2, IntOp, NominalId, OverflowMode, ProgramIrV2,
+        TerminatorV2, TypeId, TypeKind, TypeTable, UnionFieldDef, verify_ir_v2,
+    };
+
+    let span = SourceSpan {
+        file: "union.mlang".to_owned(),
+        start: 0,
+        end: 1,
+    };
+    let i32_ty = TypeId(6);
+    let i64_ty = TypeId(8);
+    let mut table = TypeTable::new_v2();
+    let union_ty = table.intern(TypeKind::Union {
+        nominal_id: NominalId {
+            profile: "minilang/0.1".to_owned(),
+            file: "u".to_owned(),
+            name: "Pun".to_owned(),
+            def_digest: "d".to_owned(),
+        },
+        fields: vec![
+            UnionFieldDef {
+                name: "i".to_owned(),
+                ty: i32_ty,
+            },
+            UnionFieldDef {
+                name: "l".to_owned(),
+                ty: i64_ty,
+            },
+        ],
+        size: 8,
+        align: 8,
+    });
+
+    let main_fn = FunctionIrV2 {
+        name: "main".to_owned(),
+        params: vec![],
+        results: vec![i32_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                // u = MakeUnion(field 0 := 40)
+                InstructionV2::ConstInt {
+                    ty: i32_ty,
+                    bits: 40,
+                },
+                InstructionV2::MakeUnion {
+                    ty: union_ty,
+                    field_idx: 0,
+                },
+                // u.field(1) = 2 (WriteUnionFieldAt preserves other bytes)
+                InstructionV2::ConstInt {
+                    ty: i64_ty,
+                    bits: 2,
+                },
+                InstructionV2::WriteUnionFieldAt {
+                    ty: union_ty,
+                    field_idx: 1,
+                    source: span.clone(),
+                },
+                // read field 1 -> 2
+                InstructionV2::ReadUnionFieldAt {
+                    ty: union_ty,
+                    field_idx: 1,
+                    source: span.clone(),
+                },
+                InstructionV2::CastAt {
+                    from: i64_ty,
+                    to: i32_ty,
+                    mode: utiny_ir::v2::CastMode::IntToInt,
+                    source: span.clone(),
+                },
+                InstructionV2::ConstInt {
+                    ty: i32_ty,
+                    bits: 40,
+                },
+                InstructionV2::IntOpAt {
+                    ty: i32_ty,
+                    op: IntOp::Add,
+                    overflow: OverflowMode::UnsignedWrap,
+                    source: span.clone(),
+                },
+                // const bool -> int (false -> 0 keeps the total at 42)
+                InstructionV2::ConstBool(false),
+                InstructionV2::CastAt {
+                    from: TypeId(1),
+                    to: i32_ty,
+                    mode: utiny_ir::v2::CastMode::BoolToInt,
+                    source: span.clone(),
+                },
+                InstructionV2::IntOpAt {
+                    ty: i32_ty,
+                    op: IntOp::Add,
+                    overflow: OverflowMode::UnsignedWrap,
+                    source: span.clone(),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+
+    let prog = ProgramIrV2 {
+        target: TARGET_VM64_V2.to_owned(),
+        snapshot_id: "sha256:union".to_owned(),
+        data_model_version: DATA_MODEL_VERSION.to_owned(),
+        type_rules_version: TYPE_RULES_VERSION.to_owned(),
+        numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
+        type_table_digest: table.digest(),
+        aggregate_layout_digest: table.aggregate_layout_digest(),
+        type_table: table,
+        functions: vec![main_fn],
+        itables: vec![],
+    };
+    let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid union program");
+    let vm_result = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("vm run");
+    let vm_exit = match vm_result.values.first() {
+        Some(VmValue::Int { bits, .. }) => *bits as i64 as i32,
+        _ => -1,
+    };
+    assert_eq!(vm_exit, 42);
+
+    let p = TempProject::new("union-ir");
+    let opts = NativeBuildOptions {
+        cache_dir: p.0.join("cache"),
+        ..NativeBuildOptions::default()
+    };
+    let exe = p.0.join("app.bin");
+    build_native_executable(&verified, &exe, &opts).expect("native build");
+    let out = Command::new(&exe).output().expect("run native exe");
+    assert_eq!(out.status.code(), Some(42));
+}
+
+// M2-25: param-level TyLower for every remaining branch (union/enum/closure/
+// plain-fn/named/bool/f32/complex64), bool local slots, debug-without-sources
+#[test]
+fn test_native_m2_25_tylower_param_probe_and_debug_without_sources() {
+    use utiny_core::diagnostic::SourceSpan;
+    use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_core::project::TARGET_VM64_V2;
+    use utiny_ir::v2::{
+        BlockIrV2, FunctionIrV2, InstructionV2, NominalId, ProgramIrV2, StructFieldDef,
+        TerminatorV2, TypeId, TypeKind, TypeTable, UnionFieldDef, verify_ir_v2,
+    };
+
+    let i32_ty = TypeId(6);
+    let bool_ty = TypeId(1);
+    let f32_ty = TypeId(10);
+    let c64_ty = TypeId(12);
+    let mut table = TypeTable::new_v2();
+    let union_ty = table.intern(TypeKind::Union {
+        nominal_id: NominalId {
+            profile: "minilang/0.1".to_owned(),
+            file: "p".to_owned(),
+            name: "U".to_owned(),
+            def_digest: "d".to_owned(),
+        },
+        fields: vec![UnionFieldDef {
+            name: "x".to_owned(),
+            ty: i32_ty,
+        }],
+        size: 4,
+        align: 4,
+    });
+    let enum_ty = table.intern(TypeKind::Enum {
+        nominal_id: NominalId {
+            profile: "minilang/0.1".to_owned(),
+            file: "p".to_owned(),
+            name: "E".to_owned(),
+            def_digest: "d".to_owned(),
+        },
+        underlying: i32_ty,
+        variants: vec![("A".to_owned(), 0)],
+    });
+    let clo_ty = table.intern(TypeKind::Func {
+        params: vec![],
+        results: vec![],
+        is_closure: true,
+    });
+    let fn_ty = table.intern(TypeKind::Func {
+        params: vec![],
+        results: vec![],
+        is_closure: false,
+    });
+    let named_ty = table.intern(TypeKind::Named {
+        nominal_id: NominalId {
+            profile: "minilang/0.1".to_owned(),
+            file: "p".to_owned(),
+            name: "N".to_owned(),
+            def_digest: "d".to_owned(),
+        },
+        underlying: i32_ty,
+    });
+    let struct_ty = table.intern(TypeKind::Struct {
+        nominal_id: NominalId {
+            profile: "minilang/0.1".to_owned(),
+            file: "p".to_owned(),
+            name: "S".to_owned(),
+            def_digest: "d".to_owned(),
+        },
+        fields: vec![StructFieldDef {
+            name: "a".to_owned(),
+            ty: i32_ty,
+            byte_offset: 0,
+            bitfield: None,
+            embedded: false,
+        }],
+        size: 4,
+        align: 4,
+        has_flex_array: false,
+    });
+
+    // fn probe(union, enum, closure, plainfn, named, bool, f32, complex64, struct) -> i32
+    let probe = FunctionIrV2 {
+        name: "probe".to_owned(),
+        params: vec![
+            union_ty, enum_ty, clo_ty, fn_ty, named_ty, bool_ty, f32_ty, c64_ty, struct_ty,
+        ],
+        results: vec![i32_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(9, bool_ty),
+                InstructionV2::LoadLocal(5),
+                InstructionV2::StoreLocal(9),
+                InstructionV2::LoadLocal(9),
+                InstructionV2::CastAt {
+                    from: bool_ty,
+                    to: i32_ty,
+                    mode: utiny_ir::v2::CastMode::BoolToInt,
+                    source: SourceSpan {
+                        file: "p.mlang".to_owned(),
+                        start: 0,
+                        end: 1,
+                    },
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let main_fn = FunctionIrV2 {
+        name: "main".to_owned(),
+        params: vec![],
+        results: vec![i32_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::ZeroInit(union_ty),
+                InstructionV2::ZeroInit(enum_ty),
+                InstructionV2::ConstNull(clo_ty),
+                InstructionV2::ConstNull(fn_ty),
+                InstructionV2::ConstInt {
+                    ty: i32_ty,
+                    bits: 1,
+                },
+                InstructionV2::WrapNamed {
+                    from: i32_ty,
+                    to: named_ty,
+                },
+                InstructionV2::ConstBool(true),
+                InstructionV2::ConstFloat {
+                    ty: f32_ty,
+                    bits: 0x3f80_0000,
+                },
+                InstructionV2::ConstComplex {
+                    ty: c64_ty,
+                    re_bits: 0x3f80_0000,
+                    im_bits: 0x4000_0000,
+                },
+                InstructionV2::ZeroInit(struct_ty),
+                InstructionV2::CallDirect { function: 1 },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+
+    let prog = ProgramIrV2 {
+        target: TARGET_VM64_V2.to_owned(),
+        snapshot_id: "sha256:probe".to_owned(),
+        data_model_version: DATA_MODEL_VERSION.to_owned(),
+        type_rules_version: TYPE_RULES_VERSION.to_owned(),
+        numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
+        type_table_digest: table.digest(),
+        aggregate_layout_digest: table.aggregate_layout_digest(),
+        type_table: table,
+        functions: vec![main_fn, probe],
+        itables: vec![],
+    };
+    let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid probe program");
+
+    // debug = true but sources are EMPTY -> dwarf_location falls back to None
+    let dbg_opts = CodegenOptions {
+        debug: true,
+        safety_checks: true,
+        opt_level: 0,
+        sources: BTreeMap::new(),
+    };
+    let ll = utiny_backend::codegen::emit_program(&verified, &dbg_opts).expect("debug emit");
+    assert!(ll.contains("!DICompileUnit"));
+
+    // native build + run: probe returns bool(1) -> exit 1
+    let p = TempProject::new("probe");
+    let opts = NativeBuildOptions {
+        cache_dir: p.0.join("cache"),
+        ..NativeBuildOptions::default()
+    };
+    let exe = p.0.join("app.bin");
+    build_native_executable(&verified, &exe, &opts).expect("native build");
+    let out = Command::new(&exe).output().expect("run native exe");
+    assert_eq!(out.status.code(), Some(1));
+}
+
+// M2-26: ToolchainDriver error paths — offline object compile rejection, empty
+// PATH discovery failure, fake cc probe-failure, and link-failure mapping
+#[test]
+fn test_native_m2_26_toolchain_driver_error_paths() {
+    use utiny_backend::driver::{ToolchainDriver, ToolchainOptions};
+    use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_core::project::TARGET_VM64_V2;
+    use utiny_ir::v2::module::verify_module_ir_v2;
+    use utiny_ir::v2::{BlockIrV2, FunctionIrV2, InstructionV2, TerminatorV2, TypeId, TypeTable};
+
+    // shared minimal module
+    let mk_module = || {
+        let i32_ty = TypeId(6);
+        let mut m = utiny_ir::v2::ModuleIrV2 {
+            module_id: "main".to_owned(),
+            language_profile: "minilang/0.1".to_owned(),
+            target: TARGET_VM64_V2.to_owned(),
+            snapshot_id: "sha256:drv".to_owned(),
+            data_model_version: DATA_MODEL_VERSION.to_owned(),
+            type_rules_version: TYPE_RULES_VERSION.to_owned(),
+            numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
+            interface_digest: String::new(),
+            local_type_table: TypeTable::new_v2(),
+            exports: vec![],
+            imports: vec![],
+            functions: vec![FunctionIrV2 {
+                name: "main".to_owned(),
+                params: vec![],
+                results: vec![i32_ty],
+                entry: 0,
+                blocks: vec![BlockIrV2 {
+                    instructions: vec![InstructionV2::ConstInt {
+                        ty: i32_ty,
+                        bits: 1,
+                    }],
+                    terminator: TerminatorV2::Return { count: 1 },
+                }],
+            }],
+            init_functions: vec![],
+            itables: vec![],
+        };
+        m.interface_digest = m.compute_interface_digest();
+        verify_module_ir_v2(m).expect("valid module")
+    };
+
+    // 1. offline emitter rejects compile_ll_text_to_object
+    let off = ToolchainDriver::offline_emitter();
+    let err = off
+        .compile_ll_text_to_object("define i32 @main() { ret i32 0 }", 0)
+        .expect_err("offline emitter must reject object compilation");
+    assert_eq!(err.code, "E-NATIVE-TOOLCHAIN-NOT-FOUND");
+
+    // 2. empty PATH discovery fails (cc_override absent, PATH wiped)
+    let orig_path = std::env::var("PATH").ok();
+    let orig_utiny = std::env::var("UTINY_CC").ok();
+    let orig_cc = std::env::var("CC").ok();
+    unsafe {
+        std::env::remove_var("UTINY_CC");
+        std::env::remove_var("CC");
+        std::env::set_var("PATH", "/nonexistent-empty-dir");
+    }
+    let err2 = ToolchainDriver::discover(ToolchainOptions::default())
+        .expect_err("discovery must fail with empty PATH");
+    assert_eq!(err2.code, "E-NATIVE-TOOLCHAIN-NOT-FOUND");
+    unsafe {
+        match orig_path {
+            Some(v) => std::env::set_var("PATH", v),
+            None => std::env::remove_var("PATH"),
+        }
+        if let Some(v) = orig_utiny {
+            std::env::set_var("UTINY_CC", v);
+        }
+        if let Some(v) = orig_cc {
+            std::env::set_var("CC", v);
+        }
+    }
+
+    // 3. fake cc that fails --version -> probe failure
+    let p = TempProject::new("fakecc");
+    let fake = p.0.join("fake-clang.sh");
+    std::fs::write(&fake, "#!/bin/sh\nexit 1\n").expect("write fake");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&fake).expect("meta").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake, perms).expect("chmod");
+    }
+    let err3 = ToolchainDriver::discover(ToolchainOptions {
+        cc_override: Some(fake.clone()),
+        ..ToolchainOptions::default()
+    })
+    .expect_err("fake cc failing --version must fail discovery");
+    assert_eq!(err3.code, "E-NATIVE-TOOLCHAIN-NOT-FOUND");
+
+    // 4. fake cc that probes OK but fails at link time -> E-NATIVE-LINKER-FAILED
+    let fake2 = p.0.join("fake-link-clang.sh");
+    std::fs::write(
+        &fake2,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'fake clang 0.2'; exit 0; fi\nif [ \"$1\" = \"-dumpmachine\" ]; then echo 'arm64-apple-macosx27.0.0'; exit 0; fi\nif [ \"$1\" = \"-x\" ]; then cat >/dev/null; printf 'x' ; exit 0; fi\nexit 1\n",
+    )
+    .expect("write fake2");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&fake2).expect("meta").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake2, perms).expect("chmod");
+    }
+    let driver = ToolchainDriver::discover(ToolchainOptions {
+        cc_override: Some(fake2),
+        ..ToolchainOptions::default()
+    })
+    .expect("probe succeeds");
+    let _m = mk_module();
+    let obj = driver
+        .compile_ll_text_to_object("define i32 @main() { ret i32 0 }", 0)
+        .expect("fake object compile");
+    let link_err = driver
+        .link_executable(&[obj], &[], &p.0.join("out.bin"), &p.0.join("w"), false)
+        .expect_err("fake linker failure must map to E-NATIVE-LINKER-FAILED");
+    assert_eq!(link_err.code, "E-NATIVE-LINKER-FAILED");
+    assert!(!p.0.join("out.bin").exists());
+}
+
+// M2-27: hand-built IR mega-2 — SetField natural struct, dynamic StackAllocAt /
+// HeapAllocAt counts, atomic & volatile ptr ops, MarkReadonly, HeapFreeAt,
+// SetArrayElemAt/IndexArrayAt, ScopeEnter/ScopeExit
+#[test]
+fn test_native_m2_27_ir_memory_and_aggregate_ops() {
+    use utiny_core::diagnostic::SourceSpan;
+    use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_core::project::TARGET_VM64_V2;
+    use utiny_ir::v2::{
+        BlockIrV2, FunctionIrV2, InstructionV2, IntOp, NominalId, OverflowMode, ProgramIrV2,
+        StructFieldDef, TerminatorV2, TypeId, TypeKind, TypeTable, verify_ir_v2,
+    };
+
+    let span = SourceSpan {
+        file: "mega2.mlang".to_owned(),
+        start: 0,
+        end: 1,
+    };
+    let i32_ty = TypeId(6);
+    let i64_ty = TypeId(8);
+    let mut table = TypeTable::new_v2();
+    let ptr_i32 = table.intern(TypeKind::Pointer {
+        target: i32_ty,
+        qualifiers: Default::default(),
+        allow_arithmetic: true,
+    });
+    let pair_ty = table.intern(TypeKind::Struct {
+        nominal_id: NominalId {
+            profile: "minilang/0.1".to_owned(),
+            file: "m2".to_owned(),
+            name: "Pair".to_owned(),
+            def_digest: "d".to_owned(),
+        },
+        fields: vec![
+            StructFieldDef {
+                name: "a".to_owned(),
+                ty: i32_ty,
+                byte_offset: 0,
+                bitfield: None,
+                embedded: false,
+            },
+            StructFieldDef {
+                name: "b".to_owned(),
+                ty: i32_ty,
+                byte_offset: 4,
+                bitfield: None,
+                embedded: false,
+            },
+        ],
+        size: 8,
+        align: 4,
+        has_flex_array: false,
+    });
+    let arr2_ty = table.intern(TypeKind::Array {
+        elem: i32_ty,
+        len: 2,
+    });
+
+    let main_fn = FunctionIrV2 {
+        name: "main".to_owned(),
+        params: vec![],
+        results: vec![i32_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                // locals: 0=ptr_i32, 1=ptr_i32, 2=pair, 3=[2 x i32]
+                InstructionV2::Local(0, ptr_i32),
+                InstructionV2::Local(1, ptr_i32),
+                InstructionV2::Local(2, pair_ty),
+                InstructionV2::Local(3, arr2_ty),
+                // pair = {a: 40, b: 2} via SetField on natural struct
+                InstructionV2::ZeroInit(pair_ty),
+                InstructionV2::ConstInt {
+                    ty: i32_ty,
+                    bits: 40,
+                },
+                InstructionV2::SetField {
+                    ty: pair_ty,
+                    field_idx: 0,
+                },
+                InstructionV2::ConstInt {
+                    ty: i32_ty,
+                    bits: 2,
+                },
+                InstructionV2::SetField {
+                    ty: pair_ty,
+                    field_idx: 1,
+                },
+                InstructionV2::StoreLocal(2),
+                InstructionV2::ScopeEnter,
+                InstructionV2::ScopeExit,
+                // dynamic StackAllocAt(count=1) + volatile store + atomic load -> 10
+                InstructionV2::ConstInt {
+                    ty: i64_ty,
+                    bits: 1,
+                },
+                InstructionV2::StackAllocAt {
+                    ptr_ty: ptr_i32,
+                    count_on_stack: true,
+                    readonly: false,
+                    source: span.clone(),
+                },
+                InstructionV2::StoreLocal(0),
+                InstructionV2::LoadLocal(0),
+                InstructionV2::ConstInt {
+                    ty: i32_ty,
+                    bits: 10,
+                },
+                InstructionV2::StorePtrAt {
+                    ptr_ty: ptr_i32,
+                    volatile: true,
+                    atomic: false,
+                    source: span.clone(),
+                },
+                InstructionV2::LoadLocal(0),
+                InstructionV2::LoadPtrAt {
+                    ptr_ty: ptr_i32,
+                    volatile: false,
+                    atomic: true,
+                    source: span.clone(),
+                },
+                // HeapAllocAt(count=2) + atomic store/load + MarkReadonly + HeapFreeAt -> 7
+                InstructionV2::ConstInt {
+                    ty: i64_ty,
+                    bits: 2,
+                },
+                InstructionV2::HeapAllocAt {
+                    ptr_ty: ptr_i32,
+                    count_on_stack: true,
+                    source: span.clone(),
+                },
+                InstructionV2::StoreLocal(1),
+                InstructionV2::LoadLocal(1),
+                InstructionV2::ConstInt {
+                    ty: i32_ty,
+                    bits: 7,
+                },
+                InstructionV2::StorePtrAt {
+                    ptr_ty: ptr_i32,
+                    volatile: false,
+                    atomic: true,
+                    source: span.clone(),
+                },
+                InstructionV2::LoadLocal(1),
+                InstructionV2::LoadPtrAt {
+                    ptr_ty: ptr_i32,
+                    volatile: true,
+                    atomic: false,
+                    source: span.clone(),
+                },
+                InstructionV2::LoadLocal(1),
+                InstructionV2::MarkReadonly { ptr_ty: ptr_i32 },
+                InstructionV2::LoadLocal(1),
+                InstructionV2::HeapFreeAt {
+                    ptr_ty: ptr_i32,
+                    source: span.clone(),
+                },
+                // SetArrayElemAt + IndexArrayAt -> 5
+                InstructionV2::ConstInt {
+                    ty: i32_ty,
+                    bits: 1,
+                },
+                InstructionV2::ConstInt {
+                    ty: i32_ty,
+                    bits: 2,
+                },
+                InstructionV2::MakeArray {
+                    ty: arr2_ty,
+                    len: 2,
+                },
+                InstructionV2::StoreLocal(3),
+                InstructionV2::LoadLocal(3),
+                InstructionV2::ConstInt {
+                    ty: i64_ty,
+                    bits: 0,
+                },
+                InstructionV2::ConstInt {
+                    ty: i32_ty,
+                    bits: 5,
+                },
+                InstructionV2::SetArrayElemAt {
+                    ty: arr2_ty,
+                    source: span.clone(),
+                },
+                InstructionV2::ConstInt {
+                    ty: i64_ty,
+                    bits: 0,
+                },
+                InstructionV2::IndexArrayAt {
+                    ty: arr2_ty,
+                    source: span.clone(),
+                },
+                // sum: 10 + 7 + 5 + 40 + 2 = 64
+                InstructionV2::LoadLocal(2),
+                InstructionV2::ProjectField {
+                    ty: pair_ty,
+                    field_idx: 0,
+                },
+                InstructionV2::IntOpAt {
+                    ty: i32_ty,
+                    op: IntOp::Add,
+                    overflow: OverflowMode::UnsignedWrap,
+                    source: span.clone(),
+                },
+                InstructionV2::LoadLocal(2),
+                InstructionV2::ProjectField {
+                    ty: pair_ty,
+                    field_idx: 1,
+                },
+                InstructionV2::IntOpAt {
+                    ty: i32_ty,
+                    op: IntOp::Add,
+                    overflow: OverflowMode::UnsignedWrap,
+                    source: span.clone(),
+                },
+                InstructionV2::IntOpAt {
+                    ty: i32_ty,
+                    op: IntOp::Add,
+                    overflow: OverflowMode::UnsignedWrap,
+                    source: span.clone(),
+                },
+                InstructionV2::IntOpAt {
+                    ty: i32_ty,
+                    op: IntOp::Add,
+                    overflow: OverflowMode::UnsignedWrap,
+                    source: span.clone(),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+
+    let prog = ProgramIrV2 {
+        target: TARGET_VM64_V2.to_owned(),
+        snapshot_id: "sha256:mega2".to_owned(),
+        data_model_version: DATA_MODEL_VERSION.to_owned(),
+        type_rules_version: TYPE_RULES_VERSION.to_owned(),
+        numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
+        type_table_digest: table.digest(),
+        aggregate_layout_digest: table.aggregate_layout_digest(),
+        type_table: table,
+        functions: vec![main_fn],
+        itables: vec![],
+    };
+    let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid mega2 program");
+    let vm_result = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("vm run");
+    let vm_exit = match vm_result.values.first() {
+        Some(VmValue::Int { bits, .. }) => *bits as i64 as i32,
+        _ => -1,
+    };
+    assert_eq!(vm_exit, 64);
+
+    let p = TempProject::new("mega2");
+    let opts = NativeBuildOptions {
+        cache_dir: p.0.join("cache"),
+        ..NativeBuildOptions::default()
+    };
+    let exe = p.0.join("app.bin");
+    build_native_executable(&verified, &exe, &opts).expect("native build");
+    let out = Command::new(&exe).output().expect("run native exe");
+    assert_eq!(out.status.code(), Some(64));
+}
+
+// M2-28: SPI default trait impls, dyn Debug, registry merge & builtin bootstrap
+#[test]
+fn test_native_m2_28_spi_defaults_and_registry_merge() {
+    use std::sync::Arc;
+    use utiny_backend::registry::{BackendRegistry, ensure_builtin_registered};
+    use utiny_backend::spi::{
+        BackendDescriptor, CodegenBackend, CodegenOptions, CodegenOutput, EmitKind,
+    };
+    use utiny_core::diagnostic::DiagnosticResult;
+    use utiny_core::diagnostic_explain::{ExplainExample, ExplainRule};
+    use utiny_ir::v2::{VerifiedIrV2, VerifiedModuleIrV2};
+
+    struct DummyBackend;
+    impl CodegenBackend for DummyBackend {
+        fn descriptor(&self) -> BackendDescriptor {
+            BackendDescriptor {
+                backend_id: "dummy",
+                backend_family: "test",
+                supported_emits: &[EmitKind::LlvmIr],
+                requires_toolchain: false,
+            }
+        }
+        fn compile_module_ir(
+            &self,
+            _module: &VerifiedModuleIrV2,
+            emit: EmitKind,
+            _opts: &CodegenOptions,
+        ) -> DiagnosticResult<CodegenOutput> {
+            Ok(CodegenOutput::new("dummy", emit, String::new()))
+        }
+        fn compile_program_ir(
+            &self,
+            _program: &VerifiedIrV2,
+            emit: EmitKind,
+            _opts: &CodegenOptions,
+        ) -> DiagnosticResult<CodegenOutput> {
+            Ok(CodegenOutput::new("dummy", emit, String::new()))
+        }
+        // NOTE: no explain_rules override -> exercises the default empty impl
+    }
+
+    let dummy = DummyBackend;
+    assert!(dummy.explain_rules().is_empty());
+    assert!(dummy.supports_emit(EmitKind::LlvmIr));
+    assert!(!dummy.supports_emit(EmitKind::Executable));
+    let dbg_text = format!("{:?}", &dummy as &dyn CodegenBackend);
+    assert!(dbg_text.contains("dummy"));
+
+    // registry merge with an overlapping applicable profile exercises and_modify
+    struct RuleBackend;
+    impl CodegenBackend for RuleBackend {
+        fn descriptor(&self) -> BackendDescriptor {
+            BackendDescriptor {
+                backend_id: "ruley",
+                backend_family: "test",
+                supported_emits: &[EmitKind::LlvmIr],
+                requires_toolchain: false,
+            }
+        }
+        fn compile_module_ir(
+            &self,
+            _module: &VerifiedModuleIrV2,
+            emit: EmitKind,
+            _opts: &CodegenOptions,
+        ) -> DiagnosticResult<CodegenOutput> {
+            Ok(CodegenOutput::new("ruley", emit, String::new()))
+        }
+        fn compile_program_ir(
+            &self,
+            _program: &VerifiedIrV2,
+            emit: EmitKind,
+            _opts: &CodegenOptions,
+        ) -> DiagnosticResult<CodegenOutput> {
+            Ok(CodegenOutput::new("ruley", emit, String::new()))
+        }
+        fn explain_rules(&self) -> Vec<ExplainRule> {
+            vec![ExplainRule {
+                explain_id: "E-NATIVE-BACKEND-UNKNOWN".to_owned(),
+                code: "E-NATIVE-BACKEND-UNKNOWN".to_owned(),
+                category: "project_config".to_owned(),
+                stage: "project_input".to_owned(),
+                summary: "dup rule".to_owned(),
+                rule: "dup".to_owned(),
+                applicable_profiles: vec!["c11/0.3".to_owned()],
+                examples: vec![ExplainExample {
+                    bad: "b".to_owned(),
+                    good: "g".to_owned(),
+                    note: None,
+                }],
+            }]
+        }
+    }
+
+    let mut reg = BackendRegistry::new();
+    reg.register(Arc::new(DummyBackend)).expect("dummy");
+    reg.register(Arc::new(RuleBackend)).expect("ruley");
+    reg.register(Arc::new(utiny_backend::llvm_ir::LlvmIrBackend))
+        .expect("llvm-ir");
+    let rules = reg.all_explain_rules();
+    let merged = rules
+        .iter()
+        .find(|r| r.explain_id == "E-NATIVE-BACKEND-UNKNOWN")
+        .expect("merged rule");
+    assert!(merged.applicable_profiles.contains(&"c11/0.3".to_owned()));
+
+    ensure_builtin_registered();
+}
+
+#[allow(dead_code)]
+fn _unused(_p: &Path) -> BTreeMap<String, String> {
+    BTreeMap::new()
+}

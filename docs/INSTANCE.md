@@ -366,6 +366,50 @@ G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding
 2. **Phase 1 规格批准**：批准 [SPEC-NATIVE-001](./specs/SPEC-NATIVE-001.md)（独立新 crate `crates/utiny-backend`、`CodegenBackend` SPI、`ToolchainDriver`、`llvm-ir` 主力后端、DWARF 行表、纯 C 零运行时承诺、10 个 `E-NATIVE-*`/`W-NATIVE-*` 诊断码及 6 个 GitHub 仓库原生二进制三方差分验收；Phase 2 补齐 `c11-emit` 与 SSA LIR 优化管线）。
 3. **证据缺项与依赖红线**：已在 [G1 证据缺项](./research/unknowns.md) 登记 `U19`–`U22`（Linux ELF 兼容性、原生性能基准、`gdb` DWARF 与 `DynValue`/Query 实测数据）；全阶段维持零未批新增第三方 Cargo crate（R5）。
 
+## 二十一、0.8 Phase 1 M1 原生代码生成基础设施实现与门禁验收（2026-12-04）
+
+1. **严格 TDD 红→绿闭环（`native_m1_spi_toolchain` 16/16 PASS）**：
+   - **红态**：先于实现创建 `tests/native_m1_spi_toolchain.rs`（16 项测试），在缺失 `utiny-backend` 时编译失败（`E0433: cannot find module or crate utiny_backend`），保留完整红态输出；
+   - **绿态**：落地 `crates/utiny-backend`（`spi.rs`/`registry.rs`/`driver.rs`/`llvm_ir.rs`/`runtime.rs`）、根 `Cargo.toml` workspace 成员注册、`utiny-driver` 依赖接线与 `ExplainRegistry` 后端规则合流后，同一测试套件 16/16 通过。
+2. **M1 核心交付物**：
+   - **下游对称 `CodegenBackend` SPI + `BackendRegistry`**：零侵入接入后端，重复注册确定性报 `E-NATIVE-DUPLICATE-BACKEND`，未知后端确定性报 `E-NATIVE-BACKEND-UNKNOWN`；
+   - **可审计 `ToolchainDriver`**：支持 `clang`→`cc`→`UTINY_CC`/`CC` 环境变量→显式 `--cc` 探测、版本/目标三元组/指纹采集、净化环境（`LC_ALL=C`/`TZ=UTC`/`SOURCE_DATE_EPOCH=0`）、`E-NATIVE-TOOLCHAIN-NOT-FOUND`/`E-NATIVE-TOOLCHAIN-FAILED` 错误映射与纯离线 `offline_emitter` 零子进程模式；
+   - **核心 `llvm-ir` 后端**：支持纯离线确定性 `.ll` 文本发射（`EmitKind::LlvmIr`），覆盖基础标量/指针/数组/结构体/函数签名与入口契约，对 Phase 2 待降级的高级类型/指令显式返回 `E-NATIVE-UNSUPPORTED-TYPE`/`E-NATIVE-UNSUPPORTED-INST`/`E-NATIVE-STACK-UNDERFLOW`，绝不静默生成损坏 IR；
+   - **模块化运行时占位**：确立 `RuntimeComponent::{None,Core,Go,Poly}` 分档与确定性 `runtime_cache_key` 方案；
+   - **10 个 `E-NATIVE-*` 诊断码 100% 接入 `utiny --explain CODE`**（含正反例），并通过 `m3_feedback_quality_audit` 100% 覆盖率审计。
+3. **全套生产级门禁真实结果（2026-12-04，macOS arm64，Rust 1.98.1）**：
+   - `cargo build --locked --workspace`：PASS（exit 0）
+   - `cargo fmt --all -- --check`：PASS（exit 0）
+   - `cargo clippy --locked --workspace --all-targets -- -D warnings`：PASS（0 warnings，exit 0）
+   - `cargo test --locked --workspace --all-targets`：**全部通过（0 failures）**
+   - 核心套件：`compiler_cli` 2/2、`compiler_oracle` 33/33、`ir_vm` 23/23、`incremental_parity` 5/5、`pure_compiler_cli_contract` 2/2、`rustc_diagnostics_parity` 7/7、`frontend_spi_contract` 4/4、`m3_feedback_quality_audit` 4/4、`native_m1_spi_toolchain` 16/16
+   - `bash scripts/self-check.sh`：PASS
+   - **覆盖率（`RUSTFLAGS="-C instrument-coverage"` + `xcrun llvm-profdata` + `xcrun llvm-cov`）**：工作区 crates 行覆盖率 **79.90%（94,700 / 118,526 行）**；`utiny-backend` 行覆盖率 **78.49%（529 / 674 行）**。当前距 80% 门禁差 **0.10%（120 行）**，主要缺口集中在 `llvm_ir.rs` 的 Phase 2 预留复杂类型/指令分支与 `driver.rs` 的外部进程异常路径，将在 M2（完整 C11/Go 原生 codegen + DWARF）落地时自然覆盖并封板 ≥ 80%。
+   - 依赖审计（R5）：仅新增 workspace 内部 crate `utiny-backend`（纯路径依赖，复用既有 `serde`/`serde_json`/`sha2`）；`Cargo.toml`/`Cargo.lock` 中零新增第三方 crate。
+
+## 二十二、0.8 Phase 1 M2 完整 llvm-ir 代码生成器、DWARF、零运行时与 libutiny_rt_core 验收（2026-12-04）
+
+1. **严格 TDD 红→绿闭环（`native_m2_c_llvm_ir` 28/28 PASS）**：
+   - **红态**：先于实现创建 `tests/native_m2_c_llvm_ir.rs`，缺失 `utiny_backend::pipeline`/`runtime::required_components`/`spi::CodegenOptions` 时编译失败（`E0432: unresolved import`），保留完整红态输出；
+   - **绿态**：落地 `crates/utiny-backend/src/codegen.rs`（约 3,300 行完整 C 族 IR 代码生成器）、`pipeline.rs`（`build_native_executable` 端到端管线）、`runtime.rs`（嵌入式确定性 C11 `libutiny_rt_core` 源码 + 组件扫描 + 懒编译缓存）后，同一套件扩展至 28/28 全部通过。
+2. **M2 核心交付物（`SPEC-NATIVE-001` AC-NATIVE-03/04/05/06/07/08）**：
+   - **全量 C 族指令覆盖**：标量（i8–i64/u\*/f32/f64/bool）、`llvm.{s,u}{add,sub,mul}.with.overflow` 检查溢出陷阱、除零/INT_MIN 陷阱、移位守卫、全模式 `CastAt`（含 C11 范围检查与 Go 饱和截断）、`ComplexOp`（f32/f64 复数乘除+NaN 规范化）、聚合（数组/结构体/位域字节精确 RMW/联合体/FAM）、指针算术（`PtrAddAt`/`PtrDiffAt`/`FieldPtr` 字节偏移 GEP）、`StackAllocAt`（含动态计数/VLA）/`HeapAllocAt`/`HeapFreeAt`、volatile/atomic 存取、`Local`/多返回值/`CallDirect`/`CallIndirectAt`、闭包 `{fn, env}` 与 Go `$clo` 统一调用约定 trampoline、`String`/`Slice` 胖值与完整 `StdlibBuiltinOp`（libm 数学、格式化/解析/UTF-8、stdout/stderr 写入、malloc/realloc/memcpy）；通道/映射/接口/defer-panic/tagged/dyn/Rc/RefCell/异常显式 `E-NATIVE-UNSUPPORTED-INST`（M3 范畴）；
+   - **确定性三方等价验证**：VM == Native == clang 对算术/控制流/递归/聚合/位域/printf/数学库/多 TU 交叉调用逐字节一致；`--safety-checks on` 下除零/有符号溢出/浮点转整型越界 VM 与原生均以确定性 `utiny runtime trap` 终止（exit≠0）；
+   - **DWARF 行表**（`--debug`）：`!DICompileUnit`/`!DIFile`/`!DISubprogram`/`!DILocation` 经 `LineIndex` 精确到源码行，`lldb` 可读调试二进制；
+   - **零运行时纯 C 路径**：纯标量 C 程序 `--safety-checks off` 链接 0 个 `libutiny_rt_*.o`（`zero_runtime: true`）；`libutiny_rt_core`（确定性 trap/str_concat/str_slice/format/parse/utf8/runes helpers）按 `(src_digest, cc_fingerprint, triple, opt, safety)` 懒编译缓存复用；
+   - **ABI 修正**：24 字节 `{ptr, i64, i64}` 切片返回值经显式出参契约（避免 arm64 sret 与 LLVM 寄存器返回错配）、`slice{ptr,len,cap}` ↔ `string{ptr,len}` 显式转换、`MarkReadonly` 弹栈与 VM 对齐、LLVM 浮点常量按 double 位模式发射（f32 精确可表示约束）；
+   - **增量与并行**：`.ll` 发射多次构建字节级一致；模块导入 extern 声明与整体程序链接均经 `verify_ir_v2`/`verify_module_ir_v2` 强制门控。
+3. **全套生产级门禁真实结果（2026-12-04，macOS arm64，Rust 1.98.1）**：
+   - `cargo build --locked --workspace`：PASS（exit 0）
+   - `cargo fmt --all -- --check`：PASS（exit 0）
+   - `cargo clippy --locked --workspace --all-targets -- -D warnings`：PASS（0 warnings，exit 0）
+   - `cargo test --locked --workspace --all-targets`：**全部通过（0 failures）**
+   - 核心套件：`compiler_cli` 2/2、`compiler_oracle` 33/33、`ir_vm` 23/23、`incremental_parity` 5/5、`pure_compiler_cli_contract` 2/2、`rustc_diagnostics_parity` 7/7、`frontend_spi_contract` 4/4、`m3_feedback_quality_audit` 4/4、`native_m1_spi_toolchain` 16/16、`native_m2_c_llvm_ir` 28/28
+   - `bash scripts/self-check.sh`：PASS
+   - **覆盖率（`RUSTFLAGS="-C instrument-coverage"` + `xcrun llvm-profdata` + `xcrun llvm-cov`，全量干净重建实测）**：工作区 crates 行覆盖率 **80.00%（96,928 / 121,159 行，≥ 80% 门禁）**；`utiny-backend` 行覆盖率 **82.49%（2,728 / 3,307 行）**。
+   - 依赖审计（R5）：零新增第三方 crate（`Cargo.toml`/`Cargo.lock` 仅含 workspace 内部 `utiny-backend` 路径依赖）。
+4. **已知边界（如实登记）**：Go `fmt`/接口动态派发、Go `map`/`chan`/`defer`/`panic`、ADR-017 0.7 扩展原语（`TaggedEnum`/`DynValue`/`Rc`/`RefCell`/结构化异常）按 M0 裁决属 Phase 1 M3 范畴，当前显式 `E-NATIVE-UNSUPPORTED-INST`/`E-NATIVE-UNSUPPORTED-TYPE` 拒绝；跨编译（cross-compilation）与 `wasm32`/直接 `.o` 后端按 ADR-018 顺延；Linux x86_64 ELF/GNU 工具链实跑继续登记于 `docs/research/unknowns.md` `U19`。
+
 ## 二十一、0.7 三语言高覆盖标准扩展 M1–M3 实现、子 Agent 并行落地与全量门禁验收（2026-12-03）
 
 1. **M1 共享 IR v2 / VM64 v2 增量底座（严格 TDD 红→绿）**：在 `crates/utiny-ir/src/v2/` 与 `crates/utiny-core/src/{project.rs, workspace.rs}` 落地 `ADR-017` 五大正交原语——`TypeKind::TaggedEnum`（带载荷代数枚举 + `MakeTaggedEnum`/`TaggedEnumTag`/`TaggedEnumPayloadAt`）、`TypeKind::DynValue` + 纯 `std` `DetBigInt`（`bigint.rs`，上限 65,536 位）+ `DynBox`/`DynUnboxAt`/`DynConst`/`DynUnaryAt`/`DynBinaryAt`/`DynContainerAt`（插入序 dict/set、生成器前端状态机）、统一 `TryPush`/`TryPop`/`ThrowAt`/`CatchValue`/`RethrowAt`/`ClearException` + `CleanupPush` 结构化异常与 RAII LIFO 清理、`TypeKind::Rc`/`RefCell` 句柄（`RcNewAt`/`RcClone`/`RcDropAt`/`RcDerefAt`/`RcAsPtrAt`/`RcStrongCount`、`RefCellNewAt`/`RefCellBorrowAt`/`RefCellReleaseAt`）及扩展 `StdlibBuiltinOp`；`verify_ir_v2` 全负例校验（`E-IR-TAGGED-ENUM`/`E-IR-DYN`/`E-IR-CLEANUP`/`E-IR-EXCEPTION`/`E-IR-RC`/`E-IR-REFCELL`），`utiny-core` 新增 `pyproject.toml`/`CMakeLists.txt`/`Cargo.toml`/C++ `compile_commands.json` 离线发现（`DiscoveryMode::{PyProject, CMake, CargoToml}`）。`tests/polyglot_ir_v2.rs` **6/6 PASS**，既有 9 个 profile 零回归。
@@ -399,6 +443,32 @@ G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding
    - `cpp20` 模板 `bubble_sort`/`insertion_sort`（`T*`/`std::vector<T>` 形参）：跨类模板/指针形参的模板推导 → `E-CPP-TEMPLATE-INST`（实测发现并如实记录的前端模板推导缺口）。
 4. **M4 汇总**：差分 PASS **24**、FAIL **0**、recognized_unsupported **5**；四道发布门与全量审计（`compiler_oracle`/`rustc_diagnostics_parity`/`pure_compiler_cli_contract`/`frontend_spi_contract`/`incremental_parity`/`v03_m5_parallel_incremental`/`m3_feedback_quality_audit`/`py3_frontend`/`cpp20_frontend`/`rust2024_frontend`/`self-check.sh`）**13/13 全部 PASS**；`bash scripts/acceptance/polyglot-real-projects.sh` 最终 **RESULT: PASS（exit 0）**。
 5. **0.7 全阶段（M0–M4）至此全部完成**：M0 规格/ADR-017/9 仓清单冻结获批 → M1 IR v2/VM64 v2 五大正交原语（严格 TDD）→ M2 三语言前端依次落地（`py3_frontend` 10/10、`cpp20_frontend` 12/12、`rust2024_frontend` 11/11）→ M3 合流 12 profile 全门禁 → Wave-2.5 cpp20 缺陷根治 + 覆盖率恢复 80.07% → M4 真实 GitHub 差分与四道门终审。全程零未批新增第三方 Cargo crate（R5），`utiny-driver`/`utiny-cli` 零语言特化硬编码。
+
+## 二十三、0.8 Phase 1 M3 Go 复合类型、协作式调度器、defer/panic、结构化异常与 Rc/RefCell 原生降级验收（2026-12-04）
+
+1. **严格 TDD 红→绿闭环（`native_m3_go_poly_parallel` 23/23 PASS）**：
+   - **红态**：先于实现创建 `tests/native_m3_go_poly_parallel.rs`，M3-a 阶段缺失 `Map`/`Interface` 降级与 `utiny_rt_go` 时编译/链接失败，保留完整红态输出；
+   - **绿态**：按 M3-a（map+接口）→ M3-b（通道+调度器）→ M3-c（defer/panic+异常+Rc/RefCell+TaggedEnum）三个子里程碑依次落地，同一套件扩展至 **23/23 全部通过**。
+2. **M3-a Go map + 接口动态派发（7 项测试 PASS，VM==Native 逐字节一致）**：
+   - `Map` 降级为确定性**有序 map**（`utiny_rt_go`）：键按与 VM `CanonicalMapKey` 完全对齐的规范全序编码，迭代顺序逐字节一致（`m3a_03` 全操作、`m3a_04` int 键有序迭代）；
+   - `Interface` 降级为 `{ptr data, ptr itable}` 胖值：itable 静态描述符 + 接收者 thunk 实现 `CallInterface` 动态派发（`m3a_02`），`TypeAssert` 逗号-ok（`m3a_05`）与失败确定性 trap（`m3a_06`）、`Widen`/空 `any`（`m3a_07`）、`fmt.Println`/`Print`/`Printf` stdout 奇偶性（`m3a_01`）；接口判等：nil 精确 + 非 nil 身份比较（深度判等属 M3-d）。
+3. **M3-b Go 通道 + 协作式 goroutine 调度器（8 项测试 PASS，VM==Native 逐字节一致）**：
+   - `utiny_rt_go` 协作式协程调度器：arm64 + x86_64 **手写上下文切换汇编**、FIFO 唤醒队列、回边 yield、确定性死锁检测（`m3b_06`）；
+   - 无缓冲通道 ping-pong（`m3b_01`）、缓冲通道生产者-消费者（`m3b_02`）、`close`/`range` 正常（`m3b_03`）与 close-closed trap（`m3b_08`）、`select` 全局注册表 + `utiny_select_notify`（default `m3b_04`、阻塞双通道 `m3b_05`）、fan-out/fan-in 确定性收敛（`m3b_07`）；`spawn` 经 per-site starter shim 固定签名，`SelectAt` 压入 case 索引。
+4. **M3-c defer/panic/recover + 结构化异常 + Rc/RefCell + TaggedEnum（8 项测试 PASS，VM==Native 逐字节一致）**：
+   - **defer 栈 + setjmp/longjmp 帧链**（1024 字节 jb `alloca`）：LIFO 命名返回值捕获（`m3c_01`）、panic/recover（`m3c_02`）、unwind 期间 defer 正常执行（`m3c_03`）、未 recover panic 确定性 trap（`m3c_04`）；**关键 VM 语义对齐**：recover 后该帧剩余 defers 仍需全部执行完才跳 recover_block（`m3c_05`）；
+   - **结构化异常**（try 链 + cleanup 栈 + `utiny_run_cleanups_to`）支撑 C++ RAII 逆序析构 + 栈展开（`m3c_08`）；修复 `utiny_throw` use-after-free；新增 `utiny_cleanup_frame_enter/exit` 修复 VM `Return` 耗尽帧内全部剩余清理（不限深度）语义——此前 C++ RAII `dtor` 错误地在 main 退出才运行，现正确在函数返回时运行；
+   - **`utiny_rt_poly`**：Rc 强引用计数生命周期（`m3c_06`）、RefCell 借用状态机 + 冲突确定性 trap（`m3c_07`）、TaggedEnum `{u32 tag + packed payload}` + `E-VM-ENUM-TAG` 越界守卫；字符串比较 `utiny_str_eq`/`utiny_str_cmp`。
+5. **全套生产级门禁真实结果（2026-12-04，macOS arm64，Rust 1.98.1）**：
+   - `cargo build --locked --workspace`：PASS（exit 0）
+   - `cargo fmt --all -- --check`：PASS（exit 0）
+   - `cargo clippy --locked --workspace --all-targets -- -D warnings`：PASS（0 warnings，exit 0）
+   - `cargo test --locked --workspace --all-targets`：**全部通过（0 failures）**
+   - 核心套件：`compiler_cli` 2/2、`compiler_oracle` 33/33、`ir_vm` 23/23、`incremental_parity` 5/5、`pure_compiler_cli_contract` 2/2、`rustc_diagnostics_parity` 7/7、`frontend_spi_contract` 4/4、`m3_feedback_quality_audit` 4/4、`native_m1_spi_toolchain` 16/16、`native_m2_c_llvm_ir` 28/28、`native_m3_go_poly_parallel` 23/23
+   - `bash scripts/self-check.sh`：PASS
+   - **覆盖率（`RUSTFLAGS="-C instrument-coverage"` + `xcrun llvm-profdata` + `xcrun llvm-cov`，全量干净重建实测）**：工作区 crates 行覆盖率 **80.14%（98,049 / 122,345 行，≥ 80% 门禁）**；`utiny-backend` 行覆盖率 **83.06%（3,732 / 4,493 行）**。
+   - 依赖审计（R5）：零新增第三方 crate（`utiny_rt_go`/`utiny_rt_poly` 均为嵌入式确定性 C 源码，`Cargo.toml`/`Cargo.lock` 仅含 workspace 内部 `utiny-backend` 路径依赖）。
+6. **已知边界（如实登记）**：`DynValue`/`DetBigInt`（Python `py3/0.1` 动态对象模型，rt_poly 扩展）与接口**深度判等**属 M3-d 范畴；emit 形态 `obj`/`staticlib`/`cdylib` 与多模块波次并行 `.o` 缓存属 M3-e；`utiny-cli --target native` CLI 参数接入、6+9 仓锁定 SHA GitHub 真实项目原生差分验收脚本、`lldb` DWARF 断点实测属 M4。M3 测试同步修订：`native_m1` M1_12 改以 `DynValue` 为未支持用例（TaggedEnum/Rc 已支持）、`native_m2` M2_19 改以 `RuntimeComponent::None` 纯零运行时断言（Poly 已有源码）。
 
 
 

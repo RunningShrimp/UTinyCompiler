@@ -736,13 +736,15 @@ impl Session {
 
     /// Looks up a diagnostic explanation rule for `utiny --explain CODE`.
     pub fn explain(&self, id: &str, language_profile: Option<&str>) -> Option<ExplainRule> {
-        let extra = self.registry().all_explain_rules();
+        let mut extra = self.registry().all_explain_rules();
+        extra.extend(utiny_backend::registry::BackendRegistry::builtin().all_explain_rules());
         diagnostics::lookup_explain_rule(id, language_profile, &extra)
     }
 
     /// Returns all known diagnostic explain IDs registered across core and all SPI frontends.
     pub fn all_explain_ids(&self) -> Vec<String> {
-        let extra = self.registry().all_explain_rules();
+        let mut extra = self.registry().all_explain_rules();
+        extra.extend(utiny_backend::registry::BackendRegistry::builtin().all_explain_rules());
         diagnostics::build_explain_registry(&extra).all_ids()
     }
 }

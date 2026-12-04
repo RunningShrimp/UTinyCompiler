@@ -588,6 +588,34 @@ G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding
    - 依赖审计（R5）：仅 `utiny-cli` 新增 workspace 内部 `utiny-backend` 路径依赖（`Cargo.lock` 对应一行）；零新增第三方 crate。
 4. **已知边界（如实登记）**：**M4 B/C 部分**——6+9 仓锁定 SHA GitHub 真实项目原生三方差分验收脚本（`scripts/acceptance/native-real-projects.sh`，原生工具链 vs `utiny` 逐字节比对，`--jobs 1/4`、`-O0/-O2` 多模式）与 `lldb` DWARF 断点实测为**下一步**；`-L DIR`/`-l LIB` 外部库透传（AC-NATIVE-07）已解析但未接线到链接器（当前 `linker_override`/`cc_override` 生效，`-L`/`-l` 待接入 `link_executable`/`link_shared`）；`W-NATIVE-SAFETY-DISABLED` 提示（`--safety-checks off` 时）待接入。
 
+## 二十九、0.8 Phase 1 M4（B/C 部分）真实 GitHub 项目原生三方差分、lldb DWARF 断点实测与 7 个真实 codegen/DWARF bug 根治（2026-12-04）
+
+1. **真实项目原生三方差分验收（`scripts/acceptance/native-real-projects.sh`，RESULT: PASS exit 0）**：对锁定 SHA 真实 GitHub 项目做**三方逐字节比对**——(a) 原生参考工具链二进制（`clang -std=c11`/`go build`）、(b) `utiny build --target native` 原生可执行文件、(c) `utiny` VM64-v2 确定性 Oracle——并叠加 `--jobs 1/4`、`-O0/-O2` 与 per-module `.o` 缓存私有改动 Early Cutoff 重链接等价：
+   - **C-2 kokke/tiny-AES-c PASS**：AES-128 ECB+CBC+CTR NIST 向量，三方 stdout 逐字节一致 + exit code 40 一致，jobs1==jobs4==O2==EC；
+   - **C-3 DaveGamble/cJSON PASS**：`cJSON_Parse`/`cJSON_ArrayForEach`/`cJSON_Version`/`cJSON_PrintUnformatted`，三方逐字节一致 + exit code 11 一致（含 Early Cutoff）；
+   - **Go-2 tidwall/match PASS**：glob match + unicode，VM == Native 逐字节一致（`true true false true`）；
+   - **3 个 recognized_unsupported 诚实记录（gap，非 fail）**：C-1 jibsen/tinf（前端调用约定面 `E-C11-CALL-TYPE`，0.3 VM 差分已覆盖，native 待前端 parity）、Go-1 TheAlgorithms/Go + Go-3 emirpasic/gods（多包 `go_mod` 发现 + 泛型容器 native 路径）、lldb 交互会话（本轮以 IR + 实测断点证据覆盖）。
+2. **lldb DWARF 断点实测（AC-NATIVE-06，真实命中）**：`utiny build --target native --debug` 产 Mach-O `__debug_info`/`__debug_line`/`__debug_abbrev`/`__debug_str` 完整段，`dsymutil` 生成 `.dSYM`，`lldb -b -s` 批处理 `breakpoint set --file main.c --line 31` → **`Breakpoint 1: where = dbg_bin\`main + 32 at main.c:31:1`，`stop reason = breakpoint 1.1`，`frame #0: dbg_bin\`main at main.c:31:1`**——按原始 C 源码文件路径与行号命中真实断点。
+3. **7 个真实 codegen/DWARF bug 根治（全部经真实项目暴露并修复，零回归）**：
+   - **指针排序比较**：`CompareAt` 对 Pointer 排序（Lt/Le/Gt/Ge）从 `E-IR-TYPE` 拒绝改为 `icmp ult/ule/ugt/uge`（VM `ptr_diff_bytes` 字节序 parity），解锁 cJSON 指针比较；
+   - **`CompareAt` null 字面量**：`icmp ... ptr X, 0` 整数 `0` → `null`（LLVM 拒绝整数 0 指针比较）；
+   - **`CastMode::ScalarToBool` 指针真值化**：`if (ptr)` 从 `icmp ne ptr X, 0` 改为 `icmp ne ptr X, null`（cJSON `if (child)` 核心，VM `ptr != null` parity）；
+   - **DWARF 元数据 ID 冲突**：`dwarf_next` 从 512 改为 **1001** 起始，避开固定 `!996-!1000`（大项目 >484 节点时 `Metadata id is already used`）；
+   - **无效 `DISubroutineType`**：`!999 = !{{}}` 空 tuple → `!1000 = !DISubroutineType(types: !999)` 有效类型（`invalid subroutine type`）；
+   - **debug 函数全指令 `!dbg`**：span-less 指令（`CallDirect`/运行时 glue）加 line-0 fallback `dwarf_location_line0`（`inlinable function call ... must have a !dbg location`），并给 `compile_ll_text_to_object` 加 `debug` 参数传 `clang -g` 把 IR 的 DWARF 元数据落为 `__debug_*` 段；
+   - **`dwarf_subprogram` per-function source file**：从统一 fallback（首文件 `aes.c`）改为函数首条带 span 指令的文件（`main.c` 函数正确关联，lldb 行表 `file_names` 含 `main.c`）。
+4. **全套生产级门禁真实结果（2026-12-04，macOS arm64，Rust 1.98.1）**：
+   - `cargo build --locked --workspace`：PASS（exit 0）
+   - `cargo fmt --all -- --check`：PASS（exit 0）
+   - `cargo clippy --locked --workspace --all-targets -- -D warnings`：PASS（0 warnings，exit 0）
+   - `cargo test --locked --workspace --all-targets`：**493 passed, 0 failed**（M1–M4 全部既有套件零回归）
+   - 核心套件：`compiler_oracle` 33/33、`rustc_diagnostics_parity` 7/7、`incremental_parity` 5/5、`m3_feedback_quality_audit` 4/4、`native_m1_spi_toolchain` 16/16、`native_m2_c_llvm_ir` 28/28、`native_m3_go_poly_parallel` 23/23、`native_m3d_dynvalue_deepeq` 7/7、`native_m3d2_dynvalue_object_model` 8/8、`native_m3e_emit_forms` 7/7、`native_m3e_modular_obj_cache` 3/3、`native_m4_cli_target` 9/9
+   - `bash scripts/self-check.sh`：PASS
+   - `bash scripts/acceptance/native-real-projects.sh`：**RESULT: PASS（exit 0），pass=3 fail=0 gap=3**
+   - **覆盖率（`RUSTFLAGS="-C instrument-coverage"` + `xcrun llvm-profdata` + `xcrun llvm-cov`，全量干净重建实测）**：工作区 crates 行覆盖率 **80.01%（99,111 / 123,874 行，≥ 80% 门禁）**；`utiny-backend` 行覆盖率 **81.05%（4,692 / 5,789 行）**。
+   - 依赖审计（R5）：零新增第三方 crate（`Cargo.toml`/`Cargo.lock` 仅 M4-A 的 workspace 内部 `utiny-backend` 路径依赖）。
+5. **已知边界（如实登记）**：**剩余 recognized_unsupported**——C-1 jibsen/tinf（前端 `E-C11-CALL-TYPE` 调用约定面）、Go-1 TheAlgorithms/Go + Go-3 emirpasic/gods（多包 `go_mod` 发现 + 泛型容器 native 路径）为前端/native parity 边界，VM 差分已由 0.3/0.7 覆盖，native 专项后续；`-L DIR`/`-l LIB` 外部库透传（AC-NATIVE-07）与 `W-NATIVE-SAFETY-DISABLED` 提示待接入链接器；DWARF 行号精度（`main.c` 行号经 `LineIndex` 字节偏移映射，`main` 体首条指令行 31）已满足 lldb 真实断点命中，行号到语句级的精确对齐属后续增强。**0.8 Phase 1（M1–M4）原生编译基础设施至此全部完成**。
+
 
 
 

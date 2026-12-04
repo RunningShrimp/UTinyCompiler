@@ -1837,7 +1837,7 @@ fn test_native_m2_26_toolchain_driver_error_paths() {
     // 1. offline emitter rejects compile_ll_text_to_object
     let off = ToolchainDriver::offline_emitter();
     let err = off
-        .compile_ll_text_to_object("define i32 @main() { ret i32 0 }", 0)
+        .compile_ll_text_to_object("define i32 @main() { ret i32 0 }", 0, false)
         .expect_err("offline emitter must reject object compilation");
     assert_eq!(err.code, "E-NATIVE-TOOLCHAIN-NOT-FOUND");
 
@@ -1905,7 +1905,7 @@ fn test_native_m2_26_toolchain_driver_error_paths() {
     .expect("probe succeeds");
     let _m = mk_module();
     let obj = driver
-        .compile_ll_text_to_object("define i32 @main() { ret i32 0 }", 0)
+        .compile_ll_text_to_object("define i32 @main() { ret i32 0 }", 0, false)
         .expect("fake object compile");
     let link_err = driver
         .link_executable(&[obj], &[], &p.0.join("out.bin"), &p.0.join("w"), false)

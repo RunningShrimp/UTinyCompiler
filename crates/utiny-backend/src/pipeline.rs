@@ -122,7 +122,7 @@ pub fn build_native_artifact(
         cc_override: opts.cc_override.clone(),
         ..ToolchainOptions::default()
     })?;
-    let obj = driver.compile_ll_text_to_object(&ll_text, opts.opt_level)?;
+    let obj = driver.compile_ll_text_to_object(&ll_text, opts.opt_level, opts.debug)?;
 
     let mut runtime_archives: Vec<PathBuf> = Vec::new();
     for comp in &comps {
@@ -285,7 +285,7 @@ pub fn build_native_modular(
         } else {
             let ll = codegen::emit_module(m, &cg_opts)?;
             ll_concat.push_str(&ll);
-            let obj = driver.compile_ll_text_to_object(&ll, opts.opt_level)?;
+            let obj = driver.compile_ll_text_to_object(&ll, opts.opt_level, opts.debug)?;
             let tmp = obj_dir.join(format!(".mod_{key}.o.tmp"));
             std::fs::write(&tmp, &obj).map_err(|e| {
                 crate::spi::native_codegen_error(

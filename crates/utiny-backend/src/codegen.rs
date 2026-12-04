@@ -277,6 +277,9 @@ struct Emitter<'a> {
     dwarf_files: BTreeMap<String, usize>,
     dwarf_nodes: Vec<String>,
     dwarf_next: usize,
+    /// Memoised line-0 `!DILocation` per DISubprogram scope (span-less instruction
+    /// fallback so `--debug` IR always validates).
+    dwarf_line0: BTreeMap<usize, usize>,
     line_indices: BTreeMap<String, LineIndex>,
     triple: String,
     datalayout: String,
@@ -321,7 +324,12 @@ impl<'a> Emitter<'a> {
             uses_rt: BTreeSet::new(),
             dwarf_files: BTreeMap::new(),
             dwarf_nodes: Vec::new(),
-            dwarf_next: 512,
+            // DWARF metadata node counter starts above the fixed module-level ids
+            // (!996/!997 module-flags, !998 compile-unit, !999 empty list, !1000 void
+            // subroutine type) so large projects with many DILocation/DIFile nodes
+            // never collide with them ("Metadata id is already used").
+            dwarf_next: 1001,
+            dwarf_line0: BTreeMap::new(),
             line_indices: BTreeMap::new(),
             triple,
             datalayout,
@@ -942,18 +950,21 @@ impl<'a> Emitter<'a> {
     // ---------------------------------------------------------------- dwarf
 
     fn dwarf_subprogram(&mut self, _out: &mut String, f: &FunctionIrV2) -> usize {
-        // Associate the subprogram with the first known source file (or lazily create one).
-        let fallback = self
-            .opts
-            .sources
-            .keys()
-            .next()
-            .cloned()
+        // Associate the subprogram with the source file of its first span-carrying
+        // instruction (falling back to the first known file), so each function's
+        // DWARF scope matches the file its body actually came from (lldb needs this
+        // to map breakpoints onto the right file/line table).
+        let file = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .find_map(|i| span_of_inst(i).map(|s| s.file.clone()))
+            .or_else(|| self.opts.sources.keys().next().cloned())
             .unwrap_or_else(|| "unknown".to_owned());
-        let file_id = self.dwarf_file(&fallback);
+        let file_id = self.dwarf_file(&file);
         let node_id = self.next_dwarf_node();
         self.dwarf_nodes.push(format!(
-            "!{node_id} = distinct !DISubprogram(name: \"{}\", scope: !{file_id}, file: !{file_id}, line: 1, type: !999, spFlags: DISPFlagDefinition, unit: !998)",
+            "!{node_id} = distinct !DISubprogram(name: \"{}\", scope: !{file_id}, file: !{file_id}, line: 1, type: !1000, scopeLine: 1, spFlags: DISPFlagDefinition, unit: !998, retainedNodes: !999)",
             f.name.replace('\\', "\\\\").replace('"', "\\\"")
         ));
         node_id
@@ -963,6 +974,24 @@ impl<'a> Emitter<'a> {
         let id = self.dwarf_next;
         self.dwarf_next += 1;
         id
+    }
+
+    /// Emits (and memoises) a line-0 `!DILocation` scoped to `scope`, used as the
+    /// fallback `!dbg` for span-less instructions inside a debug function so every
+    /// emitted instruction carries a valid debug location.
+    fn dwarf_location_line0(&mut self, scope: usize) -> Option<usize> {
+        if !self.opts.debug {
+            return None;
+        }
+        if let Some(&id) = self.dwarf_line0.get(&scope) {
+            return Some(id);
+        }
+        let node_id = self.next_dwarf_node();
+        self.dwarf_nodes.push(format!(
+            "!{node_id} = !DILocation(line: 0, scope: !{scope})"
+        ));
+        self.dwarf_line0.insert(scope, node_id);
+        Some(node_id)
     }
 
     fn dwarf_location(
@@ -1019,9 +1048,12 @@ impl<'a> Emitter<'a> {
         let fid = self.dwarf_file(&main_file);
         let _ = writeln!(
             out,
-            "!998 = distinct !DICompileUnit(language: DW_LANG_C11, file: !{fid}, producer: \"utiny 0.1\", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)"
+            "!998 = distinct !DICompileUnit(language: DW_LANG_C11, file: !{fid}, producer: \"utiny 0.1\", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug, enums: !999, retainedTypes: !999, globals: !999, imports: !999)"
         );
+        // `!999` is the empty element list reused as the subroutine-type's types
+        // array; `!1000` is a valid void DISubroutineType referenced by subprograms.
         let _ = writeln!(out, "!999 = !{{}}");
+        let _ = writeln!(out, "!1000 = !DISubroutineType(types: !999)");
         let nodes = std::mem::take(&mut self.dwarf_nodes);
         for n in nodes {
             let _ = writeln!(out, "{n}");
@@ -1178,6 +1210,15 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
         self.cur_dbg = self
             .dbg_scope
             .and_then(|scope| span_of_inst(inst).and_then(|s| self.em.dwarf_location(s, scope)));
+        // Clang requires EVERY instruction (incl. calls) inside a `!dbg` function to
+        // carry a `!dbg` location. Instructions without a `SourceSpan` (e.g. CallDirect,
+        // runtime glue) fall back to a line-0 location scoped to the function's
+        // subprogram so `--debug` IR always validates.
+        if self.cur_dbg.is_none() {
+            if let Some(scope) = self.dbg_scope {
+                self.cur_dbg = self.em.dwarf_location_line0(scope);
+            }
+        }
         match inst {
             InstructionV2::ConstUnit => {}
             InstructionV2::ConstBool(b) => {
@@ -2264,19 +2305,25 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                         self.line(format!("{r} = fcmp {pred} {ft} {a}, {b}"));
                     }
                     TypeKind::Pointer { .. } | TypeKind::Func { .. } => {
+                        // VM `ptr_diff_bytes` parity: ordered pointer comparison uses the
+                        // byte-address ordering (`icmp ult/ule/ugt/uge`). For pointers into
+                        // the same allocation this matches the VM's signed offset diff; the
+                        // C standard leaves cross-object ordering unspecified, and the VM's
+                        // global address order is what the deterministic oracle observes.
                         let pred = match op {
                             CompareOpV2::Eq => "eq",
                             CompareOpV2::Ne => "ne",
-                            _ => {
-                                return Err(native_codegen_error(
-                                    "E-IR-TYPE",
-                                    "ordered pointer comparison is not supported",
-                                    "",
-                                ));
-                            }
+                            CompareOpV2::Lt => "ult",
+                            CompareOpV2::Le => "ule",
+                            CompareOpV2::Gt => "ugt",
+                            CompareOpV2::Ge => "uge",
                         };
                         let pt = self.llvm_ty(resolved)?;
-                        self.line(format!("{r} = icmp {pred} {pt} {a}, {b}"));
+                        // A literal `0` null-pointer constant must be `null`, not the
+                        // integer `0`, or LLVM rejects `icmp ... ptr X, 0`.
+                        let a_n = if a == "0" { "null" } else { &a };
+                        let b_n = if b == "0" { "null" } else { &b };
+                        self.line(format!("{r} = icmp {pred} {pt} {a_n}, {b_n}"));
                     }
                     _ => {
                         let (_, signed) = self.ctx.int_bits_signed(resolved)?;
@@ -4694,6 +4741,14 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 match self.ctx.kind(from_r)? {
                     TypeKind::Float { .. } => {
                         self.line(format!("{r} = fcmp une {from_llvm} {v}, 0.0"));
+                    }
+                    TypeKind::Pointer { .. }
+                    | TypeKind::Func {
+                        is_closure: false, ..
+                    } => {
+                        // `if (ptr)` truthiness is `ptr != null` (LLVM requires the
+                        // null literal, not integer `0`, for a pointer comparison).
+                        self.line(format!("{r} = icmp ne {from_llvm} {v}, null"));
                     }
                     _ => {
                         self.line(format!("{r} = icmp ne {from_llvm} {v}, 0"));

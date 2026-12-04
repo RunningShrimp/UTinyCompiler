@@ -100,6 +100,7 @@ impl ToolchainDriver {
         &self,
         ll_text: &str,
         opt_level: u8,
+        debug: bool,
     ) -> DiagnosticResult<Vec<u8>> {
         if self.offline_only {
             return Err(native_config_error(
@@ -110,7 +111,13 @@ impl ToolchainDriver {
         }
         let opt = format!("-O{}", opt_level.min(3));
         let mut cmd = Command::new(&self.cc_path);
-        cmd.args(["-x", "ir", "-c", &opt, "-o", "-", "-"])
+        cmd.args(["-x", "ir", "-c", &opt]);
+        // `-g` makes clang lower the IR's embedded DWARF metadata (!DICompileUnit /
+        // !DILocation) into real __debug_* object sections for lldb (AC-NATIVE-06).
+        if debug {
+            cmd.arg("-g");
+        }
+        cmd.args(["-o", "-", "-"])
             .env_clear()
             .env("LC_ALL", "C")
             .env("TZ", "UTC")

@@ -664,6 +664,19 @@ G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding
    - 依赖审计（R5）：零新增第三方 crate（`Cargo.toml`/`Cargo.lock` 无变更）。
 4. **已知边界（如实登记）**：**M4 剩余边界**——C-1 jibsen/tinf 前端 parity（`E-C11-CALL-TYPE`）、Go-1 TheAlgorithms/Go + Go-3 emirpasic/gods 多包 `go_mod` 发现 + 泛型容器 native 路径为**后续**；DWARF 行号到语句级精确对齐属增强。
 
+## 三十二、0.8 Phase 1 M4（剩余边界 C）C-1 jibsen/tinf 原生三方差分转 PASS（2026-12-04）
+
+1. **根因定位（非前端缺陷）**：tinf 的 `E-C11-CALL-TYPE: unsupported variadic printf argument count` 并非 native 前端 parity 缺陷，而是**用例构造问题**——C11 前端的 `utiny_printf_*` helper 仅支持 ≤2 个 printf 参数（`utiny_printf_0`/`utiny_printf_i`/`utiny_printf_s`），>2 参数确定性拒绝；而 0.3 的真实 tinf 用例（`github-real-projects.sh`）恰好用 ≤2 参数 printf（`puts()` + 单参数 `printf("%u\n", a)`），不触发该限制。本人构造的 5 参数 printf（`printf("rc=%d...%s\n", ...)`）超出前端变参面，属 recognized_unsupported 的前端边界，非 tinf 代码本身。
+2. **tinf 原生三方差分转 PASS**：以 0.3 风格用例（zlib 压缩负载 + `tinf_zlib_uncompress` + `tinf_adler32` + `tinf_crc32`，5 个上游 `.c` 翻译单元多模块）验证——`clang -std=c11` 原生二进制 == `utiny build --target native` 原生二进制 == `utiny` VM64-v2，stdout 逐字节一致（inflate 文本 + adler32/crc32 校验和）+ exit code 一致，`--jobs 1/4`、`-O0/-O2` 与 per-module `.o` 缓存 Early Cutoff 重链接等价。
+3. **验收脚本更新（`scripts/acceptance/native-real-projects.sh`，RESULT: PASS exit 0）**：C-1 tinf 从 recognized_unsupported GAP 转为正式 PASS 用例（含 Early Cutoff probe）；汇总 **pass=4 fail=0 gap=2**——C-1 tinf、C-2 AES、C-3 cJSON、Go-2 match 全部三方差分通过，剩余 2 个 GAP（Go-1 TheAlgorithms/Go + Go-3 emirpasic/gods 多包泛型、lldb 交互会话）。
+4. **全套生产级门禁真实结果（2026-12-04，macOS arm64，Rust 1.98.1）**：
+   - `cargo test --locked --workspace --all-targets`：**496 passed, 0 failed**（M1–M4 全部既有套件零回归）
+   - 核心套件：`native_m1_spi_toolchain` 16/16、`native_m2_c_llvm_ir` 28/28、`native_m3_go_poly_parallel` 23/23、`native_m4_cli_target` 12/12、`m3_feedback_quality_audit` 4/4
+   - `bash scripts/self-check.sh`：PASS
+   - `bash scripts/acceptance/native-real-projects.sh`：**RESULT: PASS（exit 0），pass=4 fail=0 gap=2**
+   - 依赖审计（R5）：零新增第三方 crate（`Cargo.toml`/`Cargo.lock` 无变更；本次仅验收脚本更新，无 crate 代码变更）。
+5. **已知边界（如实登记）**：**剩余 recognized_unsupported**——C11 前端变参 printf >2 参数（`E-C11-CALL-TYPE`，属前端 `utiny_printf_*` helper 参数面，0.3 真实项目用例均绕开）、Go-1 TheAlgorithms/Go + Go-3 emirpasic/gods 多包 `go_mod` 发现 + 泛型容器 native 路径、DWARF 行号到语句级精确对齐为**后续**。
+
 
 
 

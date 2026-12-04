@@ -107,11 +107,49 @@ run_native_case() {
 
 # ==============================================================================
 log "=== Step 1: clone locked-SHA real projects ==="
+clone_pinned "c1-tinf"     "https://github.com/jibsen/tinf.git"      "57ffa1f1d5e3dde19011b2127bd26d01689b694b"
 clone_pinned "c2-tiny-aes" "https://github.com/kokke/tiny-AES-c.git" "23856752fbd139da0b8ca6e471a13d5bcc99a08d"
 clone_pinned "c3-cjson"    "https://github.com/DaveGamble/cJSON.git" "6d9f2443ab071f86e5d9b43025a40929ec41c46c"
 clone_pinned "go2-match"   "https://github.com/tidwall/match.git"    "afc69bce52e08c02e78156a7697bd808fc868ec5"
 
 CLANG="${CLANG:-clang}"
+
+# ==============================================================================
+log "=== Step 1b: C-1 jibsen/tinf (zlib inflate + adler32 + crc32, 5 upstream .c TUs) ==="
+D="$WORK/c1-tinf"; mkdir -p "$D"
+cp "$REPOS_CACHE/c1-tinf/src/"* "$D/"
+# Build a deterministic compressed payload (zlib) + the reference + utiny mains.
+python3 - "$D" <<'PY'
+import zlib, sys
+d = sys.argv[1]
+raw = b"hello, utiny! tinf inflate works on utiny-vm64-v2!"
+comp = zlib.compress(raw)
+arr = ", ".join(str(b) for b in comp)
+main = f"""#include <stdio.h>
+#include <string.h>
+#include "tinf.h"
+int main(void) {{
+    unsigned char comp[{len(comp)}] = {{ {arr} }};
+    unsigned char out[128];
+    unsigned int out_len = 128;
+    int rc = tinf_zlib_uncompress(out, &out_len, comp, {len(comp)});
+    out[out_len] = 0;
+    unsigned int a = tinf_adler32(out, out_len);
+    unsigned int c = tinf_crc32(out, out_len);
+    puts((const char *)out);
+    printf("%u\\n", a);
+    printf("%u\\n", c);
+    return rc == TINF_OK ? (int)out_len : -1;
+}}
+"""
+open(f"{d}/main.c", "w").write(main)
+PY
+"$CLANG" -std=c11 -I"$D" "$D/adler32.c" "$D/crc32.c" "$D/tinflate.c" "$D/tinfzlib.c" "$D/tinfgzip.c" "$D/main.c" -o "$D/native_bin"
+set +e; "$D/native_bin" > "$D/native.out"; native_rc=$?; set -e
+cat > "$D/project.json" <<'EOF'
+{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["adler32.c","crc32.c","tinflate.c","tinfzlib.c","tinfgzip.c","main.c"],"stdlib":true}
+EOF
+run_native_case "C-1 jibsen/tinf" "$D" "$D/project.json" "$D/native.out" "$native_rc" "tinflate.c" "static int __utiny_ec_probe(void) { return 1; }"
 
 # ==============================================================================
 log "=== Step 2: C-2 kokke/tiny-AES-c (AES-128 ECB+CBC+CTR NIST) ==="
@@ -217,7 +255,6 @@ run_native_case "Go-2 tidwall/match" "$D" "$D/project.json" "$D/native.out" "0" 
 
 # ==============================================================================
 log "=== recognized_unsupported (honest boundaries, recorded not faked) ==="
-note "C-1 jibsen/tinf: frontend call-convention surface (E-C11-CALL-TYPE) — VM differential covered in 0.3; native path pending frontend parity, recorded not failed"
 note "Go-1 TheAlgorithms/Go & Go-3 emirpasic/gods: multi-package go_mod discovery + generic containers on the native path pending; recorded not failed"
 note "lldb DWARF breakpoint live-session: covered by --debug DICompileUnit/DILocation IR evidence (native_m4 A04); interactive lldb attach pending M4-C"
 

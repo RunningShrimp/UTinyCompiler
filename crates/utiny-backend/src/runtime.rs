@@ -1680,4 +1680,405 @@ void utiny_refcell_release(void *cp, int mutable_flag) {
         c->borrow_state--;
     }
 }
+
+/* ==================== DetBigInt (ADR-017 §2.2, Phase 1 M3-d) ====================
+ * Canonical sign-magnitude arbitrary-precision integer, little-endian base-2^32
+ * limbs, no trailing zero limbs, non-negative zero, hard 65,536-bit budget.
+ * Mirrors `utiny_ir::v2::bigint::DetBigInt` byte-for-byte (determinism oracle).
+ * Opaque handle: a NULL pointer represents a decode/budget error surfaced via
+ * `utiny_bigint_last_error`; callers treat arithmetic on NULL as a trap. */
+#define UTINY_BIGINT_MAX_BITS 65536u
+#define UTINY_BIGINT_MAX_LIMBS (UTINY_BIGINT_MAX_BITS / 32u)
+
+typedef struct {
+    int neg;             /* sign; always 0 when len == 0 (canonical non-negative zero) */
+    uint32_t len;        /* number of active limbs (<= UTINY_BIGINT_MAX_LIMBS) */
+    uint32_t cap;        /* allocated limb capacity */
+    uint32_t *limbs;     /* little-endian magnitude */
+} utiny_bigint_t;
+
+static const char *utiny_bigint_err = 0;
+const char *utiny_bigint_last_error(void) { return utiny_bigint_err; }
+static void utiny_bigint_set_err(const char *e) { utiny_bigint_err = e; }
+
+static uint32_t utiny_bigint_bit_len_limbs(const uint32_t *limbs, uint32_t len) {
+    if (len == 0) { return 0; }
+    uint32_t top = limbs[len - 1];
+    uint32_t lz = 0;
+    for (int i = 31; i >= 0; i--) { if ((top >> i) & 1u) { break; } lz++; }
+    return (len - 1u) * 32u + (32u - lz);
+}
+
+static utiny_bigint_t *utiny_bigint_alloc(uint32_t cap) {
+    utiny_bigint_t *b = (utiny_bigint_t *)utiny_poly_alloc((int64_t)sizeof(utiny_bigint_t));
+    b->neg = 0;
+    b->len = 0;
+    b->cap = cap < 4u ? 4u : cap;
+    b->limbs = (uint32_t *)utiny_poly_alloc((int64_t)sizeof(uint32_t) * (int64_t)b->cap);
+    return b;
+}
+
+utiny_bigint_t *utiny_bigint_zero(void) { return utiny_bigint_alloc(4u); }
+
+static void utiny_bigint_reserve(utiny_bigint_t *b, uint32_t need) {
+    if (need <= b->cap) { return; }
+    uint32_t nc = b->cap;
+    while (nc < need) { nc *= 2u; }
+    uint32_t *nl = (uint32_t *)realloc(b->limbs, (size_t)nc * sizeof(uint32_t));
+    if (!nl) { utiny_poly_trap("out of memory"); }
+    b->limbs = nl;
+    b->cap = nc;
+}
+
+/* Drop trailing zero limbs; canonicalise zero as non-negative. Enforce budget. */
+static int utiny_bigint_normalize(utiny_bigint_t *b) {
+    while (b->len > 0 && b->limbs[b->len - 1] == 0u) { b->len--; }
+    if (b->len == 0) { b->neg = 0; }
+    if (b->len > UTINY_BIGINT_MAX_LIMBS ||
+        utiny_bigint_bit_len_limbs(b->limbs, b->len) > UTINY_BIGINT_MAX_BITS) {
+        utiny_bigint_set_err("budget");
+        return 0;
+    }
+    return 1;
+}
+
+void utiny_bigint_free(utiny_bigint_t *b) {
+    /* Arena semantics (matching Rc): backing memory reclaimed at process exit. */
+    (void)b;
+}
+
+utiny_bigint_t *utiny_bigint_from_i64(int64_t v) {
+    if (v == 0) { return utiny_bigint_zero(); }
+    utiny_bigint_t *b = utiny_bigint_alloc(2u);
+    uint64_t mag = (v < 0) ? ((uint64_t)(-(v + 1)) + 1u) : (uint64_t)v;
+    b->limbs[0] = (uint32_t)(mag & 0xFFFFFFFFu);
+    b->len = 1;
+    uint32_t hi = (uint32_t)(mag >> 32);
+    if (hi != 0u) { b->limbs[1] = hi; b->len = 2; }
+    b->neg = (v < 0);
+    return b;
+}
+
+utiny_bigint_t *utiny_bigint_from_u64(uint64_t v) {
+    if (v == 0) { return utiny_bigint_zero(); }
+    utiny_bigint_t *b = utiny_bigint_alloc(2u);
+    b->limbs[0] = (uint32_t)(v & 0xFFFFFFFFu);
+    b->len = 1;
+    uint32_t hi = (uint32_t)(v >> 32);
+    if (hi != 0u) { b->limbs[1] = hi; b->len = 2; }
+    return b;
+}
+
+int utiny_bigint_is_zero(const utiny_bigint_t *b) { return b->len == 0; }
+int utiny_bigint_is_negative(const utiny_bigint_t *b) { return b->neg && b->len > 0; }
+
+utiny_bigint_t *utiny_bigint_neg(const utiny_bigint_t *b) {
+    if (b->len == 0) { return utiny_bigint_zero(); }
+    utiny_bigint_t *r = utiny_bigint_alloc(b->len);
+    utiny_bigint_reserve(r, b->len);
+    memcpy(r->limbs, b->limbs, (size_t)b->len * sizeof(uint32_t));
+    r->len = b->len;
+    r->neg = !b->neg;
+    return r;
+}
+
+utiny_bigint_t *utiny_bigint_abs(const utiny_bigint_t *b) {
+    utiny_bigint_t *r = utiny_bigint_alloc(b->len);
+    utiny_bigint_reserve(r, b->len);
+    memcpy(r->limbs, b->limbs, (size_t)b->len * sizeof(uint32_t));
+    r->len = b->len;
+    r->neg = 0;
+    return r;
+}
+
+/* Magnitude compare: -1 / 0 / +1. */
+static int utiny_bigint_cmp_mag(const uint32_t *a, uint32_t an, const uint32_t *b, uint32_t bn) {
+    if (an != bn) { return an < bn ? -1 : 1; }
+    for (uint32_t i = an; i-- > 0;) {
+        if (a[i] != b[i]) { return a[i] < b[i] ? -1 : 1; }
+    }
+    return 0;
+}
+
+int utiny_bigint_cmp(const utiny_bigint_t *x, const utiny_bigint_t *y) {
+    int xn = utiny_bigint_is_negative(x);
+    int yn = utiny_bigint_is_negative(y);
+    if (xn && !yn) { return -1; }
+    if (!xn && yn) { return 1; }
+    int m = utiny_bigint_cmp_mag(x->limbs, x->len, y->limbs, y->len);
+    return xn ? -m : m;
+}
+
+/* out = a + b (magnitudes). Returns limb count written (out has >= max(an,bn)+1 cap). */
+static uint32_t utiny_bigint_add_mag(uint32_t *out, const uint32_t *a, uint32_t an,
+                                     const uint32_t *b, uint32_t bn) {
+    uint32_t n = an > bn ? an : bn;
+    uint64_t carry = 0;
+    uint32_t i;
+    for (i = 0; i < n; i++) {
+        uint64_t av = i < an ? a[i] : 0u;
+        uint64_t bv = i < bn ? b[i] : 0u;
+        uint64_t s = av + bv + carry;
+        out[i] = (uint32_t)s;
+        carry = s >> 32;
+    }
+    if (carry) { out[i++] = (uint32_t)carry; }
+    return i;
+}
+
+/* out = a - b; requires cmp_mag(a,b) >= 0. Returns limb count. */
+static uint32_t utiny_bigint_sub_mag(uint32_t *out, const uint32_t *a, uint32_t an,
+                                     const uint32_t *b, uint32_t bn) {
+    int64_t borrow = 0;
+    uint32_t i;
+    for (i = 0; i < an; i++) {
+        int64_t av = (int64_t)a[i];
+        int64_t bv = i < bn ? (int64_t)b[i] : 0;
+        int64_t diff = av - bv - borrow;
+        if (diff < 0) { diff += (int64_t)1 << 32; borrow = 1; } else { borrow = 0; }
+        out[i] = (uint32_t)diff;
+    }
+    while (i > 0 && out[i - 1] == 0u) { i--; }
+    return i;
+}
+
+utiny_bigint_t *utiny_bigint_add(const utiny_bigint_t *x, const utiny_bigint_t *y) {
+    utiny_bigint_t *r = utiny_bigint_alloc((x->len > y->len ? x->len : y->len) + 2u);
+    if (x->neg == y->neg) {
+        utiny_bigint_reserve(r, (x->len > y->len ? x->len : y->len) + 1u);
+        r->len = utiny_bigint_add_mag(r->limbs, x->limbs, x->len, y->limbs, y->len);
+        r->neg = x->neg;
+    } else {
+        int m = utiny_bigint_cmp_mag(x->limbs, x->len, y->limbs, y->len);
+        if (m == 0) { r->len = 0; r->neg = 0; }
+        else if (m > 0) {
+            utiny_bigint_reserve(r, x->len);
+            r->len = utiny_bigint_sub_mag(r->limbs, x->limbs, x->len, y->limbs, y->len);
+            r->neg = x->neg;
+        } else {
+            utiny_bigint_reserve(r, y->len);
+            r->len = utiny_bigint_sub_mag(r->limbs, y->limbs, y->len, x->limbs, x->len);
+            r->neg = y->neg;
+        }
+    }
+    if (!utiny_bigint_normalize(r)) { return 0; }
+    return r;
+}
+
+utiny_bigint_t *utiny_bigint_sub(const utiny_bigint_t *x, const utiny_bigint_t *y) {
+    utiny_bigint_t *ny = utiny_bigint_neg(y);
+    utiny_bigint_t *r = utiny_bigint_add(x, ny);
+    return r;
+}
+
+utiny_bigint_t *utiny_bigint_mul(const utiny_bigint_t *x, const utiny_bigint_t *y) {
+    if (x->len == 0 || y->len == 0) { return utiny_bigint_zero(); }
+    if (x->len + y->len > UTINY_BIGINT_MAX_LIMBS + 1u) {
+        utiny_bigint_set_err("budget");
+        return 0;
+    }
+    utiny_bigint_t *r = utiny_bigint_alloc(x->len + y->len + 1u);
+    utiny_bigint_reserve(r, x->len + y->len);
+    uint32_t n = x->len + y->len;
+    for (uint32_t i = 0; i < n; i++) { r->limbs[i] = 0u; }
+    for (uint32_t i = 0; i < x->len; i++) {
+        uint64_t carry = 0;
+        uint64_t av = x->limbs[i];
+        for (uint32_t j = 0; j < y->len; j++) {
+            uint64_t prod = av * (uint64_t)y->limbs[j] + (uint64_t)r->limbs[i + j] + carry;
+            r->limbs[i + j] = (uint32_t)prod;
+            carry = prod >> 32;
+        }
+        r->limbs[i + y->len] = (uint32_t)((uint64_t)r->limbs[i + y->len] + carry);
+    }
+    r->len = n;
+    r->neg = x->neg != y->neg;
+    if (!utiny_bigint_normalize(r)) { return 0; }
+    return r;
+}
+
+/* Divide magnitude by a small divisor; returns remainder, fills q (cap >= xn). */
+static uint32_t utiny_bigint_div_rem_small(const utiny_bigint_t *x, uint32_t d,
+                                           uint32_t *q, uint32_t *rem_out) {
+    uint64_t rem = 0;
+    for (uint32_t i = x->len; i-- > 0;) {
+        uint64_t cur = (rem << 32) | (uint64_t)x->limbs[i];
+        q[i] = (uint32_t)(cur / d);
+        rem = cur % d;
+    }
+    uint32_t ql = x->len;
+    while (ql > 0 && q[ql - 1] == 0u) { ql--; }
+    *rem_out = (uint32_t)rem;
+    return ql;
+}
+
+/* Truncated division (sign of dividend). Writes freshly-allocated *q_out / *r_out.
+ * Returns 1 on success, 0 on divide-by-zero / budget. */
+static int utiny_bigint_trunc_div_mod(const utiny_bigint_t *x, const utiny_bigint_t *y,
+                                      utiny_bigint_t **q_out, utiny_bigint_t **r_out) {
+    if (y->len == 0) { utiny_bigint_set_err("div0"); return 0; }
+    if (x->len == 0) { *q_out = utiny_bigint_zero(); *r_out = utiny_bigint_zero(); return 1; }
+    if (utiny_bigint_cmp_mag(x->limbs, x->len, y->limbs, y->len) < 0) {
+        *q_out = utiny_bigint_zero();
+        utiny_bigint_t *r = utiny_bigint_alloc(x->len);
+        utiny_bigint_reserve(r, x->len);
+        memcpy(r->limbs, x->limbs, (size_t)x->len * sizeof(uint32_t));
+        r->len = x->len;
+        r->neg = x->neg;
+        *r_out = r;
+        return 1;
+    }
+    if (y->len == 1) {
+        utiny_bigint_t *q = utiny_bigint_alloc(x->len);
+        utiny_bigint_reserve(q, x->len);
+        uint32_t rem;
+        q->len = utiny_bigint_div_rem_small(x, y->limbs[0], q->limbs, &rem);
+        q->neg = x->neg != y->neg;
+        utiny_bigint_t *r = utiny_bigint_from_u64(rem);
+        r->neg = x->neg && r->len > 0;
+        if (!utiny_bigint_normalize(q)) { return 0; }
+        if (!utiny_bigint_normalize(r)) { return 0; }
+        *q_out = q; *r_out = r;
+        return 1;
+    }
+    /* Binary long division on magnitude (deterministic, bounded by MAX_BIGINT_BITS). */
+    uint32_t total_bits = utiny_bigint_bit_len_limbs(x->limbs, x->len);
+    utiny_bigint_t *q = utiny_bigint_alloc(x->len);
+    utiny_bigint_reserve(q, x->len);
+    for (uint32_t i = 0; i < x->len; i++) { q->limbs[i] = 0u; }
+    q->len = x->len;
+    q->neg = x->neg != y->neg;
+    utiny_bigint_t *rem = utiny_bigint_zero();
+    utiny_bigint_t *yabs = utiny_bigint_abs(y);
+    for (uint32_t bit_idx = total_bits; bit_idx-- > 0;) {
+        /* rem <<= 1 (per-BIT left shift with carry propagation, NOT per-limb). */
+        utiny_bigint_reserve(rem, rem->len + 1u);
+        uint32_t carry = 0;
+        for (uint32_t i = 0; i < rem->len; i++) {
+            uint32_t nv = (rem->limbs[i] << 1) | carry;
+            carry = rem->limbs[i] >> 31;
+            rem->limbs[i] = nv;
+        }
+        if (carry) { rem->limbs[rem->len++] = carry; }
+        uint32_t word = bit_idx / 32u, bit = bit_idx % 32u;
+        if ((x->limbs[word] >> bit) & 1u) { rem->limbs[0] |= 1u; if (rem->len == 0) { rem->len = 1; } }
+        /* drop a possible leading zero limb created by the shift */
+        while (rem->len > 0 && rem->limbs[rem->len - 1] == 0u) { rem->len--; }
+        if (utiny_bigint_cmp_mag(rem->limbs, rem->len, yabs->limbs, yabs->len) >= 0) {
+            uint32_t *tmp = (uint32_t *)utiny_poly_alloc((int64_t)sizeof(uint32_t) * (int64_t)(rem->len + 1u));
+            uint32_t nl = utiny_bigint_sub_mag(tmp, rem->limbs, rem->len, yabs->limbs, yabs->len);
+            memcpy(rem->limbs, tmp, (size_t)nl * sizeof(uint32_t));
+            rem->len = nl;
+            q->limbs[word] |= (1u << bit);
+        }
+    }
+    while (q->len > 0 && q->limbs[q->len - 1] == 0u) { q->len--; }
+    rem->neg = x->neg && rem->len > 0;
+    if (!utiny_bigint_normalize(q)) { return 0; }
+    if (!utiny_bigint_normalize(rem)) { return 0; }
+    *q_out = q; *r_out = rem;
+    return 1;
+}
+
+/* Python floor division & modulo: q = floor(x/y), r has the sign of y. */
+int utiny_bigint_floor_div_mod(const utiny_bigint_t *x, const utiny_bigint_t *y,
+                               utiny_bigint_t **q_out, utiny_bigint_t **r_out) {
+    utiny_bigint_t *q, *r;
+    if (!utiny_bigint_trunc_div_mod(x, y, &q, &r)) { return 0; }
+    if (r->len > 0 && (r->neg != y->neg)) {
+        utiny_bigint_t *one = utiny_bigint_from_i64(1);
+        utiny_bigint_t *nq = utiny_bigint_sub(q, one);
+        utiny_bigint_t *nr = utiny_bigint_add(r, y);
+        q = nq; r = nr;
+    }
+    *q_out = q; *r_out = r;
+    return 1;
+}
+
+/* Parse a base-`radix` (2..=36) literal with optional +/- and `_` separators. */
+utiny_bigint_t *utiny_bigint_parse_radix(const char *s, uint32_t radix) {
+    if (radix < 2u || radix > 36u || !s) { utiny_bigint_set_err("literal"); return 0; }
+    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') { s++; }
+    if (*s == 0) { utiny_bigint_set_err("literal"); return 0; }
+    int neg = 0;
+    if (*s == '-') { neg = 1; s++; } else if (*s == '+') { s++; }
+    if (*s == 0) { utiny_bigint_set_err("literal"); return 0; }
+    utiny_bigint_t *acc = utiny_bigint_zero();
+    int saw = 0;
+    for (; *s; s++) {
+        char c = *s;
+        if (c == '_') { continue; }
+        uint32_t d;
+        if (c >= '0' && c <= '9') { d = (uint32_t)(c - '0'); }
+        else if (c >= 'a' && c <= 'z') { d = (uint32_t)(c - 'a') + 10u; }
+        else if (c >= 'A' && c <= 'Z') { d = (uint32_t)(c - 'A') + 10u; }
+        else { utiny_bigint_set_err("literal"); return 0; }
+        if (d >= radix) { utiny_bigint_set_err("literal"); return 0; }
+        saw = 1;
+        /* acc = acc * radix + d */
+        utiny_bigint_reserve(acc, acc->len + 1u);
+        uint64_t carry = d;
+        for (uint32_t i = 0; i < acc->len; i++) {
+            uint64_t v = (uint64_t)acc->limbs[i] * (uint64_t)radix + carry;
+            acc->limbs[i] = (uint32_t)v;
+            carry = v >> 32;
+        }
+        if (carry) { acc->limbs[acc->len++] = (uint32_t)carry; }
+        if (!utiny_bigint_normalize(acc)) { return 0; }
+    }
+    if (!saw) { utiny_bigint_set_err("literal"); return 0; }
+    acc->neg = neg && acc->len > 0;
+    if (!utiny_bigint_normalize(acc)) { return 0; }
+    return acc;
+}
+
+utiny_bigint_t *utiny_bigint_parse_decimal(const char *s) {
+    return utiny_bigint_parse_radix(s, 10u);
+}
+
+/* Render to a freshly-allocated decimal C string (caller-owned, arena semantics). */
+char *utiny_bigint_to_decimal(const utiny_bigint_t *b) {
+    if (b->len == 0) {
+        char *z = (char *)utiny_poly_alloc(2);
+        z[0] = '0'; z[1] = 0;
+        return z;
+    }
+    /* Collect base-1e9 chunks (little-endian). */
+    uint32_t chunks_cap = b->len * 2u + 2u;
+    uint32_t *chunks = (uint32_t *)utiny_poly_alloc((int64_t)sizeof(uint32_t) * (int64_t)chunks_cap);
+    uint32_t nchunks = 0;
+    utiny_bigint_t *cur = utiny_bigint_abs(b);
+    while (cur->len > 0) {
+        uint32_t *q = (uint32_t *)utiny_poly_alloc((int64_t)sizeof(uint32_t) * (int64_t)(cur->len + 1u));
+        uint32_t rem;
+        uint32_t ql = utiny_bigint_div_rem_small(cur, 1000000000u, q, &rem);
+        chunks[nchunks++] = rem;
+        memcpy(cur->limbs, q, (size_t)ql * sizeof(uint32_t));
+        cur->len = ql;
+    }
+    /* Worst-case: sign + 10 digits per 1e9 chunk + NUL. */
+    int64_t out_cap = 2 + (int64_t)nchunks * 10;
+    char *out = (char *)utiny_poly_alloc(out_cap);
+    int64_t pos = 0;
+    if (b->neg) { out[pos++] = '-'; }
+    pos += snprintf(out + pos, (size_t)(out_cap - pos), "%u", chunks[nchunks - 1]);
+    for (uint32_t i = nchunks - 1; i-- > 0;) {
+        pos += snprintf(out + pos, (size_t)(out_cap - pos), "%09u", chunks[i]);
+    }
+    out[pos] = 0;
+    return out;
+}
+
+int64_t utiny_bigint_to_i64(const utiny_bigint_t *b, int *ok) {
+    if (b->len == 0) { *ok = 1; return 0; }
+    if (b->len > 2) { *ok = 0; return 0; }
+    uint64_t mag = (uint64_t)b->limbs[0] | ((uint64_t)(b->len > 1 ? b->limbs[1] : 0u) << 32);
+    if (b->neg) {
+        if (mag == ((uint64_t)9223372036854775807ULL) + 1u) { *ok = 1; return (int64_t)(-9223372036854775807LL - 1); }
+        if (mag <= (uint64_t)9223372036854775807ULL) { *ok = 1; return -(int64_t)mag; }
+        *ok = 0; return 0;
+    }
+    if (mag <= (uint64_t)9223372036854775807ULL) { *ok = 1; return (int64_t)mag; }
+    *ok = 0; return 0;
+}
 "#;

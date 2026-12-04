@@ -282,6 +282,9 @@ struct Emitter<'a> {
     defer_recover_blocks: BTreeMap<usize, usize>,
     /// Functions containing `CleanupPush`: need the RAII frame drain at every `ret`.
     cleanup_frame_fns: BTreeSet<usize>,
+    /// Concrete type ids for which a `__eq_<N>` deep-equality function has been emitted
+    /// (interface payload structural comparison, Phase 1 M3-d).
+    eq_fns_emitted: BTreeSet<u32>,
 }
 
 impl<'a> Emitter<'a> {
@@ -310,6 +313,7 @@ impl<'a> Emitter<'a> {
             spawn_stubs: Vec::new(),
             defer_recover_blocks: BTreeMap::new(),
             cleanup_frame_fns: BTreeSet::new(),
+            eq_fns_emitted: BTreeSet::new(),
         }
     }
 
@@ -510,6 +514,95 @@ impl<'a> Emitter<'a> {
                 "@\"__itab_idescs\" = constant {{i32, [{m} x {{i32, ptr}}]}} {{i32 {m}, [{m} x {{i32, ptr}}] [{rows}]}}"
             );
         }
+        let _ = writeln!(out);
+        self.emit_iface_deep_eq(out, ir)?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------ interface deep eq
+
+    /// Emits the structural (deep) equality runtime for interface payloads
+    /// (`vm_values_equal` parity, Phase 1 M3-d): one `__eq_<N>(ptr, ptr) -> i1`
+    /// per concrete type plus a `@utiny_iface_deep_eq` switch dispatcher keyed by
+    /// the descriptor's `concrete_ty` word. Identity-comparable payloads
+    /// (slice/map/func/chan) fall back to null-identity exactly as the VM does.
+    fn emit_iface_deep_eq(&mut self, out: &mut String, ir: &ProgramIrV2) -> DiagnosticResult<()> {
+        // Collect every concrete type that can appear as an interface payload:
+        // empty-interface identity descriptors + all itable concrete types.
+        let mut concrete: BTreeSet<u32> = self.idesc_types.iter().copied().collect();
+        for it in &ir.itables {
+            concrete.insert(it.concrete_ty.0);
+        }
+        if concrete.is_empty() {
+            return Ok(());
+        }
+        // Forward-declare the helpers referenced by eq bodies (String compare and
+        // the nested-interface recursive dispatcher). Declarations are flushed
+        // alongside the other runtime decls in `emit_string_globals`.
+        self.rt("utiny_str_eq");
+        self.decl("declare i8 @utiny_str_eq({ptr, i64}, {ptr, i64})".to_owned());
+        // NOTE: `@utiny_iface_deep_eq` is defined below in this same module; LLVM
+        // permits forward references to module-local function symbols, so no
+        // explicit `declare` is needed (and one would collide with the `define`).
+        // Emit per-type eq functions first (recursive), then the dispatcher.
+        let ids: Vec<u32> = concrete.iter().copied().collect();
+        for id in &ids {
+            self.gen_eq_fn(out, TypeId(*id))?;
+        }
+        // Dispatcher: nil-safe (a nil interface desc is null), then read both
+        // concrete_ty words, bail on mismatch, switch. Returns true only for
+        // both-nil; one-nil → false; both non-nil → per-type structural eq.
+        let _ = writeln!(
+            out,
+            "define i1 @utiny_iface_deep_eq(ptr %da, ptr %pa, ptr %db, ptr %pb) {{"
+        );
+        let _ = writeln!(out, "entry:");
+        let _ = writeln!(out, "  %na = icmp eq ptr %da, null");
+        let _ = writeln!(out, "  %nb = icmp eq ptr %db, null");
+        let _ = writeln!(out, "  %both_nil = and i1 %na, %nb");
+        let _ = writeln!(out, "  %one_nil = xor i1 %na, %nb");
+        let _ = writeln!(out, "  br i1 %one_nil, label %neq, label %chk_nil");
+        let _ = writeln!(out, "chk_nil:");
+        let _ = writeln!(out, "  br i1 %both_nil, label %eq_nil, label %load_ty");
+        let _ = writeln!(out, "eq_nil:");
+        let _ = writeln!(out, "  ret i1 true");
+        let _ = writeln!(out, "load_ty:");
+        let _ = writeln!(out, "  %ca = load i32, ptr %da, align 4");
+        let _ = writeln!(out, "  %cb = load i32, ptr %db, align 4");
+        let _ = writeln!(out, "  %same = icmp eq i32 %ca, %cb");
+        let _ = writeln!(out, "  br i1 %same, label %go, label %neq");
+        let _ = writeln!(out, "go:");
+        let _ = writeln!(out, "  switch i32 %ca, label %neq [");
+        for id in &ids {
+            let _ = writeln!(out, "    i32 {id}, label %eq{id}");
+        }
+        let _ = writeln!(out, "  ]");
+        for id in &ids {
+            let _ = writeln!(out, "eq{id}:");
+            let _ = writeln!(out, "  %r{id} = call i1 @\"__eq_{id}\"(ptr %pa, ptr %pb)");
+            let _ = writeln!(out, "  ret i1 %r{id}");
+        }
+        let _ = writeln!(out, "neq:");
+        let _ = writeln!(out, "  ret i1 false");
+        let _ = writeln!(out, "}}");
+        let _ = writeln!(out);
+        Ok(())
+    }
+
+    /// Emits a single `define i1 @__eq_<N>(ptr %a, ptr %b)` for `ty` (memoised).
+    /// The function is named by the RAW `ty.0` — this is exactly the `concrete_ty`
+    /// word stored in `@__idesc_N` / `@__itab_N` and used by the dispatcher switch
+    /// (which may be a `Named` id); the body resolves the underlying kind itself.
+    fn gen_eq_fn(&mut self, out: &mut String, ty: TypeId) -> DiagnosticResult<()> {
+        let id = ty.0;
+        if !self.eq_fns_emitted.insert(id) {
+            return Ok(());
+        }
+        let mut g = EqGen::new(self.table);
+        let body = g.gen_root(ty)?;
+        let _ = writeln!(out, "define i1 @\"__eq_{id}\"(ptr %a, ptr %b) {{");
+        out.push_str(&body);
+        let _ = writeln!(out, "}}");
         let _ = writeln!(out);
         Ok(())
     }
@@ -1944,9 +2037,10 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 let r = self.v();
                 match self.ctx.kind(resolved)? {
                     TypeKind::Interface { .. } => {
-                        // Interface equality: nil-nil (both zero) exact; non-nil compares
-                        // descriptor hdr + payload pointer identity (deep structural equality
-                        // for payloads is a recognized boundary tracked for Phase 1 M3-d).
+                        // Interface equality (`vm_values_equal` parity, Phase 1 M3-d):
+                        // both-nil → true; exactly-one-nil → false; both non-nil →
+                        // structural deep equality of payloads via the per-type
+                        // `__eq_<N>` family dispatched by `utiny_iface_deep_eq`.
                         match op {
                             CompareOpV2::Eq | CompareOpV2::Ne => {
                                 let h1 = self.v();
@@ -1963,22 +2057,26 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                                 self.line(format!("{hn2} = icmp eq ptr {h2}, null"));
                                 let both_nil = self.v();
                                 self.line(format!("{both_nil} = and i1 {hn1}, {hn2}"));
-                                let hsame = self.v();
-                                self.line(format!("{hsame} = icmp eq ptr {h1}, {h2}"));
-                                let psame = self.v();
-                                self.line(format!("{psame} = icmp eq ptr {p1}, {p2}"));
-                                let id_same = self.v();
-                                self.line(format!("{id_same} = and i1 {hsame}, {psame}"));
-                                let both_nonnull = self.v();
-                                self.line(format!("{both_nonnull} = and i1 {hsame}, {psame}"));
+                                let one_nil = self.v();
+                                self.line(format!("{one_nil} = xor i1 {hn1}, {hn2}"));
+                                let not_one = self.v();
+                                self.line(format!("{not_one} = xor i1 {one_nil}, 1"));
+                                // `@utiny_iface_deep_eq` is defined module-locally in
+                                // `emit_itables`; a bare forward `call` suffices (no
+                                // `declare`, which would collide with the `define`).
+                                let call = self.v();
+                                self.line(format!(
+                                    "{call} = call i1 @utiny_iface_deep_eq(ptr {h1}, ptr {p1}, ptr {h2}, ptr {p2})"
+                                ));
+                                let deep = self.v();
+                                self.line(format!("{deep} = and i1 {not_one}, {call}"));
                                 let eq = self.v();
-                                self.line(format!("{eq} = or i1 {both_nil}, {both_nonnull}"));
+                                self.line(format!("{eq} = or i1 {both_nil}, {deep}"));
                                 if matches!(op, CompareOpV2::Ne) {
                                     self.line(format!("{r} = xor i1 {eq}, 1"));
                                 } else {
                                     self.line(format!("{r} = and i1 {eq}, 1"));
                                 }
-                                let _ = id_same;
                             }
                             _ => {
                                 return Err(native_codegen_error(
@@ -4695,6 +4793,417 @@ fn stdout_global(stderr: bool) -> &'static str {
 
 fn stub_name_direct(function: usize) -> String {
     format!("__gostart_fn_{function}")
+}
+
+// ============================================================================
+// Interface deep-equality generator (Phase 1 M3-d)
+// ============================================================================
+
+/// Self-contained recursive generator of `__eq_<N>(ptr, ptr) -> i1` bodies that
+/// mirror `vm_values_equal` byte-for-byte. Unlike the function-body codegen, this
+/// emits into a standalone buffer with its own virtual-register counter so it can
+/// be called from module-level `emit_itables` (no value stack). Nested aggregate /
+/// interface types are queued into `nested` for the caller to emit on demand.
+struct EqGen<'a> {
+    table: &'a TypeTable,
+    ctr: usize,
+    buf: String,
+}
+
+impl<'a> EqGen<'a> {
+    fn new(table: &'a TypeTable) -> Self {
+        Self {
+            table,
+            ctr: 0,
+            buf: String::new(),
+        }
+    }
+
+    fn v(&mut self) -> String {
+        let n = self.ctr;
+        self.ctr += 1;
+        format!("%e{n}")
+    }
+
+    fn line(&mut self, text: impl AsRef<str>) {
+        let _ = writeln!(self.buf, "  {}", text.as_ref());
+    }
+
+    fn kind(&self, ty: TypeId) -> DiagnosticResult<&'a TypeKind> {
+        self.table
+            .get(self.table.unwrap_named(ty))
+            .ok_or_else(|| native_codegen_error("E-IR-TYPE-ID", "type id out of bounds", ""))
+    }
+
+    fn size_of(&self, ty: TypeId) -> u64 {
+        self.table.size_of(ty).unwrap_or(1)
+    }
+
+    fn align_of(&self, ty: TypeId) -> u64 {
+        self.table.align_of(ty).unwrap_or(1)
+    }
+
+    /// Emits the full function body (`entry:` … `ret i1`) comparing `*a` vs `*b`.
+    fn gen_root(&mut self, ty: TypeId) -> DiagnosticResult<String> {
+        self.line("entry:");
+        let r = self.gen_eq(ty, "%a", "%b")?;
+        self.line(format!("ret i1 {r}"));
+        Ok(std::mem::take(&mut self.buf))
+    }
+
+    /// Returns the SSA name of an `i1` holding `(*ap) == (*bp)` for `ty`.
+    fn gen_eq(&mut self, ty: TypeId, ap: &str, bp: &str) -> DiagnosticResult<String> {
+        let resolved = self.table.unwrap_named(ty);
+        let kind = self.kind(resolved)?.clone();
+        match &kind {
+            TypeKind::Unit => {
+                // Unit payloads are always equal.
+                let r = self.v();
+                self.line(format!("{r} = icmp eq i1 1, 1"));
+                Ok(r)
+            }
+            TypeKind::Bool | TypeKind::Int { .. } | TypeKind::Enum { .. } => {
+                let lt = match &kind {
+                    TypeKind::Bool => "i1".to_owned(),
+                    TypeKind::Int { width, .. } => match width {
+                        IntWidth::I8 => "i8".to_owned(),
+                        IntWidth::I16 => "i16".to_owned(),
+                        IntWidth::I32 => "i32".to_owned(),
+                        IntWidth::I64 => "i64".to_owned(),
+                    },
+                    TypeKind::Enum { .. } => {
+                        let (bits, _) = self.int_bits(resolved)?;
+                        format!("i{bits}")
+                    }
+                    _ => unreachable!(),
+                };
+                let align = self.align_of(resolved);
+                let x = self.v();
+                self.line(format!("{x} = load {lt}, ptr {ap}, align {align}"));
+                let y = self.v();
+                self.line(format!("{y} = load {lt}, ptr {bp}, align {align}"));
+                let r = self.v();
+                self.line(format!("{r} = icmp eq {lt} {x}, {y}"));
+                Ok(r)
+            }
+            TypeKind::Float { width } => {
+                let lt = match width {
+                    FloatWidth::F32 => "float",
+                    FloatWidth::F64 => "double",
+                };
+                let align = self.align_of(resolved);
+                let x = self.v();
+                self.line(format!("{x} = load {lt}, ptr {ap}, align {align}"));
+                let y = self.v();
+                self.line(format!("{y} = load {lt}, ptr {bp}, align {align}"));
+                let r = self.v();
+                // `fcmp oeq` matches the VM's `eval_f64_cmp(Eq)` (NaN != NaN).
+                self.line(format!("{r} = fcmp oeq {lt} {x}, {y}"));
+                Ok(r)
+            }
+            TypeKind::Complex { elem } => {
+                let lt = match elem {
+                    FloatWidth::F32 => "float",
+                    FloatWidth::F64 => "double",
+                };
+                let align = self.align_of(resolved);
+                let esz = match elem {
+                    FloatWidth::F32 => 4u64,
+                    FloatWidth::F64 => 8u64,
+                };
+                // Compare re and im components separately, then AND.
+                let x0 = self.v();
+                self.line(format!("{x0} = load {lt}, ptr {ap}, align {align}"));
+                let y0 = self.v();
+                self.line(format!("{y0} = load {lt}, ptr {bp}, align {align}"));
+                let ap1 = self.v();
+                self.line(format!("{ap1} = getelementptr i8, ptr {ap}, i64 {esz}"));
+                let bp1 = self.v();
+                self.line(format!("{bp1} = getelementptr i8, ptr {bp}, i64 {esz}"));
+                let x1 = self.v();
+                self.line(format!("{x1} = load {lt}, ptr {ap1}, align {align}"));
+                let y1 = self.v();
+                self.line(format!("{y1} = load {lt}, ptr {bp1}, align {align}"));
+                let re = self.v();
+                self.line(format!("{re} = fcmp oeq {lt} {x0}, {y0}"));
+                let im = self.v();
+                self.line(format!("{im} = fcmp oeq {lt} {x1}, {y1}"));
+                let r = self.v();
+                self.line(format!("{r} = and i1 {re}, {im}"));
+                Ok(r)
+            }
+            TypeKind::String => {
+                // Load both {ptr, i64} and defer to the deterministic byte compare.
+                let x = self.v();
+                self.line(format!("{x} = load {{ptr, i64}}, ptr {ap}, align 8"));
+                let y = self.v();
+                self.line(format!("{y} = load {{ptr, i64}}, ptr {bp}, align 8"));
+                let c = self.v();
+                self.line(format!(
+                    "{c} = call i8 @utiny_str_eq({{ptr, i64}} {x}, {{ptr, i64}} {y})"
+                ));
+                let r = self.v();
+                self.line(format!("{r} = icmp ne i8 {c}, 0"));
+                Ok(r)
+            }
+            TypeKind::Pointer { .. }
+            | TypeKind::Chan { .. }
+            | TypeKind::Rc { .. }
+            | TypeKind::RefCell { .. }
+            | TypeKind::Map { .. } => {
+                // VM identity semantics: equal iff both null (maps) or same handle.
+                // Native pointers compare by address; null == null holds.
+                let x = self.v();
+                self.line(format!("{x} = load ptr, ptr {ap}, align 8"));
+                let y = self.v();
+                self.line(format!("{y} = load ptr, ptr {bp}, align 8"));
+                let r = self.v();
+                self.line(format!("{r} = icmp eq ptr {x}, {y}"));
+                Ok(r)
+            }
+            TypeKind::Func { is_closure, .. } => {
+                if *is_closure {
+                    // Closure {fn, env}: VM `Closure` eq is "both function none".
+                    // Native closure payloads compare fn ptr identity.
+                    let x = self.v();
+                    self.line(format!("{x} = load {{ptr, ptr}}, ptr {ap}, align 8"));
+                    let y = self.v();
+                    self.line(format!("{y} = load {{ptr, ptr}}, ptr {bp}, align 8"));
+                    let xf = self.v();
+                    self.line(format!("{xf} = extractvalue {{ptr, ptr}} {x}, 0"));
+                    let yf = self.v();
+                    self.line(format!("{yf} = extractvalue {{ptr, ptr}} {y}, 0"));
+                    let r = self.v();
+                    self.line(format!("{r} = icmp eq ptr {xf}, {yf}"));
+                    Ok(r)
+                } else {
+                    let x = self.v();
+                    self.line(format!("{x} = load ptr, ptr {ap}, align 8"));
+                    let y = self.v();
+                    self.line(format!("{y} = load ptr, ptr {bp}, align 8"));
+                    let r = self.v();
+                    self.line(format!("{r} = icmp eq ptr {x}, {y}"));
+                    Ok(r)
+                }
+            }
+            TypeKind::Slice { .. } => {
+                // VM `Slice` eq is "both data null". Compare data pointer null-ness.
+                let x = self.v();
+                self.line(format!("{x} = load {{ptr, i64, i64}}, ptr {ap}, align 8"));
+                let y = self.v();
+                self.line(format!("{y} = load {{ptr, i64, i64}}, ptr {bp}, align 8"));
+                let xp = self.v();
+                self.line(format!("{xp} = extractvalue {{ptr, i64, i64}} {x}, 0"));
+                let yp = self.v();
+                self.line(format!("{yp} = extractvalue {{ptr, i64, i64}} {y}, 0"));
+                let xn = self.v();
+                self.line(format!("{xn} = icmp eq ptr {xp}, null"));
+                let yn = self.v();
+                self.line(format!("{yn} = icmp eq ptr {yp}, null"));
+                let r = self.v();
+                self.line(format!("{r} = and i1 {xn}, {yn}"));
+                Ok(r)
+            }
+            TypeKind::Array { elem, len } => {
+                // Element-wise AND fold.
+                let elem = *elem;
+                let len = *len;
+                let esz = self.size_of(elem).max(1);
+                let mut acc: Option<String> = None;
+                for i in 0..len {
+                    let off = i * esz;
+                    let eap = self.v();
+                    self.line(format!("{eap} = getelementptr i8, ptr {ap}, i64 {off}"));
+                    let ebp = self.v();
+                    self.line(format!("{ebp} = getelementptr i8, ptr {bp}, i64 {off}"));
+                    let e = self.gen_eq(elem, &eap, &ebp)?;
+                    acc = Some(match acc {
+                        None => e,
+                        Some(prev) => {
+                            let r = self.v();
+                            self.line(format!("{r} = and i1 {prev}, {e}"));
+                            r
+                        }
+                    });
+                }
+                match acc {
+                    Some(r) => Ok(r),
+                    None => {
+                        // Zero-length arrays are always equal.
+                        let r = self.v();
+                        self.line(format!("{r} = icmp eq i1 1, 1"));
+                        Ok(r)
+                    }
+                }
+            }
+            TypeKind::Struct { fields, size, .. } => {
+                let fields = fields.clone();
+                let size = *size;
+                if fields.iter().any(|f| f.bitfield.is_some()) {
+                    // Bitfield struct: byte-wise compare of the whole `[size x i8]`.
+                    return self.gen_bytes_eq(ap, bp, size);
+                }
+                let mut acc: Option<String> = None;
+                for f in &fields {
+                    let eap = self.v();
+                    self.line(format!(
+                        "{eap} = getelementptr i8, ptr {ap}, i64 {}",
+                        f.byte_offset
+                    ));
+                    let ebp = self.v();
+                    self.line(format!(
+                        "{ebp} = getelementptr i8, ptr {bp}, i64 {}",
+                        f.byte_offset
+                    ));
+                    let e = self.gen_eq(f.ty, &eap, &ebp)?;
+                    acc = Some(match acc {
+                        None => e,
+                        Some(prev) => {
+                            let r = self.v();
+                            self.line(format!("{r} = and i1 {prev}, {e}"));
+                            r
+                        }
+                    });
+                }
+                match acc {
+                    Some(r) => Ok(r),
+                    None => {
+                        let r = self.v();
+                        self.line(format!("{r} = icmp eq i1 1, 1"));
+                        Ok(r)
+                    }
+                }
+            }
+            TypeKind::Union { size, .. } => {
+                // Union: conservative byte-wise compare of the whole representation.
+                let size = *size;
+                self.gen_bytes_eq(ap, bp, size)
+            }
+            TypeKind::TaggedEnum { .. } => {
+                let size = self.size_of(resolved);
+                // 1. Compare tags.
+                let ta = self.v();
+                self.line(format!("{ta} = load i32, ptr {ap}, align 4"));
+                let tb = self.v();
+                self.line(format!("{tb} = load i32, ptr {bp}, align 4"));
+                let tag_eq = self.v();
+                self.line(format!("{tag_eq} = icmp eq i32 {ta}, {tb}"));
+                // 2. Payload: byte-wise compare of the payload region is the VM's
+                //    structural semantics for the active variant. Because the tag is
+                //    already equal, both active variants are the same; compare the
+                //    packed payload bytes from offset 4 (skipping padding is not
+                //    required for determinism since both sides were built by the
+                //    same `MakeTaggedEnum` zero-initialised alloca layout).
+                let payload_bytes = size.saturating_sub(4);
+                if payload_bytes == 0 {
+                    return Ok(tag_eq);
+                }
+                let pay = self.gen_bytes_eq_offset(ap, bp, 4, payload_bytes)?;
+                let r = self.v();
+                self.line(format!("{r} = and i1 {tag_eq}, {pay}"));
+                Ok(r)
+            }
+            TypeKind::Interface { .. } => {
+                // Nested interface payload: recurse via the dispatcher.
+                let x = self.v();
+                self.line(format!("{x} = load {{ptr, ptr}}, ptr {ap}, align 8"));
+                let y = self.v();
+                self.line(format!("{y} = load {{ptr, ptr}}, ptr {bp}, align 8"));
+                let xd = self.v();
+                self.line(format!("{xd} = extractvalue {{ptr, ptr}} {x}, 0"));
+                let xp = self.v();
+                self.line(format!("{xp} = extractvalue {{ptr, ptr}} {x}, 1"));
+                let yd = self.v();
+                self.line(format!("{yd} = extractvalue {{ptr, ptr}} {y}, 0"));
+                let yp = self.v();
+                self.line(format!("{yp} = extractvalue {{ptr, ptr}} {y}, 1"));
+                // nil handling: both desc null -> true; exactly one null -> false.
+                let xn = self.v();
+                self.line(format!("{xn} = icmp eq ptr {xd}, null"));
+                let yn = self.v();
+                self.line(format!("{yn} = icmp eq ptr {yd}, null"));
+                let both_nil = self.v();
+                self.line(format!("{both_nil} = and i1 {xn}, {yn}"));
+                let one_nil = self.v();
+                self.line(format!("{one_nil} = xor i1 {xn}, {yn}"));
+                let not_one = self.v();
+                self.line(format!("{not_one} = xor i1 {one_nil}, 1"));
+                let call = self.v();
+                self.line(format!(
+                    "{call} = call i1 @utiny_iface_deep_eq(ptr {xd}, ptr {xp}, ptr {yd}, ptr {yp})"
+                ));
+                let deep = self.v();
+                self.line(format!("{deep} = and i1 {not_one}, {call}"));
+                let r = self.v();
+                self.line(format!("{r} = or i1 {both_nil}, {deep}"));
+                Ok(r)
+            }
+            TypeKind::DynValue => Err(native_codegen_error(
+                "E-NATIVE-UNSUPPORTED-TYPE",
+                "DynValue interface payload deep equality lands with the DynValue object model",
+                "tracked for the DynValue container milestone",
+            )),
+            TypeKind::Named { .. } => unreachable!("named resolved above"),
+        }
+    }
+
+    fn int_bits(&self, ty: TypeId) -> DiagnosticResult<(u8, bool)> {
+        match self.kind(ty)? {
+            TypeKind::Int { width, signed } => Ok((width.bits(), *signed)),
+            TypeKind::Bool => Ok((1, false)),
+            TypeKind::Enum { underlying, .. } => self.int_bits(*underlying),
+            _ => Err(native_codegen_error(
+                "E-IR-TYPE",
+                "expected integer type",
+                "",
+            )),
+        }
+    }
+
+    /// Byte-wise equality of `len` bytes at `*ap` vs `*bp` (offset 0).
+    fn gen_bytes_eq(&mut self, ap: &str, bp: &str, len: u64) -> DiagnosticResult<String> {
+        self.gen_bytes_eq_offset(ap, bp, 0, len)
+    }
+
+    /// Byte-wise equality of `len` bytes starting at byte `base_off`.
+    fn gen_bytes_eq_offset(
+        &mut self,
+        ap: &str,
+        bp: &str,
+        base_off: u64,
+        len: u64,
+    ) -> DiagnosticResult<String> {
+        let mut acc: Option<String> = None;
+        for i in 0..len {
+            let off = base_off + i;
+            let eap = self.v();
+            self.line(format!("{eap} = getelementptr i8, ptr {ap}, i64 {off}"));
+            let ebp = self.v();
+            self.line(format!("{ebp} = getelementptr i8, ptr {bp}, i64 {off}"));
+            let x = self.v();
+            self.line(format!("{x} = load i8, ptr {eap}, align 1"));
+            let y = self.v();
+            self.line(format!("{y} = load i8, ptr {ebp}, align 1"));
+            let e = self.v();
+            self.line(format!("{e} = icmp eq i8 {x}, {y}"));
+            acc = Some(match acc {
+                None => e,
+                Some(prev) => {
+                    let r = self.v();
+                    self.line(format!("{r} = and i1 {prev}, {e}"));
+                    r
+                }
+            });
+        }
+        match acc {
+            Some(r) => Ok(r),
+            None => {
+                let r = self.v();
+                self.line(format!("{r} = icmp eq i1 1, 1"));
+                Ok(r)
+            }
+        }
+    }
 }
 
 fn target_triple_and_datalayout() -> (String, String) {

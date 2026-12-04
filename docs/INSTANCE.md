@@ -470,6 +470,31 @@ G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding
    - 依赖审计（R5）：零新增第三方 crate（`utiny_rt_go`/`utiny_rt_poly` 均为嵌入式确定性 C 源码，`Cargo.toml`/`Cargo.lock` 仅含 workspace 内部 `utiny-backend` 路径依赖）。
 6. **已知边界（如实登记）**：`DynValue`/`DetBigInt`（Python `py3/0.1` 动态对象模型，rt_poly 扩展）与接口**深度判等**属 M3-d 范畴；emit 形态 `obj`/`staticlib`/`cdylib` 与多模块波次并行 `.o` 缓存属 M3-e；`utiny-cli --target native` CLI 参数接入、6+9 仓锁定 SHA GitHub 真实项目原生差分验收脚本、`lldb` DWARF 断点实测属 M4。M3 测试同步修订：`native_m1` M1_12 改以 `DynValue` 为未支持用例（TaggedEnum/Rc 已支持）、`native_m2` M2_19 改以 `RuntimeComponent::None` 纯零运行时断言（Poly 已有源码）。
 
+## 二十四、0.8 Phase 1 M3-d 接口深度判等与 DetBigInt 原生实现验收（2026-12-04）
+
+1. **范围裁决（用户确认）**：M3-d 全量（DynValue 13 变体对象模型 + DetBigInt + 接口深度判等，实测约 2,100–3,400 行新 C）经用户裁决拆分，本轮落地**接口深度判等 + DetBigInt C 实现与装箱/拆箱前置**，DynValue 容器对象模型（list/dict/set/generator/attribute）后置。
+2. **严格 TDD 红→绿闭环（`native_m3d_dynvalue_deepeq` 7/7 PASS）**：
+   - **红态**：先于实现创建 `tests/native_m3d_dynvalue_deepeq.rs`，5 项接口深度判等测试原生输出 `false`（M2/M3 既有**身份比较**比较 boxed 指针地址）而 VM 期望 `true`（`vm_values_equal` 递归 payload），红态输出 `left: "false\n..."` vs `right: "true\n..."` 完整保留；
+   - **绿态**：落地接口深度判等（codegen 生成 `__eq_<N>` 递归比较函数族 + nil 安全 switch dispatcher `utiny_iface_deep_eq`）与 `DetBigInt` C 实现（rt_poly）后，同一套件扩展至 **7/7 全部通过**。
+3. **接口深度判等（M3-D-01~05，VM==Native 逐字节一致）**：
+   - **架构**：`emit_itables` 末尾为每个接口 concrete payload 类型生成纯 LLVM `__eq_<N>(ptr, ptr) -> i1` 递归比较函数（独立 `EqGen` 生成器，模块级无值栈），再生成 nil 安全 switch dispatcher `utiny_iface_deep_eq(ptr desc_a, ptr pay_a, ptr desc_b, ptr pay_b)` 按描述符 `concrete_ty` 字分派——**零新增 C 代码**，最确定；
+   - **VM 语义逐字节对齐**：双方 nil → true、恰好一方 nil → false、双方非 nil 且同 `concrete_ty` → 结构递归判等；覆盖标量按位（`icmp eq`）、浮点 `fcmp oeq`（NaN≠NaN 对齐 `eval_f64_cmp`）、复数逐分量、字符串 `utiny_str_eq` 字节比较、指针/chan/map/func 身份比较、数组逐元素、非位域结构体逐字段、位域结构体/联合体/TaggedEnum 零初始化布局下字节比较、嵌套接口经 dispatcher 递归；
+   - **关键 bug 修复**：(a) dispatcher 增加 nil 守卫——`a == b`（两 nil 接口）此前直接 `load i32, ptr null` 段错误（exit -1），现 nil 安全；(b) `__eq_<N>` 函数命名改用**原始 `TypeId.0`**（描述符 `concrete_ty` 字与 dispatcher switch 均用原始 id），修复 Named 类型被 `unwrap_named` 后命名不匹配导致的 `use of undefined value '@__eq_21'`（M3a_07 回归）。
+4. **DetBigInt C 实现（M3-D-06/07，与 Python 任意精度 oracle 逐字节一致）**：
+   - rt_poly 新增完整 `utiny_bigint_*` C API：不透明 sign-magnitude 句柄（小端 base-2^32 limbs、去前导零、非负零、**65,536 位硬上限**），`parse_decimal`/`to_decimal`（base-1e9 分块）、`add`/`sub`/`mul`（教科书 O(n²) 进位）、`floor_div_mod`（单字小除法 + **二进制长除法**，Python floor 语义余数随除数符号）、`neg`/`abs`/`cmp`/`from_i64`/`from_u64`/`to_i64`/`free`（arena 语义对齐 Rc）；
+   - **真实 bug 根治**：二进制长除法 `rem <<= 1` 最初误按 **limb**（×2^32）移位而非按 **bit**（进位传播），导致多字节除法商/余数完全错误（余数达数千位天文数字）——经 C 驱动 vs Python oracle 650 向量逐字节比对定位并修复为逐位进位左移；
+   - **正确性固化**：M3-D-07 编译 rt_poly + C 驱动，对 add/sub/mul/floor-div/cmp 跨符号、64 位边界、多字节大数与除零的 13 个决定性向量断言逐字节等于 Python oracle 硬编码表（含 `121932631246761163237311385323609205901126352690` 等多字节乘积）。
+5. **全套生产级门禁真实结果（2026-12-04，macOS arm64，Rust 1.98.1）**：
+   - `cargo build --locked --workspace`：PASS（exit 0）
+   - `cargo fmt --all -- --check`：PASS（exit 0）
+   - `cargo clippy --locked --workspace --all-targets -- -D warnings`：PASS（0 warnings，exit 0）
+   - `cargo test --locked --workspace --all-targets`：**466 passed, 0 failed**（M1–M3 全部既有套件零回归 + M3-d 新增 7 项）
+   - 核心套件：`compiler_oracle` 33/33、`rustc_diagnostics_parity` 7/7、`incremental_parity` 5/5、`native_m1_spi_toolchain` 16/16、`native_m2_c_llvm_ir` 28/28、`native_m3_go_poly_parallel` 23/23、`native_m3d_dynvalue_deepeq` 7/7
+   - `bash scripts/self-check.sh`：PASS
+   - **覆盖率（`RUSTFLAGS="-C instrument-coverage"` + `xcrun llvm-profdata` + `xcrun llvm-cov`，全量干净重建实测）**：工作区 crates 行覆盖率 **80.06%（98,228 / 122,700 行，≥ 80% 门禁）**；`utiny-backend` 行覆盖率 **80.65%（3,910 / 4,848 行）**。
+   - 依赖审计（R5）：零新增第三方 crate（`utiny_bigint_*` 为嵌入式确定性 C 源码，`Cargo.toml`/`Cargo.lock` 无变更）。
+6. **已知边界（如实登记）**：`DynValue` 容器对象模型（`list`/`dict`/`set` arena、哈希键、格式化/切片/属性、生成器）与 `DynBox`/`DynConst`/`DynUnbox`/`DynUnary`/`DynBinary`/`DynContainer` 6 条指令的完整降级（Python `py3/0.1` 动态对象模型）属 M3-d 后置范畴，当前 `TypeKind::DynValue` 仍显式 `E-NATIVE-UNSUPPORTED-TYPE`；接口深度判等对 `DynValue` payload 显式 `E-NATIVE-UNSUPPORTED-TYPE`（随 DynValue 对象模型一同落地）；emit 形态 `obj`/`staticlib`/`cdylib` 与波次并行 `.o` 缓存属 M3-e；`--target native` CLI 与 GitHub 真实项目原生差分属 M4。
+
 
 
 

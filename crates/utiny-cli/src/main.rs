@@ -359,6 +359,7 @@ fn cmd_build(
     mut opts: CommonOpts,
 ) -> Result<ExitCode, Error> {
     let rest = split_common_flags(args, "build", &mut opts)?;
+    let (native, rest) = split_native_flags(rest)?;
     let [manifest, root, ccdb, output] = parse_options(
         rest.into_iter(),
         ["--manifest", "--root", "--compile-commands", "--out"],
@@ -372,6 +373,18 @@ fn cmd_build(
         err_fmt,
     )?;
     let session = compiler_session(&default_cache_base, &opts);
+    if native.is_native() {
+        let request = native.into_request(opts.cache_dir.clone());
+        let res = session
+            .build_native_artifact(&input, Path::new(output), &request)
+            .map_err(|report| Error::Report(report, err_fmt))?;
+        if !res.warnings.is_empty() {
+            let rendered = render::render_by_format(err_fmt, &res.warnings, &res.sources, 0, None);
+            eprint!("{rendered}");
+        }
+        report_identity(&res.identity);
+        return Ok(ExitCode::SUCCESS);
+    }
     let res = session
         .build_project_artifact(&input, Path::new(output))
         .map_err(|report| Error::Report(report, err_fmt))?;
@@ -381,6 +394,134 @@ fn cmd_build(
     }
     report_identity(&res.identity);
     Ok(ExitCode::SUCCESS)
+}
+
+/// Native (`--target native`) CLI options collected from the build command line
+/// (`SPEC-NATIVE-001` §3). `--target native` switches the artifact from `.utir`
+/// to a standalone native artifact; defaults then apply (llvm-ir backend, exe
+/// emit, opt 0, safety on).
+#[derive(Debug, Clone, Default)]
+struct NativeOpts {
+    target: Option<String>,
+    backend: Option<String>,
+    emit: Option<String>,
+    opt_level: Option<u8>,
+    debug: bool,
+    safety_checks: Option<bool>,
+    cc: Option<PathBuf>,
+    linker: Option<PathBuf>,
+}
+
+impl NativeOpts {
+    fn is_native(&self) -> bool {
+        self.target.as_deref() == Some("native")
+    }
+
+    fn into_request(
+        self,
+        cache_dir: Option<PathBuf>,
+    ) -> utiny_driver::artifact_io::NativeBuildRequest {
+        use utiny_driver::artifact_io::NativeBuildRequest;
+        let emit = match self.emit.as_deref() {
+            None => utiny_backend::spi::EmitKind::Executable,
+            Some("exe") => utiny_backend::spi::EmitKind::Executable,
+            Some("obj") => utiny_backend::spi::EmitKind::Object,
+            Some("staticlib") => utiny_backend::spi::EmitKind::StaticLib,
+            Some("cdylib") => utiny_backend::spi::EmitKind::SharedLib,
+            Some("llvm-ir") => utiny_backend::spi::EmitKind::LlvmIr,
+            Some("utir") => utiny_backend::spi::EmitKind::Executable,
+            Some(other) => {
+                // validated in split_native_flags; unreachable here
+                unreachable!("invalid --emit {other}")
+            }
+        };
+        NativeBuildRequest {
+            emit,
+            opt_level: self.opt_level.unwrap_or(0),
+            debug: self.debug,
+            safety_checks: self.safety_checks.unwrap_or(true),
+            cc_override: self.cc,
+            linker_override: self.linker,
+            cache_dir,
+        }
+    }
+}
+
+/// Separates native-target flags (`--target/--backend/--emit/--opt-level/--debug/
+/// --safety-checks/--cc/--linker`) from the remaining build arguments.
+fn split_native_flags(args: Vec<OsString>) -> Result<(NativeOpts, Vec<OsString>), Error> {
+    let mut native = NativeOpts::default();
+    let mut rest = Vec::new();
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        let s = arg.to_string_lossy().into_owned();
+        match s.as_str() {
+            "--target" => {
+                let v = value_after(&mut iter, "--target")?;
+                native.target = Some(v.to_string_lossy().into_owned());
+            }
+            "--backend" => {
+                let v = value_after(&mut iter, "--backend")?;
+                let b = v.to_string_lossy().into_owned();
+                if b != "llvm-ir" {
+                    return Err(Error::Usage(format!(
+                        "--backend accepts llvm-ir in Phase 1 (got {b})"
+                    )));
+                }
+                native.backend = Some(b);
+            }
+            "--emit" => {
+                let v = value_after(&mut iter, "--emit")?;
+                let e = v.to_string_lossy().into_owned();
+                match e.as_str() {
+                    "utir" | "exe" | "obj" | "staticlib" | "cdylib" | "llvm-ir" => {
+                        native.emit = Some(e)
+                    }
+                    _ => {
+                        return Err(Error::Usage(format!(
+                            "--emit accepts utir|exe|obj|staticlib|cdylib|llvm-ir (got {e})"
+                        )));
+                    }
+                }
+            }
+            "--opt-level" => {
+                let v = value_after(&mut iter, "--opt-level")?;
+                let o: u8 = v
+                    .to_string_lossy()
+                    .parse()
+                    .map_err(|_| Error::Usage("--opt-level requires 0|1|2|3".to_owned()))?;
+                if o > 3 {
+                    return Err(Error::Usage("--opt-level must be 0|1|2|3".to_owned()));
+                }
+                native.opt_level = Some(o);
+            }
+            "--debug" | "-g" => {
+                native.debug = true;
+            }
+            "--safety-checks" => {
+                let v = value_after(&mut iter, "--safety-checks")?;
+                native.safety_checks = Some(match v.to_string_lossy().as_ref() {
+                    "on" => true,
+                    "off" => false,
+                    other => {
+                        return Err(Error::Usage(format!(
+                            "--safety-checks accepts on|off (got {other})"
+                        )));
+                    }
+                });
+            }
+            "--cc" => {
+                let v = value_after(&mut iter, "--cc")?;
+                native.cc = Some(PathBuf::from(v));
+            }
+            "--linker" => {
+                let v = value_after(&mut iter, "--linker")?;
+                native.linker = Some(PathBuf::from(v));
+            }
+            _ => rest.push(arg),
+        }
+    }
+    Ok((native, rest))
 }
 
 fn cmd_run(args: impl Iterator<Item = OsString>, mut opts: CommonOpts) -> Result<ExitCode, Error> {

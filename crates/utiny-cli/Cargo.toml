@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 serde_json.workspace = true
+utiny-backend.workspace = true
 utiny-driver.workspace = true
 
 [[bin]]

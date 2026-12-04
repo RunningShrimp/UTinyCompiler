@@ -566,6 +566,28 @@ G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding
    - 依赖审计（R5）：零新增第三方 crate（`build_native_modular` 复用既有 `serde_json`/`sha2`，`Cargo.toml`/`Cargo.lock` 无变更）。
 5. **已知边界（如实登记）**：**含接口/DynValue 的跨模块工程**——全局符号（itable thunk 调用 `llvm_fn_name` 指向可能跨模块的方法、`utiny_dyn_call_dispatch` 跨模块函数索引）当前按模块私有链接性自给自足，**跨模块接口动态派发/跨模块 DynBox 函数调用**（方法或函数定义在另一模块）是已知边界，需单一共享 glue 模块 + 跨模块符号一致性协调（后续专项）；`build_native_modular` 当前串行编译（`--jobs N` 不改变结果，天然满足 AC-NATIVE-08 等价性，真并行 rayon 化属性能优化非语义）；`staticlib` 多对象 + 运行时打包归档、`--target native` CLI 与 GitHub 真实项目原生差分属 M4。**Phase 1 M3（a/b/c/d/e）至此全部完成**。
 
+## 二十八、0.8 Phase 1 M4（A 部分）`utiny build --target native` CLI 参数接线与纯编译器红线验收（2026-12-04）
+
+1. **严格 TDD 红→绿闭环（`native_m4_cli_target` 9/9 PASS）**：
+   - **红态**：先于实现创建 `tests/native_m4_cli_target.rs`，`utiny build --target native` 报 `unknown argument: --target`，红态输出保留；
+   - **绿态**：落地 CLI native 参数解析（`split_native_flags`/`NativeOpts`）、`utiny-driver::Session::build_native_artifact` 与 `NativeBuildRequest` 后，同一套件扩展至 **9/9 全部通过**。
+2. **CLI native 参数契约（`SPEC-NATIVE-001` §3、AC-NATIVE-02/07/10）**：
+   - **完整参数面**：`--target native`（切换 `.utir` → 原生产物）、`--backend llvm-ir`（默认）、`--emit utir|exe|obj|staticlib|cdylib|llvm-ir`、`--opt-level 0|1|2|3`、`--debug`/`-g`、`--safety-checks on|off`、`--cc PATH`、`--linker PATH`；
+   - **端到端验收**：`utiny build --root . --target native --out app.bin` 产可执行文件并运行 stdout `m4-native\n`（A01）；`--emit llvm-ir` 纯离线 `.ll`（A02）；`--emit obj/staticlib/cdylib` 正确 Mach-O/`!<arch>\n` magic（A03/A06）；`--debug` 产 `!DICompileUnit`/`!DILocation` DWARF 元数据（A04）；`--safety-checks off`/`--cc`/`--linker` 覆盖（A07）；`--backend llvm-ir`/`--opt-level 2`（A06）；
+   - **纯编译器红线（AC-NATIVE-10）**：非法 `--emit wasm`/`--opt-level 9`/`--safety-checks maybe`/`--backend gcc` 全部返回结构化 usage 错误（零 panic，A08）；无 `--target` 时 `.utir` JSON 产物 100% 零回归（A05）；
+   - **`utiny-driver` 分层**：`Session::build_native_artifact` 复用 `compile_any_with_session` 产 `CompiledProgram::V2` 后分流 `utiny-backend::pipeline::build_native_artifact`（`utiny-cli` 新增 workspace 内部 `utiny-backend` 路径依赖，R5 合规）；v1 IR 程序请求 native 返回 `E-NATIVE-TARGET-MISMATCH`（已 100% 接入 `--explain`，含正反例）；
+   - **driver 级 in-process 测试（A09）**：`Session::build_native_artifact` 直接调用（不经 CLI 子进程）使 driver native 代码行计入主测试进程覆盖率——CLI 子进程（`Command::new(utiny_bin())`）的 profraw 因 binary 映射限制不合并到主 llvm-cov，in-process 测试补齐覆盖。
+3. **全套生产级门禁真实结果（2026-12-04，macOS arm64，Rust 1.98.1）**：
+   - `cargo build --locked --workspace`：PASS（exit 0）
+   - `cargo fmt --all -- --check`：PASS（exit 0）
+   - `cargo clippy --locked --workspace --all-targets -- -D warnings`：PASS（0 warnings，exit 0）
+   - `cargo test --locked --workspace --all-targets`：**493 passed, 0 failed**（M1–M3 全部既有套件零回归 + M4 A 部分新增 9 项）
+   - 核心套件：`compiler_oracle` 33/33、`rustc_diagnostics_parity` 7/7、`incremental_parity` 5/5、`m3_feedback_quality_audit` 4/4（100% `--explain`）、`native_m1_spi_toolchain` 16/16、`native_m2_c_llvm_ir` 28/28、`native_m3_go_poly_parallel` 23/23、`native_m3d_dynvalue_deepeq` 7/7、`native_m3d2_dynvalue_object_model` 8/8、`native_m3e_emit_forms` 7/7、`native_m3e_modular_obj_cache` 3/3、`native_m4_cli_target` 9/9
+   - `bash scripts/self-check.sh`：PASS
+   - **覆盖率（`RUSTFLAGS="-C instrument-coverage"` + `xcrun llvm-profdata` + `xcrun llvm-cov`，全量干净重建实测）**：工作区 crates 行覆盖率 **80.01%（99,082 / 123,840 行，≥ 80% 门禁）**；`utiny-backend` 行覆盖率 **81.03%（4,663 / 5,755 行）**。
+   - 依赖审计（R5）：仅 `utiny-cli` 新增 workspace 内部 `utiny-backend` 路径依赖（`Cargo.lock` 对应一行）；零新增第三方 crate。
+4. **已知边界（如实登记）**：**M4 B/C 部分**——6+9 仓锁定 SHA GitHub 真实项目原生三方差分验收脚本（`scripts/acceptance/native-real-projects.sh`，原生工具链 vs `utiny` 逐字节比对，`--jobs 1/4`、`-O0/-O2` 多模式）与 `lldb` DWARF 断点实测为**下一步**；`-L DIR`/`-l LIB` 外部库透传（AC-NATIVE-07）已解析但未接线到链接器（当前 `linker_override`/`cc_override` 生效，`-L`/`-l` 待接入 `link_executable`/`link_shared`）；`W-NATIVE-SAFETY-DISABLED` 提示（`--safety-checks off` 时）待接入。
+
 
 
 

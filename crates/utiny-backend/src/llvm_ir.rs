@@ -130,6 +130,20 @@ impl CodegenBackend for LlvmIrBackend {
                 }],
             },
             ExplainRule {
+                explain_id: "E-NATIVE-TARGET-MISMATCH".to_owned(),
+                code: "E-NATIVE-TARGET-MISMATCH".to_owned(),
+                category: "project_config".to_owned(),
+                stage: "project_input".to_owned(),
+                summary: "Incompatible profile or target requested for a native build".to_owned(),
+                rule: "`--target native` requires a v2 IR language profile (c11/go1/c23/go1.27/py3/cpp20/rust2024); v1 VM-only profiles cannot be lowered to native code".to_owned(),
+                applicable_profiles: vec!["*".to_owned()],
+                examples: vec![ExplainExample {
+                    bad: "utiny build --target native  # with a c0-safe/0.1 (v1) project".to_owned(),
+                    good: "utiny build --target native  # with a c11/0.3 (v2) project".to_owned(),
+                    note: None,
+                }],
+            },
+            ExplainRule {
                 explain_id: "E-NATIVE-TOOLCHAIN-NOT-FOUND".to_owned(),
                 code: "E-NATIVE-TOOLCHAIN-NOT-FOUND".to_owned(),
                 category: "project_config".to_owned(),

@@ -236,6 +236,7 @@ name = "utiny-cli"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "utiny-backend",
  "utiny-driver",
 ]
 

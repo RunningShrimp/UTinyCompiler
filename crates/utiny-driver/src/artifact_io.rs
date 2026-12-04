@@ -106,6 +106,34 @@ pub struct ArtifactIdentity {
     pub format: String,
 }
 
+/// Native (`--target native`) build request mirroring the CLI contract
+/// (`SPEC-NATIVE-001` §3): emit form, optimization, debug, safety, and toolchain
+/// overrides. Defaults: `exe` emit, opt 0, safety on.
+#[derive(Debug, Clone)]
+pub struct NativeBuildRequest {
+    pub emit: utiny_backend::spi::EmitKind,
+    pub opt_level: u8,
+    pub debug: bool,
+    pub safety_checks: bool,
+    pub cc_override: Option<std::path::PathBuf>,
+    pub linker_override: Option<std::path::PathBuf>,
+    pub cache_dir: Option<std::path::PathBuf>,
+}
+
+impl Default for NativeBuildRequest {
+    fn default() -> Self {
+        Self {
+            emit: utiny_backend::spi::EmitKind::Executable,
+            opt_level: 0,
+            debug: false,
+            safety_checks: true,
+            cc_override: None,
+            linker_override: None,
+            cache_dir: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BuildArtifactResult {
     pub identity: ArtifactIdentity,
@@ -161,6 +189,57 @@ impl Session {
             publish_build(&mut input, &compiled, output).map_err(DiagnosticReport::from)?;
         Ok(BuildArtifactResult {
             identity,
+            warnings,
+            sources,
+            reuse,
+        })
+    }
+
+    /// Builds the project into a standalone native artifact (`--target native`,
+    /// `SPEC-NATIVE-001` AC-NATIVE-02/05/08). Compiles the whole program via the
+    /// normal frontend/verify pipeline, then lowers it through `utiny-backend`
+    /// into the requested `EmitKind` instead of the default `.utir` envelope.
+    pub fn build_native_artifact(
+        &self,
+        input: &ProjectInput,
+        output: &Path,
+        request: &NativeBuildRequest,
+    ) -> Result<BuildArtifactResult, DiagnosticReport> {
+        let mut cache = self.cache_access(input);
+        let (compiled, warnings, sources) =
+            compile_any_with_session(self, input, &mut cache).map_err(DiagnosticReport::from)?;
+        let reuse = cache.reuse;
+        let CompiledProgram::V2(verified) = &compiled else {
+            return Err(DiagnosticReport::from(CommandError::Invalid(
+                Diagnostic::project_config(
+                    "E-NATIVE-TARGET-MISMATCH",
+                    "--target native requires a v2 IR language profile",
+                    "use a c11/go1/c23/go1.27/py3/cpp20/rust2024 v2 profile for native builds",
+                ),
+            )));
+        };
+        let opts = utiny_backend::pipeline::NativeBuildOptions {
+            cache_dir: request
+                .cache_dir
+                .clone()
+                .unwrap_or_else(|| Path::new(".utiny/cache").to_path_buf()),
+            debug: request.debug,
+            opt_level: request.opt_level,
+            safety_checks: request.safety_checks,
+            sources: sources.clone(),
+            cc_override: request.cc_override.clone(),
+        };
+        let info =
+            utiny_backend::pipeline::build_native_artifact(verified, output, request.emit, &opts)
+                .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
+        let artifact_bytes = std::fs::read(&info.artifact_path).unwrap_or_default();
+        Ok(BuildArtifactResult {
+            identity: ArtifactIdentity {
+                snapshot_id: compiled.snapshot_id().to_owned(),
+                artifact_digest: digest_bytes(&artifact_bytes),
+                target: "native".to_owned(),
+                format: request.emit.as_str().to_owned(),
+            },
             warnings,
             sources,
             reuse,

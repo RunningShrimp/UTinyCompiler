@@ -360,6 +360,183 @@ impl ToolchainDriver {
         Ok(())
     }
 
+    /// Writes raw object bytes to a deterministic work path under `<cache>/v4/obj/`
+    /// and returns its path (shared by obj/staticlib/cdylib emit forms).
+    pub fn stage_object(
+        &self,
+        bytes: &[u8],
+        cache_dir: &Path,
+        tag: &str,
+    ) -> DiagnosticResult<PathBuf> {
+        let obj_dir = cache_dir.join("v4").join("obj");
+        std::fs::create_dir_all(&obj_dir).map_err(|e| {
+            native_config_error(
+                "E-NATIVE-TOOLCHAIN-NOT-FOUND",
+                format!(
+                    "failed to create object work dir `{}`: {e}",
+                    obj_dir.display()
+                ),
+                "check cache directory permissions",
+            )
+        })?;
+        let p = obj_dir.join(format!("{tag}_{}.o", hex_digest(bytes)));
+        std::fs::write(&p, bytes).map_err(|e| {
+            native_codegen_error(
+                "E-NATIVE-TOOLCHAIN-FAILED",
+                format!("failed to write object `{}`: {e}", p.display()),
+                "check work directory permissions",
+            )
+        })?;
+        Ok(p)
+    }
+
+    /// Archives native objects into a deterministic static library (`.a`).
+    ///
+    /// Written by a pure-Rust `ar` writer (no external `ar` subprocess): host `ar`
+    /// implementations differ in determinism (Apple/BSD `ar` stamps member mtimes;
+    /// GNU needs `rcsD`; `llvm-ar` is not always on PATH). Writing the format
+    /// directly guarantees byte-identical output — zero mtime/UID/GID + fixed mode
+    /// for every member — giving a fully reproducible `.a` (AC-NATIVE-08).
+    pub fn archive_staticlib(
+        &self,
+        objects: &[Vec<u8>],
+        out_path: &Path,
+        cache_dir: &Path,
+    ) -> DiagnosticResult<()> {
+        let _ = cache_dir;
+        let mut buf: Vec<u8> =
+            Vec::with_capacity(objects.iter().map(|o| o.len() + 62).sum::<usize>() + 8);
+        buf.extend_from_slice(b"!<arch>\n");
+        for (idx, bytes) in objects.iter().enumerate() {
+            // Member name field: `name/ ` left-justified to 16 bytes.
+            let name = format!("utiny{idx}.o/");
+            let mut name_field = [b' '; 16];
+            let nb = name.as_bytes();
+            name_field[..nb.len().min(16)].copy_from_slice(&nb[..nb.len().min(16)]);
+            buf.extend_from_slice(&name_field);
+            // mtime "0", uid "0", gid "0", mode 100644, size, magic "`\n".
+            buf.extend_from_slice(format!("{:<12}", "0").as_bytes());
+            buf.extend_from_slice(format!("{:<6}", "0").as_bytes());
+            buf.extend_from_slice(format!("{:<6}", "0").as_bytes());
+            buf.extend_from_slice(format!("{:<8o}", 0o100644).as_bytes());
+            buf.extend_from_slice(format!("{:<10}", bytes.len()).as_bytes());
+            buf.extend_from_slice(b"`\n");
+            buf.extend_from_slice(bytes);
+            if bytes.len() % 2 == 1 {
+                buf.push(b'\n');
+            }
+        }
+        let tmp_out = out_path.with_extension("tmp");
+        std::fs::write(&tmp_out, &buf).map_err(|e| {
+            native_codegen_error(
+                "E-NATIVE-LINKER-FAILED",
+                format!(
+                    "failed to write static library `{}`: {e}",
+                    tmp_out.display()
+                ),
+                "check output directory permissions",
+            )
+        })?;
+        std::fs::rename(&tmp_out, out_path).map_err(|e| {
+            native_codegen_error(
+                "E-NATIVE-LINKER-FAILED",
+                format!(
+                    "failed to publish static library `{}`: {e}",
+                    out_path.display()
+                ),
+                "check output directory permissions",
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Links native objects + runtime archives into a shared library
+    /// (`.dylib` / `.so`) via `clang -shared` (atomic publish).
+    pub fn link_shared(
+        &self,
+        objects: &[Vec<u8>],
+        runtime_objs: &[PathBuf],
+        out_path: &Path,
+        cache_dir: &Path,
+        debug: bool,
+    ) -> DiagnosticResult<()> {
+        if self.offline_only {
+            return Err(native_config_error(
+                "E-NATIVE-TOOLCHAIN-NOT-FOUND",
+                "offline emitter cannot invoke a native shared linker",
+                "use `ToolchainDriver::discover` for native linking",
+            ));
+        }
+        let mut cmd = Command::new(&self.cc_path);
+        cmd.arg("-shared");
+        // Deterministic shared images: strip the linker-generated build UUID /
+        // build-id so identical inputs produce byte-identical output (AC-NATIVE-08).
+        #[cfg(target_os = "macos")]
+        cmd.arg("-Wl,-no_uuid");
+        #[cfg(target_os = "linux")]
+        cmd.arg("-Wl,--build-id=none");
+        let mut obj_paths = Vec::with_capacity(objects.len());
+        for (idx, bytes) in objects.iter().enumerate() {
+            obj_paths.push(self.stage_object(bytes, cache_dir, &format!("so{idx}"))?);
+        }
+        for p in &obj_paths {
+            cmd.arg(p);
+        }
+        for rt in runtime_objs {
+            cmd.arg(rt);
+        }
+        if debug {
+            cmd.arg("-g");
+        }
+        let tmp_out = out_path.with_extension("tmp");
+        // Pin a deterministic install name (NOT the temp output path, which would
+        // otherwise be embedded in `LC_ID_DYLIB` and break byte-reproducibility).
+        #[cfg(target_os = "macos")]
+        cmd.arg(format!(
+            "-Wl,-install_name,@rpath/{}",
+            out_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "libutiny.dylib".to_owned())
+        ));
+        cmd.arg("-o").arg(&tmp_out);
+        cmd.env_clear()
+            .env("LC_ALL", "C")
+            .env("TZ", "UTC")
+            .env("SOURCE_DATE_EPOCH", "0");
+        let output = cmd.output().map_err(|e| {
+            native_config_error(
+                "E-NATIVE-TOOLCHAIN-NOT-FOUND",
+                format!("failed to spawn native shared linker: {e}"),
+                "ensure the compiler driver is executable",
+            )
+        })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let clipped: String = stderr.chars().take(512).collect();
+            let _ = std::fs::remove_file(&tmp_out);
+            return Err(native_codegen_error(
+                "E-NATIVE-LINKER-FAILED",
+                format!(
+                    "native shared link failed with {}: {clipped}",
+                    output.status
+                ),
+                "inspect missing symbols or add required runtime archives / external libraries",
+            ));
+        }
+        std::fs::rename(&tmp_out, out_path).map_err(|e| {
+            native_codegen_error(
+                "E-NATIVE-LINKER-FAILED",
+                format!(
+                    "failed to publish shared library `{}`: {e}",
+                    out_path.display()
+                ),
+                "check output directory permissions",
+            )
+        })?;
+        Ok(())
+    }
+
     /// Compiles a verified module into a native object (`.o`) via the probed host toolchain.
     pub fn compile_module_to_object(
         &self,

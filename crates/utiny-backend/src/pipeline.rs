@@ -13,7 +13,7 @@ use utiny_ir::v2::VerifiedIrV2;
 use crate::codegen;
 use crate::driver::{ToolchainDriver, ToolchainOptions};
 use crate::runtime::required_components;
-use crate::spi::CodegenOptions;
+use crate::spi::{CodegenOptions, EmitKind};
 
 #[derive(Debug, Clone)]
 pub struct NativeBuildOptions {
@@ -51,6 +51,10 @@ pub struct NativeBuildInfo {
     pub runtime_archives: Vec<PathBuf>,
     pub zero_runtime: bool,
     pub toolchain_fingerprint: String,
+    /// The emitted artifact path (equals `exe_path` for `EmitKind::Executable`).
+    pub artifact_path: PathBuf,
+    /// The emit form that produced `artifact_path`.
+    pub emit: EmitKind,
 }
 
 /// Builds a verified whole program into a standalone native executable.
@@ -61,6 +65,23 @@ pub struct NativeBuildInfo {
 pub fn build_native_executable(
     program: &VerifiedIrV2,
     out_path: &Path,
+    opts: &NativeBuildOptions,
+) -> DiagnosticResult<NativeBuildInfo> {
+    build_native_artifact(program, out_path, EmitKind::Executable, opts)
+}
+
+/// Builds a verified whole program into the requested native artifact form
+/// (`SPEC-NATIVE-001` AC-NATIVE-02/05/08, Phase 1 M3-e).
+///
+/// Forms: `exe` (linked executable), `obj` (single relocatable `.o`),
+/// `staticlib` (`ar`-archived `.a`), `cdylib` (`-shared` `.dylib`/`.so`),
+/// `llvm-ir` (pure offline text `.ll`, zero toolchain). Runtime archives are
+/// compiled on demand and linked into `exe`/`cdylib` (and bundled into
+/// `staticlib` via a second `ar` pass over the runtime objects).
+pub fn build_native_artifact(
+    program: &VerifiedIrV2,
+    out_path: &Path,
+    emit: EmitKind,
     opts: &NativeBuildOptions,
 ) -> DiagnosticResult<NativeBuildInfo> {
     let cg_opts = CodegenOptions {
@@ -76,7 +97,27 @@ pub fn build_native_executable(
     let comps = required_components(program.program(), opts.safety_checks);
     let zero_runtime = comps.is_empty();
 
-    // 3. Toolchain: compile .ll -> .o, lazily compile runtime archives, link
+    // 3a. Pure offline `llvm-ir`: write text, never invoke the toolchain.
+    if emit == EmitKind::LlvmIr {
+        std::fs::write(out_path, &ll_text).map_err(|e| {
+            crate::spi::native_codegen_error(
+                "E-NATIVE-TOOLCHAIN-FAILED",
+                format!("failed to write llvm-ir `{}`: {e}", out_path.display()),
+                "check output directory permissions",
+            )
+        })?;
+        return Ok(NativeBuildInfo {
+            exe_path: out_path.to_path_buf(),
+            llvm_ir: ll_text,
+            runtime_archives: Vec::new(),
+            zero_runtime,
+            toolchain_fingerprint: String::new(),
+            artifact_path: out_path.to_path_buf(),
+            emit,
+        });
+    }
+
+    // 3b. Toolchain forms: discover driver, compile .ll -> .o, stage runtime.
     let driver = ToolchainDriver::discover(ToolchainOptions {
         cc_override: opts.cc_override.clone(),
         ..ToolchainOptions::default()
@@ -94,13 +135,40 @@ pub fn build_native_executable(
         runtime_archives.push(path);
     }
 
-    driver.link_executable(
-        std::slice::from_ref(&obj),
-        &runtime_archives,
-        out_path,
-        &opts.cache_dir,
-        opts.debug,
-    )?;
+    match emit {
+        EmitKind::Object => {
+            // Publish the single whole-program object file.
+            std::fs::write(out_path, &obj).map_err(|e| {
+                crate::spi::native_codegen_error(
+                    "E-NATIVE-TOOLCHAIN-FAILED",
+                    format!("failed to write object `{}`: {e}", out_path.display()),
+                    "check output directory permissions",
+                )
+            })?;
+        }
+        EmitKind::StaticLib => {
+            driver.archive_staticlib(std::slice::from_ref(&obj), out_path, &opts.cache_dir)?;
+        }
+        EmitKind::SharedLib => {
+            driver.link_shared(
+                std::slice::from_ref(&obj),
+                &runtime_archives,
+                out_path,
+                &opts.cache_dir,
+                opts.debug,
+            )?;
+        }
+        EmitKind::Executable => {
+            driver.link_executable(
+                std::slice::from_ref(&obj),
+                &runtime_archives,
+                out_path,
+                &opts.cache_dir,
+                opts.debug,
+            )?;
+        }
+        EmitKind::LlvmIr => unreachable!("llvm-ir handled above"),
+    }
 
     Ok(NativeBuildInfo {
         exe_path: out_path.to_path_buf(),
@@ -108,5 +176,7 @@ pub fn build_native_executable(
         runtime_archives,
         zero_runtime,
         toolchain_fingerprint: driver.fingerprint().to_owned(),
+        artifact_path: out_path.to_path_buf(),
+        emit,
     })
 }

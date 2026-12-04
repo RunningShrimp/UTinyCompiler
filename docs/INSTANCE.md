@@ -522,6 +522,29 @@ G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding
    - 测试同步修订：`native_m1` M1_12 两个用例（DynContainer/DynValue 原"未支持"断言）随 M3-d 落地改为确认模块级编译成功（对齐 Rc 用例模式），`native_m2` 三个 Go/C 闭包/函数指针用例经 `dyn_call_fns` 注册收窄修复回归。
 6. **已知边界（如实登记）**：`emit_inst` 的指令 match 现已**穷尽无 catch-all**（M3-d 完成标志——新增 IR 变体无降级臂即编译期错误，构成 TDD 安全网）；`MakeObject` 经 argv[0] 传 class_id 的 codegen/C 端约定、`CallDyn` 对 import/extern 函数的动态调用（非模块本地函数）显式 `E-NATIVE-UNSUPPORTED-INST`；Python 生成器（generator）前端状态机的原生差分实测、`emit 形态 obj/staticlib/cdylib` 与波次并行 `.o` 缓存属 M3-e；`--target native` CLI 与 GitHub 真实项目原生差分属 M4。
 
+## 二十六、0.8 Phase 1 M3-e（A 部分）emit 形态 obj/staticlib/cdylib 与字节级确定性验收（2026-12-04）
+
+1. **范围裁决（用户确认）**：M3-e 拆为 A（emit 形态 `obj`/`staticlib`/`cdylib`）与 B（per-module `.o` 缓存 + Early Cutoff + 并行等价）两步，用户裁决先 A 后 B。本轮落地 A 部分。
+2. **严格 TDD 红→绿闭环（`native_m3e_emit_forms` 7/7 PASS）**：
+   - **红态**：先于实现创建 `tests/native_m3e_emit_forms.rs`，`build_native_artifact` 不存在导致 `E0432: unresolved import` 编译失败，红态输出保留；
+   - **绿态**：落地泛化入口 `build_native_artifact`（`exe`/`obj`/`staticlib`/`cdylib`/`llvm-ir` 五形态）、`ToolchainDriver::{stage_object, archive_staticlib, link_shared}` 后，同一套件扩展至 **7/7 全部通过**。
+3. **emit 形态交付物（`SPEC-NATIVE-001` AC-NATIVE-02/08）**：
+   - **`obj`**：whole-program `.ll → .o`（`clang -x ir -c`），Mach-O 64 magic（`cf fa ed fe`）实测；
+   - **`staticlib`**：**纯 Rust 确定性 `ar` 归档器**（`!<arch>\n` + 零 mtime/UID/GID + 固定 `100644` mode 成员头），**字节级跨构建一致**——因宿主 `ar` 实现分歧（Apple/BSD `ar` 强制盖成员 mtime、GNU 需 `rcsD`、无 `llvm-ar`），自行写格式保证可复现（`!<arch>\n` magic 实测）；
+   - **`cdylib`**：`clang -shared` + `-Wl,-no_uuid`（macOS）/`-Wl,--build-id=none`（Linux）剥离链接器随机 build UUID + **固定 `-install_name @rpath/<file>`**（否则 `LC_ID_DYLIB` 嵌入临时输出路径破坏可复现性），Mach-O `MH_DYLIB`（filetype 0x6）+ **字节级跨构建一致**实测；
+   - **`llvm-ir`**：纯离线文本 `.ll` 零工具链，重复发射逐字节一致；
+   - **运行时按需链接**：`exe`/`cdylib` 链入 `libutiny_rt_{core,go,poly}.o`，`obj` 单文件不打包运行时（`zero_runtime` 语义保持），原子重命名发布。
+4. **全套生产级门禁真实结果（2026-12-04，macOS arm64，Rust 1.98.1）**：
+   - `cargo build --locked --workspace`：PASS（exit 0）
+   - `cargo fmt --all -- --check`：PASS（exit 0）
+   - `cargo clippy --locked --workspace --all-targets -- -D warnings`：PASS（0 warnings，exit 0）
+   - `cargo test --locked --workspace --all-targets`：**481 passed, 0 failed**（M1–M3 全部既有套件零回归 + M3-e A 部分新增 7 项）
+   - 核心套件：`compiler_oracle` 33/33、`rustc_diagnostics_parity` 7/7、`incremental_parity` 5/5、`native_m1_spi_toolchain` 16/16、`native_m2_c_llvm_ir` 28/28、`native_m3_go_poly_parallel` 23/23、`native_m3d_dynvalue_deepeq` 7/7、`native_m3d2_dynvalue_object_model` 8/8、`native_m3e_emit_forms` 7/7
+   - `bash scripts/self-check.sh`：PASS
+   - **覆盖率（`RUSTFLAGS="-C instrument-coverage"` + `xcrun llvm-profdata` + `xcrun llvm-cov`，全量干净重建实测）**：工作区 crates 行覆盖率 **80.11%（98,903 / 123,464 行，≥ 80% 门禁）**；`utiny-backend` 行覆盖率 **81.11%（4,552 / 5,612 行）**。
+   - 依赖审计（R5）：零新增第三方 crate（`ar` 归档器为纯 Rust 标准库实现，`Cargo.toml`/`Cargo.lock` 无变更）。
+5. **已知边界（如实登记）**：**M3-e B 部分**（per-module `.o` 缓存于 `<cache>/v4/obj/`、键绑定 `(module_ir_digest, backend_id, target_triple, opt_level, debug, safety_checks, toolchain_fingerprint)`、单模块私有改动 Early Cutoff 仅重编受影响 `.o` 并重链接、`--jobs 1/2/4/8` 下 `.ll`/二进制 stdout/stderr/exit 完全一致）为**下一步**——当前 pipeline 消费 whole-program（单 `.ll`），per-module 增量需新增接受 `&[VerifiedModuleIrV2]` 的 pipeline 入口在链接前按模块拆分编译；`staticlib` 当前为单 whole-program `.o` 归档（未含符号索引 SYMDEF，链接器经 `-ObjC`/force-load 或直接对象引用消费），多对象 + 运行时打包归档属 B 部分；`--target native` CLI 与 GitHub 真实项目原生差分属 M4。
+
 
 
 

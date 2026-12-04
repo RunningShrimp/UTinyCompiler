@@ -390,9 +390,10 @@ fn test_native_m1_12_unsupported_ir_instructions_and_types_rejected() {
         .expect("tagged enum must compile");
     assert!(out.text.contains("define i32 @main()"));
 
-    // 1b. DynValue container op (Phase 1 M3-d scope) -> E-NATIVE-UNSUPPORTED-INST
+    // 1b. DynValue container op now supported (M3-d lowers via rt_poly); verify it
+    // compiles cleanly at module level (make_list + drop is valid Dyn lowering).
     let mut m1b = const_main_module();
-    let dyn_ty1 = m1b.local_type_table.intern(TypeKind::DynValue);
+    m1b.local_type_table.intern(TypeKind::DynValue);
     m1b.functions[0].blocks[0].instructions = vec![
         InstructionV2::DynContainerAt {
             op: utiny_ir::v2::DynContainerOp::MakeList,
@@ -410,14 +411,13 @@ fn test_native_m1_12_unsupported_ir_instructions_and_types_rejected() {
         },
     ];
     m1b.interface_digest = m1b.compute_interface_digest();
-    let _ = dyn_ty1;
     let verified1b = utiny_ir::v2::module::verify_module_ir_v2(m1b).expect("valid module");
-    let err1b = backend
+    let out1b = backend
         .compile_module_ir(&verified1b, EmitKind::LlvmIr, &CodegenOptions::default())
-        .expect_err("dyn container op must be rejected");
-    assert_eq!(err1b.code, "E-NATIVE-UNSUPPORTED-INST");
+        .expect("dyn container op must compile (M3-d)");
+    assert!(out1b.text.contains("utiny_dyn_container_dispatch"));
 
-    // 2. Unsupported type (DynValue, Phase 1 M3 poly scope) -> E-NATIVE-UNSUPPORTED-TYPE
+    // 2. DynValue type now supported (M3-d lowers to opaque ptr); verify it compiles.
     let mut m2 = const_main_module();
     let dyn_ty = m2.local_type_table.intern(TypeKind::DynValue);
     m2.functions[0].blocks[0].instructions = vec![
@@ -433,10 +433,10 @@ fn test_native_m1_12_unsupported_ir_instructions_and_types_rejected() {
     ];
     m2.interface_digest = m2.compute_interface_digest();
     let verified2 = utiny_ir::v2::module::verify_module_ir_v2(m2).expect("valid module");
-    let err2 = backend
+    let out2 = backend
         .compile_module_ir(&verified2, EmitKind::LlvmIr, &CodegenOptions::default())
-        .expect_err("unsupported type must be rejected");
-    assert_eq!(err2.code, "E-NATIVE-UNSUPPORTED-TYPE");
+        .expect("DynValue type must compile (M3-d)");
+    assert!(out2.text.contains("define i32 @main()"));
 
     // 3. Rc type now supported (M3-c lowers to ptr); verify it compiles cleanly
     let mut m3 = const_main_module();

@@ -52,6 +52,11 @@ pub fn emit_program(program: &VerifiedIrV2, opts: &CodegenOptions) -> Diagnostic
     em.emit_entry_wrapper(&mut out, ir)?;
     em.emit_spawn_stubs(&mut out);
     em.emit_itables(&mut out, ir)?;
+    // Interface deep-eq + dynamic-call dispatchers are emitted unconditionally
+    // (emit_itables early-returns when there are no interfaces, so these must run
+    // at the top level to avoid missing `@utiny_dyn_call_dispatch` / `__eq_<N>`).
+    em.emit_iface_deep_eq(&mut out, ir)?;
+    em.emit_dyn_call_dispatch(&mut out, ir)?;
     em.emit_string_globals(&mut out);
     em.emit_dwarf_footer(&mut out);
     Ok(out)
@@ -98,6 +103,8 @@ pub fn emit_module(module: &VerifiedModuleIrV2, opts: &CodegenOptions) -> Diagno
     for (idx, f) in m.functions.iter().enumerate() {
         em.emit_function(&mut out, &program_view, idx, f)?;
     }
+    em.emit_iface_deep_eq(&mut out, &program_view)?;
+    em.emit_dyn_call_dispatch(&mut out, &program_view)?;
     em.emit_string_globals(&mut out);
     em.emit_dwarf_footer(&mut out);
     Ok(out)
@@ -193,13 +200,9 @@ impl<'a> TyLower<'a> {
                 let size = self.size_of(ty);
                 format!("[{size} x i8]")
             }
-            TypeKind::DynValue => {
-                return Err(native_codegen_error(
-                    "E-NATIVE-UNSUPPORTED-TYPE",
-                    "type requires the Phase 1 M3 Go/polyglot runtime lowering (dyn values)",
-                    "this type will be supported by the native lowering pipeline in Phase 1 M3",
-                ));
-            }
+            // ADR-017 §2.2: boxed dynamic value = opaque pointer to a heap
+            // `utiny_dyn_t` tagged union managed by `libutiny_rt_poly`.
+            TypeKind::DynValue => "ptr".to_owned(),
         };
         self.cache.insert(ty, text.clone());
         Ok(text)
@@ -285,6 +288,10 @@ struct Emitter<'a> {
     /// Concrete type ids for which a `__eq_<N>` deep-equality function has been emitted
     /// (interface payload structural comparison, Phase 1 M3-d).
     eq_fns_emitted: BTreeSet<u32>,
+    /// Function indices that can be reached via a boxed `DynValue` (`ConstFunc` /
+    /// `MakeClosure` whose value is later `DynBox`ed). Used to emit the
+    /// `@utiny_dyn_call_dispatch` switch table for `CallDyn`.
+    dyn_call_fns: BTreeSet<usize>,
 }
 
 impl<'a> Emitter<'a> {
@@ -314,6 +321,7 @@ impl<'a> Emitter<'a> {
             defer_recover_blocks: BTreeMap::new(),
             cleanup_frame_fns: BTreeSet::new(),
             eq_fns_emitted: BTreeSet::new(),
+            dyn_call_fns: BTreeSet::new(),
         }
     }
 
@@ -515,7 +523,88 @@ impl<'a> Emitter<'a> {
             );
         }
         let _ = writeln!(out);
-        self.emit_iface_deep_eq(out, ir)?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------ dynamic call dispatch
+
+    /// Emits `@utiny_dyn_call_dispatch(ptr callee, i64 argc, ptr argv) -> ptr`, a
+    /// switch over every dynamically-reachable function index (`dyn_call_fns`).
+    /// Each case unpacks the namespace/closure env (first param) plus the fixed
+    /// DynValue arguments and tail-calls the concrete function (`CallDyn` parity).
+    fn emit_dyn_call_dispatch(
+        &mut self,
+        out: &mut String,
+        ir: &ProgramIrV2,
+    ) -> DiagnosticResult<()> {
+        if self.dyn_call_fns.is_empty() {
+            return Ok(());
+        }
+        self.rt("utiny_dyn_func_idx");
+        self.rt("utiny_dyn_func_env");
+        self.rt("utiny_dyn_func_has_env");
+        self.decl("declare i32 @utiny_dyn_func_idx(ptr)".to_owned());
+        self.decl("declare ptr @utiny_dyn_func_env(ptr)".to_owned());
+        self.decl("declare i32 @utiny_dyn_func_has_env(ptr)".to_owned());
+        self.decl("declare void @utiny_dyn_trap_bad_call() cold noreturn".to_owned());
+        let _ = writeln!(
+            out,
+            "define ptr @utiny_dyn_call_dispatch(ptr %callee, i64 %argc, ptr %argv) {{"
+        );
+        let _ = writeln!(out, "entry:");
+        let _ = writeln!(out, "  %idx = call i32 @utiny_dyn_func_idx(ptr %callee)");
+        let _ = writeln!(out, "  %env = call ptr @utiny_dyn_func_env(ptr %callee)");
+        let _ = writeln!(
+            out,
+            "  %has_env = call i32 @utiny_dyn_func_has_env(ptr %callee)"
+        );
+        let _ = writeln!(out, "  switch i32 %idx, label %trap [");
+        let fns: Vec<usize> = self.dyn_call_fns.iter().copied().collect();
+        for idx in &fns {
+            let _ = writeln!(out, "    i32 {idx}, label %fn{idx}");
+        }
+        let _ = writeln!(out, "  ]");
+        let _ = writeln!(out, "trap:");
+        let _ = writeln!(out, "  call void @utiny_dyn_trap_bad_call()");
+        let _ = writeln!(out, "  unreachable");
+        let mut ctx = TyLower::new(self.table);
+        for idx in &fns {
+            let f = &ir.functions[*idx];
+            let has_env = self.plan.expects_env.contains(idx);
+            let env_off = usize::from(has_env);
+            let ret = ctx.ret_ty(&f.results)?;
+            let name = self.llvm_fn_name(ir, *idx);
+            let _ = writeln!(out, "fn{idx}:");
+            // build call args: [env (if any)] + argv[0..user_params]
+            let mut call_args: Vec<String> = Vec::new();
+            for (pi, &pty) in f.params.iter().enumerate() {
+                let p_llvm = ctx.ty(pty)?;
+                if has_env && pi == 0 {
+                    call_args.push(format!("{p_llvm} %env"));
+                } else {
+                    let ai = pi - env_off;
+                    let gp = format!("%av{idx}_{ai}");
+                    let _ = writeln!(out, "  {gp} = getelementptr ptr, ptr %argv, i64 {ai}");
+                    let av = format!("%avv{idx}_{ai}");
+                    let _ = writeln!(out, "  {av} = load ptr, ptr {gp}, align 8");
+                    call_args.push(format!("{p_llvm} {av}"));
+                }
+            }
+            let fname = llvm_name(&name);
+            if f.results.is_empty() {
+                let _ = writeln!(out, "  call void {fname}({})", call_args.join(", "));
+                let _ = writeln!(out, "  ret ptr null");
+            } else {
+                let _ = writeln!(
+                    out,
+                    "  %r{idx} = call {ret} {fname}({})",
+                    call_args.join(", ")
+                );
+                let _ = writeln!(out, "  ret {ret} %r{idx}");
+            }
+        }
+        let _ = writeln!(out, "}}");
+        let _ = writeln!(out);
         Ok(())
     }
 
@@ -736,6 +825,7 @@ impl<'a> Emitter<'a> {
         let mut fc = FuncCodegen {
             em: self,
             ir,
+            fn_idx: idx,
             dbg_scope: dbg_ref,
             cur_dbg: None,
             has_defer_frame: defer_frame_block.is_some(),
@@ -744,6 +834,8 @@ impl<'a> Emitter<'a> {
             ctx,
             vstack: Vec::new(),
             locals: Vec::with_capacity(locals.len()),
+            fn_val_to_idx: std::collections::BTreeMap::new(),
+            fn_slot_to_idx: std::collections::BTreeMap::new(),
             vcounter: 0,
             trap_counter: 0,
             out: String::new(),
@@ -959,6 +1051,7 @@ impl<'a> Emitter<'a> {
 struct FuncCodegen<'e, 'a> {
     em: &'e mut Emitter<'a>,
     ir: &'e ProgramIrV2,
+    fn_idx: usize,
     dbg_scope: Option<usize>,
     cur_dbg: Option<usize>,
     has_defer_frame: bool,
@@ -967,6 +1060,10 @@ struct FuncCodegen<'e, 'a> {
     ctx: TyLower<'a>,
     vstack: Vec<(TypeId, String)>,
     locals: Vec<Option<(TypeId, String)>>,
+    /// SSA value name -> IR function index for fn values (ConstFunc / MakeClosure),
+    /// propagated through StoreLocal/LoadLocal so `DynBox` recovers the index.
+    fn_val_to_idx: std::collections::BTreeMap<String, usize>,
+    fn_slot_to_idx: std::collections::BTreeMap<usize, usize>,
     vcounter: usize,
     trap_counter: usize,
     out: String,
@@ -1158,6 +1255,7 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                         ..
                     })
                 ));
+                self.fn_val_to_idx.insert(name.clone(), *function);
                 self.push(*ty, name.clone());
             }
             InstructionV2::ZeroInit(ty) => {
@@ -1178,6 +1276,10 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 let align = self.ctx.align_of(ty);
                 let v = self.v();
                 self.line(format!("{v} = load {llvm_ty}, ptr {ptr}, align {align}"));
+                // Propagate any recorded fn index from the local slot to the new SSA value.
+                if let Some(&fidx) = self.fn_slot_to_idx.get(slot) {
+                    self.fn_val_to_idx.insert(v.clone(), fidx);
+                }
                 self.push(ty, v);
             }
             InstructionV2::StoreLocal(slot) => {
@@ -1189,7 +1291,17 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                         .ok_or_else(|| {
                             native_codegen_error("E-IR-LOCAL", "local slot not declared", "")
                         })?;
-                debug_assert_eq!(ty, lty);
+                debug_assert_eq!(
+                    ty, lty,
+                    "StoreLocal slot {slot} type mismatch in fn `{}`",
+                    self.ir.functions[self.fn_idx].name
+                );
+                // Record any fn index carried by the stored value onto the slot.
+                if let Some(&fidx) = self.fn_val_to_idx.get(&val) {
+                    self.fn_slot_to_idx.insert(*slot, fidx);
+                } else {
+                    self.fn_slot_to_idx.remove(slot);
+                }
                 let llvm_ty = self.llvm_ty(lty)?;
                 let align = self.ctx.align_of(lty);
                 self.line(format!("store {llvm_ty} {val}, ptr {ptr}, align {align}"));
@@ -2227,6 +2339,9 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 ));
                 let b = self.v();
                 self.line(format!("{b} = insertvalue {{ptr, ptr}} {a}, ptr {env}, 1"));
+                // Record the aggregate value -> fn index so a later `DynBox` on this
+                // closure recovers the compile-time index (env stays runtime).
+                self.fn_val_to_idx.insert(b.clone(), *function);
                 self.push(*func_ty, b);
             }
             InstructionV2::BuiltinAt { op, aux_ty, source } => {
@@ -2920,6 +3035,103 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                     "call void @utiny_refcell_release(ptr {c}, i32 {mf})"
                 ));
             }
+            InstructionV2::DynBox { from_ty } => {
+                self.emit_dyn_box(*from_ty)?;
+            }
+            InstructionV2::DynUnboxAt { to_ty, source } => {
+                self.emit_dyn_unbox(*to_ty, source)?;
+            }
+            InstructionV2::DynConst { lit } => {
+                self.emit_dyn_const(lit)?;
+            }
+            InstructionV2::DynUnaryAt { op, .. } => {
+                use utiny_ir::v2::inst::DynUnaryOp as U;
+                let (_, a) = self.pop()?;
+                // Result type depends on op (VM `eval_unary` parity): Truthy/TypeTag/
+                // Len/ToStr/Repr yield STATIC values; the rest yield DynValue.
+                match op {
+                    U::Truthy => {
+                        self.rt_str_fn("utiny_dyn_truthy_rt", "i32", &["ptr"]);
+                        let c = self.v();
+                        self.line(format!("{c} = call i32 @utiny_dyn_truthy_rt(ptr {a})"));
+                        let r = self.v();
+                        self.line(format!("{r} = icmp ne i32 {c}, 0"));
+                        self.push(TypeId(1), r);
+                    }
+                    U::TypeTag => {
+                        self.rt_str_fn("utiny_dyn_type_tag", "i32", &["ptr"]);
+                        let r = self.v();
+                        self.line(format!("{r} = call i32 @utiny_dyn_type_tag(ptr {a})"));
+                        let i32_ty = self.find_int_ty(IntWidth::I32, true)?;
+                        self.push(i32_ty, r);
+                    }
+                    U::Len => {
+                        self.rt_str_fn("utiny_dyn_len", "i64", &["ptr"]);
+                        let r = self.v();
+                        self.line(format!("{r} = call i64 @utiny_dyn_len(ptr {a})"));
+                        let i64_ty = self.find_int_ty(IntWidth::I64, true)?;
+                        self.push(i64_ty, r);
+                    }
+                    U::ToStr | U::Repr => {
+                        let repr = if matches!(op, U::Repr) { 1 } else { 0 };
+                        // out-param {ptr, i64} string
+                        self.rt_str_fn("utiny_dyn_to_str_rt", "void", &["ptr", "i32", "ptr"]);
+                        let out = self.v();
+                        self.line(format!("{out} = alloca {{ptr, i64}}, align 8"));
+                        self.line(format!(
+                            "call void @utiny_dyn_to_str_rt(ptr {a}, i32 {repr}, ptr {out})"
+                        ));
+                        let r = self.v();
+                        self.line(format!("{r} = load {{ptr, i64}}, ptr {out}, align 8"));
+                        let str_ty = self.find_type_id(TypeKind::String)?;
+                        self.push(str_ty, r);
+                    }
+                    _ => {
+                        let dyn_ty = self.dyn_ty()?;
+                        self.rt_str_fn("utiny_dyn_unary_dispatch", "ptr", &["i32", "ptr"]);
+                        let r = self.v();
+                        let code = dyn_unary_opcode(*op);
+                        self.line(format!(
+                            "{r} = call ptr @utiny_dyn_unary_dispatch(i32 {code}, ptr {a})"
+                        ));
+                        self.push(dyn_ty, r);
+                    }
+                }
+            }
+            InstructionV2::DynBinaryAt { op, .. } => {
+                use utiny_ir::v2::inst::DynBinaryOp as B;
+                let (_, b) = self.pop()?;
+                let (_, a) = self.pop()?;
+                // Comparison / membership ops yield a STATIC bool (VM `eval_binary`);
+                // arithmetic / getitem yield DynValue.
+                let is_bool_op = matches!(
+                    op,
+                    B::Is | B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge | B::Contains
+                );
+                if is_bool_op {
+                    self.rt_str_fn("utiny_dyn_binary_bool", "i32", &["i32", "ptr", "ptr"]);
+                    let code = dyn_binary_opcode(*op);
+                    let c = self.v();
+                    self.line(format!(
+                        "{c} = call i32 @utiny_dyn_binary_bool(i32 {code}, ptr {a}, ptr {b})"
+                    ));
+                    let r = self.v();
+                    self.line(format!("{r} = icmp ne i32 {c}, 0"));
+                    self.push(TypeId(1), r);
+                } else {
+                    let dyn_ty = self.dyn_ty()?;
+                    self.rt_str_fn("utiny_dyn_binary_dispatch", "ptr", &["i32", "ptr", "ptr"]);
+                    let r = self.v();
+                    let code = dyn_binary_opcode(*op);
+                    self.line(format!(
+                        "{r} = call ptr @utiny_dyn_binary_dispatch(i32 {code}, ptr {a}, ptr {b})"
+                    ));
+                    self.push(dyn_ty, r);
+                }
+            }
+            InstructionV2::DynContainerAt { op, arity, .. } => {
+                self.emit_dyn_container(*op, *arity)?;
+            }
             InstructionV2::ScopeEnter => {
                 self.rt_str_fn("utiny_scope_enter", "void", &[]);
                 self.line("call void @utiny_scope_enter()");
@@ -3012,17 +3224,9 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 let r = self.v();
                 self.line(format!("{r} = load {f_llvm}, ptr {gp}, align {align}"));
                 self.push(fty, r);
-            }
-            other => {
-                return Err(native_codegen_error(
-                    "E-NATIVE-UNSUPPORTED-INST",
-                    format!(
-                        "instruction requires the Phase 1 M3 Go/polyglot runtime lowering: {}",
-                        inst_name(other)
-                    ),
-                    "defer/panic, tagged enums, dyn values, Rc/RefCell and exceptions are lowered in Phase 1 M3",
-                ));
-            }
+            } // NOTE (M3-d complete): every `InstructionV2` variant is lowered above,
+              // so this match is intentionally exhaustive with no catch-all — adding a
+              // future variant without a lowering arm is a compile-time error (TDD net).
         }
         Ok(())
     }
@@ -3460,6 +3664,20 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
         }
     }
 
+    /// Locates the `TypeKind::DynValue` type id in the program type table.
+    fn dyn_ty(&self) -> DiagnosticResult<TypeId> {
+        for (i, k) in self.em.table.entries().iter().enumerate() {
+            if matches!(k, TypeKind::DynValue) {
+                return Ok(TypeId(i as u32));
+            }
+        }
+        Err(native_codegen_error(
+            "E-IR-TYPE",
+            "DynValue type not present in type table",
+            "the frontend must intern TypeKind::DynValue before emitting Dyn instructions",
+        ))
+    }
+
     fn find_int_ty(&self, width: IntWidth, signed: bool) -> DiagnosticResult<TypeId> {
         let slot = match (width, signed) {
             (IntWidth::I8, true) => 2,
@@ -3472,6 +3690,488 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
             (IntWidth::I64, false) => 9,
         };
         Ok(TypeId(slot))
+    }
+
+    // ------------------------------------------------------ DynValue lowering
+
+    /// `DynBox { from_ty }`: box the popped static value into a `utiny_dyn_t*`
+    /// (`box_vm_value` parity). DynValue inputs pass through unchanged.
+    fn emit_dyn_box(&mut self, from_ty: TypeId) -> DiagnosticResult<()> {
+        let dyn_ty = self.dyn_ty()?;
+        let resolved = self.ctx.resolved(from_ty);
+        let kind = self.ctx.kind(resolved)?.clone();
+        let (_, val) = self.pop()?;
+        let r = self.v();
+        match &kind {
+            TypeKind::DynValue => {
+                // already boxed: identity
+                self.push(dyn_ty, val);
+                return Ok(());
+            }
+            TypeKind::Bool => {
+                self.rt_str_fn("utiny_dyn_bool", "ptr", &["i32"]);
+                let e = self.v();
+                self.line(format!("{e} = zext i1 {val} to i32"));
+                self.line(format!("{r} = call ptr @utiny_dyn_bool(i32 {e})"));
+            }
+            TypeKind::Int { width, signed } => {
+                // sign/zero-extend to i64 then box as bigint.
+                let ext = if *width == IntWidth::I64 {
+                    val.clone()
+                } else {
+                    let e = self.v();
+                    let op = if *signed { "sext" } else { "zext" };
+                    self.line(format!("{e} = {op} i{} {val} to i64", width.bits()));
+                    e
+                };
+                self.rt_str_fn("utiny_dyn_int_i64", "ptr", &["i64"]);
+                self.line(format!("{r} = call ptr @utiny_dyn_int_i64(i64 {ext})"));
+            }
+            TypeKind::Enum { .. } => {
+                let (bits, signed) = self.ctx.int_bits_signed(resolved)?;
+                let ext = if bits == 64 {
+                    val.clone()
+                } else {
+                    let e = self.v();
+                    let op = if signed { "sext" } else { "zext" };
+                    self.line(format!("{e} = {op} i{bits} {val} to i64"));
+                    e
+                };
+                self.rt_str_fn("utiny_dyn_int_i64", "ptr", &["i64"]);
+                self.line(format!("{r} = call ptr @utiny_dyn_int_i64(i64 {ext})"));
+            }
+            TypeKind::Float { width } => {
+                // widen f32 -> f64 bits (VM `box_vm_value` canonicalizes to f64)
+                let bits64 = self.v();
+                match width {
+                    FloatWidth::F32 => {
+                        let w = self.v();
+                        self.line(format!("{w} = fpext float {val} to double"));
+                        self.line(format!("{bits64} = bitcast double {w} to i64"));
+                    }
+                    FloatWidth::F64 => {
+                        self.line(format!("{bits64} = bitcast double {val} to i64"));
+                    }
+                }
+                self.rt_str_fn("utiny_dyn_float_bits", "ptr", &["i64"]);
+                self.line(format!(
+                    "{r} = call ptr @utiny_dyn_float_bits(i64 {bits64})"
+                ));
+            }
+            TypeKind::Complex { elem } => {
+                // {re, im} -> widen to f64 pair bits
+                let cx_llvm = self.llvm_ty(resolved)?;
+                let re = self.v();
+                self.line(format!("{re} = extractvalue {cx_llvm} {val}, 0"));
+                let im = self.v();
+                self.line(format!("{im} = extractvalue {cx_llvm} {val}, 1"));
+                let (re64, im64) = match elem {
+                    FloatWidth::F32 => {
+                        let a = self.v();
+                        self.line(format!("{a} = fpext float {re} to double"));
+                        let b = self.v();
+                        self.line(format!("{b} = fpext float {im} to double"));
+                        (a, b)
+                    }
+                    FloatWidth::F64 => (re, im),
+                };
+                let rb = self.v();
+                self.line(format!("{rb} = bitcast double {re64} to i64"));
+                let ib = self.v();
+                self.line(format!("{ib} = bitcast double {im64} to i64"));
+                self.rt_str_fn("utiny_dyn_complex_bits", "ptr", &["i64", "i64"]);
+                self.line(format!(
+                    "{r} = call ptr @utiny_dyn_complex_bits(i64 {rb}, i64 {ib})"
+                ));
+            }
+            TypeKind::String => {
+                // {ptr, i64} -> utiny_dyn_str(data, len)
+                let dp = self.v();
+                self.line(format!("{dp} = extractvalue {{ptr, i64}} {val}, 0"));
+                let ln = self.v();
+                self.line(format!("{ln} = extractvalue {{ptr, i64}} {val}, 1"));
+                self.rt_str_fn("utiny_dyn_str", "ptr", &["ptr", "i64"]);
+                self.line(format!("{r} = call ptr @utiny_dyn_str(ptr {dp}, i64 {ln})"));
+            }
+            TypeKind::Func { is_closure, .. } => {
+                self.rt_str_fn("utiny_dyn_func", "ptr", &["i32", "ptr", "i32"]);
+                // Recover the compile-time fn index recorded when the fn value was
+                // created (ConstFunc / MakeClosure, propagated via locals).
+                let idx = self.fn_val_to_idx.get(&val).copied().ok_or_else(|| {
+                    native_codegen_error(
+                        "E-NATIVE-UNSUPPORTED-INST",
+                        format!("dynamic call target `{val}` is not a module-local function"),
+                        "only functions defined in this program can be boxed for dynamic calls",
+                    )
+                })? as u32;
+                // Only functions actually boxed as DynValue need a CallDyn dispatch case.
+                self.em.dyn_call_fns.insert(idx as usize);
+                if *is_closure {
+                    // {ptr fn, ptr env} aggregate: env is the runtime second field.
+                    let ep = self.v();
+                    self.line(format!("{ep} = extractvalue {{ptr, ptr}} {val}, 1"));
+                    self.line(format!(
+                        "{r} = call ptr @utiny_dyn_func(i32 {idx}, ptr {ep}, i32 1)"
+                    ));
+                } else {
+                    self.line(format!(
+                        "{r} = call ptr @utiny_dyn_func(i32 {idx}, ptr null, i32 0)"
+                    ));
+                }
+            }
+            TypeKind::Unit => {
+                // `None`/`NoneType` boxes to the Null dynamic value.
+                self.rt_str_fn("utiny_dyn_null", "ptr", &[]);
+                self.line(format!("{r} = call ptr @utiny_dyn_null()"));
+            }
+            _ => {
+                return Err(native_codegen_error(
+                    "E-NATIVE-UNSUPPORTED-TYPE",
+                    format!(
+                        "DynBox from static type {kind:?} is not yet supported by native lowering"
+                    ),
+                    "supported: bool/int/enum/float/complex/string/func/unit/dyn (containers via DynContainer)",
+                ));
+            }
+        }
+        self.push(dyn_ty, r);
+        Ok(())
+    }
+
+    /// Recovers the IR function index for a function-pointer SSA value that names a
+    /// global function symbol (produced by `ConstFunc`/`MakeClosure`).
+    /// `DynConst { lit }`: materialize a constant dynamic value.
+    fn emit_dyn_const(&mut self, lit: &utiny_ir::v2::inst::DynLiteral) -> DiagnosticResult<()> {
+        use utiny_ir::v2::inst::DynLiteral as L;
+        let dyn_ty = self.dyn_ty()?;
+        let r = self.v();
+        match lit {
+            L::Null => {
+                self.rt_str_fn("utiny_dyn_null", "ptr", &[]);
+                self.line(format!("{r} = call ptr @utiny_dyn_null()"));
+            }
+            L::Bool(b) => {
+                self.rt_str_fn("utiny_dyn_bool", "ptr", &["i32"]);
+                let v = if *b { 1 } else { 0 };
+                self.line(format!("{r} = call ptr @utiny_dyn_bool(i32 {v})"));
+            }
+            L::BigInt(dec) => {
+                // intern the decimal literal as a string constant, parse at runtime
+                let bytes = dec.as_bytes().to_vec();
+                let gid = self.em.intern_string(&bytes);
+                self.rt_str_fn("utiny_bigint_parse_decimal_n", "ptr", &["ptr", "i64"]);
+                self.rt_str_fn("utiny_dyn_int_bigint", "ptr", &["ptr"]);
+                let bp = self.v();
+                self.line(format!(
+                    "{bp} = getelementptr [{} x i8], ptr @\"str{gid}\", i64 0, i64 0",
+                    bytes.len()
+                ));
+                let bi = self.v();
+                self.line(format!(
+                    "{bi} = call ptr @utiny_bigint_parse_decimal_n(ptr {bp}, i64 {})",
+                    bytes.len()
+                ));
+                self.line(format!("{r} = call ptr @utiny_dyn_int_bigint(ptr {bi})"));
+            }
+            L::Float(bits) => {
+                self.rt_str_fn("utiny_dyn_float_bits", "ptr", &["i64"]);
+                self.line(format!("{r} = call ptr @utiny_dyn_float_bits(i64 {bits})"));
+            }
+            L::Complex { re_bits, im_bits } => {
+                self.rt_str_fn("utiny_dyn_complex_bits", "ptr", &["i64", "i64"]);
+                self.line(format!(
+                    "{r} = call ptr @utiny_dyn_complex_bits(i64 {re_bits}, i64 {im_bits})"
+                ));
+            }
+            L::Str(b) => {
+                let gid = self.em.intern_string(b);
+                self.rt_str_fn("utiny_dyn_str", "ptr", &["ptr", "i64"]);
+                let dp = self.v();
+                self.line(format!(
+                    "{dp} = getelementptr [{} x i8], ptr @\"str{gid}\", i64 0, i64 0",
+                    b.len()
+                ));
+                self.line(format!(
+                    "{r} = call ptr @utiny_dyn_str(ptr {dp}, i64 {})",
+                    b.len()
+                ));
+            }
+            L::Bytes(b) => {
+                let gid = self.em.intern_string(b);
+                self.rt_str_fn("utiny_dyn_bytes", "ptr", &["ptr", "i64"]);
+                let dp = self.v();
+                self.line(format!(
+                    "{dp} = getelementptr [{} x i8], ptr @\"str{gid}\", i64 0, i64 0",
+                    b.len()
+                ));
+                self.line(format!(
+                    "{r} = call ptr @utiny_dyn_bytes(ptr {dp}, i64 {})",
+                    b.len()
+                ));
+            }
+        }
+        self.push(dyn_ty, r);
+        Ok(())
+    }
+
+    /// `DynUnboxAt { to_ty }`: unbox a dynamic value into a static value
+    /// (`unbox_dyn_value` parity). Type mismatch traps at runtime.
+    fn emit_dyn_unbox(
+        &mut self,
+        to_ty: TypeId,
+        _source: &utiny_core::diagnostic::SourceSpan,
+    ) -> DiagnosticResult<()> {
+        let resolved = self.ctx.resolved(to_ty);
+        let kind = self.ctx.kind(resolved)?.clone();
+        let (_, val) = self.pop()?;
+        let r = self.v();
+        match &kind {
+            TypeKind::Bool => {
+                self.rt_str_fn("utiny_dyn_unbox_bool", "i32", &["ptr"]);
+                let c = self.v();
+                self.line(format!("{c} = call i32 @utiny_dyn_unbox_bool(ptr {val})"));
+                self.line(format!("{r} = icmp ne i32 {c}, 0"));
+                self.push(resolved, r);
+            }
+            TypeKind::Int { width, signed } => {
+                self.rt_str_fn("utiny_dyn_unbox_i64", "i64", &["ptr"]);
+                let v64 = self.v();
+                self.line(format!("{v64} = call i64 @utiny_dyn_unbox_i64(ptr {val})"));
+                let narrowed = if *width == IntWidth::I64 {
+                    v64.clone()
+                } else {
+                    let t = self.v();
+                    self.line(format!("{t} = trunc i64 {v64} to i{}", width.bits()));
+                    t
+                };
+                let _ = signed;
+                self.push(resolved, narrowed);
+            }
+            TypeKind::Float { width } => {
+                self.rt_str_fn("utiny_dyn_unbox_f64_bits", "i64", &["ptr"]);
+                let b = self.v();
+                self.line(format!(
+                    "{b} = call i64 @utiny_dyn_unbox_f64_bits(ptr {val})"
+                ));
+                let d = self.v();
+                self.line(format!("{d} = bitcast i64 {b} to double"));
+                match width {
+                    FloatWidth::F64 => self.push(resolved, d),
+                    FloatWidth::F32 => {
+                        let f = self.v();
+                        self.line(format!("{f} = fptrunc double {d} to float"));
+                        self.push(resolved, f);
+                    }
+                }
+            }
+            TypeKind::Complex { elem } => {
+                // out-param {re, im} f64 pair; narrow to f32 if needed
+                self.rt_str_fn("utiny_dyn_unbox_complex_bits", "void", &["ptr", "ptr"]);
+                let out = self.v();
+                self.line(format!("{out} = alloca {{double, double}}, align 8"));
+                self.line(format!(
+                    "call void @utiny_dyn_unbox_complex_bits(ptr {val}, ptr {out})"
+                ));
+                match elem {
+                    FloatWidth::F64 => {
+                        let r2 = self.v();
+                        self.line(format!(
+                            "{r2} = load {{double, double}}, ptr {out}, align 8"
+                        ));
+                        self.push(resolved, r2);
+                    }
+                    FloatWidth::F32 => {
+                        let re64 = self.v();
+                        self.line(format!("{re64} = load double, ptr {out}, align 8"));
+                        let imp = self.v();
+                        self.line(format!("{imp} = getelementptr i8, ptr {out}, i64 8"));
+                        let im64 = self.v();
+                        self.line(format!("{im64} = load double, ptr {imp}, align 8"));
+                        let re = self.v();
+                        self.line(format!("{re} = fptrunc double {re64} to float"));
+                        let im = self.v();
+                        self.line(format!("{im} = fptrunc double {im64} to float"));
+                        let a = self.v();
+                        self.line(format!(
+                            "{a} = insertvalue {{float, float}} undef, float {re}, 0"
+                        ));
+                        let r2 = self.v();
+                        self.line(format!(
+                            "{r2} = insertvalue {{float, float}} {a}, float {im}, 1"
+                        ));
+                        self.push(resolved, r2);
+                    }
+                }
+            }
+            TypeKind::String => {
+                // returns {ptr, i64} via out-param to match the 16-byte aggregate ABI
+                let out = self.v();
+                self.line(format!("{out} = alloca {{ptr, i64}}, align 8"));
+                self.rt_str_fn("utiny_dyn_unbox_str", "void", &["ptr", "ptr"]);
+                self.line(format!(
+                    "call void @utiny_dyn_unbox_str(ptr {val}, ptr {out})"
+                ));
+                let r2 = self.v();
+                self.line(format!("{r2} = load {{ptr, i64}}, ptr {out}, align 8"));
+                self.push(resolved, r2);
+            }
+            _ => {
+                return Err(native_codegen_error(
+                    "E-NATIVE-UNSUPPORTED-TYPE",
+                    format!(
+                        "DynUnbox to static type {kind:?} is not yet supported by native lowering"
+                    ),
+                    "supported: bool/int/float/complex/string",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `DynContainerAt { op, arity }`: container construction/mutation/inspection.
+    /// Mirrors the VM's `DynContainerAt` exactly: each op has a FIXED operand count
+    /// and only value-producing ops push a result (mutations push nothing). `CallDyn`
+    /// is handled separately (function-pointer dispatch table).
+    fn emit_dyn_container(
+        &mut self,
+        op: utiny_ir::v2::inst::DynContainerOp,
+        arity: usize,
+    ) -> DiagnosticResult<()> {
+        use utiny_ir::v2::inst::DynContainerOp as O;
+        let dyn_ty = self.dyn_ty()?;
+        // VM `eval_container_non_call` pop_count / result-kind table (parity).
+        // Result kinds: Dyn (boxed), I64 (static int), Bool (static bool), None (mutation).
+        #[derive(Clone, Copy, PartialEq)]
+        enum CR {
+            Dyn,
+            I64,
+            Bool,
+            None,
+        }
+        let (pop_count, result): (usize, CR) = match op {
+            O::MakeTuple | O::MakeList | O::MakeSet | O::MakeDict => (arity, CR::Dyn),
+            O::MakeObject { .. } => (0, CR::Dyn),
+            O::ObjGetAttr => (2, CR::Dyn),
+            O::ObjHasAttr => (2, CR::Bool),
+            O::ListPush
+            | O::ListExtend
+            | O::ListRemove
+            | O::DelItem
+            | O::DictUpdate
+            | O::SetAdd
+            | O::SetDiscard
+            | O::ObjDelAttr => (2, CR::None),
+            O::SetUnion | O::SetInter | O::SetDiff => (2, CR::Dyn),
+            O::ListPop | O::DictKeys | O::DictValues | O::DictItems | O::ObjAttrsDict => {
+                (1, CR::Dyn)
+            }
+            O::ObjClassId => (1, CR::I64),
+            O::ListReverse | O::ListSort => (1, CR::None),
+            O::ListInsert | O::SetItem | O::ObjSetAttr => (3, CR::None),
+            O::DictGetDefault | O::DictPop => (3, CR::Dyn),
+            O::SliceGet => (4, CR::Dyn),
+            O::SliceSet => (5, CR::None),
+            O::CallDyn => {
+                return self.emit_dyn_call(arity);
+            }
+        };
+        let mut args = Vec::with_capacity(pop_count);
+        for _ in 0..pop_count {
+            args.push(self.pop()?);
+        }
+        args.reverse();
+        let code = dyn_container_opcode(&op);
+        // MakeObject passes its class_id as argv[0] (boxed int) for the C dispatcher.
+        let effective_arity = if matches!(op, O::MakeObject { .. }) {
+            1
+        } else {
+            pop_count
+        };
+        let arr = self.v();
+        self.line(format!("{arr} = alloca [{effective_arity} x ptr], align 8"));
+        if let O::MakeObject { class_id } = op {
+            // box the compile-time class_id as a DynValue int into argv[0]
+            self.rt_str_fn("utiny_dyn_int_i64", "ptr", &["i64"]);
+            let boxed = self.v();
+            self.line(format!(
+                "{boxed} = call ptr @utiny_dyn_int_i64(i64 {class_id})"
+            ));
+            let gp = self.v();
+            self.line(format!(
+                "{gp} = getelementptr [{effective_arity} x ptr], ptr {arr}, i64 0, i64 0"
+            ));
+            self.line(format!("store ptr {boxed}, ptr {gp}, align 8"));
+        } else {
+            for (i, (_, v)) in args.iter().enumerate() {
+                let gp = self.v();
+                self.line(format!(
+                    "{gp} = getelementptr [{effective_arity} x ptr], ptr {arr}, i64 0, i64 {i}"
+                ));
+                self.line(format!("store ptr {v}, ptr {gp}, align 8"));
+            }
+        }
+        self.rt_str_fn(
+            "utiny_dyn_container_dispatch",
+            "ptr",
+            &["i32", "i64", "ptr"],
+        );
+        let r = self.v();
+        self.line(format!(
+            "{r} = call ptr @utiny_dyn_container_dispatch(i32 {code}, i64 {effective_arity}, ptr {arr})"
+        ));
+        match result {
+            CR::Dyn => self.push(dyn_ty, r),
+            CR::I64 => {
+                // dispatcher boxed the int; unbox to a static i64 (VM returns Int{I64}).
+                self.rt_str_fn("utiny_dyn_unbox_i64", "i64", &["ptr"]);
+                let v = self.v();
+                self.line(format!("{v} = call i64 @utiny_dyn_unbox_i64(ptr {r})"));
+                let i64_ty = self.find_int_ty(IntWidth::I64, true)?;
+                self.push(i64_ty, v);
+            }
+            CR::Bool => {
+                self.rt_str_fn("utiny_dyn_unbox_bool", "i32", &["ptr"]);
+                let c = self.v();
+                self.line(format!("{c} = call i32 @utiny_dyn_unbox_bool(ptr {r})"));
+                let v = self.v();
+                self.line(format!("{v} = icmp ne i32 {c}, 0"));
+                self.push(TypeId(1), v);
+            }
+            CR::None => {}
+        }
+        Ok(())
+    }
+
+    /// `CallDyn`: invoke a boxed function value with `arity` DynValue args.
+    /// `argv` layout from the dispatcher: [callee, arg0..argN]. We pop callee last.
+    fn emit_dyn_call(&mut self, arity: usize) -> DiagnosticResult<()> {
+        let dyn_ty = self.dyn_ty()?;
+        // Pop args then the callee (VM pops args[rev] then callee).
+        let mut args = Vec::with_capacity(arity);
+        for _ in 0..arity {
+            args.push(self.pop()?);
+        }
+        args.reverse();
+        let (_, callee) = self.pop()?;
+        // Build argv of the call args.
+        let arr = self.v();
+        self.line(format!("{arr} = alloca [{arity} x ptr], align 8"));
+        for (i, (_, v)) in args.iter().enumerate() {
+            let gp = self.v();
+            self.line(format!(
+                "{gp} = getelementptr [{arity} x ptr], ptr {arr}, i64 0, i64 {i}"
+            ));
+            self.line(format!("store ptr {v}, ptr {gp}, align 8"));
+        }
+        // `@utiny_dyn_call_dispatch` is defined module-locally in
+        // `emit_dyn_call_dispatch`; a bare forward `call` suffices (no `declare`,
+        // which would collide with the `define` flushed later).
+        let r = self.v();
+        self.line(format!(
+            "{r} = call ptr @utiny_dyn_call_dispatch(ptr {callee}, i64 {arity}, ptr {arr})"
+        ));
+        self.push(dyn_ty, r);
+        Ok(())
     }
 
     /// Converts an integer/bool SSA value to the exact LLVM integer type of `to_ty`
@@ -4796,6 +5496,93 @@ fn stub_name_direct(function: usize) -> String {
 }
 
 // ============================================================================
+// DynValue opcode maps (must match `utiny_rt_poly` dispatch tables, M3-d)
+// ============================================================================
+
+fn dyn_unary_opcode(op: utiny_ir::v2::inst::DynUnaryOp) -> u32 {
+    use utiny_ir::v2::inst::DynUnaryOp as O;
+    match op {
+        O::Neg => 0,
+        O::Pos => 1,
+        O::BitNot => 2,
+        O::Not => 3,
+        O::Truthy => 4,
+        O::TypeTag => 5,
+        O::Len => 6,
+        O::ToStr => 7,
+        O::Repr => 8,
+        O::Clone => 9,
+    }
+}
+
+fn dyn_binary_opcode(op: utiny_ir::v2::inst::DynBinaryOp) -> u32 {
+    use utiny_ir::v2::inst::DynBinaryOp as O;
+    match op {
+        O::Add => 0,
+        O::Sub => 1,
+        O::Mul => 2,
+        O::TrueDiv => 3,
+        O::FloorDiv => 4,
+        O::Mod => 5,
+        O::Pow => 6,
+        O::BitAnd => 7,
+        O::BitOr => 8,
+        O::BitXor => 9,
+        O::Shl => 10,
+        O::Shr => 11,
+        O::Eq => 12,
+        O::Ne => 13,
+        O::Lt => 14,
+        O::Le => 15,
+        O::Gt => 16,
+        O::Ge => 17,
+        O::Is => 18,
+        O::Contains => 19,
+        O::GetItem => 20,
+    }
+}
+
+fn dyn_container_opcode(op: &utiny_ir::v2::inst::DynContainerOp) -> u32 {
+    use utiny_ir::v2::inst::DynContainerOp as O;
+    match op {
+        O::MakeTuple => 0,
+        O::MakeList => 1,
+        O::MakeSet => 2,
+        O::MakeDict => 3,
+        O::MakeObject { .. } => 4,
+        O::ListPush => 5,
+        O::ListPop => 6,
+        O::ListExtend => 7,
+        O::ListInsert => 8,
+        O::ListRemove => 9,
+        O::ListReverse => 10,
+        O::ListSort => 11,
+        O::SliceGet => 12,
+        O::SliceSet => 13,
+        O::SetItem => 14,
+        O::DelItem => 15,
+        O::DictKeys => 16,
+        O::DictValues => 17,
+        O::DictItems => 18,
+        O::DictGetDefault => 19,
+        O::DictPop => 20,
+        O::DictUpdate => 21,
+        O::SetAdd => 22,
+        O::SetDiscard => 23,
+        O::SetUnion => 24,
+        O::SetInter => 25,
+        O::SetDiff => 26,
+        O::ObjClassId => 27,
+        O::ObjGetAttr => 28,
+        O::ObjSetAttr => 29,
+        O::ObjHasAttr => 30,
+        O::ObjDelAttr => 31,
+        O::ObjAttrsDict => 32,
+        O::CallDyn => 33,
+    }
+}
+
+// ============================================================================
 // Interface deep-equality generator (Phase 1 M3-d)
 // ============================================================================
 
@@ -5290,60 +6077,5 @@ fn span_of_inst(inst: &InstructionV2) -> Option<&utiny_core::diagnostic::SourceS
         | InstructionV2::CallIndirectAt { source, .. }
         | InstructionV2::BuiltinAt { source, .. } => Some(source),
         _ => None,
-    }
-}
-
-fn inst_name(inst: &InstructionV2) -> &'static str {
-    match inst {
-        InstructionV2::MapMake { .. }
-        | InstructionV2::MapGetAt { .. }
-        | InstructionV2::MapSetAt { .. }
-        | InstructionV2::MapDeleteAt { .. }
-        | InstructionV2::MapLen(_)
-        | InstructionV2::MapEntriesAt { .. } => "map operation",
-        InstructionV2::MakeInterface { .. }
-        | InstructionV2::WidenInterface { .. }
-        | InstructionV2::CallInterfaceAt { .. }
-        | InstructionV2::TypeAssertAt { .. }
-        | InstructionV2::InterfaceTypeId(_) => "interface dynamic dispatch",
-        InstructionV2::ChanMakeAt { .. }
-        | InstructionV2::ChanSendAt { .. }
-        | InstructionV2::ChanRecvAt { .. }
-        | InstructionV2::ChanCloseAt { .. }
-        | InstructionV2::ChanLen(_)
-        | InstructionV2::ChanCap(_)
-        | InstructionV2::SelectAt { .. }
-        | InstructionV2::SpawnGoroutineDirect { .. }
-        | InstructionV2::SpawnGoroutineIndirect { .. } => "channel/goroutine operation",
-        InstructionV2::DeferPush { .. }
-        | InstructionV2::DeferRun { .. }
-        | InstructionV2::PanicAt { .. }
-        | InstructionV2::Recover { .. } => "defer/panic unwinding",
-        InstructionV2::MakeTaggedEnum { .. }
-        | InstructionV2::TaggedEnumTag { .. }
-        | InstructionV2::TaggedEnumPayloadAt { .. } => "tagged enum operation",
-        InstructionV2::DynBox { .. }
-        | InstructionV2::DynUnboxAt { .. }
-        | InstructionV2::DynConst { .. }
-        | InstructionV2::DynUnaryAt { .. }
-        | InstructionV2::DynBinaryAt { .. }
-        | InstructionV2::DynContainerAt { .. } => "dynamic value operation",
-        InstructionV2::CleanupPush { .. }
-        | InstructionV2::TryPush { .. }
-        | InstructionV2::TryPop
-        | InstructionV2::ThrowAt { .. }
-        | InstructionV2::CatchValue { .. }
-        | InstructionV2::RethrowAt { .. }
-        | InstructionV2::ClearException => "structured exception unwinding",
-        InstructionV2::RcNewAt { .. }
-        | InstructionV2::RcClone { .. }
-        | InstructionV2::RcDropAt { .. }
-        | InstructionV2::RcDerefAt { .. }
-        | InstructionV2::RcAsPtrAt { .. }
-        | InstructionV2::RcStrongCount { .. }
-        | InstructionV2::RefCellNewAt { .. }
-        | InstructionV2::RefCellBorrowAt { .. }
-        | InstructionV2::RefCellReleaseAt { .. } => "Rc/RefCell handle operation",
-        _ => "extended instruction",
     }
 }

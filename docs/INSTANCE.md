@@ -495,6 +495,33 @@ G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding
    - 依赖审计（R5）：零新增第三方 crate（`utiny_bigint_*` 为嵌入式确定性 C 源码，`Cargo.toml`/`Cargo.lock` 无变更）。
 6. **已知边界（如实登记）**：`DynValue` 容器对象模型（`list`/`dict`/`set` arena、哈希键、格式化/切片/属性、生成器）与 `DynBox`/`DynConst`/`DynUnbox`/`DynUnary`/`DynBinary`/`DynContainer` 6 条指令的完整降级（Python `py3/0.1` 动态对象模型）属 M3-d 后置范畴，当前 `TypeKind::DynValue` 仍显式 `E-NATIVE-UNSUPPORTED-TYPE`；接口深度判等对 `DynValue` payload 显式 `E-NATIVE-UNSUPPORTED-TYPE`（随 DynValue 对象模型一同落地）；emit 形态 `obj`/`staticlib`/`cdylib` 与波次并行 `.o` 缓存属 M3-e；`--target native` CLI 与 GitHub 真实项目原生差分属 M4。
 
+## 二十五、0.8 Phase 1 M3-d（后半）DynValue 完整对象模型与 CallDyn 动态调用原生降级验收（2026-12-04）
+
+1. **范围裁决（用户确认）**：M3-d 后半 DynValue 全量对象模型经用户裁决一次性落地（`full`，含 Object 属性 / `CallDyn` 动态调用 / 容器全套），接受大提交与长调试周期。VM `dyn_runtime.rs`（1,937 行，13 个 `DynVal` 变体）为逐字节确定性 Oracle。
+2. **严格 TDD 红→绿闭环（`native_m3d2_dynvalue_object_model` 8/8 PASS）**：
+   - **红态**：先于实现创建 `tests/native_m3d2_dynvalue_object_model.rs`（8 项：标量/BigInt、字符串、列表、字典、元组/集合、比较/布尔/str、对象属性、动态调用），全部 8 项在 `TypeKind::DynValue` 编译期 `E-NATIVE-UNSUPPORTED-TYPE` 红态失败，输出完整保留；
+   - **绿态**：落地 `TypeKind::DynValue → ptr` 降级、rt_poly 完整 `utiny_dyn_t` 对象模型 + 6 条 Dyn 指令降级 + `CallDyn` 函数指针调度表后，同一套件 **8/8 全部通过**（VM==Native 逐字节一致）。
+3. **DynValue 原生对象模型（rt_poly，约 2,600 行确定性 C）**：
+   - **表示**：`utiny_dyn_t` tagged union（13 变体对齐 VM），`List`/`Dict`/`Set` 经进程级确定性 arena 间接（插入序、规范哈希键去重，`utiny_hkey` 注入式字节编码对齐 VM `DynHashKey` 结构判等）；
+   - **运算**：真值/类型标签/`len`（str 按 UTF-8 码点）、深度判等 `utiny_dyn_eq`（数值跨类型 Bool/Int/Float 提升、容器递归、对象/函数身份）、`utiny_dyn_is` 身份、全数值算术（int→bigint、float→double、complex→复数，序列 concat/repeat）、`floor` 除法/取模（复用 `DetBigInt` 二进制长除法）、位运算（two's-complement limbs）、位移（逐位进位/算术右移）、有序比较 `utiny_dyn_cmp_op`（数值/字符串/元组/列表递归）；
+   - **容器全套**（`utiny_dyn_container_dispatch` 33 opcode 全覆盖）：Make{Tuple,List,Set,Dict,Object}、List{Push,Pop,Extend,Insert,Remove,Reverse,Sort}（确定性插入排序）、`SliceGet`/`SliceSet`（Python 步长语义 + 扩展切片长度校验）、SetItem/DelItem、Dict{Keys,Values,Items,GetDefault,Pop,Update}、Set{Add,Discard,Union,Inter,Diff}、Obj{ClassId,GetAttr,SetAttr,HasAttr,DelAttr,AttrsDict}；
+   - **格式化**（`utiny_dyn_to_str`，Python str/repr 语义）：None/True/False、bigint 十进制、Python float repr（最短往返 + 整数值补 `.0`）、复数 `(re+imj)`、字符串 repr（引号选择 + 转义）、bytes `b'...'`、tuple 单元素尾逗号、list/dict/set 插入序、object/function 占位。
+4. **6 条 Dyn 指令降级 + CallDyn 调度表**：
+   - `DynBox`（按 `from_ty` kind 装箱：bool/int/enum/float/complex/string/func/unit/dyn 直通）、`DynConst`（intern 字符串常量 + bigint 运行时代十进制解析）、`DynUnbox`（bool/int/float/complex/string，类型不匹配确定性 trap）、`DynUnary`/`DynBinary`（**按 op 区分结果类型**对齐 VM——Truthy/TypeTag/Len/ToStr/Repr/比较/成员检测产出**静态** bool/int/string，算术/位运算产出 DynValue）、`DynContainer`（**VM 固定 pop_count + 结果种类表**：ObjClassId→静态 i64、ObjHasAttr→静态 bool、mutation→不压栈，其余→DynValue）；
+   - **`CallDyn` 函数指针调度表**：`emit_dyn_call_dispatch` 为每个被 `DynBox` 装箱的函数生成 `@utiny_dyn_call_dispatch(callee, argc, argv)` switch case（读 `utiny_dyn_func_idx/env/has_env` 访问器，传 namespace/closure env + 从 argv 解包固定个数 DynValue 参数尾调具体函数）；函数索引经 `ConstFunc`/`MakeClosure` 创建时记录、经 `StoreLocal`/`LoadLocal` 传播的 `fn_val_to_idx`/`fn_slot_to_idx` 恢复；
+   - **关键架构修正**：(a) `emit_iface_deep_eq`/`emit_dyn_call_dispatch` 从 `emit_itables` 内部移至 `emit_program`/`emit_module` 顶层——`emit_itables` 在无接口时提前 return 曾导致 dispatcher 缺失（链接错误 `_utiny_dyn_call_dispatch` undefined）；(b) `dyn_call_fns` 改为**仅 `DynBox` 实际装箱时注册**——`scan_closures` 预收集所有 `ConstFunc`/`MakeClosure` 曾误为 Go/C 静态函数生成 DynValue 参数 case（`%avv` 类型不匹配）与无 rt_poly 链接的访问器引用（M2_06/22/23 回归）。
+5. **全套生产级门禁真实结果（2026-12-04，macOS arm64，Rust 1.98.1）**：
+   - `cargo build --locked --workspace`：PASS（exit 0）
+   - `cargo fmt --all -- --check`：PASS（exit 0）
+   - `cargo clippy --locked --workspace --all-targets -- -D warnings`：PASS（0 warnings，exit 0）
+   - `cargo test --locked --workspace --all-targets`：**474 passed, 0 failed**（M1–M3 全部既有套件零回归 + M3-d 后半新增 8 项）
+   - 核心套件：`compiler_oracle` 33/33、`rustc_diagnostics_parity` 7/7、`incremental_parity` 5/5、`native_m1_spi_toolchain` 16/16、`native_m2_c_llvm_ir` 28/28、`native_m3_go_poly_parallel` 23/23、`native_m3d_dynvalue_deepeq` 7/7、`native_m3d2_dynvalue_object_model` 8/8
+   - `bash scripts/self-check.sh`：PASS
+   - **覆盖率（`RUSTFLAGS="-C instrument-coverage"` + `xcrun llvm-profdata` + `xcrun llvm-cov`，全量干净重建实测）**：工作区 crates 行覆盖率 **80.13%（98,789 / 123,286 行，≥ 80% 门禁）**；`utiny-backend` 行覆盖率 **81.67%（4,438 / 5,434 行）**。
+   - 依赖审计（R5）：零新增第三方 crate（`utiny_dyn_*` 为嵌入式确定性 C 源码，`Cargo.toml`/`Cargo.lock` 无变更）。
+   - 测试同步修订：`native_m1` M1_12 两个用例（DynContainer/DynValue 原"未支持"断言）随 M3-d 落地改为确认模块级编译成功（对齐 Rc 用例模式），`native_m2` 三个 Go/C 闭包/函数指针用例经 `dyn_call_fns` 注册收窄修复回归。
+6. **已知边界（如实登记）**：`emit_inst` 的指令 match 现已**穷尽无 catch-all**（M3-d 完成标志——新增 IR 变体无降级臂即编译期错误，构成 TDD 安全网）；`MakeObject` 经 argv[0] 传 class_id 的 codegen/C 端约定、`CallDyn` 对 import/extern 函数的动态调用（非模块本地函数）显式 `E-NATIVE-UNSUPPORTED-INST`；Python 生成器（generator）前端状态机的原生差分实测、`emit 形态 obj/staticlib/cdylib` 与波次并行 `.o` 缓存属 M3-e；`--target native` CLI 与 GitHub 真实项目原生差分属 M4。
+
 
 
 

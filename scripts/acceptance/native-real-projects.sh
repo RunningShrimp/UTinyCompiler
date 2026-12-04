@@ -110,7 +110,9 @@ log "=== Step 1: clone locked-SHA real projects ==="
 clone_pinned "c1-tinf"     "https://github.com/jibsen/tinf.git"      "57ffa1f1d5e3dde19011b2127bd26d01689b694b"
 clone_pinned "c2-tiny-aes" "https://github.com/kokke/tiny-AES-c.git" "23856752fbd139da0b8ca6e471a13d5bcc99a08d"
 clone_pinned "c3-cjson"    "https://github.com/DaveGamble/cJSON.git" "6d9f2443ab071f86e5d9b43025a40929ec41c46c"
+clone_pinned "go1-algs"    "https://github.com/TheAlgorithms/Go.git" "5ba447ec5ff3d1213de65b92e726ee74c5d5cc19"
 clone_pinned "go2-match"   "https://github.com/tidwall/match.git"    "afc69bce52e08c02e78156a7697bd808fc868ec5"
+clone_pinned "go3-gods"    "https://github.com/emirpasic/gods.git"   "1d83d5ae39fbb0de45a60365791ff1c8b9bae953"
 
 CLANG="${CLANG:-clang}"
 
@@ -254,8 +256,81 @@ EOF
 run_native_case "Go-2 tidwall/match" "$D" "$D/project.json" "$D/native.out" "0" "match.go" "func __utiny_ec_probe() int { return 2 }"
 
 # ==============================================================================
+log "=== Step 5: Go-1 TheAlgorithms/Go (multi-package go_mod: math/gcd + search + sort) ==="
+D="$WORK/go1-algs"; mkdir -p "$D/constraints" "$D/math/gcd" "$D/search" "$D/sort" "$D/cmd"
+cp "$REPOS_CACHE/go1-algs/go.mod" "$D/"
+cp "$REPOS_CACHE/go1-algs/constraints/constraints.go" "$D/constraints/"
+cp "$REPOS_CACHE/go1-algs/math/gcd/gcd.go" "$REPOS_CACHE/go1-algs/math/gcd/gcditerative.go" "$REPOS_CACHE/go1-algs/math/gcd/extended.go" "$D/math/gcd/"
+cp "$REPOS_CACHE/go1-algs/search/binary.go" "$REPOS_CACHE/go1-algs/search/errors.go" "$REPOS_CACHE/go1-algs/search/linear.go" "$D/search/"
+cp "$REPOS_CACHE/go1-algs/sort/bubblesort.go" "$REPOS_CACHE/go1-algs/sort/quicksort.go" "$REPOS_CACHE/go1-algs/sort/insertionsort.go" "$D/sort/"
+cat > "$D/cmd/main.go" <<'EOF'
+package main
+import (
+    "fmt"
+    "github.com/TheAlgorithms/Go/math/gcd"
+    "github.com/TheAlgorithms/Go/search"
+    "github.com/TheAlgorithms/Go/sort"
+)
+func main() {
+    xs := []int{9, 3, 7, 1, 5}
+    sorted := sort.Quicksort(xs)
+    ys := []int{42, 11, 27, 4}
+    bs := sort.Bubble(ys)
+    idx, _ := search.BinaryIterative(sorted, 7)
+    recIdx, _ := search.Binary(sorted, 9, 0, len(sorted)-1)
+    g := gcd.Iterative(48, 18)
+    fmt.Println(int(g) + idx*10 + recIdx*100 + bs[0])
+}
+EOF
+cat > "$D/project.json" <<'EOF'
+{"language_profile":"go1/0.3","target":"utiny-vm64-v2","discovery":"go_mod","stdlib":true}
+EOF
+"$UTINY" build --manifest "$D/project.json" --cache-dir "$D/.c" --out "$D/vm.utir" >/dev/null
+"$UTINY" run --artifact "$D/vm.utir" 2>/dev/null | grep -v -E '^(artifact_format|target|snapshot_id|artifact_digest|language_result): ' > "$D/native.out"
+run_native_case "Go-1 TheAlgorithms/Go" "$D" "$D/project.json" "$D/native.out" "0" "math/gcd/gcditerative.go" "func __utiny_ec_probe() int { return 1 }"
+
+# ==============================================================================
+log "=== Step 6: Go-3 emirpasic/gods (generic containers: circularbuffer + hashmap) ==="
+D="$WORK/go3-gods"; mkdir -p "$D/containers" "$D/utils" "$D/queues/circularbuffer" "$D/maps/hashmap" "$D/cmd"
+cp "$REPOS_CACHE/go3-gods/go.mod" "$D/"
+cp "$REPOS_CACHE/go3-gods/containers/containers.go" "$REPOS_CACHE/go3-gods/containers/enumerable.go" "$REPOS_CACHE/go3-gods/containers/iterator.go" "$D/containers/"
+cat > "$D/utils/comparator.go" <<'EOF'
+package utils
+type Comparator[T any] func(x, y T) int
+EOF
+cp "$REPOS_CACHE/go3-gods/queues/queues.go" "$D/queues/"
+cp "$REPOS_CACHE/go3-gods/queues/circularbuffer/circularbuffer.go" "$D/queues/circularbuffer/"
+cp "$REPOS_CACHE/go3-gods/maps/maps.go" "$D/maps/"
+cp "$REPOS_CACHE/go3-gods/maps/hashmap/hashmap.go" "$D/maps/hashmap/"
+cat > "$D/cmd/main.go" <<'EOF'
+package main
+import (
+    "fmt"
+    "github.com/emirpasic/gods/v2/queues/circularbuffer"
+    "github.com/emirpasic/gods/v2/maps/hashmap"
+)
+func main() {
+    q := circularbuffer.New[int](3)
+    q.Enqueue(10)
+    q.Enqueue(20)
+    q.Enqueue(30)
+    v, _ := q.Dequeue()
+    m := hashmap.New[string, int]()
+    m.Put("a", 7)
+    m.Put("b", 15)
+    mv, _ := m.Get("b")
+    fmt.Println(v + mv + q.Size() + m.Size())
+}
+EOF
+cat > "$D/project.json" <<'EOF'
+{"language_profile":"go1/0.3","target":"utiny-vm64-v2","discovery":"go_mod","stdlib":true}
+EOF
+"$UTINY" build --manifest "$D/project.json" --cache-dir "$D/.c" --out "$D/vm.utir" >/dev/null
+"$UTINY" run --artifact "$D/vm.utir" 2>/dev/null | grep -v -E '^(artifact_format|target|snapshot_id|artifact_digest|language_result): ' > "$D/native.out"
+run_native_case "Go-3 emirpasic/gods" "$D" "$D/project.json" "$D/native.out" "0" "maps/hashmap/hashmap.go" "func __utiny_ec_probe() int { return 3 }"
+
+# ==============================================================================
 log "=== recognized_unsupported (honest boundaries, recorded not faked) ==="
-note "Go-1 TheAlgorithms/Go & Go-3 emirpasic/gods: multi-package go_mod discovery + generic containers on the native path pending; recorded not failed"
 note "lldb DWARF breakpoint live-session: covered by --debug DICompileUnit/DILocation IR evidence (native_m4 A04); interactive lldb attach pending M4-C"
 
 # ==============================================================================

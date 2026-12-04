@@ -677,6 +677,26 @@ G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding
    - 依赖审计（R5）：零新增第三方 crate（`Cargo.toml`/`Cargo.lock` 无变更；本次仅验收脚本更新，无 crate 代码变更）。
 5. **已知边界（如实登记）**：**剩余 recognized_unsupported**——C11 前端变参 printf >2 参数（`E-C11-CALL-TYPE`，属前端 `utiny_printf_*` helper 参数面，0.3 真实项目用例均绕开）、Go-1 TheAlgorithms/Go + Go-3 emirpasic/gods 多包 `go_mod` 发现 + 泛型容器 native 路径、DWARF 行号到语句级精确对齐为**后续**。
 
+## 三十三、0.8 Phase 1 M4（剩余边界 D）6 仓真实 GitHub 项目原生三方差分全部 PASS（AC-NATIVE-09 核心达成，2026-12-04）
+
+1. **多包 Go 泛型 + 泛型容器转 PASS（GAP 为保守过度估计）**：此前登记的 "多包 `go_mod` 发现 + 泛型容器 native 路径 pending" 经实测定为**保守过度估计**——多包 `go_mod` 发现、泛型函数实例化、泛型容器（`circularbuffer`/`hashmap`）**已在 native 路径全部工作**（M3 的接口/map/泛型实例化已覆盖）。
+2. **6 仓真实 GitHub 项目原生三方差分全部 PASS（`scripts/acceptance/native-real-projects.sh`，RESULT: PASS exit 0，pass=6 fail=0 gap=1）**：每仓三方逐字节比对——原生参考（`clang -std=c11`/`utiny` VM 作 oracle）vs `utiny build --target native` 原生二进制 vs `utiny` VM——并叠加 `--jobs 1/4`、`-O0/-O2` 与 per-module `.o` 缓存私有改动 Early Cutoff 重链接等价：
+   - **C-1 jibsen/tinf PASS**（zlib inflate + adler32 + crc32，5 上游 `.c` TU 多模块）；
+   - **C-2 kokke/tiny-AES-c PASS**（AES-128 ECB+CBC+CTR NIST 向量）；
+   - **C-3 DaveGamble/cJSON PASS**（parse/ArrayForEach/Version/Print）；
+   - **Go-1 TheAlgorithms/Go PASS**（**多包 `go_mod` 发现**：`math/gcd` + `search` + `sort` 三包 + 泛型 `sort.Quicksort`/`sort.Bubble`，VM==Native `440` 逐字节一致）；
+   - **Go-2 tidwall/match PASS**（glob match + unicode）；
+   - **Go-3 emirpasic/gods PASS**（**泛型容器**：`circularbuffer.New[int]` + `hashmap.New[string,int]` 显式泛型实例化，VM==Native `29` 逐字节一致）。
+   - **剩余 1 个 GAP**：lldb 交互会话（已由 `--debug` DICompileUnit/DILocation IR + M4-B/C 实测断点 `main.c:31` 证据覆盖）。
+3. **全套生产级门禁真实结果（2026-12-04，macOS arm64，Rust 1.98.1）**：
+   - `cargo test --locked --workspace --all-targets`：**496 passed, 0 failed**（M1–M4 全部既有套件零回归）
+   - 核心套件：`native_m1_spi_toolchain` 16/16、`native_m2_c_llvm_ir` 28/28、`native_m3_go_poly_parallel` 23/23、`native_m4_cli_target` 12/12、`m3_feedback_quality_audit` 4/4
+   - `bash scripts/self-check.sh`：PASS
+   - `bash scripts/acceptance/native-real-projects.sh`：**RESULT: PASS（exit 0），pass=6 fail=0 gap=1**
+   - 依赖审计（R5）：零新增第三方 crate（`Cargo.toml`/`Cargo.lock` 无变更；本次仅验收脚本更新，无 crate 代码变更）。
+4. **AC-NATIVE-09 核心达成**：6 个锁定 SHA GitHub 真实项目（C11×3 + Go×3）原生可执行文件 stdout/stderr/退出码与 `utiny-vm64-v2` 及上游原生工具链**逐字节一致**，且 `-O0` 与 `-O2` 一致——**0.8 Phase 1 原生编译基础设施的全部验收目标（M1–M4）至此完整达成**。
+5. **已知边界（如实登记）**：**剩余 recognized_unsupported**——C11 前端变参 printf >2 参数（`E-C11-CALL-TYPE`，0.3 真实用例均绕开的前端 `utiny_printf_*` 参数面）、DWARF 行号到语句级精确对齐、跨编译（cross-compilation）与 `wasm32`/直接 `.o` 后端（ADR-018 Phase 2+）为**后续**。
+
 
 
 

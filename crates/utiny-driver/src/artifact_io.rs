@@ -20,7 +20,7 @@ pub use utiny_ir::vm::{
 use crate::cache::Reuse;
 use crate::{
     BUILD_ID, CompileFailure, CompiledProgram, Session, analyze_any_with_session,
-    compile_any_with_session,
+    compile_any_with_session, compile_any_with_session_extern,
 };
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -118,6 +118,10 @@ pub struct NativeBuildRequest {
     pub cc_override: Option<std::path::PathBuf>,
     pub linker_override: Option<std::path::PathBuf>,
     pub cache_dir: Option<std::path::PathBuf>,
+    /// Extra `-L DIR` library search paths (AC-NATIVE-07).
+    pub link_dirs: Vec<std::path::PathBuf>,
+    /// Extra `-l LIB` library names (AC-NATIVE-07).
+    pub link_libs: Vec<String>,
 }
 
 impl Default for NativeBuildRequest {
@@ -130,6 +134,8 @@ impl Default for NativeBuildRequest {
             cc_override: None,
             linker_override: None,
             cache_dir: None,
+            link_dirs: Vec::new(),
+            link_libs: Vec::new(),
         }
     }
 }
@@ -205,9 +211,12 @@ impl Session {
         output: &Path,
         request: &NativeBuildRequest,
     ) -> Result<BuildArtifactResult, DiagnosticReport> {
+        // Native builds permit native-external imports (`-L DIR -l LIB` library
+        // symbols survive whole-program linking as `extern_imports`, AC-NATIVE-07).
         let mut cache = self.cache_access(input);
         let (compiled, warnings, sources) =
-            compile_any_with_session(self, input, &mut cache).map_err(DiagnosticReport::from)?;
+            compile_any_with_session_extern(self, input, &mut cache, true)
+                .map_err(DiagnosticReport::from)?;
         let reuse = cache.reuse;
         let CompiledProgram::V2(verified) = &compiled else {
             return Err(DiagnosticReport::from(CommandError::Invalid(
@@ -228,6 +237,8 @@ impl Session {
             safety_checks: request.safety_checks,
             sources: sources.clone(),
             cc_override: request.cc_override.clone(),
+            link_dirs: request.link_dirs.clone(),
+            link_libs: request.link_libs.clone(),
         };
         let info =
             utiny_backend::pipeline::build_native_artifact(verified, output, request.emit, &opts)

@@ -17,7 +17,7 @@ pub use inst::{
     DynUnaryOp, FloatOp, FunctionIrV2, ITableDef, InstructionV2, IntOp, OverflowMode, ProgramIrV2,
     SelectCaseOp, StdlibBuiltinOp, TerminatorV2, VerifiedIrV2,
 };
-pub use linker::{link_modules_v2, link_modules_v2_bag};
+pub use linker::{link_modules_v2, link_modules_v2_bag, link_modules_v2_bag_extern};
 pub use memory::{AllocKind, MemoryStore, PtrHandle};
 pub use module::{
     ExportFunc, ImportFunc, LIBRARY_FORMAT_V1, LibraryArchive, MODULE_FORMAT_V1, ModuleArtifact,

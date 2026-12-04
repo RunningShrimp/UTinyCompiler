@@ -960,6 +960,7 @@ pub fn compile_with_cache_bag(
             type_table: env.table,
             functions,
             itables: Vec::new(),
+            extern_imports: Vec::new(),
         }),
         bag,
     )

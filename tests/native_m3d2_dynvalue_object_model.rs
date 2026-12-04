@@ -95,6 +95,7 @@ fn native_build_run(p: &TempProject, outcome: &utiny_compiler::BuildOutcome) -> 
         safety_checks: true,
         sources: outcome.sources.clone(),
         cc_override: None,
+        ..Default::default()
     };
     let exe = p.0.join("app.bin");
     build_native_executable(verified, &exe, &opts).expect("native build must succeed");

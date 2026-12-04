@@ -135,6 +135,20 @@ pub fn verify_ir_v2(
         let locals = collect_locals(func, &program.type_table)?;
         let mut effects = Vec::with_capacity(func.blocks.len());
         for (bidx, block) in func.blocks.iter().enumerate() {
+            // Whole-program native-external imports (AC-NATIVE-07): when present,
+            // `CallExtern` sites resolve against `extern_imports` (native library
+            // symbols to be resolved by the downstream native linker) instead of
+            // being forbidden as unlinked.
+            let extern_imps: Vec<(Vec<TypeId>, Vec<TypeId>)> = program
+                .extern_imports
+                .iter()
+                .map(|i| (i.params.clone(), i.results.clone()))
+                .collect();
+            let imps_ref = if extern_imps.is_empty() {
+                None
+            } else {
+                Some(extern_imps.as_slice())
+            };
             effects.push(
                 verify_block_with_imports(
                     block,
@@ -143,7 +157,7 @@ pub fn verify_ir_v2(
                     &program.type_table,
                     &program.functions,
                     &program.itables,
-                    None,
+                    imps_ref,
                 )
                 .map_err(|mut diag| {
                     diag.note.push(format!(

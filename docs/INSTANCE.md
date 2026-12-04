@@ -616,6 +616,34 @@ G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding
    - 依赖审计（R5）：零新增第三方 crate（`Cargo.toml`/`Cargo.lock` 仅 M4-A 的 workspace 内部 `utiny-backend` 路径依赖）。
 5. **已知边界（如实登记）**：**剩余 recognized_unsupported**——C-1 jibsen/tinf（前端 `E-C11-CALL-TYPE` 调用约定面）、Go-1 TheAlgorithms/Go + Go-3 emirpasic/gods（多包 `go_mod` 发现 + 泛型容器 native 路径）为前端/native parity 边界，VM 差分已由 0.3/0.7 覆盖，native 专项后续；`-L DIR`/`-l LIB` 外部库透传（AC-NATIVE-07）与 `W-NATIVE-SAFETY-DISABLED` 提示待接入链接器；DWARF 行号精度（`main.c` 行号经 `LineIndex` 字节偏移映射，`main` 体首条指令行 31）已满足 lldb 真实断点命中，行号到语句级的精确对齐属后续增强。**0.8 Phase 1（M1–M4）原生编译基础设施至此全部完成**。
 
+## 三十、0.8 Phase 1 M4（剩余边界 A）`-L DIR`/`-l LIB` 外部库透传与 native-external 符号豁免全链路验收（2026-12-04）
+
+1. **范围裁决（用户确认）**：M4 剩余边界中 `-L`/`-l` 外部库透传（AC-NATIVE-07）经用户裁决采用 **linker_extern** 方案——改 linker 支持 native-external 符号豁免（extern 声明标记为外部库符号，经 `-L`/`-l` 由 native linker 解析），而非仅 CLI/链接器透传。
+2. **严格 TDD 红→绿闭环（`native_m4_cli_target` 11/11 PASS）**：
+   - **红态**：先于实现创建 `-L`/`-l` 测试，`unknown argument: -L`（CLI 未解析）红态输出保留；进一步 `E-LINK-UNRESOLVED-SYMBOL`（前端 IR 链接拒绝外部符号）红态确认；
+   - **绿态**：落地 CLI `-L`/`-l` 解析 + 链接器透传 + native-external 符号豁免全链路后，同一套件扩展至 **11/11 全部通过**（A10 端到端 `utiny_ext_add(1,1)=42`、A11 in-process link/emit）。
+3. **`-L DIR`/`-l LIB` 外部库透传（AC-NATIVE-07）**：
+   - **CLI**：`split_native_flags` 解析 `-L DIR`/`-LDIR`/`-l LIB`/`-lLIB`（可重复），经 `NativeOpts.link_dirs`/`link_libs` → `NativeBuildRequest` → `NativeBuildOptions` 透传；
+   - **链接器**：`link_executable`/`link_shared` 透传 `clang -L DIR -l LIB`（在 runtime 归档之后、`-g`/`-o` 之前）；
+   - **端到端（A10）**：外部静态库 `libext.a`（`utiny_ext_add`）+ c11 `extern int utiny_ext_add(int,int)` 调用，经 `-L . -l ext` 链接，进程 exit code 42 正确。
+4. **native-external 符号豁免（前端 + linker + verify + codegen 协调）**：
+   - **`ProgramIrV2.extern_imports`**（`#[serde(default)]` 向后兼容）：whole-program 携带 native 库符号；
+   - **`link_modules_v2_bag_extern(allow_native_extern)`**：未解析 import 在该模式下收集到 `extern_imports`（**不**报 `E-LINK-UNRESOLVED-SYMBOL`），`CallExtern` 经 `usize::MAX - ext_idx` sentinel 保留（不重写为 `CallDirect`）；`Session.native_extern`（native 构建自动 true，经 `analyze_workspace_bag`/`analyze_any_with_session_extern`/`compile_any_with_session_extern` 参数化传递，避免 `Cell`/clone 破坏 rayon `Sync`）；
+   - **`verify_ir_v2`**：从 `program.extern_imports` 构造 imports 列表传入 `verify_block_with_imports`，whole-program 允许保留的 `CallExtern`（VM 路径 `extern_imports` 恒空 → `E-IR-CALL` 不变，零回归）；
+   - **`emit_program`**：填充 `module_imports` 并对每个 `extern_imports` 生成 `declare i32 @symbol(...)`（native linker 经 `-L`/`-l` 解析）；
+   - **in-process 验收（A11）**：`link_modules_v2_bag_extern(true)` 对未解析 `utiny_ext_add` 豁免 + `extern_imports.len()==1` + `CallExtern` 保留 + `emit_program` 产 `declare i32 @utiny_ext_add(i32, i32)`，覆盖 linker/verify/codegen 的 extern 分支（CLI 子进程覆盖率不合并，in-process 补齐）。
+5. **全套生产级门禁真实结果（2026-12-04，macOS arm64，Rust 1.98.1）**：
+   - `cargo build --locked --workspace`：PASS（exit 0）
+   - `cargo fmt --all -- --check`：PASS（exit 0）
+   - `cargo clippy --locked --workspace --all-targets -- -D warnings`：PASS（0 warnings，exit 0；`link_modules_v2_bag_extern`/`link_executable`/`link_shared` 8 参数加 `#[allow(clippy::too_many_arguments)]`，`CompiledProgram` large_enum_variant 与 `analyze_any_with_session_extern` type_complexity 加 `#[allow]`）
+   - `cargo test --locked --workspace --all-targets`：**495 passed, 0 failed**（M1–M4 全部既有套件零回归 + M4 A10/A11 新增 2 项）
+   - 核心套件：`compiler_oracle` 33/33、`rustc_diagnostics_parity` 7/7、`incremental_parity` 5/5、`m3_feedback_quality_audit` 4/4、`native_m1_spi_toolchain` 16/16、`native_m2_c_llvm_ir` 28/28、`native_m3_go_poly_parallel` 23/23、`native_m3d_dynvalue_deepeq` 7/7、`native_m3d2_dynvalue_object_model` 8/8、`native_m3e_emit_forms` 7/7、`native_m3e_modular_obj_cache` 3/3、`native_m4_cli_target` 11/11
+   - `bash scripts/self-check.sh`：PASS
+   - **覆盖率（`RUSTFLAGS="-C instrument-coverage"` + `xcrun llvm-profdata` + `xcrun llvm-cov`，全量干净重建实测）**：工作区 crates 行覆盖率 **80.00%（99,221 / 124,030 行，≥ 80% 门禁）**；`utiny-backend` 行覆盖率 **81.05%（4,727 / 5,832 行）**。
+   - 依赖审计（R5）：零新增第三方 crate（`Cargo.toml`/`Cargo.lock` 无变更；`ProgramIrV2.extern_imports` 复用既有 `serde`）。
+   - 测试同步修订：`ProgramIrV2`/`ModuleIrV2`/`NativeBuildOptions` 构造点批量补 `extern_imports`/`link_dirs`/`link_libs` 默认值，`native_m2` 一处 `link_executable` 调用补 `-L`/`-l` 参数。
+6. **已知边界（如实登记）**：**M4 剩余边界**——C-1 jibsen/tinf 前端 parity（`E-C11-CALL-TYPE`）、Go-1 TheAlgorithms/Go + Go-3 emirpasic/gods 多包 `go_mod` 发现 + 泛型容器 native 路径、`W-NATIVE-SAFETY-DISABLED` 提示为**后续**；DWARF 行号到语句级精确对齐属增强。
+
 
 
 

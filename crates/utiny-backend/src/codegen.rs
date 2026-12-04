@@ -42,9 +42,37 @@ pub fn emit_program(program: &VerifiedIrV2, opts: &CodegenOptions) -> Diagnostic
         .map(|d| d.entry_policy)
         .unwrap_or(EntrySignaturePolicy::I32Return);
     let mut em = Emitter::new(&ir.type_table, opts, entry_policy);
+    // Whole-program native-external imports (AC-NATIVE-07): populate the import
+    // table so `CallExtern` sites (native library symbols) resolve to extern
+    // `declare`s for the downstream native linker.
+    em.module_imports = ir
+        .extern_imports
+        .iter()
+        .map(|i| (i.symbol.clone(), i.params.clone(), i.results.clone()))
+        .collect();
     em.scan_closures(ir)?;
     let mut out = String::new();
     em.emit_header(&mut out, &ir.snapshot_id);
+    // Emit extern `declare`s for native-external imports so the native linker can
+    // resolve them via `-L DIR -l LIB`.
+    if !ir.extern_imports.is_empty() {
+        let mut ctx = TyLower::new(&ir.type_table);
+        for imp in &ir.extern_imports {
+            let ret = ctx.ret_ty(&imp.results)?;
+            let mut params = Vec::with_capacity(imp.params.len());
+            for &p in &imp.params {
+                params.push(ctx.ty(p)?);
+            }
+            let _ = writeln!(
+                out,
+                "declare {} {}({})",
+                ret,
+                llvm_name(&imp.symbol),
+                params.join(", ")
+            );
+        }
+        let _ = writeln!(out);
+    }
     em.emit_runtime_decls(&mut out);
     for (idx, f) in ir.functions.iter().enumerate() {
         em.emit_function(&mut out, ir, idx, f)?;
@@ -79,6 +107,7 @@ pub fn emit_module(module: &VerifiedModuleIrV2, opts: &CodegenOptions) -> Diagno
         type_table: m.local_type_table.clone(),
         functions: m.functions.clone(),
         itables: m.itables.clone(),
+        extern_imports: Vec::new(),
     };
     // Record module imports so `CallExtern { import_idx }` resolves to the extern symbol.
     em.module_imports = m

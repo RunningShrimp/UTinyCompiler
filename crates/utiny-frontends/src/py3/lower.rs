@@ -734,6 +734,7 @@ pub fn lower_program(
         type_table: table,
         functions,
         itables: Vec::new(),
+        extern_imports: Vec::new(),
     }
 }
 

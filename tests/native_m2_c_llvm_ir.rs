@@ -104,6 +104,7 @@ fn native_opts(p: &TempProject, outcome: &utiny_compiler::BuildOutcome) -> Nativ
         safety_checks: true,
         sources: outcome.sources.clone(),
         cc_override: None,
+        ..Default::default()
     }
 }
 
@@ -747,6 +748,7 @@ fn test_native_m2_17_stderr_builtin_and_strconv() {
             }],
         }],
         itables: vec![],
+        extern_imports: Vec::new(),
     };
     let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid program");
     let vm_result = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("vm run");
@@ -975,6 +977,7 @@ fn test_native_m2_18_module_imports_and_type_lowering() {
         type_table: verified.module().local_type_table.clone(),
         functions: verified.module().functions.clone(),
         itables: vec![],
+        extern_imports: Vec::new(),
     };
     let verified_prog = utiny_ir::v2::verify_ir_v2(prog, "minilang/0.1").expect("valid program");
     let obj_out = backend
@@ -1419,6 +1422,7 @@ fn test_native_m2_22_ir_level_mega_coverage() {
         type_table: table,
         functions: vec![main_fn, f32work, voidfn, usevoid, withlocals, strs],
         itables: vec![],
+        extern_imports: Vec::new(),
     };
     let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid mega program");
     let vm_result = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("vm run");
@@ -1590,6 +1594,7 @@ fn test_native_m2_24_ir_union_rmw_and_const_bool() {
         type_table: table,
         functions: vec![main_fn],
         itables: vec![],
+        extern_imports: Vec::new(),
     };
     let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid union program");
     let vm_result = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("vm run");
@@ -1764,6 +1769,7 @@ fn test_native_m2_25_tylower_param_probe_and_debug_without_sources() {
         type_table: table,
         functions: vec![main_fn, probe],
         itables: vec![],
+        extern_imports: Vec::new(),
     };
     let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid probe program");
 
@@ -1908,7 +1914,15 @@ fn test_native_m2_26_toolchain_driver_error_paths() {
         .compile_ll_text_to_object("define i32 @main() { ret i32 0 }", 0, false)
         .expect("fake object compile");
     let link_err = driver
-        .link_executable(&[obj], &[], &p.0.join("out.bin"), &p.0.join("w"), false)
+        .link_executable(
+            &[obj],
+            &[],
+            &p.0.join("out.bin"),
+            &p.0.join("w"),
+            false,
+            &[],
+            &[],
+        )
         .expect_err("fake linker failure must map to E-NATIVE-LINKER-FAILED");
     assert_eq!(link_err.code, "E-NATIVE-LINKER-FAILED");
     assert!(!p.0.join("out.bin").exists());
@@ -2157,6 +2171,7 @@ fn test_native_m2_27_ir_memory_and_aggregate_ops() {
         type_table: table,
         functions: vec![main_fn],
         itables: vec![],
+        extern_imports: Vec::new(),
     };
     let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid mega2 program");
     let vm_result = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("vm run");

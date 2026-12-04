@@ -52,6 +52,7 @@ fn wrap_program(table: TypeTable, functions: Vec<FunctionIrV2>) -> ProgramIrV2 {
         type_table: table,
         functions,
         itables: Vec::new(),
+        extern_imports: Vec::new(),
     }
 }
 

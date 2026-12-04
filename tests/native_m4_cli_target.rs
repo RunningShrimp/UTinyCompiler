@@ -334,6 +334,190 @@ fn test_native_m4_a09_driver_level_native_artifact() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "m4-native\n");
 }
 
+// M4-A-10: `-L DIR` / `-l LIB` external library passthrough (AC-NATIVE-07).
+// Builds an external static archive `libext.a` providing `utiny_ext_add`, then
+// links a c11 project that calls it via `-L <dir> -l ext`.
+#[test]
+fn test_native_m4_a10_external_lib_passthrough() {
+    let p = TempProject::new("a10");
+    // 1. Build an external static library with a C compiler (outside utiny).
+    p.write(
+        "ext.c",
+        "int utiny_ext_add(int a, int b) { return a + b + 40; }\n",
+    );
+    let cc = if cfg!(windows) { "cl" } else { "cc" };
+    let cc = std::env::var("CC").unwrap_or_else(|_| cc.to_owned());
+    let obj = Command::new(&cc)
+        .args(["-std=c11", "-c", "ext.c", "-o", "ext.o"])
+        .current_dir(&p.0)
+        .output()
+        .expect("compile ext.c");
+    assert!(
+        obj.status.success(),
+        "ext.c compile: {}",
+        String::from_utf8_lossy(&obj.stderr)
+    );
+    let ar = Command::new("ar")
+        .args(["rcs", "libext.a", "ext.o"])
+        .current_dir(&p.0)
+        .output()
+        .expect("ar libext.a");
+    assert!(
+        ar.status.success(),
+        "ar: {}",
+        String::from_utf8_lossy(&ar.stderr)
+    );
+
+    // 2. c11 project calling the external symbol.
+    p.write(
+        "main.c",
+        "extern int utiny_ext_add(int a, int b);\nint main(void) { return utiny_ext_add(1, 1); }\n",
+    );
+    p.write(
+        "project.json",
+        "{\"language_profile\":\"c11/0.3\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"],\"stdlib\":true}",
+    );
+
+    // 3. Link with -L <dir> -l ext.
+    let out = run_cli(
+        &p.0,
+        &[
+            "build", "--root", ".", "--target", "native", "-L", ".", "-l", "ext", "--out",
+            "app.bin",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "-L/-l passthrough failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(p.0.join("app.bin")).output().expect("run");
+    // utiny_ext_add(1,1) = 1+1+40 = 42
+    assert_eq!(run.status.code(), Some(42));
+}
+
+// M4-A-11: native-external symbol resolution (in-process, AC-NATIVE-07). An
+// unresolved `extern` import is collected into whole-program `extern_imports`
+// (not E-LINK-UNRESOLVED-SYMBOL), its CallExtern survives whole-program verify,
+// and emit_program produces an extern `declare` for the native linker.
+#[test]
+fn test_native_m4_a11_native_extern_link_and_emit() {
+    use utiny_core::diagnostic::SourceSpan;
+    use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_core::project::{
+        EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_VM64_V2,
+        register_profile_descriptor,
+    };
+    use utiny_ir::v2::module::{ExportFunc, ImportFunc, ModuleIrV2, verify_module_ir_v2};
+    use utiny_ir::v2::types::{TypeId, TypeTable};
+    use utiny_ir::v2::{BlockIrV2, FunctionIrV2, InstructionV2, TerminatorV2};
+
+    register_profile_descriptor(ProfileDescriptor {
+        profile: "minilang/0.1".to_owned(),
+        language_family: "minilang".to_owned(),
+        target: TARGET_VM64_V2.to_owned(),
+        ir_version: IrVersion::V2,
+        supports_workspace_manifest: true,
+        allow_inserted_lex_spans: false,
+        header_extensions: Vec::new(),
+        source_extensions: vec![".mlang".to_owned()],
+        entry_policy: EntrySignaturePolicy::I32Return,
+        supports_stdlib: false,
+        supports_parallel_modules: true,
+        supports_multi_error_recovery: true,
+    });
+
+    let i32 = TypeId(6);
+    let span = SourceSpan {
+        file: "m.mlang".to_owned(),
+        start: 0,
+        end: 1,
+    };
+    let table = TypeTable::new_v2();
+    let mut m = ModuleIrV2 {
+        module_id: "main".to_owned(),
+        language_profile: "minilang/0.1".to_owned(),
+        target: TARGET_VM64_V2.to_owned(),
+        snapshot_id: "sha256:main".to_owned(),
+        data_model_version: DATA_MODEL_VERSION.to_owned(),
+        type_rules_version: TYPE_RULES_VERSION.to_owned(),
+        numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
+        interface_digest: String::new(),
+        local_type_table: table,
+        exports: vec![ExportFunc {
+            symbol: "main".to_owned(),
+            local_fn_idx: 0,
+            params: vec![],
+            results: vec![i32],
+            is_public: true,
+        }],
+        imports: vec![ImportFunc {
+            symbol: "utiny_ext_add".to_owned(),
+            params: vec![i32, i32],
+            results: vec![i32],
+            source: span.clone(),
+        }],
+        functions: vec![FunctionIrV2 {
+            name: "main".to_owned(),
+            params: vec![],
+            results: vec![i32],
+            entry: 0,
+            blocks: vec![BlockIrV2 {
+                instructions: vec![
+                    InstructionV2::ConstInt { ty: i32, bits: 1 },
+                    InstructionV2::ConstInt { ty: i32, bits: 2 },
+                    InstructionV2::CallExtern { import_idx: 0 },
+                ],
+                terminator: TerminatorV2::Return { count: 1 },
+            }],
+        }],
+        init_functions: vec![],
+        itables: vec![],
+    };
+    m.interface_digest = m.compute_interface_digest();
+    let vmod = verify_module_ir_v2(m).expect("valid module");
+
+    // Link with allow_native_extern: the unresolved import must NOT error.
+    let program = utiny_ir::v2::link_modules_v2_bag_extern(
+        "minilang/0.1",
+        TARGET_VM64_V2,
+        "sha256:test",
+        "main",
+        &[vmod],
+        &[],
+        utiny_core::diagnostic::DiagnosticLimits::default(),
+        true,
+    )
+    .expect("native-extern link must succeed");
+
+    // extern_imports collected the symbol.
+    assert_eq!(program.program().extern_imports.len(), 1);
+    assert_eq!(program.program().extern_imports[0].symbol, "utiny_ext_add");
+
+    // CallExtern survived whole-program verification.
+    let has_call_extern = program.program().functions[0].blocks.iter().any(|b| {
+        b.instructions
+            .iter()
+            .any(|i| matches!(i, InstructionV2::CallExtern { .. }))
+    });
+    assert!(
+        has_call_extern,
+        "CallExtern must survive whole-program linking"
+    );
+
+    // emit_program produces an extern `declare` for the native linker.
+    let ll = utiny_backend::codegen::emit_program(
+        &program,
+        &utiny_backend::spi::CodegenOptions::default(),
+    )
+    .expect("emit must succeed");
+    assert!(
+        ll.contains("declare i32 @utiny_ext_add(i32, i32)"),
+        "expected extern declare, got:\n{}",
+        &ll[..ll.len().min(600)]
+    );
+}
+
 // M4-A-08: invalid `--emit` / `--opt-level` / `--safety-checks` produce clean
 // usage errors (not panics), preserving the pure-compiler CLI contract.
 #[test]

@@ -8,7 +8,7 @@ use super::inst::{
     BlockIrV2, FunctionIrV2, ITableDef, InstructionV2, ProgramIrV2, SelectCaseOp, VerifiedIrV2,
 };
 use super::module::{
-    ModuleIrV2, VerifiedLibraryArchive, VerifiedModuleIrV2, format_canonical_type,
+    ImportFunc, ModuleIrV2, VerifiedLibraryArchive, VerifiedModuleIrV2, format_canonical_type,
 };
 use super::types::{
     InterfaceMethodSig, StructFieldDef, TaggedVariantDef, TypeId, TypeKind, TypeTable,
@@ -55,6 +55,33 @@ pub fn link_modules_v2_bag(
     modules: &[VerifiedModuleIrV2],
     libraries: &[&VerifiedLibraryArchive],
     limits: DiagnosticLimits,
+) -> Result<VerifiedIrV2, DiagnosticBag> {
+    link_modules_v2_bag_extern(
+        language_profile,
+        target,
+        snapshot_id,
+        entry_symbol,
+        modules,
+        libraries,
+        limits,
+        false,
+    )
+}
+
+/// `link_modules_v2_bag` with an explicit `allow_native_extern` switch. When true,
+/// imports with no defining module are collected into the whole-program
+/// `extern_imports` (native libraries resolved downstream via `-L DIR -l LIB`,
+/// AC-NATIVE-07) instead of raising `E-LINK-UNRESOLVED-SYMBOL`.
+#[allow(clippy::too_many_arguments)]
+pub fn link_modules_v2_bag_extern(
+    language_profile: &str,
+    target: &str,
+    snapshot_id: &str,
+    entry_symbol: &str,
+    modules: &[VerifiedModuleIrV2],
+    libraries: &[&VerifiedLibraryArchive],
+    limits: DiagnosticLimits,
+    allow_native_extern: bool,
 ) -> Result<VerifiedIrV2, DiagnosticBag> {
     let mut bag = DiagnosticBag::new(limits);
 
@@ -199,6 +226,8 @@ pub fn link_modules_v2_bag(
         }
     }
 
+    // Native-external imports collected across all modules (AC-NATIVE-07).
+    let mut extern_imports: Vec<ImportFunc> = Vec::new();
     let mut import_resolutions: Vec<Vec<ResolvedImportTarget>> =
         Vec::with_capacity(active_mods.len());
     for (midx, m) in active_mods.iter().enumerate() {
@@ -206,6 +235,14 @@ pub fn link_modules_v2_bag(
         let mut resolved = Vec::with_capacity(m.imports.len());
         for imp in &m.imports {
             let Some(exp) = symbol_map.get(&imp.symbol) else {
+                if allow_native_extern {
+                    // Keep the import as a native-external symbol; its CallExtern sites
+                    // stay unlinked and are emitted as extern `declare`s downstream.
+                    let ext_idx = extern_imports.len();
+                    extern_imports.push(imp.clone());
+                    resolved.push(ResolvedImportTarget::exact(usize::MAX - ext_idx));
+                    continue;
+                }
                 let mut diag = Diagnostic::user_source_with_span(
                     "E-LINK-UNRESOLVED-SYMBOL",
                     "link",
@@ -298,7 +335,15 @@ pub fn link_modules_v2_bag(
             } else {
                 format!("__m{midx}_{}", func.name)
             };
-            let relocated = relocate_function(func, gname, tremap, fremap, imp_res, itable_base);
+            let relocated = relocate_function(
+                func,
+                gname,
+                tremap,
+                fremap,
+                imp_res,
+                itable_base,
+                extern_imports.len(),
+            );
             global_fns[gidx] = Some(relocated);
         }
     }
@@ -333,6 +378,7 @@ pub fn link_modules_v2_bag(
         type_table: global_table,
         functions,
         itables: global_itables,
+        extern_imports,
     };
 
     // Mandatory whole-program verification before returning VerifiedIrV2!
@@ -753,6 +799,7 @@ fn relocate_function(
     fremap: &[usize],
     imp_res: &[ResolvedImportTarget],
     itable_base: usize,
+    extern_imports_len: usize,
 ) -> FunctionIrV2 {
     let rt = |t: TypeId| tremap[t.0 as usize];
     let mut next_slot = func.params.len();
@@ -771,6 +818,16 @@ fn relocate_function(
             for inst in &b.instructions {
                 if let InstructionV2::CallExtern { import_idx } = *inst {
                     let target = &imp_res[import_idx];
+                    // Native-external sentinel (usize::MAX - ext_idx): keep the
+                    // CallExtern, remapped to the whole-program `extern_imports` index
+                    // (resolved downstream by the native linker, AC-NATIVE-07).
+                    if target.global_fn_idx > usize::MAX - extern_imports_len {
+                        let ext_idx = usize::MAX - target.global_fn_idx;
+                        out_insts.push(InstructionV2::CallExtern {
+                            import_idx: ext_idx,
+                        });
+                        continue;
+                    }
                     if !target.needs_cast {
                         out_insts.push(InstructionV2::CallDirect {
                             function: target.global_fn_idx,

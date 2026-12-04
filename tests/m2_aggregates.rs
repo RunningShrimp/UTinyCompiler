@@ -356,6 +356,7 @@ fn test_m2_irv2_verifier_rejects_invalid_aggregates_and_bitfields() {
                 }],
             }],
             itables: Vec::new(),
+            extern_imports: Vec::new(),
         }
     };
 

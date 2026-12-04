@@ -431,6 +431,7 @@ fn test_m1_irv2_verifier_rejects_malformed_types_and_instructions() {
                 }],
             }],
             itables: Vec::new(),
+            extern_imports: Vec::new(),
         }
     };
 

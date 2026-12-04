@@ -477,6 +477,7 @@ fn test_m3_irv2_verifier_rejects_illegal_pointer_ops() {
             }],
         }],
         itables: Vec::new(),
+        extern_imports: Vec::new(),
     };
 
     // 1. PtrAddAt on non-arithmetic Go pointer -> E-IR-PTR-ARITH
@@ -938,6 +939,7 @@ fn test_m3_irv2_verifier_and_vm_edge_cases() {
             }],
         }],
         itables: Vec::new(),
+        extern_imports: Vec::new(),
     };
 
     // Verifier negative cases
@@ -1394,6 +1396,7 @@ fn test_m3_artifact_v2_and_frontend_coverage() {
             }],
         }],
         itables: Vec::new(),
+        extern_imports: Vec::new(),
     };
     let verified = verify_ir_v2(prog, "c11/0.2").expect("verified");
     let art = ArtifactV2::from_build(

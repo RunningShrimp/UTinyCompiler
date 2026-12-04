@@ -449,6 +449,7 @@ fn test_m5_irv2_verifier_and_scheduler_edge_cases() {
             }],
         }],
         itables: Vec::new(),
+        extern_imports: Vec::new(),
     };
 
     // 1. ChanMakeAt on SendOnly -> E-IR-CHAN-DIR

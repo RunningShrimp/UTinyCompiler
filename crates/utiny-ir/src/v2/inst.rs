@@ -163,6 +163,13 @@ pub struct ProgramIrV2 {
     pub functions: Vec<FunctionIrV2>,
     #[serde(default)]
     pub itables: Vec<ITableDef>,
+    /// Native-external imports (whole-program): symbols declared `extern` but defined
+    /// by a native library linked via `-L DIR -l LIB` (AC-NATIVE-07). Only populated
+    /// when linking with `allow_native_extern`; their `CallExtern` sites survive
+    /// whole-program verification and are emitted as extern `declare`s for the
+    /// downstream native linker to resolve.
+    #[serde(default)]
+    pub extern_imports: Vec<crate::v2::module::ImportFunc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

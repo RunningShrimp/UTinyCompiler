@@ -100,6 +100,7 @@ fn verified_main_program() -> VerifiedIrV2 {
         type_table,
         functions: m.functions.clone(),
         itables: vec![],
+        extern_imports: Vec::new(),
     };
     verify_ir_v2(prog, "minilang/0.1").expect("valid program")
 }

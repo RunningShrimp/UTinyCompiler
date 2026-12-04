@@ -271,6 +271,7 @@ impl ToolchainDriver {
     }
 
     /// Links native objects + runtime archives into a final executable (atomic publish).
+    #[allow(clippy::too_many_arguments)]
     pub fn link_executable(
         &self,
         objects: &[Vec<u8>],
@@ -278,6 +279,8 @@ impl ToolchainDriver {
         out_path: &Path,
         work_dir: &Path,
         debug: bool,
+        link_dirs: &[PathBuf],
+        link_libs: &[String],
     ) -> DiagnosticResult<()> {
         if self.offline_only {
             return Err(native_config_error(
@@ -316,6 +319,12 @@ impl ToolchainDriver {
         }
         for rt in runtime_objs {
             cmd.arg(rt);
+        }
+        for d in link_dirs {
+            cmd.arg("-L").arg(d);
+        }
+        for l in link_libs {
+            cmd.arg(format!("-l{l}"));
         }
         if debug {
             cmd.arg("-g");
@@ -459,6 +468,7 @@ impl ToolchainDriver {
 
     /// Links native objects + runtime archives into a shared library
     /// (`.dylib` / `.so`) via `clang -shared` (atomic publish).
+    #[allow(clippy::too_many_arguments)]
     pub fn link_shared(
         &self,
         objects: &[Vec<u8>],
@@ -466,6 +476,8 @@ impl ToolchainDriver {
         out_path: &Path,
         cache_dir: &Path,
         debug: bool,
+        link_dirs: &[PathBuf],
+        link_libs: &[String],
     ) -> DiagnosticResult<()> {
         if self.offline_only {
             return Err(native_config_error(
@@ -491,6 +503,12 @@ impl ToolchainDriver {
         }
         for rt in runtime_objs {
             cmd.arg(rt);
+        }
+        for d in link_dirs {
+            cmd.arg("-L").arg(d);
+        }
+        for l in link_libs {
+            cmd.arg(format!("-l{l}"));
         }
         if debug {
             cmd.arg("-g");

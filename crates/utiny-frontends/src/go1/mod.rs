@@ -1927,6 +1927,7 @@ fn compile_with_cache_bag_inner(
             type_table: env.table,
             functions: lowered,
             itables: env.itables,
+            extern_imports: Vec::new(),
         }),
         bag,
     )

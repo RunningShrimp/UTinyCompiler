@@ -79,6 +79,7 @@ pub(crate) enum AnalyzedProgram {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum CompiledProgram {
     V1(VerifiedIr),
     V2(VerifiedIrV2),
@@ -234,6 +235,7 @@ pub(crate) fn analyze_workspace_bag(
     cache: &mut CacheAccess<'_>,
     limits: DiagnosticLimits,
     deny_warnings: bool,
+    native_extern: bool,
 ) -> AnalysisOutcome {
     let sources = workspace_utf8_map(ws);
     if let Err(err) = validate_profile(profile)
@@ -359,15 +361,29 @@ pub(crate) fn analyze_workspace_bag(
                     .iter()
                     .any(|m| m.module().exports.iter().any(|e| e.symbol == entry_sym));
                 if require_entry || has_entry {
-                    match link_modules_v2_bag(
-                        profile,
-                        target,
-                        &ws.snapshot.id,
-                        entry_sym,
-                        &outcome.modules,
-                        &stdlib_libs,
-                        limits,
-                    ) {
+                    let link_result = if native_extern {
+                        utiny_ir::v2::link_modules_v2_bag_extern(
+                            profile,
+                            target,
+                            &ws.snapshot.id,
+                            entry_sym,
+                            &outcome.modules,
+                            &stdlib_libs,
+                            limits,
+                            true,
+                        )
+                    } else {
+                        link_modules_v2_bag(
+                            profile,
+                            target,
+                            &ws.snapshot.id,
+                            entry_sym,
+                            &outcome.modules,
+                            &stdlib_libs,
+                            limits,
+                        )
+                    };
+                    match link_result {
                         Ok(verified) => {
                             if require_entry {
                                 linked_prog = Some(verified.program().clone());
@@ -409,8 +425,17 @@ pub(crate) fn compile_any_with_session(
     input: &ProjectInput,
     cache: &mut CacheAccess<'_>,
 ) -> Result<CompiledUnitResult, Box<CompileFailure>> {
+    compile_any_with_session_extern(session, input, cache, session.native_extern)
+}
+
+pub(crate) fn compile_any_with_session_extern(
+    session: &Session,
+    input: &ProjectInput,
+    cache: &mut CacheAccess<'_>,
+    native_extern: bool,
+) -> Result<CompiledUnitResult, Box<CompileFailure>> {
     let (snapshot_id, analyzed, warnings, sources) =
-        analyze_any_with_session(session, input, true, cache)?;
+        analyze_any_with_session_extern(session, input, true, cache, native_extern)?;
     let profile = &input.manifest.language_profile;
     let verified = match analyzed {
         AnalyzedProgram::V1(program) => {
@@ -465,6 +490,25 @@ pub(crate) fn analyze_any_with_session(
     ),
     Box<CompileFailure>,
 > {
+    analyze_any_with_session_extern(session, input, require_entry, cache, session.native_extern)
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn analyze_any_with_session_extern(
+    session: &Session,
+    input: &ProjectInput,
+    require_entry: bool,
+    cache: &mut CacheAccess<'_>,
+    native_extern: bool,
+) -> Result<
+    (
+        String,
+        AnalyzedProgram,
+        Vec<Diagnostic>,
+        BTreeMap<String, String>,
+    ),
+    Box<CompileFailure>,
+> {
     let ws = input
         .capture_workspace()
         .map_err(|diagnostic| Box::new(CompileFailure::single(None, diagnostic)))?;
@@ -481,6 +525,7 @@ pub(crate) fn analyze_any_with_session(
         cache,
         limits,
         session.deny_warnings,
+        native_extern,
     );
     if outcome.finalized.has_errors() {
         return Err(Box::new(CompileFailure {
@@ -523,6 +568,10 @@ pub struct Session {
     max_diagnostics: usize,
     deny_warnings: bool,
     custom_registry: Option<Arc<FrontendRegistry>>,
+    /// Permit native-external imports at link time (whole-program `extern_imports`,
+    /// AC-NATIVE-07). Set by `build_native_artifact` so `-L DIR -l LIB` native
+    /// library symbols survive whole-program linking.
+    native_extern: bool,
 }
 
 impl Default for Session {
@@ -535,6 +584,7 @@ impl Default for Session {
             max_diagnostics: DEFAULT_MAX_DIAGNOSTICS,
             deny_warnings: false,
             custom_registry: None,
+            native_extern: false,
         }
     }
 }
@@ -572,6 +622,13 @@ impl Session {
 
     pub fn with_deny_warnings(mut self, deny_warnings: bool) -> Self {
         self.deny_warnings = deny_warnings;
+        self
+    }
+
+    /// Permits native-external imports at link time (`-L DIR -l LIB` native library
+    /// symbols survive whole-program linking as `extern_imports`, AC-NATIVE-07).
+    pub fn with_native_extern(mut self, native_extern: bool) -> Self {
+        self.native_extern = native_extern;
         self
     }
 
@@ -639,6 +696,7 @@ impl Session {
             &mut cache,
             limits,
             self.deny_warnings,
+            self.native_extern,
         );
         let ok = !outcome.finalized.has_errors();
         let truncation = outcome

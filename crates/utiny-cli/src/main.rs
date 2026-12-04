@@ -410,6 +410,8 @@ struct NativeOpts {
     safety_checks: Option<bool>,
     cc: Option<PathBuf>,
     linker: Option<PathBuf>,
+    link_dirs: Vec<PathBuf>,
+    link_libs: Vec<String>,
 }
 
 impl NativeOpts {
@@ -443,6 +445,8 @@ impl NativeOpts {
             cc_override: self.cc,
             linker_override: self.linker,
             cache_dir,
+            link_dirs: self.link_dirs,
+            link_libs: self.link_libs,
         }
     }
 }
@@ -517,6 +521,20 @@ fn split_native_flags(args: Vec<OsString>) -> Result<(NativeOpts, Vec<OsString>)
             "--linker" => {
                 let v = value_after(&mut iter, "--linker")?;
                 native.linker = Some(PathBuf::from(v));
+            }
+            "-L" => {
+                let v = value_after(&mut iter, "-L")?;
+                native.link_dirs.push(PathBuf::from(v));
+            }
+            "-l" => {
+                let v = value_after(&mut iter, "-l")?;
+                native.link_libs.push(v.to_string_lossy().into_owned());
+            }
+            _ if s.starts_with("-L") && s.len() > 2 => {
+                native.link_dirs.push(PathBuf::from(&s[2..]));
+            }
+            _ if s.starts_with("-l") && s.len() > 2 => {
+                native.link_libs.push(s[2..].to_owned());
             }
             _ => rest.push(arg),
         }

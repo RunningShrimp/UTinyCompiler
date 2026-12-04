@@ -29,6 +29,10 @@ pub struct NativeBuildOptions {
     pub sources: BTreeMap<String, String>,
     /// Optional explicit native compiler override (`--cc` / `UTINY_CC`).
     pub cc_override: Option<PathBuf>,
+    /// Extra `-L DIR` library search paths forwarded to the linker (AC-NATIVE-07).
+    pub link_dirs: Vec<PathBuf>,
+    /// Extra `-l LIB` library names forwarded to the linker (AC-NATIVE-07).
+    pub link_libs: Vec<String>,
 }
 
 impl Default for NativeBuildOptions {
@@ -40,6 +44,8 @@ impl Default for NativeBuildOptions {
             safety_checks: true,
             sources: BTreeMap::new(),
             cc_override: None,
+            link_dirs: Vec::new(),
+            link_libs: Vec::new(),
         }
     }
 }
@@ -156,6 +162,8 @@ pub fn build_native_artifact(
                 out_path,
                 &opts.cache_dir,
                 opts.debug,
+                &opts.link_dirs,
+                &opts.link_libs,
             )?;
         }
         EmitKind::Executable => {
@@ -165,6 +173,8 @@ pub fn build_native_artifact(
                 out_path,
                 &opts.cache_dir,
                 opts.debug,
+                &opts.link_dirs,
+                &opts.link_libs,
             )?;
         }
         EmitKind::LlvmIr => unreachable!("llvm-ir handled above"),
@@ -313,6 +323,8 @@ pub fn build_native_modular(
         out_path,
         &opts.cache_dir,
         opts.debug,
+        &opts.link_dirs,
+        &opts.link_libs,
     )?;
 
     Ok(NativeBuildInfo {

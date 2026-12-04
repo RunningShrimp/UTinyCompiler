@@ -214,7 +214,7 @@ impl Session {
         // Native builds permit native-external imports (`-L DIR -l LIB` library
         // symbols survive whole-program linking as `extern_imports`, AC-NATIVE-07).
         let mut cache = self.cache_access(input);
-        let (compiled, warnings, sources) =
+        let (compiled, mut warnings, sources) =
             compile_any_with_session_extern(self, input, &mut cache, true)
                 .map_err(DiagnosticReport::from)?;
         let reuse = cache.reuse;
@@ -243,6 +243,17 @@ impl Session {
         let info =
             utiny_backend::pipeline::build_native_artifact(verified, output, request.emit, &opts)
                 .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
+        // AC-NATIVE-07: emit the suppressible W-NATIVE-SAFETY-DISABLED warning when
+        // the user explicitly disables deterministic safety traps.
+        if !request.safety_checks {
+            let mut w = Diagnostic::project_config(
+                "W-NATIVE-SAFETY-DISABLED",
+                "deterministic runtime safety checks are disabled for this native build",
+                "div-by-zero / overflow / bounds / null / shift / cast traps are suppressed; re-enable with `--safety-checks on` (default) to reproduce the VM's deterministic trap behavior",
+            );
+            w.severity = "warning".to_owned();
+            warnings.push(*w);
+        }
         let artifact_bytes = std::fs::read(&info.artifact_path).unwrap_or_default();
         Ok(BuildArtifactResult {
             identity: ArtifactIdentity {

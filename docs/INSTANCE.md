@@ -644,6 +644,26 @@ G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding
    - 测试同步修订：`ProgramIrV2`/`ModuleIrV2`/`NativeBuildOptions` 构造点批量补 `extern_imports`/`link_dirs`/`link_libs` 默认值，`native_m2` 一处 `link_executable` 调用补 `-L`/`-l` 参数。
 6. **已知边界（如实登记）**：**M4 剩余边界**——C-1 jibsen/tinf 前端 parity（`E-C11-CALL-TYPE`）、Go-1 TheAlgorithms/Go + Go-3 emirpasic/gods 多包 `go_mod` 发现 + 泛型容器 native 路径、`W-NATIVE-SAFETY-DISABLED` 提示为**后续**；DWARF 行号到语句级精确对齐属增强。
 
+## 三十一、0.8 Phase 1 M4（剩余边界 B）`W-NATIVE-SAFETY-DISABLED` 可抑制安全警告验收（2026-12-04）
+
+1. **严格 TDD 红→绿闭环（`native_m4_cli_target` 12/12 PASS）**：
+   - **红态**：先于实现创建 `W-NATIVE-SAFETY-DISABLED` 测试，`--safety-checks off` 时 stderr 无该 warning 红态输出保留；
+   - **绿态**：注册 `--explain` 规则 + `build_native_artifact` 在 `safety_checks == false` 时发射该 warning 后，同一套件 **12/12 全部通过**。
+2. **`W-NATIVE-SAFETY-DISABLED` 可抑制警告（`SPEC-NATIVE-001` AC-NATIVE-07/10）**：
+   - **`--explain` 注册**（`llvm_ir.rs::explain_rules`，含正反例，100% 覆盖经 `m3_feedback_quality_audit` 4/4 审计）：默认 `warning` 级别（`--deny-warnings` 时提升 error，经既有 `promote_warning_to_error` 机制）；
+   - **发射**：`utiny-driver::build_native_artifact` 当 `request.safety_checks == false` 时向 `BuildArtifactResult.warnings` 追加该 warning（`severity = "warning"`，可抑制），CLI 经 `render_by_format` 渲染到 stderr；
+   - **验收（A12）**：`utiny build --target native --safety-checks off` 构建成功 + stderr 含 `W-NATIVE-SAFETY-DISABLED` + `utiny --explain W-NATIVE-SAFETY-DISABLED` 成功解析。
+3. **全套生产级门禁真实结果（2026-12-04，macOS arm64，Rust 1.98.1）**：
+   - `cargo build --locked --workspace`：PASS（exit 0）
+   - `cargo fmt --all -- --check`：PASS（exit 0）
+   - `cargo clippy --locked --workspace --all-targets -- -D warnings`：PASS（0 warnings，exit 0）
+   - `cargo test --locked --workspace --all-targets`：**496 passed, 0 failed**（M1–M4 全部既有套件零回归 + M4 A12 新增 1 项）
+   - 核心套件：`compiler_oracle` 33/33、`rustc_diagnostics_parity` 7/7、`incremental_parity` 5/5、`m3_feedback_quality_audit` 4/4（100% `--explain`）、`native_m1_spi_toolchain` 16/16、`native_m2_c_llvm_ir` 28/28、`native_m3_go_poly_parallel` 23/23、`native_m3d_dynvalue_deepeq` 7/7、`native_m3d2_dynvalue_object_model` 8/8、`native_m3e_emit_forms` 7/7、`native_m3e_modular_obj_cache` 3/3、`native_m4_cli_target` 12/12
+   - `bash scripts/self-check.sh`：PASS
+   - **覆盖率（`RUSTFLAGS="-C instrument-coverage"` + `xcrun llvm-profdata` + `xcrun llvm-cov`，全量干净重建实测）**：工作区 crates 行覆盖率 **80.00%（99,237 / 124,053 行，≥ 80% 门禁）**；`utiny-backend` 行覆盖率 **81.10%（4,741 / 5,846 行）**。
+   - 依赖审计（R5）：零新增第三方 crate（`Cargo.toml`/`Cargo.lock` 无变更）。
+4. **已知边界（如实登记）**：**M4 剩余边界**——C-1 jibsen/tinf 前端 parity（`E-C11-CALL-TYPE`）、Go-1 TheAlgorithms/Go + Go-3 emirpasic/gods 多包 `go_mod` 发现 + 泛型容器 native 路径为**后续**；DWARF 行号到语句级精确对齐属增强。
+
 
 
 

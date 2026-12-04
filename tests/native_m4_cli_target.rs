@@ -518,6 +518,48 @@ fn test_native_m4_a11_native_extern_link_and_emit() {
     );
 }
 
+// M4-A-12: `--safety-checks off` emits the suppressible `W-NATIVE-SAFETY-DISABLED`
+// warning (AC-NATIVE-07), and the code is 100% `--explain`-able (AC-NATIVE-10).
+#[test]
+fn test_native_m4_a12_safety_disabled_warning() {
+    let p = TempProject::new("a12");
+    write_go_hello(&p);
+    let out = run_cli(
+        &p.0,
+        &[
+            "build",
+            "--root",
+            ".",
+            "--target",
+            "native",
+            "--safety-checks",
+            "off",
+            "--out",
+            "app.bin",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "--safety-checks off build failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("W-NATIVE-SAFETY-DISABLED"),
+        "expected W-NATIVE-SAFETY-DISABLED warning, got: {stderr}"
+    );
+
+    // 100% --explain coverage (AC-NATIVE-10).
+    let explain = run_cli(&p.0, &["--explain", "W-NATIVE-SAFETY-DISABLED"]);
+    let xout = String::from_utf8_lossy(&explain.stdout);
+    let xerr = String::from_utf8_lossy(&explain.stderr);
+    assert!(
+        explain.status.success()
+            && (xout.contains("W-NATIVE-SAFETY-DISABLED") || xerr.contains("safety")),
+        "--explain W-NATIVE-SAFETY-DISABLED must resolve, got stdout={xout} stderr={xerr}"
+    );
+}
+
 // M4-A-08: invalid `--emit` / `--opt-level` / `--safety-checks` produce clean
 // usage errors (not panics), preserving the pure-compiler CLI contract.
 #[test]

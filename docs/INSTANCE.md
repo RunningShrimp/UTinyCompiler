@@ -697,6 +697,27 @@ G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding
 4. **AC-NATIVE-09 核心达成**：6 个锁定 SHA GitHub 真实项目（C11×3 + Go×3）原生可执行文件 stdout/stderr/退出码与 `utiny-vm64-v2` 及上游原生工具链**逐字节一致**，且 `-O0` 与 `-O2` 一致——**0.8 Phase 1 原生编译基础设施的全部验收目标（M1–M4）至此完整达成**。
 5. **已知边界（如实登记）**：**剩余 recognized_unsupported**——C11 前端变参 printf >2 参数（`E-C11-CALL-TYPE`，0.3 真实用例均绕开的前端 `utiny_printf_*` 参数面）、DWARF 行号到语句级精确对齐、跨编译（cross-compilation）与 `wasm32`/直接 `.o` 后端（ADR-018 Phase 2+）为**后续**。
 
+## 三十四、0.8 Phase 2 P2-1 `utiny-lir` 极简正交 SSA 寄存器 IR 与 `verify_lir_ssa` 验收（2026-12-04）
+
+1. **范围裁决（用户确认）**：Phase 2（0.8-P2，支柱 1+2+3 扩展）经用户裁决以 **P2-1** 起步——先落地 `utiny-lir` SSA IR + `verify_lir_ssa`（支柱 1 基础 crate，P2-2 Lowering/P2-3 PassManager/P2-4 c11-emit 全部依赖）。
+2. **严格 TDD 红→绿闭环（`lir_p2_1_ssa_verify` 6/6 PASS）**：
+   - **红态**：先于实现创建 `tests/lir_p2_1_ssa_verify.rs`（6 项：valid/add、双定义、use-before-def、phi 前驱对应、类型不匹配、valid phi），`utiny_lir` 不存在导致 `E0432: unresolved import` 编译失败，红态输出保留；
+   - **绿态**：落地新 crate `crates/utiny-lir`（SSA 数据模型 + `verify_lir_ssa`）后，同一套件 **6/6 全部通过**。
+3. **`utiny-lir` 极简正交 SSA 寄存器 IR（支柱 1，ADR-018 Phase 2）**：
+   - **数据模型**（纯 Rust `std` + 已批 `serde`/`serde_json`，R5 零新增第三方 crate）：`Reg(u32)` SSA 虚拟寄存器（参数占 `Reg(0..n)`）、`LirType`（bool/i8-64/u8-64/f32/f64/ptr）、`LirInst`（`ConstInt`/`ConstBool`/`BinOp`/`UnOp`/`Load`/`Store`/`Call`/`Phi`）、`LirTerminator`（`Jump`/`Branch`/`Return`/`Unreachable`）、`LirBlock`（id + insts + terminator）、`LirFunction`（name/params/results/entry/blocks）；
+   - **`verify_lir_ssa` 五类校验**：(a) `E-LIR-ENTRY`（entry 块与 terminator 目标存在）、(b) `E-LIR-SSA-REDEF`（SSA 单定义，参数+指令）、(c) `E-LIR-SSA-UNDEF`（use-after-def 支配性，迭代数据流支配树；**phi incoming reg 在前驱块可用而非支配 phi 块**——phi 读取发生在前驱块末尾的语义修正）、(d) `E-LIR-SSA-PHI-PRED`（phi incoming 块必须是 terminator 边前驱，**先于 use 检查**以正确归因而非误报 UNDEF）、(e) `E-LIR-TYPE`（binop/unop/phi 声明类型与操作数类型一致）；
+   - **5 个 `E-LIR-*` 诊断码 100% 接入 `--explain`**（`utiny_lir::explain_rules()`，含正反例，经 `utiny-driver::explain`/`all_explain_ids` 聚合，`m3_feedback_quality_audit` 4/4 审计恢复 100%）。
+4. **全套生产级门禁真实结果（2026-12-04，macOS arm64，Rust 1.98.1）**：
+   - `cargo build --locked --workspace`：PASS（exit 0）
+   - `cargo fmt --all -- --check`：PASS（exit 0）
+   - `cargo clippy --locked --workspace --all-targets -- -D warnings`：PASS（0 warnings，exit 0）
+   - `cargo test --locked --workspace --all-targets`：**502 passed, 0 failed**（M1–M4 全部既有套件零回归 + P2-1 新增 6 项）
+   - 核心套件：`compiler_oracle` 33/33、`rustc_diagnostics_parity` 7/7、`incremental_parity` 5/5、`m3_feedback_quality_audit` 4/4（100% `--explain`）、`native_m4_cli_target` 12/12、`lir_p2_1_ssa_verify` 6/6
+   - `bash scripts/self-check.sh`：PASS
+   - **覆盖率（`RUSTFLAGS="-C instrument-coverage"` + `xcrun llvm-profdata` + `xcrun llvm-cov`，全量干净重建实测）**：工作区 crates 行覆盖率 **80.00%（99,470 / 124,338 行，≥ 80% 门禁）**；`utiny-backend` 行覆盖率 **81.10%**；**`utiny-lir` 行覆盖率 82.27%（232 / 282 行）**。
+   - 依赖审计（R5）：新增 workspace 内部 crate `utiny-lir`（纯路径依赖，复用已批 `serde`/`serde_json`/`utiny-core`）；`utiny-driver` 新增 workspace 内部 `utiny-lir` 路径依赖；`Cargo.lock` 仅对应 workspace 内部 crate 注册，零新增第三方 crate。
+5. **已知边界（如实登记）**：**P2-2**（`HIR → LIR` Lowering，12 个 profile 统一纳入 SSA 主干）、**P2-3**（`PassManager`：mem2reg/SCCP/DCE/GVN/LICM/Inline/逃逸分析/跨模块裁剪）、**P2-4**（`c11-emit` 第二后端 + 双后端 `backend_spi_contract` 契约门 + `VM==Native(-O0)==Native(-O2)` 自动差分）为**后续**；`LirType` 当前为标量子集（聚合/字符串/闭包 widened 随 Lowering 扩展）。
+
 
 
 

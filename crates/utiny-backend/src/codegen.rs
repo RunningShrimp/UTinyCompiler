@@ -80,6 +80,12 @@ pub fn emit_module(module: &VerifiedModuleIrV2, opts: &CodegenOptions) -> Diagno
         functions: m.functions.clone(),
         itables: m.itables.clone(),
     };
+    // Record module imports so `CallExtern { import_idx }` resolves to the extern symbol.
+    em.module_imports = m
+        .imports
+        .iter()
+        .map(|i| (i.symbol.clone(), i.params.clone(), i.results.clone()))
+        .collect();
     em.scan_closures(&program_view)?;
     let mut out = String::new();
     em.emit_header(&mut out, &m.module_id);
@@ -292,6 +298,10 @@ struct Emitter<'a> {
     /// `MakeClosure` whose value is later `DynBox`ed). Used to emit the
     /// `@utiny_dyn_call_dispatch` switch table for `CallDyn`.
     dyn_call_fns: BTreeSet<usize>,
+    /// Module-level imports (symbol + signature) for resolving `CallExtern` when
+    /// emitting a standalone module (empty for whole-program emission, where the
+    /// linker has already rewritten `CallExtern` to `CallDirect`).
+    module_imports: Vec<(String, Vec<TypeId>, Vec<TypeId>)>,
 }
 
 impl<'a> Emitter<'a> {
@@ -322,6 +332,7 @@ impl<'a> Emitter<'a> {
             cleanup_frame_fns: BTreeSet::new(),
             eq_fns_emitted: BTreeSet::new(),
             dyn_call_fns: BTreeSet::new(),
+            module_imports: Vec::new(),
         }
     }
 
@@ -2308,12 +2319,44 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
             InstructionV2::CallIndirectAt { func_ty, source } => {
                 self.emit_call_indirect(*func_ty, source)?;
             }
-            InstructionV2::CallExtern { .. } => {
-                return Err(native_codegen_error(
-                    "E-NATIVE-UNSUPPORTED-INST",
-                    "CallExtern must be resolved by the IR linker before native codegen",
-                    "link modules into a whole program first",
-                ));
+            InstructionV2::CallExtern { import_idx } => {
+                // Standalone-module cross-module call: resolve the import to its
+                // extern symbol (emitted as a `declare` at module top). Whole-program
+                // emission never sees CallExtern (the linker rewrites it to CallDirect).
+                let (symbol, params, results) = self
+                    .em
+                    .module_imports
+                    .get(*import_idx)
+                    .cloned()
+                    .ok_or_else(|| {
+                        native_codegen_error(
+                            "E-NATIVE-UNSUPPORTED-INST",
+                            format!("CallExtern import index {import_idx} out of range"),
+                            "module imports must cover every CallExtern",
+                        )
+                    })?;
+                let mut args = Vec::with_capacity(params.len());
+                for _ in &params {
+                    args.push(self.pop()?);
+                }
+                args.reverse();
+                let ret = self.ctx.ret_ty(&results)?;
+                let name = llvm_name(&symbol);
+                let arg_text = args
+                    .iter()
+                    .map(|(t, v)| {
+                        let lt = self.ctx.ty(*t);
+                        lt.map(|lt| format!("{lt} {v}"))
+                    })
+                    .collect::<DiagnosticResult<Vec<_>>>()?
+                    .join(", ");
+                self.push_call_result(&ret, &results, |rcvr| {
+                    if results.is_empty() {
+                        format!("call void {name}({arg_text})")
+                    } else {
+                        format!("{rcvr} = call {ret} {name}({arg_text})")
+                    }
+                })?;
             }
             InstructionV2::MakeClosure {
                 func_ty,

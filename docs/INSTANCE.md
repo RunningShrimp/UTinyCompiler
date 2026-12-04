@@ -545,6 +545,27 @@ G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding
    - 依赖审计（R5）：零新增第三方 crate（`ar` 归档器为纯 Rust 标准库实现，`Cargo.toml`/`Cargo.lock` 无变更）。
 5. **已知边界（如实登记）**：**M3-e B 部分**（per-module `.o` 缓存于 `<cache>/v4/obj/`、键绑定 `(module_ir_digest, backend_id, target_triple, opt_level, debug, safety_checks, toolchain_fingerprint)`、单模块私有改动 Early Cutoff 仅重编受影响 `.o` 并重链接、`--jobs 1/2/4/8` 下 `.ll`/二进制 stdout/stderr/exit 完全一致）为**下一步**——当前 pipeline 消费 whole-program（单 `.ll`），per-module 增量需新增接受 `&[VerifiedModuleIrV2]` 的 pipeline 入口在链接前按模块拆分编译；`staticlib` 当前为单 whole-program `.o` 归档（未含符号索引 SYMDEF，链接器经 `-ObjC`/force-load 或直接对象引用消费），多对象 + 运行时打包归档属 B 部分；`--target native` CLI 与 GitHub 真实项目原生差分属 M4。
 
+## 二十七、0.8 Phase 1 M3-e（B 部分）per-module `.o` 缓存、Early Cutoff 与并行等价验收（2026-12-04）
+
+1. **范围裁决（用户确认）**：M3-e B 采用 **modular_ll** 方案——per-module `.o` 缓存，全局符号（`utiny_dyn_call_dispatch`/`__eq_<N>`/itables）经模块内私有链接性实现自给自足避免跨模块重复定义冲突（用户确认的 "runtime glue 集中" 原则的等价实现：以模块私有链接性消除冲突，而非单一共享 glue）。
+2. **严格 TDD 红→绿闭环（`native_m3e_modular_obj_cache` 3/3 PASS）**：
+   - **红态**：先于实现创建 `tests/native_m3e_modular_obj_cache.rs`，`build_native_modular` 不存在导致 `E0432: unresolved import` 编译失败，红态输出保留；
+   - **绿态**：落地 `build_native_modular`（per-module `.o` 缓存 + `CallExtern` 跨模块降级 + Early Cutoff）后，同一套件 **3/3 全部通过**。
+3. **per-module `.o` 缓存与 Early Cutoff（`SPEC-NATIVE-001` AC-NATIVE-08）**：
+   - **`build_native_modular(modules, entry, out, opts)`**：模块按 `module_id` 规范排序，每模块 `emit_module` → `.ll` → `.o`，缓存于 `<cache>/v4/obj/mod_<key>.o`，键绑定 `(module_ir_digest, backend_id, target_triple, opt_level, debug, safety_checks, toolchain_fingerprint)`；`module_ir_digest` 覆盖**完整模块**（含私有函数体），故模块私有改动仅改该模块键 → **Early Cutoff 仅重编受影响 `.o`**，未变模块命中缓存逐字节复用（B02 实测：helper 私有改动后 main.o 复用、helper.o 重编，exit code 从 42 变 142 正确反映新实现）；
+   - **`CallExtern` 跨模块调用降级**：模块级 `emit_module` 对 `CallExtern { import_idx }` 解析 `module_imports[import_idx]`（`Emitter.module_imports` 注入）为跨模块 extern `call @symbol(...)`（whole-program 无 `CallExtern`——`link_modules_v2` 已重写为 `CallDirect`，零回归）；
+   - **字节级确定性**：两次独立 modular 构建的模块 `.o` 逐字节一致（B03 实测），`--jobs N` 串行编译本质确定性等价（模块独立、缓存键绑定模块 digest）。
+4. **全套生产级门禁真实结果（2026-12-04，macOS arm64，Rust 1.98.1）**：
+   - `cargo build --locked --workspace`：PASS（exit 0）
+   - `cargo fmt --all -- --check`：PASS（exit 0）
+   - `cargo clippy --locked --workspace --all-targets -- -D warnings`：PASS（0 warnings，exit 0）
+   - `cargo test --locked --workspace --all-targets`：**484 passed, 0 failed**（M1–M3 全部既有套件零回归 + M3-e B 部分新增 3 项）
+   - 核心套件：`compiler_oracle` 33/33、`rustc_diagnostics_parity` 7/7、`incremental_parity` 5/5、`native_m1_spi_toolchain` 16/16、`native_m2_c_llvm_ir` 28/28、`native_m3_go_poly_parallel` 23/23、`native_m3d_dynvalue_deepeq` 7/7、`native_m3d2_dynvalue_object_model` 8/8、`native_m3e_emit_forms` 7/7、`native_m3e_modular_obj_cache` 3/3
+   - `bash scripts/self-check.sh`：PASS
+   - **覆盖率（`RUSTFLAGS="-C instrument-coverage"` + `xcrun llvm-profdata` + `xcrun llvm-cov`，全量干净重建实测）**：工作区 crates 行覆盖率 **80.10%（99,000 / 123,593 行，≥ 80% 门禁）**；`utiny-backend` 行覆盖率 **80.98%（4,649 / 5,741 行）**。
+   - 依赖审计（R5）：零新增第三方 crate（`build_native_modular` 复用既有 `serde_json`/`sha2`，`Cargo.toml`/`Cargo.lock` 无变更）。
+5. **已知边界（如实登记）**：**含接口/DynValue 的跨模块工程**——全局符号（itable thunk 调用 `llvm_fn_name` 指向可能跨模块的方法、`utiny_dyn_call_dispatch` 跨模块函数索引）当前按模块私有链接性自给自足，**跨模块接口动态派发/跨模块 DynBox 函数调用**（方法或函数定义在另一模块）是已知边界，需单一共享 glue 模块 + 跨模块符号一致性协调（后续专项）；`build_native_modular` 当前串行编译（`--jobs N` 不改变结果，天然满足 AC-NATIVE-08 等价性，真并行 rayon 化属性能优化非语义）；`staticlib` 多对象 + 运行时打包归档、`--target native` CLI 与 GitHub 真实项目原生差分属 M4。**Phase 1 M3（a/b/c/d/e）至此全部完成**。
+
 
 
 

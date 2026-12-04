@@ -13,6 +13,8 @@
 use serde::{Deserialize, Serialize};
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
 
+pub mod lower;
+
 /// An SSA virtual register (unique value name). Parameters occupy `Reg(0..n)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Reg(pub u32);
@@ -59,6 +61,18 @@ pub enum UnOpKind {
     Not,
 }
 
+/// Comparison operator kinds (result is a `Bool`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CmpOpKind {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
 /// A single SSA instruction (each `dst` is a fresh SSA definition).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "inst", rename_all = "snake_case")]
@@ -84,6 +98,14 @@ pub enum LirInst {
         op: UnOpKind,
         ty: LirType,
         src: Reg,
+    },
+    /// Comparison of two `ty` operands producing a `Bool` in `dst`.
+    Cmp {
+        dst: Reg,
+        op: CmpOpKind,
+        ty: LirType,
+        lhs: Reg,
+        rhs: Reg,
     },
     Load {
         dst: Reg,
@@ -164,6 +186,7 @@ impl LirInst {
             | LirInst::ConstBool { dst, .. }
             | LirInst::BinOp { dst, .. }
             | LirInst::UnOp { dst, .. }
+            | LirInst::Cmp { dst, .. }
             | LirInst::Load { dst, .. }
             | LirInst::Phi { dst, .. } => Some(*dst),
             LirInst::Call { dst, .. } => *dst,
@@ -177,6 +200,7 @@ impl LirInst {
             LirInst::ConstInt { .. } | LirInst::ConstBool { .. } => Vec::new(),
             LirInst::BinOp { lhs, rhs, .. } => vec![*lhs, *rhs],
             LirInst::UnOp { src, .. } => vec![*src],
+            LirInst::Cmp { lhs, rhs, .. } => vec![*lhs, *rhs],
             LirInst::Load { addr, .. } => vec![*addr],
             LirInst::Store { addr, src, .. } => vec![*addr, *src],
             LirInst::Call { args, .. } => args.clone(),
@@ -192,6 +216,7 @@ impl LirInst {
             LirInst::BinOp { ty, .. } | LirInst::UnOp { ty, .. } | LirInst::Load { ty, .. } => {
                 Some(*ty)
             }
+            LirInst::Cmp { .. } => Some(LirType::Bool),
             LirInst::Call { ty, .. } => *ty,
             LirInst::Phi { ty, .. } => Some(*ty),
             LirInst::Store { .. } => None,
@@ -520,6 +545,27 @@ pub fn explain_rules() -> Vec<ExplainRule> {
             "binop/unop/phi declared result types must match the types of their operand registers",
             "r3 = add.i64 r2, r2  // r2 is i32 but declared i64",
             "r3 = add.i32 r2, r2  // operand and declared types agree",
+        ),
+        mk(
+            "E-LIR-STACK-UNDERFLOW",
+            "the HIR→LIR operand stack underflowed during lowering",
+            "the verified IR v2 operand stack must be balanced; every consuming instruction pops exactly the operands its producers pushed",
+            "add  // with an empty operand stack",
+            "const 1 ; const 2 ; add  // two operands pushed before add",
+        ),
+        mk(
+            "E-LIR-UNSUPPORTED-TYPE",
+            "an IR v2 type is not yet lowerable to LIR",
+            "the scalar MVP lowering covers bool/int/float/pointer; aggregate, string, closure and dynamic types lower with the full HIR→LIR pipeline",
+            "lower(ProgramIrV2 with a struct-typed function)",
+            "lower(ProgramIrV2 with scalar-typed functions)",
+        ),
+        mk(
+            "E-LIR-UNSUPPORTED-INST",
+            "an IR v2 instruction is not yet lowerable to LIR",
+            "the MVP lowering covers constants, int/float ops, comparisons, Not, casts, locals and control flow; the remaining IR v2 instructions lower with the full pipeline",
+            "lower(a function containing MapMake / DynContainerAt)",
+            "lower(a scalar arithmetic function)",
         ),
     ]
 }

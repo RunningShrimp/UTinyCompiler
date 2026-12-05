@@ -1,0 +1,55 @@
+//! The self-compiled `libc-utiny` archive. It lives with the C frontend
+//! because building it runs the C compiler; `utiny-stdlib` holds the sources.
+
+use std::sync::OnceLock;
+
+use utiny_core::project::TARGET_VM64_V2;
+use utiny_ir::v2::module::{LibraryArchive, VerifiedLibraryArchive, verify_module_ir_v2};
+
+use crate::c11::compile_single_tu_module;
+use utiny_stdlib::c11_stdlib::{
+    LIBC_CTYPE_SRC, LIBC_STDLIB_CORE_SRC, LIBC_STRING_SRC, build_libc_builtins_module,
+};
+
+/// Returns the deterministic self-compiled `libc-utiny` `.utlib` archive (compiled once per process).
+pub fn c11_stdlib_archive() -> &'static VerifiedLibraryArchive {
+    static ARCHIVE: OnceLock<VerifiedLibraryArchive> = OnceLock::new();
+    ARCHIVE.get_or_init(|| {
+        let m_str = verify_module_ir_v2(
+            compile_single_tu_module(
+                "libc.string",
+                LIBC_STRING_SRC,
+                TARGET_VM64_V2,
+                "sha256:libc-utiny-v1",
+            )
+            .expect("compile libc.string"),
+        )
+        .expect("verify libc.string");
+        let m_ct = verify_module_ir_v2(
+            compile_single_tu_module(
+                "libc.ctype",
+                LIBC_CTYPE_SRC,
+                TARGET_VM64_V2,
+                "sha256:libc-utiny-v1",
+            )
+            .expect("compile libc.ctype"),
+        )
+        .expect("verify libc.ctype");
+        let m_std = verify_module_ir_v2(
+            compile_single_tu_module(
+                "libc.stdlib_core",
+                LIBC_STDLIB_CORE_SRC,
+                TARGET_VM64_V2,
+                "sha256:libc-utiny-v1",
+            )
+            .expect("compile libc.stdlib_core"),
+        )
+        .expect("verify libc.stdlib_core");
+        let m_bi = verify_module_ir_v2(build_libc_builtins_module()).expect("verify libc.builtins");
+        let archive =
+            LibraryArchive::from_modules("libc-utiny", "0.3.0", vec![m_str, m_ct, m_std, m_bi])
+                .expect("pack libc-utiny");
+        let bytes = archive.encode().expect("encode libc-utiny");
+        LibraryArchive::decode_and_verify(&bytes).expect("decode libc-utiny")
+    })
+}

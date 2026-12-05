@@ -22,6 +22,7 @@ use crate::{BodyCacheV2, CachedBodyV2, LexCache, TokenSpans};
 
 mod body;
 pub mod preproc;
+pub mod stdlib_archive;
 
 pub use preproc::CStandardMode;
 

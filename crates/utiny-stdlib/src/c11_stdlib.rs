@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 
 use utiny_core::diagnostic::SourceSpan;
 use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
@@ -8,12 +7,8 @@ use utiny_ir::v2::inst::{
     BlockIrV2, CastMode, CompareOpV2, FunctionIrV2, InstructionV2, IntOp, OverflowMode,
     StdlibBuiltinOp, TerminatorV2,
 };
-use utiny_ir::v2::module::{
-    ExportFunc, LibraryArchive, ModuleIrV2, VerifiedLibraryArchive, verify_module_ir_v2,
-};
+use utiny_ir::v2::module::{ExportFunc, ModuleIrV2};
 use utiny_ir::v2::types::{Qualifiers, TypeKind, TypeTable};
-
-use crate::c11::compile_single_tu_module;
 
 pub fn is_unsupported_host_c_header(name: &str) -> bool {
     matches!(
@@ -467,7 +462,7 @@ static _Bool __utiny_ckd_mul_u64(unsigned long *res, unsigned long long a, unsig
     h
 }
 
-const LIBC_STRING_SRC: &str = r#"
+pub const LIBC_STRING_SRC: &str = r#"
 typedef unsigned long size_t;
 void *malloc(size_t size);
 void free(void *ptr);
@@ -565,7 +560,7 @@ char *strncpy(char *dst, const char *src, size_t n) {
 }
 "#;
 
-const LIBC_CTYPE_SRC: &str = r#"
+pub const LIBC_CTYPE_SRC: &str = r#"
 int isdigit(int c) { return (c >= 48 && c <= 57) ? 1 : 0; }
 int isalpha(int c) { return ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) ? 1 : 0; }
 int isalnum(int c) { return (isalpha(c) || isdigit(c)) ? 1 : 0; }
@@ -575,7 +570,7 @@ int tolower(int c) { return (c >= 65 && c <= 90) ? (c + 32) : c; }
 int toupper(int c) { return (c >= 97 && c <= 122) ? (c - 32) : c; }
 "#;
 
-const LIBC_STDLIB_CORE_SRC: &str = r#"
+pub const LIBC_STDLIB_CORE_SRC: &str = r#"
 typedef unsigned long size_t;
 int abs(int x) { return x < 0 ? -x : x; }
 long labs(long x) { return x < 0 ? -x : x; }
@@ -910,7 +905,7 @@ int utiny_print_int(long x) {
 }
 "#;
 
-fn build_libc_builtins_module() -> ModuleIrV2 {
+pub fn build_libc_builtins_module() -> ModuleIrV2 {
     let mut table = TypeTable::new_v2();
     let unit_id = table.unit_id();
     let i32_id = table.i32_id();
@@ -1168,47 +1163,4 @@ fn build_libc_builtins_module() -> ModuleIrV2 {
     };
     module.interface_digest = module.compute_interface_digest();
     module
-}
-
-/// Returns the deterministic self-compiled `libc-utiny` `.utlib` archive (compiled once per process).
-pub fn c11_stdlib_archive() -> &'static VerifiedLibraryArchive {
-    static ARCHIVE: OnceLock<VerifiedLibraryArchive> = OnceLock::new();
-    ARCHIVE.get_or_init(|| {
-        let m_str = verify_module_ir_v2(
-            compile_single_tu_module(
-                "libc.string",
-                LIBC_STRING_SRC,
-                TARGET_VM64_V2,
-                "sha256:libc-utiny-v1",
-            )
-            .expect("compile libc.string"),
-        )
-        .expect("verify libc.string");
-        let m_ct = verify_module_ir_v2(
-            compile_single_tu_module(
-                "libc.ctype",
-                LIBC_CTYPE_SRC,
-                TARGET_VM64_V2,
-                "sha256:libc-utiny-v1",
-            )
-            .expect("compile libc.ctype"),
-        )
-        .expect("verify libc.ctype");
-        let m_std = verify_module_ir_v2(
-            compile_single_tu_module(
-                "libc.stdlib_core",
-                LIBC_STDLIB_CORE_SRC,
-                TARGET_VM64_V2,
-                "sha256:libc-utiny-v1",
-            )
-            .expect("compile libc.stdlib_core"),
-        )
-        .expect("verify libc.stdlib_core");
-        let m_bi = verify_module_ir_v2(build_libc_builtins_module()).expect("verify libc.builtins");
-        let archive =
-            LibraryArchive::from_modules("libc-utiny", "0.3.0", vec![m_str, m_ct, m_std, m_bi])
-                .expect("pack libc-utiny");
-        let bytes = archive.encode().expect("encode libc-utiny");
-        LibraryArchive::decode_and_verify(&bytes).expect("decode libc-utiny")
-    })
 }

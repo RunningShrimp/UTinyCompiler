@@ -143,7 +143,7 @@ pub fn ensure_builtin_registered() {
 
 fn c11_header_map(ws: &WorkspaceSnapshot) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
     let virtual_headers = if ws.stdlib {
-        crate::stdlib::virtual_c11_headers()
+        utiny_stdlib::virtual_c11_headers()
     } else {
         BTreeMap::new()
     };
@@ -1073,7 +1073,7 @@ impl LanguageFrontend for C11V3Frontend {
 
     fn stdlib_archives(&self, ws: &WorkspaceSnapshot) -> Vec<&'static VerifiedLibraryArchive> {
         if ws.stdlib {
-            vec![crate::stdlib::c11_stdlib_archive()]
+            vec![crate::c11::stdlib_archive::c11_stdlib_archive()]
         } else {
             Vec::new()
         }
@@ -1260,7 +1260,7 @@ impl LanguageFrontend for C23V4Frontend {
 
     fn stdlib_archives(&self, ws: &WorkspaceSnapshot) -> Vec<&'static VerifiedLibraryArchive> {
         if ws.stdlib {
-            vec![crate::stdlib::c11_stdlib_archive()]
+            vec![crate::c11::stdlib_archive::c11_stdlib_archive()]
         } else {
             Vec::new()
         }

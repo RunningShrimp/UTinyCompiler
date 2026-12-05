@@ -1,0 +1,116 @@
+$ cargo test --locked --workspace --test frontend_crate_layout
+# Frontend crate split, red stage 1 (captured 2026-12-05): tests/frontend_crate_layout.rs written first (AGENTS.md R2).
+# state: branch refactor/split-utiny-frontends at f7f798b - one utiny-frontends crate, no utiny-frontend-* crates, no utiny-stdlib, no utiny_frontends::graph.
+# stage 1 = the file without the utiny_frontends::graph references, so the three layout assertions run instead of failing to compile.
+#   01/02/03 fail on the missing crates (expected red). 04 passes: it pins the paths that already exist today. 06 pins the 12 built-in
+#   profiles and is green before and after by design (regression guard for builtin()).
+
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.29s
+     Running tests/frontend_crate_layout.rs (target/debug/deps/frontend_crate_layout-c444173bfbe04308)
+
+running 5 tests
+test test_layout_04_facade_paths_used_by_consumers_stay_resolvable ... ok
+test test_layout_01_workspace_members_include_the_frontend_crates ... FAILED
+test test_layout_03_facade_keeps_only_the_composition_root ... FAILED
+test test_layout_02_no_forbidden_dependency_edges ... FAILED
+test test_layout_06_builtin_profiles_are_unchanged ... ok
+
+failures:
+
+---- test_layout_01_workspace_members_include_the_frontend_crates stdout ----
+
+thread 'test_layout_01_workspace_members_include_the_frontend_crates' (5138221) panicked at tests/frontend_crate_layout.rs:183:5:
+TEST-LAYOUT-01: workspace must contain the nine frontend crates:
+  crates/utiny-frontend-spi not in members
+  crates/utiny-frontend-spi not in default-members
+  crates/utiny-frontend-spi/Cargo.toml is missing
+  crates/utiny-stdlib not in members
+  crates/utiny-stdlib not in default-members
+  crates/utiny-stdlib/Cargo.toml is missing
+  crates/utiny-frontend-cpreproc not in members
+  crates/utiny-frontend-cpreproc not in default-members
+  crates/utiny-frontend-cpreproc/Cargo.toml is missing
+  crates/utiny-frontend-c not in members
+  crates/utiny-frontend-c not in default-members
+  crates/utiny-frontend-c/Cargo.toml is missing
+  crates/utiny-frontend-go not in members
+  crates/utiny-frontend-go not in default-members
+  crates/utiny-frontend-go/Cargo.toml is missing
+  crates/utiny-frontend-minilang not in members
+  crates/utiny-frontend-minilang not in default-members
+  crates/utiny-frontend-minilang/Cargo.toml is missing
+  crates/utiny-frontend-python not in members
+  crates/utiny-frontend-python not in default-members
+  crates/utiny-frontend-python/Cargo.toml is missing
+  crates/utiny-frontend-cpp not in members
+  crates/utiny-frontend-cpp not in default-members
+  crates/utiny-frontend-cpp/Cargo.toml is missing
+  crates/utiny-frontend-rust not in members
+  crates/utiny-frontend-rust not in default-members
+  crates/utiny-frontend-rust/Cargo.toml is missing
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- test_layout_03_facade_keeps_only_the_composition_root stdout ----
+
+thread 'test_layout_03_facade_keeps_only_the_composition_root' (5138223) panicked at tests/frontend_crate_layout.rs:219:5:
+assertion `left == right` failed: TEST-LAYOUT-03: crates/utiny-frontends/src must hold exactly lib.rs, registry.rs and stdlib.rs
+  left: {"c0", "c0.rs", "c11", "cpp20", "facts.rs", "go0", "go0.rs", "go1", "lib.rs", "minilang", "py3", "registry.rs", "rust2024", "spi.rs", "stdlib"}
+ right: {"lib.rs", "registry.rs", "stdlib.rs"}
+
+---- test_layout_02_no_forbidden_dependency_edges stdout ----
+
+thread 'test_layout_02_no_forbidden_dependency_edges' (5138222) panicked at tests/frontend_crate_layout.rs:203:5:
+TEST-LAYOUT-02: forbidden dependency edges:
+  utiny-frontend-spi -> <missing crates/utiny-frontend-spi/Cargo.toml>
+  utiny-stdlib -> <missing crates/utiny-stdlib/Cargo.toml>
+  utiny-frontend-cpreproc -> <missing crates/utiny-frontend-cpreproc/Cargo.toml>
+  utiny-frontend-c -> <missing crates/utiny-frontend-c/Cargo.toml>
+  utiny-frontend-go -> <missing crates/utiny-frontend-go/Cargo.toml>
+  utiny-frontend-minilang -> <missing crates/utiny-frontend-minilang/Cargo.toml>
+  utiny-frontend-python -> <missing crates/utiny-frontend-python/Cargo.toml>
+  utiny-frontend-cpp -> <missing crates/utiny-frontend-cpp/Cargo.toml>
+  utiny-frontend-rust -> <missing crates/utiny-frontend-rust/Cargo.toml>
+  utiny-frontends -> serde
+
+
+failures:
+    test_layout_01_workspace_members_include_the_frontend_crates
+    test_layout_02_no_forbidden_dependency_edges
+    test_layout_03_facade_keeps_only_the_composition_root
+
+test result: FAILED. 2 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p utiny-compiler --test frontend_crate_layout`
+exit=101
+
+$ cargo test --locked --workspace --test frontend_crate_layout
+# Frontend crate split, red stage 2 (captured 2026-12-05): the final form of tests/frontend_crate_layout.rs, which also names the new
+# facade path utiny_frontends::graph::{find_cycles, topo_layers_deps_first} that the driver will import instead of
+# utiny_frontends::go1::packages::{...}. The test target cannot compile until the facade exposes that module.
+
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+error[E0432]: unresolved import `utiny_frontends::graph`
+  --> tests/frontend_crate_layout.rs:13:22
+   |
+13 | use utiny_frontends::graph::{find_cycles, topo_layers_deps_first};
+   |                      ^^^^^ could not find `graph` in `utiny_frontends`
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `utiny-compiler` (test "frontend_crate_layout") due to 1 previous error
+exit=101
+
+$ cargo test --locked --workspace --test frontend_crate_layout
+# Re-captured 2026-12-06 with tests/frontend_crate_layout.rs exactly as it is committed (TEST-LAYOUT-01, 02, 03, 04, 06;
+# TEST-LAYOUT-05 and its module tests/frontend_oversize follow with the file cut). Same red as stage 2: the target does
+# not compile until the facade exposes utiny_frontends::graph.
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+error[E0432]: unresolved import `utiny_frontends::graph`
+  --> tests/frontend_crate_layout.rs:13:22
+   |
+13 | use utiny_frontends::graph::{find_cycles, topo_layers_deps_first};
+   |                      ^^^^^ could not find `graph` in `utiny_frontends`
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `utiny-compiler` (test "frontend_crate_layout") due to 1 previous error
+exit=101

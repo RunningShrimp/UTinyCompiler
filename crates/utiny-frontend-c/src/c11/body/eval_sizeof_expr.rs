@@ -1,0 +1,278 @@
+use super::*;
+
+impl<'a> BodyLowerer<'a, '_, '_> {
+    pub(super) fn eval_sizeof_expr(&self, expr: &Expr, span: &Range<usize>) -> C11Result<u64> {
+        let ty = match expr {
+            Expr::StringLit(bytes, _) => return Ok((bytes.len() + 1) as u64),
+            Expr::IntLit(t, _, _) | Expr::FloatLit(t, _, _, _) | Expr::Cast(t, _, _) => t.clone(),
+            Expr::Null(_) => C11Type::Pointer {
+                target: Box::new(C11Type::Void),
+                quals: Qualifiers::default(),
+            },
+            Expr::Var(name, _) => {
+                if let Some(l) = self.find_local(name) {
+                    l.ty
+                } else if let Some((et, _)) = self.env.enum_consts.get(name) {
+                    et.clone()
+                } else {
+                    C11Type::Int
+                }
+            }
+            Expr::Deref(inner, _) => match inner.as_ref() {
+                Expr::Var(name, _) => match self.find_local(name).map(|l| l.ty) {
+                    Some(C11Type::Pointer { target, .. }) => *target,
+                    _ => C11Type::Int,
+                },
+                _ => C11Type::Int,
+            },
+            _ => C11Type::Int,
+        };
+        let Some((sz, _)) = self.env.size_and_align(&ty) else {
+            return Err(c11_error(
+                self.file,
+                span.clone(),
+                "E-TYPE-INCOMPLETE",
+                "type_check",
+                "cannot apply sizeof to incomplete type",
+            ));
+        };
+        Ok(sz)
+    }
+
+    pub(super) fn expr_is_array_lvalue(&self, expr: &Expr) -> bool {
+        fn static_ty(this: &BodyLowerer<'_, '_, '_>, e: &Expr) -> Option<C11Type> {
+            match e {
+                Expr::Var(name, _) => this.find_local(name).map(|l| l.ty),
+                Expr::Field(obj, fname, _) => match static_ty(this, obj)? {
+                    C11Type::Struct(sid) => this.env.structs[sid]
+                        .fields
+                        .iter()
+                        .find(|f| f.name == *fname)
+                        .map(|f| f.ty.clone()),
+                    C11Type::Union(uid) => this.env.unions[uid]
+                        .fields
+                        .iter()
+                        .find(|(n, _)| n == fname)
+                        .map(|(_, t)| t.clone()),
+                    _ => None,
+                },
+                Expr::Arrow(ptr, fname, _) => match static_ty(this, ptr)? {
+                    C11Type::Pointer { target, .. } => match *target {
+                        C11Type::Struct(sid) => this.env.structs[sid]
+                            .fields
+                            .iter()
+                            .find(|f| f.name == *fname)
+                            .map(|f| f.ty.clone()),
+                        C11Type::Union(uid) => this.env.unions[uid]
+                            .fields
+                            .iter()
+                            .find(|(n, _)| n == fname)
+                            .map(|(_, t)| t.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                Expr::Deref(ptr, _) => match static_ty(this, ptr)? {
+                    C11Type::Pointer { target, .. } => Some(*target),
+                    _ => None,
+                },
+                Expr::Index(base, _, _) => match static_ty(this, base)? {
+                    C11Type::Array(elem, _) | C11Type::Pointer { target: elem, .. } => Some(*elem),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        matches!(static_ty(self, expr), Some(C11Type::Array(..)))
+    }
+
+    pub(super) fn lower_expr_converted(
+        &mut self,
+        expr: &Expr,
+        expected: &C11Type,
+    ) -> C11Result<()> {
+        if matches!(expected, C11Type::Pointer { .. } | C11Type::FuncPtr { .. })
+            && expr.const_int_value(self.env) == Some(0)
+        {
+            let tir = self.env.intern_ir(expected);
+            self.emit(InstructionV2::ConstNull(tir));
+            return Ok(());
+        }
+        if matches!(expected, C11Type::Pointer { .. }) {
+            if let Expr::Var(name, vspan) = expr {
+                if let Some(loc) = self.find_local(name) {
+                    if let C11Type::Array(ref elem, _) = loc.ty {
+                        if loc.is_stack_cell {
+                            if let Some(facts) = self.facts.as_deref_mut() {
+                                facts.local(self.file, vspan, &loc.declaration);
+                            }
+                            self.emit(InstructionV2::LoadLocal(loc.slot));
+                            let arr_ptr_ir = self.env.ptr_ir_for(&loc.ty, Qualifiers::default());
+                            let elem_ptr_ty = C11Type::Pointer {
+                                target: elem.clone(),
+                                quals: loc.quals,
+                            };
+                            let elem_ptr_ir = self.env.intern_ir(&elem_ptr_ty);
+                            self.emit(InstructionV2::CastAt {
+                                from: arr_ptr_ir,
+                                to: elem_ptr_ir,
+                                mode: CastMode::PtrToPtr,
+                                source: self.span(vspan),
+                            });
+                            return self.emit_implicit_convert(&elem_ptr_ty, expected, vspan);
+                        }
+                    }
+                }
+            } else if matches!(
+                expr,
+                Expr::Field(..) | Expr::Arrow(..) | Expr::Index(..) | Expr::Deref(..)
+            ) && self.expr_is_array_lvalue(expr)
+            {
+                let espan = expr.span();
+                let addr_ty = self.lower_addr_of(expr, &espan)?;
+                if let C11Type::Pointer {
+                    ref target,
+                    quals: pq,
+                } = addr_ty
+                {
+                    if let C11Type::Array(ref elem, _) = **target {
+                        let arr_ptr_ir = self.env.intern_ir(&addr_ty);
+                        let elem_ptr_ty = C11Type::Pointer {
+                            target: elem.clone(),
+                            quals: pq,
+                        };
+                        let elem_ptr_ir = self.env.intern_ir(&elem_ptr_ty);
+                        self.emit(InstructionV2::CastAt {
+                            from: arr_ptr_ir,
+                            to: elem_ptr_ir,
+                            mode: CastMode::PtrToPtr,
+                            source: self.span(&espan),
+                        });
+                        return self.emit_implicit_convert(&elem_ptr_ty, expected, &espan);
+                    }
+                }
+            }
+        }
+        let aty = self.lower_expr(expr)?;
+        self.check_implicit_narrowing(expr, &aty, expected, None);
+        self.emit_implicit_convert(&aty, expected, &expr.span())
+    }
+
+    pub(super) fn lower_call_args(
+        &mut self,
+        args: &[Expr],
+        param_tys: &[C11Type],
+    ) -> C11Result<()> {
+        let need_spill = self.current.is_some() && args.iter().skip(1).any(Expr::can_branch);
+        if need_spill {
+            let mut slots = Vec::with_capacity(args.len());
+            for (arg_idx, (arg, param_ty)) in args.iter().zip(param_tys).enumerate() {
+                if let Err(mut err) = self.lower_expr_converted(arg, param_ty) {
+                    if err.anchor.is_none() {
+                        err.anchor = Some(format!("fn:{}/arg:{arg_idx}", self.function));
+                    }
+                    if self.in_recovery_mode() {
+                        self.push_diag(err);
+                        continue;
+                    }
+                    return Err(err);
+                }
+                let slot = self.alloc_slot(param_ty, arg.span())?;
+                self.emit(InstructionV2::StoreLocal(slot));
+                slots.push(slot);
+            }
+            for slot in slots {
+                self.emit(InstructionV2::LoadLocal(slot));
+            }
+        } else {
+            for (arg_idx, (arg, param_ty)) in args.iter().zip(param_tys).enumerate() {
+                if let Err(mut err) = self.lower_expr_converted(arg, param_ty) {
+                    if err.anchor.is_none() {
+                        err.anchor = Some(format!("fn:{}/arg:{arg_idx}", self.function));
+                    }
+                    if self.in_recovery_mode() {
+                        self.push_diag(err);
+                        continue;
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn lower_condition(&mut self, expr: &Expr) -> C11Result<()> {
+        let ty = self.lower_expr(expr)?;
+        self.emit_scalar_to_bool(&ty, &expr.span())
+    }
+
+    pub(super) fn emit_scalar_to_bool(
+        &mut self,
+        from: &C11Type,
+        span: &Range<usize>,
+    ) -> C11Result<()> {
+        if from.is_poisoned() {
+            self.record_suppressed_once();
+            return Ok(());
+        }
+        if !from.is_scalar() {
+            return Err(c11_error(
+                self.file,
+                span.clone(),
+                "E-TYPE-OPERATOR",
+                "type_check",
+                "non-scalar expression cannot be used as condition",
+            ));
+        }
+        if *from == C11Type::Bool {
+            return Ok(());
+        }
+        let actual_from = if matches!(from, C11Type::Enum(_)) {
+            let under = self.env.unwrap_enum(from).clone();
+            self.emit_unwrap_enum(from, &under);
+            under
+        } else {
+            from.clone()
+        };
+        let from_ir = self.env.intern_ir(&actual_from);
+        let bool_id = self.env.table.bool_id();
+        self.emit(InstructionV2::CastAt {
+            from: from_ir,
+            to: bool_id,
+            mode: CastMode::ScalarToBool,
+            source: self.span(span),
+        });
+        Ok(())
+    }
+
+    pub(super) fn emit_unwrap_enum(&mut self, enum_ty: &C11Type, under: &C11Type) {
+        let from_ir = self.env.intern_ir(enum_ty);
+        let to_ir = self.env.intern_ir(under);
+        self.emit(InstructionV2::UnwrapNamed {
+            from: from_ir,
+            to: to_ir,
+        });
+    }
+
+    pub(super) fn emit_explicit_cast(
+        &mut self,
+        from: &C11Type,
+        to: &C11Type,
+        span: &Range<usize>,
+    ) -> C11Result<()> {
+        if matches!(from, C11Type::Pointer { .. }) && matches!(to, C11Type::Pointer { .. }) {
+            let fir = self.env.intern_ir(from);
+            let tir = self.env.intern_ir(to);
+            if fir != tir {
+                self.emit(InstructionV2::CastAt {
+                    from: fir,
+                    to: tir,
+                    mode: CastMode::PtrToPtr,
+                    source: self.span(span),
+                });
+            }
+            return Ok(());
+        }
+        self.emit_implicit_convert(from, to, span)
+    }
+}

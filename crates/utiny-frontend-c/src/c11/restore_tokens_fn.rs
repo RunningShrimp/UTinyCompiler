@@ -1,0 +1,232 @@
+use super::*;
+
+pub(super) fn restore_tokens(source: &str, spans: TokenSpans) -> Option<Vec<Token>> {
+    let mut out = Vec::with_capacity(spans.len());
+    for (start, end) in spans {
+        let text = source.get(start..end)?;
+        let first = *text.as_bytes().first()?;
+        let kind = if first == b'\'' {
+            TokenKind::CharLit(decode_char_literal(text)?)
+        } else if first.is_ascii_digit() || (first == b'.' && text.len() > 1) {
+            if is_float_text(text) {
+                TokenKind::FloatLit(text.to_owned())
+            } else {
+                TokenKind::IntLit(text.to_owned())
+            }
+        } else if first.is_ascii_alphabetic() || first == b'_' {
+            if is_keyword(text) {
+                TokenKind::Keyword(text.to_owned())
+            } else {
+                TokenKind::Ident(text.to_owned())
+            }
+        } else {
+            TokenKind::Symbol(text.to_owned())
+        };
+        out.push(Token {
+            kind,
+            span: start..end,
+        });
+    }
+    Some(out)
+}
+
+pub(super) fn is_float_text(text: &str) -> bool {
+    if text.starts_with("0x") || text.starts_with("0X") {
+        text.contains('.') || text.contains(['p', 'P'])
+    } else {
+        text.contains('.') || text.contains(['e', 'E']) || text.ends_with(['f', 'F', 'i', 'I'])
+    }
+}
+
+pub(super) fn decode_char_literal(text: &str) -> Option<i32> {
+    let inner = text.strip_prefix('\'')?.strip_suffix('\'')?;
+    if let Some(rest) = inner.strip_prefix('\\') {
+        let val = match rest {
+            "n" => b'\n' as i32,
+            "r" => b'\r' as i32,
+            "t" => b'\t' as i32,
+            "a" => 0x07,
+            "b" => 0x08,
+            "f" => 0x0c,
+            "v" => 0x0b,
+            "0" => 0,
+            "\\" => b'\\' as i32,
+            "'" => b'\'' as i32,
+            "\"" => b'"' as i32,
+            "?" => b'?' as i32,
+            _ if rest.starts_with('x') => i32::from_str_radix(&rest[1..], 16).ok()?,
+            _ if rest.bytes().all(|b| matches!(b, b'0'..=b'7')) && !rest.is_empty() => {
+                i32::from_str_radix(rest, 8).ok()?
+            }
+            _ => return None,
+        };
+        Some(val)
+    } else {
+        let mut chars = inner.chars();
+        let ch = chars.next()?;
+        if chars.next().is_some() {
+            return None;
+        }
+        Some(ch as i32)
+    }
+}
+
+pub(super) fn count_brace_init_items(tokens: &[Token]) -> usize {
+    if let [
+        Token {
+            kind: TokenKind::StringLit(bytes),
+            ..
+        },
+    ] = tokens
+    {
+        return bytes.len() + 1;
+    }
+    if let [
+        Token {
+            kind: TokenKind::Symbol(l),
+            ..
+        },
+        Token {
+            kind: TokenKind::StringLit(bytes),
+            ..
+        },
+        Token {
+            kind: TokenKind::Symbol(r),
+            ..
+        },
+    ] = tokens
+    {
+        if l == "{" && r == "}" {
+            return bytes.len() + 1;
+        }
+    }
+    if !matches!(tokens.first(), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "{") {
+        return 1;
+    }
+    let mut depth = 0usize;
+    let mut items = 0usize;
+    let mut saw_token = false;
+    for tok in tokens {
+        match &tok.kind {
+            TokenKind::Symbol(s) if s == "{" => {
+                depth += 1;
+                if depth > 1 {
+                    saw_token = true;
+                }
+            }
+            TokenKind::Symbol(s) if s == "}" => {
+                if depth == 1 && saw_token {
+                    items += 1;
+                    saw_token = false;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            TokenKind::Symbol(s) if s == "," && depth == 1 => {
+                if saw_token {
+                    items += 1;
+                    saw_token = false;
+                }
+            }
+            _ => {
+                if depth >= 1 {
+                    saw_token = true;
+                }
+            }
+        }
+    }
+    items
+}
+
+pub(super) fn tokenize(source: &str, file: &str) -> C11Result<Vec<Token>> {
+    let mut bag = DiagnosticBag::new(DiagnosticLimits::default());
+    let mut steps = bag.limits().max_recovery_steps;
+    let tokens = tokenize_bag(source, file, &mut bag, &mut steps);
+    if let Some(err) = bag.items().iter().find(|d| d.is_error()).cloned() {
+        return Err(Box::new(err));
+    }
+    Ok(tokens)
+}
+
+pub(super) fn is_keyword(word: &str) -> bool {
+    is_keyword_for_mode(word, CStandardMode::C11)
+}
+
+pub(super) fn is_keyword_for_mode(word: &str, mode: CStandardMode) -> bool {
+    let base = matches!(
+        word,
+        "auto"
+            | "break"
+            | "case"
+            | "char"
+            | "const"
+            | "continue"
+            | "default"
+            | "do"
+            | "double"
+            | "else"
+            | "enum"
+            | "extern"
+            | "float"
+            | "for"
+            | "goto"
+            | "if"
+            | "inline"
+            | "int"
+            | "long"
+            | "register"
+            | "restrict"
+            | "return"
+            | "short"
+            | "signed"
+            | "sizeof"
+            | "static"
+            | "struct"
+            | "switch"
+            | "typedef"
+            | "union"
+            | "unsigned"
+            | "void"
+            | "volatile"
+            | "while"
+            | "_Alignas"
+            | "_Alignof"
+            | "_Atomic"
+            | "_Bool"
+            | "_Complex"
+            | "_Generic"
+            | "_Imaginary"
+            | "_Noreturn"
+            | "_Static_assert"
+            | "_Thread_local"
+            | "__real__"
+            | "__imag__"
+    );
+    if base {
+        return true;
+    }
+    mode.is_c23()
+        && matches!(
+            word,
+            "bool"
+                | "true"
+                | "false"
+                | "nullptr"
+                | "alignas"
+                | "alignof"
+                | "static_assert"
+                | "constexpr"
+                | "typeof"
+                | "typeof_unqual"
+                | "_BitInt"
+                | "thread_local"
+        )
+}
+
+pub(super) fn tokenize_bag(
+    source: &str,
+    file: &str,
+    bag: &mut DiagnosticBag,
+    recovery_steps: &mut usize,
+) -> Vec<Token> {
+    tokenize_bag_with_mode(source, file, CStandardMode::C11, bag, recovery_steps)
+}

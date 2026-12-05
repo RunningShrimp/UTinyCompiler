@@ -1,0 +1,204 @@
+use super::*;
+
+pub(super) fn parse_enum_specifier(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+) -> C11Result<C11Type> {
+    let kw_span = tokens[*index].span.clone();
+    *index += 1;
+    let (tag_name, tag_span) = match tokens.get(*index) {
+        Some(Token {
+            kind: TokenKind::Ident(n),
+            span,
+        }) => {
+            *index += 1;
+            (n.clone(), span.clone())
+        }
+        _ => (format!("__anon_enum_{}", env.enums.len()), kw_span.clone()),
+    };
+
+    // ISO C23 §6.7.2.2: optional fixed underlying type `enum Tag : uint8_t { ... }`
+    let explicit_underlying = if env.mode.is_c23()
+        && matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ":")
+    {
+        *index += 1;
+        let (ut, _) = parse_type_specifier_with_quals(tokens, index, file, source_len, env)?;
+        if !ut.is_integer() || matches!(ut, C11Type::Enum(_)) {
+            return Err(c11_error(
+                file,
+                tag_span.clone(),
+                "E-TYPE-ENUM",
+                "type_check",
+                "enum underlying type must be an integer type",
+            ));
+        }
+        Some(ut)
+    } else {
+        None
+    };
+
+    if !matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "{") {
+        let Some(&id) = env.enum_by_name.get(&tag_name) else {
+            return Err(c11_error(
+                file,
+                tag_span,
+                "E-TYPE-ENUM",
+                "type_check",
+                format!("unknown enum {tag_name}"),
+            ));
+        };
+        return Ok(C11Type::Enum(id));
+    }
+    *index += 1;
+
+    let mut variants = Vec::new();
+    let mut next_val: i128 = 0;
+    let mut min_val: i128 = 0;
+    let mut max_val: i128 = 0;
+    while !matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "}")
+    {
+        let (vname, vspan) = match tokens.get(*index) {
+            Some(Token {
+                kind: TokenKind::Ident(n),
+                span,
+            }) => {
+                *index += 1;
+                (n.clone(), span.clone())
+            }
+            _ => {
+                return Err(c11_error(
+                    file,
+                    kw_span,
+                    "E-C11-SYNTAX",
+                    "parse",
+                    "expected enumerator identifier",
+                ));
+            }
+        };
+        if env.enum_consts.contains_key(&vname) {
+            return Err(c11_error(
+                file,
+                vspan,
+                "E-TYPE-ENUM",
+                "type_check",
+                format!("duplicate enumerator {vname}"),
+            ));
+        }
+        let val = if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "=")
+        {
+            *index += 1;
+            parse_const_i128(tokens, index, file, source_len, env)?
+        } else {
+            next_val
+        };
+        if variants.is_empty() {
+            min_val = val;
+            max_val = val;
+        } else {
+            min_val = min_val.min(val);
+            max_val = max_val.max(val);
+        }
+        variants.push((vname.clone(), val));
+        env.enum_consts.insert(vname, (C11Type::Int, val));
+        next_val = val + 1;
+        if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ",")
+        {
+            *index += 1;
+        } else {
+            break;
+        }
+    }
+    expect_slice_sym(tokens, index, "}", file, source_len)?;
+    if variants.is_empty() {
+        return Err(c11_error(
+            file,
+            tag_span,
+            "E-TYPE-ENUM",
+            "type_check",
+            "C11 enum must declare at least one enumerator",
+        ));
+    }
+
+    let underlying = if let Some(ut) = explicit_underlying {
+        ut
+    } else if min_val >= i128::from(i32::MIN) && max_val <= i128::from(i32::MAX) {
+        C11Type::Int
+    } else if min_val >= 0 && max_val <= i128::from(u32::MAX) {
+        C11Type::UInt
+    } else if min_val >= i128::from(i64::MIN) && max_val <= i128::from(i64::MAX) {
+        C11Type::Long
+    } else {
+        C11Type::ULong
+    };
+    for (vname, _) in &variants {
+        if let Some(entry) = env.enum_consts.get_mut(vname) {
+            entry.0 = underlying.clone();
+        }
+    }
+    let underlying_ir = env.intern_ir(&underlying);
+    let def_digest = digest_bytes(format!("c11.enum:{tag_name}:{variants:?}").as_bytes());
+    let ir_id = env.table.intern(TypeKind::Enum {
+        nominal_id: NominalId {
+            profile: C11_PROFILE.to_owned(),
+            file: file.to_owned(),
+            name: tag_name.clone(),
+            def_digest,
+        },
+        underlying: underlying_ir,
+        variants: variants.clone(),
+    });
+    let id = env.enums.len();
+    env.enums.push(C11EnumDef {
+        name: tag_name.clone(),
+        underlying,
+        variants,
+        ir_id,
+    });
+    env.enum_by_name.insert(tag_name, id);
+    Ok(C11Type::Enum(id))
+}
+
+pub(super) fn expect_slice_sym(
+    tokens: &[Token],
+    index: &mut usize,
+    sym: &str,
+    file: &str,
+    source_len: usize,
+) -> C11Result<Range<usize>> {
+    if let Some(Token {
+        kind: TokenKind::Symbol(s),
+        span,
+    }) = tokens.get(*index)
+    {
+        if s == sym {
+            *index += 1;
+            return Ok(span.clone());
+        }
+    }
+    let span = tokens
+        .get(*index)
+        .map(|t| t.span.clone())
+        .unwrap_or(source_len..source_len);
+    Err(c11_error(
+        file,
+        span,
+        "E-C11-SYNTAX",
+        "parse",
+        format!("expected symbol {sym}"),
+    ))
+}
+
+pub(super) fn align_up(offset: u64, align: u64) -> u64 {
+    if align <= 1 {
+        return offset;
+    }
+    let rem = offset % align;
+    if rem == 0 {
+        offset
+    } else {
+        offset + (align - rem)
+    }
+}

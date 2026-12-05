@@ -1,0 +1,124 @@
+use super::*;
+
+pub(crate) fn is_type_specifier_start(tok: Option<&Token>, env: &C11TypeEnv) -> bool {
+    match tok {
+        Some(Token {
+            kind: TokenKind::Keyword(k),
+            ..
+        }) => matches!(
+            k.as_str(),
+            "void"
+                | "_Bool"
+                | "bool"
+                | "char"
+                | "short"
+                | "int"
+                | "long"
+                | "signed"
+                | "unsigned"
+                | "float"
+                | "double"
+                | "_Complex"
+                | "_BitInt"
+                | "const"
+                | "constexpr"
+                | "volatile"
+                | "restrict"
+                | "_Atomic"
+                | "_Alignas"
+                | "alignas"
+                | "_Thread_local"
+                | "thread_local"
+                | "typeof"
+                | "typeof_unqual"
+                | "static"
+                | "register"
+                | "auto"
+                | "struct"
+                | "union"
+                | "enum"
+        ),
+        Some(Token {
+            kind: TokenKind::Ident(name),
+            ..
+        }) => env.typedefs.contains_key(name),
+        _ => false,
+    }
+}
+
+pub(crate) fn parse_pointer_stars(
+    mut ty: C11Type,
+    mut target_quals: Qualifiers,
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    env: &mut C11TypeEnv,
+) -> C11Result<(C11Type, Qualifiers)> {
+    while matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "*") {
+        *index += 1;
+        let mut ptr_quals = Qualifiers::default();
+        while let Some(Token {
+            kind: TokenKind::Keyword(k),
+            ..
+        }) = tokens.get(*index)
+        {
+            match k.as_str() {
+                "const" => ptr_quals.is_const = true,
+                "volatile" => ptr_quals.is_volatile = true,
+                "restrict" => ptr_quals.is_restrict = true,
+                "_Atomic" => ptr_quals.is_atomic = true,
+                _ => break,
+            }
+            *index += 1;
+        }
+        ty = C11Type::Pointer {
+            target: Box::new(ty),
+            quals: target_quals,
+        };
+        env.intern_ir(&ty);
+        target_quals = ptr_quals;
+    }
+    if target_quals.is_restrict && !matches!(ty, C11Type::Pointer { .. }) {
+        let sp = tokens
+            .get(index.saturating_sub(1))
+            .map(|t| t.span.clone())
+            .unwrap_or(0..0);
+        return Err(c11_error(
+            file,
+            sp,
+            "E-TYPE-RESTRICT-NON-PTR",
+            "type_check",
+            "'restrict' qualifier may only be applied to object pointer types",
+        ));
+    }
+    Ok((ty, target_quals))
+}
+
+/// Parses a declarator including pointers, function pointers `ret (*name)(params)`, and fixed arrays.
+pub(crate) fn parse_declarator(
+    base_ty: C11Type,
+    base_quals: Qualifiers,
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+) -> C11Result<(String, C11Type, Qualifiers, Range<usize>)> {
+    parse_declarator_impl(
+        base_ty, base_quals, tokens, index, file, source_len, env, false,
+    )
+}
+
+pub(super) fn parse_param_declarator(
+    base_ty: C11Type,
+    base_quals: Qualifiers,
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+) -> C11Result<(String, C11Type, Qualifiers, Range<usize>)> {
+    parse_declarator_impl(
+        base_ty, base_quals, tokens, index, file, source_len, env, true,
+    )
+}

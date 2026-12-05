@@ -1,0 +1,229 @@
+use super::*;
+
+impl<'a> BodyLowerer<'a, '_, '_> {
+    pub(super) fn lower_addr_of(
+        &mut self,
+        target_expr: &Expr,
+        span: &Range<usize>,
+    ) -> C11Result<C11Type> {
+        match target_expr {
+            Expr::Var(name, vspan) => {
+                let loc = self.lookup_local(name, vspan)?;
+                if let Some(lm) = self.find_local_mut(name) {
+                    // Taking address of local (e.g. out-param `&x`) initializes & uses it
+                    lm.init = InitState::Initialized;
+                    lm.read_count += 1;
+                    lm.definitely_null = false;
+                }
+                if let Some(facts) = self.facts.as_deref_mut() {
+                    facts.local(self.file, vspan, &loc.declaration);
+                }
+                if !loc.is_stack_cell {
+                    return Err(c11_error(
+                        self.file,
+                        span.clone(),
+                        "E-C11-LVALUE",
+                        "type_check",
+                        format!("cannot take address of non-addressable local {name}"),
+                    ));
+                }
+                self.emit(InstructionV2::LoadLocal(loc.slot));
+                let out_ty = C11Type::Pointer {
+                    target: Box::new(loc.ty.clone()),
+                    quals: loc.quals,
+                };
+                let src_ir = self.env.ptr_ir_for(&loc.ty, Qualifiers::default());
+                let dst_ir = self.env.intern_ir(&out_ty);
+                if src_ir != dst_ir {
+                    self.emit(InstructionV2::CastAt {
+                        from: src_ir,
+                        to: dst_ir,
+                        mode: CastMode::PtrToPtr,
+                        source: self.span(span),
+                    });
+                }
+                Ok(out_ty)
+            }
+            Expr::Field(base, fname, fspan) => {
+                let base_ptr_ty = self.lower_addr_of(base, fspan)?;
+                self.lower_field_ptr_from_ptr(&base_ptr_ty, fname, fspan)
+            }
+            Expr::Arrow(ptr_expr, fname, fspan) => {
+                let ptr_ty = self.lower_expr_decayed(ptr_expr)?;
+                self.lower_field_ptr_from_ptr(&ptr_ty, fname, fspan)
+            }
+            Expr::Index(base, idx_expr, ispan) => {
+                let (elem_ptr_ty, elem_ptr_ir) = match base.as_ref() {
+                    Expr::Var(name, vspan)
+                        if self.find_local(name).is_some_and(|l| {
+                            matches!(l.ty, C11Type::Array(..)) && l.is_stack_cell
+                        }) =>
+                    {
+                        let loc = self.find_local(name).unwrap();
+                        let C11Type::Array(ref elem, len) = loc.ty else {
+                            unreachable!()
+                        };
+                        if let Some(cidx) = idx_expr.const_int_value(self.env) {
+                            if cidx < 0 || (cidx as u128) > u128::from(len) {
+                                let mut err = c11_error(
+                                    self.file,
+                                    idx_expr.span(),
+                                    "E-CHECK-ARRAY-BOUNDS",
+                                    "type_check",
+                                    format!(
+                                        "constant index {cidx} out of bounds for array length {len}"
+                                    ),
+                                );
+                                err.related.push(
+                                    RelatedSpan::new(
+                                        self.file,
+                                        loc.declaration.start,
+                                        loc.declaration.end,
+                                        format!("array `{name}` of length {len} declared here"),
+                                    )
+                                    .with_kind("declaration"),
+                                );
+                                return Err(err);
+                            }
+                        }
+                        self.emit(InstructionV2::LoadLocal(loc.slot));
+                        let arr_ptr_ir = self.env.ptr_ir_for(&loc.ty, Qualifiers::default());
+                        let elem_ptr_ty = C11Type::Pointer {
+                            target: elem.clone(),
+                            quals: loc.quals,
+                        };
+                        let elem_ptr_ir = self.env.intern_ir(&elem_ptr_ty);
+                        self.emit(InstructionV2::CastAt {
+                            from: arr_ptr_ir,
+                            to: elem_ptr_ir,
+                            mode: CastMode::PtrToPtr,
+                            source: self.span(vspan),
+                        });
+                        (elem_ptr_ty, elem_ptr_ir)
+                    }
+                    Expr::Field(..) | Expr::Arrow(..) | Expr::Index(..) | Expr::Deref(..) => {
+                        let bspan = base.span();
+                        let bptr = self.lower_addr_of(base, &bspan)?;
+                        let bptr_ir = self.env.intern_ir(&bptr);
+                        match bptr {
+                            C11Type::Pointer { target, quals: pq } => match *target {
+                                C11Type::Array(elem, _) => {
+                                    let elem_ptr_ty = C11Type::Pointer {
+                                        target: elem,
+                                        quals: pq,
+                                    };
+                                    let elem_ptr_ir = self.env.intern_ir(&elem_ptr_ty);
+                                    self.emit(InstructionV2::CastAt {
+                                        from: bptr_ir,
+                                        to: elem_ptr_ir,
+                                        mode: CastMode::PtrToPtr,
+                                        source: self.span(&bspan),
+                                    });
+                                    (elem_ptr_ty, elem_ptr_ir)
+                                }
+                                C11Type::Pointer {
+                                    target: inner,
+                                    quals: iq,
+                                } => {
+                                    self.emit(InstructionV2::LoadPtrAt {
+                                        ptr_ty: bptr_ir,
+                                        volatile: pq.is_volatile,
+                                        atomic: pq.is_atomic,
+                                        source: self.span(&bspan),
+                                    });
+                                    let pty = C11Type::Pointer {
+                                        target: inner,
+                                        quals: iq,
+                                    };
+                                    let ir = self.env.intern_ir(&pty);
+                                    (pty, ir)
+                                }
+                                _ => {
+                                    return Err(c11_error(
+                                        self.file,
+                                        ispan.clone(),
+                                        "E-TYPE-INDEX",
+                                        "type_check",
+                                        "cannot take address of non-addressable subscript",
+                                    ));
+                                }
+                            },
+                            _ => {
+                                return Err(c11_error(
+                                    self.file,
+                                    ispan.clone(),
+                                    "E-TYPE-INDEX",
+                                    "type_check",
+                                    "cannot take address of non-addressable subscript",
+                                ));
+                            }
+                        }
+                    }
+                    _ => {
+                        let bty = self.lower_expr(base)?;
+                        match bty {
+                            C11Type::Pointer { target, quals } => {
+                                let pty = C11Type::Pointer { target, quals };
+                                let pir = self.env.intern_ir(&pty);
+                                (pty, pir)
+                            }
+                            C11Type::Vla(elem) => {
+                                let pty = C11Type::Pointer {
+                                    target: elem,
+                                    quals: Qualifiers::default(),
+                                };
+                                let pir = self.env.intern_ir(&pty);
+                                (pty, pir)
+                            }
+                            _ => {
+                                return Err(c11_error(
+                                    self.file,
+                                    ispan.clone(),
+                                    "E-TYPE-INDEX",
+                                    "type_check",
+                                    "cannot take address of non-addressable subscript",
+                                ));
+                            }
+                        }
+                    }
+                };
+                let spilled_base = if self.current.is_some() && idx_expr.can_branch() {
+                    let s = self.alloc_slot(&elem_ptr_ty, base.span())?;
+                    self.emit(InstructionV2::StoreLocal(s));
+                    Some(s)
+                } else {
+                    None
+                };
+                let idx_ty = self.lower_expr(idx_expr)?;
+                if !idx_ty.is_integer() {
+                    return Err(c11_error(
+                        self.file,
+                        idx_expr.span(),
+                        "E-TYPE-INDEX",
+                        "type_check",
+                        "array index must be integer",
+                    ));
+                }
+                if let Some(bs) = spilled_base {
+                    let islot = self.alloc_slot(&idx_ty, idx_expr.span())?;
+                    self.emit(InstructionV2::StoreLocal(islot));
+                    self.emit(InstructionV2::LoadLocal(bs));
+                    self.emit(InstructionV2::LoadLocal(islot));
+                }
+                self.emit(InstructionV2::PtrAddAt {
+                    ptr_ty: elem_ptr_ir,
+                    source: self.span(&idx_expr.span()),
+                });
+                Ok(elem_ptr_ty)
+            }
+            Expr::Deref(inner, _) => self.lower_expr(inner),
+            _ => Err(c11_error(
+                self.file,
+                span.clone(),
+                "E-C11-LVALUE",
+                "type_check",
+                "operand of '&' must be an addressable lvalue",
+            )),
+        }
+    }
+}

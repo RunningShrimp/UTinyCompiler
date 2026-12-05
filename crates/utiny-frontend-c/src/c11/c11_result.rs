@@ -1,0 +1,129 @@
+use super::*;
+
+pub type C11Result<T> = DiagnosticResult<T>;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum C11Type {
+    Void,
+    Bool,
+    Char,
+    SChar,
+    UChar,
+    Short,
+    UShort,
+    Int,
+    UInt,
+    Long,
+    ULong,
+    LongLong,
+    ULongLong,
+    Float,
+    Double,
+    LongDouble,
+    FloatComplex,
+    DoubleComplex,
+    LongDoubleComplex,
+    Array(Box<C11Type>, u64),
+    Struct(usize),
+    Union(usize),
+    Enum(usize),
+    Pointer {
+        target: Box<C11Type>,
+        quals: Qualifiers,
+    },
+    FuncPtr {
+        params: Vec<C11Type>,
+        return_type: Box<C11Type>,
+    },
+    Vla(Box<C11Type>),
+    /// C23 `nullptr_t` (`SPEC-STD-001`, ISO/IEC 9899:2024 §6.2.5).
+    Nullptr,
+    /// C23 `_BitInt(N)` / `unsigned _BitInt(N)` (`1 <= N <= 64`).
+    BitInt {
+        bits: u8,
+        signed: bool,
+    },
+    /// Poison error type used during multi-error recovery to suppress cascading noise.
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct C23Attrs {
+    pub(crate) nodiscard: bool,
+    pub(crate) maybe_unused: bool,
+    pub(crate) deprecated: bool,
+    pub(crate) noreturn: bool,
+    pub(crate) fallthrough: bool,
+}
+
+impl C23Attrs {
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.nodiscard |= other.nodiscard;
+        self.maybe_unused |= other.maybe_unused;
+        self.deprecated |= other.deprecated;
+        self.noreturn |= other.noreturn;
+        self.fallthrough |= other.fallthrough;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct C11Field {
+    pub(crate) name: String,
+    pub(crate) ty: C11Type,
+    #[allow(dead_code)]
+    pub(crate) byte_offset: u64,
+    pub(crate) bitfield: Option<BitFieldSpec>,
+    pub(crate) is_anonymous: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct C11StructDef {
+    pub(crate) name: String,
+    #[allow(dead_code)]
+    pub(crate) file: String,
+    #[allow(dead_code)]
+    pub(crate) span: Range<usize>,
+    pub(crate) fields: Vec<C11Field>,
+    pub(crate) size: u64,
+    pub(crate) align: u64,
+    pub(crate) has_flex_array: bool,
+    pub(crate) flex_member: Option<(String, C11Type, u64)>,
+    pub(crate) ir_id: TypeId,
+    pub(crate) def_digest: String,
+    pub(crate) complete: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct C11UnionDef {
+    pub(crate) name: String,
+    pub(crate) fields: Vec<(String, C11Type)>,
+    pub(crate) anon_flags: Vec<bool>,
+    pub(crate) size: u64,
+    pub(crate) align: u64,
+    pub(crate) ir_id: TypeId,
+    pub(crate) def_digest: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct C11EnumDef {
+    pub(crate) name: String,
+    pub(crate) underlying: C11Type,
+    pub(crate) variants: Vec<(String, i128)>,
+    pub(crate) ir_id: TypeId,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct C11TypeEnv {
+    pub(crate) mode: CStandardMode,
+    pub(crate) table: TypeTable,
+    pub(crate) structs: Vec<C11StructDef>,
+    pub(crate) struct_by_name: BTreeMap<String, usize>,
+    pub(crate) unions: Vec<C11UnionDef>,
+    pub(crate) union_by_name: BTreeMap<String, usize>,
+    pub(crate) enums: Vec<C11EnumDef>,
+    pub(crate) enum_by_name: BTreeMap<String, usize>,
+    pub(crate) enum_consts: BTreeMap<String, (C11Type, i128)>,
+    pub(crate) constexpr_vals: BTreeMap<String, (C11Type, i128)>,
+    pub(crate) fn_attrs: BTreeMap<String, C23Attrs>,
+    pub(crate) typedefs: BTreeMap<String, C11Type>,
+}

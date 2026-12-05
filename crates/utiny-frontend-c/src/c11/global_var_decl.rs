@@ -1,0 +1,130 @@
+use super::*;
+
+#[derive(Debug, Clone)]
+pub(crate) struct GlobalVarDecl {
+    pub(crate) name: String,
+    pub(crate) ty: C11Type,
+    pub(crate) quals: Qualifiers,
+    pub(crate) init_tokens: Option<Vec<Token>>,
+    pub(crate) span: Range<usize>,
+}
+
+pub(super) struct DeclParser {
+    pub(super) tokens: Vec<Token>,
+    pub(super) index: usize,
+    pub(super) file: String,
+    pub(super) source_len: usize,
+    pub(super) globals: Vec<GlobalVarDecl>,
+}
+
+impl DeclParser {
+    pub(super) fn new(tokens: Vec<Token>, file: &str, source_len: usize) -> Self {
+        Self {
+            tokens,
+            index: 0,
+            file: file.to_owned(),
+            source_len,
+            globals: Vec::new(),
+        }
+    }
+
+    pub(super) fn at_end(&self) -> bool {
+        self.index >= self.tokens.len()
+    }
+
+    pub(super) fn current_span(&self) -> Range<usize> {
+        self.tokens
+            .get(self.index)
+            .map(|t| t.span.clone())
+            .unwrap_or(self.source_len..self.source_len)
+    }
+
+    pub(super) fn peek_kw(&self, kw: &str) -> bool {
+        matches!(self.tokens.get(self.index), Some(Token { kind: TokenKind::Keyword(k), .. }) if k == kw)
+    }
+
+    pub(super) fn peek_sym(&self, sym: &str) -> bool {
+        matches!(self.tokens.get(self.index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == sym)
+    }
+
+    pub(super) fn consume_sym(&mut self, sym: &str) -> bool {
+        if matches!(self.tokens.get(self.index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == sym)
+        {
+            self.index += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn expect_sym(&mut self, sym: &str) -> C11Result<Range<usize>> {
+        if let Some(Token {
+            kind: TokenKind::Symbol(s),
+            span,
+        }) = self.tokens.get(self.index)
+        {
+            if s == sym {
+                let sp = span.clone();
+                self.index += 1;
+                return Ok(sp);
+            }
+        }
+        Err(self.error_at(
+            self.current_span(),
+            "E-C11-SYNTAX",
+            format!("expected symbol {sym}"),
+            "parse",
+        ))
+    }
+
+    pub(super) fn expect_ident(&mut self) -> C11Result<(String, Range<usize>)> {
+        if let Some(Token {
+            kind: TokenKind::Ident(name),
+            span,
+        }) = self.tokens.get(self.index)
+        {
+            let res = (name.clone(), span.clone());
+            self.index += 1;
+            return Ok(res);
+        }
+        Err(self.error_at(
+            self.current_span(),
+            "E-C11-SYNTAX",
+            "expected identifier",
+            "parse",
+        ))
+    }
+
+    pub(super) fn error_at(
+        &self,
+        span: Range<usize>,
+        code: &str,
+        message: impl Into<String>,
+        stage: &str,
+    ) -> Box<Diagnostic> {
+        c11_error(&self.file, span, code, stage, message)
+    }
+
+    pub(super) fn parse_typedef(&mut self, env: &mut C11TypeEnv) -> C11Result<()> {
+        self.index += 1;
+        let (base_ty, base_quals) = parse_type_specifier_with_quals(
+            &self.tokens,
+            &mut self.index,
+            &self.file,
+            self.source_len,
+            env,
+        )?;
+        let (alias_name, final_ty, _, _) = parse_declarator(
+            base_ty,
+            base_quals,
+            &self.tokens,
+            &mut self.index,
+            &self.file,
+            self.source_len,
+            env,
+        )?;
+        self.expect_sym(";")?;
+        env.typedefs.insert(alias_name, final_ty);
+        Ok(())
+    }
+}

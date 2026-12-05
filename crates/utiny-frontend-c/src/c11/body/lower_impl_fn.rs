@@ -1,0 +1,277 @@
+use super::*;
+
+pub(super) fn lower_impl(
+    def: &FunctionDecl,
+    symbols: &Symbols<'_>,
+    env: &mut C11TypeEnv,
+    emit_ir: bool,
+    mut facts: Option<&mut AnalysisFacts>,
+    bag: Option<&mut DiagnosticBag>,
+    recovery_steps: usize,
+) -> C11Result<(Option<FunctionIrV2>, usize)> {
+    if let Some(facts) = facts.as_deref_mut() {
+        for param in &def.params {
+            facts.declare(
+                &param.name,
+                &def.file,
+                &param.span,
+                EntityKind::ParameterV2(env.display_name(&param.ty)),
+            );
+        }
+    }
+    let body_tokens = def.body.as_deref().expect("definition has body");
+    let source_len = body_tokens.last().map_or(0, |t| t.span.end);
+    let addressed = collect_addressed_names(body_tokens);
+    let bag_err_before = bag.as_ref().map_or(0, |b| b.error_count());
+
+    let mut initial_scope = BTreeMap::new();
+    for (slot, param) in def.params.iter().enumerate() {
+        let mut loc = Local::new(
+            slot,
+            param.ty.clone(),
+            param.quals,
+            false,
+            true,
+            false,
+            param.span.clone(),
+            InitState::Initialized,
+        );
+        loc.suppressed_unused = param.maybe_unused;
+        initial_scope.insert(param.name.clone(), loc);
+    }
+
+    let mut lowerer = BodyLowerer {
+        tokens: body_tokens,
+        index: 0,
+        source_len,
+        file: &def.file,
+        function: &def.signature.name,
+        return_type: def.signature.return_type.clone(),
+        visible: &def.visible,
+        symbols,
+        env,
+        facts,
+        emit_ir,
+        addressed,
+        scopes: vec![initial_scope],
+        loops: Vec::new(),
+        next_slot: def.params.len(),
+        blocks: Vec::new(),
+        current: None,
+        labels: BTreeMap::new(),
+        bag,
+        recovery_steps,
+        last_poison_root: None,
+        cascade_recorded_in_expr: false,
+        expr_depth: 0,
+        block_depth: 0,
+        last_terminator_span: None,
+        last_stmt_had_fallthrough_attr: false,
+    };
+    if emit_ir {
+        lowerer.current = Some(lowerer.new_block());
+    }
+    // Spill any function parameter whose address is taken (`&param`) into a stack cell
+    for (slot, param) in def.params.iter().enumerate() {
+        if lowerer.addressed.contains(&param.name) {
+            let cell_ptr_ty = C11Type::Pointer {
+                target: Box::new(param.ty.clone()),
+                quals: Qualifiers::default(),
+            };
+            let cell_ptr_ir = lowerer.env.intern_ir(&cell_ptr_ty);
+            let cell_slot = lowerer.alloc_slot(&cell_ptr_ty, param.span.clone())?;
+            lowerer.emit(InstructionV2::StackAllocAt {
+                ptr_ty: cell_ptr_ir,
+                count_on_stack: false,
+                readonly: false,
+                source: lowerer.span(&param.span),
+            });
+            lowerer.emit(InstructionV2::StoreLocal(cell_slot));
+            lowerer.emit(InstructionV2::LoadLocal(cell_slot));
+            lowerer.emit(InstructionV2::LoadLocal(slot));
+            lowerer.emit(InstructionV2::StorePtrAt {
+                ptr_ty: cell_ptr_ir,
+                volatile: param.quals.is_volatile,
+                atomic: param.quals.is_atomic,
+                source: lowerer.span(&param.span),
+            });
+            if let Some(loc) = lowerer.scopes[0].get_mut(&param.name) {
+                loc.slot = cell_slot;
+                loc.is_stack_cell = true;
+            }
+        }
+    }
+    // Materialize referenced file-scope globals (e.g. `static const` lookup tables) once at function entry
+    if !symbols.globals.is_empty() {
+        let mut referenced_idents = BTreeSet::new();
+        for tok in body_tokens {
+            if let TokenKind::Ident(n) = &tok.kind {
+                referenced_idents.insert(n.as_str());
+            }
+        }
+        for gv in symbols.globals {
+            if !referenced_idents.contains(gv.name.as_str()) {
+                continue;
+            }
+            if lowerer.scopes[0].contains_key(&gv.name) {
+                continue;
+            }
+            let cell_ptr_ty = C11Type::Pointer {
+                target: Box::new(gv.ty.clone()),
+                quals: Qualifiers::default(),
+            };
+            let cell_ptr_ir = lowerer.env.intern_ir(&cell_ptr_ty);
+            let slot = lowerer.alloc_slot(&cell_ptr_ty, gv.span.clone())?;
+            lowerer.emit(InstructionV2::StackAllocAt {
+                ptr_ty: cell_ptr_ir,
+                count_on_stack: false,
+                readonly: false,
+                source: lowerer.span(&gv.span),
+            });
+            lowerer.emit(InstructionV2::StoreLocal(slot));
+            if let Some(init_toks) = &gv.init_tokens {
+                let saved_tokens = std::mem::replace(&mut lowerer.tokens, init_toks.as_slice());
+                let saved_index = std::mem::replace(&mut lowerer.index, 0);
+                let saved_len = std::mem::replace(
+                    &mut lowerer.source_len,
+                    init_toks.last().map_or(gv.span.end, |t| t.span.end),
+                );
+                let init_item = lowerer.parse_initializer();
+                lowerer.tokens = saved_tokens;
+                lowerer.index = saved_index;
+                lowerer.source_len = saved_len;
+                let init_item = init_item?;
+                lowerer.emit(InstructionV2::LoadLocal(slot));
+                lowerer.lower_initializer(&init_item, &gv.ty, &gv.span)?;
+                lowerer.emit(InstructionV2::StorePtrAt {
+                    ptr_ty: cell_ptr_ir,
+                    volatile: gv.quals.is_volatile,
+                    atomic: gv.quals.is_atomic,
+                    source: lowerer.span(&gv.span),
+                });
+            }
+            if gv.quals.is_const {
+                lowerer.emit(InstructionV2::LoadLocal(slot));
+                lowerer.emit(InstructionV2::MarkReadonly {
+                    ptr_ty: cell_ptr_ir,
+                });
+            }
+            lowerer.scopes[0].insert(
+                gv.name.clone(),
+                Local::new(
+                    slot,
+                    gv.ty.clone(),
+                    gv.quals,
+                    true,
+                    false,
+                    true,
+                    gv.span.clone(),
+                    InitState::Initialized,
+                ),
+            );
+        }
+    }
+    let terminates = lowerer.parse_block(false)?;
+    if let Some(root_scope) = lowerer.scopes.first().cloned() {
+        lowerer.check_unused_scope(&root_scope);
+    }
+    let had_fn_errors = lowerer
+        .bag
+        .as_ref()
+        .is_some_and(|b| b.error_count() > bag_err_before);
+    if !terminates && lowerer.return_type != C11Type::Void && !def.is_entry() && !had_fn_errors {
+        let close_span = body_tokens
+            .last()
+            .map_or_else(|| def.span.clone(), |t| t.span.clone());
+        let ret_name = lowerer.env.display_name(&lowerer.return_type);
+        let mut err = c11_error(
+            &def.file,
+            close_span,
+            "E-CHECK-MISSING-RETURN",
+            "type_check",
+            format!("not all control paths return a value of type `{ret_name}`"),
+        );
+        err.constraint_id = Some("return.paths".to_owned());
+        err.anchor = Some(format!("fn:{}/return", def.signature.name));
+        err.related.push(
+            RelatedSpan::new(
+                &def.file,
+                def.span.start,
+                def.span.end,
+                format!("expected `{ret_name}` return value on all paths"),
+            )
+            .with_kind("declaration"),
+        );
+        *err.help = vec![format!(
+            "add a `return` statement returning `{ret_name}` on all control-flow paths"
+        )];
+        if lowerer.in_recovery_mode() {
+            lowerer.push_diag(err);
+        } else {
+            return Err(err);
+        }
+    }
+    if def.is_entry() && lowerer.current.is_some() {
+        let i32_id = lowerer.env.table.i32_id();
+        lowerer.emit(InstructionV2::ConstInt {
+            ty: i32_id,
+            bits: 0,
+        });
+        lowerer.end(TerminatorV2::Return { count: 1 });
+    } else if lowerer.current.is_some() {
+        lowerer.end(TerminatorV2::Return { count: 0 });
+    }
+
+    let rem = lowerer.recovery_steps;
+    let should_emit = lowerer.emit_ir && !had_fn_errors;
+    let blocks = lowerer.blocks;
+    let params = def
+        .signature
+        .params
+        .iter()
+        .map(|t| env.intern_ir(t))
+        .collect();
+    let results = if def.signature.return_type == C11Type::Void {
+        Vec::new()
+    } else {
+        vec![env.intern_ir(&def.signature.return_type)]
+    };
+
+    Ok((
+        should_emit.then(|| FunctionIrV2 {
+            name: def.signature.name.clone(),
+            params,
+            results,
+            entry: 0,
+            blocks,
+        }),
+        rem,
+    ))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum InitState {
+    Uninitialized,
+    MaybeInit,
+    Initialized,
+}
+
+#[derive(Clone)]
+pub(super) struct Local {
+    pub(super) slot: usize,
+    pub(super) ty: C11Type,
+    pub(super) quals: Qualifiers,
+    pub(super) is_stack_cell: bool,
+    pub(super) is_param: bool,
+    pub(super) is_static_or_global: bool,
+    pub(super) declaration: Range<usize>,
+    pub(super) poison_root: Option<String>,
+    pub(super) init: InitState,
+    pub(super) uninit_branch_span: Option<Range<usize>>,
+    pub(super) read_count: usize,
+    pub(super) write_count: usize,
+    pub(super) last_write_span: Option<Range<usize>>,
+    pub(super) suppressed_unused: bool,
+    pub(super) definitely_null: bool,
+    pub(super) null_assign_span: Option<Range<usize>>,
+}

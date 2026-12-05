@@ -1,0 +1,16 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running tests/lir_p2_2b_c_core.rs (target/debug/deps/lir_p2_2b_c_core-d378ef5001d2c21e)
+
+running 9 tests
+test test_lir_p2_2b_07_checked_overflow_traps_in_both ... ok
+test test_lir_p2_2b_01_c11_scalar_program_lowers_to_verified_ssa ... ok
+test test_lir_p2_2b_04_casts_lower_to_typed_ssa ... ok
+test test_lir_p2_2b_06_out_of_bounds_index_traps_in_both ... ok
+test test_lir_p2_2b_08_driver_facade_lowers_and_reports_unsupported ... ok
+test test_lir_p2_2b_09_trap_codes_match_the_vm ... ok
+test test_lir_p2_2b_02_c11_pointer_aggregate_program_lowers_to_verified_ssa ... ok
+test test_lir_p2_2b_03_locals_use_alloca_slots_not_constant_addresses ... ok
+test test_lir_p2_2b_05_vm_and_lir_interpreter_agree ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+

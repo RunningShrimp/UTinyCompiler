@@ -1,5 +1,8 @@
 #![allow(dead_code)]
 
+pub mod lir_corpus;
+pub mod lir_interp;
+
 use serde_json::{Value, json};
 use utiny_compiler::ir::v2::types::IntWidth;
 use utiny_compiler::ir::v2::vm::{RunLimitsV2, VmValue};

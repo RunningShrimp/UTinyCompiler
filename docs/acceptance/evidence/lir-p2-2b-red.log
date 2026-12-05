@@ -1,0 +1,104 @@
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+error[E0432]: unresolved import `utiny_lir::CastKind`
+ --> tests/common/lir_interp.rs:9:16
+  |
+9 |     BinOpKind, CastKind, CmpOpKind, LirFunction, LirInst, LirTerminator, LirType, Reg, UnOpKind,
+  |                ^^^^^^^^ no `CastKind` in the root
+
+error[E0425]: cannot find function `lower_to_lir` in crate `utiny_compiler::driver`
+   --> tests/lir_p2_2b_c_core.rs:263:41
+    |
+263 |     let funcs = utiny_compiler::driver::lower_to_lir(verified_v2(&outcome))
+    |                                         ^^^^^^^^^^^^ not found in `utiny_compiler::driver`
+
+error[E0425]: cannot find function `lower_to_lir` in crate `utiny_compiler::driver`
+   --> tests/lir_p2_2b_c_core.rs:277:42
+    |
+277 |     let report = utiny_compiler::driver::lower_to_lir(verified_v2(&go_outcome))
+    |                                          ^^^^^^^^^^^^ not found in `utiny_compiler::driver`
+
+error[E0599]: no variant named `Trap` found for enum `LirTerminator`
+   --> tests/common/lir_interp.rs:233:32
+    |
+233 |                 LirTerminator::Trap { code } => {
+    |                                ^^^^ variant not found in `LirTerminator`
+
+error[E0599]: no variant named `ConstFloat` found for enum `LirInst`
+   --> tests/common/lir_interp.rs:268:22
+    |
+268 |             LirInst::ConstFloat { dst, ty, bits } => {
+    |                      ^^^^^^^^^^ variant not found in `LirInst`
+
+error[E0599]: no variant named `Alloca` found for enum `LirInst`
+   --> tests/common/lir_interp.rs:277:22
+    |
+277 |             LirInst::Alloca { dst, size, count } => {
+    |                      ^^^^^^ variant not found in `LirInst`
+
+error[E0026]: variant `utiny_lir::LirInst::BinOp` does not have a field named `checked`
+   --> tests/common/lir_interp.rs:294:17
+    |
+294 |                 checked,
+    |                 ^^^^^^^ variant `utiny_lir::LirInst::BinOp` does not have this field
+
+error[E0026]: variant `UnOp` does not have a field named `checked`
+   --> tests/common/lir_interp.rs:306:17
+    |
+306 |                 checked,
+    |                 ^^^^^^^ variant `UnOp` does not have this field
+
+error[E0599]: no variant named `Cast` found for enum `LirInst`
+   --> tests/common/lir_interp.rs:330:22
+    |
+330 |             LirInst::Cast {
+    |                      ^^^^ variant not found in `LirInst`
+
+error[E0599]: no variant named `Gep` found for enum `LirInst`
+   --> tests/common/lir_interp.rs:341:22
+    |
+341 |             LirInst::Gep {
+    |                      ^^^ variant not found in `LirInst`
+
+error[E0599]: no variant named `PtrDiff` found for enum `LirInst`
+   --> tests/common/lir_interp.rs:363:22
+    |
+363 |             LirInst::PtrDiff {
+    |                      ^^^^^^^ variant not found in `LirInst`
+
+error[E0599]: no variant named `Alloca` found for enum `LirInst`
+   --> tests/lir_p2_2b_c_core.rs:164:30
+    |
+164 |                     LirInst::Alloca { .. } => allocas += 1,
+    |                              ^^^^^^ variant not found in `LirInst`
+
+error[E0027]: pattern does not mention field `dst`
+   --> tests/lir_p2_2b_c_core.rs:165:21
+    |
+165 | /                     LirInst::ConstInt {
+166 | |                         ty: LirType::Ptr,
+167 | |                         bits,
+168 | |                     } => assert_eq!(
+    | |_____________________^ missing field `dst`
+    |
+help: include the missing field in the pattern
+    |
+167 -                         bits,
+168 -                     } => assert_eq!(
+167 +                         bits, dst } => assert_eq!(
+    |
+help: if you don't care about this missing field, you can explicitly ignore it
+    |
+167 -                         bits,
+168 -                     } => assert_eq!(
+167 +                         bits, dst: _ } => assert_eq!(
+    |
+help: or always ignore missing fields here
+    |
+167 -                         bits,
+168 -                     } => assert_eq!(
+167 +                         bits, .. } => assert_eq!(
+    |
+
+Some errors have detailed explanations: E0026, E0027, E0425, E0432, E0599.
+For more information about an error, try `rustc --explain E0026`.
+error: could not compile `utiny-compiler` (test "lir_p2_2b_c_core") due to 13 previous errors

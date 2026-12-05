@@ -73,6 +73,19 @@ pub enum CmpOpKind {
     Ge,
 }
 
+/// Explicit value conversions between scalar LIR types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CastKind {
+    Trunc,
+    Sext,
+    Zext,
+    Bitcast,
+    IntToFloat,
+    FloatToInt,
+    FloatToFloat,
+}
+
 /// A single SSA instruction (each `dst` is a fresh SSA definition).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "inst", rename_all = "snake_case")]
@@ -86,18 +99,33 @@ pub enum LirInst {
         dst: Reg,
         value: bool,
     },
+    ConstFloat {
+        dst: Reg,
+        ty: LirType,
+        bits: u64,
+    },
+    /// A stack slot of `size * count` bytes; `dst` is a `Ptr`.
+    Alloca {
+        dst: Reg,
+        size: u64,
+        count: Reg,
+    },
     BinOp {
         dst: Reg,
         op: BinOpKind,
         ty: LirType,
         lhs: Reg,
         rhs: Reg,
+        /// Trap when the result does not fit `ty` (checked overflow).
+        checked: bool,
     },
     UnOp {
         dst: Reg,
         op: UnOpKind,
         ty: LirType,
         src: Reg,
+        /// Trap when the result does not fit `ty` (checked overflow).
+        checked: bool,
     },
     /// Comparison of two `ty` operands producing a `Bool` in `dst`.
     Cmp {
@@ -106,6 +134,29 @@ pub enum LirInst {
         ty: LirType,
         lhs: Reg,
         rhs: Reg,
+    },
+    /// Explicit conversion of `src` from `from` to `to`.
+    Cast {
+        dst: Reg,
+        kind: CastKind,
+        from: LirType,
+        to: LirType,
+        src: Reg,
+    },
+    /// `dst = base + index * scale` byte address arithmetic; `dst` is a `Ptr`.
+    Gep {
+        dst: Reg,
+        base: Reg,
+        index: Reg,
+        scale: u64,
+    },
+    /// `dst = (lhs - rhs) / scale` as an integer.
+    PtrDiff {
+        dst: Reg,
+        ty: LirType,
+        lhs: Reg,
+        rhs: Reg,
+        scale: u64,
     },
     Load {
         dst: Reg,
@@ -142,6 +193,10 @@ pub enum LirTerminator {
         if_false: usize,
     },
     Return(Vec<Reg>),
+    /// Runtime fault: the backend decides how to abort, `code` names the reason.
+    Trap {
+        code: String,
+    },
     Unreachable,
 }
 
@@ -184,9 +239,14 @@ impl LirInst {
         match self {
             LirInst::ConstInt { dst, .. }
             | LirInst::ConstBool { dst, .. }
+            | LirInst::ConstFloat { dst, .. }
+            | LirInst::Alloca { dst, .. }
             | LirInst::BinOp { dst, .. }
             | LirInst::UnOp { dst, .. }
             | LirInst::Cmp { dst, .. }
+            | LirInst::Cast { dst, .. }
+            | LirInst::Gep { dst, .. }
+            | LirInst::PtrDiff { dst, .. }
             | LirInst::Load { dst, .. }
             | LirInst::Phi { dst, .. } => Some(*dst),
             LirInst::Call { dst, .. } => *dst,
@@ -197,10 +257,16 @@ impl LirInst {
     /// The SSA registers this instruction reads.
     fn uses(&self) -> Vec<Reg> {
         match self {
-            LirInst::ConstInt { .. } | LirInst::ConstBool { .. } => Vec::new(),
+            LirInst::ConstInt { .. } | LirInst::ConstBool { .. } | LirInst::ConstFloat { .. } => {
+                Vec::new()
+            }
+            LirInst::Alloca { count, .. } => vec![*count],
             LirInst::BinOp { lhs, rhs, .. } => vec![*lhs, *rhs],
             LirInst::UnOp { src, .. } => vec![*src],
             LirInst::Cmp { lhs, rhs, .. } => vec![*lhs, *rhs],
+            LirInst::Cast { src, .. } => vec![*src],
+            LirInst::Gep { base, index, .. } => vec![*base, *index],
+            LirInst::PtrDiff { lhs, rhs, .. } => vec![*lhs, *rhs],
             LirInst::Load { addr, .. } => vec![*addr],
             LirInst::Store { addr, src, .. } => vec![*addr, *src],
             LirInst::Call { args, .. } => args.clone(),
@@ -211,11 +277,14 @@ impl LirInst {
     /// The declared result type of the defined register (if typed).
     fn result_ty(&self) -> Option<LirType> {
         match self {
-            LirInst::ConstInt { ty, .. } => Some(*ty),
+            LirInst::ConstInt { ty, .. } | LirInst::ConstFloat { ty, .. } => Some(*ty),
             LirInst::ConstBool { .. } => Some(LirType::Bool),
-            LirInst::BinOp { ty, .. } | LirInst::UnOp { ty, .. } | LirInst::Load { ty, .. } => {
-                Some(*ty)
-            }
+            LirInst::Alloca { .. } | LirInst::Gep { .. } => Some(LirType::Ptr),
+            LirInst::BinOp { ty, .. }
+            | LirInst::UnOp { ty, .. }
+            | LirInst::Load { ty, .. }
+            | LirInst::PtrDiff { ty, .. } => Some(*ty),
+            LirInst::Cast { to, .. } => Some(*to),
             LirInst::Cmp { .. } => Some(LirType::Bool),
             LirInst::Call { ty, .. } => *ty,
             LirInst::Phi { ty, .. } => Some(*ty),
@@ -425,6 +494,96 @@ pub fn verify_lir_ssa(f: &LirFunction) -> DiagnosticResult<()> {
         }
     }
 
+    // 4b. Remaining instruction shapes and terminators: operand/result types
+    // must line up and returns must match the declared signature.
+    let is_int = |t: LirType| {
+        matches!(
+            t,
+            LirType::I8
+                | LirType::I16
+                | LirType::I32
+                | LirType::I64
+                | LirType::U8
+                | LirType::U16
+                | LirType::U32
+                | LirType::U64
+        )
+    };
+    let want = |r: &Reg, expected: LirType, what: &str| -> DiagnosticResult<()> {
+        match def_ty.get(r) {
+            Some(&t) if t == expected || ptr_int_compatible(t, expected) => Ok(()),
+            Some(&t) => Err(err(
+                "E-LIR-TYPE",
+                format!(
+                    "{what} operand %{} has type {t:?}, expected {expected:?}",
+                    r.0
+                ),
+            )),
+            None => Ok(()),
+        }
+    };
+    let want_int = |r: &Reg, what: &str| -> DiagnosticResult<()> {
+        match def_ty.get(r) {
+            Some(&t) if is_int(t) => Ok(()),
+            Some(&t) => Err(err(
+                "E-LIR-TYPE",
+                format!("{what} operand %{} must be an integer, got {t:?}", r.0),
+            )),
+            None => Ok(()),
+        }
+    };
+    for b in &f.blocks {
+        for inst in &b.insts {
+            match inst {
+                LirInst::Cmp { ty, lhs, rhs, .. } => {
+                    want(lhs, *ty, "cmp")?;
+                    want(rhs, *ty, "cmp")?;
+                }
+                LirInst::Alloca { count, .. } => want_int(count, "alloca count")?,
+                LirInst::Cast { from, src, .. } => want(src, *from, "cast")?,
+                LirInst::Gep { base, index, .. } => {
+                    want(base, LirType::Ptr, "gep base")?;
+                    want_int(index, "gep index")?;
+                }
+                LirInst::PtrDiff { ty, lhs, rhs, .. } => {
+                    want(lhs, LirType::Ptr, "ptrdiff")?;
+                    want(rhs, LirType::Ptr, "ptrdiff")?;
+                    if !is_int(*ty) {
+                        return Err(err(
+                            "E-LIR-TYPE",
+                            format!("ptrdiff result must be an integer, got {ty:?}"),
+                        ));
+                    }
+                }
+                LirInst::Load { addr, .. } => want(addr, LirType::Ptr, "load address")?,
+                LirInst::Store { ty, addr, src } => {
+                    want(addr, LirType::Ptr, "store address")?;
+                    want(src, *ty, "store value")?;
+                }
+                _ => {}
+            }
+        }
+        match &b.terminator {
+            LirTerminator::Branch { cond, .. } => want(cond, LirType::Bool, "branch condition")?,
+            LirTerminator::Return(regs) => {
+                if regs.len() != f.results.len() {
+                    return Err(err(
+                        "E-LIR-TYPE",
+                        format!(
+                            "return has {} values but the function declares {} results",
+                            regs.len(),
+                            f.results.len()
+                        ),
+                    ));
+                }
+                for (i, r) in regs.iter().enumerate() {
+                    want(r, f.results[i], "return value")?;
+                }
+            }
+            _ => {}
+        }
+    }
+
     Ok(())
 }
 
@@ -438,7 +597,9 @@ fn terminator_targets(t: &LirTerminator) -> Vec<usize> {
         LirTerminator::Branch {
             if_true, if_false, ..
         } => vec![*if_true, *if_false],
-        LirTerminator::Return(_) | LirTerminator::Unreachable => Vec::new(),
+        LirTerminator::Return(_) | LirTerminator::Trap { .. } | LirTerminator::Unreachable => {
+            Vec::new()
+        }
     }
 }
 
@@ -556,16 +717,16 @@ pub fn explain_rules() -> Vec<ExplainRule> {
         mk(
             "E-LIR-UNSUPPORTED-TYPE",
             "an IR v2 type is not yet lowerable to LIR",
-            "the scalar MVP lowering covers bool/int/float/pointer; aggregate, string, closure and dynamic types lower with the full HIR→LIR pipeline",
-            "lower(ProgramIrV2 with a struct-typed function)",
-            "lower(ProgramIrV2 with scalar-typed functions)",
+            "the C-family core lowering covers bool, integers, floats, pointers, functions and array/struct/union values in memory; string, slice, map, interface, channel, closure, dynamic, Rc/RefCell, tagged-enum and complex types land with the Go and polyglot lowering",
+            "lower(a function using a String or Map typed value)",
+            "lower(a C-family function with scalar, pointer and aggregate values)",
         ),
         mk(
             "E-LIR-UNSUPPORTED-INST",
             "an IR v2 instruction is not yet lowerable to LIR",
-            "the MVP lowering covers constants, int/float ops, comparisons, Not, casts, locals and control flow; the remaining IR v2 instructions lower with the full pipeline",
-            "lower(a function containing MapMake / DynContainerAt)",
-            "lower(a scalar arithmetic function)",
+            "the C-family core lowering covers constants, int/float ops, comparisons, casts, locals, aggregates, pointer memory, direct and extern calls and the scalar stdlib builtins; slices, strings, maps, closures, interfaces, channels, goroutines, defer/panic, exceptions and dynamic values land later",
+            "lower(a function containing SliceMakeAt / MapMake / DynContainerAt)",
+            "lower(a C-family function with scalars, pointers, aggregates and calls)",
         ),
     ]
 }

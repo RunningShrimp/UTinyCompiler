@@ -1,0 +1,32 @@
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.35s
+     Running tests/lir_p2_2b_c_core.rs (target/debug/deps/lir_p2_2b_c_core-d378ef5001d2c21e)
+
+running 9 tests
+test test_lir_p2_2b_04_casts_lower_to_typed_ssa ... ok
+test test_lir_p2_2b_01_c11_scalar_program_lowers_to_verified_ssa ... ok
+test test_lir_p2_2b_07_checked_overflow_traps_in_both ... ok
+test test_lir_p2_2b_06_out_of_bounds_index_traps_in_both ... ok
+test test_lir_p2_2b_09_trap_codes_match_the_vm ... FAILED
+test test_lir_p2_2b_08_driver_facade_lowers_and_reports_unsupported ... ok
+test test_lir_p2_2b_02_c11_pointer_aggregate_program_lowers_to_verified_ssa ... ok
+test test_lir_p2_2b_03_locals_use_alloca_slots_not_constant_addresses ... ok
+test test_lir_p2_2b_05_vm_and_lir_interpreter_agree ... ok
+
+failures:
+
+---- test_lir_p2_2b_09_trap_codes_match_the_vm stdout ----
+
+thread 'test_lir_p2_2b_09_trap_codes_match_the_vm' (3746196) panicked at tests/lir_p2_2b_c_core.rs:318:45:
+assertion `left == right` failed: LIR trap code must be the VM fault code for trap-div
+  left: "E-VM-DIV-ZERO"
+ right: "E-VM-DIVIDE-BY-ZERO"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_lir_p2_2b_09_trap_codes_match_the_vm
+
+test result: FAILED. 8 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+error: test failed, to rerun pass `-p utiny-compiler --test lir_p2_2b_c_core`

@@ -1,0 +1,60 @@
+# P2-2b tests 10 + 11 - red state - 2026-12-05 12:00 (main tree)
+# command: cargo test --locked --workspace --test lir_p2_2b_c_core (one suite; the output
+#   below names the suite and its test binary, lir_p2_2b_c_core-d378ef5001d2c21e)
+# Result: exit 101, 9 passed / 2 failed.
+#
+# Why these two tests exist: they belong to the P2-3 / P2-4 round (INSTANCE.md section 36),
+# not to P2-2b. The P2-3 suite checks every pass against the test-only LIR interpreter
+# (tests/common/lir_interp.rs, not part of any crate), so that interpreter has to agree
+# with the VM on implicit traps and on float results before it can serve as the reference.
+# Both tests were written before their fix (AGENTS.md R2); the fix is in the interpreter
+# only, no crate changed for these two:
+#   10  implicit_trap_codes_match_the_vm          for `trap-f2i` the interpreter trapped with
+#       the generic "E-VM-CAST" where the VM faults "E-VM-FLOAT-TO-INT";
+#   11  interpreter_matches_core_numeric_policies  a float NaN result kept its payload
+#       (9221120237041090561) instead of the canonical NaN of utiny-core::numerics
+#       (9221120237041090560).
+# Green state: lir-p2-2b-implicit-traps-green.log (11 passed). A third divergence of the
+# same interpreter, the double rounding of int -> f32, is lir-p2-2b-12-i2f-red.log.
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.58s
+     Running tests/lir_p2_2b_c_core.rs (target/debug/deps/lir_p2_2b_c_core-d378ef5001d2c21e)
+
+running 11 tests
+test test_lir_p2_2b_07_checked_overflow_traps_in_both ... ok
+test test_lir_p2_2b_01_c11_scalar_program_lowers_to_verified_ssa ... ok
+test test_lir_p2_2b_06_out_of_bounds_index_traps_in_both ... ok
+test test_lir_p2_2b_10_implicit_trap_codes_match_the_vm ... FAILED
+test test_lir_p2_2b_11_interpreter_matches_core_numeric_policies ... FAILED
+test test_lir_p2_2b_04_casts_lower_to_typed_ssa ... ok
+test test_lir_p2_2b_08_driver_facade_lowers_and_reports_unsupported ... ok
+test test_lir_p2_2b_09_trap_codes_match_the_vm ... ok
+test test_lir_p2_2b_03_locals_use_alloca_slots_not_constant_addresses ... ok
+test test_lir_p2_2b_02_c11_pointer_aggregate_program_lowers_to_verified_ssa ... ok
+test test_lir_p2_2b_05_vm_and_lir_interpreter_agree ... ok
+
+failures:
+
+---- test_lir_p2_2b_10_implicit_trap_codes_match_the_vm stdout ----
+
+thread 'test_lir_p2_2b_10_implicit_trap_codes_match_the_vm' (3956472) panicked at tests/lir_p2_2b_c_core.rs:372:44:
+assertion `left == right` failed: LIR trap code must be the VM fault code for trap-f2i
+  left: "E-VM-CAST"
+ right: "E-VM-FLOAT-TO-INT"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- test_lir_p2_2b_11_interpreter_matches_core_numeric_policies stdout ----
+
+thread 'test_lir_p2_2b_11_interpreter_matches_core_numeric_policies' (3956499) panicked at tests/lir_p2_2b_c_core.rs:439:5:
+assertion `left == right` failed: NaN results must be canonicalized like utiny-core::numerics
+  left: 9221120237041090561
+ right: 9221120237041090560
+
+
+failures:
+    test_lir_p2_2b_10_implicit_trap_codes_match_the_vm
+    test_lir_p2_2b_11_interpreter_matches_core_numeric_policies
+
+test result: FAILED. 9 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+error: test failed, to rerun pass `-p utiny-compiler --test lir_p2_2b_c_core`

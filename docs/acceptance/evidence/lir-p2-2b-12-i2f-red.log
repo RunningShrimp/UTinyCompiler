@@ -1,0 +1,46 @@
+P2-2b-12 red state — the test-only LIR interpreter double-rounds int -> f32
+================================================================================
+Date: 2026-12-05
+Command: cargo test --locked --workspace --test lir_p2_2b_c_core test_lir_p2_2b_12
+Result: exit 101 (0 passed, 1 failed)
+
+Context
+-------
+Found while reviewing the c11-emit emitter (Phase 2 P2-4). The VM oracle prints
+"once\nonce-u\n" (one rounding, numerics::eval_int_to_f32); the test interpreter
+prints "twice\ntwice-u\n" because tests/common/lir_interp.rs converts through
+f64 first (CastKind::IntToFloat). The same pattern sits in the production
+constant folder crates/utiny-lir/src/passes/sccp/numeric.rs and is a real
+miscompile at -O2 for every LIR consumer (see lir-p2-3-16-i2f-red.log).
+
+An earlier version of this test used 4611686017602754073, which does NOT
+distinguish the two roundings (both give 2^62): it passed against the defective
+interpreter and was therefore a vacuous test. The corrected test uses one below
+the f32 midpoint between (2^24 - 1) * 2^38 and 2^62.
+
+Raw output follows.
+
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.08s
+     Running tests/lir_p2_2b_c_core.rs (target/debug/deps/lir_p2_2b_c_core-f4045310a15350eb)
+
+running 1 test
+test test_lir_p2_2b_12_int_to_f32_is_single_rounding_like_the_vm ... FAILED
+
+failures:
+
+---- test_lir_p2_2b_12_int_to_f32_is_single_rounding_like_the_vm stdout ----
+
+thread 'test_lir_p2_2b_12_int_to_f32_is_single_rounding_like_the_vm' (4370167) panicked at tests/lir_p2_2b_c_core.rs:527:5:
+assertion `left == right` failed: the LIR interpreter must round int -> f32 like the VM
+  left: (0, [116, 119, 105, 99, 101, 10, 116, 119, 105, 99, 101, 45, 117, 10])
+ right: (0, [111, 110, 99, 101, 10, 111, 110, 99, 101, 45, 117, 10])
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_lir_p2_2b_12_int_to_f32_is_single_rounding_like_the_vm
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.09s
+
+error: test failed, to rerun pass `-p utiny-compiler --test lir_p2_2b_c_core`

@@ -31,6 +31,7 @@ fn valid_add_fn() -> LirFunction {
                 ty: i32_ty(),
                 lhs: r(0),
                 rhs: r(1),
+                checked: false,
             }],
             terminator: LirTerminator::Return(vec![r(2)]),
         }],
@@ -54,6 +55,7 @@ fn test_lir_p2_1_02_double_definition_rejected() {
         ty: i32_ty(),
         lhs: r(0),
         rhs: r(1),
+        checked: false,
     });
     let err = verify_lir_ssa(&f).expect_err("double definition must be rejected");
     assert_eq!(err.code, "E-LIR-SSA-REDEF");
@@ -72,6 +74,7 @@ fn test_lir_p2_1_03_use_before_def_rejected() {
             ty: i32_ty(),
             lhs: r(9), // undefined register
             rhs: r(1),
+            checked: false,
         },
     );
     let err = verify_lir_ssa(&f).expect_err("use-before-def must be rejected");
@@ -84,7 +87,7 @@ fn test_lir_p2_1_04_phi_incoming_block_correspondence() {
     // entry -> b1 ; entry -> b2 ; b1,b2 -> join (phi at join)
     let f = LirFunction {
         name: "phi".to_owned(),
-        params: vec![i32_ty()],
+        params: vec![LirType::Bool],
         results: vec![i32_ty()],
         entry: 0,
         blocks: vec![
@@ -141,6 +144,7 @@ fn test_lir_p2_1_05_type_mismatch_rejected() {
         ty: LirType::I64, // declared I64 but operands are I32
         lhs: r(2),
         rhs: r(2),
+        checked: false,
     });
     let err = verify_lir_ssa(&f).expect_err("type mismatch must be rejected");
     assert_eq!(err.code, "E-LIR-TYPE");
@@ -151,7 +155,7 @@ fn test_lir_p2_1_05_type_mismatch_rejected() {
 fn test_lir_p2_1_06_valid_phi_passes() {
     let f = LirFunction {
         name: "phi".to_owned(),
-        params: vec![i32_ty()],
+        params: vec![LirType::Bool],
         results: vec![i32_ty()],
         entry: 0,
         blocks: vec![

@@ -1,0 +1,129 @@
+$ cargo test --locked --workspace --test frontend_crate_layout
+# Frontend crate split, red stage 3 (captured 2026-12-06): TEST-LAYOUT-05 wired in (mod frontend_oversize in
+# tests/frontend_crate_layout.rs; the test and its two tables in tests/frontend_oversize/mod.rs) after phase a
+# of the split and before the file cut. State: branch refactor/split-utiny-frontends at 32690cc plus this test.
+# TEST-LAYOUT-01, 02, 03, 04, 06 are green here (frontend-split-green.log). 05 fails twice over: 49 files of the
+# ten crates are over 300 lines, and the 45 files it registers for phase b do not exist yet. The list after
+# `panicked` is the assertion's own output.
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.83s
+     Running tests/frontend_crate_layout.rs (target/debug/deps/frontend_crate_layout-aba4cc077fcdb7d2)
+
+running 6 tests
+test test_layout_03_facade_keeps_only_the_composition_root ... ok
+test test_layout_01_workspace_members_include_the_frontend_crates ... ok
+test test_layout_04_facade_paths_used_by_consumers_stay_resolvable ... ok
+test test_layout_06_builtin_profiles_are_unchanged ... ok
+test test_layout_02_no_forbidden_dependency_edges ... ok
+test frontend_oversize::test_layout_05_frontend_files_stay_within_300_lines ... FAILED
+
+failures:
+
+---- frontend_oversize::test_layout_05_frontend_files_stay_within_300_lines stdout ----
+
+thread 'frontend_oversize::test_layout_05_frontend_files_stay_within_300_lines' (6129098) panicked at tests/frontend_oversize/mod.rs:210:5:
+TEST-LAYOUT-05: frontend files stay within 300 lines unless registered:
+  crates/utiny-stdlib/src/py3_stdlib.rs: 4133 lines
+  crates/utiny-stdlib/src/go1_stdlib.rs: 1230 lines
+  crates/utiny-stdlib/src/cpp20_stdlib.rs: 2825 lines
+  crates/utiny-stdlib/src/rust2024_stdlib.rs: 305 lines
+  crates/utiny-stdlib/src/c11_stdlib.rs: 1166 lines
+  crates/utiny-frontend-cpreproc/src/lib.rs: 1700 lines
+  crates/utiny-frontend-c/src/c0/body.rs: 628 lines
+  crates/utiny-frontend-c/src/c0.rs: 1045 lines
+  crates/utiny-frontend-c/src/adapters.rs: 813 lines
+  crates/utiny-frontend-c/src/c11/body.rs: 6959 lines
+  crates/utiny-frontend-c/src/c11/mod.rs: 5228 lines
+  crates/utiny-frontend-go/src/go0.rs: 1743 lines
+  crates/utiny-frontend-go/src/go1/packages.rs: 1111 lines
+  crates/utiny-frontend-go/src/go1/body.rs: 12715 lines
+  crates/utiny-frontend-go/src/go1/mod.rs: 4776 lines
+  crates/utiny-frontend-go/src/adapters.rs: 558 lines
+  crates/utiny-frontend-minilang/src/lib.rs: 395 lines
+  crates/utiny-frontend-minilang/src/check_lower.rs: 2719 lines
+  crates/utiny-frontend-minilang/src/lexer.rs: 365 lines
+  crates/utiny-frontend-minilang/src/parser.rs: 1502 lines
+  crates/utiny-frontend-python/src/runtime.rs: 3294 lines
+  crates/utiny-frontend-python/src/lib.rs: 686 lines
+  crates/utiny-frontend-python/src/explain.rs: 305 lines
+  crates/utiny-frontend-python/src/pyrt.rs: 1137 lines
+  crates/utiny-frontend-python/src/checker.rs: 3640 lines
+  crates/utiny-frontend-python/src/ast.rs: 349 lines
+  crates/utiny-frontend-python/src/lexer.rs: 1518 lines
+  crates/utiny-frontend-python/src/lower.rs: 5709 lines
+  crates/utiny-frontend-python/src/parser.rs: 2443 lines
+  crates/utiny-frontend-cpp/src/sema.rs: 2938 lines
+  crates/utiny-frontend-cpp/src/types.rs: 864 lines
+  crates/utiny-frontend-cpp/src/check.rs: 2010 lines
+  crates/utiny-frontend-cpp/src/lib.rs: 482 lines
+  crates/utiny-frontend-cpp/src/explain.rs: 326 lines
+  crates/utiny-frontend-cpp/src/ast.rs: 632 lines
+  crates/utiny-frontend-cpp/src/check_expr.rs: 4851 lines
+  crates/utiny-frontend-cpp/src/lexer.rs: 763 lines
+  crates/utiny-frontend-cpp/src/lower.rs: 9238 lines
+  crates/utiny-frontend-cpp/src/parser.rs: 3812 lines
+  crates/utiny-frontend-rust/src/sema.rs: 8098 lines
+  crates/utiny-frontend-rust/src/types.rs: 1312 lines
+  crates/utiny-frontend-rust/src/lib.rs: 401 lines
+  crates/utiny-frontend-rust/src/borrowck.rs: 1560 lines
+  crates/utiny-frontend-rust/src/macro_expand.rs: 1376 lines
+  crates/utiny-frontend-rust/src/exhaustiveness.rs: 907 lines
+  crates/utiny-frontend-rust/src/ast.rs: 597 lines
+  crates/utiny-frontend-rust/src/lexer.rs: 1066 lines
+  crates/utiny-frontend-rust/src/lower.rs: 10258 lines
+  crates/utiny-frontend-rust/src/parser.rs: 3469 lines
+  crates/utiny-stdlib/src/cpp20_stdlib/build_cpp20_builtins_module_fn.rs: registered, but there is no such file
+  crates/utiny-frontend-c/src/c11/body/lower_expr.rs: registered, but there is no such file
+  crates/utiny-frontend-c/src/c11/body/parse_statement.rs: registered, but there is no such file
+  crates/utiny-frontend-c/src/c11/parse_struct_specifier_fn.rs: registered, but there is no such file
+  crates/utiny-frontend-c/src/c11/body/parse_local_decl_with_attrs.rs: registered, but there is no such file
+  crates/utiny-frontend-c/src/c11/body/lower_binary.rs: registered, but there is no such file
+  crates/utiny-frontend-c/src/c11/parse_type_specifier_with_quals_fn.rs: registered, but there is no such file
+  crates/utiny-frontend-c/src/c11/parse_top_level.rs: registered, but there is no such file
+  crates/utiny-frontend-c/src/c11/body/lower_assignment.rs: registered, but there is no such file
+  crates/utiny-frontend-c/src/c11/body/emit_implicit_convert.rs: registered, but there is no such file
+  crates/utiny-frontend-c/src/c11/compile_tu_module_with_mode_bag_fn.rs: registered, but there is no such file
+  crates/utiny-frontend-go/src/go1/body/emit_expr.rs: registered, but there is no such file
+  crates/utiny-frontend-go/src/go1/body/parse_for_range.rs: registered, but there is no such file
+  crates/utiny-frontend-go/src/go1/body/parse_primary_non_paren.rs: registered, but there is no such file
+  crates/utiny-frontend-go/src/go1/body/parse_named_statement.rs: registered, but there is no such file
+  crates/utiny-frontend-go/src/go1/compile_with_cache_bag_inner_fn.rs: registered, but there is no such file
+  crates/utiny-frontend-go/src/go1/body/parse_postfix_step.rs: registered, but there is no such file
+  crates/utiny-frontend-go/src/go1/body/parse_defer_stmt.rs: registered, but there is no such file
+  crates/utiny-frontend-go/src/go1/body/parse_closure_literal.rs: registered, but there is no such file
+  crates/utiny-frontend-go/src/go1/body/parse_select.rs: registered, but there is no such file
+  crates/utiny-frontend-go/src/go1/body/store_lvalue.rs: registered, but there is no such file
+  crates/utiny-frontend-minilang/src/check_lower/lower_expr.rs: registered, but there is no such file
+  crates/utiny-frontend-minilang/src/check_lower/compile_module_fn.rs: registered, but there is no such file
+  crates/utiny-frontend-minilang/src/check_lower/lower_stmt.rs: registered, but there is no such file
+  crates/utiny-frontend-python/src/runtime/emit_all_intrinsics_fn.rs: registered, but there is no such file
+  crates/utiny-frontend-python/src/checker/check_stmt.rs: registered, but there is no such file
+  crates/utiny-frontend-python/src/checker/check_expr.rs: registered, but there is no such file
+  crates/utiny-frontend-python/src/lower/emit_expr.rs: registered, but there is no such file
+  crates/utiny-frontend-python/src/lower/emit_stmt.rs: registered, but there is no such file
+  crates/utiny-frontend-python/src/lower/emit_main_fn.rs: registered, but there is no such file
+  crates/utiny-frontend-python/src/explain/py3_explain_rules_fn.rs: registered, but there is no such file
+  crates/utiny-frontend-cpp/src/lower/lower_stl_op.rs: registered, but there is no such file
+  crates/utiny-frontend-cpp/src/sema/register_concrete_class.rs: registered, but there is no such file
+  crates/utiny-frontend-cpp/src/lower/lower_stmt.rs: registered, but there is no such file
+  crates/utiny-frontend-cpp/src/lower/lower_expr.rs: registered, but there is no such file
+  crates/utiny-frontend-cpp/src/check_expr/stl_member_call.rs: registered, but there is no such file
+  crates/utiny-frontend-cpp/src/check_expr/ident.rs: registered, but there is no such file
+  crates/utiny-frontend-cpp/src/check/range_for.rs: registered, but there is no such file
+  crates/utiny-frontend-cpp/src/check_expr/convert.rs: registered, but there is no such file
+  crates/utiny-frontend-rust/src/lower/lower_builtin_call.rs: registered, but there is no such file
+  crates/utiny-frontend-rust/src/sema/try_builtin_method.rs: registered, but there is no such file
+  crates/utiny-frontend-rust/src/sema/check_expr_inner.rs: registered, but there is no such file
+  crates/utiny-frontend-rust/src/parser/parse_prefix_expr.rs: registered, but there is no such file
+  crates/utiny-frontend-rust/src/lexer/lex_file_fn.rs: registered, but there is no such file
+  crates/utiny-frontend-minilang/src/mini_lang_frontend.rs: registered, but there is no such file
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    frontend_oversize::test_layout_05_frontend_files_stay_within_300_lines
+
+test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p utiny-compiler --test frontend_crate_layout`
+test exit=101

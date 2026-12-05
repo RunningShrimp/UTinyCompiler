@@ -13,6 +13,10 @@ use std::path::Path;
 use utiny_frontends::graph::{find_cycles, topo_layers_deps_first};
 use utiny_frontends::registry::FrontendRegistry;
 
+/// TEST-LAYOUT-05, the 300-line rule of the files, with the files registered
+/// as exceptions.
+mod frontend_oversize;
+
 /// Crates the frontends are split into. Each entry lists every crate it may
 /// depend on besides `utiny-core` and `utiny-ir` (IC-5: no third-party crate
 /// other than `serde`, no dependency on the aggregator or on the layers above

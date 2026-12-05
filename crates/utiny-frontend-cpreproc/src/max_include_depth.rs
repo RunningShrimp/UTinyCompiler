@@ -1,0 +1,224 @@
+use super::*;
+
+pub const MAX_INCLUDE_DEPTH: usize = 64;
+
+pub const MAX_MACRO_DEPTH: usize = 64;
+
+pub const MAX_PREPROC_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct MacroOrigin {
+    pub name: String,
+    pub file: String,
+    pub span: Range<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExpansionSite {
+    pub expanded_range: Range<usize>,
+    pub call_file: String,
+    pub call_span: Range<usize>,
+    pub macro_origin: MacroOrigin,
+}
+
+#[derive(Debug, Clone)]
+pub struct LineOrigin {
+    pub expanded_range: Range<usize>,
+    pub file: String,
+    pub orig_range: Range<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DirectUserInclude {
+    pub include_name: String,
+    pub resolved_path: String,
+    pub directive_span: Range<usize>,
+    pub expanded_range: Range<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreprocessedUnit {
+    pub expanded: String,
+    pub included_headers: Vec<String>,
+    pub include_edges: Vec<(String, String)>,
+    pub macro_defs: BTreeMap<String, MacroOrigin>,
+    pub expansion_sites: Vec<ExpansionSite>,
+    pub line_origins: Vec<LineOrigin>,
+    pub direct_user_includes: Vec<DirectUserInclude>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MacroDef {
+    pub(crate) origin: MacroOrigin,
+    pub(crate) params: Option<Vec<String>>,
+    pub(crate) variadic: bool,
+    pub(crate) body: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CondFrame {
+    pub(crate) parent_active: bool,
+    pub(crate) this_active: bool,
+    pub(crate) any_taken: bool,
+    pub(crate) saw_else: bool,
+}
+
+pub(crate) struct Preprocessor<'a> {
+    pub(crate) headers: &'a BTreeMap<String, String>,
+    pub(crate) include_dirs: &'a [String],
+    pub(crate) macros: BTreeMap<String, MacroDef>,
+    pub(crate) pragma_once: BTreeSet<String>,
+    pub(crate) included_headers: BTreeSet<String>,
+    pub(crate) include_edges: BTreeSet<(String, String)>,
+    pub(crate) expansion_sites: Vec<ExpansionSite>,
+    pub(crate) line_origins: Vec<LineOrigin>,
+    pub(crate) direct_user_includes: Vec<DirectUserInclude>,
+    pub(crate) output: String,
+}
+
+/// C language standard edition mode (`SPEC-STD-001`, `ADR-016`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CStandardMode {
+    #[default]
+    C11,
+    C23,
+}
+
+impl CStandardMode {
+    pub fn is_c23(self) -> bool {
+        matches!(self, Self::C23)
+    }
+}
+
+pub fn preprocess_unit(
+    file_path: &str,
+    source: &str,
+    headers: &BTreeMap<String, String>,
+    include_dirs: &[String],
+    defines: &BTreeMap<String, String>,
+) -> DiagnosticResult<PreprocessedUnit> {
+    preprocess_unit_with_mode(
+        file_path,
+        source,
+        headers,
+        include_dirs,
+        defines,
+        CStandardMode::C11,
+    )
+}
+
+pub fn preprocess_unit_with_mode(
+    file_path: &str,
+    source: &str,
+    headers: &BTreeMap<String, String>,
+    include_dirs: &[String],
+    defines: &BTreeMap<String, String>,
+    mode: CStandardMode,
+) -> DiagnosticResult<PreprocessedUnit> {
+    let stdc_ver = match mode {
+        CStandardMode::C11 => "201112L",
+        CStandardMode::C23 => "202311L",
+    };
+    let mut macros = BTreeMap::new();
+    for (name, val) in [
+        ("__STDC__", "1"),
+        ("__STDC_VERSION__", stdc_ver),
+        ("__UTINY_VM64__", "1"),
+    ] {
+        macros.insert(
+            name.to_owned(),
+            MacroDef {
+                origin: MacroOrigin {
+                    name: name.to_owned(),
+                    file: file_path.to_owned(),
+                    span: 0..0,
+                },
+                params: None,
+                variadic: false,
+                body: val.to_owned(),
+            },
+        );
+    }
+    for (name, val) in defines {
+        macros.insert(
+            name.clone(),
+            MacroDef {
+                origin: MacroOrigin {
+                    name: name.clone(),
+                    file: file_path.to_owned(),
+                    span: 0..0,
+                },
+                params: None,
+                variadic: false,
+                body: val.clone(),
+            },
+        );
+    }
+
+    let mut pp = Preprocessor {
+        headers,
+        include_dirs,
+        macros,
+        pragma_once: BTreeSet::new(),
+        included_headers: BTreeSet::new(),
+        include_edges: BTreeSet::new(),
+        expansion_sites: Vec::new(),
+        line_origins: Vec::new(),
+        direct_user_includes: Vec::new(),
+        output: String::new(),
+    };
+    pp.process_file(file_path, source, 0)?;
+
+    let macro_defs = pp.macros.into_iter().map(|(k, v)| (k, v.origin)).collect();
+    Ok(PreprocessedUnit {
+        expanded: pp.output,
+        included_headers: pp.included_headers.into_iter().collect(),
+        include_edges: pp.include_edges.into_iter().collect(),
+        macro_defs,
+        expansion_sites: pp.expansion_sites,
+        line_origins: pp.line_origins,
+        direct_user_includes: pp.direct_user_includes,
+    })
+}
+
+/// Multi-error variant of `preprocess_unit` that returns a `DiagnosticBag` for SPI callers.
+pub fn preprocess_unit_bag(
+    file_path: &str,
+    source: &str,
+    headers: &BTreeMap<String, String>,
+    include_dirs: &[String],
+    defines: &BTreeMap<String, String>,
+    limits: DiagnosticLimits,
+) -> (Option<PreprocessedUnit>, DiagnosticBag) {
+    preprocess_unit_bag_with_mode(
+        file_path,
+        source,
+        headers,
+        include_dirs,
+        defines,
+        CStandardMode::C11,
+        limits,
+    )
+}
+
+pub fn preprocess_unit_bag_with_mode(
+    file_path: &str,
+    source: &str,
+    headers: &BTreeMap<String, String>,
+    include_dirs: &[String],
+    defines: &BTreeMap<String, String>,
+    mode: CStandardMode,
+    limits: DiagnosticLimits,
+) -> (Option<PreprocessedUnit>, DiagnosticBag) {
+    let mut bag = DiagnosticBag::new(limits);
+    match preprocess_unit_with_mode(file_path, source, headers, include_dirs, defines, mode) {
+        Ok(unit) => {
+            emit_unused_include_warnings(file_path, &unit, &mut bag);
+            (Some(unit), bag)
+        }
+        Err(err) => {
+            bag.push_boxed(err);
+            (None, bag)
+        }
+    }
+}

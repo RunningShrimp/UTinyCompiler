@@ -5,7 +5,7 @@ use serde::Serialize;
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult, SourceSpan};
 use utiny_core::diagnostic_bag::DiagnosticBag;
 use utiny_core::workspace::WorkspaceSnapshot;
-use utiny_frontends::go1::packages::{find_cycles, topo_layers_deps_first};
+use utiny_frontends::graph::{find_cycles, topo_layers_deps_first};
 use utiny_frontends::registry::FrontendRegistry;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]

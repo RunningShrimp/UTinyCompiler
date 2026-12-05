@@ -5,6 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-serde.workspace = true
 utiny-core.workspace = true
+utiny-frontend-spi.workspace = true
 utiny-ir.workspace = true

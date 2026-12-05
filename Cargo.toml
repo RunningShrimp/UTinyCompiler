@@ -10,6 +10,7 @@ members = [
     ".",
     "crates/utiny-core",
     "crates/utiny-ir",
+    "crates/utiny-frontend-spi",
     "crates/utiny-frontends",
     "crates/utiny-driver",
     "crates/utiny-cli",
@@ -20,6 +21,7 @@ default-members = [
     ".",
     "crates/utiny-core",
     "crates/utiny-ir",
+    "crates/utiny-frontend-spi",
     "crates/utiny-frontends",
     "crates/utiny-driver",
     "crates/utiny-cli",
@@ -39,6 +41,7 @@ serde_json = "1.0"
 sha2 = "0.10"
 utiny-core = { path = "crates/utiny-core" }
 utiny-ir = { path = "crates/utiny-ir" }
+utiny-frontend-spi = { path = "crates/utiny-frontend-spi" }
 utiny-frontends = { path = "crates/utiny-frontends" }
 utiny-driver = { path = "crates/utiny-driver" }
 utiny-backend = { path = "crates/utiny-backend" }

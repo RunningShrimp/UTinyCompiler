@@ -49,13 +49,7 @@ pub enum ReferenceTarget {
 }
 
 impl AnalysisFacts {
-    pub(crate) fn declare(
-        &mut self,
-        name: &str,
-        file: &str,
-        range: &Range<usize>,
-        kind: EntityKind,
-    ) {
+    pub fn declare(&mut self, name: &str, file: &str, range: &Range<usize>, kind: EntityKind) {
         self.entities.push(Entity {
             name: name.to_owned(),
             source: span(file, range),
@@ -63,7 +57,7 @@ impl AnalysisFacts {
         });
     }
 
-    pub(crate) fn call(&mut self, file: &str, range: &Range<usize>, caller: &str, callee: &str) {
+    pub fn call(&mut self, file: &str, range: &Range<usize>, caller: &str, callee: &str) {
         self.references.push(Reference {
             source: span(file, range),
             target: ReferenceTarget::Call {
@@ -73,7 +67,7 @@ impl AnalysisFacts {
         });
     }
 
-    pub(crate) fn local(&mut self, file: &str, range: &Range<usize>, declaration: &Range<usize>) {
+    pub fn local(&mut self, file: &str, range: &Range<usize>, declaration: &Range<usize>) {
         self.references.push(Reference {
             source: span(file, range),
             target: ReferenceTarget::Local(span(file, declaration)),

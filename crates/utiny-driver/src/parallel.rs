@@ -7,7 +7,7 @@ use utiny_core::diagnostic_bag::DiagnosticBag;
 use utiny_core::source::Snapshot;
 use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};
 use utiny_frontends::facts::AnalysisFacts;
-use utiny_frontends::go1::packages::{find_cycles, topo_layers_deps_first};
+use utiny_frontends::graph::{find_cycles, topo_layers_deps_first};
 use utiny_frontends::spi::{LanguageFrontend, UnitCompileContext, UnitGranularity};
 use utiny_ir::v2::{VerifiedModuleIrV2, verify_module_ir_v2};
 

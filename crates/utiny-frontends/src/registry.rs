@@ -22,15 +22,16 @@ use utiny_ir::v2::VerifiedLibraryArchive;
 
 use crate::c0;
 use crate::c11;
-use crate::facts::AnalysisFacts;
 use crate::go0;
 use crate::go1;
-use crate::spi::{
+use utiny_frontend_spi::facts::AnalysisFacts;
+use utiny_frontend_spi::graph::empty_module_deps;
+use utiny_frontend_spi::spi::{
     CompilationMode, FrontendDependencyGraph, FrontendGraphEdge, FrontendGraphNode,
     FrontendProgram, FrontendProjectOutput, FrontendUnitOutput, LanguageFrontend,
     ProjectCompileContext, UnitCacheInput, UnitCompileContext, UnitGranularity,
 };
-use crate::{BodyCache, BodyCacheV2, LexCache};
+use utiny_frontend_spi::{BodyCache, BodyCacheV2, LexCache};
 
 pub struct FrontendRegistry {
     frontends: BTreeMap<String, Arc<dyn LanguageFrontend>>,
@@ -138,18 +139,6 @@ impl FrontendRegistry {
 
 pub fn ensure_builtin_registered() {
     let _ = FrontendRegistry::builtin();
-}
-
-fn empty_module_deps(ws: &WorkspaceSnapshot) -> FrontendDependencyGraph {
-    let mut module_deps = BTreeMap::new();
-    for m in &ws.modules {
-        module_deps.entry(m.module_id.clone()).or_default();
-    }
-    FrontendDependencyGraph {
-        extra_nodes: Vec::new(),
-        extra_edges: Vec::new(),
-        module_deps,
-    }
 }
 
 fn c11_header_map(ws: &WorkspaceSnapshot) -> (BTreeMap<String, String>, BTreeMap<String, String>) {

@@ -278,11 +278,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "utiny-frontends"
+name = "utiny-frontend-spi"
 version = "0.1.0"
 dependencies = [
  "serde",
  "utiny-core",
+ "utiny-ir",
+]
+
+[[package]]
+name = "utiny-frontends"
+version = "0.1.0"
+dependencies = [
+ "utiny-core",
+ "utiny-frontend-spi",
  "utiny-ir",
 ]
 

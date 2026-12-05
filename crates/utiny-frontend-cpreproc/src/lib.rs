@@ -1,3 +1,6 @@
+//! The C preprocessor of the C-family frontends: includes, macros,
+//! conditional compilation and `CStandardMode` (`ADR-019`).
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::Path;
@@ -781,8 +784,8 @@ impl<'a> Preprocessor<'a> {
             ));
         };
 
-        if is_angle && crate::stdlib::is_unsupported_host_c_header(target) {
-            return Err(crate::unsupported_feature(
+        if is_angle && utiny_stdlib::is_unsupported_host_c_header(target) {
+            return Err(utiny_frontend_spi::unsupported_feature(
                 current_file,
                 span.clone(),
                 "stdlib.host_excluded",
@@ -1673,5 +1676,25 @@ impl<'a> PpExprParser<'a> {
 }
 
 fn pp_err(file: &str, span: Range<usize>, code: &str, msg: impl Into<String>) -> Box<Diagnostic> {
-    super::c11_error(file, span, code, "preprocess", msg)
+    c11_error(file, span, code, "preprocess", msg)
+}
+
+/// A `user_source` diagnostic with `code` and `stage` at `span` of `file`.
+pub fn c11_error(
+    file: &str,
+    span: Range<usize>,
+    code: &str,
+    stage: &str,
+    message: impl Into<String>,
+) -> Box<Diagnostic> {
+    let mut diag =
+        Diagnostic::project_config(code, message, "check the C11 source against c11/0.2 rules");
+    diag.category = "user_source".to_owned();
+    diag.stage = stage.to_owned();
+    diag.primary = Some(Box::new(SourceSpan {
+        file: file.to_owned(),
+        start: span.start,
+        end: span.end,
+    }));
+    diag
 }

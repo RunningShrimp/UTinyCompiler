@@ -1,0 +1,10 @@
+[package]
+name = "utiny-frontend-cpreproc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+utiny-core.workspace = true
+utiny-frontend-spi.workspace = true
+utiny-stdlib.workspace = true

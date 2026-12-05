@@ -21,10 +21,11 @@ use crate::facts::{AnalysisFacts, EntityKind};
 use crate::{BodyCacheV2, CachedBodyV2, LexCache, TokenSpans};
 
 mod body;
-pub mod preproc;
+pub use utiny_frontend_cpreproc as preproc;
 pub mod stdlib_archive;
 
 pub use preproc::CStandardMode;
+pub(crate) use utiny_frontend_cpreproc::c11_error;
 
 pub type C11Result<T> = DiagnosticResult<T>;
 
@@ -5224,23 +5225,4 @@ fn tokenize_bag_with_mode(
         *recovery_steps -= 1;
     }
     tokens
-}
-
-pub(crate) fn c11_error(
-    file: &str,
-    span: Range<usize>,
-    code: &str,
-    stage: &str,
-    message: impl Into<String>,
-) -> Box<Diagnostic> {
-    let mut diag =
-        Diagnostic::project_config(code, message, "check the C11 source against c11/0.2 rules");
-    diag.category = "user_source".to_owned();
-    diag.stage = stage.to_owned();
-    diag.primary = Some(Box::new(SourceSpan {
-        file: file.to_owned(),
-        start: span.start,
-        end: span.end,
-    }));
-    diag
 }

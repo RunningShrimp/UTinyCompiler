@@ -107,10 +107,13 @@ pub struct ArtifactIdentity {
 }
 
 /// Native (`--target native`) build request mirroring the CLI contract
-/// (`SPEC-NATIVE-001` §3): emit form, optimization, debug, safety, and toolchain
-/// overrides. Defaults: `exe` emit, opt 0, safety on.
+/// (`SPEC-NATIVE-001` §3): emit form, backend, optimization, debug, safety, and
+/// toolchain overrides. Defaults: `exe` emit, `llvm-ir` backend, opt 0, safety on.
 #[derive(Debug, Clone)]
 pub struct NativeBuildRequest {
+    /// Downstream `CodegenBackend` id: `llvm-ir` (reads verified IR v2) or
+    /// `c11-emit` (reads the SSA LIR).
+    pub backend: String,
     pub emit: utiny_backend::spi::EmitKind,
     pub opt_level: u8,
     pub debug: bool,
@@ -127,6 +130,7 @@ pub struct NativeBuildRequest {
 impl Default for NativeBuildRequest {
     fn default() -> Self {
         Self {
+            backend: utiny_backend::pipeline::DEFAULT_BACKEND.to_owned(),
             emit: utiny_backend::spi::EmitKind::Executable,
             opt_level: 0,
             debug: false,
@@ -203,8 +207,9 @@ impl Session {
 
     /// Builds the project into a standalone native artifact (`--target native`,
     /// `SPEC-NATIVE-001` AC-NATIVE-02/05/08). Compiles the whole program via the
-    /// normal frontend/verify pipeline, then lowers it through `utiny-backend`
-    /// into the requested `EmitKind` instead of the default `.utir` envelope.
+    /// normal frontend/verify pipeline, then lowers it through the requested
+    /// `utiny-backend` backend into the requested `EmitKind` instead of the
+    /// default `.utir` envelope. An unknown backend id is a usage error.
     pub fn build_native_artifact(
         &self,
         input: &ProjectInput,
@@ -240,9 +245,17 @@ impl Session {
             link_dirs: request.link_dirs.clone(),
             link_libs: request.link_libs.clone(),
         };
-        let info =
-            utiny_backend::pipeline::build_native_artifact(verified, output, request.emit, &opts)
-                .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
+        let backend = utiny_backend::registry::BackendRegistry::builtin()
+            .get(&request.backend)
+            .map_err(|d| DiagnosticReport::from(CommandError::Invalid(d)))?;
+        let info = utiny_backend::pipeline::build_native_artifact_with_backend(
+            verified,
+            output,
+            request.emit,
+            &opts,
+            backend.as_ref(),
+        )
+        .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
         // AC-NATIVE-07: emit the suppressible W-NATIVE-SAFETY-DISABLED warning when
         // the user explicitly disables deterministic safety traps.
         if !request.safety_checks {

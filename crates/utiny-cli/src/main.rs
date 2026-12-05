@@ -398,8 +398,9 @@ fn cmd_build(
 
 /// Native (`--target native`) CLI options collected from the build command line
 /// (`SPEC-NATIVE-001` §3). `--target native` switches the artifact from `.utir`
-/// to a standalone native artifact; defaults then apply (llvm-ir backend, exe
-/// emit, opt 0, safety on).
+/// to a standalone native artifact; defaults then apply (`llvm-ir` backend, exe
+/// emit, opt 0, safety on). `--backend c11-emit` selects the SSA-LIR backend,
+/// which also offers `--emit c11` for its intermediate C11 text.
 #[derive(Debug, Clone, Default)]
 struct NativeOpts {
     target: Option<String>,
@@ -431,6 +432,7 @@ impl NativeOpts {
             Some("staticlib") => utiny_backend::spi::EmitKind::StaticLib,
             Some("cdylib") => utiny_backend::spi::EmitKind::SharedLib,
             Some("llvm-ir") => utiny_backend::spi::EmitKind::LlvmIr,
+            Some("c11") => utiny_backend::spi::EmitKind::C11,
             Some("utir") => utiny_backend::spi::EmitKind::Executable,
             Some(other) => {
                 // validated in split_native_flags; unreachable here
@@ -438,6 +440,9 @@ impl NativeOpts {
             }
         };
         NativeBuildRequest {
+            backend: self
+                .backend
+                .unwrap_or_else(|| utiny_backend::pipeline::DEFAULT_BACKEND.to_owned()),
             emit,
             opt_level: self.opt_level.unwrap_or(0),
             debug: self.debug,
@@ -467,23 +472,25 @@ fn split_native_flags(args: Vec<OsString>) -> Result<(NativeOpts, Vec<OsString>)
             "--backend" => {
                 let v = value_after(&mut iter, "--backend")?;
                 let b = v.to_string_lossy().into_owned();
-                if b != "llvm-ir" {
-                    return Err(Error::Usage(format!(
-                        "--backend accepts llvm-ir in Phase 1 (got {b})"
-                    )));
+                match b.as_str() {
+                    "llvm-ir" | "c11-emit" => native.backend = Some(b),
+                    _ => {
+                        return Err(Error::Usage(format!(
+                            "--backend accepts llvm-ir|c11-emit (got {b})"
+                        )));
+                    }
                 }
-                native.backend = Some(b);
             }
             "--emit" => {
                 let v = value_after(&mut iter, "--emit")?;
                 let e = v.to_string_lossy().into_owned();
                 match e.as_str() {
-                    "utir" | "exe" | "obj" | "staticlib" | "cdylib" | "llvm-ir" => {
+                    "utir" | "exe" | "obj" | "staticlib" | "cdylib" | "llvm-ir" | "c11" => {
                         native.emit = Some(e)
                     }
                     _ => {
                         return Err(Error::Usage(format!(
-                            "--emit accepts utir|exe|obj|staticlib|cdylib|llvm-ir (got {e})"
+                            "--emit accepts utir|exe|obj|staticlib|cdylib|llvm-ir|c11 (got {e})"
                         )));
                     }
                 }

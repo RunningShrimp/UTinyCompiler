@@ -1,0 +1,152 @@
+//! Function-body emission for the `c11-emit` backend.
+//!
+//! Layout of one emitted function: parameters are the first registers, every
+//! other register is declared once at function scope initialized to zero
+//! (function-scope declarations keep `goto` targets well-defined), fixed
+//! allocas become `_Alignas(16)` byte arrays, phi temporaries are plain
+//! variables written on incoming edges and read at the head of the phi block
+//! (the two-phase copy itself lives in `control.rs`). The LIR entry block is
+//! emitted first: the C body starts executing at the top, so the first
+//! emitted block is the one entered by fall-through.
+
+use std::collections::BTreeMap;
+
+use utiny_lir::{LirFunction, LirInst, LirType};
+
+use super::control::{emit_phi_resolutions, emit_terminator, targeted_blocks};
+use super::fnctx::FuncCtx;
+use super::instgen::emit_inst;
+use super::types::{c_type, zero_init};
+use super::writer::Writer;
+use utiny_core::diagnostic::Diagnostic;
+
+/// The return type of a function: void, one scalar, or a struct of results.
+pub enum ReturnType {
+    Void,
+    Scalar(LirType),
+    Struct { name: String, tys: Vec<LirType> },
+}
+
+impl ReturnType {
+    /// The C text of `RET NAME` for a definition or declaration.
+    pub fn decl_text(&self, name: &str) -> String {
+        match self {
+            Self::Void => format!("static void {name}"),
+            Self::Scalar(t) => format!("static {} {name}", c_type(*t)),
+            Self::Struct { name: sname, .. } => format!("static {sname} {name}"),
+        }
+    }
+
+    /// The `typedef struct { ... } utiny_ret_N;` of a multi-result function.
+    pub fn typedef_text(&self) -> Option<String> {
+        let Self::Struct { name, tys } = self else {
+            return None;
+        };
+        let fields: Vec<String> = tys
+            .iter()
+            .enumerate()
+            .map(|(i, t)| format!("{} f{i};", c_type(*t)))
+            .collect();
+        Some(format!("typedef struct {{ {} }} {name};", fields.join(" ")))
+    }
+}
+
+pub fn return_type(idx: usize, results: &[LirType]) -> ReturnType {
+    match results.len() {
+        0 => ReturnType::Void,
+        1 => ReturnType::Scalar(results[0]),
+        _ => ReturnType::Struct {
+            name: format!("utiny_ret_{idx}"),
+            tys: results.to_vec(),
+        },
+    }
+}
+
+fn params_text(f: &LirFunction) -> String {
+    if f.params.is_empty() {
+        return "void".to_owned();
+    }
+    f.params
+        .iter()
+        .enumerate()
+        .map(|(i, t)| format!("{} v{i}", c_type(*t)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The full emission of one function definition.
+pub fn emit_function_body(
+    w: &mut Writer,
+    functions: &[LirFunction],
+    idx: usize,
+    ctx: &FuncCtx,
+    index: &BTreeMap<&str, usize>,
+    safety: bool,
+    ret_ty: &ReturnType,
+) -> Result<(), Box<Diagnostic>> {
+    let f = &functions[idx];
+    let cname = super::fn_name(idx);
+
+    w.raw("");
+    w.raw(&format!("/* LIR function: {} */", f.name));
+    w.open(&format!(
+        "{}({}) {{",
+        ret_ty.decl_text(&cname),
+        params_text(f)
+    ));
+    emit_local_decls(w, ctx);
+    emit_phi_temp_decls(w, ctx);
+    if ctx.has_dyn_alloca {
+        w.line("struct utiny_alloca_rec *utiny_dyn = NULL;");
+    }
+    let targeted = targeted_blocks(f);
+    // Entry block first (see module docs); the rest keep their slice order.
+    // `sort_by_key` is stable, so equal keys preserve `f.blocks` order.
+    let mut blocks: Vec<&utiny_lir::LirBlock> = f.blocks.iter().collect();
+    blocks.sort_by_key(|b| if b.id == f.entry { 0 } else { 1 });
+    for block in blocks {
+        if targeted.contains(&block.id) {
+            w.raw(&format!("utiny_bb{}: ;", block.id));
+        }
+        emit_phi_resolutions(w, block);
+        for inst in &block.insts {
+            if matches!(inst, LirInst::Phi { .. }) {
+                continue;
+            }
+            emit_inst(w, &f.name, ctx, index, safety, inst)?;
+        }
+        emit_terminator(w, ctx, ret_ty, f, block)?;
+    }
+    w.close("}");
+    Ok(())
+}
+
+fn emit_local_decls(w: &mut Writer, ctx: &FuncCtx) {
+    for (r, ty) in &ctx.reg_ty {
+        if *r < ctx.params_len {
+            continue;
+        }
+        w.line(&format!(
+            "{c} v{r} = {z};",
+            c = c_type(*ty),
+            z = zero_init(*ty)
+        ));
+    }
+    for a in &ctx.fixed_allocas {
+        w.line(&format!(
+            "_Alignas(16) uint8_t utiny_s{}[{}];",
+            a.dst.0, a.bytes
+        ));
+    }
+}
+
+fn emit_phi_temp_decls(w: &mut Writer, ctx: &FuncCtx) {
+    for p in &ctx.phi_temps {
+        w.line(&format!(
+            "{} utiny_ph{} = {};",
+            c_type(p.ty),
+            p.dst.0,
+            zero_init(p.ty)
+        ));
+    }
+}

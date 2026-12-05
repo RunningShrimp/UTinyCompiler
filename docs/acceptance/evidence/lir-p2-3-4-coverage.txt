@@ -1,0 +1,222 @@
+P2-3 / P2-4 coverage measurement (line coverage of the workspace crates)
+=========================================================================
+Date: 2026-12-05 (macOS arm64, rustc/cargo 1.99.1), on the final code of this round.
+Re-run 2026-12-05 15:39 on the final tree, after the result assertions of test P2-3-17 moved
+into shared helpers and `cargo fmt` was applied: same four steps (profile merged to
+/tmp/utiny-p23/cov3.profdata), 550 passed / 0 failed again, and the whole `llvm-cov report`
+output is byte-identical to the one below. Every number in this file is that of the final tree.
+Re-run 2026-12-05 15:52 after a comment-only correction in crates/utiny-lir/src/passes/mem2reg/slots.rs
+(the last change of this round): same steps (profile merged to /tmp/utiny-p23/cov4.profdata),
+550 passed / 0 failed in 64 result blocks, and the report is again byte-identical (cmp against
+the 15:39 report). Build, fmt --check, clippy -D warnings and the nine named gate suites were
+re-run at the same time on this tree: every exit code 0.
+Re-run 2026-12-05 16:07-16:08 after the last change of the round, a comment-only correction of the
+`with_safety_checks` doc comment in crates/utiny-lir/src/passes/mod.rs: same steps (profile merged to
+/tmp/utiny-p23/cov5.profdata), 550 passed / 0 failed in 64 result blocks, report byte-identical to the
+15:52 report (cmp). Build, fmt --check, clippy -D warnings, the full suite and the nine named gate
+suites re-run on this tree: every cargo exit code 0. The tree has not changed since (docs only).
+
+OFFICIAL GATE COMMAND NOT EXECUTED
+  cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80
+  `cargo-llvm-cov` is not installed on this machine (as in the P2-2b record). The numbers
+  below come from the equivalent instrument-coverage flow, which is what cargo-llvm-cov runs
+  under the hood. They are NOT the output of the gate command.
+
+Equivalent flow, as executed (every exit code is real):
+ 1. rm -f /tmp/utiny-p23/cov-prof/*.profraw        (raw profiles of earlier runs)
+ 2. CARGO_TARGET_DIR=/tmp/utiny-p23/cov-target \
+    LLVM_PROFILE_FILE='/tmp/utiny-p23/cov-prof/%p-%m.profraw' \
+    RUSTFLAGS='-C instrument-coverage' \
+    cargo test --locked --workspace --all-features --all-targets
+                                                    exit 0; 550 passed / 0 failed / 0 ignored
+    (separate target directory, so the instrumented build does not replace the normal one)
+ 3. LLVM="$(rustc --print sysroot)/lib/rustlib/aarch64-apple-darwin/bin"
+    (LLVM 23.1.1-rust-1.99.1-stable, the llvm-tools of the rustup toolchain; the P2-2b record
+    notes that the Xcode `xcrun llvm-*` tools cannot read the raw profile version)
+    "$LLVM/llvm-profdata" merge -sparse /tmp/utiny-p23/cov-prof/*.profraw \
+        -o /tmp/utiny-p23/cov2.profdata          exit 0
+ 4. from crates/, so the paths below are relative:
+    "$LLVM/llvm-cov" report /tmp/utiny-p23/cov-target/debug/utiny -object=<binary> ... \
+        --instr-profile=/tmp/utiny-p23/cov2.profdata --ignore-filename-regex <regex>
+                                                    exit 0
+    -object flags: 65. The 64 test executables under target/debug/deps (8 unit-test binaries,
+    56 integration-test binaries) plus the copy of the `utiny` binary that lives there too; the
+    first positional is target/debug/utiny itself. So every binary the test run produced is in.
+    ignore regex (standard library, registry sources, rustc internals and the tests themselves;
+    the same rule as lir-p2-2b-coverage.txt, whose flow this repeats):
+      (^|/)(rustc/|rustlib/|\.rustup/|\.cargo/registry/src/|share/doc/rust/html/|test\.rs$|tests/|tests\.rs$|/test/mod\.rs$|\.cargo/config(\.toml)?$|cargo-[a-z0-9_-]+/|build\.rs$)
+
+RESULT: workspace crates line coverage 80.58% (106,377 of 132,022 lines), at or above the
+80% gate. TOTAL line of the report: 132022 lines, 25645 missed.
+
+Per crate (covered / lines):
+  utiny-backend       6,321 /   7,720   81.88%
+  utiny-cli           1,005 /   1,166   86.19%
+  utiny-core          3,037 /   3,648   83.25%
+  utiny-driver        4,387 /   4,761   92.14%
+  utiny-frontends    78,870 /  99,077   79.60%
+  utiny-ir            9,271 /  11,686   79.33%
+  utiny-lir           3,486 /   3,964   87.94%
+  workspace         106,377 / 132,022   80.58%
+
+The new code of this round:
+  crates/utiny-lir/src/passes/       2,311 /   2,517   91.82%   (22 files)
+  crates/utiny-backend/src/c11/       1,352 /   1,554   87.00%   (14 files)
+  utiny-lir without the passes: lib.rs 341 / 399 (85.46%), lower.rs 834 / 1,048 (79.58%).
+  Lowest covered new files, as they are:
+    crates/utiny-backend/src/c11/emit/cast.rs      77 / 109   70.64%
+    crates/utiny-lir/src/passes/sccp/numeric.rs   130 / 180   72.22%
+    crates/utiny-lir/src/passes/dce.rs            103 / 126   81.75%
+    crates/utiny-backend/src/c11/emit/control.rs  106 / 127   83.46%
+  Every other new file is at or above 84%.
+
+Two things worth knowing about the tool:
+ - `llvm-cov` takes ONE binary as the positional argument; every further positional is a
+   SOURCE FILTER. Passing all 66 binaries positionally silently measured the first one only
+   (323 files, the CLI crate missing). Each further binary has to be `-object=<path>`; with
+   that the report lists 127 workspace files.
+ - Cross-check: the same report with another binary as the first positional and `utiny` as an
+   `-object` gives the identical TOTAL line, so the number does not depend on the order.
+
+Comparison:
+  P2-2b (lir-p2-2b-coverage.txt)               80.24%  (102,502 / 127,742)
+  this round, before tests P2-3-17/18          80.49%  (106,267 / 132,022)
+  this round, final                            80.58%  (106,377 / 132,022)
+  The first measurement showed crates/utiny-lir/src/passes/licm/loops.rs at 28.48% (43 / 151):
+  LICM never had to create a preheader, because lowered C always leaves a direct one. Tests
+  P2-3-17 and P2-3-18 (lir-p2-3-17-red-repro.log, lir-p2-3-17-green.log) cover that path; the
+  file is now at 94.04% (142 / 151).
+
+Raw `llvm-cov report` output follows.
+
+Filename                                           Regions    Missed Regions     Cover   Functions  Missed Functions  Executed       Lines      Missed Lines     Cover    Branches   Missed Branches     Cover
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+utiny-backend/src/c11/emit.rs                          217                16    92.63%          11                 1    90.91%         128                19    85.16%           0                 0         -
+utiny-backend/src/c11/emit/analysis.rs                 198                17    91.41%          12                 3    75.00%         152                10    93.42%           0                 0         -
+utiny-backend/src/c11/emit/arith.rs                    354                39    88.98%          11                 1    90.91%         200                23    88.50%           0                 0         -
+utiny-backend/src/c11/emit/call.rs                     200                27    86.50%          14                 4    71.43%         164                23    85.98%           0                 0         -
+utiny-backend/src/c11/emit/cast.rs                     147                49    66.67%           7                 1    85.71%         109                32    70.64%           0                 0         -
+utiny-backend/src/c11/emit/control.rs                  201                24    88.06%          11                 0   100.00%         127                21    83.46%           0                 0         -
+utiny-backend/src/c11/emit/fnctx.rs                    128                13    89.84%           9                 2    77.78%          76                12    84.21%           0                 0         -
+utiny-backend/src/c11/emit/funcgen.rs                  157                 2    98.73%          10                 0   100.00%         106                 1    99.06%           0                 0         -
+utiny-backend/src/c11/emit/instgen.rs                  323                51    84.21%          11                 2    81.82%         173                25    85.55%           0                 0         -
+utiny-backend/src/c11/emit/prelude.rs                   30                 0   100.00%           1                 0   100.00%          23                 0   100.00%           0                 0         -
+utiny-backend/src/c11/emit/shift.rs                    139                12    91.37%           2                 0   100.00%          89                 9    89.89%           0                 0         -
+utiny-backend/src/c11/emit/types.rs                    138                17    87.68%          13                 0   100.00%         118                16    86.44%           0                 0         -
+utiny-backend/src/c11/emit/writer.rs                    45                 3    93.33%           8                 1    87.50%          36                 3    91.67%           0                 0         -
+utiny-backend/src/c11/mod.rs                            36                 3    91.67%           6                 1    83.33%          53                 8    84.91%           0                 0         -
+utiny-backend/src/codegen.rs                         10990              2295    79.12%         160                19    88.12%        4688               894    80.93%           0                 0         -
+utiny-backend/src/driver.rs                            919               262    71.49%          52                25    51.92%         728               254    65.11%           0                 0         -
+utiny-backend/src/llvm_ir.rs                           272                 3    98.90%           4                 0   100.00%         206                 0   100.00%           0                 0         -
+utiny-backend/src/pipeline.rs                          461                79    82.86%          20                 6    70.00%         304                49    83.88%           0                 0         -
+utiny-backend/src/registry.rs                          107                 1    99.07%          12                 0   100.00%          69                 0   100.00%           0                 0         -
+utiny-backend/src/runtime.rs                           119                 3    97.48%           5                 0   100.00%         100                 0   100.00%           0                 0         -
+utiny-backend/src/spi.rs                                65                 0   100.00%          11                 0   100.00%          71                 0   100.00%           0                 0         -
+utiny-cli/src/main.rs                                 1153               186    83.87%          65                11    83.08%         680               108    84.12%           0                 0         -
+utiny-cli/src/render.rs                                727                70    90.37%          26                 0   100.00%         486                53    89.09%           0                 0         -
+utiny-core/src/diagnostic.rs                           712                93    86.94%          44                 5    88.64%         500                50    90.00%           0                 0         -
+utiny-core/src/diagnostic_bag.rs                       348                15    95.69%          35                 2    94.29%         210                 8    96.19%           0                 0         -
+utiny-core/src/diagnostic_explain.rs                   141                20    85.82%           9                 1    88.89%          85                13    84.71%           0                 0         -
+utiny-core/src/numerics.rs                            1639               170    89.63%          78                 6    92.31%         982               112    88.59%           0                 0         -
+utiny-core/src/project.rs                              450                73    83.78%          42                12    71.43%         377                68    81.96%           0                 0         -
+utiny-core/src/source.rs                                66                 0   100.00%           6                 0   100.00%          49                 0   100.00%           0                 0         -
+utiny-core/src/workspace.rs                           2172               465    78.59%         110                40    63.64%        1445               360    75.09%           0                 0         -
+utiny-driver/src/artifact_io.rs                        517               103    80.08%          38                10    73.68%         391                78    80.05%           0                 0         -
+utiny-driver/src/cache.rs                             1102                98    91.11%          59                 3    94.92%         737                56    92.40%           0                 0         -
+utiny-driver/src/diagnostics.rs                        855                39    95.44%          37                 0   100.00%        2577                25    99.03%           0                 0         -
+utiny-driver/src/graph.rs                              191                27    85.86%           7                 3    57.14%         135                21    84.44%           0                 0         -
+utiny-driver/src/lib.rs                                720               180    75.00%          55                18    67.27%         606               165    72.77%           0                 0         -
+utiny-driver/src/parallel.rs                           463                26    94.38%          12                 1    91.67%         315                29    90.79%           0                 0         -
+utiny-frontends/src/c0.rs                             1419                64    95.49%          52                 0   100.00%         848                 9    98.94%           0                 0         -
+utiny-frontends/src/c0/body.rs                         893                38    95.74%          34                 1    97.06%         512                 5    99.02%           0                 0         -
+utiny-frontends/src/c11/body.rs                      10115              2127    78.97%         183                35    80.87%        6007              1384    76.96%           0                 0         -
+utiny-frontends/src/c11/mod.rs                        6910              1687    75.59%         165                37    77.58%        4286              1079    74.83%           0                 0         -
+utiny-frontends/src/c11/preproc.rs                    2184               340    84.43%          54                 4    92.59%        1407               281    80.03%           0                 0         -
+utiny-frontends/src/cpp20/ast.rs                        61                47    22.95%           5                 2    60.00%          53                43    18.87%           0                 0         -
+utiny-frontends/src/cpp20/check.rs                    2527               330    86.94%          82                13    84.15%        1694               211    87.54%           0                 0         -
+utiny-frontends/src/cpp20/check_expr.rs               6122              1854    69.72%         156                40    74.36%        4223              1333    68.43%           0                 0         -
+utiny-frontends/src/cpp20/explain.rs                   287                 0   100.00%           2                 0   100.00%         289                 0   100.00%           0                 0         -
+utiny-frontends/src/cpp20/lexer.rs                     999               340    65.97%          15                 1    93.33%         644               220    65.84%           0                 0         -
+utiny-frontends/src/cpp20/lower.rs                   13893              3116    77.57%         209                24    88.52%        8268              1709    79.33%           0                 0         -
+utiny-frontends/src/cpp20/mod.rs                       586                60    89.76%          31                 2    93.55%         383                40    89.56%           0                 0         -
+utiny-frontends/src/cpp20/parser.rs                   5357              1362    74.58%          94                 3    96.81%        3142               753    76.03%           0                 0         -
+utiny-frontends/src/cpp20/sema.rs                     3661              1037    71.67%          86                17    80.23%        2329               652    72.01%           0                 0         -
+utiny-frontends/src/cpp20/types.rs                     354               123    65.25%          19                 2    89.47%         212                59    72.17%           0                 0         -
+utiny-frontends/src/facts.rs                            33                 0   100.00%           4                 0   100.00%          35                 0   100.00%           0                 0         -
+utiny-frontends/src/go0.rs                            2370               139    94.14%         108                 5    95.37%        1424                40    97.19%           0                 0         -
+utiny-frontends/src/go0/integer.rs                     290                14    95.17%          19                 0   100.00%         151                 7    95.36%           0                 0         -
+utiny-frontends/src/go1/body.rs                      19622              3985    79.69%         372                69    81.45%       11076              2321    79.04%           0                 0         -
+utiny-frontends/src/go1/mod.rs                        6463              1183    81.70%         199                37    81.41%        3988               804    79.84%           0                 0         -
+utiny-frontends/src/go1/packages.rs                   1768               180    89.82%          42                 9    78.57%        1063               133    87.49%           0                 0         -
+utiny-frontends/src/lib.rs                              51                 2    96.08%           3                 1    66.67%          38                 1    97.37%           0                 0         -
+utiny-frontends/src/minilang/ast.rs                      6                 6     0.00%           1                 1     0.00%           6                 6     0.00%           0                 0         -
+utiny-frontends/src/minilang/check_lower.rs           3439              1063    69.09%          65                 7    89.23%        2176               657    69.81%           0                 0         -
+utiny-frontends/src/minilang/lexer.rs                  342                46    86.55%           2                 0   100.00%         260                48    81.54%           0                 0         -
+utiny-frontends/src/minilang/mod.rs                    477                23    95.18%          18                 0   100.00%         333                13    96.10%           0                 0         -
+utiny-frontends/src/minilang/parser.rs                1549               505    67.40%          37                 3    91.89%        1163               384    66.98%           0                 0         -
+utiny-frontends/src/py3/ast.rs                          10                 0   100.00%           2                 0   100.00%           6                 0   100.00%           0                 0         -
+utiny-frontends/src/py3/checker.rs                    4667              1077    76.92%         126                19    84.92%        2856               600    78.99%           0                 0         -
+utiny-frontends/src/py3/explain.rs                     426                 0   100.00%           1                 0   100.00%         298                 0   100.00%           0                 0         -
+utiny-frontends/src/py3/lexer.rs                      1517               428    71.79%          25                 2    92.00%        1172               382    67.41%           0                 0         -
+utiny-frontends/src/py3/lower.rs                      9166               951    89.62%         118                 8    93.22%        4990               485    90.28%           0                 0         -
+utiny-frontends/src/py3/mod.rs                         884               156    82.35%          34                 5    85.29%         523                83    84.13%           0                 0         -
+utiny-frontends/src/py3/parser.rs                     2906               430    85.20%          73                 3    95.89%        1995               294    85.26%           0                 0         -
+utiny-frontends/src/py3/runtime.rs                    4606                 0   100.00%          23                 0   100.00%        2914                 0   100.00%           0                 0         -
+utiny-frontends/src/registry.rs                       1580               123    92.22%         105                10    90.48%        1223                96    92.15%           0                 0         -
+utiny-frontends/src/rust2024/ast.rs                      3                 0   100.00%           1                 0   100.00%           6                 0   100.00%           0                 0         -
+utiny-frontends/src/rust2024/borrowck.rs              2091               305    85.41%          67                 9    86.57%        1175               159    86.47%           0                 0         -
+utiny-frontends/src/rust2024/exhaustiveness.rs        1298               457    64.79%          56                18    67.86%         759               256    66.27%           0                 0         -
+utiny-frontends/src/rust2024/explain.rs                260                 0   100.00%           2                 0   100.00%         262                 0   100.00%           0                 0         -
+utiny-frontends/src/rust2024/lexer.rs                 1177               548    53.44%          20                 7    65.00%         851               400    53.00%           0                 0         -
+utiny-frontends/src/rust2024/lower.rs                15995              3143    80.35%         279                35    87.46%        8938              1707    80.90%           0                 0         -
+utiny-frontends/src/rust2024/macro_expand.rs          1423               471    66.90%          34                 8    76.47%         945               324    65.71%           0                 0         -
+utiny-frontends/src/rust2024/mod.rs                    433                62    85.68%          26                 4    84.62%         314                55    82.48%           0                 0         -
+utiny-frontends/src/rust2024/parser.rs                4893              1075    78.03%          85                 4    95.29%        2981               698    76.59%           0                 0         -
+utiny-frontends/src/rust2024/sema.rs                 11525              3596    68.80%         329                64    80.55%        6632              2047    69.13%           0                 0         -
+utiny-frontends/src/rust2024/types.rs                 1510               796    47.28%          80                38    52.50%         719               310    56.88%           0                 0         -
+utiny-frontends/src/spi.rs                              26                14    46.15%           9                 5    44.44%          38                22    42.11%           0                 0         -
+utiny-frontends/src/stdlib/c11_stdlib.rs               415                 0   100.00%           6                 0   100.00%         714                 0   100.00%           0                 0         -
+utiny-frontends/src/stdlib/cpp20_stdlib.rs            1608                 0   100.00%           7                 0   100.00%        2559                 0   100.00%           0                 0         -
+utiny-frontends/src/stdlib/go1_stdlib.rs                63                 0   100.00%           2                 0   100.00%          44                 0   100.00%           0                 0         -
+utiny-frontends/src/stdlib/py3_stdlib.rs                79                27    65.82%           4                 1    75.00%          42                13    69.05%           0                 0         -
+utiny-frontends/src/stdlib/rust2024_stdlib.rs          289               244    15.57%           8                 3    62.50%         111                84    24.32%           0                 0         -
+utiny-ir/src/artifact.rs                               255                17    93.33%          30                 2    93.33%         227                14    93.83%           0                 0         -
+utiny-ir/src/lib.rs                                      6                 0   100.00%           2                 0   100.00%           6                 0   100.00%           0                 0         -
+utiny-ir/src/v2/artifact.rs                            248                23    90.73%          32                 2    93.75%         230                34    85.22%           0                 0         -
+utiny-ir/src/v2/bigint.rs                              906               113    87.53%          44                 4    90.91%         530                71    86.60%           0                 0         -
+utiny-ir/src/v2/dyn_runtime.rs                        3213              1234    61.59%         166                58    65.06%        1568               562    64.16%           0                 0         -
+utiny-ir/src/v2/inst.rs                                  9                 0   100.00%           3                 0   100.00%           9                 0   100.00%           0                 0         -
+utiny-ir/src/v2/linker.rs                             1480               132    91.08%          46                 3    93.48%        1164               126    89.18%           0                 0         -
+utiny-ir/src/v2/memory.rs                             1406               158    88.76%          58                15    74.14%         850                97    88.59%           0                 0         -
+utiny-ir/src/v2/module.rs                              659                99    84.98%          21                 3    85.71%         393                76    80.66%           0                 0         -
+utiny-ir/src/v2/types.rs                               849               122    85.63%          53                 8    84.91%         681               157    76.95%           0                 0         -
+utiny-ir/src/v2/verify.rs                             3525               759    78.47%          61                21    65.57%        1790               435    75.70%           0                 0         -
+utiny-ir/src/v2/vm.rs                                 6008               912    84.82%         102                26    74.51%        3732               837    77.57%           0                 0         -
+utiny-ir/src/verify.rs                                 429                 3    99.30%          23                 0   100.00%         272                 0   100.00%           0                 0         -
+utiny-ir/src/vm.rs                                     323                 9    97.21%          20                 0   100.00%         234                 6    97.44%           0                 0         -
+utiny-lir/src/lib.rs                                   610                59    90.33%          19                 0   100.00%         399                58    85.46%           0                 0         -
+utiny-lir/src/lower.rs                                2057               528    74.33%          57                12    78.95%        1048               214    79.58%           0                 0         -
+utiny-lir/src/passes/cfg.rs                            232                17    92.67%          17                 2    88.24%         149                15    89.93%           0                 0         -
+utiny-lir/src/passes/cfg/rewrite.rs                    251                39    84.46%          20                 2    90.00%         159                21    86.79%           0                 0         -
+utiny-lir/src/passes/dce.rs                            206                36    82.52%          13                 2    84.62%         126                23    81.75%           0                 0         -
+utiny-lir/src/passes/escape.rs                          63                 0   100.00%           8                 0   100.00%          50                 0   100.00%           0                 0         -
+utiny-lir/src/passes/escape/analyze.rs                 324                33    89.81%          16                 0   100.00%         193                22    88.60%           0                 0         -
+utiny-lir/src/passes/global_dce.rs                      71                 0   100.00%          11                 0   100.00%          47                 0   100.00%           0                 0         -
+utiny-lir/src/passes/gvn.rs                            151                10    93.38%           8                 0   100.00%          85                 7    91.76%           0                 0         -
+utiny-lir/src/passes/inline.rs                          76                 4    94.74%           6                 0   100.00%          49                 4    91.84%           0                 0         -
+utiny-lir/src/passes/inline/clone.rs                   260                17    93.46%          12                 0   100.00%         152                 8    94.74%           0                 0         -
+utiny-lir/src/passes/inline/graph.rs                    86                 1    98.84%           7                 0   100.00%          46                 0   100.00%           0                 0         -
+utiny-lir/src/passes/inline/rewrite.rs                 197                 8    95.94%          12                 0   100.00%         125                 6    95.20%           0                 0         -
+utiny-lir/src/passes/licm.rs                           186                 4    97.85%          15                 0   100.00%         120                 3    97.50%           0                 0         -
+utiny-lir/src/passes/licm/loops.rs                     250                10    96.00%          17                 0   100.00%         151                 9    94.04%           0                 0         -
+utiny-lir/src/passes/mem2reg.rs                        190                 4    97.89%          17                 0   100.00%         103                 3    97.09%           0                 0         -
+utiny-lir/src/passes/mem2reg/cleanup.rs                204                 2    99.02%          12                 0   100.00%         101                 1    99.01%           0                 0         -
+utiny-lir/src/passes/mem2reg/rename.rs                 214                 8    96.26%          11                 0   100.00%         125                 6    95.20%           0                 0         -
+utiny-lir/src/passes/mem2reg/slots.rs                  198                 8    95.96%          11                 0   100.00%         126                 5    96.03%           0                 0         -
+utiny-lir/src/passes/mod.rs                            157                21    86.62%          17                 3    82.35%         117                14    88.03%           0                 0         -
+utiny-lir/src/passes/sccp.rs                           228                 4    98.25%          16                 0   100.00%         130                 4    96.92%           0                 0         -
+utiny-lir/src/passes/sccp/eval.rs                      150                 4    97.33%          11                 0   100.00%          83                 3    96.39%           0                 0         -
+utiny-lir/src/passes/sccp/numeric.rs                   278                73    73.74%          14                 0   100.00%         180                50    72.22%           0                 0         -
+utiny-lir/src/passes/sccp/rewrite.rs                   166                 3    98.19%           8                 0   100.00%         100                 2    98.00%           0                 0         -
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+TOTAL                                               213251             42529    80.06%        5608               897    84.00%      132022             25645    80.58%           0                 0         -

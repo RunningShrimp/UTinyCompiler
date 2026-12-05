@@ -6,6 +6,7 @@ use std::fmt;
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
 use utiny_core::diagnostic_explain::ExplainRule;
 use utiny_ir::v2::{VerifiedIrV2, VerifiedModuleIrV2};
+use utiny_lir::LirFunction;
 
 /// Code generation options shared by all downstream backends (`SPEC-NATIVE-001` AC-NATIVE-06/07).
 #[derive(Debug, Clone)]
@@ -48,6 +49,8 @@ impl CodegenOptions {
 pub enum EmitKind {
     /// Pure offline textual LLVM IR (`.ll`) — never invokes an external toolchain.
     LlvmIr,
+    /// Pure offline C11 source text (`.c`) — never invokes an external toolchain.
+    C11,
     /// Native relocatable object file (`.o`).
     Object,
     /// Static library archive (`.a`).
@@ -62,12 +65,25 @@ impl EmitKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::LlvmIr => "llvm-ir",
+            Self::C11 => "c11",
             Self::Object => "obj",
             Self::StaticLib => "staticlib",
             Self::SharedLib => "cdylib",
             Self::Executable => "exe",
         }
     }
+}
+
+/// Which verified IR the build pipeline hands a backend (`ADR-018` Phase 2
+/// P2-4): the two inputs are symmetric upstream of the backend, each with its
+/// own compile entry point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PipelineInput {
+    /// The verified stack IR v2 (`VerifiedIrV2`).
+    VerifiedIrV2,
+    /// The SSA LIR that `utiny-lir` lowers from `VerifiedIrV2` and its
+    /// `PassManager` optimizes at `-O1` and above.
+    Lir,
 }
 
 /// Metadata descriptor for a downstream code generation backend.
@@ -123,6 +139,32 @@ pub trait CodegenBackend: Send + Sync {
         emit: EmitKind,
         opts: &CodegenOptions,
     ) -> DiagnosticResult<CodegenOutput>;
+
+    /// The verified IR the build pipeline hands this backend.
+    fn pipeline_input(&self) -> PipelineInput {
+        PipelineInput::VerifiedIrV2
+    }
+
+    /// Compiles a whole SSA LIR program into the requested emit form. Only a
+    /// backend whose [`pipeline_input`](Self::pipeline_input) is
+    /// [`PipelineInput::Lir`] overrides this; every other backend reports
+    /// `E-NATIVE-EMIT-UNSUPPORTED`.
+    fn compile_lir(
+        &self,
+        _program: &[LirFunction],
+        emit: EmitKind,
+        _opts: &CodegenOptions,
+    ) -> DiagnosticResult<CodegenOutput> {
+        let backend_id = self.descriptor().backend_id;
+        Err(native_codegen_error(
+            "E-NATIVE-EMIT-UNSUPPORTED",
+            format!(
+                "backend `{backend_id}` reads verified IR v2, not SSA LIR, so it cannot emit `{}` from LIR",
+                emit.as_str()
+            ),
+            "select a backend whose pipeline input is `lir` (for example `c11-emit`)",
+        ))
+    }
 
     /// Registers backend-specific diagnostic explanation rules for `utiny --explain CODE`.
     fn explain_rules(&self) -> Vec<ExplainRule> {

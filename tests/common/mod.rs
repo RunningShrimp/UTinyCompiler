@@ -3,6 +3,7 @@
 pub mod lir_corpus;
 pub mod lir_interp;
 pub mod lir_testkit;
+pub mod native_testkit;
 
 use serde_json::{Value, json};
 use utiny_compiler::ir::v2::types::IntWidth;

@@ -1,0 +1,70 @@
+P2-4 integration red state (1/2) - alloca classification disagrees at -O2
+==========================================================================
+Date: 2026-12-05
+Command: cargo test --locked --workspace --no-fail-fast --test backend_spi_contract --test backend_p2_4_c11_differential
+Result: exit 101 (backend_spi_contract 9 passed; backend_p2_4_c11_differential 3 passed, 1 failed)
+
+Context
+-------
+First run of the c11-emit emitter in the main tree, i.e. with the REAL pass
+pipeline (the sub-agent had verified it against stub mem2reg/SCCP copies). At
+-O2 SCCP folds the element count of `trap-vla-zero` to the constant 0. The
+emitter then classified that alloca three different ways: `FuncCtx::record_alloca`
+treated it as runtime-sized (`has_dyn_alloca = true`, so every return calls
+`utiny_dyn_release`), while the pre-scan treated it as "constant non-positive"
+and did not emit the helper. Result: C that does not compile
+(`call to undeclared function 'utiny_dyn_release'`) reported as
+E-NATIVE-TOOLCHAIN-FAILED.
+
+Raw output follows.
+
+   Compiling utiny-backend v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-backend)
+   Compiling utiny-driver v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-driver)
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.59s
+     Running tests/backend_p2_4_c11_differential.rs (target/debug/deps/backend_p2_4_c11_differential-46ecadacd8b5fe93)
+
+running 4 tests
+test test_backend_p2_4_13_both_backends_agree_on_the_c_core ... ok
+test test_backend_p2_4_11_vm_faults_equal_native_faults ... FAILED
+test test_backend_p2_4_12_safety_off_keeps_results_for_safe_programs ... ok
+test test_backend_p2_4_10_vm_equals_native_o0_equals_native_o2 ... ok
+
+failures:
+
+---- test_backend_p2_4_11_vm_faults_equal_native_faults stdout ----
+
+thread 'test_backend_p2_4_11_vm_faults_equal_native_faults' (4355936) panicked at tests/common/native_testkit.rs:99:13:
+native build trap-vla-zero at -O2 failed: E-NATIVE-TOOLCHAIN-FAILED native toolchain `/usr/bin/clang` failed with exit status exit status: 1: <stdin>:43:5: error: call to undeclared function 'utiny_dyn_release'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]
+   43 |     utiny_dyn_release(&utiny_dyn);
+      |     ^
+1 error generated.
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_backend_p2_4_11_vm_faults_equal_native_faults
+
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.18s
+
+error: test failed, to rerun pass `-p utiny-compiler --test backend_p2_4_c11_differential`
+     Running tests/backend_spi_contract.rs (target/debug/deps/backend_spi_contract-dd8a70ea8918050e)
+
+running 9 tests
+test test_backend_p2_4_02_c11_descriptor_and_pipeline_input ... ok
+test test_backend_p2_4_01_builtin_registry_offers_both_backends ... ok
+test test_backend_p2_4_05_pipeline_rejects_mismatched_backend_and_emit ... ok
+test test_backend_p2_4_03_spi_dispatch_is_symmetric ... ok
+test test_backend_p2_4_04_c11_emit_is_pure_offline_and_deterministic ... ok
+   Compiling utiny-cli v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli)
+test test_backend_p2_4_09_unlowerable_program_is_a_diagnostic_not_a_crash ... ok
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.45s
+test test_backend_p2_4_07_c11_toolchain_emit_forms ... ok
+test test_backend_p2_4_06_native_request_selects_the_backend ... ok
+test test_backend_p2_4_08_cli_backend_and_emit_flags ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.05s
+
+error: 1 target failed:
+    `-p utiny-compiler --test backend_p2_4_c11_differential`

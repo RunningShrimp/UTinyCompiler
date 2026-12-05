@@ -1,0 +1,135 @@
+P2-4 CLI sample - safety checks on/off through the CLI, both native backends
+==============================================================================
+Date: 2026-12-05
+Kind: manual sample (not a test); scratch project outside the repository.
+Command: utiny build --manifest project.json --target native --backend <llvm-ir|c11-emit>
+         --safety-checks <on|off> --opt-level <0|2> --out <bin>; then run <bin>
+VM reference: utiny build (default target) + utiny run --artifact app.utir
+
+Program (signed overflow, then division by a zero held in a variable; the
+exit status is 1 when the sum wrapped and 2 more when the quotient is 0):
+
+    int main(void) {
+        int big = 2147483647;
+        int one = 1;
+        int wrapped = big + one;
+        int zero = 0;
+        int seven = 7;
+        int q = seven / zero;
+        int score = 0;
+        if (wrapped < 0) { score = score + 1; }
+        if (q == 0) { score = score + 2; }
+        return score;
+    }
+
+Observed
+--------
+| path              | safety on      | safety off -O0 | safety off -O2 |
+|-------------------|----------------|----------------|-----------------|
+| VM                | E-VM-OVERFLOW  | n/a            | n/a             |
+| native c11-emit   | E-VM-OVERFLOW  | exit 3         | exit 3          |
+| native llvm-ir    | E-VM-OVERFLOW  | exit 3         | exit 133 (SIGTRAP) |
+
+1. With safety checks on (the default) all three agree: the ADR-018 pillar-2
+   gate holds for this program too, on both backends.
+2. c11-emit with safety off gives its documented defined fallbacks (a checked
+   signed sum wraps, a division by zero yields 0) at both opt levels.
+3. PRE-EXISTING, outside P2-4: the llvm-ir backend with safety off emits a
+   plain `sdiv` (codegen.rs, IntOp::Div/Rem: the guards are emitted only when
+   `safety` is on). Division by zero is undefined in LLVM IR, so the result
+   is whatever the optimizer makes of it. Verified by disassembly
+   (`otool -tV`) and by `--emit llvm-ir`: the emitted .ll holds an unguarded
+   `%v5 = sdiv i32 %v3, %v4`; the -O0 binary keeps `sdiv w8, w8, w9` (AArch64
+   yields 0 for it, exit 3, by accident); the -O2 binary has no `sdiv` in
+   `main` and a `brk #0x1` instead (SIGTRAP). SPEC-NATIVE-001
+   AC-NATIVE-07 requires equal computational semantics at -O0 and -O2 and does
+   not define what a faulting operation yields with `--safety-checks off`, so
+   this is an under-specified area and an open decision (see INSTANCE.md,
+   section 三十六), not something P2-4 changed.
+
+Raw output follows.
+
+== VM (utiny build default target + utiny run)
+target: utiny-vm64-v2
+snapshot_id: sha256:f8ab04a4c8b65fbafbadc82c8701ec21e51fb224afc2003ef0995800754a08c3
+artifact_digest: sha256:e9345f7c65f0200ed4d5c99b92a3e8de8109c9cb10a413c243fa457ae30734fe
+build_exit=0
+error[E-VM-OVERFLOW]: signed integer operation overflowed
+ --> main.c:78..87
+  = help: use operands whose result fits in the target signed integer width
+
+error: aborting due to 1 previous error
+For more information about an error, try `utiny --explain E-VM-OVERFLOW`.
+vm_exit=1
+== c11-emit --safety-checks on --opt-level 0
+target: native
+snapshot_id: sha256:f8ab04a4c8b65fbafbadc82c8701ec21e51fb224afc2003ef0995800754a08c3
+artifact_digest: sha256:d1c22bb36e3f8242ed2f2f1369ef689e5d27faf3584e7b53bf53b1eaa0735e1a
+build_exit=0
+utiny runtime trap: arithmetic overflow (E-VM-OVERFLOW)
+run_exit=1
+== c11-emit --safety-checks on --opt-level 2
+target: native
+snapshot_id: sha256:f8ab04a4c8b65fbafbadc82c8701ec21e51fb224afc2003ef0995800754a08c3
+artifact_digest: sha256:3e5623057071b2f442aa3eb5f35f24c5ae0586223ebc1dc7e4c1703e564a86b3
+build_exit=0
+utiny runtime trap: arithmetic overflow (E-VM-OVERFLOW)
+run_exit=1
+== c11-emit --safety-checks off --opt-level 0
+warning[W-NATIVE-SAFETY-DISABLED]: deterministic runtime safety checks are disabled for this native build
+  = help: div-by-zero / overflow / bounds / null / shift / cast traps are suppressed; re-enable with `--safety-checks on` (default) to reproduce the VM's deterministic trap behavior
+
+warning: 1 warning emitted
+For more information about an error, try `utiny --explain W-NATIVE-SAFETY-DISABLED`.
+target: native
+snapshot_id: sha256:f8ab04a4c8b65fbafbadc82c8701ec21e51fb224afc2003ef0995800754a08c3
+artifact_digest: sha256:210bbf3d357665e569326ffcc79833120b262fefea6a32be515bb879620aa314
+build_exit=0
+run_exit=3
+== c11-emit --safety-checks off --opt-level 2
+warning[W-NATIVE-SAFETY-DISABLED]: deterministic runtime safety checks are disabled for this native build
+  = help: div-by-zero / overflow / bounds / null / shift / cast traps are suppressed; re-enable with `--safety-checks on` (default) to reproduce the VM's deterministic trap behavior
+
+warning: 1 warning emitted
+For more information about an error, try `utiny --explain W-NATIVE-SAFETY-DISABLED`.
+target: native
+snapshot_id: sha256:f8ab04a4c8b65fbafbadc82c8701ec21e51fb224afc2003ef0995800754a08c3
+artifact_digest: sha256:ccc1b0cc5e855679b9ede07154410fe646f93c9edc0d256aca031377746975dd
+build_exit=0
+run_exit=3
+== llvm-ir --safety-checks on --opt-level 0
+target: native
+snapshot_id: sha256:f8ab04a4c8b65fbafbadc82c8701ec21e51fb224afc2003ef0995800754a08c3
+artifact_digest: sha256:bd16037139f187abbce1540755ac0332791479e8e00944deb62efbd5e483d4f8
+build_exit=0
+utiny runtime trap: arithmetic overflow
+run_exit=1
+== llvm-ir --safety-checks on --opt-level 2
+target: native
+snapshot_id: sha256:f8ab04a4c8b65fbafbadc82c8701ec21e51fb224afc2003ef0995800754a08c3
+artifact_digest: sha256:971081238a31fa697bea1cb9eba5d4093ecb7b5d7096d23048dcc933cb921398
+build_exit=0
+utiny runtime trap: arithmetic overflow
+run_exit=1
+== llvm-ir --safety-checks off --opt-level 0
+warning[W-NATIVE-SAFETY-DISABLED]: deterministic runtime safety checks are disabled for this native build
+  = help: div-by-zero / overflow / bounds / null / shift / cast traps are suppressed; re-enable with `--safety-checks on` (default) to reproduce the VM's deterministic trap behavior
+
+warning: 1 warning emitted
+For more information about an error, try `utiny --explain W-NATIVE-SAFETY-DISABLED`.
+target: native
+snapshot_id: sha256:f8ab04a4c8b65fbafbadc82c8701ec21e51fb224afc2003ef0995800754a08c3
+artifact_digest: sha256:df848db9ff0fc02ec95ab006317c89f0a0ddfddcb75e83c4b736223bf146e800
+build_exit=0
+run_exit=3
+== llvm-ir --safety-checks off --opt-level 2
+warning[W-NATIVE-SAFETY-DISABLED]: deterministic runtime safety checks are disabled for this native build
+  = help: div-by-zero / overflow / bounds / null / shift / cast traps are suppressed; re-enable with `--safety-checks on` (default) to reproduce the VM's deterministic trap behavior
+
+warning: 1 warning emitted
+For more information about an error, try `utiny --explain W-NATIVE-SAFETY-DISABLED`.
+target: native
+snapshot_id: sha256:f8ab04a4c8b65fbafbadc82c8701ec21e51fb224afc2003ef0995800754a08c3
+artifact_digest: sha256:4b8a6ae0988a0c4a32848cbdf755a68d91180f1244dd25351fe905747f0656fb
+build_exit=0
+run_exit=133

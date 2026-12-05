@@ -1,0 +1,164 @@
+//! LIR scalar type mapping for the `c11-emit` backend.
+//!
+//! `Bool` is a 1-bit value stored in one byte here (`tests/common/lir_interp.rs`),
+//! which the C `_Bool` type reproduces exactly as long as only 0/1 is ever
+//! stored; the interpreter masks bools with `& 1`, so narrowing *to* `Bool` is
+//! emitted as a `& 1` test rather than a plain `!= 0` conversion.
+
+use utiny_lir::{BinOpKind, CmpOpKind, LirInst, LirType, Reg};
+
+/// The C type spelled for declarations of `ty` (note the trailing `*` on Ptr).
+pub fn c_type(ty: LirType) -> &'static str {
+    match ty {
+        LirType::Bool => "bool",
+        LirType::I8 => "int8_t",
+        LirType::I16 => "int16_t",
+        LirType::I32 => "int32_t",
+        LirType::I64 => "int64_t",
+        LirType::U8 => "uint8_t",
+        LirType::U16 => "uint16_t",
+        LirType::U32 => "uint32_t",
+        LirType::U64 => "uint64_t",
+        LirType::F32 => "float",
+        LirType::F64 => "double",
+        LirType::Ptr => "void *",
+    }
+}
+
+pub fn is_signed(ty: LirType) -> bool {
+    matches!(ty, LirType::I8 | LirType::I16 | LirType::I32 | LirType::I64)
+}
+
+pub fn is_float(ty: LirType) -> bool {
+    matches!(ty, LirType::F32 | LirType::F64)
+}
+
+pub fn bits_of(ty: LirType) -> u8 {
+    match ty {
+        LirType::Bool => 1,
+        LirType::I8 | LirType::U8 => 8,
+        LirType::I16 | LirType::U16 => 16,
+        LirType::I32 | LirType::U32 | LirType::F32 => 32,
+        LirType::I64 | LirType::U64 | LirType::F64 | LirType::Ptr => 64,
+    }
+}
+
+/// Masks a raw constant to `ty` the way the interpreter does (`mask`).
+pub fn mask_bits(ty: LirType, bits: u64) -> u64 {
+    let b = u32::from(bits_of(ty));
+    if b >= 64 {
+        bits
+    } else {
+        bits & ((1u64 << b) - 1)
+    }
+}
+
+/// Sign-extends a masked value to i64 the way the interpreter does (`sext`).
+pub fn sext_bits(ty: LirType, bits: u64) -> i64 {
+    let masked = mask_bits(ty, bits);
+    let b = u32::from(bits_of(ty));
+    if b >= 64 {
+        masked as i64
+    } else {
+        let shift = 64 - b;
+        ((masked << shift) as i64) >> shift
+    }
+}
+
+/// The C spelling of the most negative value of signed `ty`.
+pub fn min_signed_expr(ty: LirType) -> &'static str {
+    match ty {
+        LirType::I8 => "(int8_t)-128",
+        LirType::I16 => "(int16_t)-32768",
+        LirType::I32 => "(int32_t)(-2147483647 - 1)",
+        LirType::I64 => "(int64_t)(-9223372036854775807LL - 1)",
+        _ => "0",
+    }
+}
+
+/// The C spelling of the most positive value of signed `ty`.
+pub fn max_signed_expr(ty: LirType) -> &'static str {
+    match ty {
+        LirType::I8 => "(int8_t)127",
+        LirType::I16 => "(int16_t)32767",
+        LirType::I32 => "(int32_t)2147483647",
+        LirType::I64 => "(int64_t)9223372036854775807LL",
+        _ => "0",
+    }
+}
+
+/// The initializer a register variable starts with ("zero" for every type).
+pub fn zero_init(ty: LirType) -> &'static str {
+    match ty {
+        LirType::Bool => "false",
+        LirType::Ptr => "NULL",
+        _ => "0",
+    }
+}
+
+/// The operator kind of a binary instruction, if the backend lowers it.
+pub fn bin_op_text(op: BinOpKind) -> Option<&'static str> {
+    match op {
+        BinOpKind::Add => Some("+"),
+        BinOpKind::Sub => Some("-"),
+        BinOpKind::Mul => Some("*"),
+        BinOpKind::Div => Some("/"),
+        BinOpKind::Rem => Some("%"),
+        BinOpKind::And => Some("&"),
+        BinOpKind::Or => Some("|"),
+        BinOpKind::Xor => Some("^"),
+        BinOpKind::Shl | BinOpKind::Shr => None,
+    }
+}
+
+pub fn cmp_op_text(op: CmpOpKind) -> &'static str {
+    match op {
+        CmpOpKind::Eq => "==",
+        CmpOpKind::Ne => "!=",
+        CmpOpKind::Lt => "<",
+        CmpOpKind::Le => "<=",
+        CmpOpKind::Gt => ">",
+        CmpOpKind::Ge => ">=",
+    }
+}
+
+/// The register an instruction defines (mirrors `LirInst::def`, which is
+/// private to `utiny-lir`, so the emitter keeps its own copy).
+pub fn inst_def(inst: &LirInst) -> Option<Reg> {
+    match inst {
+        LirInst::ConstInt { dst, .. }
+        | LirInst::ConstBool { dst, .. }
+        | LirInst::ConstFloat { dst, .. }
+        | LirInst::Alloca { dst, .. }
+        | LirInst::BinOp { dst, .. }
+        | LirInst::UnOp { dst, .. }
+        | LirInst::Cmp { dst, .. }
+        | LirInst::Cast { dst, .. }
+        | LirInst::Gep { dst, .. }
+        | LirInst::PtrDiff { dst, .. }
+        | LirInst::Load { dst, .. }
+        | LirInst::Phi { dst, .. } => Some(*dst),
+        LirInst::Call { dst, .. } => *dst,
+        LirInst::Store { .. } => None,
+    }
+}
+
+/// The declared scalar type of the value an instruction defines. `None` means
+/// the LIR left the register untyped (a `Call` without `ty`), which the
+/// emitter refuses instead of guessing.
+pub fn inst_def_ty(inst: &LirInst) -> Option<LirType> {
+    match inst {
+        LirInst::ConstInt { ty, .. } | LirInst::ConstFloat { ty, .. } => Some(*ty),
+        LirInst::ConstBool { .. } => Some(LirType::Bool),
+        LirInst::Alloca { .. } | LirInst::Gep { .. } => Some(LirType::Ptr),
+        LirInst::BinOp { ty, .. }
+        | LirInst::UnOp { ty, .. }
+        | LirInst::Load { ty, .. }
+        | LirInst::PtrDiff { ty, .. } => Some(*ty),
+        LirInst::Cast { to, .. } => Some(*to),
+        LirInst::Cmp { .. } => Some(LirType::Bool),
+        LirInst::Call { ty, .. } => *ty,
+        LirInst::Phi { ty, .. } => Some(*ty),
+        LirInst::Store { .. } => None,
+    }
+}

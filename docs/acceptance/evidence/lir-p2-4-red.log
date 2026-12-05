@@ -1,0 +1,114 @@
+# lir-p2-4 red state — behavioral (stub emitter), captured 2026-12-05 12:56 CST
+# command: cargo test --locked --workspace --no-fail-fast --test backend_spi_contract --test backend_p2_4_c11_differential
+# context: P2-4 wiring is complete (SPI compile_lir/PipelineInput/EmitKind::C11, registry, pipeline
+#   routing, ToolchainDriver::compile_c_text_to_object, NativeBuildRequest.backend, CLI flags) and the
+#   c11 emitter is a stub that returns E-NATIVE-UNSUPPORTED-INST for any LIR function.
+#   Passing tests are wiring-only properties (01 registry, 02 descriptor, 05 mismatch refusal,
+#   09 unlowerable program is a diagnostic); every failing test fails on the stub emitter,
+#   not on a test defect. Red = contract 4 passed / 5 failed, differential 0 passed / 4 failed.
+#   The earlier compile-fail red (missing items) is lir-p2-4-red-compile.log.
+
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.47s
+     Running tests/backend_p2_4_c11_differential.rs (target/debug/deps/backend_p2_4_c11_differential-46ecadacd8b5fe93)
+
+running 4 tests
+test test_backend_p2_4_11_vm_faults_equal_native_faults ... FAILED
+test test_backend_p2_4_12_safety_off_keeps_results_for_safe_programs ... FAILED
+test test_backend_p2_4_10_vm_equals_native_o0_equals_native_o2 ... FAILED
+test test_backend_p2_4_13_both_backends_agree_on_the_c_core ... FAILED
+
+failures:
+
+---- test_backend_p2_4_11_vm_faults_equal_native_faults stdout ----
+
+thread 'test_backend_p2_4_11_vm_faults_equal_native_faults' (4121920) panicked at tests/common/native_testkit.rs:100:13:
+native build trap-oob at -O0 failed: E-NATIVE-UNSUPPORTED-INST backend `c11-emit` does not lower any LIR instruction yet (Phase 2 P2-4 red state)
+
+---- test_backend_p2_4_12_safety_off_keeps_results_for_safe_programs stdout ----
+
+thread 'test_backend_p2_4_12_safety_off_keeps_results_for_safe_programs' (4121921) panicked at tests/common/native_testkit.rs:100:13:
+native build scalar-loop safety off at -O0 failed: E-NATIVE-UNSUPPORTED-INST backend `c11-emit` does not lower any LIR instruction yet (Phase 2 P2-4 red state)
+
+---- test_backend_p2_4_10_vm_equals_native_o0_equals_native_o2 stdout ----
+
+thread 'test_backend_p2_4_10_vm_equals_native_o0_equals_native_o2' (4121919) panicked at tests/common/native_testkit.rs:100:13:
+native build scalar-loop at -O0 failed: E-NATIVE-UNSUPPORTED-INST backend `c11-emit` does not lower any LIR instruction yet (Phase 2 P2-4 red state)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- test_backend_p2_4_13_both_backends_agree_on_the_c_core stdout ----
+
+thread 'test_backend_p2_4_13_both_backends_agree_on_the_c_core' (4121922) panicked at tests/common/native_testkit.rs:100:13:
+native build scalar-loop c11-emit at -O0 failed: E-NATIVE-UNSUPPORTED-INST backend `c11-emit` does not lower any LIR instruction yet (Phase 2 P2-4 red state)
+
+
+failures:
+    test_backend_p2_4_10_vm_equals_native_o0_equals_native_o2
+    test_backend_p2_4_11_vm_faults_equal_native_faults
+    test_backend_p2_4_12_safety_off_keeps_results_for_safe_programs
+    test_backend_p2_4_13_both_backends_agree_on_the_c_core
+
+test result: FAILED. 0 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.60s
+
+error: test failed, to rerun pass `-p utiny-compiler --test backend_p2_4_c11_differential`
+     Running tests/backend_spi_contract.rs (target/debug/deps/backend_spi_contract-dd8a70ea8918050e)
+
+running 9 tests
+test test_backend_p2_4_02_c11_descriptor_and_pipeline_input ... ok
+test test_backend_p2_4_01_builtin_registry_offers_both_backends ... ok
+test test_backend_p2_4_05_pipeline_rejects_mismatched_backend_and_emit ... ok
+test test_backend_p2_4_03_spi_dispatch_is_symmetric ... FAILED
+test test_backend_p2_4_07_c11_toolchain_emit_forms ... FAILED
+test test_backend_p2_4_04_c11_emit_is_pure_offline_and_deterministic ... FAILED
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.02s
+test test_backend_p2_4_09_unlowerable_program_is_a_diagnostic_not_a_crash ... ok
+test test_backend_p2_4_06_native_request_selects_the_backend ... FAILED
+test test_backend_p2_4_08_cli_backend_and_emit_flags ... FAILED
+
+failures:
+
+---- test_backend_p2_4_03_spi_dispatch_is_symmetric stdout ----
+
+thread 'test_backend_p2_4_03_spi_dispatch_is_symmetric' (4122023) panicked at tests/backend_spi_contract.rs:98:10:
+c11-emit emits C11 text from LIR: Diagnostic { code: "E-NATIVE-UNSUPPORTED-INST", category: "project_config", severity: "error", stage: "codegen", message: "backend `c11-emit` does not lower any LIR instruction yet (Phase 2 P2-4 red state)", primary: None, location: None, fingerprint: None, anchor: None, root_cause_rank: None, suppressed_cascade_count: None, related: [], expected: None, actual: None, constraint_id: None, help: ["the c11-emit emitter is not implemented yet"], note: [], suggestion: None, explain_id: None }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- test_backend_p2_4_07_c11_toolchain_emit_forms stdout ----
+
+thread 'test_backend_p2_4_07_c11_toolchain_emit_forms' (4122027) panicked at tests/backend_spi_contract.rs:225:6:
+obj: Diagnostic { code: "E-NATIVE-UNSUPPORTED-INST", category: "project_config", severity: "error", stage: "codegen", message: "backend `c11-emit` does not lower any LIR instruction yet (Phase 2 P2-4 red state)", primary: None, location: None, fingerprint: None, anchor: None, root_cause_rank: None, suppressed_cascade_count: None, related: [], expected: None, actual: None, constraint_id: None, help: ["the c11-emit emitter is not implemented yet"], note: [], suggestion: None, explain_id: None }
+
+---- test_backend_p2_4_04_c11_emit_is_pure_offline_and_deterministic stdout ----
+
+thread 'test_backend_p2_4_04_c11_emit_is_pure_offline_and_deterministic' (4122024) panicked at tests/backend_spi_contract.rs:134:6:
+emitting C11 text needs no toolchain: Diagnostic { code: "E-NATIVE-UNSUPPORTED-INST", category: "project_config", severity: "error", stage: "codegen", message: "backend `c11-emit` does not lower any LIR instruction yet (Phase 2 P2-4 red state)", primary: None, location: None, fingerprint: None, anchor: None, root_cause_rank: None, suppressed_cascade_count: None, related: [], expected: None, actual: None, constraint_id: None, help: ["the c11-emit emitter is not implemented yet"], note: [], suggestion: None, explain_id: None }
+
+---- test_backend_p2_4_06_native_request_selects_the_backend stdout ----
+
+thread 'test_backend_p2_4_06_native_request_selects_the_backend' (4122026) panicked at tests/common/native_testkit.rs:100:13:
+native build c11-emit failed: E-NATIVE-UNSUPPORTED-INST backend `c11-emit` does not lower any LIR instruction yet (Phase 2 P2-4 red state)
+
+---- test_backend_p2_4_08_cli_backend_and_emit_flags stdout ----
+
+thread 'test_backend_p2_4_08_cli_backend_and_emit_flags' (4122028) panicked at tests/backend_spi_contract.rs:288:5:
+error[E-NATIVE-UNSUPPORTED-INST]: backend `c11-emit` does not lower any LIR instruction yet (Phase 2 P2-4 red state)
+  = help: the c11-emit emitter is not implemented yet
+
+error: aborting due to 1 previous error
+For more information about an error, try `utiny --explain E-NATIVE-UNSUPPORTED-INST`.
+
+
+
+failures:
+    test_backend_p2_4_03_spi_dispatch_is_symmetric
+    test_backend_p2_4_04_c11_emit_is_pure_offline_and_deterministic
+    test_backend_p2_4_06_native_request_selects_the_backend
+    test_backend_p2_4_07_c11_toolchain_emit_forms
+    test_backend_p2_4_08_cli_backend_and_emit_flags
+
+test result: FAILED. 4 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.97s
+
+error: test failed, to rerun pass `-p utiny-compiler --test backend_spi_contract`
+error: 2 targets failed:
+    `-p utiny-compiler --test backend_p2_4_c11_differential`
+    `-p utiny-compiler --test backend_spi_contract`

@@ -23,6 +23,11 @@ pub struct ToolchainOptions {
     pub target_triple_override: Option<String>,
 }
 
+/// Highest `-O` level the host compiler is asked for.
+const MAX_HOST_OPT_LEVEL: u8 = 3;
+/// Longest toolchain stderr tail kept in a diagnostic message.
+const TOOLCHAIN_STDERR_CLIP_CHARS: usize = 512;
+
 #[derive(Debug, Clone)]
 pub struct ToolchainDriver {
     cc_path: PathBuf,
@@ -161,6 +166,105 @@ impl ToolchainDriver {
             ));
         }
         Ok(output.stdout)
+    }
+
+    /// Compiles C11 source text into a native object (`.o`) via the probed host
+    /// toolchain (`c11-emit` backend).
+    pub fn compile_c_text_to_object(
+        &self,
+        c_text: &str,
+        opt_level: u8,
+        debug: bool,
+    ) -> DiagnosticResult<Vec<u8>> {
+        if self.offline_only {
+            return Err(native_config_error(
+                "E-NATIVE-TOOLCHAIN-NOT-FOUND",
+                "offline emitter cannot invoke a native toolchain",
+                "use `ToolchainDriver::discover` for native compilation",
+            ));
+        }
+        let cmd = self.c11_compile_command(opt_level, debug);
+        let output = self.run_with_stdin(cmd, c_text.as_bytes())?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let clipped: String = stderr.chars().take(TOOLCHAIN_STDERR_CLIP_CHARS).collect();
+            return Err(native_codegen_error(
+                "E-NATIVE-TOOLCHAIN-FAILED",
+                format!(
+                    "native toolchain `{}` failed with exit status {}: {}",
+                    self.cc_path.display(),
+                    output.status,
+                    clipped
+                ),
+                "inspect the emitted C (`--emit c11`) or the toolchain stderr for details",
+            ));
+        }
+        Ok(output.stdout)
+    }
+
+    /// Builds, without spawning it, the sanitized compiler invocation for C11 text.
+    ///
+    /// `-fno-strict-aliasing` keeps the type-punned load and store traffic the LIR
+    /// emits conforming whatever C type it is read back through; `-fwrapv` pins
+    /// signed overflow to two's-complement wrapping, which is what unchecked signed
+    /// arithmetic means in the LIR.
+    fn c11_compile_command(&self, opt_level: u8, debug: bool) -> Command {
+        let opt = format!("-O{}", opt_level.min(MAX_HOST_OPT_LEVEL));
+        // Process spawns in this crate start a fixed literal program and carry every
+        // dynamic value as its own argv entry (no shell); the probed compiler path is
+        // therefore an argument of `env`, which execs it with the environment below.
+        let mut cmd = Command::new("/usr/bin/env");
+        cmd.arg(&self.cc_path).args([
+            "-x",
+            "c",
+            "-std=c11",
+            "-c",
+            &opt,
+            "-fno-strict-aliasing",
+            "-fwrapv",
+        ]);
+        if debug {
+            cmd.arg("-g");
+        }
+        cmd.args(["-o", "-", "-"])
+            .env_clear()
+            .env("LC_ALL", "C")
+            .env("TZ", "UTC")
+            .env("SOURCE_DATE_EPOCH", "0")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        cmd
+    }
+
+    /// Spawns a prepared toolchain command, feeds `input` on stdin and collects
+    /// its output.
+    fn run_with_stdin(
+        &self,
+        mut cmd: Command,
+        input: &[u8],
+    ) -> DiagnosticResult<std::process::Output> {
+        let mut child = cmd.spawn().map_err(|e| {
+            native_config_error(
+                "E-NATIVE-TOOLCHAIN-NOT-FOUND",
+                format!(
+                    "failed to spawn native toolchain `{}`: {e}",
+                    self.cc_path.display()
+                ),
+                "ensure the compiler is executable and not blocked by permissions",
+            )
+        })?;
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write as _;
+            let _ = stdin.write_all(input);
+        }
+        child.wait_with_output().map_err(|e| {
+            native_codegen_error(
+                "E-NATIVE-TOOLCHAIN-FAILED",
+                format!("failed to wait for native toolchain: {e}"),
+                "check host system stability",
+            )
+        })
     }
 
     /// Compiles embedded runtime C source into a cached relocatable object.

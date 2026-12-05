@@ -1,0 +1,75 @@
+P2-4 emitter contract green state - refusals before text, one alloca classification
+==========================================================================
+Date: 2026-12-05
+Command: cargo test --locked --workspace --no-fail-fast --test backend_c11_emit --test backend_spi_contract --test backend_p2_4_c11_differential
+Result: exit 0 (backend_c11_emit 2 passed; backend_p2_4_c11_differential 4 passed; backend_spi_contract 9 passed)
+
+Fix, after the red state in lir-p2-4-emitter-contract-red.log:
+- `emit_unop` (arith.rs) refuses a `Not` on a float value instead of
+  emitting `-v`, which in C is the negation, another program.
+- The module pre-scan checks every internal call against its definition
+  (call.rs `check_internal_call`): as many arguments as parameters, and a
+  result register only for exactly one result. The mismatch used to become C
+  that only the host compiler rejected.
+- `AllocaKind` (fnctx.rs) is the ONE classification of an alloca, read by the
+  declarations, the pre-scan and the instruction. A folded non-positive count
+  (what SCCP turns `trap-vla-zero` into at -O2, see lir-p2-4-alloca-o2-red.log)
+  now traps E-VM-ARRAY-BOUNDS like the VM, and no longer produces C that does
+  not compile.
+- The callee lookup is a name index (`ModuleInfo::index`) instead of a scan
+  of the module per call site; the call pre-scan and the call lowering share
+  call.rs, which keeps every emitter file at most 300 lines.
+
+Run on the final code: after `cargo fmt --all`, a clippy run with zero
+findings (`cargo clippy --locked --workspace --all-targets -- -D warnings`,
+exit 0, first round) and the deletion of the temporary probe
+tests/zz_probe_lir.rs. The differential is the ADR-018 pillar-2 gate on the
+whole corpus (16 returning + 7 trapping programs): VM == Native(-O0) ==
+Native(-O2) through c11-emit, and llvm-ir agreeing on the C core.
+Correction 2026-12-05 (same day, header only, raw output untouched): "16
+returning" was a miscount of this header. The corpus in
+tests/common/lir_corpus.rs had 17 returning programs at the time of this run
+(`int-to-f32-rounding` was added at 14:22, before this run), so the gate ran
+on 17 returning + 7 trapping = 24 programs.
+
+Raw output follows.
+
+   Compiling utiny-backend v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-backend)
+   Compiling utiny-driver v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-driver)
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.57s
+     Running tests/backend_c11_emit.rs (target/debug/deps/backend_c11_emit-bd34f38437e6d1ad)
+
+running 2 tests
+test test_backend_p2_4_14_refuses_what_it_cannot_lower_before_any_text ... ok
+test test_backend_p2_4_15_folded_non_positive_alloca_is_classified_once ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/backend_p2_4_c11_differential.rs (target/debug/deps/backend_p2_4_c11_differential-46ecadacd8b5fe93)
+
+running 4 tests
+test test_backend_p2_4_13_both_backends_agree_on_the_c_core ... ok
+test test_backend_p2_4_11_vm_faults_equal_native_faults ... ok
+test test_backend_p2_4_12_safety_off_keeps_results_for_safe_programs ... ok
+test test_backend_p2_4_10_vm_equals_native_o0_equals_native_o2 ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.29s
+
+     Running tests/backend_spi_contract.rs (target/debug/deps/backend_spi_contract-dd8a70ea8918050e)
+
+running 9 tests
+test test_backend_p2_4_02_c11_descriptor_and_pipeline_input ... ok
+test test_backend_p2_4_01_builtin_registry_offers_both_backends ... ok
+test test_backend_p2_4_05_pipeline_rejects_mismatched_backend_and_emit ... ok
+test test_backend_p2_4_03_spi_dispatch_is_symmetric ... ok
+test test_backend_p2_4_04_c11_emit_is_pure_offline_and_deterministic ... ok
+   Compiling utiny-cli v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.34s
+test test_backend_p2_4_09_unlowerable_program_is_a_diagnostic_not_a_crash ... ok
+test test_backend_p2_4_07_c11_toolchain_emit_forms ... ok
+test test_backend_p2_4_06_native_request_selects_the_backend ... ok
+test test_backend_p2_4_08_cli_backend_and_emit_flags ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.92s
+

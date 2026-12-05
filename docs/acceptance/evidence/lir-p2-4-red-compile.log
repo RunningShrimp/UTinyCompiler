@@ -1,0 +1,98 @@
+$ cargo test --locked --workspace --no-run --test backend_spi_contract --test backend_p2_4_c11_differential
+# P2-4 compile-fail red (captured 2026-12-05 12:43:38 +0800): the SPI/pipeline/CLI wiring does not exist yet.
+# context: tests/backend_spi_contract.rs + tests/backend_p2_4_c11_differential.rs (+ tests/common/native_testkit.rs) written first (AGENTS.md R2);
+# state: crates/utiny-backend at HEAD - no c11-emit backend, no PipelineInput, no EmitKind::C11, no CodegenBackend::compile_lir,
+#         no pipeline::build_native_artifact_with_backend, NativeBuildRequest has no backend field; Cargo.toml/Cargo.lock unchanged.
+# every error below is a missing P2-4 item (E0432/E0560/E0599/E0609); none is a test defect.
+
+error[E0432]: unresolved import `utiny_backend::pipeline::build_native_artifact_with_backend`
+  --> tests/backend_spi_contract.rs:16:51
+   |
+16 | use utiny_backend::pipeline::{NativeBuildOptions, build_native_artifact_with_backend};
+error[E0432]: unresolved import `utiny_backend::spi::PipelineInput`
+  --> tests/backend_spi_contract.rs:18:68
+   |
+18 | use utiny_backend::spi::{CodegenBackend, CodegenOptions, EmitKind, PipelineInput};
+error[E0560]: struct `NativeBuildRequest` has no field named `backend`
+  --> tests/common/native_testkit.rs:50:9
+   |
+50 |         backend: backend.to_owned(),
+error[E0599]: no variant, associated function, or constant named `C11` found for enum `EmitKind` in the current scope
+  --> tests/backend_spi_contract.rs:67:23
+   |
+67 |             EmitKind::C11,
+error[E0599]: no variant, associated function, or constant named `C11` found for enum `EmitKind` in the current scope
+  --> tests/backend_spi_contract.rs:75:26
+   |
+75 |     assert_eq!(EmitKind::C11.as_str(), "c11");
+error[E0599]: no method named `pipeline_input` found for reference `&Arc<dyn CodegenBackend>` in the current scope
+  --> tests/backend_spi_contract.rs:76:20
+   |
+76 |     assert_eq!(c11.pipeline_input(), PipelineInput::Lir);
+error[E0599]: no method named `pipeline_input` found for reference `&Arc<dyn CodegenBackend>` in the current scope
+  --> tests/backend_spi_contract.rs:80:21
+   |
+80 |     assert_eq!(llvm.pipeline_input(), PipelineInput::VerifiedIrV2);
+error[E0599]: no variant, associated function, or constant named `C11` found for enum `EmitKind` in the current scope
+  --> tests/backend_spi_contract.rs:81:43
+   |
+81 |     assert!(!llvm.supports_emit(EmitKind::C11));
+error[E0599]: no method named `compile_lir` found for reference `&Arc<dyn CodegenBackend>` in the current scope
+  --> tests/backend_spi_contract.rs:97:10
+   |
+96 |       let out = c11
+error[E0599]: no variant, associated function, or constant named `C11` found for enum `EmitKind` in the current scope
+  --> tests/backend_spi_contract.rs:97:40
+   |
+97 |         .compile_lir(&funcs, EmitKind::C11, &opts)
+error[E0599]: no variant, associated function, or constant named `C11` found for enum `EmitKind` in the current scope
+   --> tests/backend_spi_contract.rs:100:36
+    |
+100 |     assert_eq!(out.emit, EmitKind::C11);
+error[E0599]: no variant, associated function, or constant named `C11` found for enum `EmitKind` in the current scope
+   --> tests/backend_spi_contract.rs:103:85
+    |
+103 |     assert_emit_unsupported(c11.compile_program_ir(verified_v2(&outcome), EmitKind::C11, &opts));
+error[E0599]: no method named `compile_lir` found for reference `&Arc<dyn CodegenBackend>` in the current scope
+   --> tests/backend_spi_contract.rs:104:34
+    |
+104 |     assert_emit_unsupported(llvm.compile_lir(&funcs, EmitKind::C11, &opts));
+error[E0599]: no variant, associated function, or constant named `C11` found for enum `EmitKind` in the current scope
+   --> tests/backend_spi_contract.rs:104:64
+    |
+104 |     assert_emit_unsupported(llvm.compile_lir(&funcs, EmitKind::C11, &opts));
+error[E0599]: no method named `compile_lir` found for reference `&Arc<dyn CodegenBackend>` in the current scope
+   --> tests/backend_spi_contract.rs:105:33
+    |
+105 |     assert_emit_unsupported(c11.compile_lir(&funcs, EmitKind::LlvmIr, &opts));
+error[E0599]: no method named `compile_lir` found for reference `&Arc<dyn CodegenBackend>` in the current scope
+   --> tests/backend_spi_contract.rs:107:33
+    |
+107 |     assert_emit_unsupported(c11.compile_lir(&funcs, EmitKind::Object, &opts));
+error: could not compile `utiny-compiler` (test "backend_p2_4_c11_differential") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error[E0599]: no variant, associated function, or constant named `C11` found for enum `EmitKind` in the current scope
+   --> tests/backend_spi_contract.rs:130:19
+    |
+130 |         EmitKind::C11,
+error[E0599]: no variant, associated function, or constant named `C11` found for enum `EmitKind` in the current scope
+   --> tests/backend_spi_contract.rs:135:37
+    |
+135 |     assert_eq!(info.emit, EmitKind::C11);
+error[E0599]: no variant, associated function, or constant named `C11` found for enum `EmitKind` in the current scope
+   --> tests/backend_spi_contract.rs:140:77
+    |
+140 |     build_native_artifact_with_backend(verified_v2(&outcome), &b, EmitKind::C11, &opts, c11.as_ref())
+error[E0599]: no variant, associated function, or constant named `C11` found for enum `EmitKind` in the current scope
+   --> tests/backend_spi_contract.rs:160:55
+    |
+160 |         (reg.get(LLVM_IR_BACKEND).unwrap(), EmitKind::C11),
+error[E0609]: no field `backend` on type `NativeBuildRequest`
+   --> tests/backend_spi_contract.rs:191:73
+    |
+191 |     assert_eq!(utiny_driver::artifact_io::NativeBuildRequest::default().backend, LLVM_IR_BACKEND);
+error: could not compile `utiny-compiler` (test "backend_spi_contract") due to 21 previous errors; 1 warning emitted
+
+error: could not compile `utiny-compiler` (test "backend_p2_4_c11_differential") due to 1 previous error
+Some errors have detailed explanations: E0432, E0560, E0599, E0609.
+error: could not compile `utiny-compiler` (test "backend_spi_contract") due to 21 previous errors; 1 warning emitted

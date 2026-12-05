@@ -1,0 +1,165 @@
+$ cargo build --locked --workspace
+$ cargo fmt --all -- --check
+$ cargo clippy --locked --workspace --all-targets -- -D warnings
+$ cargo test --locked --workspace --all-targets
+# Gates of the final code commit b223d23 (2026-12-06, macOS arm64, rustc/cargo 1.99.1), run twice: at 07:37 on the
+# code commit alone, and at 07:53-07:54 again with the documents of the docs commit present in the working tree.
+# No test reads those documents at run time (the only `docs/` path compiled into a test is the unchanged
+# `docs/examples/` input of crates/utiny-cli/tests/compiler_cli.rs), so the two runs cover the same code.
+# The second run is kept verbatim below: the four commands above, then `bash scripts/self-check.sh`, then the
+# checks that AGENTS.md names for R1, R5 and R6 and the two commands of item 1 of
+# docs/coding/definition-of-done.md. `R6` lists the lines of docs/research/unknowns.md that contain UNKNOWN
+# (U16 and U17 no longer do).
+commit b223d23, 2026-12-06 07:53:33
+== build
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.02s
+exit=0
+== fmt
+exit=0
+== clippy
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.12s
+exit=0
+== test
+exit=0
+result blocks: 74
+passed=556 failed=0 ignored=0
+== self-check
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+== R1
+exit=0
+== R5
+(end of R5 status)
+manifest diff lines vs HEAD: 0
+== R6
+8:| U1 | UNK
+9:| U2 | UNK
+10:| U3 | UN
+11:| U4 | UN
+12:| U5 | UN
+13:| U6 | UN
+14:| U7 | UN
+15:| U8 | UN
+16:| U9 | UN
+17:| U10 | U
+18:| U11 | U
+19:| U12 | U
+20:| U13 | U
+21:| U14 | U
+22:| U15 | U
+24:| U18 | U
+25:| U19 | U
+26:| U20 | U
+27:| U21 | U
+28:| U22 | U
+29:| U23 | U
+30:| U24 | U
+== DoD 1
+exit=0
+docs/tasks.md:20
+docs/detailed-design/traceability.md:48
+== traceability
+exit=0
+done 07:54:54
+
+# Test binaries of that run, one line per result block (`unit` = a library or binary test target of a crate,
+# `test` = an integration test file under tests/):
+unit      src/lib.rs                                    0 passed  0 failed  0 ignored
+unit      src/main.rs                                   1 passed  0 failed  0 ignored
+test      compiler_cli                                  2 passed  0 failed  0 ignored
+test      compiler_oracle                              33 passed  0 failed  0 ignored
+test      m1_cli                                        1 passed  0 failed  0 ignored
+test      m6_cli                                        1 passed  0 failed  0 ignored
+test      pure_compiler_cli_contract                    2 passed  0 failed  0 ignored
+unit      src/lib.rs                                    0 passed  0 failed  0 ignored
+test      artifact                                     15 passed  0 failed  0 ignored
+test      backend_c11_emit                              2 passed  0 failed  0 ignored
+test      backend_p2_4_c11_differential                 4 passed  0 failed  0 ignored
+test      backend_spi_contract                          9 passed  0 failed  0 ignored
+test      c0                                           37 passed  0 failed  0 ignored
+test      cache                                         3 passed  0 failed  0 ignored
+test      cpp20_frontend                               12 passed  0 failed  0 ignored
+test      diagnostic                                    3 passed  0 failed  0 ignored
+test      frontend_crate_layout                         6 passed  0 failed  0 ignored
+test      frontend_spi_contract                         4 passed  0 failed  0 ignored
+test      go0                                          48 passed  0 failed  0 ignored
+test      incremental_parity                            5 passed  0 failed  0 ignored
+test      ir_vm                                        23 passed  0 failed  0 ignored
+test      lir_p2_1_ssa_verify                           6 passed  0 failed  0 ignored
+test      lir_p2_2_hir_lower                            3 passed  0 failed  0 ignored
+test      lir_p2_2b_c_core                             12 passed  0 failed  0 ignored
+test      lir_p2_3_pass_manager                         9 passed  0 failed  0 ignored
+test      lir_p2_3_passes_c_core                        9 passed  0 failed  0 ignored
+test      m1_scalars                                    9 passed  0 failed  0 ignored
+test      m2_aggregates                                 5 passed  0 failed  0 ignored
+test      m3_feedback_quality_audit                     4 passed  0 failed  0 ignored
+test      m3_memory_pointers                           11 passed  0 failed  0 ignored
+test      m4_maps_closures_interfaces                   7 passed  0 failed  0 ignored
+test      m5_chan_generics                              5 passed  0 failed  0 ignored
+test      m6_parity_compat                              4 passed  0 failed  0 ignored
+test      native_m1_spi_toolchain                      16 passed  0 failed  0 ignored
+test      native_m2_c_llvm_ir                          28 passed  0 failed  0 ignored
+test      native_m3_go_poly_parallel                   23 passed  0 failed  0 ignored
+test      native_m3d2_dynvalue_object_model             8 passed  0 failed  0 ignored
+test      native_m3d_dynvalue_deepeq                    7 passed  0 failed  0 ignored
+test      native_m3e_emit_forms                         7 passed  0 failed  0 ignored
+test      native_m3e_modular_obj_cache                  3 passed  0 failed  0 ignored
+test      native_m4_cli_target                         12 passed  0 failed  0 ignored
+test      polyglot_feature_coverage                    32 passed  0 failed  0 ignored
+test      polyglot_ir_v2                                7 passed  0 failed  0 ignored
+test      py3_frontend                                 10 passed  0 failed  0 ignored
+test      rust2024_frontend                            11 passed  0 failed  0 ignored
+test      rustc_diagnostics_parity                      7 passed  0 failed  0 ignored
+test      snapshot                                     11 passed  0 failed  0 ignored
+test      strict_static_checks                          9 passed  0 failed  0 ignored
+test      v03_m1_discovery                              5 passed  0 failed  0 ignored
+test      v03_m2_preproc_imports_graph                  5 passed  0 failed  0 ignored
+test      v03_m3_modules_linker                         4 passed  0 failed  0 ignored
+test      v03_m4_virtual_stdlib                         5 passed  0 failed  0 ignored
+test      v03_m5_parallel_incremental                   4 passed  0 failed  0 ignored
+test      v03_m6_large_stress                           2 passed  0 failed  0 ignored
+test      v03_m6_real_idioms                            2 passed  0 failed  0 ignored
+test      v04_diagnostics_unit                          5 passed  0 failed  0 ignored
+test      v04_frontend_recovery                         8 passed  0 failed  0 ignored
+test      v06_c11_c23_standards                        13 passed  0 failed  0 ignored
+test      v06_go_core_127_standards                    11 passed  0 failed  0 ignored
+unit      src/lib.rs                                    0 passed  0 failed  0 ignored
+unit      src/lib.rs                                    0 passed  0 failed  0 ignored
+unit      src/lib.rs                                    0 passed  0 failed  0 ignored
+unit      src/lib.rs                                    0 passed  0 failed  0 ignored
+unit      src/lib.rs                                    0 passed  0 failed  0 ignored
+unit      src/lib.rs                                    0 passed  0 failed  0 ignored
+unit      src/lib.rs                                    0 passed  0 failed  0 ignored
+unit      src/lib.rs                                    0 passed  0 failed  0 ignored
+unit      src/lib.rs                                    0 passed  0 failed  0 ignored
+unit      src/lib.rs                                    0 passed  0 failed  0 ignored
+unit      src/lib.rs                                    0 passed  0 failed  0 ignored
+unit      src/lib.rs                                    0 passed  0 failed  0 ignored
+test      calls                                         6 passed  0 failed  0 ignored
+unit      src/lib.rs                                    0 passed  0 failed  0 ignored
+unit      src/lib.rs                                    0 passed  0 failed  0 ignored
+result blocks: 74 (17 unit-test binaries incl. doc-tests, 57 integration-test binaries)
+
+# Coverage of the same code: frontend-split-coverage.txt (80.52% of 131,707 lines by the equivalent instrumented
+# flow; the official `cargo llvm-cov` command was not executed on this machine).
+# Mimosa static scan after the last code commit (depth normal, 2026-12-06):
+# scan-2026-12-05T23-47-50.302Z-db16b2da4590, 754 files parsed, 0 findings, dependency risk 0 affected packages;
+# threat model, finding discovery and path analysis are `not_applicable` at that depth. Static evidence only: the
+# pre-commit audit of every commit ended with `scanner_enobufs` and reached no conclusion.
+# Rust 1.98.1 side check (Rust 1.85 is not installed on this machine, U24), run in an export of b223d23:
+$ cd /tmp/utiny-cli-final-src && CARGO_TARGET_DIR=/tmp/utiny-198-target cargo +1.98.1 check --locked --workspace --all-targets -j 3
+    Checking utiny-frontend-cpreproc v0.1.0 (/private/tmp/utiny-cli-final-src/crates/utiny-frontend-cpreproc)
+    Checking utiny-frontend-go v0.1.0 (/private/tmp/utiny-cli-final-src/crates/utiny-frontend-go)
+    Checking utiny-frontend-c v0.1.0 (/private/tmp/utiny-cli-final-src/crates/utiny-frontend-c)
+    Checking utiny-frontend-cpp v0.1.0 (/private/tmp/utiny-cli-final-src/crates/utiny-frontend-cpp)
+    Checking utiny-frontend-minilang v0.1.0 (/private/tmp/utiny-cli-final-src/crates/utiny-frontend-minilang)
+    Checking utiny-frontend-rust v0.1.0 (/private/tmp/utiny-cli-final-src/crates/utiny-frontend-rust)
+    Checking utiny-frontend-python v0.1.0 (/private/tmp/utiny-cli-final-src/crates/utiny-frontend-python)
+    Checking utiny-backend v0.1.0 (/private/tmp/utiny-cli-final-src/crates/utiny-backend)
+    Checking utiny-frontends v0.1.0 (/private/tmp/utiny-cli-final-src/crates/utiny-frontends)
+    Checking utiny-driver v0.1.0 (/private/tmp/utiny-cli-final-src/crates/utiny-driver)
+    Checking utiny-compiler v0.1.0 (/private/tmp/utiny-cli-final-src)
+    Checking utiny-cli v0.1.0 (/private/tmp/utiny-cli-final-src/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 12.91s
+check exit=0

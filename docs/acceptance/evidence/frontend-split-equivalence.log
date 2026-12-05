@@ -1,0 +1,275 @@
+# Equivalence evidence of the frontend split. 2026-12-06, branch refactor/split-utiny-frontends.
+# Baseline f7f798b (before the split), final code commit b223d23, macOS arm64, rustc 1.99.1.
+# The split was meant to move code without changing a statement. Six checks follow;
+# none of them is a proof, together they bound what could have changed.
+
+## 1. Splitter check on the final tree
+$ python3 scripts/refactor/split_frontends.py check --plan /tmp/utiny-split-plan-b --to B8
+# The plan holds, for every step, the expected bytes of every file it writes as SHA-256; `check`
+# re-hashes the working tree and exits non-zero on any difference. Phase A used the same check
+# against /tmp/utiny-split-plan (frontend-split-green.log).
+OK: working tree matches step B8 of the plan (607 files)
+exit=0
+
+## 2. Each commit compared with the rehearsal of the same step
+# The whole plan was rehearsed first in a separate clone (/tmp/utiny-split-dryrun). `crates` is the git tree
+# object of that directory: equal ids mean every file under crates/ is byte-identical.
+$ git -C /tmp/utiny-split-dryrun rev-parse <rehearsal>:crates   # against   git rev-parse <commit>:crates
+B1 0d322e3: crates tree identical to rehearsal 7bd9199 (6ffa7878fb4f)
+B2 aa9128b: crates tree identical to rehearsal ed76f89 (86b40f75edb0)
+B3 f4aa0cb: crates tree identical to rehearsal 9a1a38f (b8c2747bd69f)
+B4 a5d30f4: crates tree identical to rehearsal 062cb41 (21c87e043625)
+B5 03af8e9: crates tree identical to rehearsal 0e935cf (9c0be2848865)
+B6 c67d3ed: crates tree identical to rehearsal b9a95c0 (2d1835c61888)
+B7 f744d43: crates tree identical to rehearsal 3131c23 (72d250e39a97)
+B8 b223d23: crates tree identical to rehearsal 77310e6 (c40570c379e3)
+
+## 3. Lockfile and manifests (R5), whole task f7f798b..b223d23
+Cargo.lock packages before: 35 after: 44
+added: utiny-frontend-c (workspace), utiny-frontend-cpp (workspace), utiny-frontend-cpreproc (workspace), utiny-frontend-go (workspace), utiny-frontend-minilang (workspace), utiny-frontend-python (workspace), utiny-frontend-rust (workspace), utiny-frontend-spi (workspace), utiny-stdlib (workspace)
+removed: []
+version or source changes of common packages: []
+third-party packages before: 27 after: 27
+utiny-frontend-spi/Cargo.toml [dependencies]: 3 keys, not utiny-*: ['serde.workspace']
+utiny-stdlib/Cargo.toml [dependencies]: 2 keys, not utiny-*: []
+utiny-frontend-cpreproc/Cargo.toml [dependencies]: 3 keys, not utiny-*: []
+utiny-frontend-c/Cargo.toml [dependencies]: 5 keys, not utiny-*: []
+utiny-frontend-go/Cargo.toml [dependencies]: 4 keys, not utiny-*: []
+utiny-frontend-minilang/Cargo.toml [dependencies]: 4 keys, not utiny-*: []
+utiny-frontend-python/Cargo.toml [dependencies]: 4 keys, not utiny-*: []
+utiny-frontend-cpp/Cargo.toml [dependencies]: 5 keys, not utiny-*: []
+utiny-frontend-rust/Cargo.toml [dependencies]: 4 keys, not utiny-*: []
+utiny-frontends/Cargo.toml [dependencies]: 11 keys, not utiny-*: []
+# Phase B (5c89a02..b223d23) did not touch any manifest: `git diff 5c89a02 b223d23 -- Cargo.toml Cargo.lock` is empty.
+
+## 4. Two CLIs on one corpus
+# /tmp/utiny-cli-corpus: 14 small projects copied from the programs of the integration tests, covering all
+12 built-in profiles (c0-safe/0.1, go0/0.1, c11/0.2, go1/0.2, c11/0.3, go1/0.3, c23/0.4, go1.27/0.4, minilang/0.1,
+# py3/0.1, cpp20/0.1, rust2024/0.1). Each binary was built from a `git archive` export of its commit with
+# `cargo build --locked -p utiny-cli --bin utiny`. For every project and every binary, in a fresh cache directory:
+# `utiny check --manifest <m> --full --jobs 1 --cache-dir <fresh> --error-format json` and the same with
+# `build --out <fresh>/out.utir`. `same` means equal exit codes and byte-equal stdout and stderr of both
+# commands and an equal SHA-256 of the .utir artifact.
+$ python3 /tmp/utiny-cli-digest.py
+baseline /tmp/utiny-cli-base-target/debug/utiny: sha256 c42de6a34e936e6bb6830989f17e55e213deabac62b56f4824d85aeaac09b39c
+final    /tmp/utiny-cli-final-target/debug/utiny: sha256 521a48614fcad729d49cf7e12d2fdcb20183aafc127f85074bc17f6f1ad384a1
+corpus   /tmp/utiny-cli-corpus: 14 projects
+toolchain: rustc 1.99.1 (58cf8f9c3 2026-10-13)
+same  c0-safe        check: exit 0, stdout 85 B, stderr 0 B | build: exit 0, stdout 196 B, stderr 0 B | utir sha256 ca73e811212a24b3 (957 B)
+same  c11-02         check: exit 0, stdout 85 B, stderr 0 B | build: exit 0, stdout 196 B, stderr 0 B | utir sha256 1ba1eeb57218f553 (2059 B)
+same  c11-03         check: exit 0, stdout 85 B, stderr 0 B | build: exit 0, stdout 196 B, stderr 0 B | utir sha256 0f82b01aa1abecbf (8775 B)
+same  c11-03-pp      check: exit 0, stdout 85 B, stderr 0 B | build: exit 0, stdout 196 B, stderr 0 B | utir sha256 25970db5d57f0d33 (2557 B)
+same  c23-04         check: exit 0, stdout 85 B, stderr 0 B | build: exit 0, stdout 196 B, stderr 0 B | utir sha256 73e6b23cadafa2d3 (8775 B)
+same  c23-04-pp      check: exit 0, stdout 85 B, stderr 0 B | build: exit 0, stdout 196 B, stderr 0 B | utir sha256 a9094b2f6681122f (2557 B)
+same  cpp20          check: exit 0, stdout 85 B, stderr 0 B | build: exit 0, stdout 196 B, stderr 0 B | utir sha256 d6a221f2cf61b1fe (59883 B)
+same  go0            check: exit 0, stdout 85 B, stderr 0 B | build: exit 0, stdout 196 B, stderr 0 B | utir sha256 9b89f1854a8395b1 (846 B)
+same  go1-02         check: exit 0, stdout 85 B, stderr 0 B | build: exit 0, stdout 196 B, stderr 0 B | utir sha256 d23bd905061a4131 (2317 B)
+same  go1-03         check: exit 0, stdout 85 B, stderr 0 B | build: exit 0, stdout 196 B, stderr 0 B | utir sha256 706c13a7794bb065 (46618 B)
+same  go127-04       check: exit 0, stdout 85 B, stderr 0 B | build: exit 0, stdout 196 B, stderr 0 B | utir sha256 605e4409765c5a3e (46621 B)
+same  minilang       check: exit 0, stdout 85 B, stderr 0 B | build: exit 0, stdout 196 B, stderr 0 B | utir sha256 c220a6f4486df780 (13813 B)
+same  py3            check: exit 0, stdout 85 B, stderr 0 B | build: exit 0, stdout 196 B, stderr 0 B | utir sha256 24fb3dbf193f1334 (15315458 B)
+same  rust2024       check: exit 0, stdout 85 B, stderr 0 B | build: exit 0, stdout 196 B, stderr 0 B | utir sha256 db5a8a6a4b45fef3 (135449 B)
+14 projects, 0 with a difference
+
+## 5. Statement lines of phase B, step by step
+# For every pair of neighbouring trees (5c89a02 -> B1 -> ... -> B8) a read-only helper takes the lines each
+# changed frontend, stdlib and driver file lost and gained, drops whitespace, visibility keywords and path
+# roots from every statement line, and compares the two multisets. A path root is written §; `super::super::`
+# in a fragment file is read as `super::` (the fragment reaches its grandparent with one `super` more than
+# the file it came from); a trailing comma before a closing bracket is dropped (rustfmt adds one when it
+# breaks a call or a signature); comment, blank, `use` and `mod` lines are not statement lines.
+# `moved unchanged` is what cancels out. A removed line that is the concatenation of added lines is counted
+# as re-wrapped by rustfmt. The rest falls into these classes:
+#   sibling `impl` header      a long `impl` block became several sibling blocks with the same header line
+#   re-export list re-flowed   the `pub use` lists of the new mod.rs files, and rustfmt's wrapping of them
+#   bracket of a re-flowed item
+#   `include_str!` line, string-literal boundary line   a string constant moved into resources/
+# The lines the helper does not name are listed under `UNEXPLAINED`. Each of them was read: B1 the 47
+# `.to_owned(),` second lines of the 47 `include_str!(...).to_owned(),` entries, the first lines of four raw
+# string constants (`const ... :&str=r#"`, classified only when the helper sees the opening quote), the first
+# statements of two of those constants (`_NO_DEFAULT=__utiny_sentinel()`, `NOFLAG=0`) and three re-export
+# lists; B4 one literal boundary and one re-export list; B5 one method chain that rustfmt broke into five
+# lines; B6 three match arms that rustfmt wrapped into a block and one call it broke into its arguments;
+# B7 and B8 re-export lists.
+Statement-line reconciliation of the eight file-cut commits (base 5c89a02, head b223d23), read-only.
+Normalisation per statement line: whitespace, visibility keywords and path roots are dropped; `super::super::` in a
+fragment file is read as `super::`; comment, blank, `use` and `mod` lines are not statement lines.
+== B1: statement lines removed 8841, added 8802; moved unchanged 8692; re-wrapped by rustfmt 0 added lines; residual 259: {'string-literal boundary line': 145, 'UNEXPLAINED': 56, 'bracket of a re-flowed item': 3, 're-export list re-flowed': 4, '`include_str!` line': 51}
+       [47x] .to_owned(),
+       [1x] constLIBC_STDLIB_CORE_SRC:&str=r#"
+       [1x] constPY_STD_COLLECTIONS:&str=r##"classdeque:
+       [1x] constPY_STD_RE:&str=r##"NOFLAG=0
+       [1x] constPY_BUILTINS_RUNTIME:&str=r##"_NO_DEFAULT=__utiny_sentinel()
+       [1x] _NO_DEFAULT=__utiny_sentinel()
+       [1x] NOFLAG=0
+       [1x] virtual_c11_headers,
+       [1x] VIRTUAL_PY3_STDLIB_MODULES,is_unsupported_host_py3_module,is_virtual_py3_stdlib,
+       [1x] py3_stdlib_digest,virtual_py3_stdlib_source,
+== B2: statement lines removed 1611, added 1640; moved unchanged 1607; re-wrapped by rustfmt 23 added lines; residual 10: {'re-export list re-flowed': 6, 'sibling `impl` header': 2, 'bracket of a re-flowed item': 2}
+== B3: statement lines removed 4687, added 4723; moved unchanged 4686; re-wrapped by rustfmt 6 added lines; residual 31: {'re-export list re-flowed': 16, 'bracket of a re-flowed item': 1, 'sibling `impl` header': 14}
+== B4: statement lines removed 17867, added 18010; moved unchanged 17857; re-wrapped by rustfmt 48 added lines; residual 107: {'UNEXPLAINED': 2, 'string-literal boundary line': 2, 're-export list re-flowed': 57, 'bracket of a re-flowed item': 8, 'sibling `impl` header': 37, '`include_str!` line': 1}
+       [1x] constPY_CORE_RT:&str=r#"#============================================================================
+       [1x] base_expr_name,collect_exc_names,collect_target_names,eval_const_bool,eval_const_i64,
+== B5: statement lines removed 24289, added 24502; moved unchanged 24265; re-wrapped by rustfmt 90 added lines; residual 152: {'UNEXPLAINED': 7, 're-export list re-flowed': 76, 'bracket of a re-flowed item': 5, 'sibling `impl` header': 64}
+       [1x] §.s
+       [1x] .free_funcs
+       [1x] .entry(qname.clone())
+       [1x] .or_default()
+       [1x] .push(§::sema::FreeFuncInfo{
+       [1x] §.s.free_funcs.entry(qname.clone()).or_default().push(
+       [1x] §::sema::FreeFuncInfo{
+== B6: statement lines removed 27112, added 27468; moved unchanged 27075; re-wrapped by rustfmt 178 added lines; residual 220: {'UNEXPLAINED': 15, 're-export list re-flowed': 114, 'bracket of a re-flowed item': 13, 'sibling `impl` header': 78}
+       [1x] §::types::IntKind::I64|§::types::IntKind::Isize=>IntWidth::I64,
+       [1x] §::types::IntKind::U64|§::types::IntKind::Usize=>IntWidth::I64,
+       [1x] LitExpr::Byte(b)=>§.const_int(&Ty::Int(§::types::IntKind::U8),i128::from(*b)),
+       [1x] letparsed=
+       [1x] §::parser::parse_vec_macro_args(&file,args,§.limits(),§.bag_mut());
+       [1x] LitExpr::Byte(b)=>{
+       [1x] §.const_int(&Ty::Int(§::types::IntKind::U8),i128::from(*b))
+       [1x] §::types::IntKind::I64|§::types::IntKind::Isize=>{
+       [2x] IntWidth::I64
+       [1x] §::types::IntKind::U64|§::types::IntKind::Usize=>{
+       [1x] &file,
+       [1x] §.limits(),
+       [1x] §.bag_mut(),
+       [1x] letparsed=§::parser::parse_vec_macro_args(
+== B7: statement lines removed 14118, added 14233; moved unchanged 14106; re-wrapped by rustfmt 57 added lines; residual 70: {'bracket of a re-flowed item': 9, 're-export list re-flowed': 32, 'UNEXPLAINED': 6, 'sibling `impl` header': 23}
+       [1x] build_c_semicolon_suggestion,c11_header_map,extract_c_dependencies_with_mode,
+       [1x] extract_c11_dependencies,
+       [1x] C11EnumDef,C11Field,C11StructDef,C11Type,C11TypeEnv,C11UnionDef,C23Attrs,
+       [1x] parse_c23_attributes,parse_const_i128,parse_static_assert_decl,
+       [1x] FunctionDecl,Parameter,Signature,Token,TokenKind,c11_types_compatible,
+       [1x] declaration_environment,signatures_compatible,sync_c11_top_level,try_load_cached_c11,
+== B8: statement lines removed 20086, added 20322; moved unchanged 20059; re-wrapped by rustfmt 139 added lines; residual 124: {'bracket of a re-flowed item': 12, 're-export list re-flowed': 69, 'sibling `impl` header': 41, 'UNEXPLAINED': 2}
+       [1x] RawTypeDecl,cached_v2_valid_for_env,parse_raw_type_decl,resolve_type_declarations_bag,
+       [1x] is_unsupported_host_go_stdlib,prepare_multi_package_go1,scan_workspace_go_packages,
+
+## 6. Phase A, the four commits that moved files into the new crates
+# `git show -M --name-status --format= <commit>`, entries by letter:
+#   A1 3207d99  3 A, 8 M, 2 R        A3 aa173b3  1 A, 4 M, 1 R
+#   A2 7c84144  4 A, 1 D, 5 M, 5 R   A4 32690cc  10 A, 6 M, 46 R
+# The same helper on the four trees (path roots only shortened to §, nothing else normalised). The lines
+# "edited for real" are the two driver imports, import paths that now start at another crate (`§::`), and
+# signatures and calls rustfmt re-wrapped once a path grew. The 11 visibility changes are not listed because
+# visibility keywords are dropped before comparing.
+Statement-line reconciliation. A path root is written §; visibility keywords and whitespace are dropped.
+== A1: files with a change 9 ({'utiny-frontend-spi': 4, 'utiny-frontends': 5}); statement lines removed 432, added 432
+   driver import utiny-driver/graph.rs
+       - use utiny_frontends::go1::packages::{find_cycles, topo_layers_deps_first};
+       + use utiny_frontends::graph::{find_cycles, topo_layers_deps_first};
+   driver import utiny-driver/parallel.rs
+       - use utiny_frontends::go1::packages::{find_cycles, topo_layers_deps_first};
+       + use utiny_frontends::graph::{find_cycles, topo_layers_deps_first};
+   import-list lines re-flowed: 2  {'kind:EntityKind,': 1, 'slot:usize,': 1}
+   brackets of re-flowed calls: 2  {'){': 1, '};': 1}
+   lines edited for real: 10
+       [1x] fndeclare(
+       [1x] &mut§,
+       [1x] name:&str,
+       [1x] range:&Range<usize>,
+       [1x] fnlocal_slot_limit(file:&str,range:Range<usize>,slot:usize)->Result<(),Box<Diagnostic>>{
+       [1x] fndeclare(&mut§,name:&str,file:&str,range:&Range<usize>,kind:EntityKind){
+       [1x] range:Range<usize>,
+       [1x] fnlocal_slot_limit(
+       [1x] )->Result<(),Box<Diagnostic>>{
+       [1x] BodyCache,BodyCacheV2,CachedBody,CachedBodyV2,LexCache,TokenSpans,facts,graph,spi,
+== A2: files with a change 16 ({'utiny-frontends': 10, 'utiny-stdlib': 6}); statement lines removed 8887, added 8887
+   import-list lines re-flowed: 1  {'LIBC_CTYPE_SRC,LIBC_STDLIB_CORE_SRC,LIBC_STRING_SRC,build_libc_builtins_module,': 1}
+   brackets of re-flowed calls: 0
+   lines edited for real: 5
+       [2x] vec![§::c11_stdlib_archive()]
+       [1x] ExportFunc,LibraryArchive,ModuleIrV2,VerifiedLibraryArchive,verify_module_ir_v2,
+       [2x] vec![§::stdlib_archive::c11_stdlib_archive()]
+== A3: files with a change 3 ({'utiny-frontend-cpreproc': 1, 'utiny-frontends': 2}); statement lines removed 1613, added 1613
+   import-list lines re-flowed: 0
+   brackets of re-flowed calls: 0
+   lines edited for real: 2
+       [1x] §::c11_error(file,span,code,"preprocess",msg)
+       [1x] c11_error(file,span,code,"preprocess",msg)
+== A4: files with a change 99 ({'utiny-frontend-c': 7, 'utiny-frontend-cpp': 10, 'utiny-frontend-go': 7, 'utiny-frontend-minilang': 5, 'utiny-frontend-python': 9, 'utiny-frontend-rust': 12, 'utiny-frontends': 49}); statement lines removed 109008, added 109027
+   import-list lines re-flowed: 5  {'Applicability,Diagnostic,DiagnosticResult,DiagnosticSuggestion,SuggestionBuilder,': 1, 'CompilationMode,FrontendDependencyGraph,FrontendGraphEdge,FrontendGraphNode,': 1, 'ctx,': 2, 'FrontendProgram,FrontendProjectOutput,LanguageFrontend,ProjectCompileContext,': 1}
+   brackets of re-flowed calls: 5  {'};': 3, ')': 2}
+   lines edited for real: 21
+       [1x] §::local_slot_limit(&§.file,parameter_span.clone(),params.len())?;
+       [1x] C0_PROFILE,C11_PROFILE,C11_V3_PROFILE,C23_V4_PROFILE,EntrySignaturePolicy,GO0_PROFILE,
+       [1x] GO1_27_V4_PROFILE,GO1_PROFILE,GO1_V3_PROFILE,IrVersion,ProfileDescriptor,ProjectInput,
+       [1x] TARGET,TARGET_VM64_V2,register_profile_descriptor,
+       [1x] compile_c_unit(ctx,§::CStandardMode::C11,C11_V3_PROFILE)
+       [1x] compile_c_unit(ctx,§::CStandardMode::C23,C23_V4_PROFILE)
+       [1x] C0_PROFILE,C11_PROFILE,C11_V3_PROFILE,C23_V4_PROFILE,EntrySignaturePolicy,IrVersion,
+       [2x] ProfileDescriptor,ProjectInput,TARGET,TARGET_VM64_V2,
+       [1x] §::CStandardMode::C11,
+       [2x] compile_c_unit(
+       [1x] C11_V3_PROFILE,
+       [1x] §::CStandardMode::C23,
+       [1x] C23_V4_PROFILE,
+       [1x] &§.file,
+       [1x] §::local_slot_limit(
+       [1x] parameter_span.clone(),
+       [1x] params.len(),
+       [1x] )?;
+       [1x] EntrySignaturePolicy,GO0_PROFILE,GO1_27_V4_PROFILE,GO1_PROFILE,GO1_V3_PROFILE,IrVersion,
+
+## 7. Tests on the final code commit b223d23 (2026-12-06)
+$ cargo build --locked --workspace                                                     exit 0
+$ cargo fmt --all -- --check                                                          exit 0
+$ cargo clippy --locked --workspace --all-targets -- -D warnings                       exit 0
+$ cargo test --locked --workspace --all-targets      74 result blocks, 556 passed, 0 failed, 0 ignored
+$ cargo test --locked --workspace --test <suite>     16 invocations, every exit code 0: the ten commands that R3,
+                                                    R4 and R8 name (eight suites; compiler_oracle and
+                                                    rustc_diagnostics_parity are in both R3 and R8), plus
+                                                    m3_feedback_quality_audit, backend_spi_contract, py3_frontend,
+                                                    cpp20_frontend, rust2024_frontend, v06_c11_c23_standards
+$ bash scripts/self-check.sh                                                           exit 0
+$ python3 -m unittest discover -s scripts/refactor -p test_*.py             106 tests OK
+== cargo test --locked --workspace --test compiler_cli
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.96s
+exit=0
+== cargo test --locked --workspace --test compiler_oracle
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.09s
+exit=0
+== cargo test --locked --workspace --test pure_compiler_cli_contract
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.62s
+exit=0
+== cargo test --locked --workspace --test rustc_diagnostics_parity
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+exit=0
+== cargo test --locked --workspace --test ir_vm
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+== cargo test --locked --workspace --test incremental_parity
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.65s
+exit=0
+== cargo test --locked --workspace --test v03_m5_parallel_incremental
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+exit=0
+== cargo test --locked --workspace --test compiler_oracle
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.04s
+exit=0
+== cargo test --locked --workspace --test rustc_diagnostics_parity
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+exit=0
+== cargo test --locked --workspace --test frontend_spi_contract
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+exit=0
+== cargo test --locked --workspace --test m3_feedback_quality_audit
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.85s
+exit=0
+== cargo test --locked --workspace --test backend_spi_contract
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.58s
+exit=0
+== cargo test --locked --workspace --test py3_frontend
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.50s
+exit=0
+== cargo test --locked --workspace --test cpp20_frontend
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.80s
+exit=0
+== cargo test --locked --workspace --test rust2024_frontend
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.91s
+exit=0
+== cargo test --locked --workspace --test v06_c11_c23_standards
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+exit=0
+# The bare time stamp the loop printed when it finished: 07:39:06.
+
+# Coverage: frontend-split-coverage.txt (80.52% of 131,707 lines by the equivalent instrumented flow).

@@ -10,6 +10,8 @@
 | OMTM | 两语言确定性闭环通过率（2/2 零回归）+ `frontend_spi_contract` 门 |
 | 技术约束 | 零侵入核心（第三语言不得修改 `utiny-core`/`utiny-ir`/`utiny-driver`/`utiny-cli` 业务代码）、`Send + Sync` 线程安全、零新增第三方依赖 |
 
+> **路径注记（2026-12-06，[ADR-019](../design/adr/ADR-019-frontend-crate-split-and-module-boundaries.md)）**：`crates/utiny-frontends` 已按职责拆成九个 workspace 内部 crate，本规格的验收条款与所述行为不变。下文的 `crates/utiny-frontends/src/minilang/` 现为 `crates/utiny-frontend-minilang/src/`，由组合根 `utiny-frontends` 以 `pub use utiny_frontend_minilang as minilang;` 回导出；`utiny_frontends::spi::*`、`utiny_frontends::registry::FrontendRegistry` 等路径照旧有效。此后新增语言的做法：实现放进自己的 `utiny-frontend-<lang>` crate（只依赖 `utiny-frontend-spi`、`utiny-stdlib`、`utiny-ir`、`utiny-core`），在组合根回导出并在 `FrontendRegistry::builtin()` 注册 1 行；`crates/utiny-frontends/src/` 只留 `lib.rs`、`registry.rs`、`stdlib.rs`（`TEST-LAYOUT-03`）。
+
 ## EARS
 
 - **AC-SPI-01（统一 `LanguageFrontend` Trait 与 `ProfileDescriptor`）**：WHEN 任意语言前端接入 `UTinyCompiler`，THEN 该前端只需实现 `utiny_frontends::spi::LanguageFrontend` Trait 并提供 `ProfileDescriptor`、`FrontendCapabilities`、依赖提取、单元/项目编译（支持多错误 `DiagnosticBag` 与 `AnalysisFacts`）、诊断规则 `explain_rules` 与 `build_suggestions`，即可注册到 `FrontendRegistry`。

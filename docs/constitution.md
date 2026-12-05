@@ -70,6 +70,14 @@ UTinyCompiler 定位为**纯粹的本地原生多语言编译器基础设施**�
 2. **Phase 1 起步范围（[SPEC-NATIVE-001](./specs/SPEC-NATIVE-001.md)）**：新增独立 crate `crates/utiny-backend`，落地对称下游 `CodegenBackend` SPI、`ToolchainDriver`、现代不透明指针 `llvm-ir`（`.ll` → `clang`/`ld`）主力后端、DWARF 源码行号与按需模块化静态运行时（纯 C11/C23 零运行时直链系统 `libc`），不再将虚拟机作为唯一主执行路径；
 3. **Phase 2–5 纵深演进规划**：依次推进 HIR/SSA LIR 分层与中端优化管线 + `c11-emit` 后端（Phase 2）、`utiny.abi.v1` 跨语言混编与原生 FFI 链接（Phase 3）、Query 红绿微粒度增量引擎与前端公共层重构（Phase 4）、以及过程间分析 + 内置 Miri/Loom 审计引擎 + `wasm32`/直接 `.o` 后端评估（Phase 5）；全程维持零未批新增第三方 Rust crate（R5）。
 
+### C8.8 前端 crate 拆分与 300 行文件规则（2026-12-05 经用户批准拆分计划）
+
+在完整保持全部 12 个内置 profile 的可观察行为、诊断与产物零回归，且 `utiny_frontends::*` 全部对外路径不变的前提下，批准按 [ADR-019](./design/adr/ADR-019-frontend-crate-split-and-module-boundaries.md) 把 `crates/utiny-frontends` 按职责拆成九个 workspace 内部 crate（`utiny-frontend-spi`、`utiny-stdlib`、`utiny-frontend-cpreproc`、`utiny-frontend-c`、`utiny-frontend-go`、`utiny-frontend-minilang`、`utiny-frontend-python`、`utiny-frontend-cpp`、`utiny-frontend-rust`），`utiny-frontends` 保留为组合根：
+1. **依赖边界由测试强制**：`tests/frontend_crate_layout.rs`（`TEST-LAYOUT-01…06`）随全量运行——新 crate 不得依赖 `utiny-frontends`、`utiny-driver`、`utiny-cli`、`utiny-backend`、`utiny-lir`，语言 crate 之间不得互相依赖；
+2. **零新增第三方 Cargo 依赖**（R5）：`Cargo.lock` 只由 cargo 写入，新增条目仅为上述 workspace 内部 crate；
+3. **300 行文件规则**：前端十个 crate 的 `src/` 下每个 `.rs` 文件不超过 300 行（[docs/coding/style-and-naming.md](./coding/style-and-naming.md) L6）；函数体或 trait impl 本身超限的文件按 ADR-019 登记行数上限，只能变短。登记豁免条目的真正拆分是另一轮工作，本条不承诺；
+4. **纯编译器边界不变**（C3 / C8.5）：拆分只重排代码位置与依赖方向，不引入任何 Harness、Loop 或 Agent 协议，也不等同于 ADR-018 Phase 4 规划的「前端公共层重构」。
+
 ## C9 Gate 顺序
 
 严格按 G1 → G1.5 → G2 → G3 → G3.5 → G4 → G5 → G5.5。未确认的 Gate 不产生下一阶段产物。G2、G3.5 和 G5.5 确认前不写业务代码，G5.5 确认后按实现合约进入实现阶段。

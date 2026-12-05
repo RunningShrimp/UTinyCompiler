@@ -1,0 +1,68 @@
+$ cargo test --locked --workspace --test frontend_crate_layout
+# TEST-LAYOUT-05 green on the last step of phase B. 2026-12-06, branch refactor/split-utiny-frontends,
+# head b223d23 (crates/ identical to the working tree), macOS arm64, rustc 1.99.1.
+# The red run of this test is frontend-split-files-red.log (5c89a02: 1 failed, 5 passed).
+# Steps of phase B, one commit each:
+#   B1 0d322e3 utiny-stdlib             B5 03af8e9 utiny-frontend-cpp
+#   B2 aa9128b utiny-frontend-cpreproc  B6 c67d3ed utiny-frontend-rust
+#   B3 f4aa0cb utiny-frontend-minilang   B7 f744d43 utiny-frontend-c
+#   B4 a5d30f4 utiny-frontend-python     B8 b223d23 utiny-frontend-go
+# 45 files are over 300 lines; each is one registered entry of tests/frontend_oversize/mod.rs
+# (44 function files and 1 trait impl) and none is longer than its registered line cap.
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running tests/frontend_crate_layout.rs (target/debug/deps/frontend_crate_layout-aba4cc077fcdb7d2)
+
+running 6 tests
+test test_layout_01_workspace_members_include_the_frontend_crates ... ok
+test test_layout_03_facade_keeps_only_the_composition_root ... ok
+test test_layout_04_facade_paths_used_by_consumers_stay_resolvable ... ok
+test test_layout_02_no_forbidden_dependency_edges ... ok
+test test_layout_06_builtin_profiles_are_unchanged ... ok
+test frontend_oversize::test_layout_05_frontend_files_stay_within_300_lines ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+exit=0
+
+# How phase B was applied. Per step: the splitter wrote the files of the plan step, cargo was the only
+# writer of Cargo.lock (no step changed it), `split_frontends.py check --to <step>` compared every file with
+# the plan, then `cargo build --locked --workspace`, `cargo fmt --all -- --check`, `cargo clippy --locked
+# --workspace --all-targets -- -D warnings` and the test gate ran. The driver was run as
+# `bash scripts/refactor/run_frontends_split.sh b --to <step> --no-commit`; the commit was made separately
+# after checking that the staged set was exactly the plan step. Driver lines of each step:
+B1: utiny-stdlib: the standard-library data files
+OK: working tree matches step B1 of the plan (150 files)
+   tests: 74 targets, 550 passed, 0 failed (TEST-LAYOUT tests are left to the last step)
+driver exit=0
+B2: utiny-frontend-cpreproc: the C preprocessor
+OK: working tree matches step B2 of the plan (158 files)
+   tests: 74 targets, 550 passed, 0 failed (TEST-LAYOUT tests are left to the last step)
+driver exit=0
+B3: utiny-frontend-minilang
+OK: working tree matches step B3 of the plan (183 files)
+   tests: 74 targets, 550 passed, 0 failed (TEST-LAYOUT tests are left to the last step)
+driver exit=0
+B4: utiny-frontend-python
+OK: working tree matches step B4 of the plan (250 files)
+   tests: 74 targets, 550 passed, 0 failed (TEST-LAYOUT tests are left to the last step)
+driver exit=0
+B5: utiny-frontend-cpp
+OK: working tree matches step B5 of the plan (350 files)
+   tests: 74 targets, 550 passed, 0 failed (TEST-LAYOUT tests are left to the last step)
+driver exit=0
+B6: utiny-frontend-rust
+OK: working tree matches step B6 of the plan (471 files)
+   tests: 74 targets, 550 passed, 0 failed (TEST-LAYOUT tests are left to the last step)
+driver exit=0
+B7: utiny-frontend-c: c0 and c11/c23
+OK: working tree matches step B7 of the plan (526 files)
+   tests: 74 targets, 550 passed, 0 failed (TEST-LAYOUT tests are left to the last step)
+driver exit=0
+B8: utiny-frontend-go: go0 and go1
+OK: working tree matches step B8 of the plan (607 files)
+   tests: 74 targets, 556 passed, 0 failed
+driver exit=0
+
+# B8 is the last step of the plan, so its test gate is the complete suite including the TEST-LAYOUT tests.
+# The full gate run on b223d23 itself: build exit 0, fmt exit 0, clippy exit 0,
+# `cargo test --locked --workspace --all-targets` 74 result blocks, 556 passed, 0 failed, 0 ignored.

@@ -29,11 +29,17 @@ flowchart LR
 
 依赖方向严格单向无环：**`utiny-cli` → `utiny-driver` → `{utiny-frontends, utiny-backend, utiny-lir, utiny-query}` → `utiny-ir` → `utiny-core`**。前端绝不依赖后端或 CLI，后端绝不依赖任何语言前端 AST，验证引擎（VM）绝不反向污染原生代码生成。
 
+前端内部自 2026-12-06（[ADR-019](./adr/ADR-019-frontend-crate-split-and-module-boundaries.md)）起同样单向分层：`utiny-frontends`（组合根）→ 语言 crate（`utiny-frontend-{c,go,minilang,python,cpp,rust}`）→ `utiny-frontend-cpreproc`（仅 `c` 与 `cpp` 依赖）→ {`utiny-stdlib`、`utiny-frontend-spi`} → `utiny-ir` → `utiny-core`。语言 crate 之间互不依赖，新 crate 不得依赖 `utiny-frontends`、`utiny-driver`、`utiny-cli`、`utiny-backend`、`utiny-lir`，由 `tests/frontend_crate_layout.rs`（`TEST-LAYOUT-01…06`）随全量测试强制。
+
 | 模块 / Crate | 状态 | 输入 → 输出 | 核心职责与约束 |
 |---|---|---|---|
 | `utiny-core` | 现行 | 源码/清单/生态文件 → `Snapshot`、`WorkspaceSnapshot`、`DiagnosticBag` | 不可变源码快照、离线工作区发现、数值契约与纯诊断核心类型 |
 | `utiny-ir` | 现行 | 验证前 IR → `VerifiedIr` / `VerifiedIrV2` / `.utmod` / `.utlib` / 验证结果 | `utiny.ir.v1`/`v2`（含 `ADR-017`）定义、强制校验器、确定性 IR 链接器与内置验证引擎（VM / 未来 Miri·Loom Oracle） |
-| `utiny-frontends` | 现行（Phase 4 抽离 `common/`） | `WorkspaceSnapshot` → `ModuleIrV2`/`ProgramIrV2`、`FrontendDependencyGraph`、诊断 | `LanguageFrontend` SPI、`FrontendRegistry`、全部语言前端与离线虚拟核心标准库 |
+| `utiny-frontends` | 现行（`ADR-019` 起为组合根） | `WorkspaceSnapshot` → `ModuleIrV2`/`ProgramIrV2`、`FrontendDependencyGraph`、诊断（经回导出的旧路径） | `FrontendRegistry` 的注册机制与全部旧路径的回导出；语言实现已迁入下列 crate，对外路径不变 |
+| `utiny-frontend-spi` | 现行（`ADR-019`） | `WorkspaceSnapshot` → `AnalysisFacts`、依赖图 | `LanguageFrontend` SPI 契约、`ProfileDescriptor`、缓存 trait、依赖图算法 `graph::{find_cycles, topo_layers_deps_first}` |
+| `utiny-stdlib` | 现行（`ADR-019`） | — | 离线虚拟核心标准库数据（头文件表与各语言 stdlib 源码，`resources/`）与内建 IR 模块构造 |
+| `utiny-frontend-cpreproc` | 现行（`ADR-019`） | 源码文本 → 预处理结果、诊断 | C 预处理器与 `CStandardMode` |
+| `utiny-frontend-{c,go,minilang,python,cpp,rust}` | 现行（`ADR-019`；Phase 4 抽离 `common/` 的规划不变） | `WorkspaceSnapshot` → `ModuleIrV2`/`ProgramIrV2`、诊断 | 12 个内置 profile 的语言实现与 C/Go 族适配器；彼此不依赖；`src/` 下 `.rs` 文件不超过 300 行（登记豁免除外） |
 | `utiny-backend` | 0.8 Phase 1 新增 | `VerifiedIrV2`/`VerifiedModuleIrV2`（Phase 2 起消费 `VerifiedLir`）→ 原生 `exe`/`.o`/`.a`/`.dylib`/`.ll`/`.c` | `CodegenBackend` SPI、`BackendRegistry`、`ToolchainDriver`（`clang`/`cc`/`ld`/`ar`）、`llvm-ir`（主力）与 `c11-emit`（Phase 2）、DWARF 行表与按需 `libutiny_rt_*.a` |
 | `utiny-lir` | 0.8 Phase 2 新增 | HIR → 经 `verify_lir_ssa` 校验与优化后的 SSA LIR | 极简正交 SSA 寄存器 IR、支配树、`mem2reg`/SCCP/DCE/GVN/LICM/Inline/逃逸分析与跨模块死码裁剪 |
 | `utiny-query` | 0.8 Phase 4 新增 | 快照差异与查询键 → 红绿复用决策与持久化缓存项 | 细粒度增量查询图（签名/函数体/HIR/LIR/`.o` 级缓存），严守与 `--full --jobs 1` 字节/语义等价 |

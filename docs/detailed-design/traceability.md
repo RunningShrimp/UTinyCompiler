@@ -48,5 +48,7 @@
 | P4-FEEDBACK | SPEC-FEEDBACK-001#AC-FB-01..07 | MC-02/MC-05 DiagnosticBag / ExplainRegistry / Pure-ASCII rustc Renderer | TEST-FB-BAG-01..TEST-FB-ADVERSARIAL-01 |
 | P4-LOOP | SPEC-LOOP-001#AC-LOOP-01..07 | MC-05 Overlay / LoopDelta / ActionPlan / BudgetTrimmer / Events v1 | TEST-LOOP-OVERLAY-01..TEST-LOOP-JSONL-PARITY-01 |
 | P4-SPI | SPEC-SPI-001#AC-SPI-01..05 | MC-01/MC-02/MC-05 ProfileDescriptor / LanguageFrontend / FrontendRegistry / minilang | TEST-SPI-REG-01..TEST-SPI-MINILANG-LOOP-01 |
+| ADR-019 | SPEC-SPI-001#AC-SPI-01..05（路径与注册顺序不变；2026-12-06） | MC-02 Frontends：九个前端 crate、组合根 `utiny-frontends`、禁止的依赖边 | TEST-LAYOUT-01..TEST-LAYOUT-04、TEST-LAYOUT-06 |
+| ADR-019 | docs/coding/style-and-naming.md L6（`.rs` 文件 ≤ 300 行；2026-12-06） | MC-02 Frontends：登记豁免表 `tests/frontend_oversize/mod.rs` | TEST-LAYOUT-05 |
 
 字段均来自 G2 规格、G3 限界上下文和本目录测试设计。验证命令：grep -q SPEC- ./traceability.md。

@@ -6,13 +6,15 @@
 | 关联规划 | ./superpowers/plans/2026-12-01-utinycompiler-p0.md |
 | 质量档位 | production |
 | 任务负责人 | UNKNOWN |
-| 更新日期 | 2026-12-02 |
+| 更新日期 | 2026-12-06 |
 
 任务按用户旅程排列。UTinyCompiler 首先是一款可独立使用的 C0、Go0 本地编译器。Agent-friendly 能力提供机器可读反馈、语义关系、增量复用和可追溯证据。勾选表示本地验收通过，发布环境的待办与日志索引见 [P0 验收报告](./acceptance/p0.md)。各任务的 Git 检查点列出计划提交标题，当前目录缺少 Git 元数据。
 
 ## Workspace 约定
 
 实现使用仓库根目录 Cargo workspace。核心职责拆分为 `utiny-core`、`utiny-ir`、`utiny-frontends`、`utiny-driver` 和 `utiny-cli`。集成测试放在拥有公共 Driver facade 的 package 中，workspace 级门禁统一从根目录执行。
+
+2026-12-06 起（[ADR-019](./design/adr/ADR-019-frontend-crate-split-and-module-boundaries.md)）：`utiny-frontends` 是组合根，前端实现按职责分在 `utiny-frontend-spi`、`utiny-stdlib`、`utiny-frontend-cpreproc` 与 `utiny-frontend-{c,go,minilang,python,cpp,rust}`。依赖方向与「前端 crate 的 `src/` 下 `.rs` 文件不超过 300 行（登记豁免除外）」由 `tests/frontend_crate_layout.rs`（`TEST-LAYOUT-01…06`）随 workspace 全量门禁检查。
 
 ## 旅程阶段 1：程序员首次使用编译器
 
@@ -110,6 +112,18 @@
   - 验证命令：`cargo build --locked --workspace && cargo fmt --all -- --check && cargo test --locked --workspace --all-targets && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80`
   - 实现证据：Rust 1.85.0 下本地门禁全部通过。工作区 208 项测试通过，行覆盖率 94.75%。命令、工具版本和待验证事项见 [P0 验收报告](./acceptance/p0.md)。
   - Git 检查点：`chore: record production release gates`
+
+## 旅程阶段 5：维护者只改一种语言的前端
+
+- [x] T10 按职责拆分 `utiny-frontends` 并约束前端文件行数
+  - 用户动作：修改一种语言的前端时只重编该语言的 crate；依赖方向越界或前端文件超过 300 行时，全量测试失败并指出文件。
+  - 对应规格：ADR-019 / docs/constitution.md C8.8；docs/coding/style-and-naming.md L6；SPEC-SPI-001 / AC-SPI-01, AC-SPI-03, AC-SPI-05（对外路径与 12 个 profile 的注册顺序不变）
+  - 前置依赖：T09；0.8 Phase 2（ADR-018）之后的基线 `f7f798b`。
+  - TDD：先写 `TEST-LAYOUT-01` 至 `TEST-LAYOUT-06`，运行 `cargo test --locked --workspace --test frontend_crate_layout`，确认 `01/02/03` 因九个 crate 不存在而失败；Phase A 之后再写入 `TEST-LAYOUT-05`，确认它因 49 个文件超过 300 行而失败；然后按 ADR-019 拆 crate、切文件。
+  - 验收标准：九个新 crate 是 workspace 成员且没有禁止的依赖边；`crates/utiny-frontends/src` 只剩组合根的三个文件；消费方用到的门面路径可解析；前端十个 crate 的 `src/` 下 `.rs` 文件不超过 300 行，登记豁免的 45 个文件不超过登记时的行数上限；`FrontendRegistry::builtin()` 的 12 个 profile 与顺序不变。
+  - 验证命令：`cargo test --locked --workspace --test frontend_crate_layout && cargo test --locked --workspace --all-targets && python3 -m unittest discover -s scripts/refactor -p 'test_*.py'`
+  - 实现证据：2026-12-06，`frontend_crate_layout` 6 passed；全量 556 passed, 0 failed；Python 单测 106 项通过。基线提交 `f7f798b` 与最终提交 `b223d23` 各自构建的 CLI，对覆盖 12 个 profile 的 14 个语料项目的 `check`、`build` 输出与 `.utir` 摘要逐项相同。红/绿输出与等价性证据见 [frontend-split-red.log](./acceptance/evidence/frontend-split-red.log)、[frontend-split-files-red.log](./acceptance/evidence/frontend-split-files-red.log)、[frontend-split-files-green.log](./acceptance/evidence/frontend-split-files-green.log)、[frontend-split-equivalence.log](./acceptance/evidence/frontend-split-equivalence.log)；门禁、覆盖率、豁免清单与已知边界见 [INSTANCE.md](./INSTANCE.md) 第三十七节。
+  - Git 检查点：`test(frontends): layout contract for the frontend crate split (TEST-LAYOUT-01 to 04, 06)`、`refactor(frontends): extract utiny-frontend-spi`（Phase A 其后三步与 Phase B 八步各一个提交）
 
 ## 任务完成定义
 

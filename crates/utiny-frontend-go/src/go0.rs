@@ -4,11 +4,11 @@ use std::path::Path;
 
 mod integer;
 
-use crate::facts::{AnalysisFacts, EntityKind};
-use crate::{BodyCache, CachedBody, LexCache, TokenSpans};
 use integer::Integer;
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult, RelatedSpan, SourceSpan};
 use utiny_core::source::{CapturedFile, digest_bytes};
+use utiny_frontend_spi::facts::{AnalysisFacts, EntityKind};
+use utiny_frontend_spi::{BodyCache, CachedBody, LexCache, TokenSpans};
 use utiny_ir::{
     BlockIr, CompareOp, FunctionIr, I32Op, Instruction, Overflow, ProgramIr, Terminator, ValueType,
 };
@@ -339,7 +339,7 @@ impl<'a> FunctionDecl<'a> {
             }
             let ty = cursor.expect_type()?;
             for name in names {
-                crate::local_slot_limit(cursor.file, name.span.clone(), params.len())?;
+                utiny_frontend_spi::local_slot_limit(cursor.file, name.span.clone(), params.len())?;
                 params.push(Parameter { name, ty });
             }
             if cursor.consume(")") {
@@ -1006,7 +1006,7 @@ impl<'a, 'project, 'facts> Parser<'a, 'project, 'facts> {
         if matches!(operand.text, "{" | "}" | ";") {
             return Ok(());
         }
-        Err(crate::unsupported_feature(
+        Err(utiny_frontend_spi::unsupported_feature(
             self.cursor.file,
             range.span.clone(),
             "stmt.range",
@@ -1665,7 +1665,7 @@ impl<'a, 'project, 'facts> Parser<'a, 'project, 'facts> {
 
     fn new_local(&mut self, ty: ValueType, span: Range<usize>) -> DiagnosticResult<usize> {
         let slot = self.next_slot;
-        crate::local_slot_limit(self.cursor.file, span, slot)?;
+        utiny_frontend_spi::local_slot_limit(self.cursor.file, span, slot)?;
         self.next_slot += 1;
         self.emit(Instruction::Local(slot, ty));
         Ok(slot)

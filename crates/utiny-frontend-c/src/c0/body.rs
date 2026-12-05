@@ -7,7 +7,7 @@ use utiny_ir::{
 };
 
 use super::{BinaryOp, C0Result, Expr, FunctionDecl, Statement, Visibility, source_type_error};
-use crate::facts::{AnalysisFacts, EntityKind};
+use utiny_frontend_spi::facts::{AnalysisFacts, EntityKind};
 
 pub(super) struct Symbols<'a> {
     pub(super) indices: &'a BTreeMap<String, usize>,
@@ -557,7 +557,7 @@ impl<'a> Lowerer<'a, '_> {
 
     fn slot(&mut self, span: Range<usize>) -> C0Result<usize> {
         let slot = self.next_slot;
-        crate::local_slot_limit(self.file, span, slot)?;
+        utiny_frontend_spi::local_slot_limit(self.file, span, slot)?;
         self.next_slot += 1;
         self.emit(Instruction::Local(slot, ValueType::I32));
         Ok(slot)

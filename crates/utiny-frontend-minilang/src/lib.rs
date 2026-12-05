@@ -13,7 +13,7 @@ use utiny_core::project::{EntrySignaturePolicy, IrVersion, ProfileDescriptor, TA
 use utiny_core::source::{Snapshot, digest_bytes};
 use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};
 
-use crate::spi::{
+use utiny_frontend_spi::spi::{
     CompilationMode, FrontendDependencyGraph, FrontendGraphEdge, FrontendUnitOutput,
     LanguageFrontend, UnitCacheInput, UnitCompileContext, UnitGranularity,
 };

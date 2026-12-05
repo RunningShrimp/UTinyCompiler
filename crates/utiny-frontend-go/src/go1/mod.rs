@@ -19,8 +19,8 @@ use utiny_ir::v2::types::{
     StructFieldDef, TypeId, TypeKind, TypeTable,
 };
 
-use crate::facts::{AnalysisFacts, EntityKind};
-use crate::{BodyCacheV2, CachedBodyV2, LexCache, TokenSpans};
+use utiny_frontend_spi::facts::{AnalysisFacts, EntityKind};
+use utiny_frontend_spi::{BodyCacheV2, CachedBodyV2, LexCache, TokenSpans};
 
 mod body;
 pub mod packages;
@@ -1538,7 +1538,7 @@ fn compile_with_cache_bag_inner(
                 "func" => capture_raw_func(&mut cursor, input.bytes).map(|rf| raw_funcs.push(rf)),
                 "import" => {
                     let sp = tok.span.clone();
-                    Err(crate::unsupported_feature(
+                    Err(utiny_frontend_spi::unsupported_feature(
                         input.file,
                         sp,
                         "go1.imports",
@@ -1549,7 +1549,7 @@ fn compile_with_cache_bag_inner(
                 "var" if allow_multi_dir => parse_var_decl(&mut cursor, &mut raw_vars),
                 "var" => {
                     let sp = tok.span.clone();
-                    Err(crate::unsupported_feature(
+                    Err(utiny_frontend_spi::unsupported_feature(
                         input.file,
                         sp,
                         "go1.package_var",
@@ -3855,7 +3855,7 @@ impl<'a> FunctionDecl<'a> {
             Some(r) => format!("{}.{}", r.base_type_name, name.text),
         };
         if cursor.peek().is_some_and(|t| t.text == "[") {
-            return Err(crate::unsupported_feature(
+            return Err(utiny_frontend_spi::unsupported_feature(
                 cursor.file,
                 cursor.peek().unwrap().span.clone(),
                 "type.generics.go",
@@ -3880,7 +3880,7 @@ impl<'a> FunctionDecl<'a> {
                 cursor.expect_type_with_templates(env, templates)?
             };
             for n in names {
-                crate::local_slot_limit(cursor.file, n.span.clone(), params.len())?;
+                utiny_frontend_spi::local_slot_limit(cursor.file, n.span.clone(), params.len())?;
                 params.push(Parameter {
                     name: n,
                     ty: ty.clone(),

@@ -1,0 +1,11 @@
+[package]
+name = "utiny-frontend-go"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+utiny-core.workspace = true
+utiny-frontend-spi.workspace = true
+utiny-ir.workspace = true
+utiny-stdlib.workspace = true

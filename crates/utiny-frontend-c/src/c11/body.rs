@@ -11,7 +11,7 @@ use utiny_ir::v2::inst::{
 const MAX_PARSE_DEPTH: usize = 48;
 use utiny_ir::v2::types::Qualifiers;
 
-use crate::facts::{AnalysisFacts, EntityKind};
+use utiny_frontend_spi::facts::{AnalysisFacts, EntityKind};
 
 use super::{
     C11Result, C11Type, C11TypeEnv, FunctionDecl, GlobalVarDecl, Signature, Token, TokenKind,
@@ -6794,7 +6794,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     fn alloc_slot(&mut self, ty: &C11Type, span: Range<usize>) -> C11Result<usize> {
         let slot = self.next_slot;
-        crate::local_slot_limit(self.file, span, slot)?;
+        utiny_frontend_spi::local_slot_limit(self.file, span, slot)?;
         self.next_slot += 1;
         let ir_ty = self.env.intern_ir(ty);
         self.emit(InstructionV2::Local(slot, ir_ty));
@@ -6803,7 +6803,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     fn alloc_slot_at_entry(&mut self, ty: &C11Type, span: Range<usize>) -> C11Result<usize> {
         let slot = self.next_slot;
-        crate::local_slot_limit(self.file, span, slot)?;
+        utiny_frontend_spi::local_slot_limit(self.file, span, slot)?;
         self.next_slot += 1;
         let ir_ty = self.env.intern_ir(ty);
         if self.emit_ir && !self.blocks.is_empty() {

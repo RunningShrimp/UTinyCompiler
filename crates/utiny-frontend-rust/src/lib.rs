@@ -26,8 +26,8 @@ use utiny_core::project::{
 };
 use utiny_core::workspace::WorkspaceSnapshot;
 
-use crate::facts::AnalysisFacts;
-use crate::spi::{
+use utiny_frontend_spi::facts::AnalysisFacts;
+use utiny_frontend_spi::spi::{
     CompilationMode, FrontendDependencyGraph, FrontendGraphEdge, FrontendGraphNode,
     FrontendProgram, FrontendProjectOutput, LanguageFrontend, ProjectCompileContext,
 };
@@ -165,7 +165,7 @@ fn extract_rust_dependencies(
                     }
                     ast::ItemKind::Use(tree) => {
                         let first = tree.prefix.first().cloned().unwrap_or_default();
-                        if crate::stdlib::rust2024_stdlib::is_virtual_std_root(&first) {
+                        if utiny_stdlib::rust2024_stdlib::is_virtual_std_root(&first) {
                             let sid = format!("stdlib:{first}");
                             node_set.insert(FrontendGraphNode {
                                 id: sid.clone(),

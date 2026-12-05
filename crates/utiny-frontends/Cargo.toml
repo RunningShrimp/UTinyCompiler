@@ -6,7 +6,13 @@ rust-version.workspace = true
 
 [dependencies]
 utiny-core.workspace = true
+utiny-frontend-c.workspace = true
+utiny-frontend-cpp.workspace = true
 utiny-frontend-cpreproc.workspace = true
+utiny-frontend-go.workspace = true
+utiny-frontend-minilang.workspace = true
+utiny-frontend-python.workspace = true
+utiny-frontend-rust.workspace = true
 utiny-frontend-spi.workspace = true
 utiny-ir.workspace = true
 utiny-stdlib.workspace = true

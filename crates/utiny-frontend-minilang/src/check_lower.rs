@@ -15,8 +15,8 @@ use utiny_ir::v2::{
     OverflowMode, StructFieldDef, TerminatorV2, TypeId, TypeKind, TypeTable, VerifiedModuleIrV2,
 };
 
-use crate::facts::{AnalysisFacts, EntityKind};
-use crate::spi::{FrontendUnitOutput, UnitCompileContext};
+use utiny_frontend_spi::facts::{AnalysisFacts, EntityKind};
+use utiny_frontend_spi::spi::{FrontendUnitOutput, UnitCompileContext};
 
 use super::MINILANG_PROFILE;
 use super::ast::{
@@ -994,7 +994,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
 
     fn alloc_slot(&mut self, range: &Range<usize>, ty: MiniType) -> Option<usize> {
         let slot = self.next_slot;
-        if let Err(diag) = crate::local_slot_limit(self.file, range.clone(), slot) {
+        if let Err(diag) = utiny_frontend_spi::local_slot_limit(self.file, range.clone(), slot) {
             self.env.push_diag(*diag);
             self.emit_ir = false;
             return None;

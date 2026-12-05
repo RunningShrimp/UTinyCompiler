@@ -17,8 +17,8 @@ use utiny_ir::v2::types::{
     StructFieldDef, TypeId, TypeKind, TypeTable, UnionFieldDef,
 };
 
-use crate::facts::{AnalysisFacts, EntityKind};
-use crate::{BodyCacheV2, CachedBodyV2, LexCache, TokenSpans};
+use utiny_frontend_spi::facts::{AnalysisFacts, EntityKind};
+use utiny_frontend_spi::{BodyCacheV2, CachedBodyV2, LexCache, TokenSpans};
 
 mod body;
 pub use utiny_frontend_cpreproc as preproc;
@@ -2020,7 +2020,7 @@ impl DeclParser {
                         "type_check",
                     ));
                 }
-                crate::local_slot_limit(&self.file, pspan.clone(), params.len())?;
+                utiny_frontend_spi::local_slot_limit(&self.file, pspan.clone(), params.len())?;
                 if !is_unnamed {
                     if let Some(prev) = params.iter().find(|p: &&Parameter| p.name == pname) {
                         let mut err = self.error_at(
@@ -4994,7 +4994,7 @@ fn tokenize_bag_with_mode(
             continue;
         }
         if b == b'#' {
-            bag.push_boxed(crate::unsupported_feature(
+            bag.push_boxed(utiny_frontend_spi::unsupported_feature(
                 file,
                 i..i + 1,
                 "c11.preprocessor",

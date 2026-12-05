@@ -23,12 +23,12 @@ use utiny_core::project::{
 use utiny_core::source::digest_bytes;
 use utiny_core::workspace::WorkspaceSnapshot;
 
-use crate::facts::AnalysisFacts;
-use crate::spi::{
+use utiny_frontend_spi::facts::AnalysisFacts;
+use utiny_frontend_spi::spi::{
     CompilationMode, FrontendDependencyGraph, FrontendGraphEdge, FrontendGraphNode,
     FrontendProgram, FrontendProjectOutput, LanguageFrontend, ProjectCompileContext,
 };
-use crate::stdlib::py3_stdlib::{
+use utiny_stdlib::py3_stdlib::{
     PY_BUILTINS_RUNTIME, VIRTUAL_PY3_STDLIB_MODULES, is_virtual_py3_stdlib,
     virtual_py3_stdlib_source,
 };

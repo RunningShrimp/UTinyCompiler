@@ -15,7 +15,7 @@ use utiny_ir::v2::inst::{
 };
 use utiny_ir::v2::types::{ChanDir, NominalId, StructFieldDef, TypeId, TypeKind};
 
-use crate::facts::{AnalysisFacts, EntityKind};
+use utiny_frontend_spi::facts::{AnalysisFacts, EntityKind};
 
 use super::{
     ConstDef, ConstValue, Cursor, FunctionDecl, GenericTemplates, Go1Result, GoStructDef,
@@ -11901,7 +11901,7 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
 
     fn new_local(&mut self, ty: &GoType, span: Range<usize>) -> Go1Result<usize> {
         let slot = self.next_slot;
-        crate::local_slot_limit(self.cursor.file, span, slot)?;
+        utiny_frontend_spi::local_slot_limit(self.cursor.file, span, slot)?;
         self.next_slot += 1;
         let ir_ty = self.env.intern_ir(ty);
         self.emit(InstructionV2::Local(slot, ir_ty));

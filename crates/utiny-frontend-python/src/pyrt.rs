@@ -2,7 +2,7 @@
 //!
 //! This module holds the *source text* of the deterministic dynamic-semantics layer that is
 //! compiled by the `py3` lowering pipeline into the synthesized `builtins` module ahead of
-//! [`PY_BUILTINS_RUNTIME`](crate::stdlib::py3_stdlib::PY_BUILTINS_RUNTIME). It implements the
+//! [`PY_BUILTINS_RUNTIME`](utiny_stdlib::py3_stdlib::PY_BUILTINS_RUNTIME). It implements the
 //! full object protocol — attribute resolution with C3 MRO, descriptors (`property`,
 //! `staticmethod`, `classmethod`), bound methods, `super()`, classes, `isinstance`/
 //! `issubclass`, iterators/generators, dunder-based operator dispatch, exception raising,

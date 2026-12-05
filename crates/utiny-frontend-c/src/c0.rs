@@ -5,8 +5,8 @@ use utiny_core::diagnostic::{Diagnostic, RelatedSpan, SourceSpan};
 use utiny_core::source::{CapturedFile, digest_bytes};
 use utiny_ir::{CompareOp, I32Op, ProgramIr, ValueType};
 
-use crate::facts::{AnalysisFacts, EntityKind};
-use crate::{BodyCache, CachedBody, LexCache, TokenSpans};
+use utiny_frontend_spi::facts::{AnalysisFacts, EntityKind};
+use utiny_frontend_spi::{BodyCache, CachedBody, LexCache, TokenSpans};
 
 mod body;
 
@@ -434,7 +434,7 @@ impl ProjectParser {
                 Some(Token::Ident { .. })
             )
         {
-            return Err(crate::unsupported_feature(
+            return Err(utiny_frontend_spi::unsupported_feature(
                 &self.file,
                 span.clone(),
                 "type.pointer",
@@ -482,7 +482,11 @@ impl ProjectParser {
                 }
                 self.reject_pointer_declarator(self.index)?;
                 let (parameter, parameter_span) = self.expect_ident()?;
-                crate::local_slot_limit(&self.file, parameter_span.clone(), params.len())?;
+                utiny_frontend_spi::local_slot_limit(
+                    &self.file,
+                    parameter_span.clone(),
+                    params.len(),
+                )?;
                 if params.iter().any(|item: &Parameter| item.name == parameter) {
                     let mut error = self.error_at(
                         parameter_span.clone(),

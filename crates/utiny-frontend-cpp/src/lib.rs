@@ -1,7 +1,7 @@
 //! ISO C++20/23 (`cpp20/0.1`) Language Frontend (`SPEC-CPP-001`).
 //!
 //! Pipeline: `CMakeLists.txt` / `compile_commands.json` discovery
-//! → `c11::preproc` (read-only, C++ virtual STL headers + `__cplusplus`)
+//! → `utiny_frontend_cpreproc` (read-only, C++ virtual STL headers + `__cplusplus`)
 //! → lexer → parser → sema (decl + body) → IR v2 lowering → `.utmod`.
 
 pub mod ast;
@@ -27,13 +27,12 @@ use utiny_core::source::{Snapshot, digest_bytes};
 use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};
 use utiny_ir::v2::VerifiedLibraryArchive;
 
-use crate::c11;
-use crate::facts::AnalysisFacts;
-use crate::spi::{
+use utiny_frontend_spi::facts::AnalysisFacts;
+use utiny_frontend_spi::spi::{
     CompilationMode, FrontendDependencyGraph, FrontendGraphEdge, FrontendGraphNode,
     FrontendUnitOutput, LanguageFrontend, UnitCacheInput, UnitCompileContext, UnitGranularity,
 };
-use crate::stdlib::cpp20_stdlib::{
+use utiny_stdlib::cpp20_stdlib::{
     cpp20_stdlib_archive, is_unsupported_host_cpp_header, virtual_cpp20_headers,
 };
 
@@ -226,13 +225,13 @@ fn extract_cpp_dependencies(
         let defs = cpp_defines(ws, m);
         for f in &m.files {
             if let Some(&src) = file_map.get(f.as_str()) {
-                if let Ok(unit) = c11::preproc::preprocess_unit_with_mode(
+                if let Ok(unit) = utiny_frontend_cpreproc::preprocess_unit_with_mode(
                     f,
                     src,
                     &header_map,
                     &inc_dirs,
                     &defs,
-                    c11::CStandardMode::C23,
+                    utiny_frontend_cpreproc::CStandardMode::C23,
                 ) {
                     for (from_f, to_h) in unit.include_edges {
                         let from_id = if virtual_headers.contains_key(&from_f) {
@@ -318,13 +317,13 @@ fn prepare_cpp_unit_key(
         if unsupported {
             continue;
         }
-        let (unit_opt, ubag) = c11::preproc::preprocess_unit_bag_with_mode(
+        let (unit_opt, ubag) = utiny_frontend_cpreproc::preprocess_unit_bag_with_mode(
             fpath,
             src,
             &header_map,
             &inc_dirs,
             &defs,
-            c11::CStandardMode::C23,
+            utiny_frontend_cpreproc::CStandardMode::C23,
             Default::default(),
         );
         bag.merge(ubag);
@@ -396,13 +395,13 @@ fn compile_cpp_unit(ctx: &UnitCompileContext<'_>) -> FrontendUnitOutput {
         if unsupported {
             continue;
         }
-        let (unit_opt, ubag) = c11::preproc::preprocess_unit_bag_with_mode(
+        let (unit_opt, ubag) = utiny_frontend_cpreproc::preprocess_unit_bag_with_mode(
             fpath,
             src,
             &header_map,
             &inc_dirs,
             &defs,
-            c11::CStandardMode::C23,
+            utiny_frontend_cpreproc::CStandardMode::C23,
             ctx.limits,
         );
         bag.merge(ubag);
@@ -460,7 +459,7 @@ fn compile_cpp_unit(ctx: &UnitCompileContext<'_>) -> FrontendUnitOutput {
     compile_bag.map_diagnostics(|d| {
         if let Some(ref primary) = d.primary {
             if let Some((_, unit)) = preprocessed_units.iter().find(|(p, _)| p == &primary.file) {
-                c11::preproc::attach_preproc_provenance(d, unit);
+                utiny_frontend_cpreproc::attach_preproc_provenance(d, unit);
             }
         }
     });

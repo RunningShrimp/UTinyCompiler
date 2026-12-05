@@ -187,7 +187,7 @@ pub fn prepare_multi_package_go1_bag(
             if headers.contains_key(&path) {
                 continue;
             }
-            if let Some(src) = crate::stdlib::virtual_go_stdlib_source(&path) {
+            if let Some(src) = utiny_stdlib::virtual_go_stdlib_source(&path) {
                 let vfile = format!("__stdlib/{path}.go");
                 let Ok(toks) = tokenize(src, &vfile) else {
                     continue;

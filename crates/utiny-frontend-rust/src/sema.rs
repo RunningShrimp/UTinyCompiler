@@ -21,7 +21,7 @@ use super::types::{
     TraitBoundInfo, TraitDef, TraitId, TraitMethodSig, Ty, UseBinding, attach_macro_origin,
     is_visible_from, make_subst,
 };
-use crate::stdlib::rust2024_stdlib::{
+use utiny_stdlib::rust2024_stdlib::{
     is_supported_std_path, is_virtual_std_root, unsupported_host_std_reason,
 };
 

@@ -278,11 +278,73 @@ dependencies = [
 ]
 
 [[package]]
+name = "utiny-frontend-c"
+version = "0.1.0"
+dependencies = [
+ "utiny-core",
+ "utiny-frontend-cpreproc",
+ "utiny-frontend-spi",
+ "utiny-ir",
+ "utiny-stdlib",
+]
+
+[[package]]
+name = "utiny-frontend-cpp"
+version = "0.1.0"
+dependencies = [
+ "utiny-core",
+ "utiny-frontend-cpreproc",
+ "utiny-frontend-spi",
+ "utiny-ir",
+ "utiny-stdlib",
+]
+
+[[package]]
 name = "utiny-frontend-cpreproc"
 version = "0.1.0"
 dependencies = [
  "utiny-core",
  "utiny-frontend-spi",
+ "utiny-stdlib",
+]
+
+[[package]]
+name = "utiny-frontend-go"
+version = "0.1.0"
+dependencies = [
+ "utiny-core",
+ "utiny-frontend-spi",
+ "utiny-ir",
+ "utiny-stdlib",
+]
+
+[[package]]
+name = "utiny-frontend-minilang"
+version = "0.1.0"
+dependencies = [
+ "utiny-core",
+ "utiny-frontend-spi",
+ "utiny-ir",
+ "utiny-stdlib",
+]
+
+[[package]]
+name = "utiny-frontend-python"
+version = "0.1.0"
+dependencies = [
+ "utiny-core",
+ "utiny-frontend-spi",
+ "utiny-ir",
+ "utiny-stdlib",
+]
+
+[[package]]
+name = "utiny-frontend-rust"
+version = "0.1.0"
+dependencies = [
+ "utiny-core",
+ "utiny-frontend-spi",
+ "utiny-ir",
  "utiny-stdlib",
 ]
 
@@ -300,7 +362,13 @@ name = "utiny-frontends"
 version = "0.1.0"
 dependencies = [
  "utiny-core",
+ "utiny-frontend-c",
+ "utiny-frontend-cpp",
  "utiny-frontend-cpreproc",
+ "utiny-frontend-go",
+ "utiny-frontend-minilang",
+ "utiny-frontend-python",
+ "utiny-frontend-rust",
  "utiny-frontend-spi",
  "utiny-ir",
  "utiny-stdlib",

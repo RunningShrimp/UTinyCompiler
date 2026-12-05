@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use utiny_core::diagnostic::{Diagnostic, RelatedSpan, SourceSpan, find_similar_name};
 use utiny_core::diagnostic_bag::DiagnosticBag;
 
-use crate::stdlib::py3_stdlib::{is_unsupported_host_py3_module, is_virtual_py3_stdlib};
+use utiny_stdlib::py3_stdlib::{is_unsupported_host_py3_module, is_virtual_py3_stdlib};
 
 use super::ast::{
     BinOp, ClassDef, CmpOp, Constant, Expr, ExprKind, FStringPart, FunctionDef, PyModule, Span,

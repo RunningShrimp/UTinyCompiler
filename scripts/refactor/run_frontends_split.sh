@@ -91,7 +91,13 @@ gate() {
   fi
 }
 
-last_step="$(printf '%s\n' "${listing#*$'\n'}" | cut -f1 | tail -n 1)"
+# The last step of the plan, not the last one `--to` stops at: the TEST-LAYOUT tests are left to it.
+last_step="$(python3 - "$plan/plan.json" <<'EOF'
+import json, sys
+
+print(json.load(open(sys.argv[1], encoding="utf-8"))["steps"][-1]["name"])
+EOF
+)"
 echo "phase $phase: plan $plan, gates $gates, commit $commit; logs in $logs"
 reached="$phase"
 while IFS= read -r line; do

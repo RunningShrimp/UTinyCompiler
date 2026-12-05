@@ -128,3 +128,38 @@ exit=2
 $ bash scripts/refactor/run_frontends_split.sh b --plan /tmp/utiny-split-plan-b --gates check --to nope --no-commit
 unknown step nope; the plan has ['B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8']
 exit=2
+
+# 6. driver under `--to` (captured 2026-12-06, the real run of phase a): red, then green
+#
+# red: the driver took the last step of its listing for the last step of the plan, and `--to`
+# cuts that listing. `--to A1` so ran the complete suite at A1, where TEST-LAYOUT-01/02/03 fail
+# by design, and stopped before the commit. 66 targets in all: 552 passed, 3 failed, the three
+# below; nothing else failed. The rehearsals ran whole phases and did not meet this.
+$ bash scripts/refactor/run_frontends_split.sh a --to A1 --no-commit
+     Running tests/frontend_crate_layout.rs (target/debug/deps/frontend_crate_layout-7f5def16b6e6b404)
+
+running 5 tests
+test test_layout_01_workspace_members_include_the_frontend_crates ... FAILED
+test test_layout_03_facade_keeps_only_the_composition_root ... FAILED
+test test_layout_04_facade_paths_used_by_consumers_stay_resolvable ... ok
+test test_layout_02_no_forbidden_dependency_edges ... FAILED
+test test_layout_06_builtin_profiles_are_unchanged ... ok
+test result: FAILED. 2 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 1 target failed:
+    `-p utiny-compiler --test frontend_crate_layout`
+driver exit=1
+#
+# green: the last step is read from the plan. The same step, applied already; its gates ran again.
+$ bash scripts/refactor/run_frontends_split.sh a --to A1 --no-commit
+== A1
+nothing to apply
+OK: working tree matches step A1 of the plan (64 files)
+   tests: 66 targets, 550 passed, 0 failed (TEST-LAYOUT tests are left to the last step)
+phase a applied up to A1
+driver exit=0
+     Running tests/frontend_crate_layout.rs (target/debug/deps/frontend_crate_layout-7f5def16b6e6b404)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s

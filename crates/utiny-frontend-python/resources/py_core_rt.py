@@ -1,17 +1,4 @@
-//! Core Python-level runtime layer (`__py_rt`) for `py3/0.1` (`SPEC-PY-001`, `ADR-017 §2.2`).
-//!
-//! This module holds the *source text* of the deterministic dynamic-semantics layer that is
-//! compiled by the `py3` lowering pipeline into the synthesized `builtins` module ahead of
-//! [`PY_BUILTINS_RUNTIME`](utiny_stdlib::py3_stdlib::PY_BUILTINS_RUNTIME). It implements the
-//! full object protocol — attribute resolution with C3 MRO, descriptors (`property`,
-//! `staticmethod`, `classmethod`), bound methods, `super()`, classes, `isinstance`/
-//! `issubclass`, iterators/generators, dunder-based operator dispatch, exception raising,
-//! argument binding, and unpacking — on top of the low-level `__utiny_*` IR intrinsics.
-//!
-//! Everything here is plain deterministic Python 3.12; zero host IO, zero wall clock.
-
-/// Source of the `__py_rt` prelude compiled into every `py3/0.1` program.
-pub const PY_CORE_RT: &str = r#"# ============================================================================
+# ============================================================================
 # py3/0.1 core dynamic runtime (__py_rt) - deterministic object protocol layer
 # ============================================================================
 _MISSING = __utiny_sentinel()
@@ -1134,4 +1121,3 @@ def __utiny_make_class(name, cid, alloc_fn, bases, ns):
         __utiny_obj_set_raw(cls, k, __utiny_raw_getitem(ns, k))
     _class_registry[cid] = cls
     return cls
-"#;

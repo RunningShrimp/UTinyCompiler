@@ -1,7 +1,4 @@
-//! 100% `--explain` rule registry for Python 3.12+ (`py3/0.1`) diagnostics (`SPEC-PY-001 §3`).
-
-use utiny_core::diagnostic_explain::{ExplainExample, ExplainRule};
-use utiny_core::project::PY3_PROFILE;
+use super::*;
 
 #[allow(clippy::too_many_lines)]
 pub fn py3_explain_rules() -> Vec<ExplainRule> {

@@ -1,0 +1,41 @@
+# P2-3 test 08 - red state of the CORRECTED test (post-hoc reproduction) - 2026-12-05
+#
+# Why this file exists (AGENTS.md R2, reported honestly):
+#   The first red run (lir-p2-3-red.log) shows test 08 failing on a defective assertion that ran
+#   before the pass: it expected the blocks reachable from block 1 to be {1,2,3}, but block 1's
+#   branch also reaches the exit block 4, so the set is necessarily {1,2,3,4}. That assertion was
+#   wrong in the test, not in the implementation, and it masked the behavioural red state of the
+#   LICM expectation (`run_pass(.., Licm::new())` on an identity stub).
+#   The expectation was corrected to {1,2,3,4}. To still have a real red output for the corrected
+#   test, it was run again in an isolated copy of the tree (outside the repository) in which ONLY
+#   `crates/utiny-lir/src/passes/licm.rs` was replaced by the identity stub it had before
+#   implementation (`run` -> Ok(false)); everything else equals the main tree at integration time.
+# command (in the isolated copy):
+#   cargo test --locked --workspace --test lir_p2_3_pass_manager test_lir_p2_3_08
+# expected red: the corrected test fails on the LICM behaviour itself:
+   Compiling utiny-lir v0.1.0 (/private/tmp/utiny-p23/agents/passes-a/UTinyCompiler/crates/utiny-lir)
+   Compiling utiny-backend v0.1.0 (/private/tmp/utiny-p23/agents/passes-a/UTinyCompiler/crates/utiny-backend)
+   Compiling utiny-driver v0.1.0 (/private/tmp/utiny-p23/agents/passes-a/UTinyCompiler/crates/utiny-driver)
+   Compiling utiny-compiler v0.1.0 (/private/tmp/utiny-p23/agents/passes-a/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.96s
+     Running tests/lir_p2_3_pass_manager.rs (target/debug/deps/lir_p2_3_pass_manager-eccdc706c03d1a95)
+
+running 1 test
+test test_lir_p2_3_08_licm_hoists_only_speculatable_invariants ... FAILED
+
+failures:
+
+---- test_lir_p2_3_08_licm_hoists_only_speculatable_invariants stdout ----
+
+thread 'test_lir_p2_3_08_licm_hoists_only_speculatable_invariants' (4225104) panicked at tests/lir_p2_3_pass_manager.rs:463:5:
+assertion failed: run_pass(&mut module, Licm::new())
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_lir_p2_3_08_licm_hoists_only_speculatable_invariants
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p utiny-compiler --test lir_p2_3_pass_manager`
+exit=101

@@ -1,0 +1,51 @@
+# P2-3 green state with tests 17 + 18 - 2026-12-05 (main tree, final code)
+# command: cargo test --locked --workspace --no-fail-fast --test lir_p2_3_pass_manager --test lir_p2_3_passes_c_core
+# Result: exit 0 (lir_p2_3_pass_manager 9 passed; lir_p2_3_passes_c_core 9 passed).
+#
+# The two new tests, written after the pass (see lir-p2-3-17-red-repro.log for
+# the honest account and the red state):
+#   17  two_entries(c, n, a, b)  two outside predecessors reach the header, so
+#       LICM creates the preheader itself; the predecessors disagree on `i`, so
+#       a fresh phi merges them in the preheader, while `sum` keeps its register.
+#   18  guarded(c, n, a, b)     the only entry is the taken side of a branch;
+#       each header phi has one outside incoming and keeps its register.
+# Both check the shape (fresh block, retargeted edges, rewired phi incomings),
+# that SSA still verifies (run_pass checks it before and after) and that the
+# results are identical before and after the pass.
+# The pass needed no change: the tests passed on their first run. This run is on
+# the final revision of the file (result assertions in shared helpers, so that no
+# test body exceeds the 50 lines of docs/coding/style-and-naming.md; `cargo fmt`
+# applied). sha256 of tests/lir_p2_3_pass_manager.rs at this run:
+# 28f012c6272df5e3047091eb8feb86c1c7c1abbc21806e7690329dc46219fd39
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.43s
+     Running tests/lir_p2_3_pass_manager.rs (target/debug/deps/lir_p2_3_pass_manager-eccdc706c03d1a95)
+
+running 9 tests
+test test_lir_p2_3_03_mem2reg_promotes_slots_and_seeds_unstored_paths_with_zero ... ok
+test test_lir_p2_3_07_gvn_merges_redundant_expressions ... ok
+test test_lir_p2_3_06_dce_removes_dead_pure_code_but_keeps_trap_capable_code ... ok
+test test_lir_p2_3_08_licm_hoists_only_speculatable_invariants ... ok
+test test_lir_p2_3_18_licm_builds_a_preheader_behind_a_branch ... ok
+test test_lir_p2_3_17_licm_builds_a_preheader_for_a_header_with_two_entries ... ok
+test test_lir_p2_3_02_o0_leaves_the_module_untouched ... ok
+test test_lir_p2_3_13_broken_pass_is_reported_as_e_lir_pass_verify ... ok
+test test_lir_p2_3_01_standard_pipeline_is_the_eight_adr018_passes ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/lir_p2_3_passes_c_core.rs (target/debug/deps/lir_p2_3_passes_c_core-4458bb1853c084e3)
+
+running 9 tests
+test test_lir_p2_3_10_escape_analysis_turns_captive_heap_into_stack ... ok
+test test_lir_p2_3_11_cross_module_dce_keeps_the_reachable_closure ... ok
+test test_lir_p2_3_16_sccp_folds_int_to_f32_with_one_rounding ... ok
+test test_lir_p2_3_05_sccp_folds_constants_and_removes_dead_branches ... ok
+test test_lir_p2_3_14_safety_off_strips_explicit_guards ... ok
+test test_lir_p2_3_09_inline_removes_small_non_recursive_calls ... ok
+test test_lir_p2_3_04_mem2reg_promotes_lowered_scalar_slots ... ok
+test test_lir_p2_3_15_escape_analysis_on_lowered_c_after_mem2reg ... ok
+test test_lir_p2_3_12_every_pass_and_pipeline_keep_the_vm_meaning ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.01s
+

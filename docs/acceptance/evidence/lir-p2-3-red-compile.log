@@ -1,0 +1,46 @@
+# P2-3 red state (compile fail) - 2026-12-05 12:19:24 +0800
+# command: cargo test --locked --workspace --test lir_p2_3_pass_manager --test lir_p2_3_passes_c_core
+# tests/common/lir_testkit.rs, tests/lir_p2_3_pass_manager.rs and tests/lir_p2_3_passes_c_core.rs were written first;
+# crates/utiny-lir/src/passes does not exist yet, so the suites cannot compile (AGENTS.md R2 red state).
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+error[E0432]: unresolved import `utiny_lir::passes`
+  --> tests/common/lir_testkit.rs:13:16
+   |
+13 | use utiny_lir::passes::LirPass;
+   |                ^^^^^^ could not find `passes` in `utiny_lir`
+
+error[E0432]: unresolved import `utiny_lir::passes`
+  --> tests/lir_p2_3_passes_c_core.rs:15:16
+   |
+15 | use utiny_lir::passes::{
+   |                ^^^^^^ could not find `passes` in `utiny_lir`
+
+error[E0432]: unresolved import `utiny_lir::passes`
+  --> tests/lir_p2_3_pass_manager.rs:16:16
+   |
+16 | use utiny_lir::passes::{Dce, Gvn, Licm, LirPass, Mem2Reg, OptLevel, PassManager, Sccp};
+   |                ^^^^^^ could not find `passes` in `utiny_lir`
+
+error[E0433]: cannot find `passes` in `utiny_lir`
+   --> tests/common/lir_testkit.rs:154:16
+    |
+154 |     utiny_lir::passes::run_pass_checked(&mut pass, module)
+    |                ^^^^^^ could not find `passes` in `utiny_lir`
+
+error[E0433]: cannot find `passes` in `utiny_lir`
+   --> tests/lir_p2_3_pass_manager.rs:167:30
+    |
+167 |     let reports = utiny_lir::passes::optimize(&mut funcs, 0, true).expect("O0 runs no pass");
+    |                              ^^^^^^ could not find `passes` in `utiny_lir`
+
+error[E0433]: cannot find `passes` in `utiny_lir`
+   --> tests/lir_p2_3_passes_c_core.rs:190:24
+    |
+190 |             utiny_lir::passes::run_pass_checked(pass.as_mut(), &mut funcs)
+    |                        ^^^^^^ could not find `passes` in `utiny_lir`
+
+Some errors have detailed explanations: E0432, E0433.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `utiny-compiler` (test "lir_p2_3_pass_manager") due to 4 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `utiny-compiler` (test "lir_p2_3_passes_c_core") due to 4 previous errors

@@ -1,0 +1,47 @@
+P2-3-16 green state - SCCP folds int -> f32 with the VM's single rounding
+==========================================================================
+Date: 2026-12-05
+Command: cargo test --locked --workspace --no-fail-fast --test lir_p2_3_passes_c_core --test lir_p2_3_pass_manager
+Result: exit 0 (lir_p2_3_pass_manager 7 passed; lir_p2_3_passes_c_core 9 passed)
+
+Fix: crates/utiny-lir/src/passes/sccp/numeric.rs `cast_const` calls the VM's
+own conversions (utiny_core::numerics::{eval_int_to_f32, eval_int_to_f64,
+eval_f32_to_f64, eval_f64_to_f32}); the private `float_const` helper (the
+f64 detour) is gone. The P2-3 suite count went from 8 to 9 (test 16) and the
+corpus gained `int-to-f32-rounding`, which test 12 now also covers.
+
+Raw output follows.
+
+   Compiling utiny-lir v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-lir)
+   Compiling utiny-backend v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-backend)
+   Compiling utiny-driver v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-driver)
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.19s
+     Running tests/lir_p2_3_pass_manager.rs (target/debug/deps/lir_p2_3_pass_manager-eccdc706c03d1a95)
+
+running 7 tests
+test test_lir_p2_3_07_gvn_merges_redundant_expressions ... ok
+test test_lir_p2_3_03_mem2reg_promotes_slots_and_seeds_unstored_paths_with_zero ... ok
+test test_lir_p2_3_06_dce_removes_dead_pure_code_but_keeps_trap_capable_code ... ok
+test test_lir_p2_3_08_licm_hoists_only_speculatable_invariants ... ok
+test test_lir_p2_3_02_o0_leaves_the_module_untouched ... ok
+test test_lir_p2_3_13_broken_pass_is_reported_as_e_lir_pass_verify ... ok
+test test_lir_p2_3_01_standard_pipeline_is_the_eight_adr018_passes ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/lir_p2_3_passes_c_core.rs (target/debug/deps/lir_p2_3_passes_c_core-4458bb1853c084e3)
+
+running 9 tests
+test test_lir_p2_3_10_escape_analysis_turns_captive_heap_into_stack ... ok
+test test_lir_p2_3_11_cross_module_dce_keeps_the_reachable_closure ... ok
+test test_lir_p2_3_14_safety_off_strips_explicit_guards ... ok
+test test_lir_p2_3_09_inline_removes_small_non_recursive_calls ... ok
+test test_lir_p2_3_16_sccp_folds_int_to_f32_with_one_rounding ... ok
+test test_lir_p2_3_05_sccp_folds_constants_and_removes_dead_branches ... ok
+test test_lir_p2_3_04_mem2reg_promotes_lowered_scalar_slots ... ok
+test test_lir_p2_3_15_escape_analysis_on_lowered_c_after_mem2reg ... ok
+test test_lir_p2_3_12_every_pass_and_pipeline_keep_the_vm_meaning ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.06s
+

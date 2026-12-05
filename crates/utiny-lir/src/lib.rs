@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
 
 pub mod lower;
+pub mod passes;
 
 /// An SSA virtual register (unique value name). Parameters occupy `Reg(0..n)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -727,6 +728,13 @@ pub fn explain_rules() -> Vec<ExplainRule> {
             "the C-family core lowering covers constants, int/float ops, comparisons, casts, locals, aggregates, pointer memory, direct and extern calls and the scalar stdlib builtins; slices, strings, maps, closures, interfaces, channels, goroutines, defer/panic, exceptions and dynamic values land later",
             "lower(a function containing SliceMakeAt / MapMake / DynContainerAt)",
             "lower(a C-family function with scalars, pointers, aggregates and calls)",
+        ),
+        mk(
+            "E-LIR-PASS-VERIFY",
+            "a PassManager pass read or produced SSA that fails verify_lir_ssa",
+            "every pass must be given and must leave functions that satisfy verify_lir_ssa; the pipeline stops at the first pass that breaks this instead of handing invalid SSA to the next pass",
+            "a pass that rewrites a use to a register its block does not dominate",
+            "a pass that rewrites uses only to registers available at every use, then reruns verify_lir_ssa",
         ),
     ]
 }

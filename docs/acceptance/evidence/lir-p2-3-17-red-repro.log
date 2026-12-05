@@ -1,0 +1,84 @@
+# P2-3 tests 17 + 18 - red state (post-hoc reproduction) - 2026-12-05
+#
+# Why this file exists (AGENTS.md R2, reported honestly):
+#   These two tests were NOT written before the implementation. They were added after it, when
+#   the coverage measurement showed crates/utiny-lir/src/passes/licm/loops.rs at 28.5% covered:
+#   the branch of `prepare_preheader` that CREATES a fresh preheader (two outside predecessors,
+#   or a single one that does not jump straight into the header) and rewrites the header phis
+#   (`create_preheader`, `retarget_header_phis`, `plan_phi_rewire`) was never executed. Lowered
+#   C always leaves a direct preheader behind, which is why the corpus and test 08 do not reach
+#   it. They are coverage-driven regression tests, not red-first TDD.
+# command (in an isolated copy of the tree, /tmp/utiny-p23/preheader-repro/UTinyCompiler):
+#   cargo test --locked --workspace --test lir_p2_3_pass_manager
+# The copy is the main tree with exactly one change. In
+# crates/utiny-lir/src/passes/licm/loops.rs the last statement of `prepare_preheader`,
+#   Some((create_preheader(f, lp, &outside), true))
+# is replaced by `None`: a loop without a direct preheader is left untouched, the behaviour of
+# a LICM that has no fresh-preheader creation.
+# tests/lir_p2_3_pass_manager.rs in the copy is byte-identical to the main tree
+# (sha256 28f012c6272df5e3047091eb8feb86c1c7c1abbc21806e7690329dc46219fd39, 834 lines).
+# The reproduction ran twice before on earlier revisions of the test file (before the result
+# assertions of test 17 moved into shared helpers, and before `cargo fmt`); this file is the
+# run on the final revision, so the line numbers below are those of the final file.
+# expected red: exactly tests 17 and 18 fail, on the LICM behaviour itself (`run_pass` reports
+# no change); the seven earlier tests stay green, test 08 included, which shows that they do
+# not cover the path.
+# observed: exit 101, 7 passed / 2 failed. The three dead-code warnings are the disabled
+# helpers, an artefact of the copy.
+warning: function `create_preheader` is never used
+   --> crates/utiny-lir/src/passes/licm/loops.rs:112:4
+    |
+112 | fn create_preheader(f: &mut LirFunction, lp: &Loop, outside: &[usize]) -> usize {
+    |    ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `retarget_header_phis` is never used
+   --> crates/utiny-lir/src/passes/licm/loops.rs:134:4
+    |
+134 | fn retarget_header_phis(f: &mut LirFunction, lp: &Loop, preheader: usize) {
+    |    ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `plan_phi_rewire` is never used
+   --> crates/utiny-lir/src/passes/licm/loops.rs:156:4
+    |
+156 | fn plan_phi_rewire(
+    |    ^^^^^^^^^^^^^^^
+
+warning: `utiny-lir` (lib) generated 3 warnings
+   Compiling utiny-compiler v0.1.0 (/private/tmp/utiny-p23/preheader-repro/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.34s
+     Running tests/lir_p2_3_pass_manager.rs (target/debug/deps/lir_p2_3_pass_manager-eccdc706c03d1a95)
+
+running 9 tests
+test test_lir_p2_3_06_dce_removes_dead_pure_code_but_keeps_trap_capable_code ... ok
+test test_lir_p2_3_07_gvn_merges_redundant_expressions ... ok
+test test_lir_p2_3_03_mem2reg_promotes_slots_and_seeds_unstored_paths_with_zero ... ok
+test test_lir_p2_3_18_licm_builds_a_preheader_behind_a_branch ... FAILED
+test test_lir_p2_3_08_licm_hoists_only_speculatable_invariants ... ok
+test test_lir_p2_3_17_licm_builds_a_preheader_for_a_header_with_two_entries ... FAILED
+test test_lir_p2_3_13_broken_pass_is_reported_as_e_lir_pass_verify ... ok
+test test_lir_p2_3_02_o0_leaves_the_module_untouched ... ok
+test test_lir_p2_3_01_standard_pipeline_is_the_eight_adr018_passes ... ok
+
+failures:
+
+---- test_lir_p2_3_18_licm_builds_a_preheader_behind_a_branch stdout ----
+
+thread 'test_lir_p2_3_18_licm_builds_a_preheader_behind_a_branch' (4594609) panicked at tests/lir_p2_3_pass_manager.rs:742:5:
+assertion failed: run_pass(&mut module, Licm::new())
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- test_lir_p2_3_17_licm_builds_a_preheader_for_a_header_with_two_entries stdout ----
+
+thread 'test_lir_p2_3_17_licm_builds_a_preheader_for_a_header_with_two_entries' (4594608) panicked at tests/lir_p2_3_pass_manager.rs:694:5:
+assertion failed: run_pass(&mut module, Licm::new())
+
+
+failures:
+    test_lir_p2_3_17_licm_builds_a_preheader_for_a_header_with_two_entries
+    test_lir_p2_3_18_licm_builds_a_preheader_behind_a_branch
+
+test result: FAILED. 7 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+error: test failed, to rerun pass `-p utiny-compiler --test lir_p2_3_pass_manager`

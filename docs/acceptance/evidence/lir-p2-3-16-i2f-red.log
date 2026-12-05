@@ -1,0 +1,67 @@
+P2-3-16 red state - SCCP constant-folds int -> f32 through f64 (double rounding)
+================================================================================
+Date: 2026-12-05
+Command: cargo test --locked --workspace --no-fail-fast --test lir_p2_3_passes_c_core
+Result: exit 101 (7 passed, 2 failed)
+
+Context
+-------
+Production defect in crates/utiny-lir/src/passes/sccp/numeric.rs (P2-3 scope),
+found through the P2-4 goal: `c11-emit` at -O2 printed a different float than
+the VM for an integer above 2^53. `cast_const` (CastKind::IntToFloat) converted
+the integer to f64 first and then to f32; the VM (`numerics::eval_int_to_f32`)
+rounds once. The ADR-018 pillar-2 check (VM == test interpreter) could not see
+it because tests/common/lir_interp.rs was wrong the same way; that oracle was
+fixed first (see lir-p2-2b-12-i2f-red.log / -green.log).
+
+  test_lir_p2_3_16_sccp_folds_int_to_f32_with_one_rounding
+      left: [1585446911, 1585446912]   -> 0x5e7fffff and 0x5e800000 (2^62)
+     right: [1585446911, 1585446911]   -> the VM's bits for both constants
+  test_lir_p2_3_12_every_pass_and_pipeline_keep_the_vm_meaning
+      left: (3, [])   LIR after the -O2 pipeline (interpreted)
+     right: (0, [])   the VM oracle, for corpus program `int-to-f32-rounding`
+
+Raw output follows.
+
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.22s
+     Running tests/lir_p2_3_passes_c_core.rs (target/debug/deps/lir_p2_3_passes_c_core-4458bb1853c084e3)
+
+running 9 tests
+test test_lir_p2_3_10_escape_analysis_turns_captive_heap_into_stack ... ok
+test test_lir_p2_3_11_cross_module_dce_keeps_the_reachable_closure ... ok
+test test_lir_p2_3_16_sccp_folds_int_to_f32_with_one_rounding ... FAILED
+test test_lir_p2_3_04_mem2reg_promotes_lowered_scalar_slots ... ok
+test test_lir_p2_3_14_safety_off_strips_explicit_guards ... ok
+test test_lir_p2_3_05_sccp_folds_constants_and_removes_dead_branches ... ok
+test test_lir_p2_3_09_inline_removes_small_non_recursive_calls ... ok
+test test_lir_p2_3_15_escape_analysis_on_lowered_c_after_mem2reg ... ok
+test test_lir_p2_3_12_every_pass_and_pipeline_keep_the_vm_meaning ... FAILED
+
+failures:
+
+---- test_lir_p2_3_16_sccp_folds_int_to_f32_with_one_rounding stdout ----
+
+thread 'test_lir_p2_3_16_sccp_folds_int_to_f32_with_one_rounding' (4375565) panicked at tests/lir_p2_3_passes_c_core.rs:513:5:
+assertion `left == right` failed: the folded constants are the VM's
+  left: [1585446911, 1585446912]
+ right: [1585446911, 1585446911]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- test_lir_p2_3_12_every_pass_and_pipeline_keep_the_vm_meaning stdout ----
+
+thread 'test_lir_p2_3_12_every_pass_and_pipeline_keep_the_vm_meaning' (4375562) panicked at tests/common/lir_testkit.rs:133:52:
+assertion `left == right` failed: VM and LIR disagree for int-to-f32-rounding at -O1: vm=(3, "") lir=(0, "")
+  left: (3, [])
+ right: (0, [])
+
+
+failures:
+    test_lir_p2_3_12_every_pass_and_pipeline_keep_the_vm_meaning
+    test_lir_p2_3_16_sccp_folds_int_to_f32_with_one_rounding
+
+test result: FAILED. 7 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.03s
+
+error: test failed, to rerun pass `-p utiny-compiler --test lir_p2_3_passes_c_core`
+error: 1 target failed:
+    `-p utiny-compiler --test lir_p2_3_passes_c_core`

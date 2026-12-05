@@ -1,0 +1,119 @@
+# P2-3 red state (behavioral) - 2026-12-05 12:30:08 +0800
+# command: cargo test --locked --workspace --no-fail-fast --test lir_p2_3_pass_manager --test lir_p2_3_passes_c_core
+# Foundation in place (PassManager, cfg helpers, E-LIR-PASS-VERIFY) with the 8 passes as identity stubs:
+# 4 pass (manager behaviour: O0 identity, E-LIR-PASS-VERIFY, safety-off guard stripping, and the
+# unoptimized LIR == VM baseline over the whole corpus); 11 fail on pass behaviour (AGENTS.md R2 red state).
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.48s
+     Running tests/lir_p2_3_pass_manager.rs (target/debug/deps/lir_p2_3_pass_manager-82c59025b173670a)
+
+running 7 tests
+test test_lir_p2_3_03_mem2reg_promotes_slots_and_seeds_unstored_paths_with_zero ... FAILED
+test test_lir_p2_3_07_gvn_merges_redundant_expressions ... FAILED
+test test_lir_p2_3_06_dce_removes_dead_pure_code_but_keeps_trap_capable_code ... FAILED
+test test_lir_p2_3_08_licm_hoists_only_speculatable_invariants ... FAILED
+test test_lir_p2_3_02_o0_leaves_the_module_untouched ... ok
+test test_lir_p2_3_13_broken_pass_is_reported_as_e_lir_pass_verify ... ok
+test test_lir_p2_3_01_standard_pipeline_is_the_eight_adr018_passes ... FAILED
+
+failures:
+
+---- test_lir_p2_3_03_mem2reg_promotes_slots_and_seeds_unstored_paths_with_zero stdout ----
+
+thread 'test_lir_p2_3_03_mem2reg_promotes_slots_and_seeds_unstored_paths_with_zero' (4036938) panicked at tests/lir_p2_3_pass_manager.rs:205:5:
+mem2reg must promote the slot
+
+---- test_lir_p2_3_07_gvn_merges_redundant_expressions stdout ----
+
+thread 'test_lir_p2_3_07_gvn_merges_redundant_expressions' (4036940) panicked at tests/lir_p2_3_pass_manager.rs:320:5:
+assertion failed: run_pass(&mut module, Gvn::new())
+
+---- test_lir_p2_3_06_dce_removes_dead_pure_code_but_keeps_trap_capable_code stdout ----
+
+thread 'test_lir_p2_3_06_dce_removes_dead_pure_code_but_keeps_trap_capable_code' (4036939) panicked at tests/lir_p2_3_pass_manager.rs:264:5:
+assertion failed: run_pass(&mut module, Dce::new())
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- test_lir_p2_3_08_licm_hoists_only_speculatable_invariants stdout ----
+
+thread 'test_lir_p2_3_08_licm_hoists_only_speculatable_invariants' (4036941) panicked at tests/lir_p2_3_pass_manager.rs:345:5:
+assertion `left == right` failed: the loop is the header, body and latch
+  left: {1, 2, 3, 4}
+ right: {1, 2, 3}
+
+---- test_lir_p2_3_01_standard_pipeline_is_the_eight_adr018_passes stdout ----
+
+thread 'test_lir_p2_3_01_standard_pipeline_is_the_eight_adr018_passes' (4036936) panicked at tests/lir_p2_3_pass_manager.rs:139:5:
+at least one pass must change freshly lowered code: [PassReport { name: "inline", changed: false, instructions_before: 38, instructions_after: 38 }, PassReport { name: "mem2reg", changed: false, instructions_before: 38, instructions_after: 38 }, PassReport { name: "sccp", changed: false, instructions_before: 38, instructions_after: 38 }, PassReport { name: "dce", changed: false, instructions_before: 38, instructions_after: 38 }, PassReport { name: "gvn", changed: false, instructions_before: 38, instructions_after: 38 }, PassReport { name: "licm", changed: false, instructions_before: 38, instructions_after: 38 }, PassReport { name: "escape", changed: false, instructions_before: 38, instructions_after: 38 }, PassReport { name: "dce", changed: false, instructions_before: 38, instructions_after: 38 }, PassReport { name: "cross-module-dce", changed: false, instructions_before: 38, instructions_after: 38 }]
+
+
+failures:
+    test_lir_p2_3_01_standard_pipeline_is_the_eight_adr018_passes
+    test_lir_p2_3_03_mem2reg_promotes_slots_and_seeds_unstored_paths_with_zero
+    test_lir_p2_3_06_dce_removes_dead_pure_code_but_keeps_trap_capable_code
+    test_lir_p2_3_07_gvn_merges_redundant_expressions
+    test_lir_p2_3_08_licm_hoists_only_speculatable_invariants
+
+test result: FAILED. 2 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+error: test failed, to rerun pass `-p utiny-compiler --test lir_p2_3_pass_manager`
+     Running tests/lir_p2_3_passes_c_core.rs (target/debug/deps/lir_p2_3_passes_c_core-28a90dc112588dd6)
+
+running 8 tests
+test test_lir_p2_3_10_escape_analysis_turns_captive_heap_into_stack ... FAILED
+test test_lir_p2_3_11_cross_module_dce_keeps_the_reachable_closure ... FAILED
+test test_lir_p2_3_05_sccp_folds_constants_and_removes_dead_branches ... FAILED
+test test_lir_p2_3_14_safety_off_strips_explicit_guards ... ok
+test test_lir_p2_3_09_inline_removes_small_non_recursive_calls ... FAILED
+test test_lir_p2_3_04_mem2reg_promotes_lowered_scalar_slots ... FAILED
+test test_lir_p2_3_15_escape_analysis_on_lowered_c_after_mem2reg ... FAILED
+test test_lir_p2_3_12_every_pass_and_pipeline_keep_the_vm_meaning ... ok
+
+failures:
+
+---- test_lir_p2_3_10_escape_analysis_turns_captive_heap_into_stack stdout ----
+
+thread 'test_lir_p2_3_10_escape_analysis_turns_captive_heap_into_stack' (4037026) panicked at tests/lir_p2_3_passes_c_core.rs:185:5:
+assertion failed: run_pass(&mut module, EscapeAnalysis::new())
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- test_lir_p2_3_11_cross_module_dce_keeps_the_reachable_closure stdout ----
+
+thread 'test_lir_p2_3_11_cross_module_dce_keeps_the_reachable_closure' (4037027) panicked at tests/lir_p2_3_passes_c_core.rs:215:5:
+assertion failed: run_pass(&mut funcs, CrossModuleDce::new())
+
+---- test_lir_p2_3_05_sccp_folds_constants_and_removes_dead_branches stdout ----
+
+thread 'test_lir_p2_3_05_sccp_folds_constants_and_removes_dead_branches' (4037024) panicked at tests/lir_p2_3_passes_c_core.rs:78:5:
+assertion failed: run_pass(&mut funcs, Mem2Reg::new())
+
+---- test_lir_p2_3_09_inline_removes_small_non_recursive_calls stdout ----
+
+thread 'test_lir_p2_3_09_inline_removes_small_non_recursive_calls' (4037025) panicked at tests/lir_p2_3_passes_c_core.rs:106:5:
+assertion failed: run_pass(&mut funcs, Inline::new())
+
+---- test_lir_p2_3_04_mem2reg_promotes_lowered_scalar_slots stdout ----
+
+thread 'test_lir_p2_3_04_mem2reg_promotes_lowered_scalar_slots' (4037023) panicked at tests/lir_p2_3_passes_c_core.rs:49:5:
+assertion failed: run_pass(&mut funcs, Mem2Reg::new())
+
+---- test_lir_p2_3_15_escape_analysis_on_lowered_c_after_mem2reg stdout ----
+
+thread 'test_lir_p2_3_15_escape_analysis_on_lowered_c_after_mem2reg' (4037030) panicked at tests/lir_p2_3_passes_c_core.rs:333:5:
+assertion failed: run_pass(&mut funcs, Mem2Reg::new())
+
+
+failures:
+    test_lir_p2_3_04_mem2reg_promotes_lowered_scalar_slots
+    test_lir_p2_3_05_sccp_folds_constants_and_removes_dead_branches
+    test_lir_p2_3_09_inline_removes_small_non_recursive_calls
+    test_lir_p2_3_10_escape_analysis_turns_captive_heap_into_stack
+    test_lir_p2_3_11_cross_module_dce_keeps_the_reachable_closure
+    test_lir_p2_3_15_escape_analysis_on_lowered_c_after_mem2reg
+
+test result: FAILED. 2 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.53s
+
+error: test failed, to rerun pass `-p utiny-compiler --test lir_p2_3_passes_c_core`
+error: 2 targets failed:
+    `-p utiny-compiler --test lir_p2_3_pass_manager`
+    `-p utiny-compiler --test lir_p2_3_passes_c_core`

@@ -1,0 +1,105 @@
+$ python3 -m unittest discover -s scripts/refactor -p 'test_*.py'
+# Unit tests of the split tooling under scripts/refactor, red and green (AGENTS.md R2). Captured 2026-12-06 on
+# branch refactor/split-utiny-frontends. Four stages:
+#   1. red, file-cut generator: test_split_files.py while split_files.py was being written test by test (00:34).
+#      Failing test names and the summary are kept, the tracebacks are trimmed.
+#   2. red, engine apply state: test_split_engine.py before step_state() existed (01:19). The fourth error is the
+#      reproduction of what a rehearsal of the driver on a throwaway /tmp copy of the repository ran into: after
+#      A1 and A2 were applied and committed, `apply --to A3` refused to start because A1 was compared with its own
+#      output only, although A2 had moved those files on.
+#   3. green, engine apply state (01:22).
+#   4. green, whole suite: the live run at the end of the work. The two tests of test_layout_registration.py read
+#      tests/frontend_oversize/mod.rs, which is committed later together with TEST-LAYOUT-05; a checkout without it
+#      runs the other 104 tests.
+#
+# 1. red, file-cut generator: names of the failing tests (times failed) and summary
+#
+FAIL: test_no_line_is_lost_or_changed_but_by_a_move (40 subtests)
+FAIL: test_every_visibility_keeps_its_path (2 subtests)
+FAIL: test_a_header_table_becomes_one_file_per_header (reported as ERROR: externalize() took a header body for a header name)
+FAIL: test_every_step_touches_only_its_own_crate (reported as ERROR: Step had no `message` yet)
+FAIL: test_a_crate_root_keeps_its_place
+FAIL: test_a_function_over_the_limit_is_registered_and_nothing_else_may_be
+FAIL: test_a_long_file_becomes_a_module_file_and_pieces
+FAIL: test_a_long_inherent_impl_continues_under_its_header
+FAIL: test_a_move_one_module_deeper_edits_what_the_move_demands
+FAIL: test_a_piece_does_not_take_the_name_of_the_crate
+FAIL: test_a_piece_gets_the_glob_for_what_it_names_and_the_table_can_override
+FAIL: test_pieces_stay_within_a_piece_unless_registered
+FAIL: test_pieces_take_names_that_are_free_in_the_parent
+FAIL: test_split_file_lists_what_is_written_and_what_gives_way
+FAIL: test_super_paths_get_one_more_super_in_code_and_doc_links_only
+FAIL: test_the_layout_test_registers_those_files_and_no_other
+FAIL: test_the_parent_imports_what_other_pieces_name_unless_the_table_says_otherwise
+FAIL: test_the_table_cannot_name_what_the_file_does_not_hold
+FAIL: test_files_over_the_limit_are_one_function_or_one_trait_impl_each
+
+summary of stage 1:
+----------------------------------------------------------------------
+Ran 33 tests in 9.897s
+
+FAILED (failures=57, errors=2)
+
+# 2. red, engine apply state (captured 2026-12-06 01:19)
+.........EEE.E...
+======================================================================
+ERROR: test_a_file_in_no_state_of_the_plan_is_a_conflict (test_split_engine.WorkingTree.test_a_file_in_no_state_of_the_plan_is_a_conflict)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_split_engine.py", line 183, in test_a_file_in_no_state_of_the_plan_is_a_conflict
+    self.assertEqual(engine.step_state(self.plan, 0, engine.hash_tree({"Cargo.toml": "7", "a.rs": "3"})), ("conflict", ["Cargo.toml"]))
+                     ^^^^^^^^^^^^^^^^^
+AttributeError: module 'split_engine' has no attribute 'step_state'
+
+======================================================================
+ERROR: test_a_step_stays_applied_once_a_later_one_moved_its_files_on (test_split_engine.WorkingTree.test_a_step_stays_applied_once_a_later_one_moved_its_files_on)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_split_engine.py", line 170, in test_a_step_stays_applied_once_a_later_one_moved_its_files_on
+    self.assertEqual(engine.step_state(self.plan, 0, after), ("applied", []))
+                     ^^^^^^^^^^^^^^^^^
+AttributeError: module 'split_engine' has no attribute 'step_state'
+
+======================================================================
+ERROR: test_apply_leaves_an_applied_step_alone_and_writes_the_next (test_split_engine.WorkingTree.test_apply_leaves_an_applied_step_alone_and_writes_the_next)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_split_engine.py", line 205, in test_apply_leaves_an_applied_step_alone_and_writes_the_next
+    self.assertEqual(engine.apply_steps(repo, plan, steps, True), [])
+                     ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/split_engine.py", line 674, in apply_steps
+    raise SplitError(
+    ...<2 lines>...
+    )
+split_spec.SplitError: step A1 refuses to start: these files are neither in the state the plan expects nor in the state it produces:
+  Cargo.toml
+
+======================================================================
+ERROR: test_the_state_before_a_step_and_an_interrupted_one (test_split_engine.WorkingTree.test_the_state_before_a_step_and_an_interrupted_one)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_split_engine.py", line 175, in test_the_state_before_a_step_and_an_interrupted_one
+    self.assertEqual(engine.step_state(self.plan, 0, engine.hash_tree(self.BASE)), ("pending", ["Cargo.toml", "a.rs", "new.rs"]))
+                     ^^^^^^^^^^^^^^^^^
+AttributeError: module 'split_engine' has no attribute 'step_state'
+
+----------------------------------------------------------------------
+Ran 17 tests in 0.090s
+
+FAILED (errors=4)
+
+# 3. green, engine apply state (captured 2026-12-06 01:22)
+.................
+----------------------------------------------------------------------
+Ran 17 tests in 0.101s
+
+OK
+
+# 4. green, whole suite, live run
+$ python3 -m unittest discover -s scripts/refactor -p 'test_*.py'
+..........................................................................................................
+----------------------------------------------------------------------
+Ran 106 tests in 36.748s
+
+OK
+unittest exit=0

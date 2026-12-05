@@ -1,0 +1,57 @@
+$ cargo test --locked --workspace --test frontend_crate_layout
+# Frontend crate split, green (captured 2026-12-06). The command of frontend-split-red.log, run in the workspace
+# at 32690cc after phase a of the split: A1 3207d99 (utiny-frontend-spi), A2 7c84144 (utiny-stdlib),
+# A3 aa173b3 (utiny-frontend-cpreproc), A4 32690cc (the six language crates). TEST-LAYOUT-01, 02, 03 went from
+# red to green with these commits; 04 and 06 are green before and after by design (regression guards for the
+# paths consumers use and for the 12 built-in profiles). TEST-LAYOUT-05 follows with the file cut.
+     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s
+     Running tests/frontend_crate_layout.rs (target/debug/deps/frontend_crate_layout-aba4cc077fcdb7d2)
+
+running 5 tests
+test test_layout_01_workspace_members_include_the_frontend_crates ... ok
+test test_layout_03_facade_keeps_only_the_composition_root ... ok
+test test_layout_04_facade_paths_used_by_consumers_stay_resolvable ... ok
+test test_layout_02_no_forbidden_dependency_edges ... ok
+test test_layout_06_builtin_profiles_are_unchanged ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+exit=0
+
+# How the phase was applied: `scripts/refactor/run_frontends_split.sh a --to <step> --no-commit`, one step at a
+# time, the commit of each step made afterwards. Build, fmt and clippy passed at every step (exit 0, logs under
+# /tmp/utiny-split-apply-logs/a/). The test gate of the driver is `cargo test --locked --workspace --all-targets
+# --no-fail-fast`; it leaves the TEST-LAYOUT tests to the last step of the plan, where they run with the rest.
+# The lines below are the driver's own output of the four runs.
+== A1
+OK: working tree matches step A1 of the plan (64 files)
+   tests: 66 targets, 550 passed, 0 failed (TEST-LAYOUT tests are left to the last step)
+== A2
+OK: working tree matches step A2 of the plan (67 files)
+   tests: 67 targets, 550 passed, 0 failed (TEST-LAYOUT tests are left to the last step)
+== A3
+OK: working tree matches step A3 of the plan (68 files)
+   tests: 68 targets, 550 passed, 0 failed (TEST-LAYOUT tests are left to the last step)
+== A4
+OK: working tree matches step A4 of the plan (78 files)
+   tests: 74 targets, 555 passed, 0 failed
+     Running tests/frontend_crate_layout.rs (target/debug/deps/frontend_crate_layout-aba4cc077fcdb7d2)
+
+running 5 tests
+test test_layout_01_workspace_members_include_the_frontend_crates ... ok
+test test_layout_03_facade_keeps_only_the_composition_root ... ok
+test test_layout_04_facade_paths_used_by_consumers_stay_resolvable ... ok
+test test_layout_06_builtin_profiles_are_unchanged ... ok
+test test_layout_02_no_forbidden_dependency_edges ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+# Red by design in between. The first run at A1 (before the `--to` fix recorded in
+# frontend-split-tooling-tests.log, item 6) ran the complete suite there: 66 targets, 552 passed, 3 failed of
+# 555, and the three were the layout tests that name the crates A2, A3 and A4 add.
+test test_layout_01_workspace_members_include_the_frontend_crates ... FAILED
+test test_layout_03_facade_keeps_only_the_composition_root ... FAILED
+test test_layout_04_facade_paths_used_by_consumers_stay_resolvable ... ok
+test test_layout_02_no_forbidden_dependency_edges ... FAILED
+test test_layout_06_builtin_profiles_are_unchanged ... ok
+test result: FAILED. 2 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

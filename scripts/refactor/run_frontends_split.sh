@@ -16,7 +16,8 @@
 # A failing gate or check stops the run before that commit; the working tree then holds the
 # step uncommitted. Fix the cause and run the same command again: a step that is committed is
 # reported and skipped, one that is applied but uncommitted goes on to its gates and commit.
-# Logs go to `$UTINY_SPLIT_LOGS` (default /tmp/utiny-split-apply-logs).
+# Logs go to `$UTINY_SPLIT_LOGS` (default /tmp/utiny-split-apply-logs). With `--no-commit`
+# the files of a step stay in the working tree, unstaged, once its gates have passed.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -37,7 +38,7 @@ commit=yes
 while [ $# -gt 0 ]; do
   option="$1"
   case "$option" in
-    --no-commit) commit=no; shift ;;
+    --no-commit) commit=no; shift; continue ;;
     --plan|--to|--gates) ;;
     *) echo "$usage" >&2; exit 2 ;;
   esac

@@ -103,3 +103,28 @@ Ran 106 tests in 36.748s
 
 OK
 unittest exit=0
+
+# 5. driver option `--no-commit` (captured 2026-12-06): red, then green
+#
+# red: `--no-commit` was unusable in any position. After consuming it the option loop fell
+# through to the `shift 2` of the options that take a value, so with `--no-commit` last the
+# driver printed its usage and exited 2. Placed before `--to STEP` it swallowed that option
+# instead (read from the loop; that order was not run). Found when the real run of phase a was
+# started; the rehearsals had committed through the driver and never used the option.
+$ bash scripts/refactor/run_frontends_split.sh a --to A1 --no-commit
+usage: scripts/refactor/run_frontends_split.sh <a|b> [--plan DIR] [--to STEP] [--gates full|check] [--no-commit]
+driver exit=2
+#
+# green: the option loop goes on after `--no-commit`. The probes name a step the plan does not
+# have, so the driver stops before it writes anything.
+$ bash -n scripts/refactor/run_frontends_split.sh
+bash -n: ok
+$ bash scripts/refactor/run_frontends_split.sh a --no-commit --to nope
+unknown step nope; the plan has ['A1', 'A2', 'A3', 'A4']
+exit=2
+$ bash scripts/refactor/run_frontends_split.sh a --to nope --no-commit
+unknown step nope; the plan has ['A1', 'A2', 'A3', 'A4']
+exit=2
+$ bash scripts/refactor/run_frontends_split.sh b --plan /tmp/utiny-split-plan-b --gates check --to nope --no-commit
+unknown step nope; the plan has ['B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8']
+exit=2

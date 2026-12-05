@@ -1,0 +1,137 @@
+use super::*;
+
+pub type Span = Range<usize>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntSuffix {
+    None,
+    U,
+    L,
+    UL,
+    LL,
+    ULL,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TokenKind {
+    Ident(String),
+    Kw(&'static str),
+    IntLit { value: u128, suffix: IntSuffix },
+    FloatLit { value: f64, is_f32: bool },
+    CharLit(i8),
+    StrLit(Vec<u8>),
+    Sym(&'static str),
+    FallthroughComment,
+}
+
+#[derive(Debug, Clone)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
+}
+
+pub(super) fn match_keyword(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "alignas" => "alignas",
+        "alignof" => "alignof",
+        "and" => "and",
+        "asm" => "asm",
+        "__asm__" => "asm",
+        "__asm" => "asm",
+        "auto" => "auto",
+        "bool" => "bool",
+        "break" => "break",
+        "case" => "case",
+        "catch" => "catch",
+        "char" => "char",
+        "char8_t" => "char8_t",
+        "char16_t" => "char16_t",
+        "char32_t" => "char32_t",
+        "class" => "class",
+        "co_await" => "co_await",
+        "co_return" => "co_return",
+        "co_yield" => "co_yield",
+        "concept" => "concept",
+        "const" => "const",
+        "consteval" => "consteval",
+        "constexpr" => "constexpr",
+        "constinit" => "constinit",
+        "const_cast" => "const_cast",
+        "continue" => "continue",
+        "decltype" => "decltype",
+        "default" => "default",
+        "delete" => "delete",
+        "do" => "do",
+        "double" => "double",
+        "dynamic_cast" => "dynamic_cast",
+        "else" => "else",
+        "enum" => "enum",
+        "explicit" => "explicit",
+        "export" => "export",
+        "extern" => "extern",
+        "false" => "false",
+        "float" => "float",
+        "for" => "for",
+        "friend" => "friend",
+        "goto" => "goto",
+        "if" => "if",
+        "inline" => "inline",
+        "int" => "int",
+        "long" => "long",
+        "mutable" => "mutable",
+        "namespace" => "namespace",
+        "new" => "new",
+        "noexcept" => "noexcept",
+        "not" => "not",
+        "nullptr" => "nullptr",
+        "operator" => "operator",
+        "or" => "or",
+        "private" => "private",
+        "protected" => "protected",
+        "public" => "public",
+        "register" => "register",
+        "reinterpret_cast" => "reinterpret_cast",
+        "requires" => "requires",
+        "return" => "return",
+        "short" => "short",
+        "signed" => "signed",
+        "sizeof" => "sizeof",
+        "static" => "static",
+        "static_assert" => "static_assert",
+        "static_cast" => "static_cast",
+        "struct" => "struct",
+        "switch" => "switch",
+        "template" => "template",
+        "this" => "this",
+        "thread_local" => "thread_local",
+        "throw" => "throw",
+        "true" => "true",
+        "try" => "try",
+        "typedef" => "typedef",
+        "typeid" => "typeid",
+        "typename" => "typename",
+        "union" => "union",
+        "unsigned" => "unsigned",
+        "using" => "using",
+        "virtual" => "virtual",
+        "void" => "void",
+        "volatile" => "volatile",
+        "wchar_t" => "wchar_t",
+        "while" => "while",
+        _ => return None,
+    })
+}
+
+pub(super) fn syntax_err(file: &str, span: Span, msg: impl Into<String>) -> Diagnostic {
+    *Diagnostic::user_source_with_span(
+        "E-CPP-SYNTAX",
+        "parse",
+        msg,
+        SourceSpan {
+            file: file.to_owned(),
+            start: span.start,
+            end: span.end,
+        },
+        "fix the C++20 lexical syntax error",
+    )
+}

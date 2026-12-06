@@ -6010,3 +6010,37 @@ gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 
   bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN.
 no behavior change intended: same declaration path, same diagnostics, same slot/registration order; only where the code lives changed.
 STABLE run=frontend-c-local-decl base=aab165c at 2026-12-06 20:21:13
+
+# ---- 69c1b35 refactor(frontends): split the C struct specifier by stage ----
+== run frontend-c-struct-spec over 69c1b35, 2026-12-06 20:22-20:29 ==
+target: crates/utiny-frontend-c/src/c11/parse_struct_specifier_fn.rs 556 lines (fn parse_struct_specifier).
+red: table entry removed, OVERSIZE_FUNCTIONS 14 -> 13; cargo test --locked --test frontend_crate_layout =>
+  TEST-LAYOUT-05: frontend files stay within 300 lines unless registered:
+  crates/utiny-frontend-c/src/c11/parse_struct_specifier_fn.rs: 556 lines
+  test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
+green: root 34 lines + 4 children under crates/utiny-frontend-c/src/c11/parse_struct_specifier_fn/:
+  tag.rs 105 (parse_struct_tag, resolve_forward_or_existing, reserve_incomplete_placeholder, push_incomplete_struct)
+  fields.rs 239 (pub(super) struct ParsedField, parse_struct_fields -> C11Result<(Vec<ParsedField>, bool)>)
+  layout.rs 192 (pub(super) struct StructLayout, layout_struct_fields -> C11Result<StructLayout>)
+  register.rs 100 (register_struct -> C11Result<usize>)
+wc -l: 34 root / 239 fields / 192 layout / 100 register / 105 tag (sum 670).
+equivalence: line-containment diff of git show 69c1b35:crates/utiny-frontend-c/src/c11/parse_struct_specifier_fn.rs
+  against root+4 children (trimmed, non-blank): 545 old lines, 20 residual, all enumerated and expected -
+  the tag match lost its 'let (tag_name, tag_span) =' binding because the helper returns the tuple directly;
+  the no-body branch became resolve_forward_or_existing, so its early returns are now Some(...) values and the
+  'if !matches!(... "{" )' guard is the helper's first check; reserved_id became the helper call; the two
+  incomplete-record pushes were deduplicated into push_incomplete_struct (tag_name.to_owned() replaces the
+  clone); ParsedField and its fields widened to pub(super) so layout can read them; kw_span.clone() where an
+  owned Range<usize> is required by c11_error; two explanatory comments reworded to match the new helpers.
+  No source line lost. Compile fixes during the cut: the first fields.rs slice re-included struct ParsedField
+  (duplicate definition, E0308 'expected ParsedField, found a different ParsedField') and passed &Range where
+  c11_error wants Range<usize>; sliced from 'let mut parsed_fields' instead and cloned kw_span.
+gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0;
+  cargo clippy --locked --workspace --all-targets -- -D warnings exit 0;
+  cargo test --locked --workspace --all-targets exit 0, 75 test result blocks, passed 563, failed 0;
+  cargo test --locked --test crate_file_layout 2 passed; --test frontend_crate_layout 6 passed;
+  python3 -I -m unittest discover -s scripts/refactor -p test_*.py Ran 136 tests OK (DECOMPOSED_FUNCTIONS now 31);
+  bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN.
+no behavior change intended: same tag/forward/placeholder decisions, same member parsing order, same layout arithmetic
+and same registration rules; only where the code lives changed.
+STABLE run=frontend-c-struct-spec base=69c1b35 at 2026-12-06 20:29:33

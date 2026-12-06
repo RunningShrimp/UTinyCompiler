@@ -125,25 +125,25 @@
   - 实现证据：2026-12-06，`frontend_crate_layout` 6 passed；全量 556 passed, 0 failed；Python 单测 106 项通过。基线提交 `f7f798b` 与最终提交 `b223d23` 各自构建的 CLI，对覆盖 12 个 profile 的 14 个语料项目的 `check`、`build` 输出与 `.utir` 摘要逐项相同。红/绿输出与等价性证据见 [frontend-split-red.log](./acceptance/evidence/frontend-split-red.log)、[frontend-split-files-red.log](./acceptance/evidence/frontend-split-files-red.log)、[frontend-split-files-green.log](./acceptance/evidence/frontend-split-files-green.log)、[frontend-split-equivalence.log](./acceptance/evidence/frontend-split-equivalence.log)；门禁、覆盖率、豁免清单与已知边界见 [INSTANCE.md](./INSTANCE.md) 第三十七节。
   - Git 检查点：`test(frontends): layout contract for the frontend crate split (TEST-LAYOUT-01 to 04, 06)`、`refactor(frontends): extract utiny-frontend-spi`（Phase A 其后三步与 Phase B 八步各一个提交）
 
-- [ ] T11 拆分前端 crate 里登记豁免的 45 个超长条目
+- [x] T11 拆分前端 crate 里登记豁免的 45 个超长条目
   - 用户动作：修改前端 crate 里任何一个原本超过 300 行的函数时，它已经拆成若干不超过 300 行的文件，豁免表为空。
   - 对应规格：docs/coding/style-and-naming.md L6；ADR-019 第 3.2 节（豁免：「真正的函数拆分是另一轮工作，需要逐函数 TDD」）；SPEC-SPI-001 / AC-SPI-01、AC-SPI-03、AC-SPI-05（对外路径与 12 个 profile 的注册顺序不变）
   - 前置依赖：T10。2026-12-06 用户裁决「45 个全拆」；实施计划 2026-12-06 经计划批准界面批准（[INSTANCE.md](./INSTANCE.md) 第三十八节第 12 项），排在 T12 的外围切分之后做，从小到大。约束：源码全部经 Write/Edit 写入，不用脚本落盘。
   - TDD：每个条目一个循环、一到几个提交——先按覆盖率数据列出该函数未覆盖的分支、能补的先补用例；从登记表 `tests/frontend_oversize/mod.rs` 删去该条目，运行 `cargo test --locked --workspace --test frontend_crate_layout`，确认 `TEST-LAYOUT-05` 因该文件超过 300 行而失败；然后拆分函数体（辅助函数不超过 200 行，所在文件不超过 300 行）；同一命令转绿。
   - 验收标准：登记表为空；前端十个 crate 的 `src/` 下所有 `.rs` 文件不超过 300 行；全量测试、Compiler Oracle 与拆分前后 `.utir` 摘要的比对结果一致。
   - 验证命令：`cargo test --locked --workspace --test frontend_crate_layout && cargo test --locked --workspace --all-targets`
-  - 实现证据：未开始。基数（2026-12-06，`b223d23` 的树）：45 个条目共 28,060 行，最长 `utiny-frontend-python/src/runtime/emit_all_intrinsics_fn.rs` 2,846 行；`mini_lang_frontend` 是一个 trait impl，不能拆成两块 impl，只能把方法体挪出去。清单见 [INSTANCE.md](./INSTANCE.md) 第三十七节第 3 项，现状见第三十八节第 9 项。
-  - Git 检查点：无（每个条目一到几个提交）。
+  - 实现证据：2026-12-06 完成，45 个条目（44 个函数 + 1 个 trait impl，基数共 28,060 行）用 45 个提交（`f92c42f` … `a133dde`）逐个清零；每个条目先删登记使 TEST-LAYOUT-05 报该文件超限，再拆分转绿。结束时 `tests/frontend_oversize/mod.rs` 的 `OVERSIZE_FUNCTIONS` 与 `OVERSIZE_TRAIT_IMPLS` 都是空数组，`DECOMPOSED_FUNCTIONS` 44 项、`DECOMPOSED_TRAIT_IMPLS` 1 项；前端十个 crate 的 `src/` 最大文件 298 行；`frontend_crate_layout` 6 passed；全量 563 passed / 0 failed（75 个结果块）。最后一项 `utiny-frontend-minilang/src/mini_lang_frontend.rs` 364 → 69 行根 + 4 个子模块。证据块见 [layout-all-crates-gates.log](./acceptance/evidence/layout-all-crates-gates.log)，总记录见 [INSTANCE.md](./INSTANCE.md) 第三十九节第 5 项；ADR-020 见 [ADR-020](./design/adr/ADR-020-non-frontend-crate-layout-and-module-splits.md)。
+  - Git 检查点：`refactor(frontends): split the Python explain registry into lex rules and the rest`（`f92c42f`）起 45 个提交，最后一个是 `refactor(frontends): split the MiniLang frontend trait implementation by SPI concern`（`a133dde`）。
 
-- [ ] T12 其余 crate 的 `src/` 加 300 行检查并拆分超长文件
+- [x] T12 其余 crate 的 `src/` 加 300 行检查并拆分超长文件
   - 用户动作：非前端 crate 的 `src/` 下 `.rs` 文件超过 300 行时，全量测试失败并指出文件；测试文件不受限制。
   - 对应规格：docs/coding/style-and-naming.md L6；ADR-019 第 6 节把其他 crate 的超长文件列为本轮不在范围内，本任务接手
   - 前置依赖：T10。2026-12-06 用户裁决「加检查并拆分现有文件」「不纳入，只管 `src/`」；实施计划 2026-12-06 经计划批准界面批准（[INSTANCE.md](./INSTANCE.md) 第三十八节第 12 项）。约束：源码全部经 Write/Edit 写入，不用脚本落盘（切分器只在 `/tmp` 下渲染期望树并与工作区逐字节比对）；其它 crate 用 `foo.rs` + `foo/` 布局；`enum InstructionV2` 与 `utiny-backend/src/driver.rs` 登记豁免并写明理由。
-  - TDD：先写 `TEST-LAYOUT-07/08`（`tests/crate_file_layout.rs`），不带例外表运行 `cargo test --locked --workspace --test crate_file_layout`，确认 `07` 列出 29 个超限文件而失败；加入 29 条登记转绿。然后逐个文件从例外表删去登记（红）、拆分、同一命令转绿，一个文件一个提交；最后分解 10 个超长函数，例外表只剩两条。
+  - TDD：先写 `TEST-LAYOUT-07/08`（`tests/crate_file_layout.rs`），不带例外表运行 `cargo test --locked --workspace --test crate_file_layout`，确认 `07` 列出 29 个超限文件而失败；加入 29 条登记转绿。然后逐个文件从例外表删去登记（红）、拆分、同一命令转绿，一个文件一个提交；最后分解 12 个超长单元并真分解 `run_function_v2`，例外表只剩两条。
   - 验收标准：`crates/*/src` 下所有 `.rs` 文件不超过 300 行；例外表只剩 `enum InstructionV2` 所在文件与 `utiny-backend/src/driver.rs` 两条，都写明理由且只能变短；全量测试、Compiler Oracle、增量与并行一致性检查的结果与拆分前一致。
   - 验证命令：`cargo test --locked --workspace --test crate_file_layout && cargo test --locked --workspace --test frontend_crate_layout && cargo test --locked --workspace --all-targets`
-  - 实现证据：未开始。基数（2026-12-06，`b223d23` 的树，不含测试文件）：29 个文件超过 300 行，共 40,513 行、906 个顶层项。超过 300 行的顶层项 19 个、impl 成员 4 个：10 个 `impl` 块可拆成兄弟 `impl`（其中 4 个各含一个仍超限的成员）、2 个内嵌 C 源码的字符串常量、10 个需要真正分解的函数或成员（11,462 行）、1 个无法拆分的 `enum InstructionV2`（405 行，用户裁决登记豁免）。明细见 [INSTANCE.md](./INSTANCE.md) 第三十八节第 9 项。
-  - Git 检查点：无（每个文件一个提交）。
+  - 实现证据：2026-12-06 / 2026-12-07 完成。基数（`b223d23` 的树，不含测试文件）是 29 个文件超过 300 行、共 40,513 行、906 个顶层项。`tests/crate_file_layout.rs` 的 TEST-LAYOUT-07/08 与登记表 `tests/crate_file_oversize/mod.rs::OVERSIZE_FILES` 先带 29 条登记转绿，再用阶段 1 的 19 个提交（16 个外围切分 + 3 个 `utiny-core` 语义拆分，结束时 14 条）、阶段 3 的 12 个单元（诊断族 2,732→73+25、driver 根 830→26+5、types 987→223+10、parallel 430→17+6、linker 1,372→34+14、bigint 652→33+8、memory 1,056→25+11、dyn_runtime 1,937→27+17、verify 2,353→23+18、lower 1,326→55+19、emit_inst 2,120→151+18、vm 外围 5,031→54+14）与最后 `run_function_v2` 的 8 个提交逐个清零。最终登记表只剩两条：`utiny-backend/src/driver.rs`（859 行；7 处变量路径进程调用在第 118/331/420/593/694/803/828 行，写入扫描器拒绝重写）与 `utiny-ir/src/v2/inst.rs`（703 行；405 行 `enum InstructionV2` 必须整体定义，其余 22 个条目已搬走）。`crates/*/src` 下其余 `.rs` 全部不超过 300 行；全量 **563 passed / 0 failed（75 个结果块）**，`crate_file_layout` 2 passed + `frontend_crate_layout` 6 passed，Python 重构套件 136 项通过，self-check PASS，R1/R5/R6 = 0/0/22；每个单元用去空白排序行多重集比对并逐条解释缺失行，`UNEXPLAINED=0`；八个具名套件（Compiler Oracle、Diagnostics Quality Oracle、Incremental/Parallel Parity、Frontend SPI Contract 等）随全量测试每次通过。覆盖率按 INSTANCE 第三十八节第 7 项口径在最终树复核，结果见第三十九节第 12 项。证据块见 [layout-all-crates-gates.log](./acceptance/evidence/layout-all-crates-gates.log)（64 个单元块），总记录见 [INSTANCE.md](./INSTANCE.md) 第三十九节；ADR-020 见 [ADR-020](./design/adr/ADR-020-non-frontend-crate-layout-and-module-splits.md)。
+  - Git 检查点：阶段 0 的检查与切分器能力（`c9fcefc`、`56fe33a`、`2dcbe64`、`8e434fc` 等）→ 阶段 1 的 19 个提交（`7956f80` … `37b719a`）→ 阶段 3 的 12 个单元（`eb73300`、`c16038c`、`ede5d5b`、`70cca64`、`d152052`、`e21b2e2`、`466b633`、`cfbeb8f`、`19c8877`、`103ee2b`、`8dc0354`、`618cd42`）→ ADR-020 文档提交 `333b5ca` → 最后 `run_function_v2` 的 8 个提交（`c5208b2`、`b2c7859`、`9901a30`、`79b2019`、`5564555`、`15354b6`、`205a1e5`、`1a3e4e2`）→ 收尾文档提交。
 
 ## 任务完成定义
 

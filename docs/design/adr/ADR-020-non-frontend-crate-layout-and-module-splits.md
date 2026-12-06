@@ -1,6 +1,6 @@
 # ADR-020：非前端 crate 的 300 行文件规则与模块拆分（`src/` 加检查，29 个超长文件拆到只剩 2 条登记豁免）
 
-- 状态：**已实施（2026-12-06 / 2026-12-07）**。实施记录与门禁真实结果见 [docs/INSTANCE.md](../../INSTANCE.md) 第三十九节；基数、批准的计划与默认项见第三十八节第 12 项。最后一个单元 `crates/utiny-ir/src/v2/vm.rs` 的 `run_function_v2` 分解在本文提交时仍在收尾，见第 7 节。
+- 状态：**已实施（2026-12-06 / 2026-12-07）**。实施记录与门禁真实结果见 [docs/INSTANCE.md](../../INSTANCE.md) 第三十九节；基数、批准的计划与默认项见第三十八节第 12 项。最后一个单元 `crates/utiny-ir/src/v2/vm/run_function_v2.rs` 的分解已于 2026-12-07 完成（8 个提交 `c5208b2` … `1a3e4e2`），见第 7 节与 INSTANCE 第三十九节第 7 项。
 - 演进基线：构建于 [ADR-019](./ADR-019-frontend-crate-split-and-module-boundaries.md) 之上，分支 `refactor/split-utiny-frontends`。**不改任何语句、不改任何可观察行为、诊断或产物、不改任何对外路径。**
 - 关联规格：无新增验收条款（布局规则不改变任何规格的行为或验收；T12 的验收见 [docs/tasks.md](../../tasks.md) T12）。
 - 关联宪法：[docs/constitution.md](../../constitution.md)（不改任何条款；继续遵守 `C3` 纯编译器定位与 `R5` 零未批新增第三方依赖）。
@@ -55,7 +55,7 @@ ADR-019 第 6 节把 300 行文件规则留在十个前端 crate 内，并明确
 
 与 ADR-019 的 `TEST-LAYOUT-05` 相比，本表更严格：前端表存的是登记时的行数上限，文件只要不超过上限就通过；本表要求登记值与当前行数完全相等，因此不存在「合法增长到 cap」的空隙。这是有意的：T12 的 29 条要逐条处理到只剩 2 条豁免，中间每一步的缩减都必须落在 diff 里。
 
-本文写作时的表（HEAD `8dc0354`）有 3 条：`crates/utiny-backend/src/driver.rs` 859、`crates/utiny-ir/src/v2/inst.rs` 703、`crates/utiny-ir/src/v2/vm.rs` 5,031。`vm.rs` 的条目随 `run_function_v2` 的分解提交删除后，表回到 2 条，即第 1 节的两条豁免。
+登记表的历史轨迹：`8dc0354` 时有 3 条（`driver.rs` 859、`inst.rs` 703、`vm.rs` 5,031）；`vm.rs` 外围切分后该条 1-for-1 换成 `vm/run_function_v2.rs` 3,032，`run_function_v2` 分解完成后删除。最终树 `1a3e4e2` 的表只剩 2 条，即第 1 节的两条豁免。
 
 ---
 
@@ -113,11 +113,11 @@ ADR-019 第 6 节把 300 行文件规则留在十个前端 crate 内，并明确
 | `crates/utiny-lir/src/lower.rs` | 1,326 | 55 + 19（1,654） | `103ee2b` | `utiny-lir-lower` |
 | `crates/utiny-backend/src/codegen/emit_inst.rs` | 2,120 | 151 + 18（2,426） | `8dc0354` | `utiny-backend-emit-inst` |
 
-前四个单元的证据块 base 依次是 `a133dde`、`eb73300`、`c16038c`、`ede5d5b`，其余七个共用 `70cca64` 基线；表里的 run 名可在证据日志的 `# ---- ` 头里定位。
+前四个单元的证据块 base 依次是 `a133dde`、`eb73300`、`c16038c`、`ede5d5b`，其余七个共用 `70cca64` 基线；表里的 run 名可在证据日志的 `# ---- ` 头里定位。表外的最后单元 `run_function_v2` 的证据块 base 是 `618cd42`。
 
-被点名的长函数/成员的去向：`core_explain_registry` 2,223 行 → 25 个按诊断族划分的模块；`verify_block_with_imports` 1,743 行 → `block.rs` 驱动 + 13 个 `block_*` 指令族；`relocate_inst` 472 行 → 37 行分发表；`link_modules_v2_bag_extern` 320 行 → `entry.rs` 的分阶段编排；`compile_modular_v2_parallel` 315 行 → 68 行；`lower_inst` 451 行 → 56 行分发表 + 10 个 `inst_*` 族；`emit_inst` 2,116 行 → 18 个指令族；`run_function_v2` 3,014 行仍在收尾。
+被点名的长函数/成员的去向：`core_explain_registry` 2,223 行 → 25 个按诊断族划分的模块；`verify_block_with_imports` 1,743 行 → `block.rs` 驱动 + 13 个 `block_*` 指令族；`relocate_inst` 472 行 → 37 行分发表；`link_modules_v2_bag_extern` 320 行 → `entry.rs` 的分阶段编排；`compile_modular_v2_parallel` 315 行 → 68 行；`lower_inst` 451 行 → 56 行分发表 + 10 个 `inst_*` 族；`emit_inst` 2,116 行 → 18 个指令族；`run_function_v2` 3,014 行 → 214 行主循环 + `state.rs` 86 + 19 个 `step_*` 指令族（`c5208b2` … `1a3e4e2`）。
 
-**登记表变化**：29 → 14（阶段 1 结束）→ 3（本文树 `8dc0354`）→ 2（`vm.rs` 单元提交后）。截至本文提交，12 个待拆分文件里 11 个已提交、`crates/utiny-ir/src/v2/vm.rs` 未提交；当前 `crates/*/src` 下超过 300 行的文件恰好是 `v2/vm.rs` 5,031、`driver.rs` 859、`inst.rs` 703。
+**登记表变化**：29 → 14（阶段 1 结束）→ 3（`8dc0354`）→ 2（`vm.rs` 外围单元与最后 `run_function_v2` 单元完成后）。12 个待拆分文件全部提交；最终 `crates/*/src` 下只剩 `driver.rs` 859 与 `inst.rs` 703 两条登记豁免，其余全部 ≤300（非前端最大 `numeric_cast.rs` 299，前端最大 298）。
 
 ---
 
@@ -143,7 +143,7 @@ ADR-019 第 6 节把 300 行文件规则留在十个前端 crate 内，并明确
 
 阶段 0 的基线块是 **561 passed / 74 blocks**（`TEST-LAYOUT-07/08` 尚未存在）。新增两个测试与一个测试二进制后为 563/75，差值正好是 +2 个测试 / +1 个结果块，其他测试数量未变。R3/R4/R8 具名套件（compiler oracle、诊断 parity、增量/并行 parity、frontend SPI contract）的通过记录见同一份证据日志与 INSTANCE 第三十九节。
 
-覆盖率不在本 ADR 的门禁行里给结论：`cargo-llvm-cov` 未安装，阶段 3 以 `-C instrument-coverage` 单独记录在 `docs/acceptance/evidence/layout-all-crates-coverage.txt`，阶段 4 末再与 80% 门槛对照并单独记录。
+覆盖率按第三十八节第 7 项口径在最终树 `1a3e4e2` 单独实测（`-C instrument-coverage`；本机未装 `cargo-llvm-cov`）：**行覆盖率 81.19%（110,110 / 135,623 行）、区域 80.59%（175,316 / 217,548）、函数 85.09%（5,147 / 6,049）**，满足 ≥80% 门禁；报告见 [coverage-final-1a3e4e2.txt](../../acceptance/evidence/coverage-final-1a3e4e2.txt)。
 
 ---
 
@@ -157,7 +157,7 @@ ADR-019 第 6 节把 300 行文件规则留在十个前端 crate 内，并明确
 - **Rust 1.85 未实测**：U24 仍为 `UNKNOWN`，`rust-version = "1.85"` 不变；用户 2026-12-06 决定本轮不再安装/实测该工具链。
 - **TEST-LAYOUT-08 不读 git 历史**：它保证「cap 与当前行数不等即失败，任何长度变化都必须显式改表」，不自动证明新的 cap 小于旧 cap；「只能变短」由这条机制加评审保证，而不是由历史比对断言。
 - **切分器没有仓库写权限**：`plan`/`check` 只碰 `/tmp`；如果工作树与预期树不一致，`check` 以非零退出，不会覆盖或静默修复。
-- **覆盖率**：见第 9 节，阶段 4 末单独记录，本 ADR 不宣称达标。
+- **覆盖率**：见第 9 节；最终树 `1a3e4e2` 实测行覆盖率 81.19%，达标。
 
 ---
 

@@ -1901,3 +1901,407 @@ PASS: documentation and pure diagnostic-json schema checks
 PASS: self-check
 exit=0
 end 2026-12-06 13:27:11
+
+# ---- refactor(driver): cut cache.rs into pieces beside it (stage 1a, file 10 of 11) ----
+# 2026-12-06. Steps 1 to 7 were run in the working tree under fixed instructions, the editor tools for every write: steps 1 to 6 and the first fix round by a sub-agent, the two fix rounds after it by the main agent. The entry of this file in split_crates_fixes.FIXES was written by the compiler: the build of step 7 failed three times (105, 8 and 16 errors) before it passed, and each round only showed what the round before had masked, an access through a field that was private itself. Steps, from the repository root:
+#   1. the registration of crates/utiny-driver/src/cache.rs leaves tests/crate_file_oversize/mod.rs (20 entries become 19)
+#   2. cargo test --locked --workspace --test crate_file_layout                             red, kept below
+#   3. python3 -I -m unittest discover -s scripts/refactor -p 'test_layout_registration.py'   red, kept below
+#   4. python3 scripts/refactor/split_crates.py plan --file crates/utiny-driver/src/cache.rs   before any entry of the file, exit 0
+#   5. the six expected files, written through the editor
+#   6. cargo fmt --all (exit 0), then step 7
+#   7. four rounds: the build names private items; the entry of the file in scripts/refactor/split_crates_fixes.py is widened by what it named; the plan is rendered again from a pristine export of HEAD (git archive HEAD crates/utiny-driver | tar -x -C /tmp/utiny-cache-head, then plan --file crates/utiny-driver/src/cache.rs --repo /tmp/utiny-cache-head --dest /tmp/utiny-split-crates/crates__utiny-driver__src__cache-N, exit 0); the pieces that differ are edited; cargo fmt --all; check --dest the same N; the build again
+#      The output of the first build (105 errors) is not kept: the gate chain of step 8 writes its own build log under the same file name and replaced it. What is kept of that round is the second plan, which names every item the entry widened on its account (35 fields and 7 methods).
+#   8. the gates below
+## 2, red:
+failures:
+
+---- test_layout_07_other_crates_files_stay_within_300_lines stdout ----
+
+thread 'test_layout_07_other_crates_files_stay_within_300_lines' (7399887) panicked at tests/crate_file_layout.rs:124:5:
+TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered:
+  crates/utiny-driver/src/cache.rs: 1000 lines
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_layout_07_other_crates_files_stay_within_300_lines
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+## 3, red:
+FAIL: test_the_table_names_every_oversize_file_of_the_other_crates (test_layout_registration.CrateRegistration.test_the_table_names_every_oversize_file_of_the_other_crates)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_layout_registration.py", line 138, in test_the_table_names_every_oversize_file_of_the_other_crates
+    self.assertEqual(
+    ~~~~~~~~~~~~~~~~^
+        sorted(table),
+        ^^^^^^^^^^^^^^
+        sorted(over),
+        ^^^^^^^^^^^^^
+        "the table names exactly the files of the other crates that are over the limit",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+AssertionError: Lists differ: ['cra[239 chars]/src/diagnostics.rs', 'crates/utiny-driver/src[393 chars].rs'] != ['cra[239 chars]/src/cache.rs', 'crates/utiny-driver/src/diagn[429 chars].rs']
+
+First differing element 6:
+'crates/utiny-driver/src/diagnostics.rs'
+'crates/utiny-driver/src/cache.rs'
+
+Second list contains 1 additional elements.
+First extra element 19:
+'crates/utiny-lir/src/lower.rs'
+
+Diff is 784 characters long. Set self.maxDiff to None to see it. : the table names exactly the files of the other crates that are over the limit
+
+----------------------------------------------------------------------
+Ran 5 tests in 6.845s
+
+FAILED (failures=1)
+## 4:
+plan of crates/utiny-driver/src/cache.rs (34 lines after the cut) in /private/tmp/utiny-split-crates/crates__utiny-driver__src__cache
+     34  crates/utiny-driver/src/cache.rs
+    273  crates/utiny-driver/src/cache/body_access.rs
+    230  crates/utiny-driver/src/cache/cache_access.rs
+    172  crates/utiny-driver/src/cache/default_max_cache_bytes.rs
+    283  crates/utiny-driver/src/cache/trim_disk_fn.rs
+     39  crates/utiny-driver/src/cache/trim_v3_disk_fn.rs
+  crates/utiny-driver/src/cache.rs: 15 private items -> pub(super): `MAX_ENTRY`, `MAX_TOTAL`, `MAX_BODIES_PER_SNAPSHOT`, `DiskBodyEntryV2`, `MemoryEntry…
+## 6, check of the first plan:
+no difference
+## 7, second plan, from the export, after the first build (exit 101, 105 errors; its output is not kept, see above):
+plan of crates/utiny-driver/src/cache.rs (34 lines after the cut) in /private/tmp/utiny-split-crates/crates__utiny-driver__src__cache-2
+     34  crates/utiny-driver/src/cache.rs
+    273  crates/utiny-driver/src/cache/body_access.rs
+    236  crates/utiny-driver/src/cache/cache_access.rs
+    172  crates/utiny-driver/src/cache/default_max_cache_bytes.rs
+    283  crates/utiny-driver/src/cache/trim_disk_fn.rs
+     39  crates/utiny-driver/src/cache/trim_v3_disk_fn.rs
+  crates/utiny-driver/src/cache.rs: 15 private items -> pub(super): `MAX_ENTRY`, `MAX_TOTAL`, `MAX_BODIES_PER_SNAPSHOT`, `DiskBodyEntryV2`, `MemoryEntry…
+  crates/utiny-driver/src/cache.rs: `Cache.ifaces_v3` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `Cache.modules_v3` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `InterfaceRecord.digest` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `DiskBodyEntryV2.body` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `DiskBodyEntryV2.digest` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `DiskBodyEntryV2.key` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `MemoryEntry.spans` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `DiskEntry.digest` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `DiskEntry.key` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `DiskEntry.spans` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyKey.collect_facts` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyKey.emit_ir` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyKey.environment` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyKey.file` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyKey.function` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyKey.source` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccess.cache` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccess.environment` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccess.generation` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccess.mode` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccess.pending` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccess.reuse` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccess.snapshot` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccessV2.cache` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccessV2.environment` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccessV2.generation` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccessV2.mode` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccessV2.pending` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccessV2.reuse` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccessV2.snapshot` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccessV2.synthetic_digests` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `CacheAccess.cache` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `CacheAccess.generation` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `CacheAccess.input` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `CacheAccess.mode` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `CacheAccess::key` private -> pub(super) (private method)
+  crates/utiny-driver/src/cache.rs: `CacheAccess::record` private -> pub(super) (private method)
+  crates/utiny-driver/src/cache.rs: `CacheAccess::remember` private -> pub(super) (private method)
+  crates/utiny-driver/src/cache.rs: `CacheAccess::read_disk` private -> pub(super) (private method)
+  crates/utiny-driver/src/cache.rs: `BodyAccess::key` private -> pub(super) (private method)
+  crates/utiny-driver/src/cache.rs: `BodyAccess::remember` private -> pub(super) (private method)
+  crates/utiny-driver/src/cache.rs: `BodyAccessV2::commit` private -> pub(super) (private method)
+## 7, check of the second plan:
+no difference
+## 7, the second build (exit 101): 8 errors that the first build had masked
+   Compiling utiny-driver v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-driver)
+error[E0616]: field `bodies` of struct `default_max_cache_bytes::Cache` is private
+  --> crates/utiny-driver/src/cache/body_access.rs:19:35
+   |
+19 |             let body = self.cache.bodies.lock().ok().and_then(|baselines| {
+   |                                   ^^^^^^ private field
+
+error[E0616]: field `bodies_v2` of struct `default_max_cache_bytes::Cache` is private
+  --> crates/utiny-driver/src/cache/body_access.rs:94:44
+   |
+94 |         let Ok(mut baselines) = self.cache.bodies_v2.lock() else {
+   |                                            ^^^^^^^^^ private field
+
+error[E0616]: field `bodies_v2` of struct `default_max_cache_bytes::Cache` is private
+   --> crates/utiny-driver/src/cache/body_access.rs:150:38
+    |
+150 |             let mem_hit = self.cache.bodies_v2.lock().ok().and_then(|baselines| {
+    |                                      ^^^^^^^^^ private field
+
+error[E0624]: method `load_v3_body` is private
+   --> crates/utiny-driver/src/cache/body_access.rs:159:56
+    |
+159 |             } else if let Some(disk_body) = self.cache.load_v3_body(&key) {
+    |                                                        ^^^^^^^^^^^^ private method
+    |
+   ::: crates/utiny-driver/src/cache/trim_disk_fn.rs:218:5
+    |
+218 |     fn load_v3_body(&self, key: &BodyKey) -> Option<CachedBodyV2> {
+    |     ------------------------------------------------------------- private method defined here
+
+error[E0624]: method `store_v3_body` is private
+   --> crates/utiny-driver/src/cache/body_access.rs:191:24
+    |
+191 |             self.cache.store_v3_body(&key, &body);
+    |                        ^^^^^^^^^^^^^ private method
+    |
+   ::: crates/utiny-driver/src/cache/trim_disk_fn.rs:239:5
+    |
+239 |     fn store_v3_body(&self, key: &BodyKey, body: &CachedBodyV2) {
+    |     ----------------------------------------------------------- private method defined here
+
+error[E0616]: field `entries` of struct `default_max_cache_bytes::Cache` is private
+   --> crates/utiny-driver/src/cache/body_access.rs:204:32
+    |
+204 |         let entry = self.cache.entries.lock().ok().and_then(|mut entries| {
+    |                                ^^^^^^^ private field
+
+error[E0616]: field `entries` of struct `default_max_cache_bytes::Cache` is private
+   --> crates/utiny-driver/src/cache/cache_access.rs:122:42
+    |
+122 |         let Ok(mut entries) = self.cache.entries.lock() else {
+    |                                          ^^^^^^^ private field
+
+error[E0616]: field `bodies` of struct `default_max_cache_bytes::Cache` is private
+   --> crates/utiny-driver/src/cache/cache_access.rs:210:44
+    |
+210 |         let Ok(mut baselines) = self.cache.bodies.lock() else {
+    |                                            ^^^^^^ private field
+
+Some errors have detailed explanations: E0616, E0624.
+For more information about an error, try `rustc --explain E0616`.
+error: could not compile `utiny-driver` (lib) due to 8 previous errors
+## 7, the third plan against the second (the entry gained Cache.bodies, Cache.bodies_v2, Cache.entries and the methods Cache::load_v3_body, Cache::store_v3_body):
+-- crates/utiny-driver/src/cache/default_max_cache_bytes.rs
+--- plan 2
++++ plan 3
+@@ -20,3 +20,3 @@
+-    entries: Mutex<BTreeMap<String, MemoryEntry>>,
+-    bodies: Mutex<Vec<BodyBaseline>>,
+-    bodies_v2: Mutex<Vec<BodyBaselineV2>>,
++    pub(super) entries: Mutex<BTreeMap<String, MemoryEntry>>,
++    pub(super) bodies: Mutex<Vec<BodyBaseline>>,
++    pub(super) bodies_v2: Mutex<Vec<BodyBaselineV2>>,
+
+-- crates/utiny-driver/src/cache/trim_disk_fn.rs
+--- plan 2
++++ plan 3
+@@ -218 +218 @@
+-    fn load_v3_body(&self, key: &BodyKey) -> Option<CachedBodyV2> {
++    pub(super) fn load_v3_body(&self, key: &BodyKey) -> Option<CachedBodyV2> {
+@@ -239 +239 @@
+-    fn store_v3_body(&self, key: &BodyKey, body: &CachedBodyV2) {
++    pub(super) fn store_v3_body(&self, key: &BodyKey, body: &CachedBodyV2) {
+## 7, the third build (exit 101): 16 errors masked behind those; the error lines with their places
+error[E0616]: field `entries` of struct `default_max_cache_bytes::BodyBaseline` is private
+  --> crates/utiny-driver/src/cache/body_access.rs:22:51
+error[E0616]: field `snapshot` of struct `default_max_cache_bytes::BodyBaselineV2` is private
+  --> crates/utiny-driver/src/cache/body_access.rs:99:39
+error[E0616]: field `generation` of struct `default_max_cache_bytes::BodyBaselineV2` is private
+   --> crates/utiny-driver/src/cache/body_access.rs:101:22
+error[E0616]: field `generation` of struct `default_max_cache_bytes::BodyBaselineV2` is private
+   --> crates/utiny-driver/src/cache/body_access.rs:101:44
+error[E0616]: field `entries` of struct `default_max_cache_bytes::BodyBaselineV2` is private
+   --> crates/utiny-driver/src/cache/body_access.rs:103:29
+error[E0616]: field `entries` of struct `default_max_cache_bytes::BodyBaselineV2` is private
+   --> crates/utiny-driver/src/cache/body_access.rs:106:26
+error[E0616]: field `generation` of struct `default_max_cache_bytes::BodyBaselineV2` is private
+   --> crates/utiny-driver/src/cache/body_access.rs:115:68
+error[E0616]: field `entries` of struct `default_max_cache_bytes::BodyBaselineV2` is private
+   --> crates/utiny-driver/src/cache/body_access.rs:153:51
+error[E0616]: field `generation` of struct `default_max_cache_bytes::MemoryEntry` is private
+   --> crates/utiny-driver/src/cache/body_access.rs:206:19
+error[E0616]: field `generation` of struct `default_max_cache_bytes::MemoryEntry` is private
+   --> crates/utiny-driver/src/cache/cache_access.rs:136:48
+error[E0616]: field `snapshot` of struct `default_max_cache_bytes::BodyBaseline` is private
+   --> crates/utiny-driver/src/cache/cache_access.rs:215:39
+error[E0616]: field `generation` of struct `default_max_cache_bytes::BodyBaseline` is private
+   --> crates/utiny-driver/src/cache/cache_access.rs:217:22
+error[E0616]: field `generation` of struct `default_max_cache_bytes::BodyBaseline` is private
+   --> crates/utiny-driver/src/cache/cache_access.rs:217:44
+error[E0616]: field `entries` of struct `default_max_cache_bytes::BodyBaseline` is private
+   --> crates/utiny-driver/src/cache/cache_access.rs:219:29
+error[E0616]: field `entries` of struct `default_max_cache_bytes::BodyBaseline` is private
+   --> crates/utiny-driver/src/cache/cache_access.rs:222:26
+error[E0616]: field `generation` of struct `default_max_cache_bytes::BodyBaseline` is private
+   --> crates/utiny-driver/src/cache/cache_access.rs:231:68
+error: could not compile `utiny-driver` (lib) due to 16 previous errors
+## 7, the fourth plan against the third (the entry gained the fields of BodyBaseline, of BodyBaselineV2 and MemoryEntry.generation):
+-- crates/utiny-driver/src/cache/default_max_cache_bytes.rs
+--- plan 3
++++ plan 4
+@@ -60 +60 @@
+-    generation: u64,
++    pub(super) generation: u64,
+@@ -125,3 +125,3 @@
+-    snapshot: String,
+-    generation: u64,
+-    entries: BTreeMap<BodyKey, Arc<CachedBody>>,
++    pub(super) snapshot: String,
++    pub(super) generation: u64,
++    pub(super) entries: BTreeMap<BodyKey, Arc<CachedBody>>,
+@@ -132,3 +132,3 @@
+-    snapshot: String,
+-    generation: u64,
+-    entries: BTreeMap<BodyKey, Arc<CachedBodyV2>>,
++    pub(super) snapshot: String,
++    pub(super) generation: u64,
++    pub(super) entries: BTreeMap<BodyKey, Arc<CachedBodyV2>>,
+## 7, one comparison was given the wrong tree: check with --repo /tmp/utiny-cache-head compares that pristine export with the third plan, not the workspace (exit 1; kept, it says nothing about the workspace)
+changed     crates/utiny-driver/src/cache.rs
+missing     crates/utiny-driver/src/cache/body_access.rs
+missing     crates/utiny-driver/src/cache/cache_access.rs
+missing     crates/utiny-driver/src/cache/default_max_cache_bytes.rs
+missing     crates/utiny-driver/src/cache/trim_disk_fn.rs
+missing     crates/utiny-driver/src/cache/trim_v3_disk_fn.rs
+6 difference(s) from the plan in /private/tmp/utiny-split-crates/crates__utiny-driver__src__cache-3
+## 7, check of the third plan against the workspace, and of the fourth:
+no difference
+no difference
+## 7, the fourth build (exit 0):
+   Compiling utiny-driver v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-driver)
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+   Compiling utiny-cli v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.85s
+## 7, clippy (exit 0; the log is the one the gate chain of step 8 wrote under the same file name as the first run of this command, which exited 0 as well):
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.09s
+## the final plan, with every item the entry widened:
+plan of crates/utiny-driver/src/cache.rs (34 lines after the cut) in /private/tmp/utiny-split-crates/crates__utiny-driver__src__cache-4
+     34  crates/utiny-driver/src/cache.rs
+    273  crates/utiny-driver/src/cache/body_access.rs
+    236  crates/utiny-driver/src/cache/cache_access.rs
+    172  crates/utiny-driver/src/cache/default_max_cache_bytes.rs
+    283  crates/utiny-driver/src/cache/trim_disk_fn.rs
+     39  crates/utiny-driver/src/cache/trim_v3_disk_fn.rs
+  crates/utiny-driver/src/cache.rs: 15 private items -> pub(super): `MAX_ENTRY`, `MAX_TOTAL`, `MAX_BODIES_PER_SNAPSHOT`, `DiskBodyEntryV2`, `MemoryEntry…
+  crates/utiny-driver/src/cache.rs: `Cache.bodies` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `Cache.bodies_v2` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `Cache.entries` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `Cache.ifaces_v3` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `Cache.modules_v3` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `InterfaceRecord.digest` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `DiskBodyEntryV2.body` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `DiskBodyEntryV2.digest` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `DiskBodyEntryV2.key` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `MemoryEntry.generation` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `MemoryEntry.spans` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `DiskEntry.digest` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `DiskEntry.key` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `DiskEntry.spans` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyKey.collect_facts` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyKey.emit_ir` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyKey.environment` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyKey.file` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyKey.function` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyKey.source` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyBaseline.entries` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyBaseline.generation` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyBaseline.snapshot` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyBaselineV2.entries` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyBaselineV2.generation` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyBaselineV2.snapshot` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccess.cache` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccess.environment` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccess.generation` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccess.mode` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccess.pending` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccess.reuse` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccess.snapshot` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccessV2.cache` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccessV2.environment` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccessV2.generation` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccessV2.mode` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccessV2.pending` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccessV2.reuse` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccessV2.snapshot` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `BodyAccessV2.synthetic_digests` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `CacheAccess.cache` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `CacheAccess.generation` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `CacheAccess.input` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `CacheAccess.mode` private -> pub(super) (private field)
+  crates/utiny-driver/src/cache.rs: `CacheAccess::key` private -> pub(super) (private method)
+  crates/utiny-driver/src/cache.rs: `CacheAccess::record` private -> pub(super) (private method)
+  crates/utiny-driver/src/cache.rs: `CacheAccess::remember` private -> pub(super) (private method)
+  crates/utiny-driver/src/cache.rs: `CacheAccess::read_disk` private -> pub(super) (private method)
+  crates/utiny-driver/src/cache.rs: `BodyAccess::key` private -> pub(super) (private method)
+  crates/utiny-driver/src/cache.rs: `BodyAccess::remember` private -> pub(super) (private method)
+  crates/utiny-driver/src/cache.rs: `BodyAccessV2::commit` private -> pub(super) (private method)
+  crates/utiny-driver/src/cache.rs: `Cache::load_v3_body` private -> pub(super) (private method)
+  crates/utiny-driver/src/cache.rs: `Cache::store_v3_body` private -> pub(super) (private method)
+## 2 again, after the cut (run by the gate chain):
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running tests/crate_file_layout.rs (target/debug/deps/crate_file_layout-4cd9a8da8f86ddfd)
+
+running 2 tests
+test test_layout_08_registrations_cannot_get_looser ... ok
+test test_layout_07_other_crates_files_stay_within_300_lines ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+## 3 again, after the cut:
+----------------------------------------------------------------------
+Ran 5 tests in 7.227s
+
+OK
+## the whole refactor suite, after the cut:
+----------------------------------------------------------------------
+Ran 127 tests in 37.165s
+
+OK
+## 8, gates of that tree, run before the commit (HEAD 8b2d41e plus the cut); this block was appended afterwards.
+start 2026-12-06 13:46:52 HEAD 8b2d41e label 1a-cache
+== working tree
+ M crates/utiny-driver/src/cache.rs
+ M scripts/refactor/split_crates_fixes.py
+ M tests/crate_file_oversize/mod.rs
+?? crates/utiny-driver/src/cache/
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== build 13:46:52
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.09s
+exit=0
+== fmt 13:46:52
+
+exit=0
+== clippy 13:46:53
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.09s
+exit=0
+== test 13:46:53
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites 13:49:44
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+crate_file_layout exit=0
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== self-check 13:49:44
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 13:49:44

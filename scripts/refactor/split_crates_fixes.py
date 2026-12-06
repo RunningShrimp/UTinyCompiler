@@ -22,6 +22,31 @@ FIXES: dict[str, spec.Fix] = {
     "crates/utiny-cli/src/render.rs": spec.Fix(
         test_uses={"render_human", "render_json", "render_short"},
     ),
+    # 2026-12-06, the 105 errors of the first transcription and what the next two
+    # builds showed behind them (8, then 16: each level goes through a field that was
+    # private itself): the `impl Cache` blocks and the free functions of the file are
+    # pieces away from the structs whose private fields and methods they use.
+    "crates/utiny-driver/src/cache.rs": spec.Fix(
+        fields=spec.members(
+            BodyAccess="cache environment generation mode pending reuse snapshot",
+            BodyAccessV2="cache environment generation mode pending reuse snapshot synthetic_digests",
+            BodyBaseline="entries generation snapshot",
+            BodyBaselineV2="entries generation snapshot",
+            BodyKey="collect_facts emit_ir environment file function source",
+            Cache="bodies bodies_v2 entries ifaces_v3 modules_v3",
+            CacheAccess="cache generation input mode",
+            DiskBodyEntryV2="body digest key",
+            DiskEntry="digest key spans",
+            InterfaceRecord="digest",
+            MemoryEntry="generation spans",
+        ),
+        methods=spec.members(
+            BodyAccess="key remember",
+            BodyAccessV2="commit",
+            Cache="load_v3_body store_v3_body",
+            CacheAccess="key read_disk record remember",
+        ),
+    ),
     # 2026-12-06, the 12 errors of the first transcription: `impl LocalEffects`
     # is a piece away from its struct and from `Slots`, whose field 0 and
     # whose three methods it reads; `verify_block` calls `LocalEffects::write`.

@@ -1,0 +1,222 @@
+use std::collections::BTreeMap;
+
+use utiny_core::diagnostic::{Diagnostic, DiagnosticLimits};
+use utiny_core::diagnostic_bag::DiagnosticBag;
+use utiny_core::project::{validate_profile, validate_profile_target_pair, validate_target};
+use utiny_core::workspace::WorkspaceSnapshot;
+use utiny_frontends::registry::FrontendRegistry;
+use utiny_frontends::spi::{CompilationMode, FrontendProgram, ProjectCompileContext};
+use utiny_ir::v2::{ProgramIrV2, link_modules_v2_bag};
+
+use crate::cache::CacheAccess;
+use crate::diagnostics;
+use crate::outcomes::{AnalysisOutcome, AnalyzedProgram};
+use crate::parallel;
+
+pub(crate) fn workspace_utf8_map(ws: &WorkspaceSnapshot) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for h in &ws.headers {
+        if let Ok(text) = std::str::from_utf8(&h.bytes) {
+            map.insert(h.logical_path.clone(), text.to_owned());
+        }
+    }
+    for f in &ws.snapshot.files {
+        if let Ok(text) = std::str::from_utf8(&f.bytes) {
+            map.insert(f.logical_path.clone(), text.to_owned());
+        }
+    }
+    map
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn analyze_workspace_bag(
+    registry: &FrontendRegistry,
+    profile: &str,
+    target: &str,
+    ws: &WorkspaceSnapshot,
+    require_entry: bool,
+    cache: &mut CacheAccess<'_>,
+    limits: DiagnosticLimits,
+    deny_warnings: bool,
+    native_extern: bool,
+) -> AnalysisOutcome {
+    let sources = workspace_utf8_map(ws);
+    if let Err(err) = validate_profile(profile)
+        .and_then(|()| validate_target(target))
+        .and_then(|()| validate_profile_target_pair(profile, target))
+    {
+        let mut bag = DiagnosticBag::new(limits);
+        bag.push_boxed(err);
+        let finalized = bag.finalize_with_options(&sources, deny_warnings);
+        return AnalysisOutcome {
+            program: AnalyzedProgram::V2(None),
+            finalized,
+            sources,
+        };
+    }
+
+    let Some(frontend) = registry.get(profile) else {
+        let mut bag = DiagnosticBag::new(limits);
+        let err = validate_profile(profile).err().unwrap_or_else(|| {
+            Diagnostic::project_config(
+                "E-PROJECT-UNKNOWN-PROFILE",
+                format!("unsupported language profile: {profile}"),
+                "use a registered language profile",
+            )
+        });
+        bag.push_boxed(err);
+        let finalized = bag.finalize_with_options(&sources, deny_warnings);
+        return AnalysisOutcome {
+            program: AnalyzedProgram::V2(None),
+            finalized,
+            sources,
+        };
+    };
+
+    let (program, mut bag) = match frontend.compilation_mode() {
+        CompilationMode::WholeProjectV1 => {
+            let jobs = cache.jobs;
+            let out = cache.with_bodies(&ws.snapshot, |lex, bodies| {
+                let mut ctx = ProjectCompileContext {
+                    workspace: ws,
+                    target,
+                    snapshot_id: &ws.snapshot.id,
+                    require_entry,
+                    collect_facts: false,
+                    jobs,
+                    limits,
+                    lex_cache: Some(lex),
+                    body_cache_v1: Some(bodies),
+                    body_cache_v2: None,
+                };
+                let out = frontend.compile_project(&mut ctx);
+                if out.diagnostics.has_errors() {
+                    Err(Box::new(out))
+                } else {
+                    Ok(out)
+                }
+            });
+            let out = match out {
+                Ok(o) => o,
+                Err(o) => *o,
+            };
+            let prog = match out.program {
+                FrontendProgram::V1(p) => AnalyzedProgram::V1(Some(p)),
+                _ => AnalyzedProgram::V1(None),
+            };
+            (prog, out.diagnostics)
+        }
+        CompilationMode::WholeProjectV2 => {
+            let jobs = cache.jobs;
+            let out = cache.with_bodies_v2(&ws.snapshot, |lex, bodies| {
+                let mut ctx = ProjectCompileContext {
+                    workspace: ws,
+                    target,
+                    snapshot_id: &ws.snapshot.id,
+                    require_entry,
+                    collect_facts: false,
+                    jobs,
+                    limits,
+                    lex_cache: Some(lex),
+                    body_cache_v1: None,
+                    body_cache_v2: Some(bodies),
+                };
+                let out = frontend.compile_project(&mut ctx);
+                if out.diagnostics.has_errors() {
+                    Err(Box::new(out))
+                } else {
+                    Ok(out)
+                }
+            });
+            let out = match out {
+                Ok(o) => o,
+                Err(o) => *o,
+            };
+            if !out.package_interfaces.is_empty() {
+                parallel::record_package_interfaces(profile, &out.package_interfaces, cache);
+            }
+            let prog = match out.program {
+                FrontendProgram::V2(p) => AnalyzedProgram::V2(Some(p)),
+                _ => AnalyzedProgram::V2(None),
+            };
+            (prog, out.diagnostics)
+        }
+        CompilationMode::ModularV2 => {
+            let jobs = cache.jobs;
+            let outcome = parallel::compile_modular_v2_parallel(
+                frontend.as_ref(),
+                ws,
+                &ws.snapshot,
+                profile,
+                target,
+                cache,
+                jobs,
+                limits,
+                false,
+            );
+            let mut bag = outcome.diagnostics;
+            let mut linked_prog: Option<ProgramIrV2> = None;
+            if !bag.has_errors() {
+                let entry_sym = frontend.entry_symbol();
+                let stdlib_libs = frontend.stdlib_archives(ws);
+                let has_entry = outcome
+                    .modules
+                    .iter()
+                    .any(|m| m.module().exports.iter().any(|e| e.symbol == entry_sym));
+                if require_entry || has_entry {
+                    let link_result = if native_extern {
+                        utiny_ir::v2::link_modules_v2_bag_extern(
+                            profile,
+                            target,
+                            &ws.snapshot.id,
+                            entry_sym,
+                            &outcome.modules,
+                            &stdlib_libs,
+                            limits,
+                            true,
+                        )
+                    } else {
+                        link_modules_v2_bag(
+                            profile,
+                            target,
+                            &ws.snapshot.id,
+                            entry_sym,
+                            &outcome.modules,
+                            &stdlib_libs,
+                            limits,
+                        )
+                    };
+                    match link_result {
+                        Ok(verified) => {
+                            if require_entry {
+                                linked_prog = Some(verified.program().clone());
+                            }
+                        }
+                        Err(link_bag) => {
+                            bag.merge(link_bag);
+                        }
+                    }
+                }
+            }
+            (AnalyzedProgram::V2(linked_prog), bag)
+        }
+    };
+
+    if bag.is_empty() && !ws.snapshot.diagnostics.is_empty() {
+        for d in &ws.snapshot.diagnostics {
+            bag.push(d.clone());
+        }
+    }
+    let mut finalized = bag.finalize_with_options(&sources, deny_warnings);
+    diagnostics::enrich_diagnostics_for_profile(
+        &mut finalized.diagnostics,
+        &ws.snapshot,
+        Some(profile),
+        |d, s| frontend.build_suggestion(d, s),
+    );
+    AnalysisOutcome {
+        program,
+        finalized,
+        sources,
+    }
+}

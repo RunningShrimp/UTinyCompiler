@@ -6443,5 +6443,18 @@ gates: BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 passed / 0 failed; 
 no behavior change intended: the rule/alias registration order, every RuleMeta, example, constraint and strict-check predicate is unchanged; only module boundaries and visibility moved
 STABLE run=utiny-driver-diagnostics base=a133dde at 2026-12-06 23:22
 
+# ---- eb73300 utiny-driver-lib ----
+target: crates/utiny-driver/src/lib.rs (830 lines) -> 26-line root + 5 modules under crates/utiny-driver/src/ (outcomes 187, analyze 222, compile 153, session 266, lower_to_lir 23; total 877)
+red: TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered: crates/utiny-driver/src/lib.rs: 830 lines / test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s; tests/crate_file_oversize/mod.rs array 13 -> 12
+green: crate_file_layout 2 passed; frontend_crate_layout 6 passed; python refactor suite 136 OK
+section ranges (old 1-based): outcomes 40-211 (artifact/build identity, CompileFailure, AnalyzedProgram, CompiledProgram, CheckOutcome, BuildOutcome, AnalysisOutcome); analyze 213-419 (workspace_utf8_map, analyze_workspace_bag); compile 421-561 (CompiledUnitResult, compile/analyze entry points, verify_v1_program); session 563-810 (Session and impl); lower_to_lir 812-830
+root: keeps the four pub mod lines, the private mod lines, the cache/graph/frontend re-exports and ProjectInput; pub(crate) re-exports BUILD_ID, CompileFailure, analyze_any_with_session, compile_any_with_session, compile_any_with_session_extern so crates/utiny-driver/src/artifact_io.rs:3-4 and cache.rs:1 keep their crate:: imports
+equivalence: old item lines 40-830 nonblank 742 vs new files nonblank 816; the 4 distinct old lines missing are intended visibility widenings: 'fn single(...)' -> 'pub(crate) fn single(...)' and the three Session fields max_diagnostics/deny_warnings/native_extern -> pub(crate) (compile.rs reads them); the 78 added lines are per-module import headers, the root mod/re-export block and those widened declarations; every statement of the five moved bodies is verbatim
+compile fixes: (1) compile.rs needed utiny_ir::{ProgramIr, VerifiedIr}; (2) session.rs uses parallel::effective_jobs as a path -> 'use crate::parallel;'; (3) Session fields native_extern/max_diagnostics/deny_warnings and CompileFailure::single had to be widened to pub(crate)
+gates: BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 passed / 0 failed; crate_file_layout 2 passed; frontend_crate_layout 6 passed; python refactor 136 OK; self-check PASS; R1 0; R5 0; R6 22
+no behavior change intended: the public paths (Session, CompiledProgram, CheckOutcome, BuildOutcome, lower_to_lir, ProjectInput, RegisteredFrontends, LanguageFrontend) and every private call path are unchanged; only module boundaries and visibility moved
+STABLE run=utiny-driver-lib base=eb73300 at 2026-12-06 23:43
+
+
 
 

@@ -13,7 +13,7 @@
 //! brings its file within the limit.
 
 /// (path from the workspace root, line cap, why the file is over the limit).
-pub const OVERSIZE_FILES: [(&str, usize, &str); 13] = [
+pub const OVERSIZE_FILES: [(&str, usize, &str); 12] = [
     (
         "crates/utiny-backend/src/codegen/emit_inst.rs",
         2120,
@@ -25,12 +25,6 @@ pub const OVERSIZE_FILES: [(&str, usize, &str); 13] = [
         859,
         "`impl ToolchainDriver` (704 lines) is cut into sibling `impl` blocks; what stays holds \
          the process calls the write scanner refuses to write again (T12)",
-    ),
-    (
-        "crates/utiny-driver/src/lib.rs",
-        830,
-        "the crate root: its items move to modules under `src/`, the root keeps the `mod` lines \
-         and the re-exports (T12)",
     ),
     (
         "crates/utiny-driver/src/parallel.rs",

@@ -5887,3 +5887,38 @@ equivalence: token multisets of the moved bodies against git show ba70d32:crates
 gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0; cargo clippy --locked --workspace --all-targets -- -D warnings exit 0; cargo test --locked --workspace --all-targets exit 0 (75 test result blocks, passed=563 failed=0); crate_file_layout 2 passed; frontend_crate_layout 6 passed; python3 -I -m unittest discover -s scripts/refactor -p 'test_*.py' Ran 136 tests OK (DECOMPOSED_FUNCTIONS now 26); bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN markers.
 no behavior change intended: the dispatcher consumes the same suffix characters in the same order and every helper runs the same checks and emits the same Expr shapes.
 STABLE run=frontend-go-parse-postfix-step base=ba70d32 at 2026-12-06 19:41:22
+== run frontend-c-lower-binary over 3999dea, 19:42-19:51
+label: frontend-c-lower-binary
+base: 3999dea refactor(frontends): split the Go postfix suffix parser
+red: after removing the frontend table entry (OVERSIZE_FUNCTIONS 18 -> 17),
+  cargo test --locked --test frontend_crate_layout failed with
+  TEST-LAYOUT-05: frontend files stay within 300 lines unless registered:
+    crates/utiny-frontend-c/src/c11/body/lower_binary.rs: 490 lines
+  test result: FAILED. 5 passed; 1 failed.
+green: crates/utiny-frontend-c/src/c11/body/lower_binary.rs 490 -> 201 lines;
+  new crates/utiny-frontend-c/src/c11/body/lower_binary/func_ptr_compare.rs 66 lines with
+    lower_func_ptr_compare(&mut self, op: BinOp, lty: &C11Type, rty: &C11Type, spilled_left: Option<usize>, spilled_right: Option<usize>, span: &Range<usize>) -> C11Result<Option<C11Type>>
+  new crates/utiny-frontend-c/src/c11/body/lower_binary/pointer_ops.rs 165 lines with
+    lower_pointer_binary(&mut self, op: BinOp, lty: &C11Type, rty: &C11Type, left: &Expr, right: &Expr, spilled_left: Option<usize>, spilled_right: Option<usize>, span: &Range<usize>) -> C11Result<Option<C11Type>>
+  new crates/utiny-frontend-c/src/c11/body/lower_binary/shift.rs 54 lines with
+    lower_shift(&mut self, op: BinOp, lty: &C11Type, rty: &C11Type, left: &Expr, right: &Expr, spilled_left: Option<usize>, spilled_right: Option<usize>, span: &Range<usize>) -> C11Result<C11Type>
+  new crates/utiny-frontend-c/src/c11/body/lower_binary/common_op.rs 92 lines with
+    emit_common_binary(&mut self, op: BinOp, common: C11Type, span: &Range<usize>) -> C11Result<C11Type>
+wc -l: 201 / 66 / 165 / 54 / 92 (sum 578).
+equivalence: the four moved bodies were produced as exact line slices of git show 3999dea:...lower_binary.rs
+  (func-ptr block 32-81, pointer block 83-235, shift block 237-273, common promotion+match 408-488);
+  adaptations are mechanical and enumerated:
+  (a) ownership: the Option-returning helpers wrap the old Ok(C11Type::...) results in Ok(Some(...));
+  (b) borrow: moved bodies parameterized by lty/rty use the &C11Type parameters directly, so &lty/&rty
+      in matches! guards became lty/rty and the two value-returning arms clone (lty.clone());
+  (c) dispatch guard inverted (old if P { body; return Ok(Int) } -> new if !P { return Ok(None) } body; Ok(Some(Int)));
+  (d) clippy needless_return removed at the four arm tails and the _ arm tail, so the match is the
+      function value; common_op body token multiset 627 == 627 exact (no adaptation).
+gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0;
+  cargo clippy --locked --workspace --all-targets -- -D warnings exit 0;
+  cargo test --locked --workspace --all-targets exit 0, 75 test result blocks, passed 563, failed 0;
+  cargo test --locked --test crate_file_layout 2 passed; --test frontend_crate_layout 6 passed;
+  python3 -I -m unittest discover -s scripts/refactor -p test_*.py 136 OK; bash scripts/self-check.sh PASS;
+  R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN.
+no behavior change intended: pure code motion plus the enumerated mechanical adaptations.
+STABLE run=frontend-c-lower-binary base=3999dea at 2026-12-06 19:51:08

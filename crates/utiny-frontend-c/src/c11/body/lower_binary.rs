@@ -1,5 +1,10 @@
 use super::*;
 
+mod common_op;
+mod func_ptr_compare;
+mod pointer_ops;
+mod shift;
+
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn lower_binary(
         &mut self,
@@ -29,248 +34,34 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             None
         };
 
-        if matches!(op, BinOp::Eq | BinOp::Ne)
-            && ((matches!(lty, C11Type::FuncPtr { .. }) && matches!(rty, C11Type::FuncPtr { .. }))
-                || (matches!(lty, C11Type::FuncPtr { .. })
-                    && matches!(&rty, C11Type::Pointer { target, .. } if **target == C11Type::Void))
-                || (matches!(rty, C11Type::FuncPtr { .. })
-                    && matches!(&lty, C11Type::Pointer { target, .. } if **target == C11Type::Void)))
+        if let Some(ty) =
+            self.lower_func_ptr_compare(op, &lty, &rty, spilled_left, spilled_right, span)?
         {
-            if let (Some(sl), Some(sr)) = (spilled_left, spilled_right) {
-                self.emit(InstructionV2::LoadLocal(sl));
-                self.emit(InstructionV2::LoadLocal(sr));
-            }
-            let fp_ty = if matches!(lty, C11Type::FuncPtr { .. }) {
-                &lty
-            } else {
-                &rty
-            };
-            let fp_ir = self.env.intern_ir(fp_ty);
-            if matches!(lty, C11Type::FuncPtr { .. }) && matches!(rty, C11Type::FuncPtr { .. }) {
-                // Both operands are already FuncPtr of compatible type
-            } else if matches!(lty, C11Type::FuncPtr { .. }) {
-                // Stack: [fp, void_null] -> replace void_null with ConstNull(fp_ir)
-                self.emit(InstructionV2::Drop);
-                self.emit(InstructionV2::ConstNull(fp_ir));
-            } else {
-                // Stack: [void_null, fp] -> spill fp, drop void_null, push ConstNull(fp_ir), load fp
-                let tmp = self.alloc_slot(fp_ty, span.clone())?;
-                self.emit(InstructionV2::StoreLocal(tmp));
-                self.emit(InstructionV2::Drop);
-                self.emit(InstructionV2::ConstNull(fp_ir));
-                self.emit(InstructionV2::LoadLocal(tmp));
-            }
-            let bool_id = self.env.table.bool_id();
-            let i32_id = self.env.table.i32_id();
-            self.emit(InstructionV2::CompareAt {
-                ty: fp_ir,
-                op: if op == BinOp::Eq {
-                    CompareOpV2::Eq
-                } else {
-                    CompareOpV2::Ne
-                },
-                source: self.span(span),
-            });
-            self.emit(InstructionV2::CastAt {
-                from: bool_id,
-                to: i32_id,
-                mode: CastMode::BoolToInt,
-                source: self.span(span),
-            });
-            return Ok(C11Type::Int);
+            return Ok(ty);
         }
-
-        if matches!(lty, C11Type::Pointer { .. } | C11Type::Nullptr)
-            || matches!(rty, C11Type::Pointer { .. } | C11Type::Nullptr)
-        {
-            if let (Some(sl), Some(sr)) = (spilled_left, spilled_right) {
-                self.emit(InstructionV2::LoadLocal(sl));
-                self.emit(InstructionV2::LoadLocal(sr));
-            }
-            match op {
-                BinOp::Add if matches!(lty, C11Type::Pointer { .. }) && rty.is_integer() => {
-                    if matches!(&lty, C11Type::Pointer { target, .. } if **target == C11Type::Void)
-                    {
-                        return Err(c11_error(
-                            self.file,
-                            span.clone(),
-                            "E-TYPE-PTR-ARITH",
-                            "type_check",
-                            "pointer arithmetic is disallowed on void*",
-                        ));
-                    }
-                    let pir = self.env.intern_ir(&lty);
-                    self.emit(InstructionV2::PtrAddAt {
-                        ptr_ty: pir,
-                        source: self.span(span),
-                    });
-                    return Ok(lty);
-                }
-                BinOp::Sub if matches!(lty, C11Type::Pointer { .. }) && rty.is_integer() => {
-                    if matches!(&lty, C11Type::Pointer { target, .. } if **target == C11Type::Void)
-                    {
-                        return Err(c11_error(
-                            self.file,
-                            span.clone(),
-                            "E-TYPE-PTR-ARITH",
-                            "type_check",
-                            "pointer arithmetic is disallowed on void*",
-                        ));
-                    }
-                    let pir = self.env.intern_ir(&lty);
-                    let r_ir = self.env.intern_ir(&rty);
-                    let i64_id = self.env.table.i64_id();
-                    if r_ir != i64_id {
-                        self.emit(InstructionV2::CastAt {
-                            from: r_ir,
-                            to: i64_id,
-                            mode: CastMode::IntToInt,
-                            source: self.span(&right.span()),
-                        });
-                    }
-                    self.emit(InstructionV2::IntOpAt {
-                        ty: i64_id,
-                        op: IntOp::Neg,
-                        overflow: OverflowMode::Checked,
-                        source: self.span(span),
-                    });
-                    self.emit(InstructionV2::PtrAddAt {
-                        ptr_ty: pir,
-                        source: self.span(span),
-                    });
-                    return Ok(lty);
-                }
-                BinOp::Sub
-                    if matches!(lty, C11Type::Pointer { .. })
-                        && matches!(rty, C11Type::Pointer { .. }) =>
-                {
-                    if matches!(&lty, C11Type::Pointer { target, .. } if **target == C11Type::Void)
-                    {
-                        return Err(c11_error(
-                            self.file,
-                            span.clone(),
-                            "E-TYPE-PTR-ARITH",
-                            "type_check",
-                            "cannot subtract void* pointers",
-                        ));
-                    }
-                    let pir = self.env.intern_ir(&lty);
-                    let rir = self.env.intern_ir(&rty);
-                    if pir != rir {
-                        self.emit(InstructionV2::CastAt {
-                            from: rir,
-                            to: pir,
-                            mode: CastMode::PtrToPtr,
-                            source: self.span(span),
-                        });
-                    }
-                    self.emit(InstructionV2::PtrDiffAt {
-                        ptr_ty: pir,
-                        source: self.span(span),
-                    });
-                    return Ok(C11Type::Long);
-                }
-                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                    let mut cmp_ir = self.env.intern_ir(&lty);
-                    let rir = self.env.intern_ir(&rty);
-                    if matches!(lty, C11Type::Pointer { .. } | C11Type::Nullptr)
-                        && rty.is_integer()
-                        && right.const_int_value(self.env) == Some(0)
-                    {
-                        self.emit(InstructionV2::Drop);
-                        self.emit(InstructionV2::ConstNull(cmp_ir));
-                    } else if matches!(rty, C11Type::Pointer { .. } | C11Type::Nullptr)
-                        && lty.is_integer()
-                        && left.const_int_value(self.env) == Some(0)
-                    {
-                        let rslot = self.alloc_slot(&rty, right.span())?;
-                        self.emit(InstructionV2::StoreLocal(rslot));
-                        self.emit(InstructionV2::Drop);
-                        self.emit(InstructionV2::ConstNull(rir));
-                        self.emit(InstructionV2::LoadLocal(rslot));
-                        cmp_ir = rir;
-                    } else if cmp_ir != rir {
-                        self.emit(InstructionV2::CastAt {
-                            from: rir,
-                            to: cmp_ir,
-                            mode: CastMode::PtrToPtr,
-                            source: self.span(span),
-                        });
-                    }
-                    let cmp = match op {
-                        BinOp::Eq => CompareOpV2::Eq,
-                        BinOp::Ne => CompareOpV2::Ne,
-                        BinOp::Lt => CompareOpV2::Lt,
-                        BinOp::Le => CompareOpV2::Le,
-                        BinOp::Gt => CompareOpV2::Gt,
-                        BinOp::Ge => CompareOpV2::Ge,
-                        _ => unreachable!(),
-                    };
-                    let bool_id = self.env.table.bool_id();
-                    let i32_id = self.env.table.i32_id();
-                    self.emit(InstructionV2::CompareAt {
-                        ty: cmp_ir,
-                        op: cmp,
-                        source: self.span(span),
-                    });
-                    self.emit(InstructionV2::CastAt {
-                        from: bool_id,
-                        to: i32_id,
-                        mode: CastMode::BoolToInt,
-                        source: self.span(span),
-                    });
-                    return Ok(C11Type::Int);
-                }
-                _ => {
-                    return Err(c11_error(
-                        self.file,
-                        span.clone(),
-                        "E-TYPE-PTR-ARITH",
-                        "type_check",
-                        "invalid binary operator on pointer operands",
-                    ));
-                }
-            }
+        if let Some(ty) = self.lower_pointer_binary(
+            op,
+            &lty,
+            &rty,
+            left,
+            right,
+            spilled_left,
+            spilled_right,
+            span,
+        )? {
+            return Ok(ty);
         }
-
         if matches!(op, BinOp::Shl | BinOp::Shr) {
-            if !lty.is_integer() || !rty.is_integer() {
-                return Err(c11_error(
-                    self.file,
-                    span.clone(),
-                    "E-TYPE-OPERATOR",
-                    "type_check",
-                    "shift requires integer operands",
-                ));
-            }
-            let pl = lty.integer_promotion(self.env);
-            let pr = rty.integer_promotion(self.env);
-            let r_tmp = if let Some(sr) = spilled_right {
-                sr
-            } else {
-                let s = self.alloc_slot(&rty, right.span())?;
-                self.emit(InstructionV2::StoreLocal(s));
-                s
-            };
-            if let Some(sl) = spilled_left {
-                self.emit(InstructionV2::LoadLocal(sl));
-            }
-            self.emit_implicit_convert(&lty, &pl, &left.span())?;
-            self.emit(InstructionV2::LoadLocal(r_tmp));
-            self.emit_implicit_convert(&rty, &pr, &right.span())?;
-            let ir_ty = self.env.intern_ir(&pl);
-            let ovf = self.int_overflow(&pl);
-            self.emit(InstructionV2::IntOpAt {
-                ty: ir_ty,
-                op: if op == BinOp::Shl {
-                    IntOp::Shl
-                } else {
-                    IntOp::Shr
-                },
-                overflow: ovf,
-                source: self.span(span),
-            });
-            return Ok(pl);
+            return self.lower_shift(
+                op,
+                &lty,
+                &rty,
+                left,
+                right,
+                spilled_left,
+                spilled_right,
+                span,
+            );
         }
 
         if matches!(
@@ -405,86 +196,6 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.emit_implicit_convert(&rty, &common, &right.span())?;
         }
 
-        match op {
-            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                let cmp = match op {
-                    BinOp::Eq => CompareOpV2::Eq,
-                    BinOp::Ne => CompareOpV2::Ne,
-                    BinOp::Lt => CompareOpV2::Lt,
-                    BinOp::Le => CompareOpV2::Le,
-                    BinOp::Gt => CompareOpV2::Gt,
-                    BinOp::Ge => CompareOpV2::Ge,
-                    _ => unreachable!(),
-                };
-                let ir_ty = self.env.intern_ir(&common);
-                let bool_id = self.env.table.bool_id();
-                let i32_id = self.env.table.i32_id();
-                self.emit(InstructionV2::CompareAt {
-                    ty: ir_ty,
-                    op: cmp,
-                    source: self.span(span),
-                });
-                self.emit(InstructionV2::CastAt {
-                    from: bool_id,
-                    to: i32_id,
-                    mode: CastMode::BoolToInt,
-                    source: self.span(span),
-                });
-                Ok(C11Type::Int)
-            }
-            _ => {
-                let ir_ty = self.env.intern_ir(&common);
-                if common.is_complex() {
-                    let cop = match op {
-                        BinOp::Add => ComplexOp::Add,
-                        BinOp::Sub => ComplexOp::Sub,
-                        BinOp::Mul => ComplexOp::Mul,
-                        BinOp::Div => ComplexOp::Div,
-                        _ => unreachable!(),
-                    };
-                    self.emit(InstructionV2::ComplexOpAt {
-                        ty: ir_ty,
-                        op: cop,
-                        source: self.span(span),
-                    });
-                } else if common.is_real_float() {
-                    let fop = match op {
-                        BinOp::Add => FloatOp::Add,
-                        BinOp::Sub => FloatOp::Sub,
-                        BinOp::Mul => FloatOp::Mul,
-                        BinOp::Div => FloatOp::Div,
-                        _ => unreachable!(),
-                    };
-                    self.emit(InstructionV2::FloatOpAt {
-                        ty: ir_ty,
-                        op: fop,
-                        source: self.span(span),
-                    });
-                } else {
-                    let iop = match op {
-                        BinOp::Add => IntOp::Add,
-                        BinOp::Sub => IntOp::Sub,
-                        BinOp::Mul => IntOp::Mul,
-                        BinOp::Div => IntOp::Div,
-                        BinOp::Rem => IntOp::Rem,
-                        BinOp::BitAnd => IntOp::BitAnd,
-                        BinOp::BitXor => IntOp::BitXor,
-                        BinOp::BitOr => IntOp::BitOr,
-                        _ => unreachable!(),
-                    };
-                    let ovf = self.int_overflow(&common);
-                    self.emit(InstructionV2::IntOpAt {
-                        ty: ir_ty,
-                        op: iop,
-                        overflow: ovf,
-                        source: self.span(span),
-                    });
-                    if let Some((bits, signed)) = common.bitint_width() {
-                        self.emit_bitint_mask(bits, signed, span);
-                    }
-                }
-                Ok(common)
-            }
-        }
+        self.emit_common_binary(op, common, span)
     }
 }

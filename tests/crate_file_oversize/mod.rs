@@ -27,9 +27,9 @@ pub const OVERSIZE_FILES: [(&str, usize, &str); 3] = [
          the other 22 items move out (T12)",
     ),
     (
-        "crates/utiny-ir/src/v2/vm.rs",
-        5031,
-        "`run_function_v2` (3,014 lines) needs a real decomposition (T12); the other 64 items \
-         are cut into pieces",
+        "crates/utiny-ir/src/v2/vm/run_function_v2.rs",
+        3032,
+        "`run_function_v2` (3,014 lines) is decomposed in the final T12 unit; it is the piece \
+         left by the cut of `vm.rs`",
     ),
 ];

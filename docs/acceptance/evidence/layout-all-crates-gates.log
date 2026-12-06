@@ -6554,6 +6554,21 @@ gates (agent worktree): BUILD/FMT/CLIPPY/TEST 0; 75 blocks, 563 passed / 0 faile
 no behavior change intended: same emission order, same prologue/epilogue and same C text per instruction
 STABLE run=utiny-backend-emit-inst base=70cca64 at 2026-12-07 01:26
 
+# ---- 8dc0354 layout-all-crates-integration ----
+combined checkpoint after integrating linker (d152052), bigint (e21b2e2), memory (466b633), dynruntime (cfbeb8f), verify (19c8877), lower (103ee2b) and emitinst (8dc0354) on top of the earlier checkpoint at cfbeb8f
+command: bash /tmp/run-gates-integ.sh on the main checkout, default target dir, log /tmp/utiny-gates-integ/full.log
+gates: BUILD=0 FMT=0 CLIPPY=0 TEST=0; 75 result blocks, 563 passed, 0 failed; crate_file_layout 2 + frontend_crate_layout 6; python refactor 136 OK; self-check PASS; R1 exit 0; R5 0 lines; R6 22 UNKNOWN; DONE 2026-12-07 01:40:50
+
+# ---- 70cca64 utiny-ir-vm ----
+target: crates/utiny-ir/src/v2/vm.rs (5031 lines) -> 54-line root + 14 modules under crates/utiny-ir/src/v2/vm/ (diag 79, entry 65, frame 61, goroutine 256, limits 72, map_key 212, numeric_cast 299, numeric_complex 117, run_function_v2 3032, stack 54, unwind 224, value 210, value_eq 98, value_ops 264; total 5097)
+red (agent worktree at 70cca64): TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered: crates/utiny-ir/src/v2/vm.rs: 5031 lines / test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+green in main tree (array entry replaced 1-for-1): crate_file_layout 2 passed; frontend_crate_layout 6 passed; cargo check -p utiny-ir exit 0
+decomposition: root keeps imports, 14 mod declarations and pub use (execute_v2 vectors, VmExecResult, VmValue, RunLimitsV2, zero_value, 8 constants); run_function_v2 body is byte-identical to old vm.rs lines 1266-4279 with only the signature widened to pub(super); the 64 other items move to diag/entry/frame/goroutine/limits/map_key/numeric_cast/numeric_complex/stack/unwind/value/value_eq/value_ops; the function itself is the last registration (vm/run_function_v2.rs 3032) and is decomposed in the final T12 unit
+equivalence: old 5031 vs new 5097 non-blank-sorted multiset; 69 distinct / 70 occurrences missing, all visibility widenings (fn eval_cast, entries, fn run_function_v2 and the other moved items); 114 distinct / 136 occurrences extra are use super::*, child imports, 14 mod declarations, pub use and rustfmt lines; UNEXPLAINED=0 (/tmp/eq_vm.py)
+gates (agent worktree /tmp/wt-vm, CARGO_TARGET_DIR=/tmp/utiny-target-vm): BUILD/FMT/CLIPPY/TEST 0; 75 blocks, 563 passed / 0 failed; crate_file_layout 2 + frontend_crate_layout 6; python refactor 136 OK; self-check PASS; R1 0; R5 0; R6 22; DONE 2026-12-07 01:42:43
+no behavior change intended: same VM control flow, same diagnostics and same captured stdout/stderr
+STABLE run=utiny-ir-vm base=70cca64 at 2026-12-07 01:42
+
 
 
 

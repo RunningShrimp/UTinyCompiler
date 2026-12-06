@@ -61,6 +61,7 @@ DECOMPOSED_FUNCTIONS: tuple[str, ...] = (
     "crates/utiny-frontend-python/src/lower/emit_main_fn.rs",
     "crates/utiny-frontend-c/src/c11/body/lower_assignment.rs",
     "crates/utiny-frontend-minilang/src/check_lower/compile_module_fn.rs",
+    "crates/utiny-frontend-rust/src/lexer/lex_file_fn.rs",
 )
 DECOMPOSED_TRAIT_IMPLS: tuple[str, ...] = ()
 

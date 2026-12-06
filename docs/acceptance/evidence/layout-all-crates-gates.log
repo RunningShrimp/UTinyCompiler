@@ -5710,3 +5710,15 @@ equivalence: line-multiset diff of the old body vs the new modules shows only th
 gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0; cargo clippy --locked --workspace --all-targets -- -D warnings exit 0; cargo test --locked --workspace --all-targets exit 0 (75 test result blocks, passed=563 failed=0); crate_file_layout 2 passed; frontend_crate_layout 6 passed; python3 -I -m unittest discover -s scripts/refactor -p 'test_*.py' Ran 136 tests OK; bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN markers.
 no behavior change intended: pass order, diagnostic order and lowered output unchanged.
 STABLE run=frontend-minilang-compile-module base=945cd41 at 2026-12-06 18:04:30
+
+== run frontend-rust-lex-file over bcdeef9, 18:05:00-18:11:37
+label: frontend-rust-lex-file
+base: bcdeef9 (refactor(frontends): split the MiniLang unit compile phases into child modules)
+red: tests/frontend_oversize/mod.rs entry removed (31 -> 30); pre-cut body (379 lines) restored -> cargo test --locked --test frontend_crate_layout: "TEST-LAYOUT-05: frontend files stay within 300 lines unless registered", "crates/utiny-frontend-rust/src/lexer/lex_file_fn.rs: 379 lines" and "test result: FAILED. 5 passed; 1 failed".
+green: crates/utiny-frontend-rust/src/lexer/lex_file_fn.rs 379 -> 264 lines; new crates/utiny-frontend-rust/src/lexer/lex_file_fn/punctuation.rs 89 lines holds pub(super) fn lex_punctuation(bytes: &[u8], i: usize, b: u8) -> Option<(TokenKind, usize)> (three- and two-byte operator table plus single-byte punctuation match); new crates/utiny-frontend-rust/src/lexer/lex_file_fn/skip_trivia.rs 65 lines holds pub(super) fn skip_trivia(file: &str, bytes: &[u8], mut i: usize, bag: &mut DiagnosticBag) -> usize (whitespace, // line comment, nested block comment with the unterminated E-RUST-SYNTAX diagnostic). Root keeps the lex_file loop and the raw/byte string, char, number and identifier literal branches.
+wc -l: 264 / 89 / 65
+equivalence: token-kind multiset over the old file vs root+punctuation+skip_trivia diff empty (KINDS_IDENTICAL); byte widths, token order and diagnostic codes unchanged.
+gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0; cargo clippy --locked --workspace --all-targets -- -D warnings exit 0; cargo test --locked --workspace --all-targets exit 0 (75 test result blocks, passed=563 failed=0); crate_file_layout 2 passed; frontend_crate_layout 6 passed; python3 -I -m unittest discover -s scripts/refactor -p 'test_*.py' Ran 136 tests OK (DECOMPOSED_FUNCTIONS now 14); bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN markers.
+no behavior change intended: trivia skipping and punctuation classification moved verbatim; the loop now consumes trivia via skip_trivia before classifying each byte.
+STABLE run=frontend-rust-lex-file base=bcdeef9 at 2026-12-06 18:11:37
+

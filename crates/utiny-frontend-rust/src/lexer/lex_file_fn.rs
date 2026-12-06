@@ -1,5 +1,11 @@
 use super::*;
 
+mod punctuation;
+mod skip_trivia;
+
+use punctuation::lex_punctuation;
+use skip_trivia::skip_trivia;
+
 pub fn lex_file(file: &str, src: &str, bag: &mut DiagnosticBag) -> Vec<Token> {
     let bytes = src.as_bytes();
     let len = bytes.len();
@@ -12,52 +18,11 @@ pub fn lex_file(file: &str, src: &str, bag: &mut DiagnosticBag) -> Vec<Token> {
     }
 
     while i < len {
+        i = skip_trivia(file, bytes, i, bag);
+        if i >= len {
+            break;
+        }
         let b = bytes[i];
-        // Whitespace
-        if b.is_ascii_whitespace() {
-            i += 1;
-            continue;
-        }
-        // Line comment `//...`
-        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
-            i += 2;
-            while i < len && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        // Nested block comment `/* ... */`
-        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
-            let start = i;
-            i += 2;
-            let mut depth = 1_usize;
-            while i < len && depth > 0 {
-                if bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
-                    depth += 1;
-                    i += 2;
-                } else if bytes[i] == b'*' && i + 1 < len && bytes[i + 1] == b'/' {
-                    depth -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            }
-            if depth > 0 {
-                bag.push_boxed(Diagnostic::user_source_with_span(
-                    "E-RUST-SYNTAX",
-                    "parse",
-                    "unterminated block comment",
-                    SourceSpan {
-                        file: file.to_owned(),
-                        start,
-                        end: len,
-                    },
-                    "close every `/*` comment with a matching `*/`",
-                ));
-            }
-            continue;
-        }
-
         let start = i;
 
         // Raw byte string `br"..."` / `br#"..."#`
@@ -257,102 +222,22 @@ pub fn lex_file(file: &str, src: &str, bag: &mut DiagnosticBag) -> Vec<Token> {
         }
 
         // Multi-char and single-char punctuation
-        let rest = &bytes[i..];
-        let (kind, width) = if rest.starts_with(b"..=") {
-            (TokenKind::DotDotEq, 3)
-        } else if rest.starts_with(b"...") {
-            (TokenKind::DotDotDot, 3)
-        } else if rest.starts_with(b"<<=") {
-            (TokenKind::ShlEq, 3)
-        } else if rest.starts_with(b">>=") {
-            (TokenKind::ShrEq, 3)
-        } else if rest.starts_with(b"::") {
-            (TokenKind::ColonColon, 2)
-        } else if rest.starts_with(b"->") {
-            (TokenKind::Arrow, 2)
-        } else if rest.starts_with(b"=>") {
-            (TokenKind::FatArrow, 2)
-        } else if rest.starts_with(b"..") {
-            (TokenKind::DotDot, 2)
-        } else if rest.starts_with(b"==") {
-            (TokenKind::EqEq, 2)
-        } else if rest.starts_with(b"!=") {
-            (TokenKind::NotEq, 2)
-        } else if rest.starts_with(b"<=") {
-            (TokenKind::Le, 2)
-        } else if rest.starts_with(b">=") {
-            (TokenKind::Ge, 2)
-        } else if rest.starts_with(b"&&") {
-            (TokenKind::AndAnd, 2)
-        } else if rest.starts_with(b"||") {
-            (TokenKind::OrOr, 2)
-        } else if rest.starts_with(b"<<") {
-            (TokenKind::Shl, 2)
-        } else if rest.starts_with(b">>") {
-            (TokenKind::Shr, 2)
-        } else if rest.starts_with(b"+=") {
-            (TokenKind::PlusEq, 2)
-        } else if rest.starts_with(b"-=") {
-            (TokenKind::MinusEq, 2)
-        } else if rest.starts_with(b"*=") {
-            (TokenKind::StarEq, 2)
-        } else if rest.starts_with(b"/=") {
-            (TokenKind::SlashEq, 2)
-        } else if rest.starts_with(b"%=") {
-            (TokenKind::PercentEq, 2)
-        } else if rest.starts_with(b"&=") {
-            (TokenKind::AmpEq, 2)
-        } else if rest.starts_with(b"|=") {
-            (TokenKind::PipeEq, 2)
-        } else if rest.starts_with(b"^=") {
-            (TokenKind::CaretEq, 2)
-        } else {
-            match b {
-                b'(' => (TokenKind::LParen, 1),
-                b')' => (TokenKind::RParen, 1),
-                b'[' => (TokenKind::LBracket, 1),
-                b']' => (TokenKind::RBracket, 1),
-                b'{' => (TokenKind::LBrace, 1),
-                b'}' => (TokenKind::RBrace, 1),
-                b'+' => (TokenKind::Plus, 1),
-                b'-' => (TokenKind::Minus, 1),
-                b'*' => (TokenKind::Star, 1),
-                b'/' => (TokenKind::Slash, 1),
-                b'%' => (TokenKind::Percent, 1),
-                b'!' => (TokenKind::Bang, 1),
-                b'&' => (TokenKind::Amp, 1),
-                b'|' => (TokenKind::Pipe, 1),
-                b'^' => (TokenKind::Caret, 1),
-                b'=' => (TokenKind::Eq, 1),
-                b'<' => (TokenKind::Lt, 1),
-                b'>' => (TokenKind::Gt, 1),
-                b'.' => (TokenKind::Dot, 1),
-                b',' => (TokenKind::Comma, 1),
-                b';' => (TokenKind::Semi, 1),
-                b':' => (TokenKind::Colon, 1),
-                b'@' => (TokenKind::At, 1),
-                b'#' => (TokenKind::Pound, 1),
-                b'$' => (TokenKind::Dollar, 1),
-                b'?' => (TokenKind::Question, 1),
-                b'~' => (TokenKind::Tilde, 1),
-                _ => {
-                    let ch = src[i..].chars().next().unwrap_or('\u{FFFD}');
-                    let w = ch.len_utf8().max(1);
-                    bag.push_boxed(Diagnostic::user_source_with_span(
-                        "E-RUST-SYNTAX",
-                        "parse",
-                        format!("unexpected character `{ch}` in Rust source"),
-                        SourceSpan {
-                            file: file.to_owned(),
-                            start,
-                            end: (start + w).min(len),
-                        },
-                        "remove or escape the unexpected character",
-                    ));
-                    i += w;
-                    continue;
-                }
-            }
+        let Some((kind, width)) = lex_punctuation(bytes, i, b) else {
+            let ch = src[i..].chars().next().unwrap_or('\u{FFFD}');
+            let w = ch.len_utf8().max(1);
+            bag.push_boxed(Diagnostic::user_source_with_span(
+                "E-RUST-SYNTAX",
+                "parse",
+                format!("unexpected character `{ch}` in Rust source"),
+                SourceSpan {
+                    file: file.to_owned(),
+                    start,
+                    end: (start + w).min(len),
+                },
+                "remove or escape the unexpected character",
+            ));
+            i += w;
+            continue;
         };
         i += width;
         tokens.push(Token {

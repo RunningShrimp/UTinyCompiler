@@ -20,10 +20,7 @@ const LIMIT: usize = 300;
 const OVERSIZE_FUNCTIONS: [(&str, usize); 0] = [];
 
 /// Files that hold one trait impl longer than the limit: (path, line cap).
-const OVERSIZE_TRAIT_IMPLS: [(&str, usize); 1] = [(
-    "crates/utiny-frontend-minilang/src/mini_lang_frontend.rs",
-    364,
-)];
+const OVERSIZE_TRAIT_IMPLS: [(&str, usize); 0] = [];
 
 /// (path from the workspace root, lines) of every `.rs` file below `dir`.
 fn rust_files(dir: &Path, root: &Path, out: &mut Vec<(String, usize)>) {

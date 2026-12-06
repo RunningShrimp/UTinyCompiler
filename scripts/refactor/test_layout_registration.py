@@ -93,7 +93,9 @@ DECOMPOSED_FUNCTIONS: tuple[str, ...] = (
     "crates/utiny-stdlib/src/cpp20_stdlib/build_cpp20_builtins_module_fn.rs",
     "crates/utiny-frontend-python/src/runtime/emit_all_intrinsics_fn.rs",
 )
-DECOMPOSED_TRAIT_IMPLS: tuple[str, ...] = ()
+DECOMPOSED_TRAIT_IMPLS: tuple[str, ...] = (
+    "crates/utiny-frontend-minilang/src/mini_lang_frontend.rs",
+)
 
 
 def rust_lines(text: str) -> int:
@@ -153,7 +155,10 @@ class Registration(unittest.TestCase):
             sorted(set(functions) | set(DECOMPOSED_FUNCTIONS)),
             sorted(path for path in registered if not self.holds_one_trait_impl(path)),
         )
-        self.assertEqual(sorted(trait_impls), [path for path in registered if self.holds_one_trait_impl(path)])
+        self.assertEqual(
+            sorted(set(trait_impls) | set(DECOMPOSED_TRAIT_IMPLS)),
+            [path for path in registered if self.holds_one_trait_impl(path)],
+        )
 
     def test_a_decomposed_file_fits_now(self) -> None:
         for path in DECOMPOSED_FUNCTIONS + DECOMPOSED_TRAIT_IMPLS:

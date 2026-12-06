@@ -518,3 +518,117 @@ PASS: documentation and pure diagnostic-json schema checks
 PASS: self-check
 exit=0
 end 2026-12-06 11:42:41
+
+# ---- refactor(ir): cut vm.rs into pieces beside it (stage 1a, file 1 of 11) ----
+# 2026-12-06. Steps, from the repository root:
+#   1. the registration of crates/utiny-ir/src/vm.rs leaves tests/crate_file_oversize/mod.rs (29 entries become 28)
+#   2. cargo test --locked --workspace --test crate_file_layout                             red, kept below
+#   3. python3 -I -m unittest discover -s scripts/refactor -p 'test_layout_registration.py'   red, kept below
+#   4. python3 scripts/refactor/split_crates.py plan --file crates/utiny-ir/src/vm.rs
+#   5. the three expected files, written through the editor
+#   6. cargo fmt --all
+#   7. python3 scripts/refactor/split_crates.py check --file crates/utiny-ir/src/vm.rs
+#   8. the gates below
+## 2, red:
+failures:
+
+---- test_layout_07_other_crates_files_stay_within_300_lines stdout ----
+
+thread 'test_layout_07_other_crates_files_stay_within_300_lines' (7018883) panicked at tests/crate_file_layout.rs:124:5:
+TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered:
+  crates/utiny-ir/src/vm.rs: 312 lines
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_layout_07_other_crates_files_stay_within_300_lines
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+## 3, red:
+FAIL: test_the_table_names_every_oversize_file_of_the_other_crates (test_layout_registration.CrateRegistration.test_the_table_names_every_oversize_file_of_the_other_crates)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_layout_registration.py", line 138, in test_the_table_names_every_oversize_file_of_the_other_crates
+    self.assertEqual(
+    ~~~~~~~~~~~~~~~~^
+        sorted(table),
+        ^^^^^^^^^^^^^^
+        sorted(over),
+        ^^^^^^^^^^^^^
+        "the table names exactly the files of the other crates that are over the limit",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+AssertionError: Lists differ: ['cra[963 chars]tiny-lir/src/lib.rs', 'crates/utiny-lir/src/lower.rs'] != ['cra[963 chars]tiny-ir/src/vm.rs', 'crates/utiny-lir/src/lib.[32 chars].rs']
+
+First differing element 26:
+'crates/utiny-lir/src/lib.rs'
+'crates/utiny-ir/src/vm.rs'
+
+Second list contains 1 additional elements.
+First extra element 28:
+'crates/utiny-lir/src/lower.rs'
+
+Diff is 1138 characters long. Set self.maxDiff to None to see it. : the table names exactly the files of the other crates that are over the limit
+
+----------------------------------------------------------------------
+Ran 5 tests in 6.936s
+
+FAILED (failures=1)
+## 4:
+plan of crates/utiny-ir/src/vm.rs (14 lines after the cut) in /private/tmp/utiny-split-crates/crates__utiny-ir__src__vm
+     14  crates/utiny-ir/src/vm.rs
+     41  crates/utiny-ir/src/vm/arithmetic_fn.rs
+    269  crates/utiny-ir/src/vm/default_max_frames.rs
+  crates/utiny-ir/src/vm.rs: 8 private items -> pub(super): `Frame`, `run_function`, `frame_budget_error`, `step`, `pop`, `int`, `boolean`, `arithmetic`
+## 7:
+no difference
+## 3 again, after the cut:
+----------------------------------------------------------------------
+Ran 5 tests in 7.259s
+
+OK
+## 8, gates of that tree, run before the commit (HEAD 2dcbe64 plus the cut); this block was appended afterwards.
+ M crates/utiny-ir/src/vm.rs
+ M tests/crate_file_oversize/mod.rs
+?? crates/utiny-ir/src/vm/
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== build 11:45:09
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+   Compiling utiny-cli v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 8.29s
+exit=0
+== fmt 11:45:17
+
+exit=0
+== clippy 11:45:18
+    Checking utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Checking utiny-cli v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 9.01s
+exit=0
+== test 11:45:27
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites 11:48:04
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+crate_file_layout exit=0
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+== self-check 11:48:04
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 11:48:04

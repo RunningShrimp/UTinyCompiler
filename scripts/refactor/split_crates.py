@@ -106,10 +106,15 @@ def render(repo: Path, path: str, dest: Path, fix: spec.Fix | None = None) -> di
     if any(text is None for text in ops.values()):
         raise spec.SplitError(f"{path}: the cut would remove a file")
     written = sorted(ops)
-    # rustfmt follows `mod` declarations, so the module file has to sit beside
-    # its pieces; the rest of the crate plays no part in formatting them.
+    # rustfmt follows `mod` declarations: the module file has to sit beside its
+    # pieces, and a crate root beside every file it declares, with theirs. The
+    # crate's other sources are put there for rustfmt alone; the plan holds the
+    # files of the cut and nothing else.
     with tempfile.TemporaryDirectory(prefix="utiny-split-crates-") as holder:
         scratch = Path(holder)
+        for target, text in sources.items():
+            if target != path:
+                _write(scratch / target, text, scratch)
         for target in written:
             _write(scratch / target, ops[target], scratch)
         formatted = _rustfmt(scratch, [target for target in written if target.endswith(".rs")])

@@ -27,6 +27,10 @@ from test_split_files import long_fn, small_fn
 TOOLS = "crates/sample/src/tools.rs"
 PIECES = ["crates/sample/src/tools/run_fn.rs", "crates/sample/src/tools/step_56_fn.rs"]
 ROOT = "use crate::core::Span;\n\nmod run_fn;\nmod step_56_fn;\n\npub use run_fn::run;\n"
+LIB = "crates/sample/src/lib.rs"
+CORE = "crates/sample/src/core.rs"
+LIB_PIECES = ["crates/sample/src/run_fn.rs", "crates/sample/src/step_56_fn.rs"]
+LIB_ROOT = "mod core;\n\nmod run_fn;\nmod step_56_fn;\n\npub use run_fn::run;\n"
 
 
 def write(repo: Path, path: str, text: str) -> None:
@@ -58,27 +62,31 @@ def transcribe(repo: Path, dest: Path, into: Path) -> None:
 
 
 class Scratch(unittest.TestCase):
+    def populate(self) -> None:
+        """A crate with one module over the limit: ``crates/sample/src/tools.rs``."""
+        sample_repo(self.repo)
+
     def setUp(self) -> None:
         holder = tempfile.TemporaryDirectory()
         self.addCleanup(holder.cleanup)
         base = Path(holder.name)
         self.repo, self.dest, self.base = base / "repo", base / "plan", base
         self.repo.mkdir()
-        sample_repo(self.repo)
+        self.populate()
         self.pristine = snapshot(self.repo)
-        self.assertEqual(sorted(self.pristine), [TOOLS])
 
-
-class PlanAndCheck(Scratch):
     def plan(self) -> dict:
         return json.loads((self.dest / crates.PLAN_FILE).read_text(encoding="utf-8"))
 
     def expected(self, path: str) -> str:
         return (self.dest / "expected" / path).read_text(encoding="utf-8")
 
+
+class PlanAndCheck(Scratch):
     def test_plan_renders_under_the_destination_and_leaves_the_repository_alone(self) -> None:
         plan = crates.render(self.repo, TOOLS, self.dest)
         self.assertEqual(snapshot(self.repo), self.pristine, "the repository is not touched")
+        self.assertEqual(sorted(self.pristine), [TOOLS])
         self.assertEqual(plan["file"], TOOLS)
         self.assertEqual(plan["input"], engine.digest((self.repo / TOOLS).read_text(encoding="utf-8")))
         self.assertEqual(sorted(plan["expected"]), sorted([TOOLS, *PIECES]))
@@ -162,6 +170,27 @@ class PlanAndCheck(Scratch):
             + tests,
         )
         self.assertEqual((plan["over"], plan["exempt"]), ({}, []))
+
+
+class CrateRoot(Scratch):
+    """A crate root keeps its name and goes on declaring the files it declared;
+    rustfmt follows every declaration of the file it formats."""
+
+    def populate(self) -> None:
+        write(self.repo, CORE, "pub struct Core;\n")
+        write(
+            self.repo,
+            LIB,
+            "mod core;\n\n" + small_fn("run", "pub ") + "".join(small_fn(f"step_{number}") for number in range(75)),
+        )
+
+    def test_the_crate_reaches_rustfmt_and_only_the_cut_reaches_the_plan(self) -> None:
+        plan = crates.render(self.repo, LIB, self.dest)
+        self.assertEqual(snapshot(self.repo), self.pristine, "the repository is not touched")
+        self.assertEqual(sorted(plan["expected"]), sorted([LIB, *LIB_PIECES]), "a file that stays is no part of the cut")
+        self.assertEqual(self.expected(LIB), LIB_ROOT, "the declaration of the file that stays is kept")
+        left = sorted(path.relative_to(self.dest).as_posix() for path in self.dest.rglob("*") if path.is_file())
+        self.assertEqual(left, sorted([crates.PLAN_FILE, *(f"{crates.EXPECTED_DIR}/{target}" for target in (LIB, *LIB_PIECES))]))
 
 
 class Refusals(Scratch):

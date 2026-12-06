@@ -21,7 +21,10 @@ the next piece under its copied header (a trait impl cannot: rustc rejects a
 second block for the same type, E0119), and a giant raw string literal becomes
 an ``include_str!`` of a file holding the very same bytes. Everything else
 that is longer than the limit sits alone in a file named after it, and the
-layout test registers that file in ``OVERSIZE_EXEMPT``.
+layout test registers that file in ``OVERSIZE_EXEMPT``. An item the table
+names in ``stays`` is not moved at all: too long for a piece and not to be
+cut, it stays in the module file as it is, and the layout test registers
+that file.
 
 In a piece the text sits one module deeper, so it is adapted the way a move
 demands: a private top-level item becomes ``pub(super)`` (its module was the
@@ -136,6 +139,7 @@ class Cut:
     pieces: list[Piece]
     resources: list[tuple[str, str]]  # (path, text) of the files `include_str!` reads
     edits: list[str]  # what was changed in the moved text and why
+    stays: list[tuple[str, int]] = field(default_factory=list)  # (name, lines) of the items the table keeps in the module file
 
 
 def snake(name: str) -> str:
@@ -350,10 +354,10 @@ def cut_file(
     ``idents`` holds, per ``.rs`` file of the crate, the identifiers its code
     names; it decides which non-public items the parent still has to import.
     An inline module stays in the module file as it is, and so does the ``fn
-    main`` of a binary crate root; what they name from a piece is imported for
-    them. ``keep`` leaves the module file under the file's own name, the pieces
-    beside it; without it a file that is not a crate root gives way to a
-    ``mod.rs``.
+    main`` of a binary crate root and an item the table names in ``stays``;
+    what they name from a piece is imported for them. ``keep`` leaves the
+    module file under the file's own name, the pieces beside it; without it a
+    file that is not a crate root gives way to a ``mod.rs``.
     """
     fix = fix or Fix()
     notes = notes if notes is not None else spec.Notes()
@@ -372,11 +376,20 @@ def cut_file(
     crate_src = f"{path.split('/src/', 1)[0]}/src/"
     rel = path[len(crate_src) :]
     root = rel in ("lib.rs", "main.rs")
-    # What cannot leave the module file: an inline module, and the entry point
-    # of a binary crate. Both stay as they are, in their order, after the
-    # declarations and the re-exports.
+    # What the table keeps in the module file: an item that would move, by name.
+    # An `impl` is named after its type, so it does not count for that name.
+    held_back = [it for it in items if it.kind not in ("use", "mod", "impl") and it.name in fix.stays]
+    for name in sorted(fix.stays - {it.name for it in held_back}):
+        raise spec.SplitError(f"{path}: the table names what this file does not hold: stays={name}")
+    # What cannot leave the module file: an inline module, the entry point of a
+    # binary crate, and what the table keeps here. All stay as they are, in
+    # their order, after the declarations and the re-exports.
     kept = sorted(
-        [*inline, *(it for it in items if rel == "main.rs" and it.kind == "fn" and it.name == "main")],
+        [
+            *inline,
+            *(it for it in items if rel == "main.rs" and it.kind == "fn" and it.name == "main"),
+            *held_back,
+        ],
         key=lambda it: it.start_line,
     )
     body = [it for it in items if it.kind not in ("use", "mod") and it not in kept]
@@ -522,6 +535,9 @@ def cut_file(
         return None if found is None else idents[found]
 
     provided = {it.name for it in head_items if it.kind == "mod" and it.name}
+    # An item the table keeps is defined in the parent as before, so a piece
+    # that names it needs the glob, as for any other name the parent binds.
+    provided.update(it.name for it in held_back)
     unknown_glob = False
     for it in head_items:
         if it.kind != "use":
@@ -690,7 +706,15 @@ def cut_file(
         listing = ", ".join(f"`{label}`" for label in labels)
         notes.visibility.append(f"{path}: {len(labels)} private items -> {visibility}: {listing}")
     notes.visibility.extend(f"{path}: {edit}" for edit in dict.fromkeys(compiler_driven))
-    return Cut(path, module_path, module, pieces, files, list(dict.fromkeys(compiler_driven)))
+    return Cut(
+        path,
+        module_path,
+        module,
+        pieces,
+        files,
+        list(dict.fromkeys(compiler_driven)),
+        [(it.name, it.end_line - it.start_line + 1) for it in held_back],
+    )
 
 
 def piece_dir(path: str) -> str:
@@ -715,6 +739,12 @@ def split_file(
     notes = notes if notes is not None else spec.Notes()
     cut = cut_file(path, text, fix, idents, notes, keep=keep)
     notes.cuts[path] = cut.module_path
+    # A module file the table keeps an item in may be over the limit: the plan
+    # says why, as for a piece that sits alone over the limit. How long the
+    # file ends up is not known before rustfmt; the plan says that separately.
+    if cut.stays and cut.module.count("\n") > LIMIT:
+        holds = ", ".join(f"`{name}` ({lines} lines)" for name, lines in cut.stays)
+        notes.exempt.append(f"{cut.module_path}: over the limit; it keeps {holds}")
     ops: dict[str, str | None] = {}
     if cut.module_path != path:
         ops[path] = None

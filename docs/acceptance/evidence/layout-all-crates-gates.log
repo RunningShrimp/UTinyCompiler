@@ -2825,3 +2825,415 @@ PASS: documentation and pure diagnostic-json schema checks
 PASS: self-check
 exit=0
 end 2026-12-06 14:32:21
+
+# ---- feat(refactor): let the fix table keep an item in the module file (found before stage 1b) ----
+# 2026-12-06. The file of `enum InstructionV2` (crates/utiny-ir/src/v2/inst.rs, 703 lines) is the one file of
+# stage 1b whose oversized item is an enum: it is not to be cut and is too long for a piece (288 lines). The
+# user's decision of 2026-12-06 is to register it with its reason. `Fix.stays` says which item stays in the
+# module file, as it is; the file is registered for it. Steps, from the repository root:
+#   1. a failing test first: scripts/refactor/test_split_files.py, Cutting.test_the_table_keeps_an_item_in_the_module_file;
+#      scripts/refactor/test_split_crates.py, PlanAndCheck.test_what_the_table_keeps_in_the_module_file_is_what_the_plan_says_to_register
+#      python3 -I -m unittest discover -s scripts/refactor -p 'test_split_files.py' -k keeps_an_item
+#      python3 -I -m unittest discover -s scripts/refactor -p 'test_split_crates.py' -k what_the_table_keeps
+#   2. spec.Fix.stays; cut_file keeps the named items in the staying section of the module file, counts their
+#      names as provided, refuses a name the file does not hold, and says in a note what keeps a file over the limit
+#   3. the same tests green, then the whole suite
+#   4. the real file rendered with the entry that the cut of inst.rs will add; nothing is transcribed in this commit
+#   5. the gates of the tree under test, over a copy of it, run again whenever the other session working in this
+#      checkout moved the HEAD (every run is kept; the last is over the parent of this commit)
+## 1, red, the two tests before the change (two runs kept in one file):
+E
+======================================================================
+ERROR: test_the_table_keeps_an_item_in_the_module_file (test_split_files.Cutting.test_the_table_keeps_an_item_in_the_module_file)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_split_files.py", line 442, in test_the_table_keeps_an_item_in_the_module_file
+    cut = files.cut_file(TOOLS, text, spec.Fix(stays={"Op"}), idents)
+                                      ~~~~~~~~^^^^^^^^^^^^^^
+TypeError: Fix.__init__() got an unexpected keyword argument 'stays'
+
+----------------------------------------------------------------------
+Ran 1 test in 0.011s
+
+FAILED (errors=1)
+E
+======================================================================
+ERROR: test_what_the_table_keeps_in_the_module_file_is_what_the_plan_says_to_register (test_split_crates.PlanAndCheck.test_what_the_table_keeps_in_the_module_file_is_what_the_plan_says_to_register)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_split_crates.py", line 181, in test_what_the_table_keeps_in_the_module_file_is_what_the_plan_says_to_register
+    with mock.patch.dict(fixes.FIXES, {TOOLS: spec.Fix(stays={"Op"})}):
+                                              ~~~~~~~~^^^^^^^^^^^^^^
+TypeError: Fix.__init__() got an unexpected keyword argument 'stays'
+
+----------------------------------------------------------------------
+Ran 1 test in 0.002s
+
+FAILED (errors=1)
+## 3, green. The first run after the implementation is not kept: it failed with
+##   AttributeError: 'str' object has no attribute 'name'
+## (a new local list shadowed the staying section of the module file; it is `held_back` now) and the re-run was
+## written over it. The next run failed on a wrong expectation of the test (the rendered module file has no
+## trailing blank line; the test was corrected, not the code). The kept green is the third run:
+F
+======================================================================
+FAIL: test_what_the_table_keeps_in_the_module_file_is_what_the_plan_says_to_register (test_split_crates.PlanAndCheck.test_what_the_table_keeps_in_the_module_file_is_what_the_plan_says_to_register)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_split_crates.py", line 184, in test_what_the_table_keeps_in_the_module_file_is_what_the_plan_says_to_register
+    self.assertEqual(self.expected(TOOLS), ROOT + "\n" + enum)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'use [5366 chars]316,\n    Variant317,\n    Variant318,\n    Variant319,\n}\n' != 'use [5366 chars]316,\n    Variant317,\n    Variant318,\n    Variant319,\n}\n\n'
+Diff is 5763 characters long. Set self.maxDiff to None to see it.
+
+----------------------------------------------------------------------
+Ran 1 test in 0.067s
+
+FAILED (failures=1)
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.056s
+
+OK
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.212s
+
+OK
+## the whole refactor suite in the working tree. The tree also held the uncommitted numerics.rs cut of another
+## session working in this checkout at the time, and the fix-table entry of it; neither is in this commit.
+..................................................................................................................................
+----------------------------------------------------------------------
+Ran 130 tests in 39.909s
+
+OK
+## 4, the real file, rendered from the working tree with the entry the cut of inst.rs will add (the file is the
+## same in the gated tree). The note first carried the line count of the module file before rustfmt (414 for
+## the 418-line file); the count is gone from the note and the plan's `over` gives the final number.
+plan of crates/utiny-ir/src/v2/inst.rs (418 lines after the cut) with Fix(stays={'InstructionV2'}), given on the call
+    418  crates/utiny-ir/src/v2/inst.rs
+    280  crates/utiny-ir/src/v2/inst/stdlib_builtin_op.rs
+     15  crates/utiny-ir/src/v2/inst/verified_ir_v2.rs
+over the limit, to register: crates/utiny-ir/src/v2/inst.rs: 418 lines
+exempt: crates/utiny-ir/src/v2/inst.rs: over the limit; it keeps `InstructionV2` (405 lines)
+## 5, gates of the tree under test, run before the commit and not in the working tree: another session is
+## working in this checkout. It committed again and again while this commit was being prepared, and every
+## commit of it moved the HEAD this one is made on, so the gates were run again after each of them. Every run
+## is kept below, each over a copy of the HEAD of the moment plus the files of this commit and nothing else;
+## the last one is over the parent of this commit. (A first copy of fb05dbd was discarded ungated when that
+## session committed 7668479 at 14:32:59.)
+## 5.1, 7668479 plus the five script files (tree 8534c528d86eecc0cdc9103db92029b0831758bf), an export
+## (`git archive <tree>`), which has no `.git`: the first run of the Python suite there could not render the
+## baseline commit in three classes. Kept:
+...E...............................................................................................E......E.........
+======================================================================
+ERROR: setUpClass (test_layout_registration.Registration)
+
+fatal: not a git repository (or any of the parent directories): .git
+
+Ran 113 tests in 0.839s
+
+FAILED (errors=3)
+## A mistake of mine comes next. The suite was run again in that export with GIT_DIR set to the `.git` of the
+## repository. Its 130 tests passed, but one of them builds a scratch repository (`git init`, then
+## `git commit --allow-empty -m base`), and with GIT_DIR set that commit landed on the branch of this
+## repository instead: 8dbdb87, author `test <test@example.invalid>`, 14:37:02, a commit with no change
+## (the tree of 7668479). The reference log of HEAD shows that commit alone; the index, the working tree and
+## every other reference were not touched. It was removed before anything was built on it, after a check of
+## its author, message, parent and tree: `git reset --soft HEAD~1`.
+## The kept run of the suite for that tree is in a scratch clone of it (`git clone --shared` of the repository,
+## then `git read-tree --reset -u <tree>` there), a repository of its own:
+----------------------------------------------------------------------
+Ran 130 tests in 40.842s
+
+OK
+## the gates over the export:
+start 2026-12-06 14:33:37 HEAD 7668479 tree 8534c528d86eecc0cdc9103db92029b0831758bf label cap-stays
+== export /tmp/utiny-layout-cap-stays-export-2, target /tmp/utiny-target-cap-stays-2
+== R1
+exit=0
+== R5 (the tree against 7668479; no line means no manifest changed)
+(end R5)
+== R6
+      22
+== the tree against 7668479
+ scripts/refactor/split_crates_fixes.py |  4 ++-
+ scripts/refactor/split_files.py        | 50 +++++++++++++++++++++++++++-------
+ scripts/refactor/split_spec.py         |  1 +
+ scripts/refactor/test_split_crates.py  | 14 ++++++++++
+ scripts/refactor/test_split_files.py   | 33 ++++++++++++++++++++++
+ 5 files changed, 91 insertions(+), 11 deletions(-)
+== the export against the tree (nothing between the lines means it is the tree)
+(end export check)
+== python 14:33:37
+Ran 113 tests in 0.839s
+
+FAILED (errors=3)
+exit=1
+== build 14:33:38
+   Compiling utiny-compiler v0.1.0 (/private/tmp/utiny-layout-cap-stays-export-2)
+   Compiling utiny-cli v0.1.0 (/private/tmp/utiny-layout-cap-stays-export-2/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 15.64s
+exit=0
+compiling=44
+== fmt 14:33:54
+
+exit=0
+== clippy 14:33:55
+    Checking utiny-compiler v0.1.0 (/private/tmp/utiny-layout-cap-stays-export-2)
+    Checking utiny-cli v0.1.0 (/private/tmp/utiny-layout-cap-stays-export-2/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 9.42s
+exit=0
+== test 14:34:04
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites 14:36:23
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+crate_file_layout exit=0
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== self-check 14:36:23
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 14:36:23
+## 5.2, 2e15ac4 plus the six files of this commit (tree c2a4c7ad9918ca732ee16958391f45fad68c993d), the same clone. HEAD moved on again before the commit could be made:
+start 2026-12-06 14:43:59 HEAD 2e15ac4 tree c2a4c7ad9918ca732ee16958391f45fad68c993d label cap-stays-2
+== export /tmp/utiny-gate-clone, target /tmp/utiny-target-gate
+== R1
+exit=0
+== R5 (the tree against 2e15ac4; no line means no manifest changed)
+(end R5)
+== R6
+      22
+== the tree against 2e15ac4
+ .../evidence/layout-all-crates-gates.log           | 176 +++++++++++++++++++++
+ scripts/refactor/split_crates_fixes.py             |   4 +-
+ scripts/refactor/split_files.py                    |  50 ++++--
+ scripts/refactor/split_spec.py                     |   1 +
+ scripts/refactor/test_split_crates.py              |  14 ++
+ scripts/refactor/test_split_files.py               |  33 ++++
+ 6 files changed, 267 insertions(+), 11 deletions(-)
+== the export against the tree (nothing between the lines means it is the tree)
+(end export check)
+== python 14:44:00
+Ran 130 tests in 50.892s
+
+OK
+exit=0
+== build 14:44:51
+   Compiling utiny-compiler v0.1.0 (/private/tmp/utiny-gate-clone)
+   Compiling utiny-cli v0.1.0 (/private/tmp/utiny-gate-clone/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 14.11s
+exit=0
+compiling=44
+== fmt 14:45:05
+
+exit=0
+== clippy 14:45:06
+    Checking utiny-compiler v0.1.0 (/private/tmp/utiny-gate-clone)
+    Checking utiny-cli v0.1.0 (/private/tmp/utiny-gate-clone/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 9.19s
+exit=0
+== test 14:45:16
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites 14:47:32
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+crate_file_layout exit=0
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+== self-check 14:47:32
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 14:47:32
+## 5.3, 15ec21e plus the six files of this commit (tree c45d65074dd6b4ef5033e6d75bcec44fdde19b1d), the same clone. HEAD moved on again before the commit could be made:
+start 2026-12-06 14:50:42 HEAD 15ec21e tree c45d65074dd6b4ef5033e6d75bcec44fdde19b1d label cap-stays-3
+== export /tmp/utiny-gate-clone, target /tmp/utiny-target-gate
+== R1
+exit=0
+== R5 (the tree against 15ec21e; no line means no manifest changed)
+(end R5)
+== R6
+      22
+== the tree against 15ec21e
+ .../evidence/layout-all-crates-gates.log           | 238 +++++++++++++++++++++
+ scripts/refactor/split_crates_fixes.py             |   4 +-
+ scripts/refactor/split_files.py                    |  50 ++++-
+ scripts/refactor/split_spec.py                     |   1 +
+ scripts/refactor/test_split_crates.py              |  14 ++
+ scripts/refactor/test_split_files.py               |  33 +++
+ 6 files changed, 329 insertions(+), 11 deletions(-)
+== the export against the tree (nothing between the lines means it is the tree)
+(end export check)
+== python 14:50:42
+Ran 130 tests in 37.807s
+
+OK
+exit=0
+== build 14:51:20
+   Compiling utiny-compiler v0.1.0 (/private/tmp/utiny-gate-clone)
+   Compiling utiny-cli v0.1.0 (/private/tmp/utiny-gate-clone/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.13s
+exit=0
+compiling=17
+== fmt 14:51:26
+
+exit=0
+== clippy 14:51:28
+    Checking utiny-compiler v0.1.0 (/private/tmp/utiny-gate-clone)
+    Checking utiny-cli v0.1.0 (/private/tmp/utiny-gate-clone/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.95s
+exit=0
+== test 14:51:33
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites 14:53:44
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+crate_file_layout exit=0
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== self-check 14:53:44
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 14:53:44
+## 5.4, 1451d19 plus the six files of this commit (tree be40acf78734b9f200358ee894fcae78962f74b8), the same clone. HEAD moved on again before the commit could be made:
+start 2026-12-06 14:55:15 HEAD 1451d19 tree be40acf78734b9f200358ee894fcae78962f74b8 label cap-stays-r1
+== export /tmp/utiny-gate-clone, target /tmp/utiny-target-gate
+== R1
+exit=0
+== R5 (the tree against 1451d19; no line means no manifest changed)
+(end R5)
+== R6
+      22
+== the tree against 1451d19
+ .../evidence/layout-all-crates-gates.log           | 238 +++++++++++++++++++++
+ scripts/refactor/split_crates_fixes.py             |   4 +-
+ scripts/refactor/split_files.py                    |  50 ++++-
+ scripts/refactor/split_spec.py                     |   1 +
+ scripts/refactor/test_split_crates.py              |  14 ++
+ scripts/refactor/test_split_files.py               |  33 +++
+ 6 files changed, 329 insertions(+), 11 deletions(-)
+== the export against the tree (nothing between the lines means it is the tree)
+(end export check)
+== python 14:55:15
+Ran 130 tests in 36.379s
+
+OK
+exit=0
+== build 14:55:52
+   Compiling utiny-compiler v0.1.0 (/private/tmp/utiny-gate-clone)
+   Compiling utiny-cli v0.1.0 (/private/tmp/utiny-gate-clone/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.64s
+exit=0
+compiling=17
+== fmt 14:55:56
+
+exit=0
+== clippy 14:55:58
+    Checking utiny-compiler v0.1.0 (/private/tmp/utiny-gate-clone)
+    Checking utiny-cli v0.1.0 (/private/tmp/utiny-gate-clone/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.08s
+exit=0
+== test 14:56:03
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites 14:58:15
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+crate_file_layout exit=0
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== self-check 14:58:15
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 14:58:16
+## 5.5, 45ae4db plus the six files of this commit (tree 926de4192022060d30613a7d70a91a2bcd7d430e), the same clone. The commit is made on it; the only file that differs from the gated tree is this log, which holds what follows:
+start 2026-12-06 14:58:16 HEAD 45ae4db tree 926de4192022060d30613a7d70a91a2bcd7d430e label cap-stays-r2
+== export /tmp/utiny-gate-clone, target /tmp/utiny-target-gate
+== R1
+exit=0
+== R5 (the tree against 45ae4db; no line means no manifest changed)
+(end R5)
+== R6
+      22
+== the tree against 45ae4db
+ .../evidence/layout-all-crates-gates.log           | 238 +++++++++++++++++++++
+ scripts/refactor/split_crates_fixes.py             |   4 +-
+ scripts/refactor/split_files.py                    |  50 ++++-
+ scripts/refactor/split_spec.py                     |   1 +
+ scripts/refactor/test_split_crates.py              |  14 ++
+ scripts/refactor/test_split_files.py               |  33 +++
+ 6 files changed, 329 insertions(+), 11 deletions(-)
+== the export against the tree (nothing between the lines means it is the tree)
+(end export check)
+== python 14:58:16
+Ran 130 tests in 36.537s
+
+OK
+exit=0
+== build 14:58:53
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.02s
+exit=0
+compiling=0
+== fmt 14:58:53
+
+exit=0
+== clippy 14:58:54
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.12s
+exit=0
+== test 14:58:54
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites 15:00:07
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+crate_file_layout exit=0
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== self-check 15:00:08
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 15:00:08

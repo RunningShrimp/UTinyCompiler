@@ -425,6 +425,39 @@ class Cutting(Lines):
             with self.assertRaisesRegex(spec.SplitError, message):
                 files.cut_file(TOOLS, text, spec.Fix(test_uses=gated), idents={TOOLS: names(text)})
 
+    def test_the_table_keeps_an_item_in_the_module_file(self) -> None:
+        # An enum too long for a piece and not to be cut: only its module can
+        # hold it. The table says it stays; the file is registered for it.
+        enum = "pub enum Op {\n" + "".join(f"    Variant{number},\n" for number in range(320)) + "}\n\n"
+        text = (
+            "use crate::core::Span;\n\n"
+            + enum
+            + "pub fn size(op: &Op) -> usize {\n    1\n}\n\n"
+            + small_fn("run", "pub ")
+            + "".join(small_fn(f"step_{number}") for number in range(75))
+        )
+        idents = {TOOLS: names(text)}
+        with self.assertRaisesRegex(spec.SplitError, "`Op` is a enum of 322 lines; only a function or an impl may sit alone over the limit"):
+            files.cut_file(TOOLS, text, idents=idents)
+        cut = files.cut_file(TOOLS, text, spec.Fix(stays={"Op"}), idents)
+        # Verbatim, after the declarations and the re-exports; no piece holds it.
+        self.assertEqual(
+            cut.module,
+            "use crate::core::Span;\n\nmod size_fn;\nmod step_55_fn;\n\npub use size_fn::{run, size};\n\n" + enum.rstrip("\n") + "\n",
+        )
+        self.assertEqual([piece.name for piece in cut.pieces], ["size_fn", "step_55_fn"])
+        # A piece that names what stays reaches it through the glob, as any name its parent binds.
+        self.assertTrue(cut.pieces[0].text.startswith("use super::*;\n\npub fn size(op: &Op) -> usize {"), cut.pieces[0].text[:60])
+        self.assertTrue(cut.pieces[1].text.startswith("pub(super) fn step_55()"))
+        self.assertNoLineLost(text, [cut.module, *(piece.text for piece in cut.pieces)])
+        notes = spec.Notes()
+        files.split_file(TOOLS, text, spec.Fix(stays={"Op"}), idents, notes)
+        self.assertEqual(notes.exempt, [f"crates/sample/src/tools/mod.rs: over the limit; it keeps `Op` (322 lines)"])
+        # A name the file does not hold, or one that would not move anyway, is a stale entry.
+        for stale in ({"missing"}, {"Span"}):
+            with self.assertRaisesRegex(spec.SplitError, f"the table names what this file does not hold: stays={min(stale)}"):
+                files.cut_file(TOOLS, text, spec.Fix(stays=stale), idents)
+
     def test_a_file_may_keep_its_name_beside_its_pieces(self) -> None:
         text = "use crate::core::Span;\n\n" + small_fn("run", "pub ") + "".join(
             small_fn(f"step_{number}") for number in range(75)

@@ -171,6 +171,20 @@ class PlanAndCheck(Scratch):
         )
         self.assertEqual((plan["over"], plan["exempt"]), ({}, []))
 
+    def test_what_the_table_keeps_in_the_module_file_is_what_the_plan_says_to_register(self) -> None:
+        enum = "pub enum Op {\n" + "".join(f"    Variant{number},\n" for number in range(320)) + "}\n\n"
+        write(
+            self.repo,
+            TOOLS,
+            "use crate::core::Span;\n\n" + enum + small_fn("run", "pub ") + "".join(small_fn(f"step_{number}") for number in range(75)),
+        )
+        with mock.patch.dict(fixes.FIXES, {TOOLS: spec.Fix(stays={"Op"})}):
+            plan = crates.render(self.repo, TOOLS, self.dest)
+        self.assertEqual(sorted(plan["expected"]), sorted([TOOLS, *PIECES]))
+        self.assertEqual(self.expected(TOOLS), ROOT + "\n" + enum.rstrip("\n") + "\n")
+        self.assertEqual(plan["over"], {TOOLS: 329})
+        self.assertEqual(plan["exempt"], [f"{TOOLS}: over the limit; it keeps `Op` (322 lines)"])
+
 
 class CrateRoot(Scratch):
     """A crate root keeps its name and goes on declaring the files it declared;

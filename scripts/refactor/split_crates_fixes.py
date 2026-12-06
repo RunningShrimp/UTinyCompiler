@@ -7,7 +7,9 @@ to import (`uses`) or need not (`no_uses`), which piece gets or loses the
 glob, and which private field or method had to be widened (a field of a
 tuple struct by its position). An import the lint calls unused is one too:
 `test_uses` names the items the module file imports under `#[cfg(test)]`,
-for its inline tests alone. The key is the path from the workspace root.
+for its inline tests alone. `stays` names the items the table keeps in the
+module file, not moved at all: too long for a piece and not to be cut, so
+the layout test registers that file. The key is the path from the workspace root.
 An entry is refused as soon as its file no longer holds what it names.
 """
 

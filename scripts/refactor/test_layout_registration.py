@@ -54,6 +54,7 @@ DECOMPOSED_FUNCTIONS: tuple[str, ...] = (
     "crates/utiny-frontend-go/src/go1/body/store_lvalue.rs",
     "crates/utiny-frontend-minilang/src/check_lower/lower_stmt.rs",
     "crates/utiny-frontend-go/src/go1/body/parse_select.rs",
+    "crates/utiny-frontend-cpp/src/check_expr/convert.rs",
 )
 DECOMPOSED_TRAIT_IMPLS: tuple[str, ...] = ()
 

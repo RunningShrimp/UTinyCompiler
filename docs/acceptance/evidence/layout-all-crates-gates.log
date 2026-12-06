@@ -5487,6 +5487,64 @@ end 2026-12-06 17:24:00
 == run frontend-go-parse-select over 8d6adff, 17:17:00-17:24:00
 STABLE run=frontend-go-parse-select base=8d6adff at 2026-12-06 17:24:00
 
+# ---- 1fd1841 refactor(frontends): split the C++ conversion by conversion family ----
+# check_expr/convert.rs was 342 lines holding one 335-line convert. Red first: the
+# frontend table entry was deleted (38 -> 37) and frontend_crate_layout failed for
+# convert.rs (342 lines).
+# Six conversion families moved into two child modules, each returning a small
+# Converted verdict (Done = converted, Pass = not this family, keep trying):
+#   convert/pointer.rs (138)
+#     convert_reference, convert_smart_pointer_upcast, convert_derived_ptr
+#   convert/scalar.rs (141)
+#     convert_optional, convert_string, convert_numeric
+# The families keep their original order in convert, which now reads as a
+# sequence of match attempts; the head (unique_ptr copy, same-class ctor,
+# error types, nullptr) and the same-class copy block stay inline. Bodies moved
+# verbatim: the only edits are the done/return wrappers, &from -> from at the
+# helper boundary, and from: from.clone() in the numeric cast. No behavior change.
+# Gated on 1fd1841 in the workspace.
+start 2026-12-06 17:25:00 HEAD 1fd1841 label frontend-cpp-convert
+== working tree
+ M crates/utiny-frontend-cpp/src/check_expr/convert.rs
+ M scripts/refactor/test_layout_registration.py
+ M tests/frontend_oversize/mod.rs
+?? crates/utiny-frontend-cpp/src/check_expr/convert/
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== the split files (wc -l)
+ 181 crates/utiny-frontend-cpp/src/check_expr/convert.rs
+ 138 crates/utiny-frontend-cpp/src/check_expr/convert/pointer.rs
+ 141 crates/utiny-frontend-cpp/src/check_expr/convert/scalar.rs
+== fmt
+exit=0
+== clippy
+exit=0
+== build
+exit=0
+== test
+(75 `test result:` blocks, no FAILED or error lines)
+blocks=75
+passed=563 failed=0 ignored=0
+exit=0
+== layout suites
+crate_file_layout: 2 passed; frontend_crate_layout: 6 passed
+== python
+Ran 136 tests in 37.598s
+
+OK
+exit=0
+== self-check
+PASS: self-check
+exit=0
+end 2026-12-06 17:28:00
+== run frontend-cpp-convert over 1fd1841, 17:25:00-17:28:00
+STABLE run=frontend-cpp-convert base=1fd1841 at 2026-12-06 17:28:00
+
+
 
 
 

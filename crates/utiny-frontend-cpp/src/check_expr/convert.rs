@@ -1,8 +1,21 @@
 use super::*;
 
-// ============================================================================
-// Conversions & construction
-// ============================================================================
+mod pointer;
+mod scalar;
+
+/// What one conversion family did: either it produced the converted
+/// expression, or the expression passed through and the caller keeps trying
+/// the remaining families.
+enum Converted {
+    Done(CheckedExpr),
+    Pass(CheckedExpr),
+}
+
+impl From<CheckedExpr> for Converted {
+    fn from(expr: CheckedExpr) -> Self {
+        Converted::Done(expr)
+    }
+}
 
 impl<'s, 'a> Ck<'s, 'a> {
     pub(crate) fn convert(&mut self, e: CheckedExpr, to: &CppType, span: &Span) -> CheckedExpr {
@@ -90,37 +103,10 @@ impl<'s, 'a> Ck<'s, 'a> {
         if from == CppType::Error || *to == CppType::Error {
             return e;
         }
-        // Reference target: bind directly
-        if to.is_ref() {
-            let inner = to.strip_ref();
-            if from.strip_ref() == inner {
-                return e;
-            }
-            // Derived -> base reference
-            if let (CppType::Class(fc), CppType::Class(tc)) = (from.strip_ref(), inner) {
-                if fc != tc {
-                    if let Some(path) = self.s.find_base_path(fc, tc) {
-                        let cat = e.cat;
-                        return CheckedExpr {
-                            kind: CheckedExprKind::DerivedToBasePtr {
-                                expr: Box::new(e),
-                                base_path: path,
-                                target_ptr_ty: (*inner).clone(),
-                            },
-                            ty: to.clone(),
-                            cat,
-                            span: span.clone(),
-                        };
-                    }
-                }
-            }
-            // const ref binds converted temporaries (e.g. const char* -> std::string)
-            if let CppType::LValueRef { is_const: true, .. } = to {
-                let conv = self.convert(e, inner, span);
-                return conv;
-            }
-            return e;
-        }
+        let e = match self.convert_reference(e, &from, to, span) {
+            Converted::Done(done) => return done,
+            Converted::Pass(e) => e,
+        };
         // Nullptr -> pointer
         if matches!(from, CppType::NullptrT) && matches!(to, CppType::Pointer { .. }) {
             return CheckedExpr {
@@ -134,52 +120,11 @@ impl<'s, 'a> Ck<'s, 'a> {
                 span: span.clone(),
             };
         }
-        // unique_ptr<Derived> -> unique_ptr<Base> and shared_ptr<Derived> -> shared_ptr<Base>
         let from_b = from.strip_ref().clone();
-        if let (CppType::Class(fc), CppType::Class(tc)) = (&from_b, to) {
-            if fc != tc {
-                let from_stl = self.s.classes.get(fc).and_then(|c| c.stl_kind.clone());
-                let to_stl = self.s.classes.get(tc).and_then(|c| c.stl_kind.clone());
-                if let (Some(from_k), Some(to_k)) = (from_stl, to_stl) {
-                    match (&from_k, &to_k) {
-                        (StlKind::UniquePtr(fe), StlKind::UniquePtr(te))
-                        | (StlKind::SharedPtr(fe), StlKind::SharedPtr(te)) => {
-                            let fcn = match fe {
-                                CppType::Class(n) => n.clone(),
-                                _ => return e,
-                            };
-                            let tcn = match te {
-                                CppType::Class(n) => n.clone(),
-                                _ => return e,
-                            };
-                            if self.s.is_derived_from(&fcn, &tcn) {
-                                let path = self.s.find_base_path(&fcn, &tcn).unwrap_or_default();
-                                let op = if matches!(from_k, StlKind::UniquePtr(_)) {
-                                    StlCallOp::UniqueUpcast {
-                                        from_elem: fe.clone(),
-                                        to_elem: te.clone(),
-                                        base_field_path: path,
-                                    }
-                                } else {
-                                    StlCallOp::SharedUpcast {
-                                        from_elem: fe.clone(),
-                                        to_elem: te.clone(),
-                                        base_field_path: path,
-                                    }
-                                };
-                                return CheckedExpr {
-                                    kind: CheckedExprKind::StlOp { op, args: vec![e] },
-                                    ty: to.clone(),
-                                    cat: ValueCat::PRValue,
-                                    span: span.clone(),
-                                };
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
+        let e = match self.convert_smart_pointer_upcast(e, &from_b, to, span) {
+            Converted::Done(done) => return done,
+            Converted::Pass(e) => e,
+        };
         // Same class: copy/move construction (strip source references)
         if let (CppType::Class(fc), CppType::Class(tc)) = (&from_b, to) {
             if fc == tc {
@@ -216,127 +161,21 @@ impl<'s, 'a> Ck<'s, 'a> {
             }
             // Derived class -> base class value (pointer/ref slicing not allowed; pointers only)
         }
-        // Derived ptr -> base ptr (compare pointee classes)
-        if let (CppType::Pointer { pointee: fp, .. }, CppType::Pointer { pointee: tp, .. }) =
-            (&from, to)
-        {
-            if let (CppType::Class(fc), CppType::Class(tc)) = ((**fp).clone(), (**tp).clone()) {
-                if fc != tc {
-                    if let Some(path) = self.s.find_base_path(&fc, &tc) {
-                        return CheckedExpr {
-                            kind: CheckedExprKind::DerivedToBasePtr {
-                                expr: Box::new(e),
-                                base_path: path,
-                                target_ptr_ty: to.clone(),
-                            },
-                            ty: to.clone(),
-                            cat: ValueCat::PRValue,
-                            span: span.clone(),
-                        };
-                    }
-                }
-            }
-            return e;
+        let e = match self.convert_derived_ptr(e, &from, to, span) {
+            Converted::Done(done) => return done,
+            Converted::Pass(e) => e,
+        };
+        let e = match self.convert_optional(e, &from, to, span) {
+            Converted::Done(done) => return done,
+            Converted::Pass(e) => e,
+        };
+        let e = match self.convert_string(e, &from_b, to, span) {
+            Converted::Done(done) => return done,
+            Converted::Pass(e) => e,
+        };
+        match self.convert_numeric(e, &from, to, span) {
+            Converted::Done(done) => done,
+            Converted::Pass(e) => e,
         }
-        // std::optional<T> from T or nullopt
-        if let CppType::Class(cn) = to {
-            if let Some(StlKind::Optional(inner)) =
-                self.s.classes.get(cn).and_then(|c| c.stl_kind.clone())
-            {
-                if matches!(&from, CppType::Class(rc) if rc == "std::nullopt_t") {
-                    return CheckedExpr {
-                        kind: CheckedExprKind::StlOp {
-                            op: StlCallOp::OptNone(inner),
-                            args: vec![],
-                        },
-                        ty: to.clone(),
-                        cat: ValueCat::PRValue,
-                        span: span.clone(),
-                    };
-                }
-                if from.strip_ref() != &inner {
-                    let _ = inner;
-                } else {
-                    let conv = self.convert(e, &inner, span);
-                    return CheckedExpr {
-                        kind: CheckedExprKind::StlOp {
-                            op: StlCallOp::OptSome(inner.clone()),
-                            args: vec![conv],
-                        },
-                        ty: to.clone(),
-                        cat: ValueCat::PRValue,
-                        span: span.clone(),
-                    };
-                }
-            }
-        }
-        // std::string -> const char*
-        let from_is_str = matches!(&from_b, CppType::Class(cn) if cn == "std::string" || cn == "std::string_view");
-        let to_is_cstr =
-            matches!(to, CppType::Pointer { pointee, .. } if matches!(**pointee, CppType::Char));
-        if from_is_str && to_is_cstr {
-            return CheckedExpr {
-                kind: CheckedExprKind::StlOp {
-                    op: StlCallOp::StrCStr,
-                    args: vec![e],
-                },
-                ty: to.clone(),
-                cat: ValueCat::PRValue,
-                span: span.clone(),
-            };
-        }
-        // const char* -> std::string
-        let to_is_string =
-            matches!(to, CppType::Class(cn) if cn == "std::string" || cn == "std::string_view");
-        if to_is_string {
-            let from_is_str = matches!(&from_b, CppType::Class(cn) if cn == "std::string" || cn == "std::string_view");
-            if from_is_str {
-                return e;
-            }
-            return self.to_string_type(e, span);
-        }
-        // Numeric/enum conversions
-        if (from.is_arithmetic() && to.is_arithmetic())
-            || (matches!(from, CppType::Enum(_)) && to.is_int())
-            || (from.is_int() && matches!(to, CppType::Enum(_)))
-            || (matches!(from, CppType::Pointer { .. }) && *to == CppType::Bool)
-        {
-            // Implicit narrowing warning (explicit static_cast is exempt)
-            let narrowing = (from.is_float() && to.is_int())
-                || (from.is_int()
-                    && to.is_int()
-                    && from.bit_width() > to.bit_width()
-                    && *to != CppType::Bool);
-            if narrowing
-                && !matches!(
-                    e.kind,
-                    CheckedExprKind::Cast { .. }
-                        | CheckedExprKind::IntLit(_)
-                        | CheckedExprKind::UIntLit(_)
-                )
-            {
-                self.warn(
-                    "W-CPP-IMPLICIT-NARROWING",
-                    span,
-                    format!(
-                        "implicit conversion from '{}' to '{}' may lose precision",
-                        from.display(),
-                        to.display()
-                    ),
-                    "use `static_cast` to acknowledge the narrowing conversion",
-                );
-            }
-            return CheckedExpr {
-                kind: CheckedExprKind::Cast {
-                    expr: Box::new(e),
-                    from,
-                    to: to.clone(),
-                },
-                ty: to.clone(),
-                cat: ValueCat::PRValue,
-                span: span.clone(),
-            };
-        }
-        e
     }
 }

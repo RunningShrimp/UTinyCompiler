@@ -1274,3 +1274,122 @@ PASS: documentation and pure diagnostic-json schema checks
 PASS: self-check
 exit=0
 end 2026-12-06 12:36:09
+# ---- refactor(driver): cut artifact_io.rs into pieces beside it (stage 1a, file 6 of 11) ----
+# 2026-12-06. Steps 1 to 7 were run by a sub-agent in the working tree under fixed instructions (the
+# editor tools for every write; its kept outputs are the files named below); the main agent ran the byte
+# comparison of step 7 again before the gates and got the same result. No entry in
+# split_crates_fixes.FIXES was needed: the build of step 7 reported no error. Steps, from the repository root:
+#   1. the registration of crates/utiny-driver/src/artifact_io.rs leaves tests/crate_file_oversize/mod.rs (24 entries become 23)
+#   2. cargo test --locked --workspace --test crate_file_layout                             red, kept below
+#   3. python3 -I -m unittest discover -s scripts/refactor -p 'test_layout_registration.py'   red, kept below
+#   4. python3 scripts/refactor/split_crates.py plan --file crates/utiny-driver/src/artifact_io.rs
+#   5. the expected files, written through the editor
+#   6. cargo fmt --all
+#   7. python3 scripts/refactor/split_crates.py check --file crates/utiny-driver/src/artifact_io.rs
+#   8. the gates below
+## 2, red:
+failures:
+
+---- test_layout_07_other_crates_files_stay_within_300_lines stdout ----
+
+thread 'test_layout_07_other_crates_files_stay_within_300_lines' (7227053) panicked at tests/crate_file_layout.rs:124:5:
+TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered:
+  crates/utiny-driver/src/artifact_io.rs: 535 lines
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_layout_07_other_crates_files_stay_within_300_lines
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+## 3, red:
+FAIL: test_the_table_names_every_oversize_file_of_the_other_crates (test_layout_registration.CrateRegistration.test_the_table_names_every_oversize_file_of_the_other_crates)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_layout_registration.py", line 138, in test_the_table_names_every_oversize_file_of_the_other_crates
+    self.assertEqual(
+    ~~~~~~~~~~~~~~~~^
+        sorted(table),
+        ^^^^^^^^^^^^^^
+        sorted(over),
+        ^^^^^^^^^^^^^
+        "the table names exactly the files of the other crates that are over the limit",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+AssertionError: Lists differ: ['cra[312 chars]/src/cache.rs', 'crates/utiny-driver/src/diagn[465 chars].rs'] != ['cra[312 chars]/src/artifact_io.rs', 'crates/utiny-driver/src[507 chars].rs']
+
+First differing element 8:
+'crates/utiny-driver/src/cache.rs'
+'crates/utiny-driver/src/artifact_io.rs'
+
+Second list contains 1 additional elements.
+First extra element 23:
+'crates/utiny-lir/src/lower.rs'
+
+Diff is 947 characters long. Set self.maxDiff to None to see it. : the table names exactly the files of the other crates that are over the limit
+
+----------------------------------------------------------------------
+Ran 5 tests in 6.917s
+
+FAILED (failures=1)
+## 4:
+plan of crates/utiny-driver/src/artifact_io.rs (34 lines after the cut) in /private/tmp/utiny-split-crates/crates__utiny-driver__src__artifact_io
+     34  crates/utiny-driver/src/artifact_io.rs
+    248  crates/utiny-driver/src/artifact_io/publish_build_fn.rs
+    270  crates/utiny-driver/src/artifact_io/temp_sequence.rs
+  crates/utiny-driver/src/artifact_io.rs: 7 private items -> pub(super): `TEMP_SEQUENCE`, `publish_build`, `load_artifact`, `read_artifact`, `check_expe…
+## 7:
+no difference
+## 3 again, after the cut:
+----------------------------------------------------------------------
+Ran 5 tests in 6.866s
+
+OK
+## the whole refactor suite, after the cut:
+----------------------------------------------------------------------
+Ran 124 tests in 35.343s
+
+OK
+## 8, gates of that tree, run before the commit (HEAD cf9acdb plus the cut); this block was appended afterwards.
+start 2026-12-06 12:41:21 HEAD cf9acdb label 1a-artifact-io
+== working tree
+ M crates/utiny-driver/src/artifact_io.rs
+ M tests/crate_file_oversize/mod.rs
+?? crates/utiny-driver/src/artifact_io/
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== build 12:41:21
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.09s
+exit=0
+== fmt 12:41:21
+
+exit=0
+== clippy 12:41:23
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.09s
+exit=0
+== test 12:41:23
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites 12:44:09
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+crate_file_layout exit=0
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== self-check 12:44:09
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 12:44:09

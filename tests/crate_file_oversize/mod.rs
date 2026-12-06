@@ -13,7 +13,7 @@
 //! brings its file within the limit.
 
 /// (path from the workspace root, line cap, why the file is over the limit).
-pub const OVERSIZE_FILES: [(&str, usize, &str); 24] = [
+pub const OVERSIZE_FILES: [(&str, usize, &str); 23] = [
     (
         "crates/utiny-backend/src/codegen.rs",
         6208,
@@ -58,11 +58,6 @@ pub const OVERSIZE_FILES: [(&str, usize, &str); 24] = [
         "crates/utiny-core/src/workspace.rs",
         1659,
         "42 items are cut into pieces (T12)",
-    ),
-    (
-        "crates/utiny-driver/src/artifact_io.rs",
-        535,
-        "44 items are cut into pieces (T12)",
     ),
     (
         "crates/utiny-driver/src/cache.rs",

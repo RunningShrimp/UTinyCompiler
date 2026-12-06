@@ -1,0 +1,165 @@
+//! Substring search builtin.
+use super::context::{BuiltinsCtx, add_blocks};
+use super::*;
+
+pub(super) fn add_str_find_builtins(ctx: &mut BuiltinsCtx<'_>) {
+    let span = ctx.span.clone();
+    let i64_id = ctx.i64_id;
+    let u64_id = ctx.u64_id;
+    let str_id = ctx.str_id;
+
+    // 11. __utiny_cpp_str_find(haystack: String, needle: String, start_pos: u64) -> u64 (u64::MAX == npos)
+    add_blocks(
+        ctx,
+        "__utiny_cpp_str_find",
+        vec![str_id, str_id, u64_id],
+        vec![u64_id],
+        vec![
+            // b0: hlen = len(haystack), nlen = len(needle), pos = start_pos
+            BlockIrV2 {
+                instructions: vec![
+                    InstructionV2::Local(3, i64_id), // hlen
+                    InstructionV2::Local(4, i64_id), // nlen
+                    InstructionV2::Local(5, i64_id), // i
+                    InstructionV2::Local(6, i64_id), // limit
+                    InstructionV2::LoadLocal(0),
+                    InstructionV2::StringLen,
+                    InstructionV2::StoreLocal(3),
+                    InstructionV2::LoadLocal(1),
+                    InstructionV2::StringLen,
+                    InstructionV2::StoreLocal(4),
+                    InstructionV2::LoadLocal(2),
+                    InstructionV2::CastAt {
+                        from: u64_id,
+                        to: i64_id,
+                        mode: CastMode::IntToInt,
+                        source: span.clone(),
+                    },
+                    InstructionV2::StoreLocal(5),
+                    InstructionV2::LoadLocal(4),
+                    InstructionV2::LoadLocal(3),
+                    InstructionV2::CompareAt {
+                        ty: i64_id,
+                        op: CompareOpV2::Gt,
+                        source: span.clone(),
+                    },
+                ],
+                terminator: TerminatorV2::Branch {
+                    if_true: 5,
+                    if_false: 1,
+                },
+            },
+            // b1: limit = hlen - nlen; check i >= 0
+            BlockIrV2 {
+                instructions: vec![
+                    InstructionV2::LoadLocal(3),
+                    InstructionV2::LoadLocal(4),
+                    InstructionV2::IntOpAt {
+                        ty: i64_id,
+                        op: IntOp::Sub,
+                        overflow: OverflowMode::Wrapping,
+                        source: span.clone(),
+                    },
+                    InstructionV2::StoreLocal(6),
+                    InstructionV2::LoadLocal(5),
+                    InstructionV2::ConstInt {
+                        ty: i64_id,
+                        bits: 0,
+                    },
+                    InstructionV2::CompareAt {
+                        ty: i64_id,
+                        op: CompareOpV2::Lt,
+                        source: span.clone(),
+                    },
+                ],
+                terminator: TerminatorV2::Branch {
+                    if_true: 5,
+                    if_false: 2,
+                },
+            },
+            // b2: loop header i <= limit
+            BlockIrV2 {
+                instructions: vec![
+                    InstructionV2::LoadLocal(5),
+                    InstructionV2::LoadLocal(6),
+                    InstructionV2::CompareAt {
+                        ty: i64_id,
+                        op: CompareOpV2::Le,
+                        source: span.clone(),
+                    },
+                ],
+                terminator: TerminatorV2::Branch {
+                    if_true: 3,
+                    if_false: 5,
+                },
+            },
+            // b3: compare slice(haystack, i, i + nlen) == needle
+            BlockIrV2 {
+                instructions: vec![
+                    InstructionV2::LoadLocal(0),
+                    InstructionV2::LoadLocal(5),
+                    InstructionV2::LoadLocal(5),
+                    InstructionV2::LoadLocal(4),
+                    InstructionV2::IntOpAt {
+                        ty: i64_id,
+                        op: IntOp::Add,
+                        overflow: OverflowMode::Wrapping,
+                        source: span.clone(),
+                    },
+                    InstructionV2::StringSliceAt {
+                        source: span.clone(),
+                    },
+                    InstructionV2::LoadLocal(1),
+                    InstructionV2::CompareAt {
+                        ty: str_id,
+                        op: CompareOpV2::Eq,
+                        source: span.clone(),
+                    },
+                ],
+                terminator: TerminatorV2::Branch {
+                    if_true: 6,
+                    if_false: 4,
+                },
+            },
+            // b4: i += 1
+            BlockIrV2 {
+                instructions: vec![
+                    InstructionV2::LoadLocal(5),
+                    InstructionV2::ConstInt {
+                        ty: i64_id,
+                        bits: 1,
+                    },
+                    InstructionV2::IntOpAt {
+                        ty: i64_id,
+                        op: IntOp::Add,
+                        overflow: OverflowMode::Wrapping,
+                        source: span.clone(),
+                    },
+                    InstructionV2::StoreLocal(5),
+                ],
+                terminator: TerminatorV2::Jump { target: 2 },
+            },
+            // b5: npos = u64::MAX
+            BlockIrV2 {
+                instructions: vec![InstructionV2::ConstInt {
+                    ty: u64_id,
+                    bits: u64::MAX,
+                }],
+                terminator: TerminatorV2::Return { count: 1 },
+            },
+            // b6: found at i
+            BlockIrV2 {
+                instructions: vec![
+                    InstructionV2::LoadLocal(5),
+                    InstructionV2::CastAt {
+                        from: i64_id,
+                        to: u64_id,
+                        mode: CastMode::IntToInt,
+                        source: span.clone(),
+                    },
+                ],
+                terminator: TerminatorV2::Return { count: 1 },
+            },
+        ],
+    );
+}

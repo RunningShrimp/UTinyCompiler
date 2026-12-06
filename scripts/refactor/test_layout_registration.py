@@ -90,6 +90,7 @@ DECOMPOSED_FUNCTIONS: tuple[str, ...] = (
     "crates/utiny-frontend-go/src/go1/body/parse_for_range.rs",
     "crates/utiny-frontend-go/src/go1/body/emit_expr.rs",
     "crates/utiny-frontend-cpp/src/lower/lower_stl_op.rs",
+    "crates/utiny-stdlib/src/cpp20_stdlib/build_cpp20_builtins_module_fn.rs",
 )
 DECOMPOSED_TRAIT_IMPLS: tuple[str, ...] = ()
 

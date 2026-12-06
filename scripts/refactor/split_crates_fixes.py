@@ -59,4 +59,13 @@ FIXES: dict[str, spec.Fix] = {
         fields=spec.members(Slots="0", LocalEffects="writes initialized"),
         methods=spec.members(Slots="contains set intersect", LocalEffects="write"),
     ),
+    # 2026-12-06, the 101 errors of the first transcription: `impl BigInt` and
+    # `impl ExactFloat` are pieces away from their structs, whose seven fields
+    # the sibling modules read.
+    "crates/utiny-core/src/numerics.rs": spec.Fix(
+        fields=spec.members(
+            BigInt="negative limbs",
+            ExactFloat="negative num den exp2 extreme",
+        ),
+    ),
 }

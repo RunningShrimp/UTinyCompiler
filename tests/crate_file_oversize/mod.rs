@@ -13,7 +13,7 @@
 //! brings its file within the limit.
 
 /// (path from the workspace root, line cap, why the file is over the limit).
-pub const OVERSIZE_FILES: [(&str, usize, &str); 18] = [
+pub const OVERSIZE_FILES: [(&str, usize, &str); 17] = [
     (
         "crates/utiny-backend/src/codegen.rs",
         6208,
@@ -38,11 +38,6 @@ pub const OVERSIZE_FILES: [(&str, usize, &str); 18] = [
         835,
         "the binary crate root: its items move to modules under `src/`, the root keeps the \
          `mod` lines and the re-exports (T12)",
-    ),
-    (
-        "crates/utiny-core/src/numerics.rs",
-        1344,
-        "`impl ExactFloat` (377 lines) and 53 more items are cut into pieces (T12)",
     ),
     (
         "crates/utiny-driver/src/diagnostics.rs",

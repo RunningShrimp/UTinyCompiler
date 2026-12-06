@@ -2677,3 +2677,151 @@ PASS: documentation and pure diagnostic-json schema checks
 PASS: self-check
 exit=0
 end 2026-12-06 14:15:40
+# ---- refactor(core): cut numerics.rs into pieces beside it (stage 1a, an impl split) ----
+# 2026-12-06. `crates/utiny-core/src/numerics.rs` (1344 lines, the largest remaining file
+# of utiny-core) becomes a 28-line module root. Of its items the consts, numeric enums,
+# canonicalization and int casts go to `numerics/data_model_version.rs` (203 lines); the
+# int, float and complex evaluators to `numerics/eval_int_op_fn.rs` (275); the float-to-int
+# conversions and the `BigInt` struct to `numerics/eval_float_to_int_c11_fn.rs` (130); the
+# first `impl BigInt` to `numerics/big_int.rs` (279); the ordering, magnitude helpers,
+# `ExactFloat` and its first impl to `numerics/big_int_2.rs` (286); the second
+# `impl ExactFloat` and `signed_from_parts` to `numerics/mul.rs` (179). The root keeps its
+# imports, declares the six modules and re-exports every name the crate used from it.
+#
+# The first transcription compiled to 101 errors: the two structs sit in one piece and the
+# impls that read their fields in others, so seven fields had to be `pub(super)`. The fix
+# table entry names them; the plan was rendered a second time from a pristine export of
+# HEAD and the two struct pieces rewritten from that render. Steps, from the repository root:
+#   1. the registration of crates/utiny-core/src/numerics.rs leaves tests/crate_file_oversize/mod.rs (18 entries become 17)
+#   2. cargo test --locked --workspace --test crate_file_layout                              red, kept below
+#   3. python3 scripts/refactor/split_crates.py plan --file crates/utiny-core/src/numerics.rs
+#   4. the expected files, written through the editor
+#   5. cargo build --locked --workspace: 101 E0616 private-field errors; the fix table gains the seven fields
+#   6. the plan rendered again from a pristine export of HEAD (git worktree add --detach /tmp/utiny-t12-pristine HEAD), the two pieces rewritten from it
+#   7. python3 scripts/refactor/split_crates.py check --file crates/utiny-core/src/numerics.rs
+#   8. the gates below
+## 2, red (the unmodified 1344-line file, with the registration entry removed):
+failures:
+
+---- test_layout_07_other_crates_files_stay_within_300_lines stdout ----
+
+thread 'test_layout_07_other_crates_files_stay_within_300_lines' (7626413) panicked at tests/crate_file_layout.rs:124:5:
+TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered:
+  crates/utiny-core/src/numerics.rs: 1344 lines
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_layout_07_other_crates_files_stay_within_300_lines
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+## 3 and 6, the plan (the first render widened the 8 private items and no field; the fix table names the seven fields, and this render from the pristine export of HEAD is the one transcribed):
+plan of crates/utiny-core/src/numerics.rs (28 lines after the cut) in /private/tmp/utiny-split-crates/crates__utiny-core__src__numerics-evidence
+     28  crates/utiny-core/src/numerics.rs
+    279  crates/utiny-core/src/numerics/big_int.rs
+    286  crates/utiny-core/src/numerics/big_int_2.rs
+    203  crates/utiny-core/src/numerics/data_model_version.rs
+    130  crates/utiny-core/src/numerics/eval_float_to_int_c11_fn.rs
+    275  crates/utiny-core/src/numerics/eval_int_op_fn.rs
+    179  crates/utiny-core/src/numerics/mul.rs
+  crates/utiny-core/src/numerics.rs: 8 private items -> pub(super): `complex_div_f32`, `complex_div_f64`, `cmp_magnitude`, `add_magnitudes`, `sub_magnit…
+  crates/utiny-core/src/numerics.rs: `BigInt.limbs` private -> pub(super) (private field)
+  crates/utiny-core/src/numerics.rs: `BigInt.negative` private -> pub(super) (private field)
+  crates/utiny-core/src/numerics.rs: `ExactFloat.den` private -> pub(super) (private field)
+  crates/utiny-core/src/numerics.rs: `ExactFloat.exp2` private -> pub(super) (private field)
+  crates/utiny-core/src/numerics.rs: `ExactFloat.extreme` private -> pub(super) (private field)
+  crates/utiny-core/src/numerics.rs: `ExactFloat.negative` private -> pub(super) (private field)
+  crates/utiny-core/src/numerics.rs: `ExactFloat.num` private -> pub(super) (private field)
+## 4, the first build, before the fix (101 errors):
+error[E0616]: field `limbs` of struct `eval_float_to_int_c11_fn::BigInt` is private           39
+error[E0616]: field `negative` of struct `eval_float_to_int_c11_fn::BigInt` is private        20
+error[E0616]: field `num` of struct `big_int_2::ExactFloat` is private                        11
+error[E0616]: field `den` of struct `big_int_2::ExactFloat` is private                        11
+error[E0616]: field `exp2` of struct `big_int_2::ExactFloat` is private                       10
+error[E0616]: field `negative` of struct `big_int_2::ExactFloat` is private                    8
+error[E0616]: field `extreme` of struct `big_int_2::ExactFloat` is private                     2
+crates/utiny-core/src/numerics/mul.rs:140:37 is one of them
+## 5, the fix table entry (the same file also carries the other session's `stays` docstring hunk, which is not part of this cut):
+    "crates/utiny-core/src/numerics.rs": spec.Fix(
+        fields=spec.members(
+            BigInt="negative limbs",
+            ExactFloat="negative num den exp2 extreme",
+        ),
+    ),
+## 6, the two declarations after the second render:
+
+#[derive(Debug, Default, Clone, Eq, PartialEq)]
+pub struct BigInt {
+    pub(super) negative: bool,
+    pub(super) limbs: Vec<u32>,
+}
+/// Used for single-rounding decimal/hex literal parsing and Go untyped float constants.
+#[derive(Debug, Clone)]
+pub struct ExactFloat {
+    pub(super) negative: bool,
+    pub(super) num: BigInt, // >= 0
+    pub(super) den: BigInt, // > 0
+    pub(super) exp2: i64,
+    pub(super) extreme: Option<i8>, // Some(1) = huge magnitude (> 2^4000), Some(-1) = tiny (< 2^-4000)
+}
+
+## 7:
+no difference
+## the crate registration cross-check:
+----------------------------------------------------------------------
+Ran 5 tests in 7.485s
+
+OK
+## the whole refactor suite, after the cut:
+----------------------------------------------------------------------
+Ran 130 tests in 38.124s
+
+OK
+## 8, gates of that tree, run before the commit (HEAD fb05dbd plus the cut); this block was appended afterwards. The working tree also carried the other session's uncommitted refactor-tool work, shown in the status; none of it is part of this commit.
+start 2026-12-06 14:31:04 HEAD fb05dbd label 1a-numerics
+== working tree
+ M crates/utiny-core/src/numerics.rs
+ M scripts/refactor/split_crates_fixes.py
+ M scripts/refactor/split_files.py
+ M scripts/refactor/split_spec.py
+ M scripts/refactor/test_split_crates.py
+ M scripts/refactor/test_split_files.py
+ M tests/crate_file_oversize/mod.rs
+?? crates/utiny-core/src/numerics/
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== build 14:31:04
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+exit=0
+== fmt 14:31:04
+
+exit=0
+== clippy 14:31:05
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.13s
+exit=0
+== test 14:31:05
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites 14:32:21
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+crate_file_layout exit=0
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== self-check 14:32:21
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 14:32:21

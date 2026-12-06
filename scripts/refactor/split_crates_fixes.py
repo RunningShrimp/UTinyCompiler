@@ -47,6 +47,11 @@ FIXES: dict[str, spec.Fix] = {
             CacheAccess="key read_disk record remember",
         ),
     ),
+    # 2026-12-06, the 6 errors of the first transcription: `discover_compile_commands` is
+    # a piece away from `CompileCommandEntry`, whose four fields it reads.
+    "crates/utiny-core/src/workspace.rs": spec.Fix(
+        fields=spec.members(CompileCommandEntry="arguments command directory file"),
+    ),
     # 2026-12-06, the 12 errors of the first transcription: `impl LocalEffects`
     # is a piece away from its struct and from `Slots`, whose field 0 and
     # whose three methods it reads; `verify_block` calls `LocalEffects::write`.

@@ -1,0 +1,174 @@
+use std::collections::BTreeSet;
+
+use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
+use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+use utiny_core::project::{EntrySignaturePolicy, IrVersion, TARGET_VM64_V2, lookup_profile};
+
+use super::block::verify_block_with_imports;
+use super::function::{collect_locals, verify_initialization, verify_itables};
+use super::helpers::*;
+use crate::v2::inst::*;
+use crate::v2::types::*;
+
+pub fn verify_ir_v2(
+    program: ProgramIrV2,
+    language_profile: &str,
+) -> DiagnosticResult<VerifiedIrV2> {
+    if program.target != TARGET_VM64_V2 {
+        return Err(Diagnostic::target_limitation(
+            "E-IR-TARGET",
+            "IR v2 target is not supported",
+            "build the program for utiny-vm64-v2",
+        ));
+    }
+    let Some(profile_desc) =
+        lookup_profile(language_profile).filter(|desc| desc.ir_version == IrVersion::V2)
+    else {
+        return Err(invalid(
+            "E-IR-PROFILE",
+            "IR v2 requires a registered v2 language profile",
+        ));
+    };
+    if program.data_model_version != DATA_MODEL_VERSION
+        || program.numeric_semantics_version != NUMERIC_SEMANTICS_VERSION
+        || program.type_rules_version != TYPE_RULES_VERSION
+    {
+        return Err(invalid(
+            "E-IR-DIGEST",
+            "IR v2 metadata versions do not match the supported target model",
+        ));
+    }
+    program.type_table.validate()?;
+    if program.type_table_digest != program.type_table.digest()
+        || program.aggregate_layout_digest != program.type_table.aggregate_layout_digest()
+    {
+        return Err(invalid(
+            "E-IR-DIGEST",
+            "IR v2 type table or aggregate layout digest mismatch",
+        ));
+    }
+
+    let entry_fn = program
+        .functions
+        .first()
+        .ok_or_else(|| invalid("E-IR-NO-ENTRY", "program contains no functions"))?;
+    if entry_fn.name != "main" {
+        return Err(invalid("E-IR-ENTRY", "entry function must be named main"));
+    }
+    if !entry_fn.params.is_empty() {
+        return Err(invalid(
+            "E-IR-ENTRY-SIGNATURE",
+            "main cannot have parameters",
+        ));
+    }
+    match profile_desc.entry_policy {
+        EntrySignaturePolicy::I32Return => {
+            if entry_fn.results.len() != 1
+                || !matches!(
+                    program.type_table.get(entry_fn.results[0]),
+                    Some(TypeKind::Int {
+                        width: IntWidth::I32,
+                        signed: true
+                    })
+                )
+            {
+                return Err(invalid(
+                    "E-IR-ENTRY",
+                    &format!("{language_profile} main must return int (i32)"),
+                ));
+            }
+        }
+        EntrySignaturePolicy::UnitReturn => {
+            if !entry_fn.results.is_empty() {
+                return Err(invalid(
+                    "E-IR-ENTRY",
+                    &format!("{language_profile} main must have no return values"),
+                ));
+            }
+        }
+        EntrySignaturePolicy::AnyScalarOrUnit => {
+            if entry_fn.results.len() > 1 {
+                return Err(invalid(
+                    "E-IR-ENTRY",
+                    &format!("{language_profile} main must return at most one scalar value"),
+                ));
+            }
+            if let Some(&ret_ty) = entry_fn.results.first() {
+                if !matches!(
+                    program.type_table.get(ret_ty),
+                    Some(TypeKind::Int { .. } | TypeKind::Float { .. } | TypeKind::Bool)
+                ) {
+                    return Err(invalid(
+                        "E-IR-ENTRY",
+                        &format!("{language_profile} main return type must be scalar or unit"),
+                    ));
+                }
+            }
+        }
+    }
+
+    verify_itables(&program.itables, &program.type_table, &program.functions)?;
+
+    let mut names = BTreeSet::new();
+    let mut local_counts = Vec::with_capacity(program.functions.len());
+    for func in &program.functions {
+        if !names.insert(func.name.as_str()) {
+            return Err(invalid("E-IR-FUNCTIONS", "function names must be unique"));
+        }
+        for &ret_ty in &func.results {
+            require_non_unit_type(&program.type_table, ret_ty)?;
+        }
+        if func.entry >= func.blocks.len() {
+            return Err(invalid(
+                "E-IR-ENTRY-BLOCK",
+                "entry does not refer to a block",
+            ));
+        }
+        let locals = collect_locals(func, &program.type_table)?;
+        let mut effects = Vec::with_capacity(func.blocks.len());
+        for (bidx, block) in func.blocks.iter().enumerate() {
+            // Whole-program native-external imports (AC-NATIVE-07): when present,
+            // `CallExtern` sites resolve against `extern_imports` (native library
+            // symbols to be resolved by the downstream native linker) instead of
+            // being forbidden as unlinked.
+            let extern_imps: Vec<(Vec<TypeId>, Vec<TypeId>)> = program
+                .extern_imports
+                .iter()
+                .map(|i| (i.params.clone(), i.results.clone()))
+                .collect();
+            let imps_ref = if extern_imps.is_empty() {
+                None
+            } else {
+                Some(extern_imps.as_slice())
+            };
+            effects.push(
+                verify_block_with_imports(
+                    block,
+                    func,
+                    &locals,
+                    &program.type_table,
+                    &program.functions,
+                    &program.itables,
+                    imps_ref,
+                )
+                .map_err(|mut diag| {
+                    diag.note.push(format!(
+                        "in IR function `{}` block #{bidx} (insts={}, term={:?})",
+                        func.name,
+                        block.instructions.len(),
+                        block.terminator
+                    ));
+                    diag
+                })?,
+            );
+        }
+        verify_initialization(func, &effects)?;
+        local_counts.push(locals.len());
+    }
+
+    Ok(VerifiedIrV2 {
+        program,
+        local_counts,
+        language_profile: language_profile.to_owned(),
+    })
+}

@@ -6521,6 +6521,17 @@ gates (agent worktree): BUILD/FMT/CLIPPY/TEST 0; 75 blocks, 563 passed / 0 faile
 no behavior change intended: same DynArena charge/alloc semantics, same dyn_eq/cmp ordering, same container dispatch order and diagnostics
 STABLE run=utiny-ir-dyn-runtime base=70cca64 at 2026-12-07 00:51
 
+# ---- 70cca64 utiny-ir-verify ----
+target: crates/utiny-ir/src/v2/verify.rs (2353 lines) -> 23-line root + 18 modules under crates/utiny-ir/src/v2/verify/ (block 134, block_aggregate 171, block_arith 108, block_builtin 134, block_calls 65, block_chan 180, block_constants 100, block_enum_dyn 260, block_exception 143, block_interface 207, block_map 86, block_pointer 160, block_rc 148, block_slice_string 146, function 218, helpers 183, ir 174, types_state 56; total 2696)
+red (agent worktree at 70cca64, array 10 -> 9): TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered: crates/utiny-ir/src/v2/verify.rs: 2353 lines / test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+green in main tree (array 6 -> 5): crate_file_layout 2 passed; frontend_crate_layout 6 passed; cargo check -p utiny-ir exit 0
+decomposition: root keeps doc + 18 mod declarations + pub use ir::verify_ir_v2 and pub(crate) use function::verify_functions_with_imports; verify_ir_v2 -> ir.rs; collect_locals/verify_itables/verify_functions_with_imports/verify_initialization -> function.rs; require_type/require_non_unit_type/check_span/pop_any_int/find_dyn_type_id/pop_dyn/cast_is_valid/local_type/pop_expect/stack_err/invalid/successors -> helpers.rs; Slots/LocalEffects/SLOT_WORDS -> types_state.rs; block.rs keeps the per-block driver, terminator checks (E-IR-SHAPE Return count, Branch bool pop), final stack/jump checks and a verify_instruction dispatcher that calls the 14 block_* family helpers in the original source order and ends with unreachable!("every InstructionV2 variant is handled by a verification family")
+equivalence: old 336-2035 instruction arms vs new family bodies concatenated in dispatcher order are exactly equal after normalization (35,566 chars both); 108 InstructionV2 variant names with identical occurrence counts; 184 invalid(code,message) pairs identical; missing lines 107 distinct / 231 occurrences, UNEXPLAINED=0 (IMPORT_REGROUPED 8, REFORMATTED 37/54 from dedent reflow plus 2 collapsed ok_or_else closures, VISIBILITY_WIDENED 20, REBORROW_REMOVED 41/148 because helpers take &mut Vec<TypeId>, RENAMED 1 match binding block.terminator -> term); no logic line dropped
+compile fixes: 35 x E0432 from child modules resolving super::inst/types -> use crate::v2::inst::* and crate::v2::types::*; MAX_LOCAL_SLOTS missing in function.rs -> use crate::MAX_LOCAL_SLOTS; missing Diagnostic import in ir.rs; fmt + clippy -p utiny-ir -D warnings clean
+gates (agent worktree): BUILD/FMT/CLIPPY/TEST 0; 75 blocks, 563 passed / 0 failed; crate_file_layout 2 + frontend_crate_layout 6; python refactor 136 OK; self-check PASS; R1 0; R5 0; R6 22
+no behavior change intended: same verification phase order, same diagnostics codes/messages and same local-slot/stack bookkeeping
+STABLE run=utiny-ir-verify base=70cca64 at 2026-12-07 01:01
+
 
 
 

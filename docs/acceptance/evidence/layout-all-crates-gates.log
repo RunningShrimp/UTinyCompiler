@@ -1,0 +1,311 @@
+$ cargo build --locked --workspace
+$ cargo fmt --all -- --check
+$ cargo clippy --locked --workspace --all-targets -- -D warnings
+$ cargo test --locked --workspace --all-targets
+$ cargo test --locked --workspace --test crate_file_layout
+$ cargo test --locked --workspace --test frontend_crate_layout
+$ python3 -I -m unittest discover -s scripts/refactor -p 'test_*.py'
+$ bash scripts/self-check.sh
+$ grep -Eq '^. G5[.]5 .* 已确认 ' docs/INSTANCE.md && echo "R1 exit=$?"      # R1
+$ git status --short -- Cargo.toml Cargo.lock && echo "(end R5 status)"     # R5
+$ grep -n 'UNKNOWN' ./docs/research/unknowns.md | wc -l                      # R6
+# Gates and red/green runs of the round "layout-all-crates": the 300-line rule in every crate and the split
+# of the files and functions over it (T11 / T12). 2026-12-06, branch refactor/split-utiny-frontends,
+# macOS arm64, rustc/cargo 1.99.1, Python 3.15.1. Record: docs/INSTANCE.md 第三十八节 item 12.
+# Each gate block was run in the workspace on the tree of the commit, before committing it; the block
+# itself is appended to this file afterwards, so the committed tree differs from the gated tree by
+# this record only. "blocks" is the number of `test result:` lines of the full `cargo test` (one per
+# test binary). The gate blocks come from one script that runs the commands above in order and keeps
+# each command's full output under /tmp; a block shows the last three lines of each output.
+# Coverage: `cargo-llvm-cov` is not installed here. The equivalent instrument-coverage flow is run
+# once per stage; the per-stage record is layout-all-crates-coverage.txt.
+
+# ---- 7ae50ee docs(layout): record the plan decisions for T11 and T12 (INSTANCE 三十八 item 12) ----
+# The first gate run (11:03:33-11:05:01, same results) was made before one statement of item 9 was
+# corrected; the second run is on the tree that was committed.
+commit 2c95a5b + the three documentation files, 2026-12-06 11:09:26
+start 2026-12-06 11:09:26 HEAD 2c95a5b label stage0-docs-b
+== working tree
+ M docs/INSTANCE.md
+ M docs/research/unknowns.md
+ M docs/tasks.md
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== build 11:09:26
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.11s
+exit=0
+== fmt 11:09:26
+
+exit=0
+== clippy 11:09:27
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.16s
+exit=0
+== test 11:09:28
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=74
+passed=561 failed=0 ignored=0
+== layout suites 11:10:53
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+== self-check 11:10:53
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 11:10:54
+gates script exit=0
+
+# ---- test(layout): extend the 300-line check to the other crates ----
+# New: tests/crate_file_layout.rs (TEST-LAYOUT-07, TEST-LAYOUT-08) and its table tests/crate_file_oversize/mod.rs.
+# The table sits in that directory, not in tests/crate_file_layout/oversize.rs as the plan first said:
+# a test file is a crate root, so a `mod` it declares resolves under tests/, not under a directory of its own name.
+# Red state 1: the table empty (`OVERSIZE_FILES: [(&str, usize, &str); 0] = []`). TEST-LAYOUT-07 fails and lists
+# the 29 files with their line counts; TEST-LAYOUT-08 passes, an empty table breaks none of its rules.
+# A first attempt of this run did not compile: the test dereferenced `cap`, which the array iteration yields
+# by value (E0308, E0614). That was a defect of the new test and was fixed before this run.
+$ cargo test --locked --workspace --test crate_file_layout
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.40s
+     Running tests/crate_file_layout.rs (target/debug/deps/crate_file_layout-4cd9a8da8f86ddfd)
+
+running 2 tests
+test test_layout_08_registrations_cannot_get_looser ... ok
+test test_layout_07_other_crates_files_stay_within_300_lines ... FAILED
+
+failures:
+
+---- test_layout_07_other_crates_files_stay_within_300_lines stdout ----
+
+thread 'test_layout_07_other_crates_files_stay_within_300_lines' (6931309) panicked at tests/crate_file_layout.rs:124:5:
+TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered:
+  crates/utiny-backend/src/codegen.rs: 6208 lines
+  crates/utiny-backend/src/driver.rs: 859 lines
+  crates/utiny-backend/src/pipeline.rs: 466 lines
+  crates/utiny-backend/src/runtime.rs: 4131 lines
+  crates/utiny-cli/src/main.rs: 835 lines
+  crates/utiny-cli/src/render.rs: 594 lines
+  crates/utiny-core/src/diagnostic.rs: 721 lines
+  crates/utiny-core/src/numerics.rs: 1344 lines
+  crates/utiny-core/src/project.rs: 496 lines
+  crates/utiny-core/src/workspace.rs: 1659 lines
+  crates/utiny-driver/src/artifact_io.rs: 535 lines
+  crates/utiny-driver/src/cache.rs: 1000 lines
+  crates/utiny-driver/src/diagnostics.rs: 2732 lines
+  crates/utiny-driver/src/lib.rs: 830 lines
+  crates/utiny-driver/src/parallel.rs: 430 lines
+  crates/utiny-ir/src/v2/artifact.rs: 316 lines
+  crates/utiny-ir/src/v2/bigint.rs: 652 lines
+  crates/utiny-ir/src/v2/dyn_runtime.rs: 1937 lines
+  crates/utiny-ir/src/v2/inst.rs: 703 lines
+  crates/utiny-ir/src/v2/linker.rs: 1372 lines
+  crates/utiny-ir/src/v2/memory.rs: 1056 lines
+  crates/utiny-ir/src/v2/module.rs: 541 lines
+  crates/utiny-ir/src/v2/types.rs: 987 lines
+  crates/utiny-ir/src/v2/verify.rs: 2353 lines
+  crates/utiny-ir/src/v2/vm.rs: 5031 lines
+  crates/utiny-ir/src/verify.rs: 347 lines
+  crates/utiny-ir/src/vm.rs: 312 lines
+  crates/utiny-lir/src/lib.rs: 740 lines
+  crates/utiny-lir/src/lower.rs: 1326 lines
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_layout_07_other_crates_files_stay_within_300_lines
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p utiny-compiler --test crate_file_layout`
+
+# Red state 2: a deliberately wrong table, to see every rule of TEST-LAYOUT-08 and the other arms of 07 fail.
+# The table held these eight entries (path, cap, reason), in this order:
+#   ("crates/utiny-backend/src/runtime.rs", 4131, "   "),
+#   ("crates/utiny-core/src/lib.rs", 25, "a file that fits"),
+#   ("crates/utiny-core/src/no_such_file.rs", 400, "no such file"),
+#   ("crates/utiny-ir/src/v2/vm.rs", 400, "a cap that is not the line count"),
+#   ("crates/utiny-ir/src/v2/vm.rs", 312, "listed twice"),
+#   ("crates/utiny-lir/src/lib.rs", 300, "a cap within the limit"),
+#   ("crates/utiny-ir/src/verify.rs", 347, "listed after a later path"),
+#   ("tests/crate_file_layout.rs", 400, "not a file this scan checks"),
+$ cargo test --locked --workspace --test crate_file_layout
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.22s
+     Running tests/crate_file_layout.rs (target/debug/deps/crate_file_layout-4cd9a8da8f86ddfd)
+
+running 2 tests
+test test_layout_07_other_crates_files_stay_within_300_lines ... FAILED
+test test_layout_08_registrations_cannot_get_looser ... FAILED
+
+failures:
+
+---- test_layout_07_other_crates_files_stay_within_300_lines stdout ----
+
+thread 'test_layout_07_other_crates_files_stay_within_300_lines' (6934058) panicked at tests/crate_file_layout.rs:124:5:
+TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered:
+  crates/utiny-backend/src/codegen.rs: 6208 lines
+  crates/utiny-backend/src/driver.rs: 859 lines
+  crates/utiny-backend/src/pipeline.rs: 466 lines
+  crates/utiny-cli/src/main.rs: 835 lines
+  crates/utiny-cli/src/render.rs: 594 lines
+  crates/utiny-core/src/diagnostic.rs: 721 lines
+  crates/utiny-core/src/lib.rs: 25 lines, so it fits; drop the entry
+  crates/utiny-core/src/numerics.rs: 1344 lines
+  crates/utiny-core/src/project.rs: 496 lines
+  crates/utiny-core/src/workspace.rs: 1659 lines
+  crates/utiny-driver/src/artifact_io.rs: 535 lines
+  crates/utiny-driver/src/cache.rs: 1000 lines
+  crates/utiny-driver/src/diagnostics.rs: 2732 lines
+  crates/utiny-driver/src/lib.rs: 830 lines
+  crates/utiny-driver/src/parallel.rs: 430 lines
+  crates/utiny-ir/src/v2/artifact.rs: 316 lines
+  crates/utiny-ir/src/v2/bigint.rs: 652 lines
+  crates/utiny-ir/src/v2/dyn_runtime.rs: 1937 lines
+  crates/utiny-ir/src/v2/inst.rs: 703 lines
+  crates/utiny-ir/src/v2/linker.rs: 1372 lines
+  crates/utiny-ir/src/v2/memory.rs: 1056 lines
+  crates/utiny-ir/src/v2/module.rs: 541 lines
+  crates/utiny-ir/src/v2/types.rs: 987 lines
+  crates/utiny-ir/src/v2/verify.rs: 2353 lines
+  crates/utiny-ir/src/v2/vm.rs: 5031 lines, registered for 400
+  crates/utiny-ir/src/vm.rs: 312 lines
+  crates/utiny-lir/src/lib.rs: 740 lines, registered for 300
+  crates/utiny-lir/src/lower.rs: 1326 lines
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- test_layout_08_registrations_cannot_get_looser stdout ----
+
+thread 'test_layout_08_registrations_cannot_get_looser' (6934059) panicked at tests/crate_file_layout.rs:163:5:
+TEST-LAYOUT-08: a registration is the file's own line count, over the limit, with a reason:
+  crates/utiny-ir/src/v2/vm.rs is not listed before crates/utiny-ir/src/v2/vm.rs
+  crates/utiny-lir/src/lib.rs is not listed before crates/utiny-ir/src/verify.rs
+  crates/utiny-backend/src/runtime.rs: registered without a reason
+  crates/utiny-core/src/lib.rs: registered for 25 lines, which is within the limit
+  crates/utiny-core/src/no_such_file.rs: registered, but no such file is checked here
+  crates/utiny-ir/src/v2/vm.rs: registered for 400 lines, the file has 5031
+  crates/utiny-ir/src/v2/vm.rs: registered for 312 lines, the file has 5031
+  crates/utiny-lir/src/lib.rs: registered for 300 lines, which is within the limit
+  crates/utiny-lir/src/lib.rs: registered for 300 lines, the file has 740
+  tests/crate_file_layout.rs: registered, but no such file is checked here
+
+
+failures:
+    test_layout_07_other_crates_files_stay_within_300_lines
+    test_layout_08_registrations_cannot_get_looser
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p utiny-compiler --test crate_file_layout`
+
+# Red state 3: the Python cross-check against that same wrong table (three new tests fail, two existing pass).
+$ python3 -I -m unittest discover -s scripts/refactor -p 'test_layout_registration.py'
+FFF..
+======================================================================
+FAIL: test_a_registration_is_the_line_count_of_a_file_over_the_limit (test_layout_registration.CrateRegistration.test_a_registration_is_the_line_count_of_a_file_over_the_limit)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_layout_registration.py", line 147, in test_a_registration_is_the_line_count_of_a_file_over_the_limit
+    self.assertGreater(cap, files.LIMIT, f"{path}: registered within the limit")
+    ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 25 not greater than 300 : crates/utiny-core/src/lib.rs: registered within the limit
+
+======================================================================
+FAIL: test_every_registration_has_a_reason (test_layout_registration.CrateRegistration.test_every_registration_has_a_reason)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_layout_registration.py", line 152, in test_every_registration_has_a_reason
+    self.assertTrue(reason.strip(), f"{path}: registered without a reason")
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: '' is not true : crates/utiny-backend/src/runtime.rs: registered without a reason
+
+======================================================================
+FAIL: test_the_table_names_every_oversize_file_of_the_other_crates (test_layout_registration.CrateRegistration.test_the_table_names_every_oversize_file_of_the_other_crates)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_layout_registration.py", line 135, in test_the_table_names_every_oversize_file_of_the_other_crates
+    self.assertEqual(len(table), len(entries), "a path is registered twice")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 6 != 7 : a path is registered twice
+
+----------------------------------------------------------------------
+Ran 5 tests in 6.935s
+
+FAILED (failures=3)
+
+# Green: the table of 29 registrations, each the file's line count on 2026-12-06.
+$ cargo test --locked --workspace --test crate_file_layout
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.23s
+     Running tests/crate_file_layout.rs (target/debug/deps/crate_file_layout-4cd9a8da8f86ddfd)
+
+running 2 tests
+test test_layout_08_registrations_cannot_get_looser ... ok
+test test_layout_07_other_crates_files_stay_within_300_lines ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+$ python3 -I -m unittest discover -s scripts/refactor -p 'test_layout_registration.py'
+.....
+----------------------------------------------------------------------
+Ran 5 tests in 6.918s
+
+OK
+$ python3 -I -m unittest discover -s scripts/refactor -p 'test_*.py'
+.............................................................................................................
+----------------------------------------------------------------------
+Ran 109 tests in 35.209s
+
+OK
+
+# Gates of that tree, run before the commit; this block was appended afterwards.
+start 2026-12-06 11:18:45 HEAD 7ae50ee label stage0-2
+== working tree
+ M scripts/refactor/test_layout_registration.py
+?? docs/acceptance/evidence/layout-all-crates-gates.log
+?? tests/crate_file_layout.rs
+?? tests/crate_file_oversize/
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== build 11:18:45
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.02s
+exit=0
+== fmt 11:18:45
+
+exit=0
+== clippy 11:18:46
+    Checking utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.23s
+exit=0
+== test 11:18:46
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites 11:20:11
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+crate_file_layout exit=0
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== self-check 11:20:11
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 11:20:11
+gates script exit=0

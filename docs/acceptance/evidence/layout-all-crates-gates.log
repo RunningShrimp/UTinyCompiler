@@ -5821,3 +5821,23 @@ equivalence: every extracted body is token-identical to its pre-cut arm (token c
 gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0; cargo clippy --locked --workspace --all-targets -- -D warnings exit 0; cargo test --locked --workspace --all-targets exit 0 (75 test result blocks, passed=563 failed=0); crate_file_layout 2 passed; frontend_crate_layout 6 passed; python3 -I -m unittest discover -s scripts/refactor -p 'test_*.py' Ran 136 tests OK (DECOMPOSED_FUNCTIONS now 23); bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN markers.
 no behavior change intended: the same arms run in the same match order; the extracted methods take the same values by reference.
 STABLE run=frontend-rust-check-expr-inner base=1c45e9c at 2026-12-06 19:17:05
+
+== run frontend-c-type-specifier over ebb25dc, 19:11:20-19:23:58
+label: frontend-c-type-specifier
+base: ebb25dc
+red: entry removed from tests/frontend_oversize/mod.rs (OVERSIZE_FUNCTIONS 21 -> 20) -> cargo test --locked --test frontend_crate_layout:
+  TEST-LAYOUT-05: frontend files stay within 300 lines unless registered
+  crates/utiny-frontend-c/src/c11/parse_type_specifier_with_quals_fn.rs: 433 lines
+  test result: FAILED. 5 passed; 1 failed
+green: crates/utiny-frontend-c/src/c11/parse_type_specifier_with_quals_fn.rs 433 -> 171 lines;
+  new crates/utiny-frontend-c/src/c11/parse_type_specifier_with_quals_fn/primitive.rs 281 lines with
+  pub(super) fn parse_primitive_type_specifier(tokens: &[Token], index: &mut usize, file: &str, source_len: usize, env: &mut C11TypeEnv, quals: &mut Qualifiers) -> C11Result<C11Type>
+  holding the keyword table (void/_Bool/char/short/int/long/float/double/_Complex/_BitInt/unsigned/signed) and the combination ladder ending in E-C11-SYNTAX 'incomplete type specifier';
+  the root keeps the qualifier loop and the struct/union/enum/typeof/typedef dispatch, then calls the helper and returns Ok((ty, quals)).
+wc -l: 171 root, 281 primitive
+equivalence: old lines 165-431 moved verbatim except the two return-shape normalizations forced by the helper signature:
+  the _BitInt arm returns Ok(C11Type::BitInt { bits, signed }) instead of Ok((C11Type::BitInt { bits, signed }, quals)) (-4 tokens: '(',' quals',')'),
+  and the function tail returns Ok(ty) (the root wraps it back into Ok((ty, quals))). Nothing else changed; the token-multiset delta over the moved slice is exactly those 4 tokens.
+gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0; cargo clippy --locked --workspace --all-targets -- -D warnings exit 0; cargo test --locked --workspace --all-targets exit 0 (75 test result blocks, passed=563 failed=0); crate_file_layout 2 passed; frontend_crate_layout 6 passed; python3 -I -m unittest discover -s scripts/refactor -p 'test_*.py' Ran 136 tests OK (DECOMPOSED_FUNCTIONS now 24); bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN markers.
+no behavior change intended: the same keyword scan and ladder run in the same order with the same qualifiers; only the return wrapping moved to the caller.
+STABLE run=frontend-c-type-specifier base=ebb25dc at 2026-12-06 19:23:58

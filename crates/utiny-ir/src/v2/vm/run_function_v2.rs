@@ -1,15 +1,17 @@
-use super::frame::{FrameV2, TryHandler};
 use super::goroutine::{GoroutineState, build_deadlock_diag};
 use super::limits::validate_limits;
 use super::state::VmState;
 use super::step_builtin::step_builtin;
 use super::step_call::step_call;
 use super::step_chan::step_chan;
+use super::step_enum_dyn::step_enum_dyn;
+use super::step_exception::step_exception;
 use super::step_goroutine::step_goroutine;
 use super::step_interface::step_interface;
 use super::step_map::step_map;
 use super::step_numeric::step_numeric;
 use super::step_ptr::step_ptr;
+use super::step_rc::step_rc;
 use super::step_scope::step_scope;
 use super::step_select::step_select;
 use super::step_slice::step_slice;
@@ -28,7 +30,6 @@ pub(super) fn run_function_v2(
 ) -> DiagnosticResult<VmExecResult> {
     validate_limits(limits)?;
     let program = verified.program();
-    let table = &program.type_table;
     let mut st = VmState::new(verified, entry, arguments, limits);
 
     loop {
@@ -37,7 +38,6 @@ pub(super) fn run_function_v2(
         }
         let VmState {
             mem,
-            dyn_arena,
             stdout_buf,
             stderr_buf,
             goroutines,
@@ -253,601 +253,38 @@ pub(super) fn run_function_v2(
                         });
                     }
                 }
-                InstructionV2::SliceFromArrayPtr {
-                    slice_ty,
-                    array_ptr_ty,
-                } => {
-                    let VmValue::Pointer { handle } = stack.pop().expect("stack") else {
-                        unreachable!()
-                    };
-                    let TypeKind::Slice { elem } =
-                        *table.get(table.unwrap_named(*slice_ty)).expect("slice")
-                    else {
-                        unreachable!()
-                    };
-                    let TypeKind::Pointer { target, .. } =
-                        *table.get(table.unwrap_named(*array_ptr_ty)).expect("ptr")
-                    else {
-                        unreachable!()
-                    };
-                    let TypeKind::Array { len, .. } =
-                        *table.get(table.unwrap_named(target)).expect("array")
-                    else {
-                        unreachable!()
-                    };
-                    stack.push(VmValue::Slice {
-                        elem_ty: elem,
-                        data: handle,
-                        len: len as usize,
-                        cap: len as usize,
-                    });
+                InstructionV2::SliceFromArrayPtr { .. }
+                | InstructionV2::MakeTaggedEnum { .. }
+                | InstructionV2::TaggedEnumTag { .. }
+                | InstructionV2::TaggedEnumPayloadAt { .. }
+                | InstructionV2::DynBox { .. }
+                | InstructionV2::DynUnboxAt { .. }
+                | InstructionV2::DynConst { .. }
+                | InstructionV2::DynUnaryAt { .. }
+                | InstructionV2::DynBinaryAt { .. }
+                | InstructionV2::DynContainerAt { .. } => {
+                    step_enum_dyn(verified, &mut st, inst)?;
                 }
-                InstructionV2::MakeTaggedEnum { ty, variant_idx } => {
-                    let resolved = table.unwrap_named(*ty);
-                    let TypeKind::TaggedEnum { variants, .. } =
-                        table.get(resolved).expect("verified tagged enum")
-                    else {
-                        unreachable!()
-                    };
-                    let variant = &variants[*variant_idx];
-                    let mut fields = vec![VmValue::Bool { value: false }; variant.payload.len()];
-                    for slot in fields.iter_mut().rev() {
-                        *slot = stack.pop().expect("stack");
-                    }
-                    stack.push(VmValue::TaggedEnum {
-                        ty: resolved,
-                        tag: variant.tag,
-                        variant_idx: *variant_idx,
-                        fields,
-                    });
+                InstructionV2::CleanupPush { .. }
+                | InstructionV2::TryPush { .. }
+                | InstructionV2::TryPop
+                | InstructionV2::ThrowAt { .. }
+                | InstructionV2::CatchValue { .. }
+                | InstructionV2::RethrowAt { .. }
+                | InstructionV2::ClearException => {
+                    step_exception(verified, &mut st, inst)?;
                 }
-                InstructionV2::TaggedEnumTag { .. } => {
-                    let VmValue::TaggedEnum { tag, .. } = stack.pop().expect("stack") else {
-                        unreachable!()
-                    };
-                    stack.push(VmValue::Int {
-                        width: IntWidth::I32,
-                        signed: false,
-                        bits: u64::from(tag),
-                    });
-                }
-                InstructionV2::TaggedEnumPayloadAt {
-                    variant_idx,
-                    field_idx,
-                    source,
-                    ..
-                } => {
-                    let VmValue::TaggedEnum {
-                        variant_idx: actual_idx,
-                        fields,
-                        ..
-                    } = stack.pop().expect("stack")
-                    else {
-                        unreachable!()
-                    };
-                    if actual_idx != *variant_idx {
-                        return Err(Diagnostic::runtime_fault(
-                            "E-VM-ENUM-TAG",
-                            format!(
-                                "tagged enum variant mismatch: expected variant #{variant_idx}, found #{actual_idx}"
-                            ),
-                            "check the active enum tag before extracting its payload",
-                            Some(source),
-                        ));
-                    }
-                    stack.push(fields[*field_idx].clone());
-                }
-                InstructionV2::DynBox { .. } => {
-                    let val = stack.pop().expect("stack");
-                    stack.push(VmValue::Dyn(box_vm_value(val)));
-                }
-                InstructionV2::DynUnboxAt { to_ty, source } => {
-                    let VmValue::Dyn(d) = stack.pop().expect("stack") else {
-                        unreachable!()
-                    };
-                    stack.push(unbox_dyn_value(table, *to_ty, d, source)?);
-                }
-                InstructionV2::DynConst { lit } => {
-                    stack.push(VmValue::Dyn(eval_dyn_const(lit)));
-                }
-                InstructionV2::DynUnaryAt { op, source } => {
-                    let VmValue::Dyn(d) = stack.pop().expect("stack") else {
-                        unreachable!()
-                    };
-                    stack.push(dyn_arena.eval_unary(*op, d, source)?);
-                }
-                InstructionV2::DynBinaryAt { op, source } => {
-                    let VmValue::Dyn(rhs) = stack.pop().expect("stack") else {
-                        unreachable!()
-                    };
-                    let VmValue::Dyn(lhs) = stack.pop().expect("stack") else {
-                        unreachable!()
-                    };
-                    stack.push(dyn_arena.eval_binary(*op, lhs, rhs, source)?);
-                }
-                InstructionV2::DynContainerAt { op, arity, source } => {
-                    if *op == DynContainerOp::CallDyn {
-                        let mut call_args = vec![DynVal::Null; *arity];
-                        for slot in call_args.iter_mut().rev() {
-                            let VmValue::Dyn(d) = stack.pop().expect("stack") else {
-                                unreachable!()
-                            };
-                            *slot = d;
-                        }
-                        let VmValue::Dyn(callee) = stack.pop().expect("stack") else {
-                            unreachable!()
-                        };
-                        let DynVal::Func { function, env } = callee else {
-                            return Err(Diagnostic::runtime_fault(
-                                "E-VM-DYN-TYPE",
-                                "object is not callable",
-                                "only functions or closures can be invoked via CallDyn",
-                                Some(source),
-                            ));
-                        };
-                        let callee_fn = program.functions.get(function).ok_or_else(|| {
-                            Diagnostic::runtime_fault(
-                                "E-VM-DYN-TYPE",
-                                "invalid dynamic function index",
-                                "rebuild with valid IR v2",
-                                Some(source),
-                            )
-                        })?;
-                        let env_offset = usize::from(env.is_some());
-                        if callee_fn.params.len() != call_args.len() + env_offset
-                            || callee_fn.results.len() != 1
-                        {
-                            return Err(Diagnostic::runtime_fault(
-                                "E-VM-DYN-TYPE",
-                                format!(
-                                    "dynamic call arity mismatch: expected {} args, got {}",
-                                    callee_fn.params.len().saturating_sub(env_offset),
-                                    call_args.len()
-                                ),
-                                "pass the exact number of arguments expected by the callable",
-                                Some(source),
-                            ));
-                        }
-                        if frames.len() >= limits.max_frames {
-                            return Err(Diagnostic::project_config(
-                                "E-VM-FRAME-BUDGET",
-                                "execution call depth budget is exhausted",
-                                "increase max_frames or inspect recursive calls",
-                            ));
-                        }
-                        let mut called = FrameV2::new(verified, function);
-                        if let Some(handle) = env {
-                            called.locals[0] = Some(VmValue::Pointer { handle });
-                        }
-                        for (i, arg) in call_args.into_iter().enumerate() {
-                            called.locals[env_offset + i] = Some(VmValue::Dyn(arg));
-                        }
-                        called.stack_base = stack.len();
-                        frames.push(called);
-                    } else {
-                        let pop_count = match op {
-                            DynContainerOp::MakeTuple
-                            | DynContainerOp::MakeList
-                            | DynContainerOp::MakeSet => *arity,
-                            DynContainerOp::MakeDict => *arity * 2,
-                            DynContainerOp::MakeObject { .. } => 0,
-                            DynContainerOp::ListPush
-                            | DynContainerOp::ListExtend
-                            | DynContainerOp::ListRemove
-                            | DynContainerOp::DelItem
-                            | DynContainerOp::DictUpdate
-                            | DynContainerOp::SetAdd
-                            | DynContainerOp::SetDiscard
-                            | DynContainerOp::ObjDelAttr
-                            | DynContainerOp::SetUnion
-                            | DynContainerOp::SetInter
-                            | DynContainerOp::SetDiff
-                            | DynContainerOp::ObjGetAttr
-                            | DynContainerOp::ObjHasAttr => 2,
-                            DynContainerOp::ListPop
-                            | DynContainerOp::DictKeys
-                            | DynContainerOp::DictValues
-                            | DynContainerOp::DictItems
-                            | DynContainerOp::ObjAttrsDict
-                            | DynContainerOp::ListReverse
-                            | DynContainerOp::ListSort
-                            | DynContainerOp::ObjClassId => 1,
-                            DynContainerOp::ListInsert
-                            | DynContainerOp::SetItem
-                            | DynContainerOp::ObjSetAttr
-                            | DynContainerOp::DictGetDefault
-                            | DynContainerOp::DictPop => 3,
-                            DynContainerOp::SliceGet => 4,
-                            DynContainerOp::SliceSet => 5,
-                            DynContainerOp::CallDyn => unreachable!(),
-                        };
-                        let mut args = vec![DynVal::Null; pop_count];
-                        for slot in args.iter_mut().rev() {
-                            let VmValue::Dyn(d) = stack.pop().expect("stack") else {
-                                unreachable!()
-                            };
-                            *slot = d;
-                        }
-                        if let Some(res) = dyn_arena.eval_container_non_call(*op, args, source)? {
-                            stack.push(res);
-                        }
-                    }
-                }
-                InstructionV2::CleanupPush { .. } => {
-                    let thunk = stack.pop().expect("stack");
-                    let cur = frames.last_mut().expect("active frame");
-                    let sd = cur.scope_depth;
-                    cur.cleanups.push((sd, thunk));
-                }
-                InstructionV2::TryPush {
-                    catch_block,
-                    exc_ty,
-                } => {
-                    let cur = frames.last_mut().expect("active frame");
-                    let sd = cur.scope_depth;
-                    cur.try_handlers.push(TryHandler {
-                        catch_block: *catch_block,
-                        exc_ty: *exc_ty,
-                        scope_depth: sd,
-                        stack_height: stack.len(),
-                    });
-                }
-                InstructionV2::TryPop => {
-                    let cur = frames.last_mut().expect("active frame");
-                    if cur.try_handlers.pop().is_none() {
-                        return Err(Diagnostic::runtime_fault(
-                            "E-VM-TRY-UNDERFLOW",
-                            "TryPop executed with no active exception handler",
-                            "pair every TryPush with a matching TryPop",
-                            None,
-                        ));
-                    }
-                }
-                InstructionV2::ThrowAt { exc_ty, source } => {
-                    let val = stack.pop().expect("stack");
-                    if frames.iter().any(|f| f.is_unwind_cleanup_frame) {
-                        return Err(Diagnostic::runtime_fault(
-                            "E-VM-DOUBLE-THROW",
-                            "exception thrown while unwinding a scope cleanup/destructor",
-                            "avoid throwing uncaught exceptions from destructors or Drop::drop",
-                            Some(source),
-                        ));
-                    }
-                    *active_exception = Some((*exc_ty, val, source.clone()));
-                    let cur = frames.last_mut().expect("active frame");
-                    cur.exc_unwinding = true;
-                    cur.pending_return = None;
-                    stack.truncate(cur.stack_base);
-                    if let Some(err) = step_exc_unwind_frames(
-                        verified,
-                        &mut *frames,
-                        &mut *stack,
-                        &mut *mem,
-                        &mut *active_exception,
-                        limits.max_frames,
-                    ) {
-                        return Err(err);
-                    }
-                }
-                InstructionV2::CatchValue { exc_ty } => {
-                    let cur = frames.last().expect("active frame");
-                    let Some((caught_ty, val, span)) = &cur.caught_exception else {
-                        return Err(Diagnostic::runtime_fault(
-                            "E-VM-EXCEPTION-TYPE",
-                            "CatchValue executed with no active caught exception",
-                            "only execute CatchValue inside a catch handler before ClearException",
-                            None,
-                        ));
-                    };
-                    if *caught_ty != *exc_ty {
-                        return Err(Diagnostic::runtime_fault(
-                            "E-VM-EXCEPTION-TYPE",
-                            "caught exception type does not match CatchValue TypeId",
-                            "match the exception payload type in TryPush and CatchValue",
-                            Some(span),
-                        ));
-                    }
-                    stack.push(val.clone());
-                }
-                InstructionV2::RethrowAt { source } => {
-                    if frames.iter().any(|f| f.is_unwind_cleanup_frame) {
-                        return Err(Diagnostic::runtime_fault(
-                            "E-VM-DOUBLE-THROW",
-                            "exception rethrown while unwinding a scope cleanup/destructor",
-                            "avoid rethrowing from destructors during stack unwinding",
-                            Some(source),
-                        ));
-                    }
-                    let cur = frames.last_mut().expect("active frame");
-                    let Some((exc_ty, val, orig_span)) = cur.caught_exception.take() else {
-                        return Err(Diagnostic::runtime_fault(
-                            "E-VM-EXCEPTION-TYPE",
-                            "RethrowAt executed with no active caught exception",
-                            "only execute bare rethrow inside an active catch handler",
-                            Some(source),
-                        ));
-                    };
-                    *active_exception = Some((exc_ty, val, orig_span));
-                    cur.exc_unwinding = true;
-                    cur.pending_return = None;
-                    stack.truncate(cur.stack_base);
-                    if let Some(err) = step_exc_unwind_frames(
-                        verified,
-                        &mut *frames,
-                        &mut *stack,
-                        &mut *mem,
-                        &mut *active_exception,
-                        limits.max_frames,
-                    ) {
-                        return Err(err);
-                    }
-                }
-                InstructionV2::ClearException => {
-                    frames.last_mut().expect("active frame").caught_exception = None;
-                }
-                InstructionV2::RcNewAt {
-                    rc_ty,
-                    mutable,
-                    source,
-                } => {
-                    let TypeKind::Rc { elem } =
-                        *table.get(table.unwrap_named(*rc_ty)).expect("verified rc")
-                    else {
-                        unreachable!()
-                    };
-                    let val = stack.pop().expect("stack");
-                    let sz = table.size_of(elem).unwrap_or(8).max(1) as usize;
-                    let al = table.align_of(elem).unwrap_or(8).max(1) as usize;
-                    let storage = mem.alloc(sz, al, AllocKind::RcBacking, false, source)?;
-                    store_value_to_mem(table, &mut *mem, storage, elem, &val, source)?;
-                    if !*mutable {
-                        mem.mark_readonly(storage);
-                    }
-                    let rc_id = (dyn_arena.rc_cells.len() as u64) + 1;
-                    dyn_arena.rc_cells.push(RcCell {
-                        elem_ty: elem,
-                        strong: 1,
-                        storage,
-                        mutable: *mutable,
-                    });
-                    stack.push(VmValue::Rc {
-                        elem_ty: elem,
-                        rc_id: Some(rc_id),
-                    });
-                }
-                InstructionV2::RcClone { .. } => {
-                    let VmValue::Rc { elem_ty, rc_id } = stack.pop().expect("stack") else {
-                        unreachable!()
-                    };
-                    if let Some(id) = rc_id {
-                        let cell = dyn_arena
-                            .rc_cells
-                            .get_mut((id - 1) as usize)
-                            .expect("rc cell");
-                        if cell.strong == 0 {
-                            return Err(Diagnostic::runtime_fault(
-                                "E-VM-DANGLING-PTR",
-                                "attempted to clone a dropped Rc handle",
-                                "do not clone Rc after its strong count reached 0",
-                                None,
-                            ));
-                        }
-                        cell.strong += 1;
-                    }
-                    stack.push(VmValue::Rc { elem_ty, rc_id });
-                }
-                InstructionV2::RcDropAt { source, .. } => {
-                    let VmValue::Rc { rc_id, .. } = stack.pop().expect("stack") else {
-                        unreachable!()
-                    };
-                    if let Some(id) = rc_id {
-                        let cell =
-                            dyn_arena
-                                .rc_cells
-                                .get_mut((id - 1) as usize)
-                                .ok_or_else(|| {
-                                    Diagnostic::runtime_fault(
-                                        "E-VM-DOUBLE-FREE",
-                                        "invalid Rc handle on drop",
-                                        "drop each Rc handle at most once",
-                                        Some(source),
-                                    )
-                                })?;
-                        if cell.strong == 0 {
-                            return Err(Diagnostic::runtime_fault(
-                                "E-VM-DOUBLE-FREE",
-                                "double drop of Rc handle whose strong count is already 0",
-                                "drop each Rc handle at most once",
-                                Some(source),
-                            ));
-                        }
-                        cell.strong -= 1;
-                        if cell.strong == 0 {
-                            mem.release_alloc(cell.storage.alloc_id);
-                        }
-                    }
-                }
-                InstructionV2::RcDerefAt { source, .. } => {
-                    let VmValue::Rc { rc_id, .. } = stack.pop().expect("stack") else {
-                        unreachable!()
-                    };
-                    let Some(id) = rc_id else {
-                        return Err(Diagnostic::runtime_fault(
-                            "E-VM-NULL-DEREF",
-                            "dereferenced null/empty Rc/shared_ptr handle",
-                            "check shared_ptr for null before dereferencing",
-                            Some(source),
-                        ));
-                    };
-                    let cell = dyn_arena.rc_cells.get((id - 1) as usize).ok_or_else(|| {
-                        Diagnostic::runtime_fault(
-                            "E-VM-DANGLING-PTR",
-                            "unknown Rc handle",
-                            "ensure Rc is alive before dereferencing",
-                            Some(source),
-                        )
-                    })?;
-                    if cell.strong == 0 {
-                        return Err(Diagnostic::runtime_fault(
-                            "E-VM-DANGLING-PTR",
-                            "dereferenced dropped Rc handle",
-                            "ensure Rc strong count > 0 before dereferencing",
-                            Some(source),
-                        ));
-                    }
-                    let val = load_value_from_mem(table, mem, cell.storage, cell.elem_ty, source)?;
-                    stack.push(val);
-                }
-                InstructionV2::RcAsPtrAt { source, .. } => {
-                    let VmValue::Rc { rc_id, .. } = stack.pop().expect("stack") else {
-                        unreachable!()
-                    };
-                    let Some(id) = rc_id else {
-                        stack.push(VmValue::Pointer {
-                            handle: PtrHandle::null(),
-                        });
-                        continue;
-                    };
-                    let cell = dyn_arena.rc_cells.get((id - 1) as usize).ok_or_else(|| {
-                        Diagnostic::runtime_fault(
-                            "E-VM-DANGLING-PTR",
-                            "unknown Rc handle",
-                            "ensure Rc is alive",
-                            Some(source),
-                        )
-                    })?;
-                    if cell.strong == 0 {
-                        return Err(Diagnostic::runtime_fault(
-                            "E-VM-DANGLING-PTR",
-                            "cannot take pointer from dropped Rc handle",
-                            "ensure Rc strong count > 0",
-                            Some(source),
-                        ));
-                    }
-                    stack.push(VmValue::Pointer {
-                        handle: cell.storage,
-                    });
-                }
-                InstructionV2::RcStrongCount { .. } => {
-                    let VmValue::Rc { rc_id, .. } = stack.pop().expect("stack") else {
-                        unreachable!()
-                    };
-                    let count = rc_id
-                        .and_then(|id| dyn_arena.rc_cells.get((id - 1) as usize))
-                        .map_or(0, |c| c.strong as u64);
-                    stack.push(VmValue::Int {
-                        width: IntWidth::I64,
-                        signed: false,
-                        bits: count,
-                    });
-                }
-                InstructionV2::RefCellNewAt { cell_ty, source } => {
-                    let TypeKind::RefCell { elem } =
-                        *table.get(table.unwrap_named(*cell_ty)).expect("refcell")
-                    else {
-                        unreachable!()
-                    };
-                    let val = stack.pop().expect("stack");
-                    let sz = table.size_of(elem).unwrap_or(8).max(1) as usize;
-                    let al = table.align_of(elem).unwrap_or(8).max(1) as usize;
-                    let storage = mem.alloc(sz, al, AllocKind::RefCellBacking, false, source)?;
-                    store_value_to_mem(table, &mut *mem, storage, elem, &val, source)?;
-                    let cell_id = (dyn_arena.ref_cells.len() as u64) + 1;
-                    dyn_arena.ref_cells.push(RefCellState {
-                        elem_ty: elem,
-                        storage,
-                        borrow_state: 0,
-                    });
-                    stack.push(VmValue::RefCell {
-                        elem_ty: elem,
-                        cell_id: Some(cell_id),
-                    });
-                }
-                InstructionV2::RefCellBorrowAt {
-                    mutable, source, ..
-                } => {
-                    let VmValue::RefCell { cell_id, .. } = stack.pop().expect("stack") else {
-                        unreachable!()
-                    };
-                    let Some(id) = cell_id else {
-                        return Err(Diagnostic::runtime_fault(
-                            "E-VM-REFCELL-BORROW",
-                            "attempted to borrow an uninitialized RefCell handle",
-                            "construct RefCell via RefCell::new before borrowing",
-                            Some(source),
-                        ));
-                    };
-                    let cell = dyn_arena
-                        .ref_cells
-                        .get_mut((id - 1) as usize)
-                        .expect("refcell state");
-                    if *mutable {
-                        if cell.borrow_state != 0 {
-                            return Err(Diagnostic::runtime_fault(
-                                "E-VM-REFCELL-BORROW",
-                                "RefCell already borrowed when requesting mutable borrow",
-                                "drop existing Ref/RefMut guards before calling borrow_mut()",
-                                Some(source),
-                            ));
-                        }
-                        cell.borrow_state = -1;
-                    } else {
-                        if cell.borrow_state < 0 {
-                            return Err(Diagnostic::runtime_fault(
-                                "E-VM-REFCELL-BORROW",
-                                "RefCell already mutably borrowed when requesting shared borrow",
-                                "drop existing RefMut guard before calling borrow()",
-                                Some(source),
-                            ));
-                        }
-                        cell.borrow_state += 1;
-                    }
-                    stack.push(VmValue::Pointer {
-                        handle: cell.storage,
-                    });
-                }
-                InstructionV2::RefCellReleaseAt {
-                    mutable, source, ..
-                } => {
-                    let VmValue::RefCell { cell_id, .. } = stack.pop().expect("stack") else {
-                        unreachable!()
-                    };
-                    let Some(id) = cell_id else {
-                        return Err(Diagnostic::runtime_fault(
-                            "E-VM-REFCELL-BORROW",
-                            "cannot release uninitialized RefCell handle",
-                            "release only valid Ref/RefMut borrows",
-                            Some(source),
-                        ));
-                    };
-                    let cell = dyn_arena
-                        .ref_cells
-                        .get_mut((id - 1) as usize)
-                        .expect("refcell state");
-                    if *mutable {
-                        if cell.borrow_state != -1 {
-                            return Err(Diagnostic::runtime_fault(
-                                "E-VM-REFCELL-BORROW",
-                                "mismatched mutable RefCell borrow release",
-                                "match every borrow_mut() with a single mutable release",
-                                Some(source),
-                            ));
-                        }
-                        cell.borrow_state = 0;
-                    } else {
-                        if cell.borrow_state <= 0 {
-                            return Err(Diagnostic::runtime_fault(
-                                "E-VM-REFCELL-BORROW",
-                                "mismatched shared RefCell borrow release",
-                                "match every borrow() with a single shared release",
-                                Some(source),
-                            ));
-                        }
-                        cell.borrow_state -= 1;
-                    }
-                }
-                InstructionV2::Drop => {
-                    stack.pop().expect("stack");
+                InstructionV2::RcNewAt { .. }
+                | InstructionV2::RcClone { .. }
+                | InstructionV2::RcDropAt { .. }
+                | InstructionV2::RcDerefAt { .. }
+                | InstructionV2::RcAsPtrAt { .. }
+                | InstructionV2::RcStrongCount { .. }
+                | InstructionV2::RefCellNewAt { .. }
+                | InstructionV2::RefCellBorrowAt { .. }
+                | InstructionV2::RefCellReleaseAt { .. }
+                | InstructionV2::Drop => {
+                    step_rc(verified, &mut st, inst)?;
                 }
             }
             continue;

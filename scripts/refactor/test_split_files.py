@@ -290,6 +290,86 @@ class Cutting(Lines):
         self.assertEqual(notes.visibility, [f"{ROOT}: 1 private items -> pub(crate): `private_helper`"])
         self.assertNoLineLost(VIEWS, [cut.module, cut.pieces[0].text])
 
+    def test_a_binary_crate_root_keeps_its_place_and_its_main(self) -> None:
+        main = "crates/sample/src/main.rs"
+        text = (
+            "use crate::core::Span;\n\n"
+            + small_fn("dispatch", "pub ")
+            + "fn main() -> usize {\n    dispatch()\n}\n\n"
+            + small_fn("visible", "pub ")
+            + small_fn("private_helper")
+        )
+        cut = files.cut_file(main, text, idents={main: names(text)})
+        self.assertEqual(cut.module_path, main)
+        self.assertEqual(files.piece_dir(main), "crates/sample/src/")
+        self.assertEqual([piece.name for piece in cut.pieces], ["dispatch_fn"])
+        # The entry point stays in the root, after the declarations; what it
+        # names from a piece is imported for it like for any other user.
+        self.assertEqual(
+            cut.module,
+            "use crate::core::Span;\n\nmod dispatch_fn;\n\npub use dispatch_fn::{dispatch, visible};\n\n"
+            "fn main() -> usize {\n    dispatch()\n}\n",
+        )
+        self.assertFalse(any("fn main" in piece.text for piece in cut.pieces))
+        self.assertTrue(cut.pieces[0].text.startswith("pub fn dispatch()"))
+        self.assertNoLineLost(text, [cut.module, cut.pieces[0].text])
+        ops = files.split_file(main, text, idents={main: names(text)})
+        self.assertEqual(list(ops), [main, "crates/sample/src/dispatch_fn.rs"])
+
+    def test_an_inline_module_stays_in_the_module_file(self) -> None:
+        tests = (
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    use super::*;\n"
+            "\n"
+            "    #[test]\n"
+            "    fn helper_is_one() {\n"
+            "        assert_eq!(helper(), 1);\n"
+            "    }\n"
+            "}\n"
+        )
+        text = (
+            "use crate::core::Span;\n\n"
+            + small_fn("run", "pub ")
+            + small_fn("helper")
+            + "".join(small_fn(f"step_{number}") for number in range(75))
+            + tests
+        )
+        cut = files.cut_file(TOOLS, text, idents={TOOLS: names(text)})
+        self.assertEqual(cut.module_path, "crates/sample/src/tools/mod.rs")
+        self.assertEqual([piece.name for piece in cut.pieces], ["run_fn", "step_55_fn"])
+        # Verbatim, at the end of the module file; and a private item only it
+        # names is still in reach there, so the parent imports that item.
+        self.assertEqual(
+            cut.module,
+            "use crate::core::Span;\n\nmod run_fn;\nmod step_55_fn;\n\npub use run_fn::run;\nuse run_fn::helper;\n\n" + tests,
+        )
+        self.assertFalse(any("mod tests" in piece.text for piece in cut.pieces))
+        self.assertIn("pub(super) fn helper()", cut.pieces[0].text)
+        self.assertNoLineLost(text, [cut.module, *(piece.text for piece in cut.pieces)])
+        kept = files.cut_file(TOOLS, text, idents={TOOLS: names(text)}, keep=True)
+        self.assertEqual(kept.module_path, TOOLS)
+        self.assertEqual(kept.module, cut.module)
+        self.assertEqual([piece.text for piece in kept.pieces], [piece.text for piece in cut.pieces])
+
+    def test_a_file_may_keep_its_name_beside_its_pieces(self) -> None:
+        text = "use crate::core::Span;\n\n" + small_fn("run", "pub ") + "".join(
+            small_fn(f"step_{number}") for number in range(75)
+        )
+        idents = {TOOLS: names(text)}
+        cut = files.cut_file(TOOLS, text, idents=idents, keep=True)
+        self.assertEqual(cut.module_path, TOOLS)
+        self.assertEqual([piece.name for piece in cut.pieces], ["run_fn", "step_56_fn"])
+        self.assertEqual(cut.module, "use crate::core::Span;\n\nmod run_fn;\nmod step_56_fn;\n\npub use run_fn::run;\n")
+        ops = files.split_file(TOOLS, text, idents=idents, keep=True)
+        self.assertEqual(list(ops), [TOOLS, "crates/sample/src/tools/run_fn.rs", "crates/sample/src/tools/step_56_fn.rs"])
+        self.assertEqual(ops[TOOLS], cut.module)
+        notes = spec.Notes()
+        files.split_file(TOOLS, text, idents=idents, notes=notes, keep=True)
+        self.assertEqual(notes.cuts, {TOOLS: TOOLS})
+        # Without the flag the file still gives way to a module file.
+        self.assertEqual(files.cut_file(TOOLS, text, idents=idents).module_path, "crates/sample/src/tools/mod.rs")
+
     def test_the_table_widens_what_the_compiler_asked_for_and_nothing_else(self) -> None:
         fix = spec.Fix(fields=spec.members(Tool="size"), methods=spec.members(Tool="grow"))
         notes = spec.Notes()
@@ -396,8 +476,6 @@ class Cutting(Lines):
             files.cut_file(TOOLS, wide)
 
     def test_what_cannot_be_moved_is_refused(self) -> None:
-        with self.assertRaisesRegex(spec.SplitError, "an inline module cannot be cut into pieces"):
-            files.cut_file(TOOLS, "mod inner {\n}\n")
         with self.assertRaisesRegex(spec.SplitError, "cannot move a"):
             files.cut_file(TOOLS, "macro_rules! m {\n    () => {};\n}\n")
 

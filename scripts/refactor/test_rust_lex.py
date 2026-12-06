@@ -239,6 +239,26 @@ class ItemTest(unittest.TestCase):
         src = lx.Source("/* doc */ pub fn f() {}\nfn g() { ) }\n")
         self.assertEqual(lx.anomalies(src), ["1: code after a leading comment: ['pub', 'fn', 'f', '(', ')', '{']"])
 
+    def test_a_return_type_that_closes_on_its_own_line_continues_the_signature(self):
+        # rustfmt breaks a long `Result<…>` return type and puts its `>` and the
+        # body's `{` back in column 0 (utiny-driver/src/lib.rs).
+        text = (
+            "pub(crate) fn analyze(\n"
+            "    input: &str,\n"
+            ") -> Result<\n"
+            "    (String, Vec<u8>),\n"
+            "    Box<CompileFailure>,\n"
+            "> {\n"
+            "    analyze_extern(input, false)\n"
+            "}\n"
+        )
+        src = lx.Source(text)
+        self.assertEqual(lx.anomalies(src), [])
+        items = lx.top_level_items(src)
+        self.assertEqual([(i.kind, i.name, i.start_line, i.end_line) for i in items], [("fn", "analyze", 0, 7)])
+        self.assertEqual(lx.body_open_line(src, items[0]), 5)
+        self.assertEqual(lx.item_text(src, items[0]), text)
+
     def test_replace_visibility(self):
         self.assertEqual(lx.replace_visibility(SAMPLE, 35, "pub(crate)").splitlines()[35], "pub(crate) static mut SM: u8 = 0;")
         self.assertEqual(lx.replace_visibility(SAMPLE, 20, "pub(super)").splitlines()[20], "    pub(super) fn helper(")

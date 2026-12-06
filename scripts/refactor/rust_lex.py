@@ -61,8 +61,9 @@ HEAD_STARTS = frozenset(
 )
 MEMBER_STARTS = frozenset(("pub", "fn", "const", "type", "unsafe", "extern", "macro_rules"))
 # First token of a line that merely continues the previous item's signature
-# or its wrapped array literal.
-CONTINUATION_STARTS = frozenset((")", "]", "where"))
+# or its wrapped array literal. A generic argument list rustfmt broke over
+# several lines closes with a `>` of its own, right before the body's `{`.
+CONTINUATION_STARTS = frozenset((")", "]", "where", ">"))
 
 
 @dataclass

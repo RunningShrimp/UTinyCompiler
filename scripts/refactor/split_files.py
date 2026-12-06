@@ -297,11 +297,18 @@ def cut_file(
     fix: Fix | None = None,
     idents: Mapping[str, set[str]] | None = None,
     notes: spec.Notes | None = None,
+    *,
+    keep: bool = False,
 ) -> Cut:
     """Cut the file ``path`` (``crates/<crate>/src/…``) into a module file and pieces.
 
     ``idents`` holds, per ``.rs`` file of the crate, the identifiers its code
     names; it decides which non-public items the parent still has to import.
+    An inline module stays in the module file as it is, and so does the ``fn
+    main`` of a binary crate root; what they name from a piece is imported for
+    them. ``keep`` leaves the module file under the file's own name, the pieces
+    beside it; without it a file that is not a crate root gives way to a
+    ``mod.rs``.
     """
     fix = fix or Fix()
     notes = notes if notes is not None else spec.Notes()
@@ -315,16 +322,21 @@ def cut_file(
         raise spec.SplitError(f"{path}: {odd[0]}")
     items = lx.top_level_items(src)
     head_items = [it for it in items if it.kind in ("use", "mod")]
-    body = [it for it in items if it.kind not in ("use", "mod")]
-    for it in head_items:
-        if it.kind == "mod" and it.end_line != it.head_line:
-            raise spec.SplitError(f"{path}:{it.head_line + 1}: an inline module cannot be cut into pieces")
+    inline = [it for it in head_items if it.kind == "mod" and it.end_line != it.head_line]
 
     crate_src = f"{path.split('/src/', 1)[0]}/src/"
     rel = path[len(crate_src) :]
-    root = rel == "lib.rs"
+    root = rel in ("lib.rs", "main.rs")
+    # What cannot leave the module file: an inline module, and the entry point
+    # of a binary crate. Both stay as they are, in their order, after the
+    # declarations and the re-exports.
+    kept = sorted(
+        [*inline, *(it for it in items if rel == "main.rs" and it.kind == "fn" and it.name == "main")],
+        key=lambda it: it.start_line,
+    )
+    body = [it for it in items if it.kind not in ("use", "mod") and it not in kept]
     module_dir = rel[: -len("mod.rs")] if rel.endswith("/mod.rs") else "" if root else rel[: -len(".rs")] + "/"
-    module_path = path if root or rel.endswith("/mod.rs") else f"{crate_src}{module_dir}mod.rs"
+    module_path = path if root or keep or rel.endswith("/mod.rs") else f"{crate_src}{module_dir}mod.rs"
     resources = f"{path.split('/src/', 1)[0]}/resources/"
     include_prefix = "../" * (len(PurePosixPath(module_dir).parts) + 1) + "resources/"
     # A private item keeps its reach: the whole crate from a crate root, the
@@ -495,9 +507,11 @@ def cut_file(
         """Whether a private item of this module was visible in ``other`` before the cut."""
         return root or other.startswith(crate_src + module_dir)
 
+    kept_names = set().union(*(lx.reference_names(lx.Source(lx.item_text(src, it))) for it in kept), set())
+
     def named_outside(index: int, item: str, private: bool) -> bool:
-        """Whether a piece other than ``groups[index]`` names ``item``."""
-        if any(item in used[other] for other in range(len(groups)) if other != index):
+        """Whether a piece other than ``groups[index]``, or the module file, names ``item``."""
+        if item in kept_names or any(item in used[other] for other in range(len(groups)) if other != index):
             return True
         return any(
             item in seen
@@ -590,16 +604,18 @@ def cut_file(
             if name not in {piece.name for piece in pieces}:
                 raise spec.SplitError(f"{path}: the table names what this file does not hold: {kind}={name}")
 
-    mods = "".join(lx.item_text(src, it) for it in head_items if it.kind == "mod")
+    mods = "".join(lx.item_text(src, it) for it in head_items if it.kind == "mod" and it not in inline)
     uses = "".join(lx.item_text(src, it) for it in head_items if it.kind == "use")
     declares = "".join(f"mod {piece.name};\n" for piece in pieces)
     exports = "".join(f"{line}\n" for line in reexports)
+    staying = "".join(lx.item_text(src, it) for it in kept)
     sections = (
         src.lines(0, src.preamble_end() - 1) if src.preamble_end() else "",
         mods,
         uses,
         declares,
         exports,
+        staying,
     )
     module = "\n\n".join(part.rstrip("\n") for part in sections if part) + "\n"
     for visibility, labels in widened.items():
@@ -615,7 +631,7 @@ def piece_dir(path: str) -> str:
     rel = path[len(crate_src) :]
     if rel.endswith("/mod.rs"):
         return f"{crate_src}{rel[: -len('mod.rs')]}"
-    return crate_src if rel == "lib.rs" else f"{crate_src}{rel[: -len('.rs')]}/"
+    return crate_src if rel in ("lib.rs", "main.rs") else f"{crate_src}{rel[: -len('.rs')]}/"
 
 
 def split_file(
@@ -624,10 +640,12 @@ def split_file(
     fix: Fix | None = None,
     idents: Mapping[str, set[str]] | None = None,
     notes: spec.Notes | None = None,
+    *,
+    keep: bool = False,
 ) -> dict[str, str | None]:
     """The operations that cut ``path``: what it becomes, and what it no longer is."""
     notes = notes if notes is not None else spec.Notes()
-    cut = cut_file(path, text, fix, idents, notes)
+    cut = cut_file(path, text, fix, idents, notes, keep=keep)
     notes.cuts[path] = cut.module_path
     ops: dict[str, str | None] = {}
     if cut.module_path != path:

@@ -309,3 +309,114 @@ PASS: self-check
 exit=0
 end 2026-12-06 11:20:11
 gates script exit=0
+
+# ---- feat(refactor): let the splitter keep a file's name, an inline module and a binary root ----
+# Stage 0.3a (2026-12-06). `scripts/refactor/rust_lex.py` and `split_files.py` gain what the files
+# outside the frontend crates need. Python only; no Rust source changes. Commands, from the repository root:
+#   python3 -I -m unittest discover -s scripts/refactor -p 'test_rust_lex.py' -k return_type
+#   python3 -I -m unittest discover -s scripts/refactor -p 'test_split_files.py' -k binary_crate_root -k inline_module_stays -k keep_its_name -k cannot_be_moved
+#   python3 -I -m unittest discover -s scripts/refactor -p 'test_*.py'
+# Red state 1, the lexer: a `> {` that closes a return type rustfmt broke over lines was an anomaly:
+F
+======================================================================
+FAIL: test_a_return_type_that_closes_on_its_own_line_continues_the_signature (test_rust_lex.ItemTest.test_a_return_type_that_closes_on_its_own_line_continues_the_signature)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_rust_lex.py", line 256, in test_a_return_type_that_closes_on_its_own_line_continues_the_signature
+    self.assertEqual(lx.anomalies(src), [])
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: ['6: top-level line that starts no item: > {'] != []
+
+First list contains 1 additional elements.
+First extra element 0:
+'6: top-level line that starts no item: > {'
+
+- ['6: top-level line that starts no item: > {']
++ []
+
+----------------------------------------------------------------------
+Ran 1 test in 0.001s
+
+FAILED (failures=1)
+# Red state 2, the cutting rules (the fourth test, `test_what_cannot_be_moved_is_refused`, passes as it is):
+FEE.
+======================================================================
+ERROR: test_a_file_may_keep_its_name_beside_its_pieces (test_split_files.Cutting.test_a_file_may_keep_its_name_beside_its_pieces)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_split_files.py", line 357, in test_a_file_may_keep_its_name_beside_its_pieces
+    cut = files.cut_file(TOOLS, text, idents=idents, keep=True)
+TypeError: cut_file() got an unexpected keyword argument 'keep'
+
+======================================================================
+ERROR: test_an_inline_module_stays_in_the_module_file (test_split_files.Cutting.test_an_inline_module_stays_in_the_module_file)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_split_files.py", line 337, in test_an_inline_module_stays_in_the_module_file
+    cut = files.cut_file(TOOLS, text, idents={TOOLS: names(text)})
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/split_files.py", line 321, in cut_file
+    raise spec.SplitError(f"{path}:{it.head_line + 1}: an inline module cannot be cut into pieces")
+split_spec.SplitError: crates/sample/src/tools.rs:389: an inline module cannot be cut into pieces
+
+======================================================================
+FAIL: test_a_binary_crate_root_keeps_its_place_and_its_main (test_split_files.Cutting.test_a_binary_crate_root_keeps_its_place_and_its_main)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_split_files.py", line 303, in test_a_binary_crate_root_keeps_its_place_and_its_main
+    self.assertEqual(cut.module_path, main)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'crates/sample/src/main/mod.rs' != 'crates/sample/src/main.rs'
+- crates/sample/src/main/mod.rs
+?                       ----
++ crates/sample/src/main.rs
+
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.004s
+
+FAILED (failures=1, errors=2)
+# Green, the four cutting tests:
+....
+----------------------------------------------------------------------
+Ran 4 tests in 0.030s
+
+OK
+# Green, the lexer test:
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+OK
+# Green, every Python test of scripts/refactor (the 109 of c9fcefc plus the 4 new):
+----------------------------------------------------------------------
+Ran 113 tests in 35.119s
+
+OK
+# A read-only dry run of `split_file(..., keep=True)` in memory over the 29 registered files, right after:
+# 27 are cut (module files of 11 to 85 lines; the pieces over the limit are exactly the ten single
+# functions the plan lists for stage 3); `v2/inst.rs` is refused because `enum InstructionV2` (405 lines)
+# sits alone over the limit (stage 1b, with its registration) and `runtime.rs` because its two C sources
+# are not yet named in `CONSTANT_RESOURCES` (stage 1d).
+#
+# Gates of that tree, run before the commit (2026-12-06 11:31:25 to 11:32:50, c9fcefc plus these
+# changes); this block was appended afterwards. R1 exit 0; R5 `git status --short -- Cargo.toml
+# Cargo.lock` empty; R6 22 UNKNOWN matches, unchanged. `cargo build --locked --workspace`,
+# `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` exit 0.
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.10s
+exit=0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.14s
+exit=0
+== cargo test --locked --workspace --all-targets
+75
+passed=563 failed=0 ignored=0
+exit=0
+== layout suites
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+exit=0
+== bash scripts/self-check.sh
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0

@@ -5271,6 +5271,63 @@ end 2026-12-06 16:57:49
 == run frontend-c11-implicit-convert over f92c42f, 16:52:30-16:57:49
 STABLE run=frontend-c11-implicit-convert base=f92c42f at 2026-12-06 16:57:49
 
+# ---- 1b44abf refactor(frontends): split the C TU compile phases out of one function ----
+# compile_tu_module_with_mode_bag_fn.rs (306 lines) carried two inline phases: collecting
+# extern imports and synthesising thunks for externs whose address is taken. Red first: the
+# frontend table entry was deleted (42 -> 41) and frontend_crate_layout failed with
+# "crates/utiny-frontend-c/src/c11/compile_tu_module_with_mode_bag_fn.rs: 306 lines".
+# The phases are now child modules of the function file:
+#   extern_imports.rs  33 lines  pub(super) fn collect_extern_imports(&all_signatures,
+#                                &function_indices, &declaration_spans, env) -> (Vec<ImportFunc>, map)
+#   extern_thunks.rs   66 lines  pub(super) fn build_extern_thunks(&extern_map,
+#                                &candidate_imports, &definitions, &all_globals) -> (map, Vec<FunctionIrV2>)
+# The function keeps its signature and phase order: parse units -> sort definitions ->
+# collect externs -> build thunks -> lower bodies -> remap imports -> exports -> ModuleIrV2.
+# Bodies moved verbatim; the two calls replace the inline blocks. Gated on 1b44abf in the
+# workspace.
+start 2026-12-06 17:05:00 HEAD 1b44abf label frontend-c11-compile-tu
+== working tree
+ M crates/utiny-frontend-c/src/c11/compile_tu_module_with_mode_bag_fn.rs
+ M scripts/refactor/test_layout_registration.py
+ M tests/frontend_oversize/mod.rs
+?? crates/utiny-frontend-c/src/c11/compile_tu_module_with_mode_bag_fn/
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== the split files (wc -l)
+ 245 crates/utiny-frontend-c/src/c11/compile_tu_module_with_mode_bag_fn.rs
+  33 crates/utiny-frontend-c/src/c11/compile_tu_module_with_mode_bag_fn/extern_imports.rs
+  66 crates/utiny-frontend-c/src/c11/compile_tu_module_with_mode_bag_fn/extern_thunks.rs
+== fmt
+exit=0
+== clippy
+exit=0
+== build
+exit=0
+== test
+(75 `test result:` blocks, no FAILED or error lines)
+blocks=75
+passed=563 failed=0 ignored=0
+exit=0
+== layout suites
+crate_file_layout: 2 passed; frontend_crate_layout: 6 passed
+== python
+Ran 136 tests in 35.598s
+
+OK
+exit=0
+== self-check
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 17:06:00
+== run frontend-c11-compile-tu over 1b44abf, 17:05:00-17:06:00
+STABLE run=frontend-c11-compile-tu base=1b44abf at 2026-12-06 17:06:00
+
+
 
 
 

@@ -1,5 +1,11 @@
 use super::*;
 
+mod extern_imports;
+mod extern_thunks;
+
+use extern_imports::collect_extern_imports;
+use extern_thunks::build_extern_thunks;
+
 #[allow(clippy::too_many_arguments)]
 pub fn compile_tu_module_with_mode_bag(
     module_id: &str,
@@ -137,81 +143,14 @@ pub fn compile_tu_module_with_mode_bag(
         function_indices.insert(def.signature.name.clone(), idx);
     }
 
-    let mut candidate_imports: Vec<ImportFunc> = Vec::new();
-    let mut extern_map: BTreeMap<String, usize> = BTreeMap::new();
-    for (name, sig) in &all_signatures {
-        if function_indices.contains_key(name) {
-            continue;
-        }
-        let params: Vec<_> = sig.params.iter().map(|t| env.intern_ir(t)).collect();
-        let results = if sig.return_type == C11Type::Void {
-            Vec::new()
-        } else {
-            vec![env.intern_ir(&sig.return_type)]
-        };
-        let idx = candidate_imports.len();
-        extern_map.insert(name.clone(), idx);
-        candidate_imports.push(ImportFunc {
-            symbol: name.clone(),
-            params,
-            results,
-            source: declaration_spans[name].clone(),
-        });
-    }
-
-    let mut addr_taken_externs: BTreeSet<String> = BTreeSet::new();
-    let mut scan_for_fptr = |toks: &[Token]| {
-        for (ti, tok) in toks.iter().enumerate() {
-            if let TokenKind::Ident(n) = &tok.kind {
-                if extern_map.contains_key(n) {
-                    let is_direct_call = matches!(
-                        toks.get(ti + 1),
-                        Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "("
-                    );
-                    if !is_direct_call {
-                        addr_taken_externs.insert(n.clone());
-                    }
-                }
-            }
-        }
-    };
-    for def in &definitions {
-        if let Some(btoks) = &def.body {
-            scan_for_fptr(btoks);
-        }
-    }
-    for gv in &all_globals {
-        if let Some(itoks) = &gv.init_tokens {
-            scan_for_fptr(itoks);
-        }
-    }
-    let mut extern_thunks: BTreeMap<String, usize> = BTreeMap::new();
-    let mut thunk_functions: Vec<FunctionIrV2> = Vec::new();
-    for sym in addr_taken_externs {
-        let imp_idx = extern_map[&sym];
-        let imp = &candidate_imports[imp_idx];
-        let fn_idx = definitions.len() + thunk_functions.len();
-        extern_thunks.insert(sym.clone(), fn_idx);
-        let mut insts = Vec::with_capacity(imp.params.len() + 1);
-        for p in 0..imp.params.len() {
-            insts.push(InstructionV2::LoadLocal(p));
-        }
-        insts.push(InstructionV2::CallExtern {
-            import_idx: imp_idx,
-        });
-        thunk_functions.push(FunctionIrV2 {
-            name: format!("__utiny_thunk_{sym}"),
-            params: imp.params.clone(),
-            results: imp.results.clone(),
-            entry: 0,
-            blocks: vec![utiny_ir::v2::inst::BlockIrV2 {
-                instructions: insts,
-                terminator: utiny_ir::v2::inst::TerminatorV2::Return {
-                    count: imp.results.len(),
-                },
-            }],
-        });
-    }
+    let (candidate_imports, extern_map) = collect_extern_imports(
+        &all_signatures,
+        &function_indices,
+        &declaration_spans,
+        &mut env,
+    );
+    let (extern_thunks, thunk_functions) =
+        build_extern_thunks(&extern_map, &candidate_imports, &definitions, &all_globals);
 
     let file_sources: BTreeMap<String, String> =
         units.iter().map(|(p, s)| (p.clone(), s.clone())).collect();

@@ -50,6 +50,7 @@ FRONTEND_CRATES = (
 DECOMPOSED_FUNCTIONS: tuple[str, ...] = (
     "crates/utiny-frontend-python/src/explain/py3_explain_rules_fn.rs",
     "crates/utiny-frontend-c/src/c11/body/emit_implicit_convert.rs",
+    "crates/utiny-frontend-c/src/c11/compile_tu_module_with_mode_bag_fn.rs",
 )
 DECOMPOSED_TRAIT_IMPLS: tuple[str, ...] = ()
 

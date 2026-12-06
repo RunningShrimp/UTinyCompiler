@@ -6499,6 +6499,17 @@ gates (agent worktree): BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 pa
 no behavior change intended: identical arithmetic, twos-complement, parsing and formatting semantics and diagnostics
 STABLE run=utiny-ir-bigint base=70cca64 at 2026-12-07 00:23
 
+# ---- 70cca64 utiny-ir-memory ----
+target: crates/utiny-ir/src/v2/memory.rs (1056 lines) -> 25-line root + 11 modules under crates/utiny-ir/src/v2/memory/ (access 158, allocation 34, copy 64, handle 22, lifecycle 144, load_store 124, opaque 56, store 34, union_codec 49, value_load 233, value_store 196; total 1129)
+red (agent worktree at 70cca64, array 10 -> 9): TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered: crates/utiny-ir/src/v2/memory.rs: 1056 lines / test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+green in main tree (array 8 -> 7): crate_file_layout 2 passed; frontend_crate_layout 6 passed; cargo check -p utiny-ir exit 0
+decomposition: PtrHandle + impl -> handle.rs; AllocKind/Allocation -> allocation.rs; MemoryStore struct + new/get_alloc/get_alloc_mut -> store.rs; alloc/free/release_scope/release_frame/mark_readonly/release_alloc -> lifecycle.rs (impl block 2); check_live/check_access/ptr_add/ptr_diff_bytes -> access.rs (impl block 3); read_raw/write_raw/read_ptr_handle/write_ptr_handle/read_func_ptr/write_func_ptr -> load_store.rs (impl block 4); copy_within_or_between -> copy.rs (impl block 5); write_opaque_value/read_opaque_value -> opaque.rs (impl block 6); store_value_to_mem -> value_store.rs; load_value_from_mem -> value_load.rs; encode_union_field/decode_union_field -> union_codec.rs; root keeps mod declarations and pub use re-exports so v2::memory::* paths are unchanged
+equivalence: old 575 distinct / new 607 sorted trimmed non-blank lines; exactly 8 old lines absent, all deliberate: 4 field widenings to pub(super) (allocs, live_bytes, max_bytes, next_gen), 2 method widenings (get_alloc, get_alloc_mut), and 2 import rewrites (use crate::v2::types and use crate::v2::vm in child modules); no logic line dropped
+compile fixes: lifecycle.rs first clippy run had 4 x E0422/E0433 because alloc() builds Allocation -> added use std::collections::BTreeMap and use super::allocation::{AllocKind, Allocation}; then fmt and clippy -p utiny-ir -D warnings clean
+gates (agent worktree): BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 passed / 0 failed; crate_file_layout 2 passed; frontend_crate_layout 6 passed; python refactor 136 OK; self-check PASS; R1 0; R5 0; R6 22; m3_memory_pointers 11 passed
+no behavior change intended: same allocation lifetime, bounds, pointer arithmetic, copy and union codec semantics
+STABLE run=utiny-ir-memory base=70cca64 at 2026-12-07 00:33
+
 
 
 

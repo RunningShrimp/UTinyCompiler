@@ -5021,3 +5021,57 @@ exit=0
 end 2026-12-06 15:41:38
 == run cli-root-r1 over e3cbd98, tree 7ffff6c7524beb7b67f985e4359fe7dbdf690dcb, 15:39:30
 STABLE run=cli-root-r1 base=e3cbd98 tree=7ffff6c7524beb7b67f985e4359fe7dbdf690dcb at 15:41:38
+
+# ---- ea35f86 refactor(backend): move the embedded C runtimes into resource files ----
+# The three raw-string constants of crates/utiny-backend/src/runtime.rs (RT_CORE_C_SOURCE,
+# RT_GO_C_SOURCE, RT_POLY_C_SOURCE) become include_str! of crates/utiny-backend/resources/rt_*.c.
+# The bytes are not retyped: the bodies were extracted read-only from `git show ea35f86:` and written
+# byte-for-byte; each written file was compared with `cmp` and by sha256 against the extracted body
+# (the values below are both the file's and the raw string's). The constants keep their names, so
+# tests/native_m3d_dynvalue_deepeq.rs keeps reading the same bytes. The table entry for runtime.rs
+# leaves tests/crate_file_oversize/mod.rs (4131 -> 250 lines). Gated on ea35f86 in the workspace.
+start 2026-12-06 16:20:39 HEAD ea35f86 label backend-runtime-c
+== working tree
+ M crates/utiny-backend/src/runtime.rs
+ M tests/crate_file_oversize/mod.rs
+?? crates/utiny-backend/resources/
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== the resource files (sha256, and `cmp` equal to the extracted raw-string body)
+9ed7d09252c784ad2dda6393532e82b39101618c28389fada3bcc903ccf6ccc9  crates/utiny-backend/resources/rt_core.c
+674c1904a271ce841b110b7f6701125397814cd7697703fd7c96b750990dda75  crates/utiny-backend/resources/rt_go.c
+1e56eaf5acfc65091f5a13f124f7e9b8e08a43e34d0536dab602ba86026f18c3  crates/utiny-backend/resources/rt_poly.c
+== the tree against ea35f86
+ crates/utiny-backend/src/runtime.rs | 3887 +----------------------------------
+ tests/crate_file_oversize/mod.rs    |    8 +-
+ 2 files changed, 4 insertions(+), 3891 deletions(-)
+== fmt
+exit=0
+== clippy
+    Checking utiny-cli v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 10.11s
+exit=0
+== test
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites
+crate_file_layout: 2 passed; frontend_crate_layout: 6 passed
+== python
+Ran 135 tests in 37.923s
+
+OK
+exit=0
+== self-check
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 16:25:13
+== run backend-runtime-c over ea35f86, 16:20:39-16:25:13
+STABLE run=backend-runtime-c base=ea35f86 at 16:25:13
+

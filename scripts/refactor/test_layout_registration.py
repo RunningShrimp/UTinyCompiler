@@ -70,6 +70,7 @@ DECOMPOSED_FUNCTIONS: tuple[str, ...] = (
     "crates/utiny-frontend-rust/src/parser/parse_prefix_expr.rs",
     "crates/utiny-frontend-python/src/checker/check_stmt.rs",
     "crates/utiny-frontend-cpp/src/check_expr/ident.rs",
+    "crates/utiny-frontend-rust/src/sema/check_expr_inner.rs",
 )
 DECOMPOSED_TRAIT_IMPLS: tuple[str, ...] = ()
 

@@ -1,5 +1,7 @@
 use super::*;
 
+mod containers;
+mod control_flow;
 // ============================================================================
 // Expression checking
 // ============================================================================
@@ -9,54 +11,9 @@ impl<'a> FnChecker<'a> {
         match &expr.kind {
             ExprKind::Lit(lit) => lit_type(lit),
             ExprKind::Path { segments } => self.check_path_expr(segments, &expr.span, expected),
-            ExprKind::Tuple(elems) => {
-                let elem_expected: Vec<Option<Ty>> = match expected {
-                    Some(Ty::Tuple(ts)) if ts.len() == elems.len() => {
-                        ts.iter().cloned().map(Some).collect()
-                    }
-                    _ => vec![None; elems.len()],
-                };
-                let tys: Vec<Ty> = elems
-                    .iter()
-                    .enumerate()
-                    .map(|(i, e)| self.check_expr(e, elem_expected.get(i).and_then(|x| x.as_ref())))
-                    .collect();
-                if tys.is_empty() {
-                    // Canonicalize the unit expression `()` to `Ty::Unit`.
-                    Ty::Unit
-                } else {
-                    Ty::Tuple(tys)
-                }
-            }
-            ExprKind::Array(elems) => {
-                let elem_expected = match expected {
-                    Some(Ty::Array { elem, .. }) => Some((**elem).clone()),
-                    _ => None,
-                };
-                let mut elem_ty = elem_expected.clone().unwrap_or(Ty::Infer);
-                for e in elems {
-                    let t = self.check_expr(e, elem_expected.as_ref());
-                    elem_ty = self
-                        .unify(&t, &elem_ty)
-                        .unwrap_or_else(|| self.unify_or_report(&elem_ty, &t, &e.span));
-                }
-                Ty::Array {
-                    elem: Box::new(elem_ty.resolve_defaults()),
-                    len: elems.len(),
-                }
-            }
-            ExprKind::ArrayRepeat { elem, len } => {
-                let elem_expected = match expected {
-                    Some(Ty::Array { elem, .. }) => Some((**elem).clone()),
-                    _ => None,
-                };
-                let t = self.check_expr(elem, elem_expected.as_ref());
-                let n = const_eval_int_prog(self.prog, len, &self.module).unwrap_or(0);
-                Ty::Array {
-                    elem: Box::new(t.resolve_defaults()),
-                    len: usize::try_from(n).unwrap_or(0),
-                }
-            }
+            ExprKind::Tuple(elems) => self.check_tuple(elems, expected),
+            ExprKind::Array(elems) => self.check_array(elems, expected),
+            ExprKind::ArrayRepeat { elem, len } => self.check_array_repeat(elem, len, expected),
             ExprKind::StructLit { path, fields, base } => {
                 self.check_struct_lit(path, fields, base.as_deref(), &expr.span, expected)
             }
@@ -248,145 +205,29 @@ impl<'a> FnChecker<'a> {
                 cond,
                 then_block,
                 else_branch,
-            } => {
-                let ct = self.check_expr(cond, None);
-                self.unify_or_report(&Ty::Bool, &ct, &cond.span);
-                let saved = self.diverges;
-                self.diverges = false;
-                let tt = self.check_block(then_block, expected);
-                let then_div = self.diverges;
-                self.diverges = false;
-                let et = match else_branch {
-                    Some(e) => {
-                        let t = self.check_expr(e, expected);
-                        Some((t, self.diverges))
-                    }
-                    None => None,
-                };
-                let else_div = et.as_ref().map(|(_, d)| *d).unwrap_or(false);
-                self.diverges = saved || (then_div && else_branch.is_some() && else_div);
-                match (tt, et) {
-                    (Some(a), Some((b, _))) => {
-                        if b == Ty::Never {
-                            a
-                        } else if a == Ty::Never {
-                            b
-                        } else {
-                            self.unify_or_report(&a, &b, &expr.span)
-                        }
-                    }
-                    (Some(a), None) => {
-                        if a != Ty::Unit && a != Ty::Never {
-                            self.error(err_span(
-                                "E-RUST-TYPE",
-                                "type_check",
-                                format!(
-                                    "`if` without `else` must have unit type, found `{}`",
-                                    a.display_in(self.prog)
-                                ),
-                                &expr.span,
-                                "add an `else` branch or make the `if` body return unit",
-                            ));
-                        }
-                        Ty::Unit
-                    }
-                    _ => Ty::Unit,
-                }
-            }
+            } => self.check_if(expr, cond, then_block, else_branch, expected),
             ExprKind::IfLet {
                 pat,
                 scrutinee,
                 then_block,
                 else_branch,
-            } => {
-                let st = self.check_expr(scrutinee, None);
-                self.check_pattern_with_scrut_mode(pat, &st);
-                let saved = self.diverges;
-                self.diverges = false;
-                let tt = self.check_block(then_block, expected);
-                let then_div = self.diverges;
-                self.diverges = false;
-                let et = else_branch.as_ref().map(|e| {
-                    let t = self.check_expr(e, expected);
-                    (t, self.diverges)
-                });
-                let else_div = et.as_ref().map(|(_, d)| *d).unwrap_or(false);
-                self.diverges = saved || (then_div && else_branch.is_some() && else_div);
-                match (tt, et) {
-                    (Some(a), Some((b, _))) => self.unify_or_report(&a, &b, &expr.span),
-                    _ => Ty::Unit,
-                }
-            }
+            } => self.check_if_let(expr, pat, scrutinee, then_block, else_branch, expected),
             ExprKind::Match { scrutinee, arms } => {
                 self.check_match(scrutinee, arms, &expr.span, expected)
             }
-            ExprKind::Loop { body, .. } => {
-                self.loop_depth += 1;
-                self.check_block(body, None);
-                self.loop_depth -= 1;
-                Ty::Never
-            }
-            ExprKind::While { cond, body, .. } => {
-                let ct = self.check_expr(cond, None);
-                self.unify_or_report(&Ty::Bool, &ct, &cond.span);
-                self.loop_depth += 1;
-                self.check_block(body, None);
-                self.loop_depth -= 1;
-                Ty::Unit
-            }
+            ExprKind::Loop { body, .. } => self.check_loop(body),
+            ExprKind::While { cond, body, .. } => self.check_while(cond, body),
             ExprKind::WhileLet {
                 pat,
                 scrutinee,
                 body,
                 ..
-            } => {
-                let st = self.check_expr(scrutinee, None);
-                self.check_pattern_with_scrut_mode(pat, &st);
-                self.loop_depth += 1;
-                self.check_block(body, None);
-                self.loop_depth -= 1;
-                Ty::Unit
-            }
+            } => self.check_while_let(pat, scrutinee, body),
             ExprKind::For {
                 pat, iter, body, ..
-            } => {
-                let it = self.check_expr(iter, None);
-                let item_ty = self.iterator_item_ty(&it, &iter.span);
-                self.check_pattern_mode(pat, &item_ty, BindMode::Value);
-                self.loop_depth += 1;
-                self.check_block(body, None);
-                self.loop_depth -= 1;
-                Ty::Unit
-            }
-            ExprKind::Break { value, .. } => {
-                if self.loop_depth == 0 {
-                    self.error(err_span(
-                        "E-RUST-TYPE",
-                        "type_check",
-                        "`break` outside of a loop",
-                        &expr.span,
-                        "use `break` only inside loops",
-                    ));
-                }
-                if let Some(v) = value {
-                    self.check_expr(v, None);
-                }
-                self.diverges = true;
-                Ty::Never
-            }
-            ExprKind::Continue { .. } => {
-                if self.loop_depth == 0 {
-                    self.error(err_span(
-                        "E-RUST-TYPE",
-                        "type_check",
-                        "`continue` outside of a loop",
-                        &expr.span,
-                        "use `continue` only inside loops",
-                    ));
-                }
-                self.diverges = true;
-                Ty::Never
-            }
+            } => self.check_for(pat, iter, body),
+            ExprKind::Break { value, .. } => self.check_break(expr, value),
+            ExprKind::Continue { .. } => self.check_continue(expr),
             ExprKind::Return(value) => {
                 let ret = self.ret_ty.clone();
                 match value {

@@ -16,6 +16,12 @@ from __future__ import annotations
 import split_spec as spec
 
 FIXES: dict[str, spec.Fix] = {
+    # 2026-12-06, the lint error of the first transcription: the inline tests
+    # of the file are the only user of the three renderers, so clippy calls
+    # their import unused in the build without tests.
+    "crates/utiny-cli/src/render.rs": spec.Fix(
+        test_uses={"render_human", "render_json", "render_short"},
+    ),
     # 2026-12-06, the 12 errors of the first transcription: `impl LocalEffects`
     # is a piece away from its struct and from `Slots`, whose field 0 and
     # whose three methods it reads; `verify_block` calls `LocalEffects::write`.

@@ -1654,3 +1654,129 @@ PASS: documentation and pure diagnostic-json schema checks
 PASS: self-check
 exit=0
 end 2026-12-06 13:10:25
+
+# ---- refactor(cli): cut render.rs into pieces beside it (stage 1a, file 8 of 11) ----
+# 2026-12-06. A first transcription of this file did not pass the lint; that attempt, the splitter
+# capability it asked for and their evidence are in the block before this one. Steps 1 to 4 of this
+# attempt were run by the main agent, steps 5 to 7 by a sub-agent in the working tree under fixed
+# instructions (the editor tools for every write); the main agent ran the byte comparison of step 7
+# again before the gates and got the same result. The entry of the file in split_crates_fixes.FIXES
+# was written before step 4. Steps, from the repository root:
+#   1. the registration of crates/utiny-cli/src/render.rs leaves tests/crate_file_oversize/mod.rs (22 entries become 21)
+#   2. cargo test --locked --workspace --test crate_file_layout                             red, kept below
+#   3. python3 -I -m unittest discover -s scripts/refactor -p 'test_layout_registration.py'   red, kept below
+#   4. python3 scripts/refactor/split_crates.py plan --file crates/utiny-cli/src/render.rs --dest /tmp/utiny-split-crates/crates__utiny-cli__src__render-2
+#   5. the three expected files, written through the editor
+#   6. cargo fmt --all
+#   7. python3 scripts/refactor/split_crates.py check --file crates/utiny-cli/src/render.rs --dest /tmp/utiny-split-crates/crates__utiny-cli__src__render-2
+#   8. the gates below
+## 2, red:
+failures:
+
+---- test_layout_07_other_crates_files_stay_within_300_lines stdout ----
+
+thread 'test_layout_07_other_crates_files_stay_within_300_lines' (7340122) panicked at tests/crate_file_layout.rs:124:5:
+TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered:
+  crates/utiny-cli/src/render.rs: 594 lines
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_layout_07_other_crates_files_stay_within_300_lines
+
+test result: FAILED
+## 3, red:
+FAIL: test_the_table_names_every_oversize_file_of_the_other_crates (test_layout_registration.CrateRegistration.test_the_table_names_every_oversize_file_of_the_other_crates)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_layout_registration.py", line 138, in test_the_table_names_every_oversize_file_of_the_other_crates
+    self.assertEqual(
+    ~~~~~~~~~~~~~~~~^
+        sorted(table),
+        ^^^^^^^^^^^^^^
+        sorted(over),
+        ^^^^^^^^^^^^^
+        "the table names exactly the files of the other crates that are over the limit",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+AssertionError: Lists differ: ['cra[154 chars]iny-core/src/diagnostic.rs', 'crates/utiny-cor[553 chars].rs'] != ['cra[154 chars]iny-cli/src/render.rs', 'crates/utiny-core/src[587 chars].rs']
+
+First differing element 4:
+'crates/utiny-core/src/diagnostic.rs'
+'crates/utiny-cli/src/render.rs'
+
+Second list contains 1 additional elements.
+First extra element 21:
+'crates/utiny-lir/src/lower.rs'
+
+Diff is 863 characters long. Set self.maxDiff to None to see it. : the table names exactly the files of the other crates that are over the limit
+
+----------------------------------------------------------------------
+Ran 5 tests in 6.877s
+
+FAILED (failures=1)
+## 4:
+plan of crates/utiny-cli/src/render.rs (90 lines after the cut) in /private/tmp/utiny-split-crates/crates__utiny-cli__src__render-2
+     90  crates/utiny-cli/src/render.rs
+    242  crates/utiny-cli/src/render/render_primary_snippet_fn.rs
+    276  crates/utiny-cli/src/render/tab_width.rs
+  crates/utiny-cli/src/render.rs: 13 private items -> pub(super): `TAB_WIDTH`, `INLINE_RELATED_MAX_LINE_DIST`, `render_diagnostic_into`, `render_primary…
+  crates/utiny-cli/src/render.rs: `render_human` imported under `#[cfg(test)]` (unused import)
+  crates/utiny-cli/src/render.rs: `render_json` imported under `#[cfg(test)]` (unused import)
+  crates/utiny-cli/src/render.rs: `render_short` imported under `#[cfg(test)]` (unused import)
+## 7:
+no difference
+## 3 again, after the cut:
+----------------------------------------------------------------------
+Ran 5 tests in 6.882s
+
+OK
+## the whole refactor suite, after the cut:
+----------------------------------------------------------------------
+Ran 127 tests in 35.367s
+
+OK
+## 8, gates of that tree, run before the commit (HEAD f3bec0a plus the cut); this block was appended afterwards.
+start 2026-12-06 13:15:44 HEAD f3bec0a label 1a-render2
+== working tree
+ M crates/utiny-cli/src/render.rs
+ M scripts/refactor/split_crates_fixes.py
+ M tests/crate_file_oversize/mod.rs
+?? crates/utiny-cli/src/render/
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== build 13:15:44
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.08s
+exit=0
+== fmt 13:15:44
+
+exit=0
+== clippy 13:15:45
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.09s
+exit=0
+== test 13:15:46
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites 13:17:10
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+crate_file_layout exit=0
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== self-check 13:17:10
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 13:17:10

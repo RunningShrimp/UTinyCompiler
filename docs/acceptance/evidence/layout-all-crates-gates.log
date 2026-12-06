@@ -6202,3 +6202,76 @@ no behavior change intended: the sealed-block prologue and the variant order are
 family helper returns () exactly where its arm did, and the statement bodies were copied verbatim;
 only where the code lives changed.
 STABLE run=frontend-cpp-lower-stmt base=bed802f at 2026-12-06 20:59:14
+# ---- 9af14ad refactor(frontends): split the C++ class registration pass by phase ----
+== run frontend-cpp-register-concrete-class over 9af14ad at 2026-12-06 21:04 ==
+target: 738-line fn Sema::register_concrete_class in
+  crates/utiny-frontend-cpp/src/sema/register_concrete_class.rs
+red: table entry removed, OVERSIZE_FUNCTIONS 10 -> 9; cargo test --locked --test frontend_crate_layout =>
+  TEST-LAYOUT-05: frontend files stay within 300 lines unless registered:
+  crates/utiny-frontend-cpp/src/sema/register_concrete_class.rs: 738 lines
+  test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
+green: root 64 lines + 8 children under crates/utiny-frontend-cpp/src/sema/register_concrete_class/:
+  bases.rs 99 (collect_class_bases)
+  enter.rs 101 (begin_class_registration, collect_nested_members, incomplete_class_info)
+  fields.rs 70 (collect_class_fields)
+  finish.rs 59 (insert_class, apply_default_field_inits)
+  methods.rs 96 (collect_class_methods, register_method_template)
+  signature.rs 92 (MethodSig, class_method_signature)
+  synth.rs 198 (collect_abstract_methods, synthesize_dtor, synthesize_ctor)
+  vtable.rs 162 (resolve_method_vtable)
+wc -l: 64 root / 99 bases / 101 enter / 70 fields / 59 finish / 96 methods / 92 signature /
+  198 synth / 162 vtable (sum 941).
+root: 'use super::*;', 8 mod lines, a ClassRegistration accumulator struct (all_ancestors, friends,
+bases, is_polymorphic, has_own_vptr, vtable, next_field_idx, fields, methods, abstract_methods,
+has_user_ctor, has_user_dtor, dtor_mangled, needs_dtor; Default derived), then the original
+register_concrete_class signature and an ordered orchestration: begin_class_registration (returns
+Option<ancestor set>; handles the forward declaration, the redefinition diagnostic and the early
+shell insert) -> save current_class/current_tsubst -> collect_nested_members -> collect_class_bases
+-> collect_class_fields -> collect_class_methods -> collect_abstract_methods -> synthesize_dtor ->
+synthesize_ctor -> insert_class -> apply_default_field_inits -> restore.
+phase bodies copied from the original line ranges: forward declaration 10-37, redefinition 39-55,
+early shell 57-80, nested types/friends 85-100, bases 102-191, fields 193-248, methods 250-516
+(signature 275-331, primary/secondary vtable resolution 333-473, MethodInfo/pending bodies 475-516),
+abstract methods 518-537, synthesized destructor 539-619, synthesized constructor 621-685, final
+ClassInfo insert 687-707, default field initializer evaluation 709-733.
+equivalence: line-containment diff of git show 9af14ad:...register_concrete_class.rs against
+root+8 children (trimmed, non-blank): 738 old lines, 111 residual, all accounted for:
+  - 18 accumulator declarations ('let mut bases/fields/methods/vtable/' and the ClassInfo field
+    lines) replaced by ClassRegistration fields and reg.* references. The two shell ClassInfo
+    literals collapsed into one incomplete_class_info helper; the final literal lives once in
+    insert_class.
+  - the original numbered phase comments became doc comments on the eight phase helpers; the
+    self-referential-pointer comment stayed as a line comment.
+  - loop headers adapted to the borrowed accumulators: 'for slot in &mut vtable' ->
+    'for slot in vtable.iter_mut()', 'for slot in &vtable' -> 'for slot in vtable.iter()',
+    'for base in bases.iter().skip(1)' -> 'for base in reg.bases.iter().skip(1)'.
+  - renamed locals: mname/param_types/mangled/ret_type/display_sig/is_ctor/is_dtor are now sig.*
+    (MethodSig); ancestors -> all_ancestors, inserted once before the shell.
+  - ctor/dtor flag assignments ('has_user_ctor = true;' / 'has_user_dtor = true;') moved from the
+    signature helper into collect_class_methods; 'if !func.template_params.is_empty()' moved into
+    register_method_template returning bool.
+  The 312 extra lines are explicit per-module imports, the ClassRegistration/MethodSig
+  declarations, 9 helper signatures, doc comments, the orchestration block and reg.*/sig.*
+  qualification.
+compile fixes while transcribing:
+  - child modules did not see the parent glob imports in this crate: explicit
+    'use crate::ast::...', 'use crate::types::...', 'use crate::sema::Sema',
+    'use crate::sema::{FuncTemplateDef, PendingMethodBody, TemplateArgVal}',
+    'use std::collections::...' and 'use utiny_core::diagnostic::RelatedSpan' per file; the then
+    unused 'use super::*;' dropped from fields.rs, finish.rs and methods.rs.
+  - duplicate 'use super::signature::MethodSig;' in vtable.rs (E0252) removed.
+  - signature.rs carried the ctor/dtor flag assignments that belong to the method loop; removed.
+  - vtable.rs: 'mname' and '!is_ctor' in the override-mismatch and new-slot checks became
+    'sig.mname' / '!sig.is_ctor'; loops over the '&mut Vec' parameter use iter()/iter_mut().
+  - duplicate 'let mut seen_fields' / 'let mut abstract_methods' declarations (template preamble
+    plus copied body) removed; the body declarations now infer their element types.
+gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0;
+  cargo clippy --locked --workspace --all-targets -- -D warnings exit 0;
+  cargo test --locked --workspace --all-targets exit 0, 75 test result blocks, passed 563, failed 0;
+  cargo test --locked --test crate_file_layout 2 passed; --test frontend_crate_layout 6 passed;
+  python3 -I -m unittest discover -s scripts/refactor -p test_*.py Ran 136 tests OK
+  (DECOMPOSED_FUNCTIONS now 35); bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in
+  Cargo.toml/Cargo.lock; R6 22 UNKNOWN.
+no behavior change intended: phase order, diagnostics, vtable mutation order and the synthesized
+members are unchanged; only where the code lives changed.
+STABLE run=frontend-cpp-register-concrete-class base=9af14ad at 2026-12-06 21:11:29

@@ -3,6 +3,8 @@
 use utiny_core::diagnostic_explain::{ExplainExample, ExplainRule};
 use utiny_core::project::PY3_PROFILE;
 
+mod py3_explain_lex_rules_fn;
 mod py3_explain_rules_fn;
 
+use py3_explain_lex_rules_fn::py3_explain_lex_rules;
 pub use py3_explain_rules_fn::py3_explain_rules;

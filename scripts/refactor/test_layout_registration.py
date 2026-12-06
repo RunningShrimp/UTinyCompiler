@@ -43,6 +43,14 @@ FRONTEND_CRATES = (
     "utiny-frontend-spi",
     "utiny-stdlib",
 )
+# The files below were over the limit when the cut rendered them and have since
+# been decomposed by hand; the frontend table no longer lists them. The render
+# stays historical, so these lists keep it accounted for: a rendered exemption is
+# either still registered or named here, and each file named here fits now.
+DECOMPOSED_FUNCTIONS: tuple[str, ...] = (
+    "crates/utiny-frontend-python/src/explain/py3_explain_rules_fn.rs",
+)
+DECOMPOSED_TRAIT_IMPLS: tuple[str, ...] = ()
 
 
 def rust_lines(text: str) -> int:
@@ -95,8 +103,19 @@ class Registration(unittest.TestCase):
         registered = {note.split(": ", 1)[0] for rendered in self.cut for note in rendered.notes.exempt}
         functions, trait_impls = self.tables()
         self.assertEqual(len(registered), 45)
-        self.assertEqual(sorted(functions), sorted(path for path in registered if not self.holds_one_trait_impl(path)))
+        decomposed = set(DECOMPOSED_FUNCTIONS) | set(DECOMPOSED_TRAIT_IMPLS)
+        self.assertFalse(decomposed - registered, "a decomposed file was not rendered as exempt")
+        self.assertFalse(decomposed & (set(functions) | set(trait_impls)), "a decomposed file is still registered")
+        self.assertEqual(
+            sorted(set(functions) | set(DECOMPOSED_FUNCTIONS)),
+            sorted(path for path in registered if not self.holds_one_trait_impl(path)),
+        )
         self.assertEqual(sorted(trait_impls), [path for path in registered if self.holds_one_trait_impl(path)])
+
+    def test_a_decomposed_file_fits_now(self) -> None:
+        for path in DECOMPOSED_FUNCTIONS + DECOMPOSED_TRAIT_IMPLS:
+            source = (REPO / path).read_text(encoding="utf-8")
+            self.assertLessEqual(rust_lines(source), files.LIMIT, f"{path}: a decomposed file is over the limit")
 
     def test_a_registered_cap_is_the_line_count_of_the_file(self) -> None:
         functions, trait_impls = self.tables()

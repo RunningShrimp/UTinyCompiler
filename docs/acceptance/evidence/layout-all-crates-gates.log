@@ -5153,4 +5153,64 @@ end 2026-12-06 16:34:50
 == run backend-codegen over f549db7, 16:30:18-16:34:50
 STABLE run=backend-codegen base=f549db7 at 16:34:50
 
+# ---- 37b719a refactor(frontends): split the Python explain registry into lex rules and the rest ----
+# crates/utiny-frontend-python/src/explain/py3_explain_rules_fn.rs was 302 lines, two over the limit,
+# as a single `py3_explain_rules` returning 21 `ExplainRule` literals. Red first: the frontend table
+# entry was deleted (44 -> 43) and frontend_crate_layout failed with
+# "crates/utiny-frontend-python/src/explain/py3_explain_rules_fn.rs: 302 lines". The two `lex` rules
+# (E-PY-LEX, E-PY-INDENT) then moved, literals unchanged, into a sibling py3_explain_lex_rules_fn.rs
+# (35 lines, `pub(super) fn py3_explain_lex_rules()`); the root keeps the remaining 19 rules in
+# `rules.extend([...]); rules` and is now 276 lines. Rule ids are the same 21 before and after (same
+# multiset, checked against `git show HEAD:...`). explain/mod.rs declares the module and imports the
+# function. The Python layout test grew `DECOMPOSED_FUNCTIONS`: table ∪ decomposed must equal the
+# render's 45 exemptions, and every decomposed file must fit now, so an entry still cannot silently
+# disappear. docs/INSTANCE.md 第三十七节 utiny-frontend-python inventory: 7 -> 6 entries.
+# Gated on 37b719a in the workspace.
+start 2026-12-06 16:36:50 HEAD 37b719a label frontend-py3-explain
+== working tree
+ M crates/utiny-frontend-python/src/explain/mod.rs
+ M crates/utiny-frontend-python/src/explain/py3_explain_rules_fn.rs
+ M docs/INSTANCE.md
+ M scripts/refactor/test_layout_registration.py
+ M tests/frontend_oversize/mod.rs
+?? crates/utiny-frontend-python/src/explain/py3_explain_lex_rules_fn.rs
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== the explain files (wc -l)
+  10 crates/utiny-frontend-python/src/explain/mod.rs
+  35 crates/utiny-frontend-python/src/explain/py3_explain_lex_rules_fn.rs
+ 276 crates/utiny-frontend-python/src/explain/py3_explain_rules_fn.rs
+== fmt
+exit=0
+== clippy
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 9.28s
+exit=0
+== build
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.49s
+exit=0
+== test
+(75 `test result:` blocks, no FAILED or error lines)
+blocks=75
+passed=563 failed=0 ignored=0
+exit=0
+== layout suites
+crate_file_layout: 2 passed; frontend_crate_layout: 6 passed
+== python
+Ran 136 tests in 38.342s
+
+OK
+exit=0
+== self-check
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 16:41:51
+== run frontend-py3-explain over 37b719a, 16:36:50-16:41:51
+STABLE run=frontend-py3-explain base=37b719a at 16:41:51
+
+
 

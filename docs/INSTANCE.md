@@ -805,7 +805,7 @@ G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding
      - `utiny-frontend-cpp`（8）：`lower_stl_op` 2074、`register_concrete_class` 738、`lower_stmt` 667、`lower_expr` 503、`stl_member_call` 443、`ident` 429、`range_for` 361、`convert` 342
      - `utiny-frontend-go`（10）：`emit_expr` 1333、`parse_for_range` 1221、`parse_primary_non_paren` 705、`parse_named_statement` 702、`compile_with_cache_bag_inner_fn` 506、`parse_postfix_step` 481、`parse_defer_stmt` 367、`parse_closure_literal` 343、`parse_select` 333、`store_lvalue` 309
      - `utiny-frontend-minilang`（4）：`lower_expr` 395、`compile_module_fn` 368、`mini_lang_frontend` 364、`lower_stmt` 318
-     - `utiny-frontend-python`（7）：`emit_all_intrinsics_fn` 2846、`check_stmt` 423、`check_expr` 400、`emit_expr` 398、`emit_stmt` 394、`emit_main_fn` 309、`py3_explain_rules_fn` 302
+     - `utiny-frontend-python`（6）：`emit_all_intrinsics_fn` 2846、`check_stmt` 423、`check_expr` 400、`emit_expr` 398、`emit_stmt` 394、`emit_main_fn` 309
      - `utiny-frontend-rust`（5）：`lower_builtin_call` 809、`try_builtin_method` 655、`check_expr_inner` 431、`parse_prefix_expr` 412、`lex_file_fn` 379
      - `utiny-stdlib`（1）：`build_cpp20_builtins_module_fn` 2146
    - **豁免理由**：每一项是一个函数体（或一个 trait impl）本身长于限制；rustc 不允许同一个 trait 的 impl 分成两块（E0119，`mini_lang_frontend`）。拆它们要改语句、需要逐函数 TDD，**是另一轮工作**，本节不承诺。登记的文件只能变短；`scripts/refactor/test_layout_registration.py` 把登记表与生成切分计划的代码交叉核对。

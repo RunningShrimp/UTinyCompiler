@@ -1,5 +1,8 @@
 use super::*;
 
+mod params;
+mod variable_decl;
+
 impl DeclParser {
     pub(super) fn parse_top_level(
         &mut self,
@@ -119,217 +122,18 @@ impl DeclParser {
         let (name, name_span) = self.expect_ident()?;
         // If not followed by `(`, parse one or more file-scope variable declarations!
         if !self.peek_sym("(") {
-            let mut cur_name = name;
-            let mut cur_span = name_span;
-            let mut cur_ty = return_type;
-            let mut cur_quals = base_quals;
-            loop {
-                // Support unsized `arr[] = { ... }` as well as `[N]` / `[M][N]`
-                let unsized_elem = if matches!(
-                    (self.tokens.get(self.index), self.tokens.get(self.index + 1)),
-                    (
-                        Some(Token { kind: TokenKind::Symbol(a), .. }),
-                        Some(Token { kind: TokenKind::Symbol(b), .. })
-                    ) if a == "[" && b == "]"
-                ) {
-                    self.index += 2;
-                    Some(cur_ty.clone())
-                } else {
-                    cur_ty = parse_array_suffixes(
-                        cur_ty,
-                        &self.tokens,
-                        &mut self.index,
-                        &self.file,
-                        self.source_len,
-                        env,
-                    )?;
-                    None
-                };
-                let init_tokens = if self.consume_sym("=") {
-                    let start = self.index;
-                    let mut depth = 0usize;
-                    while let Some(t) = self.tokens.get(self.index) {
-                        match &t.kind {
-                            TokenKind::Symbol(s) if matches!(s.as_str(), "{" | "(" | "[") => {
-                                depth += 1
-                            }
-                            TokenKind::Symbol(s) if matches!(s.as_str(), "}" | ")" | "]") => {
-                                depth = depth.saturating_sub(1)
-                            }
-                            TokenKind::Symbol(s)
-                                if depth == 0 && matches!(s.as_str(), ";" | ",") =>
-                            {
-                                break;
-                            }
-                            _ => {}
-                        }
-                        self.index += 1;
-                    }
-                    Some(self.tokens[start..self.index].to_vec())
-                } else {
-                    None
-                };
-                if let Some(elem_ty) = unsized_elem {
-                    let count = init_tokens
-                        .as_deref()
-                        .map(count_brace_init_items)
-                        .unwrap_or(1)
-                        .max(1);
-                    cur_ty = C11Type::Array(Box::new(elem_ty), count as u64);
-                    env.intern_ir(&cur_ty);
-                }
-                if is_constexpr {
-                    let Some(ref itoks) = init_tokens else {
-                        return Err(self.error_at(
-                            cur_span,
-                            "E-C23-CONSTEXPR",
-                            "constexpr object declaration requires a constant initializer",
-                            "type_check",
-                        ));
-                    };
-                    if cur_ty.is_integer() {
-                        let mut cidx = 0usize;
-                        let Ok(val) =
-                            parse_const_i128(itoks, &mut cidx, &self.file, self.source_len, env)
-                        else {
-                            return Err(self.error_at(
-                                cur_span,
-                                "E-C23-CONSTEXPR",
-                                "constexpr object initializer must be a compile-time constant expression",
-                                "type_check",
-                            ));
-                        };
-                        if cidx != itoks.len() {
-                            return Err(self.error_at(
-                                cur_span,
-                                "E-C23-CONSTEXPR",
-                                "constexpr object initializer must be a compile-time constant expression",
-                                "type_check",
-                            ));
-                        }
-                        env.constexpr_vals
-                            .insert(cur_name.clone(), (cur_ty.clone(), val));
-                    }
-                }
-                self.globals.push(GlobalVarDecl {
-                    name: cur_name,
-                    ty: cur_ty,
-                    quals: cur_quals,
-                    init_tokens,
-                    span: cur_span,
-                });
-                if !self.consume_sym(",") {
-                    break;
-                }
-                let (nt, nq) = parse_pointer_stars(
-                    base_ret.clone(),
-                    base_quals,
-                    &self.tokens,
-                    &mut self.index,
-                    &self.file,
-                    env,
-                )?;
-                let (nn, ns) = self.expect_ident()?;
-                cur_ty = nt;
-                cur_quals = nq;
-                cur_name = nn;
-                cur_span = ns;
-            }
-            self.expect_sym(";")?;
-            return Ok(None);
+            return self.parse_file_scope_variables(
+                name,
+                name_span,
+                return_type,
+                base_quals,
+                base_ret,
+                is_constexpr,
+                env,
+            );
         }
         self.expect_sym("(")?;
-        let mut params = Vec::new();
-        let mut is_variadic = false;
-        if matches!(
-            (self.tokens.get(self.index), self.tokens.get(self.index + 1)),
-            (
-                Some(Token { kind: TokenKind::Keyword(k), .. }),
-                Some(Token { kind: TokenKind::Symbol(s), .. })
-            ) if k == "void" && s == ")"
-        ) {
-            self.index += 2;
-        } else if !self.consume_sym(")") {
-            loop {
-                if self.consume_sym("...") {
-                    is_variadic = true;
-                    self.expect_sym(")")?;
-                    break;
-                }
-                let pattrs = parse_c23_attributes(
-                    &self.tokens,
-                    &mut self.index,
-                    &self.file,
-                    self.source_len,
-                )?;
-                let (pbase, pquals) = parse_type_specifier_with_quals(
-                    &self.tokens,
-                    &mut self.index,
-                    &self.file,
-                    self.source_len,
-                    env,
-                )?;
-                let (raw_pname, pty, final_quals, pspan) = parse_param_declarator(
-                    pbase,
-                    pquals,
-                    &self.tokens,
-                    &mut self.index,
-                    &self.file,
-                    self.source_len,
-                    env,
-                )?;
-                let pattrs_post = parse_c23_attributes(
-                    &self.tokens,
-                    &mut self.index,
-                    &self.file,
-                    self.source_len,
-                )?;
-                let is_unnamed = raw_pname.is_empty();
-                let pname = if is_unnamed {
-                    format!("__unnamed_param_{}", params.len())
-                } else {
-                    raw_pname
-                };
-                let maybe_unused = is_unnamed || pattrs.maybe_unused || pattrs_post.maybe_unused;
-                if pty == C11Type::Void {
-                    return Err(self.error_at(
-                        pspan,
-                        "E-TYPE-INCOMPLETE",
-                        "parameter cannot have incomplete type void",
-                        "type_check",
-                    ));
-                }
-                utiny_frontend_spi::local_slot_limit(&self.file, pspan.clone(), params.len())?;
-                if !is_unnamed {
-                    if let Some(prev) = params.iter().find(|p: &&Parameter| p.name == pname) {
-                        let mut err = self.error_at(
-                            pspan,
-                            "E-C11-DUPLICATE-PARAMETER",
-                            "parameter name is declared more than once",
-                            "type_check",
-                        );
-                        err.related.push(RelatedSpan::new(
-                            self.file.clone(),
-                            prev.span.start,
-                            prev.span.end,
-                            "previous parameter",
-                        ));
-                        return Err(err);
-                    }
-                }
-                params.push(Parameter {
-                    name: pname,
-                    ty: pty,
-                    quals: final_quals,
-                    span: pspan,
-                    maybe_unused,
-                });
-                if self.consume_sym(")") {
-                    break;
-                }
-                self.expect_sym(",")?;
-            }
-        }
+        let (params, is_variadic) = self.parse_param_list(env)?;
 
         let signature = Signature {
             name: name.clone(),

@@ -1,0 +1,132 @@
+use super::*;
+
+impl DeclParser {
+    // The declarator state from `parse_top_level` is threaded through explicitly
+    // so the parse order stays visible in one place.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn parse_file_scope_variables(
+        &mut self,
+        name: String,
+        name_span: Range<usize>,
+        return_type: C11Type,
+        base_quals: Qualifiers,
+        base_ret: C11Type,
+        is_constexpr: bool,
+        env: &mut C11TypeEnv,
+    ) -> C11Result<Option<FunctionDecl>> {
+        let mut cur_name = name;
+        let mut cur_span = name_span;
+        let mut cur_ty = return_type;
+        let mut cur_quals = base_quals;
+        loop {
+            // Support unsized `arr[] = { ... }` as well as `[N]` / `[M][N]`
+            let unsized_elem = if matches!(
+                (self.tokens.get(self.index), self.tokens.get(self.index + 1)),
+                (
+                    Some(Token { kind: TokenKind::Symbol(a), .. }),
+                    Some(Token { kind: TokenKind::Symbol(b), .. })
+                ) if a == "[" && b == "]"
+            ) {
+                self.index += 2;
+                Some(cur_ty.clone())
+            } else {
+                cur_ty = parse_array_suffixes(
+                    cur_ty,
+                    &self.tokens,
+                    &mut self.index,
+                    &self.file,
+                    self.source_len,
+                    env,
+                )?;
+                None
+            };
+            let init_tokens = if self.consume_sym("=") {
+                let start = self.index;
+                let mut depth = 0usize;
+                while let Some(t) = self.tokens.get(self.index) {
+                    match &t.kind {
+                        TokenKind::Symbol(s) if matches!(s.as_str(), "{" | "(" | "[") => depth += 1,
+                        TokenKind::Symbol(s) if matches!(s.as_str(), "}" | ")" | "]") => {
+                            depth = depth.saturating_sub(1)
+                        }
+                        TokenKind::Symbol(s) if depth == 0 && matches!(s.as_str(), ";" | ",") => {
+                            break;
+                        }
+                        _ => {}
+                    }
+                    self.index += 1;
+                }
+                Some(self.tokens[start..self.index].to_vec())
+            } else {
+                None
+            };
+            if let Some(elem_ty) = unsized_elem {
+                let count = init_tokens
+                    .as_deref()
+                    .map(count_brace_init_items)
+                    .unwrap_or(1)
+                    .max(1);
+                cur_ty = C11Type::Array(Box::new(elem_ty), count as u64);
+                env.intern_ir(&cur_ty);
+            }
+            if is_constexpr {
+                let Some(ref itoks) = init_tokens else {
+                    return Err(self.error_at(
+                        cur_span,
+                        "E-C23-CONSTEXPR",
+                        "constexpr object declaration requires a constant initializer",
+                        "type_check",
+                    ));
+                };
+                if cur_ty.is_integer() {
+                    let mut cidx = 0usize;
+                    let Ok(val) =
+                        parse_const_i128(itoks, &mut cidx, &self.file, self.source_len, env)
+                    else {
+                        return Err(self.error_at(
+                                cur_span,
+                                "E-C23-CONSTEXPR",
+                                "constexpr object initializer must be a compile-time constant expression",
+                                "type_check",
+                            ));
+                    };
+                    if cidx != itoks.len() {
+                        return Err(self.error_at(
+                                cur_span,
+                                "E-C23-CONSTEXPR",
+                                "constexpr object initializer must be a compile-time constant expression",
+                                "type_check",
+                            ));
+                    }
+                    env.constexpr_vals
+                        .insert(cur_name.clone(), (cur_ty.clone(), val));
+                }
+            }
+            self.globals.push(GlobalVarDecl {
+                name: cur_name,
+                ty: cur_ty,
+                quals: cur_quals,
+                init_tokens,
+                span: cur_span,
+            });
+            if !self.consume_sym(",") {
+                break;
+            }
+            let (nt, nq) = parse_pointer_stars(
+                base_ret.clone(),
+                base_quals,
+                &self.tokens,
+                &mut self.index,
+                &self.file,
+                env,
+            )?;
+            let (nn, ns) = self.expect_ident()?;
+            cur_ty = nt;
+            cur_quals = nq;
+            cur_name = nn;
+            cur_span = ns;
+        }
+        self.expect_sym(";")?;
+        Ok(None)
+    }
+}

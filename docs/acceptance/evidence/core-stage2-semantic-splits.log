@@ -1,0 +1,108 @@
+# ---- crates/utiny-core stage 2: semantic splits (responsibility boundaries) ----
+# 2026-12-06, branch refactor/split-utiny-frontends.
+#
+# The audit of crates/utiny-core found one hard 300-line violation, numerics.rs
+# (1344 lines). It was cut mechanically in 7668479; that round's red and green
+# output is in layout-all-crates-gates.log. Three further files were under the
+# 300-line cap but held two responsibilities each. The user said 继续 on
+# 2026-12-06, and the three moves below were made. Every public path and the
+# whole test suite stayed unchanged, so these are moves, not rewrites.
+#
+# Equivalence method, applied to each move before anything was written:
+#   the new file was assembled from the exact old line ranges, and
+#   old_prefix + new_file + old_suffix was compared byte for byte with
+#   `git show <base>:<old_path>`; only after that comparison passed were the
+#   files written through the editor. `cargo fmt --all` then formatted them.
+#   Bases: 7668479 for move 1 and move 2, 15ec21e for move 3.
+#
+# Gate commands, run on the tree of every commit below:
+#   cargo build --locked --workspace
+#   cargo fmt --all -- --check
+#   cargo clippy --locked --workspace --all-targets -- -D warnings
+#   cargo test --locked --workspace --all-targets
+#   cargo test --locked --workspace --test frontend_crate_layout
+#   cargo test --locked --workspace --test crate_file_layout
+#   bash scripts/self-check.sh
+# The layout suites stay meaningful here even though no file exceeded 300
+# lines: TEST-LAYOUT-07/08 keep every other crate honest and the registration
+# table unchanged at 17 entries.
+#
+## move 1 — 2e15ac4 refactor(core): move the project input model out of c0_profile
+# c0_profile.rs 245 -> 230 lines: constants (C0_SAFE_PROFILE …), the profile
+# descriptor types, the OnceLock catalog, the eight builtin descriptors,
+# lookup/register and the profile predicates.
+# project_input.rs 251 -> 266 lines: Manifest and ProjectInput move beside the
+# constructors, capture, physical_file_key/read_stable_file and validate_*.
+# project.rs keeps `pub use project_input::{Manifest, ProjectInput};` plus the
+# pub(crate) helpers, so utiny_core::project::Manifest and ::ProjectInput are
+# unchanged.
+# Gate result on 2e15ac4 (label 2a-project-input, 14:40–14:43):
+#   build exit 0; fmt exit 0; clippy exit 0
+#   test: 75 "test result: ok" blocks, passed=563 failed=0 ignored=0
+#   frontend_crate_layout: 6 passed; crate_file_layout: 2 passed
+#   self-check: PASS (documentation and pure diagnostic-json schema checks)
+#
+## move 2 — 15ec21e refactor(core): move the manifest loader out of discovery_mode
+# discovery_mode.rs 227 -> 80 lines: DiscoveryMode, ModuleSpec and its enums,
+# WorkspaceConfig, ModuleStats/ModuleSnapshot/WorkspaceSnapshot and
+# CompileCommandEntry.
+# manifest_loader.rs 148 lines (new): RawWorkspaceManifest and
+# load_manifest_file, next to the JSON loader they belong to.
+# workspace.rs declares `mod manifest_loader;` and keeps
+# `pub(crate) use manifest_loader::load_manifest_file;`, so the driver call and
+# the v3 manifest dispatch are unchanged.
+# Gate result on 15ec21e (label 2b-manifest-loader, 14:45–14:48):
+#   build exit 0; fmt exit 0; clippy exit 0
+#   test: 75 blocks, passed=563 failed=0 ignored=0
+#   frontend_crate_layout: 6 passed; crate_file_layout: 2 passed
+#   self-check: PASS
+#
+## move 3 — 1451d19 refactor(core): move the suggestion helpers out of pure_json_expansion
+# pure_json_expansion.rs 159 -> 73 lines: PureJsonExpansion, PureJsonSpan,
+# PureDiagnosticJson, resolve_span_loc_and_text and compact_value_str.
+# suggestion.rs 87 lines (new): SuggestionBuilder and single_edit,
+# levenshtein_distance, find_similar_name.
+# diagnostic.rs 21 -> 20 lines: `mod suggestion;` plus
+# `pub use suggestion::{SuggestionBuilder, find_similar_name, levenshtein_distance};`,
+# with those three names removed from the pure_json_expansion re-export.
+# Every downstream use seen by grep goes through utiny_core::diagnostic or the
+# lib.rs facade (utiny-frontend-go, utiny-frontend-c, utiny-frontend-minilang,
+# utiny-frontend-python, utiny-driver/src/diagnostics.rs), so no import changed.
+# Gate result on 1451d19 (label 2c-suggestion, 14:48–14:52):
+#   build exit 0 (rebuilt utiny-compiler/utiny-cli); fmt exit 0; clippy exit 0
+#   test: 75 blocks, passed=563 failed=0 ignored=0
+#   frontend_crate_layout: 6 passed; crate_file_layout: 2 passed
+#   self-check: PASS
+#
+## final tree, HEAD 1451d19, all gates in one run (label 2d-final)
+# start 2026-12-06 14:53:21 HEAD 1451d19 label 2d-final
+# == R1 exit=0
+# == R5 no Cargo.toml/Cargo.lock change
+# == R6 22 UNKNOWN lines
+# == build exit=0 (Finished in 0.06s)
+# == fmt exit=0
+# == clippy exit=0 (Finished in 0.19s)
+# == test exit=0: blocks=75 passed=563 failed=0 ignored=0
+# == layout suites: frontend_crate_layout exit=0 (6 passed);
+#    crate_file_layout exit=0 (2 passed)
+# == self-check exit=0 (PASS: documentation and pure diagnostic-json schema checks)
+# end 2026-12-06 14:54:39
+#
+## what the audit left alone, and why
+# - c0_profile.rs still owns the eight builtin profile descriptors and the
+#   mutable catalog. That is profile registration, one responsibility; the
+#   project input types no longer live there.
+# - `pub use serde_json;` in crates/utiny-core/src/lib.rs:22 is the shared
+#   kernel re-exporting a third-party crate. One downstream user exists
+#   (crates/utiny-frontend-minilang/src/check_lower/mod.rs:15), so removing it
+#   changes that crate's imports; it is left for a manifest decision.
+# - No unsafe anywhere in crates/utiny-core. Five .expect() calls remain as
+#   internal invariants (workspace/resolve_include_dir_fn.rs:133,223;
+#   workspace/walk_files_by_ext_fn.rs:55; numerics/mul.rs:142,143).
+# - The coarsest remaining names are mechanical, not semantic:
+#   numerics/big_int.rs and big_int_2.rs, eval_int_op_fn.rs,
+#   eval_float_to_int_c11_fn.rs. Renaming them is a separate naming pass.
+#
+# Uncommitted at the time of this log: the other session's splitter work
+# (scripts/refactor/*.py) and its block in layout-all-crates-gates.log. None of
+# it is part of 2e15ac4, 15ec21e or 1451d19.

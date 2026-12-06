@@ -6455,6 +6455,18 @@ gates: BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 passed / 0 failed; 
 no behavior change intended: the public paths (Session, CompiledProgram, CheckOutcome, BuildOutcome, lower_to_lir, ProjectInput, RegisteredFrontends, LanguageFrontend) and every private call path are unchanged; only module boundaries and visibility moved
 STABLE run=utiny-driver-lib base=eb73300 at 2026-12-06 23:43
 
+# ---- c16038c utiny-ir-types ----
+target: crates/utiny-ir/src/v2/types.rs (987 lines) -> 223-line root + 10 modules under crates/utiny-ir/src/v2/types/ (enum_variants_serde 33, ids 131, layout 124, store 52, support 9, validate 83, visit 78, visit_aggregate 135, visit_nominal 101, visit_ref 148; total 1117)
+red (agent worktree at a133dde, array 14 -> 13): TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered: crates/utiny-ir/src/v2/types.rs: 987 lines / test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+green in main tree (array 12 -> 11): crate_file_layout 2 passed; frontend_crate_layout 6 passed; cargo check -p utiny-ir exit 0
+decomposition: visit_type dispatches by Ty variant family (scalars inline, composite families delegate to visit_ref/visit_aggregate/visit_nominal helpers); TypeTable methods are grouped by responsibility into ids/store/layout/validate/visit* sibling impl blocks; enum_variants_serde stays a child module so #[serde(with = "enum_variants_serde")] and every public path is unchanged; cross-file helpers are pub(super) only where needed
+equivalence: old 944 / new 1052 sorted trimmed non-blank lines; 51 missing occurrences / 43 unique, all intended: 14 visit_type arm-opening/brace lines replaced by one-line delegations, 19 arm result tuples wrapped in Ok(..) by the per-family helpers, 8 by-value parameter derefs in visit_struct/visit_union, 3 struct-offset chain lines joined, 7 decomposition/visibility/import lines; no logic line dropped
+compile fix: the first split omitted unwrap_named -> 74 x E0599 in callers such as vm.rs; the method was restored verbatim in types/store.rs, clippy exit 0
+gates (agent worktree): BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 passed / 0 failed; crate_file_layout 2 passed; frontend_crate_layout 6 passed; python refactor 136 OK; self-check PASS; R1 0; R5 0; R6 22
+no behavior change intended: identical signatures, arm order, sizes, offsets, depth memoisation and diagnostics
+STABLE run=utiny-ir-types base=c16038c at 2026-12-06 23:45
+
+
 
 
 

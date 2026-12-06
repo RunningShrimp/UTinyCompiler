@@ -420,3 +420,101 @@ exit=0
 PASS: documentation and pure diagnostic-json schema checks
 PASS: self-check
 exit=0
+
+# ---- feat(refactor): add split_crates.py, the reference renderer for the other crates ----
+# Stage 0.3b (2026-12-06). Python only: `scripts/refactor/split_crates.py`, `split_crates_fixes.py`,
+# `test_split_crates.py`. Commands, from the repository root:
+#   python3 -I -m unittest discover -s scripts/refactor -p 'test_split_crates.py'
+#   python3 -I -m unittest discover -s scripts/refactor -p 'test_*.py'
+#   python3 scripts/refactor/split_crates.py plan --file crates/utiny-ir/src/vm.rs
+#   python3 scripts/refactor/split_crates.py check --file crates/utiny-ir/src/vm.rs
+# Red, before the module existed:
+E
+======================================================================
+ERROR: test_split_crates (unittest.loader._FailedTest.test_split_crates)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: test_split_crates
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.15/3.15.1/Frameworks/Python.framework/Versions/3.15/lib/python3.15/unittest/loader.py", line 433, in _find_test_path
+    module = self._get_module_from_name(name)
+  File "/opt/homebrew/Cellar/python@3.15/3.15.1/Frameworks/Python.framework/Versions/3.15/lib/python3.15/unittest/loader.py", line 374, in _get_module_from_name
+    __import__(name)
+    ~~~~~~~~~~^^^^^^
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_split_crates.py", line 17, in <module>
+    import split_crates as crates
+ModuleNotFoundError: No module named 'split_crates'. Did you mean: 'split_files'?
+
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+FAILED (errors=1)
+# The first run after the module was written: 4 errors and 1 failure. Three of the errors were one
+# defect, found by the tests: `_write` compared the unresolved scratch directory with the resolved
+# path of the file, and a temporary directory on macOS sits behind a symbolic link (`/var` is
+# `/private/var`), so every write was refused. Fixed by resolving both sides. The other two were
+# mistakes in the tests (`long_fn` imported from the wrong module; expected piece names and group
+# boundaries of the sample), and so was the failure.
+# Green, the new tests:
+........
+----------------------------------------------------------------------
+Ran 8 tests in 0.258s
+
+OK
+# Green, every Python test of scripts/refactor (the 113 of 56fe33a plus the 8 new):
+----------------------------------------------------------------------
+Ran 121 tests in 37.433s
+
+OK
+# Smoke run on the first file of stage 1a, plan then check with nothing transcribed. `git status --short`
+# shows only the three new scripts afterwards: the tool wrote under /tmp and nowhere else.
+plan of crates/utiny-ir/src/vm.rs (14 lines after the cut) in /private/tmp/utiny-split-crates/crates__utiny-ir__src__vm
+     14  crates/utiny-ir/src/vm.rs
+     41  crates/utiny-ir/src/vm/arithmetic_fn.rs
+    269  crates/utiny-ir/src/vm/default_max_frames.rs
+  crates/utiny-ir/src/vm.rs: 8 private items -> pub(super): `Frame`, `run_function`, `frame_budget_error`, `step`, `pop`, `int`, `boolean`, `arithmetic`
+changed     crates/utiny-ir/src/vm.rs
+missing     crates/utiny-ir/src/vm/arithmetic_fn.rs
+missing     crates/utiny-ir/src/vm/default_max_frames.rs
+3 difference(s) from the plan in /private/tmp/utiny-split-crates/crates__utiny-ir__src__vm
+# Gates of that tree, run before the commit (HEAD 56fe33a plus these three files); this block was
+# appended afterwards.
+?? scripts/refactor/split_crates.py
+?? scripts/refactor/split_crates_fixes.py
+?? scripts/refactor/test_split_crates.py
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== build 11:41:16
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.08s
+exit=0
+== fmt 11:41:16
+
+exit=0
+== clippy 11:41:17
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.14s
+exit=0
+== test 11:41:17
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites 11:42:41
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+crate_file_layout exit=0
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== self-check 11:42:41
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 11:42:41

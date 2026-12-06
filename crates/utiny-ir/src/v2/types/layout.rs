@@ -1,0 +1,124 @@
+use utiny_core::source::digest_bytes;
+
+use super::support::align_up_8;
+use super::{TypeId, TypeKind, TypeTable};
+
+impl TypeTable {
+    pub fn aggregate_layout_digest(&self) -> String {
+        let layouts: Vec<_> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, kind)| match kind {
+                TypeKind::Array { elem, len } => Some(serde_json::json!({
+                    "index": idx, "kind": "array", "elem": elem.0, "len": len,
+                })),
+                TypeKind::Struct {
+                    nominal_id,
+                    fields,
+                    size,
+                    align,
+                    has_flex_array,
+                } => Some(serde_json::json!({
+                    "index": idx, "kind": "struct", "name": nominal_id.name,
+                    "size": size, "align": align, "has_flex_array": has_flex_array, "fields": fields,
+                })),
+                TypeKind::Union {
+                    nominal_id,
+                    fields,
+                    size,
+                    align,
+                } => Some(serde_json::json!({
+                    "index": idx, "kind": "union", "name": nominal_id.name,
+                    "size": size, "align": align, "fields": fields,
+                })),
+                TypeKind::Enum {
+                    nominal_id,
+                    underlying,
+                    variants,
+                } => Some(serde_json::json!({
+                    "index": idx, "kind": "enum", "name": nominal_id.name,
+                    "underlying": underlying.0, "variants": variants,
+                })),
+                TypeKind::Named {
+                    nominal_id,
+                    underlying,
+                } => Some(serde_json::json!({
+                    "index": idx, "kind": "named", "name": nominal_id.name,
+                    "underlying": underlying.0,
+                })),
+                TypeKind::TaggedEnum {
+                    nominal_id,
+                    variants,
+                } => Some(serde_json::json!({
+                    "index": idx, "kind": "tagged_enum", "name": nominal_id.name,
+                    "variants": variants,
+                })),
+                _ => None,
+            })
+            .collect();
+        let bytes = serde_json::to_vec(&layouts).expect("aggregate layout is serializable");
+        digest_bytes(&bytes)
+    }
+
+    pub fn size_of(&self, id: TypeId) -> Option<u64> {
+        match self.get(id)? {
+            TypeKind::Unit => Some(0),
+            TypeKind::Bool => Some(1),
+            TypeKind::Int { width, .. } => Some(width.bytes()),
+            TypeKind::Float { width } => Some(width.bytes()),
+            TypeKind::Complex { elem } => Some(elem.bytes() * 2),
+            TypeKind::String | TypeKind::Interface { .. } => Some(16),
+            TypeKind::Slice { .. } => Some(24),
+            TypeKind::Pointer { .. }
+            | TypeKind::Func { .. }
+            | TypeKind::Map { .. }
+            | TypeKind::Chan { .. }
+            | TypeKind::DynValue
+            | TypeKind::Rc { .. }
+            | TypeKind::RefCell { .. } => Some(8),
+            TypeKind::Array { elem, len } => self.size_of(*elem)?.checked_mul(*len),
+            TypeKind::Struct { size, .. } | TypeKind::Union { size, .. } => Some(*size),
+            TypeKind::Enum { underlying, .. } | TypeKind::Named { underlying, .. } => {
+                self.size_of(*underlying)
+            }
+            TypeKind::TaggedEnum { variants, .. } => {
+                let mut max_p = 0_u64;
+                for v in variants {
+                    let mut sum = 0_u64;
+                    for &p in &v.payload {
+                        sum = sum.checked_add(self.size_of(p)?)?;
+                    }
+                    max_p = max_p.max(sum);
+                }
+                Some(align_up_8(4_u64.saturating_add(max_p)))
+            }
+        }
+    }
+
+    pub fn align_of(&self, id: TypeId) -> Option<u64> {
+        match self.get(id)? {
+            TypeKind::Unit => Some(1),
+            TypeKind::Bool => Some(1),
+            TypeKind::Int { width, .. } => Some(width.bytes()),
+            TypeKind::Float { width } => Some(width.bytes()),
+            TypeKind::Complex { elem } => Some(elem.bytes()),
+            TypeKind::String
+            | TypeKind::Slice { .. }
+            | TypeKind::Pointer { .. }
+            | TypeKind::Func { .. }
+            | TypeKind::Map { .. }
+            | TypeKind::Interface { .. }
+            | TypeKind::Chan { .. }
+            | TypeKind::TaggedEnum { .. }
+            | TypeKind::DynValue
+            | TypeKind::Rc { .. }
+            | TypeKind::RefCell { .. } => Some(8),
+            TypeKind::Array { elem, .. } => self.align_of(*elem),
+            TypeKind::Struct { align, .. } | TypeKind::Union { align, .. } => Some(*align),
+            TypeKind::Enum { underlying, .. } | TypeKind::Named { underlying, .. } => {
+                self.align_of(*underlying)
+            }
+        }
+    }
+}

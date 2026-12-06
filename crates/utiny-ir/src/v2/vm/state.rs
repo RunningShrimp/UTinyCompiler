@@ -25,6 +25,11 @@ pub(super) struct VmState {
     pub(super) limits: RunLimitsV2,
 }
 
+pub(super) enum Flow {
+    Next,
+    Done(VmExecResult),
+}
+
 impl VmState {
     pub(super) fn new(
         verified: &VerifiedIrV2,

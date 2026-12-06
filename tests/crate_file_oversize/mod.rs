@@ -13,7 +13,7 @@
 //! brings its file within the limit.
 
 /// (path from the workspace root, line cap, why the file is over the limit).
-pub const OVERSIZE_FILES: [(&str, usize, &str); 3] = [
+pub const OVERSIZE_FILES: [(&str, usize, &str); 2] = [
     (
         "crates/utiny-backend/src/driver.rs",
         859,
@@ -25,11 +25,5 @@ pub const OVERSIZE_FILES: [(&str, usize, &str); 3] = [
         703,
         "`enum InstructionV2` (405 lines) cannot be cut: it stays registered with its reason; \
          the other 22 items move out (T12)",
-    ),
-    (
-        "crates/utiny-ir/src/v2/vm/run_function_v2.rs",
-        379,
-        "`run_function_v2` (3,014 lines) is decomposed in the final T12 unit; it is the piece \
-         left by the cut of `vm.rs`",
     ),
 ];

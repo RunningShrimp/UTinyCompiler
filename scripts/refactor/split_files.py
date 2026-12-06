@@ -184,6 +184,51 @@ def widen_field(text: str, member: str, wider: str) -> tuple[str, int]:
     return pattern.subn(rf"\1{wider} \2\3:", text)
 
 
+def widen_tuple_field(text: str, index: int, wider: str) -> tuple[str, int]:
+    """``struct S(A, B);`` -> ``struct S(A, <wider> B);``: the field at ``index``,
+    when there is one and it is private.
+
+    A comma separates two fields only outside the angle brackets of a type;
+    ``->`` and ``>>`` are tokens of their own, so a ``>`` only closes generics.
+    """
+    tokens = lx.Source(text).tokens
+    keyword = next((i for i, tok in enumerate(tokens) if tok.kind == "ident" and tok.text == "struct"), None)
+    if keyword is None:
+        return text, 0
+    i = keyword + 2  # past the name
+    generics = 0
+    if i < len(tokens) and tokens[i].text == "<":
+        generics = 1
+        i += 1
+        while i < len(tokens) and generics:
+            generics += {"<": 1, ">": -1, ">>": -2, ">>>": -3}.get(tokens[i].text, 0)
+            i += 1
+    if i >= len(tokens) or tokens[i].text != "(":
+        return text, 0
+    fields = [] if tokens[i + 1].text == ")" else [i + 1]
+    depth = 1
+    angles = 0
+    for i in range(i + 1, len(tokens)):
+        spelled = tokens[i].text
+        if spelled in ("(", "[", "{"):
+            depth += 1
+        elif spelled in (")", "]", "}"):
+            depth -= 1
+            if depth == 0:
+                break
+        elif depth == 1:
+            if spelled == "<":
+                angles += 1
+            elif spelled in (">", ">>", ">>>"):
+                angles = max(0, angles - len(spelled))
+            elif spelled == "," and angles == 0 and tokens[i + 1].text != ")":
+                fields.append(i + 1)
+    if index >= len(fields) or tokens[fields[index]].text == "pub":
+        return text, 0
+    start = tokens[fields[index]].start
+    return text[:start] + f"{wider} " + text[start:], 1
+
+
 def _ident_names(text: str) -> set[str]:
     return {tok.text for tok in lx.Source(text).tokens if tok.kind == "ident"}
 
@@ -404,9 +449,15 @@ def cut_file(
         if it.kind in ("struct", "union"):
             for owner, member in sorted(fix.fields):
                 if owner == it.name:
-                    unit, count = widen_field(unit, member, wider)
+                    # A number names the position of a field of a tuple struct.
+                    if member.isdigit():
+                        unit, count = widen_tuple_field(unit, int(member), wider)
+                        missing = f"`{owner}` has {count} private tuple fields at position {member}"
+                    else:
+                        unit, count = widen_field(unit, member, wider)
+                        missing = f"`{owner}` has {count} private fields called `{member}` at depth one"
                     if count != 1:
-                        raise spec.SplitError(f"{path}: `{owner}` has {count} private fields called `{member}` at depth one")
+                        raise spec.SplitError(f"{path}: {missing}")
                     compiler_driven.append(f"`{owner}.{member}` private -> {wider} (private field)")
                     widened_pairs.add((owner, member))
         atoms.append(

@@ -169,6 +169,33 @@ class TextEdits(unittest.TestCase):
         self.assertEqual(files.widen_field(text, "size", "pub(super)"), (text.replace("    size:", "    pub(super) size:"), 1))
         self.assertEqual(files.widen_field(text, "Tool", "pub(super)"), (text, 0))
 
+    def test_widen_tuple_field_names_one_position(self) -> None:
+        text = (
+            "struct S<T>(T, Vec<(u8, u16)>, fn(A) -> B, [u64; 4], HashMap<String, Box<dyn Fn() -> u8>>);\n"
+        )
+        self.assertEqual(
+            files.widen_tuple_field(text, 1, "pub(super)"),
+            (text.replace("(T, Vec<", "(T, pub(super) Vec<"), 1),
+        )
+        self.assertEqual(
+            files.widen_tuple_field(text, 4, "pub(super)"),
+            (text.replace(", HashMap<", ", pub(super) HashMap<"), 1),
+        )
+        self.assertEqual(files.widen_tuple_field(text, 5, "pub(super)"), (text, 0))
+        block = "pub struct Words(\n    u64,\n    [u64; 8],\n);\n"
+        self.assertEqual(
+            files.widen_tuple_field(block, 0, "pub(super)"),
+            (block.replace("\n    u64,", "\n    pub(super) u64,"), 1),
+        )
+        shown = "struct Pair(pub String, usize);\n"
+        self.assertEqual(files.widen_tuple_field(shown, 0, "pub(super)"), (shown, 0))
+        self.assertEqual(
+            files.widen_tuple_field(shown, 1, "pub(super)"),
+            ("struct Pair(pub String, pub(super) usize);\n", 1),
+        )
+        for other in ("struct Unit;\n", "pub struct Braced {\n    a: u8,\n}\n"):
+            self.assertEqual(files.widen_tuple_field(other, 0, "pub(super)"), (other, 0))
+
     def test_an_impl_header_names_its_trait_and_type(self) -> None:
         header = "impl<'a, T: Clone> Visit<'a> for Node<T> {"
         self.assertLessEqual({"Visit", "Node"}, files.header_names(header))
@@ -396,6 +423,33 @@ class Cutting(Lines):
             files.cut_file(TOOLS, TOOL, spec.Fix(fields=spec.members(Tool="name")))
         with self.assertRaisesRegex(spec.SplitError, "`Tool::new` is pub, not private"):
             files.cut_file(TOOLS, TOOL, spec.Fix(methods=spec.members(Tool="new")))
+
+    def test_the_table_widens_a_tuple_field_by_its_position(self) -> None:
+        text = "use crate::core::Span;\n\nstruct Pair(String, usize);\n\nfn size(pair: &Pair) -> usize {\n    pair.1\n}\n"
+        notes = spec.Notes()
+        cut = files.cut_file(TOOLS, text, spec.Fix(fields=spec.members(Pair="0 1")), notes=notes)
+        self.assertEqual(len(cut.pieces), 1)
+        self.assertEqual(
+            cut.pieces[0].text,
+            "pub(super) struct Pair(pub(super) String, pub(super) usize);\n\n"
+            "pub(super) fn size(pair: &Pair) -> usize {\n    pair.1\n}\n",
+        )
+        self.assertEqual(
+            notes.visibility,
+            [
+                f"{TOOLS}: 2 private items -> pub(super): `Pair`, `size`",
+                f"{TOOLS}: `Pair.0` private -> pub(super) (private field)",
+                f"{TOOLS}: `Pair.1` private -> pub(super) (private field)",
+            ],
+        )
+
+    def test_the_table_cannot_name_a_tuple_field_the_struct_does_not_hold(self) -> None:
+        text = "use crate::core::Span;\n\nstruct Pair(pub String, usize);\n\nfn size(pair: &Pair) -> usize {\n    pair.1\n}\n"
+        for asked in ("0", "2"):
+            with self.subTest(asked=asked), self.assertRaisesRegex(
+                spec.SplitError, f"`Pair` has 0 private tuple fields at position {asked}"
+            ):
+                files.cut_file(TOOLS, text, spec.Fix(fields=spec.members(Pair=asked)))
 
     def test_the_table_cannot_name_what_the_file_does_not_hold(self) -> None:
         for fix, spelled in (

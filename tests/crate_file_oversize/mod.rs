@@ -15,11 +15,10 @@
 /// (path from the workspace root, line cap, why the file is over the limit).
 pub const OVERSIZE_FILES: [(&str, usize, &str); 14] = [
     (
-        "crates/utiny-backend/src/codegen.rs",
-        6208,
-        "`impl FuncCodegen` (4,348 lines, `emit_inst` alone 2,116), `impl Emitter` (779) and \
-         `impl EqGen` (395) are cut into sibling `impl` blocks; `emit_inst` then needs a real \
-         decomposition (T12)",
+        "crates/utiny-backend/src/codegen/emit_inst.rs",
+        2120,
+        "`emit_inst` (2,116 lines) is the exempt piece left by the cut of `codegen.rs`; it needs \
+         a real decomposition (T12)",
     ),
     (
         "crates/utiny-backend/src/driver.rs",

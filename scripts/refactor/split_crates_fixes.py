@@ -107,4 +107,28 @@ FIXES: dict[str, spec.Fix] = {
             RunOptions="digest limits max_frames path snapshot",
         ),
     ),
+    # 2026-12-06, the code generator of the backend, stage 1c (T12). The file is
+    # cut into 19 pieces behind a 61-line module root; the compiler errors this
+    # entry anticipates are the ones of `utiny-core/numerics.rs` and `utiny-lir/lib.rs`
+    # (E0616 private field, E0624 private method): the five types below are each
+    # written in one piece while their `impl` blocks live in pieces all over the
+    # module. The list is not from a build yet: it is the cross-piece use read off
+    # the rendered tree (fields read as `self.<field>` or `self.<field>.<member>`,
+    # methods called as `self.<m>`, `<param>.<m>`, `<field>.<m>` or `Type::<m>`).
+    # The members' reach stays inside the `codegen` module.
+    "crates/utiny-backend/src/codegen.rs": spec.Fix(
+        fields=spec.members(
+            ClosurePlan="expects_env trampoline",
+            Emitter="cleanup_frame_fns datalayout decls defer_recover_blocks dwarf_files dwarf_line0 dwarf_next dwarf_nodes dyn_call_fns entry_policy eq_fns_emitted idesc_types line_indices module_imports opts plan spawn_stubs strings table triple uses_rt",
+            EqGen="buf ctr table",
+            FuncCodegen="cleanup_marker_slot ctx cur_dbg dbg_scope em fn_idx fn_slot_to_idx fn_val_to_idx has_defer_frame ir locals needs_cleanup_frame out trap_counter vcounter vstack",
+            TyLower="cache table",
+        ),
+        methods=spec.members(
+            Emitter="clear_decls decl decl_malloc dwarf_file dwarf_location dwarf_location_line0 dwarf_subprogram emit_dwarf_footer emit_dyn_call_dispatch emit_entry_wrapper emit_function emit_header emit_iface_deep_eq emit_itables emit_runtime_decls emit_spawn_stubs emit_string_globals flush_decls fn_sig gen_eq_fn intern_string llvm_fn_name new next_dwarf_node rt scan_closures",
+            EqGen="align_of gen_bytes_eq gen_bytes_eq_offset gen_eq gen_root int_bits kind line new size_of v",
+            FuncCodegen="build_slice_value canon_nan coerce_int dyn_ty emit_builtin emit_call_direct emit_call_indirect emit_cast emit_complex_op emit_concrete_assert_comma_ok emit_defer_frame_setup emit_dyn_box emit_dyn_call emit_dyn_const emit_dyn_container emit_dyn_unbox emit_iface_assert_comma_ok emit_inst emit_int_op emit_select emit_spawn_stub_direct emit_spawn_stub_indirect emit_terminator find_float_ty find_int_ty find_type_id fn_ref_clo_name fn_ref_name gep_byte_offset guard line llvm_ty load_struct_field_bytes map_kind_info map_kv_tys null_guard pop push push_call_result rt_str_fn spill store_struct_field_bytes v widen_i32 widen_i64",
+            TyLower="align_of int_bits_signed kind new resolved ret_ty size_of ty",
+        ),
+    ),
 }

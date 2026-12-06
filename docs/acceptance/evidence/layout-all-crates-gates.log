@@ -5075,3 +5075,82 @@ end 2026-12-06 16:25:13
 == run backend-runtime-c over ea35f86, 16:20:39-16:25:13
 STABLE run=backend-runtime-c base=ea35f86 at 16:25:13
 
+# ---- f549db7 refactor(backend): cut the code generator into named pieces ----
+# crates/utiny-backend/src/codegen.rs (6,208 lines: `impl FuncCodegen` 4,348 with `emit_inst` alone
+# 2,116, `impl Emitter` 779, `impl EqGen` 395) becomes a 61-line module root plus 19 named pieces
+# under crates/utiny-backend/src/codegen/. The pieces are byte-for-byte the tree rendered by
+# `python3 scripts/refactor/split_crates.py plan --file crates/utiny-backend/src/codegen.rs`; the
+# approved rule holds (every source write through Write/Edit, the splitter only renders under /tmp
+# and byte-compares). The 22 private items the plan widens to pub(super) are named by that tool; the
+# Fix entry in scripts/refactor/split_crates_fixes.py records the fields/methods the pieces use
+# across files. emit_inst.rs (2,120 lines, the single 2,116-line `emit_inst`) stays as the registered
+# exempt piece of tests/crate_file_oversize/mod.rs; codegen.rs leaves the table (6,208 -> 61). The
+# first transcription took the whole render in one pass: build and clippy were green with no fix loop.
+# Gated on f549db7 in the workspace.
+start 2026-12-06 16:30:18 HEAD f549db7 label backend-codegen
+== working tree
+ M crates/utiny-backend/src/codegen.rs
+ M scripts/refactor/split_crates_fixes.py
+ M tests/crate_file_oversize/mod.rs
+?? crates/utiny-backend/src/codegen/
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== splitter
+$ python3 scripts/refactor/split_crates.py check --file crates/utiny-backend/src/codegen.rs
+no difference
+exit=0
+== pieces (wc -l)
+  61 crates/utiny-backend/src/codegen.rs
+ 188 crates/utiny-backend/src/codegen/coerce_int.rs
+ 263 crates/utiny-backend/src/codegen/emit_builtin.rs
+ 297 crates/utiny-backend/src/codegen/emit_cast.rs
+ 156 crates/utiny-backend/src/codegen/emit_complex_op.rs
+ 228 crates/utiny-backend/src/codegen/emit_dyn_box.rs
+ 270 crates/utiny-backend/src/codegen/emit_dyn_call_dispatch.rs
+ 263 crates/utiny-backend/src/codegen/emit_dyn_unbox.rs
+ 285 crates/utiny-backend/src/codegen/emit_function.rs
+2120 crates/utiny-backend/src/codegen/emit_inst.rs
+ 265 crates/utiny-backend/src/codegen/emit_result.rs
+ 271 crates/utiny-backend/src/codegen/emit_select.rs
+ 289 crates/utiny-backend/src/codegen/emitter.rs
+ 196 crates/utiny-backend/src/codegen/fn_ref_name.rs
+ 119 crates/utiny-backend/src/codegen/func_codegen.rs
+ 299 crates/utiny-backend/src/codegen/gen_eq.rs
+ 185 crates/utiny-backend/src/codegen/go_int_min_const_fn.rs
+ 153 crates/utiny-backend/src/codegen/int_bits.rs
+ 286 crates/utiny-backend/src/codegen/load_struct_field_bytes.rs
+ 123 crates/utiny-backend/src/codegen/rt_str_fn.rs
+== fmt
+exit=0
+== clippy
+    Checking utiny-cli v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 9.12s
+exit=0
+== build
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.25s
+exit=0
+== test
+(75 `test result:` blocks, no FAILED or error lines)
+blocks=75
+passed=563 failed=0 ignored=0
+exit=0
+== layout suites
+crate_file_layout: 2 passed; frontend_crate_layout: 6 passed
+== python
+Ran 135 tests in 36.954s
+
+OK
+exit=0
+== self-check
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 16:34:50
+== run backend-codegen over f549db7, 16:30:18-16:34:50
+STABLE run=backend-codegen base=f549db7 at 16:34:50
+
+

@@ -5433,6 +5433,61 @@ end 2026-12-06 17:15:30
 == run frontend-minilang-lower-stmt over dbbeb90, 17:10:00-17:15:30
 STABLE run=frontend-minilang-lower-stmt base=dbbeb90 at 2026-12-06 17:15:30
 
+# ---- 8d6adff refactor(frontends): move the Go select clause parsing out of parse_select ----
+# go1/body/parse_select.rs was 333 lines with a 328-line parse_select that both parsed
+# the clauses and emitted them. Red first: the frontend table entry was deleted
+# (39 -> 38) and frontend_crate_layout failed for parse_select.rs (333 lines).
+# The clause AST enum ParsedSelectClause and the whole clause loop moved into
+# parse_select/clauses.rs (181 lines):
+#   pub(super) enum ParsedSelectClause<'a> { Send { .. }, Recv { .. }, Default { .. } }
+#   pub(super) fn parse_select_clauses(&mut self)
+#       -> Go1Result<(Option<&'a [Token<'a>]>, Vec<ParsedSelectClause<'a>>)>
+# It parses default / receive / short-declare / send clauses and separates the default
+# body from the channel cases. parse_select.rs (169 lines) keeps the select token and
+# brace, calls the parser, then emits SelectAt and the per-case blocks exactly as before.
+# The parsing body moved verbatim; only the enum visibility and method wrapper are new.
+# Gated on 8d6adff in the workspace.
+start 2026-12-06 17:17:00 HEAD 8d6adff label frontend-go-parse-select
+== working tree
+ M crates/utiny-frontend-go/src/go1/body/parse_select.rs
+ M scripts/refactor/test_layout_registration.py
+ M tests/frontend_oversize/mod.rs
+?? crates/utiny-frontend-go/src/go1/body/parse_select/
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== the split files (wc -l)
+ 169 crates/utiny-frontend-go/src/go1/body/parse_select.rs
+ 181 crates/utiny-frontend-go/src/go1/body/parse_select/clauses.rs
+== fmt
+exit=0
+== clippy
+exit=0
+== build
+exit=0
+== test
+(75 `test result:` blocks, no FAILED or error lines)
+blocks=75
+passed=563 failed=0 ignored=0
+exit=0
+== layout suites
+crate_file_layout: 2 passed; frontend_crate_layout: 6 passed
+== python
+Ran 136 tests in 37.860s
+
+OK
+exit=0
+== self-check
+PASS: self-check
+exit=0
+end 2026-12-06 17:24:00
+== run frontend-go-parse-select over 8d6adff, 17:17:00-17:24:00
+STABLE run=frontend-go-parse-select base=8d6adff at 2026-12-06 17:24:00
+
+
 
 
 

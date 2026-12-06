@@ -1,0 +1,240 @@
+use super::*;
+
+impl<'a> BodyLowerer<'a, '_, '_> {
+    pub(super) fn lower_member_expr(&mut self, expr: &Expr) -> C11Result<C11Type> {
+        match expr {
+            Expr::Arrow(base, fname, span) => {
+                self.check_null_pointer_deref(base, span)?;
+                // ISO C11 §6.7.2.1p18: flexible array member `ptr->flex` decays to `elem_ty *` at `(uint8_t*)ptr + flex_off`
+                let flex_info = match self.infer_generic_ctrl_type(base) {
+                    Ok(C11Type::Pointer { target, .. }) => match *target {
+                        C11Type::Struct(sid) => self.env.structs[sid]
+                            .flex_member
+                            .as_ref()
+                            .filter(|(n, _, _)| n == fname)
+                            .map(|(_, elem_ty, off)| (elem_ty.clone(), *off)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some((elem_ty, flex_off)) = flex_info {
+                    let pty = self.lower_expr_decayed(base)?;
+                    let C11Type::Pointer { quals, .. } = pty else {
+                        unreachable!()
+                    };
+                    let src_ir = self.env.intern_ir(&pty);
+                    let byte_ptr_ty = C11Type::Pointer {
+                        target: Box::new(C11Type::UChar),
+                        quals,
+                    };
+                    let byte_ptr_ir = self.env.intern_ir(&byte_ptr_ty);
+                    let out_ptr_ty = C11Type::Pointer {
+                        target: Box::new(elem_ty),
+                        quals,
+                    };
+                    let out_ptr_ir = self.env.intern_ir(&out_ptr_ty);
+                    let i64_id = self.env.table.i64_id();
+                    self.emit(InstructionV2::CastAt {
+                        from: src_ir,
+                        to: byte_ptr_ir,
+                        mode: CastMode::PtrToPtr,
+                        source: self.span(span),
+                    });
+                    if flex_off > 0 {
+                        self.emit(InstructionV2::ConstInt {
+                            ty: i64_id,
+                            bits: flex_off,
+                        });
+                        self.emit(InstructionV2::PtrAddAt {
+                            ptr_ty: byte_ptr_ir,
+                            source: self.span(span),
+                        });
+                    }
+                    self.emit(InstructionV2::CastAt {
+                        from: byte_ptr_ir,
+                        to: out_ptr_ir,
+                        mode: CastMode::PtrToPtr,
+                        source: self.span(span),
+                    });
+                    return Ok(out_ptr_ty);
+                }
+                // Check if target field is a bitfield (cannot take FieldPtr; load struct + ProjectField instead!)
+                let is_bf = match self.infer_generic_ctrl_type(base) {
+                    Ok(C11Type::Pointer { target, .. }) => match *target {
+                        C11Type::Struct(sid) => self
+                            .env
+                            .resolve_member_path(false, sid, fname)
+                            .and_then(|p| {
+                                p.last().map(|(u, aid, fi, _)| {
+                                    !*u && self.env.structs[*aid].fields[*fi].bitfield.is_some()
+                                })
+                            })
+                            .unwrap_or(false),
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                if is_bf {
+                    let pty = self.lower_expr_decayed(base)?;
+                    let C11Type::Pointer {
+                        ref target, quals, ..
+                    } = pty
+                    else {
+                        return Err(c11_error(
+                            self.file,
+                            span.clone(),
+                            "E-TYPE-UNKNOWN-FIELD",
+                            "type_check",
+                            "arrow operator '->' requires pointer to struct or union",
+                        ));
+                    };
+                    let C11Type::Struct(sid) = **target else {
+                        unreachable!()
+                    };
+                    let ptr_ir = self.env.intern_ir(&pty);
+                    self.emit(InstructionV2::LoadPtrAt {
+                        ptr_ty: ptr_ir,
+                        volatile: quals.is_volatile,
+                        atomic: quals.is_atomic,
+                        source: self.span(span),
+                    });
+                    let path = self
+                        .env
+                        .resolve_member_path(false, sid, fname)
+                        .expect("bitfield path");
+                    let mut cur_ty = (**target).clone();
+                    for (step_u, step_aid, fidx, fty) in path {
+                        if !step_u {
+                            let ir_ty = self.env.structs[step_aid].ir_id;
+                            self.emit(InstructionV2::ProjectField {
+                                ty: ir_ty,
+                                field_idx: fidx,
+                            });
+                        } else {
+                            let ir_ty = self.env.unions[step_aid].ir_id;
+                            self.emit(InstructionV2::ReadUnionFieldAt {
+                                ty: ir_ty,
+                                field_idx: fidx,
+                                source: self.span(span),
+                            });
+                        }
+                        cur_ty = fty;
+                    }
+                    return Ok(cur_ty);
+                }
+                let fptr_ty = self.lower_addr_of(expr, span)?;
+                let C11Type::Pointer {
+                    ref target, quals, ..
+                } = fptr_ty
+                else {
+                    unreachable!()
+                };
+                let fptr_ir = self.env.intern_ir(&fptr_ty);
+                self.emit(InstructionV2::LoadPtrAt {
+                    ptr_ty: fptr_ir,
+                    volatile: quals.is_volatile,
+                    atomic: quals.is_atomic,
+                    source: self.span(span),
+                });
+                Ok((**target).clone())
+            }
+            Expr::Field(base, fname, span) => {
+                if let Expr::Var(vname, _) = base.as_ref() {
+                    if let Some(loc) = self.find_local(vname) {
+                        if loc.is_stack_cell && matches!(loc.ty, C11Type::Union(_)) {
+                            let fptr_ty = self.lower_addr_of(expr, span)?;
+                            let C11Type::Pointer { ref target, .. } = fptr_ty else {
+                                unreachable!()
+                            };
+                            let fptr_ir = self.env.intern_ir(&fptr_ty);
+                            self.emit(InstructionV2::LoadPtrAt {
+                                ptr_ty: fptr_ir,
+                                volatile: false,
+                                atomic: false,
+                                source: self.span(span),
+                            });
+                            return Ok((**target).clone());
+                        }
+                    }
+                }
+                let base_ty = self.lower_expr(base)?;
+                if base_ty.is_poisoned() {
+                    self.record_suppressed_once();
+                    return Ok(C11Type::Error);
+                }
+                match base_ty {
+                    C11Type::Struct(sid) => {
+                        let sname = self.env.structs[sid].name.clone();
+                        let Some(path) = self.env.resolve_member_path(false, sid, fname) else {
+                            return Err(c11_error(
+                                self.file,
+                                span.clone(),
+                                "E-TYPE-UNKNOWN-FIELD",
+                                "type_check",
+                                format!("struct {sname} has no field {fname}"),
+                            ));
+                        };
+                        let mut cur_ty = base_ty;
+                        for (step_is_union, step_agg_id, fidx, fty) in path {
+                            if !step_is_union {
+                                let ir_ty = self.env.structs[step_agg_id].ir_id;
+                                self.emit(InstructionV2::ProjectField {
+                                    ty: ir_ty,
+                                    field_idx: fidx,
+                                });
+                            } else {
+                                let ir_ty = self.env.unions[step_agg_id].ir_id;
+                                self.emit(InstructionV2::ReadUnionFieldAt {
+                                    ty: ir_ty,
+                                    field_idx: fidx,
+                                    source: self.span(span),
+                                });
+                            }
+                            cur_ty = fty;
+                        }
+                        Ok(cur_ty)
+                    }
+                    C11Type::Union(uid) => {
+                        let uname = self.env.unions[uid].name.clone();
+                        let Some(path) = self.env.resolve_member_path(true, uid, fname) else {
+                            return Err(c11_error(
+                                self.file,
+                                span.clone(),
+                                "E-TYPE-UNKNOWN-FIELD",
+                                "type_check",
+                                format!("union {uname} has no field {fname}"),
+                            ));
+                        };
+                        let mut cur_ty = base_ty;
+                        for (step_is_union, step_agg_id, fidx, fty) in path {
+                            if !step_is_union {
+                                let ir_ty = self.env.structs[step_agg_id].ir_id;
+                                self.emit(InstructionV2::ProjectField {
+                                    ty: ir_ty,
+                                    field_idx: fidx,
+                                });
+                            } else {
+                                let ir_ty = self.env.unions[step_agg_id].ir_id;
+                                self.emit(InstructionV2::ReadUnionFieldAt {
+                                    ty: ir_ty,
+                                    field_idx: fidx,
+                                    source: self.span(span),
+                                });
+                            }
+                            cur_ty = fty;
+                        }
+                        Ok(cur_ty)
+                    }
+                    _ => Err(c11_error(
+                        self.file,
+                        span.clone(),
+                        "E-TYPE-UNKNOWN-FIELD",
+                        "type_check",
+                        format!("cannot access field {fname} on non-struct/union type"),
+                    )),
+                }
+            }
+            _ => unreachable!("this expression family is dispatched elsewhere"),
+        }
+    }
+}

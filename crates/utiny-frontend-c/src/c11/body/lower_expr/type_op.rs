@@ -1,0 +1,123 @@
+use super::*;
+
+impl<'a> BodyLowerer<'a, '_, '_> {
+    pub(super) fn lower_type_op_expr(&mut self, expr: &Expr) -> C11Result<C11Type> {
+        match expr {
+            Expr::Generic { ctrl, assocs, span } => {
+                let ctrl_ty = self.infer_generic_ctrl_type(ctrl)?;
+                let mut matched: Option<&Expr> = None;
+                let mut default_expr: Option<&Expr> = None;
+                for (opt_ty, aexpr) in assocs {
+                    match opt_ty {
+                        None => default_expr = Some(aexpr),
+                        Some(cand) => {
+                            if c11_types_compatible(&ctrl_ty, cand, self.env) {
+                                matched = Some(aexpr);
+                                break;
+                            }
+                        }
+                    }
+                }
+                let Some(chosen) = matched.or(default_expr) else {
+                    let cname = self.env.display_name(&ctrl_ty);
+                    return Err(c11_error(
+                        self.file,
+                        span.clone(),
+                        "E-C11-GENERIC-NO-MATCH",
+                        "type_check",
+                        format!(
+                            "controlling expression type `{cname}` has no matching `_Generic` association"
+                        ),
+                    ));
+                };
+                self.lower_expr(chosen)
+            }
+            Expr::SizeofType(ty, span) => {
+                let Some((sz, _)) = self.env.size_and_align(ty) else {
+                    return Err(c11_error(
+                        self.file,
+                        span.clone(),
+                        "E-TYPE-INCOMPLETE",
+                        "type_check",
+                        "cannot apply sizeof to incomplete type",
+                    ));
+                };
+                let u64_id = self.env.table.u64_id();
+                self.emit(InstructionV2::ConstInt {
+                    ty: u64_id,
+                    bits: sz,
+                });
+                Ok(C11Type::ULong)
+            }
+            Expr::SizeofValue(inner, span) => {
+                let sz = self.eval_sizeof_expr(inner, span)?;
+                let u64_id = self.env.table.u64_id();
+                self.emit(InstructionV2::ConstInt {
+                    ty: u64_id,
+                    bits: sz,
+                });
+                Ok(C11Type::ULong)
+            }
+            Expr::AlignofType(ty, span) => {
+                let Some((_, al)) = self.env.size_and_align(ty) else {
+                    return Err(c11_error(
+                        self.file,
+                        span.clone(),
+                        "E-TYPE-INCOMPLETE",
+                        "type_check",
+                        "cannot apply _Alignof to incomplete type",
+                    ));
+                };
+                let u64_id = self.env.table.u64_id();
+                self.emit(InstructionV2::ConstInt {
+                    ty: u64_id,
+                    bits: al,
+                });
+                Ok(C11Type::ULong)
+            }
+            Expr::Cast(target, inner, span) => {
+                if matches!(target, C11Type::Pointer { .. } | C11Type::FuncPtr { .. })
+                    && inner.const_int_value(self.env) == Some(0)
+                {
+                    let tir = self.env.intern_ir(target);
+                    self.emit(InstructionV2::ConstNull(tir));
+                    return Ok(target.clone());
+                }
+                if matches!(target, C11Type::Pointer { .. }) && self.expr_is_array_lvalue(inner) {
+                    let ispan = inner.span();
+                    let addr_ty = self.lower_addr_of(inner, &ispan)?;
+                    let from_ir = self.env.intern_ir(&addr_ty);
+                    let to_ir = self.env.intern_ir(target);
+                    if from_ir != to_ir {
+                        self.emit(InstructionV2::CastAt {
+                            from: from_ir,
+                            to: to_ir,
+                            mode: CastMode::PtrToPtr,
+                            source: self.span(span),
+                        });
+                    }
+                    return Ok(target.clone());
+                }
+                let src_ty = self.lower_expr(inner)?;
+                if *target == C11Type::Void {
+                    if src_ty != C11Type::Void {
+                        self.emit(InstructionV2::Drop);
+                    }
+                    return Ok(C11Type::Void);
+                }
+                if src_ty == C11Type::Void {
+                    return Err(c11_error(
+                        self.file,
+                        span.clone(),
+                        "E-TYPE-CONVERSION",
+                        "type_check",
+                        "cannot convert void expression to scalar type",
+                    ));
+                }
+                self.emit_explicit_cast(&src_ty, target, span)?;
+                Ok(target.clone())
+            }
+            _ => unreachable!("this expression family is dispatched elsewhere"),
+        }
+    }
+}

@@ -1,0 +1,166 @@
+use super::*;
+
+impl<'a> BodyLowerer<'a, '_, '_> {
+    pub(super) fn lower_access_expr(&mut self, expr: &Expr) -> C11Result<C11Type> {
+        match expr {
+            Expr::Var(name, span) => {
+                if let Some(local) = self.find_local(name) {
+                    if let Some(facts) = self.facts.as_deref_mut() {
+                        facts.local(self.file, span, &local.declaration);
+                    }
+                    if local.ty.is_poisoned() {
+                        self.last_poison_root = local.poison_root.clone();
+                        return Ok(C11Type::Error);
+                    }
+                    if let Some(lm) = self.find_local_mut(name) {
+                        lm.read_count += 1;
+                    }
+                    if local.init != InitState::Initialized && !local.is_static_or_global {
+                        let msg = if local.init == InitState::MaybeInit {
+                            format!("variable `{name}` may be uninitialized when used here")
+                        } else {
+                            format!("use of uninitialized local variable `{name}`")
+                        };
+                        let mut err = c11_error(
+                            self.file,
+                            span.clone(),
+                            "E-CHECK-UNINIT-READ",
+                            "type_check",
+                            msg,
+                        );
+                        err.anchor = Some(format!("fn:{}/uninit:{name}", self.function));
+                        err.related.push(
+                            RelatedSpan::new(
+                                self.file,
+                                local.declaration.start,
+                                local.declaration.end,
+                                format!("variable `{name}` declared without initializer here"),
+                            )
+                            .with_kind("declaration"),
+                        );
+                        if let Some(bsp) = &local.uninit_branch_span {
+                            err.related.push(
+                                RelatedSpan::new(
+                                    self.file,
+                                    bsp.start,
+                                    bsp.end,
+                                    "branch does not initialize variable on all paths",
+                                )
+                                .with_kind("branch"),
+                            );
+                        }
+                        if let Some(lm) = self.find_local_mut(name) {
+                            lm.init = InitState::Initialized;
+                        }
+                        if self.in_recovery_mode() {
+                            self.push_diag(err);
+                        } else {
+                            return Err(err);
+                        }
+                    }
+                    if local.is_stack_cell {
+                        self.emit(InstructionV2::LoadLocal(local.slot));
+                        let ptr_ir = self.env.ptr_ir_for(&local.ty, Qualifiers::default());
+                        self.emit(InstructionV2::LoadPtrAt {
+                            ptr_ty: ptr_ir,
+                            volatile: local.quals.is_volatile,
+                            atomic: local.quals.is_atomic,
+                            source: self.span(span),
+                        });
+                    } else {
+                        self.emit(InstructionV2::LoadLocal(local.slot));
+                    }
+                    return Ok(local.ty);
+                }
+                if let Some((ty, val)) = self
+                    .env
+                    .enum_consts
+                    .get(name)
+                    .or_else(|| self.env.constexpr_vals.get(name))
+                    .cloned()
+                {
+                    let ir_ty = self.env.intern_ir(&ty);
+                    self.emit(InstructionV2::ConstInt {
+                        ty: ir_ty,
+                        bits: val as u64,
+                    });
+                    return Ok(ty);
+                }
+                if let Some(sig) = self.visible.get(name) {
+                    if let Some(&fidx) = self
+                        .symbols
+                        .indices
+                        .get(name)
+                        .or_else(|| self.symbols.extern_thunks.and_then(|t| t.get(name)))
+                    {
+                        let fptr = C11Type::FuncPtr {
+                            params: sig.params.clone(),
+                            return_type: Box::new(sig.return_type.clone()),
+                        };
+                        let ir_ty = self.env.intern_ir(&fptr);
+                        self.emit(InstructionV2::ConstFunc {
+                            ty: ir_ty,
+                            function: fidx,
+                        });
+                        return Ok(fptr);
+                    }
+                }
+                let mut err = c11_error(
+                    self.file,
+                    span.clone(),
+                    "E-C11-DECLARATION",
+                    "type_check",
+                    format!("unknown identifier {name}"),
+                );
+                err.anchor = Some(format!("fn:{}/ident:{name}", self.function));
+                self.attach_ident_typo_help(name, &mut err);
+                if self.in_recovery_mode() {
+                    let fp = self.push_diag(err);
+                    self.last_poison_root = Some(fp);
+                    self.cascade_recorded_in_expr = true;
+                    return Ok(C11Type::Error);
+                }
+                Err(err)
+            }
+            Expr::AddrOf(inner, span) => self.lower_addr_of(inner, span),
+            Expr::Deref(inner, span) => {
+                self.check_null_pointer_deref(inner, span)?;
+                let pty = self.lower_expr_decayed(inner)?;
+                if pty.is_poisoned() {
+                    self.record_suppressed_once();
+                    return Ok(C11Type::Error);
+                }
+                match pty {
+                    C11Type::Pointer { ref target, quals } => {
+                        if **target == C11Type::Void {
+                            return Err(c11_error(
+                                self.file,
+                                span.clone(),
+                                "E-TYPE-INCOMPLETE",
+                                "type_check",
+                                "cannot dereference void*",
+                            ));
+                        }
+                        let ptr_ir = self.env.intern_ir(&pty);
+                        self.emit(InstructionV2::LoadPtrAt {
+                            ptr_ty: ptr_ir,
+                            volatile: quals.is_volatile,
+                            atomic: quals.is_atomic,
+                            source: self.span(span),
+                        });
+                        Ok((**target).clone())
+                    }
+                    C11Type::FuncPtr { .. } => Ok(pty),
+                    _ => Err(c11_error(
+                        self.file,
+                        span.clone(),
+                        "E-TYPE-OPERATOR",
+                        "type_check",
+                        "cannot dereference non-pointer type",
+                    )),
+                }
+            }
+            _ => unreachable!("this expression family is dispatched elsewhere"),
+        }
+    }
+}

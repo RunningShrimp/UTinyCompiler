@@ -6356,3 +6356,12 @@ equivalence: old nonblank 807 vs new 1030; the 20 missing lines are the 13 paren
 compile fixes: value_ops helper never reads span -> parameter renamed _span (clippy::unused_variables)
 gates: BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 passed / 0 failed; crate_file_layout 2 passed; frontend_crate_layout 6 passed; python refactor suite 136 OK; self-check PASS; R1 0; R5 0; R6 22
 STABLE run=frontend-rust-lower-builtin-call base=65b5cfc at 2026-12-06 21:42
+# ---- f9b3b58 frontend-c-lower-expr ----
+target: crates/utiny-frontend-c/src/c11/body/lower_expr.rs (830 lines)
+red: TEST-LAYOUT-05: frontend files stay within 300 lines unless registered: crates/utiny-frontend-c/src/c11/body/lower_expr.rs: 830 lines / test result: FAILED. 5 passed; 1 failed
+green: root 32 + access 166 / aggregate 50 / index 164 / literal 104 / member 240 / sequence 38 / type_op 123 (sum 917)
+line ranges: literal IntLit 6-13, FloatLit 14-29, StringLit 30-82, BoolLit 83-86, Nullptr 87-91, Null 162-170; aggregate CompoundLiteral 92-132; type_op Generic 133-161, SizeofType 171-187, SizeofValue 188-196, AlignofType 197-213, Cast 757-798; access Var 214-332, AddrOf 333, Deref 334-370; member Arrow 371-505, Field 506-601; index Index 602-756; sequence Unary 799, Binary(And) 800, Binary(Or) 801, Binary(op) 802, Ternary 803, Comma 804-810, PostIncDec 811-823, Assign 824-826, Call 827
+equivalence: old nonblank 828 vs new 907; 0 old lines missing, 79 added lines are 7 mod declarations, 13 dispatch arms plus impl/fn wrappers, 7 helper signatures and 7 dispatch-else wildcard arms; no logic line dropped
+compile fixes: first write joined the arm slices without the wildcard tail, rustc E0004 non-exhaustive patterns for all 7 children (17-20 uncovered variants each); fixed by appending '_ => unreachable!("this expression family is dispatched elsewhere"),' before each match close
+gates: BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 passed / 0 failed; crate_file_layout 2 passed; frontend_crate_layout 6 passed; python refactor suite 136 OK (DECOMPOSED_FUNCTIONS now 39); self-check PASS; R1 0; R5 0; R6 22
+STABLE run=frontend-c-lower-expr base=f9b3b58 at 2026-12-06 21:52

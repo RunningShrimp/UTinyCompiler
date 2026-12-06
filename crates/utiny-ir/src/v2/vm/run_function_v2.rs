@@ -9,6 +9,7 @@ use super::map_key::DeterministicMap;
 use super::numeric_cast::eval_cast;
 use super::numeric_complex::eval_complex_inst;
 use super::stack::{pop_bounds_index, pop_i64_int};
+use super::state::VmState;
 use super::unwind::{
     push_cleanup_frame, push_defer_thunk_frame, step_exc_unwind_frames, step_unwind_frames,
 };
@@ -25,50 +26,32 @@ pub(super) fn run_function_v2(
     validate_limits(limits)?;
     let program = verified.program();
     let table = &program.type_table;
-    let mut mem = MemoryStore::new(limits.max_memory_bytes);
-    let mut dyn_arena = DynArena::new(limits.max_memory_bytes);
-    let mut maps: Vec<DeterministicMap> = Vec::new();
-    let mut channels: Vec<Channel> = Vec::new();
-    let mut stdout_buf: Vec<u8> = Vec::new();
-    let mut stderr_buf: Vec<u8> = Vec::new();
-
-    let mut entry_frame = FrameV2::new(verified, entry);
-    for (slot, arg) in entry_frame.locals.iter_mut().zip(arguments) {
-        *slot = Some(arg.clone());
-    }
-    let mut goroutines: Vec<Goroutine> = vec![Goroutine {
-        frames: Vec::new(),
-        stack: Vec::new(),
-        state: GoroutineState::Runnable,
-        active_panic: None,
-        active_exception: None,
-    }];
-    let mut ready: VecDeque<usize> = VecDeque::new();
-    let mut cur_gid: usize = 0;
-    let mut frames = vec![entry_frame];
-    let mut stack: Vec<VmValue> = Vec::new();
-    let mut active_panic: Option<(VmValue, SourceSpan)> = None;
-    let mut active_exception: Option<(TypeId, VmValue, SourceSpan)> = None;
-    let mut remaining = limits.max_steps;
-    let mut quantum_left = limits.quantum_steps;
-    let mut total_steps: u64 = 0;
-    let mut next_wait_order: u64 = 1;
+    let mut st = VmState::new(verified, entry, arguments, limits);
 
     loop {
-        if quantum_left == 0 && !ready.is_empty() {
-            goroutines[cur_gid].frames = std::mem::take(&mut frames);
-            goroutines[cur_gid].stack = std::mem::take(&mut stack);
-            goroutines[cur_gid].active_panic = active_panic.take();
-            goroutines[cur_gid].active_exception = active_exception.take();
-            goroutines[cur_gid].state = GoroutineState::Runnable;
-            ready.push_back(cur_gid);
-            cur_gid = ready.pop_front().expect("non-empty ready queue");
-            frames = std::mem::take(&mut goroutines[cur_gid].frames);
-            stack = std::mem::take(&mut goroutines[cur_gid].stack);
-            active_panic = goroutines[cur_gid].active_panic.take();
-            active_exception = goroutines[cur_gid].active_exception.take();
-            quantum_left = limits.quantum_steps;
+        if st.quantum_left == 0 && !st.ready.is_empty() {
+            st.switch_to_ready();
         }
+        let VmState {
+            mem,
+            dyn_arena,
+            maps,
+            channels,
+            stdout_buf,
+            stderr_buf,
+            goroutines,
+            ready,
+            cur_gid,
+            frames,
+            stack,
+            active_panic,
+            active_exception,
+            remaining,
+            quantum_left,
+            total_steps,
+            next_wait_order,
+            limits,
+        } = &mut st;
         let frame_depth = frames.len();
         let frame = frames.last_mut().expect("active frame");
         let fn_idx = frame.function;
@@ -76,15 +59,15 @@ pub(super) fn run_function_v2(
         let func = &program.functions[fn_idx];
         let block = &func.blocks[blk_idx];
 
-        remaining = remaining.checked_sub(1).ok_or_else(|| {
+        *remaining = remaining.checked_sub(1).ok_or_else(|| {
             Diagnostic::project_config(
                 "E-VM-BUDGET",
                 "execution step budget is exhausted",
                 "increase max_steps or inspect program control flow",
             )
         })?;
-        total_steps += 1;
-        quantum_left = quantum_left.saturating_sub(1);
+        *total_steps += 1;
+        *quantum_left = quantum_left.saturating_sub(1);
 
         if let Some(inst) = block.instructions.get(frame.instruction) {
             frame.instruction += 1;
@@ -196,7 +179,7 @@ pub(super) fn run_function_v2(
                     };
                     let (bytes, provenance) = encode_union_field(
                         table,
-                        &mut mem,
+                        &mut *mem,
                         *size as usize,
                         fields[*field_idx].ty,
                         &fval,
@@ -272,7 +255,7 @@ pub(super) fn run_function_v2(
                     };
                     let decoded = decode_union_field(
                         table,
-                        &mut mem,
+                        &mut *mem,
                         &bytes,
                         provenance,
                         fields[*field_idx].ty,
@@ -294,7 +277,7 @@ pub(super) fn run_function_v2(
                     let _old_union = stack.pop().expect("stack");
                     let (bytes, provenance) = encode_union_field(
                         table,
-                        &mut mem,
+                        &mut *mem,
                         *size as usize,
                         fields[*field_idx].ty,
                         &new_val,
@@ -328,8 +311,8 @@ pub(super) fn run_function_v2(
                         };
                         push_cleanup_frame(
                             verified,
-                            &mut frames,
-                            &stack,
+                            &mut *frames,
+                            stack,
                             thunk,
                             limits.max_frames,
                             false,
@@ -442,7 +425,7 @@ pub(super) fn run_function_v2(
                     let VmValue::Pointer { handle } = stack.pop().expect("stack") else {
                         unreachable!()
                     };
-                    let val = load_value_from_mem(table, &mem, handle, target, source)?;
+                    let val = load_value_from_mem(table, mem, handle, target, source)?;
                     stack.push(val);
                 }
                 InstructionV2::StorePtrAt { ptr_ty, source, .. } => {
@@ -453,7 +436,7 @@ pub(super) fn run_function_v2(
                     let VmValue::Pointer { handle } = stack.pop().expect("stack") else {
                         unreachable!()
                     };
-                    store_value_to_mem(table, &mut mem, handle, target, &val, source)?;
+                    store_value_to_mem(table, &mut *mem, handle, target, &val, source)?;
                 }
                 InstructionV2::PtrAddAt { ptr_ty, source } => {
                     let TypeKind::Pointer { target, .. } = *table.get(*ptr_ty).expect("ptr") else {
@@ -683,7 +666,7 @@ pub(super) fn run_function_v2(
                         offset: delta,
                         ..data
                     };
-                    let val = load_value_from_mem(table, &mem, ep, elem, source)?;
+                    let val = load_value_from_mem(table, mem, ep, elem, source)?;
                     stack.push(val);
                 }
                 InstructionV2::SliceSetAt { slice_ty, source } => {
@@ -712,7 +695,7 @@ pub(super) fn run_function_v2(
                         offset: delta,
                         ..data
                     };
-                    store_value_to_mem(table, &mut mem, ep, elem, &val, source)?;
+                    store_value_to_mem(table, &mut *mem, ep, elem, &val, source)?;
                 }
                 InstructionV2::SliceAppendAt { slice_ty, source } => {
                     let TypeKind::Slice { elem } = *table.get(*slice_ty).expect("slice") else {
@@ -752,7 +735,7 @@ pub(super) fn run_function_v2(
                         offset: data.offset + (len as i64) * (esize as i64),
                         ..data
                     };
-                    store_value_to_mem(table, &mut mem, ep, elem, &val, source)?;
+                    store_value_to_mem(table, &mut *mem, ep, elem, &val, source)?;
                     stack.push(VmValue::Slice {
                         elem_ty: elem,
                         data,
@@ -973,7 +956,7 @@ pub(super) fn run_function_v2(
                     let TypeKind::Complex { elem } = *table.get(*ty).expect("verified ty") else {
                         unreachable!()
                     };
-                    eval_complex_inst(elem, *op, &mut stack);
+                    eval_complex_inst(elem, *op, stack);
                 }
                 InstructionV2::CompareAt { ty, op, source } => {
                     let rhs = stack.pop().expect("stack");
@@ -1046,7 +1029,7 @@ pub(super) fn run_function_v2(
                 } => {
                     let val = stack.pop().expect("stack");
                     let to_kind = table.get(*to).expect("verified to");
-                    let converted = eval_cast(table, &mut mem, val, to_kind, *mode, source)?;
+                    let converted = eval_cast(table, &mut *mem, val, to_kind, *mode, source)?;
                     stack.push(converted);
                 }
                 InstructionV2::CallDirect { function: callee } => {
@@ -1242,8 +1225,8 @@ pub(super) fn run_function_v2(
                                 offset: vd.offset + (i as i64) * (vsize as i64),
                                 ..vd
                             };
-                            store_value_to_mem(table, &mut mem, kp, key_ty, k, source)?;
-                            store_value_to_mem(table, &mut mem, vp, val_ty, v, source)?;
+                            store_value_to_mem(table, &mut *mem, kp, key_ty, k, source)?;
+                            store_value_to_mem(table, &mut *mem, vp, val_ty, v, source)?;
                         }
                         (kd, vd)
                     };
@@ -1514,15 +1497,15 @@ pub(super) fn run_function_v2(
                                 Some(source),
                             ));
                         }
-                        if let Some((rgid, sel_idx)) = find_blocked_receiver(&goroutines, cid) {
-                            wake_receiver(&mut goroutines, &mut ready, rgid, sel_idx, val, true);
+                        if let Some((rgid, sel_idx)) = find_blocked_receiver(goroutines, cid) {
+                            wake_receiver(&mut *goroutines, &mut *ready, rgid, sel_idx, val, true);
                         } else if ch.buffer.len() < ch.cap {
                             ch.buffer.push_back(val);
                         } else {
                             blocked = true;
-                            let wo = next_wait_order;
-                            next_wait_order += 1;
-                            goroutines[cur_gid].state = GoroutineState::Blocked {
+                            let wo = *next_wait_order;
+                            *next_wait_order += 1;
+                            goroutines[*cur_gid].state = GoroutineState::Blocked {
                                 wait: WaitOp::Send {
                                     chan_id: Some(cid),
                                     val,
@@ -1533,26 +1516,26 @@ pub(super) fn run_function_v2(
                         }
                     } else {
                         blocked = true;
-                        let wo = next_wait_order;
-                        next_wait_order += 1;
-                        goroutines[cur_gid].state = GoroutineState::Blocked {
+                        let wo = *next_wait_order;
+                        *next_wait_order += 1;
+                        goroutines[*cur_gid].state = GoroutineState::Blocked {
                             wait: WaitOp::Send { chan_id: None, val },
                             wait_order: wo,
                             source: source.clone(),
                         };
                     }
                     if blocked {
-                        goroutines[cur_gid].frames = std::mem::take(&mut frames);
-                        goroutines[cur_gid].stack = std::mem::take(&mut stack);
-                        goroutines[cur_gid].active_panic = active_panic.take();
+                        goroutines[*cur_gid].frames = std::mem::take(frames);
+                        goroutines[*cur_gid].stack = std::mem::take(stack);
+                        goroutines[*cur_gid].active_panic = active_panic.take();
                         let Some(next_gid) = ready.pop_front() else {
-                            return Err(build_deadlock_diag(&goroutines));
+                            return Err(build_deadlock_diag(goroutines));
                         };
-                        cur_gid = next_gid;
-                        frames = std::mem::take(&mut goroutines[cur_gid].frames);
-                        stack = std::mem::take(&mut goroutines[cur_gid].stack);
-                        active_panic = goroutines[cur_gid].active_panic.take();
-                        quantum_left = limits.quantum_steps;
+                        *cur_gid = next_gid;
+                        *frames = std::mem::take(&mut goroutines[*cur_gid].frames);
+                        *stack = std::mem::take(&mut goroutines[*cur_gid].stack);
+                        *active_panic = goroutines[*cur_gid].active_panic.take();
+                        *quantum_left = limits.quantum_steps;
                     }
                 }
                 InstructionV2::ChanRecvAt {
@@ -1566,17 +1549,17 @@ pub(super) fn run_function_v2(
                         if !channels[(cid - 1) as usize].buffer.is_empty() {
                             let val = channels[(cid - 1) as usize].buffer.pop_front().unwrap();
                             // If a sender was waiting on this full buffered channel, move its value in
-                            if let Some((sgid, sel_idx)) = find_blocked_sender(&goroutines, cid) {
-                                let sval = wake_sender(&mut goroutines, &mut ready, sgid, sel_idx);
+                            if let Some((sgid, sel_idx)) = find_blocked_sender(goroutines, cid) {
+                                let sval =
+                                    wake_sender(&mut *goroutines, &mut *ready, sgid, sel_idx);
                                 channels[(cid - 1) as usize].buffer.push_back(sval);
                             }
                             stack.push(val);
                             if *checked {
                                 stack.push(VmValue::Bool { value: true });
                             }
-                        } else if let Some((sgid, sel_idx)) = find_blocked_sender(&goroutines, cid)
-                        {
-                            let val = wake_sender(&mut goroutines, &mut ready, sgid, sel_idx);
+                        } else if let Some((sgid, sel_idx)) = find_blocked_sender(goroutines, cid) {
+                            let val = wake_sender(&mut *goroutines, &mut *ready, sgid, sel_idx);
                             stack.push(val);
                             if *checked {
                                 stack.push(VmValue::Bool { value: true });
@@ -1588,9 +1571,9 @@ pub(super) fn run_function_v2(
                             }
                         } else {
                             blocked = true;
-                            let wo = next_wait_order;
-                            next_wait_order += 1;
-                            goroutines[cur_gid].state = GoroutineState::Blocked {
+                            let wo = *next_wait_order;
+                            *next_wait_order += 1;
+                            goroutines[*cur_gid].state = GoroutineState::Blocked {
                                 wait: WaitOp::Recv {
                                     chan_id: Some(cid),
                                     checked: *checked,
@@ -1601,9 +1584,9 @@ pub(super) fn run_function_v2(
                         }
                     } else {
                         blocked = true;
-                        let wo = next_wait_order;
-                        next_wait_order += 1;
-                        goroutines[cur_gid].state = GoroutineState::Blocked {
+                        let wo = *next_wait_order;
+                        *next_wait_order += 1;
+                        goroutines[*cur_gid].state = GoroutineState::Blocked {
                             wait: WaitOp::Recv {
                                 chan_id: None,
                                 checked: *checked,
@@ -1613,17 +1596,17 @@ pub(super) fn run_function_v2(
                         };
                     }
                     if blocked {
-                        goroutines[cur_gid].frames = std::mem::take(&mut frames);
-                        goroutines[cur_gid].stack = std::mem::take(&mut stack);
-                        goroutines[cur_gid].active_panic = active_panic.take();
+                        goroutines[*cur_gid].frames = std::mem::take(frames);
+                        goroutines[*cur_gid].stack = std::mem::take(stack);
+                        goroutines[*cur_gid].active_panic = active_panic.take();
                         let Some(next_gid) = ready.pop_front() else {
-                            return Err(build_deadlock_diag(&goroutines));
+                            return Err(build_deadlock_diag(goroutines));
                         };
-                        cur_gid = next_gid;
-                        frames = std::mem::take(&mut goroutines[cur_gid].frames);
-                        stack = std::mem::take(&mut goroutines[cur_gid].stack);
-                        active_panic = goroutines[cur_gid].active_panic.take();
-                        quantum_left = limits.quantum_steps;
+                        *cur_gid = next_gid;
+                        *frames = std::mem::take(&mut goroutines[*cur_gid].frames);
+                        *stack = std::mem::take(&mut goroutines[*cur_gid].stack);
+                        *active_panic = goroutines[*cur_gid].active_panic.take();
+                        *quantum_left = limits.quantum_steps;
                     }
                 }
                 InstructionV2::ChanCloseAt { source, .. } => {
@@ -1650,7 +1633,7 @@ pub(super) fn run_function_v2(
                     ch.closed = true;
                     let elem_ty = ch.elem_ty;
                     // Any sender blocked on this channel traps with E-VM-SEND-CLOSED-CHAN
-                    if find_blocked_sender(&goroutines, cid).is_some() {
+                    if find_blocked_sender(goroutines, cid).is_some() {
                         return Err(Diagnostic::runtime_fault(
                             "E-VM-SEND-CLOSED-CHAN",
                             "send on closed channel",
@@ -1659,9 +1642,9 @@ pub(super) fn run_function_v2(
                         ));
                     }
                     // Wake all blocked receivers with (zero, false)
-                    while let Some((rgid, sel_idx)) = find_blocked_receiver(&goroutines, cid) {
+                    while let Some((rgid, sel_idx)) = find_blocked_receiver(goroutines, cid) {
                         let z = zero_value(table, elem_ty);
-                        wake_receiver(&mut goroutines, &mut ready, rgid, sel_idx, z, false);
+                        wake_receiver(&mut *goroutines, &mut *ready, rgid, sel_idx, z, false);
                     }
                 }
                 InstructionV2::ChanLen(_) => {
@@ -1817,7 +1800,7 @@ pub(super) fn run_function_v2(
                                 let ch = &channels[(*cid - 1) as usize];
                                 if ch.closed
                                     || ch.buffer.len() < ch.cap
-                                    || find_blocked_receiver(&goroutines, *cid).is_some()
+                                    || find_blocked_receiver(goroutines, *cid).is_some()
                                 {
                                     ready_cases.push(idx);
                                 }
@@ -1828,7 +1811,7 @@ pub(super) fn run_function_v2(
                                 let ch = &channels[(*cid - 1) as usize];
                                 if !ch.buffer.is_empty()
                                     || ch.closed
-                                    || find_blocked_sender(&goroutines, *cid).is_some()
+                                    || find_blocked_sender(goroutines, *cid).is_some()
                                 {
                                     ready_cases.push(idx);
                                 }
@@ -1841,8 +1824,8 @@ pub(super) fn run_function_v2(
                         let pick_idx = if ready_cases.len() == 1 {
                             ready_cases[0]
                         } else {
-                            let seed = total_steps
-                                ^ (cur_gid as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                            let seed = *total_steps
+                                ^ (*cur_gid as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
                                 ^ u64::from(*site_id);
                             let r = splitmix64(seed) as usize;
                             ready_cases[r % ready_cases.len()]
@@ -1863,11 +1846,11 @@ pub(super) fn run_function_v2(
                                     ));
                                 }
                                 if let Some((rgid, sel_idx)) =
-                                    find_blocked_receiver(&goroutines, cid)
+                                    find_blocked_receiver(goroutines, cid)
                                 {
                                     wake_receiver(
-                                        &mut goroutines,
-                                        &mut ready,
+                                        &mut *goroutines,
+                                        &mut *ready,
                                         rgid,
                                         sel_idx,
                                         val,
@@ -1888,18 +1871,22 @@ pub(super) fn run_function_v2(
                                     let v =
                                         channels[(cid - 1) as usize].buffer.pop_front().unwrap();
                                     if let Some((sgid, sel_idx)) =
-                                        find_blocked_sender(&goroutines, cid)
+                                        find_blocked_sender(goroutines, cid)
                                     {
-                                        let sv =
-                                            wake_sender(&mut goroutines, &mut ready, sgid, sel_idx);
+                                        let sv = wake_sender(
+                                            &mut *goroutines,
+                                            &mut *ready,
+                                            sgid,
+                                            sel_idx,
+                                        );
                                         channels[(cid - 1) as usize].buffer.push_back(sv);
                                     }
                                     (v, true)
                                 } else if let Some((sgid, sel_idx)) =
-                                    find_blocked_sender(&goroutines, cid)
+                                    find_blocked_sender(goroutines, cid)
                                 {
                                     (
-                                        wake_sender(&mut goroutines, &mut ready, sgid, sel_idx),
+                                        wake_sender(&mut *goroutines, &mut *ready, sgid, sel_idx),
                                         true,
                                     )
                                 } else {
@@ -1926,24 +1913,24 @@ pub(super) fn run_function_v2(
                             bits: resolved.len() as u64,
                         });
                     } else {
-                        let wo = next_wait_order;
-                        next_wait_order += 1;
-                        goroutines[cur_gid].state = GoroutineState::Blocked {
+                        let wo = *next_wait_order;
+                        *next_wait_order += 1;
+                        goroutines[*cur_gid].state = GoroutineState::Blocked {
                             wait: WaitOp::Select { cases: resolved },
                             wait_order: wo,
                             source: source.clone(),
                         };
-                        goroutines[cur_gid].frames = std::mem::take(&mut frames);
-                        goroutines[cur_gid].stack = std::mem::take(&mut stack);
-                        goroutines[cur_gid].active_panic = active_panic.take();
+                        goroutines[*cur_gid].frames = std::mem::take(frames);
+                        goroutines[*cur_gid].stack = std::mem::take(stack);
+                        goroutines[*cur_gid].active_panic = active_panic.take();
                         let Some(next_gid) = ready.pop_front() else {
-                            return Err(build_deadlock_diag(&goroutines));
+                            return Err(build_deadlock_diag(goroutines));
                         };
-                        cur_gid = next_gid;
-                        frames = std::mem::take(&mut goroutines[cur_gid].frames);
-                        stack = std::mem::take(&mut goroutines[cur_gid].stack);
-                        active_panic = goroutines[cur_gid].active_panic.take();
-                        quantum_left = limits.quantum_steps;
+                        *cur_gid = next_gid;
+                        *frames = std::mem::take(&mut goroutines[*cur_gid].frames);
+                        *stack = std::mem::take(&mut goroutines[*cur_gid].stack);
+                        *active_panic = goroutines[*cur_gid].active_panic.take();
+                        *quantum_left = limits.quantum_steps;
                     }
                 }
                 InstructionV2::BuiltinAt { op, source, .. } => match op {
@@ -2280,8 +2267,8 @@ pub(super) fn run_function_v2(
                         frames.last_mut().expect("active frame").instruction -= 1;
                         push_defer_thunk_frame(
                             verified,
-                            &mut frames,
-                            &stack,
+                            &mut *frames,
+                            stack,
                             thunk,
                             limits.max_frames,
                             source,
@@ -2290,37 +2277,37 @@ pub(super) fn run_function_v2(
                 }
                 InstructionV2::PanicAt { source, .. } => {
                     let val = stack.pop().expect("stack");
-                    active_panic = Some((val, source.clone()));
+                    *active_panic = Some((val, source.clone()));
                     let cur = frames.last_mut().expect("active frame");
                     cur.unwinding = true;
                     stack.truncate(cur.stack_base);
                     if let Some(err) = step_unwind_frames(
                         verified,
-                        &mut frames,
-                        &mut stack,
-                        &mut mem,
-                        &mut active_panic,
+                        &mut *frames,
+                        &mut *stack,
+                        &mut *mem,
+                        &mut *active_panic,
                         limits.max_frames,
                     ) {
                         return Err(err);
                     }
                     if frames.is_empty() {
-                        if cur_gid == 0 {
+                        if *cur_gid == 0 {
                             return Ok(VmExecResult {
                                 values: Vec::new(),
-                                stdout: stdout_buf,
-                                stderr: stderr_buf,
+                                stdout: std::mem::take(stdout_buf),
+                                stderr: std::mem::take(stderr_buf),
                             });
                         }
-                        goroutines[cur_gid].state = GoroutineState::Finished;
+                        goroutines[*cur_gid].state = GoroutineState::Finished;
                         let Some(next_gid) = ready.pop_front() else {
-                            return Err(build_deadlock_diag(&goroutines));
+                            return Err(build_deadlock_diag(goroutines));
                         };
-                        cur_gid = next_gid;
-                        frames = std::mem::take(&mut goroutines[cur_gid].frames);
-                        stack = std::mem::take(&mut goroutines[cur_gid].stack);
-                        active_panic = goroutines[cur_gid].active_panic.take();
-                        quantum_left = limits.quantum_steps;
+                        *cur_gid = next_gid;
+                        *frames = std::mem::take(&mut goroutines[*cur_gid].frames);
+                        *stack = std::mem::take(&mut goroutines[*cur_gid].stack);
+                        *active_panic = goroutines[*cur_gid].active_panic.take();
+                        *quantum_left = limits.quantum_steps;
                     }
                 }
                 InstructionV2::Recover { .. } => {
@@ -2603,17 +2590,17 @@ pub(super) fn run_function_v2(
                             Some(source),
                         ));
                     }
-                    active_exception = Some((*exc_ty, val, source.clone()));
+                    *active_exception = Some((*exc_ty, val, source.clone()));
                     let cur = frames.last_mut().expect("active frame");
                     cur.exc_unwinding = true;
                     cur.pending_return = None;
                     stack.truncate(cur.stack_base);
                     if let Some(err) = step_exc_unwind_frames(
                         verified,
-                        &mut frames,
-                        &mut stack,
-                        &mut mem,
-                        &mut active_exception,
+                        &mut *frames,
+                        &mut *stack,
+                        &mut *mem,
+                        &mut *active_exception,
                         limits.max_frames,
                     ) {
                         return Err(err);
@@ -2657,16 +2644,16 @@ pub(super) fn run_function_v2(
                             Some(source),
                         ));
                     };
-                    active_exception = Some((exc_ty, val, orig_span));
+                    *active_exception = Some((exc_ty, val, orig_span));
                     cur.exc_unwinding = true;
                     cur.pending_return = None;
                     stack.truncate(cur.stack_base);
                     if let Some(err) = step_exc_unwind_frames(
                         verified,
-                        &mut frames,
-                        &mut stack,
-                        &mut mem,
-                        &mut active_exception,
+                        &mut *frames,
+                        &mut *stack,
+                        &mut *mem,
+                        &mut *active_exception,
                         limits.max_frames,
                     ) {
                         return Err(err);
@@ -2689,7 +2676,7 @@ pub(super) fn run_function_v2(
                     let sz = table.size_of(elem).unwrap_or(8).max(1) as usize;
                     let al = table.align_of(elem).unwrap_or(8).max(1) as usize;
                     let storage = mem.alloc(sz, al, AllocKind::RcBacking, false, source)?;
-                    store_value_to_mem(table, &mut mem, storage, elem, &val, source)?;
+                    store_value_to_mem(table, &mut *mem, storage, elem, &val, source)?;
                     if !*mutable {
                         mem.mark_readonly(storage);
                     }
@@ -2785,7 +2772,7 @@ pub(super) fn run_function_v2(
                             Some(source),
                         ));
                     }
-                    let val = load_value_from_mem(table, &mem, cell.storage, cell.elem_ty, source)?;
+                    let val = load_value_from_mem(table, mem, cell.storage, cell.elem_ty, source)?;
                     stack.push(val);
                 }
                 InstructionV2::RcAsPtrAt { source, .. } => {
@@ -2841,7 +2828,7 @@ pub(super) fn run_function_v2(
                     let sz = table.size_of(elem).unwrap_or(8).max(1) as usize;
                     let al = table.align_of(elem).unwrap_or(8).max(1) as usize;
                     let storage = mem.alloc(sz, al, AllocKind::RefCellBacking, false, source)?;
-                    store_value_to_mem(table, &mut mem, storage, elem, &val, source)?;
+                    store_value_to_mem(table, &mut *mem, storage, elem, &val, source)?;
                     let cell_id = (dyn_arena.ref_cells.len() as u64) + 1;
                     dyn_arena.ref_cells.push(RefCellState {
                         elem_ty: elem,
@@ -2966,8 +2953,8 @@ pub(super) fn run_function_v2(
                     };
                     push_cleanup_frame(
                         verified,
-                        &mut frames,
-                        &stack,
+                        &mut *frames,
+                        stack,
                         thunk,
                         limits.max_frames,
                         false,
@@ -2984,10 +2971,10 @@ pub(super) fn run_function_v2(
                 if frames.last().is_some_and(|f| f.exc_unwinding) {
                     if let Some(err) = step_exc_unwind_frames(
                         verified,
-                        &mut frames,
-                        &mut stack,
-                        &mut mem,
-                        &mut active_exception,
+                        &mut *frames,
+                        &mut *stack,
+                        &mut *mem,
+                        &mut *active_exception,
                         limits.max_frames,
                     ) {
                         return Err(err);
@@ -2996,10 +2983,10 @@ pub(super) fn run_function_v2(
                 if frames.last().is_some_and(|f| f.unwinding) {
                     if let Some(err) = step_unwind_frames(
                         verified,
-                        &mut frames,
-                        &mut stack,
-                        &mut mem,
-                        &mut active_panic,
+                        &mut *frames,
+                        &mut *stack,
+                        &mut *mem,
+                        &mut *active_panic,
                         limits.max_frames,
                     ) {
                         return Err(err);
@@ -3008,23 +2995,23 @@ pub(super) fn run_function_v2(
                 if frames.is_empty() {
                     let split = stack.len().saturating_sub(count);
                     let ret_vals = stack.split_off(split);
-                    if cur_gid == 0 {
+                    if *cur_gid == 0 {
                         return Ok(VmExecResult {
                             values: ret_vals,
-                            stdout: stdout_buf,
-                            stderr: stderr_buf,
+                            stdout: std::mem::take(stdout_buf),
+                            stderr: std::mem::take(stderr_buf),
                         });
                     }
-                    goroutines[cur_gid].state = GoroutineState::Finished;
+                    goroutines[*cur_gid].state = GoroutineState::Finished;
                     let Some(next_gid) = ready.pop_front() else {
-                        return Err(build_deadlock_diag(&goroutines));
+                        return Err(build_deadlock_diag(goroutines));
                     };
-                    cur_gid = next_gid;
-                    frames = std::mem::take(&mut goroutines[cur_gid].frames);
-                    stack = std::mem::take(&mut goroutines[cur_gid].stack);
-                    active_panic = goroutines[cur_gid].active_panic.take();
-                    active_exception = goroutines[cur_gid].active_exception.take();
-                    quantum_left = limits.quantum_steps;
+                    *cur_gid = next_gid;
+                    *frames = std::mem::take(&mut goroutines[*cur_gid].frames);
+                    *stack = std::mem::take(&mut goroutines[*cur_gid].stack);
+                    *active_panic = goroutines[*cur_gid].active_panic.take();
+                    *active_exception = goroutines[*cur_gid].active_exception.take();
+                    *quantum_left = limits.quantum_steps;
                 }
             }
         }

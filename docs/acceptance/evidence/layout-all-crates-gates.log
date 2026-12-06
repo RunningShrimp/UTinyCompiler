@@ -6488,6 +6488,17 @@ gates (agent worktree): BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 pa
 no behavior change intended: same public paths (link_modules_v2, link_modules_v2_bag, link_modules_v2_bag_extern), same diagnostics, type-table merge and relocation semantics
 STABLE run=utiny-ir-linker base=70cca64 at 2026-12-07 00:20
 
+# ---- 70cca64 utiny-ir-bigint ----
+target: crates/utiny-ir/src/v2/bigint.rs (652 lines) -> 33-line root + 8 modules under crates/utiny-ir/src/v2/bigint/ (addition 71, bits 178, comparison 52, construction 133, division 84, formatting 35, multiplication 45, parsing 57; total 688)
+red (agent worktree at 70cca64, array 10 -> 9): TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered: crates/utiny-ir/src/v2/bigint.rs: 652 lines / test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+green in main tree (array 9 -> 8): crate_file_layout 2 passed; frontend_crate_layout 6 passed; cargo check -p utiny-ir exit 0
+decomposition: old impl DetBigInt (41-635) is now 8 sibling impl blocks, one per operation family: construction.rs (Default/zero/one/from_u64/from_i64/from_i128/normalize/neg/abs/to_i64/to_u64/to_f64), comparison.rs (is_zero/is_negative/bit_len/cmp_mag/Ord/PartialOrd), formatting.rs (Display/to_decimal), parsing.rs (parse_decimal/parse_radix/mul_add_small), addition.rs (add_mag/sub_mag/checked_add/checked_sub), multiplication.rs (checked_mul/checked_pow), division.rs (div_rem_small/trunc_div_mod/floor_div_mod), bits.rs (checked_shl_usize/checked_shl/checked_shr/to_twos_complement/from_twos_complement/bitand/bitor/bitxor/bitnot); public path v2::bigint::{DetBigInt, BigIntError, MAX_BIGINT_BITS} unchanged
+equivalence: old 606 / new 638 sorted trimmed non-blank lines; exactly 5 old lines absent, all pub(super) widenings of cross-module helpers (normalize, cmp_mag, sub_mag, div_rem_small, checked_shl_usize); the 37 extra lines are structural (8 mod declarations, 8 impl headers, 8 closing braces, per-file imports); every method body and branch order preserved
+compile fixes: none needed; cargo fmt applied and cargo clippy -p utiny-ir --all-targets -- -D warnings passed on the first run
+gates (agent worktree): BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 passed / 0 failed; crate_file_layout 2 passed; frontend_crate_layout 6 passed; python refactor 136 OK; self-check PASS; R1 0; R5 0; R6 22
+no behavior change intended: identical arithmetic, twos-complement, parsing and formatting semantics and diagnostics
+STABLE run=utiny-ir-bigint base=70cca64 at 2026-12-07 00:23
+
 
 
 

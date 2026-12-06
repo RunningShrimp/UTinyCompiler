@@ -6139,3 +6139,66 @@ no behavior change intended: the receiver-family order and fall-through are unch
 returns Some only where the original inline block returned, and the Box/Ty values it builds are the
 same values the original cloned in place; only where the code lives changed.
 STABLE run=frontend-rust-try-builtin base=0bb41eb at 2026-12-06 20:48:29
+# ---- bed802f refactor(frontends): split the C++ statement lowerer by statement family ----
+== run frontend-cpp-lower-stmt over bed802f, 2026-12-06 20:53-20:59 ==
+target: crates/utiny-frontend-cpp/src/lower/lower_stmt.rs 667 lines (fn Lowerer::lower_stmt).
+red: table entry removed, OVERSIZE_FUNCTIONS 11 -> 10; cargo test --locked --test frontend_crate_layout =>
+  TEST-LAYOUT-05: frontend files stay within 300 lines unless registered:
+  crates/utiny-frontend-cpp/src/lower/lower_stmt.rs: 667 lines
+  test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
+green: root 56 lines + 5 children under crates/utiny-frontend-cpp/src/lower/lower_stmt/:
+  aggregate.rs 206 (lower_var_init_aggregate, lower_var_default_init)
+  control.rs 226 (lower_block_stmt, lower_expr_stmt, lower_return_stmt, lower_if_stmt,
+    lower_while_stmt, lower_do_while_stmt, lower_for_stmt, lower_break_stmt, lower_continue_stmt)
+  exceptions.rs 126 (lower_try_stmt, lower_throw_stmt)
+  switch.rs 93 (lower_switch_stmt)
+  vars.rs 123 (lower_var_decl, lower_var_init, lower_var_cleanup)
+wc -l: 56 root / 206 aggregate / 226 control / 126 exceptions / 93 switch / 123 vars (sum 830).
+root: 'use super::*;', 5 'mod X;', the original "impl<'u> Lowerer<'u>" header and the identical
+lower_stmt signature (fb: &mut FnBuilder, s: &CheckedStmt, bag: &mut DiagnosticBag), the sealed-block
+prologue copied verbatim from the original lines 14-17, then one dispatch expression per CheckedStmt
+variant (Block -> lower_block_stmt, VarDecl -> lower_var_decl, Expr -> lower_expr_stmt,
+Return -> lower_return_stmt(fb, e.as_ref(), bag), If -> lower_if_stmt(fb, cond, then_branch,
+else_branch.as_deref(), bag), While/DoWhile -> lower_*_stmt, For -> lower_for_stmt(fb, init.as_deref(),
+cond.as_ref(), step.as_ref(), body, bag), Switch -> lower_switch_stmt, Break/Continue ->
+lower_break_stmt/lower_continue_stmt, Try -> lower_try_stmt, Throw -> lower_throw_stmt, Empty => {}).
+family bodies are copied from the original line ranges: block 20-32, expr 306-307, return 310-326,
+if 334-354, while 357-378, do-while 381-402, for 411-455, break 540-545, continue 548-553,
+switch 458-537, try 558-654, throw 657-662, var decl 35-45 + declare/cleanup 284-303, init Expr 48-55
+/ CtorCall 63-95, aggregate 98-211, default-init 214-281.
+equivalence: line-containment diff of git show bed802f:crates/utiny-frontend-cpp/src/lower/lower_stmt.rs
+against root+5 children (trimmed, non-blank): 667 old lines, 21 residual, all enumerated and expected:
+  - 10 multi-line match-arm header lines collapsed into the one-line dispatch calls (Block, Break,
+    Continue, Expr, Return, Switch, Throw, VarDecl, While; the If/For headers were already
+    reformatted in place and their bodies were moved to control.rs).
+  - 3 'Some(CheckedVarInit::...' pattern-prefix lines became bare variants in the explicit match
+    inside lower_var_init.
+  - 1 'None => {' arm in lower_var_decl became an if/else with lower_var_default_init.
+  - 4 arm-close fragments ('} => {' x2 for If/For patterns, '}) => {', and the ',' after the Throw
+    arm) disappear with the match structure.
+  - 2 rustfmt reflows: 'let map_ty =' + 'self.table.intern(TypeKind::Map { key: kt, value: vt });'
+    joined onto one line at the shallower indent, and the 'let is_class_lvalue = matches!(...'
+    boolean split over two lines plus its '&& re.cat == ValueCat::LValue;' continuation.
+  The 166 extra lines are signatures, the five mod lines, the dispatch block and doc comments.
+  No statement dropped: same variant order, same arms, same calls, same diagnostics.
+compile fixes while transcribing:
+  - vars.rs: the extracted Expr arm was missing its closing brace before the CtorCall arm.
+  - lower_var_decl kept the RAII cleanup inline in the first transcription; replaced with
+    'self.lower_var_cleanup(fb, vd, pt, slot);' and lower_var_cleanup gained the missing
+    'pt: TypeId' parameter used by 'let env_ty = pt;'.
+  - E0425 x6: child modules did not see the private type re-exports through 'use super::*;', so
+    CheckedVarDecl (aggregate.rs, vars.rs), CheckedSwitchCase (switch.rs) and CheckedCatch
+    (exceptions.rs) got explicit 'use crate::types::...;' imports; the E0308 family that came from
+    those unresolved types disappeared with the imports.
+  - clippy: lower_var_default_init had an unused 'bag' parameter, renamed '_bag'.
+gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0;
+  cargo clippy --locked --workspace --all-targets -- -D warnings exit 0;
+  cargo test --locked --workspace --all-targets exit 0, 75 test result blocks, passed 563, failed 0;
+  cargo test --locked --test crate_file_layout 2 passed; --test frontend_crate_layout 6 passed;
+  python3 -I -m unittest discover -s scripts/refactor -p test_*.py Ran 136 tests OK
+  (DECOMPOSED_FUNCTIONS now 34); bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in
+  Cargo.toml/Cargo.lock; R6 22 UNKNOWN.
+no behavior change intended: the sealed-block prologue and the variant order are unchanged, every
+family helper returns () exactly where its arm did, and the statement bodies were copied verbatim;
+only where the code lives changed.
+STABLE run=frontend-cpp-lower-stmt base=bed802f at 2026-12-06 20:59:14

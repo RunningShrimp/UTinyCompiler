@@ -81,6 +81,7 @@ DECOMPOSED_FUNCTIONS: tuple[str, ...] = (
     "crates/utiny-frontend-c/src/c11/parse_struct_specifier_fn.rs",
     "crates/utiny-frontend-c/src/c11/body/parse_statement.rs",
     "crates/utiny-frontend-rust/src/sema/try_builtin_method.rs",
+    "crates/utiny-frontend-cpp/src/lower/lower_stmt.rs",
 )
 DECOMPOSED_TRAIT_IMPLS: tuple[str, ...] = ()
 

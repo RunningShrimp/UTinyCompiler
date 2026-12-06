@@ -1,0 +1,187 @@
+use super::*;
+
+pub(crate) const USAGE: &str = "Usage:
+  utiny check (--manifest PATH | --root DIR | --compile-commands PATH)
+              [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
+              [--error-format short|human|json] [--max-errors N] [--deny-warnings]
+  utiny build (--manifest PATH | --root DIR | --compile-commands PATH) --out PATH
+              [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
+              [--error-format short|human|json] [--max-errors N] [--deny-warnings]
+  utiny run --artifact PATH [--expect-snapshot ID] [--expect-digest DIGEST]
+            [--max-steps N] [--max-frames N] [--error-format short|human|json]
+  utiny graph (--manifest PATH | --root DIR | --compile-commands PATH)
+              [--format text|json|dot] [--error-format short|human|json]
+  utiny --explain CODE [--profile PROFILE]
+  utiny --help | --version";
+
+pub(crate) enum Error {
+    Usage(String),
+    Report(DiagnosticReport, ErrorFormat),
+}
+
+impl Error {
+    pub(crate) fn report(self) -> ExitCode {
+        match self {
+            Self::Usage(message) => {
+                eprintln!("{message}\n{USAGE}");
+                ExitCode::from(2)
+            }
+            Self::Report(report, format) => {
+                let rendered = render::render_by_format(
+                    format,
+                    &report.diagnostics,
+                    &report.sources,
+                    report.suppressed_cascade_count,
+                    report.truncated_total,
+                );
+                eprint!("{rendered}");
+                ExitCode::from(report.exit_code)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CommonOpts {
+    pub(crate) cache_dir: Option<PathBuf>,
+    pub(crate) jobs: Option<usize>,
+    pub(crate) cache_max_bytes: Option<u64>,
+    pub(crate) max_errors: Option<usize>,
+    pub(crate) deny_warnings: bool,
+    pub(crate) error_format: Option<ErrorFormat>,
+    pub(crate) mode: CacheMode,
+}
+
+impl CommonOpts {
+    pub(crate) fn effective_error_format(&self) -> ErrorFormat {
+        self.error_format.unwrap_or(ErrorFormat::Human)
+    }
+}
+
+pub(crate) fn parse_jobs(val: &OsStr) -> Result<usize, Error> {
+    let s = val
+        .to_str()
+        .ok_or_else(|| Error::Usage("--jobs requires a UTF-8 integer".to_owned()))?;
+    let n: usize = s
+        .parse()
+        .map_err(|_| Error::Usage("--jobs requires a non-negative integer (0..=32)".to_owned()))?;
+    if n > 32 {
+        return Err(Error::Usage("--jobs must be between 0 and 32".to_owned()));
+    }
+    Ok(n)
+}
+
+pub(crate) fn parse_cache_max_bytes(val: &OsStr) -> Result<u64, Error> {
+    let s = val
+        .to_str()
+        .ok_or_else(|| Error::Usage("--cache-max-bytes requires a UTF-8 integer".to_owned()))?;
+    let n: u64 = s
+        .parse()
+        .map_err(|_| Error::Usage("--cache-max-bytes requires an integer >= 1024".to_owned()))?;
+    if n < 1024 {
+        return Err(Error::Usage(
+            "--cache-max-bytes must be at least 1024 bytes".to_owned(),
+        ));
+    }
+    Ok(n)
+}
+
+pub(crate) fn parse_max_errors(val: &OsStr) -> Result<usize, Error> {
+    let s = val
+        .to_str()
+        .ok_or_else(|| Error::Usage("--max-errors requires a UTF-8 integer".to_owned()))?;
+    let n: usize = s.parse().map_err(|_| {
+        Error::Usage(format!(
+            "--max-errors requires an integer between 1 and {MAX_DIAGNOSTICS_CAP}"
+        ))
+    })?;
+    if !(1..=MAX_DIAGNOSTICS_CAP).contains(&n) {
+        return Err(Error::Usage(format!(
+            "--max-errors must be between 1 and {MAX_DIAGNOSTICS_CAP}"
+        )));
+    }
+    Ok(n)
+}
+
+pub(crate) fn parse_error_format(val: &OsStr) -> Result<ErrorFormat, Error> {
+    match val.to_str() {
+        Some("short") => Ok(ErrorFormat::Short),
+        Some("human") => Ok(ErrorFormat::Human),
+        Some("json") => Ok(ErrorFormat::Json),
+        _ => Err(Error::Usage(
+            "--error-format accepts short, human or json".to_owned(),
+        )),
+    }
+}
+
+pub(crate) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<ExitCode, Error> {
+    let mut args = args.peekable();
+    let mut opts = CommonOpts::default();
+
+    // Parse optional global flags before the subcommand
+    loop {
+        match args.peek().and_then(|arg| arg.to_str()) {
+            Some("--cache-dir") if opts.cache_dir.is_none() => {
+                args.next();
+                opts.cache_dir = Some(PathBuf::from(value_after(&mut args, "--cache-dir")?));
+            }
+            Some("--jobs") if opts.jobs.is_none() => {
+                args.next();
+                opts.jobs = Some(parse_jobs(&value_after(&mut args, "--jobs")?)?);
+            }
+            Some("--cache-max-bytes") if opts.cache_max_bytes.is_none() => {
+                args.next();
+                opts.cache_max_bytes = Some(parse_cache_max_bytes(&value_after(
+                    &mut args,
+                    "--cache-max-bytes",
+                )?)?);
+            }
+            Some("--max-errors") if opts.max_errors.is_none() => {
+                args.next();
+                opts.max_errors = Some(parse_max_errors(&value_after(&mut args, "--max-errors")?)?);
+            }
+            Some("--error-format") if opts.error_format.is_none() => {
+                args.next();
+                opts.error_format = Some(parse_error_format(&value_after(
+                    &mut args,
+                    "--error-format",
+                )?)?);
+            }
+            Some("--deny-warnings") if !opts.deny_warnings => {
+                args.next();
+                opts.deny_warnings = true;
+            }
+            Some(flag) if flag.starts_with("--error-format=") && opts.error_format.is_none() => {
+                let raw = args.next().expect("peeked");
+                let val = raw
+                    .to_str()
+                    .expect("utf8")
+                    .strip_prefix("--error-format=")
+                    .unwrap();
+                opts.error_format = Some(parse_error_format(OsStr::new(val))?);
+            }
+            _ => break,
+        }
+    }
+
+    let command = args.next();
+    match command.as_deref().and_then(OsStr::to_str) {
+        Some("check") => cmd_check(args, opts),
+        Some("build") => cmd_build(args, opts),
+        Some("run") => cmd_run(args, opts),
+        Some("graph") => cmd_graph(args, opts),
+        Some("--explain") => cmd_explain(args),
+        Some("--help" | "-h") if args.peek().is_none() => {
+            println!("{USAGE}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("--version" | "-V") if args.peek().is_none() => {
+            println!("utiny {}", env!("CARGO_PKG_VERSION"));
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(other) => Err(Error::Usage(format!("unknown command or option: {other}"))),
+        None => Err(Error::Usage(
+            "expected check, build, run, graph or --explain".to_owned(),
+        )),
+    }
+}

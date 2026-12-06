@@ -82,4 +82,29 @@ FIXES: dict[str, spec.Fix] = {
         names={"ptr_int_compatible_fn": "explain", "reg": "model", "verify_lir_ssa_fn": "verify_ssa"},
         methods=spec.members(LirInst="def result_ty uses", LirFunction="block"),
     ),
+    # 2026-12-06, the binary crate root of `utiny-cli`, stage 1b (T12). The 50
+    # errors of the first transcription: the commands are pieces away from
+    # `CommonOpts` (seven fields and a method), `RunOptions` (five fields and five
+    # methods) and `NativeOpts` (ten fields), and the root calls `Error::report`.
+    # No diagnostic asked for the names: the entry calls the four pieces after
+    # what they hold (`names`) — the parsed options, the `check` and `build`
+    # commands, the `run`, `explain` and `graph` commands, and the command line.
+    "crates/utiny-cli/src/main.rs": spec.Fix(
+        names={
+            "run_options_2": "options",
+            "split_common_flags_fn": "check_build",
+            "split_native_flags_fn": "run_commands",
+            "usage": "command_line",
+        },
+        fields=spec.members(
+            CommonOpts="cache_dir cache_max_bytes deny_warnings error_format jobs max_errors mode",
+            NativeOpts="backend cc debug emit linker link_dirs link_libs opt_level safety_checks target",
+            RunOptions="artifact digest max_frames max_steps snapshot",
+        ),
+        methods=spec.members(
+            CommonOpts="effective_error_format",
+            Error="report",
+            RunOptions="digest limits max_frames path snapshot",
+        ),
+    ),
 }

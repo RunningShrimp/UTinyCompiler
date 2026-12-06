@@ -4199,3 +4199,825 @@ exit=0
 end 2026-12-06 15:28:02
 == run lir-root-r1 over e59bdea, tree 14a09df93af2dea85742f6196c2500e354d90731, 15:25:00
 STABLE run=lir-root-r1 base=e59bdea tree=14a09df93af2dea85742f6196c2500e354d90731 at 15:28:02
+
+# 2026-12-06. Stage 1b, the second crate root: crates/utiny-cli/src/main.rs, 835 lines, becomes a 36-line root
+# and four pieces called after what they hold (`Fix.names`, 95dcd7c): options.rs (the options of `run` and the
+# parsing helpers, 126 lines), check_build.rs (the `check` and `build` commands, the flags they share with the
+# other commands, and the options of a native build, 251), run_commands.rs (the `run`, `explain` and `graph`
+# commands, the flags of a native build, and the session every command opens a project with, 269) and
+# command_line.rs (the usage text, the error type, the options every command shares and the dispatch, 187).
+# Twenty-six private items are widened to pub(crate) to keep their reach, and twenty-two fields and seven
+# methods more, every one named by an error of the first build. Every statement is moved, none is changed;
+# the entry point `main` stays in the root as it was.
+# Another session works in this checkout at the time (stage 1c), so nothing that can fail was tried in the
+# shared working tree. The steps that can fail ran in a probe clone (/tmp/utiny-probe-clone: a shared clone of
+# this repository at e3cbd98, the table entry of the file removed there by hand and the fix entry added there
+# by hand, its own target directory); the shared tree got the validated files only — the four new pieces
+# first, then the root and the exception table back to back — and was never left failing. Steps:
+#   1. python3 scripts/refactor/split_crates.py plan --file crates/utiny-cli/src/main.rs --dest ...-2
+#      in the probe clone, with the entry as far as `names` (no diagnostic had asked for anything yet)
+#   2. in the probe clone, the entry removed from tests/crate_file_oversize/mod.rs (16 -> 15):
+#        cargo test --locked --workspace --test crate_file_layout
+#        python3 -I -m unittest discover -s scripts/refactor -p 'test_layout_registration.py'
+#   3. the five files of the plan written by hand into the probe clone (Write). The comparison with the
+#      expected tree found three transcription typos before anything was built: two usage messages in
+#      command_line.rs and one value of `--emit` in run_commands.rs (the first comparison below). They were
+#      corrected with Edit; the comparison was taken again (the second one below), file by file (sha1) and
+#      with `check`. The working-tree half of both found nothing yet: the files were not written there at
+#      the time.
+#   4. cargo build --locked --workspace, in the probe clone: 50 errors, 40 of E0616 and 10 of E0624
+#   5. the entry gains `fields` and `methods`, every member named by that build; the plan again from the
+#      working tree, whose copy of the file was still the 835-line one (--dest ...-3); what the third plan
+#      changes against the second
+#   6. the differing lines edited in the probe clone (Edit); the comparison and `check` there again, against
+#      the third plan; build, clippy and the layout test there
+#   7. the validated files written into the working tree, in the order above; the comparison on both sides
+#      and `check` in both, against the third plan
+#   8. the gates of the tree under test, e3cbd98 plus the seven files of this commit, in the scratch clone
+# A first plan and a first red were taken before the probe clone was synced to e3cbd98; neither is kept.
+## 1, the plan with the entry as far as the names, in the probe clone:
+plan of crates/utiny-cli/src/main.rs (36 lines after the cut) in /private/tmp/utiny-split-crates/crates__utiny-cli__src__main-2
+    251  crates/utiny-cli/src/check_build.rs
+    187  crates/utiny-cli/src/command_line.rs
+     36  crates/utiny-cli/src/main.rs
+    126  crates/utiny-cli/src/options.rs
+    269  crates/utiny-cli/src/run_commands.rs
+  crates/utiny-cli/src/main.rs: 26 private items -> pub(crate): `USAGE`, `Error`, `CommonOpts`, `parse_jobs`, `parse_cache_max_bytes`, `parse_max_errors…
+## 2, red, in the probe clone:
+probe=e3cbd98 at 2026-12-06 15:30:45
+== git -C /tmp/utiny-probe-clone status --short
+ M scripts/refactor/split_crates_fixes.py
+ M tests/crate_file_oversize/mod.rs
+== cargo test --locked --workspace --test crate_file_layout
+   Compiling utiny-lir v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-lir)
+   Compiling utiny-backend v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-backend)
+   Compiling utiny-driver v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-driver)
+   Compiling utiny-compiler v0.1.0 (/private/tmp/utiny-probe-clone)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.04s
+     Running tests/crate_file_layout.rs (/tmp/utiny-probe-target/debug/deps/crate_file_layout-4cd9a8da8f86ddfd)
+
+running 2 tests
+test test_layout_08_registrations_cannot_get_looser ... ok
+test test_layout_07_other_crates_files_stay_within_300_lines ... FAILED
+
+failures:
+
+---- test_layout_07_other_crates_files_stay_within_300_lines stdout ----
+
+thread 'test_layout_07_other_crates_files_stay_within_300_lines' (8019302) panicked at tests/crate_file_layout.rs:124:5:
+TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered:
+  crates/utiny-cli/src/main.rs: 835 lines
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_layout_07_other_crates_files_stay_within_300_lines
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p utiny-compiler --test crate_file_layout`
+exit=101
+== python3 -I -m unittest discover -s scripts/refactor -p 'test_layout_registration.py'
+..F..
+======================================================================
+FAIL: test_the_table_names_every_oversize_file_of_the_other_crates (test_layout_registration.CrateRegistration.test_the_table_names_every_oversize_file_of_the_other_crates)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/utiny-probe-clone/scripts/refactor/test_layout_registration.py", line 138, in test_the_table_names_every_oversize_file_of_the_other_crates
+    self.assertEqual(
+    ~~~~~~~~~~~~~~~~^
+        sorted(table),
+        ^^^^^^^^^^^^^^
+        sorted(over),
+        ^^^^^^^^^^^^^
+        "the table names exactly the files of the other crates that are over the limit",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+AssertionError: Lists differ: ['cra[121 chars]tiny-driver/src/diagnostics.rs', 'crates/utiny[373 chars].rs'] != ['cra[121 chars]tiny-cli/src/main.rs', 'crates/utiny-driver/sr[405 chars].rs']
+
+First differing element 3:
+'crates/utiny-driver/src/diagnostics.rs'
+'crates/utiny-cli/src/main.rs'
+
+Second list contains 1 additional elements.
+First extra element 15:
+'crates/utiny-lir/src/lower.rs'
+
+  ['crates/utiny-backend/src/codegen.rs',
+   'crates/utiny-backend/src/driver.rs',
+   'crates/utiny-backend/src/runtime.rs',
++  'crates/utiny-cli/src/main.rs',
+   'crates/utiny-driver/src/diagnostics.rs',
+   'crates/utiny-driver/src/lib.rs',
+   'crates/utiny-driver/src/parallel.rs',
+   'crates/utiny-ir/src/v2/bigint.rs',
+   'crates/utiny-ir/src/v2/dyn_runtime.rs',
+   'crates/utiny-ir/src/v2/inst.rs',
+   'crates/utiny-ir/src/v2/linker.rs',
+   'crates/utiny-ir/src/v2/memory.rs',
+   'crates/utiny-ir/src/v2/types.rs',
+   'crates/utiny-ir/src/v2/verify.rs',
+   'crates/utiny-ir/src/v2/vm.rs',
+   'crates/utiny-lir/src/lower.rs'] : the table names exactly the files of the other crates that are over the limit
+
+----------------------------------------------------------------------
+Ran 5 tests in 7.411s
+
+FAILED (failures=1)
+exit=1
+## 3, the five files written by hand into the probe clone: the comparison with the expected tree, the first one (three typos in two files) and the one after they were corrected:
+plan directory: /tmp/utiny-split-crates/crates__utiny-cli__src__main-2
+== sha1, expected tree / probe clone / working tree
+-- crates/utiny-cli/src/check_build.rs
+expected    d368046f8a4758bfe5aaf40e8690d07de4afda89
+probe       d368046f8a4758bfe5aaf40e8690d07de4afda89
+shasum: /Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli/src/check_build.rs: No such file or directory
+-- crates/utiny-cli/src/command_line.rs
+expected    cf247113f0b7d65f1e3c4697b67d7dbee50eaf9c
+probe       2b431b1a816241436c81436f199e97a2c3c786fe
+shasum: /Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli/src/command_line.rs: No such file or directory
+-- crates/utiny-cli/src/main.rs
+expected    d55f4aca86108290ddbd587587c125f1f23b5391
+probe       d55f4aca86108290ddbd587587c125f1f23b5391
+working tree 8063f7aea6c34cea4edfc68133c75aa314bcd106
+-- crates/utiny-cli/src/options.rs
+expected    87604c183d539b91c1eb94974b96fabc288ba3ec
+probe       87604c183d539b91c1eb94974b96fabc288ba3ec
+shasum: /Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli/src/options.rs: No such file or directory
+-- crates/utiny-cli/src/run_commands.rs
+expected    db10ecec86a3a845831916d93d5d11715b5419c9
+probe       3e37fc533fdd2218b68e2a9390a7e770cfea936a
+shasum: /Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli/src/run_commands.rs: No such file or directory
+== wc -l, working tree
+wc: /Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli/src/check_build.rs: open: No such file or directory
+wc: /Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli/src/command_line.rs: open: No such file or directory
+     835 /Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli/src/main.rs
+wc: /Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli/src/options.rs: open: No such file or directory
+wc: /Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli/src/run_commands.rs: open: No such file or directory
+== check, probe clone: python3 scripts/refactor/split_crates.py check --file crates/utiny-cli/src/main.rs --dest /tmp/utiny-split-crates/crates__utiny-cli__src__main-2
+changed     crates/utiny-cli/src/command_line.rs
+changed     crates/utiny-cli/src/run_commands.rs
+2 difference(s) from the plan in /private/tmp/utiny-split-crates/crates__utiny-cli__src__main-2
+exit=1
+== check, working tree: the same command
+missing     crates/utiny-cli/src/check_build.rs
+missing     crates/utiny-cli/src/command_line.rs
+changed     crates/utiny-cli/src/main.rs
+missing     crates/utiny-cli/src/options.rs
+missing     crates/utiny-cli/src/run_commands.rs
+5 difference(s) from the plan in /private/tmp/utiny-split-crates/crates__utiny-cli__src__main-2
+exit=1
+plan directory: /tmp/utiny-split-crates/crates__utiny-cli__src__main-2
+== sha1, expected tree / probe clone / working tree
+-- crates/utiny-cli/src/check_build.rs
+expected     d368046f8a4758bfe5aaf40e8690d07de4afda89
+probe        d368046f8a4758bfe5aaf40e8690d07de4afda89
+-- crates/utiny-cli/src/command_line.rs
+expected     cf247113f0b7d65f1e3c4697b67d7dbee50eaf9c
+probe        cf247113f0b7d65f1e3c4697b67d7dbee50eaf9c
+-- crates/utiny-cli/src/main.rs
+expected     d55f4aca86108290ddbd587587c125f1f23b5391
+probe        d55f4aca86108290ddbd587587c125f1f23b5391
+-- crates/utiny-cli/src/options.rs
+expected     87604c183d539b91c1eb94974b96fabc288ba3ec
+probe        87604c183d539b91c1eb94974b96fabc288ba3ec
+-- crates/utiny-cli/src/run_commands.rs
+expected     db10ecec86a3a845831916d93d5d11715b5419c9
+probe        db10ecec86a3a845831916d93d5d11715b5419c9
+== check, probe clone: python3 scripts/refactor/split_crates.py check --file crates/utiny-cli/src/main.rs --dest /tmp/utiny-split-crates/crates__utiny-cli__src__main-2
+no difference
+exit=0
+## 4, the first build, in the probe clone (exit 101):
+probe=e3cbd98 at 2026-12-06 15:33:32
+== cargo build --locked --workspace
+   Compiling utiny-cli v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-cli)
+error[E0616]: field `mode` of struct `command_line::CommonOpts` is private
+  --> crates/utiny-cli/src/check_build.rs:14:25
+   |
+14 |                 if opts.mode == CacheMode::Full {
+   |                         ^^^^ private field
+
+error[E0616]: field `mode` of struct `command_line::CommonOpts` is private
+  --> crates/utiny-cli/src/check_build.rs:22:22
+   |
+22 |                 opts.mode = CacheMode::Full;
+   |                      ^^^^ private field
+
+error[E0616]: field `jobs` of struct `command_line::CommonOpts` is private
+  --> crates/utiny-cli/src/check_build.rs:25:25
+   |
+25 |                 if opts.jobs.is_some() {
+   |                         ^^^^ private field
+
+error[E0616]: field `jobs` of struct `command_line::CommonOpts` is private
+  --> crates/utiny-cli/src/check_build.rs:34:22
+   |
+34 |                 opts.jobs = Some(parse_jobs(&v)?);
+   |                      ^^^^ private field
+
+error[E0616]: field `cache_dir` of struct `command_line::CommonOpts` is private
+  --> crates/utiny-cli/src/check_build.rs:37:25
+   |
+37 |                 if opts.cache_dir.is_some() {
+   |                         ^^^^^^^^^ private field
+
+error[E0616]: field `cache_dir` of struct `command_line::CommonOpts` is private
+  --> crates/utiny-cli/src/check_build.rs:45:22
+   |
+45 |                 opts.cache_dir = Some(PathBuf::from(value_after(&mut iter, "--cache-dir")?));
+   |                      ^^^^^^^^^ private field
+
+error[E0616]: field `cache_max_bytes` of struct `command_line::CommonOpts` is private
+  --> crates/utiny-cli/src/check_build.rs:48:25
+   |
+48 |                 if opts.cache_max_bytes.is_some() {
+   |                         ^^^^^^^^^^^^^^^ private field
+
+error[E0616]: field `cache_max_bytes` of struct `command_line::CommonOpts` is private
+  --> crates/utiny-cli/src/check_build.rs:54:22
+   |
+54 |                 opts.cache_max_bytes = Some(parse_cache_max_bytes(&v)?);
+   |                      ^^^^^^^^^^^^^^^ private field
+
+error[E0616]: field `max_errors` of struct `command_line::CommonOpts` is private
+  --> crates/utiny-cli/src/check_build.rs:57:25
+   |
+57 |                 if opts.max_errors.is_some() {
+   |                         ^^^^^^^^^^ private field
+
+error[E0616]: field `max_errors` of struct `command_line::CommonOpts` is private
+  --> crates/utiny-cli/src/check_build.rs:66:22
+   |
+66 |                 opts.max_errors = Some(parse_max_errors(&v)?);
+   |                      ^^^^^^^^^^ private field
+
+error[E0616]: field `deny_warnings` of struct `command_line::CommonOpts` is private
+  --> crates/utiny-cli/src/check_build.rs:69:25
+   |
+69 |                 if opts.deny_warnings {
+   |                         ^^^^^^^^^^^^^ private field
+
+error[E0616]: field `deny_warnings` of struct `command_line::CommonOpts` is private
+  --> crates/utiny-cli/src/check_build.rs:79:22
+   |
+79 |                 opts.deny_warnings = true;
+   |                      ^^^^^^^^^^^^^ private field
+
+error[E0616]: field `error_format` of struct `command_line::CommonOpts` is private
+  --> crates/utiny-cli/src/check_build.rs:82:25
+   |
+82 |                 if opts.error_format.is_some() {
+   |                         ^^^^^^^^^^^^ private field
+
+error[E0616]: field `error_format` of struct `command_line::CommonOpts` is private
+  --> crates/utiny-cli/src/check_build.rs:88:22
+   |
+88 |                 opts.error_format = Some(parse_error_format(&v)?);
+   |                      ^^^^^^^^^^^^ private field
+
+error[E0616]: field `error_format` of struct `command_line::CommonOpts` is private
+  --> crates/utiny-cli/src/check_build.rs:91:25
+   |
+91 |                 if opts.error_format.is_some() {
+   |                         ^^^^^^^^^^^^ private field
+
+error[E0616]: field `error_format` of struct `command_line::CommonOpts` is private
+  --> crates/utiny-cli/src/check_build.rs:97:22
+   |
+97 |                 opts.error_format = Some(parse_error_format(OsStr::new(val))?);
+   |                      ^^^^^^^^^^^^ private field
+
+error[E0624]: method `effective_error_format` is private
+   --> crates/utiny-cli/src/check_build.rs:114:24
+    |
+114 |     let err_fmt = opts.effective_error_format();
+    |                        ^^^^^^^^^^^^^^^^^^^^^^ private method
+    |
+   ::: crates/utiny-cli/src/command_line.rs:56:5
+    |
+ 56 |     fn effective_error_format(&self) -> ErrorFormat {
+    |     ----------------------------------------------- private method defined here
+
+error[E0624]: method `effective_error_format` is private
+   --> crates/utiny-cli/src/check_build.rs:162:24
+    |
+162 |     let err_fmt = opts.effective_error_format();
+    |                        ^^^^^^^^^^^^^^^^^^^^^^ private method
+    |
+   ::: crates/utiny-cli/src/command_line.rs:56:5
+    |
+ 56 |     fn effective_error_format(&self) -> ErrorFormat {
+    |     ----------------------------------------------- private method defined here
+
+error[E0616]: field `cache_dir` of struct `command_line::CommonOpts` is private
+   --> crates/utiny-cli/src/check_build.rs:171:48
+    |
+171 |         let request = native.into_request(opts.cache_dir.clone());
+    |                                                ^^^^^^^^^ private field
+
+error[E0616]: field `artifact` of struct `run_commands::RunOptions` is private
+ --> crates/utiny-cli/src/options.rs:5:36
+  |
+5 |         Ok(Path::new(required(self.artifact.as_deref(), "--artifact")?))
+  |                                    ^^^^^^^^ private field
+
+error[E0616]: field `snapshot` of struct `run_commands::RunOptions` is private
+ --> crates/utiny-cli/src/options.rs:9:26
+  |
+9 |         text_option(self.snapshot.as_deref(), "--expect-snapshot")
+  |                          ^^^^^^^^ private field
+  |
+help: a method `snapshot` also exists, call it with parentheses
+  |
+9 |         text_option(self.snapshot().as_deref(), "--expect-snapshot")
+  |                                  ++
+
+error[E0616]: field `digest` of struct `run_commands::RunOptions` is private
+  --> crates/utiny-cli/src/options.rs:13:26
+   |
+13 |         text_option(self.digest.as_deref(), "--expect-digest")
+   |                          ^^^^^^ private field
+   |
+help: a method `digest` also exists, call it with parentheses
+   |
+13 |         text_option(self.digest().as_deref(), "--expect-digest")
+   |                                ++
+
+error[E0616]: field `max_steps` of struct `run_commands::RunOptions` is private
+  --> crates/utiny-cli/src/options.rs:18:31
+   |
+18 |             match budget(self.max_steps.as_deref(), "--max-steps", MAX_STEP_BUDGET)? {
+   |                               ^^^^^^^^^ private field
+
+error[E0616]: field `max_frames` of struct `run_commands::RunOptions` is private
+  --> crates/utiny-cli/src/options.rs:27:18
+   |
+27 |             self.max_frames.as_deref(),
+   |                  ^^^^^^^^^^ private field
+   |
+help: a method `max_frames` also exists, call it with parentheses
+   |
+27 |             self.max_frames().as_deref(),
+   |                            ++
+
+error[E0616]: field `target` of struct `check_build::NativeOpts` is private
+  --> crates/utiny-cli/src/run_commands.rs:16:24
+   |
+16 |                 native.target = Some(v.to_string_lossy().into_owned());
+   |                        ^^^^^^ private field
+
+error[E0616]: field `backend` of struct `check_build::NativeOpts` is private
+  --> crates/utiny-cli/src/run_commands.rs:22:54
+   |
+22 |                     "llvm-ir" | "c11-emit" => native.backend = Some(b),
+   |                                                      ^^^^^^^ private field
+
+error[E0616]: field `emit` of struct `check_build::NativeOpts` is private
+  --> crates/utiny-cli/src/run_commands.rs:35:32
+   |
+35 |                         native.emit = Some(e)
+   |                                ^^^^ private field
+
+error[E0616]: field `opt_level` of struct `check_build::NativeOpts` is private
+  --> crates/utiny-cli/src/run_commands.rs:53:24
+   |
+53 |                 native.opt_level = Some(o);
+   |                        ^^^^^^^^^ private field
+
+error[E0616]: field `debug` of struct `check_build::NativeOpts` is private
+  --> crates/utiny-cli/src/run_commands.rs:56:24
+   |
+56 |                 native.debug = true;
+   |                        ^^^^^ private field
+
+error[E0616]: field `safety_checks` of struct `check_build::NativeOpts` is private
+  --> crates/utiny-cli/src/run_commands.rs:60:24
+   |
+60 |                 native.safety_checks = Some(match v.to_string_lossy().as_ref() {
+   |                        ^^^^^^^^^^^^^ private field
+
+error[E0616]: field `cc` of struct `check_build::NativeOpts` is private
+  --> crates/utiny-cli/src/run_commands.rs:72:24
+   |
+72 |                 native.cc = Some(PathBuf::from(v));
+   |                        ^^ private field
+
+error[E0616]: field `linker` of struct `check_build::NativeOpts` is private
+  --> crates/utiny-cli/src/run_commands.rs:76:24
+   |
+76 |                 native.linker = Some(PathBuf::from(v));
+   |                        ^^^^^^ private field
+
+error[E0616]: field `link_dirs` of struct `check_build::NativeOpts` is private
+  --> crates/utiny-cli/src/run_commands.rs:80:24
+   |
+80 |                 native.link_dirs.push(PathBuf::from(v));
+   |                        ^^^^^^^^^ private field
+
+error[E0616]: field `link_libs` of struct `check_build::NativeOpts` is private
+  --> crates/utiny-cli/src/run_commands.rs:84:24
+   |
+84 |                 native.link_libs.push(v.to_string_lossy().into_owned());
+   |                        ^^^^^^^^^ private field
+
+error[E0616]: field `link_dirs` of struct `check_build::NativeOpts` is private
+  --> crates/utiny-cli/src/run_commands.rs:87:24
+   |
+87 |                 native.link_dirs.push(PathBuf::from(&s[2..]));
+   |                        ^^^^^^^^^ private field
+
+error[E0616]: field `link_libs` of struct `check_build::NativeOpts` is private
+  --> crates/utiny-cli/src/run_commands.rs:90:24
+   |
+90 |                 native.link_libs.push(s[2..].to_owned());
+   |                        ^^^^^^^^^ private field
+
+error[E0624]: method `effective_error_format` is private
+   --> crates/utiny-cli/src/run_commands.rs:104:24
+    |
+104 |     let err_fmt = opts.effective_error_format();
+    |                        ^^^^^^^^^^^^^^^^^^^^^^ private method
+    |
+   ::: crates/utiny-cli/src/command_line.rs:56:5
+    |
+ 56 |     fn effective_error_format(&self) -> ErrorFormat {
+    |     ----------------------------------------------- private method defined here
+
+error[E0624]: method `path` is private
+   --> crates/utiny-cli/src/run_commands.rs:106:17
+    |
+106 |         options.path()?,
+    |                 ^^^^ private method
+    |
+   ::: crates/utiny-cli/src/options.rs:4:5
+    |
+  4 |     fn path(&self) -> Result<&Path, Error> {
+    |     -------------------------------------- private method defined here
+
+error[E0624]: method `snapshot` is private
+   --> crates/utiny-cli/src/run_commands.rs:107:17
+    |
+107 |         options.snapshot()?,
+    |                 ^^^^^^^^ private method
+    |
+   ::: crates/utiny-cli/src/options.rs:8:5
+    |
+  8 |     fn snapshot(&self) -> Result<Option<&str>, Error> {
+    |     ------------------------------------------------- private method defined here
+
+error[E0624]: method `digest` is private
+   --> crates/utiny-cli/src/run_commands.rs:108:17
+    |
+108 |         options.digest()?,
+    |                 ^^^^^^ private method
+    |
+   ::: crates/utiny-cli/src/options.rs:12:5
+    |
+ 12 |     fn digest(&self) -> Result<Option<&str>, Error> {
+    |     ----------------------------------------------- private method defined here
+
+error[E0624]: method `limits` is private
+   --> crates/utiny-cli/src/run_commands.rs:109:17
+    |
+109 |         options.limits()?,
+    |                 ^^^^^^ private method
+    |
+   ::: crates/utiny-cli/src/options.rs:16:5
+    |
+ 16 |     fn limits(&self) -> Result<RunLimits, Error> {
+    |     -------------------------------------------- private method defined here
+
+error[E0624]: method `max_frames` is private
+   --> crates/utiny-cli/src/run_commands.rs:110:17
+    |
+110 |         options.max_frames()?,
+    |                 ^^^^^^^^^^ private method
+    |
+   ::: crates/utiny-cli/src/options.rs:25:5
+    |
+ 25 |     fn max_frames(&self) -> Result<usize, Error> {
+    |     -------------------------------------------- private method defined here
+
+error[E0624]: method `effective_error_format` is private
+   --> crates/utiny-cli/src/run_commands.rs:155:24
+    |
+155 |     let err_fmt = opts.effective_error_format();
+    |                        ^^^^^^^^^^^^^^^^^^^^^^ private method
+    |
+   ::: crates/utiny-cli/src/command_line.rs:56:5
+    |
+ 56 |     fn effective_error_format(&self) -> ErrorFormat {
+    |     ----------------------------------------------- private method defined here
+
+error[E0616]: field `cache_dir` of struct `command_line::CommonOpts` is private
+   --> crates/utiny-cli/src/run_commands.rs:245:10
+    |
+245 |         .cache_dir
+    |          ^^^^^^^^^ private field
+
+error[E0616]: field `mode` of struct `command_line::CommonOpts` is private
+   --> crates/utiny-cli/src/run_commands.rs:249:31
+    |
+249 |         .with_cache_mode(opts.mode)
+    |                               ^^^^ private field
+
+error[E0616]: field `deny_warnings` of struct `command_line::CommonOpts` is private
+   --> crates/utiny-cli/src/run_commands.rs:250:34
+    |
+250 |         .with_deny_warnings(opts.deny_warnings);
+    |                                  ^^^^^^^^^^^^^ private field
+
+error[E0616]: field `jobs` of struct `command_line::CommonOpts` is private
+   --> crates/utiny-cli/src/run_commands.rs:251:27
+    |
+251 |     if let Some(j) = opts.jobs {
+    |                           ^^^^ private field
+
+error[E0616]: field `cache_max_bytes` of struct `command_line::CommonOpts` is private
+   --> crates/utiny-cli/src/run_commands.rs:254:35
+    |
+254 |     if let Some(max_bytes) = opts.cache_max_bytes {
+    |                                   ^^^^^^^^^^^^^^^ private field
+
+error[E0616]: field `max_errors` of struct `command_line::CommonOpts` is private
+   --> crates/utiny-cli/src/run_commands.rs:257:33
+    |
+257 |     if let Some(max_err) = opts.max_errors {
+    |                                 ^^^^^^^^^^ private field
+
+error[E0624]: method `report` is private
+  --> crates/utiny-cli/src/main.rs:34:29
+   |
+34 |         Err(error) => error.report(),
+   |                             ^^^^^^ private method
+   |
+  ::: crates/utiny-cli/src/command_line.rs:23:5
+   |
+23 |     fn report(self) -> ExitCode {
+   |     --------------------------- private method defined here
+
+Some errors have detailed explanations: E0616, E0624.
+For more information about an error, try `rustc --explain E0616`.
+error: could not compile `utiny-cli` (bin "utiny") due to 50 previous errors
+exit=101
+## 5, the plan again after the entry gained the fields and the methods, and what it changes against the second plan:
+plan of crates/utiny-cli/src/main.rs (36 lines after the cut) in /private/tmp/utiny-split-crates/crates__utiny-cli__src__main-3
+    251  crates/utiny-cli/src/check_build.rs
+    187  crates/utiny-cli/src/command_line.rs
+     36  crates/utiny-cli/src/main.rs
+    126  crates/utiny-cli/src/options.rs
+    269  crates/utiny-cli/src/run_commands.rs
+  crates/utiny-cli/src/main.rs: 26 private items -> pub(crate): `USAGE`, `Error`, `CommonOpts`, `parse_jobs`, `parse_cache_max_bytes`, `parse_max_errors…
+  crates/utiny-cli/src/main.rs: `Error::report` private -> pub(crate) (private method)
+  crates/utiny-cli/src/main.rs: `CommonOpts.cache_dir` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `CommonOpts.cache_max_bytes` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `CommonOpts.deny_warnings` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `CommonOpts.error_format` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `CommonOpts.jobs` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `CommonOpts.max_errors` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `CommonOpts.mode` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `CommonOpts::effective_error_format` private -> pub(crate) (private method)
+  crates/utiny-cli/src/main.rs: `NativeOpts.backend` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `NativeOpts.cc` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `NativeOpts.debug` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `NativeOpts.emit` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `NativeOpts.link_dirs` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `NativeOpts.link_libs` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `NativeOpts.linker` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `NativeOpts.opt_level` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `NativeOpts.safety_checks` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `NativeOpts.target` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `RunOptions.artifact` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `RunOptions.digest` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `RunOptions.max_frames` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `RunOptions.max_steps` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `RunOptions.snapshot` private -> pub(crate) (private field)
+  crates/utiny-cli/src/main.rs: `RunOptions::path` private -> pub(crate) (private method)
+  crates/utiny-cli/src/main.rs: `RunOptions::snapshot` private -> pub(crate) (private method)
+  crates/utiny-cli/src/main.rs: `RunOptions::digest` private -> pub(crate) (private method)
+  crates/utiny-cli/src/main.rs: `RunOptions::limits` private -> pub(crate) (private method)
+  crates/utiny-cli/src/main.rs: `RunOptions::max_frames` private -> pub(crate) (private method)
+diff -r /tmp/utiny-split-crates/crates__utiny-cli__src__main-2/expected/crates/utiny-cli/src/check_build.rs /tmp/utiny-split-crates/crates__utiny-cli__src__main-3/expected/crates/utiny-cli/src/check_build.rs
+200,209c200,209
+<     target: Option<String>,
+<     backend: Option<String>,
+<     emit: Option<String>,
+<     opt_level: Option<u8>,
+<     debug: bool,
+<     safety_checks: Option<bool>,
+<     cc: Option<PathBuf>,
+<     linker: Option<PathBuf>,
+<     link_dirs: Vec<PathBuf>,
+<     link_libs: Vec<String>,
+---
+>     pub(crate) target: Option<String>,
+>     pub(crate) backend: Option<String>,
+>     pub(crate) emit: Option<String>,
+>     pub(crate) opt_level: Option<u8>,
+>     pub(crate) debug: bool,
+>     pub(crate) safety_checks: Option<bool>,
+>     pub(crate) cc: Option<PathBuf>,
+>     pub(crate) linker: Option<PathBuf>,
+>     pub(crate) link_dirs: Vec<PathBuf>,
+>     pub(crate) link_libs: Vec<String>,
+diff -r /tmp/utiny-split-crates/crates__utiny-cli__src__main-2/expected/crates/utiny-cli/src/command_line.rs /tmp/utiny-split-crates/crates__utiny-cli__src__main-3/expected/crates/utiny-cli/src/command_line.rs
+23c23
+<     fn report(self) -> ExitCode {
+---
+>     pub(crate) fn report(self) -> ExitCode {
+46,52c46,52
+<     cache_dir: Option<PathBuf>,
+<     jobs: Option<usize>,
+<     cache_max_bytes: Option<u64>,
+<     max_errors: Option<usize>,
+<     deny_warnings: bool,
+<     error_format: Option<ErrorFormat>,
+<     mode: CacheMode,
+---
+>     pub(crate) cache_dir: Option<PathBuf>,
+>     pub(crate) jobs: Option<usize>,
+>     pub(crate) cache_max_bytes: Option<u64>,
+>     pub(crate) max_errors: Option<usize>,
+>     pub(crate) deny_warnings: bool,
+>     pub(crate) error_format: Option<ErrorFormat>,
+>     pub(crate) mode: CacheMode,
+56c56
+<     fn effective_error_format(&self) -> ErrorFormat {
+---
+>     pub(crate) fn effective_error_format(&self) -> ErrorFormat {
+diff -r /tmp/utiny-split-crates/crates__utiny-cli__src__main-2/expected/crates/utiny-cli/src/options.rs /tmp/utiny-split-crates/crates__utiny-cli__src__main-3/expected/crates/utiny-cli/src/options.rs
+4c4
+<     fn path(&self) -> Result<&Path, Error> {
+---
+>     pub(crate) fn path(&self) -> Result<&Path, Error> {
+8c8
+<     fn snapshot(&self) -> Result<Option<&str>, Error> {
+---
+>     pub(crate) fn snapshot(&self) -> Result<Option<&str>, Error> {
+12c12
+<     fn digest(&self) -> Result<Option<&str>, Error> {
+---
+>     pub(crate) fn digest(&self) -> Result<Option<&str>, Error> {
+16c16
+<     fn limits(&self) -> Result<RunLimits, Error> {
+---
+>     pub(crate) fn limits(&self) -> Result<RunLimits, Error> {
+25c25
+<     fn max_frames(&self) -> Result<usize, Error> {
+---
+>     pub(crate) fn max_frames(&self) -> Result<usize, Error> {
+diff -r /tmp/utiny-split-crates/crates__utiny-cli__src__main-2/expected/crates/utiny-cli/src/run_commands.rs /tmp/utiny-split-crates/crates__utiny-cli__src__main-3/expected/crates/utiny-cli/src/run_commands.rs
+264,268c264,268
+<     artifact: Option<OsString>,
+<     snapshot: Option<OsString>,
+<     digest: Option<OsString>,
+<     max_steps: Option<OsString>,
+<     max_frames: Option<OsString>,
+---
+>     pub(crate) artifact: Option<OsString>,
+>     pub(crate) snapshot: Option<OsString>,
+>     pub(crate) digest: Option<OsString>,
+>     pub(crate) max_steps: Option<OsString>,
+>     pub(crate) max_frames: Option<OsString>,
+## 6, after the differing lines were edited in the probe clone: the comparison with the third plan, then build, clippy and the layout test there (all exit 0):
+plan directory: /tmp/utiny-split-crates/crates__utiny-cli__src__main-3
+== sha1, expected tree / probe clone / working tree
+-- crates/utiny-cli/src/check_build.rs
+expected     0bd0821f1bf027343897b4c8ca8bf68d112d67b7
+probe        0bd0821f1bf027343897b4c8ca8bf68d112d67b7
+-- crates/utiny-cli/src/command_line.rs
+expected     aeffb6620eae13a3830b5eb825ea982ff079dab8
+probe        aeffb6620eae13a3830b5eb825ea982ff079dab8
+-- crates/utiny-cli/src/main.rs
+expected     d55f4aca86108290ddbd587587c125f1f23b5391
+probe        d55f4aca86108290ddbd587587c125f1f23b5391
+-- crates/utiny-cli/src/options.rs
+expected     1501b0239f70df7b9a296f7c137f1a89be68554e
+probe        1501b0239f70df7b9a296f7c137f1a89be68554e
+-- crates/utiny-cli/src/run_commands.rs
+expected     249eedc1c258125f523cf22eb225475f4db1b4b3
+probe        249eedc1c258125f523cf22eb225475f4db1b4b3
+== check, probe clone: python3 scripts/refactor/split_crates.py check --file crates/utiny-cli/src/main.rs --dest /tmp/utiny-split-crates/crates__utiny-cli__src__main-3
+no difference
+exit=0
+probe=e3cbd98 at 2026-12-06 15:34:37
+== cargo build --locked --workspace
+   Compiling utiny-cli v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.53s
+exit=0
+== cargo clippy --locked --workspace --all-targets -- -D warnings
+    Checking utiny-lir v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-lir)
+    Checking utiny-backend v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-backend)
+    Checking utiny-driver v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-driver)
+    Checking utiny-compiler v0.1.0 (/private/tmp/utiny-probe-clone)
+    Checking utiny-cli v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.41s
+exit=0
+== cargo test --locked --workspace --test crate_file_layout
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s
+     Running tests/crate_file_layout.rs (/tmp/utiny-probe-target/debug/deps/crate_file_layout-4cd9a8da8f86ddfd)
+
+running 2 tests
+test test_layout_08_registrations_cannot_get_looser ... ok
+test test_layout_07_other_crates_files_stay_within_300_lines ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+exit=0
+## 7, the validated files in the working tree: the comparison on both sides and `check` in both (exit 0):
+plan directory: /tmp/utiny-split-crates/crates__utiny-cli__src__main-3
+== sha1, expected tree / probe clone / working tree
+-- crates/utiny-cli/src/check_build.rs
+expected     0bd0821f1bf027343897b4c8ca8bf68d112d67b7
+probe        0bd0821f1bf027343897b4c8ca8bf68d112d67b7
+working tree 0bd0821f1bf027343897b4c8ca8bf68d112d67b7
+-- crates/utiny-cli/src/command_line.rs
+expected     aeffb6620eae13a3830b5eb825ea982ff079dab8
+probe        aeffb6620eae13a3830b5eb825ea982ff079dab8
+working tree aeffb6620eae13a3830b5eb825ea982ff079dab8
+-- crates/utiny-cli/src/main.rs
+expected     d55f4aca86108290ddbd587587c125f1f23b5391
+probe        d55f4aca86108290ddbd587587c125f1f23b5391
+working tree d55f4aca86108290ddbd587587c125f1f23b5391
+-- crates/utiny-cli/src/options.rs
+expected     1501b0239f70df7b9a296f7c137f1a89be68554e
+probe        1501b0239f70df7b9a296f7c137f1a89be68554e
+working tree 1501b0239f70df7b9a296f7c137f1a89be68554e
+-- crates/utiny-cli/src/run_commands.rs
+expected     249eedc1c258125f523cf22eb225475f4db1b4b3
+probe        249eedc1c258125f523cf22eb225475f4db1b4b3
+working tree 249eedc1c258125f523cf22eb225475f4db1b4b3
+== wc -l, working tree
+     251 /Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli/src/check_build.rs
+     187 /Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli/src/command_line.rs
+      36 /Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli/src/main.rs
+     126 /Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli/src/options.rs
+     269 /Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli/src/run_commands.rs
+== check, probe clone: python3 scripts/refactor/split_crates.py check --file crates/utiny-cli/src/main.rs --dest /tmp/utiny-split-crates/crates__utiny-cli__src__main-3
+no difference
+exit=0
+== check, working tree: the same command
+no difference
+exit=0
+## 8, gates of the tree under test (e3cbd98 plus the seven files of this commit), run before the commit in the scratch clone; this block was appended afterwards. The run began and ended on the same HEAD:
+start 2026-12-06 15:39:30 HEAD e3cbd98 tree 7ffff6c7524beb7b67f985e4359fe7dbdf690dcb label cli-root-r1
+== export /tmp/utiny-gate-clone, target /tmp/utiny-target-gate
+== R1
+exit=0
+== R5 (the tree against e3cbd98; no line means no manifest changed)
+(end R5)
+== R6
+      22
+== the tree against e3cbd98
+ crates/utiny-cli/src/check_build.rs    | 251 ++++++++++
+ crates/utiny-cli/src/command_line.rs   | 187 ++++++++
+ crates/utiny-cli/src/main.rs           | 835 +--------------------------------
+ crates/utiny-cli/src/options.rs        | 126 +++++
+ crates/utiny-cli/src/run_commands.rs   | 269 +++++++++++
+ scripts/refactor/split_crates_fixes.py |  25 +
+ tests/crate_file_oversize/mod.rs       |   8 +-
+ 7 files changed, 877 insertions(+), 824 deletions(-)
+== the export against the tree (nothing between the lines means it is the tree)
+(end export check)
+== python 15:39:30
+Ran 135 tests in 42.723s
+
+OK
+exit=0
+== build 15:40:13
+   Compiling utiny-cli v0.1.0 (/private/tmp/utiny-gate-clone/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.75s
+exit=0
+compiling=1
+== fmt 15:40:13
+
+exit=0
+== clippy 15:40:15
+    Checking utiny-cli v0.1.0 (/private/tmp/utiny-gate-clone/crates/utiny-cli)
+    Checking utiny-compiler v0.1.0 (/private/tmp/utiny-gate-clone)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.31s
+exit=0
+== test 15:40:15
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites 15:41:38
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+crate_file_layout exit=0
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== self-check 15:41:38
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 15:41:38
+== run cli-root-r1 over e3cbd98, tree 7ffff6c7524beb7b67f985e4359fe7dbdf690dcb, 15:39:30
+STABLE run=cli-root-r1 base=e3cbd98 tree=7ffff6c7524beb7b67f985e4359fe7dbdf690dcb at 15:41:38

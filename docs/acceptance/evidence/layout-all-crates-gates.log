@@ -5677,3 +5677,14 @@ gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 
 no behavior change intended: moved classification code, evaluation order unchanged.
 STABLE run=frontend-go-defer-stmt base=0c5d5ad at 2026-12-06 17:45:34
 
+== run frontend-python-emit-main over 0474cd5, 17:47:00-17:51:31
+label: frontend-python-emit-main
+base: 0474cd5 (refactor(frontends): extract the Go defer target evaluation)
+red: tests/frontend_oversize/mod.rs entry removed (34 -> 33); pre-cut body restored (309 lines, with the two runtime imports it now needs) -> cargo test --locked --test frontend_crate_layout: "TEST-LAYOUT-05: frontend files stay within 300 lines unless registered" and "test result: FAILED. 5 passed; 1 failed".
+green: crates/utiny-frontend-python/src/lower/emit_main_fn.rs 309 -> 179 lines; new crates/utiny-frontend-python/src/lower/emit_main_fn/builtin_classes.rs 151 lines holds pub(super) fn emit_builtin_classes(fb: &mut FnBuilder, prog: &ProgView, sp: &SourceSpan, creg: usize, n2c: usize, bmod: usize) with the MRO map and the built-in class object loop; emit_main calls it once and keeps registry/bootstrap, singletons, module phase 1/2 and ret.
+wc -l: 179 / 151
+imports: BUILTIN_CLASSES and CID_TYPE moved out of the lower/mod.rs import list into the emit_main_fn module, because only the extracted helper still names them.
+gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0; cargo clippy --locked --workspace --all-targets -- -D warnings exit 0; cargo test --locked --workspace --all-targets exit 0 (75 test result blocks, passed=563 failed=0); crate_file_layout 2 passed; frontend_crate_layout 6 passed; python3 -I -m unittest discover -s scripts/refactor -p 'test_*.py' Ran 136 tests OK; bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN markers.
+no behavior change intended: statement order inside emit_main unchanged around the extracted call.
+STABLE run=frontend-python-emit-main base=0474cd5 at 2026-12-06 17:51:31
+

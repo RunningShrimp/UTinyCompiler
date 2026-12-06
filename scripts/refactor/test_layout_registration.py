@@ -58,6 +58,7 @@ DECOMPOSED_FUNCTIONS: tuple[str, ...] = (
     "crates/utiny-frontend-go/src/go1/body/parse_closure_literal.rs",
     "crates/utiny-frontend-cpp/src/check/range_for.rs",
     "crates/utiny-frontend-go/src/go1/body/parse_defer_stmt.rs",
+    "crates/utiny-frontend-python/src/lower/emit_main_fn.rs",
 )
 DECOMPOSED_TRAIT_IMPLS: tuple[str, ...] = ()
 

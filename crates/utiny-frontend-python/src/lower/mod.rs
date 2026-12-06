@@ -20,8 +20,8 @@ use super::ast::{
 };
 use super::checker::{is_type_checking_guard, resolve_relative_module, stmts_contain_yield};
 use super::runtime::{
-    BUILTIN_CLASSES, CID_FIRST_USER_CLASS, CID_MODULE, CID_TYPE, FnBuilder, IntrinsicTable,
-    PyIrTypes, emit_all_intrinsics, emit_class_allocator, rt_span,
+    CID_FIRST_USER_CLASS, CID_MODULE, FnBuilder, IntrinsicTable, PyIrTypes, emit_all_intrinsics,
+    emit_class_allocator, rt_span,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use utiny_core::diagnostic::SourceSpan;

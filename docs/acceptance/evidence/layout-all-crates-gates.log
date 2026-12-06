@@ -5943,3 +5943,37 @@ gates: cargo build --locked --workspace 0; cargo fmt --all -- --check 0; cargo c
   scripts/refactor/test_layout_registration.py DECOMPOSED_FUNCTIONS 27 -> 28.
 no behavior change intended (verbatim move; dispatch only).
 STABLE run=frontend-cpp-lower-expr base=1b28526 at 2026-12-06 20:00:55
+== run frontend-go-compile-cache over 6d591e8, 20:04-20:11
+label: frontend-go-compile-cache
+base: 6d591e8 refactor(frontends): split C++ expression lowering by construction family
+red: after removing the frontend table entry (OVERSIZE_FUNCTIONS 16 -> 15),
+  cargo test --locked --test frontend_crate_layout failed with
+  TEST-LAYOUT-05: frontend files stay within 300 lines unless registered:
+    crates/utiny-frontend-go/src/go1/compile_with_cache_bag_inner_fn.rs: 506 lines
+  test result: FAILED. 5 passed; 1 failed.
+green: crates/utiny-frontend-go/src/go1/compile_with_cache_bag_inner_fn.rs 506 -> 159 lines;
+  new crates/utiny-frontend-go/src/go1/compile_with_cache_bag_inner_fn/tokenize.rs 43 lines with
+    pub(super) fn tokenize_inputs<'a>(sorted_files: &[&'a CapturedFile], cache: Option<&mut dyn LexCache>, bag: &mut DiagnosticBag, recovery_steps: &mut usize) -> Vec<ParsedFile<'a>>
+  new crates/utiny-frontend-go/src/go1/compile_with_cache_bag_inner_fn/top_level.rs 120 lines with
+    pub(super) struct TopLevelDecls<'a> { package, raw_types, raw_consts, raw_vars, raw_funcs, templates } and
+    pub(super) fn scan_inputs<'a>(inputs: &'a [ParsedFile<'a>], allow_multi_dir: bool, bag: &mut DiagnosticBag, recovery_steps: &mut usize) -> TopLevelDecls<'a>
+  new crates/utiny-frontend-go/src/go1/compile_with_cache_bag_inner_fn/declarations.rs 201 lines with
+    eval_package_consts, parse_function_declarations, synthesize_pkg_var_getters
+  new crates/utiny-frontend-go/src/go1/compile_with_cache_bag_inner_fn/bodies.rs 112 lines with
+    #[allow(clippy::too_many_arguments)] pub(super) fn lower_bodies<'a>(..., body_cache: &mut Option<&mut dyn BodyCacheV2>, ...) -> Vec<FunctionIrV2>
+wc -l: 159 root / 43 tokenize / 120 top_level / 201 declarations / 112 bodies (sum 635).
+equivalence: line-containment diff of git show 6d591e8:crates/utiny-frontend-go/src/go1/compile_with_cache_bag_inner_fn.rs
+  against root+4 children after an enumerated rewrite map; only 3 residual lines, all call-site plumbing
+  (root keeps resolve_type_declarations_bag(&decls.raw_types, &mut env, &mut bag) because env is owned there;
+  the two &templates lines are call-site argument order). No source line lost. Adaptations:
+  named 'a lifetimes on the borrowed token/declaration structures; for x in &xs -> for x in xs on slice params;
+  moved helpers take &mut GoTypeEnv / &mut DiagnosticBag / &mut usize; cache.take() instead of
+  cache.as_deref_mut() to satisfy E0597 (&mut dyn is invariant in the object lifetime).
+gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0;
+  cargo clippy --locked --workspace --all-targets -- -D warnings exit 0;
+  cargo test --locked --workspace --all-targets exit 0, 75 test result blocks, passed 563, failed 0;
+  cargo test --locked --test crate_file_layout 2 passed; --test frontend_crate_layout 6 passed;
+  python3 -I -m unittest discover -s scripts/refactor -p test_*.py Ran 136 tests OK (DECOMPOSED_FUNCTIONS now 29);
+  bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN.
+no behavior change intended: the same stages run in the same order over the same inputs; only where the code lives changed.
+STABLE run=frontend-go-compile-cache base=6d591e8 at 2026-12-06 20:11:19

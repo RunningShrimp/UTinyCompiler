@@ -6082,3 +6082,60 @@ no behavior change intended: same statement dispatch order, same keyword consump
 block/terminator construction; only where the code lives changed.
 STABLE run=frontend-c-parse-statement base=917bf3e at 2026-12-06 20:38:20
 
+# ---- 0bb41eb refactor(frontends): split the Rust built-in method table by receiver family ----
+== run frontend-rust-try-builtin over 0bb41eb, 2026-12-06 20:41-20:48 ==
+target: crates/utiny-frontend-rust/src/sema/try_builtin_method.rs 655 lines (fn FnChecker::try_builtin_method).
+red: table entry removed, OVERSIZE_FUNCTIONS 12 -> 11; cargo test --locked --test frontend_crate_layout =>
+  TEST-LAYOUT-05: frontend files stay within 300 lines unless registered:
+  crates/utiny-frontend-rust/src/sema/try_builtin_method.rs: 655 lines
+  test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
+green: root 107 lines + 7 children under crates/utiny-frontend-rust/src/sema/try_builtin_method/:
+  vec.rs 89 (builtin_vec_method)
+  string.rs 121 (builtin_str_method; the root keeps the is_str_like gate)
+  slice.rs 67 (builtin_slice_method)
+  map.rs 178 (builtin_map_method, builtin_map_entry_method)
+  option.rs 109 (builtin_option_method)
+  result.rs 88 (builtin_result_method)
+  rc.rs 65 (builtin_rc_method, builtin_refcell_method)
+wc -l: 107 root / 89 vec / 121 string / 67 slice / 178 map / 109 option / 88 result / 65 rc (sum 824).
+root: 'use super::*;', 7 'mod X;', the original 'impl<'a> FnChecker<'a>' header and the identical
+try_builtin_method signature (rt, base, _receiver, method, turbofish, args, method_span, span, expected;
+#[allow(clippy::too_many_arguments)] kept), then one dispatch block per family in the original order:
+if let Ty::X(..) = base { if let Some(t) = self.builtin_*_method(..) { return Some(t); } };
+the is_str_like gate, the Iter forward (try_iterator_method) and the generic Clone tail stay in the root.
+family bodies are copied verbatim from the original line ranges 29-101, 107-216, 220-269, 273-408,
+412-424, 428-521, 525-596, 600-622, 626-642.
+equivalence: line-containment diff of git show 0bb41eb:crates/utiny-frontend-rust/src/sema/try_builtin_method.rs
+  against root+7 children (trimmed, non-blank): 655 old lines, 55 residual, all enumerated and expected:
+  - 25 lines where a value cloned from a &Ty parameter now lands in a Box<Ty> field or boxed enum
+    payload, so the transcription adds Box::new: map inner/key/val 12 (inner k/v 6, key+val 2,
+    Ty::Option(v.clone()) 1, entry inner 1, Ty::BTreeMap/HashMap refined_map at the type level 2),
+    vec inner/Ty::Option/Ty::Slice 5, slice inner 2, option result/inner/field 2, result result/param 2,
+    rc Ty::Rc 1, refcell elem 2 (rc's elem: cell_inner.clone() stays because cell_inner is still
+    &Box<Ty>).
+  - 11 lines of '(**inner/ok/err).clone()' becoming 'inner/ok/err.clone()' now that the helper
+    parameter already derefs the Box (5 closure params, 6 return values).
+  - 8 lines 'super::super::types::IterKind::X' becoming 'crate::types::IterKind::X' because the
+    child module is one level deeper (SliceRef x2, StrChars, StrBytes, StrSplit, MapEntries,
+    MapKeys, MapValues).
+  - 1 line 'if let Ty::RefCell(cell_inner) = inner.as_ref() {' becoming '= inner' (the parameter is
+    already &Ty).
+  - 10 lines that are rustfmt reflows only: string.rs unify_or_report 5 lines collapsed to one
+    (fits in 100 columns at the shallower indent), map.rs BTreeMap/BTreeMap arm joined onto one
+    line and the get/get_mut args line joined, plus one brace line.
+  No source line lost; same arm order, same early returns, same prelude delegation, same diagnostics
+  and same recorded Callee::Builtin calls. Compile fixes while transcribing: Box::new wrappers above
+  (E0308 x15 in vec/slice/map/option/result/rc), IterKind path (E0433 x8), and both
+  'Box::new(mapped), err.clone()' arms in result.rs (JS String.replace only replaced the first of two
+  identical occurrences; replaceAll fixed the second).
+gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0;
+  cargo clippy --locked --workspace --all-targets -- -D warnings exit 0;
+  cargo test --locked --workspace --all-targets exit 0, 75 test result blocks, passed 563, failed 0;
+  cargo test --locked --test crate_file_layout 2 passed; --test frontend_crate_layout 6 passed;
+  python3 -I -m unittest discover -s scripts/refactor -p test_*.py Ran 136 tests OK
+  (DECOMPOSED_FUNCTIONS now 33); bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in
+  Cargo.toml/Cargo.lock; R6 22 UNKNOWN.
+no behavior change intended: the receiver-family order and fall-through are unchanged, every helper
+returns Some only where the original inline block returned, and the Box/Ty values it builds are the
+same values the original cloned in place; only where the code lives changed.
+STABLE run=frontend-rust-try-builtin base=0bb41eb at 2026-12-06 20:48:29

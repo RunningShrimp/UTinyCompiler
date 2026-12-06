@@ -6477,6 +6477,17 @@ gates (agent worktree): BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 pa
 no behavior change intended: same per-file/per-module schedule, same wave layering, same parallel branch, same diagnostics and output ordering
 STABLE run=utiny-driver-parallel base=ede5d5b at 2026-12-06 23:46
 
+# ---- 70cca64 utiny-ir-linker ----
+target: crates/utiny-ir/src/v2/linker.rs (1372 lines) -> 34-line root + 14 modules under crates/utiny-ir/src/v2/linker/ (entry 153, imports 127, libraries 91, merge 254, relocate 186, relocate_call 71, relocate_concurrency 73, relocate_inst 37, relocate_memory 119, relocate_numeric 47, relocate_runtime 118, relocate_value 100, symbols 115, type_compat 104; total 1629)
+red (agent worktree at a133dde, array 14 -> 13): TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered: crates/utiny-ir/src/v2/linker.rs: 1372 lines / test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+green in main tree (array 10 -> 9): crate_file_layout 2 passed; frontend_crate_layout 6 passed; cargo check -p utiny-ir exit 0
+decomposition: relocate_inst goes 472 -> 37 lines and dispatches 88 explicit branches by instruction family (relocate_value 24, relocate_memory 18, relocate_numeric 5, relocate_call 9, relocate_concurrency 9, relocate_runtime 23; the identity fallback stays inst.clone()); link_modules_v2_bag_extern goes 320 -> entry.rs phased orchestration (duplicate-export diagnostics, entry diagnostics, import resolution with E-LINK-UNRESOLVED-SYMBOL and E-LINK-SIGNATURE-MISMATCH, bag early return, library index + reachable modules + function numbering + symbol table, relocation, verify); the other items move to imports/libraries/symbols/merge/type_compat/relocate
+equivalence: old nonblank 1342 / new 1573 sorted trimmed non-blank; 30 missing occurrences / 27 unique, all intended: 9 top-level visibility widenings (anon_aggregate_layout_compat, canonical_sig_key, merge_type_table, opaque_link_type_compat, remap_type_id, relocate_inst, exact, GlobalExport, ResolvedImportTarget), 11 field visibility widenings (exp_params, exp_results, imp_params, imp_results, global_fn_idx x2, needs_cast, params, results, sig_key, source), 4 borrow adaptations because helpers take &TypeTable (needless_borrow), 2 loop adaptations over &active_mods slices, 4 structural lines (family Some(match inst.clone()) openings and super::super::inst::CastMode paths); no logic line dropped and all 88 explicit branches are preserved
+compile fixes: imports.rs had 4 x E0425 (GlobalExport, canonical_sig_key, opaque_link_type_compat not in scope) -> added use super::symbols and use super::type_compat; clippy needless_borrow at imports.rs:78/87/91 and symbols.rs:80 -> helpers consistently take &TypeTable as intended
+gates (agent worktree): BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 passed / 0 failed; crate_file_layout 2 passed; frontend_crate_layout 6 passed; python refactor 136 OK; self-check PASS; R1 0; R5 0; R6 22
+no behavior change intended: same public paths (link_modules_v2, link_modules_v2_bag, link_modules_v2_bag_extern), same diagnostics, type-table merge and relocation semantics
+STABLE run=utiny-ir-linker base=70cca64 at 2026-12-07 00:20
+
 
 
 

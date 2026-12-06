@@ -13,7 +13,7 @@
 //! brings its file within the limit.
 
 /// (path from the workspace root, line cap, why the file is over the limit).
-pub const OVERSIZE_FILES: [(&str, usize, &str); 10] = [
+pub const OVERSIZE_FILES: [(&str, usize, &str); 9] = [
     (
         "crates/utiny-backend/src/codegen/emit_inst.rs",
         2120,
@@ -42,12 +42,6 @@ pub const OVERSIZE_FILES: [(&str, usize, &str); 10] = [
         703,
         "`enum InstructionV2` (405 lines) cannot be cut: it stays registered with its reason; \
          the other 22 items move out (T12)",
-    ),
-    (
-        "crates/utiny-ir/src/v2/linker.rs",
-        1372,
-        "`relocate_inst` (472 lines) and `link_modules_v2_bag_extern` (320) need a real \
-         decomposition (T12); the other 18 items are cut into pieces",
     ),
     (
         "crates/utiny-ir/src/v2/memory.rs",

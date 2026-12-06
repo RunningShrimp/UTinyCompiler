@@ -5544,6 +5544,62 @@ end 2026-12-06 17:28:00
 == run frontend-cpp-convert over 1fd1841, 17:25:00-17:28:00
 STABLE run=frontend-cpp-convert base=1fd1841 at 2026-12-06 17:28:00
 
+# ---- 52b56b8 refactor(frontends): extract the Go closure capture environment ----
+# parse_closure_literal.rs was 343 lines: one 339-line fn parsed the parameter
+# list, the result list, the body token slice, the capture set, the synthesized
+# capture struct and the child lowering. Red first: the frontend table entry was
+# deleted (37 -> 36) and frontend_crate_layout failed for the file (343 lines).
+# The capture half now lives in the child module capture.rs:
+#   capture_free_vars(&self, body_tokens: &[Token<'a>], param_names: &BTreeSet<&str>)
+#     -> Vec<(String, Local)>          (free outer names that resolve locally)
+#   build_capture_env(&mut self, captured: &[(String, Local)], start_span: &Range<usize>)
+#     -> (Option<ClosureEnvParts>, Option<GoType>)   (struct id, *CaptureEnv, cell slots)
+# ClosureEnvParts is the tuple the ExprKind::ClosureLit construction already used;
+# no wrapper struct is introduced purely to change a type. The parse/dispatch half
+# keeps the signature and the instruction order; the two calls replace the moved
+# blocks one for one. Bodies moved verbatim (checked by a normalized line diff
+# against HEAD: only the function boundaries differ); no behavior change.
+start 2026-12-06 17:29:00 HEAD 52b56b8 label frontend-go-closure-literal
+== working tree
+ M crates/utiny-frontend-go/src/go1/body/parse_closure_literal.rs
+ M scripts/refactor/test_layout_registration.py
+ M tests/frontend_oversize/mod.rs
+?? crates/utiny-frontend-go/src/go1/body/parse_closure_literal/
+== R1
+R1 exit=0
+== R5
+        0
+== R6
+22
+== the split files (wc -l)
+ 280 crates/utiny-frontend-go/src/go1/body/parse_closure_literal.rs
+  92 crates/utiny-frontend-go/src/go1/body/parse_closure_literal/capture.rs
+== fmt
+exit=0
+== clippy
+exit=0
+== build
+exit=0
+== test
+(75 `test result:` blocks, no FAILED or error lines)
+blocks=75
+passed=563 failed=0
+exit=0
+== layout suites
+crate_file_layout: 2 passed; frontend_crate_layout: 6 passed
+== python
+Ran 136 tests in 37.571s
+
+OK
+exit=0
+== self-check
+PASS: self-check
+exit=0
+end 2026-12-06 17:33:00
+== run frontend-go-closure-literal over 52b56b8, 17:29:00-17:33:00
+STABLE run=frontend-go-closure-literal base=52b56b8 at 2026-12-06 17:33:00
+
+
 
 
 

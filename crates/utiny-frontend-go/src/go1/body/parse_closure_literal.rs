@@ -1,5 +1,7 @@
 use super::*;
 
+mod capture;
+
 impl<'a> FnLowerer<'a, '_, '_, '_> {
     pub(super) fn parse_closure_literal(&mut self, start_span: Range<usize>) -> Go1Result<Expr> {
         self.cursor.expect("(")?;
@@ -89,81 +91,16 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
         let body_tokens = &remaining[..remaining.len() - self.cursor.tokens.len()];
         let end = body_tokens.last().map_or(start_span.end, |t| t.span.end);
 
-        // Identify free outer variables referenced inside closure body
+        // Free outer variables referenced inside the closure body
         let param_names: BTreeSet<&str> = param_tokens
             .iter()
             .map(|(t, _)| t.text)
             .chain(result_names.iter().flatten().map(|t| t.text))
             .collect();
-        let mut referenced: BTreeSet<&str> = BTreeSet::new();
-        for tok in body_tokens {
-            if is_identifier(tok.text) && !param_names.contains(tok.text) {
-                referenced.insert(tok.text);
-            }
-        }
-        let mut captured: Vec<(String, Local)> = Vec::new();
-        for name in referenced {
-            if let Some(loc) = self.find_local(name) {
-                captured.push((name.to_owned(), loc));
-            }
-        }
+        let captured = self.capture_free_vars(body_tokens, &param_names);
 
-        // Build optional capture environment struct `*CaptureEnv`
-        let (env_struct, env_ptr_ty) = if captured.is_empty() {
-            (None, None)
-        } else {
-            let env_name = format!("__closure_env_{}", self.env.structs.len());
-            let mut fields = Vec::with_capacity(captured.len());
-            let mut ir_fields = Vec::with_capacity(captured.len());
-            let mut cap_slots = Vec::with_capacity(captured.len());
-            for (idx, (cname, loc)) in captured.iter().enumerate() {
-                let cptr_ty = GoType::Pointer(Box::new(loc.ty.clone()));
-                let cptr_ir = self.env.intern_ir(&cptr_ty);
-                let off = (idx as u64) * 8;
-                fields.push(GoStructField {
-                    name: cname.clone(),
-                    ty: cptr_ty.clone(),
-                    embedded: false,
-                    byte_offset: off,
-                });
-                ir_fields.push(StructFieldDef {
-                    name: cname.clone(),
-                    ty: cptr_ir,
-                    byte_offset: off,
-                    bitfield: None,
-                    embedded: false,
-                });
-                cap_slots.push((loc.slot, cptr_ty));
-            }
-            let size = (captured.len() as u64) * 8;
-            let def_digest = digest_bytes(format!("go1.cenv:{env_name}:{ir_fields:?}").as_bytes());
-            let ir_id = self.env.table.intern(TypeKind::Struct {
-                nominal_id: NominalId {
-                    profile: GO1_PROFILE.to_owned(),
-                    file: self.cursor.file.to_owned(),
-                    name: env_name.clone(),
-                    def_digest: def_digest.clone(),
-                },
-                fields: ir_fields,
-                size,
-                align: 8,
-                has_flex_array: false,
-            });
-            let sid = self.env.structs.len();
-            self.env.structs.push(GoStructDef {
-                name: env_name,
-                file: self.cursor.file.to_owned(),
-                span: start_span.clone(),
-                fields,
-                size,
-                align: 8,
-                ir_id,
-                def_digest,
-            });
-            let ptr_ty = GoType::Pointer(Box::new(GoType::Struct(sid)));
-            self.env.intern_ir(&ptr_ty);
-            (Some((sid, ptr_ty.clone(), cap_slots)), Some(ptr_ty))
-        };
+        // Build the optional capture environment struct `*CaptureEnv`
+        let (env_struct, env_ptr_ty) = self.build_capture_env(&captured, &start_span);
 
         let func_ty = GoType::Func {
             params: param_tokens.iter().map(|(_, ty)| ty.clone()).collect(),

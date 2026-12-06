@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 mod default_max_diagnostics;
 mod diagnostic_2;
 mod pure_json_expansion;
+mod suggestion;
 
 pub use default_max_diagnostics::{
     Applicability, DEFAULT_MAX_DIAGNOSTICS, DEFAULT_MAX_RECOVERY_STEPS, Diagnostic,
@@ -14,8 +15,6 @@ pub use default_max_diagnostics::{
     DiagnosticSuggestion, LineIndex, MAX_DIAGNOSTICS_CAP, RelatedSpan, SourceSpan, TruncationMeta,
     stage_order,
 };
-pub use pure_json_expansion::{
-    PureDiagnosticJson, PureJsonExpansion, PureJsonSpan, SuggestionBuilder, find_similar_name,
-    levenshtein_distance,
-};
+pub use pure_json_expansion::{PureDiagnosticJson, PureJsonExpansion, PureJsonSpan};
 use pure_json_expansion::{compact_value_str, resolve_span_loc_and_text};
+pub use suggestion::{SuggestionBuilder, find_similar_name, levenshtein_distance};

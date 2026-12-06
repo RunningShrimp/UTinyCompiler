@@ -5688,3 +5688,14 @@ gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 
 no behavior change intended: statement order inside emit_main unchanged around the extracted call.
 STABLE run=frontend-python-emit-main base=0474cd5 at 2026-12-06 17:51:31
 
+
+== run frontend-c-lower-assignment over 9efcd78, 17:44:00-17:58:01
+label: frontend-c-lower-assignment
+base: 9efcd78 (refactor(frontends): extract the Python builtin class table setup)
+red: tests/frontend_oversize/mod.rs entry removed (33 -> 32) -> cargo test --locked --test frontend_crate_layout: "TEST-LAYOUT-05: frontend files stay within 300 lines unless registered" and "crates/utiny-frontend-c/src/c11/body/lower_assignment.rs: 369 lines" and "test result: FAILED. 5 passed; 1 failed".
+green: crates/utiny-frontend-c/src/c11/body/lower_assignment.rs 369 -> 262 lines; new crates/utiny-frontend-c/src/c11/body/lower_assignment/bitfield.rs 128 lines holds impl<'a> BodyLowerer<'a, '_, '_>::lower_bitfield_arrow_assignment(&mut self, lhs: &Expr, compound: Option<BinOp>, rhs: &Expr, span: &Range<usize>) -> C11Result<Option<C11Type>> (Ok(None) for non-Arrow/non-bitfield, Ok(Some(field_ty)) after the StorePtrAt), moved verbatim from old lines 22-129.
+wc -l: 262 / 128
+gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0; cargo clippy --locked --workspace --all-targets -- -D warnings exit 0; cargo test --locked --workspace --all-targets exit 0 (75 test result blocks, passed=563 failed=0); crate_file_layout 2 passed; frontend_crate_layout 6 passed; python3 -I -m unittest discover -s scripts/refactor -p 'test_*.py' Ran 136 tests OK; bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN markers.
+no behavior change intended: the extracted branch keeps bf_info resolution, implicit conversion, store order and the final LoadLocal(loaded value) unchanged; non-bit-field and non-arrow cases fall through to the original compound/simple assignment paths.
+STABLE run=frontend-c-lower-assignment base=9efcd78 at 2026-12-06 17:58:01
+

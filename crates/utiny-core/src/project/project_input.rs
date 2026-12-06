@@ -1,5 +1,20 @@
 use super::*;
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub language_profile: String,
+    pub target: String,
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProjectInput {
+    pub root: PathBuf,
+    pub manifest: Manifest,
+    pub workspace: Option<WorkspaceConfig>,
+}
+
 impl ProjectInput {
     pub fn from_manifest(root: PathBuf, manifest: Manifest) -> Self {
         Self {

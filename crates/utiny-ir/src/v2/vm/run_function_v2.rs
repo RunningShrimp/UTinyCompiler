@@ -1,9 +1,9 @@
-use super::goroutine::{GoroutineState, build_deadlock_diag};
 use super::limits::validate_limits;
-use super::state::VmState;
+use super::state::{Flow, VmState};
 use super::step_builtin::step_builtin;
 use super::step_call::step_call;
 use super::step_chan::step_chan;
+use super::step_defer::step_defer;
 use super::step_enum_dyn::step_enum_dyn;
 use super::step_exception::step_exception;
 use super::step_goroutine::step_goroutine;
@@ -16,10 +16,8 @@ use super::step_scope::step_scope;
 use super::step_select::step_select;
 use super::step_slice::step_slice;
 use super::step_string::step_string;
+use super::step_terminator::step_terminator;
 use super::step_values::step_values;
-use super::unwind::{
-    push_cleanup_frame, push_defer_thunk_frame, step_exc_unwind_frames, step_unwind_frames,
-};
 use super::*;
 
 pub(super) fn run_function_v2(
@@ -37,23 +35,12 @@ pub(super) fn run_function_v2(
             st.switch_to_ready();
         }
         let VmState {
-            mem,
-            stdout_buf,
-            stderr_buf,
-            goroutines,
-            ready,
-            cur_gid,
             frames,
-            stack,
-            active_panic,
-            active_exception,
             remaining,
             quantum_left,
             total_steps,
-            limits,
             ..
         } = &mut st;
-        let frame_depth = frames.len();
         let frame = frames.last_mut().expect("active frame");
         let fn_idx = frame.function;
         let blk_idx = frame.block;
@@ -175,84 +162,13 @@ pub(super) fn run_function_v2(
                 InstructionV2::BuiltinAt { .. } => {
                     step_builtin(verified, &mut st, inst)?;
                 }
-                InstructionV2::DeferPush { recover_block, .. } => {
-                    let thunk = stack.pop().expect("stack");
-                    let cur = frames.last_mut().expect("active frame");
-                    cur.defers.push(thunk);
-                    if let Some(rb) = recover_block {
-                        cur.recover_block = Some(*rb);
-                    }
-                }
-                InstructionV2::DeferRun { source } => {
-                    let next_thunk = frames.last_mut().expect("active frame").defers.pop();
-                    if let Some(thunk) = next_thunk {
-                        // Re-execute DeferRun when this deferred thunk returns so all defers run in LIFO order.
-                        frames.last_mut().expect("active frame").instruction -= 1;
-                        push_defer_thunk_frame(
-                            verified,
-                            &mut *frames,
-                            stack,
-                            thunk,
-                            limits.max_frames,
-                            source,
-                        )?;
-                    }
-                }
-                InstructionV2::PanicAt { source, .. } => {
-                    let val = stack.pop().expect("stack");
-                    *active_panic = Some((val, source.clone()));
-                    let cur = frames.last_mut().expect("active frame");
-                    cur.unwinding = true;
-                    stack.truncate(cur.stack_base);
-                    if let Some(err) = step_unwind_frames(
-                        verified,
-                        &mut *frames,
-                        &mut *stack,
-                        &mut *mem,
-                        &mut *active_panic,
-                        limits.max_frames,
-                    ) {
-                        return Err(err);
-                    }
-                    if frames.is_empty() {
-                        if *cur_gid == 0 {
-                            return Ok(VmExecResult {
-                                values: Vec::new(),
-                                stdout: std::mem::take(stdout_buf),
-                                stderr: std::mem::take(stderr_buf),
-                            });
-                        }
-                        goroutines[*cur_gid].state = GoroutineState::Finished;
-                        let Some(next_gid) = ready.pop_front() else {
-                            return Err(build_deadlock_diag(goroutines));
-                        };
-                        *cur_gid = next_gid;
-                        *frames = std::mem::take(&mut goroutines[*cur_gid].frames);
-                        *stack = std::mem::take(&mut goroutines[*cur_gid].stack);
-                        *active_panic = goroutines[*cur_gid].active_panic.take();
-                        *quantum_left = limits.quantum_steps;
-                    }
-                }
-                InstructionV2::Recover { .. } => {
-                    let is_defer = frames.last().is_some_and(|f| f.is_defer_frame);
-                    if is_defer {
-                        if let Some((val, _)) = active_panic.take() {
-                            stack.push(val);
-                        } else {
-                            stack.push(VmValue::Interface {
-                                concrete_ty: None,
-                                itable_idx: None,
-                                payload: None,
-                            });
-                        }
-                    } else {
-                        stack.push(VmValue::Interface {
-                            concrete_ty: None,
-                            itable_idx: None,
-                            payload: None,
-                        });
-                    }
-                }
+                InstructionV2::DeferPush { .. }
+                | InstructionV2::DeferRun { .. }
+                | InstructionV2::PanicAt { .. }
+                | InstructionV2::Recover { .. } => match step_defer(verified, &mut st, inst)? {
+                    Flow::Next => {}
+                    Flow::Done(done) => return Ok(done),
+                },
                 InstructionV2::SliceFromArrayPtr { .. }
                 | InstructionV2::MakeTaggedEnum { .. }
                 | InstructionV2::TaggedEnumTag { .. }
@@ -290,90 +206,9 @@ pub(super) fn run_function_v2(
             continue;
         }
 
-        match block.terminator {
-            TerminatorV2::Jump { target } => frame.jump(target),
-            TerminatorV2::Branch { if_true, if_false } => {
-                let VmValue::Bool { value } = stack.pop().expect("stack") else {
-                    unreachable!()
-                };
-                frame.jump(if value { if_true } else { if_false });
-            }
-            TerminatorV2::Return { count } => {
-                // Drain remaining scope RAII cleanups in strict LIFO order before popping frame!
-                if !frame.cleanups.is_empty() {
-                    if frame.pending_return.is_none() {
-                        let split = stack.len().saturating_sub(count);
-                        frame.pending_return = Some(stack.split_off(split));
-                    }
-                    let (_, thunk) = frame.cleanups.pop().expect("cleanup");
-                    let dummy = SourceSpan {
-                        file: String::new(),
-                        start: 0,
-                        end: 0,
-                    };
-                    push_cleanup_frame(
-                        verified,
-                        &mut *frames,
-                        stack,
-                        thunk,
-                        limits.max_frames,
-                        false,
-                        &dummy,
-                    )?;
-                    continue;
-                }
-                let stashed = frame.pending_return.take();
-                mem.release_frame(frame_depth);
-                frames.pop();
-                if let Some(vals) = stashed {
-                    stack.extend(vals);
-                }
-                if frames.last().is_some_and(|f| f.exc_unwinding) {
-                    if let Some(err) = step_exc_unwind_frames(
-                        verified,
-                        &mut *frames,
-                        &mut *stack,
-                        &mut *mem,
-                        &mut *active_exception,
-                        limits.max_frames,
-                    ) {
-                        return Err(err);
-                    }
-                }
-                if frames.last().is_some_and(|f| f.unwinding) {
-                    if let Some(err) = step_unwind_frames(
-                        verified,
-                        &mut *frames,
-                        &mut *stack,
-                        &mut *mem,
-                        &mut *active_panic,
-                        limits.max_frames,
-                    ) {
-                        return Err(err);
-                    }
-                }
-                if frames.is_empty() {
-                    let split = stack.len().saturating_sub(count);
-                    let ret_vals = stack.split_off(split);
-                    if *cur_gid == 0 {
-                        return Ok(VmExecResult {
-                            values: ret_vals,
-                            stdout: std::mem::take(stdout_buf),
-                            stderr: std::mem::take(stderr_buf),
-                        });
-                    }
-                    goroutines[*cur_gid].state = GoroutineState::Finished;
-                    let Some(next_gid) = ready.pop_front() else {
-                        return Err(build_deadlock_diag(goroutines));
-                    };
-                    *cur_gid = next_gid;
-                    *frames = std::mem::take(&mut goroutines[*cur_gid].frames);
-                    *stack = std::mem::take(&mut goroutines[*cur_gid].stack);
-                    *active_panic = goroutines[*cur_gid].active_panic.take();
-                    *active_exception = goroutines[*cur_gid].active_exception.take();
-                    *quantum_left = limits.quantum_steps;
-                }
-            }
+        match step_terminator(verified, &mut st, &block.terminator)? {
+            Flow::Next => {}
+            Flow::Done(done) => return Ok(done),
         }
     }
 }

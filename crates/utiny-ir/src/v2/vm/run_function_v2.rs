@@ -10,10 +10,11 @@ use super::numeric_cast::eval_cast;
 use super::numeric_complex::eval_complex_inst;
 use super::stack::{pop_bounds_index, pop_i64_int};
 use super::state::VmState;
+use super::step_scope::step_scope;
+use super::step_values::step_values;
 use super::unwind::{
     push_cleanup_frame, push_defer_thunk_frame, step_exc_unwind_frames, step_unwind_frames,
 };
-use super::value::normalize_bitfield;
 use super::value_eq::vm_values_equal;
 use super::*;
 
@@ -72,256 +73,33 @@ pub(super) fn run_function_v2(
         if let Some(inst) = block.instructions.get(frame.instruction) {
             frame.instruction += 1;
             match inst {
-                InstructionV2::ConstUnit => {}
-                InstructionV2::ConstBool(v) => stack.push(VmValue::Bool { value: *v }),
-                InstructionV2::ConstInt { ty, bits } => {
-                    let TypeKind::Int { width, signed } = *table.get(*ty).expect("verified ty")
-                    else {
-                        unreachable!()
-                    };
-                    stack.push(VmValue::Int {
-                        width,
-                        signed,
-                        bits: truncate_bits(*bits, width.bits()),
-                    });
+                InstructionV2::ConstUnit
+                | InstructionV2::ConstBool(..)
+                | InstructionV2::ConstInt { .. }
+                | InstructionV2::ConstFloat { .. }
+                | InstructionV2::ConstComplex { .. }
+                | InstructionV2::ConstString(..)
+                | InstructionV2::ConstNull(..)
+                | InstructionV2::ConstFunc { .. }
+                | InstructionV2::ZeroInit(..)
+                | InstructionV2::Local(..)
+                | InstructionV2::LoadLocal(..)
+                | InstructionV2::StoreLocal(..)
+                | InstructionV2::MakeArray { .. }
+                | InstructionV2::MakeStruct { .. }
+                | InstructionV2::MakeUnion { .. }
+                | InstructionV2::IndexArrayAt { .. }
+                | InstructionV2::SetArrayElemAt { .. }
+                | InstructionV2::ProjectField { .. }
+                | InstructionV2::SetField { .. }
+                | InstructionV2::ReadUnionFieldAt { .. }
+                | InstructionV2::WriteUnionFieldAt { .. }
+                | InstructionV2::WrapNamed { .. }
+                | InstructionV2::UnwrapNamed { .. } => {
+                    step_values(verified, &mut st, inst)?;
                 }
-                InstructionV2::ConstFloat { ty, bits } => {
-                    match *table.get(*ty).expect("verified ty") {
-                        TypeKind::Float {
-                            width: FloatWidth::F32,
-                        } => stack.push(VmValue::Float32 {
-                            bits: canonicalize_f32(f32::from_bits(*bits as u32)),
-                        }),
-                        TypeKind::Float {
-                            width: FloatWidth::F64,
-                        } => stack.push(VmValue::Float64 {
-                            bits: canonicalize_f64(f64::from_bits(*bits)),
-                        }),
-                        _ => unreachable!(),
-                    }
-                }
-                InstructionV2::ConstComplex {
-                    ty,
-                    re_bits,
-                    im_bits,
-                } => match *table.get(*ty).expect("verified ty") {
-                    TypeKind::Complex {
-                        elem: FloatWidth::F32,
-                    } => stack.push(VmValue::Complex64 {
-                        re_bits: canonicalize_f32(f32::from_bits(*re_bits as u32)),
-                        im_bits: canonicalize_f32(f32::from_bits(*im_bits as u32)),
-                    }),
-                    TypeKind::Complex {
-                        elem: FloatWidth::F64,
-                    } => stack.push(VmValue::Complex128 {
-                        re_bits: canonicalize_f64(f64::from_bits(*re_bits)),
-                        im_bits: canonicalize_f64(f64::from_bits(*im_bits)),
-                    }),
-                    _ => unreachable!(),
-                },
-                InstructionV2::ConstString(bytes) => {
-                    stack.push(VmValue::String {
-                        bytes: bytes.clone(),
-                    });
-                }
-                InstructionV2::ConstNull(ty) => stack.push(zero_value(table, *ty)),
-                InstructionV2::ConstFunc { function, .. } => {
-                    stack.push(VmValue::FuncPtr {
-                        function: Some(*function),
-                    });
-                }
-                InstructionV2::ZeroInit(ty) => stack.push(zero_value(table, *ty)),
-                InstructionV2::Local(slot, _) => frame.locals[*slot] = None,
-                InstructionV2::LoadLocal(slot) => {
-                    stack.push(frame.locals[*slot].clone().expect("verified init local"));
-                }
-                InstructionV2::StoreLocal(slot) => {
-                    frame.locals[*slot] = Some(stack.pop().expect("verified stack"));
-                }
-                InstructionV2::MakeArray { ty, len } => {
-                    let TypeKind::Array { elem, .. } = *table.get(*ty).expect("verified array")
-                    else {
-                        unreachable!()
-                    };
-                    let split = stack.len() - (*len as usize);
-                    let elems = stack.split_off(split);
-                    stack.push(VmValue::Array {
-                        elem_ty: elem,
-                        elems,
-                    });
-                }
-                InstructionV2::MakeStruct { ty } => {
-                    let TypeKind::Struct { fields: defs, .. } =
-                        table.get(*ty).expect("verified struct")
-                    else {
-                        unreachable!()
-                    };
-                    let split = stack.len() - defs.len();
-                    let mut fields = stack.split_off(split);
-                    for (val, def) in fields.iter_mut().zip(defs) {
-                        if let Some(bf) = def.bitfield {
-                            *val = normalize_bitfield(val.clone(), bf);
-                        }
-                    }
-                    stack.push(VmValue::Struct { ty: *ty, fields });
-                }
-                InstructionV2::MakeUnion { ty, field_idx } => {
-                    let TypeKind::Union { fields, size, .. } =
-                        table.get(*ty).expect("verified union")
-                    else {
-                        unreachable!()
-                    };
-                    let fval = stack.pop().expect("stack");
-                    let dummy_span = SourceSpan {
-                        file: "union".to_owned(),
-                        start: 0,
-                        end: 0,
-                    };
-                    let (bytes, provenance) = encode_union_field(
-                        table,
-                        &mut *mem,
-                        *size as usize,
-                        fields[*field_idx].ty,
-                        &fval,
-                        &dummy_span,
-                    )?;
-                    stack.push(VmValue::Union {
-                        ty: *ty,
-                        bytes,
-                        provenance,
-                    });
-                }
-                InstructionV2::IndexArrayAt { source, .. } => {
-                    let idx_val = stack.pop().expect("stack");
-                    let VmValue::Array { elems, .. } = stack.pop().expect("stack") else {
-                        unreachable!()
-                    };
-                    let idx = pop_bounds_index(idx_val, elems.len(), "E-VM-ARRAY-BOUNDS", source)?;
-                    stack.push(elems[idx].clone());
-                }
-                InstructionV2::SetArrayElemAt { source, .. } => {
-                    let new_val = stack.pop().expect("stack");
-                    let idx_val = stack.pop().expect("stack");
-                    let VmValue::Array { elem_ty, mut elems } = stack.pop().expect("stack") else {
-                        unreachable!()
-                    };
-                    let idx = pop_bounds_index(idx_val, elems.len(), "E-VM-ARRAY-BOUNDS", source)?;
-                    elems[idx] = new_val;
-                    stack.push(VmValue::Array { elem_ty, elems });
-                }
-                InstructionV2::ProjectField { ty, field_idx } => {
-                    let VmValue::Struct { fields, .. } = stack.pop().expect("stack") else {
-                        unreachable!()
-                    };
-                    let mut val = fields[*field_idx].clone();
-                    if let Some(TypeKind::Struct { fields: defs, .. }) = table.get(*ty) {
-                        if let Some(bf) = defs[*field_idx].bitfield {
-                            val = normalize_bitfield(val, bf);
-                        }
-                    }
-                    stack.push(val);
-                }
-                InstructionV2::SetField { ty, field_idx } => {
-                    let mut new_val = stack.pop().expect("stack");
-                    let VmValue::Struct {
-                        ty: sty,
-                        mut fields,
-                    } = stack.pop().expect("stack")
-                    else {
-                        unreachable!()
-                    };
-                    if let Some(TypeKind::Struct { fields: defs, .. }) = table.get(*ty) {
-                        if let Some(bf) = defs[*field_idx].bitfield {
-                            new_val = normalize_bitfield(new_val, bf);
-                        }
-                    }
-                    fields[*field_idx] = new_val;
-                    stack.push(VmValue::Struct { ty: sty, fields });
-                }
-                InstructionV2::ReadUnionFieldAt {
-                    ty,
-                    field_idx,
-                    source,
-                } => {
-                    let TypeKind::Union { fields, .. } = table.get(*ty).expect("verified union")
-                    else {
-                        unreachable!()
-                    };
-                    let VmValue::Union {
-                        bytes, provenance, ..
-                    } = stack.pop().expect("stack")
-                    else {
-                        unreachable!()
-                    };
-                    let decoded = decode_union_field(
-                        table,
-                        &mut *mem,
-                        &bytes,
-                        provenance,
-                        fields[*field_idx].ty,
-                        source,
-                    )?;
-                    stack.push(decoded);
-                }
-                InstructionV2::WriteUnionFieldAt {
-                    ty,
-                    field_idx,
-                    source,
-                } => {
-                    let TypeKind::Union { fields, size, .. } =
-                        table.get(*ty).expect("verified union")
-                    else {
-                        unreachable!()
-                    };
-                    let new_val = stack.pop().expect("stack");
-                    let _old_union = stack.pop().expect("stack");
-                    let (bytes, provenance) = encode_union_field(
-                        table,
-                        &mut *mem,
-                        *size as usize,
-                        fields[*field_idx].ty,
-                        &new_val,
-                        source,
-                    )?;
-                    stack.push(VmValue::Union {
-                        ty: *ty,
-                        bytes,
-                        provenance,
-                    });
-                }
-                InstructionV2::WrapNamed { .. } | InstructionV2::UnwrapNamed { .. } => {}
-                InstructionV2::ScopeEnter => {
-                    frame.scope_depth += 1;
-                }
-                InstructionV2::ScopeExit => {
-                    let cur_scope = frame.scope_depth;
-                    let has_cleanup = frame
-                        .cleanups
-                        .last()
-                        .is_some_and(|(sd, _)| *sd >= cur_scope && cur_scope > 0);
-                    if has_cleanup {
-                        let (_, thunk) = frame.cleanups.pop().expect("cleanup");
-                        // Re-execute ScopeExit once this cleanup finishes so all cleanups in the
-                        // scope run in strict LIFO order BEFORE stack memory is released!
-                        frame.instruction -= 1;
-                        let dummy = SourceSpan {
-                            file: String::new(),
-                            start: 0,
-                            end: 0,
-                        };
-                        push_cleanup_frame(
-                            verified,
-                            &mut *frames,
-                            stack,
-                            thunk,
-                            limits.max_frames,
-                            false,
-                            &dummy,
-                        )?;
-                    } else {
-                        mem.release_scope(frame_depth, cur_scope);
-                        frame.scope_depth = cur_scope.saturating_sub(1);
-                    }
+                InstructionV2::ScopeEnter | InstructionV2::ScopeExit => {
+                    step_scope(verified, &mut st, inst)?;
                 }
                 InstructionV2::StackAllocAt {
                     ptr_ty,

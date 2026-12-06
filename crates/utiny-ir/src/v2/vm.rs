@@ -38,6 +38,8 @@ mod numeric_complex;
 mod run_function_v2;
 mod stack;
 mod state;
+mod step_scope;
+mod step_values;
 mod unwind;
 mod value;
 mod value_eq;

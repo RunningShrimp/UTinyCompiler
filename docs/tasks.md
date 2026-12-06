@@ -128,22 +128,22 @@
 - [ ] T11 拆分前端 crate 里登记豁免的 45 个超长条目
   - 用户动作：修改前端 crate 里任何一个原本超过 300 行的函数时，它已经拆成若干不超过 300 行的文件，豁免表为空。
   - 对应规格：docs/coding/style-and-naming.md L6；ADR-019 第 3.2 节（豁免：「真正的函数拆分是另一轮工作，需要逐函数 TDD」）；SPEC-SPI-001 / AC-SPI-01、AC-SPI-03、AC-SPI-05（对外路径与 12 个 profile 的注册顺序不变）
-  - 前置依赖：T10。2026-12-06 用户裁决「45 个全拆」；实施计划尚未批准，批准前不改代码。
-  - TDD：每个条目一个循环、一个提交——先从登记表 `tests/frontend_oversize/mod.rs` 删去该条目，运行 `cargo test --locked --workspace --test frontend_crate_layout`，确认 `TEST-LAYOUT-05` 因该文件超过 300 行而失败；然后拆分函数体；同一命令转绿。
+  - 前置依赖：T10。2026-12-06 用户裁决「45 个全拆」；实施计划 2026-12-06 经计划批准界面批准（[INSTANCE.md](./INSTANCE.md) 第三十八节第 12 项），排在 T12 的外围切分之后做，从小到大。约束：源码全部经 Write/Edit 写入，不用脚本落盘。
+  - TDD：每个条目一个循环、一到几个提交——先按覆盖率数据列出该函数未覆盖的分支、能补的先补用例；从登记表 `tests/frontend_oversize/mod.rs` 删去该条目，运行 `cargo test --locked --workspace --test frontend_crate_layout`，确认 `TEST-LAYOUT-05` 因该文件超过 300 行而失败；然后拆分函数体（辅助函数不超过 200 行，所在文件不超过 300 行）；同一命令转绿。
   - 验收标准：登记表为空；前端十个 crate 的 `src/` 下所有 `.rs` 文件不超过 300 行；全量测试、Compiler Oracle 与拆分前后 `.utir` 摘要的比对结果一致。
   - 验证命令：`cargo test --locked --workspace --test frontend_crate_layout && cargo test --locked --workspace --all-targets`
   - 实现证据：未开始。基数（2026-12-06，`b223d23` 的树）：45 个条目共 28,060 行，最长 `utiny-frontend-python/src/runtime/emit_all_intrinsics_fn.rs` 2,846 行；`mini_lang_frontend` 是一个 trait impl，不能拆成两块 impl，只能把方法体挪出去。清单见 [INSTANCE.md](./INSTANCE.md) 第三十七节第 3 项，现状见第三十八节第 9 项。
-  - Git 检查点：无（计划批准后每个条目一个提交）。
+  - Git 检查点：无（每个条目一到几个提交）。
 
 - [ ] T12 其余 crate 的 `src/` 加 300 行检查并拆分超长文件
   - 用户动作：非前端 crate 的 `src/` 下 `.rs` 文件超过 300 行时，全量测试失败并指出文件；测试文件不受限制。
   - 对应规格：docs/coding/style-and-naming.md L6；ADR-019 第 6 节把其他 crate 的超长文件列为本轮不在范围内，本任务接手
-  - 前置依赖：T10。2026-12-06 用户裁决「加检查并拆分现有文件」「不纳入，只管 `src/`」；实施计划尚未批准，批准前不改代码。
-  - TDD：先把行数检查扩到全部 crate 的 `src/`，运行 `cargo test --locked --workspace --test frontend_crate_layout`，确认它列出 29 个超限文件而失败；然后按类拆分（兄弟 `impl`、`include_str!` 外置、函数体分解）；同一命令转绿。
-  - 验收标准：`crates/*/src` 下所有 `.rs` 文件不超过 300 行，登记的例外写明理由；全量测试、Compiler Oracle、增量与并行一致性检查的结果与拆分前一致。
-  - 验证命令：`cargo test --locked --workspace --test frontend_crate_layout && cargo test --locked --workspace --all-targets`
-  - 实现证据：未开始。基数（2026-12-06，`b223d23` 的树，不含测试文件）：29 个文件超过 300 行，共 40,513 行、906 个顶层项。超过 300 行的顶层项 19 个、impl 成员 4 个：10 个 `impl` 块可拆成兄弟 `impl`（其中 4 个各含一个仍超限的成员）、2 个内嵌 C 源码的字符串常量、10 个需要真正分解的函数或成员（11,462 行）、1 个无法拆分的 `enum InstructionV2`（405 行，待用户在计划里裁决）。明细见 [INSTANCE.md](./INSTANCE.md) 第三十八节第 9 项。
-  - Git 检查点：无（计划批准后按 crate 或按类提交）。
+  - 前置依赖：T10。2026-12-06 用户裁决「加检查并拆分现有文件」「不纳入，只管 `src/`」；实施计划 2026-12-06 经计划批准界面批准（[INSTANCE.md](./INSTANCE.md) 第三十八节第 12 项）。约束：源码全部经 Write/Edit 写入，不用脚本落盘（切分器只在 `/tmp` 下渲染期望树并与工作区逐字节比对）；其它 crate 用 `foo.rs` + `foo/` 布局；`enum InstructionV2` 与 `utiny-backend/src/driver.rs` 登记豁免并写明理由。
+  - TDD：先写 `TEST-LAYOUT-07/08`（`tests/crate_file_layout.rs`），不带例外表运行 `cargo test --locked --workspace --test crate_file_layout`，确认 `07` 列出 29 个超限文件而失败；加入 29 条登记转绿。然后逐个文件从例外表删去登记（红）、拆分、同一命令转绿，一个文件一个提交；最后分解 10 个超长函数，例外表只剩两条。
+  - 验收标准：`crates/*/src` 下所有 `.rs` 文件不超过 300 行；例外表只剩 `enum InstructionV2` 所在文件与 `utiny-backend/src/driver.rs` 两条，都写明理由且只能变短；全量测试、Compiler Oracle、增量与并行一致性检查的结果与拆分前一致。
+  - 验证命令：`cargo test --locked --workspace --test crate_file_layout && cargo test --locked --workspace --test frontend_crate_layout && cargo test --locked --workspace --all-targets`
+  - 实现证据：未开始。基数（2026-12-06，`b223d23` 的树，不含测试文件）：29 个文件超过 300 行，共 40,513 行、906 个顶层项。超过 300 行的顶层项 19 个、impl 成员 4 个：10 个 `impl` 块可拆成兄弟 `impl`（其中 4 个各含一个仍超限的成员）、2 个内嵌 C 源码的字符串常量、10 个需要真正分解的函数或成员（11,462 行）、1 个无法拆分的 `enum InstructionV2`（405 行，用户裁决登记豁免）。明细见 [INSTANCE.md](./INSTANCE.md) 第三十八节第 9 项。
+  - Git 检查点：无（每个文件一个提交）。
 
 ## 任务完成定义
 

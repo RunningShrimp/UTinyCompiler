@@ -1,0 +1,63 @@
+use super::support::TypedReg;
+
+use super::*;
+
+impl Lowerer<'_> {
+    // ---- instructions ----------------------------------------------------
+    pub(super) fn lower_inst(
+        &mut self,
+        inst: &InstructionV2,
+        stack: &mut Vec<TypedReg>,
+    ) -> DiagnosticResult<()> {
+        match inst {
+            InstructionV2::ConstUnit
+            | InstructionV2::ScopeEnter
+            | InstructionV2::ScopeExit
+            | InstructionV2::Local(..) => {}
+            InstructionV2::ConstBool(..)
+            | InstructionV2::ConstInt { .. }
+            | InstructionV2::ConstFloat { .. }
+            | InstructionV2::ConstNull(..)
+            | InstructionV2::ZeroInit(..) => self.lower_inst_const(inst, stack)?,
+            InstructionV2::LoadLocal(..) | InstructionV2::StoreLocal(..) => {
+                self.lower_inst_local(inst, stack)?
+            }
+            InstructionV2::MakeArray { .. }
+            | InstructionV2::MakeStruct { .. }
+            | InstructionV2::MakeUnion { .. } => self.lower_inst_make(inst, stack)?,
+            InstructionV2::IndexArrayAt { .. } | InstructionV2::SetArrayElemAt { .. } => {
+                self.lower_inst_array(inst, stack)?
+            }
+            InstructionV2::ProjectField { .. } | InstructionV2::SetField { .. } => {
+                self.lower_inst_field(inst, stack)?
+            }
+            InstructionV2::ReadUnionFieldAt { .. } | InstructionV2::WriteUnionFieldAt { .. } => {
+                self.lower_inst_union(inst, stack)?
+            }
+            InstructionV2::WrapNamed { .. } | InstructionV2::UnwrapNamed { .. } => {
+                self.lower_inst_wrapper(inst, stack)?
+            }
+            InstructionV2::StackAllocAt { .. }
+            | InstructionV2::HeapAllocAt { .. }
+            | InstructionV2::HeapFreeAt { .. } => self.lower_inst_alloc(inst, stack)?,
+            InstructionV2::MarkReadonly { .. }
+            | InstructionV2::LoadPtrAt { .. }
+            | InstructionV2::StorePtrAt { .. }
+            | InstructionV2::PtrAddAt { .. }
+            | InstructionV2::PtrDiffAt { .. } => self.lower_inst_ptr(inst, stack)?,
+            InstructionV2::IntOpAt { .. } => self.lower_inst_int(inst, stack)?,
+            InstructionV2::FloatOpAt { .. } => self.lower_inst_float(inst, stack)?,
+            InstructionV2::CompareAt { .. } | InstructionV2::Not => {
+                self.lower_inst_cmp(inst, stack)?
+            }
+            InstructionV2::CastAt { .. } => self.lower_inst_cast(inst, stack)?,
+            InstructionV2::CallDirect { .. } | InstructionV2::CallExtern { .. } => {
+                self.lower_inst_call(inst, stack)?
+            }
+            InstructionV2::BuiltinAt { .. } => self.lower_inst_builtin(inst, stack)?,
+            InstructionV2::Drop => self.lower_inst_drop(inst, stack)?,
+            other => self.lower_inst_unsupported(other)?,
+        }
+        Ok(())
+    }
+}

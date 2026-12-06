@@ -6532,6 +6532,17 @@ gates (agent worktree): BUILD/FMT/CLIPPY/TEST 0; 75 blocks, 563 passed / 0 faile
 no behavior change intended: same verification phase order, same diagnostics codes/messages and same local-slot/stack bookkeeping
 STABLE run=utiny-ir-verify base=70cca64 at 2026-12-07 01:01
 
+# ---- 70cca64 utiny-lir-lower ----
+target: crates/utiny-lir/src/lower.rs (1326 lines) -> 55-line root + 19 modules under crates/utiny-lir/src/lower/ (builtin 166, call 79, cast 80, coerce 123, inst 63, inst_aggregate 146, inst_alloc 79, inst_arith 80, inst_cmp 56, inst_const 52, inst_float 51, inst_local 40, inst_other 31, inst_ptr 64, memory 109, program 94, support 123, terminator 32, types 131; total 1654)
+red (agent worktree at 70cca64, array 10 -> 9): TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered: crates/utiny-lir/src/lower.rs: 1326 lines / test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+green in main tree (array 5 -> 4): crate_file_layout 2 passed; frontend_crate_layout 6 passed; cargo check -p utiny-lir exit 0; public paths lower_program_to_lir and lower_function_to_lir unchanged
+decomposition: program.rs keeps both entry points; support.rs holds Lowerer (fields pub(super)), fresh/emit/finish_block/trap_block/guard/pop/slot and the free helpers unsupported_type/unsupported_inst/invalid/inst_name; types.rs the 10 layout methods; memory.rs const_int/const_i64/const_zero/alloca/alloca_value/gep_const/gep_scaled/memcpy/memset_zero/load_value/store_value/zero_value; coerce.rs widen_i64/ensure_bool/coerce/guard_index/unsigned_of; lower_inst (451 lines) becomes a 56-line dispatch match calling one family method per group with the original arm order; family bodies: inst_const, inst_local, inst_aggregate (make/array/field/union), inst_alloc, inst_ptr, inst_arith, inst_float, inst_cmp, cast, call, builtin, inst_other (wrapper + the unsupported fallback); lower_terminator -> terminator.rs
+equivalence: old 1269 non-blank / new 1562; 64 old lines absent, all mechanical: 17 struct/field pub(super) widenings (TypedReg, Slot, Lowerer fields), 38 method signature pub(super) widenings, 4 free-function pub(super) widenings, 5 lines from the unsupported fallback arm moved into inst_other::lower_inst_unsupported with identical message and inst_name; 357 extras are module/impl/match wrappers, mod declarations, family dispatch lines and unreachable! markers; no logic line dropped
+compile fixes: program.rs missing closing brace after copying the entrances (E0015 unclosed delimiter); root re-export of private Lowerer rejected with E0365 -> private use support::{Lowerer, TypedReg} plus child use super::*; duplicate TypedReg imports in inst_local/inst_aggregate (E0252) -> single header per file; missing unsupported_type import in program.rs (E0425); unused Slot import in root removed
+gates (agent worktree): BUILD/FMT/CLIPPY/TEST 0; 75 blocks, 563 passed / 0 failed; crate_file_layout 2 + frontend_crate_layout 6; python refactor 136 OK; self-check PASS; R1 0; R5 0; R6 22
+no behavior change intended: same lowering order, same diagnostics codes/messages, same register/slot allocation
+STABLE run=utiny-lir-lower base=70cca64 at 2026-12-07 01:15
+
 
 
 

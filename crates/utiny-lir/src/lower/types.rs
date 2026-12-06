@@ -1,0 +1,131 @@
+use super::support::{invalid, unsupported_type};
+
+use super::*;
+
+impl Lowerer<'_> {
+    // ---- types -----------------------------------------------------------
+
+    pub(super) fn lir_ty(&self, ty: TypeId) -> DiagnosticResult<LirType> {
+        let resolved = self.table.unwrap_named(ty);
+        match self.table.get(resolved) {
+            Some(TypeKind::Bool) => Ok(LirType::Bool),
+            Some(TypeKind::Int { width, signed }) => Ok(match (width, signed) {
+                (IntWidth::I8, true) => LirType::I8,
+                (IntWidth::I8, false) => LirType::U8,
+                (IntWidth::I16, true) => LirType::I16,
+                (IntWidth::I16, false) => LirType::U16,
+                (IntWidth::I32, true) => LirType::I32,
+                (IntWidth::I32, false) => LirType::U32,
+                (IntWidth::I64, true) => LirType::I64,
+                (IntWidth::I64, false) => LirType::U64,
+            }),
+            Some(TypeKind::Float { width }) => Ok(match width {
+                FloatWidth::F32 => LirType::F32,
+                FloatWidth::F64 => LirType::F64,
+            }),
+            Some(TypeKind::Pointer { .. })
+            | Some(TypeKind::Func { .. })
+            | Some(TypeKind::Array { .. })
+            | Some(TypeKind::Struct { .. })
+            | Some(TypeKind::Union { .. }) => Ok(LirType::Ptr),
+            Some(other) => Err(unsupported_type(format!(
+                "type {other:?} is not yet lowerable to LIR"
+            ))),
+            None => Err(Diagnostic::project_config(
+                "E-IR-TYPE-ID",
+                "type id out of bounds in HIR to LIR lowering",
+                "",
+            )),
+        }
+    }
+
+    pub(super) fn kind(&self, ty: TypeId) -> DiagnosticResult<&TypeKind> {
+        self.table
+            .get(self.table.unwrap_named(ty))
+            .ok_or_else(|| Diagnostic::project_config("E-IR-TYPE-ID", "type id out of bounds", ""))
+    }
+
+    pub(super) fn is_aggregate(&self, ty: TypeId) -> bool {
+        matches!(
+            self.kind(ty),
+            Ok(TypeKind::Array { .. } | TypeKind::Struct { .. } | TypeKind::Union { .. })
+        )
+    }
+
+    pub(super) fn size_of(&self, ty: TypeId) -> DiagnosticResult<u64> {
+        self.table
+            .size_of(ty)
+            .ok_or_else(|| unsupported_type(format!("type {ty:?} has no computable size")))
+    }
+
+    pub(super) fn pointee(&self, ptr_ty: TypeId) -> DiagnosticResult<TypeId> {
+        match self.kind(ptr_ty)? {
+            TypeKind::Pointer { target, .. } => Ok(*target),
+            other => Err(invalid(
+                "E-IR-TYPE",
+                format!("expected a pointer type, got {other:?}"),
+            )),
+        }
+    }
+
+    pub(super) fn array_parts(&self, ty: TypeId) -> DiagnosticResult<(TypeId, u64)> {
+        match self.kind(ty)? {
+            TypeKind::Array { elem, len } => Ok((*elem, *len)),
+            other => Err(invalid(
+                "E-IR-TYPE",
+                format!("expected an array type, got {other:?}"),
+            )),
+        }
+    }
+
+    pub(super) fn struct_fields(&self, ty: TypeId) -> DiagnosticResult<Vec<(TypeId, u64)>> {
+        match self.kind(ty)? {
+            TypeKind::Struct { fields, .. } => {
+                let mut out = Vec::with_capacity(fields.len());
+                for f in fields {
+                    if f.bitfield.is_some() {
+                        return Err(unsupported_type(
+                            "bitfield struct fields are not yet lowerable to LIR",
+                        ));
+                    }
+                    out.push((f.ty, f.byte_offset));
+                }
+                Ok(out)
+            }
+            other => Err(invalid(
+                "E-IR-TYPE",
+                format!("expected a struct type, got {other:?}"),
+            )),
+        }
+    }
+
+    pub(super) fn struct_field(&self, ty: TypeId, idx: usize) -> DiagnosticResult<(TypeId, u64)> {
+        let fields = self.struct_fields(ty)?;
+        fields
+            .get(idx)
+            .copied()
+            .ok_or_else(|| invalid("E-IR-FIELD", format!("struct field {idx} is out of bounds")))
+    }
+
+    pub(super) fn union_field(&self, ty: TypeId, idx: usize) -> DiagnosticResult<(TypeId, u64)> {
+        match self.kind(ty)? {
+            TypeKind::Union { fields, .. } => fields.get(idx).map(|f| (f.ty, 0)).ok_or_else(|| {
+                invalid("E-IR-FIELD", format!("union field {idx} is out of bounds"))
+            }),
+            other => Err(invalid(
+                "E-IR-TYPE",
+                format!("expected a union type, got {other:?}"),
+            )),
+        }
+    }
+
+    pub(super) fn int_shape(&self, ty: TypeId) -> DiagnosticResult<(u32, bool)> {
+        match self.kind(ty)? {
+            TypeKind::Int { width, signed } => Ok((u32::from(width.bits()), *signed)),
+            other => Err(invalid(
+                "E-IR-TYPE",
+                format!("expected an integer type, got {other:?}"),
+            )),
+        }
+    }
+}

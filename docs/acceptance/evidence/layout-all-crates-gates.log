@@ -6431,4 +6431,17 @@ gates: BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 passed / 0 failed; 
 no behavior change intended: the four delegated bodies are verbatim apart from indentation; the trait impl still exposes the same descriptor, granularity, entry symbol, rules and suggestions
 STABLE run=frontend-minilang-trait-impl base=3236743 at 2026-12-06 23:05
 
+# ---- a133dde utiny-driver-diagnostics ----
+target: crates/utiny-driver/src/diagnostics.rs (2732 lines) -> 73-line root + 25 modules under crates/utiny-driver/src/diagnostics/ (artifact 121, c0 96, c11 103, go0 89, go1 82, driver_cli 41, imports 43, preprocessor 63, std_alignment 103, ir_primitives 143, linker 83, project_limits 103, spi 33, project 88, ir_verify 163, type_entries_1 200, type_entries_2 181, vm 178, examples 85, strict_checks 260, constraints 83, aliases 23, api 64, enrich 268, support 168; total 2938)
+red: TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered: crates/utiny-driver/src/diagnostics.rs: 2732 lines / test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s; tests/crate_file_oversize/mod.rs array 14 -> 13
+green: crate_file_layout 2 passed; frontend_crate_layout 6 passed; python refactor suite 136 OK
+section ranges (old 1-based): artifact 514-628; c0 631-720; c11 723-819; go0 822-904; go1 907-982; the old section 6 registers split into 8 modules: general 985-1017, imports 1018-1048, preprocessor 1049-1099, std alignment 1100-1190, IR v2 primitives 1191-1321, modules & linker 1322-1392, input/manifest/target/limits 1393-1483, SPI 1484-1506; project 1509-1590 (register_uniform_family + RuleMeta); ir_verify 1593-1749; type entries 1755-1944 and 1945-2116; vm 2119-2290; examples 2293-2372; strict checks 2375-2629; constraints 2632-2709; aliases 2712-2729
+support: the 11 profile tables, RuleMeta, default_example_for_code, register_rule, register_uniform_family/register_lang_family/register_general and GeneralRuleRow move to support.rs, widened to pub(super); each family module starts with use super::*; (+ use super::support::*;) and keeps the original call text with only '&mut reg' -> 'reg'
+equivalence: old nonblank 2678 vs new 2868; 190 added lines are mod declarations, the pub use api block and the support/enrich helpers; the 27 distinct old lines missing (36 occurrences) are intended: the pub(super) support declarations (11 profile consts, RuleMeta, its 5 fields, the register_* helpers, GeneralRuleRow), the 3 enrich helper signatures, the '&mut reg,' call arguments and the 2 section banner comments; no logic line dropped
+compile fixes: (1) support.rs accidentally widened the 'profiles: &[&str]' parameter of register_lang_family instead of only struct fields -> reverted; (2) type_entries_1/type_entries_2 missed 'use super::support::*;' -> 35 E0425; (3) enrich.rs helpers utf8_file_map/build_line_indices/enrich_single were private to api.rs -> E0603, widened to pub(super)
+gates: BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 passed / 0 failed; crate_file_layout 2 passed; frontend_crate_layout 6 passed; python refactor 136 OK; self-check PASS; R1 0; R5 0; R6 22
+no behavior change intended: the rule/alias registration order, every RuleMeta, example, constraint and strict-check predicate is unchanged; only module boundaries and visibility moved
+STABLE run=utiny-driver-diagnostics base=a133dde at 2026-12-06 23:22
+
+
 

@@ -56,6 +56,8 @@ RESERVED = frozenset(
     "as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move "
     "mut pub ref return self Self static struct super trait true type unsafe use where while union lib main".split()
 )
+# What the table may call a piece: lower snake case, as the names the cut gives are.
+MODULE_NAME = re.compile(r"[a-z_][a-z0-9_]*\Z")
 # The directory a header table keeps the headers it lists in.
 HEADER_TABLES = {"virtual_c11_headers": "c11_headers", "virtual_cpp20_headers": "cpp20_headers"}
 # The file each giant constant's text becomes.
@@ -619,13 +621,11 @@ def cut_file(
             first = other[len(crate_src + module_dir) :].split("/", 1)[0]
             taken.add(first[:-3] if first.endswith(".rs") else first)
 
-    pieces: list[Piece] = []
-    reexports: list[str] = []
-    for index, (group, by_visibility, names_here) in enumerate(zip(groups, exports, held)):
-        # `mod x;` and `use x::x;` cannot share a name, and a piece does not
-        # take the name of its module. A piece named after an item the parent
-        # binds says what it holds instead of getting a number; anything else
-        # that is taken gets one.
+    # `mod x;` and `use x::x;` cannot share a name, and a piece does not take
+    # the name of its module. A piece named after an item the parent binds says
+    # what it holds instead of getting a number; anything else that is taken
+    # gets one.
+    def default_name(group: list[Atom]) -> str:
         base = snake(group[0].name)
         name = base
         if name in taken and group[0].kind in KIND_SUFFIX:
@@ -637,6 +637,28 @@ def cut_file(
             serial += 1
             name = f"{base}_{serial}"
         taken.add(name)
+        return name
+
+    called = [default_name(group) for group in groups]
+    # The table may call a piece after what it holds, by the name the cut gave
+    # it (the plan shows those). The new name binds the piece in the parent
+    # module as the old one did, so it has to be a module name and free there;
+    # a name a piece gives up is not handed on to another piece of the cut.
+    for default, name in sorted(fix.names.items()):
+        if default not in called:
+            raise spec.SplitError(f"{path}: the table would rename a piece this cut does not make: names={default}")
+        if name == default:
+            continue
+        if not MODULE_NAME.fullmatch(name):
+            raise spec.SplitError(f"{path}: the table would call piece `{default}` `{name}`, which is not a module name")
+        if name in taken:
+            raise spec.SplitError(f"{path}: the table would call piece `{default}` `{name}`, which is taken")
+        taken.add(name)
+
+    pieces: list[Piece] = []
+    reexports: list[str] = []
+    for index, (group, by_visibility, names_here) in enumerate(zip(groups, exports, held)):
+        name = fix.names.get(called[index], called[index])
         if name in fix.globs:
             glob = True
         elif name in fix.no_globs:

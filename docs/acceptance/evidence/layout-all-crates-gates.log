@@ -3369,3 +3369,193 @@ PASS: documentation and pure diagnostic-json schema checks
 PASS: self-check
 exit=0
 end 2026-12-06 15:07:15
+
+# ---- feat(refactor): let the fix table call a piece after what it holds ----
+# 2026-12-06. A piece takes the name of the first item it happens to hold, which says little about the
+# piece: `run_fn` holds `helper` as well, `step_55_fn` twenty steps and the function that calls `helper`;
+# of stage 1a, `vm/default_max_frames.rs` holds the run loop. The plan approved on 2026-12-06 names the
+# pieces of the crate roots and of the enum file, cut in stage 1b, by responsibility.
+# `split_spec.Fix.names` maps the name the cut gives a piece, which the plan shows, to the name the table
+# calls it. Steps, from the repository root:
+#   1. two failing tests first: scripts/refactor/test_split_files.py, Cutting.test_the_table_names_a_piece_after_what_it_holds;
+#      scripts/refactor/test_split_crates.py, PlanAndCheck.test_what_the_table_calls_a_piece_is_the_file_the_plan_names
+#      python3 -I -m unittest discover -s scripts/refactor -p 'test_split_files.py' -k names_a_piece
+#      python3 -I -m unittest discover -s scripts/refactor -p 'test_split_crates.py' -k what_the_table_calls_a_piece
+#   2. spec.Fix.names; cut_file names the pieces as before, then as the table calls them
+#   3. the same tests green (the first run after the implementation is the kept one), then the whole suite
+#   4. the real file of stage 1b rendered with a trial entry: crates/utiny-cli/src/main.rs; nothing is transcribed
+#   5. the gates of the tree under test, in the scratch clone, repeated until one run ended on the HEAD it
+#      began on (another session keeps committing on this branch)
+## 1, red, the two tests before the change (two runs kept in one file):
+E
+======================================================================
+ERROR: test_the_table_names_a_piece_after_what_it_holds (test_split_files.Cutting.test_the_table_names_a_piece_after_what_it_holds)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_split_files.py", line 474, in test_the_table_names_a_piece_after_what_it_holds
+    cut = files.cut_file(TOOLS, text, spec.Fix(names={"run_fn": "entry"}), idents)
+                                      ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: Fix.__init__() got an unexpected keyword argument 'names'
+
+----------------------------------------------------------------------
+Ran 1 test in 0.007s
+
+FAILED (errors=1)
+E
+======================================================================
+ERROR: test_what_the_table_calls_a_piece_is_the_file_the_plan_names (test_split_crates.PlanAndCheck.test_what_the_table_calls_a_piece_is_the_file_the_plan_names)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_split_crates.py", line 189, in test_what_the_table_calls_a_piece_is_the_file_the_plan_names
+    with mock.patch.dict(fixes.FIXES, {TOOLS: spec.Fix(names={"step_56_fn": "tail"})}):
+                                              ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: Fix.__init__() got an unexpected keyword argument 'names'
+
+----------------------------------------------------------------------
+Ran 1 test in 0.003s
+
+FAILED (errors=1)
+## 3, green, the first run after the implementation (two runs in one file):
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.042s
+
+OK
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.153s
+
+OK
+## the whole suite then, in the working tree, which held no change but the five script files of this commit:
+.......................................................................................................................................
+----------------------------------------------------------------------
+Ran 135 tests in 39.117s
+
+OK
+exit=0
+## The test then gained two assertions on what follows a piece's name in the table (`globs` names a piece
+## as the table calls it). They passed at once, the implementation needing no change, and are kept as a
+## guard. The test, and the whole suite again:
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.049s
+
+OK
+exit=0
+.......................................................................................................................................
+----------------------------------------------------------------------
+Ran 135 tests in 36.525s
+
+OK
+exit=0
+## 4, the real file, rendered from the working tree by a helper that patches the table for the render only
+## (its first render, without an entry, is the cut as it is today):
+##   python3 -I /tmp/utiny-names-plan.py /Users/rs/Desktop/project/UTinyCompiler crates/utiny-cli/src/main.rs \
+##     run_options_2=options split_common_flags_fn=check_build split_native_flags_fn=run_commands usage=command_line
+## As the cut names the pieces:
+== default: ['crates/utiny-cli/src/main.rs', 'crates/utiny-cli/src/run_options_2.rs', 'crates/utiny-cli/src/split_common_flags_fn.rs', 'crates/utiny-cli/src/split_native_flags_fn.rs', 'crates/utiny-cli/src/usage.rs']
+   lines {'crates/utiny-cli/src/main.rs': 38, 'crates/utiny-cli/src/run_options_2.rs': 126, 'crates/utiny-cli/src/split_common_flags_fn.rs': 251, 'crates/utiny-cli/src/split_native_flags_fn.rs': 269, 'crates/utiny-cli/src/usage.rs': 187}
+   over {}, exempt []
+## As the trial entry calls them:
+== named: ['crates/utiny-cli/src/check_build.rs', 'crates/utiny-cli/src/command_line.rs', 'crates/utiny-cli/src/main.rs', 'crates/utiny-cli/src/options.rs', 'crates/utiny-cli/src/run_commands.rs']
+   lines {'crates/utiny-cli/src/check_build.rs': 251, 'crates/utiny-cli/src/command_line.rs': 187, 'crates/utiny-cli/src/main.rs': 36, 'crates/utiny-cli/src/options.rs': 126, 'crates/utiny-cli/src/run_commands.rs': 269}
+   over {}, exempt []
+-- the module file:
+mod render;
+
+use render::ErrorFormat;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use utiny_driver::artifact_io::{
+    self, ArtifactIdentity, CommandError, DEFAULT_MAX_FRAMES, DiagnosticReport, MAX_FRAME_BUDGET,
+    MAX_STEP_BUDGET, RunLimits, RunOutcome, RunOutput,
+};
+use utiny_driver::diagnostics::MAX_DIAGNOSTICS_CAP;
+use utiny_driver::{CacheMode, ProjectInput, Session};
+
+mod check_build;
+mod command_line;
+mod options;
+mod run_commands;
+
+use check_build::{NativeOpts, cmd_build, cmd_check, split_common_flags};
+use command_line::{
+    CommonOpts, Error, dispatch, parse_cache_max_bytes, parse_error_format, parse_jobs,
+    parse_max_errors,
+};
+use options::{parse_options, report_identity, required, run_options, text_option, value_after};
+use run_commands::{
+    RunOptions, cmd_explain, cmd_graph, cmd_run, compiler_session, resolve_cli_project,
+    split_native_flags,
+};
+
+fn main() -> ExitCode {
+    let result = dispatch(std::env::args_os().skip(1));
+    match result {
+        Ok(code) => code,
+        Err(error) => error.report(),
+    }
+}
+## A name that is taken is refused, on the real file as in the test (`dispatch` is an item the piece re-exports):
+##   python3 -I /tmp/utiny-names-plan.py /Users/rs/Desktop/project/UTinyCompiler crates/utiny-cli/src/main.rs usage=dispatch
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/split_files.py", line 655, in cut_file
+    raise spec.SplitError(f"{path}: the table would call piece `{default}` `{name}`, which is taken")
+split_spec.SplitError: crates/utiny-cli/src/main.rs: the table would call piece `usage` `dispatch`, which is taken
+## A first run of the gates was stopped by me when the test gained its assertions; it is not kept. The runs
+## that follow are complete, every one over the HEAD of the moment plus the five script files of this
+## commit and nothing else; the last one is over the parent of this commit.
+## 5.1, 951bdb5 plus the five script files of this commit (tree 7a6ca7f2ff7e63cceb81ca2ebe8d684d95fefba6), the same clone. The commit is made on it; the only file that differs from the gated tree is this log, which holds what follows:
+start 2026-12-06 15:13:03 HEAD 951bdb5 tree 7a6ca7f2ff7e63cceb81ca2ebe8d684d95fefba6 label cap-names-2-r1
+== export /tmp/utiny-gate-clone, target /tmp/utiny-target-gate
+== R1
+exit=0
+== R5 (the tree against 951bdb5; no line means no manifest changed)
+(end R5)
+== R6
+      22
+== the tree against 951bdb5
+ scripts/refactor/split_crates_fixes.py |  4 +++-
+ scripts/refactor/split_files.py        | 36 +++++++++++++++++++++++++-------
+ scripts/refactor/split_spec.py         |  1 +
+ scripts/refactor/test_split_crates.py  |  8 +++++++
+ scripts/refactor/test_split_files.py   | 38 ++++++++++++++++++++++++++++++++++
+ 5 files changed, 79 insertions(+), 8 deletions(-)
+== the export against the tree (nothing between the lines means it is the tree)
+(end export check)
+== python 15:13:04
+Ran 135 tests in 37.445s
+
+OK
+exit=0
+== build 15:13:41
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.08s
+exit=0
+compiling=0
+== fmt 15:13:41
+
+exit=0
+== clippy 15:13:42
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.15s
+exit=0
+== test 15:13:43
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites 15:15:07
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+crate_file_layout exit=0
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== self-check 15:15:07
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 15:15:07

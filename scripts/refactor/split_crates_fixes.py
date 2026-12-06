@@ -9,7 +9,9 @@ tuple struct by its position). An import the lint calls unused is one too:
 `test_uses` names the items the module file imports under `#[cfg(test)]`,
 for its inline tests alone. `stays` names the items the table keeps in the
 module file, not moved at all: too long for a piece and not to be cut, so
-the layout test registers that file. The key is the path from the workspace root.
+the layout test registers that file. `names` calls a piece after what it
+holds, by the name the cut gives it (the plan shows those); `globs` and
+`no_globs` name a piece as the table calls it. The key is the path from the workspace root.
 An entry is refused as soon as its file no longer holds what it names.
 """
 

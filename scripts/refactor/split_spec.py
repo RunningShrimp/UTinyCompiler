@@ -338,6 +338,7 @@ class Fix:
     no_globs: set[str] = field(default_factory=set)  # pieces without `use super::*;` although they seem to need it
     test_uses: set[str] = field(default_factory=set)  # items the parent imports under `#[cfg(test)]`: only its tests name them
     stays: set[str] = field(default_factory=set)  # items that are not moved: too long for a piece and not to be cut, they stay in the module file
+    names: dict[str, str] = field(default_factory=dict)  # the name the cut gives a piece -> the name the table calls it, after what it holds
 
 
 def members(**types: str) -> set[tuple[str, str]]:

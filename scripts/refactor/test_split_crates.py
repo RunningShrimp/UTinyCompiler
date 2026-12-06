@@ -185,6 +185,14 @@ class PlanAndCheck(Scratch):
         self.assertEqual(plan["over"], {TOOLS: 329})
         self.assertEqual(plan["exempt"], [f"{TOOLS}: over the limit; it keeps `Op` (322 lines)"])
 
+    def test_what_the_table_calls_a_piece_is_the_file_the_plan_names(self) -> None:
+        with mock.patch.dict(fixes.FIXES, {TOOLS: spec.Fix(names={"step_56_fn": "tail"})}):
+            plan = crates.render(self.repo, TOOLS, self.dest)
+        # The key is the name the cut gives the piece, the value the name it gets: its file, its
+        # declaration and what the module file imports from it.
+        self.assertEqual(sorted(plan["expected"]), sorted([TOOLS, PIECES[0], "crates/sample/src/tools/tail.rs"]))
+        self.assertEqual(self.expected(TOOLS), ROOT.replace("step_56_fn", "tail"))
+
 
 class CrateRoot(Scratch):
     """A crate root keeps its name and goes on declaring the files it declared;

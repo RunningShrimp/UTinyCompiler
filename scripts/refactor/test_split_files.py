@@ -458,6 +458,44 @@ class Cutting(Lines):
             with self.assertRaisesRegex(spec.SplitError, f"the table names what this file does not hold: stays={min(stale)}"):
                 files.cut_file(TOOLS, text, spec.Fix(stays=stale), idents)
 
+    def test_the_table_names_a_piece_after_what_it_holds(self) -> None:
+        # A piece is named after the first item it happens to hold, which says
+        # little: `run_fn` holds `helper` too, and `step_55_fn` the function
+        # that calls it. The table may call a piece by the name the cut gives it.
+        text = (
+            "use crate::core::Span;\n\n"
+            + small_fn("run", "pub ")
+            + small_fn("helper")
+            + "".join(small_fn(f"step_{number}") for number in range(75))
+            + "fn calls_helper() -> usize {\n    helper()\n}\n\n"
+        )
+        idents = {TOOLS: names(text)}
+        self.assertEqual([piece.name for piece in files.cut_file(TOOLS, text, idents=idents).pieces], ["run_fn", "step_55_fn"])
+        cut = files.cut_file(TOOLS, text, spec.Fix(names={"run_fn": "entry"}), idents)
+        self.assertEqual([piece.name for piece in cut.pieces], ["entry", "step_55_fn"])
+        self.assertEqual(
+            cut.module,
+            "use crate::core::Span;\n\nmod entry;\nmod step_55_fn;\n\npub use entry::run;\nuse entry::helper;\n",
+        )
+        self.assertNoLineLost(text, [cut.module, *(piece.text for piece in cut.pieces)])
+        # What names a piece in the table names it as the table calls it.
+        by_table = spec.Fix(names={"run_fn": "entry"}, globs={"entry"})
+        self.assertTrue(files.cut_file(TOOLS, text, by_table, idents).pieces[0].text.startswith("use super::*;\n"))
+        with self.assertRaisesRegex(spec.SplitError, "the table names what this file does not hold: globs=run_fn"):
+            files.cut_file(TOOLS, text, spec.Fix(names={"run_fn": "entry"}, globs={"run_fn"}), idents)
+        # A piece's name is a binding of the parent module: the new one must be
+        # free, like any other, and a module name; and only a piece gets another.
+        for table, message in (
+            ({"missing": "x"}, "the table would rename a piece this cut does not make: names=missing"),
+            ({"run_fn": "step_55_fn"}, "the table would call piece `run_fn` `step_55_fn`, which is taken"),
+            ({"run_fn": "run"}, "the table would call piece `run_fn` `run`, which is taken"),
+            ({"run_fn": "mod"}, "the table would call piece `run_fn` `mod`, which is taken"),
+            ({"run_fn": "same", "step_55_fn": "same"}, "the table would call piece `step_55_fn` `same`, which is taken"),
+            ({"run_fn": "Entry"}, "the table would call piece `run_fn` `Entry`, which is not a module name"),
+        ):
+            with self.assertRaisesRegex(spec.SplitError, message):
+                files.cut_file(TOOLS, text, spec.Fix(names=table), idents)
+
     def test_a_file_may_keep_its_name_beside_its_pieces(self) -> None:
         text = "use crate::core::Span;\n\n" + small_fn("run", "pub ") + "".join(
             small_fn(f"step_{number}") for number in range(75)

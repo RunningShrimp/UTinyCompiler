@@ -1,5 +1,9 @@
 use super::*;
 
+mod container;
+
+use container::range_end_op;
+
 // ============================================================================
 // Statements
 // ============================================================================
@@ -21,91 +25,11 @@ impl<'s, 'a> Ck<'s, 'a> {
         let end_name = format!("__rf_end_{tag}");
 
         // Determine container kind + element type + iterator ops
-        let (elem_ty, begin_op): (CppType, StlCallOp) = match &base {
-            CppType::Class(cn) => {
-                let stl = self.s.classes.get(cn).and_then(|c| c.stl_kind.clone());
-                match stl {
-                    Some(StlKind::Vector(e)) => (e.clone(), StlCallOp::VecBegin(e.clone())),
-                    Some(StlKind::Array(e, n)) => (e.clone(), StlCallOp::ArrBegin(e.clone(), n)),
-                    Some(StlKind::Map(k, v)) | Some(StlKind::UnorderedMap(k, v)) => (
-                        CppType::Class(format!("std::pair<{}, {}>", k.display(), v.display())),
-                        StlCallOp::MapBegin(k.clone(), v.clone()),
-                    ),
-                    Some(StlKind::String) | Some(StlKind::StringView) => {
-                        (CppType::Char, StlCallOp::StrBegin)
-                    }
-                    _ => {
-                        self.err(
-                            "E-CPP-BIND",
-                            &range.span,
-                            format!(
-                                "type '{}' is not iterable in a range-for loop",
-                                base.display()
-                            ),
-                            "range-for requires an array, std::vector, std::map, or std::string",
-                        );
-                        return CheckedStmt::Empty;
-                    }
-                }
-            }
-            CppType::Array { elem, .. } => ((*elem.clone()), StlCallOp::ArrBegin(*elem.clone(), 0)),
-            _ => {
-                self.err(
-                    "E-CPP-BIND",
-                    &range.span,
-                    format!(
-                        "type '{}' is not iterable in a range-for loop",
-                        base.display()
-                    ),
-                    "range-for requires an array, std::vector, std::map, or std::string",
-                );
-                return CheckedStmt::Empty;
-            }
+        let Some((elem_ty, begin_op)) = self.range_container(&base, range) else {
+            return CheckedStmt::Empty;
         };
-        let end_op = match &begin_op {
-            StlCallOp::VecBegin(e) => StlCallOp::VecEnd(e.clone()),
-            StlCallOp::ArrBegin(e, n) => StlCallOp::ArrEnd(e.clone(), *n),
-            StlCallOp::MapBegin(k, v) => StlCallOp::MapEnd(k.clone(), v.clone()),
-            StlCallOp::StrBegin => StlCallOp::StrEnd,
-            _ => unreachable!(),
-        };
-        // Ensure the iterator classes are registered so the lowerer has a layout.
-        match &begin_op {
-            StlCallOp::VecBegin(e) => {
-                let n = format!("std::vector<{}>::iterator", e.display());
-                self.s.ensure_stl_class(&n, StlKind::VectorIter(e.clone()));
-            }
-            StlCallOp::ArrBegin(e, n) => {
-                let nm = format!("std::array<{}, {}>::iterator", e.display(), n);
-                self.s
-                    .ensure_stl_class(&nm, StlKind::ArrayIter(e.clone(), *n));
-            }
-            StlCallOp::MapBegin(k, v) => {
-                let n = format!("std::map<{}, {}>::iterator", k.display(), v.display());
-                self.s
-                    .ensure_stl_class(&n, StlKind::MapIter(k.clone(), v.clone()));
-            }
-            StlCallOp::StrBegin => {
-                self.s
-                    .ensure_stl_class("std::string::iterator", StlKind::StringIter);
-            }
-            _ => {}
-        };
-        let iter_ty = match &begin_op {
-            StlCallOp::VecBegin(e) => {
-                CppType::Class(format!("std::vector<{}>::iterator", e.display()))
-            }
-            StlCallOp::ArrBegin(e, n) => {
-                CppType::Class(format!("std::array<{}, {}>::iterator", e.display(), n))
-            }
-            StlCallOp::MapBegin(k, v) => CppType::Class(format!(
-                "std::map<{}, {}>::iterator",
-                k.display(),
-                v.display()
-            )),
-            StlCallOp::StrBegin => CppType::Class("std::string::iterator".to_owned()),
-            _ => CppType::Class("std::string::iterator".to_owned()),
-        };
+        let end_op = range_end_op(&begin_op);
+        let iter_ty = self.range_iterator_type(&begin_op);
 
         let mut out = Vec::new();
         self.push_scope();

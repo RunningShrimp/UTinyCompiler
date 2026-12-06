@@ -5599,6 +5599,65 @@ end 2026-12-06 17:33:00
 == run frontend-go-closure-literal over 52b56b8, 17:29:00-17:33:00
 STABLE run=frontend-go-closure-literal base=52b56b8 at 2026-12-06 17:33:00
 
+# ---- 9abb7be refactor(frontends): extract the C++ range-for container classification ----
+# check/range_for.rs was 361 lines, mostly because the container -> (element
+# type, begin op) classification, the begin/end pairing and the iterator type
+# construction were written inline, each repeating the std::...::iterator class
+# names. Red first: the frontend table entry was deleted (36 -> 35) and
+# frontend_crate_layout failed for the file (361 lines).
+# The classification half now lives in the sibling container.rs:
+#   range_container(&mut self, base: &CppType, range: &Expr)
+#     -> Option<(CppType, StlCallOp)>   (element type + begin op, errors kept)
+#   range_end_op(begin: &StlCallOp) -> StlCallOp   (free fn, begin/end pairing)
+#   range_iterator_type(&mut self, op: &StlCallOp) -> CppType
+#     (registers the iterator class for the lowerer layout, then names the type)
+# range_iterator_type folds the old "register the class" and "name the type"
+# matches into one arm each, so every class name is formatted once instead of
+# twice; the resulting CppType and the ensure_stl_class calls are unchanged.
+# range_for keeps the signature and the emission order: classify, pair the end
+# op, build the iterator type, then emit __range/__rf_begin/__rf_end and the
+# loop. No behavior change.
+start 2026-12-06 17:34:00 HEAD 9abb7be label frontend-cpp-range-for
+== working tree
+ M crates/utiny-frontend-cpp/src/check/range_for.rs
+ M scripts/refactor/test_layout_registration.py
+ M tests/frontend_oversize/mod.rs
+?? crates/utiny-frontend-cpp/src/check/range_for/
+== R1
+R1 exit=0
+== R5
+       0
+== R6
+22
+== the split files (wc -l)
+ 285 crates/utiny-frontend-cpp/src/check/range_for.rs
+  99 crates/utiny-frontend-cpp/src/check/range_for/container.rs
+== fmt
+exit=0
+== clippy
+exit=0
+== build
+exit=0
+== test
+(75 `test result:` blocks, no FAILED or error lines)
+blocks=75
+passed=563 failed=0
+exit=0
+== layout suites
+crate_file_layout: 2 passed; frontend_crate_layout: 6 passed
+== python
+Ran 136 tests in 35.316s
+
+OK
+exit=0
+== self-check
+PASS: self-check
+exit=0
+end 2026-12-06 17:39:00
+== run frontend-cpp-range-for over 9abb7be, 17:34:00-17:39:00
+STABLE run=frontend-cpp-range-for base=9abb7be at 2026-12-06 17:39:00
+
+
 
 
 

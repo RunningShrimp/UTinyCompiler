@@ -38,6 +38,8 @@ mod numeric_complex;
 mod run_function_v2;
 mod stack;
 mod state;
+mod step_builtin;
+mod step_builtin_text;
 mod step_call;
 mod step_chan;
 mod step_goroutine;

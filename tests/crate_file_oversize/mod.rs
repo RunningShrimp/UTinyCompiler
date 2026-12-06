@@ -13,13 +13,7 @@
 //! brings its file within the limit.
 
 /// (path from the workspace root, line cap, why the file is over the limit).
-pub const OVERSIZE_FILES: [(&str, usize, &str); 4] = [
-    (
-        "crates/utiny-backend/src/codegen/emit_inst.rs",
-        2120,
-        "`emit_inst` (2,116 lines) is the exempt piece left by the cut of `codegen.rs`; it needs \
-         a real decomposition (T12)",
-    ),
+pub const OVERSIZE_FILES: [(&str, usize, &str); 3] = [
     (
         "crates/utiny-backend/src/driver.rs",
         859,

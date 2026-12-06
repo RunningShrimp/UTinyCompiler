@@ -1,0 +1,127 @@
+use super::*;
+
+impl<'e, 'a> FuncCodegen<'e, 'a> {
+    pub(super) fn emit_call_family(&mut self, inst: &InstructionV2) -> DiagnosticResult<()> {
+        match inst {
+            InstructionV2::CallDirect { function } => {
+                self.emit_call_direct(*function)?;
+            }
+            InstructionV2::CallIndirectAt { func_ty, source } => {
+                self.emit_call_indirect(*func_ty, source)?;
+            }
+            InstructionV2::CallExtern { import_idx } => {
+                // Standalone-module cross-module call: resolve the import to its
+                // extern symbol (emitted as a `declare` at module top). Whole-program
+                // emission never sees CallExtern (the linker rewrites it to CallDirect).
+                let (symbol, params, results) = self
+                    .em
+                    .module_imports
+                    .get(*import_idx)
+                    .cloned()
+                    .ok_or_else(|| {
+                        native_codegen_error(
+                            "E-NATIVE-UNSUPPORTED-INST",
+                            format!("CallExtern import index {import_idx} out of range"),
+                            "module imports must cover every CallExtern",
+                        )
+                    })?;
+                let mut args = Vec::with_capacity(params.len());
+                for _ in &params {
+                    args.push(self.pop()?);
+                }
+                args.reverse();
+                let ret = self.ctx.ret_ty(&results)?;
+                let name = llvm_name(&symbol);
+                let arg_text = args
+                    .iter()
+                    .map(|(t, v)| {
+                        let lt = self.ctx.ty(*t);
+                        lt.map(|lt| format!("{lt} {v}"))
+                    })
+                    .collect::<DiagnosticResult<Vec<_>>>()?
+                    .join(", ");
+                self.push_call_result(&ret, &results, |rcvr| {
+                    if results.is_empty() {
+                        format!("call void {name}({arg_text})")
+                    } else {
+                        format!("{rcvr} = call {ret} {name}({arg_text})")
+                    }
+                })?;
+            }
+            InstructionV2::MakeClosure {
+                func_ty,
+                function,
+                env_ptr_ty,
+            } => {
+                let name = if env_ptr_ty.is_some() {
+                    self.fn_ref_name(*function)
+                } else if self.em.plan.trampoline.contains(function) {
+                    self.fn_ref_clo_name(*function)
+                } else {
+                    self.fn_ref_name(*function)
+                };
+                let env = if env_ptr_ty.is_some() {
+                    let (_, e) = self.pop()?;
+                    e
+                } else {
+                    "null".to_owned()
+                };
+                let a = self.v();
+                self.line(format!(
+                    "{a} = insertvalue {{ptr, ptr}} undef, ptr {name}, 0"
+                ));
+                let b = self.v();
+                self.line(format!("{b} = insertvalue {{ptr, ptr}} {a}, ptr {env}, 1"));
+                // Record the aggregate value -> fn index so a later `DynBox` on this
+                // closure recovers the compile-time index (env stays runtime).
+                self.fn_val_to_idx.insert(b.clone(), *function);
+                self.push(*func_ty, b);
+            }
+            InstructionV2::BuiltinAt { op, aux_ty, source } => {
+                self.emit_builtin(*op, *aux_ty, source)?;
+            }
+            InstructionV2::SpawnGoroutineDirect { function, .. } => {
+                let callee = &self.ir.functions[*function];
+                let argc = callee.params.len();
+                let mut args = Vec::with_capacity(argc);
+                for _ in 0..argc {
+                    args.push(self.pop()?);
+                }
+                args.reverse();
+                // pack args into a heap-allocated struct
+                let (argp, stub) = self.emit_spawn_stub_direct(*function, &args)?;
+                self.em.spawn_stubs.push(stub);
+                self.rt_str_fn("utiny_sched_spawn", "void", &["ptr", "ptr"]);
+                self.line(format!(
+                    "call void @utiny_sched_spawn(ptr @\"{}\", ptr {argp})",
+                    stub_name_direct(*function)
+                ));
+            }
+            InstructionV2::SpawnGoroutineIndirect { func_ty, .. } => {
+                let (params, is_closure) =
+                    match self.em.table.get(self.em.table.unwrap_named(*func_ty)) {
+                        Some(TypeKind::Func {
+                            params, is_closure, ..
+                        }) => (params.clone(), *is_closure),
+                        _ => unreachable!(),
+                    };
+                let mut args = Vec::with_capacity(params.len());
+                for _ in 0..params.len() {
+                    args.push(self.pop()?);
+                }
+                args.reverse();
+                let (_, fval) = self.pop()?;
+                let (argp, stub) =
+                    self.emit_spawn_stub_indirect(*func_ty, &params, is_closure, &args, &fval)?;
+                self.em.spawn_stubs.push(stub);
+                self.rt_str_fn("utiny_sched_spawn", "void", &["ptr", "ptr"]);
+                let stub_id = self.em.spawn_stubs.len() - 1;
+                self.line(format!(
+                    "call void @utiny_sched_spawn(ptr @\"__gostart_{stub_id}\", ptr {argp})"
+                ));
+            }
+            _ => unreachable!("instruction is not part of the call family"),
+        }
+        Ok(())
+    }
+}

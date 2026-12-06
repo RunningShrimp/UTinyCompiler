@@ -1,0 +1,84 @@
+use super::*;
+
+impl<'a> BodyLowerer<'a, '_, '_> {
+    /// Parse the declaration specifiers of a local declaration, including the
+    /// C23 `typeof(name)` / `typeof_unqual(name)` forms that reuse a visible
+    /// local's type instead of going through the global type parser.
+    pub(super) fn parse_local_decl_base_type(&mut self) -> C11Result<(C11Type, Qualifiers)> {
+        let (base_ty, base_quals) = if matches!(
+            self.peek(),
+            Some(Token { kind: TokenKind::Keyword(k), .. }) if k == "typeof" || k == "typeof_unqual"
+        ) {
+            let strip_quals = self.peek_kw("typeof_unqual");
+            let save = self.index;
+            self.index += 1;
+            if self.consume_sym("(") {
+                if let Some(Token {
+                    kind: TokenKind::Ident(vname),
+                    ..
+                }) = self.peek().cloned()
+                {
+                    if let Some(loc) = self.find_local(&vname) {
+                        if matches!(
+                            self.tokens.get(self.index + 1),
+                            Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ")"
+                        ) {
+                            self.index += 2;
+                            let q = if strip_quals {
+                                Qualifiers::default()
+                            } else {
+                                loc.quals
+                            };
+                            (loc.ty, q)
+                        } else {
+                            self.index = save;
+                            parse_type_specifier_with_quals(
+                                self.tokens,
+                                &mut self.index,
+                                self.file,
+                                self.source_len,
+                                self.env,
+                            )?
+                        }
+                    } else {
+                        self.index = save;
+                        parse_type_specifier_with_quals(
+                            self.tokens,
+                            &mut self.index,
+                            self.file,
+                            self.source_len,
+                            self.env,
+                        )?
+                    }
+                } else {
+                    self.index = save;
+                    parse_type_specifier_with_quals(
+                        self.tokens,
+                        &mut self.index,
+                        self.file,
+                        self.source_len,
+                        self.env,
+                    )?
+                }
+            } else {
+                self.index = save;
+                parse_type_specifier_with_quals(
+                    self.tokens,
+                    &mut self.index,
+                    self.file,
+                    self.source_len,
+                    self.env,
+                )?
+            }
+        } else {
+            parse_type_specifier_with_quals(
+                self.tokens,
+                &mut self.index,
+                self.file,
+                self.source_len,
+                self.env,
+            )?
+        };
+        Ok((base_ty, base_quals))
+    }
+}

@@ -1,0 +1,121 @@
+use super::*;
+
+impl<'a> BodyLowerer<'a, '_, '_> {
+    /// Allocate and register a local that needs a cell (it is addressed, or it
+    /// holds a union or array). Returns whether the local is live: false when
+    /// it was bound as poisoned instead of being registered.
+    pub(super) fn declare_cell_local(
+        &mut self,
+        name: String,
+        ty: C11Type,
+        quals: Qualifiers,
+        span: Range<usize>,
+        is_static_local: bool,
+    ) -> C11Result<bool> {
+        let mut registered = false;
+        let cell_ptr_ty = C11Type::Pointer {
+            target: Box::new(ty.clone()),
+            quals: Qualifiers::default(),
+        };
+        let cell_ptr_ir = self.env.intern_ir(&cell_ptr_ty);
+        let slot = self.alloc_slot(&cell_ptr_ty, span.clone())?;
+        if is_static_local {
+            self.emit(InstructionV2::HeapAllocAt {
+                ptr_ty: cell_ptr_ir,
+                count_on_stack: false,
+                source: self.span(&span),
+            });
+        } else {
+            self.emit(InstructionV2::StackAllocAt {
+                ptr_ty: cell_ptr_ir,
+                count_on_stack: false,
+                readonly: false,
+                source: self.span(&span),
+            });
+        }
+        self.emit(InstructionV2::StoreLocal(slot));
+        let mut poisoned_fp: Option<Option<String>> = None;
+        let mut has_init = false;
+        let mut init_is_null = false;
+        let mut null_sp: Option<Range<usize>> = None;
+        if self.consume_sym("=") {
+            has_init = true;
+            let init = self.parse_initializer()?;
+            if let InitItem::Expr(ref e) = init {
+                if matches!(ty, C11Type::Pointer { .. })
+                    && (matches!(e, Expr::Null(_)) || e.const_int_value(self.env) == Some(0))
+                {
+                    init_is_null = true;
+                    null_sp = Some(e.span());
+                }
+            }
+            self.emit(InstructionV2::LoadLocal(slot));
+            match self.lower_initializer(&init, &ty, &span) {
+                Ok(()) => {
+                    if let Some(root) = self.last_poison_root.clone() {
+                        self.poison_local_symbol(&name, &root);
+                        poisoned_fp = Some(Some(root));
+                    } else {
+                        self.emit(InstructionV2::StorePtrAt {
+                            ptr_ty: cell_ptr_ir,
+                            volatile: quals.is_volatile,
+                            atomic: quals.is_atomic,
+                            source: self.span(&span),
+                        });
+                    }
+                }
+                Err(mut err) if self.in_recovery_mode() => {
+                    if err.anchor.is_none() {
+                        err.anchor = Some(format!("fn:{}/var:{name}", self.function));
+                    }
+                    err.related.push(
+                        RelatedSpan::new(self.file, span.start, span.end, "variable declared here")
+                            .with_kind("declaration"),
+                    );
+                    let fp = self.push_diag(err);
+                    self.poison_local_symbol(&name, &fp);
+                    poisoned_fp = Some(Some(fp));
+                }
+                Err(mut err) => {
+                    if err.anchor.is_none() {
+                        err.anchor = Some(format!("fn:{}/var:{name}", self.function));
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        if let Some(root) = poisoned_fp {
+            self.bind_poisoned_local(name, span, root);
+        } else {
+            if quals.is_const {
+                self.emit(InstructionV2::LoadLocal(slot));
+                self.emit(InstructionV2::MarkReadonly {
+                    ptr_ty: cell_ptr_ir,
+                });
+            }
+            let is_agg = matches!(
+                ty,
+                C11Type::Array(..) | C11Type::Struct(_) | C11Type::Union(_)
+            );
+            let init_state = if has_init || is_static_local || is_agg {
+                InitState::Initialized
+            } else {
+                InitState::Uninitialized
+            };
+            registered = true;
+            self.register_local(
+                name,
+                slot,
+                ty,
+                quals,
+                true,
+                is_static_local,
+                init_state,
+                init_is_null,
+                null_sp,
+                span,
+            )?;
+        }
+        Ok(registered)
+    }
+}

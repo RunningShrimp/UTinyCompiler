@@ -5977,3 +5977,36 @@ gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 
   bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN.
 no behavior change intended: the same stages run in the same order over the same inputs; only where the code lives changed.
 STABLE run=frontend-go-compile-cache base=6d591e8 at 2026-12-06 20:11:19
+
+# ---- aab165c refactor(frontends): split C local declarations by stage ----
+== run frontend-c-local-decl over aab165c, 2026-12-06 20:13-20:21 ==
+target: crates/utiny-frontend-c/src/c11/body/parse_local_decl_with_attrs.rs 540 lines (impl BodyLowerer::parse_local_decl_with_attrs).
+red: table entry removed, OVERSIZE_FUNCTIONS 15 -> 14; cargo test --locked --test frontend_crate_layout =>
+  TEST-LAYOUT-05: frontend files stay within 300 lines unless registered:
+  crates/utiny-frontend-c/src/c11/body/parse_local_decl_with_attrs.rs: 540 lines
+  test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
+green: root 203 lines + 4 children under crates/utiny-frontend-c/src/c11/body/parse_local_decl_with_attrs/:
+  auto_inference.rs 68 (pub(super) fn lower_auto_inferred_local(&mut self) -> C11Result<String>)
+  base_type.rs 84 (pub(super) fn parse_local_decl_base_type(&mut self) -> C11Result<(C11Type, Qualifiers)>)
+  declare_cell.rs 121 (pub(super) fn declare_cell_local(&mut self, name: String, ty: C11Type, quals: Qualifiers,
+    span: Range<usize>, is_static_local: bool) -> C11Result<bool>)
+  declare_plain.rs 125 (pub(super) fn declare_plain_local(&mut self, name: String, ty: C11Type, quals: Qualifiers,
+    span: Range<usize>, is_static_local: bool, is_constexpr_local: bool) -> C11Result<bool>)
+wc -l: 203 root / 68 auto_inference / 84 base_type / 121 declare_cell / 125 declare_plain (sum 601).
+equivalence: line-containment diff of git show aab165c:crates/utiny-frontend-c/src/c11/body/parse_local_decl_with_attrs.rs
+  against root+4 children (trimmed, non-blank): 536 old lines, 14 residual, all enumerated and expected -
+  the base-type binding 'let (base_ty, mut base_quals) = if matches!(' became the helper call plus the helper body
+  binding without mut; the two 'declared_names.push(name.clone());' lines became 'registered = true;' returned as
+  Ok(registered); the remaining residuals are rustfmt line splits in the plain branch condition
+  ('&& (matches!(e, Expr::Null(_))', 'e.const_int_value(self.env).is_some()', '|| matches!(e, Expr::FloatLit(..))')
+  and in the duplicate-declaration diagnostic ('RelatedSpan::new(' / 'span.start,' / 'span.end,' / '"variable declared here",').
+  No source line lost. Fix during the cut: the first declare_cell slice stopped at old line 410 and left the
+  poisoned/register else unclosed (rustfmt: 'this file contains an unclosed delimiter'); sliced old 303-411 instead.
+gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0;
+  cargo clippy --locked --workspace --all-targets -- -D warnings exit 0;
+  cargo test --locked --workspace --all-targets exit 0, 75 test result blocks, passed 563, failed 0;
+  cargo test --locked --test crate_file_layout 2 passed; --test frontend_crate_layout 6 passed;
+  python3 -I -m unittest discover -s scripts/refactor -p test_*.py Ran 136 tests OK (DECOMPOSED_FUNCTIONS now 30);
+  bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN.
+no behavior change intended: same declaration path, same diagnostics, same slot/registration order; only where the code lives changed.
+STABLE run=frontend-c-local-decl base=aab165c at 2026-12-06 20:21:13

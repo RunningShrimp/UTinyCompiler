@@ -17,7 +17,7 @@ use super::{FACADE_CRATE, FRONTEND_CRATES, workspace_root};
 const LIMIT: usize = 300;
 
 /// Files that hold one function longer than the limit: (path, line cap).
-const OVERSIZE_FUNCTIONS: [(&str, usize); 15] = [
+const OVERSIZE_FUNCTIONS: [(&str, usize); 14] = [
     (
         "crates/utiny-stdlib/src/cpp20_stdlib/build_cpp20_builtins_module_fn.rs",
         2146,
@@ -30,10 +30,6 @@ const OVERSIZE_FUNCTIONS: [(&str, usize); 15] = [
     (
         "crates/utiny-frontend-c/src/c11/parse_struct_specifier_fn.rs",
         556,
-    ),
-    (
-        "crates/utiny-frontend-c/src/c11/body/parse_local_decl_with_attrs.rs",
-        540,
     ),
     ("crates/utiny-frontend-go/src/go1/body/emit_expr.rs", 1333),
     (

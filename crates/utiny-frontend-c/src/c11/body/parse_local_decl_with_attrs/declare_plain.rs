@@ -1,0 +1,125 @@
+use super::*;
+
+impl<'a> BodyLowerer<'a, '_, '_> {
+    /// Allocate and register a local that needs no cell. Returns whether the
+    /// local is live: false when it was bound as poisoned instead.
+    pub(super) fn declare_plain_local(
+        &mut self,
+        name: String,
+        ty: C11Type,
+        quals: Qualifiers,
+        span: Range<usize>,
+        is_static_local: bool,
+        is_constexpr_local: bool,
+    ) -> C11Result<bool> {
+        let mut registered = false;
+        let slot = self.alloc_slot(&ty, span.clone())?;
+        let mut poisoned_fp: Option<Option<String>> = None;
+        let mut has_init = false;
+        let mut init_is_null = false;
+        let mut null_sp: Option<Range<usize>> = None;
+        if self.consume_sym("=") {
+            has_init = true;
+            let init = self.parse_initializer()?;
+            if is_constexpr_local {
+                let is_const_ok = match &init {
+                    InitItem::Expr(e) => {
+                        e.const_int_value(self.env).is_some() || matches!(e, Expr::FloatLit(..))
+                    }
+                    _ => true,
+                };
+                if !is_const_ok {
+                    return Err(c11_error(
+                        self.file,
+                        span.clone(),
+                        "E-C23-CONSTEXPR",
+                        "type_check",
+                        "constexpr local initializer must be a compile-time constant expression",
+                    ));
+                }
+                if let InitItem::Expr(e) = &init {
+                    if let Some(cv) = e.const_int_value(self.env) {
+                        self.env
+                            .constexpr_vals
+                            .insert(name.clone(), (ty.clone(), cv));
+                    }
+                }
+            }
+            if let InitItem::Expr(ref e) = init {
+                if matches!(ty, C11Type::Pointer { .. })
+                    && (matches!(e, Expr::Null(_) | Expr::Nullptr(_))
+                        || e.const_int_value(self.env) == Some(0))
+                {
+                    init_is_null = true;
+                    null_sp = Some(e.span());
+                }
+            }
+            match self.lower_initializer(&init, &ty, &span) {
+                Ok(()) => {
+                    if let Some(root) = self.last_poison_root.clone() {
+                        self.poison_local_symbol(&name, &root);
+                        poisoned_fp = Some(Some(root));
+                    }
+                }
+                Err(mut err) if self.in_recovery_mode() => {
+                    if err.anchor.is_none() {
+                        err.anchor = Some(format!("fn:{}/var:{name}", self.function));
+                    }
+                    err.related.push(
+                        RelatedSpan::new(self.file, span.start, span.end, "variable declared here")
+                            .with_kind("declaration"),
+                    );
+                    let fp = self.push_diag(err);
+                    self.poison_local_symbol(&name, &fp);
+                    poisoned_fp = Some(Some(fp));
+                }
+                Err(mut err) => {
+                    if err.anchor.is_none() {
+                        err.anchor = Some(format!("fn:{}/var:{name}", self.function));
+                    }
+                    return Err(err);
+                }
+            }
+        } else {
+            if is_constexpr_local {
+                return Err(c11_error(
+                    self.file,
+                    span.clone(),
+                    "E-C23-CONSTEXPR",
+                    "type_check",
+                    "constexpr local declaration requires a constant initializer",
+                ));
+            }
+            let ir_ty = self.env.intern_ir(&ty);
+            self.emit(InstructionV2::ZeroInit(ir_ty));
+        }
+        if let Some(root) = poisoned_fp {
+            self.bind_poisoned_local(name, span, root);
+        } else {
+            self.emit(InstructionV2::StoreLocal(slot));
+            let is_agg = matches!(
+                ty,
+                C11Type::Array(..) | C11Type::Struct(_) | C11Type::Union(_)
+            );
+            let init_state = if has_init || is_static_local || is_agg {
+                InitState::Initialized
+            } else {
+                InitState::Uninitialized
+            };
+            registered = true;
+            self.register_local(
+                name,
+                slot,
+                ty,
+                quals,
+                false,
+                is_static_local,
+                init_state,
+                init_is_null,
+                null_sp,
+                span,
+            )?;
+        }
+        Ok(registered)
+    }
+}

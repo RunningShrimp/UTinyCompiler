@@ -77,6 +77,7 @@ DECOMPOSED_FUNCTIONS: tuple[str, ...] = (
     "crates/utiny-frontend-c/src/c11/body/lower_binary.rs",
     "crates/utiny-frontend-cpp/src/lower/lower_expr.rs",
     "crates/utiny-frontend-go/src/go1/compile_with_cache_bag_inner_fn.rs",
+    "crates/utiny-frontend-c/src/c11/body/parse_local_decl_with_attrs.rs",
 )
 DECOMPOSED_TRAIT_IMPLS: tuple[str, ...] = ()
 

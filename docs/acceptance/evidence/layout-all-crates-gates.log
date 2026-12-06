@@ -6338,3 +6338,12 @@ gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 
 no behavior change intended: dispatch order, token consumption, diagnostics and emitted
 instructions are unchanged; only where the code lives changed.
 STABLE run=frontend-go-parse-named-statement base=d9ca11c at 2026-12-06 21:22:15
+# ---- d9c0059 frontend-go-parse-primary-non-paren ----
+target: crates/utiny-frontend-go/src/go1/body/parse_primary_non_paren.rs (705 lines)
+red: TEST-LAYOUT-05: frontend files stay within 300 lines unless registered: crates/utiny-frontend-go/src/go1/body/parse_primary_non_paren.rs: 705 lines / test result: FAILED. 5 passed; 1 failed
+green: root 63 + unary 107 / literal 97 / allocation 205 / sequence 141 / arithmetic 82 / conversion 169 (sum 864)
+line ranges: unary recv 10-43, addr 46-56, deref 59-81, paren 84-91; literal 94-171 + fallback 696-702; allocation new 173-218, recover 221-231, struct 234-272, make 277-354; sequence append 357-402, copy 405-433, len/cap 504-546; arithmetic complex 436-444, real/imag 447-454, min/max 461-501; conversion template 549-560, named 563-574, identifier 577-694
+equivalence: old nonblank 704 vs new 844; the 16 missing lines are the replaced match-arm headers plus one rustfmt-joined guard, the 121 added lines are module declarations, dispatch arms and helper signatures; no logic line dropped
+compile fixes: helper span parameter is std::ops::Range<usize> (tok.span is a range), not SourceSpan
+gates: BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 passed / 0 failed; crate_file_layout 2 passed; frontend_crate_layout 6 passed; python refactor suite 136 OK; self-check PASS; R1 0; R5 0; R6 22
+STABLE run=frontend-go-parse-primary-non-paren base=d9c0059 at 2026-12-06 21:33

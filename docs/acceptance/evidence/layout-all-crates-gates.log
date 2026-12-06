@@ -5211,6 +5211,66 @@ exit=0
 end 2026-12-06 16:41:51
 == run frontend-py3-explain over 37b719a, 16:36:50-16:41:51
 STABLE run=frontend-py3-explain base=37b719a at 16:41:51
+# ---- f92c42f refactor(frontends): split the C11 implicit conversion by operand shape ----
+# crates/utiny-frontend-c/src/c11/body/emit_implicit_convert.rs was 321 lines as one
+# `emit_implicit_convert` (317 lines) handling null pointers, void pointers, VLAs, pointer
+# qualifiers and the whole arithmetic cast matrix. Red first: the frontend table entry was
+# deleted (43 -> 42) and frontend_crate_layout failed with
+# "crates/utiny-frontend-c/src/c11/body/emit_implicit_convert.rs: 321 lines". The method is
+# now a 44-line dispatcher; the pointer-shaped conversions live in
+# emit_implicit_pointer_convert.rs (115 lines, `pub(super) fn ... -> C11Result<bool>`) and
+# the arithmetic ones in emit_implicit_arithmetic_convert.rs (190 lines). Branch order is
+# unchanged and the arithmetic body moved verbatim; the three repeated intern-and-cast
+# blocks became one private `emit_pointer_cast` helper (same from/to/digest/span order).
+# body/mod.rs declares both modules; scripts/refactor/test_layout_registration.py names the
+# file in DECOMPOSED_FUNCTIONS (table ∪ decomposed = the render's exemptions, file fits now).
+# Gated on f92c42f in the workspace.
+start 2026-12-06 16:52:30 HEAD f92c42f label frontend-c11-implicit-convert
+== working tree
+ M crates/utiny-frontend-c/src/c11/body/emit_implicit_convert.rs
+ M crates/utiny-frontend-c/src/c11/body/mod.rs
+ M scripts/refactor/test_layout_registration.py
+ M tests/frontend_oversize/mod.rs
+?? crates/utiny-frontend-c/src/c11/body/emit_implicit_arithmetic_convert.rs
+?? crates/utiny-frontend-c/src/c11/body/emit_implicit_pointer_convert.rs
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== the conversion files (wc -l)
+  44 crates/utiny-frontend-c/src/c11/body/emit_implicit_convert.rs
+ 115 crates/utiny-frontend-c/src/c11/body/emit_implicit_pointer_convert.rs
+ 190 crates/utiny-frontend-c/src/c11/body/emit_implicit_arithmetic_convert.rs
+== fmt
+exit=0
+== clippy
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 9.74s
+exit=0
+== build
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.93s
+exit=0
+== test
+(75 `test result:` blocks, no FAILED or error lines)
+blocks=75
+passed=563 failed=0 ignored=0
+exit=0
+== layout suites
+crate_file_layout: 2 passed; frontend_crate_layout: 6 passed
+== python
+Ran 136 tests in 37.759s
+
+OK
+exit=0
+== self-check
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 16:57:49
+== run frontend-c11-implicit-convert over f92c42f, 16:52:30-16:57:49
+STABLE run=frontend-c11-implicit-convert base=f92c42f at 2026-12-06 16:57:49
+
 
 
 

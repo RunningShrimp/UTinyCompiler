@@ -49,6 +49,7 @@ FRONTEND_CRATES = (
 # either still registered or named here, and each file named here fits now.
 DECOMPOSED_FUNCTIONS: tuple[str, ...] = (
     "crates/utiny-frontend-python/src/explain/py3_explain_rules_fn.rs",
+    "crates/utiny-frontend-c/src/c11/body/emit_implicit_convert.rs",
 )
 DECOMPOSED_TRAIT_IMPLS: tuple[str, ...] = ()
 

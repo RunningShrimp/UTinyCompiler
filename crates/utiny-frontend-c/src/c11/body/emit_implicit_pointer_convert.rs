@@ -1,0 +1,115 @@
+use super::*;
+
+impl<'a> BodyLowerer<'a, '_, '_> {
+    /// Emits the pointer-shaped half of `emit_implicit_convert`.
+    ///
+    /// Returns `Ok(true)` when the pair was handled here and `Ok(false)`
+    /// when the pair is not pointer-shaped and the arithmetic path has to
+    /// decide. `nullptr_t`, `void *` and variable-length-array conversions
+    /// are C11's implicit conversions to and from the null pointer.
+    pub(super) fn emit_implicit_pointer_convert(
+        &mut self,
+        from: &C11Type,
+        to: &C11Type,
+        span: &Range<usize>,
+    ) -> C11Result<bool> {
+        if *from == C11Type::Nullptr {
+            match to {
+                C11Type::Nullptr => return Ok(true),
+                C11Type::Pointer { .. } | C11Type::FuncPtr { .. } => {
+                    self.emit(InstructionV2::Drop);
+                    let tir = self.env.intern_ir(to);
+                    self.emit(InstructionV2::ConstNull(tir));
+                    return Ok(true);
+                }
+                C11Type::Bool => {
+                    self.emit(InstructionV2::Drop);
+                    self.emit(InstructionV2::ConstBool(false));
+                    return Ok(true);
+                }
+                _ => {
+                    let exp_s = self.env.display_name(to);
+                    return Err(c11_error(
+                        self.file,
+                        span.clone(),
+                        "E-TYPE-ASSIGN",
+                        "type_check",
+                        format!("cannot implicitly convert `nullptr_t` to `{exp_s}`"),
+                    ));
+                }
+            }
+        }
+        if matches!(from, C11Type::Pointer { target, .. } if **target == C11Type::Void) {
+            if matches!(to, C11Type::Pointer { .. }) {
+                self.emit_pointer_cast(from, to, span);
+                return Ok(true);
+            }
+            if matches!(to, C11Type::FuncPtr { .. }) {
+                self.emit(InstructionV2::Drop);
+                let tir = self.env.intern_ir(to);
+                self.emit(InstructionV2::ConstNull(tir));
+                return Ok(true);
+            }
+        }
+        if let (
+            C11Type::Vla(elem),
+            C11Type::Pointer {
+                target: t2,
+                quals: _,
+            },
+        ) = (from, to)
+        {
+            if **t2 == C11Type::Void || c11_types_compatible(elem, t2, self.env) {
+                let elem_ptr = C11Type::Pointer {
+                    target: elem.clone(),
+                    quals: Qualifiers::default(),
+                };
+                self.emit_pointer_cast(&elem_ptr, to, span);
+                return Ok(true);
+            }
+        }
+        if let (
+            C11Type::Pointer {
+                target: t1,
+                quals: q1,
+            },
+            C11Type::Pointer {
+                target: t2,
+                quals: q2,
+            },
+        ) = (from, to)
+        {
+            if q1.is_const && !q2.is_const {
+                return Err(c11_error(
+                    self.file,
+                    span.clone(),
+                    "E-TYPE-QUALIFIER-DISCARD",
+                    "type_check",
+                    "implicit conversion discards 'const' qualifier from pointer target",
+                ));
+            }
+            if **t2 == C11Type::Void
+                || **t1 == C11Type::Void
+                || c11_types_compatible(t1, t2, self.env)
+            {
+                self.emit_pointer_cast(from, to, span);
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Emits a `PtrToPtr` cast when the two interned pointer types differ.
+    fn emit_pointer_cast(&mut self, from: &C11Type, to: &C11Type, span: &Range<usize>) {
+        let fir = self.env.intern_ir(from);
+        let tir = self.env.intern_ir(to);
+        if fir != tir {
+            self.emit(InstructionV2::CastAt {
+                from: fir,
+                to: tir,
+                mode: CastMode::PtrToPtr,
+                source: self.span(span),
+            });
+        }
+    }
+}

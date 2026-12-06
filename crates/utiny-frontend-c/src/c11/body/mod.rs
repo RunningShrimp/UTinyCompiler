@@ -18,7 +18,9 @@ use utiny_ir::v2::types::Qualifiers;
 
 mod check_null_pointer_deref;
 mod check_unused_scope;
+mod emit_implicit_arithmetic_convert;
 mod emit_implicit_convert;
+mod emit_implicit_pointer_convert;
 mod emit_unary_arith;
 mod eval_sizeof_expr;
 mod local;

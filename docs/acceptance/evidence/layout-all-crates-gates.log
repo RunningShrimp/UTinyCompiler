@@ -5327,6 +5327,60 @@ end 2026-12-06 17:06:00
 == run frontend-c11-compile-tu over 1b44abf, 17:05:00-17:06:00
 STABLE run=frontend-c11-compile-tu base=1b44abf at 2026-12-06 17:06:00
 
+# ---- 8285c43 refactor(frontends): move the Go store read-modify-write chain into its own file ----
+# go1/body/store_lvalue.rs was 309 lines with a 304-line store_lvalue that inlined the
+# value-semantics read-modify-write tail. Red first: the frontend table entry was deleted
+# (41 -> 40) and frontend_crate_layout failed for store_lvalue.rs (309 lines).
+# The tail is now store_lvalue/rmw_chain.rs (112 lines):
+#   impl<'a> FnLowerer<'a, '_, '_, '_> { pub(super) fn store_rmw_chain(&mut self, lhs: &Expr,
+#       rhs: &Expr, root_local: &Local, leaf_ty: GoType) -> Go1Result<()> }
+# It rebuilds each enclosing aggregate in reverse step order exactly as before: collect
+# steps, evaluate rhs, load root (through the heap cell when needed), project fields/array
+# elements inward, then SetField/SetArrayElemAt outward and write the root back. The body
+# moved verbatim; only the receiver and the leaf_ty parameter are new. store_lvalue.rs is
+# 213 lines and calls self.store_rmw_chain(lhs, rhs, root_local, leaf_ty) as its tail.
+# Gated on 8285c43 in the workspace.
+start 2026-12-06 17:07:00 HEAD 8285c43 label frontend-go-store-lvalue
+== working tree
+ M crates/utiny-frontend-go/src/go1/body/store_lvalue.rs
+ M scripts/refactor/test_layout_registration.py
+ M tests/frontend_oversize/mod.rs
+?? crates/utiny-frontend-go/src/go1/body/store_lvalue/
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== the split files (wc -l)
+ 213 crates/utiny-frontend-go/src/go1/body/store_lvalue.rs
+ 112 crates/utiny-frontend-go/src/go1/body/store_lvalue/rmw_chain.rs
+== fmt
+exit=0
+== clippy
+exit=0
+== build
+exit=0
+== test
+(75 `test result:` blocks, no FAILED or error lines)
+blocks=75
+passed=563 failed=0 ignored=0
+exit=0
+== layout suites
+crate_file_layout: 2 passed; frontend_crate_layout: 6 passed
+== python
+Ran 136 tests in 35.629s
+
+OK
+exit=0
+== self-check
+PASS: self-check
+exit=0
+end 2026-12-06 17:09:00
+== run frontend-go-store-lvalue over 8285c43, 17:07:00-17:09:00
+STABLE run=frontend-go-store-lvalue base=8285c43 at 2026-12-06 17:09:00
+
+
 
 
 

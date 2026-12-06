@@ -17,6 +17,7 @@ mod discover_cargo_root_fn;
 mod discover_go_mod_root_fn;
 mod discover_pyproject_root_fn;
 mod discovery_mode;
+mod manifest_loader;
 mod resolve_include_dir_fn;
 mod walk_files_by_ext_fn;
 
@@ -26,10 +27,10 @@ pub(crate) use discover_cargo_root_fn::{discover_auto_root, discover_cargo_root}
 pub(crate) use discover_go_mod_root_fn::{discover_compile_commands, discover_go_mod_root};
 pub(crate) use discover_pyproject_root_fn::{discover_cmake_root, discover_pyproject_root};
 use discovery_mode::CompileCommandEntry;
-pub(crate) use discovery_mode::load_manifest_file;
 pub use discovery_mode::{
     DiscoveryMode, ModuleSnapshot, ModuleSpec, WorkspaceConfig, WorkspaceSnapshot,
 };
+pub(crate) use manifest_loader::load_manifest_file;
 use resolve_include_dir_fn::{
     hash_str, is_cpp_source_ext, parse_go_mod_module_path, resolve_include_dir,
     should_skip_dir_name, split_command_line, split_define, walk_go_packages, walk_headers_by_ext,

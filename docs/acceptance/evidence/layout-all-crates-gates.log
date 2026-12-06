@@ -632,3 +632,125 @@ PASS: documentation and pure diagnostic-json schema checks
 PASS: self-check
 exit=0
 end 2026-12-06 11:48:04
+
+# ---- refactor(ir): cut v2/artifact.rs into pieces beside it (stage 1a, file 2 of 11) ----
+# 2026-12-06. Steps, from the repository root:
+#   1. the registration of crates/utiny-ir/src/v2/artifact.rs leaves tests/crate_file_oversize/mod.rs (28 entries become 27)
+#   2. cargo test --locked --workspace --test crate_file_layout                             red, kept below
+#   3. python3 -I -m unittest discover -s scripts/refactor -p 'test_layout_registration.py'   red, kept below
+#   4. python3 scripts/refactor/split_crates.py plan --file crates/utiny-ir/src/v2/artifact.rs
+#   5. the three expected files, written through the editor
+#   6. cargo fmt --all
+#   7. python3 scripts/refactor/split_crates.py check --file crates/utiny-ir/src/v2/artifact.rs
+#   8. the gates below
+## 2, red:
+failures:
+
+---- test_layout_07_other_crates_files_stay_within_300_lines stdout ----
+
+thread 'test_layout_07_other_crates_files_stay_within_300_lines' (7052427) panicked at tests/crate_file_layout.rs:124:5:
+TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered:
+  crates/utiny-ir/src/v2/artifact.rs: 316 lines
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_layout_07_other_crates_files_stay_within_300_lines
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+## 3, red:
+FAIL: test_the_table_names_every_oversize_file_of_the_other_crates (test_layout_registration.CrateRegistration.test_the_table_names_every_oversize_file_of_the_other_crates)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_layout_registration.py", line 138, in test_the_table_names_every_oversize_file_of_the_other_crates
+    self.assertEqual(
+    ~~~~~~~~~~~~~~~~^
+        sorted(table),
+        ^^^^^^^^^^^^^^
+        sorted(over),
+        ^^^^^^^^^^^^^
+        "the table names exactly the files of the other crates that are over the limit",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+AssertionError: Lists differ: ['cra[580 chars]c/v2/bigint.rs', 'crates/utiny-ir/src/v2/dyn_r[348 chars].rs'] != ['cra[580 chars]c/v2/artifact.rs', 'crates/utiny-ir/src/v2/big[386 chars].rs']
+
+First differing element 15:
+'crates/utiny-ir/src/v2/bigint.rs'
+'crates/utiny-ir/src/v2/artifact.rs'
+
+Second list contains 1 additional elements.
+First extra element 27:
+'crates/utiny-lir/src/lower.rs'
+
+Diff is 1106 characters long. Set self.maxDiff to None to see it. : the table names exactly the files of the other crates that are over the limit
+
+----------------------------------------------------------------------
+Ran 5 tests in 7.328s
+
+FAILED (failures=1)
+
+## 4:
+plan of crates/utiny-ir/src/v2/artifact.rs (15 lines after the cut) in /private/tmp/utiny-split-crates/crates__utiny-ir__src__v2__artifact
+     15  crates/utiny-ir/src/v2/artifact.rs
+    280  crates/utiny-ir/src/v2/artifact/artifact_format_v2.rs
+     29  crates/utiny-ir/src/v2/artifact/payload_bytes_fn.rs
+  crates/utiny-ir/src/v2/artifact.rs: 4 private items -> pub(super): `ArtifactEnvelopeV2`, `payload_bytes`, `invalid_manifest_digest`, `is_sha256_digest…
+## 7:
+no difference
+## 3 again, after the cut:
+----------------------------------------------------------------------
+Ran 5 tests in 7.287s
+
+OK
+## the whole refactor suite, after the cut:
+----------------------------------------------------------------------
+Ran 121 tests in 37.611s
+
+OK
+## 8, gates of that tree, run before the commit (HEAD 8e434fc plus the cut); this block was appended afterwards.
+start 2026-12-06 11:53:48 HEAD 8e434fc label 1a-artifact
+== working tree
+ M crates/utiny-ir/src/v2/artifact.rs
+ M tests/crate_file_oversize/mod.rs
+?? crates/utiny-ir/src/v2/artifact/
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== build 11:53:48
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+   Compiling utiny-cli v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.82s
+exit=0
+== fmt 11:53:54
+
+exit=0
+== clippy 11:53:55
+    Checking utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Checking utiny-cli v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 8.61s
+exit=0
+== test 11:54:04
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites 11:56:51
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+crate_file_layout exit=0
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== self-check 11:56:51
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 11:56:51

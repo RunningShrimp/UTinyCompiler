@@ -13,7 +13,7 @@
 //! brings its file within the limit.
 
 /// (path from the workspace root, line cap, why the file is over the limit).
-pub const OVERSIZE_FILES: [(&str, usize, &str); 28] = [
+pub const OVERSIZE_FILES: [(&str, usize, &str); 27] = [
     (
         "crates/utiny-backend/src/codegen.rs",
         6208,
@@ -95,11 +95,6 @@ pub const OVERSIZE_FILES: [(&str, usize, &str); 28] = [
         "crates/utiny-driver/src/parallel.rs",
         430,
         "`compile_modular_v2_parallel` (315 lines) needs a real decomposition (T12)",
-    ),
-    (
-        "crates/utiny-ir/src/v2/artifact.rs",
-        316,
-        "18 items are cut into pieces (T12)",
     ),
     (
         "crates/utiny-ir/src/v2/bigint.rs",

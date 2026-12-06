@@ -6385,3 +6385,14 @@ compile fixes: root mod declarations were first emitted after old line 100, whic
 gates: BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 passed / 0 failed; crate_file_layout 2 passed; frontend_crate_layout 6 passed; python refactor suite 136 OK (DECOMPOSED_FUNCTIONS now 41); self-check PASS; R1 0; R5 0; R6 22
 no behavior change intended: the 46 ExprKind arms, dispatch order, poison/interface guards, token consumption, diagnostics and emitted instructions are unchanged; each child re-matches expr.kind and keeps the original arm text
 STABLE run=frontend-go-emit-expr base=1ce73a2 at 2026-12-06 22:15
+# ---- e78251c frontend-cpp-lower-stl-op ----
+target: crates/utiny-frontend-cpp/src/lower/lower_stl_op.rs (2074 lines)
+red: TEST-LAYOUT-05: frontend files stay within 300 lines unless registered: crates/utiny-frontend-cpp/src/lower/lower_stl_op.rs: 2074 lines / test result: FAILED. 5 passed; 1 failed
+green: root 153 + string 211 / vec 203 / array 91 / map 160 / utility 108 / optional 108 / unique_ptr 198 / shared_access 254 / shared_make 226 / shared_upcast 225 / iter 151 / algo 176 / stream 127 (sum 2391)
+line ranges: string 18-213; vector 215-402; array 404-479; map 481-625; utility (pair 627-672, back_insert 2025-2071); optional 674-766; unique_ptr 768-950; shared_ptr access (null 952-1025, clone/use_count/get/deref/reset/bool 1237-1401); shared_ptr make 1026-1236; shared_ptr upcast 1402-1611; iterators 1613-1748; algorithm 1750-1910; iostream/sstream 1912-2023
+equivalence: old nonblank 2072 vs new 2376; the 14 missing lines (15 occurrences) are only banner comments (module header 2, '// STL operations', and the 13 per-family '// ---- ... ----' separators); the 304 added lines are mod declarations, the 13 helper signatures/wrappers, the root dispatch and the per-child match scaffolding/wildcard arms; no logic line dropped
+assembly note: the first pass read the 2074-line file with chunk offsets 1/801/1401, which overlapped 1401-1600 and produced a 2274-line concatenation and corrupt children; the original was restored with git show HEAD:path, then re-read as 1-800/801-1600/1601-2074 and arms were partitioned by a strict 12-space 'StlCallOp::' anchor (continuation '| StlCallOp::' lines stay inside their arm). A partition assertion confirmed 85 arms covering all 124 StlCallOp variants exactly once before writing.
+gates: BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 passed / 0 failed; crate_file_layout 2 passed; frontend_crate_layout 6 passed; python refactor suite 136 OK (DECOMPOSED_FUNCTIONS now 42); self-check PASS; R1 0; R5 0; R6 22
+no behavior change intended: each child re-matches op and keeps the original arm text at the same nesting depth; dispatch order, diagnostics and emitted instructions are unchanged
+STABLE run=frontend-cpp-lower-stl-op base=e78251c at 2026-12-06 22:25
+

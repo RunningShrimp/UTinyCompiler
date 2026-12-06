@@ -17,7 +17,7 @@ use super::{FACADE_CRATE, FRONTEND_CRATES, workspace_root};
 const LIMIT: usize = 300;
 
 /// Files that hold one function longer than the limit: (path, line cap).
-const OVERSIZE_FUNCTIONS: [(&str, usize); 3] = [
+const OVERSIZE_FUNCTIONS: [(&str, usize); 2] = [
     (
         "crates/utiny-stdlib/src/cpp20_stdlib/build_cpp20_builtins_module_fn.rs",
         2146,
@@ -26,7 +26,6 @@ const OVERSIZE_FUNCTIONS: [(&str, usize); 3] = [
         "crates/utiny-frontend-python/src/runtime/emit_all_intrinsics_fn.rs",
         2846,
     ),
-    ("crates/utiny-frontend-cpp/src/lower/lower_stl_op.rs", 2074),
 ];
 
 /// Files that hold one trait impl longer than the limit: (path, line cap).

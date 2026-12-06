@@ -72,4 +72,14 @@ FIXES: dict[str, spec.Fix] = {
             ExactFloat="negative num den exp2 extreme",
         ),
     ),
+    # 2026-12-06, the crate root of `utiny-lir`, stage 1b (T12). The 28 errors
+    # of the first transcription (E0624): `verify_lir_ssa` is a piece away from
+    # `impl LirInst` and `impl LirFunction`, whose four private methods it calls.
+    # No diagnostic asked for the names: the entry calls the three pieces after
+    # what they hold (`names`, as the plan of the day says) — the LIR definitions,
+    # the `--explain` rules with the helpers that feed them, and the SSA check.
+    "crates/utiny-lir/src/lib.rs": spec.Fix(
+        names={"ptr_int_compatible_fn": "explain", "reg": "model", "verify_lir_ssa_fn": "verify_ssa"},
+        methods=spec.members(LirInst="def result_ty uses", LirFunction="block"),
+    ),
 }

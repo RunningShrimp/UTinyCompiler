@@ -3559,3 +3559,643 @@ PASS: documentation and pure diagnostic-json schema checks
 PASS: self-check
 exit=0
 end 2026-12-06 15:15:07
+
+# 2026-12-06. Stage 1b, the first crate root: crates/utiny-lir/src/lib.rs, 740 lines, becomes a 34-line root
+# and three pieces called after what they hold (`Fix.names`, 95dcd7c): model.rs (the LIR definitions, 279
+# lines), explain.rs (the --explain rules with the helpers that feed them, 146) and verify_ssa.rs (the SSA
+# check, 295). Four private functions and four private methods are widened to pub(crate); the methods are in
+# the fix entry because the first build asked for them. Every statement is moved, none is changed; the root
+# re-exports what it exported before, so no path from outside the cut changes (the build says so).
+# Another session works in this checkout at the time (stage 1c), so nothing that can fail was tried in the
+# shared working tree. The steps that can fail ran in a probe clone (/tmp/utiny-probe-clone: a shared clone of
+# this repository at 95dcd7c, the table entry of the file removed there by hand, its own target directory);
+# the shared tree got the validated files only — the three new pieces first, then the root and the exception
+# table back to back — and was never left failing. Steps:
+#   1. python3 scripts/refactor/split_crates.py plan --file crates/utiny-lir/src/lib.rs --dest ...-2
+#      in the working tree, with the entry as far as `names` (no diagnostic had asked for anything yet)
+#   2. in the probe clone, the entry removed from tests/crate_file_oversize/mod.rs (17 -> 16):
+#        cargo test --locked --workspace --test crate_file_layout
+#        python3 -I -m unittest discover -s scripts/refactor -p 'test_layout_registration.py'
+#   3. the four files of the plan written by hand into the probe clone (Write); compared with the expected
+#      tree file by file (sha1) and with `check` there
+#   4. cargo build --locked --workspace, in the probe clone: 28 errors, each E0624
+#   5. the entry gains `methods`, every member named by that build; the plan again from the working tree,
+#      whose copy of the file is still the 740-line one (--dest ...-3); what the third plan changes
+#   6. the four lines edited in the probe clone (Edit); the comparison and `check` there again; build,
+#      clippy and the layout test there
+#   7. the validated files written into the working tree, in the order above; `check` there
+#   8. the gates of the tree under test, e59bdea plus the six files of this commit, in the scratch clone
+# The comparison of step 3 was printed to the screen and was not kept as a file; the one kept below was
+# taken after step 7 against the third plan, the final one, on both sides.
+## 1, the plan with the entry as far as the names:
+plan of crates/utiny-lir/src/lib.rs (34 lines after the cut) in /private/tmp/utiny-split-crates/crates__utiny-lir__src__lib-2
+    146  crates/utiny-lir/src/explain.rs
+     34  crates/utiny-lir/src/lib.rs
+    279  crates/utiny-lir/src/model.rs
+    295  crates/utiny-lir/src/verify_ssa.rs
+  crates/utiny-lir/src/lib.rs: 4 private items -> pub(crate): `ptr_int_compatible`, `terminator_targets`, `compute_dominators`, `err`
+## 2, red, in the probe clone:
+probe=95dcd7c at 2026-12-06 15:20:24
+== git -C /tmp/utiny-probe-clone status --short
+ M tests/crate_file_oversize/mod.rs
+== cargo test --locked --workspace --test crate_file_layout
+   Compiling version_check v0.9.5
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling typenum v1.20.1
+   Compiling libc v0.2.191
+   Compiling serde_core v1.0.229
+   Compiling zmij v1.0.23
+   Compiling serde v1.0.229
+   Compiling serde_json v1.0.154
+   Compiling cfg-if v1.0.5
+   Compiling memchr v2.8.3
+   Compiling generic-array v0.14.7
+   Compiling itoa v1.0.19
+   Compiling crossbeam-utils v0.8.23
+   Compiling crossbeam-epoch v0.9.21
+   Compiling crossbeam-deque v0.8.8
+   Compiling rayon-core v1.13.0
+   Compiling either v1.19.0
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling digest v0.10.7
+   Compiling cpufeatures v0.2.17
+   Compiling syn v3.0.10
+   Compiling sha2 v0.10.9
+   Compiling rayon v1.12.0
+   Compiling serde_derive v1.0.229
+   Compiling utiny-core v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-core)
+   Compiling utiny-ir v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-ir)
+   Compiling utiny-stdlib v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-stdlib)
+   Compiling utiny-frontend-spi v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-frontend-spi)
+   Compiling utiny-lir v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-lir)
+   Compiling utiny-frontend-cpreproc v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-frontend-cpreproc)
+   Compiling utiny-frontend-go v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-frontend-go)
+   Compiling utiny-frontend-rust v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-frontend-rust)
+   Compiling utiny-frontend-python v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-frontend-python)
+   Compiling utiny-frontend-minilang v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-frontend-minilang)
+   Compiling utiny-frontend-cpp v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-frontend-cpp)
+   Compiling utiny-frontend-c v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-frontend-c)
+   Compiling utiny-backend v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-backend)
+   Compiling utiny-frontends v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-frontends)
+   Compiling utiny-driver v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-driver)
+   Compiling utiny-compiler v0.1.0 (/private/tmp/utiny-probe-clone)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.90s
+     Running tests/crate_file_layout.rs (/tmp/utiny-probe-target/debug/deps/crate_file_layout-4cd9a8da8f86ddfd)
+
+running 2 tests
+test test_layout_08_registrations_cannot_get_looser ... ok
+test test_layout_07_other_crates_files_stay_within_300_lines ... FAILED
+
+failures:
+
+---- test_layout_07_other_crates_files_stay_within_300_lines stdout ----
+
+thread 'test_layout_07_other_crates_files_stay_within_300_lines' (7946036) panicked at tests/crate_file_layout.rs:124:5:
+TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered:
+  crates/utiny-lir/src/lib.rs: 740 lines
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_layout_07_other_crates_files_stay_within_300_lines
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p utiny-compiler --test crate_file_layout`
+exit=101
+== python3 -I -m unittest discover -s scripts/refactor -p 'test_layout_registration.py'
+..F..
+======================================================================
+FAIL: test_the_table_names_every_oversize_file_of_the_other_crates (test_layout_registration.CrateRegistration.test_the_table_names_every_oversize_file_of_the_other_crates)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/utiny-probe-clone/scripts/refactor/test_layout_registration.py", line 138, in test_the_table_names_every_oversize_file_of_the_other_crates
+    self.assertEqual(
+    ~~~~~~~~~~~~~~~~^
+        sorted(table),
+        ^^^^^^^^^^^^^^
+        sorted(over),
+        ^^^^^^^^^^^^^
+        "the table names exactly the files of the other crates that are over the limit",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+AssertionError: Lists differ: ['cra[545 chars]'crates/utiny-lir/src/lower.rs'] != ['cra[545 chars]'crates/utiny-lir/src/lib.rs', 'crates/utiny-lir/src/lower.rs']
+
+First differing element 15:
+'crates/utiny-lir/src/lower.rs'
+'crates/utiny-lir/src/lib.rs'
+
+Second list contains 1 additional elements.
+First extra element 16:
+'crates/utiny-lir/src/lower.rs'
+
+Diff is 664 characters long. Set self.maxDiff to None to see it. : the table names exactly the files of the other crates that are over the limit
+
+----------------------------------------------------------------------
+Ran 5 tests in 8.236s
+
+FAILED (failures=1)
+exit=1
+## 3, the byte comparison, the expected tree / the probe clone / the working tree, and `check` in both:
+plan directory: /tmp/utiny-split-crates/crates__utiny-lir__src__lib-3
+== sha1, expected tree / probe clone / working tree
+-- crates/utiny-lir/src/explain.rs
+expected    9f1f98b6fe12a757c02b89254e089a116e5576a5
+probe       9f1f98b6fe12a757c02b89254e089a116e5576a5
+working tree9f1f98b6fe12a757c02b89254e089a116e5576a5
+-- crates/utiny-lir/src/lib.rs
+expected    fe388a93e110fb6578b5e5f81c8260a647046bde
+probe       fe388a93e110fb6578b5e5f81c8260a647046bde
+working treefe388a93e110fb6578b5e5f81c8260a647046bde
+-- crates/utiny-lir/src/model.rs
+expected    2f050c7587d2928b5d2493d5cfbec3101be6cf2a
+probe       2f050c7587d2928b5d2493d5cfbec3101be6cf2a
+working tree2f050c7587d2928b5d2493d5cfbec3101be6cf2a
+-- crates/utiny-lir/src/verify_ssa.rs
+expected    d2465673bb0ca42fc8c89e4c24c7227365154dcf
+probe       d2465673bb0ca42fc8c89e4c24c7227365154dcf
+working treed2465673bb0ca42fc8c89e4c24c7227365154dcf
+== wc -l, working tree
+     146 /Users/rs/Desktop/project/UTinyCompiler/crates/utiny-lir/src/explain.rs
+      34 /Users/rs/Desktop/project/UTinyCompiler/crates/utiny-lir/src/lib.rs
+     279 /Users/rs/Desktop/project/UTinyCompiler/crates/utiny-lir/src/model.rs
+     295 /Users/rs/Desktop/project/UTinyCompiler/crates/utiny-lir/src/verify_ssa.rs
+== check, probe clone: python3 scripts/refactor/split_crates.py check --file crates/utiny-lir/src/lib.rs --dest /tmp/utiny-split-crates/crates__utiny-lir__src__lib-3
+no difference
+exit=0
+== check, working tree: the same command
+no difference
+exit=0
+## 4, the first build, in the probe clone (exit 101):
+probe=95dcd7c at 2026-12-06 15:22:33
+== cargo build --locked --workspace
+   Compiling utiny-lir v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-lir)
+error[E0624]: method `def` is private
+   --> crates/utiny-lir/src/passes/cfg/rewrite.rs:19:35
+    |
+ 19 |             if let Some(d) = inst.def() {
+    |                                   ^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:223:5
+    |
+223 |     fn def(&self) -> Option<Reg> {
+    |     ---------------------------- private method defined here
+
+error[E0624]: method `uses` is private
+   --> crates/utiny-lir/src/passes/cfg/rewrite.rs:22:27
+    |
+ 22 |             for u in inst.uses() {
+    |                           ^^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:243:5
+    |
+243 |     fn uses(&self) -> Vec<Reg> {
+    |     -------------------------- private method defined here
+
+error[E0624]: method `def` is private
+   --> crates/utiny-lir/src/passes/cfg/rewrite.rs:51:47
+    |
+ 51 |             if let (Some(d), Some(t)) = (inst.def(), inst.result_ty()) {
+    |                                               ^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:223:5
+    |
+223 |     fn def(&self) -> Option<Reg> {
+    |     ---------------------------- private method defined here
+
+error[E0624]: method `result_ty` is private
+   --> crates/utiny-lir/src/passes/cfg/rewrite.rs:51:59
+    |
+ 51 |             if let (Some(d), Some(t)) = (inst.def(), inst.result_ty()) {
+    |                                                           ^^^^^^^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:263:5
+    |
+263 |     fn result_ty(&self) -> Option<LirType> {
+    |     -------------------------------------- private method defined here
+
+error[E0624]: method `def` is private
+   --> crates/utiny-lir/src/passes/dce.rs:95:39
+    |
+ 95 |                 let feeds_live = inst.def().is_some_and(|d| live.contains(&d));
+    |                                       ^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:223:5
+    |
+223 |     fn def(&self) -> Option<Reg> {
+    |     ---------------------------- private method defined here
+
+error[E0624]: method `uses` is private
+   --> crates/utiny-lir/src/passes/dce.rs:98:38
+    |
+ 98 |                     live.extend(inst.uses());
+    |                                      ^^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:243:5
+    |
+243 |     fn uses(&self) -> Vec<Reg> {
+    |     -------------------------- private method defined here
+
+error[E0624]: method `uses` is private
+   --> crates/utiny-lir/src/passes/dce.rs:162:27
+    |
+162 |             for r in inst.uses() {
+    |                           ^^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:243:5
+    |
+243 |     fn uses(&self) -> Vec<Reg> {
+    |     -------------------------- private method defined here
+
+error[E0624]: method `def` is private
+   --> crates/utiny-lir/src/passes/escape/analyze.rs:72:35
+    |
+ 72 |             if let Some(d) = inst.def() {
+    |                                   ^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:223:5
+    |
+223 |     fn def(&self) -> Option<Reg> {
+    |     ---------------------------- private method defined here
+
+error[E0624]: method `uses` is private
+   --> crates/utiny-lir/src/passes/escape/analyze.rs:195:30
+    |
+195 |                     if other.uses().iter().any(|u| set.contains(u)) {
+    |                              ^^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:243:5
+    |
+243 |     fn uses(&self) -> Vec<Reg> {
+    |     -------------------------- private method defined here
+
+error[E0624]: method `def` is private
+   --> crates/utiny-lir/src/passes/gvn.rs:77:44
+    |
+ 77 |         let (Some(def), Some(key)) = (inst.def(), value_key(&inst)) else {
+    |                                            ^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:223:5
+    |
+223 |     fn def(&self) -> Option<Reg> {
+    |     ---------------------------- private method defined here
+
+error[E0624]: method `uses` is private
+   --> crates/utiny-lir/src/passes/inline/clone.rs:67:30
+    |
+ 67 |             regs.extend(inst.uses());
+    |                              ^^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:243:5
+    |
+243 |     fn uses(&self) -> Vec<Reg> {
+    |     -------------------------- private method defined here
+
+error[E0624]: method `def` is private
+   --> crates/utiny-lir/src/passes/inline/clone.rs:68:35
+    |
+ 68 |             if let Some(d) = inst.def() {
+    |                                   ^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:223:5
+    |
+223 |     fn def(&self) -> Option<Reg> {
+    |     ---------------------------- private method defined here
+
+error[E0624]: method `def` is private
+   --> crates/utiny-lir/src/passes/licm.rs:125:29
+    |
+125 |             let def = moved.def();
+    |                             ^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:223:5
+    |
+223 |     fn def(&self) -> Option<Reg> {
+    |     ---------------------------- private method defined here
+
+error[E0624]: method `uses` is private
+   --> crates/utiny-lir/src/passes/licm.rs:144:10
+    |
+144 |     inst.uses()
+    |          ^^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:243:5
+    |
+243 |     fn uses(&self) -> Vec<Reg> {
+    |     -------------------------- private method defined here
+
+error[E0624]: method `def` is private
+   --> crates/utiny-lir/src/passes/licm.rs:174:35
+    |
+174 |             if let Some(d) = inst.def() {
+    |                                   ^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:223:5
+    |
+223 |     fn def(&self) -> Option<Reg> {
+    |     ---------------------------- private method defined here
+
+error[E0624]: method `uses` is private
+   --> crates/utiny-lir/src/passes/mem2reg/cleanup.rs:50:24
+    |
+ 50 |             for u in i.uses() {
+    |                        ^^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:243:5
+    |
+243 |     fn uses(&self) -> Vec<Reg> {
+    |     -------------------------- private method defined here
+
+error[E0624]: method `def` is private
+   --> crates/utiny-lir/src/passes/mem2reg/slots.rs:17:35
+    |
+ 17 |             if let Some(d) = inst.def() {
+    |                                   ^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:223:5
+    |
+223 |     fn def(&self) -> Option<Reg> {
+    |     ---------------------------- private method defined here
+
+error[E0624]: method `uses` is private
+   --> crates/utiny-lir/src/passes/mem2reg/slots.rs:20:27
+    |
+ 20 |             for u in inst.uses() {
+    |                           ^^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:243:5
+    |
+243 |     fn uses(&self) -> Vec<Reg> {
+    |     -------------------------- private method defined here
+
+error[E0624]: method `uses` is private
+   --> crates/utiny-lir/src/passes/mem2reg/slots.rs:142:36
+    |
+142 |                     for u in other.uses() {
+    |                                    ^^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:243:5
+    |
+243 |     fn uses(&self) -> Vec<Reg> {
+    |     -------------------------- private method defined here
+
+error[E0624]: method `def` is private
+   --> crates/utiny-lir/src/passes/sccp/rewrite.rs:19:32
+    |
+ 19 |             let Some(d) = inst.def() else {
+    |                                ^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:223:5
+    |
+223 |     fn def(&self) -> Option<Reg> {
+    |     ---------------------------- private method defined here
+
+error[E0624]: method `def` is private
+   --> crates/utiny-lir/src/passes/sccp.rs:155:35
+    |
+155 |             if let Some(d) = inst.def() {
+    |                                   ^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:223:5
+    |
+223 |     fn def(&self) -> Option<Reg> {
+    |     ---------------------------- private method defined here
+
+error[E0624]: method `def` is private
+   --> crates/utiny-lir/src/passes/sccp.rs:235:21
+    |
+235 |             if inst.def().is_some() {
+    |                     ^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:223:5
+    |
+223 |     fn def(&self) -> Option<Reg> {
+    |     ---------------------------- private method defined here
+
+error[E0624]: method `block` is private
+   --> crates/utiny-lir/src/verify_ssa.rs:18:18
+    |
+ 18 |             if f.block(t).is_none() {
+    |                  ^^^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:212:5
+    |
+212 |     fn block(&self, id: usize) -> Option<&LirBlock> {
+    |     ----------------------------------------------- private method defined here
+
+error[E0624]: method `def` is private
+   --> crates/utiny-lir/src/verify_ssa.rs:38:35
+    |
+ 38 |             if let Some(d) = inst.def() {
+    |                                   ^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:223:5
+    |
+223 |     fn def(&self) -> Option<Reg> {
+    |     ---------------------------- private method defined here
+
+error[E0624]: method `result_ty` is private
+   --> crates/utiny-lir/src/verify_ssa.rs:47:39
+    |
+ 47 |                 if let Some(t) = inst.result_ty() {
+    |                                       ^^^^^^^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:263:5
+    |
+263 |     fn result_ty(&self) -> Option<LirType> {
+    |     -------------------------------------- private method defined here
+
+error[E0624]: method `def` is private
+   --> crates/utiny-lir/src/verify_ssa.rs:125:39
+    |
+125 |                 if let Some(d) = inst.def() {
+    |                                       ^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:223:5
+    |
+223 |     fn def(&self) -> Option<Reg> {
+    |     ---------------------------- private method defined here
+
+error[E0624]: method `uses` is private
+   --> crates/utiny-lir/src/verify_ssa.rs:130:27
+    |
+130 |             for u in inst.uses() {
+    |                           ^^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:243:5
+    |
+243 |     fn uses(&self) -> Vec<Reg> {
+    |     -------------------------- private method defined here
+
+error[E0624]: method `def` is private
+   --> crates/utiny-lir/src/verify_ssa.rs:152:35
+    |
+152 |             if let Some(d) = inst.def() {
+    |                                   ^^^ private method
+    |
+   ::: crates/utiny-lir/src/model.rs:223:5
+    |
+223 |     fn def(&self) -> Option<Reg> {
+    |     ---------------------------- private method defined here
+
+For more information about this error, try `rustc --explain E0624`.
+error: could not compile `utiny-lir` (lib) due to 28 previous errors
+exit=101
+## 5, the plan again after the entry gained the methods, and what it changes against the second plan:
+plan of crates/utiny-lir/src/lib.rs (34 lines after the cut) in /private/tmp/utiny-split-crates/crates__utiny-lir__src__lib-3
+    146  crates/utiny-lir/src/explain.rs
+     34  crates/utiny-lir/src/lib.rs
+    279  crates/utiny-lir/src/model.rs
+    295  crates/utiny-lir/src/verify_ssa.rs
+  crates/utiny-lir/src/lib.rs: 4 private items -> pub(crate): `ptr_int_compatible`, `terminator_targets`, `compute_dominators`, `err`
+  crates/utiny-lir/src/lib.rs: `LirFunction::block` private -> pub(crate) (private method)
+  crates/utiny-lir/src/lib.rs: `LirInst::def` private -> pub(crate) (private method)
+  crates/utiny-lir/src/lib.rs: `LirInst::uses` private -> pub(crate) (private method)
+  crates/utiny-lir/src/lib.rs: `LirInst::result_ty` private -> pub(crate) (private method)
+diff -r /tmp/utiny-split-crates/crates__utiny-lir__src__lib-2/expected/crates/utiny-lir/src/model.rs /tmp/utiny-split-crates/crates__utiny-lir__src__lib-3/expected/crates/utiny-lir/src/model.rs
+212c212
+<     fn block(&self, id: usize) -> Option<&LirBlock> {
+---
+>     pub(crate) fn block(&self, id: usize) -> Option<&LirBlock> {
+223c223
+<     fn def(&self) -> Option<Reg> {
+---
+>     pub(crate) fn def(&self) -> Option<Reg> {
+243c243
+<     fn uses(&self) -> Vec<Reg> {
+---
+>     pub(crate) fn uses(&self) -> Vec<Reg> {
+263c263
+<     fn result_ty(&self) -> Option<LirType> {
+---
+>     pub(crate) fn result_ty(&self) -> Option<LirType> {
+## 6, after the four lines were edited in the probe clone: build, clippy and the layout test there (all exit 0):
+probe=95dcd7c at 2026-12-06 15:23:13
+== cargo build --locked --workspace
+   Compiling utiny-lir v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-lir)
+   Compiling utiny-backend v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-backend)
+   Compiling utiny-driver v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-driver)
+   Compiling utiny-compiler v0.1.0 (/private/tmp/utiny-probe-clone)
+   Compiling utiny-cli v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.89s
+exit=0
+== cargo clippy --locked --workspace --all-targets -- -D warnings
+    Checking typenum v1.20.1
+    Checking memchr v2.8.3
+    Checking serde_core v1.0.229
+    Checking libc v0.2.191
+    Checking zmij v1.0.23
+    Checking cfg-if v1.0.5
+    Checking itoa v1.0.19
+    Checking crossbeam-utils v0.8.23
+    Checking either v1.19.0
+    Checking crossbeam-epoch v0.9.21
+    Checking crossbeam-deque v0.8.8
+    Checking generic-array v0.14.7
+    Checking rayon-core v1.13.0
+    Checking cpufeatures v0.2.17
+    Checking rayon v1.12.0
+    Checking crypto-common v0.1.7
+    Checking block-buffer v0.10.4
+    Checking digest v0.10.7
+    Checking sha2 v0.10.9
+    Checking serde_json v1.0.154
+    Checking serde v1.0.229
+    Checking utiny-core v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-core)
+    Checking utiny-ir v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-ir)
+    Checking utiny-stdlib v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-stdlib)
+    Checking utiny-frontend-spi v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-frontend-spi)
+    Checking utiny-lir v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-lir)
+    Checking utiny-frontend-cpreproc v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-frontend-cpreproc)
+    Checking utiny-frontend-python v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-frontend-python)
+    Checking utiny-frontend-go v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-frontend-go)
+    Checking utiny-frontend-rust v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-frontend-rust)
+    Checking utiny-frontend-minilang v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-frontend-minilang)
+    Checking utiny-frontend-c v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-frontend-c)
+    Checking utiny-frontend-cpp v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-frontend-cpp)
+    Checking utiny-backend v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-backend)
+    Checking utiny-frontends v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-frontends)
+    Checking utiny-driver v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-driver)
+    Checking utiny-compiler v0.1.0 (/private/tmp/utiny-probe-clone)
+    Checking utiny-cli v0.1.0 (/private/tmp/utiny-probe-clone/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 10.28s
+exit=0
+== cargo test --locked --workspace --test crate_file_layout
+   Compiling utiny-compiler v0.1.0 (/private/tmp/utiny-probe-clone)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s
+     Running tests/crate_file_layout.rs (/tmp/utiny-probe-target/debug/deps/crate_file_layout-4cd9a8da8f86ddfd)
+
+running 2 tests
+test test_layout_08_registrations_cannot_get_looser ... ok
+test test_layout_07_other_crates_files_stay_within_300_lines ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+exit=0
+## 7, `check` in the working tree (exit 0):
+no difference
+## 8, gates of the tree under test (e59bdea plus the six files of this commit), run before the commit in the scratch clone; this block was appended afterwards. The run began and ended on the same HEAD:
+start 2026-12-06 15:25:00 HEAD e59bdea tree 14a09df93af2dea85742f6196c2500e354d90731 label lir-root-r1
+== export /tmp/utiny-gate-clone, target /tmp/utiny-target-gate
+== R1
+exit=0
+== R5 (the tree against e59bdea; no line means no manifest changed)
+(end R5)
+== R6
+      22
+== the tree against e59bdea
+ crates/utiny-lir/src/explain.rs        | 146 +++++++
+ crates/utiny-lir/src/lib.rs            | 732 +--------------------------------
+ crates/utiny-lir/src/model.rs          | 279 +++++++++++++
+ crates/utiny-lir/src/verify_ssa.rs     | 295 +++++++++++++
+ scripts/refactor/split_crates_fixes.py |  10 +
+ tests/crate_file_oversize/mod.rs       |   8 +-
+ 6 files changed, 744 insertions(+), 726 deletions(-)
+== the export against the tree (nothing between the lines means it is the tree)
+(end export check)
+== python 15:25:00
+Ran 135 tests in 38.616s
+
+OK
+exit=0
+== build 15:25:39
+   Compiling utiny-compiler v0.1.0 (/private/tmp/utiny-gate-clone)
+   Compiling utiny-cli v0.1.0 (/private/tmp/utiny-gate-clone/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.11s
+exit=0
+compiling=5
+== fmt 15:25:43
+
+exit=0
+== clippy 15:25:44
+    Checking utiny-compiler v0.1.0 (/private/tmp/utiny-gate-clone)
+    Checking utiny-cli v0.1.0 (/private/tmp/utiny-gate-clone/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.36s
+exit=0
+== test 15:25:48
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites 15:28:02
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+crate_file_layout exit=0
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== self-check 15:28:02
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 15:28:02
+== run lir-root-r1 over e59bdea, tree 14a09df93af2dea85742f6196c2500e354d90731, 15:25:00
+STABLE run=lir-root-r1 base=e59bdea tree=14a09df93af2dea85742f6196c2500e354d90731 at 15:28:02

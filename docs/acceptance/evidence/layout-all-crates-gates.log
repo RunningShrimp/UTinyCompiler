@@ -5922,3 +5922,24 @@ gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 
   R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN.
 no behavior change intended: pure code motion plus the enumerated mechanical adaptations.
 STABLE run=frontend-c-lower-binary base=3999dea at 2026-12-06 19:51:08
+
+== run frontend-cpp-lower-expr over 1b28526, 19:53-20:00
+label: frontend-cpp-lower-expr
+base: 1b28526
+red: tests/frontend_oversize/mod.rs entry removed (OVERSIZE_FUNCTIONS 17 -> 16); cargo test --locked --test frontend_crate_layout ->
+     TEST-LAYOUT-05: frontend files stay within 300 lines unless registered
+     crates/utiny-frontend-cpp/src/lower/lower_expr.rs: 503 lines
+     test result: FAILED. 5 passed; 1 failed
+green: crates/utiny-frontend-cpp/src/lower/lower_expr.rs 503 -> 269; new crates/utiny-frontend-cpp/src/lower/lower_expr/object_lifecycle.rs 206
+       (lower_new_obj, lower_delete_obj, lower_make_lambda); new crates/utiny-frontend-cpp/src/lower/lower_expr/init_list.rs 71 (lower_init_list)
+wc -l: 269 / 206 / 71 (sum 546)
+equivalence: bodies moved verbatim from arms NewObj (old 229-269), DeleteObj (277-302), MakeLambda (311-425), InitList (431-489).
+  Adaptations: array_len.as_ref(); ctor_mangled.as_deref(); dtor_mangled.as_deref(); *lambda_id -> lambda_id at two sites.
+  Token comparison: InitList 440 == 440 exact; MakeLambda 812 vs 810 (only the two intended deref removals);
+  DeleteObj and NewObj deltas are rustfmt-only (block match arms collapsed to expression form) plus the .as_ref/.as_deref adaptations.
+gates: cargo build --locked --workspace 0; cargo fmt --all -- --check 0; cargo clippy --locked --workspace --all-targets -- -D warnings 0;
+  cargo test --locked --workspace --all-targets 0 (75 result blocks, passed=563 failed=0); crate_file_layout 2 passed; frontend_crate_layout 6 passed;
+  python3 -I -m unittest discover -s scripts/refactor -p 'test_*.py' 136 OK; bash scripts/self-check.sh PASS; R1 0; R5 0 changed lines; R6 22 UNKNOWN.
+  scripts/refactor/test_layout_registration.py DECOMPOSED_FUNCTIONS 27 -> 28.
+no behavior change intended (verbatim move; dispatch only).
+STABLE run=frontend-cpp-lower-expr base=1b28526 at 2026-12-06 20:00:55

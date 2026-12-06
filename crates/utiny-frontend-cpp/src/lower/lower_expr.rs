@@ -1,5 +1,8 @@
 use super::*;
 
+mod init_list;
+mod object_lifecycle;
+
 // ============================================================================
 // Expression lowering
 // ============================================================================
@@ -226,47 +229,7 @@ impl<'u> Lowerer<'u> {
                 args,
                 array_len,
             } => {
-                let et = self.ty(elem_ty);
-                let ep = self.table.intern(TypeKind::Pointer {
-                    target: et,
-                    qualifiers: Qualifiers::default(),
-                    allow_arithmetic: true,
-                });
-                if let Some(len) = array_len {
-                    self.lower_expr(fb, len, bag);
-                    fb.emit(InstructionV2::HeapAllocAt {
-                        ptr_ty: ep,
-                        count_on_stack: true,
-                        source: self.sp(),
-                    });
-                } else {
-                    fb.emit(InstructionV2::HeapAllocAt {
-                        ptr_ty: ep,
-                        count_on_stack: false,
-                        source: self.sp(),
-                    });
-                }
-                let slot = fb.alloc_local(ep);
-                fb.emit(InstructionV2::Local(slot, ep));
-                fb.emit(InstructionV2::StoreLocal(slot));
-                if let Some(cm) = ctor_mangled {
-                    fb.emit(InstructionV2::LoadLocal(slot));
-                    for a in args {
-                        self.lower_expr(fb, a, bag);
-                    }
-                    match self.call_target(cm) {
-                        CallTarget::Direct(idx) => {
-                            fb.emit(InstructionV2::CallDirect { function: idx })
-                        }
-                        CallTarget::Extern(idx) => {
-                            fb.emit(InstructionV2::CallExtern { import_idx: idx })
-                        }
-                    }
-                }
-                if let CppType::Class(cn) = elem_ty {
-                    self.emit_vptr_setup_for_var(fb, cn, slot);
-                }
-                fb.emit(InstructionV2::LoadLocal(slot));
+                self.lower_new_obj(fb, elem_ty, ctor_mangled, args, array_len, bag);
             }
             CheckedExprKind::DeleteObj {
                 expr,
@@ -274,32 +237,7 @@ impl<'u> Lowerer<'u> {
                 dtor_mangled,
                 ..
             } => {
-                self.lower_expr(fb, expr, bag);
-                let et = self.ty(elem_ty);
-                let ep = self.table.intern(TypeKind::Pointer {
-                    target: et,
-                    qualifiers: Qualifiers::default(),
-                    allow_arithmetic: true,
-                });
-                let slot = fb.alloc_local(ep);
-                fb.emit(InstructionV2::Local(slot, ep));
-                fb.emit(InstructionV2::StoreLocal(slot));
-                if let Some(dm) = dtor_mangled {
-                    fb.emit(InstructionV2::LoadLocal(slot));
-                    match self.call_target(dm) {
-                        CallTarget::Direct(idx) => {
-                            fb.emit(InstructionV2::CallDirect { function: idx })
-                        }
-                        CallTarget::Extern(idx) => {
-                            fb.emit(InstructionV2::CallExtern { import_idx: idx })
-                        }
-                    }
-                }
-                fb.emit(InstructionV2::LoadLocal(slot));
-                fb.emit(InstructionV2::HeapFreeAt {
-                    ptr_ty: ep,
-                    source: self.sp(),
-                });
+                self.lower_delete_obj(fb, expr, elem_ty, dtor_mangled, bag);
             }
             CheckedExprKind::MoveExpr(inner) => {
                 self.lower_expr(fb, inner, bag);
@@ -308,185 +246,13 @@ impl<'u> Lowerer<'u> {
                 lambda_id,
                 captures,
             } => {
-                // Build env: allocate a struct of captures on the heap
-                let lam = self
-                    .unit
-                    .lambdas
-                    .iter()
-                    .find(|l| l.id == *lambda_id)
-                    .cloned();
-                let fn_idx = self.lambda_fn_idx(*lambda_id, lam.as_ref());
-                if captures.is_empty() {
-                    let i8t = self.table.i8_id();
-                    let envp = self.table.intern(TypeKind::Pointer {
-                        target: i8t,
-                        qualifiers: Qualifiers::default(),
-                        allow_arithmetic: true,
-                    });
-                    fb.emit(InstructionV2::ConstNull(envp));
-                    let cft = lam
-                        .as_ref()
-                        .map(|l| self.lambda_closure_ft(l))
-                        .unwrap_or_else(|| {
-                            self.table.intern(TypeKind::Func {
-                                params: vec![],
-                                results: vec![],
-                                is_closure: true,
-                            })
-                        });
-                    fb.emit(InstructionV2::MakeClosure {
-                        func_ty: cft,
-                        function: fn_idx,
-                        env_ptr_ty: Some(envp),
-                    });
-                } else {
-                    // env struct type
-                    let cap_tys: Vec<TypeId> =
-                        captures.iter().map(|(_, t, _)| self.ty(t)).collect();
-                    let (size, align, offsets) = self.layout_fields(&cap_tys);
-                    let env_fields: Vec<StructFieldDef> = captures
-                        .iter()
-                        .zip(&offsets)
-                        .map(|((n, t, _), off)| StructFieldDef {
-                            name: n.clone(),
-                            ty: self.ty(t),
-                            byte_offset: *off,
-                            bitfield: None,
-                            embedded: false,
-                        })
-                        .collect();
-                    let env_nominal =
-                        self.nominal(CLASS_PREFIX, &format!("__lambda_env_{lambda_id}"));
-                    let env_ty = self.table.intern(TypeKind::Struct {
-                        nominal_id: env_nominal,
-                        fields: env_fields,
-                        size,
-                        align,
-                        has_flex_array: false,
-                    });
-                    let env_ptr = self.table.intern(TypeKind::Pointer {
-                        target: env_ty,
-                        qualifiers: Qualifiers::default(),
-                        allow_arithmetic: true,
-                    });
-                    fb.emit(InstructionV2::HeapAllocAt {
-                        ptr_ty: env_ptr,
-                        count_on_stack: false,
-                        source: self.sp(),
-                    });
-                    let env_slot = fb.alloc_local(env_ptr);
-                    fb.emit(InstructionV2::Local(env_slot, env_ptr));
-                    fb.emit(InstructionV2::StoreLocal(env_slot));
-                    for (i, (n, t, by_ref)) in captures.iter().enumerate() {
-                        fb.emit(InstructionV2::LoadLocal(env_slot));
-                        let ft = self.ty(t);
-                        let fp = self.table.intern(TypeKind::Pointer {
-                            target: ft,
-                            qualifiers: Qualifiers::default(),
-                            allow_arithmetic: true,
-                        });
-                        fb.emit(InstructionV2::FieldPtr {
-                            ptr_ty: env_ptr,
-                            field_idx: i,
-                            out_ptr_ty: fp,
-                        });
-                        // Load the captured variable (by value or by ref)
-                        let var_e = CheckedExpr {
-                            kind: CheckedExprKind::Var(n.clone()),
-                            ty: t.clone(),
-                            cat: ValueCat::LValue,
-                            span: 0..0,
-                        };
-                        let _ = by_ref;
-                        self.lower_expr(fb, &var_e, bag);
-                        fb.emit(InstructionV2::StorePtrAt {
-                            ptr_ty: fp,
-                            volatile: false,
-                            atomic: false,
-                            source: self.sp(),
-                        });
-                    }
-                    fb.emit(InstructionV2::LoadLocal(env_slot));
-                    let closure_ft = lam
-                        .as_ref()
-                        .map(|l| self.lambda_closure_ft(l))
-                        .unwrap_or_else(|| {
-                            self.table.intern(TypeKind::Func {
-                                params: vec![],
-                                results: vec![],
-                                is_closure: true,
-                            })
-                        });
-                    fb.emit(InstructionV2::MakeClosure {
-                        func_ty: closure_ft,
-                        function: fn_idx,
-                        env_ptr_ty: Some(env_ptr),
-                    });
-                }
+                self.lower_make_lambda(fb, *lambda_id, captures, bag);
             }
             CheckedExprKind::StlOp { op, args } => {
                 self.lower_stl_op(fb, op, args, &e.ty, bag);
             }
             CheckedExprKind::InitList(elems) => {
-                // Build array value
-                let arr_ty = self.ty(&e.ty);
-                let len = elems.len() as u64;
-                let _ = arr_ty;
-                let elem_ty = elems
-                    .first()
-                    .map(|x| self.ty(&x.ty))
-                    .unwrap_or(self.table.i64_id());
-                let slice_arr = self.table.intern(TypeKind::Array { elem: elem_ty, len });
-                let arr_ptr_ty = self.table.intern(TypeKind::Pointer {
-                    target: slice_arr,
-                    qualifiers: Qualifiers::default(),
-                    allow_arithmetic: true,
-                });
-                let slot = fb.alloc_local(arr_ptr_ty);
-                fb.emit(InstructionV2::Local(slot, arr_ptr_ty));
-                fb.emit(InstructionV2::StackAllocAt {
-                    ptr_ty: arr_ptr_ty,
-                    count_on_stack: false,
-                    readonly: false,
-                    source: self.sp(),
-                });
-                fb.emit(InstructionV2::StoreLocal(slot));
-                for (i, el) in elems.iter().enumerate() {
-                    let ep = self.table.intern(TypeKind::Pointer {
-                        target: elem_ty,
-                        qualifiers: Qualifiers::default(),
-                        allow_arithmetic: true,
-                    });
-                    let i64t = self.table.i64_id();
-                    fb.emit(InstructionV2::LoadLocal(slot));
-                    fb.emit(InstructionV2::ConstInt {
-                        ty: i64t,
-                        bits: i as u64,
-                    });
-                    fb.emit(InstructionV2::PtrAddAt {
-                        ptr_ty: ep,
-                        source: self.sp(),
-                    });
-                    self.lower_expr(fb, el, bag);
-                    fb.emit(InstructionV2::StorePtrAt {
-                        ptr_ty: ep,
-                        volatile: false,
-                        atomic: false,
-                        source: self.sp(),
-                    });
-                }
-                fb.emit(InstructionV2::LoadLocal(slot));
-                let arr_ptr = self.table.intern(TypeKind::Pointer {
-                    target: slice_arr,
-                    qualifiers: Qualifiers::default(),
-                    allow_arithmetic: true,
-                });
-                fb.emit(InstructionV2::LoadPtrAt {
-                    ptr_ty: arr_ptr,
-                    volatile: false,
-                    atomic: false,
-                    source: self.sp(),
-                });
+                self.lower_init_list(fb, e, elems, bag);
             }
             CheckedExprKind::OStreamRef { .. } => {
                 let i64t = self.table.i64_id();

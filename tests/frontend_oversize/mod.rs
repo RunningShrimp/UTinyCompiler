@@ -17,10 +17,7 @@ use super::{FACADE_CRATE, FRONTEND_CRATES, workspace_root};
 const LIMIT: usize = 300;
 
 /// Files that hold one function longer than the limit: (path, line cap).
-const OVERSIZE_FUNCTIONS: [(&str, usize); 1] = [(
-    "crates/utiny-frontend-python/src/runtime/emit_all_intrinsics_fn.rs",
-    2846,
-)];
+const OVERSIZE_FUNCTIONS: [(&str, usize); 0] = [];
 
 /// Files that hold one trait impl longer than the limit: (path, line cap).
 const OVERSIZE_TRAIT_IMPLS: [(&str, usize); 1] = [(

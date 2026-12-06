@@ -6275,3 +6275,66 @@ gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 
 no behavior change intended: phase order, diagnostics, vtable mutation order and the synthesized
 members are unchanged; only where the code lives changed.
 STABLE run=frontend-cpp-register-concrete-class base=9af14ad at 2026-12-06 21:11:29
+# ---- d9ca11c refactor(frontends): split the Go named-statement parser by statement family ----
+== run frontend-go-parse-named-statement over d9ca11c (2026-12-06 21:15:59-21:22:15) ==
+target: crates/utiny-frontend-go/src/go1/body/parse_named_statement.rs 702 lines, one
+FnLowerer::parse_named_statement method (the whole file besides 'use super::*;' and the impl).
+red: removed the (path, 702) entry from tests/frontend_oversize/mod.rs (OVERSIZE_FUNCTIONS
+sentinel 9 -> 8); cargo test --locked --test frontend_crate_layout:
+  TEST-LAYOUT-05: frontend files stay within 300 lines unless registered:
+    crates/utiny-frontend-go/src/go1/body/parse_named_statement.rs: 702 lines
+  test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
+green: wc -l 99 root / 131 assign / 136 builtins / 120 calls / 76 chan / 167 clear / 30 decl /
+  73 incdec (sum 832).
+root: 'use super::*;', 7 mod lines, then parse_named_statement: expect_identifier, then the
+original dispatch chain by first token / cursor lookahead: close -> clear -> panic -> copy ->
+delete (each helper is called only after the cursor consumed '('), generic call when the
+template table holds first.text and peek is '(' or '[', indirect call when '(' was consumed,
+multi-lvalue assignment after ',', short var decl after ':=', package-var chain (helper returns
+bool), then the local lvalue prep kept in the root (lookup_local, facts.local, LoadCell/Load),
+parse_postfix, and the remaining chain: ',' -> multi-lvalue, '<-' -> channel send, method/
+interface/indirect call -> discarded call, incdec -> compound -> plain assignment.
+children (crates/utiny-frontend-go/src/go1/body/parse_named_statement/):
+  assign.rs 131 (parse_multi_lvalue_assign, parse_plain_assign_stmt)
+  builtins.rs 136 (parse_close_stmt, parse_panic_stmt, parse_copy_stmt, parse_delete_stmt)
+  calls.rs 120 (parse_generic_call_stmt, parse_indirect_call_stmt, parse_pkgvar_call_stmt,
+    parse_discarded_call_stmt)
+  chan.rs 76 (parse_channel_send_stmt)
+  clear.rs 167 (parse_clear_stmt)
+  decl.rs 30 (parse_short_var_decl_stmt)
+  incdec.rs 73 (parse_incdec_stmt, parse_compound_assign_stmt)
+phase bodies copied from the original line ranges: close 7-43, clear 47-208, panic 211-225,
+copy 229-259, delete 263-292, generic call 301-312, indirect call 316-345, short var decl
+352-373, pkgvar chain 378-416 (returns Ok(true) after the drop emissions, Ok(false) tail), local
+lvalue prep 417-438 (kept in the root), multi-lvalue assignment 442-536, channel send 541-609,
+method-call statement 618-629, incdec 638-657, compound 675-679, plain '=' 682-700.
+equivalence: line-containment diff of git show d9ca11c:...parse_named_statement.rs against
+root+7 children (trimmed, non-blank): 694 old lines, 23 residual, all accounted for:
+  - the clear 'default:' arm tail was simplified for clippy::needless_return: 'default: { return
+    Err(go1_error(...)); }' -> 'default: Err(go1_error(...))' (3 lines: 'default: {', '));',
+    'return Err(go1_error(').
+  - two numbered phase comments became doc comments (multi-lvalue cluster at original 441 and
+    pkgvar postfix at 377); the local-lvalue prep comment stayed in the root.
+  - incdec and compound prologues went from 'if let Some(op) = <match table> { ... } { body }'
+    to let-else: 'let Some(op) = ... else { return Ok(None); };' (2 prologue lines + '} {').
+  - nine 'return Ok(())' tails dropped in favour of the tail Ok(()) of each helper; one
+    'return self.declare_local(...)' became a tail expression.
+  - borrow adaptations now that helpers take '&Expr'/'&Local': 2 'return self.store_lvalue(&lhs,
+    &bin, &loc);' -> 'self.store_lvalue(lhs, &bin, loc)?; Ok(Some(()))', 1 'emit_multi_expr(&lhs)'
+    -> 'emit_multi_expr(lhs)', 1 'store_lvalue(&lhs, &rhs, &loc)' -> 'store_lvalue(lhs, &rhs,
+    loc)', 1 'lhs.span,' -> 'lhs.span.clone(),'.
+  The 142 extra lines are per-module 'use super::*;' + impl wrappers, helper doc comments and
+  signatures, and the 13 dispatch lines in the root.
+compile fixes while transcribing:
+  - clear.rs clippy::needless_return x3 at the Map/Slice/default arm tails (2 'return Ok(())',
+    1 'return Err(go1_error(...))'); rewritten as tail expressions.
+gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0;
+  cargo clippy --locked --workspace --all-targets -- -D warnings exit 0;
+  cargo test --locked --workspace --all-targets exit 0, 75 test result blocks, passed 563, failed 0;
+  cargo test --locked --test crate_file_layout 2 passed; --test frontend_crate_layout 6 passed;
+  python3 -I -m unittest discover -s scripts/refactor -p test_*.py Ran 136 tests OK
+  (DECOMPOSED_FUNCTIONS now 36); bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in
+  Cargo.toml/Cargo.lock; R6 22 UNKNOWN.
+no behavior change intended: dispatch order, token consumption, diagnostics and emitted
+instructions are unchanged; only where the code lives changed.
+STABLE run=frontend-go-parse-named-statement base=d9ca11c at 2026-12-06 21:22:15

@@ -5866,3 +5866,24 @@ equivalence: moved arm bodies compared as token multisets against git show 0a373
 gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0; cargo clippy --locked --workspace --all-targets -- -D warnings exit 0; cargo test --locked --workspace --all-targets exit 0 (75 test result blocks, passed=563 failed=0); crate_file_layout 2 passed; frontend_crate_layout 6 passed; python3 -I -m unittest discover -s scripts/refactor -p 'test_*.py' Ran 136 tests OK (DECOMPOSED_FUNCTIONS now 25); bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN markers.
 no behavior change intended: the same per-kind name tables and argument builders run in the same order for every StlKind; only the code location changed.
 STABLE run=frontend-cpp-stl-member-call base=0a373c6 at 2026-12-06 19:33:21
+== run frontend-go-parse-postfix-step over ba70d32, 19:35:08-19:41:22
+label: frontend-go-parse-postfix-step
+base: ba70d32
+red: entry removed from tests/frontend_oversize/mod.rs (OVERSIZE_FUNCTIONS 19 -> 18) -> cargo test --locked --test frontend_crate_layout:
+  TEST-LAYOUT-05: frontend files stay within 300 lines unless registered
+  crates/utiny-frontend-go/src/go1/body/parse_postfix_step.rs: 481 lines
+  test result: FAILED. 5 passed; 1 failed
+green: crates/utiny-frontend-go/src/go1/body/parse_postfix_step.rs 481 -> 23 lines (pure dispatcher: poisoned guard, then . / ( / [ suffixes);
+  new crates/utiny-frontend-go/src/go1/body/parse_postfix_step/poisoned.rs 71 lines with
+  pub(super) fn parse_postfix_poisoned(&mut self, expr: Expr) -> Go1Result<Expr> (poisoned recovery: type assertion, call argument scan, bracket scan);
+  new crates/utiny-frontend-go/src/go1/body/parse_postfix_step/selector.rs 207 lines with
+  pub(super) fn parse_selector_suffix(&mut self, expr: Expr) -> Go1Result<Expr> (dot suffix: type assertion, interface method call, concrete method call with auto addr/deref, generic method call, struct/pointer field selection);
+  new crates/utiny-frontend-go/src/go1/body/parse_postfix_step/index.rs 204 lines with
+  pub(super) fn parse_index_suffix(&mut self, expr: Expr) -> Go1Result<Expr> (3-index slice for slice/array/string, single index for array/slice/string/map with bounds diagnostics).
+wc -l: 23 root, 71 poisoned, 207 selector, 204 index
+equivalence: token multisets of the moved bodies against git show ba70d32:crates/utiny-frontend-go/src/go1/body/parse_postfix_step.rs:
+  selector 1363 vs 1363 EXACT; index 1247 vs 1247 EXACT;
+  poisoned 499 vs 497 -- the helper tail return Ok(expr); became Ok(expr) (clippy needless_return), so the only delta is one return keyword and one semicolon. No other statement changed.
+gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0; cargo clippy --locked --workspace --all-targets -- -D warnings exit 0; cargo test --locked --workspace --all-targets exit 0 (75 test result blocks, passed=563 failed=0); crate_file_layout 2 passed; frontend_crate_layout 6 passed; python3 -I -m unittest discover -s scripts/refactor -p 'test_*.py' Ran 136 tests OK (DECOMPOSED_FUNCTIONS now 26); bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN markers.
+no behavior change intended: the dispatcher consumes the same suffix characters in the same order and every helper runs the same checks and emits the same Expr shapes.
+STABLE run=frontend-go-parse-postfix-step base=ba70d32 at 2026-12-06 19:41:22

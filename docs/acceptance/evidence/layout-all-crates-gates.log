@@ -5744,3 +5744,14 @@ equivalence: both bodies moved verbatim (indent normalisation); only textual del
 gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0; cargo clippy --locked --workspace --all-targets -- -D warnings exit 0; cargo test --locked --workspace --all-targets exit 0 (75 test result blocks, passed=563 failed=0); crate_file_layout 2 passed; frontend_crate_layout 6 passed; python3 -I -m unittest discover -s scripts/refactor -p 'test_*.py' Ran 136 tests OK (DECOMPOSED_FUNCTIONS now 16); bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN markers.
 no behavior change intended: import/import-from/delete lowering moved into named child modules; dispatch order unchanged.
 STABLE run=frontend-py-emit-stmt base=52d5917 at 2026-12-06 18:22:30
+
+== run frontend-minilang-lower-expr over e66b661, 18:24:00-18:32:53
+label: frontend-minilang-lower-expr
+base: e66b661 (refactor(frontends): split Python statement import and delete lowering)
+red: tests/frontend_oversize/mod.rs entry removed (28 -> 27) with the pre-cut body in place -> cargo test --locked --test frontend_crate_layout: "TEST-LAYOUT-05: frontend files stay within 300 lines unless registered", "crates/utiny-frontend-minilang/src/check_lower/lower_expr.rs: 395 lines" and "test result: FAILED. 5 passed; 1 failed".
+green: crates/utiny-frontend-minilang/src/check_lower/lower_expr.rs 395 -> 256 lines; new crates/utiny-frontend-minilang/src/check_lower/lower_expr/struct_lit.rs 156 lines holds pub(super) fn lower_struct_lit(&mut self, module: &Option<String>, name: &str, name_span: &Range<usize>, fields: &[StructLitField]) -> ExprResult; the root match arm now delegates to it and the module adds only mod struct_lit;.
+wc -l: 256 / 156
+equivalence: the extracted arm body moved verbatim; a token-multiset diff over the 134 non-blank code lines reports exactly one delta (name: name.clone() in the arm vs name: name.to_owned() in the helper, required because the helper takes &str). The only other edits are the four-line dispatch arm and the mod declaration. Emission order of field initializers, temporary staging for out-of-order literals, diagnostics and anchors unchanged.
+gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0; cargo clippy --locked --workspace --all-targets -- -D warnings exit 0; cargo test --locked --workspace --all-targets exit 0 (75 test result blocks, passed=563 failed=0); crate_file_layout 2 passed; frontend_crate_layout 6 passed; python3 -I -m unittest discover -s scripts/refactor -p 'test_*.py' Ran 136 tests OK (DECOMPOSED_FUNCTIONS now 17); bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN markers.
+no behavior change intended: struct literal lowering moved to a named child module; dispatch order unchanged.
+STABLE run=frontend-minilang-lower-expr base=e66b661 at 2026-12-06 18:32:53

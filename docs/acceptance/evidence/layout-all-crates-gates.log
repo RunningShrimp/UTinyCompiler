@@ -904,3 +904,135 @@ PASS: documentation and pure diagnostic-json schema checks
 PASS: self-check
 exit=0
 end 2026-12-06 12:08:56
+
+# ---- refactor(ir): cut verify.rs into pieces beside it (stage 1a, file 3 of 11) ----
+# 2026-12-06. A first transcription of this file did not compile; that attempt, the splitter
+# capability it asked for and their evidence are in the block before this one. Steps of this
+# attempt, from the repository root, after the entry for the file joined `split_crates_fixes.FIXES`:
+#   1. the registration of crates/utiny-ir/src/verify.rs leaves tests/crate_file_oversize/mod.rs (27 entries become 26)
+#   2. cargo test --locked --workspace --test crate_file_layout                             red, kept below
+#   3. python3 -I -m unittest discover -s scripts/refactor -p 'test_layout_registration.py'   red, kept below
+#   4. python3 scripts/refactor/split_crates.py plan --file crates/utiny-ir/src/verify.rs --dest /tmp/utiny-split-crates/crates__utiny-ir__src__verify-2
+#   5. the three expected files, written through the editor
+#   6. cargo fmt --all
+#   7. python3 scripts/refactor/split_crates.py check --file crates/utiny-ir/src/verify.rs --dest /tmp/utiny-split-crates/crates__utiny-ir__src__verify-2
+#   8. the gates below
+## 2, red:
+failures:
+
+---- test_layout_07_other_crates_files_stay_within_300_lines stdout ----
+
+thread 'test_layout_07_other_crates_files_stay_within_300_lines' (7122457) panicked at tests/crate_file_layout.rs:124:5:
+TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered:
+  crates/utiny-ir/src/verify.rs: 347 lines
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_layout_07_other_crates_files_stay_within_300_lines
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+## 3, red:
+FAIL: test_the_table_names_every_oversize_file_of_the_other_crates (test_layout_registration.CrateRegistration.test_the_table_names_every_oversize_file_of_the_other_crates)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_layout_registration.py", line 138, in test_the_table_names_every_oversize_file_of_the_other_crates
+    self.assertEqual(
+    ~~~~~~~~~~~~~~~~^
+        sorted(table),
+        ^^^^^^^^^^^^^^
+        sorted(over),
+        ^^^^^^^^^^^^^
+        "the table names exactly the files of the other crates that are over the limit",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+AssertionError: Lists differ: ['cra[892 chars]tiny-lir/src/lib.rs', 'crates/utiny-lir/src/lower.rs'] != ['cra[892 chars]tiny-ir/src/verify.rs', 'crates/utiny-lir/src/[36 chars].rs']
+
+First differing element 24:
+'crates/utiny-lir/src/lib.rs'
+'crates/utiny-ir/src/verify.rs'
+
+Second list contains 1 additional elements.
+First extra element 26:
+'crates/utiny-lir/src/lower.rs'
+
+Diff is 1065 characters long. Set self.maxDiff to None to see it. : the table names exactly the files of the other crates that are over the limit
+
+----------------------------------------------------------------------
+Ran 5 tests in 6.956s
+
+FAILED (failures=1)
+
+## 4:
+plan of crates/utiny-ir/src/verify.rs (14 lines after the cut) in /private/tmp/utiny-split-crates/crates__utiny-ir__src__verify-2
+     14  crates/utiny-ir/src/verify.rs
+     66  crates/utiny-ir/src/verify/local_effects.rs
+    280  crates/utiny-ir/src/verify/slot_words.rs
+  crates/utiny-ir/src/verify.rs: 13 private items -> pub(super): `SLOT_WORDS`, `verify`, `collect_locals`, `verify_block`, `local_type`, `pop`, `stack_e…
+  crates/utiny-ir/src/verify.rs: `Slots.0` private -> pub(super) (private field)
+  crates/utiny-ir/src/verify.rs: `Slots::contains` private -> pub(super) (private method)
+  crates/utiny-ir/src/verify.rs: `Slots::set` private -> pub(super) (private method)
+  crates/utiny-ir/src/verify.rs: `Slots::intersect` private -> pub(super) (private method)
+  crates/utiny-ir/src/verify.rs: `LocalEffects.initialized` private -> pub(super) (private field)
+  crates/utiny-ir/src/verify.rs: `LocalEffects.writes` private -> pub(super) (private field)
+  crates/utiny-ir/src/verify.rs: `LocalEffects::write` private -> pub(super) (private method)
+## 7:
+no difference
+## 3 again, after the cut:
+----------------------------------------------------------------------
+Ran 5 tests in 6.902s
+
+OK
+## the whole refactor suite, after the cut:
+----------------------------------------------------------------------
+Ran 124 tests in 35.473s
+
+OK
+## 8, gates of that tree, run before the commit (HEAD c82230a plus the cut); this block was appended afterwards.
+start 2026-12-06 12:11:45 HEAD c82230a label 1a-verify
+== working tree
+ M crates/utiny-ir/src/verify.rs
+ M scripts/refactor/split_crates_fixes.py
+ M tests/crate_file_oversize/mod.rs
+?? crates/utiny-ir/src/verify/
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== build 12:11:45
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+   Compiling utiny-cli v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.99s
+exit=0
+== fmt 12:11:53
+
+exit=0
+== clippy 12:11:54
+    Checking utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Checking utiny-cli v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 8.96s
+exit=0
+== test 12:12:03
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites 12:14:58
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+crate_file_layout exit=0
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== self-check 12:14:59
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 12:14:59

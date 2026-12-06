@@ -1512,3 +1512,145 @@ PASS: documentation and pure diagnostic-json schema checks
 PASS: self-check
 exit=0
 end 2026-12-06 12:54:29
+
+# ---- feat(refactor): let the fix table import an item for the tests only (found while cutting render.rs, stage 1a) ----
+# 2026-12-06. The first transcription of crates/utiny-cli/src/render.rs went through steps 1 to 7 of the flow
+# (TEST-LAYOUT-07 red with `crates/utiny-cli/src/render.rs: 594 lines`; plan; the three files written through the
+# editor by a sub-agent under fixed instructions; `cargo fmt --all`; `check`: no difference; build exit 0) and
+# then did not pass the lint:
+## 8 of that attempt, the clippy output:
+    Checking utiny-cli v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli)
+    Checking utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+error: unused imports: `render_human`, `render_json`, and `render_short`
+  --> crates/utiny-cli/src/render.rs:18:52
+   |
+18 | pub use tab_width::{ErrorFormat, render_by_format, render_human, render_json, render_short};
+   |                                                    ^^^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^^^^^
+   |
+   = note: `-D unused-imports` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(unused_imports)]`
+
+error: could not compile `utiny-cli` (bin "utiny") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+# The fix table (`split_spec.Fix`) says which private item the parent imports, not under which condition.
+# Three tests came first, two in scripts/refactor/test_split_files.py and one in scripts/refactor/test_split_crates.py:
+#   python3 -I -m unittest discover -s scripts/refactor -p 'test_split_files.py' -k 'for_the_tests_of_the_module_file_only' -k 'gates_only_an_import_the_cut_makes'
+#   python3 -I -m unittest discover -s scripts/refactor -p 'test_split_crates.py' -k 'comes_through_rustfmt_with_its_gate'
+## red:
+EE
+======================================================================
+ERROR: test_the_table_gates_only_an_import_the_cut_makes (test_split_files.Cutting.test_the_table_gates_only_an_import_the_cut_makes)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_split_files.py", line 426, in test_the_table_gates_only_an_import_the_cut_makes
+    files.cut_file(TOOLS, text, spec.Fix(test_uses=gated), idents={TOOLS: names(text)})
+                                ~~~~~~~~^^^^^^^^^^^^^^^^^
+TypeError: Fix.__init__() got an unexpected keyword argument 'test_uses'
+
+======================================================================
+ERROR: test_the_table_imports_an_item_for_the_tests_of_the_module_file_only (test_split_files.Cutting.test_the_table_imports_an_item_for_the_tests_of_the_module_file_only)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_split_files.py", line 406, in test_the_table_imports_an_item_for_the_tests_of_the_module_file_only
+    cut = files.cut_file(TOOLS, text, spec.Fix(test_uses={"helper"}), idents, notes)
+                                      ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+TypeError: Fix.__init__() got an unexpected keyword argument 'test_uses'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.006s
+
+FAILED (errors=2)
+exit=1
+E
+======================================================================
+ERROR: test_an_import_for_the_tests_only_comes_through_rustfmt_with_its_gate (test_split_crates.PlanAndCheck.test_an_import_for_the_tests_only_comes_through_rustfmt_with_its_gate)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_split_crates.py", line 156, in test_an_import_for_the_tests_only_comes_through_rustfmt_with_its_gate
+    with mock.patch.dict(fixes.FIXES, {TOOLS: spec.Fix(test_uses={"helper"})}):
+                                              ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+TypeError: Fix.__init__() got an unexpected keyword argument 'test_uses'
+
+----------------------------------------------------------------------
+Ran 1 test in 0.002s
+
+FAILED (errors=1)
+exit=1
+## green, after `Fix.test_uses` and the gated import in `cut_file`:
+..
+----------------------------------------------------------------------
+Ran 2 tests in 0.014s
+
+OK
+exit=0
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.047s
+
+OK
+exit=0
+# The first run after the implementation failed on two expectations of the new tests, not on the
+# implementation (from the session output; the file of the green run was overwritten by the second run):
+FAIL: test_the_table_imports_an_item_for_the_tests_of_the_module_file_only (test_split_files.Cutting.test_the_table_imports_an_item_for_the_tests_of_the_module_file_only)
+AssertionError: Lists differ: ['cra[20 chars].rs: 76 private items -> pub(super): `helper`,[897 chars]rt)'] != ['cra[20 chars].rs: 1 private items -> pub(super): `helper`',[81 chars]rt)']
+FAIL: test_an_import_for_the_tests_only_comes_through_rustfmt_with_its_gate (test_split_crates.PlanAndCheck.test_an_import_for_the_tests_only_comes_through_rustfmt_with_its_gate)
+AssertionError: 'use [49 chars];\n\n#[cfg(test)]\nuse run_fn::helper;\npub us[145 chars]n}\n' != 'use [49 chars];\n\npub use run_fn::run;\n#[cfg(test)]\nuse r[145 chars]n}\n'
+# Both were mistakes of the tests: the 76 private `step_N` functions of the fixture are widened like `helper`
+# (the widening note counts them all), and rustfmt sorts the two imports of a piece by name, so the gated
+# import comes first. Only the two expectations were corrected; the implementation did not change between
+# the two runs.
+## the whole refactor suite, after the change:
+----------------------------------------------------------------------
+Ran 127 tests in 37.518s
+
+OK
+# Before the gates the half-done cut was put back: `git checkout HEAD -- crates/utiny-cli/src/render.rs
+# tests/crate_file_oversize/mod.rs`, and the two piece files of that attempt were removed. They are written
+# again for the commit that cuts the file.
+## 8, gates of HEAD 13ab188 plus the five Python files, run before the commit; this block was appended afterwards.
+start 2026-12-06 13:08:54 HEAD 13ab188 label 1a-render-cap
+== working tree
+ M scripts/refactor/split_crates_fixes.py
+ M scripts/refactor/split_files.py
+ M scripts/refactor/split_spec.py
+ M scripts/refactor/test_split_crates.py
+ M scripts/refactor/test_split_files.py
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== build 13:08:54
+   Compiling utiny-cli v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.56s
+exit=0
+== fmt 13:08:55
+
+exit=0
+== clippy 13:08:56
+    Checking utiny-cli v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli)
+    Checking utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.45s
+exit=0
+== test 13:08:56
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites 13:10:25
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+crate_file_layout exit=0
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== self-check 13:10:25
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 13:10:25

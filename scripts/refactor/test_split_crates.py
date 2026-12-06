@@ -132,6 +132,37 @@ class PlanAndCheck(Scratch):
         self.assertEqual(root, "use crate::core::Span;\n\nmod helper_fn;\nmod step_56_fn;\n\nuse helper_fn::helper;\n")
         self.assertEqual(plan["expected"][TOOLS], engine.digest(root))
 
+    def test_an_import_for_the_tests_only_comes_through_rustfmt_with_its_gate(self) -> None:
+        tests = (
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    use super::*;\n"
+            "\n"
+            "    #[test]\n"
+            "    fn helper_is_one() {\n"
+            "        assert_eq!(helper(), 1);\n"
+            "    }\n"
+            "}\n"
+        )
+        write(
+            self.repo,
+            TOOLS,
+            "use crate::core::Span;\n\n"
+            + small_fn("run", "pub ")
+            + small_fn("helper")
+            + "".join(small_fn(f"step_{number}") for number in range(75))
+            + tests,
+        )
+        with mock.patch.dict(fixes.FIXES, {TOOLS: spec.Fix(test_uses={"helper"})}):
+            plan = crates.render(self.repo, TOOLS, self.dest)
+        # rustfmt sorts the two imports of the piece by name; the gate stays on its own.
+        self.assertEqual(
+            self.expected(TOOLS),
+            "use crate::core::Span;\n\nmod run_fn;\nmod step_55_fn;\n\n#[cfg(test)]\nuse run_fn::helper;\npub use run_fn::run;\n\n"
+            + tests,
+        )
+        self.assertEqual((plan["over"], plan["exempt"]), ({}, []))
+
 
 class Refusals(Scratch):
     def test_only_a_source_file_outside_the_frontend_crates_is_cut(self) -> None:

@@ -580,6 +580,15 @@ def cut_file(
                         continue
                 by_visibility.setdefault(vis, set()).add(item)
         exports.append(by_visibility)
+    # What the table gates on the tests: an item only the inline tests of the
+    # module file name is imported for them alone, under `#[cfg(test)]`; in a
+    # build without tests the compiler calls a plain import of it unused.
+    for name in sorted(fix.test_uses - {atom.name for atom in atoms if atom.exports}):
+        raise spec.SplitError(f"{path}: the table names what this file does not hold: test_uses={name}")
+    gated = [{item for names in by_visibility.values() for item in names & fix.test_uses} for by_visibility in exports]
+    ungated = fix.test_uses - set().union(*gated, set())
+    if ungated:
+        raise spec.SplitError(f"{path}: the table gates an import the cut does not make: test_uses={min(ungated)}")
 
     # A piece's name is a binding of the parent module, like the items it
     # re-exports and the names its header imports: none of them may collide.
@@ -596,7 +605,7 @@ def cut_file(
 
     pieces: list[Piece] = []
     reexports: list[str] = []
-    for group, by_visibility, names_here in zip(groups, exports, held):
+    for index, (group, by_visibility, names_here) in enumerate(zip(groups, exports, held)):
         # `mod x;` and `use x::x;` cannot share a name, and a piece does not
         # take the name of its module. A piece named after an item the parent
         # binds says what it holds instead of getting a number; anything else
@@ -638,10 +647,18 @@ def cut_file(
         # the plain `use` of a private item.
         rank = {"pub": 0, "pub(crate)": 1, "pub(super)": 2, "private": 4}
         for vis in sorted(by_visibility, key=lambda spelled: (rank.get(spelled, 3), spelled)):
-            exported = sorted(by_visibility[vis])
+            exported = sorted(by_visibility[vis] - gated[index])
+            if not exported:
+                continue
             keyword = "use" if vis == "private" else f"{vis} use"
             listing = exported[0] if len(exported) == 1 else "{" + ", ".join(exported) + "}"
             reexports.append(f"{keyword} {name}::{listing};")
+        if gated[index]:
+            for item in sorted(gated[index]):
+                compiler_driven.append(f"`{item}` imported under `#[cfg(test)]` (unused import)")
+            exported = sorted(gated[index])
+            listing = exported[0] if len(exported) == 1 else "{" + ", ".join(exported) + "}"
+            reexports.append(f"#[cfg(test)]\nuse {name}::{listing};")
 
     # The table says what the compiler asked of this file and of no other:
     # a name the file does not hold is a stale entry, refused here.

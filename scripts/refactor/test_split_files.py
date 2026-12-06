@@ -129,7 +129,7 @@ class Lines(unittest.TestCase):
                 lost[line] -= used
                 extra[form] -= used
         self.assertFalse(+lost, f"lost or changed: {list(+lost)[:4]}")
-        newcomers = [line for line in +extra if line not in ("use super::*;", "}", *repeated) and not ADDED.fullmatch(line)]
+        newcomers = [line for line in +extra if line not in ("use super::*;", "}", "#[cfg(test)]", *repeated) and not ADDED.fullmatch(line)]
         self.assertEqual(newcomers, [], "lines that came from nowhere")
 
 
@@ -378,6 +378,52 @@ class Cutting(Lines):
         self.assertEqual(kept.module_path, TOOLS)
         self.assertEqual(kept.module, cut.module)
         self.assertEqual([piece.text for piece in kept.pieces], [piece.text for piece in cut.pieces])
+
+    def test_the_table_imports_an_item_for_the_tests_of_the_module_file_only(self) -> None:
+        tests = (
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    use super::*;\n"
+            "\n"
+            "    #[test]\n"
+            "    fn helper_is_one() {\n"
+            "        assert_eq!(helper(), 1);\n"
+            "    }\n"
+            "}\n"
+        )
+        text = (
+            "use crate::core::Span;\n\n"
+            + small_fn("run", "pub ")
+            + small_fn("helper")
+            + "".join(small_fn(f"step_{number}") for number in range(75))
+            + tests
+        )
+        idents = {TOOLS: names(text)}
+        # The inline tests are the only user of `helper`, so the parent imports
+        # it; in a build without tests the compiler calls that import unused.
+        self.assertIn("\nuse run_fn::helper;\n", files.cut_file(TOOLS, text, idents=idents).module)
+        notes = spec.Notes()
+        cut = files.cut_file(TOOLS, text, spec.Fix(test_uses={"helper"}), idents, notes)
+        self.assertEqual(
+            cut.module,
+            "use crate::core::Span;\n\nmod run_fn;\nmod step_55_fn;\n\npub use run_fn::run;\n#[cfg(test)]\nuse run_fn::helper;\n\n"
+            + tests,
+        )
+        self.assertEqual(cut.edits, ["`helper` imported under `#[cfg(test)]` (unused import)"])
+        # The widened private items come first; the gated import is the note after them.
+        self.assertEqual(len(notes.visibility), 2, notes.visibility)
+        self.assertTrue(notes.visibility[0].startswith(f"{TOOLS}: 76 private items -> pub(super): `helper`"), notes.visibility[0])
+        self.assertEqual(notes.visibility[1], f"{TOOLS}: `helper` imported under `#[cfg(test)]` (unused import)")
+        self.assertNoLineLost(text, [cut.module, *(piece.text for piece in cut.pieces)])
+
+    def test_the_table_gates_only_an_import_the_cut_makes(self) -> None:
+        text = "use crate::core::Span;\n\n" + small_fn("run", "pub ") + small_fn("helper")
+        for gated, message in (
+            ({"missing"}, "the table names what this file does not hold: test_uses=missing"),
+            ({"helper"}, "the table gates an import the cut does not make: test_uses=helper"),
+        ):
+            with self.assertRaisesRegex(spec.SplitError, message):
+                files.cut_file(TOOLS, text, spec.Fix(test_uses=gated), idents={TOOLS: names(text)})
 
     def test_a_file_may_keep_its_name_beside_its_pieces(self) -> None:
         text = "use crate::core::Span;\n\n" + small_fn("run", "pub ") + "".join(

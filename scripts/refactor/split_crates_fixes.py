@@ -1,12 +1,14 @@
 """What the compiler asked of the files outside the frontend crates (T12).
 
 `split_crates.py` cuts a file with the counterpart of `split_fixes.FIXES`.
-An entry is added only after a build of the transcribed cut failed: one
-entry per diagnostic, saying which private item the parent has to import
-(`uses`) or need not (`no_uses`), which piece gets or loses the glob, and
-which private field or method had to be widened (a field of a tuple struct
-by its position). The key is the path from the workspace root. An entry is
-refused as soon as its file no longer holds what it names.
+An entry is added only after a build or the lint of the transcribed cut
+failed: one entry per diagnostic, saying which private item the parent has
+to import (`uses`) or need not (`no_uses`), which piece gets or loses the
+glob, and which private field or method had to be widened (a field of a
+tuple struct by its position). An import the lint calls unused is one too:
+`test_uses` names the items the module file imports under `#[cfg(test)]`,
+for its inline tests alone. The key is the path from the workspace root.
+An entry is refused as soon as its file no longer holds what it names.
 """
 
 from __future__ import annotations

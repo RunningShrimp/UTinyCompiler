@@ -336,6 +336,7 @@ class Fix:
     no_uses: set[str] = field(default_factory=set)  # items the parent does not import although a name matches
     globs: set[str] = field(default_factory=set)  # pieces that need `use super::*;` although they seem not to
     no_globs: set[str] = field(default_factory=set)  # pieces without `use super::*;` although they seem to need it
+    test_uses: set[str] = field(default_factory=set)  # items the parent imports under `#[cfg(test)]`: only its tests name them
 
 
 def members(**types: str) -> set[tuple[str, str]]:

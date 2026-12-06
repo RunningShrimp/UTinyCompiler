@@ -6466,6 +6466,18 @@ gates (agent worktree): BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 pa
 no behavior change intended: identical signatures, arm order, sizes, offsets, depth memoisation and diagnostics
 STABLE run=utiny-ir-types base=c16038c at 2026-12-06 23:45
 
+# ---- ede5d5b utiny-driver-parallel ----
+target: crates/utiny-driver/src/parallel.rs (430 lines) -> 17-line root + 6 modules under crates/utiny-driver/src/parallel/ (compile 108, package_interfaces 54, pool 25, schedule 94, unit 193, wave 173; total 664)
+red (agent worktree at a133dde, array 14 -> 13): TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered: crates/utiny-driver/src/parallel.rs: 430 lines / test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+green in main tree (array 11 -> 10): crate_file_layout 2 passed; frontend_crate_layout 6 passed; cargo check -p utiny-driver exit 0
+decomposition: compile_modular_v2_parallel goes from 315 to 68 lines and orchestrates phases: schedule.rs collects units and builds the PerFile/PerModule schedule (module cycle detection with E-DEP-CYCLE), pool.rs owns the worker pool, unit.rs is UnitCompiler::compile_one (early-cutoff lookup + SPI call + IR verification), wave.rs runs the waves, merges results and restores canonical order, package_interfaces.rs records package interfaces; the largest helper is compile_one at about 120 lines
+equivalence: old nonblank 397 / new 606; normalization (strip pub(super)/pub(crate), self./inputs. receivers, whitespace) leaves 12 unique old lines without a verbatim counterpart, all mechanical: imports split by module, the UnitSchedule match lifted into build_unit_schedule, the compile_one closure promoted to a UnitCompiler method, the Option wrap in the schedule path and the root glob re-exports; diagnostic messages, ordering keys, hit/miss counters, early_cutoff_recompiled, store_v3_interface, quota enforcement and the final module_id sort are preserved verbatim
+compile fix: explicit re-exports tripped unused imports (ModularCompileOutcome, MAX_JOBS, run_in_pool); the root now glob re-exports compile::*, package_interfaces::* and pool::* so crate::parallel::{compile_modular_v2_parallel, record_package_interfaces, effective_jobs, MAX_JOBS, run_in_pool, ModularCompileOutcome} keep their paths with -D warnings clean
+gates (agent worktree): BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 passed / 0 failed; crate_file_layout 2 passed; frontend_crate_layout 6 passed; python refactor 136 OK; self-check PASS; R1 0; R5 0; R6 22
+no behavior change intended: same per-file/per-module schedule, same wave layering, same parallel branch, same diagnostics and output ordering
+STABLE run=utiny-driver-parallel base=ede5d5b at 2026-12-06 23:46
+
+
 
 
 

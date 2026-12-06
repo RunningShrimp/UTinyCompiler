@@ -1692,3 +1692,36 @@ fn main() {
         assert_eq!(stdout, expected);
     }
 }
+
+// ============================================================================
+// TEST-RUST-RESULT-MAP-01: `Result::map` wraps the closure result as `Ok`;
+// `and_then` and `map_err` keep their behaviour.
+// ============================================================================
+#[test]
+fn test_rust_result_map_01_wrap_and_regression() {
+    let src = r#"
+fn main() {
+    let ok: Result<i32, &str> = Ok(1);
+    let err: Result<i32, &str> = Err("e");
+    let a = ok.map(|v| v + 1);
+    let b = err.map(|v| v + 1);
+    println!("map {} {}", a.unwrap(), b.is_err());
+    let c = ok.map(|v| { let _ = v; });
+    println!("unit {}", c.is_ok());
+    let d = ok.and_then(|v| Ok(v * 10));
+    let e = err.and_then(|v| Ok(v * 10));
+    println!("and_then {} {}", d.unwrap(), e.is_err());
+    let f = ok.map_err(|s| s.len());
+    let g = err.map_err(|s| s.len());
+    println!("map_err {} {}", f.is_ok(), g.is_err());
+}
+"#;
+    let (stdout, _) = build_and_run("result-map-wrap", src);
+    assert_eq!(
+        stdout,
+        "map 2 true\nunit true\nand_then 10 true\nmap_err true true\n"
+    );
+    if let Some(expected) = run_with_rustc_oracle("result-map-wrap", src) {
+        assert_eq!(stdout, expected);
+    }
+}

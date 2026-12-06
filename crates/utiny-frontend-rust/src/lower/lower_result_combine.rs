@@ -66,6 +66,15 @@ impl<'p, 'x> FnLower<'p, 'x> {
                     if ret_unit {
                         self.const_bool(false);
                     }
+                    // `map` wraps the closure result in `Ok`; `and_then` already
+                    // returns a `Result`.
+                    if matches!(b, BuiltinMethod::ResultMap) {
+                        let res_ty = self.ty_id(ty);
+                        self.emit(Inst::MakeTaggedEnum {
+                            ty: res_ty,
+                            variant_idx: 0,
+                        });
+                    }
                 } else {
                     self.emit_zero_value(ty);
                 }

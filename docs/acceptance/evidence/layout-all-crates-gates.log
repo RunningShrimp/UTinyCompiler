@@ -6510,6 +6510,17 @@ gates (agent worktree): BUILD/FMT/CLIPPY 0; TEST 0 with 75 result blocks, 563 pa
 no behavior change intended: same allocation lifetime, bounds, pointer arithmetic, copy and union codec semantics
 STABLE run=utiny-ir-memory base=70cca64 at 2026-12-07 00:33
 
+# ---- 70cca64 utiny-ir-dyn-runtime ----
+target: crates/utiny-ir/src/v2/dyn_runtime.rs (1937 lines) -> 27-line root + 17 modules under crates/utiny-ir/src/v2/dyn_runtime/ (arena 116, arithmetic 276, compare 188, container 88, container_dict 104, container_item 82, container_list 225, container_object 98, container_set 60, convert 213, errors 41, format 158, numeric 129, ops 232, slices 89, value 63, value_ops 56; total 2245)
+red (agent worktree at 70cca64, array 10 -> 9): TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered: crates/utiny-ir/src/v2/dyn_runtime.rs: 1937 lines / test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+green in main tree (array 7 -> 6): crate_file_layout 2 passed; frontend_crate_layout 6 passed; cargo check -p utiny-ir exit 0
+decomposition: DynVal/DynHashKey/RcCell/RefCellState -> value.rs; DynArena struct + construction/accessors -> arena.rs; is_truthy/type_tag/dyn_len -> value_ops.rs; format_val/format_py_float/format_py_float_compact/format_py_str_repr -> format.rs; dyn_eq/dyn_cmp/dyn_is -> compare.rs; eval_unary/eval_binary/eval_get_item -> ops.rs; eval_add/sub/mul/truediv/floordiv/mod/pow/bitop -> arithmetic.rs; eval_container_non_call dispatcher -> container.rs with each family delegated to eval_make_op (container.rs), eval_list_op/eval_slice_op/to_vec_items (container_list.rs), eval_item_op (container_item.rs), eval_dict_op (container_dict.rs), eval_set_op (container_set.rs), eval_object_op (container_object.rs); box_vm_value/unbox_dyn_value/eval_dyn_const/unbox_int_bigint/to_hash_key -> convert.rs; inspectors + eval_numeric_* -> numeric.rs; resolve_seq_index/clamp_slice_bound/compute_slice_indices -> slices.rs; dyn_type_err/div_zero_err/bigint_err -> errors.rs; branch order of eval_container_non_call preserved (make | list(7) | SliceGet/SliceSet | SetItem/DelItem | dict(6) | set(5) | obj(6) | CallDyn unreachable)
+equivalence: old 1874 non-blank / new 2149 sorted trimmed; 30 old lines absent, all intended: 5 combined-import re-splits and 25 signature lines widened to pub(super) (charge, eval_add..eval_bitop, dyn_is, is_int_like, dyn_as_bigint, dyn_as_i64, opt_i64, dyn_as_f64, as_complex, eval_numeric_add/sub/mul, resolve_seq_index, clamp_slice_bound, compute_slice_indices, dyn_type_err, div_zero_err, bigint_err); no logic line dropped; 305 extra lines are module wiring, per-file impl headers and split imports
+compile fixes: 51 initial E0432/E0425 from child modules resolving super::bigint/inst/memory/types/vm -> rewritten to crate::v2::...; missing utiny_core::diagnostic imports in container_* (10 errors); arithmetic.rs missing eval_numeric_add/sub/mul imports (3); added mod value_ops; fmt + clippy -p utiny-ir -D warnings clean
+gates (agent worktree): BUILD/FMT/CLIPPY/TEST 0; 75 blocks, 563 passed / 0 failed; crate_file_layout 2 + frontend_crate_layout 6; python refactor 136 OK; self-check PASS; R1 0; R5 0; R6 22
+no behavior change intended: same DynArena charge/alloc semantics, same dyn_eq/cmp ordering, same container dispatch order and diagnostics
+STABLE run=utiny-ir-dyn-runtime base=70cca64 at 2026-12-07 00:51
+
 
 
 

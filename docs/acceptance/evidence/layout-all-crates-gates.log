@@ -5699,3 +5699,14 @@ gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 
 no behavior change intended: the extracted branch keeps bf_info resolution, implicit conversion, store order and the final LoadLocal(loaded value) unchanged; non-bit-field and non-arrow cases fall through to the original compound/simple assignment paths.
 STABLE run=frontend-c-lower-assignment base=9efcd78 at 2026-12-06 17:58:01
 
+
+== run frontend-minilang-compile-module over 945cd41, 17:59:00-18:04:30
+label: frontend-minilang-compile-module
+base: 945cd41 (refactor(frontends): extract the C bit-field assignment path)
+red: tests/frontend_oversize/mod.rs entry removed and array length 32 -> 31 (first attempt only removed the entry and the test crate failed to compile with E0308 array size mismatch) -> cargo test --locked --test frontend_crate_layout: "TEST-LAYOUT-05: frontend files stay within 300 lines unless registered", "crates/utiny-frontend-minilang/src/check_lower/compile_module_fn.rs: 368 lines" and "test result: FAILED. 5 passed; 1 failed".
+green: crates/utiny-frontend-minilang/src/check_lower/compile_module_fn.rs 368 -> 89 lines; new child modules: sources.rs 54 (load_sources), imports.rs 42 (apply_imports), structs.rs 56 (layout_local_structs), functions.rs 121 (register_local_fns), assembly.rs 68 (assemble_module). Root keeps the Pass 1..Pass 6 orchestration.
+wc -l: 89 / 54 / 42 / 56 / 121 / 68
+equivalence: line-multiset diff of the old body vs the new modules shows only the parameter reborrow changes (for fpath in sorted_files, for ast in parsed_files, resolve_local_struct(&mut *env, ..)) plus the structural additions (use super::*, pub(super) signatures, mod/use lines, tail returns); every other body line identical.
+gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0; cargo clippy --locked --workspace --all-targets -- -D warnings exit 0; cargo test --locked --workspace --all-targets exit 0 (75 test result blocks, passed=563 failed=0); crate_file_layout 2 passed; frontend_crate_layout 6 passed; python3 -I -m unittest discover -s scripts/refactor -p 'test_*.py' Ran 136 tests OK; bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN markers.
+no behavior change intended: pass order, diagnostic order and lowered output unchanged.
+STABLE run=frontend-minilang-compile-module base=945cd41 at 2026-12-06 18:04:30

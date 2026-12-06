@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import split_engine as engine
 import split_spec as spec
@@ -129,6 +131,49 @@ class Selection(unittest.TestCase):
         for to, crate in (("A1", "utiny-stdlib"), ("A9", None), (None, "crates/utiny-driver"), (None, "nope")):
             with self.assertRaises(engine.SplitError, msg=(to, crate)):
                 engine.select_steps(self.STEPS, to, crate)
+
+
+class GitEnvironment(unittest.TestCase):
+    """`engine.git` acts on the repository it names, whatever the environment says about repositories."""
+
+    @staticmethod
+    def two_repositories(tmp: str) -> tuple[Path, Path]:
+        """A scratch repository and, beside it, one that stands for the repository that runs the suite."""
+        other = Path(tmp) / "other"
+        scratch = Path(tmp) / "scratch"
+        for repo in (other, scratch):
+            repo.mkdir()
+            engine.git(repo, "init", "-q", "-b", engine.BRANCH)
+        return other, scratch
+
+    @staticmethod
+    def commit_in(scratch: Path) -> None:
+        engine.git(scratch, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-q", "-m", "base")
+
+    def test_an_inherited_git_dir_does_not_take_the_commit_of_the_scratch_repository(self) -> None:
+        # The suite ran once with GIT_DIR set to a real repository (2026-12-06): this commit landed on its branch.
+        with tempfile.TemporaryDirectory() as tmp:
+            other, scratch = self.two_repositories(tmp)
+            with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git")}):
+                self.commit_in(scratch)
+            self.assertEqual(engine.git(other, "rev-list", "--all", "--count").split(), [b"0"])
+            self.assertEqual(engine.git(scratch, "log", "-1", "--format=%s").strip(), b"base")
+
+    def test_an_inherited_index_file_is_left_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            other, scratch = self.two_repositories(tmp)
+            index = other / ".git" / "index"
+            with mock.patch.dict(os.environ, {"GIT_INDEX_FILE": str(index)}):
+                self.commit_in(scratch)
+            self.assertFalse(index.exists(), "the commit of the scratch repository wrote this index")
+            self.assertEqual(engine.git(scratch, "log", "-1", "--format=%s").strip(), b"base")
+
+    def test_an_inherited_work_tree_does_not_move_the_scratch_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _, scratch = self.two_repositories(tmp)
+            with mock.patch.dict(os.environ, {"GIT_WORK_TREE": str(Path(tmp) / "elsewhere")}):
+                top = engine.git(scratch, "rev-parse", "--show-toplevel").decode().strip()
+            self.assertEqual(top, os.path.realpath(scratch))
 
 
 class WorkingTree(unittest.TestCase):

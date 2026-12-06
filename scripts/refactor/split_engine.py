@@ -60,6 +60,11 @@ DEFAULT_PLAN_DIRS = {"a": DEFAULT_PLAN_DIR, "b": f"{DEFAULT_PLAN_DIR}-b"}
 DEFAULT_TARGET_DIR = "/tmp/utiny-split-target"
 DEFAULT_BASELINE = "f7f798b"
 BRANCH = "refactor/split-utiny-frontends"
+# A command with `-C <repository>` names its repository. These three, when they
+# come with the environment, point it at another repository, work tree or index
+# instead (2026-12-06: run with GIT_DIR set, the scratch commit of a test landed
+# on the branch of the repository that ran the suite), so `git` passes none on.
+LOCATION_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 PLAN_VERSION = 2
 PHASES = {"a": spec.STEPS, "b": files.STEPS}
 
@@ -131,7 +136,8 @@ def read_tree(root: Path) -> dict[str, str]:
 
 
 def git(repo: Path, *args: str) -> bytes:
-    result = subprocess.run(["git", "-C", str(repo), *args], check=False, capture_output=True)
+    environment = {name: value for name, value in os.environ.items() if name not in LOCATION_VARIABLES}
+    result = subprocess.run(["git", "-C", str(repo), *args], check=False, capture_output=True, env=environment)
     if result.returncode != 0:
         raise SplitError(f"git {' '.join(args)} failed:\n{result.stderr.decode(errors='replace')}")
     return result.stdout

@@ -3237,3 +3237,135 @@ PASS: documentation and pure diagnostic-json schema checks
 PASS: self-check
 exit=0
 end 2026-12-06 15:00:08
+
+# ---- fix(refactor): the engine's git no longer follows an inherited GIT_DIR ----
+# 2026-12-06. The reason is the mistake recorded under the previous commit: the refactor suite was run
+# in an export with GIT_DIR set to the repository, and the scratch commit of a test landed on the branch
+# (8dbdb87, removed). `split_engine.git` names a repository with `-C`; a GIT_DIR inherited from the
+# environment overrides that, and GIT_WORK_TREE and GIT_INDEX_FILE move its work tree and its index the
+# same way. None of the three is passed on now. Steps, from the repository root:
+#   1. three failing tests first: scripts/refactor/test_split_engine.py, GitEnvironment
+#      python3 -I -m unittest discover -s scripts/refactor -p 'test_split_engine.py' -k inherited
+#   2. `LOCATION_VARIABLES` in split_engine.py; `git` builds the environment of its command without them
+#   3. the same tests green, then the whole suite
+#   4. the gates of the tree under test, not in the working tree: another session is working in this
+#      checkout and commits on this branch. They ran over a copy of the HEAD of the moment plus the two
+#      files of this commit and nothing else, in a scratch clone with a target directory of its own, and
+#      again after each commit of that session. Every run is kept below; the last one is over the parent
+#      of this commit (a run that ended on another HEAD than the one it began on was repeated).
+## 1, red, the three tests before the change:
+FFF
+======================================================================
+FAIL: test_an_inherited_git_dir_does_not_take_the_commit_of_the_scratch_repository (test_split_engine.GitEnvironment.test_an_inherited_git_dir_does_not_take_the_commit_of_the_scratch_repository)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_split_engine.py", line 159, in test_an_inherited_git_dir_does_not_take_the_commit_of_the_scratch_repository
+    self.assertEqual(engine.git(other, "rev-list", "--all", "--count").split(), [b"0"])
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: [b'1'] != [b'0']
+
+First differing element 0:
+b'1'
+b'0'
+
+- [b'1']
+?    ^
+
++ [b'0']
+?    ^
+
+
+======================================================================
+FAIL: test_an_inherited_index_file_is_left_alone (test_split_engine.GitEnvironment.test_an_inherited_index_file_is_left_alone)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_split_engine.py", line 168, in test_an_inherited_index_file_is_left_alone
+    self.assertFalse(index.exists(), "the commit of the scratch repository wrote this index")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: True is not false : the commit of the scratch repository wrote this index
+
+======================================================================
+FAIL: test_an_inherited_work_tree_does_not_move_the_scratch_repository (test_split_engine.GitEnvironment.test_an_inherited_work_tree_does_not_move_the_scratch_repository)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/rs/Desktop/project/UTinyCompiler/scripts/refactor/test_split_engine.py", line 176, in test_an_inherited_work_tree_does_not_move_the_scratch_repository
+    self.assertEqual(top, os.path.realpath(scratch))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: '/private/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/tmpv3299mnn/elsewhere' != '/private/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/tmpv3299mnn/scratch'
+- /private/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/tmpv3299mnn/elsewhere
+?                                                                      -- ^^ ---
++ /private/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/tmpv3299mnn/scratch
+?                                                                       ^^^^^
+
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.158s
+
+FAILED (failures=3)
+exit=1
+## 3, green:
+...
+----------------------------------------------------------------------
+Ran 3 tests in 0.177s
+
+OK
+exit=0
+## the whole suite in the working tree. When the run began, the tree held no change but the two files of
+## this commit.
+.....................................................................................................................................
+----------------------------------------------------------------------
+Ran 133 tests in 35.926s
+
+OK
+exit=0
+## 4.1, 239f1db plus the two files of this commit (tree 55534084326ceab24fbd9b4df2c289f2eca6908f), the same clone. The commit is made on it; the only file that differs from the gated tree is this log, which holds what follows:
+start 2026-12-06 15:05:14 HEAD 239f1db tree 55534084326ceab24fbd9b4df2c289f2eca6908f label gitenv-r1
+== export /tmp/utiny-gate-clone, target /tmp/utiny-target-gate
+== R1
+exit=0
+== R5 (the tree against 239f1db; no line means no manifest changed)
+(end R5)
+== R6
+      22
+== the tree against 239f1db
+ scripts/refactor/split_engine.py      |  8 ++++++-
+ scripts/refactor/test_split_engine.py | 45 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 52 insertions(+), 1 deletion(-)
+== the export against the tree (nothing between the lines means it is the tree)
+(end export check)
+== python 15:05:14
+Ran 133 tests in 35.916s
+
+OK
+exit=0
+== build 15:05:50
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.09s
+exit=0
+compiling=0
+== fmt 15:05:50
+
+exit=0
+== clippy 15:05:51
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.14s
+exit=0
+== test 15:05:52
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=75
+passed=563 failed=0 ignored=0
+== layout suites 15:07:15
+frontend_crate_layout exit=0
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+crate_file_layout exit=0
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== self-check 15:07:15
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 15:07:15

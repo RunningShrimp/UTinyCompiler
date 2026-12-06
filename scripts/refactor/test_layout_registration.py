@@ -52,6 +52,7 @@ DECOMPOSED_FUNCTIONS: tuple[str, ...] = (
     "crates/utiny-frontend-c/src/c11/body/emit_implicit_convert.rs",
     "crates/utiny-frontend-c/src/c11/compile_tu_module_with_mode_bag_fn.rs",
     "crates/utiny-frontend-go/src/go1/body/store_lvalue.rs",
+    "crates/utiny-frontend-minilang/src/check_lower/lower_stmt.rs",
 )
 DECOMPOSED_TRAIT_IMPLS: tuple[str, ...] = ()
 

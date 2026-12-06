@@ -5380,6 +5380,60 @@ end 2026-12-06 17:09:00
 == run frontend-go-store-lvalue over 8285c43, 17:07:00-17:09:00
 STABLE run=frontend-go-store-lvalue base=8285c43 at 2026-12-06 17:09:00
 
+# ---- dbbeb90 refactor(frontends): split the MiniLang statement lowering by declaration and assignment ----
+# minilang/check_lower/lower_stmt.rs was 318 lines with one 314-line match over Stmt.
+# Red first: the frontend table entry was deleted (40 -> 39) and frontend_crate_layout
+# failed for lower_stmt.rs (318 lines).
+# The Let and Assign arms moved verbatim into lower_stmt/let_assign.rs (145 lines):
+#   pub(super) fn lower_let_stmt(&mut self, name: &str, name_span: &Range<usize>,
+#       ty: Option<&TypeRef>, init: &Expr) -> bool
+#   pub(super) fn lower_assign_stmt(&mut self, target: &str,
+#       target_span: &Range<usize>, value: &Expr) -> bool
+# Only the receiver changed (ty.as_ref() -> ty, name.clone() -> name.to_owned()).
+# The remaining If/While/Return/Expr arms stay in lower_stmt.rs (189 lines), which
+# declares "mod let_assign;" and dispatches the two arms to the child methods.
+# Gated on 8285c43 in the workspace.
+start 2026-12-06 17:10:00 HEAD dbbeb90 label frontend-minilang-lower-stmt
+== working tree
+ M crates/utiny-frontend-minilang/src/check_lower/lower_stmt.rs
+ M scripts/refactor/test_layout_registration.py
+ M tests/frontend_oversize/mod.rs
+?? crates/utiny-frontend-minilang/src/check_lower/lower_stmt/
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== the split files (wc -l)
+ 189 crates/utiny-frontend-minilang/src/check_lower/lower_stmt.rs
+ 145 crates/utiny-frontend-minilang/src/check_lower/lower_stmt/let_assign.rs
+== fmt
+exit=0
+== clippy
+exit=0
+== build
+exit=0
+== test
+(75 `test result:` blocks, no FAILED or error lines)
+blocks=75
+passed=563 failed=0 ignored=0
+exit=0
+== layout suites
+crate_file_layout: 2 passed; frontend_crate_layout: 6 passed
+== python
+Ran 136 tests in 38.206s
+
+OK
+exit=0
+== self-check
+PASS: self-check
+exit=0
+end 2026-12-06 17:15:30
+== run frontend-minilang-lower-stmt over dbbeb90, 17:10:00-17:15:30
+STABLE run=frontend-minilang-lower-stmt base=dbbeb90 at 2026-12-06 17:15:30
+
+
 
 
 

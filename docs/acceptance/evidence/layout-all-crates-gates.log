@@ -5841,3 +5841,28 @@ equivalence: old lines 165-431 moved verbatim except the two return-shape normal
 gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0; cargo clippy --locked --workspace --all-targets -- -D warnings exit 0; cargo test --locked --workspace --all-targets exit 0 (75 test result blocks, passed=563 failed=0); crate_file_layout 2 passed; frontend_crate_layout 6 passed; python3 -I -m unittest discover -s scripts/refactor -p 'test_*.py' Ran 136 tests OK (DECOMPOSED_FUNCTIONS now 24); bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN markers.
 no behavior change intended: the same keyword scan and ladder run in the same order with the same qualifiers; only the return wrapping moved to the caller.
 STABLE run=frontend-c-type-specifier base=ebb25dc at 2026-12-06 19:23:58
+== run frontend-cpp-stl-member-call over 0a373c6, 19:24:00-19:33:21
+label: frontend-cpp-stl-member-call
+base: 0a373c6
+red: entry removed from tests/frontend_oversize/mod.rs (OVERSIZE_FUNCTIONS 20 -> 19) -> cargo test --locked --test frontend_crate_layout:
+  TEST-LAYOUT-05: frontend files stay within 300 lines unless registered
+  crates/utiny-frontend-cpp/src/check_expr/stl_member_call.rs: 443 lines
+  test result: FAILED. 5 passed; 1 failed
+green: crates/utiny-frontend-cpp/src/check_expr/stl_member_call.rs 443 -> 132 lines;
+  new crates/utiny-frontend-cpp/src/check_expr/stl_member_call/string_call.rs 111 lines with
+  pub(crate) fn stl_string_call(&mut self, recv: &CheckedExpr, name: &str, mut args: Vec<CheckedExpr>, span: &Span) -> Option<CheckedExpr>;
+  new crates/utiny-frontend-cpp/src/check_expr/stl_member_call/vector_call.rs 124 lines with
+  pub(crate) fn stl_vector_call(&mut self, recv: &CheckedExpr, cname: &str, elem: CppType, name: &str, mut args: Vec<CheckedExpr>, span: &Span) -> Option<CheckedExpr>;
+  new crates/utiny-frontend-cpp/src/check_expr/stl_member_call/array_call.rs 76 lines with
+  #[allow(clippy::too_many_arguments)] pub(crate) fn stl_array_call(&mut self, recv: &CheckedExpr, cname: &str, elem: CppType, len: u64, name: &str, mut args: Vec<CheckedExpr>, span: &Span) -> Option<CheckedExpr>;
+  new crates/utiny-frontend-cpp/src/check_expr/stl_member_call/map_call.rs 108 lines with
+  #[allow(clippy::too_many_arguments)] pub(crate) fn stl_map_call(&mut self, recv: &CheckedExpr, cname: &str, k: CppType, v: CppType, name: &str, mut args: Vec<CheckedExpr>, span: &Span) -> Option<CheckedExpr>.
+  Root keeps the args setup, the four-way StlKind dispatch and the Optional/UniquePtr/SharedPtr/OStringStream/iterator/None arms verbatim.
+wc -l: 132 root, 111 string_call, 124 vector_call, 76 array_call, 108 map_call
+equivalence: moved arm bodies compared as token multisets against git show 0a373c6:crates/utiny-frontend-cpp/src/check_expr/stl_member_call.rs:
+  vector_call 688 vs 688, array_call 354 vs 354, map_call 777 vs 777 (exact);
+  string_call 621 vs 620 -- rustfmt collapsed the single-expression arm for "size" | "length" from block form to fn call form (delta is one '{', one '}', one ',' only, formatting).
+  Each child recreates the same stl_op/with_recv closures over its own span/recv parameters; no logic edited.
+gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0; cargo clippy --locked --workspace --all-targets -- -D warnings exit 0; cargo test --locked --workspace --all-targets exit 0 (75 test result blocks, passed=563 failed=0); crate_file_layout 2 passed; frontend_crate_layout 6 passed; python3 -I -m unittest discover -s scripts/refactor -p 'test_*.py' Ran 136 tests OK (DECOMPOSED_FUNCTIONS now 25); bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN markers.
+no behavior change intended: the same per-kind name tables and argument builders run in the same order for every StlKind; only the code location changed.
+STABLE run=frontend-cpp-stl-member-call base=0a373c6 at 2026-12-06 19:33:21

@@ -1,5 +1,8 @@
 use super::*;
 
+mod delete_stmt;
+mod import_stmt;
+
 impl<'a> FnCtx<'a> {
     pub(super) fn emit_stmt(&mut self, s: &'a Stmt) {
         self.cur_span = s.span.clone();
@@ -268,127 +271,14 @@ impl<'a> FnCtx<'a> {
                 self.fb.jump(ok_blk);
                 self.fb.switch_to(ok_blk);
             }
-            StmtKind::Import(aliases) => {
-                for a in aliases {
-                    if a.name == "__future__" {
-                        continue;
-                    }
-                    let (key, bind) = match &a.asname {
-                        Some(asn) => (a.name.clone(), asn.clone()),
-                        None => {
-                            let root = a.name.split('.').next().unwrap().to_owned();
-                            (root.clone(), root)
-                        }
-                    };
-                    let reg = self.temp_alloc();
-                    self.emit_cell_read(1);
-                    self.t_store(reg);
-                    self.t_load(reg);
-                    self.fb.emit(InstructionV2::DynConst {
-                        lit: DynLiteral::Str(key.as_bytes().to_vec()),
-                    });
-                    self.fb.emit(InstructionV2::DynBinaryAt {
-                        op: DynBinaryOp::GetItem,
-                        source: self.sp(),
-                    });
-                    let v = self.temp_alloc();
-                    self.t_store(v);
-                    self.emit_name_store(&bind, v);
-                    self.temp_free(v);
-                    self.temp_free(reg);
-                }
-            }
+            StmtKind::Import(aliases) => self.emit_import(aliases),
             StmtKind::ImportFrom {
                 level,
                 module,
                 names,
-            } => {
-                if *level == 0 && module.as_deref() == Some("__future__") {
-                    return;
-                }
-                let module_id = self.prog.module_ids[self.module_idx].clone();
-                let is_pkg = self.prog.module_is_pkg[self.module_idx];
-                let Some(target) =
-                    resolve_relative_module(&module_id, is_pkg, *level, module.as_deref())
-                else {
-                    return; // checker already reported the error
-                };
-                let reg = self.temp_alloc();
-                self.emit_cell_read(1);
-                self.t_store(reg);
-                self.t_load(reg);
-                self.fb.emit(InstructionV2::DynConst {
-                    lit: DynLiteral::Str(target.as_bytes().to_vec()),
-                });
-                self.fb.emit(InstructionV2::DynBinaryAt {
-                    op: DynBinaryOp::GetItem,
-                    source: self.sp(),
-                });
-                let modobj = self.temp_alloc();
-                self.t_store(modobj);
-                self.temp_free(reg);
-                for a in names {
-                    if a.name == "*" {
-                        let dst = self.temp_alloc();
-                        self.emit_cell_read(0);
-                        self.t_store(dst);
-                        let r = self.emit_helper_call("__py_import_star", &[modobj, dst]);
-                        self.temp_free(r);
-                        self.temp_free(dst);
-                        continue;
-                    }
-                    self.t_load(modobj);
-                    self.fb.emit(InstructionV2::DynConst {
-                        lit: DynLiteral::Str(a.name.as_bytes().to_vec()),
-                    });
-                    self.fb.emit(InstructionV2::DynContainerAt {
-                        op: DynContainerOp::ObjGetAttr,
-                        arity: 2,
-                        source: self.sp(),
-                    });
-                    let v = self.temp_alloc();
-                    self.t_store(v);
-                    let bind = a.asname.clone().unwrap_or_else(|| a.name.clone());
-                    self.emit_name_store(&bind, v);
-                    self.temp_free(v);
-                }
-                self.temp_free(modobj);
-            }
+            } => self.emit_import_from(*level, module.as_deref(), names),
             StmtKind::Global(_) | StmtKind::Nonlocal(_) => {}
-            StmtKind::Delete(targets) => {
-                for t in targets {
-                    match &t.kind {
-                        ExprKind::Name(n) => {
-                            let v = self.null_const();
-                            self.emit_name_store(n, v);
-                            self.temp_free(v);
-                        }
-                        ExprKind::Attribute { value, attr, .. } => {
-                            let obj = self.emit_expr(value);
-                            let name = self.str_const(attr);
-                            let r = self.emit_helper_call("__utiny_delattr", &[obj, name]);
-                            self.temp_free(r);
-                            self.temp_free(name);
-                            self.temp_free(obj);
-                        }
-                        ExprKind::Subscript { value, slice } => {
-                            let obj = self.emit_expr(value);
-                            let key = self.emit_subscript_key(slice);
-                            let r = self.emit_helper_call("__utiny_delitem", &[obj, key]);
-                            self.temp_free(r);
-                            self.temp_free(key);
-                            self.temp_free(obj);
-                        }
-                        ExprKind::Tuple(elts) | ExprKind::List(elts) => {
-                            for e in elts {
-                                let v = self.emit_expr(e);
-                                self.temp_free(v);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
+            StmtKind::Delete(targets) => self.emit_delete(targets),
         }
     }
 }

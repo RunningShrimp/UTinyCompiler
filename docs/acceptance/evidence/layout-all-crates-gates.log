@@ -6044,3 +6044,41 @@ gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 
 no behavior change intended: same tag/forward/placeholder decisions, same member parsing order, same layout arithmetic
 and same registration rules; only where the code lives changed.
 STABLE run=frontend-c-struct-spec base=69c1b35 at 2026-12-06 20:29:33
+# ---- 917bf3e refactor(frontends): split the C statement parser by statement family ----
+== run frontend-c-parse-statement over 917bf3e, 2026-12-06 20:30-20:38 ==
+target: crates/utiny-frontend-c/src/c11/body/parse_statement.rs 622 lines (fn BodyLowerer::parse_statement).
+red: table entry removed, OVERSIZE_FUNCTIONS 13 -> 12; cargo test --locked --test frontend_crate_layout =>
+  TEST-LAYOUT-05: frontend files stay within 300 lines unless registered:
+  crates/utiny-frontend-c/src/c11/body/parse_statement.rs: 622 lines
+  test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
+green: root 82 lines + 6 children under crates/utiny-frontend-c/src/c11/body/parse_statement/:
+  control_flow.rs 82 (is_label_statement, parse_goto_statement, parse_labeled_statement,
+    parse_break_statement, parse_continue_statement)
+  expr_stmt.rs 53 (parse_expression_statement)
+  if_stmt.rs 55 (parse_if_statement)
+  loops.rs 161 (parse_do_while_statement, parse_while_statement, parse_for_statement)
+  return_stmt.rs 55 (parse_return_statement)
+  switch.rs 225 (parse_switch_statement)
+wc -l: 82 root / 82 control_flow / 53 expr_stmt / 55 if_stmt / 161 loops / 55 return_stmt / 225 switch (sum 713).
+equivalence: line-containment diff of git show 917bf3e:crates/utiny-frontend-c/src/c11/body/parse_statement.rs
+  against root+6 children (trimmed, non-blank): 622 old lines, 92 residual, all enumerated and expected -
+  the 6 'mod X;' declarations, 6 'use super::*;' + 6 'impl...' wrapper lines and their closing braces, the 10
+  helper doc comments and 10 'pub(super) fn parse_*' signatures, the 11 dispatch lines (consume_kw checks +
+  early returns + the parse_expression_statement fallback), the 5 span-recovery lines
+  'let span = self.tokens[self.index - 1].span.clone();' (replace current_span() taken before the consume),
+  the 4 'let switch_span/if_span = ...' lines now declared in the helpers, the 1 is_label_statement matches!
+  preamble, and the 10 tail-expression lines where a helper's last statement lost its 'return' keyword
+  (Ok(true), Ok(false), self.parse_statement(), Ok(then_term && else_term), Ok(cond.is_none() && !ctx.has_break)).
+  No source line lost. Fixes during the cut: the first if_stmt/switch children re-included the span declaration
+  the template already carried (duplicate shadow, clippy 'unused variable'); the 12 clippy::needless_return
+  errors at helper tails were removed without touching mid-function early returns.
+gates: cargo build --locked --workspace exit 0; cargo fmt --all -- --check exit 0;
+  cargo clippy --locked --workspace --all-targets -- -D warnings exit 0;
+  cargo test --locked --workspace --all-targets exit 0, 75 test result blocks, passed 563, failed 0;
+  cargo test --locked --test crate_file_layout 2 passed; --test frontend_crate_layout 6 passed;
+  python3 -I -m unittest discover -s scripts/refactor -p test_*.py Ran 136 tests OK (DECOMPOSED_FUNCTIONS now 32);
+  bash scripts/self-check.sh PASS; R1 exit 0; R5 0 lines in Cargo.toml/Cargo.lock; R6 22 UNKNOWN.
+no behavior change intended: same statement dispatch order, same keyword consumption, same diagnostics and same
+block/terminator construction; only where the code lives changed.
+STABLE run=frontend-c-parse-statement base=917bf3e at 2026-12-06 20:38:20
+

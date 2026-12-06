@@ -1,0 +1,53 @@
+use super::*;
+
+impl<'a> BodyLowerer<'a, '_, '_> {
+    /// Lowers an expression statement: `(void)x;` unused suppression,
+    /// `[[nodiscard]]` warning, then the value discard.
+    pub(super) fn parse_expression_statement(&mut self) -> C11Result<bool> {
+        let expr = self.parse_expr()?;
+        self.expect_sym(";")?;
+        // Standard C idiom `(void)x;` suppresses unused local/param warnings without emitting IR
+        if let Expr::Cast(C11Type::Void, inner, _) = &expr {
+            if let Expr::Var(vname, _) = inner.as_ref() {
+                if let Some(loc) = self.find_local_mut(vname) {
+                    loc.suppressed_unused = true;
+                    loc.read_count += 1;
+                    return Ok(false);
+                }
+            }
+        }
+        // ISO C23 §6.7.12.7: warn if return value of a `[[nodiscard]]` function is discarded
+        if let Expr::Call(callee, _, cspan) = &expr {
+            if let Expr::Var(fname, _) = callee.as_ref() {
+                if self.in_recovery_mode()
+                    && self.env.fn_attrs.get(fname).is_some_and(|a| a.nodiscard)
+                {
+                    let mut w = Diagnostic::warning_with_span(
+                        "W-C23-NODISCARD",
+                        "type_check",
+                        format!("ignoring return value of `[[nodiscard]]` function `{fname}`"),
+                        self.span(cspan),
+                        format!("assign the return value or explicitly cast `(void){fname}(...)`"),
+                    );
+                    w.anchor = Some(format!(
+                        "fn:{}/nodiscard:{fname}:{}",
+                        self.function, cspan.start
+                    ));
+                    self.push_warning(w);
+                }
+            }
+        }
+        match self.lower_expr(&expr) {
+            Ok(ty) => {
+                if ty != C11Type::Void {
+                    self.emit(InstructionV2::Drop);
+                }
+            }
+            Err(err) if self.in_recovery_mode() => {
+                self.push_diag(err);
+            }
+            Err(err) => return Err(err),
+        }
+        Ok(false)
+    }
+}

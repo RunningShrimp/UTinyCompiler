@@ -74,17 +74,17 @@ impl<'p, 'x> FnLower<'p, 'x> {
                     if ret_unit {
                         self.const_bool(false);
                     }
+                    // `map` wraps the closure result in `Some`; `and_then` already
+                    // returns an `Option`.
+                    if matches!(b, BuiltinMethod::OptionMap) {
+                        let opt_ty = self.ty_id(ty);
+                        self.emit(Inst::MakeTaggedEnum {
+                            ty: opt_ty,
+                            variant_idx: 0,
+                        });
+                    }
                 } else {
                     self.emit_zero_value(ty);
-                }
-                // `map` wraps the closure result in `Some`; `and_then` already
-                // returns an `Option`.
-                if matches!(b, BuiltinMethod::OptionMap) {
-                    let opt_ty = self.ty_id(ty);
-                    self.emit(Inst::MakeTaggedEnum {
-                        ty: opt_ty,
-                        variant_idx: 0,
-                    });
                 }
                 self.store_slot(result);
             }

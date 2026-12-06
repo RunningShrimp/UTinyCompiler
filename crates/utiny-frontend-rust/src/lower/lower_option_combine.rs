@@ -49,26 +49,42 @@ impl<'p, 'x> FnLower<'p, 'x> {
                     field_idx: 0,
                     source: span.clone(),
                 });
-                // Call the closure with the payload.
+                // `CallIndirectAt` takes `[closure, args..]`: the payload waits in a
+                // cell while the closure is lowered (same order as `lower_result_combine`).
                 if let Some(f) = closure_arg {
                     let fty = self.expr_ty(f);
-                    self.lower_expr(f);
-                    // Stack: [payload, closure] -> need [closure, payload]
                     let tmp = self.new_cell_slot(&inner);
                     self.alloc_cell(tmp);
                     self.store_slot(tmp);
-                    let fslot = self.new_cell_slot(&fty);
-                    self.alloc_cell(fslot);
-                    self.store_slot(fslot);
-                    self.load_slot(fslot);
+                    self.lower_expr(f);
                     self.load_slot(tmp);
                     let cft = self.ty_id(&fty);
                     self.emit(Inst::CallIndirectAt {
                         func_ty: cft,
                         source: span.clone(),
                     });
+                    // A unit-returning closure pushes nothing; the `Some` payload
+                    // (a bool stand-in for unit) still needs a value.
+                    let ret_unit = match &fty {
+                        Ty::Closure { ret, .. } | Ty::FnPtr { ret, .. } => {
+                            matches!(ret.resolve_defaults().strip_lifetimes(), Ty::Unit)
+                        }
+                        _ => false,
+                    };
+                    if ret_unit {
+                        self.const_bool(false);
+                    }
                 } else {
                     self.emit_zero_value(ty);
+                }
+                // `map` wraps the closure result in `Some`; `and_then` already
+                // returns an `Option`.
+                if matches!(b, BuiltinMethod::OptionMap) {
+                    let opt_ty = self.ty_id(ty);
+                    self.emit(Inst::MakeTaggedEnum {
+                        ty: opt_ty,
+                        variant_idx: 0,
+                    });
                 }
                 self.store_slot(result);
             }

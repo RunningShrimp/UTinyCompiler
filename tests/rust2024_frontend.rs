@@ -1608,3 +1608,87 @@ fn main() {
         assert_eq!(stdout, expected);
     }
 }
+
+// ============================================================================
+// TEST-RUST-OPTION-COMBINE-01: `Option::map` / `Option::and_then` with a
+// `Some` receiver (the payload goes to the closure, and `map` wraps the
+// closure result as `Some`).
+// ============================================================================
+#[test]
+fn test_rust_option_combine_01a_map_and_then_some_arm() {
+    let src = r#"
+fn main() {
+    let some: Option<i32> = Some(1);
+    let none: Option<i32> = None;
+    let a = some.map(|v| v + 1);
+    let b = none.map(|v| v + 1);
+    println!("map {} {}", a.unwrap(), b.is_none());
+    let c = some.and_then(|v| Some(v * 10));
+    let d = none.and_then(|v| Some(v * 10));
+    println!("and_then {} {}", c.unwrap(), d.is_none());
+}
+"#;
+    let (stdout, _) = build_and_run("option-combine-some-arm", src);
+    assert_eq!(stdout, "map 2 true\nand_then 10 true\n");
+    if let Some(expected) = run_with_rustc_oracle("option-combine-some-arm", src) {
+        assert_eq!(stdout, expected);
+    }
+}
+
+#[test]
+fn test_rust_option_combine_01b_capturing_and_unit_closures() {
+    let src = r#"
+fn main() {
+    let name: Option<String> = Some(String::from("hello"));
+    let bump = 3;
+    let n = name.map(|s| s.len() + bump);
+    println!("{}", n.unwrap());
+    let some: Option<i32> = Some(1);
+    let none: Option<i32> = None;
+    let short = some.and_then(|v| if v > 5 { Some(v) } else { none });
+    let kept = none.and_then(|v| Some(v));
+    println!("{} {}", short.is_none(), kept.is_none());
+    let noted = some.map(|v| { let _ = v; });
+    println!("{}", noted.is_some());
+}
+"#;
+    let (stdout, _) = build_and_run("option-combine-closures", src);
+    assert_eq!(stdout, "8\ntrue true\ntrue\n");
+    if let Some(expected) = run_with_rustc_oracle("option-combine-closures", src) {
+        assert_eq!(stdout, expected);
+    }
+}
+
+// ============================================================================
+// TEST-RUST-OPTION-COMBINE-02: the other `Option` combinators keep their
+// behaviour (`unwrap_or_else`, `ok_or`, `as_ref`).
+// ============================================================================
+#[test]
+fn test_rust_option_combine_02_other_combinators() {
+    let src = r#"
+fn main() {
+    let some: Option<i32> = Some(3);
+    let none: Option<i32> = None;
+    let k = 5;
+    println!("{} {}", none.unwrap_or_else(|| k + 2), some.unwrap_or_else(|| k + 2));
+    let f = some.ok_or("boom");
+    let g = none.ok_or("boom");
+    match f {
+        Ok(v) => println!("ok {}", v),
+        Err(s) => println!("err {}", s),
+    }
+    match g {
+        Ok(v) => println!("ok {}", v),
+        Err(s) => println!("err {}", s),
+    }
+    let r = some.as_ref();
+    let s = none.as_ref();
+    println!("{} {}", *r.unwrap(), s.is_none());
+}
+"#;
+    let (stdout, _) = build_and_run("option-combine-other", src);
+    assert_eq!(stdout, "7 3\nok 3\nerr boom\n3 true\n");
+    if let Some(expected) = run_with_rustc_oracle("option-combine-other", src) {
+        assert_eq!(stdout, expected);
+    }
+}

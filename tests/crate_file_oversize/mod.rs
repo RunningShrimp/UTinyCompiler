@@ -28,7 +28,7 @@ pub const OVERSIZE_FILES: [(&str, usize, &str); 3] = [
     ),
     (
         "crates/utiny-ir/src/v2/vm/run_function_v2.rs",
-        2315,
+        1740,
         "`run_function_v2` (3,014 lines) is decomposed in the final T12 unit; it is the piece \
          left by the cut of `vm.rs`",
     ),

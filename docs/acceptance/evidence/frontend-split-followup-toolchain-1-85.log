@@ -1,0 +1,99 @@
+$ rustup toolchain install 1.85.0 --profile minimal
+$ rustup toolchain list
+$ curl <manifest url>     # read-only probes: HTTP status, remote address, elapsed time
+# Rust 1.85.0 (U24), 2026-12-06. Record: INSTANCE 第三十八节 item 7 and docs/research/unknowns.md U24.
+# The user decided "install 1.85 and test". Every attempt to fetch the 1.85.0 channel from the official source
+# failed on this machine; 1.85.0 is not installed and `cargo +1.85 check` was not run. Nothing was installed
+# from a mirror: that is the user's decision and has not been given.
+# Cause, as far as the probes show: static.rust-lang.org resolves to 198.18.0.32, an address of the local
+#   tun-mode proxy, and the TLS handshake is cut there. Going through the proxy port explicitly fails the same
+#   way, and so does the S3 origin host.
+# Mirrors: USTC and TUNA answer 404 for the 1.85.0 channel manifest. TUNA answers 200 for the current stable
+#   channel on the same path, which is read as "these mirrors do not keep the old channel" (an inference from
+#   the two answers, not confirmed against the mirrors' documentation). rsproxy.cn (ByteDance) answers 200.
+#   rustup verifies component hashes against the manifest, but the manifest itself would come from the mirror.
+# Sections: 1 rustup installs  2 direct probes of the official host  3 explicit proxy  4 origin host and mirrors
+
+# ---- 1. rustup installs: 09:14 (three attempts), 09:52, 10:04 ----
+info: syncing channel updates for 1.85.0-aarch64-apple-darwin
+error: could not download file from 'https://static.rust-lang.org/dist/channel-rust-1.85.0.toml.sha256' to '/Users/rs/.rustup/tmp/bl2ulb4278j1babi_file': error downloading file: error sending request for url (https://static.rust-lang.org/dist/channel-rust-1.85.0.toml.sha256): client error (Connect): tls handshake eof
+install exit=1
+info: syncing channel updates for 1.85.0-aarch64-apple-darwin
+error: could not download file from 'https://static.rust-lang.org/dist/channel-rust-1.85.0.toml.sha256' to '/Users/rs/.rustup/tmp/yi12iuikiitzyldu_file': error downloading file: error sending request for url (https://static.rust-lang.org/dist/channel-rust-1.85.0.toml.sha256): client error (Connect): tls handshake eof
+info: syncing channel updates for 1.85.0-aarch64-apple-darwin
+error: could not download file from 'https://static.rust-lang.org/dist/channel-rust-1.85.0.toml.sha256' to '/Users/rs/.rustup/tmp/tt5v5jq8vszx2an4_file': error downloading file: error sending request for url (https://static.rust-lang.org/dist/channel-rust-1.85.0.toml.sha256): client error (Connect): tls handshake eof
+done 09:14:27
+time 2026-12-06 09:52:24
+info: syncing channel updates for 1.85.0-aarch64-apple-darwin
+error: could not download file from 'https://static.rust-lang.org/dist/channel-rust-1.85.0.toml.sha256' to '/Users/rs/.rustup/tmp/wlibhyl6k7p76sla_file': error downloading file: error sending request for url (https://static.rust-lang.org/dist/channel-rust-1.85.0.toml.sha256): client error (Connect): tls handshake eof
+exit=1
+stable-aarch64-apple-darwin (active, default)
+1.98.1-aarch64-apple-darwin
+time 2026-12-06 10:04:11
+$ rustup toolchain install 1.85.0 --profile minimal
+info: syncing channel updates for 1.85.0-aarch64-apple-darwin
+error: could not download file from 'https://static.rust-lang.org/dist/channel-rust-1.85.0.toml.sha256' to '/Users/rs/.rustup/tmp/4pctqh5wm_60bflt_file': error downloading file: error sending request for url (https://static.rust-lang.org/dist/channel-rust-1.85.0.toml.sha256): client error (Connect): tls handshake eof
+exit=1
+$ rustup toolchain list
+stable-aarch64-apple-darwin (active, default)
+1.98.1-aarch64-apple-darwin
+
+# ---- 2. six direct probes of https://static.rust-lang.org/dist/channel-rust-1.85.0.toml.sha256, 09:17-09:18 ----
+attempt 1 09:17:37
+curl: (35) LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to static.rust-lang.org:443 
+000 ip=198.18.0.32 t=5.005495s
+exit=35
+attempt 2 09:17:50
+curl: (35) LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to static.rust-lang.org:443 
+000 ip=198.18.0.32 t=5.004116s
+exit=35
+attempt 3 09:18:03
+curl: (35) LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to static.rust-lang.org:443 
+000 ip=198.18.0.32 t=0.326759s
+exit=35
+attempt 4 09:18:11
+curl: (35) LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to static.rust-lang.org:443 
+000 ip=198.18.0.32 t=3.382831s
+exit=35
+attempt 5 09:18:23
+curl: (35) LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to static.rust-lang.org:443 
+000 ip=198.18.0.32 t=5.003633s
+exit=35
+attempt 6 09:18:36
+curl: (35) LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to static.rust-lang.org:443 
+000 ip=198.18.0.32 t=5.005309s
+exit=35
+done 09:18:49
+
+# ---- 3. the same URL through the system proxy 127.0.0.1:7890, 09:18 ----
+== curl via system proxy 127.0.0.1:7890
+curl: (35) LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to static.rust-lang.org:443 
+000 ip=127.0.0.1 t=5.002733s
+exit=35
+
+# ---- 4. origin host and mirrors, 09:20 ----
+== https://static.rust-lang.org.s3.amazonaws.com/dist/channel-rust-1.85.0.toml.sha256
+curl: (35) LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to static.rust-lang.org.s3.amazonaws.com:443 
+000 ip=198.18.0.33 t=5.005897s
+exit=35
+== https://mirrors.ustc.edu.cn/rustup/dist/channel-rust-1.85.0.toml.sha256
+404 ip=198.18.0.35 t=0.109768s
+exit=0
+== https://mirrors.tuna.tsinghua.edu.cn/rustup/dist/channel-rust-1.85.0.toml.sha256
+404 ip=198.18.0.34 t=0.060200s
+exit=0
+== https://mirrors.ustc.edu.cn/rustup/dist/channel-rust-stable.toml.sha256
+404 t=0.125059s
+exit=0
+== https://mirrors.tuna.tsinghua.edu.cn/rustup/dist/channel-rust-stable.toml.sha256
+200 t=0.074553s
+exit=0
+== https://mirrors.ustc.edu.cn/rustup/dist/channel-rust-1.85.0.toml
+404 t=0.220701s
+exit=0
+== https://mirrors.tuna.tsinghua.edu.cn/rustup/dist/channel-rust-1.85.0.toml
+404 t=0.064231s
+exit=0
+== https://rsproxy.cn/dist/channel-rust-1.85.0.toml.sha256
+200 t=0.716373s
+exit=0

@@ -1,0 +1,656 @@
+$ cargo test --locked --workspace --test rust2024_frontend option_combine   # red 09:41, green 09:42
+$ cargo test --locked --workspace --test rust2024_frontend result_map       # red 09:46, green 09:47
+$ python3 -I /tmp/utiny-option-probe/probe.py        # ten small programs, `utiny build`+`run` against rustc
+$ python3 -I /tmp/utiny-option-probe/probe2.py       # twenty small programs, `utiny build`+`run` against rustc
+# TEST-RUST-OPTION-COMBINE-01, TEST-RUST-OPTION-COMBINE-02, TEST-RUST-RESULT-MAP-01. 2026-12-06, branch
+# refactor/split-utiny-frontends, macOS arm64, rustc/cargo 1.99.1. Record: INSTANCE 第三十八节 items 4-6.
+# Spec: docs/specs/SPEC-RUST-001.md AC-RUST-07 lists `map`/`and_then` for Option<T> and `map` for Result<T, E>.
+# Defect: with a `Some` (or `Ok`) receiver the rust2024 frontend emitted IR v2 that failed verification
+# with `E-IR-TYPE: operand has the wrong type`, so a program that real rustc runs was rejected by `utiny build`.
+#   OptionMap/OptionAndThen, `Some` arm: payload and closure were stacked in the wrong order and `map` stored
+#   the raw closure result instead of wrapping it with `MakeTaggedEnum { variant_idx: 0 }`.
+#   ResultMap, `Ok` arm: the wrap was missing.
+# The scripts and program sources lived under /tmp and are not part of the repository; the outputs below are
+# kept verbatim (only the shell start-up lines of the zsh profile are removed).
+# Sections: 1 red (Option)  2 green (Option)  3 probes after the Option fix  4 red (Result::map)
+#           5 green (Result::map)  6 an invalid program on three CLI builds  7 probes on the corrected CLI
+
+# ---- 1. red: the three new tests on the tree before the fix (0c514f5 not yet made) ----
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.07s
+     Running tests/rust2024_frontend.rs (target/debug/deps/rust2024_frontend-716987ca085e83d3)
+
+running 3 tests
+test test_rust_option_combine_01b_capturing_and_unit_closures ... FAILED
+test test_rust_option_combine_01a_map_and_then_some_arm ... FAILED
+test test_rust_option_combine_02_other_combinators ... ok
+
+failures:
+
+---- test_rust_option_combine_01b_capturing_and_unit_closures stdout ----
+
+thread 'test_rust_option_combine_01b_capturing_and_unit_closures' (6664128) panicked at tests/rust2024_frontend.rs:125:29:
+build failed for option-combine-closures: [
+    Diagnostic {
+        code: "E-IR-TYPE",
+        category: "project_config",
+        severity: "error",
+        stage: "project_input",
+        message: "operand has the wrong type",
+        primary: None,
+        location: None,
+        fingerprint: None,
+        anchor: None,
+        root_cause_rank: None,
+        suppressed_cascade_count: None,
+        related: [],
+        expected: None,
+        actual: None,
+        constraint_id: None,
+        help: [
+            "rebuild the program with a matching IR v2 compiler",
+        ],
+        note: [
+            "in IR function `main` block #2 (insts=41, term=Jump { target: 4 })",
+        ],
+        suggestion: None,
+        explain_id: None,
+    },
+]
+
+---- test_rust_option_combine_01a_map_and_then_some_arm stdout ----
+
+thread 'test_rust_option_combine_01a_map_and_then_some_arm' (6664127) panicked at tests/rust2024_frontend.rs:125:29:
+build failed for option-combine-some-arm: [
+    Diagnostic {
+        code: "E-IR-TYPE",
+        category: "project_config",
+        severity: "error",
+        stage: "project_input",
+        message: "operand has the wrong type",
+        primary: None,
+        location: None,
+        fingerprint: None,
+        anchor: None,
+        root_cause_rank: None,
+        suppressed_cascade_count: None,
+        related: [],
+        expected: None,
+        actual: None,
+        constraint_id: None,
+        help: [
+            "rebuild the program with a matching IR v2 compiler",
+        ],
+        note: [
+            "in IR function `main` block #2 (insts=40, term=Jump { target: 4 })",
+        ],
+        suggestion: None,
+        explain_id: None,
+    },
+]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_rust_option_combine_01a_map_and_then_some_arm
+    test_rust_option_combine_01b_capturing_and_unit_closures
+
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.42s
+
+error: test failed, to rerun pass `-p utiny-compiler --test rust2024_frontend`
+
+# ---- 2. green: same command after the fix ----
+   Compiling utiny-frontend-rust v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-frontend-rust)
+   Compiling utiny-frontends v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-frontends)
+   Compiling utiny-driver v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-driver)
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.98s
+     Running tests/rust2024_frontend.rs (target/debug/deps/rust2024_frontend-716987ca085e83d3)
+
+running 3 tests
+test test_rust_option_combine_02_other_combinators ... ok
+test test_rust_option_combine_01b_capturing_and_unit_closures ... ok
+test test_rust_option_combine_01a_map_and_then_some_arm ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.48s
+
+
+# ---- 3. probes after the Option fix (09:42). Last line of the first block is a counting bug of the script:
+#      every program built with exit 0 and printed what rustc printed. ----
+== map-some: build exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:9617cc5c8ffc20fffa0f2b04871b01b954bea54bec3c7e8c8d3f7fe726a67eba
+artifact_digest: sha256:57b04887d139e2bfd55aa96a66abdce52549d03df64d3545f5bcc083ed063e44
+-- utiny: run exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:9617cc5c8ffc20fffa0f2b04871b01b954bea54bec3c7e8c8d3f7fe726a67eba
+artifact_digest: sha256:57b04887d139e2bfd55aa96a66abdce52549d03df64d3545f5bcc083ed063e44
+2
+language_result: unit
+-- rustc: oracle exit 0
+2
+== map-none: build exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:c2742c3d219dde99f7a954e9f099cd972499a82c35c68455c3e1ef8d3cc37642
+artifact_digest: sha256:88aba9a22d8edff3fc1efa775fdbcd37ee4d3ddabfbb6bede737b549e2346b15
+-- utiny: run exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:c2742c3d219dde99f7a954e9f099cd972499a82c35c68455c3e1ef8d3cc37642
+artifact_digest: sha256:88aba9a22d8edff3fc1efa775fdbcd37ee4d3ddabfbb6bede737b549e2346b15
+true
+language_result: unit
+-- rustc: oracle exit 0
+true
+== and-then-some: build exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:7bad55661394ecf1980e1b07a4b4e1a9fe410be0b9ae73975c4ceb23823fa18e
+artifact_digest: sha256:97e2fe9245adcceb682c0d108f9a13c99e244a62bb1ce5449f7c306bab37a0a5
+-- utiny: run exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:7bad55661394ecf1980e1b07a4b4e1a9fe410be0b9ae73975c4ceb23823fa18e
+artifact_digest: sha256:97e2fe9245adcceb682c0d108f9a13c99e244a62bb1ce5449f7c306bab37a0a5
+10
+language_result: unit
+-- rustc: oracle exit 0
+10
+== and-then-none: build exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:0586388efe2a9259cf7e96ab7d59c20dec7cf667b8ae57b9ffec8222c7d82687
+artifact_digest: sha256:25517966d5dcee6ea32979d5968d78f70051c4f2332e5d27c804df1e35bcbc4b
+-- utiny: run exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:0586388efe2a9259cf7e96ab7d59c20dec7cf667b8ae57b9ffec8222c7d82687
+artifact_digest: sha256:25517966d5dcee6ea32979d5968d78f70051c4f2332e5d27c804df1e35bcbc4b
+true
+language_result: unit
+-- rustc: oracle exit 0
+true
+== unwrap-or-else-none: build exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:b4697065187ba02e3d2e249aca533fc9a5cb735650d848f579ade616e3455f1e
+artifact_digest: sha256:e6a1b4f8e23382f288826cc4238aead36bb9d9564f0a911d09bfd700f5917da4
+-- utiny: run exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:b4697065187ba02e3d2e249aca533fc9a5cb735650d848f579ade616e3455f1e
+artifact_digest: sha256:e6a1b4f8e23382f288826cc4238aead36bb9d9564f0a911d09bfd700f5917da4
+7
+language_result: unit
+-- rustc: oracle exit 0
+7
+== unwrap-or-else-some: build exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:e02a6603b41dee725227aa7b9851cda6b855cb96d4d3dee61361f3f0b9e12e14
+artifact_digest: sha256:64d9808a81f4cdee1d244e080bb55bda032bb52c9351f159de1db7340aa99c92
+-- utiny: run exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:e02a6603b41dee725227aa7b9851cda6b855cb96d4d3dee61361f3f0b9e12e14
+artifact_digest: sha256:64d9808a81f4cdee1d244e080bb55bda032bb52c9351f159de1db7340aa99c92
+3
+language_result: unit
+-- rustc: oracle exit 0
+3
+== ok-or-some: build exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:c995f8d6f2e61c137b86fff3ad17ab63a7915d1b022e95038ca9d0670dfd539a
+artifact_digest: sha256:42892dac92ace5474745e47ba66f485390ed580424eadf6a270a3b303d7eab6c
+-- utiny: run exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:c995f8d6f2e61c137b86fff3ad17ab63a7915d1b022e95038ca9d0670dfd539a
+artifact_digest: sha256:42892dac92ace5474745e47ba66f485390ed580424eadf6a270a3b303d7eab6c
+true
+language_result: unit
+-- rustc: oracle exit 0
+true
+== ok-or-none: build exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:2db3d3b96b74fbfeda20c8dbd486672640882ebd7273fb4ef3064f3559b5f136
+artifact_digest: sha256:dbb1e6fbcfaec81a59ba44f417fe39d08f9360925dc3757e1ad3177506e4a15b
+-- utiny: run exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:2db3d3b96b74fbfeda20c8dbd486672640882ebd7273fb4ef3064f3559b5f136
+artifact_digest: sha256:dbb1e6fbcfaec81a59ba44f417fe39d08f9360925dc3757e1ad3177506e4a15b
+true
+language_result: unit
+-- rustc: oracle exit 0
+true
+== as-ref-some: build exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:8f8f0dd90a9808e29fd2cf95b22bd50f947bf57f0104ab23a53a7488164ec2e7
+artifact_digest: sha256:e8e184b128d2fd01e47957303518768eb5c9725279b63930fcc2de3fb4a6ec1c
+-- utiny: run exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:8f8f0dd90a9808e29fd2cf95b22bd50f947bf57f0104ab23a53a7488164ec2e7
+artifact_digest: sha256:e8e184b128d2fd01e47957303518768eb5c9725279b63930fcc2de3fb4a6ec1c
+true
+language_result: unit
+-- rustc: oracle exit 0
+true
+== as-ref-none: build exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:e5957001cd26c4e227c3cf3ec1a026cdc9cd8da59634e96b06f7687ede3a5fdd
+artifact_digest: sha256:34401cee776852215184e80ba412a03732292b9722e8913d06383aae36823b22
+-- utiny: run exit 0
+target: utiny-vm64-v2
+snapshot_id: sha256:e5957001cd26c4e227c3cf3ec1a026cdc9cd8da59634e96b06f7687ede3a5fdd
+artifact_digest: sha256:34401cee776852215184e80ba412a03732292b9722e8913d06383aae36823b22
+true
+language_result: unit
+-- rustc: oracle exit 0
+true
+10 probes, 0 with identical output
+== map-string-payload: SAME
+-- rustc: 5
+-- utiny: 5
+== map-unit-closure: SAME
+-- rustc: true
+-- utiny: true
+== and-then-returns-none: SAME
+-- rustc: 10
+-- utiny: 10
+== test-program-p2-shape: SAME
+-- rustc: 8
+true true
+true
+-- utiny: 8
+true true
+true
+== test-program-p3-shape: SAME
+-- rustc: 7 3
+ok 3
+err boom
+3 true
+-- utiny: 7 3
+ok 3
+err boom
+3 true
+== unwrap-or-else-uses-capture: SAME
+-- rustc: 7
+-- utiny: 7
+== as-ref-payload: SAME
+-- rustc: 1
+-- utiny: 1
+== ok-or-payload-match: SAME
+-- rustc: ok 1
+err boom
+-- utiny: ok 1
+err boom
+== ok-or-payload: DIFF
+-- rustc: 1 boom
+-- utiny: BUILD FAILED
+error[E-RUST-BIND]: no method named `ok` found for type `Result<i32, &'static str>`
+  --> src/main.rs:7:25
+   |
+ 6 |     let g = none.ok_or("boom");
+ 7 |     println!("{} {}", f.ok().unwrap(), g.err().unwrap());
+   |                         ^^
+ 8 | }
+   |
+  = help: check the method name or import the trait that provides it
+
+error[E-RUST-BIND]: no method named `err` found for type `Result<i32, &'static str>`
+  --> src/main.rs:7:42
+   |
+ 6 |     let g = none.ok_or("boom");
+ 7 |     println!("{} {}", f.ok().unwrap(), g.err().unwrap());
+   |                                          ^^^
+ 8 | }
+   |
+  = help: check the method name or import the trait that provides it
+
+error: aborting due to 2 previous errors
+For more information about an error, try `utiny --explain E-RUST-BIND`.
+== option-unit-payload-check: DIFF
+-- rustc: true true
+some unit
+-- utiny: BUILD FAILED
+error[E-RUST-NON-EXHAUSTIVE-MATCH]: non-exhaustive patterns: `Some(_)` not covered
+  --> src/main.rs:6:11
+   |
+ 5 |     println!("{} {}", x.is_some(), y.is_none());
+ 6 |     match x { Some(()) => println!("some unit"), None => println!("none") }
+   |           ^
+ 7 | }
+   |
+  = help: add match arm(s) for `Some(_)` or add a `_ => ...` fallback
+
+warning[W-RUST-UNUSED-VAR]: unused variable: `None`
+  --> src/main.rs:6:50
+   |
+ 5 |     println!("{} {}", x.is_some(), y.is_none());
+ 6 |     match x { Some(()) => println!("some unit"), None => println!("none") }
+   |                                                  ^^^^
+ 7 | }
+   |
+  = help: prefix the name with `_` if the binding is intentional
+
+error: aborting due to 1 previous error; 1 warning emitted
+For more information about an error, try `utiny --explain E-RUST-NON-EXHAUSTIVE-MATCH`.
+== map-on-unit-payload: DIFF
+-- rustc: 5
+-- utiny: BUILD FAILED
+error[E-IR-TYPE]: function parameter/result value cannot be unit
+  = help: rebuild with a valid IR v2 type table
+
+error: aborting due to 1 previous error
+For more information about an error, try `utiny --explain E-IR-TYPE`.
+11 probes, 8 with identical output
+
+# ---- 4. red: Result::map on the tree before its fix (0c54d80 not yet made), then the same program as a probe ----
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.83s
+     Running tests/rust2024_frontend.rs (target/debug/deps/rust2024_frontend-716987ca085e83d3)
+
+running 1 test
+test test_rust_result_map_01_wrap_and_regression ... FAILED
+
+failures:
+
+---- test_rust_result_map_01_wrap_and_regression stdout ----
+
+thread 'test_rust_result_map_01_wrap_and_regression' (6692485) panicked at tests/rust2024_frontend.rs:125:29:
+build failed for result-map-wrap: [
+    Diagnostic {
+        code: "E-IR-TYPE",
+        category: "project_config",
+        severity: "error",
+        stage: "project_input",
+        message: "operand has the wrong type",
+        primary: None,
+        location: None,
+        fingerprint: None,
+        anchor: None,
+        root_cause_rank: None,
+        suppressed_cascade_count: None,
+        related: [],
+        expected: None,
+        actual: None,
+        constraint_id: None,
+        help: [
+            "rebuild the program with a matching IR v2 compiler",
+        ],
+        note: [
+            "in IR function `main` block #2 (insts=30, term=Jump { target: 4 })",
+        ],
+        suggestion: None,
+        explain_id: None,
+    },
+]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_rust_result_map_01_wrap_and_regression
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p utiny-compiler --test rust2024_frontend`
+== test-program-result-shape: DIFF
+-- rustc: map 2 true
+unit true
+and_then 10 true
+map_err true true
+-- utiny: BUILD FAILED
+error[E-IR-TYPE]: operand has the wrong type
+  = note: in IR function `main` block #2 (insts=30, term=Jump { target: 4 })
+  = help: rebuild the program with a matching IR v2 compiler
+
+error: aborting due to 1 previous error
+For more information about an error, try `utiny --explain E-IR-TYPE`.
+1 probes, 0 with identical output
+
+# ---- 5. green: same command after the fix, then the Result probes ----
+   Compiling utiny-frontend-rust v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-frontend-rust)
+   Compiling utiny-frontends v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-frontends)
+   Compiling utiny-driver v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-driver)
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.00s
+     Running tests/rust2024_frontend.rs (target/debug/deps/rust2024_frontend-716987ca085e83d3)
+
+running 1 test
+test test_rust_result_map_01_wrap_and_regression ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.39s
+
+== result-map-ok: SAME
+-- rustc: 2
+-- utiny: 2
+== result-map-err: SAME
+-- rustc: true
+-- utiny: true
+== result-and-then-ok: SAME
+-- rustc: 10
+-- utiny: 10
+== result-and-then-err: SAME
+-- rustc: true
+-- utiny: true
+== result-map-err-ok: SAME
+-- rustc: 1
+-- utiny: 1
+== result-map-unit-closure: SAME
+-- rustc: true
+-- utiny: true
+== test-program-result-shape: SAME
+-- rustc: map 2 true
+unit true
+and_then 10 true
+map_err true true
+-- utiny: map 2 true
+unit true
+and_then 10 true
+map_err true true
+7 probes, 7 with identical output
+
+# ---- 6. an invalid program on three CLI builds ----
+# `some.map()` without a closure is not valid Rust (rustc 1.99.1: `error[E0061]: this method takes 1 argument
+# but 0 arguments were supplied`). The checker of the rust2024 frontend records the built-in method regardless
+# of the argument count, so the question is only how `utiny build` rejects it. Three CLIs, each built from an
+# export of the commit:
+#   e4ad0b7  before the Option fix;  0c514f5  Option fix;  46ae7dc  Option fix with the wrap moved into the
+#   closure branch. Rejection is the same before the series and after the correction; 0c514f5 alone reports
+#   a different code (E-IR-TYPE, one instruction more), which is why 46ae7dc exists.
+# $ cat src/main.rs
+```rust
+fn main() {
+    let some: Option<i32> = Some(1);
+    let a = some.map();
+    println!("{}", a.is_some());
+}
+```
+
+===== CLI built from e4ad0b7 : /tmp/utiny-pre-option-target/debug/utiny
+$ /tmp/utiny-pre-option-target/debug/utiny build --manifest /tmp/utiny-option-probe/noarg/project.json --out /tmp/utiny-option-probe/noarg/out-e4ad0b7.utir --error-format human
+error[E-IR-SHAPE]: operand stack does not match the instructions or terminator
+  = note: in IR function `main` block #2 (insts=9, term=Jump { target: 4 })
+  = help: rebuild the program with a matching IR v2 compiler
+
+error: aborting due to 1 previous error
+For more information about an error, try `utiny --explain E-IR-SHAPE`.
+build exit=1
+binary sha256 337a422a34336ae20e10a3066154b09a933a01f8778ff7848f54016b478e004a
+
+===== CLI built from 0c514f5 : /tmp/utiny-0c514f5-target/debug/utiny
+$ /tmp/utiny-0c514f5-target/debug/utiny build --manifest /tmp/utiny-option-probe/noarg/project.json --out /tmp/utiny-option-probe/noarg/out-0c514f5.utir --error-format human
+error[E-IR-TYPE]: operand has the wrong type
+  = note: in IR function `main` block #2 (insts=10, term=Jump { target: 4 })
+  = help: rebuild the program with a matching IR v2 compiler
+
+error: aborting due to 1 previous error
+For more information about an error, try `utiny --explain E-IR-TYPE`.
+build exit=1
+binary sha256 977186579b6552cf86e1743e51873f12d21ecde323c1ae3a4b2929f43af52eab
+
+===== CLI built from 46ae7dc : /Users/rs/Desktop/project/UTinyCompiler/target/debug/utiny
+$ /Users/rs/Desktop/project/UTinyCompiler/target/debug/utiny build --manifest /tmp/utiny-option-probe/noarg/project.json --out /tmp/utiny-option-probe/noarg/out-46ae7dc.utir --error-format human
+error[E-IR-SHAPE]: operand stack does not match the instructions or terminator
+  = note: in IR function `main` block #2 (insts=9, term=Jump { target: 4 })
+  = help: rebuild the program with a matching IR v2 compiler
+
+error: aborting due to 1 previous error
+For more information about an error, try `utiny --explain E-IR-SHAPE`.
+build exit=1
+binary sha256 0198e1014f8ba2bad25a39a1c9d08f3e68e0bd822cc77c9eb0084dc86ef9594e
+
+captured 2026-12-06 10:01:20
+
+# Build record of the 0c514f5 export (10:00:48-10:01:00), so the second block is known to come from that commit.
+#   $ (cd /tmp/utiny-0c514f5 && CARGO_TARGET_DIR=/tmp/utiny-0c514f5-target cargo build --locked --workspace)
+#   Compiling lines: 44
+#      Compiling utiny-cli v0.1.0 (/private/tmp/utiny-0c514f5/crates/utiny-cli)
+#       Finished `dev` profile [unoptimized + debuginfo] target(s) in 11.96s
+# A first rebuild at about 09:55 reused the target directory of the e4ad0b7 build (/tmp/utiny-pre-option-target)
+# and compiled nothing: `Finished ... in 0.05s`, 0 `Compiling` lines, the binary kept its 09:52 time stamp and
+# printed the e4ad0b7 result. cargo compares file times only, and `git archive` gives an exported file the
+# commit time as its time stamp, so an export of an older commit looks up to date in a target directory that
+# was last built from a newer one. That output was discarded and is not evidence. Rule for later work: a
+# build of an older commit goes into a new, empty target directory, and the `Compiling` lines are counted.
+
+# ---- 7. all twenty probes on the corrected CLI (46ae7dc, 10:02) ----
+# 16 of 20 print what rustc prints. The four that differ are boundaries recorded in INSTANCE 第三十八节 item 9:
+#   ok-or-payload, result-map-err-err  use `Result::ok` / `Result::err`, which are not implemented (E-RUST-BIND)
+#                                      and are not listed in AC-RUST-07;
+#   option-unit-payload-check          `Option<()>` payload: the checker treats `None` as an unused binding;
+#   map-on-unit-payload                `map` on an `Option<()>` receiver: E-IR-TYPE, a unit value cannot be passed.
+# result-map-err-err had not been looked at before this run; it differs for the first reason only.
+== result-map-ok: SAME
+-- rustc: 2
+-- utiny: 2
+== result-map-err: SAME
+-- rustc: true
+-- utiny: true
+== result-and-then-ok: SAME
+-- rustc: 10
+-- utiny: 10
+== result-and-then-err: SAME
+-- rustc: true
+-- utiny: true
+== result-map-err-ok: SAME
+-- rustc: 1
+-- utiny: 1
+== result-map-err-err: DIFF
+-- rustc: 4
+-- utiny: BUILD FAILED
+error[E-RUST-BIND]: no method named `err` found for type `Result<i32, usize>`
+  --> src/main.rs:5:22
+   |
+ 4 |     let e = err.map_err(|s| s.len());
+ 5 |     println!("{}", e.err().unwrap());
+   |                      ^^^
+ 6 | }
+   |
+  = help: check the method name or import the trait that provides it
+
+error: aborting due to 1 previous error
+For more information about an error, try `utiny --explain E-RUST-BIND`.
+== map-string-payload: SAME
+-- rustc: 5
+-- utiny: 5
+== map-unit-closure: SAME
+-- rustc: true
+-- utiny: true
+== ok-or-payload: DIFF
+-- rustc: 1 boom
+-- utiny: BUILD FAILED
+error[E-RUST-BIND]: no method named `ok` found for type `Result<i32, &'static str>`
+  --> src/main.rs:7:25
+   |
+ 6 |     let g = none.ok_or("boom");
+ 7 |     println!("{} {}", f.ok().unwrap(), g.err().unwrap());
+   |                         ^^
+ 8 | }
+   |
+  = help: check the method name or import the trait that provides it
+
+error[E-RUST-BIND]: no method named `err` found for type `Result<i32, &'static str>`
+  --> src/main.rs:7:42
+   |
+ 6 |     let g = none.ok_or("boom");
+ 7 |     println!("{} {}", f.ok().unwrap(), g.err().unwrap());
+   |                                          ^^^
+ 8 | }
+   |
+  = help: check the method name or import the trait that provides it
+
+error: aborting due to 2 previous errors
+For more information about an error, try `utiny --explain E-RUST-BIND`.
+== as-ref-payload: SAME
+-- rustc: 1
+-- utiny: 1
+== unwrap-or-else-uses-capture: SAME
+-- rustc: 7
+-- utiny: 7
+== result-map-err-err-match: SAME
+-- rustc: err 4
+true
+-- utiny: err 4
+true
+== ok-or-payload-match: SAME
+-- rustc: ok 1
+err boom
+-- utiny: ok 1
+err boom
+== result-map-unit-closure: SAME
+-- rustc: true
+-- utiny: true
+== and-then-returns-none: SAME
+-- rustc: 10
+-- utiny: 10
+== option-unit-payload-check: DIFF
+-- rustc: true true
+some unit
+-- utiny: BUILD FAILED
+error[E-RUST-NON-EXHAUSTIVE-MATCH]: non-exhaustive patterns: `Some(_)` not covered
+  --> src/main.rs:6:11
+   |
+ 5 |     println!("{} {}", x.is_some(), y.is_none());
+ 6 |     match x { Some(()) => println!("some unit"), None => println!("none") }
+   |           ^
+ 7 | }
+   |
+  = help: add match arm(s) for `Some(_)` or add a `_ => ...` fallback
+
+warning[W-RUST-UNUSED-VAR]: unused variable: `None`
+  --> src/main.rs:6:50
+   |
+ 5 |     println!("{} {}", x.is_some(), y.is_none());
+ 6 |     match x { Some(()) => println!("some unit"), None => println!("none") }
+   |                                                  ^^^^
+ 7 | }
+   |
+  = help: prefix the name with `_` if the binding is intentional
+
+error: aborting due to 1 previous error; 1 warning emitted
+For more information about an error, try `utiny --explain E-RUST-NON-EXHAUSTIVE-MATCH`.
+== map-on-unit-payload: DIFF
+-- rustc: 5
+-- utiny: BUILD FAILED
+error[E-IR-TYPE]: function parameter/result value cannot be unit
+  = help: rebuild with a valid IR v2 type table
+
+error: aborting due to 1 previous error
+For more information about an error, try `utiny --explain E-IR-TYPE`.
+== test-program-p2-shape: SAME
+-- rustc: 8
+true true
+true
+-- utiny: 8
+true true
+true
+== test-program-p3-shape: SAME
+-- rustc: 7 3
+ok 3
+err boom
+3 true
+-- utiny: 7 3
+ok 3
+err boom
+3 true
+== test-program-result-shape: SAME
+-- rustc: map 2 true
+unit true
+and_then 10 true
+map_err true true
+-- utiny: map 2 true
+unit true
+and_then 10 true
+map_err true true
+20 probes, 16 with identical output

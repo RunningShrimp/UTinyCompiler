@@ -50,5 +50,6 @@
 | P4-SPI | SPEC-SPI-001#AC-SPI-01..05 | MC-01/MC-02/MC-05 ProfileDescriptor / LanguageFrontend / FrontendRegistry / minilang | TEST-SPI-REG-01..TEST-SPI-MINILANG-LOOP-01 |
 | ADR-019 | SPEC-SPI-001#AC-SPI-01..05（路径与注册顺序不变；2026-12-06） | MC-02 Frontends：九个前端 crate、组合根 `utiny-frontends`、禁止的依赖边 | TEST-LAYOUT-01..TEST-LAYOUT-04、TEST-LAYOUT-06 |
 | ADR-019 | docs/coding/style-and-naming.md L6（`.rs` 文件 ≤ 300 行；2026-12-06） | MC-02 Frontends：登记豁免表 `tests/frontend_oversize/mod.rs` | TEST-LAYOUT-05 |
+| P7-POLYGLOT-RUST | SPEC-RUST-001#AC-RUST-07（`Option::map`/`and_then` 与 `Result::map` 的 `Some`/`Ok` 分支；2026-12-06） | MC-02 Frontends：`utiny-frontend-rust` 的 `lower_option_combine`、`lower_result_combine` | TEST-RUST-OPTION-COMBINE-01、TEST-RUST-OPTION-COMBINE-02、TEST-RUST-RESULT-MAP-01 |
 
 字段均来自 G2 规格、G3 限界上下文和本目录测试设计。验证命令：grep -q SPEC- ./traceability.md。

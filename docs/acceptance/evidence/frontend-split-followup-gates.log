@@ -1,0 +1,863 @@
+$ cargo build --locked --workspace
+$ cargo fmt --all -- --check
+$ cargo clippy --locked --workspace --all-targets -- -D warnings
+$ cargo test --locked --workspace --all-targets
+$ bash scripts/self-check.sh
+$ grep -Eq '^. G5[.]5 .* 已确认 ' docs/INSTANCE.md && echo "R1 exit=$?"      # R1
+$ git status --short -- Cargo.toml Cargo.lock && echo "(end R5 status)"             # R5
+$ grep -n 'UNKNOWN' ./docs/research/unknowns.md | wc -l
+# Gates of the follow-up commits, 2026-12-06, branch refactor/split-utiny-frontends, macOS arm64, rustc/cargo 1.99.1.
+# Each block was run in the workspace on the tree of the commit, before committing it. Record: INSTANCE 第三十八节.
+# "blocks" is the number of `test result:` lines (one per test binary). After each gate block the same full
+# `cargo test` log is reduced to its `Running` and `test result:` lines.
+# Coverage: the official gate command was not run (cargo-llvm-cov is not installed here). The equivalent
+# flow was run once for the series, on an export of its last commit 46ae7dc (80.76% of 131,723 lines):
+# frontend-split-followup-coverage.txt.
+
+# ---- c2182a0 chore: ignore the Mimosa, v2c and zcode tool directories (tree: e7d467c + .gitignore) ----
+# The first run stopped at the failure that is the subject of frontend-split-followup-test-isolation.log;
+# the rerun passed and the commit was made. The defect itself is fixed by e4ad0b7.
+commit e7d467c + .gitignore change, 2026-12-06 09:18:04
+== build
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.16s
+exit=0
+== fmt
+exit=0
+== clippy
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.15s
+exit=0
+== test
+exit=101
+blocks=35 passed=338 failed=1 ignored=0
+== self-check
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+8:| U1 | UNK 9:| U2 | UNK 10:| U3 | UN 11:| U4 | UN 12:| U5 | UN 13:| U6 | UN 14:| U7 | UN 15:| U8 | UN 16:| U9 | UN 17:| U10 | U 18:| U11 | U 19:| U12 | U 20:| U13 | U 21:| U14 | U 22:| U15 | U 24:| U18 | U 25:| U19 | U 26:| U20 | U 27:| U21 | U 28:| U22 | U 29:| U23 | U 30:| U24 | U 
+== staged
+== unstaged
+ M .gitignore
+done 09:18:45
+commit e7d467c + .gitignore change, rerun 2026-12-06 09:19:56
+== test
+exit=0
+blocks=74 passed=556 failed=0 ignored=0
+0
+done 09:21:08
+
+# ---- e4ad0b7 test(native): keep the empty-PATH check out of the shared process environment ----
+== sha256 after restoring
+tests/native_m2_c_llvm_ir.rs: OK
+sha exit=0
+== loop after the fix
+start 09:36:50 end 09:38:23 failures=0 of 60 (after the fix, working tree on top of c2182a0)
+== gates
+time 2026-12-06 09:38:23
+== build
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+exit=0
+== fmt
+exit=0
+== clippy
+    Checking utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.33s
+exit=0
+== test
+exit=0
+blocks=74 passed=557 failed=0 ignored=0
+== self-check
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+22
+== status
+ M tests/native_m2_c_llvm_ir.rs
+done 09:39:46
+
+# full test log of that run, reduced:
+     Running unittests src/lib.rs (target/debug/deps/utiny_backend-74dda9ccbfdcca0c)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/main.rs (target/debug/deps/utiny-c18ae405b020ba42)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/compiler_cli.rs (target/debug/deps/compiler_cli-39fe15c33b9748f4)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.82s
+     Running tests/compiler_oracle.rs (target/debug/deps/compiler_oracle-7479d3f8c0c8ea36)
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+     Running tests/m1_cli.rs (target/debug/deps/m1_cli-453d81acb177bce7)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+     Running tests/m6_cli.rs (target/debug/deps/m6_cli-b8d737c56f9a08ee)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+     Running tests/pure_compiler_cli_contract.rs (target/debug/deps/pure_compiler_cli_contract-226acc7d2e0f7880)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+     Running unittests src/lib.rs (target/debug/deps/utiny_compiler-bb54ecb8b10aaabd)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/artifact.rs (target/debug/deps/artifact-2b075c1c491ed671)
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.34s
+     Running tests/backend_c11_emit.rs (target/debug/deps/backend_c11_emit-6e2756f00a1cd79a)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/backend_p2_4_c11_differential.rs (target/debug/deps/backend_p2_4_c11_differential-8b0523cb346e6914)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.16s
+     Running tests/backend_spi_contract.rs (target/debug/deps/backend_spi_contract-8b558e7b91496ec7)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.48s
+     Running tests/c0.rs (target/debug/deps/c0-6467ba6834ce39b0)
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/cache.rs (target/debug/deps/cache-85250e3baad34351)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/cpp20_frontend.rs (target/debug/deps/cpp20_frontend-79266c7504128f72)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.97s
+     Running tests/diagnostic.rs (target/debug/deps/diagnostic-e0b8f99a866be49d)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/frontend_crate_layout.rs (target/debug/deps/frontend_crate_layout-aba4cc077fcdb7d2)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/frontend_spi_contract.rs (target/debug/deps/frontend_spi_contract-21ea1765895d5ea8)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+     Running tests/go0.rs (target/debug/deps/go0-dee5588bb370ecfe)
+test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/incremental_parity.rs (target/debug/deps/incremental_parity-dd198d81c8011256)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.72s
+     Running tests/ir_vm.rs (target/debug/deps/ir_vm-c50c5a2e9b84af47)
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_1_ssa_verify.rs (target/debug/deps/lir_p2_1_ssa_verify-3a3872ea06e82cce)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_2_hir_lower.rs (target/debug/deps/lir_p2_2_hir_lower-7f496facea8ca1c6)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_2b_c_core.rs (target/debug/deps/lir_p2_2b_c_core-bf682fa5ad329745)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+     Running tests/lir_p2_3_pass_manager.rs (target/debug/deps/lir_p2_3_pass_manager-89bb232afaf2eac8)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/lir_p2_3_passes_c_core.rs (target/debug/deps/lir_p2_3_passes_c_core-d46db095382d76c5)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.07s
+     Running tests/m1_scalars.rs (target/debug/deps/m1_scalars-ebb04469e91b7f78)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/m2_aggregates.rs (target/debug/deps/m2_aggregates-4e65882f53d53b8a)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/m3_feedback_quality_audit.rs (target/debug/deps/m3_feedback_quality_audit-d5da0c28f2c07ac3)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
+     Running tests/m3_memory_pointers.rs (target/debug/deps/m3_memory_pointers-51d0a4ad8aa3b195)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/m4_maps_closures_interfaces.rs (target/debug/deps/m4_maps_closures_interfaces-13fef48f41d027ec)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/m5_chan_generics.rs (target/debug/deps/m5_chan_generics-12c0b43ddbbf40bc)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/m6_parity_compat.rs (target/debug/deps/m6_parity_compat-da65035d57c2b606)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+     Running tests/native_m1_spi_toolchain.rs (target/debug/deps/native_m1_spi_toolchain-97536a61af661c54)
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+     Running tests/native_m2_c_llvm_ir.rs (target/debug/deps/native_m2_c_llvm_ir-0e333f520c70720e)
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.45s
+     Running tests/native_m3_go_poly_parallel.rs (target/debug/deps/native_m3_go_poly_parallel-cad187aaa3a3740c)
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.13s
+     Running tests/native_m3d2_dynvalue_object_model.rs (target/debug/deps/native_m3d2_dynvalue_object_model-3a887890c87bb6d4)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.08s
+     Running tests/native_m3d_dynvalue_deepeq.rs (target/debug/deps/native_m3d_dynvalue_deepeq-82e07b94afe5be92)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+     Running tests/native_m3e_emit_forms.rs (target/debug/deps/native_m3e_emit_forms-bb12a1f99ada23cb)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s
+     Running tests/native_m3e_modular_obj_cache.rs (target/debug/deps/native_m3e_modular_obj_cache-59722dcebe813671)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.44s
+     Running tests/native_m4_cli_target.rs (target/debug/deps/native_m4_cli_target-f2317eb6f9b25151)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.51s
+     Running tests/polyglot_feature_coverage.rs (target/debug/deps/polyglot_feature_coverage-194676ecb6d28319)
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.43s
+     Running tests/polyglot_ir_v2.rs (target/debug/deps/polyglot_ir_v2-0fe739f9e96fcc0e)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/py3_frontend.rs (target/debug/deps/py3_frontend-004dcb8f1be11df2)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.36s
+     Running tests/rust2024_frontend.rs (target/debug/deps/rust2024_frontend-716987ca085e83d3)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.94s
+     Running tests/rustc_diagnostics_parity.rs (target/debug/deps/rustc_diagnostics_parity-534ad1d08ddb1953)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+     Running tests/snapshot.rs (target/debug/deps/snapshot-5bffc458c62eda5b)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/strict_static_checks.rs (target/debug/deps/strict_static_checks-5642c39fb6e4b592)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.68s
+     Running tests/v03_m1_discovery.rs (target/debug/deps/v03_m1_discovery-4280e0e70e82f522)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/v03_m2_preproc_imports_graph.rs (target/debug/deps/v03_m2_preproc_imports_graph-6070832fc06b8126)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/v03_m3_modules_linker.rs (target/debug/deps/v03_m3_modules_linker-c195104450234dc4)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/v03_m4_virtual_stdlib.rs (target/debug/deps/v03_m4_virtual_stdlib-48745bf39c54295e)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+     Running tests/v03_m5_parallel_incremental.rs (target/debug/deps/v03_m5_parallel_incremental-0720c765a524525e)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+     Running tests/v03_m6_large_stress.rs (target/debug/deps/v03_m6_large_stress-11c99a4675b3536d)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.18s
+     Running tests/v03_m6_real_idioms.rs (target/debug/deps/v03_m6_real_idioms-b20d46dbe376032a)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/v04_diagnostics_unit.rs (target/debug/deps/v04_diagnostics_unit-ee1d5476c18f76b4)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/v04_frontend_recovery.rs (target/debug/deps/v04_frontend_recovery-673f731b021ab244)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/v06_c11_c23_standards.rs (target/debug/deps/v06_c11_c23_standards-6fa01309767dceaf)
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+     Running tests/v06_go_core_127_standards.rs (target/debug/deps/v06_go_core_127_standards-7c82eb082904a9f9)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+     Running unittests src/lib.rs (target/debug/deps/utiny_core-427ce3a4f0f62188)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_driver-91bccb506f0335ae)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_c-58069809b028141d)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_cpp-9531eb722b05ce7e)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_cpreproc-483bd0f19429fd3a)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_go-6e68b9b653e674c5)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_minilang-0911bcfbcad8b359)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_python-3cea5d4fb9778f96)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_rust-5d4e835da88306f0)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_spi-51d757688d1f97e0)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontends-0c52155710cae95d)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_ir-4b7fd3634acac832)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/calls.rs (target/debug/deps/calls-967fdcdd25010294)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_lir-46f2438726a619ac)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_stdlib-2e6d7b921e6ac7ed)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+#   blocks=74 passed=557 failed=0 ignored=0
+
+# ---- 0c514f5 fix(rust-frontend): lower Option::map and Option::and_then with a Some receiver ----
+time 2026-12-06 09:43:02
+== build
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.02s
+exit=0
+== fmt
+exit=0
+== clippy
+    Checking utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Checking utiny-cli v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.93s
+exit=0
+== test
+exit=0
+blocks=74
+passed=560 failed=0 ignored=0
+== self-check
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== status
+ M crates/utiny-frontend-rust/src/lower/lower_option_combine.rs
+ M tests/rust2024_frontend.rs
+done 09:45:20
+
+# full test log of that run, reduced:
+     Running unittests src/lib.rs (target/debug/deps/utiny_backend-74dda9ccbfdcca0c)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/main.rs (target/debug/deps/utiny-c18ae405b020ba42)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/compiler_cli.rs (target/debug/deps/compiler_cli-39fe15c33b9748f4)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.59s
+     Running tests/compiler_oracle.rs (target/debug/deps/compiler_oracle-7479d3f8c0c8ea36)
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+     Running tests/m1_cli.rs (target/debug/deps/m1_cli-453d81acb177bce7)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/m6_cli.rs (target/debug/deps/m6_cli-b8d737c56f9a08ee)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+     Running tests/pure_compiler_cli_contract.rs (target/debug/deps/pure_compiler_cli_contract-226acc7d2e0f7880)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/utiny_compiler-bb54ecb8b10aaabd)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/artifact.rs (target/debug/deps/artifact-2b075c1c491ed671)
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.36s
+     Running tests/backend_c11_emit.rs (target/debug/deps/backend_c11_emit-6e2756f00a1cd79a)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/backend_p2_4_c11_differential.rs (target/debug/deps/backend_p2_4_c11_differential-8b0523cb346e6914)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.66s
+     Running tests/backend_spi_contract.rs (target/debug/deps/backend_spi_contract-8b558e7b91496ec7)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.18s
+     Running tests/c0.rs (target/debug/deps/c0-6467ba6834ce39b0)
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/cache.rs (target/debug/deps/cache-85250e3baad34351)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+     Running tests/cpp20_frontend.rs (target/debug/deps/cpp20_frontend-79266c7504128f72)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.81s
+     Running tests/diagnostic.rs (target/debug/deps/diagnostic-e0b8f99a866be49d)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/frontend_crate_layout.rs (target/debug/deps/frontend_crate_layout-aba4cc077fcdb7d2)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+     Running tests/frontend_spi_contract.rs (target/debug/deps/frontend_spi_contract-21ea1765895d5ea8)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.67s
+     Running tests/go0.rs (target/debug/deps/go0-dee5588bb370ecfe)
+test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/incremental_parity.rs (target/debug/deps/incremental_parity-dd198d81c8011256)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.71s
+     Running tests/ir_vm.rs (target/debug/deps/ir_vm-c50c5a2e9b84af47)
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_1_ssa_verify.rs (target/debug/deps/lir_p2_1_ssa_verify-3a3872ea06e82cce)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_2_hir_lower.rs (target/debug/deps/lir_p2_2_hir_lower-7f496facea8ca1c6)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_2b_c_core.rs (target/debug/deps/lir_p2_2b_c_core-bf682fa5ad329745)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+     Running tests/lir_p2_3_pass_manager.rs (target/debug/deps/lir_p2_3_pass_manager-89bb232afaf2eac8)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/lir_p2_3_passes_c_core.rs (target/debug/deps/lir_p2_3_passes_c_core-d46db095382d76c5)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.09s
+     Running tests/m1_scalars.rs (target/debug/deps/m1_scalars-ebb04469e91b7f78)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/m2_aggregates.rs (target/debug/deps/m2_aggregates-4e65882f53d53b8a)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/m3_feedback_quality_audit.rs (target/debug/deps/m3_feedback_quality_audit-d5da0c28f2c07ac3)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
+     Running tests/m3_memory_pointers.rs (target/debug/deps/m3_memory_pointers-51d0a4ad8aa3b195)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/m4_maps_closures_interfaces.rs (target/debug/deps/m4_maps_closures_interfaces-13fef48f41d027ec)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/m5_chan_generics.rs (target/debug/deps/m5_chan_generics-12c0b43ddbbf40bc)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/m6_parity_compat.rs (target/debug/deps/m6_parity_compat-da65035d57c2b606)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+     Running tests/native_m1_spi_toolchain.rs (target/debug/deps/native_m1_spi_toolchain-97536a61af661c54)
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+     Running tests/native_m2_c_llvm_ir.rs (target/debug/deps/native_m2_c_llvm_ir-0e333f520c70720e)
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.87s
+     Running tests/native_m3_go_poly_parallel.rs (target/debug/deps/native_m3_go_poly_parallel-cad187aaa3a3740c)
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.09s
+     Running tests/native_m3d2_dynvalue_object_model.rs (target/debug/deps/native_m3d2_dynvalue_object_model-3a887890c87bb6d4)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.21s
+     Running tests/native_m3d_dynvalue_deepeq.rs (target/debug/deps/native_m3d_dynvalue_deepeq-82e07b94afe5be92)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.25s
+     Running tests/native_m3e_emit_forms.rs (target/debug/deps/native_m3e_emit_forms-bb12a1f99ada23cb)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+     Running tests/native_m3e_modular_obj_cache.rs (target/debug/deps/native_m3e_modular_obj_cache-59722dcebe813671)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+     Running tests/native_m4_cli_target.rs (target/debug/deps/native_m4_cli_target-f2317eb6f9b25151)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.51s
+     Running tests/polyglot_feature_coverage.rs (target/debug/deps/polyglot_feature_coverage-194676ecb6d28319)
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+     Running tests/polyglot_ir_v2.rs (target/debug/deps/polyglot_ir_v2-0fe739f9e96fcc0e)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/py3_frontend.rs (target/debug/deps/py3_frontend-004dcb8f1be11df2)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.38s
+     Running tests/rust2024_frontend.rs (target/debug/deps/rust2024_frontend-716987ca085e83d3)
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.99s
+     Running tests/rustc_diagnostics_parity.rs (target/debug/deps/rustc_diagnostics_parity-534ad1d08ddb1953)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+     Running tests/snapshot.rs (target/debug/deps/snapshot-5bffc458c62eda5b)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/strict_static_checks.rs (target/debug/deps/strict_static_checks-5642c39fb6e4b592)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.70s
+     Running tests/v03_m1_discovery.rs (target/debug/deps/v03_m1_discovery-4280e0e70e82f522)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/v03_m2_preproc_imports_graph.rs (target/debug/deps/v03_m2_preproc_imports_graph-6070832fc06b8126)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/v03_m3_modules_linker.rs (target/debug/deps/v03_m3_modules_linker-c195104450234dc4)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/v03_m4_virtual_stdlib.rs (target/debug/deps/v03_m4_virtual_stdlib-48745bf39c54295e)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+     Running tests/v03_m5_parallel_incremental.rs (target/debug/deps/v03_m5_parallel_incremental-0720c765a524525e)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+     Running tests/v03_m6_large_stress.rs (target/debug/deps/v03_m6_large_stress-11c99a4675b3536d)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.03s
+     Running tests/v03_m6_real_idioms.rs (target/debug/deps/v03_m6_real_idioms-b20d46dbe376032a)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/v04_diagnostics_unit.rs (target/debug/deps/v04_diagnostics_unit-ee1d5476c18f76b4)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/v04_frontend_recovery.rs (target/debug/deps/v04_frontend_recovery-673f731b021ab244)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/v06_c11_c23_standards.rs (target/debug/deps/v06_c11_c23_standards-6fa01309767dceaf)
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+     Running tests/v06_go_core_127_standards.rs (target/debug/deps/v06_go_core_127_standards-7c82eb082904a9f9)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+     Running unittests src/lib.rs (target/debug/deps/utiny_core-427ce3a4f0f62188)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_driver-91bccb506f0335ae)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_c-58069809b028141d)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_cpp-9531eb722b05ce7e)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_cpreproc-483bd0f19429fd3a)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_go-6e68b9b653e674c5)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_minilang-0911bcfbcad8b359)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_python-3cea5d4fb9778f96)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_rust-5d4e835da88306f0)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_spi-51d757688d1f97e0)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontends-0c52155710cae95d)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_ir-4b7fd3634acac832)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/calls.rs (target/debug/deps/calls-967fdcdd25010294)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_lir-46f2438726a619ac)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_stdlib-2e6d7b921e6ac7ed)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+#   blocks=74 passed=560 failed=0 ignored=0
+
+# ---- 0c54d80 fix(rust-frontend): wrap the closure result of Result::map as Ok ----
+time 2026-12-06 09:47:41
+== build
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.02s
+exit=0
+== fmt
+exit=0
+== clippy
+    Checking utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Checking utiny-cli v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.13s
+exit=0
+== test
+exit=0
+blocks=74
+passed=561 failed=0 ignored=0
+== self-check
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== status
+ M crates/utiny-frontend-rust/src/lower/lower_result_combine.rs
+ M tests/rust2024_frontend.rs
+done 09:50:04
+
+# full test log of that run, reduced:
+     Running unittests src/lib.rs (target/debug/deps/utiny_backend-74dda9ccbfdcca0c)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/main.rs (target/debug/deps/utiny-c18ae405b020ba42)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/compiler_cli.rs (target/debug/deps/compiler_cli-39fe15c33b9748f4)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.63s
+     Running tests/compiler_oracle.rs (target/debug/deps/compiler_oracle-7479d3f8c0c8ea36)
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.53s
+     Running tests/m1_cli.rs (target/debug/deps/m1_cli-453d81acb177bce7)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/m6_cli.rs (target/debug/deps/m6_cli-b8d737c56f9a08ee)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+     Running tests/pure_compiler_cli_contract.rs (target/debug/deps/pure_compiler_cli_contract-226acc7d2e0f7880)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/utiny_compiler-bb54ecb8b10aaabd)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/artifact.rs (target/debug/deps/artifact-2b075c1c491ed671)
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+     Running tests/backend_c11_emit.rs (target/debug/deps/backend_c11_emit-6e2756f00a1cd79a)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/backend_p2_4_c11_differential.rs (target/debug/deps/backend_p2_4_c11_differential-8b0523cb346e6914)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.10s
+     Running tests/backend_spi_contract.rs (target/debug/deps/backend_spi_contract-8b558e7b91496ec7)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.42s
+     Running tests/c0.rs (target/debug/deps/c0-6467ba6834ce39b0)
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/cache.rs (target/debug/deps/cache-85250e3baad34351)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+     Running tests/cpp20_frontend.rs (target/debug/deps/cpp20_frontend-79266c7504128f72)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.81s
+     Running tests/diagnostic.rs (target/debug/deps/diagnostic-e0b8f99a866be49d)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/frontend_crate_layout.rs (target/debug/deps/frontend_crate_layout-aba4cc077fcdb7d2)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+     Running tests/frontend_spi_contract.rs (target/debug/deps/frontend_spi_contract-21ea1765895d5ea8)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.66s
+     Running tests/go0.rs (target/debug/deps/go0-dee5588bb370ecfe)
+test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/incremental_parity.rs (target/debug/deps/incremental_parity-dd198d81c8011256)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.67s
+     Running tests/ir_vm.rs (target/debug/deps/ir_vm-c50c5a2e9b84af47)
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_1_ssa_verify.rs (target/debug/deps/lir_p2_1_ssa_verify-3a3872ea06e82cce)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_2_hir_lower.rs (target/debug/deps/lir_p2_2_hir_lower-7f496facea8ca1c6)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_2b_c_core.rs (target/debug/deps/lir_p2_2b_c_core-bf682fa5ad329745)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+     Running tests/lir_p2_3_pass_manager.rs (target/debug/deps/lir_p2_3_pass_manager-89bb232afaf2eac8)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/lir_p2_3_passes_c_core.rs (target/debug/deps/lir_p2_3_passes_c_core-d46db095382d76c5)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.06s
+     Running tests/m1_scalars.rs (target/debug/deps/m1_scalars-ebb04469e91b7f78)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/m2_aggregates.rs (target/debug/deps/m2_aggregates-4e65882f53d53b8a)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/m3_feedback_quality_audit.rs (target/debug/deps/m3_feedback_quality_audit-d5da0c28f2c07ac3)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
+     Running tests/m3_memory_pointers.rs (target/debug/deps/m3_memory_pointers-51d0a4ad8aa3b195)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/m4_maps_closures_interfaces.rs (target/debug/deps/m4_maps_closures_interfaces-13fef48f41d027ec)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/m5_chan_generics.rs (target/debug/deps/m5_chan_generics-12c0b43ddbbf40bc)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/m6_parity_compat.rs (target/debug/deps/m6_parity_compat-da65035d57c2b606)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+     Running tests/native_m1_spi_toolchain.rs (target/debug/deps/native_m1_spi_toolchain-97536a61af661c54)
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+     Running tests/native_m2_c_llvm_ir.rs (target/debug/deps/native_m2_c_llvm_ir-0e333f520c70720e)
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.62s
+     Running tests/native_m3_go_poly_parallel.rs (target/debug/deps/native_m3_go_poly_parallel-cad187aaa3a3740c)
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.42s
+     Running tests/native_m3d2_dynvalue_object_model.rs (target/debug/deps/native_m3d2_dynvalue_object_model-3a887890c87bb6d4)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.02s
+     Running tests/native_m3d_dynvalue_deepeq.rs (target/debug/deps/native_m3d_dynvalue_deepeq-82e07b94afe5be92)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s
+     Running tests/native_m3e_emit_forms.rs (target/debug/deps/native_m3e_emit_forms-bb12a1f99ada23cb)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s
+     Running tests/native_m3e_modular_obj_cache.rs (target/debug/deps/native_m3e_modular_obj_cache-59722dcebe813671)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+     Running tests/native_m4_cli_target.rs (target/debug/deps/native_m4_cli_target-f2317eb6f9b25151)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.47s
+     Running tests/polyglot_feature_coverage.rs (target/debug/deps/polyglot_feature_coverage-194676ecb6d28319)
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+     Running tests/polyglot_ir_v2.rs (target/debug/deps/polyglot_ir_v2-0fe739f9e96fcc0e)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/py3_frontend.rs (target/debug/deps/py3_frontend-004dcb8f1be11df2)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.48s
+     Running tests/rust2024_frontend.rs (target/debug/deps/rust2024_frontend-716987ca085e83d3)
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.01s
+     Running tests/rustc_diagnostics_parity.rs (target/debug/deps/rustc_diagnostics_parity-534ad1d08ddb1953)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+     Running tests/snapshot.rs (target/debug/deps/snapshot-5bffc458c62eda5b)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/strict_static_checks.rs (target/debug/deps/strict_static_checks-5642c39fb6e4b592)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.66s
+     Running tests/v03_m1_discovery.rs (target/debug/deps/v03_m1_discovery-4280e0e70e82f522)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/v03_m2_preproc_imports_graph.rs (target/debug/deps/v03_m2_preproc_imports_graph-6070832fc06b8126)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/v03_m3_modules_linker.rs (target/debug/deps/v03_m3_modules_linker-c195104450234dc4)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/v03_m4_virtual_stdlib.rs (target/debug/deps/v03_m4_virtual_stdlib-48745bf39c54295e)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+     Running tests/v03_m5_parallel_incremental.rs (target/debug/deps/v03_m5_parallel_incremental-0720c765a524525e)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+     Running tests/v03_m6_large_stress.rs (target/debug/deps/v03_m6_large_stress-11c99a4675b3536d)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.40s
+     Running tests/v03_m6_real_idioms.rs (target/debug/deps/v03_m6_real_idioms-b20d46dbe376032a)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/v04_diagnostics_unit.rs (target/debug/deps/v04_diagnostics_unit-ee1d5476c18f76b4)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/v04_frontend_recovery.rs (target/debug/deps/v04_frontend_recovery-673f731b021ab244)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/v06_c11_c23_standards.rs (target/debug/deps/v06_c11_c23_standards-6fa01309767dceaf)
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+     Running tests/v06_go_core_127_standards.rs (target/debug/deps/v06_go_core_127_standards-7c82eb082904a9f9)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+     Running unittests src/lib.rs (target/debug/deps/utiny_core-427ce3a4f0f62188)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_driver-91bccb506f0335ae)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_c-58069809b028141d)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_cpp-9531eb722b05ce7e)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_cpreproc-483bd0f19429fd3a)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_go-6e68b9b653e674c5)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_minilang-0911bcfbcad8b359)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_python-3cea5d4fb9778f96)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_rust-5d4e835da88306f0)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_spi-51d757688d1f97e0)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontends-0c52155710cae95d)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_ir-4b7fd3634acac832)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/calls.rs (target/debug/deps/calls-967fdcdd25010294)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_lir-46f2438726a619ac)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_stdlib-2e6d7b921e6ac7ed)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+#   blocks=74 passed=561 failed=0 ignored=0
+
+# ---- 46ae7dc fix(rust-frontend): keep the Option::map wrap on the closure path ----
+time 2026-12-06 09:51:38
+== build
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.02s
+exit=0
+== fmt
+exit=0
+== clippy
+    Checking utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Checking utiny-cli v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler/crates/utiny-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.39s
+exit=0
+== test
+exit=0
+blocks=74
+passed=561 failed=0 ignored=0
+== self-check
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== status
+ M crates/utiny-frontend-rust/src/lower/lower_option_combine.rs
+done 09:54:00
+
+# full test log of that run, reduced:
+     Running unittests src/lib.rs (target/debug/deps/utiny_backend-74dda9ccbfdcca0c)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/main.rs (target/debug/deps/utiny-c18ae405b020ba42)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/compiler_cli.rs (target/debug/deps/compiler_cli-39fe15c33b9748f4)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+     Running tests/compiler_oracle.rs (target/debug/deps/compiler_oracle-7479d3f8c0c8ea36)
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+     Running tests/m1_cli.rs (target/debug/deps/m1_cli-453d81acb177bce7)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/m6_cli.rs (target/debug/deps/m6_cli-b8d737c56f9a08ee)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+     Running tests/pure_compiler_cli_contract.rs (target/debug/deps/pure_compiler_cli_contract-226acc7d2e0f7880)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+     Running unittests src/lib.rs (target/debug/deps/utiny_compiler-bb54ecb8b10aaabd)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/artifact.rs (target/debug/deps/artifact-2b075c1c491ed671)
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s
+     Running tests/backend_c11_emit.rs (target/debug/deps/backend_c11_emit-6e2756f00a1cd79a)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/backend_p2_4_c11_differential.rs (target/debug/deps/backend_p2_4_c11_differential-8b0523cb346e6914)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.27s
+     Running tests/backend_spi_contract.rs (target/debug/deps/backend_spi_contract-8b558e7b91496ec7)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.16s
+     Running tests/c0.rs (target/debug/deps/c0-6467ba6834ce39b0)
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/cache.rs (target/debug/deps/cache-85250e3baad34351)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+     Running tests/cpp20_frontend.rs (target/debug/deps/cpp20_frontend-79266c7504128f72)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.83s
+     Running tests/diagnostic.rs (target/debug/deps/diagnostic-e0b8f99a866be49d)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/frontend_crate_layout.rs (target/debug/deps/frontend_crate_layout-aba4cc077fcdb7d2)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+     Running tests/frontend_spi_contract.rs (target/debug/deps/frontend_spi_contract-21ea1765895d5ea8)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.69s
+     Running tests/go0.rs (target/debug/deps/go0-dee5588bb370ecfe)
+test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/incremental_parity.rs (target/debug/deps/incremental_parity-dd198d81c8011256)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.69s
+     Running tests/ir_vm.rs (target/debug/deps/ir_vm-c50c5a2e9b84af47)
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_1_ssa_verify.rs (target/debug/deps/lir_p2_1_ssa_verify-3a3872ea06e82cce)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_2_hir_lower.rs (target/debug/deps/lir_p2_2_hir_lower-7f496facea8ca1c6)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_2b_c_core.rs (target/debug/deps/lir_p2_2b_c_core-bf682fa5ad329745)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+     Running tests/lir_p2_3_pass_manager.rs (target/debug/deps/lir_p2_3_pass_manager-89bb232afaf2eac8)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/lir_p2_3_passes_c_core.rs (target/debug/deps/lir_p2_3_passes_c_core-d46db095382d76c5)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.05s
+     Running tests/m1_scalars.rs (target/debug/deps/m1_scalars-ebb04469e91b7f78)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/m2_aggregates.rs (target/debug/deps/m2_aggregates-4e65882f53d53b8a)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/m3_feedback_quality_audit.rs (target/debug/deps/m3_feedback_quality_audit-d5da0c28f2c07ac3)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.74s
+     Running tests/m3_memory_pointers.rs (target/debug/deps/m3_memory_pointers-51d0a4ad8aa3b195)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/m4_maps_closures_interfaces.rs (target/debug/deps/m4_maps_closures_interfaces-13fef48f41d027ec)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/m5_chan_generics.rs (target/debug/deps/m5_chan_generics-12c0b43ddbbf40bc)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/m6_parity_compat.rs (target/debug/deps/m6_parity_compat-da65035d57c2b606)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+     Running tests/native_m1_spi_toolchain.rs (target/debug/deps/native_m1_spi_toolchain-97536a61af661c54)
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+     Running tests/native_m2_c_llvm_ir.rs (target/debug/deps/native_m2_c_llvm_ir-0e333f520c70720e)
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.88s
+     Running tests/native_m3_go_poly_parallel.rs (target/debug/deps/native_m3_go_poly_parallel-cad187aaa3a3740c)
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.14s
+     Running tests/native_m3d2_dynvalue_object_model.rs (target/debug/deps/native_m3d2_dynvalue_object_model-3a887890c87bb6d4)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.22s
+     Running tests/native_m3d_dynvalue_deepeq.rs (target/debug/deps/native_m3d_dynvalue_deepeq-82e07b94afe5be92)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+     Running tests/native_m3e_emit_forms.rs (target/debug/deps/native_m3e_emit_forms-bb12a1f99ada23cb)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s
+     Running tests/native_m3e_modular_obj_cache.rs (target/debug/deps/native_m3e_modular_obj_cache-59722dcebe813671)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.45s
+     Running tests/native_m4_cli_target.rs (target/debug/deps/native_m4_cli_target-f2317eb6f9b25151)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.55s
+     Running tests/polyglot_feature_coverage.rs (target/debug/deps/polyglot_feature_coverage-194676ecb6d28319)
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+     Running tests/polyglot_ir_v2.rs (target/debug/deps/polyglot_ir_v2-0fe739f9e96fcc0e)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/py3_frontend.rs (target/debug/deps/py3_frontend-004dcb8f1be11df2)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.44s
+     Running tests/rust2024_frontend.rs (target/debug/deps/rust2024_frontend-716987ca085e83d3)
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.94s
+     Running tests/rustc_diagnostics_parity.rs (target/debug/deps/rustc_diagnostics_parity-534ad1d08ddb1953)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+     Running tests/snapshot.rs (target/debug/deps/snapshot-5bffc458c62eda5b)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/strict_static_checks.rs (target/debug/deps/strict_static_checks-5642c39fb6e4b592)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.67s
+     Running tests/v03_m1_discovery.rs (target/debug/deps/v03_m1_discovery-4280e0e70e82f522)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/v03_m2_preproc_imports_graph.rs (target/debug/deps/v03_m2_preproc_imports_graph-6070832fc06b8126)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/v03_m3_modules_linker.rs (target/debug/deps/v03_m3_modules_linker-c195104450234dc4)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/v03_m4_virtual_stdlib.rs (target/debug/deps/v03_m4_virtual_stdlib-48745bf39c54295e)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+     Running tests/v03_m5_parallel_incremental.rs (target/debug/deps/v03_m5_parallel_incremental-0720c765a524525e)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+     Running tests/v03_m6_large_stress.rs (target/debug/deps/v03_m6_large_stress-11c99a4675b3536d)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.40s
+     Running tests/v03_m6_real_idioms.rs (target/debug/deps/v03_m6_real_idioms-b20d46dbe376032a)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/v04_diagnostics_unit.rs (target/debug/deps/v04_diagnostics_unit-ee1d5476c18f76b4)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/v04_frontend_recovery.rs (target/debug/deps/v04_frontend_recovery-673f731b021ab244)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/v06_c11_c23_standards.rs (target/debug/deps/v06_c11_c23_standards-6fa01309767dceaf)
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+     Running tests/v06_go_core_127_standards.rs (target/debug/deps/v06_go_core_127_standards-7c82eb082904a9f9)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+     Running unittests src/lib.rs (target/debug/deps/utiny_core-427ce3a4f0f62188)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_driver-91bccb506f0335ae)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_c-58069809b028141d)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_cpp-9531eb722b05ce7e)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_cpreproc-483bd0f19429fd3a)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_go-6e68b9b653e674c5)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_minilang-0911bcfbcad8b359)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_python-3cea5d4fb9778f96)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_rust-5d4e835da88306f0)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontend_spi-51d757688d1f97e0)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_frontends-0c52155710cae95d)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_ir-4b7fd3634acac832)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/calls.rs (target/debug/deps/calls-967fdcdd25010294)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_lir-46f2438726a619ac)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/utiny_stdlib-2e6d7b921e6ac7ed)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+#   blocks=74 passed=561 failed=0 ignored=0
+
+# ---- named suites of R3, R4 and R8 on 46ae7dc, run one by one (10:10) ----
+# The four commits changed the compiler itself (rust2024 lowering) and one test file, so the eight commands
+# AGENTS.md names for that case were run separately on the last code commit, after it was made.
+# `cargo test --locked --workspace --test <suite>`, in this order:
+#   compiler_cli
+     Running tests/compiler_cli.rs (target/debug/deps/compiler_cli-39fe15c33b9748f4)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s
+exit=0
+#   compiler_oracle
+     Running tests/compiler_oracle.rs (target/debug/deps/compiler_oracle-7479d3f8c0c8ea36)
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.01s
+exit=0
+#   pure_compiler_cli_contract
+     Running tests/pure_compiler_cli_contract.rs (target/debug/deps/pure_compiler_cli_contract-226acc7d2e0f7880)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s
+exit=0
+#   rustc_diagnostics_parity
+     Running tests/rustc_diagnostics_parity.rs (target/debug/deps/rustc_diagnostics_parity-534ad1d08ddb1953)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+exit=0
+#   ir_vm
+     Running tests/ir_vm.rs (target/debug/deps/ir_vm-c50c5a2e9b84af47)
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+#   incremental_parity
+     Running tests/incremental_parity.rs (target/debug/deps/incremental_parity-dd198d81c8011256)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.64s
+exit=0
+#   v03_m5_parallel_incremental
+     Running tests/v03_m5_parallel_incremental.rs (target/debug/deps/v03_m5_parallel_incremental-0720c765a524525e)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+exit=0
+#   frontend_spi_contract
+     Running tests/frontend_spi_contract.rs (target/debug/deps/frontend_spi_contract-21ea1765895d5ea8)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.72s
+exit=0
+
+# ---- the documentation commit that records INSTANCE 第三十八节 (tasks.md T11/T12, U24, the traceability row
+# and the five frontend-split-followup-* evidence files). Tree: 46ae7dc plus those documents. The full command set
+# was run once more before committing them (2026-12-06 10:21:55 - 10:23:19); the output is appended below as it was
+# produced (only the shell start-up lines of the zsh profile are removed). Coverage is not part of this block: it was
+# measured separately on an export of 46ae7dc (frontend-split-followup-coverage.txt).
+start 2026-12-06 10:21:55 HEAD 46ae7dc
+== working tree
+ M docs/INSTANCE.md
+ M docs/detailed-design/traceability.md
+ M docs/research/unknowns.md
+ M docs/tasks.md
+?? docs/acceptance/evidence/frontend-split-followup-coverage.txt
+?? docs/acceptance/evidence/frontend-split-followup-gates.log
+?? docs/acceptance/evidence/frontend-split-followup-lowering.log
+?? docs/acceptance/evidence/frontend-split-followup-test-isolation.log
+?? docs/acceptance/evidence/frontend-split-followup-toolchain-1-85.log
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+      22
+== build 10:21:55
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+exit=0
+== fmt 10:21:55
+
+exit=0
+== clippy 10:21:56
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.12s
+exit=0
+== test 10:21:57
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0
+blocks=74
+passed=561 failed=0 ignored=0
+== self-check 10:23:18
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+end 2026-12-06 10:23:19
+gates script exit=0

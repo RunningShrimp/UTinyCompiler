@@ -1,0 +1,142 @@
+$ cargo test --locked --workspace --all-targets                 # 09:18 on the tree of c2182a0: one failure
+$ cargo test --locked --workspace --test native_m2_c_llvm_ir    # run 60 times before the fix and 60 times after
+$ cargo test --locked --workspace --test native_m2_c_llvm_ir test_native_m2_26   # with the child made to fail
+# Test isolation in tests/native_m2_c_llvm_ir.rs. 2026-12-06, branch refactor/split-utiny-frontends, macOS arm64,
+# rustc/cargo 1.99.1. Record: INSTANCE 第三十八节 item 3. Commit: e4ad0b7.
+# Defect: step 2 of test_native_m2_26_toolchain_driver_error_paths set PATH to an empty directory and removed
+# CC/UTINY_CC in the process environment of the whole test binary, so every other test of that file that ran
+# a native build in the same moment could not find clang. Seen once, in a full run at 09:18.
+# Fix: the step re-executes its own test binary as a child process (Command::new("/usr/bin/env"), PATH set only
+# for the child) and asserts that the child test toolchain_discovery_with_empty_path_child passes.
+# Sections: 1 the failure  2 loop before the fix  3 loop and gates after the fix  4 mutation check
+
+# ---- 1. the failure, 09:18, full suite on the tree of c2182a0 (file unchanged since b223d23) ----
+     Running tests/native_m2_c_llvm_ir.rs (target/debug/deps/native_m2_c_llvm_ir-0e333f520c70720e)
+
+running 28 tests
+test test_native_m2_10_error_rejected_before_toolchain ... ok
+test test_native_m2_06_go_closures_slices_strings ... ok
+test test_native_m2_07_zero_runtime_pure_c ... ok
+test test_native_m2_13_options_and_component_scan ... ok
+test test_native_m2_09_runtime_archive_cache_reuse ... ok
+test test_native_m2_08_dwarf_line_table ... ok
+test test_native_m2_05_c11_float_math_builtins ... ok
+test test_native_m2_14_llvm_ir_determinism ... ok
+test test_native_m2_18_module_imports_and_type_lowering ... ok
+test test_native_m2_12_go_wrapping_and_strconv ... ok
+test test_native_m2_11_multi_tu_cross_calls ... ok
+test test_native_m2_03_c11_deterministic_traps_safety_on ... ok
+test test_native_m2_16_go_multireturn_subslice_runes ... ok
+test test_native_m2_02_c11_aggregates_pointers_unions_bitfields ... ok
+test test_native_m2_04_c11_printf_stdout_parity ... ok
+test test_native_m2_01_c11_arithmetic_control_flow_recursion ... ok
+test test_native_m2_24_ir_union_rmw_and_const_bool ... FAILED
+test test_native_m2_20_go_three_index_slice_utf8 ... ok
+test test_native_m2_28_spi_defaults_and_registry_merge ... ok
+test test_native_m2_15_c11_casts_unions_shifts ... ok
+test test_native_m2_26_toolchain_driver_error_paths ... ok
+test test_native_m2_22_ir_level_mega_coverage ... ok
+test test_native_m2_25_tylower_param_probe_and_debug_without_sources ... ok
+test test_native_m2_17_stderr_builtin_and_strconv ... ok
+test test_native_m2_27_ir_memory_and_aggregate_ops ... ok
+test test_native_m2_19_driver_edge_paths ... ok
+test test_native_m2_23_c11_typedef_enum_funcptr_bitfield_init ... ok
+test test_native_m2_21_c11_vla_cast_trap_volatile_atomic ... ok
+
+failures:
+
+---- test_native_m2_24_ir_union_rmw_and_const_bool stdout ----
+
+thread 'test_native_m2_24_ir_union_rmw_and_const_bool' (6495672) panicked at tests/native_m2_c_llvm_ir.rs:1613:53:
+native build: Diagnostic { code: "E-NATIVE-TOOLCHAIN-NOT-FOUND", category: "project_config", severity: "error", stage: "project_input", message: "no usable native `clang` or `cc` found on host PATH", primary: None, location: None, fingerprint: None, anchor: None, root_cause_rank: None, suppressed_cascade_count: None, related: [], expected: None, actual: None, constraint_id: None, help: ["install a native LLVM/clang toolchain or pass `--cc /path/to/clang`"], note: [], suggestion: None, explain_id: None }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_native_m2_24_ir_union_rmw_and_const_bool
+
+test result: FAILED. 27 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.85s
+
+error: test failed, to rerun pass `-p utiny-compiler --test native_m2_c_llvm_ir`
+
+# ---- 2. the same file 60 times in a row before the fix (the loop could not reproduce it) ----
+start 09:33:20 end 09:35:03 failures=0 of 60 (before the fix, commit c2182a0)
+
+# ---- 3. after the fix: the file 60 times in a row, then the gates on the working tree of e4ad0b7 ----
+== sha256 after restoring
+tests/native_m2_c_llvm_ir.rs: OK
+sha exit=0
+== loop after the fix
+start 09:36:50 end 09:38:23 failures=0 of 60 (after the fix, working tree on top of c2182a0)
+== gates
+time 2026-12-06 09:38:23
+== build
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+exit=0
+== fmt
+exit=0
+== clippy
+    Checking utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.33s
+exit=0
+== test
+exit=0
+blocks=74 passed=557 failed=0 ignored=0
+== self-check
+PASS: documentation and pure diagnostic-json schema checks
+PASS: self-check
+exit=0
+== R1
+exit=0
+== R5
+(end R5 status)
+== R6
+22
+== status
+ M tests/native_m2_c_llvm_ir.rs
+done 09:39:46
+
+# ---- 4. mutation check: the expected code of the child changed to E-MUTATION-CHECK (afterwards restored; sha256 compared) ----
+   Compiling utiny-compiler v0.1.0 (/Users/rs/Desktop/project/UTinyCompiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.53s
+     Running tests/native_m2_c_llvm_ir.rs (target/debug/deps/native_m2_c_llvm_ir-0e333f520c70720e)
+
+running 1 test
+test test_native_m2_26_toolchain_driver_error_paths ... FAILED
+
+failures:
+
+---- test_native_m2_26_toolchain_driver_error_paths stdout ----
+
+thread 'test_native_m2_26_toolchain_driver_error_paths' (6592937) panicked at tests/native_m2_c_llvm_ir.rs:1879:5:
+discovery must fail with empty PATH in the child: 
+running 1 test
+test toolchain_discovery_with_empty_path_child ... FAILED
+
+failures:
+
+---- toolchain_discovery_with_empty_path_child stdout ----
+
+thread 'toolchain_discovery_with_empty_path_child' (6592940) panicked at tests/native_m2_c_llvm_ir.rs:1809:5:
+assertion `left == right` failed
+  left: "E-NATIVE-TOOLCHAIN-NOT-FOUND"
+ right: "E-MUTATION-CHECK"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    toolchain_discovery_with_empty_path_child
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 28 filtered out; finished in 0.00s
+
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_native_m2_26_toolchain_driver_error_paths
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 28 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p utiny-compiler --test native_m2_c_llvm_ir`
+exit=101

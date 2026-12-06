@@ -3,3 +3,6 @@
 .utiny/
 __pycache__/
 .DS_Store
+.mimosa/
+.v2c/
+.zcode/

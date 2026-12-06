@@ -1795,6 +1795,20 @@ fn test_native_m2_25_tylower_param_probe_and_debug_without_sources() {
     assert_eq!(out.status.code(), Some(1));
 }
 
+/// Child half of step 2 of `test_native_m2_26_toolchain_driver_error_paths`.
+/// It does nothing unless the parent re-executes this test binary with
+/// `UTINY_TEST_EMPTY_PATH_CHILD=1` and an empty `PATH`.
+#[test]
+fn toolchain_discovery_with_empty_path_child() {
+    if std::env::var_os("UTINY_TEST_EMPTY_PATH_CHILD").is_none() {
+        return;
+    }
+    use utiny_backend::driver::{ToolchainDriver, ToolchainOptions};
+    let err = ToolchainDriver::discover(ToolchainOptions::default())
+        .expect_err("discovery must fail with empty PATH");
+    assert_eq!(err.code, "E-NATIVE-TOOLCHAIN-NOT-FOUND");
+}
+
 // M2-26: ToolchainDriver error paths — offline object compile rejection, empty
 // PATH discovery failure, fake cc probe-failure, and link-failure mapping
 #[test]
@@ -1847,30 +1861,30 @@ fn test_native_m2_26_toolchain_driver_error_paths() {
         .expect_err("offline emitter must reject object compilation");
     assert_eq!(err.code, "E-NATIVE-TOOLCHAIN-NOT-FOUND");
 
-    // 2. empty PATH discovery fails (cc_override absent, PATH wiped)
-    let orig_path = std::env::var("PATH").ok();
-    let orig_utiny = std::env::var("UTINY_CC").ok();
-    let orig_cc = std::env::var("CC").ok();
-    unsafe {
-        std::env::remove_var("UTINY_CC");
-        std::env::remove_var("CC");
-        std::env::set_var("PATH", "/nonexistent-empty-dir");
-    }
-    let err2 = ToolchainDriver::discover(ToolchainOptions::default())
-        .expect_err("discovery must fail with empty PATH");
-    assert_eq!(err2.code, "E-NATIVE-TOOLCHAIN-NOT-FOUND");
-    unsafe {
-        match orig_path {
-            Some(v) => std::env::set_var("PATH", v),
-            None => std::env::remove_var("PATH"),
-        }
-        if let Some(v) = orig_utiny {
-            std::env::set_var("UTINY_CC", v);
-        }
-        if let Some(v) = orig_cc {
-            std::env::set_var("CC", v);
-        }
-    }
+    // 2. empty PATH discovery fails (cc_override absent, PATH wiped). `PATH`,
+    //    `CC` and `UTINY_CC` belong to the whole process and the tests of this
+    //    binary run in parallel, so the check runs in a child process: this
+    //    test binary again, limited to the child half below.
+    let exe = std::env::current_exe().expect("path of this test executable");
+    let child = Command::new("/usr/bin/env")
+        .arg(&exe)
+        .args(["--exact", "toolchain_discovery_with_empty_path_child"])
+        .env("PATH", "/nonexistent-empty-dir")
+        .env_remove("UTINY_CC")
+        .env_remove("CC")
+        .env("UTINY_TEST_EMPTY_PATH_CHILD", "1")
+        .output()
+        .expect("re-run this test binary with an empty PATH");
+    let child_out = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success(),
+        "discovery must fail with empty PATH in the child: {child_out}{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(
+        child_out.contains("toolchain_discovery_with_empty_path_child ... ok"),
+        "the child must run the empty-PATH check: {child_out}"
+    );
 
     // 3. fake cc that fails --version -> probe failure
     let p = TempProject::new("fakecc");

@@ -806,6 +806,7 @@ fn test_v03_m3_linker_relocation_all_types_and_instructions() {
                 results: Vec::new(),
                 is_public: true,
                 is_hidden: false,
+                source: None,
             },
             ExportFunc {
                 symbol: "sig_carrier".to_owned(),
@@ -814,6 +815,7 @@ fn test_v03_m3_linker_relocation_all_types_and_instructions() {
                 results: Vec::new(),
                 is_public: true,
                 is_hidden: false,
+                source: None,
             },
         ],
         imports: Vec::<ImportFunc>::new(),

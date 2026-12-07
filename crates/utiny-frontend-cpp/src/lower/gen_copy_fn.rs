@@ -142,6 +142,7 @@ impl<'u> Lowerer<'u> {
             results,
             is_public: false,
             is_hidden: false,
+            source: None,
         });
         idx
     }

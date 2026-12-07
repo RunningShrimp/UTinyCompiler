@@ -16,6 +16,11 @@ pub struct ExportFunc {
     /// and are skipped by the header, manifest and wrapper emitters.
     #[serde(default)]
     pub is_hidden: bool,
+    /// Source location of the declaration that produced this export, when the
+    /// frontend knows it. ABI-SYM-06 collision diagnostics report it for both
+    /// sides; compiler-generated exports (stdlib helpers, thunks) carry none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceSpan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

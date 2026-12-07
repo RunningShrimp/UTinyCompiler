@@ -76,6 +76,7 @@ fn build_module(table: TypeTable, specs: Vec<Export>) -> VerifiedModuleIrV2 {
             results: spec.2.clone(),
             is_public: true,
             is_hidden: false,
+            source: None,
         })
         .collect();
     let mut module = ModuleIrV2 {
@@ -198,7 +199,7 @@ fn test_abi_manifest_02_merges_modules_and_rejects_duplicate_symbols() {
         )],
     );
     let error = emit_abi_manifest(&[a, duplicate]).expect_err("duplicate export must be rejected");
-    assert_eq!(error.code, "E-ABI-SYMBOL-INVALID");
+    assert_eq!(error.code, "E-ABI-SYMBOL-COLLISION");
     assert!(error.message.contains("ABI-SYM-06"), "{}", error.message);
 }
 

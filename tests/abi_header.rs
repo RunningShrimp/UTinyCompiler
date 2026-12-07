@@ -84,6 +84,7 @@ fn build_module_raw(table: TypeTable, specs: Vec<FuncSpec>) -> ModuleIrV2 {
             results: spec.results.clone(),
             is_public: spec.public,
             is_hidden: false,
+            source: None,
         })
         .collect();
     let mut module = ModuleIrV2 {
@@ -412,9 +413,9 @@ fn test_abi_header_07_aggregates_multi_results_and_symbols_are_rejected() {
             spec("abi_dup", Vec::new(), vec![i32_ty], vec![i32_const(i32_ty)]),
             spec("abi_dup", Vec::new(), vec![i32_ty], vec![i32_const(i32_ty)]),
         ],
-        "E-ABI-SYMBOL-INVALID",
+        "E-ABI-SYMBOL-COLLISION",
     );
-    assert!(message.contains("exported twice"), "{message}");
+    assert!(message.contains("exported more than once"), "{message}");
 }
 
 #[test]
@@ -499,6 +500,6 @@ fn test_abi_header_05_duplicate_export_across_modules_is_rejected() {
     };
     let err = emit_abi_header_for_modules(&[make(), make()])
         .expect_err("a symbol exported by two modules must be rejected");
-    assert_eq!(err.code, "E-ABI-SYMBOL-INVALID", "{err:?}");
+    assert_eq!(err.code, "E-ABI-SYMBOL-COLLISION", "{err:?}");
     assert!(err.message.contains("ABI-SYM-06"), "{err:?}");
 }

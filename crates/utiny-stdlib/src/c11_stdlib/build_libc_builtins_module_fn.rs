@@ -51,6 +51,7 @@ pub fn build_libc_builtins_module() -> ModuleIrV2 {
             results,
             is_public: true,
             is_hidden: is_compiler_helper(name),
+            source: None,
         });
     };
 

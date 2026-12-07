@@ -39,6 +39,7 @@ pub(crate) enum Position {
 
 /// Renders the C header for every public export of one verified module.
 pub fn emit_abi_header(module: &VerifiedModuleIrV2) -> DiagnosticResult<String> {
+    crate::abi_symbol_collision::ensure_unique_public_exports(std::slice::from_ref(module))?;
     let parts = modules::collect_module(module)?;
     Ok(render::render_header(&parts.typedefs, &parts.prototypes))
 }

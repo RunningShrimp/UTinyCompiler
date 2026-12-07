@@ -24,6 +24,7 @@ struct Entry {
 
 /// Renders the deterministic ABI manifest for every public export.
 pub fn emit_abi_manifest(modules: &[VerifiedModuleIrV2]) -> DiagnosticResult<String> {
+    crate::abi_symbol_collision::ensure_unique_public_exports(modules)?;
     let mut entries: Vec<Entry> = Vec::new();
     for module in modules {
         let m = module.module();
@@ -64,18 +65,6 @@ pub fn emit_abi_manifest(modules: &[VerifiedModuleIrV2]) -> DiagnosticResult<Str
         }
     }
     entries.sort_by(|left, right| left.symbol.cmp(&right.symbol));
-    for pair in entries.windows(2) {
-        if pair[0].symbol == pair[1].symbol {
-            return Err(abi_error(
-                "E-ABI-SYMBOL-INVALID",
-                format!(
-                    "public export symbol {:?} is exported by more than one module (ABI-SYM-06)",
-                    pair[0].symbol
-                ),
-                "give each public export a unique symbol",
-            ));
-        }
-    }
     Ok(render(&entries))
 }
 

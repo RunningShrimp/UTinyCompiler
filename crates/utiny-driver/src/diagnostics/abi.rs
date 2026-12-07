@@ -27,6 +27,16 @@ pub(super) fn add_abi_rules(registry: &mut ExplainRegistry) {
                 "native-extern",
             ),
             (
+                "E-ABI-SYMBOL-COLLISION",
+                "project_config",
+                "link",
+                "public export symbol is defined more than once",
+                "ABI-SYM-06: every public C ABI symbol must come from exactly one declaration. The diagnostic names both module ids and reports both declaration spans; compiler helpers and module-internal linkage names must be hidden from the C ABI surface (SPEC-ABI-001 6.4)",
+                ALL_PROFILES,
+                "inspect",
+                "native-extern",
+            ),
+            (
                 "E-ABI-HANDLE-ESCAPE",
                 "user_source",
                 "link",

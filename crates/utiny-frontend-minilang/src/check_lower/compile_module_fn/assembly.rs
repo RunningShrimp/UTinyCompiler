@@ -1,5 +1,6 @@
 use super::*;
 use utiny_core::abi::is_valid_c_symbol;
+use utiny_core::diagnostic::SourceSpan;
 
 pub(super) fn assemble_module(
     env: ModuleEnv<'_>,
@@ -39,6 +40,11 @@ pub(super) fn assemble_module(
             // Module-qualified canonical names ("util::dot") are internal linkage:
             // they link across modules but are not part of the program C ABI surface.
             is_hidden: !is_valid_c_symbol(&finfo.canonical_name),
+            source: Some(SourceSpan {
+                file: finfo.file.clone(),
+                start: finfo.name_span.start,
+                end: finfo.name_span.end,
+            }),
         });
     }
 

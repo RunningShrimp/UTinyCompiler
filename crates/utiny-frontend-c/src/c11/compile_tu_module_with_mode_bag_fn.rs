@@ -228,6 +228,11 @@ pub fn compile_tu_module_with_mode_bag(
             results: f.results.clone(),
             is_public: !def.is_static,
             is_hidden: false,
+            source: Some(SourceSpan {
+                file: def.file.clone(),
+                start: def.span.start,
+                end: def.span.end,
+            }),
         });
     }
 

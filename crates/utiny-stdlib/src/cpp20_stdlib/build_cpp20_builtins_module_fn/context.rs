@@ -51,6 +51,7 @@ pub(super) fn add_simple(
         results,
         is_public: true,
         is_hidden: false,
+        source: None,
     });
 }
 
@@ -77,5 +78,6 @@ pub(super) fn add_blocks(
         results,
         is_public: true,
         is_hidden: false,
+        source: None,
     });
 }

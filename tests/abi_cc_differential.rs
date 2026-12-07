@@ -334,6 +334,7 @@ fn emit_utiny(triple: &str) -> String {
             results: vec![i32_ty],
             is_public: true,
             is_hidden: false,
+            source: None,
         }],
         imports,
         functions: vec![FunctionIrV2 {

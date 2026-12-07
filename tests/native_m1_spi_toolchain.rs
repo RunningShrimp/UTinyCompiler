@@ -60,6 +60,7 @@ fn const_main_module() -> ModuleIrV2 {
             results: vec![i32_ty],
             is_public: true,
             is_hidden: false,
+            source: None,
         }],
         imports: vec![],
         functions: vec![FunctionIrV2 {

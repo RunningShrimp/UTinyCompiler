@@ -451,6 +451,7 @@ fn test_native_m4_a11_native_extern_link_and_emit() {
             results: vec![i32],
             is_public: true,
             is_hidden: false,
+            source: None,
         }],
         imports: vec![ImportFunc {
             symbol: "utiny_ext_add".to_owned(),

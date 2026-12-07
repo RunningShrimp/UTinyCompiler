@@ -100,6 +100,7 @@ impl<'u> Lowerer<'u> {
             results: results.clone(),
             is_public: false,
             is_hidden: false,
+            source: None,
         });
         self.lambda_fns.insert(id, idx);
         idx

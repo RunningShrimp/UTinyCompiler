@@ -56,6 +56,7 @@ fn export(symbol: &str, local_fn_idx: usize, is_public: bool, is_hidden: bool) -
         results: vec![TypeId(6)],
         is_public,
         is_hidden,
+        source: None,
     }
 }
 

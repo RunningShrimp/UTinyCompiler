@@ -185,6 +185,7 @@ fn test_p31b_03_module_import_declare_carries_extension_attributes() {
             results: vec![i32_ty],
             is_public: true,
             is_hidden: false,
+            source: None,
         }],
         imports: vec![ImportFunc {
             symbol: "utiny_ext_i8".to_owned(),

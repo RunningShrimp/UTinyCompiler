@@ -44,18 +44,6 @@ pub(super) fn collect_module(module: &VerifiedModuleIrV2) -> DiagnosticResult<He
             }
         }
     }
-    for pair in public.windows(2) {
-        if pair[0].symbol == pair[1].symbol {
-            return Err(abi_error(
-                "E-ABI-SYMBOL-INVALID",
-                format!(
-                    "public export symbol {:?} is exported twice (ABI-SYM-06)",
-                    pair[0].symbol
-                ),
-                "give each public export a unique symbol",
-            ));
-        }
-    }
     let fn_names: BTreeMap<TypeId, String> = fn_types
         .iter()
         .map(|(key, &ty)| (ty, render::fn_name(key)))
@@ -80,24 +68,17 @@ pub(super) fn collect_module(module: &VerifiedModuleIrV2) -> DiagnosticResult<He
 /// Merges every verified module's public exports into one deterministic header.
 ///
 /// The per-module type tables never meet: typedef identity is the signature
-/// hash, and prototypes are ordered by symbol. A symbol exported by two modules
-/// is an ABI-SYM-06 collision and becomes E-ABI-SYMBOL-INVALID.
+/// hash, and prototypes are ordered by symbol. A symbol exported more than once
+/// is rejected up front by the ABI-SYM-06 collision check.
 pub fn emit_abi_header_for_modules(modules: &[VerifiedModuleIrV2]) -> DiagnosticResult<String> {
+    crate::abi_symbol_collision::ensure_unique_public_exports(modules)?;
     let mut typedefs: BTreeMap<String, String> = BTreeMap::new();
     let mut prototypes: BTreeMap<String, String> = BTreeMap::new();
     for module in modules {
         let parts = collect_module(module)?;
         typedefs.extend(parts.typedefs);
         for (symbol, line) in parts.prototypes {
-            if prototypes.insert(symbol.clone(), line).is_some() {
-                return Err(abi_error(
-                    "E-ABI-SYMBOL-INVALID",
-                    format!(
-                        "public export symbol {symbol:?} is exported by more than one module (ABI-SYM-06)"
-                    ),
-                    "give each public export a unique symbol",
-                ));
-            }
+            prototypes.insert(symbol, line);
         }
     }
     Ok(render::render_header(&typedefs, &prototypes))

@@ -154,6 +154,7 @@ fn link_case(
             results: vec![i32_ty],
             is_public: true,
             is_hidden: false,
+            source: None,
         }],
         imports: vec![ImportFunc {
             symbol: symbol.to_owned(),
@@ -217,6 +218,7 @@ fn export_module(
             results,
             is_public: true,
             is_hidden: hidden,
+            source: None,
         }],
         imports: Vec::new(),
         functions: vec![function],

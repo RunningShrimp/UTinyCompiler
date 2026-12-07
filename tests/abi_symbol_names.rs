@@ -84,6 +84,7 @@ fn build(table: TypeTable, specs: &[Spec]) -> DiagnosticResult<VerifiedModuleIrV
             results: Vec::new(),
             is_public: spec.public,
             is_hidden: spec.hidden,
+            source: None,
         })
         .collect();
     let mut module = ModuleIrV2 {

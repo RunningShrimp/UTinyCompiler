@@ -118,6 +118,7 @@ fn fixture_module() -> VerifiedModuleIrV2 {
                 results: vec![s24_ty],
                 is_public: true,
                 is_hidden: false,
+                source: None,
             },
             ExportFunc {
                 symbol: "abi_export_a12".to_owned(),
@@ -126,6 +127,7 @@ fn fixture_module() -> VerifiedModuleIrV2 {
                 results: vec![a12_ty],
                 is_public: true,
                 is_hidden: false,
+                source: None,
             },
         ],
         imports: Vec::new(),

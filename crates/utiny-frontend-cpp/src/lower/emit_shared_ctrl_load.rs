@@ -200,6 +200,7 @@ impl<'u> Lowerer<'u> {
             results: vec![],
             is_public: false,
             is_hidden: false,
+            source: None,
         });
         idx
     }

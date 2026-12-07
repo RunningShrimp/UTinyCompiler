@@ -1131,6 +1131,7 @@ fn test_ir_v2_extended_builtins_and_linker_relocation() {
             results: vec![opt_a],
             is_public: true,
             is_hidden: false,
+            source: None,
         }],
         imports: vec![],
         functions: vec![FunctionIrV2 {
@@ -1192,6 +1193,7 @@ fn test_ir_v2_extended_builtins_and_linker_relocation() {
             results: vec![i32_b],
             is_public: true,
             is_hidden: false,
+            source: None,
         }],
         imports: vec![ImportFunc {
             symbol: "make_some".to_owned(),

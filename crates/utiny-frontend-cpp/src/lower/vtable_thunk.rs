@@ -58,6 +58,7 @@ impl<'u> Lowerer<'u> {
             results: results.clone(),
             is_public: false,
             is_hidden: false,
+            source: None,
         });
         // Body: find the defining class of impl_mangled to adjust `this`
         let defining = self
@@ -179,6 +180,7 @@ impl<'u> Lowerer<'u> {
             results,
             is_public: false,
             is_hidden: false,
+            source: None,
         });
         idx
     }

@@ -16,6 +16,7 @@ use super::types::{
 };
 use super::verify::verify_ir_v2;
 
+mod abi_boundary;
 mod entry;
 mod imports;
 mod libraries;

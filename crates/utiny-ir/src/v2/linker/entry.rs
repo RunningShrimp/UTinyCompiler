@@ -1,3 +1,4 @@
+use super::abi_boundary::check_extern_abi;
 use super::imports::{ImportResolution, resolve_imports};
 use super::libraries::{
     collect_active_modules, collect_primary_exports, index_libraries, pull_reachable_modules,
@@ -145,9 +146,17 @@ pub fn link_modules_v2_bag_extern(
     };
 
     // Mandatory whole-program verification before returning VerifiedIrV2!
-    verify_ir_v2(program, language_profile).map_err(|diag| {
-        let mut bag = DiagnosticBag::new(limits);
-        bag.push_boxed(diag);
-        bag
-    })
+    let verified = match verify_ir_v2(program, language_profile) {
+        Ok(verified) => verified,
+        Err(diag) => {
+            bag.push_boxed(diag);
+            return Err(bag);
+        }
+    };
+    // utiny.abi.v1 native-external boundary rules (ADR-018 Phase 3 P3.1).
+    check_extern_abi(verified.program(), &mut bag);
+    if !bag.is_empty() {
+        return Err(bag);
+    }
+    Ok(verified)
 }

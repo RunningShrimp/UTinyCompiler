@@ -13,6 +13,7 @@ pub use utiny_core::diagnostic::{
 pub use utiny_core::diagnostic_bag::{DiagnosticBag, FinalizedDiagnostics};
 pub use utiny_core::diagnostic_explain::{ExplainExample, ExplainRegistry, ExplainRule};
 
+mod abi;
 mod aliases;
 mod api;
 mod artifact;
@@ -47,6 +48,7 @@ pub use api::{
 /// Builds the explain registry shared by every core profile.
 pub fn core_explain_registry() -> ExplainRegistry {
     let mut reg = ExplainRegistry::new();
+    abi::add_abi_rules(&mut reg);
     artifact::add_artifact_rules(&mut reg);
     c0::add_c0_rules(&mut reg);
     c11::add_c11_rules(&mut reg);

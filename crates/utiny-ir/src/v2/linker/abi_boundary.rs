@@ -3,9 +3,10 @@
 //! Implements the statically decidable subset of
 //! docs/specs/SPEC-ABI-001-utiny-abi-v1.md for symbols that leave the utiny
 //! world: C identifier grammar (ABI-SYM-01/SYM-07), runtime-handle escape
-//! (ABI-BOUND-10), tagged enums passed by value (ABI-LAYOUT-07), multi-value
-//! returns (ABI-CC-06) and aggregate returns above the 16-byte by-value cap
-//! whose sret lowering is not implemented yet (ABI-CC-03/05).
+//! (ABI-BOUND-10), slices passed by value (SLICE-02), tagged enums passed by
+//! value (ABI-LAYOUT-07), multi-value returns (ABI-CC-06) and aggregate returns
+//! above the 16-byte by-value cap whose sret lowering is not implemented yet
+//! (ABI-CC-03/05).
 
 use std::collections::BTreeSet;
 
@@ -47,7 +48,7 @@ pub(super) fn check_extern_abi(program: &ProgramIrV2, bag: &mut DiagnosticBag) {
                     ),
                     &import.source,
                     format!("link:abi:handle:{}:p{index}", import.symbol),
-                    "handles such as String, Slice, Map, Chan, Interface, closure, Rc or RefCell never cross the native boundary",
+                    "handles such as Map, Chan, Interface, closure, DynValue, Rc or RefCell never cross the native boundary",
                 );
             } else if tagged_by_value(&program.type_table, ty, &mut BTreeSet::new()) {
                 push(
@@ -60,6 +61,18 @@ pub(super) fn check_extern_abi(program: &ProgramIrV2, bag: &mut DiagnosticBag) {
                     &import.source,
                     format!("link:abi:tagged:{}:p{index}", import.symbol),
                     "pass a pointer to the tagged enum or lower it to an explicit tag and payload",
+                );
+            } else if slice_by_value(&program.type_table, ty, &mut BTreeSet::new()) {
+                push(
+                    bag,
+                    "E-ABI-TYPE-UNSUPPORTED",
+                    format!(
+                        "parameter {index} of {:?} passes a slice by value; the 24-byte utiny_slice layout must not cross a non-utiny boundary and the 16-byte {{ptr,len}} shim is not implemented (SLICE-02)",
+                        import.symbol
+                    ),
+                    &import.source,
+                    format!("link:abi:slice:{}:p{index}", import.symbol),
+                    "pass a pointer to the slice or wait for the SLICE-02 boundary shim",
                 );
             }
         }
@@ -90,7 +103,7 @@ pub(super) fn check_extern_abi(program: &ProgramIrV2, bag: &mut DiagnosticBag) {
                     ),
                     &import.source,
                     format!("link:abi:handle:{}:r{index}", import.symbol),
-                    "handles such as String, Slice, Map, Chan, Interface, closure, Rc or RefCell never cross the native boundary",
+                    "handles such as Map, Chan, Interface, closure, DynValue, Rc or RefCell never cross the native boundary",
                 );
             } else if tagged_by_value(&program.type_table, ty, &mut BTreeSet::new()) {
                 push(
@@ -103,6 +116,18 @@ pub(super) fn check_extern_abi(program: &ProgramIrV2, bag: &mut DiagnosticBag) {
                     &import.source,
                     format!("link:abi:tagged:{}:r{index}", import.symbol),
                     "return a pointer or an explicit tag and payload pair",
+                );
+            } else if slice_by_value(&program.type_table, ty, &mut BTreeSet::new()) {
+                push(
+                    bag,
+                    "E-ABI-TYPE-UNSUPPORTED",
+                    format!(
+                        "return value {index} of {:?} is a slice by value; the 24-byte utiny_slice layout must not cross a non-utiny boundary and the 16-byte {{ptr,len}} shim is not implemented (SLICE-02)",
+                        import.symbol
+                    ),
+                    &import.source,
+                    format!("link:abi:slice:{}:r{index}", import.symbol),
+                    "return a pointer to the slice or wait for the SLICE-02 boundary shim",
                 );
             } else if let Some(size) = aggregate_size(&program.type_table, ty)
                 .filter(|&size| size > BY_VALUE_AGGREGATE_LIMIT)
@@ -153,16 +178,16 @@ fn valid_symbol(symbol: &str) -> bool {
 
 /// ABI-BOUND-10: runtime-owned handles must not reach non-utiny code. The scan
 /// follows saved pointers because a pointer to a handle is still a handle in
-/// the memory the native side receives.
+/// the memory the native side receives. String and Slice are ABI-stable
+/// values (SPEC-ABI-001 section 4.2) and are not handles here: a by-value slice
+/// is caught by slice_by_value instead.
 fn handle_escape(table: &TypeTable, ty: TypeId, visited: &mut BTreeSet<TypeId>) -> bool {
     if !visited.insert(ty) {
         return false;
     }
     match table.get(ty) {
         Some(
-            TypeKind::String
-            | TypeKind::Slice { .. }
-            | TypeKind::Map { .. }
+            TypeKind::Map { .. }
             | TypeKind::Chan { .. }
             | TypeKind::Interface { .. }
             | TypeKind::DynValue
@@ -184,6 +209,34 @@ fn handle_escape(table: &TypeTable, ty: TypeId, visited: &mut BTreeSet<TypeId>) 
                 .payload
                 .iter()
                 .any(|&payload| handle_escape(table, payload, visited))
+        }),
+        _ => false,
+    }
+}
+
+/// SLICE-02: a by-value slice hands the 24-byte utiny_slice layout to native
+/// code, where the boundary representation is 16 bytes; the shim is not
+/// implemented. A pointer to a slice is opaque and stays allowed.
+fn slice_by_value(table: &TypeTable, ty: TypeId, visited: &mut BTreeSet<TypeId>) -> bool {
+    if !visited.insert(ty) {
+        return false;
+    }
+    match table.get(ty) {
+        Some(TypeKind::Slice { .. }) => true,
+        Some(TypeKind::Pointer { .. }) => false,
+        Some(TypeKind::Array { elem, .. }) => slice_by_value(table, *elem, visited),
+        Some(TypeKind::Struct { fields, .. }) => fields
+            .iter()
+            .any(|field| slice_by_value(table, field.ty, visited)),
+        Some(TypeKind::Union { fields, .. }) => fields
+            .iter()
+            .any(|field| slice_by_value(table, field.ty, visited)),
+        Some(TypeKind::Named { underlying, .. }) => slice_by_value(table, *underlying, visited),
+        Some(TypeKind::TaggedEnum { variants, .. }) => variants.iter().any(|variant| {
+            variant
+                .payload
+                .iter()
+                .any(|&payload| slice_by_value(table, payload, visited))
         }),
         _ => false,
     }

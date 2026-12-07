@@ -192,35 +192,33 @@ fn test_abi_boundary_01_plain_c_signature_links() {
 }
 
 #[test]
-fn test_abi_boundary_02_string_result_is_rejected() {
+fn test_abi_boundary_02_string_is_abi_text_and_links() {
+    // SPEC-ABI-001 4.2: String is a 16-byte {const char *, uint64_t} value and
+    // ABI-BOUND-10 does not list it as a handle.
     let table = TypeTable::new_v2();
     let string_ty = table.string_id();
-    let bag = expect_failure("utiny_ext_str", Vec::new(), vec![string_ty], table);
-    assert_eq!(codes(&bag), vec!["E-ABI-HANDLE-ESCAPE".to_owned()]);
-    let diag = find(&bag, "E-ABI-HANDLE-ESCAPE");
-    assert_eq!(diag.stage, "link");
-    assert_eq!(
-        diag.anchor.as_deref(),
-        Some("link:abi:handle:utiny_ext_str:r0")
-    );
-    assert!(diag.message.contains("runtime handle"), "{}", diag.message);
-    assert_eq!(
-        diag.primary.as_ref().map(|span| span.file.as_str()),
-        Some("m.mlang")
-    );
+    let verified = link_case("utiny_ext_str", vec![string_ty], vec![string_ty], table)
+        .expect("String is ABI-stable and must cross the native boundary");
+    assert_eq!(verified.program().extern_imports[0].params, vec![string_ty]);
 }
 
 #[test]
-fn test_abi_boundary_03_slice_result_is_rejected() {
+fn test_abi_boundary_03_slice_by_value_is_rejected_by_slice_02() {
+    // SLICE-02: the 24-byte utiny_slice must not cross a non-utiny boundary
+    // until the 16-byte {ptr,len} shim exists. A slice is not a BOUND-10
+    // handle, so the code is E-ABI-TYPE-UNSUPPORTED, not HANDLE-ESCAPE.
     let mut table = TypeTable::new_v2();
     let i32_ty = table.i32_id();
     let slice_ty = table.intern(TypeKind::Slice { elem: i32_ty });
     let bag = expect_failure("utiny_ext_slice", Vec::new(), vec![slice_ty], table);
-    assert_eq!(codes(&bag), vec!["E-ABI-HANDLE-ESCAPE".to_owned()]);
+    assert_eq!(codes(&bag), vec!["E-ABI-TYPE-UNSUPPORTED".to_owned()]);
+    let diag = find(&bag, "E-ABI-TYPE-UNSUPPORTED");
     assert_eq!(
-        find(&bag, "E-ABI-HANDLE-ESCAPE").anchor.as_deref(),
-        Some("link:abi:handle:utiny_ext_slice:r0")
+        diag.anchor.as_deref(),
+        Some("link:abi:slice:utiny_ext_slice:r0")
     );
+    assert!(diag.message.contains("slice by value"), "{}", diag.message);
+    assert_eq!(diag.stage, "link");
 }
 
 #[test]
@@ -289,7 +287,7 @@ fn test_abi_boundary_07_symbol_grammar_is_enforced() {
 }
 
 #[test]
-fn test_abi_boundary_08_pointer_to_handle_is_rejected() {
+fn test_abi_boundary_08_pointer_to_string_links() {
     let mut table = TypeTable::new_v2();
     let string_ty = table.string_id();
     let ptr_ty = table.intern(TypeKind::Pointer {
@@ -297,19 +295,22 @@ fn test_abi_boundary_08_pointer_to_handle_is_rejected() {
         qualifiers: Qualifiers::default(),
         allow_arithmetic: false,
     });
-    let bag = expect_failure("utiny_ext_ptr", vec![ptr_ty], Vec::new(), table);
-    assert_eq!(codes(&bag), vec!["E-ABI-HANDLE-ESCAPE".to_owned()]);
-    assert_eq!(
-        find(&bag, "E-ABI-HANDLE-ESCAPE").anchor.as_deref(),
-        Some("link:abi:handle:utiny_ext_ptr:p0")
-    );
+    let verified = link_case("utiny_ext_ptr", vec![ptr_ty], Vec::new(), table)
+        .expect("a pointer to ABI-stable String is an opaque pointer and must link");
+    assert_eq!(verified.program().extern_imports[0].params, vec![ptr_ty]);
 }
 
 #[test]
 fn test_abi_boundary_09_aggregate_holding_handle_is_rejected() {
+    // String is no longer a handle; a Map field still is, and the scan must
+    // recurse into struct fields.
     let mut table = TypeTable::new_v2();
-    let string_ty = table.string_id();
-    let holder = struct_ty(&mut table, "Holder", vec![("s", string_ty, 0)], 16, 8);
+    let i32_ty = table.i32_id();
+    let map_ty = table.intern(TypeKind::Map {
+        key: i32_ty,
+        value: i32_ty,
+    });
+    let holder = struct_ty(&mut table, "Holder", vec![("m", map_ty, 0)], 8, 8);
     let bag = expect_failure("utiny_ext_holder", Vec::new(), vec![holder], table);
     assert_eq!(codes(&bag), vec!["E-ABI-HANDLE-ESCAPE".to_owned()]);
     assert_eq!(

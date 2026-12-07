@@ -4,7 +4,7 @@
 | 字段 | 值 |
 |---|---|
 | 需求 ID | P0.6-ABI（0.9 Phase 3 前置；P0.6 契约草案） |
-| 状态 | **草案（DRAFT，2026-12-08 draft.14）：M0 待批准；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分/ABI-CC-02 自动差分/ABI-CC-03 聚合强转/ABI-CC-05 导出方向 sret wrapper（模块与整程序）/ABI-CC-07 变参拒绝/ABI-CC-12 并行字节一致/ABI-SYM-01·02 导出名与保留前缀/ABI-SYM-04 符号可见性/ABI-SYM-06 双 span 冲突/ABI-LAYOUT-05 over-aligned 按值校验已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/03/04/05/07/12 与 ABI-LAYOUT-05 已按 clang 实测或实现修订（§16）** |
+| 状态 | **草案（DRAFT，2026-12-08 draft.15）：M0 待批准；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分/ABI-CC-02 自动差分/ABI-CC-03 聚合强转/ABI-CC-05 导出方向 sret wrapper（模块与整程序）/ABI-CC-07 变参拒绝/ABI-CC-12 并行字节一致/ABI-SYM-01·02 导出名与保留前缀/ABI-SYM-04 符号可见性/ABI-SYM-06 双 span 冲突/ABI-LAYOUT-05 over-aligned 按值校验/ABI-BOUND-01·02 跨语言签名与布局分类（双侧 span）已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/03/04/05/07/12 与 ABI-LAYOUT-05 已按 clang 实测或实现修订（§16）** |
 | 验收人 | 用户与首席编译器架构师（lead 汇总） |
 | 日期 | 2026-12-07 |
 | 来源 | [ADR-018 支柱 4 / Phase 3](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)、[ADR-018 Phase 3 工作分解](../design/adr-018-work-dag.md)、[ADR-018 合规审计（2026-12-06）](../acceptance/adr-018-compliance-audit-2026-12-06.md)、[SPEC-NATIVE-001](./SPEC-NATIVE-001.md)、[SPEC-LINK-001](./SPEC-LINK-001.md)、[SPEC-TYPE-002](./SPEC-TYPE-002.md) |
@@ -285,10 +285,12 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 ### 7.1 签名
 
 - **BOUND-01**：每个跨模块 import 与导出比对参数/结果个数、规范化类型键（`TypeKind` 递归规范化，`NominalId` 按 §7.2）、`layout_digest`、CC 属性集；全等才通过。仅 `Pointer` 的 `const`/`mut` 可不同。失败报 `E-ABI-SIGNATURE-MISMATCH`（跨语言）或既有 `E-LINK-SIGNATURE-MISMATCH`（同语言），诊断必须同时携带 importer 与 exporter 的源码 span。
+- **已实现（P3.1t）**：链接器在 `crates/utiny-ir/src/v2/linker/imports.rs` 解析 import 时比对两侧规范化签名（`canonical_sig_key`）。签名完全相等、或只有 opaque 句柄/匿名聚合可 `needs_cast` 的既有路径不变；新增 `pointer_qualifier_compat`（`type_compat.rs`）允许仅 `Pointer` 的 `is_const` 不同（`target`、`allow_arithmetic`、`volatile`/`restrict`/`atomic` 必须相同），命中后调用点插 `PtrToPtr` 转换。其余不匹配按 `layout_compat::signature_layout_only_mismatch` 分两类：纯布局差异（同名结构/联合字段类型相同但 `(offset,size,align)` 不同）→ `E-ABI-LAYOUT-MISMATCH`；跨语言（`language_profile` 不同）→ `E-ABI-SIGNATURE-MISMATCH`；同语言 → 既有 `E-LINK-SIGNATURE-MISMATCH`。三类诊断的 primary 都是 importer 声明 span，exporter `ExportFunc::source` 可用时追加一条 `related`（label「definition of <symbol> exported here」）；不可用时 message 仍含两侧 module id。exporter 的 `language_profile`/`module_id`/`source` 由 `GlobalExport` 携带（`symbols.rs`）。`E-ABI-SIGNATURE-MISMATCH` 与 `E-ABI-LAYOUT-MISMATCH` 的 ExplainRule 在 `crates/utiny-driver/src/diagnostics/abi.rs`。验证：`TEST-ABI-BOUND-01`。
 
 ### 7.2 布局与名义类型
 
 - **BOUND-02**：by-value 聚合额外要求逐字段 `(offset, size, align, scalar class)` 相等，不仅 `layout_digest` 相等。
+- **已实现（P3.1t）**：`layout_compat::layout_only_mismatch` 递归比较 `Struct`/`Union`：名义名必须相同、字段名与 bitfield 相同、字段类型相同或递归布局等价，且 `(size, align, field offset)` 至少一处不同；`Array` 与非聚合类型不参与布局分类（会落到签名/链接错误码）。该分类只用于选择诊断码，不放松链接条件：布局不等仍必须链接失败。
 - **BOUND-03**：`NominalId{profile,file,name,def_digest}` 是 profile 本地身份，**不跨语言可移植**；跨语言类型必须在共享 ABI 类型块（`utiny_abi.h` 或 manifest `types`）中以稳定名声明；否则 `E-ABI-NOMINAL-MISMATCH`。
 - **BOUND-04**：C++ 非 POD（虚函数/用户构造析构/引用成员/继承）与 Rust `repr(Rust)` 聚合不得按值越界；静态判定报 `W-ABI-UNSTABLE-LAYOUT`（默认警告，`--deny-warnings` 下为错误），且「按值」形态直接 `E-ABI-TYPE-UNSUPPORTED`（v1 只允许指针）。
 
@@ -422,7 +424,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 | ABI-SYM-04 | `nm -gU`（darwin）或 `nm -D --defined-only`（linux）导出集合与 `utiny abi dump` 完全相等；非导出定义在模块对象里为 hidden，模块级常量表为 private | `TEST-ABI-SYM-04` | 已实现（P3.1n，`tests/abi_symbol_visibility.rs`；2 项，红 0/2 → 绿 2/2） |
 | ABI-SYM-09 | `utiny abi dump` 的 `symbols` 按名排序、`params`/`results` 为规范键、`layout_digest` 前缀 `sha256:`；同 IR 两次 stdout/`--out` 字节相等 | `TEST-ABI-SYM-09` | 已实现（P3.1h，`tests/abi_manifest.rs`、`tests/abi_dump_cli.rs`） |
 | ABI-SYM-06 | 两模块同名导出，期望 `E-ABI-SYMBOL-COLLISION` 且 JSON 诊断含两个 span | `TEST-ABI-SYM-06` | 已实现 |
-| BOUND-01/02 | 构造签名/布局不等对，期望对应 `E-ABI-*` 且诊断有 importer/exporter 两侧 span | `TEST-ABI-BOUND-01` | TODO |
+| BOUND-01/02 | 构造签名/布局不等对，期望对应 `E-ABI-*` 且诊断有 importer/exporter 两侧 span | `TEST-ABI-BOUND-01` | 已实现（P3.1t，`tests/abi_bound_01.rs`；6 项：跨语言双 span、同语言 exporter span、纯布局分类、pointer const/mut 允许、跨语言相同签名通过、exporter 无 span 时保留两 module id；红 3/6 → 绿 6/6，2026-12-08） |
 | BOUND-06/09/10 | 借用逃逸、分配器混用、句柄外泄负例，期望对应 `E-ABI-*` | `TEST-ABI-BOUND-NEG` | TODO |
 | ABI-VER-01..07 | §8.2 矩阵每行一个 fixture，断言接受/拒绝与诊断码 | `TEST-ABI-VER-MATRIX` | TODO |
 | §9 全部码 | 每码一个正例与一个反例，`--explain <code>` 输出与快照一致 | `TEST-ABI-EXPLAIN` | TODO |
@@ -434,6 +436,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 - `tests/abi_manifest.rs` 已建（P3.1h）
 - `tests/abi_symbol_names.rs` 已建（P3.1m）
 - `tests/abi_cc07_varargs.rs` 已建（P3.1q）
+- `tests/abi_bound_01.rs` 已建（P3.1t）
 - `tests/abi_dump_cli.rs` 已建（P3.1h）
 - `tests/abi_layout_conformance.rs` 已建（P3.1g）
 - `tests/native_p31j_abi_coerce.rs` 已建（P3.1j）
@@ -700,3 +703,4 @@ cargo test --locked --workspace --test abi_mixed_cpp_c
 | v1.0-draft.12 | 2026-12-08 | 变参越边界 ABI-CC-07 落地（P3.1q）：`tests/abi_cc07_varargs.rs` 五项——变参 import 调用、多传实参优先 ABI 码而非 arity 码、整项目（`c11/0.2`）与模组（`c11/0.3`）两条装配路径的变参定义拒绝、未被引用的变参声明保持合法；红 1/5 → 绿 5/5。实现：`crates/utiny-frontend-c/src/c11/body/lower_call.rs:40` 在 stdio 特例之后、arity 检查之前拒绝变参调用；新增 `crates/utiny-frontend-c/src/c11/variadic_guard_fn.rs` 的 `reject_variadic_definitions`，在 `compile_with_cache_bag_fn.rs`（ProgramIrV2）与 `compile_tu_module_with_mode_bag_fn.rs`（ModuleIrV2）两条装配路径的 definitions 排序后调用并提前返回；`crates/utiny-driver/src/diagnostics/abi.rs` 新增 `E-ABI-VARARGS-UNSUPPORTED` ExplainRule。旧口径「C 前端解析 `is_variadic` 后丢弃、校验器无接入点」作废：只在模块装配路径拦截会让 `c11/0.2` 的整项目 check 静默放行，因此两条路径都必须落。§2.1/§5/§9/§10 状态更新。 |
 | v1.0-draft.13 | 2026-12-08 | 整程序 C ABI 导出面与 ABI-CC-12 并行确定性落地（P3.1r）：`ProgramIrV2` 新增 `exports: BTreeMap<String, usize>`（serde 默认、空表跳过；linker 从非 hidden 的 public 导出填充），`emit_program` 在 exports 非空时发射与模块路径相同的 C ABI wrapper（sret/byval/寄存器类强转，内部名 `<symbol>.utiny_internal`）并启用 `hidden`/`private` 可见性，缺失函数索引 → `E-ABI-CC-UNSUPPORTED`。`tests/abi_cc12_parallel_determinism.rs` 两项——同一 `c11/0.3` 多模块工程在 `--jobs 1/4` 下两目标的 `.ll` 与 `.o` SHA-256 相等、`nm` 符号集合相等且含 `abi_export_s24`/`abi_export_sum`；红 0/2 → 绿 2/2。旧口径「ABI-CC-12 只需模块对象测试、整程序不需要 exports」作废：整程序构建此前根本不发 C ABI 导出面，链接 C 调用方会 undefined。libc-utiny 归档（四个 `libc.*` 模块）导出全部置 `is_hidden`（`hide_stdlib_surface`），使整程序导出面不含 `ceil`/`malloc`/`putchar` 等编译器支持符号——否则其体内同名宿主调用会被 wrapper 重定义并自递归，`backend_spi_contract` 以 `invalid redefinition of function 'ceil'` 抓到；测试 01/02 相应追加「无 `@ceil`/`@malloc`/`@putchar` wrapper、无这些导出」的负向断言。cpp20 的 `libcpp20-utiny` 归档同样全部导出置 hidden（`cpp20_stdlib_archive_fn.rs` 的 `hide_stdlib_surface`），修复 `native_m3_go_poly_parallel` 的 `putchar` 重定义回归。§2.1/§5/§6.4/§10 状态更新。 |
 | v1.0-draft.14 | 2026-12-08 | ABI-SYM-06 同名导出双 span 冲突落地（P3.1s）：`ExportFunc` 新增 `source: Option<SourceSpan>`（serde 默认、`None` 跳过；C 模组前端填声明 span，minilang 填函数名 span，编译器生成导出为 `None`）。新增 `crates/utiny-backend/src/abi_symbol_collision.rs` 的 `ensure_unique_public_exports`，由 `emit_abi_header`、`emit_abi_header_for_modules` 与 `emit_abi_manifest` 在合并前调用：`is_public && !is_hidden` 的同名符号报 `E-ABI-SYMBOL-COLLISION`，message 带两侧 module id，`related` 带两侧源文件/span（可用时），primary 指向第二处声明；hidden/private 同名豁免。`tests/abi_symbol_collision.rs` 四项（跨模块 header+manifest 双 span 与 JSON `related` 长度 2、hidden/private 豁免、同模块重复导出双 span、不同符号通过），红 2/4 → 绿 4/4；`abi_header`/`abi_manifest` 旧断言改为新码。旧口径作废：同名导出此前只在 header/manifest 合并处用 `windows(2)`/`insert` 报 `E-ABI-SYMBOL-INVALID` 且不带 span。§4/§6.4/§10 状态更新。 |
+| v1.0-draft.15 | 2026-12-08 | BOUND-01/02 双侧 span 与跨语言/布局分类落地（P3.1t）：`GlobalExport` 新增 exporter 的 `language_profile`/`module_id`/`source`；`imports.rs` 在签名不匹配分支按 `layout_compat::signature_layout_only_mismatch` 选 `E-ABI-LAYOUT-MISMATCH`、按 profile 差异选 `E-ABI-SIGNATURE-MISMATCH`，否则保留 `E-LINK-SIGNATURE-MISMATCH`；三类诊断都把 exporter `source` 挂到 `related`。新增 `pointer_qualifier_compat`：仅允许 `Pointer` 的 `is_const` 不同（其余 qualifier/target 必须相同），命中后经 `PtrToPtr` 转换。`tests/abi_bound_01.rs` 六项，红 3/6 → 绿 6/6。旧口径作废：此前签名不匹配一律报 `E-LINK-SIGNATURE-MISMATCH`、不带 exporter span，且 pointer 的 `const`/`mut` 差异会被误拒。§7.1/§7.2/§10 状态更新。 |

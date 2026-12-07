@@ -23,7 +23,7 @@
 | [SPEC-CPP-001](./SPEC-CPP-001.md) | P7-POLYGLOT-CPP | **M0 已批准（2026-12-03）** | ISO C++20/23（`cpp20/0.1`）核心标准前端（命名空间、移动语义、RAII 逆序析构、虚函数、重载与模板偏特化、异常栈展开、`CMakeLists.txt` 发现与虚拟 STL） |
 | [SPEC-RUST-001](./SPEC-RUST-001.md) | P7-POLYGLOT-RUST | **M0 已批准（2026-12-03）** | Rust 2024（`rust2024/0.1`）核心标准前端（所有权 Move 与借用/生命周期检查、代数 `enum` 穷尽 `match`、Trait/`dyn Trait`、`Drop`/`Rc`/`RefCell`、`macro_rules!`、`Cargo.toml` 发现与虚拟 `core`/`std`） |
 | [SPEC-NATIVE-001](./SPEC-NATIVE-001.md) | P8-NATIVE-P1 | **M0 已批准（2026-12-03，待 0.7 合流后启动 M1）** | 原生编译基础设施 Phase 1：`CodegenBackend` SPI、`ToolchainDriver`（`clang`/`cc`/`ld`/`ar`）、`llvm-ir`（`.ll`）主力后端、DWARF 行表与模块化按需静态运行时 |
-| [SPEC-ABI-001](./SPEC-ABI-001-utiny-abi-v1.md) | P3-ABI | **草案（2026-12-08 draft.14，未批准，待 M0 裁决；ABI-CC-02/03/04/05/07/12 与 ABI-LAYOUT-05 已按 clang 实测或实现修订；`utiny abi header`、`utiny abi dump`、layout 差分、ABI-CC-02 自动差分、小整型类聚合强转、导出方向 sret wrapper（模块与整程序 exports）、ABI-CC-07 变参越边界拒绝、ABI-CC-12 并行字节一致、ABI-SYM-01/02 导出名校验、ABI-SYM-04 符号可见性、ABI-SYM-06 双 span 冲突与 ABI-LAYOUT-05 over-aligned 按值校验已实现）** | `utiny.abi.v1` 跨语言 ABI：类型布局、调用约定、符号可见性、链接期签名/布局校验与混编工程；3 个待裁决决策见文首 |
+| [SPEC-ABI-001](./SPEC-ABI-001-utiny-abi-v1.md) | P3-ABI | **草案（2026-12-08 draft.15，未批准，待 M0 裁决；ABI-CC-02/03/04/05/07/12 与 ABI-LAYOUT-05 已按 clang 实测或实现修订；`utiny abi header`、`utiny abi dump`、layout 差分、ABI-CC-02 自动差分、小整型类聚合强转、导出方向 sret wrapper（模块与整程序 exports）、ABI-CC-07 变参越边界拒绝、ABI-CC-12 并行字节一致、ABI-SYM-01/02 导出名校验、ABI-SYM-04 符号可见性、ABI-SYM-06 双 span 冲突、ABI-LAYOUT-05 over-aligned 按值校验与 ABI-BOUND-01/02 跨语言签名/布局分类（双侧 span）已实现）** | `utiny.abi.v1` 跨语言 ABI：类型布局、调用约定、符号可见性、链接期签名/布局校验与混编工程；3 个待裁决决策见文首 |
 
 ## 已废弃规格（DEPRECATED — 2026-12-03 纯编译器回归，保留历史留痕）
 

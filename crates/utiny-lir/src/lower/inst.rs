@@ -33,6 +33,9 @@ impl Lowerer<'_> {
             InstructionV2::MakeArray { .. }
             | InstructionV2::MakeStruct { .. }
             | InstructionV2::MakeUnion { .. } => self.lower_inst_make(inst, stack)?,
+            InstructionV2::MakeTaggedEnum { .. }
+            | InstructionV2::TaggedEnumTag { .. }
+            | InstructionV2::TaggedEnumPayloadAt { .. } => self.lower_inst_enum(inst, stack)?,
             InstructionV2::IndexArrayAt { .. } | InstructionV2::SetArrayElemAt { .. } => {
                 self.lower_inst_array(inst, stack)?
             }

@@ -51,7 +51,7 @@ pub(super) fn add_abi_rules(registry: &mut ExplainRegistry) {
                 "project_config",
                 "codegen",
                 "calling-convention form is not representable in the generated header",
-                "the header spells scalars, String, pointers and function pointers; a by-value aggregate needs a generated struct definition, so pass a pointer to it (ABI-CC-03/05)",
+                "the header spells scalars, String, pointers and function pointers; a by-value aggregate needs a generated struct definition, and codegen refuses floating-point register classes (HFA/SSE) and over-aligned shapes at the boundary — pass a pointer to it (ABI-CC-03/05, ABI-LAYOUT-05)",
                 ALL_PROFILES,
                 "inspect",
                 "native-extern",

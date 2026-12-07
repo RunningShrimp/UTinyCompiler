@@ -42,25 +42,63 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                     }
                     None => None,
                 };
-                for ((t, v), is_pointer) in args.iter().zip(&sig.pointer) {
+                for ((t, v), arg) in args.iter().zip(&sig.args) {
                     let lt = self.ctx.ty(*t)?;
-                    if *is_pointer {
-                        let slot = self.v();
-                        self.line(format!("{slot} = alloca {lt}, align 8"));
-                        self.line(format!("store {lt} {v}, ptr {slot}, align 8"));
-                        if sig.byval_attr {
-                            hidden.push(format!("ptr byval({lt}) align 8 {slot}"));
-                        } else {
-                            hidden.push(format!("ptr {slot}"));
+                    match arg {
+                        abi_aggregate::ArgAbi::Plain => {
+                            hidden.push(format!("{} {v}", abi_cc::typed(self.em.table, *t, &lt)));
                         }
-                    } else {
-                        hidden.push(format!("{} {v}", abi_cc::typed(self.em.table, *t, &lt)));
+                        abi_aggregate::ArgAbi::Pointer { byval } => {
+                            let slot = self.v();
+                            self.line(format!("{slot} = alloca {lt}, align 8"));
+                            self.line(format!("store {lt} {v}, ptr {slot}, align 8"));
+                            if *byval {
+                                hidden.push(format!("ptr byval({lt}) align 8 {slot}"));
+                            } else {
+                                hidden.push(format!("ptr {slot}"));
+                            }
+                        }
+                        abi_aggregate::ArgAbi::Split(chunks) => {
+                            let slot = self.v();
+                            self.line(format!("{slot} = alloca [2 x i64], align 8"));
+                            self.line(format!("store {lt} {v}, ptr {slot}, align 8"));
+                            for chunk in chunks {
+                                let address = if chunk.offset == 0 {
+                                    slot.clone()
+                                } else {
+                                    let address = self.v();
+                                    self.line(format!(
+                                        "{address} = getelementptr i8, ptr {slot}, i64 {}",
+                                        chunk.offset
+                                    ));
+                                    address
+                                };
+                                let loaded = self.v();
+                                self.line(format!(
+                                    "{loaded} = load {}, ptr {address}, align 8",
+                                    chunk.llvm
+                                ));
+                                hidden.push(format!("{} {loaded}", chunk.llvm));
+                            }
+                        }
                     }
                 }
                 let name = llvm_name(&symbol);
                 let arg_text = hidden.join(", ");
-                match (sig.sret, sret_slot) {
-                    (Some(result_ty), Some(slot)) => {
+                match (&sig.ret_abi, sig.sret, sret_slot) {
+                    (abi_aggregate::RetAbi::Coerced { llvm }, _, _) => {
+                        let value = self.v();
+                        self.line(format!("{value} = call {llvm} {name}({arg_text})"));
+                        let slot = self.v();
+                        self.line(format!("{slot} = alloca [2 x i64], align 8"));
+                        self.line(format!("store {llvm} {value}, ptr {slot}, align 8"));
+                        let ty = results[0];
+                        let aggregate = self.ctx.ty(ty)?;
+                        let loaded = self.v();
+                        self.line(format!("{loaded} = load {aggregate}, ptr {slot}, align 8"));
+                        self.push(ty, loaded);
+                    }
+                    (_, Some(result_ty), Some(slot)) => {
                         self.line(format!("call void {name}({arg_text})"));
                         let llvm = self.ctx.ty(result_ty)?;
                         let value = self.v();

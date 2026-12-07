@@ -1,0 +1,73 @@
+//! TEST-ABI-TARGET-IDENTITY: the frozen `utiny.abi.v1` target table.
+//!
+//! SPEC-ABI-001 §3.2 lists exactly two supported triples. Every other triple is
+//! unsupported by contract (ABI-IDENT-06), so `abi_target` must answer `None`
+//! instead of guessing a convention from a partial triple match.
+
+use utiny_core::abi::{ABI_ID, ABI_VERSION, AbiTarget, CcId, abi_target};
+
+#[test]
+fn abi_identity_constants_are_frozen() {
+    assert_eq!(ABI_ID, "utiny.abi.v1");
+    assert_eq!(ABI_VERSION, "1.0");
+}
+
+#[test]
+fn cc_id_strings_match_the_contract_spelling() {
+    assert_eq!(CcId::Aapcs64.as_str(), "aapcs64");
+    assert_eq!(CcId::Sysv64.as_str(), "sysv64");
+}
+
+#[test]
+fn aarch64_apple_darwin_is_aapcs64_little_endian_64_bit() {
+    assert_eq!(
+        abi_target("aarch64-apple-darwin"),
+        Some(AbiTarget {
+            triple: "aarch64-apple-darwin",
+            cc_id: CcId::Aapcs64,
+            endianness: "little",
+            pointer_width: 8,
+        })
+    );
+}
+
+#[test]
+fn x86_64_unknown_linux_gnu_is_sysv64_little_endian_64_bit() {
+    assert_eq!(
+        abi_target("x86_64-unknown-linux-gnu"),
+        Some(AbiTarget {
+            triple: "x86_64-unknown-linux-gnu",
+            cc_id: CcId::Sysv64,
+            endianness: "little",
+            pointer_width: 8,
+        })
+    );
+}
+
+#[test]
+fn every_other_triple_is_unsupported() {
+    for triple in [
+        "x86_64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "i686-unknown-linux-gnu",
+        "",
+    ] {
+        assert_eq!(
+            abi_target(triple),
+            None,
+            "triple {triple:?} must be rejected, not approximated"
+        );
+    }
+}
+
+#[test]
+fn cc_id_serializes_as_snake_case() {
+    assert_eq!(
+        serde_json::to_string(&CcId::Aapcs64).expect("serialize aapcs64"),
+        "\"aapcs64\""
+    );
+    assert_eq!(
+        serde_json::to_string(&CcId::Sysv64).expect("serialize sysv64"),
+        "\"sysv64\""
+    );
+}

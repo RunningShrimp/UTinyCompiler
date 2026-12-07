@@ -1,3 +1,4 @@
+pub mod abi;
 pub mod diagnostic;
 pub mod diagnostic_bag;
 pub mod diagnostic_explain;

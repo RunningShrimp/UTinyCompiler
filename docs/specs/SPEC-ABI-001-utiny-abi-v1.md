@@ -4,7 +4,7 @@
 | 字段 | 值 |
 |---|---|
 | 需求 ID | P0.6-ABI（0.9 Phase 3 前置；P0.6 契约草案） |
-| 状态 | **草案（DRAFT，2026-12-07 draft.2）：M0 待批准；本文档只定义契约，不代表任何规则已实现；ABI-CC-02/04/05 与 ABI-LAYOUT-05 已按 clang 实测修订（§16）** |
+| 状态 | **草案（DRAFT，2026-12-08 draft.3）：M0 待批准；契约与已实现项分别标注（`utiny abi header`/`--target-triple`/signext·zeroext/sret·byval 已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/04/05 与 ABI-LAYOUT-05 已按 clang 实测修订（§16）** |
 | 验收人 | 用户与首席编译器架构师（lead 汇总） |
 | 日期 | 2026-12-07 |
 | 来源 | [ADR-018 支柱 4 / Phase 3](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)、[ADR-018 Phase 3 工作分解](../design/adr-018-work-dag.md)、[ADR-018 合规审计（2026-12-06）](../acceptance/adr-018-compliance-audit-2026-12-06.md)、[SPEC-NATIVE-001](./SPEC-NATIVE-001.md)、[SPEC-LINK-001](./SPEC-LINK-001.md)、[SPEC-TYPE-002](./SPEC-TYPE-002.md) |
@@ -193,7 +193,7 @@ layout_digest      = sha256(canonical_layout_table)
 ### 4.6 生成头文件（片段）
 
 ```c
-/* utiny_abi.h：由 utiny abi header 生成（TODO，P3.1） */
+/* utiny_abi.h：由 utiny abi header 生成（P3.1f 已实现） */
 typedef struct utiny_string { const char *ptr; uint64_t len; } utiny_string;
 typedef struct utiny_slice  { void *ptr; uint64_t len; uint64_t cap; } utiny_slice;
 /* 仅暴露 ABI 稳定类型；utiny-only 句柄不得出现在此头文件中 */
@@ -377,7 +377,8 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 | `E-ABI-NOMINAL-MISMATCH` | error | — | `check` | 跨语言名义类型未在共享类型块声明 |
 | `E-ABI-CC-MISMATCH` | error | — | `link` | 两侧调用约定属性集合不同 |
 | `E-ABI-CC-ATTRIBUTE-MISSING` | error | — | `codegen` | <32 位整数缺 signext/zeroext，或 sret/byval 缺失 |
-| `E-ABI-CC-UNSUPPORTED` | error | — | `check`/`codegen` | 当前实现无法表达的 CC 形态（sret 未实现等） |
+| `E-ABI-CC-UNSUPPORTED` | error | — | `check`/`codegen` | 当前无法表达的 CC/头文件形态（sret/byval 已于 P3.1e 实现；剩余如按值聚合的 C 侧结构定义） |
+| `E-ABI-HEADER-UNSUPPORTED` | error | — | `project_config` | profile 以整程序编译、无逐模块导出表，无法生成 `utiny_abi.h` |
 | `E-ABI-ENTRY-MISMATCH` | error | — | `check` | 入口签名与 EntrySignaturePolicy 不符 |
 | `E-ABI-TYPE-UNSUPPORTED` | error | — | `check` | 类型不许跨边界（long double、TaggedEnum 按值、over-aligned 按值、TLS、句柄等） |
 | `E-ABI-HANDLE-ESCAPE` | error | — | `check` | utiny 运行时句柄进入非 utiny 边界 |
@@ -405,7 +406,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 |---|---|---|---|
 | ABI-LAYOUT-01/02/03 | 生成含 `_Static_assert(sizeof(struct X) == N, "")` 的 C 头，`clang -std=c11 -fsyntax-only` 通过；utiny 侧对 `type_table` 断言同值；两目标各跑 | `TEST-ABI-LAYOUT-01` | TODO |
 | ABI-LAYOUT-05 | 构造 over-aligned 结构按值导出，期望 `E-ABI-TYPE-UNSUPPORTED` | `TEST-ABI-LAYOUT-05` | TODO |
-| ABI-LAYOUT-08 | 同 IR 两次 `utiny abi header --out`，两次 SHA-256 相等 | `TEST-ABI-LAYOUT-08` | TODO |
+| ABI-LAYOUT-08 | 同 IR 两次 `utiny abi header --out`，两次 SHA-256 相等 | `TEST-ABI-LAYOUT-08` | 已实现（P3.1f，`tests/abi_header_cli.rs`） |
 | ABI-CC-02 | `clang -S -emit-llvm -O0` 与 `utiny build --emit llvm-ir` 的 `define`/`declare`/call site 比较 ABI 必需属性集合（忽略 `noundef` 等 ABI 中性属性） | `TEST-ABI-CC-02` | TODO |
 | ABI-CC-05 | 导出返回 24 字节结构，检查 `sret` 属性、caller 分配与对齐；与 clang 产物互调 | `TEST-ABI-CC-05` | TODO |
 | ABI-CC-07 | 变参声明越边界，期望 `E-ABI-VARARGS-UNSUPPORTED` | `TEST-ABI-CC-07` | TODO |
@@ -440,7 +441,7 @@ nm -gU /tmp/utiny  # darwin
 nm -D --defined-only /tmp/utiny  # linux
 ```
 
-注意：`utiny abi header` / `utiny abi dump` 目前不存在（`TODO`，P3.1）；上述命令在 P3.1 前不可执行，**不得**在验收记录中声称已运行。
+注意：`utiny abi header --out PATH` 已实现（P3.1f），只接受模块化 v2 profile；整程序 profile 报 `E-ABI-HEADER-UNSUPPORTED`。`utiny abi dump` 仍为 `TODO`；在实现前**不得**在验收记录中声称已运行。
 
 ---
 
@@ -561,7 +562,7 @@ int main(void) {
 - **范围层**：`utiny.abi.v1` 规则、P3.1 校验器与诊断、manifest v2、`utiny_abi.h`、P3.2 三个混编工程；不做语言内部 ABI、动态插件、跨编译。
 - **结构层**：`Frontend → IR v2 TypeTable/FunctionIrV2 → ABI 规范化（layout_digest + 签名键）→ 校验器/诊断 → CodegenBackend（LLVM 属性发射）→ 链接（nm 差分）`。
 - **框架层**：纯 Rust 2024 `std`，零新增第三方 crate；诊断复用 `Diagnostic`/`ExplainRegistry`；清单复用现有 loader 并新增 schema v2 分支；`clang` 仅作为差分与链接工具。
-- **表现层**：`utiny check/build` 的 `E-ABI-*`/`W-ABI-*` 诊断（`short`/`human`/`json`）、`utiny abi dump/header`（`TODO`）、ABI manifest。
+- **表现层**：`utiny check/build` 的 `E-ABI-*`/`W-ABI-*` 诊断（`short`/`human`/`json`）、`utiny abi header`（P3.1f 已实现）与 `utiny abi dump`（`TODO`）、ABI manifest。
 
 ---
 
@@ -673,3 +674,4 @@ cargo test --locked --workspace --test abi_mixed_cpp_c
 |---|---|---|
 | v1.0-draft.1 | 2026-12-07 | 首次草案（P0.6）；未实现项全部标 `TODO`/`UNKNOWN`；待 M0 评审 DECISION-1..3 |
 | v1.0-draft.2 | 2026-12-07 | 按 clang 实测（`docs/acceptance/evidence/abi-clang-baseline-2026-12-07.md`，16 次 `-S -emit-llvm`，两目标 rc=0）修订四条：ABI-CC-05（sret callee 返回 `void`，旧稿“返回该指针”作废）、ABI-CC-04（union 按目标 ABI 分类，旧稿“一律内存类”作废）、ABI-LAYOUT-05（clang 允许 over-aligned 按值，旧稿的 C ABI 依据与 `W-ABI-ALIGN-DOWNGRADE` 码位作废；v1 保留显式拒绝 `E-ABI-TYPE-UNSUPPORTED`）、ABI-CC-02（允许 `noundef` 等 ABI 中性属性，比较 ABI 必需集合）。位域/packed、HFA 等未测项仍为 `UNKNOWN`。 |
+| v1.0-draft.3 | 2026-12-08 | `utiny abi header` 落地（P3.1f）：CLI 子命令、单模块生成与多模块按符号合并、同 IR 字节确定性；新增 `E-ABI-HEADER-UNSUPPORTED`（整程序 profile 无逐模块导出表）。同时改写 `E-ABI-CC-UNSUPPORTED` 触发条件——sret/byval 自 P3.1e 已实现，旧稿“sret 未实现”表述作废留痕。 |

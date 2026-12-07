@@ -167,9 +167,9 @@ fn test_abi_export_cc05_01_sysv_export_shapes() {
         &ll,
         &[
             "define void @abi_export_s24(ptr sret({i64, i64, i64}) align 8 %sret, ptr byval({i64, i64, i64}) align 8 %arg0)",
-            "define {i64, i64, i64} @abi_export_s24.utiny_internal({i64, i64, i64} %arg0)",
+            "define hidden {i64, i64, i64} @abi_export_s24.utiny_internal({i64, i64, i64} %arg0)",
             "define { i64, i32 } @abi_export_a12(i64 %arg0_0, i32 %arg0_1)",
-            "define {i32, i32, i32} @abi_export_a12.utiny_internal({i32, i32, i32} %arg0)",
+            "define hidden {i32, i32, i32} @abi_export_a12.utiny_internal({i32, i32, i32} %arg0)",
             "call {i64, i64, i64} @abi_export_s24.utiny_internal({i64, i64, i64} %p0)",
             "store {i64, i64, i64} %r0, ptr %sret, align 8",
             "call {i32, i32, i32} @abi_export_a12.utiny_internal({i32, i32, i32} %p0)",
@@ -185,7 +185,7 @@ fn test_abi_export_cc05_02_aapcs_export_shapes() {
         &ll,
         &[
             "define void @abi_export_s24(ptr sret({i64, i64, i64}) align 8 %sret, ptr %arg0)",
-            "define {i64, i64, i64} @abi_export_s24.utiny_internal({i64, i64, i64} %arg0)",
+            "define hidden {i64, i64, i64} @abi_export_s24.utiny_internal({i64, i64, i64} %arg0)",
             "define [2 x i64] @abi_export_a12([2 x i64] %arg0_0)",
             "store [2 x i64] %arg0_0, ptr %w0, align 8",
             "call {i32, i32, i32} @abi_export_a12.utiny_internal({i32, i32, i32} %p0)",

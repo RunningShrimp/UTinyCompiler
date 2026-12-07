@@ -22,9 +22,10 @@ impl<'a> Emitter<'a> {
         self.decl("declare ptr @utiny_dyn_func_env(ptr)".to_owned());
         self.decl("declare i32 @utiny_dyn_func_has_env(ptr)".to_owned());
         self.decl("declare void @utiny_dyn_trap_bad_call() cold noreturn".to_owned());
+        let vis = self.fn_visibility("");
         let _ = writeln!(
             out,
-            "define ptr @utiny_dyn_call_dispatch(ptr %callee, i64 %argc, ptr %argv) {{"
+            "define {vis}ptr @utiny_dyn_call_dispatch(ptr %callee, i64 %argc, ptr %argv) {{"
         );
         let _ = writeln!(out, "entry:");
         let _ = writeln!(out, "  %idx = call i32 @utiny_dyn_func_idx(ptr %callee)");
@@ -120,9 +121,10 @@ impl<'a> Emitter<'a> {
         // Dispatcher: nil-safe (a nil interface desc is null), then read both
         // concrete_ty words, bail on mismatch, switch. Returns true only for
         // both-nil; one-nil → false; both non-nil → per-type structural eq.
+        let vis = self.fn_visibility("");
         let _ = writeln!(
             out,
-            "define i1 @utiny_iface_deep_eq(ptr %da, ptr %pa, ptr %db, ptr %pb) {{"
+            "define {vis}i1 @utiny_iface_deep_eq(ptr %da, ptr %pa, ptr %db, ptr %pb) {{"
         );
         let _ = writeln!(out, "entry:");
         let _ = writeln!(out, "  %na = icmp eq ptr %da, null");
@@ -168,7 +170,8 @@ impl<'a> Emitter<'a> {
         }
         let mut g = EqGen::new(self.table);
         let body = g.gen_root(ty)?;
-        let _ = writeln!(out, "define i1 @\"__eq_{id}\"(ptr %a, ptr %b) {{");
+        let vis = self.fn_visibility("");
+        let _ = writeln!(out, "define {vis}i1 @\"__eq_{id}\"(ptr %a, ptr %b) {{");
         out.push_str(&body);
         let _ = writeln!(out, "}}");
         let _ = writeln!(out);

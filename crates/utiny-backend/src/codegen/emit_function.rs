@@ -11,6 +11,7 @@ impl<'a> Emitter<'a> {
         let mut ctx = TyLower::new(self.table);
         let (ret, params, name) = self.fn_sig(ir, idx, &mut ctx)?;
         let ret_decl = abi_cc::ret_decl(self.table, &f.results, &ret);
+        let vis = self.fn_visibility(&name);
         let dbg_ref = if self.opts.debug {
             Some(self.dwarf_subprogram(out, f))
         } else {
@@ -27,14 +28,14 @@ impl<'a> Emitter<'a> {
             Some(dbg) => {
                 let _ = writeln!(
                     out,
-                    "define {ret_decl} {}({param_list}) !dbg !{dbg} {{",
+                    "define {vis}{ret_decl} {}({param_list}) !dbg !{dbg} {{",
                     llvm_name(&name)
                 );
             }
             None => {
                 let _ = writeln!(
                     out,
-                    "define {ret_decl} {}({param_list}) {{",
+                    "define {vis}{ret_decl} {}({param_list}) {{",
                     llvm_name(&name)
                 );
             }
@@ -138,7 +139,11 @@ impl<'a> Emitter<'a> {
                 .join(", ");
             let clo_name = llvm_name(&format!("{name}$clo"));
             let plain_name = llvm_name(&name);
-            let _ = writeln!(out, "define {ret2_decl} {clo_name}({clo_params}) {{");
+            let clo_vis = self.fn_visibility(&format!("{name}$clo"));
+            let _ = writeln!(
+                out,
+                "define {clo_vis}{ret2_decl} {clo_name}({clo_params}) {{"
+            );
             let _ = writeln!(out, "entry:");
             if f.results.is_empty() {
                 let _ = writeln!(out, "  call void {plain_name}({call_args})");
@@ -268,31 +273,5 @@ impl<'a> Emitter<'a> {
         for n in nodes {
             let _ = writeln!(out, "{n}");
         }
-    }
-
-    pub(super) fn emit_string_globals(&mut self, out: &mut String) {
-        self.flush_decls(out);
-        let strings = std::mem::take(&mut self.strings);
-        let had_strings = !strings.is_empty();
-        for (bytes, id) in strings {
-            let escaped = escape_llvm_string(&bytes);
-            let _ = writeln!(
-                out,
-                "@\"str{id}\" = private unnamed_addr constant [{} x i8] c\"{escaped}\", align 1",
-                bytes.len()
-            );
-        }
-        if had_strings {
-            let _ = writeln!(out);
-        }
-    }
-
-    pub(super) fn intern_string(&mut self, bytes: &[u8]) -> usize {
-        if let Some(id) = self.strings.get(bytes) {
-            return *id;
-        }
-        let id = self.strings.len();
-        self.strings.insert(bytes.to_vec(), id);
-        id
     }
 }

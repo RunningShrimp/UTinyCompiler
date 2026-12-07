@@ -86,6 +86,7 @@ pub fn emit_module(module: &VerifiedModuleIrV2, opts: &CodegenOptions) -> Diagno
         .collect();
     em.scan_closures(&program_view)?;
     em.plan_export_wrappers(module);
+    em.abi_module = true;
     let mut out = String::new();
     em.emit_header(&mut out, &m.module_id);
     for imp in &m.imports {

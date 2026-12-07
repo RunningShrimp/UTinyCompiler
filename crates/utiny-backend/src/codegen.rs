@@ -36,6 +36,7 @@ mod emit_dyn_call_dispatch;
 mod emit_dyn_unbox;
 mod emit_function;
 mod emit_inst;
+mod emit_itables;
 mod emit_result;
 mod emit_select;
 mod emitter;
@@ -47,6 +48,7 @@ mod go_int_min_const_fn;
 mod int_bits;
 mod load_struct_field_bytes;
 mod rt_str_fn;
+mod string_globals;
 
 use emit_result::{ClosurePlan, TyLower};
 pub use emit_result::{EmitResult, emit_module, emit_program};

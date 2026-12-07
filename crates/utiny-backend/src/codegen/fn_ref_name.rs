@@ -109,7 +109,8 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
             .collect::<DiagnosticResult<Vec<_>>>()?;
         let mut stub = String::new();
         let stub_name = stub_name_direct(function);
-        let _ = writeln!(stub, "define void @\"{stub_name}\"(ptr %argp) {{");
+        let vis = self.em.fn_visibility("");
+        let _ = writeln!(stub, "define {vis}void @\"{stub_name}\"(ptr %argp) {{");
         let _ = writeln!(stub, "entry:");
         stub.push_str(&stub_body);
         if results.is_empty() {
@@ -195,7 +196,11 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
         let _ = params;
         let stub_id = self.em.spawn_stubs.len();
         let mut stub = String::new();
-        let _ = writeln!(stub, "define void @\"__gostart_{stub_id}\"(ptr %argp) {{");
+        let vis = self.em.fn_visibility("");
+        let _ = writeln!(
+            stub,
+            "define {vis}void @\"__gostart_{stub_id}\"(ptr %argp) {{"
+        );
         let _ = writeln!(stub, "entry:");
         stub.push_str(&stub_body);
         if results.is_empty() {

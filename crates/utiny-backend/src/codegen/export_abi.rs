@@ -23,6 +23,7 @@ impl<'a> Emitter<'a> {
             if !export.is_public || export.is_hidden || export.symbol == "main" {
                 continue;
             }
+            self.visible_export_symbols.insert(export.symbol.clone());
             self.fn_name_overrides
                 .entry(export.local_fn_idx)
                 .or_insert_with(|| format!("{}.utiny_internal", export.symbol));

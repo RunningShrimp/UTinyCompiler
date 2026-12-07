@@ -4,7 +4,7 @@
 | 字段 | 值 |
 |---|---|
 | 需求 ID | P0.6-ABI（0.9 Phase 3 前置；P0.6 契约草案） |
-| 状态 | **草案（DRAFT，2026-12-08 draft.11）：M0 待批准；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分/ABI-CC-02 自动差分/ABI-CC-03 聚合强转/ABI-CC-05 导出方向 sret wrapper/ABI-SYM-01·02 导出名与保留前缀/ABI-SYM-04 模块对象可见性/ABI-LAYOUT-05 over-aligned 按值校验已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/03/04/05 与 ABI-LAYOUT-05 已按 clang 实测修订（§16）** |
+| 状态 | **草案（DRAFT，2026-12-08 draft.12）：M0 待批准；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分/ABI-CC-02 自动差分/ABI-CC-03 聚合强转/ABI-CC-05 导出方向 sret wrapper/ABI-CC-07 变参拒绝/ABI-SYM-01·02 导出名与保留前缀/ABI-SYM-04 模块对象可见性/ABI-LAYOUT-05 over-aligned 按值校验已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/03/04/05/07 与 ABI-LAYOUT-05 已按 clang 实测或实现修订（§16）** |
 | 验收人 | 用户与首席编译器架构师（lead 汇总） |
 | 日期 | 2026-12-07 |
 | 来源 | [ADR-018 支柱 4 / Phase 3](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)、[ADR-018 Phase 3 工作分解](../design/adr-018-work-dag.md)、[ADR-018 合规审计（2026-12-06）](../acceptance/adr-018-compliance-audit-2026-12-06.md)、[SPEC-NATIVE-001](./SPEC-NATIVE-001.md)、[SPEC-LINK-001](./SPEC-LINK-001.md)、[SPEC-TYPE-002](./SPEC-TYPE-002.md) |
@@ -69,7 +69,7 @@
 | 符号名 | 模块导出验证强制 ABI-SYM-01/02；`is_hidden` 导出从 C ABI 面排除；内部名字符加引号 | `crates/utiny-core/src/abi.rs:99-126`、`crates/utiny-ir/src/v2/module/verified_module_ir_v2.rs:43-61`、`crates/utiny-backend/src/codegen/int_bits.rs:93-104` | §6.1 文法；引号仅内部 | 已实现（P3.1m；`tests/abi_symbol_names.rs`） |
 | 可见性 | `ExportFunc::is_hidden` 语义（P3.1m）+ 模块对象可见性（P3.1n）：非导出定义发 LLVM `hidden`（ELF `.hidden`/Mach-O `private_extern`），itable/idesc 等模块级常量发 `private`；整程序 `emit_program` 保持 default | `crates/utiny-ir/src/v2/module/module_format_v1.rs:18`、`crates/utiny-backend/src/codegen/emitter.rs:109-121`、`crates/utiny-backend/src/codegen/export_abi.rs:21-30`、`crates/utiny-backend/src/abi_header/modules.rs:20`、`crates/utiny-backend/src/abi_manifest.rs:34` | §6.4 | 已实现（P3.1n；`tests/abi_symbol_visibility.rs` 的 `nm` 集合差分） |
 | extern 声明 | `declare` 带 signext/zeroext 与聚合 sret/byval/寄存器类形状 | `crates/utiny-backend/src/codegen/emit_result.rs:31-48`、`abi_aggregate/mod.rs` | §6.5 | 部分（变参仍不可表达） |
-| 可变参数 | C 前端解析 `is_variadic` 后丢弃 | `crates/utiny-frontend-c/src/c11/parse_top_level.rs:136` | ABI-CC-07 | 未实现（`UNKNOWN`） |
+| 可变参数 | C 前端在边界前拒绝：变参调用在 `lower_call` 报错（stdio 特例除外），变参定义在整程序与模组两条装配路径由 `reject_variadic_definitions` 拒绝 | `crates/utiny-frontend-c/src/c11/body/lower_call.rs:40`、`crates/utiny-frontend-c/src/c11/variadic_guard_fn.rs`、`compile_with_cache_bag_fn.rs`、`compile_tu_module_with_mode_bag_fn.rs` | ABI-CC-07 | 已实现（P3.1q；`tests/abi_cc07_varargs.rs`；IR v2 varargs 字段仍 `UNKNOWN`） |
 | 混编清单 | 单 `language_profile` + `deny_unknown_fields` | `crates/utiny-core/src/workspace/manifest_loader.rs:3-24` | §7.5 schema v2 | 未实现 |
 | 运行时归档 | core/go/poly 按需链接 | `crates/utiny-backend/src/runtime.rs:30-33` | §5.9 | 已实现 |
 | 入口包装 | `I32Return` 原样；`UnitReturn` 生成 `utiny_user_main` + `i32 @main()` | `crates/utiny-ir/src/v2/verify/ir.rs:65-95`、`crates/utiny-backend/src/codegen/emit_dyn_call_dispatch.rs:248-269` | ABI-CC-08 | 已实现 |
@@ -209,7 +209,7 @@ typedef struct utiny_slice  { void *ptr; uint64_t len; uint64_t cap; } utiny_sli
 - **ABI-CC-04**：含位域或 packed/未对齐成员的聚合强制内存类：参数 `byval`（x86_64）或 caller 拷贝后传指针（aapcs64），返回 `sret`。**union 不整体强制内存类**：按目标 ABI 的聚合分类规则判定；clang 实测（2026-12-07 例 f）8 字节 `union{int,double}` 在两目标均为 `i64` 寄存器类（旧稿“union 一律内存类”作废）。位域与 packed 未实测，保持 `UNKNOWN`。
 - **ABI-CC-05**：sret 规则：聚合返回 > 16 字节或非 HFA 时，签名必须为显式隐藏指针参数 `ptr sret(<type>) align N`，**callee 返回 `void`**（写满 `%out` 后 `ret void`），caller 分配该存储并保证 `align`；`align` 等于结构体 `align`。clang 实测（2026-12-07 例 d，两目标）：`define void @f_s24(ptr dead_on_unwind noalias writable sret(%struct.S24) align 8 %0)`；旧稿“callee 返回该指针”被实测证伪，已作废。导出方向已实现（P3.1l，2026-12-08）：每个 `is_public` 且非 `main` 的 export 发射 C ABI wrapper（`crates/utiny-backend/src/codegen/export_abi.rs`），>16 字节返回用 `ptr sret(<type>) align N` 且 `ret void`，wrapper 调用原始实现（内部名 `<symbol>.utiny_internal`）后写回 `%sret`；≤16 字节按 ABI-CC-03 强转；再入参数按 byval/裸指针传递。utiny↔utiny 内部调用仍用内部约定（`emit_cast.rs:267-269` 的 out-pointer 不跨边界）。验证：`TEST-ABI-CC-05`。
 - **ABI-CC-06**：多值返回（`results.len() > 1`）合成为字段按结果顺序排列的结构体，布局遵循 §4；规范名 `utiny.tuple.<n>.<digest8>`，仅 utiny↔utiny；跨语言 → `E-ABI-TYPE-UNSUPPORTED`。
-- **ABI-CC-07**：变参在 IR v2 中不可表达（`FunctionIrV2` 无 varargs 字段；C 前端在 `crates/utiny-frontend-c/src/c11/parse_top_level.rs:136` 解析后丢弃）。v1 越边界的变参一律 `E-ABI-VARARGS-UNSUPPORTED`；`TODO`：`is_variadic` 字段、默认实参提升、`va_list` ABI（U-ABI-04）。
+- **ABI-CC-07**：变参在 IR v2 中不可表达（`FunctionIrV2` 无 varargs 字段）。v1 越边界的变参一律 `E-ABI-VARARGS-UNSUPPORTED`，**已接入（P3.1q，2026-12-08）**：C 前端在任何变参调用点报错（stdio 特例 `printf`/`sprintf`/`sscanf` 仍走既有 `lower_variadic_stdio_call` 固定协议，不变），并在两条装配路径（整项目 `compile_with_cache_bag`、模组 `compile_tu_module_with_mode_bag`）的 `reject_variadic_definitions` 中拒绝带 `...` 的定义，避免被静默降成固定 arity。`TODO`：`is_variadic` 字段、默认实参提升、`va_list` ABI（U-ABI-04）。验证：`TEST-ABI-CC-07`。
 - **ABI-CC-08**：入口：`I32Return` 导出必须是 `i32 @main(i32, ptr)` 或 `i32 @main()`；`UnitReturn` 导出为 `<ret> @utiny_user_main(...)` 加编译器生成的 `i32 @main()` 包装（`emit_dyn_call_dispatch.rs:248-269`）；`AnyScalarOrUnit` 语义 `UNKNOWN`（内置 profile 未使用）。违反 → `E-ABI-ENTRY-MISMATCH`。
 - **ABI-CC-09**：禁止内联汇编、自定义帧、跨边界 `setjmp`/`longjmp`；`--safety-checks on` 的陷阱函数标记 `noreturn`/`cold`，且不得改变公开签名。
 - **ABI-CC-10**：v1 不允许异常/panic 跨越边界；可静态判定的 `throw`/`panic` 出口 → `E-ABI-UNWIND-UNSUPPORTED`；不可判定部分 `TODO`（运行期守卫）。
@@ -394,7 +394,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 | `E-ABI-SYMBOL-IMPLICIT` | error | — | `check` | 未显式 C 名的导出（仅 DECISION-3 选严格模式时启用） |
 | `E-ABI-OWNERSHIP-VIOLATION` | error | — | `check`（静态）/运行期 | 分配器混用或 own 转移违约 |
 | `E-ABI-LIFETIME-ESCAPE` | error | — | `check` | 借用指针/栈对象引用逃逸调用期 |
-| `E-ABI-VARARGS-UNSUPPORTED` | error | — | `check` | 变参函数越边界（ABI-CC-07） |
+| `E-ABI-VARARGS-UNSUPPORTED` | error | — | `link`（lowering 期） | 变参函数越边界（ABI-CC-07） |
 | `E-ABI-UNWIND-UNSUPPORTED` | error | — | `check` | 异常/panic/longjmp 可静态判定为跨边界 |
 | `E-ABI-SLICE-CAP` | error | — | `check` | 跨非 Go 边界时 `cap != len` |
 | `W-ABI-UNSTABLE-LAYOUT` | warning | error | `check` | 非 POD/repr(Rust) 聚合参与边界 |
@@ -415,7 +415,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 | ABI-CC-02 | `clang -S -emit-llvm -O0` 与 utiny 发射的 `declare`/call site 比较 ABI 必需属性集合（忽略 `noundef` 等 ABI 中性属性）；边界为 extern（`utiny.abi.v1` 生效处） | `TEST-ABI-CC-02` | 已实现（P3.1i，`tests/abi_cc_differential.rs`；两目标与 clang 21 差分相等，含变异自检，2026-12-08） |
 | ABI-CC-03 | 小整型类聚合按实测寄存器类强转：clang 编译的 provider 与 utiny consumer 互调 11 个 1..16 字节结构；两目标 `--emit llvm-ir` 的 declare/call 形状与 clang 一致；含浮点字段聚合按值拒绝 `E-ABI-CC-UNSUPPORTED` | `TEST-ABI-CC-03` | 已实现（P3.1j，`tests/native_p31j_abi_coerce.rs`；clang 21.0.0 两目标基线，2026-12-08） |
 | ABI-CC-05 | 导出 24 字节结构返回，检查 `sret` 属性、caller 分配与对齐；与 clang 产物互调 | `TEST-ABI-CC-05` | 已实现（P3.1l，`tests/abi_export_cc05.rs`；两目标导出形状 + clang 链接运行，2026-12-08） |
-| ABI-CC-07 | 变参声明越边界，期望 `E-ABI-VARARGS-UNSUPPORTED` | `TEST-ABI-CC-07` | TODO |
+| ABI-CC-07 | 变参声明越边界，期望 `E-ABI-VARARGS-UNSUPPORTED`；覆盖 import 调用、多传实参、整程序与模组两条装配路径的变参定义，以及未使用声明的豁免 | `TEST-ABI-CC-07` | 已实现（P3.1q，`tests/abi_cc07_varargs.rs`；5 项，红 1/5 → 绿 5/5，2026-12-08） |
 | ABI-CC-12 | 同 IR `--jobs 1` 与 `--jobs 4` 的 `.ll` 与 `.o` 符号表 SHA-256 相等 | `TEST-ABI-CC-12` | TODO |
 | ABI-SYM-01/02 | 非法名/保留前缀导出，期望 `E-ABI-SYMBOL-INVALID`/`E-ABI-SYMBOL-RESERVED`；hidden helper 与 private 导出豁免；hidden 不进 header/manifest | `TEST-ABI-SYM-01` | 已实现（P3.1m，`tests/abi_symbol_names.rs`；5 项，红 3/5 → 绿 5/5） |
 | ABI-SYM-04 | `nm -gU`（darwin）或 `nm -D --defined-only`（linux）导出集合与 `utiny abi dump` 完全相等；非导出定义在模块对象里为 hidden，模块级常量表为 private | `TEST-ABI-SYM-04` | 已实现（P3.1n，`tests/abi_symbol_visibility.rs`；2 项，红 0/2 → 绿 2/2） |
@@ -432,6 +432,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 - `tests/abi_header.rs` 已建（P3.1c）
 - `tests/abi_manifest.rs` 已建（P3.1h）
 - `tests/abi_symbol_names.rs` 已建（P3.1m）
+- `tests/abi_cc07_varargs.rs` 已建（P3.1q）
 - `tests/abi_dump_cli.rs` 已建（P3.1h）
 - `tests/abi_layout_conformance.rs` 已建（P3.1g）
 - `tests/native_p31j_abi_coerce.rs` 已建（P3.1j）
@@ -695,3 +696,4 @@ cargo test --locked --workspace --test abi_mixed_cpp_c
 | v1.0-draft.9 | 2026-12-08 | 导出符号名与保留前缀校验落地（P3.1m）：`tests/abi_symbol_names.rs` 五项——合法名（含 255 字节与 C 关键字形）、非法名（空/数字/连字符/点/空格/非 ASCII/256 字节）→ `E-ABI-SYMBOL-INVALID`、保留前缀（`utiny_rt_` 优先于 `utiny_`）→ `E-ABI-SYMBOL-RESERVED`、core helper 边界与 private 豁免、hidden helper 不进 `utiny_abi.h` 与 manifest。实现：`utiny_core::abi` 单一文法源，模块验证对 `is_public && !is_hidden` 导出执行；header/manifest/export wrapper 三处统一过滤 `is_hidden`。旧口径「全部 public 导出都受保留前缀拒绝」作废（stdlib helper 例外，§6.4）；libc C 源 helper 在 `c11_stdlib_archive` 编译后统一标记 hidden（`hide_stdlib_helpers`），修复首次全量门禁暴露的 `m6_cli` 回归；minilang 模块限定名（`util::double_with_bias`）作为内部链接同样置 hidden，修复 `frontend_spi_contract` 两项回归。 |
 | v1.0-draft.10 | 2026-12-08 | 模块对象可见性 ABI-SYM-04 落地（P3.1n）：`tests/abi_symbol_visibility.rs` 两项——IR 形状（可见导出 wrapper 为 default，`.utiny_internal`/private/hidden/内部 helper 均为 `hidden`，hidden 导出不产 wrapper；无 `@<hidden symbol>`）与链接后 `nm -gU`/`nm -D --defined-only` 集合等于 `utiny abi dump` manifest 符号集。实现：`Emitter::fn_visibility`/`table_visibility`（`emitter.rs:109-121`），`emit_module` 置 `abi_module` 并登记 `visible_export_symbols`（`export_abi.rs:21-30`），全部函数定义点与模块级 itable/idesc 常量套用；`emit_program` 保持 default。旧口径「导出可见性直接用 `internal`/`private`、且未限定发作范围」作废：改发 `hidden` 以保留跨模块静态链接，且仅在独立模块对象发射。 |
 | v1.0-draft.11 | 2026-12-08 | ABI-LAYOUT-05 over-aligned 按值校验落地（P3.1o）：`tests/abi_layout05_overaligned.rs` 六项——extern import 的按值参数/结果、public export 的按值参数/结果各报 `E-ABI-TYPE-UNSUPPORTED`（诊断含 align/size 与 ABI-LAYOUT-05），指向该类型的指针与 `is_hidden` helper 保持接受；红 4/6 → 绿 6/6。实现：`TypeTable::over_aligned_by_value`（layout.rs：解析 Named 后取 align/size，仅 Struct/Union/Array 且 align > 8）、模块验证与链接期边界检查共用。旧口径「校验器接入为 TODO」作废；codegen 的 `E-ABI-CC-UNSUPPORTED` over-aligned 分支保留为纵深防御，ABI 校验阶段先拒绝。§4/§5/§10 状态更新。 |
+| v1.0-draft.12 | 2026-12-08 | 变参越边界 ABI-CC-07 落地（P3.1q）：`tests/abi_cc07_varargs.rs` 五项——变参 import 调用、多传实参优先 ABI 码而非 arity 码、整项目（`c11/0.2`）与模组（`c11/0.3`）两条装配路径的变参定义拒绝、未被引用的变参声明保持合法；红 1/5 → 绿 5/5。实现：`crates/utiny-frontend-c/src/c11/body/lower_call.rs:40` 在 stdio 特例之后、arity 检查之前拒绝变参调用；新增 `crates/utiny-frontend-c/src/c11/variadic_guard_fn.rs` 的 `reject_variadic_definitions`，在 `compile_with_cache_bag_fn.rs`（ProgramIrV2）与 `compile_tu_module_with_mode_bag_fn.rs`（ModuleIrV2）两条装配路径的 definitions 排序后调用并提前返回；`crates/utiny-driver/src/diagnostics/abi.rs` 新增 `E-ABI-VARARGS-UNSUPPORTED` ExplainRule。旧口径「C 前端解析 `is_variadic` 后丢弃、校验器无接入点」作废：只在模块装配路径拦截会让 `c11/0.2` 的整项目 check 静默放行，因此两条路径都必须落。§2.1/§5/§9/§10 状态更新。 |

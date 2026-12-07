@@ -12,6 +12,8 @@ pub(crate) const USAGE: &str = "Usage:
               [--cc PATH] [--linker PATH] [-L DIR]... [-l LIB]...
               [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
               [--error-format short|human|json] [--max-errors N] [--deny-warnings]
+  utiny abi header (--manifest PATH | --root DIR | --compile-commands PATH)
+              --out PATH
   utiny run --artifact PATH [--expect-snapshot ID] [--expect-digest DIGEST]
             [--max-steps N] [--max-frames N] [--error-format short|human|json]
   utiny graph (--manifest PATH | --root DIR | --compile-commands PATH)
@@ -27,6 +29,7 @@ build emits .utir.";
 pub(crate) enum Error {
     Usage(String),
     Report(DiagnosticReport, ErrorFormat),
+    Io(String),
 }
 
 impl Error {
@@ -46,6 +49,10 @@ impl Error {
                 );
                 eprint!("{rendered}");
                 ExitCode::from(report.exit_code)
+            }
+            Self::Io(message) => {
+                eprintln!("{message}");
+                ExitCode::from(1)
             }
         }
     }
@@ -179,6 +186,7 @@ pub(crate) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<ExitCode,
         Some("check") => cmd_check(args, opts),
         Some("build") => cmd_build(args, opts),
         Some("run") => cmd_run(args, opts),
+        Some("abi") => cmd_abi(args, opts),
         Some("graph") => cmd_graph(args, opts),
         Some("--explain") => cmd_explain(args),
         Some("--help" | "-h") if args.peek().is_none() => {

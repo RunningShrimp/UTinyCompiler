@@ -52,6 +52,7 @@ pub(crate) fn analyze_workspace_bag(
             program: AnalyzedProgram::V2(None),
             finalized,
             sources,
+            modules: Vec::new(),
         };
     }
 
@@ -70,10 +71,11 @@ pub(crate) fn analyze_workspace_bag(
             program: AnalyzedProgram::V2(None),
             finalized,
             sources,
+            modules: Vec::new(),
         };
     };
 
-    let (program, mut bag) = match frontend.compilation_mode() {
+    let (program, mut bag, modules) = match frontend.compilation_mode() {
         CompilationMode::WholeProjectV1 => {
             let jobs = cache.jobs;
             let out = cache.with_bodies(&ws.snapshot, |lex, bodies| {
@@ -104,7 +106,7 @@ pub(crate) fn analyze_workspace_bag(
                 FrontendProgram::V1(p) => AnalyzedProgram::V1(Some(p)),
                 _ => AnalyzedProgram::V1(None),
             };
-            (prog, out.diagnostics)
+            (prog, out.diagnostics, Vec::new())
         }
         CompilationMode::WholeProjectV2 => {
             let jobs = cache.jobs;
@@ -139,7 +141,7 @@ pub(crate) fn analyze_workspace_bag(
                 FrontendProgram::V2(p) => AnalyzedProgram::V2(Some(p)),
                 _ => AnalyzedProgram::V2(None),
             };
-            (prog, out.diagnostics)
+            (prog, out.diagnostics, Vec::new())
         }
         CompilationMode::ModularV2 => {
             let jobs = cache.jobs;
@@ -198,7 +200,7 @@ pub(crate) fn analyze_workspace_bag(
                     }
                 }
             }
-            (AnalyzedProgram::V2(linked_prog), bag)
+            (AnalyzedProgram::V2(linked_prog), bag, outcome.modules)
         }
     };
 
@@ -218,5 +220,6 @@ pub(crate) fn analyze_workspace_bag(
         program,
         finalized,
         sources,
+        modules,
     }
 }

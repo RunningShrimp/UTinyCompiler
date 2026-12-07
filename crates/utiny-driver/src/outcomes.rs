@@ -4,8 +4,8 @@ use utiny_core::diagnostic::{Diagnostic, TruncationMeta};
 use utiny_core::diagnostic_bag::FinalizedDiagnostics;
 use utiny_ir::v2::artifact::ARTIFACT_FORMAT_V2;
 use utiny_ir::v2::{
-    ProgramIrV2, RunLimitsV2, VerifiedIrV2, VmExecResult, VmValue, execute_v2_function_with_output,
-    execute_v2_with_output,
+    ProgramIrV2, RunLimitsV2, VerifiedIrV2, VerifiedModuleIrV2, VmExecResult, VmValue,
+    execute_v2_function_with_output, execute_v2_with_output,
 };
 use utiny_ir::vm::{DEFAULT_MAX_FRAMES, RunLimits, RuntimeValue, execute, execute_function};
 use utiny_ir::{ProgramIr, VerifiedIr};
@@ -184,4 +184,6 @@ pub(crate) struct AnalysisOutcome {
     pub(crate) program: AnalyzedProgram,
     pub(crate) finalized: FinalizedDiagnostics,
     pub(crate) sources: BTreeMap<String, String>,
+    /// Verified per-file modules of a modular v2 frontend; empty otherwise.
+    pub(crate) modules: Vec<VerifiedModuleIrV2>,
 }

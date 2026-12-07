@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use utiny_core::diagnostic::{Diagnostic, DiagnosticLimits};
 use utiny_core::project::{EntrySignaturePolicy, ProjectInput};
-use utiny_ir::v2::verify_ir_v2;
+use utiny_ir::v2::{VerifiedModuleIrV2, verify_ir_v2};
 use utiny_ir::{ProgramIr, VerifiedIr, verify_ir, verify_ir_go0};
 
 use crate::analyze::analyze_workspace_bag;
@@ -26,7 +26,7 @@ pub(crate) fn compile_any_with_session_extern(
     cache: &mut CacheAccess<'_>,
     native_extern: bool,
 ) -> Result<CompiledUnitResult, Box<CompileFailure>> {
-    let (snapshot_id, analyzed, warnings, sources) =
+    let (snapshot_id, analyzed, warnings, sources, _modules) =
         analyze_any_with_session_extern(session, input, true, cache, native_extern)?;
     let profile = &input.manifest.language_profile;
     let verified = match analyzed {
@@ -79,6 +79,7 @@ pub(crate) fn analyze_any_with_session(
         AnalyzedProgram,
         Vec<Diagnostic>,
         BTreeMap<String, String>,
+        Vec<VerifiedModuleIrV2>,
     ),
     Box<CompileFailure>,
 > {
@@ -98,6 +99,7 @@ pub(crate) fn analyze_any_with_session_extern(
         AnalyzedProgram,
         Vec<Diagnostic>,
         BTreeMap<String, String>,
+        Vec<VerifiedModuleIrV2>,
     ),
     Box<CompileFailure>,
 > {
@@ -137,6 +139,7 @@ pub(crate) fn analyze_any_with_session_extern(
         outcome.program,
         outcome.finalized.diagnostics,
         outcome.sources,
+        outcome.modules,
     ))
 }
 

@@ -149,7 +149,7 @@ pub fn build(manifest_path: &Path, output: &Path) -> Result<ArtifactIdentity, Co
 impl Session {
     pub fn check_manifest(&self, manifest_path: &Path) -> Result<String, CommandError> {
         let input = read_project(manifest_path).map_err(CommandError::Invalid)?;
-        let (snapshot_id, _, _, _) =
+        let (snapshot_id, _, _, _, _) =
             analyze_any_with_session(self, &input, false, &mut self.cache_access(&input))?;
         Ok(snapshot_id)
     }

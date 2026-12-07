@@ -1,5 +1,7 @@
+mod abi_commands;
 mod render;
 
+use abi_commands::cmd_abi;
 use render::ErrorFormat;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};

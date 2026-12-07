@@ -4,7 +4,7 @@
 | 字段 | 值 |
 |---|---|
 | 需求 ID | P0.6-ABI（0.9 Phase 3 前置；P0.6 契约草案） |
-| 状态 | **草案（DRAFT，2026-12-08 draft.6）：M0 待批准；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分/ABI-CC-02 自动差分已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/04/05 与 ABI-LAYOUT-05 已按 clang 实测修订（§16）** |
+| 状态 | **草案（DRAFT，2026-12-08 draft.7）：M0 待批准；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分/ABI-CC-02 自动差分/ABI-CC-03 聚合强转已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/03/04/05 与 ABI-LAYOUT-05 已按 clang 实测修订（§16）** |
 | 验收人 | 用户与首席编译器架构师（lead 汇总） |
 | 日期 | 2026-12-07 |
 | 来源 | [ADR-018 支柱 4 / Phase 3](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)、[ADR-018 Phase 3 工作分解](../design/adr-018-work-dag.md)、[ADR-018 合规审计（2026-12-06）](../acceptance/adr-018-compliance-audit-2026-12-06.md)、[SPEC-NATIVE-001](./SPEC-NATIVE-001.md)、[SPEC-LINK-001](./SPEC-LINK-001.md)、[SPEC-TYPE-002](./SPEC-TYPE-002.md) |
@@ -205,7 +205,7 @@ typedef struct utiny_slice  { void *ptr; uint64_t len; uint64_t cap; } utiny_sli
 
 - **ABI-CC-01**：跨语言调用一律使用宿主 C ABI（x86_64 SysV / aarch64 AAPCS64）；utiny 不自定义寄存器分配。
 - **ABI-CC-02**：宽度 < 32 位的整数参数与返回值必须在 `define`/`declare` 与每个 call site 带 `signext`（有符号）或 `zeroext`（无符号/`_Bool`）；缺失或错误 → `E-ABI-CC-ATTRIBUTE-MISSING`。差分断言只比较 **ABI 必需属性集合**（`signext`/`zeroext`/`sret`/`byval`/`align`），不要求与 clang 逐 token 全集相等：实测 clang 另在参数与返回上发 `noundef`（define 与 call site 均有），而 coerce 后的聚合参数无 `noundef`；这类不改变 ABI 的属性允许存在（旧稿“逐属性一致”作废，2026-12-07 留痕）。验证：`TEST-ABI-CC-02`（clang `-S -emit-llvm` 差分）。
-- **ABI-CC-03**：≤ 16 字节聚合按寄存器类传递（x86_64：最多 2 个 eightbyte，INTEGER/SSE 分类；aapcs64：≤ 4 个 HFA 或 2 个 GP）；> 16 字节一律内存类（参数栈拷贝、返回隐藏指针）。
+- **ABI-CC-03**：≤ 16 字节聚合按寄存器类传递（x86_64：最多 2 个 eightbyte，INTEGER/SSE 分类；aapcs64：≤ 4 个 HFA 或 2 个 GP）；> 16 字节一律内存类（参数栈拷贝、返回隐藏指针）。整型类聚合按实测强转（2026-12-08，clang 21.0.0，P3.1j）：aapcs64 ≤8 字节参数为 `i64`、返回按字节宽度 `i8`/`i16`/`i24`/`i32`/`i64`，9..16 字节参数与返回均为 `[2 x i64]`；x86_64 ≤8 字节参数与返回同宽度，9..16 字节按 eightbyte 拆成参数 `(i64, iN)`、返回 `{ i64, iN }`，`N` 为第二个 eightbyte 实际占用的字节宽度（如 `long+char` 为 `i8`、三个 `int` 为 `i32`）。含浮点字段的寄存器类聚合（HFA/SSE）强转尚未实现，越边界 → `E-ABI-CC-UNSUPPORTED`；over-aligned（align > 8）按值同样拒绝（ABI-LAYOUT-05）。验证：`TEST-ABI-CC-03`。
 - **ABI-CC-04**：含位域或 packed/未对齐成员的聚合强制内存类：参数 `byval`（x86_64）或 caller 拷贝后传指针（aapcs64），返回 `sret`。**union 不整体强制内存类**：按目标 ABI 的聚合分类规则判定；clang 实测（2026-12-07 例 f）8 字节 `union{int,double}` 在两目标均为 `i64` 寄存器类（旧稿“union 一律内存类”作废）。位域与 packed 未实测，保持 `UNKNOWN`。
 - **ABI-CC-05**：sret 规则：聚合返回 > 16 字节或非 HFA 时，签名必须为显式隐藏指针参数 `ptr sret(<type>) align N`，**callee 返回 `void`**（写满 `%out` 后 `ret void`），caller 分配该存储并保证 `align`；`align` 等于结构体 `align`。clang 实测（2026-12-07 例 d，两目标）：`define void @f_s24(ptr dead_on_unwind noalias writable sret(%struct.S24) align 8 %0)`；旧稿“callee 返回该指针”被实测证伪，已作废。当前实现通过提升为 out-pointer 绕过（`emit_cast.rs:267-269`），与 C ABI 不一致，`TODO`（P3.1）；未实现前该形态越边界一律 `E-ABI-CC-UNSUPPORTED`。
 - **ABI-CC-06**：多值返回（`results.len() > 1`）合成为字段按结果顺序排列的结构体，布局遵循 §4；规范名 `utiny.tuple.<n>.<digest8>`，仅 utiny↔utiny；跨语言 → `E-ABI-TYPE-UNSUPPORTED`。
@@ -409,6 +409,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 | ABI-LAYOUT-05 | 构造 over-aligned 结构按值导出，期望 `E-ABI-TYPE-UNSUPPORTED` | `TEST-ABI-LAYOUT-05` | TODO |
 | ABI-LAYOUT-08 | 同 IR 两次 `utiny abi header --out`，两次 SHA-256 相等 | `TEST-ABI-LAYOUT-08` | 已实现（P3.1f，`tests/abi_header_cli.rs`） |
 | ABI-CC-02 | `clang -S -emit-llvm -O0` 与 utiny 发射的 `declare`/call site 比较 ABI 必需属性集合（忽略 `noundef` 等 ABI 中性属性）；边界为 extern（`utiny.abi.v1` 生效处） | `TEST-ABI-CC-02` | 已实现（P3.1i，`tests/abi_cc_differential.rs`；两目标与 clang 21 差分相等，含变异自检，2026-12-08） |
+| ABI-CC-03 | 小整型类聚合按实测寄存器类强转：clang 编译的 provider 与 utiny consumer 互调 11 个 1..16 字节结构；两目标 `--emit llvm-ir` 的 declare/call 形状与 clang 一致；含浮点字段聚合按值拒绝 `E-ABI-CC-UNSUPPORTED` | `TEST-ABI-CC-03` | 已实现（P3.1j，`tests/native_p31j_abi_coerce.rs`；clang 21.0.0 两目标基线，2026-12-08） |
 | ABI-CC-05 | 导出返回 24 字节结构，检查 `sret` 属性、caller 分配与对齐；与 clang 产物互调 | `TEST-ABI-CC-05` | TODO |
 | ABI-CC-07 | 变参声明越边界，期望 `E-ABI-VARARGS-UNSUPPORTED` | `TEST-ABI-CC-07` | TODO |
 | ABI-CC-12 | 同 IR `--jobs 1` 与 `--jobs 4` 的 `.ll` 与 `.o` 符号表 SHA-256 相等 | `TEST-ABI-CC-12` | TODO |
@@ -428,6 +429,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 - `tests/abi_manifest.rs` 已建（P3.1h）
 - `tests/abi_dump_cli.rs` 已建（P3.1h）
 - `tests/abi_layout_conformance.rs` 已建（P3.1g）
+- `tests/native_p31j_abi_coerce.rs` 已建（P3.1j）
 - `tests/abi_calling_convention.rs`
 - `tests/abi_symbols.rs`
 - `tests/abi_version_matrix.rs`
@@ -683,3 +685,4 @@ cargo test --locked --workspace --test abi_mixed_cpp_c
 | v1.0-draft.4 | 2026-12-08 | ABI-LAYOUT-01/02/03 差分落地（P3.1g）：`tests/abi_layout_conformance.rs` 从已验证 IR v2 类型表取 C 前端的 sizeof/alignof/字段偏移，回写成 `_Static_assert`/`__builtin_offsetof` 探针，对 §3.2 两目标跑 `clang -std=c11 -fsyntax-only`；`struct Mixed` 24/8（a=0,b=8,c=16）、`struct Nested` 32/8（m=0,tail=24）、`union Wide` 8/8 全部通过。§10 对应行状态更新。 |
 | v1.0-draft.6 | 2026-12-08 | ABI-CC-02 自动差分包（P3.1i）：`tests/abi_cc_differential.rs` 以 clang `-S -emit-llvm -O0` 为参考，按符号比较 `declare` 与全部 call site 的 ABI 必需属性集合（signext/zeroext/sret/byval/align，忽略 `noundef` 等）；两个支持目标各一例，并含“删掉 signext 必须报错”的比较器自检。范围限定 extern 边界——utiny 自定义函数仍用内部约定。§10 行状态更新。 |
 | v1.0-draft.5 | 2026-12-08 | `utiny abi dump` 落地（P3.1h）：确定性 ABI manifest JSON（`abi`/`abi_version`/`symbols`，符号按名排序，`params`/`results` 复用 §7 规范键，`layout_digest = sha256("utiny.abi.v1|params|results")`），stdout 与 `--out` 字节一致；多模块合并、跨模块同名导出按 `ABI-SYM-06` 拒绝；新增 `E-ABI-MANIFEST-UNSUPPORTED`（整程序 profile）。ABI-SYM-09、ABI-SYM-04 与 §10 行状态更新。 |
+| v1.0-draft.7 | 2026-12-08 | 小整型类聚合寄存器类强转落地（P3.1j）：`tests/native_p31j_abi_coerce.rs` 三项——clang 编译的 provider 与 utiny consumer 互调 11 个 1..16 字节结构（修复 16 字节混合字段返回字段错误与 3 字节返回错误）、两目标 `--emit llvm-ir` 的 declare/call 形状断言（含禁止裸聚合 declare 的负向断言）、含浮点字段聚合按值拒绝 `E-ABI-CC-UNSUPPORTED`。实现：`abi_aggregate` 的 `ExternSig` 增加 `ArgAbi`/`RetAbi` 强转规则，SysV 第二 eightbyte 宽度按字段布局占用计算；over-aligned 与浮点寄存器类仍拒绝。ABI-CC-03 规则文本按实测细化，§10 新增 `TEST-ABI-CC-03` 行。 |

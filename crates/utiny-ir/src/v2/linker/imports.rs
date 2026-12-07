@@ -1,5 +1,8 @@
+use utiny_core::diagnostic::RelatedSpan;
+
+use super::layout_compat::signature_layout_only_mismatch;
 use super::symbols::{GlobalExport, canonical_sig_key};
-use super::type_compat::opaque_link_type_compat;
+use super::type_compat::{opaque_link_type_compat, pointer_qualifier_compat};
 use super::*;
 
 pub(super) struct ResolvedImportTarget {
@@ -89,20 +92,97 @@ pub(super) fn resolve_imports(
                     .iter()
                     .zip(&exp.results)
                     .all(|(&a, &b)| opaque_link_type_compat(global_table, a, b));
-            if !exact_match && !opaque_match {
-                let mut diag = Diagnostic::user_source_with_span(
-                    "E-LINK-SIGNATURE-MISMATCH",
-                    "link",
-                    format!(
-                        "signature mismatch for external symbol {:?}: expected {} but definition has {}",
-                        imp.symbol, imp_key, exp.sig_key
-                    ),
-                    imp.source.clone(),
-                    "ensure declarations and definitions agree on parameter and return types",
+            // ABI-BOUND-01: only a pointer's const/mut qualification may
+            // differ; the relocated call gets PtrToPtr casts. Every other
+            // signature difference is an error.
+            let qualifier_match = !exact_match
+                && !opaque_match
+                && imp_params.len() == exp.params.len()
+                && imp_results.len() == exp.results.len()
+                && imp_params
+                    .iter()
+                    .zip(&exp.params)
+                    .chain(imp_results.iter().zip(&exp.results))
+                    .all(|(&a, &b)| pointer_qualifier_compat(global_table, a, b))
+                && imp_params
+                    .iter()
+                    .zip(&exp.params)
+                    .chain(imp_results.iter().zip(&exp.results))
+                    .any(|(&a, &b)| a != b);
+            if !exact_match && !opaque_match && !qualifier_match {
+                // ABI-BOUND-01/02: report both declaration sides and split
+                // layout-only aggregate differences from type-shape
+                // differences. Cross-language pairs use the E-ABI-* family,
+                // same-language pairs keep the historical E-LINK-* code.
+                let layout_only = signature_layout_only_mismatch(
+                    global_table,
+                    &imp_params,
+                    &exp.params,
+                    &imp_results,
+                    &exp.results,
                 );
+                let cross_language = m.language_profile != exp.language_profile;
+                let (code, message, help) = if layout_only {
+                    (
+                        "E-ABI-LAYOUT-MISMATCH",
+                        format!(
+                            "layout mismatch for external symbol {:?}: module {:?} imports {} but module {:?} ({}) defines {} (ABI-BOUND-02)",
+                            imp.symbol,
+                            m.module_id,
+                            imp_key,
+                            exp.module_id,
+                            exp.language_profile,
+                            exp.sig_key
+                        ),
+                        "make every by-value aggregate agree field by field: offset, size, align and scalar class must match (SPEC-ABI-001 7.2)",
+                    )
+                } else if cross_language {
+                    (
+                        "E-ABI-SIGNATURE-MISMATCH",
+                        format!(
+                            "signature mismatch for external symbol {:?}: module {:?} ({}) imports {} but module {:?} ({}) defines {} (ABI-BOUND-01)",
+                            imp.symbol,
+                            m.module_id,
+                            m.language_profile,
+                            imp_key,
+                            exp.module_id,
+                            exp.language_profile,
+                            exp.sig_key
+                        ),
+                        "declare the shared ABI type in the shared type block and keep parameter/result shapes equal on both sides (SPEC-ABI-001 7.2)",
+                    )
+                } else {
+                    (
+                        "E-LINK-SIGNATURE-MISMATCH",
+                        format!(
+                            "signature mismatch for external symbol {:?}: module {:?} imports {} but module {:?} defines {}",
+                            imp.symbol, m.module_id, imp_key, exp.module_id, exp.sig_key
+                        ),
+                        "ensure declarations and definitions agree on parameter and return types",
+                    )
+                };
+                let mut diag = Diagnostic::user_source_with_span(
+                    code,
+                    "link",
+                    message,
+                    imp.source.clone(),
+                    help,
+                );
+                if let Some(source) = &exp.source {
+                    diag.related.push(RelatedSpan::new(
+                        source.file.clone(),
+                        source.start,
+                        source.end,
+                        format!("definition of {:?} exported here", imp.symbol),
+                    ));
+                }
                 diag.expected = Some(Box::new(imp_key.into()));
                 diag.actual = Some(Box::new(exp.sig_key.clone().into()));
-                diag.anchor = Some(format!("link:sig:{}:{}", m.module_id, imp.symbol));
+                diag.anchor = Some(if layout_only {
+                    format!("link:abi:layout:{}:{}", m.module_id, imp.symbol)
+                } else {
+                    format!("link:sig:{}:{}", m.module_id, imp.symbol)
+                });
                 bag.push_boxed(diag);
                 resolved.push(ResolvedImportTarget::exact(0));
                 continue;
@@ -113,7 +193,7 @@ pub(super) fn resolve_imports(
                 exp_params: exp.params.clone(),
                 imp_results,
                 exp_results: exp.results.clone(),
-                needs_cast: opaque_match,
+                needs_cast: opaque_match || qualifier_match,
                 source: imp.source.clone(),
             });
         }

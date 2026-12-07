@@ -19,6 +19,7 @@ use super::verify::verify_ir_v2;
 mod abi_boundary;
 mod entry;
 mod imports;
+mod layout_compat;
 mod libraries;
 mod merge;
 mod relocate;

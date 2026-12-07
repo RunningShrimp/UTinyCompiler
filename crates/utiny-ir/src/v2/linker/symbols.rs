@@ -6,6 +6,15 @@ pub(super) struct GlobalExport {
     pub(super) results: Vec<TypeId>,
     pub(super) sig_key: String,
     pub(super) is_hidden: bool,
+    /// ABI-BOUND-01: the exporting module's language profile decides whether a
+    /// cross-module signature mismatch is a cross-language
+    /// E-ABI-SIGNATURE-MISMATCH or a same-language E-LINK-SIGNATURE-MISMATCH.
+    pub(super) language_profile: String,
+    /// ABI-BOUND-01: the exporting module id, named in mismatch messages.
+    pub(super) module_id: String,
+    /// ABI-BOUND-01: source location of the export declaration, when the
+    /// frontend knows it. Mismatch diagnostics report both sides.
+    pub(super) source: Option<utiny_core::diagnostic::SourceSpan>,
 }
 
 pub(super) struct FunctionLayout {
@@ -87,6 +96,9 @@ pub(super) fn build_symbol_map(
                     results,
                     sig_key,
                     is_hidden: exp.is_hidden,
+                    language_profile: m.language_profile.clone(),
+                    module_id: m.module_id.clone(),
+                    source: exp.source.clone(),
                 });
         }
     }

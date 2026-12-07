@@ -1,5 +1,35 @@
 use super::*;
 
+/// ABI-BOUND-01: when linking an import to an export, only a pointer's
+/// `const`/`mut` qualification may differ between the two declarations. The
+/// pointee and every other qualifier must still match exactly.
+pub(super) fn pointer_qualifier_compat(table: &TypeTable, a: TypeId, b: TypeId) -> bool {
+    if a == b {
+        return true;
+    }
+    match (table.get(a), table.get(b)) {
+        (
+            Some(TypeKind::Pointer {
+                target: t1,
+                qualifiers: q1,
+                allow_arithmetic: c1,
+            }),
+            Some(TypeKind::Pointer {
+                target: t2,
+                qualifiers: q2,
+                allow_arithmetic: c2,
+            }),
+        ) => {
+            t1 == t2
+                && c1 == c2
+                && q1.is_volatile == q2.is_volatile
+                && q1.is_restrict == q2.is_restrict
+                && q1.is_atomic == q2.is_atomic
+        }
+        _ => false,
+    }
+}
+
 /// Checks ISO C11 §6.2.7p1 cross-TU pointer compatibility:
 /// 1. Opaque forward-declared struct/union pointer (`Pointer { target: Unit }`) matches
 ///    concrete `Pointer { target: Struct | Union }`.

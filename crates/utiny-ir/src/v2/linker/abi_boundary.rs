@@ -69,6 +69,18 @@ pub(super) fn check_extern_abi(program: &ProgramIrV2, bag: &mut DiagnosticBag) {
                     format!("link:abi:slice:{}:p{index}", import.symbol),
                     "pass a pointer to the slice or wait for the SLICE-02 boundary shim",
                 );
+            } else if let Some((align, size)) = program.type_table.over_aligned_by_value(ty) {
+                push(
+                    bag,
+                    "E-ABI-TYPE-UNSUPPORTED",
+                    format!(
+                        "parameter {index} of {:?} passes a {size}-byte aggregate by value with align {align} > 8 (ABI-LAYOUT-05)",
+                        import.symbol
+                    ),
+                    &import.source,
+                    format!("link:abi:align:{}:p{index}", import.symbol),
+                    "pass the over-aligned aggregate by pointer",
+                );
             }
         }
         if import.results.len() > 1 {
@@ -123,6 +135,18 @@ pub(super) fn check_extern_abi(program: &ProgramIrV2, bag: &mut DiagnosticBag) {
                     &import.source,
                     format!("link:abi:slice:{}:r{index}", import.symbol),
                     "return a pointer to the slice or wait for the SLICE-02 boundary shim",
+                );
+            } else if let Some((align, size)) = program.type_table.over_aligned_by_value(ty) {
+                push(
+                    bag,
+                    "E-ABI-TYPE-UNSUPPORTED",
+                    format!(
+                        "return value {index} of {:?} is a {size}-byte aggregate by value with align {align} > 8 (ABI-LAYOUT-05)",
+                        import.symbol
+                    ),
+                    &import.source,
+                    format!("link:abi:align:{}:r{index}", import.symbol),
+                    "return a pointer to the over-aligned aggregate",
                 );
             }
         }

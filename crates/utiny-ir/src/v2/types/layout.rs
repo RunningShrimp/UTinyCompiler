@@ -121,4 +121,19 @@ impl TypeTable {
             }
         }
     }
+
+    /// ABI-LAYOUT-05: utiny.abi.v1 refuses to pass an over-aligned aggregate
+    /// (align > 8) by value across the native boundary; callers pass a pointer
+    /// instead. Pointers and scalars resolve to align <= 8 and stay allowed.
+    /// Returns the measured (align, size) so diagnostics can name both.
+    pub fn over_aligned_by_value(&self, id: TypeId) -> Option<(u64, u64)> {
+        let resolved = self.unwrap_named(id);
+        match self.get(resolved)? {
+            TypeKind::Struct { .. } | TypeKind::Union { .. } | TypeKind::Array { .. } => {
+                let align = self.align_of(resolved)?;
+                (align > 8).then(|| (align, self.size_of(resolved).unwrap_or(0)))
+            }
+            _ => None,
+        }
+    }
 }

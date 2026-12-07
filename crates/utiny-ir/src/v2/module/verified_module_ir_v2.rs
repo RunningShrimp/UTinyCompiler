@@ -61,6 +61,30 @@ pub fn verify_module_ir_v2(module: ModuleIrV2) -> DiagnosticResult<VerifiedModul
                     "rename the export to match [A-Za-z_][A-Za-z0-9_]{0,254}",
                 ));
             }
+            for (index, &param) in exp.params.iter().enumerate() {
+                if let Some((align, size)) = module.local_type_table.over_aligned_by_value(param) {
+                    return Err(abi_mod_err(
+                        "E-ABI-TYPE-UNSUPPORTED",
+                        &format!(
+                            "public export {:?} parameter {index} passes a {size}-byte aggregate by value with align {align} > 8 (ABI-LAYOUT-05)",
+                            exp.symbol
+                        ),
+                        "pass the over-aligned aggregate by pointer",
+                    ));
+                }
+            }
+            for (index, &result) in exp.results.iter().enumerate() {
+                if let Some((align, size)) = module.local_type_table.over_aligned_by_value(result) {
+                    return Err(abi_mod_err(
+                        "E-ABI-TYPE-UNSUPPORTED",
+                        &format!(
+                            "public export {:?} result {index} is a {size}-byte aggregate by value with align {align} > 8 (ABI-LAYOUT-05)",
+                            exp.symbol
+                        ),
+                        "return a pointer to the over-aligned aggregate",
+                    ));
+                }
+            }
         }
         let Some(f) = module.functions.get(exp.local_fn_idx) else {
             return Err(mod_err("E-MOD-FORMAT", "export local_fn_idx out of bounds"));

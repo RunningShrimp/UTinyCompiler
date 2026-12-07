@@ -31,12 +31,13 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 }
                 args.reverse();
                 let ret = self.ctx.ret_ty(&results)?;
+                let ret_decl = abi_cc::ret_decl(self.em.table, &results, &ret);
                 let name = llvm_name(&symbol);
                 let arg_text = args
                     .iter()
                     .map(|(t, v)| {
                         let lt = self.ctx.ty(*t);
-                        lt.map(|lt| format!("{lt} {v}"))
+                        lt.map(|lt| format!("{} {v}", abi_cc::typed(self.em.table, *t, &lt)))
                     })
                     .collect::<DiagnosticResult<Vec<_>>>()?
                     .join(", ");
@@ -44,7 +45,7 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                     if results.is_empty() {
                         format!("call void {name}({arg_text})")
                     } else {
-                        format!("{rcvr} = call {ret} {name}({arg_text})")
+                        format!("{rcvr} = call {ret_decl} {name}({arg_text})")
                     }
                 })?;
             }

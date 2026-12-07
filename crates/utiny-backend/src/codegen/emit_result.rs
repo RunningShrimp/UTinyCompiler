@@ -31,10 +31,12 @@ pub fn emit_program(program: &VerifiedIrV2, opts: &CodegenOptions) -> Diagnostic
     if !ir.extern_imports.is_empty() {
         let mut ctx = TyLower::new(&ir.type_table);
         for imp in &ir.extern_imports {
-            let ret = ctx.ret_ty(&imp.results)?;
+            let lowered_ret = ctx.ret_ty(&imp.results)?;
+            let ret = abi_cc::ret_decl(&ir.type_table, &imp.results, &lowered_ret);
             let mut params = Vec::with_capacity(imp.params.len());
             for &p in &imp.params {
-                params.push(ctx.ty(p)?);
+                let lowered = ctx.ty(p)?;
+                params.push(abi_cc::typed(&ir.type_table, p, &lowered));
             }
             let _ = writeln!(
                 out,
@@ -93,10 +95,12 @@ pub fn emit_module(module: &VerifiedModuleIrV2, opts: &CodegenOptions) -> Diagno
     em.emit_header(&mut out, &m.module_id);
     for imp in &m.imports {
         let mut ctx = TyLower::new(&m.local_type_table);
-        let ret = ctx.ret_ty(&imp.results)?;
+        let lowered_ret = ctx.ret_ty(&imp.results)?;
+        let ret = abi_cc::ret_decl(&m.local_type_table, &imp.results, &lowered_ret);
         let mut params = Vec::with_capacity(imp.params.len());
         for &p in &imp.params {
-            params.push(ctx.ty(p)?);
+            let lowered = ctx.ty(p)?;
+            params.push(abi_cc::typed(&m.local_type_table, p, &lowered));
         }
         let _ = writeln!(
             out,

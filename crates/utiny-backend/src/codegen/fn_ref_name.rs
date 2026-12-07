@@ -75,6 +75,7 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
         let callee = &self.ir.functions[function];
         let results = callee.results.clone();
         let ret = self.ctx.ret_ty(&results)?;
+        let ret_decl = abi_cc::ret_decl(self.em.table, &results, &ret);
         let name = self.fn_ref_name(function);
         self.em.decl_malloc();
         // pack args: layout each at 8-byte aligned offsets, load back in the stub
@@ -99,7 +100,11 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
             .enumerate()
             .map(|(i, ty)| {
                 let lt = self.ctx.ty(ty.0)?;
-                Ok(format!("{lt} %a{}", i * 8))
+                Ok(format!(
+                    "{} %a{}",
+                    abi_cc::typed(self.em.table, ty.0, &lt),
+                    i * 8
+                ))
             })
             .collect::<DiagnosticResult<Vec<_>>>()?;
         let mut stub = String::new();
@@ -110,7 +115,11 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
         if results.is_empty() {
             let _ = writeln!(stub, "  call void {name}({})", call_args.join(", "));
         } else {
-            let _ = writeln!(stub, "  %r = call {ret} {name}({})", call_args.join(", "));
+            let _ = writeln!(
+                stub,
+                "  %r = call {ret_decl} {name}({})",
+                call_args.join(", ")
+            );
         }
         let _ = writeln!(stub, "  ret void");
         let _ = writeln!(stub, "}}");
@@ -130,6 +139,7 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
             _ => unreachable!(),
         };
         let ret = self.ctx.ret_ty(&results)?;
+        let ret_decl = abi_cc::ret_decl(self.em.table, &results, &ret);
         self.em.decl_malloc();
         // pack {fn, env, args...}
         let argp = self.v();
@@ -176,7 +186,11 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
         }
         for (i, ty) in args.iter().enumerate() {
             let lt = self.ctx.ty(ty.0)?;
-            call_args.push(format!("{lt} %a{}", (i + 2) * 8));
+            call_args.push(format!(
+                "{} %a{}",
+                abi_cc::typed(self.em.table, ty.0, &lt),
+                (i + 2) * 8
+            ));
         }
         let _ = params;
         let stub_id = self.em.spawn_stubs.len();
@@ -187,7 +201,7 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
         if results.is_empty() {
             let _ = writeln!(stub, "  call void %fn({})", call_args.join(", "));
         } else {
-            let _ = writeln!(stub, "  %r = call {ret} %fn({})", call_args.join(", "));
+            let _ = writeln!(stub, "  %r = call {ret_decl} %fn({})", call_args.join(", "));
         }
         let _ = writeln!(stub, "  ret void");
         let _ = writeln!(stub, "}}");

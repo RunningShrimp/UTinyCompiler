@@ -18,12 +18,13 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
         }
         args.reverse();
         let ret = self.ctx.ret_ty(&results)?;
+        let ret_decl = abi_cc::ret_decl(self.em.table, &results, &ret);
         let name = self.fn_ref_name(idx);
         let arg_text = args
             .iter()
             .map(|(t, v)| {
                 let lt = self.ctx.ty(*t);
-                lt.map(|lt| format!("{lt} {v}"))
+                lt.map(|lt| format!("{} {v}", abi_cc::typed(self.em.table, *t, &lt)))
             })
             .collect::<DiagnosticResult<Vec<_>>>()?
             .join(", ");
@@ -32,7 +33,7 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 format!("call void {name}({arg_text})")
             } else {
                 let r = rcvr;
-                format!("{r} = call {ret} {name}({arg_text})")
+                format!("{r} = call {ret_decl} {name}({arg_text})")
             }
         })
     }
@@ -83,6 +84,7 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
         args.reverse();
         let (_, fval) = self.pop()?;
         let ret = self.ctx.ret_ty(&results)?;
+        let ret_decl = abi_cc::ret_decl(self.em.table, &results, &ret);
         if is_closure {
             let fnp = self.v();
             self.line(format!("{fnp} = extractvalue {{ptr, ptr}} {fval}, 0"));
@@ -92,15 +94,16 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
             let mut arg_text = vec![format!("ptr {env}")];
             for (t, v) in &args {
                 let lt = self.ctx.ty(*t)?;
-                sig_params.push(lt.clone());
-                arg_text.push(format!("{lt} {v}"));
+                let typed = abi_cc::typed(self.em.table, *t, &lt);
+                sig_params.push(typed.clone());
+                arg_text.push(format!("{typed} {v}"));
             }
             let fnty = format!("{ret} ({})", sig_params.join(", "));
             self.push_call_result(&ret, &results, |rcvr| {
                 if results.is_empty() {
                     format!("call void {fnp}({})", arg_text.join(", "))
                 } else {
-                    format!("{rcvr} = call {ret} {fnp}({})", arg_text.join(", "))
+                    format!("{rcvr} = call {ret_decl} {fnp}({})", arg_text.join(", "))
                 }
             })?;
             let _ = fnty;
@@ -108,13 +111,13 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
             let mut arg_text = Vec::with_capacity(args.len());
             for (t, v) in &args {
                 let lt = self.ctx.ty(*t)?;
-                arg_text.push(format!("{lt} {v}"));
+                arg_text.push(format!("{} {v}", abi_cc::typed(self.em.table, *t, &lt)));
             }
             self.push_call_result(&ret, &results, |rcvr| {
                 if results.is_empty() {
                     format!("call void {fval}({})", arg_text.join(", "))
                 } else {
-                    format!("{rcvr} = call {ret} {fval}({})", arg_text.join(", "))
+                    format!("{rcvr} = call {ret_decl} {fval}({})", arg_text.join(", "))
                 }
             })?;
         }

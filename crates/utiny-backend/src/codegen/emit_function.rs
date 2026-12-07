@@ -10,6 +10,7 @@ impl<'a> Emitter<'a> {
     ) -> DiagnosticResult<()> {
         let mut ctx = TyLower::new(self.table);
         let (ret, params, name) = self.fn_sig(ir, idx, &mut ctx)?;
+        let ret_decl = abi_cc::ret_decl(self.table, &f.results, &ret);
         let dbg_ref = if self.opts.debug {
             Some(self.dwarf_subprogram(out, f))
         } else {
@@ -17,20 +18,25 @@ impl<'a> Emitter<'a> {
         };
         let param_list = params
             .iter()
+            .zip(&f.params)
             .enumerate()
-            .map(|(i, t)| format!("{t} %arg{i}"))
+            .map(|(i, (t, &ty))| format!("{} %arg{i}", abi_cc::typed(self.table, ty, t)))
             .collect::<Vec<_>>()
             .join(", ");
         match dbg_ref {
             Some(dbg) => {
                 let _ = writeln!(
                     out,
-                    "define {ret} {}({param_list}) !dbg !{dbg} {{",
+                    "define {ret_decl} {}({param_list}) !dbg !{dbg} {{",
                     llvm_name(&name)
                 );
             }
             None => {
-                let _ = writeln!(out, "define {ret} {}({param_list}) {{", llvm_name(&name));
+                let _ = writeln!(
+                    out,
+                    "define {ret_decl} {}({param_list}) {{",
+                    llvm_name(&name)
+                );
             }
         }
 
@@ -107,6 +113,7 @@ impl<'a> Emitter<'a> {
         if self.plan.trampoline.contains(&idx) {
             let mut ctx2 = TyLower::new(self.table);
             let ret2 = ctx2.ret_ty(&f.results)?;
+            let ret2_decl = abi_cc::ret_decl(self.table, &f.results, &ret2);
             let real_params = f
                 .params
                 .iter()
@@ -116,26 +123,32 @@ impl<'a> Emitter<'a> {
                 .chain(
                     real_params
                         .iter()
+                        .zip(&f.params)
                         .enumerate()
-                        .map(|(i, t)| format!("{t} %a{i}")),
+                        .map(|(i, (t, &ty))| format!("{} %a{i}", abi_cc::typed(self.table, ty, t))),
                 )
                 .collect::<Vec<_>>()
                 .join(", ");
             let call_args = real_params
                 .iter()
+                .zip(&f.params)
                 .enumerate()
-                .map(|(i, t)| format!("{t} %a{i}"))
+                .map(|(i, (t, &ty))| format!("{} %a{i}", abi_cc::typed(self.table, ty, t)))
                 .collect::<Vec<_>>()
                 .join(", ");
             let clo_name = llvm_name(&format!("{name}$clo"));
             let plain_name = llvm_name(&name);
-            let _ = writeln!(out, "define {ret2} {clo_name}({clo_params}) {{");
+            let _ = writeln!(out, "define {ret2_decl} {clo_name}({clo_params}) {{");
             let _ = writeln!(out, "entry:");
             if f.results.is_empty() {
                 let _ = writeln!(out, "  call void {plain_name}({call_args})");
                 let _ = writeln!(out, "  ret void");
             } else {
-                let _ = writeln!(out, "  %r = call {ret2} {}({call_args})", llvm_name(&name));
+                let _ = writeln!(
+                    out,
+                    "  %r = call {ret2_decl} {}({call_args})",
+                    llvm_name(&name)
+                );
                 let _ = writeln!(out, "  ret {ret2} %r");
             }
             let _ = writeln!(out, "}}");

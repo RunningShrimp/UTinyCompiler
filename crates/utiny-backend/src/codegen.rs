@@ -25,6 +25,7 @@ use utiny_ir::v2::module::VerifiedModuleIrV2;
 use utiny_ir::v2::types::{FloatWidth, IntWidth, TypeId, TypeKind, TypeTable};
 use utiny_ir::v2::{FunctionIrV2, ProgramIrV2, TerminatorV2, VerifiedIrV2};
 
+mod abi_cc;
 mod coerce_int;
 mod emit_builtin;
 mod emit_cast;

@@ -95,11 +95,9 @@ pub fn emit_inst(
         LirInst::Call {
             dst, callee, args, ..
         } => emit_call(w, fn_name, ctx, index, dst.as_ref(), callee, args)?,
-        // Phi resolution is emitted at the head of the block by `funcgen`;
-        // a phi is a no-op at its own position.
+        // Phi resolution happens at the block head; the phi itself is a no-op.
         LirInst::Phi { .. } => {}
-        // The pre-scan already refuses dynamic values; keep the generator from
-        // silently skipping one if that check ever stops running first.
+        // The pre-scan refuses dynamic values; do not silently skip one here.
         LirInst::ConstDyn { .. } => {
             return Err(unsupported(
                 fn_name,
@@ -118,7 +116,10 @@ pub fn emit_inst(
                 "a closure or indirect call; function values are outside the c11-emit subset",
             ));
         }
-        LirInst::Interface { .. } | LirInst::Chan { .. } | LirInst::Spawn { .. } => {
+        LirInst::Interface { .. }
+        | LirInst::Chan { .. }
+        | LirInst::Spawn { .. }
+        | LirInst::Select { .. } => {
             return Err(unsupported(
                 fn_name,
                 "an interface, channel or goroutine instruction; the native runtime is outside the c11-emit subset",

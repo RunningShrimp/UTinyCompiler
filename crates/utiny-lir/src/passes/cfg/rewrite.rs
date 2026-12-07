@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use super::{Cfg, block_of};
 use crate::{
-    BinOpKind, CastKind, LirBlock, LirFunction, LirInst, LirSpawnTarget, LirTerminator, LirType,
-    Reg, UnOpKind,
+    BinOpKind, CastKind, LirBlock, LirFunction, LirInst, LirSelectCase, LirSpawnTarget,
+    LirTerminator, LirType, Reg, UnOpKind,
 };
 
 /// A register id that no parameter, definition, use or terminator operand
@@ -137,6 +137,22 @@ fn replace_inst_uses(inst: &mut LirInst, from: Reg, to: Reg, replaced: &mut bool
                 swap(a);
             }
         }
+        LirInst::Select { cases, .. } => {
+            for case in cases {
+                match case {
+                    LirSelectCase::Send { chan, value, .. } => {
+                        swap(chan);
+                        swap(value);
+                    }
+                    LirSelectCase::Recv { chan, dst, ok, .. } => {
+                        swap(chan);
+                        for r in dst.iter_mut().chain(ok.iter_mut()) {
+                            swap(r);
+                        }
+                    }
+                }
+            }
+        }
         LirInst::Phi { incomings, .. } => {
             for (_, r) in incomings {
                 swap(r);
@@ -201,18 +217,16 @@ pub fn may_trap(inst: &LirInst) -> bool {
         | LirInst::DynUnary { .. }
         | LirInst::DynBinary { .. }
         | LirInst::DynContainer { .. }
-        // Slice make/get/set/append fault on allocation and bounds checks.
+        // Slice, string, map and interface operations fault on allocation,
+        // bounds checks, nil receivers and unchecked assertions.
         | LirInst::Slice { .. }
-        // String index/slice fault on bounds checks.
         | LirInst::Str { .. }
-        // Map make can fail allocation; get/set/delete fault on a nil map.
         | LirInst::Map { .. }
-        // Interface make allocates; a call or an unchecked assertion can fault.
         | LirInst::Interface { .. }
-        // Channels fault on nil handles, closed sends and allocation.
+        // Channels, spawns and selects fault on nil handles, closed sends, budgets.
         | LirInst::Chan { .. }
-        // A spawn can fault on the goroutine budget or an allocation.
-        | LirInst::Spawn { .. } => true,
+        | LirInst::Spawn { .. }
+        | LirInst::Select { .. } => true,
         LirInst::ConstInt { .. }
         | LirInst::ConstBool { .. }
         | LirInst::ConstFloat { .. }

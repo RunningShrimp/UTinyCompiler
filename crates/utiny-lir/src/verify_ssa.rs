@@ -271,6 +271,7 @@ pub fn verify_lir_ssa(f: &LirFunction) -> DiagnosticResult<()> {
                     check_interface_operands(inst, &def_ty)?;
                     check_chan_operands(inst, &def_ty)?;
                     check_spawn_operands(inst, &def_ty)?;
+                    check_select_operands(inst, &def_ty)?;
                 }
             }
         }

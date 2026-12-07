@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::passes::cfg;
-use crate::{LirBlock, LirFunction, LirInst, LirSpawnTarget, LirTerminator, Reg};
+use crate::{LirBlock, LirFunction, LirInst, LirSelectCase, LirSpawnTarget, LirTerminator, Reg};
 
 /// The continuation block id, the mapped entry block id, and the whole callee
 /// cloned with fresh register and block ids above everything the caller uses.
@@ -155,6 +155,7 @@ fn def_slot(inst: &mut LirInst) -> Option<&mut Reg> {
         | LirInst::DynUnbox { dst, .. }
         | LirInst::DynUnary { dst, .. }
         | LirInst::DynBinary { dst, .. }
+        | LirInst::Select { dst, .. }
         | LirInst::Str { dst, .. } => Some(dst),
         LirInst::Call { dst, .. }
         | LirInst::CallIndirect { dst, .. }
@@ -214,6 +215,25 @@ fn map_operands(
             }
             for a in args {
                 *a = rn(regs, *a);
+            }
+        }
+        LirInst::Select { cases, .. } => {
+            for case in cases {
+                match case {
+                    LirSelectCase::Send { chan, value, .. } => {
+                        *chan = rn(regs, *chan);
+                        *value = rn(regs, *value);
+                    }
+                    LirSelectCase::Recv { chan, dst, ok, .. } => {
+                        *chan = rn(regs, *chan);
+                        if let Some(r) = dst {
+                            *r = rn(regs, *r);
+                        }
+                        if let Some(r) = ok {
+                            *r = rn(regs, *r);
+                        }
+                    }
+                }
             }
         }
         LirInst::Phi { incomings, .. } => {

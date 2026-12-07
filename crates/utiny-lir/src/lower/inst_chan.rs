@@ -4,7 +4,7 @@ use super::*;
 
 impl Lowerer<'_> {
     /// The element `TypeId` and its LIR type of a channel type.
-    fn chan_parts(&self, ty: TypeId) -> DiagnosticResult<(TypeId, LirType)> {
+    pub(super) fn chan_parts(&self, ty: TypeId) -> DiagnosticResult<(TypeId, LirType)> {
         match self.kind(ty)? {
             TypeKind::Chan { elem, .. } => Ok((*elem, self.lir_ty(*elem)?)),
             other => Err(invalid(

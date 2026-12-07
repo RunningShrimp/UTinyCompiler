@@ -192,6 +192,16 @@ pub enum LirInst {
         target: LirSpawnTarget,
         args: Vec<Reg>,
     },
+    /// Select over channel operations: `dst` is the index of the chosen case
+    /// as an `I64` (the default case compares equal to `cases.len()`). A
+    /// receive case stores its value and `ok` flag through the local
+    /// addresses it carries; LIR allows one definition per instruction.
+    Select {
+        dst: Reg,
+        cases: Vec<LirSelectCase>,
+        has_default: bool,
+        site_id: u32,
+    },
     Phi {
         dst: Reg,
         ty: LirType,

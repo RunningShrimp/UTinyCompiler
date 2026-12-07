@@ -151,7 +151,8 @@ pub fn inst_def(inst: &LirInst) -> Option<Reg> {
         | LirInst::DynBox { dst, .. }
         | LirInst::DynUnbox { dst, .. }
         | LirInst::DynUnary { dst, .. }
-        | LirInst::DynBinary { dst, .. } => Some(*dst),
+        | LirInst::DynBinary { dst, .. }
+        | LirInst::Select { dst, .. } => Some(*dst),
         LirInst::Call { dst, .. } | LirInst::CallIndirect { dst, .. } => *dst,
         LirInst::DynContainer { dst, .. }
         | LirInst::Slice { dst, .. }
@@ -189,6 +190,7 @@ pub fn inst_def_ty(inst: &LirInst) -> Option<LirType> {
         LirInst::Map { op, .. } => op.result_ty(),
         LirInst::Interface { op, .. } => op.result_ty(),
         LirInst::Chan { op, .. } => op.result_ty(),
+        LirInst::Select { .. } => Some(LirType::I64),
         LirInst::Call { ty, .. } | LirInst::CallIndirect { ty, .. } => *ty,
         LirInst::Phi { ty, .. } => Some(*ty),
         LirInst::Store { .. } | LirInst::Spawn { .. } => None,

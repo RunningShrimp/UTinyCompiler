@@ -23,6 +23,7 @@ impl LirInst {
             | LirInst::DynUnary { dst, .. }
             | LirInst::DynBinary { dst, .. }
             | LirInst::Str { dst, .. }
+            | LirInst::Select { dst, .. }
             | LirInst::Phi { dst, .. } => Some(*dst),
             LirInst::DynContainer { dst, .. }
             | LirInst::Slice { dst, .. }
@@ -72,6 +73,23 @@ impl LirInst {
                 };
                 callee.into_iter().chain(args.iter().copied()).collect()
             }
+            LirInst::Select { cases, .. } => {
+                let mut uses = Vec::new();
+                for case in cases {
+                    match case {
+                        LirSelectCase::Send { chan, value, .. } => {
+                            uses.push(*chan);
+                            uses.push(*value);
+                        }
+                        LirSelectCase::Recv { chan, dst, ok, .. } => {
+                            uses.push(*chan);
+                            uses.extend(dst.iter().copied());
+                            uses.extend(ok.iter().copied());
+                        }
+                    }
+                }
+                uses
+            }
             LirInst::Phi { incomings, .. } => incomings.iter().map(|(_, r)| *r).collect(),
         }
     }
@@ -101,6 +119,7 @@ impl LirInst {
             LirInst::Map { op, .. } => op.result_ty(),
             LirInst::Interface { op, .. } => op.result_ty(),
             LirInst::Chan { op, .. } => op.result_ty(),
+            LirInst::Select { .. } => Some(LirType::I64),
             LirInst::Phi { ty, .. } => Some(*ty),
             LirInst::Store { .. } | LirInst::Spawn { .. } => None,
         }

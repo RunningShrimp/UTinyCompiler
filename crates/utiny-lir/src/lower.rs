@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
 use utiny_ir::v2::inst::{
     CastMode, CompareOpV2, DynLiteral, FloatOp, ITableDef, InstructionV2, IntOp, OverflowMode,
-    StdlibBuiltinOp, TerminatorV2,
+    SelectCaseOp, StdlibBuiltinOp, TerminatorV2,
 };
 use utiny_ir::v2::module::ImportFunc;
 use utiny_ir::v2::types::{FloatWidth, IntWidth, InterfaceMethodSig, TypeId, TypeKind, TypeTable};
@@ -28,8 +28,8 @@ use utiny_ir::v2::{FunctionIrV2, VerifiedIrV2};
 use crate::{
     BinOpKind, CastKind, CmpOpKind, LirBlock, LirChanOp, LirDynBinaryOp, LirDynContainerOp,
     LirDynLiteral, LirDynUnaryOp, LirFunction, LirIfaceMethod, LirIfaceMethodSig, LirIfaceTarget,
-    LirInst, LirInterfaceOp, LirMapOp, LirSliceOp, LirSpawnTarget, LirStrOp, LirTerminator,
-    LirType, Reg, UnOpKind,
+    LirInst, LirInterfaceOp, LirMapOp, LirSelectCase, LirSliceOp, LirSpawnTarget, LirStrOp,
+    LirTerminator, LirType, Reg, UnOpKind,
 };
 
 mod builtin;
@@ -52,6 +52,7 @@ mod inst_local;
 mod inst_map;
 mod inst_other;
 mod inst_ptr;
+mod inst_select;
 mod inst_slice;
 mod inst_spawn;
 mod inst_str;

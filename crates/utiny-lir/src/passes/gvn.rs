@@ -166,7 +166,9 @@ fn value_key(inst: &LirInst) -> Option<Key> {
         // Channel operations mutate runtime state and can trap.
         | LirInst::Chan { .. }
         // A spawn schedules another goroutine; it is never a pure computation.
-        | LirInst::Spawn { .. } => return None,
+        | LirInst::Spawn { .. }
+        // A select mutates frame locals and channel state; never CSE it.
+        | LirInst::Select { .. } => return None,
     };
     if cfg::may_trap(inst) { None } else { Some(key) }
 }

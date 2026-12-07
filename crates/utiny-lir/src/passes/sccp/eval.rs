@@ -84,7 +84,8 @@ pub(super) fn inst_value(analysis: &Analysis, inst: &LirInst) -> Lat {
         | LirInst::Map { .. }
         | LirInst::Interface { .. }
         | LirInst::Chan { .. }
-        | LirInst::Spawn { .. } => Lat::Over,
+        | LirInst::Spawn { .. }
+        | LirInst::Select { .. } => Lat::Over,
     }
 }
 

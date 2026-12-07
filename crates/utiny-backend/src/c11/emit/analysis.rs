@@ -222,6 +222,12 @@ fn scan_inst(
                 "a goroutine spawn; the native goroutine runtime is outside the c11-emit subset",
             ));
         }
+        LirInst::Select { .. } => {
+            return Err(unsupported(
+                &f.name,
+                "a select instruction; the native channel runtime is outside the c11-emit subset",
+            ));
+        }
         _ => {}
     }
     Ok(())

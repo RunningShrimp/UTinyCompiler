@@ -29,6 +29,7 @@ mod verify_ssa_chan;
 mod verify_ssa_dyn;
 mod verify_ssa_interface;
 mod verify_ssa_map;
+mod verify_ssa_select;
 mod verify_ssa_spawn;
 mod verify_ssa_str;
 
@@ -37,8 +38,8 @@ use explain::{compute_dominators, err, ptr_int_compatible, terminator_targets};
 pub use model::{
     BinOpKind, CastKind, CmpOpKind, LirBlock, LirChanOp, LirDynBinaryOp, LirDynContainerOp,
     LirDynLiteral, LirDynUnaryOp, LirFunction, LirIfaceMethod, LirIfaceMethodSig, LirIfaceTarget,
-    LirInst, LirInterfaceOp, LirMapOp, LirSliceOp, LirSpawnTarget, LirStrOp, LirTerminator,
-    LirType, Reg, UnOpKind,
+    LirInst, LirInterfaceOp, LirMapOp, LirSelectCase, LirSliceOp, LirSpawnTarget, LirStrOp,
+    LirTerminator, LirType, Reg, UnOpKind,
 };
 pub use verify_ssa::verify_lir_ssa;
 use verify_ssa_call::check_call_operands;
@@ -46,5 +47,6 @@ use verify_ssa_chan::check_chan_operands;
 use verify_ssa_dyn::{check_dyn_operands, check_slice_operands};
 use verify_ssa_interface::check_interface_operands;
 use verify_ssa_map::check_map_operands;
+use verify_ssa_select::check_select_operands;
 use verify_ssa_spawn::check_spawn_operands;
 use verify_ssa_str::check_string_operands;

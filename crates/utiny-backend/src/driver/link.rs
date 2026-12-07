@@ -1,0 +1,193 @@
+use std::path::{Path, PathBuf};
+
+use utiny_core::diagnostic::DiagnosticResult;
+
+use crate::spi::{native_codegen_error, native_config_error};
+
+use super::process::ToolchainCommand;
+use super::support::hex_digest;
+use super::{TOOLCHAIN_STDERR_CLIP_CHARS, ToolchainDriver};
+
+impl ToolchainDriver {
+    /// Links native objects + runtime archives into a final executable (atomic publish).
+    #[allow(clippy::too_many_arguments)]
+    pub fn link_executable(
+        &self,
+        objects: &[Vec<u8>],
+        runtime_objs: &[PathBuf],
+        out_path: &Path,
+        work_dir: &Path,
+        debug: bool,
+        link_dirs: &[PathBuf],
+        link_libs: &[String],
+    ) -> DiagnosticResult<()> {
+        if self.offline_only {
+            return Err(native_config_error(
+                "E-NATIVE-TOOLCHAIN-NOT-FOUND",
+                "offline emitter cannot invoke a native linker",
+                "use ToolchainDriver::discover for native linking",
+            ));
+        }
+        let obj_dir = work_dir.join("v4").join("obj");
+        std::fs::create_dir_all(&obj_dir).map_err(|e| {
+            native_config_error(
+                "E-NATIVE-TOOLCHAIN-NOT-FOUND",
+                format!(
+                    "failed to create object work dir '{}': {e}",
+                    obj_dir.display()
+                ),
+                "check cache directory permissions",
+            )
+        })?;
+        let mut obj_paths: Vec<PathBuf> = Vec::with_capacity(objects.len());
+        for (idx, bytes) in objects.iter().enumerate() {
+            let p = obj_dir.join(format!("link_{}_{idx}.o", hex_digest(bytes)));
+            std::fs::write(&p, bytes).map_err(|e| {
+                native_codegen_error(
+                    "E-NATIVE-TOOLCHAIN-FAILED",
+                    format!("failed to write object '{}': {e}", p.display()),
+                    "check work directory permissions",
+                )
+            })?;
+            obj_paths.push(p);
+        }
+        let tmp_out = out_path.with_extension("tmp");
+        let mut command = ToolchainCommand::new("native linker", &self.cc_path);
+        for p in &obj_paths {
+            command.arg(p);
+        }
+        for rt in runtime_objs {
+            command.arg(rt);
+        }
+        for d in link_dirs {
+            command.arg("-L").arg(d);
+        }
+        for l in link_libs {
+            command.arg(format!("-l{l}"));
+        }
+        if debug {
+            command.arg("-g");
+        }
+        command.arg("-o").arg(&tmp_out);
+        let output = command.output()?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let clipped: String = stderr.chars().take(TOOLCHAIN_STDERR_CLIP_CHARS).collect();
+            let _ = std::fs::remove_file(&tmp_out);
+            return Err(native_codegen_error(
+                "E-NATIVE-LINKER-FAILED",
+                format!("native link failed with {}: {clipped}", output.status),
+                "inspect missing symbols or add required runtime archives / external libraries",
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&tmp_out)
+                .map_err(|e| {
+                    native_codegen_error(
+                        "E-NATIVE-LINKER-FAILED",
+                        format!("failed to stat linked output: {e}"),
+                        "",
+                    )
+                })?
+                .permissions();
+            perms.set_mode(0o755);
+            let _ = std::fs::set_permissions(&tmp_out, perms);
+        }
+        std::fs::rename(&tmp_out, out_path).map_err(|e| {
+            native_codegen_error(
+                "E-NATIVE-LINKER-FAILED",
+                format!("failed to publish executable '{}': {e}", out_path.display()),
+                "check output directory permissions",
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Links native objects + runtime archives into a shared library
+    /// (.dylib / .so) via clang -shared (atomic publish).
+    #[allow(clippy::too_many_arguments)]
+    pub fn link_shared(
+        &self,
+        objects: &[Vec<u8>],
+        runtime_objs: &[PathBuf],
+        out_path: &Path,
+        cache_dir: &Path,
+        debug: bool,
+        link_dirs: &[PathBuf],
+        link_libs: &[String],
+    ) -> DiagnosticResult<()> {
+        if self.offline_only {
+            return Err(native_config_error(
+                "E-NATIVE-TOOLCHAIN-NOT-FOUND",
+                "offline emitter cannot invoke a native shared linker",
+                "use ToolchainDriver::discover for native linking",
+            ));
+        }
+        let mut command = ToolchainCommand::new("native shared linker", &self.cc_path);
+        command.arg("-shared");
+        // Deterministic shared images: strip the linker-generated build UUID /
+        // build-id so identical inputs produce byte-identical output (AC-NATIVE-08).
+        #[cfg(target_os = "macos")]
+        command.arg("-Wl,-no_uuid");
+        #[cfg(target_os = "linux")]
+        command.arg("-Wl,--build-id=none");
+        let mut obj_paths = Vec::with_capacity(objects.len());
+        for (idx, bytes) in objects.iter().enumerate() {
+            obj_paths.push(self.stage_object(bytes, cache_dir, &format!("so{idx}"))?);
+        }
+        for p in &obj_paths {
+            command.arg(p);
+        }
+        for rt in runtime_objs {
+            command.arg(rt);
+        }
+        for d in link_dirs {
+            command.arg("-L").arg(d);
+        }
+        for l in link_libs {
+            command.arg(format!("-l{l}"));
+        }
+        if debug {
+            command.arg("-g");
+        }
+        let tmp_out = out_path.with_extension("tmp");
+        // Pin a deterministic install name (NOT the temp output path, which would
+        // otherwise be embedded in LC_ID_DYLIB and break byte-reproducibility).
+        #[cfg(target_os = "macos")]
+        command.arg(format!(
+            "-Wl,-install_name,@rpath/{}",
+            out_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "libutiny.dylib".to_owned())
+        ));
+        command.arg("-o").arg(&tmp_out);
+        let output = command.output()?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let clipped: String = stderr.chars().take(TOOLCHAIN_STDERR_CLIP_CHARS).collect();
+            let _ = std::fs::remove_file(&tmp_out);
+            return Err(native_codegen_error(
+                "E-NATIVE-LINKER-FAILED",
+                format!(
+                    "native shared link failed with {}: {clipped}",
+                    output.status
+                ),
+                "inspect missing symbols or add required runtime archives / external libraries",
+            ));
+        }
+        std::fs::rename(&tmp_out, out_path).map_err(|e| {
+            native_codegen_error(
+                "E-NATIVE-LINKER-FAILED",
+                format!(
+                    "failed to publish shared library '{}': {e}",
+                    out_path.display()
+                ),
+                "check output directory permissions",
+            )
+        })?;
+        Ok(())
+    }
+}

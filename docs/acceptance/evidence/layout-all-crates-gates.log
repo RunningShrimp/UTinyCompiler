@@ -6590,6 +6590,26 @@ registration trace: 29 -> 14 (stage 1) -> 3 (8dc0354) -> 2 (after the vm.rs oute
 no behavior change intended: full suites green after every unit, external paths unchanged, eight named suites (compiler_oracle, compiler_cli, pure_compiler_cli_contract, rustc_diagnostics_parity, ir_vm, incremental_parity, v03_m5_parallel_incremental, frontend_spi_contract) present in the run
 STABLE run=layout-all-crates-final base=1a3e4e2 at 2026-12-07 02:49
 
+# ---- b9b9546 utiny-backend-driver ----
+BRANCH  refactor/driver-process-launcher (local, not pushed)
+TARGET  crates/utiny-backend/src/driver.rs 859 lines
+RED     TEST-LAYOUT-07: files outside the frontend crates stay within 300 lines unless registered:
+          crates/utiny-backend/src/driver.rs: 859 lines
+        test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
+GREEN   driver.rs 113 root + driver/process.rs 231 + probe.rs 101 + compile.rs 148 + runtime_compile.rs 108 + link.rs 193 + artifact.rs 100 + support.rs 7 = 1,001 lines
+        all files <= 300; tests/crate_file_oversize/mod.rs OVERSIZE_FILES 2 -> 1 (inst.rs 703 remains)
+TDD     process.rs stub with unimplemented!(): 0 passed; 3 failed (/tmp/red-driver-process.log)
+        after implementation: 4 passed, including test_driver_process_04_spawns_a_program_path_with_spaces
+        native_m1_spi_toolchain: 16 passed, 0 failed; crate_file_layout 2 passed; frontend_crate_layout 6 passed
+EQUIV   8 Command::new -> 1 literal Command::new("/usr/bin/env"); the 7 variable program paths become argv[0] of env
+        argument order, diagnostics codes and success paths unchanged
+        error text now "failed to spawn {label} [{path}]: {error}"; probe commands additionally clear TZ and SOURCE_DATE_EPOCH
+GATES   BUILD=0 FMT=0 CLIPPY=0 TEST=0 BLOCKS=76 PASSED=576 FAILED=0
+        the extra 9 passed / 4 ignored and 1 result block come from untracked tests/phase2_exit_matrix.rs (not staged);
+        clean-tree equivalent for this unit is 567 passed / 75 blocks = 563 baseline + 4 process tests
+        LAYOUTS=0 PYTHON=0 SELFCHECK=0 R1=0 R5_LINES=0 R6_UNKNOWN=22
+STABLE  run=utiny-backend-driver base=b9b9546 at 2026-12-07 09:21
+
 
 
 

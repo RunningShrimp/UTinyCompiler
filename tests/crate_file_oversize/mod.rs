@@ -13,17 +13,9 @@
 //! brings its file within the limit.
 
 /// (path from the workspace root, line cap, why the file is over the limit).
-pub const OVERSIZE_FILES: [(&str, usize, &str); 2] = [
-    (
-        "crates/utiny-backend/src/driver.rs",
-        859,
-        "`impl ToolchainDriver` (704 lines) is cut into sibling `impl` blocks; what stays holds \
-         the process calls the write scanner refuses to write again (T12)",
-    ),
-    (
-        "crates/utiny-ir/src/v2/inst.rs",
-        703,
-        "`enum InstructionV2` (405 lines) cannot be cut: it stays registered with its reason; \
+pub const OVERSIZE_FILES: [(&str, usize, &str); 1] = [(
+    "crates/utiny-ir/src/v2/inst.rs",
+    703,
+    "`enum InstructionV2` (405 lines) cannot be cut: it stays registered with its reason; \
          the other 22 items move out (T12)",
-    ),
-];
+)];

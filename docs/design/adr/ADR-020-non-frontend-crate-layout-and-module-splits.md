@@ -1,6 +1,6 @@
 # ADR-020：非前端 crate 的 300 行文件规则与模块拆分（`src/` 加检查，29 个超长文件拆到只剩 2 条登记豁免）
 
-- 状态：**已实施（2026-12-06 / 2026-12-07）**。实施记录与门禁真实结果见 [docs/INSTANCE.md](../../INSTANCE.md) 第三十九节；基数、批准的计划与默认项见第三十八节第 12 项。最后一个单元 `crates/utiny-ir/src/v2/vm/run_function_v2.rs` 的分解已于 2026-12-07 完成（8 个提交 `c5208b2` … `1a3e4e2`），见第 7 节与 INSTANCE 第三十九节第 7 项。
+- 状态：**已实施（2026-12-06 / 2026-12-07）**。实施记录与门禁真实结果见 [docs/INSTANCE.md](../../INSTANCE.md) 第三十九节；基数、批准的计划与默认项见第三十八节第 12 项。最后一个单元 `crates/utiny-ir/src/v2/vm/run_function_v2.rs` 的分解已于 2026-12-07 完成（8 个提交 `c5208b2` … `1a3e4e2`），见第 7 节与 INSTANCE 第三十九节第 7 项。**2026-12-07 修订**：第 1 节所述 `driver.rs` 豁免已由 ADR-021 消除；最终登记表 1 条（`inst.rs` 703）。其余结论不变，修订留痕见第 12 节。
 - 演进基线：构建于 [ADR-019](./ADR-019-frontend-crate-split-and-module-boundaries.md) 之上，分支 `refactor/split-utiny-frontends`。**不改任何语句、不改任何可观察行为、诊断或产物、不改任何对外路径。**
 - 关联规格：无新增验收条款（布局规则不改变任何规格的行为或验收；T12 的验收见 [docs/tasks.md](../../tasks.md) T12）。
 - 关联宪法：[docs/constitution.md](../../constitution.md)（不改任何条款；继续遵守 `C3` 纯编译器定位与 `R5` 零未批新增第三方依赖）。
@@ -29,6 +29,8 @@ ADR-019 第 6 节把 300 行文件规则留在十个前端 crate 内，并明确
 - `enum InstructionV2` 按同一轮的用户裁决登记豁免。Rust 的 `enum` 必须整体定义，405 行无法切分；405 已超过 300，搬走文件里其余 22 个条目也不能使文件合规。
 - `crates/utiny-backend/src/driver.rs` 的余量按批准的计划登记豁免（`docs/INSTANCE.md` 第三十八节第 12 项；两处提问未获回答，计划连同默认项批准）。文件里 8 处 `Command::new` 有 7 处的程序路径是变量（第 118、331、420、593、694、803、828 行的 `&self.cc_path` 或 `cc`；第 216 行是字面量 `/usr/bin/env`），写入扫描按命令注入拒绝重写，计划记录 499 行因此无法在「只经编辑器写入」的约束下搬走。
 
+> **2026-12-07 修订（ADR-021）**：这条豁免已消除。`driver.rs` 现为 113 行根 + 7 个子模块（1,001 行），7 处变量路径作为固定字面量 `/usr/bin/env` 的 argv；登记表 2 → 1。旧结论（「env 改写会改变错误路径，必须另立 TDD、不在本轮做」）的原因与触发条件已由该独立项满足，详见 ADR-021 与本文件第 12 节。
+
 ---
 
 ## 2. 决策一：TEST-LAYOUT-07，非前端 crate 的 `src/` 不超过 300 行
@@ -55,7 +57,7 @@ ADR-019 第 6 节把 300 行文件规则留在十个前端 crate 内，并明确
 
 与 ADR-019 的 `TEST-LAYOUT-05` 相比，本表更严格：前端表存的是登记时的行数上限，文件只要不超过上限就通过；本表要求登记值与当前行数完全相等，因此不存在「合法增长到 cap」的空隙。这是有意的：T12 的 29 条要逐条处理到只剩 2 条豁免，中间每一步的缩减都必须落在 diff 里。
 
-登记表的历史轨迹：`8dc0354` 时有 3 条（`driver.rs` 859、`inst.rs` 703、`vm.rs` 5,031）；`vm.rs` 外围切分后该条 1-for-1 换成 `vm/run_function_v2.rs` 3,032，`run_function_v2` 分解完成后删除。最终树 `1a3e4e2` 的表只剩 2 条，即第 1 节的两条豁免。
+登记表的历史轨迹：`8dc0354` 时有 3 条（`driver.rs` 859、`inst.rs` 703、`vm.rs` 5,031）；`vm.rs` 外围切分后该条 1-for-1 换成 `vm/run_function_v2.rs` 3,032，`run_function_v2` 分解完成后删除。最终树 `1a3e4e2` 的表只剩 2 条，即第 1 节的两条豁免。2026-12-07 ADR-021 后为 **1 条**（`inst.rs` 703）；`driver.rs` 豁免已消除，见第 12 节。
 
 ---
 
@@ -75,7 +77,7 @@ ADR-019 第 6 节把 300 行文件规则留在十个前端 crate 内，并明确
 - 2026-12-06 用户裁决：源码只经 Write/Edit 落盘（写入扫描覆盖每一次写入），切分器不执行 `apply`。
 - `scripts/refactor/split_crates.py` 只有两个子命令：`plan` 在 `/tmp` 渲染预期树（每文件 SHA-256），`check` 把工作树与预期树逐字节比对；两者都不写仓库文件。源码由执行者（或并行子代理）用 Write/Edit 按渲染结果落盘。
 - 渲染器在过程中补齐四个能力：保留 crate 根文件名、内联 `mod`、多行返回类型、`foo.rs + foo/` 布局。修复表（`spec.Fix`）另补四项：拆分 tuple struct 的字段外扩、仅为测试导入条目、在模块文件里保留条目、按「片段持有什么」调用片段。
-- 补偿手段是 `check` 零差异加每个单元的全量门禁；因为没有「脚本直接写源码」的路径，也就不存在脚本绕过写入扫描的缺口。这条约束反向决定了 `driver.rs` 的豁免：7 处程序路径可变的 `Command::new` 不能被扫描器重写，也就不能搬走。
+- 补偿手段是 `check` 零差异加每个单元的全量门禁；因为没有「脚本直接写源码」的路径，也就不存在脚本绕过写入扫描的缺口。这条约束反向决定了 `driver.rs` 的豁免：7 处程序路径可变的 `Command::new` 不能被扫描器重写，也就不能搬走。**2026-12-07 修订**：ADR-021 用固定字面量 `/usr/bin/env` 启动器把变量路径降为 argv，该豁免已消除。
 - 切分器与驱动脚本是 Python/shell，L6 按其措辞只约束 `.rs` 文件；工具自身行数不在本 ADR 强制（与 ADR-019 第 6 节同口径）。
 
 ---
@@ -117,7 +119,7 @@ ADR-019 第 6 节把 300 行文件规则留在十个前端 crate 内，并明确
 
 被点名的长函数/成员的去向：`core_explain_registry` 2,223 行 → 25 个按诊断族划分的模块；`verify_block_with_imports` 1,743 行 → `block.rs` 驱动 + 13 个 `block_*` 指令族；`relocate_inst` 472 行 → 37 行分发表；`link_modules_v2_bag_extern` 320 行 → `entry.rs` 的分阶段编排；`compile_modular_v2_parallel` 315 行 → 68 行；`lower_inst` 451 行 → 56 行分发表 + 10 个 `inst_*` 族；`emit_inst` 2,116 行 → 18 个指令族；`run_function_v2` 3,014 行 → 214 行主循环 + `state.rs` 86 + 19 个 `step_*` 指令族（`c5208b2` … `1a3e4e2`）。
 
-**登记表变化**：29 → 14（阶段 1 结束）→ 3（`8dc0354`）→ 2（`vm.rs` 外围单元与最后 `run_function_v2` 单元完成后）。12 个待拆分文件全部提交；最终 `crates/*/src` 下只剩 `driver.rs` 859 与 `inst.rs` 703 两条登记豁免，其余全部 ≤300（非前端最大 `numeric_cast.rs` 299，前端最大 298）。
+**登记表变化**：29 → 14（阶段 1 结束）→ 3（`8dc0354`）→ 2（`vm.rs` 外围单元与最后 `run_function_v2` 单元完成后）。12 个待拆分文件全部提交；截至 `1a3e4e2`，`crates/*/src` 下只剩 `driver.rs` 859 与 `inst.rs` 703 两条登记豁免，其余全部 ≤300（非前端最大 `numeric_cast.rs` 299，前端最大 298）。**2026-12-07 修订**：ADR-021 后只剩 `inst.rs` 703 一条。
 
 ---
 
@@ -152,7 +154,7 @@ ADR-019 第 6 节把 300 行文件规则留在十个前端 crate 内，并明确
 - **测试文件不受限**：300 行规则只查各成员 `src/` 下的 `.rs`；`tests/`、`benches/`、`examples/` 与 `build.rs` 不在扫描内（用户裁决「不纳入，只管 `src/`」）。
 - **L6 的函数体 50 行那一半仍未强制**：没有测试检查单个函数体的长度；本轮的分解由文件行数与登记表驱动，不是 50 行规则驱动。这一点与 ADR-019 相同。
 - **最终只剩 2 条豁免**：
-  1. `crates/utiny-backend/src/driver.rs` 859 行：7 处程序路径可变的 `Command::new`（第 118、331、420、593、694、803、828 行）无法经写入扫描重写，计划记录 499 行不能搬走。备选方案 `Command::new("/usr/bin/env").arg(…)` 会改变错误路径与可观察行为，需要单独的 TDD，不在本轮做。
+  1. `crates/utiny-backend/src/driver.rs` 859 行：7 处程序路径可变的 `Command::new`（第 118、331、420、593、694、803、828 行）无法经写入扫描重写，计划记录 499 行不能搬走。备选方案 `Command::new("/usr/bin/env").arg(…)` 会改变错误路径与可观察行为，需要单独的 TDD，不在本轮做。**2026-12-07 修订：该豁免已由 ADR-021 消除；此条为历史结论，最终只余第 2 条。**
   2. `crates/utiny-ir/src/v2/inst.rs` 703 行：`enum InstructionV2` 405 行不能拆（Rust 的 `enum` 必须整体定义），且 405 已超过 300，搬走其余 22 个条目也不能使文件合规。
 - **Rust 1.85 未实测**：U24 仍为 `UNKNOWN`，`rust-version = "1.85"` 不变；用户 2026-12-06 决定本轮不再安装/实测该工具链。
 - **TEST-LAYOUT-08 不读 git 历史**：它保证「cap 与当前行数不等即失败，任何长度变化都必须显式改表」，不自动证明新的 cap 小于旧 cap；「只能变短」由这条机制加评审保证，而不是由历史比对断言。
@@ -167,4 +169,14 @@ ADR-019 第 6 节把 300 行文件规则留在十个前端 crate 内，并明确
 - 不新增 crate 边界、不移动目录、不改 crate 名、不新增第三方依赖。
 - 不强制 L6 的「函数体超过 50 行」部分；不把 300 行规则扩大到 `tests/`、`benches/`、`examples/` 或 `build.rs`。
 - 不处理 T11 的前端 45 个函数分解与 `tests/frontend_oversize` 的登记表；T11/T12 的边界以 `docs/tasks.md` 的条目为准，两者只是共用一份证据日志与同一套门禁。
-- 不做 `driver.rs` 的 `Command::new("/usr/bin/env")` 改写：那会改变行为与错误路径，应另立 TDD。
+- 不做 `driver.rs` 的 `Command::new("/usr/bin/env")` 改写：那会改变行为与错误路径，应另立 TDD。**2026-12-07 修订：已由 ADR-021 完成。**
+
+---
+
+## 12. 2026-12-07 修订：`driver.rs` 豁免被 ADR-021 消除
+
+- **被取代的旧结论**：第 1、5、7、10、11 节把 `crates/utiny-backend/src/driver.rs` 的 859 行余量写成最终豁免；理由是 7 处变量路径 `Command::new` 无法经写入扫描重写，且 env 改写会改变「找不到编译器」的错误路径，需要单独立项带 TDD。
+- **新事实**：ADR-021 已完成该独立项。`driver.rs` 现为 113 行根 + `driver/{process 231, probe 101, compile 148, runtime_compile 108, link 193, artifact 100, support 7}`，合计 1,001 行；新树唯一的进程构造是 `process.rs` 的字面量 `/usr/bin/env`，7 处变量路径作为 `env` 的 argv。`tests/crate_file_oversize/mod.rs` 的登记表从 2 条降为 1 条（仅 `inst.rs` 703）。
+- **原因**：`ToolchainCommand` 把「程序名」固定为字面量，把探测路径降为 argv；`ensure_spawnable` 用 `metadata`/`is_file`/执行位预检把缺失与不可执行路径固定在 `E-NATIVE-TOOLCHAIN-NOT-FOUND`，4 个单测（含含空格路径的真实 spawn）先红后绿。错误码不变，只有两处错误消息文本与探测环境变量发生变化。
+- **留痕**：ADR-021；`docs/INSTANCE.md` 第三十九节第 8、12 项与第四十节；`docs/tasks.md` T13；证据块 `utiny-backend-driver`。
+

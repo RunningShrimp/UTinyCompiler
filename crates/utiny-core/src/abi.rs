@@ -59,3 +59,38 @@ pub fn abi_target(triple: &str) -> Option<AbiTarget> {
         _ => None,
     }
 }
+
+/// Triples in the v1 identity table, in contract order.
+pub const SUPPORTED_TARGET_TRIPLES: [&str; 2] =
+    ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"];
+
+/// The codegen spelling of a supported target: the triple written into emitted
+/// LLVM IR plus its datalayout string.
+///
+/// The identity table stays exact; this companion record is what the native
+/// pipeline stamps into the module so a cross object matches the -target it is
+/// compiled with. Values measured 2026-12-07 with Apple clang 21.0.0
+/// (docs/acceptance/evidence/abi-clang-baseline-2026-12-07.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AbiCodegenProfile {
+    /// Triple written into the module header.
+    pub triple: &'static str,
+    /// Datalayout string of that triple.
+    pub datalayout: &'static str,
+}
+
+/// Look up the codegen profile of a supported target; unsupported triples stay
+/// `None` exactly like [`abi_target`].
+pub fn abi_codegen_profile(triple: &str) -> Option<AbiCodegenProfile> {
+    match triple {
+        "aarch64-apple-darwin" => Some(AbiCodegenProfile {
+            triple: "aarch64-apple-darwin",
+            datalayout: "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32",
+        }),
+        "x86_64-unknown-linux-gnu" => Some(AbiCodegenProfile {
+            triple: "x86_64-unknown-linux-gnu",
+            datalayout: "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
+        }),
+        _ => None,
+    }
+}

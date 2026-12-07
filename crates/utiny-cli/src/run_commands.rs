@@ -15,6 +15,10 @@ pub(crate) fn split_native_flags(
                 let v = value_after(&mut iter, "--target")?;
                 native.target = Some(v.to_string_lossy().into_owned());
             }
+            "--target-triple" => {
+                let v = value_after(&mut iter, "--target-triple")?;
+                native.target_triple = Some(v.to_string_lossy().into_owned());
+            }
             "--backend" => {
                 let v = value_after(&mut iter, "--backend")?;
                 let b = v.to_string_lossy().into_owned();

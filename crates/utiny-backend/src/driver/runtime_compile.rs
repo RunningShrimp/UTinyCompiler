@@ -72,6 +72,7 @@ impl ToolchainDriver {
         let src_arg = src_path.to_string_lossy();
         let tmp_arg = tmp_obj.to_string_lossy();
         let mut command = ToolchainCommand::new("native toolchain", &self.cc_path);
+        self.apply_explicit_target(&mut command);
         command.args([
             "-std=c11",
             opt.as_str(),

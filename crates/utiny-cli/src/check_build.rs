@@ -154,6 +154,11 @@ pub(crate) fn cmd_build(
 ) -> Result<ExitCode, Error> {
     let rest = split_common_flags(args, "build", &mut opts)?;
     let (native, rest) = split_native_flags(rest)?;
+    if native.target_triple.is_some() && !native.is_native() {
+        return Err(Error::Usage(
+            "--target-triple requires --target native".to_owned(),
+        ));
+    }
     let [manifest, root, ccdb, output] = parse_options(
         rest.into_iter(),
         ["--manifest", "--root", "--compile-commands", "--out"],
@@ -207,6 +212,7 @@ pub(crate) struct NativeOpts {
     pub(crate) linker: Option<PathBuf>,
     pub(crate) link_dirs: Vec<PathBuf>,
     pub(crate) link_libs: Vec<String>,
+    pub(crate) target_triple: Option<String>,
 }
 
 impl NativeOpts {
@@ -246,6 +252,7 @@ impl NativeOpts {
             cache_dir,
             link_dirs: self.link_dirs,
             link_libs: self.link_libs,
+            target_triple: self.target_triple,
         }
     }
 }

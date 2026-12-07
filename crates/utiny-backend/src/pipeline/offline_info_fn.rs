@@ -81,6 +81,7 @@ pub fn build_native_modular(
         safety_checks: opts.safety_checks,
         opt_level: opts.opt_level,
         sources: opts.sources.clone(),
+        target_triple: opts.target_triple.clone(),
     };
     let obj_dir = opts.cache_dir.join("v4").join("obj");
     std::fs::create_dir_all(&obj_dir).map_err(|e| {

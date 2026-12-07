@@ -15,7 +15,7 @@ use crate::spi::{native_codegen_error, native_config_error};
 
 /// A toolchain invocation under construction: a display label, the program the
 /// launcher must exec and the argv entries passed to it.
-pub(super) struct ToolchainCommand {
+pub(crate) struct ToolchainCommand {
     label: &'static str,
     program: PathBuf,
     args: Vec<OsString>,

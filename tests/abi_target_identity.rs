@@ -71,3 +71,34 @@ fn cc_id_serializes_as_snake_case() {
         "\"sysv64\""
     );
 }
+#[test]
+fn supported_triples_are_the_contract_list() {
+    assert_eq!(
+        utiny_core::abi::SUPPORTED_TARGET_TRIPLES,
+        ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
+    );
+}
+
+#[test]
+fn codegen_profiles_cover_exactly_the_supported_triples() {
+    let arm = utiny_core::abi::abi_codegen_profile("aarch64-apple-darwin")
+        .expect("arm64 profile must exist");
+    assert_eq!(arm.triple, "aarch64-apple-darwin");
+    assert_eq!(
+        arm.datalayout,
+        "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"
+    );
+    let x86 = utiny_core::abi::abi_codegen_profile("x86_64-unknown-linux-gnu")
+        .expect("x86_64 profile must exist");
+    assert_eq!(x86.triple, "x86_64-unknown-linux-gnu");
+    assert_eq!(
+        x86.datalayout,
+        "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+    );
+    for triple in ["x86_64-apple-darwin", "aarch64-unknown-linux-gnu", ""] {
+        assert!(
+            utiny_core::abi::abi_codegen_profile(triple).is_none(),
+            "codegen profile must not approximate {triple:?}"
+        );
+    }
+}

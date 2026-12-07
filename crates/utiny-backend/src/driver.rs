@@ -44,6 +44,9 @@ pub struct ToolchainDriver {
     cc_path: PathBuf,
     cc_version: String,
     target_triple: String,
+    /// True when the caller chose the triple via --target-triple, so every
+    /// clang invocation must carry -target to agree with the module header.
+    explicit_target: bool,
     fingerprint: String,
     offline_only: bool,
 }
@@ -56,6 +59,7 @@ impl ToolchainDriver {
             cc_path: PathBuf::from("/offline/none"),
             cc_version: "offline".to_owned(),
             target_triple: "offline-offline-offline".to_owned(),
+            explicit_target: false,
             fingerprint,
             offline_only: true,
         }
@@ -65,6 +69,7 @@ impl ToolchainDriver {
     pub fn discover(opts: ToolchainOptions) -> DiagnosticResult<Self> {
         let cc_path = resolve_cc(&opts)?;
         let cc_version = query_version(&cc_path)?;
+        let explicit_target = opts.target_triple_override.is_some();
         let target_triple = opts.target_triple_override.clone().unwrap_or_else(|| {
             query_target_triple(&cc_path).unwrap_or_else(|_| "unknown-unknown-unknown".to_owned())
         });
@@ -81,6 +86,7 @@ impl ToolchainDriver {
             cc_path,
             cc_version,
             target_triple,
+            explicit_target,
             fingerprint,
             offline_only: false,
         })
@@ -104,6 +110,29 @@ impl ToolchainDriver {
 
     pub fn is_offline_only(&self) -> bool {
         self.offline_only
+    }
+
+    /// True when the build pinned the target triple explicitly.
+    pub fn has_explicit_target(&self) -> bool {
+        self.explicit_target
+    }
+
+    /// Appends -target <triple> when the caller chose the triple explicitly.
+    /// Host builds stay byte-identical: no flag is added for the probed host.
+    pub(super) fn apply_explicit_target(&self, command: &mut process::ToolchainCommand) {
+        if self.explicit_target {
+            command.arg("-target").arg(&self.target_triple);
+        }
+    }
+
+    /// Codegen options for this driver: an explicit triple overrides the host
+    /// header triple and datalayout so -target and the module agree.
+    pub(super) fn codegen_options_with_target(&self, base: &CodegenOptions) -> CodegenOptions {
+        let mut opts = base.clone();
+        if self.explicit_target {
+            opts.target_triple = Some(self.target_triple.clone());
+        }
+        opts
     }
 
     /// Pure offline .ll text emission (never invokes external processes).

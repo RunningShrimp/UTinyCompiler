@@ -1779,6 +1779,7 @@ fn test_native_m2_25_tylower_param_probe_and_debug_without_sources() {
         safety_checks: true,
         opt_level: 0,
         sources: BTreeMap::new(),
+        target_triple: None,
     };
     let ll = utiny_backend::codegen::emit_program(&verified, &dbg_opts).expect("debug emit");
     assert!(ll.contains("!DICompileUnit"));

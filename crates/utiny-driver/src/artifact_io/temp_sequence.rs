@@ -102,6 +102,8 @@ pub struct NativeBuildRequest {
     pub link_dirs: Vec<std::path::PathBuf>,
     /// Extra `-l LIB` library names (AC-NATIVE-07).
     pub link_libs: Vec<String>,
+    /// Explicit utiny.abi.v1 target triple (ABI-IDENT-06); None = host.
+    pub target_triple: Option<String>,
 }
 
 impl Default for NativeBuildRequest {
@@ -117,6 +119,7 @@ impl Default for NativeBuildRequest {
             cache_dir: None,
             link_dirs: Vec::new(),
             link_libs: Vec::new(),
+            target_triple: None,
         }
     }
 }
@@ -221,6 +224,7 @@ impl Session {
             cc_override: request.cc_override.clone(),
             link_dirs: request.link_dirs.clone(),
             link_libs: request.link_libs.clone(),
+            target_triple: request.target_triple.clone(),
         };
         let backend = utiny_backend::registry::BackendRegistry::builtin()
             .get(&request.backend)

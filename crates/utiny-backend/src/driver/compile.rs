@@ -24,6 +24,7 @@ impl ToolchainDriver {
         }
         let opt = format!("-O{}", opt_level.min(MAX_HOST_OPT_LEVEL));
         let mut command = ToolchainCommand::new("native toolchain", &self.cc_path);
+        self.apply_explicit_target(&mut command);
         command.args(["-x", "ir", "-c", &opt]);
         // -g makes clang lower the IR's embedded DWARF metadata (!DICompileUnit /
         // !DILocation) into real __debug_* object sections for lldb (AC-NATIVE-06).
@@ -70,6 +71,7 @@ impl ToolchainDriver {
         // signed overflow to two's-complement wrapping, which is what unchecked signed
         // arithmetic means in the LIR.
         let mut command = ToolchainCommand::new("native toolchain", &self.cc_path);
+        self.apply_explicit_target(&mut command);
         command.args([
             "-x",
             "c",
@@ -125,8 +127,10 @@ impl ToolchainDriver {
             ));
         }
 
-        let ir_text = codegen::emit_module(module, &CodegenOptions::default())?;
+        let codegen_opts = self.codegen_options_with_target(&CodegenOptions::default());
+        let ir_text = codegen::emit_module(module, &codegen_opts)?;
         let mut command = ToolchainCommand::new("native toolchain", &self.cc_path);
+        self.apply_explicit_target(&mut command);
         command.args(["-x", "ir", "-c", "-o", "-", "-"]);
         let output = command.output_with_stdin(ir_text.as_bytes())?;
         if !output.status.success() {

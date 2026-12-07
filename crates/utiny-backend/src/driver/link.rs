@@ -53,6 +53,7 @@ impl ToolchainDriver {
         }
         let tmp_out = out_path.with_extension("tmp");
         let mut command = ToolchainCommand::new("native linker", &self.cc_path);
+        self.apply_explicit_target(&mut command);
         for p in &obj_paths {
             command.arg(p);
         }
@@ -126,6 +127,7 @@ impl ToolchainDriver {
             ));
         }
         let mut command = ToolchainCommand::new("native shared linker", &self.cc_path);
+        self.apply_explicit_target(&mut command);
         command.arg("-shared");
         // Deterministic shared images: strip the linker-generated build UUID /
         // build-id so identical inputs produce byte-identical output (AC-NATIVE-08).

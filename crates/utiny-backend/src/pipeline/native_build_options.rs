@@ -18,6 +18,8 @@ pub struct NativeBuildOptions {
     pub link_dirs: Vec<PathBuf>,
     /// Extra `-l LIB` library names forwarded to the linker (AC-NATIVE-07).
     pub link_libs: Vec<String>,
+    /// Explicit utiny.abi.v1 target triple for this build (ABI-IDENT-06).
+    pub target_triple: Option<String>,
 }
 
 impl Default for NativeBuildOptions {
@@ -31,6 +33,7 @@ impl Default for NativeBuildOptions {
             cc_override: None,
             link_dirs: Vec::new(),
             link_libs: Vec::new(),
+            target_triple: None,
         }
     }
 }
@@ -96,6 +99,16 @@ pub fn build_native_artifact_with_backend(
     opts: &NativeBuildOptions,
     backend: &dyn CodegenBackend,
 ) -> DiagnosticResult<NativeBuildInfo> {
+    if let Some(triple) = opts.target_triple.as_deref() {
+        if utiny_core::abi::abi_target(triple).is_none() {
+            let supported = utiny_core::abi::SUPPORTED_TARGET_TRIPLES.join(" or ");
+            return Err(crate::spi::native_config_error(
+                "E-ABI-TARGET-UNSUPPORTED",
+                format!("target triple '{triple}' is not in the utiny.abi.v1 identity table"),
+                &format!("supported native targets are {supported} (ABI-IDENT-06)"),
+            ));
+        }
+    }
     if !backend.supports_emit(emit) {
         return Err(native_codegen_error(
             "E-NATIVE-EMIT-UNSUPPORTED",
@@ -217,6 +230,7 @@ pub(super) fn codegen_options(opts: &NativeBuildOptions) -> CodegenOptions {
         safety_checks: opts.safety_checks,
         opt_level: opts.opt_level,
         sources: opts.sources.clone(),
+        target_triple: opts.target_triple.clone(),
     }
 }
 
@@ -224,6 +238,7 @@ pub(super) fn codegen_options(opts: &NativeBuildOptions) -> CodegenOptions {
 pub(super) fn discover_driver(opts: &NativeBuildOptions) -> DiagnosticResult<ToolchainDriver> {
     ToolchainDriver::discover(ToolchainOptions {
         cc_override: opts.cc_override.clone(),
+        target_triple_override: opts.target_triple.clone(),
         ..ToolchainOptions::default()
     })
 }

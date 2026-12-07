@@ -20,6 +20,9 @@ pub struct CodegenOptions {
     pub opt_level: u8,
     /// UTF-8 source contents keyed by logical path (required for DWARF line tables when `debug`).
     pub sources: BTreeMap<String, String>,
+    /// Explicit utiny.abi.v1 target triple; the module header and datalayout are
+    /// stamped from it. `None` keeps the host default.
+    pub target_triple: Option<String>,
 }
 
 impl Default for CodegenOptions {
@@ -29,6 +32,7 @@ impl Default for CodegenOptions {
             safety_checks: true,
             opt_level: 0,
             sources: BTreeMap::new(),
+            target_triple: None,
         }
     }
 }
@@ -40,6 +44,7 @@ impl CodegenOptions {
             safety_checks: true,
             opt_level: 0,
             sources,
+            target_triple: None,
         }
     }
 }

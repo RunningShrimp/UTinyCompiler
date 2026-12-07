@@ -67,6 +67,16 @@ pub(super) fn add_abi_rules(registry: &mut ExplainRegistry) {
                 "native-extern",
             ),
             (
+                "E-ABI-VARARGS-UNSUPPORTED",
+                "user_source",
+                "link",
+                "variadic function crosses the native ABI boundary",
+                "IR v2 has no variadic signature, so a C '...' function cannot be called or defined across utiny.abi.v1; wrap the entry point in a fixed-arity shim and forward individual arguments (ABI-CC-07)",
+                ALL_PROFILES,
+                "inspect",
+                "native-extern",
+            ),
+            (
                 "E-ABI-MANIFEST-UNSUPPORTED",
                 "project_config",
                 "codegen",

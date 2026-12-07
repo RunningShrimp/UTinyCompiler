@@ -37,6 +37,18 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 if sig.is_variadic && matches!(name.as_str(), "printf" | "sprintf" | "sscanf") {
                     return self.lower_variadic_stdio_call(name, args, span);
                 }
+                if sig.is_variadic {
+                    return Err(c11_error(
+                        self.file,
+                        nspan.clone(),
+                        "E-ABI-VARARGS-UNSUPPORTED",
+                        "link",
+                        format!(
+                            "variadic function '{name}' cannot cross the C ABI boundary: \
+                             IR v2 cannot express varargs (ABI-CC-07); call a fixed-arity shim instead"
+                        ),
+                    ));
+                }
                 if sig.params.len() != args.len() {
                     let mut err = c11_error(
                         self.file,

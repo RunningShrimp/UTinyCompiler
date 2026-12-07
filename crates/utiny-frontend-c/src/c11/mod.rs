@@ -45,6 +45,7 @@ mod parse_union_specifier_fn;
 mod restore_tokens_fn;
 mod sync_c11_top_level_fn;
 mod tokenize_bag_with_mode_fn;
+mod variadic_guard_fn;
 
 pub use c11_result::C11Result;
 pub(crate) use c11_result::{

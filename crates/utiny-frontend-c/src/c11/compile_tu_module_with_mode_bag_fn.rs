@@ -1,3 +1,4 @@
+use super::variadic_guard_fn::reject_variadic_definitions;
 use super::*;
 
 mod extern_imports;
@@ -137,6 +138,11 @@ pub fn compile_tu_module_with_mode_bag(
         .filter(|d| d.body.is_some())
         .collect();
     definitions.sort_unstable_by(|a, b| a.signature.name.cmp(&b.signature.name));
+
+    reject_variadic_definitions(&definitions, &mut bag);
+    if bag.has_errors() {
+        return (None, bag);
+    }
 
     let mut function_indices = BTreeMap::new();
     for (idx, def) in definitions.iter().enumerate() {

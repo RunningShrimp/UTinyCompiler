@@ -35,6 +35,14 @@ impl Lowerer<'_> {
             InstructionV2::IndexArrayAt { .. } | InstructionV2::SetArrayElemAt { .. } => {
                 self.lower_inst_array(inst, stack)?
             }
+            InstructionV2::SliceMakeAt { .. }
+            | InstructionV2::SliceSubAt { .. }
+            | InstructionV2::SliceLen(_)
+            | InstructionV2::SliceCap(_)
+            | InstructionV2::SliceGetAt { .. }
+            | InstructionV2::SliceSetAt { .. }
+            | InstructionV2::SliceAppendAt { .. }
+            | InstructionV2::SliceCopyAt { .. } => self.lower_inst_slice(inst, stack)?,
             InstructionV2::ProjectField { .. } | InstructionV2::SetField { .. } => {
                 self.lower_inst_field(inst, stack)?
             }

@@ -115,6 +115,8 @@ fn type_bits(ty: LirType) -> u32 {
         LirType::I16 | LirType::U16 => 16,
         LirType::I32 | LirType::U32 | LirType::F32 => 32,
         LirType::I64 | LirType::U64 | LirType::F64 | LirType::Ptr | LirType::Dyn => 64,
+        // A slice is an opaque runtime handle; it is never integer-folded.
+        LirType::Slice => 64,
     }
 }
 
@@ -240,6 +242,7 @@ fn accesses_fit(
         LirType::I16 | LirType::U16 => 2,
         LirType::I32 | LirType::U32 | LirType::F32 => 4,
         LirType::I64 | LirType::U64 | LirType::F64 | LirType::Ptr | LirType::Dyn => 8,
+        LirType::Slice => 8,
     };
     for b in &f.blocks {
         for inst in &b.insts {

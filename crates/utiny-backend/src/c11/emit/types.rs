@@ -22,8 +22,8 @@ pub fn c_type(ty: LirType) -> &'static str {
         LirType::F32 => "float",
         LirType::F64 => "double",
         LirType::Ptr => "void *",
-        // An opaque 8-byte dynamic-value handle; c11-emit never materializes one.
-        LirType::Dyn => "uint64_t",
+        // Opaque 8-byte handles; c11-emit never materializes one.
+        LirType::Dyn | LirType::Slice => "uint64_t",
     }
 }
 
@@ -41,7 +41,12 @@ pub fn bits_of(ty: LirType) -> u8 {
         LirType::I8 | LirType::U8 => 8,
         LirType::I16 | LirType::U16 => 16,
         LirType::I32 | LirType::U32 | LirType::F32 => 32,
-        LirType::I64 | LirType::U64 | LirType::F64 | LirType::Ptr | LirType::Dyn => 64,
+        LirType::I64
+        | LirType::U64
+        | LirType::F64
+        | LirType::Ptr
+        | LirType::Dyn
+        | LirType::Slice => 64,
     }
 }
 
@@ -147,7 +152,7 @@ pub fn inst_def(inst: &LirInst) -> Option<Reg> {
         | LirInst::DynUnary { dst, .. }
         | LirInst::DynBinary { dst, .. } => Some(*dst),
         LirInst::Call { dst, .. } => *dst,
-        LirInst::DynContainer { dst, .. } => dst.as_ref().copied(),
+        LirInst::DynContainer { dst, .. } | LirInst::Slice { dst, .. } => dst.as_ref().copied(),
         LirInst::Store { .. } => None,
     }
 }
@@ -173,6 +178,7 @@ pub fn inst_def_ty(inst: &LirInst) -> Option<LirType> {
         LirInst::DynUnary { op, .. } => Some(op.result_ty()),
         LirInst::DynBinary { op, .. } => Some(op.result_ty()),
         LirInst::DynContainer { op, .. } => op.result_ty(),
+        LirInst::Slice { op, .. } => op.result_ty(),
         LirInst::Call { ty, .. } => *ty,
         LirInst::Phi { ty, .. } => Some(*ty),
         LirInst::Store { .. } => None,

@@ -26,6 +26,9 @@ impl Lowerer<'_> {
             // `String` is an opaque dynamic value until a dedicated LIR string
             // type lands: both Python and Rust lower strings through DynValue.
             Some(TypeKind::String) | Some(TypeKind::DynValue) => Ok(LirType::Dyn),
+            // A slice is an opaque runtime descriptor; element types are only
+            // interpreted by slice instructions.
+            Some(TypeKind::Slice { .. }) => Ok(LirType::Slice),
             Some(TypeKind::Pointer { .. })
             | Some(TypeKind::Func { .. })
             | Some(TypeKind::Array { .. })
@@ -46,6 +49,27 @@ impl Lowerer<'_> {
         self.table
             .get(self.table.unwrap_named(ty))
             .ok_or_else(|| Diagnostic::project_config("E-IR-TYPE-ID", "type id out of bounds", ""))
+    }
+
+    /// The element `TypeId` and its LIR type for a slice. Aggregate element
+    /// values are refused: LIR does not model aggregate by-value loads yet, so
+    /// `Get`/`Set`/`Append` on such a slice would silently produce a pointer.
+    pub(super) fn slice_parts(&self, ty: TypeId) -> DiagnosticResult<(TypeId, LirType)> {
+        let elem = match self.kind(ty)? {
+            TypeKind::Slice { elem } => *elem,
+            other => {
+                return Err(invalid(
+                    "E-IR-TYPE",
+                    format!("expected a slice type, got {other:?}"),
+                ));
+            }
+        };
+        if self.is_aggregate(elem) {
+            return Err(unsupported_type(
+                "a slice whose elements are aggregates is not yet lowerable to LIR",
+            ));
+        }
+        Ok((elem, self.lir_ty(elem)?))
     }
 
     pub(super) fn is_aggregate(&self, ty: TypeId) -> bool {

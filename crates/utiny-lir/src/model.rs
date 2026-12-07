@@ -2,8 +2,10 @@ use super::*;
 
 mod dyn_ops;
 mod inst_ops;
+mod slice_ops;
 
 pub use dyn_ops::{LirDynBinaryOp, LirDynContainerOp, LirDynLiteral, LirDynUnaryOp};
+pub use slice_ops::LirSliceOp;
 
 /// An SSA virtual register (unique value name). Parameters occupy `Reg(0..n)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -30,6 +32,11 @@ pub enum LirType {
     /// dedicated string type lands). Passes treat it as an ordinary scalar;
     /// only dynamic-value instructions may produce or consume it.
     Dyn,
+    /// An opaque slice descriptor (data pointer, length, capacity). The LIR
+    /// keeps it opaque; only slice instructions produce or consume it, and
+    /// c11-emit refuses it because the native slice runtime is not modelled
+    /// there yet.
+    Slice,
 }
 
 /// Binary operator kinds (subset; extended as the pipeline grows).
@@ -141,6 +148,13 @@ pub enum LirInst {
     DynContainer {
         dst: Option<Reg>,
         op: LirDynContainerOp,
+        args: Vec<Reg>,
+    },
+    /// Apply an opaque slice operation. `args` are in operand-push order and
+    /// the result type comes from the op; `Set` defines no register.
+    Slice {
+        dst: Option<Reg>,
+        op: LirSliceOp,
         args: Vec<Reg>,
     },
     /// A stack slot of `size * count` bytes; `dst` is a `Ptr`.

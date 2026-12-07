@@ -186,6 +186,12 @@ fn scan_inst(
                 "a dynamic-value instruction; dynamic values are outside the c11-emit subset",
             ));
         }
+        LirInst::Slice { .. } => {
+            return Err(unsupported(
+                &f.name,
+                "a slice instruction; the native slice runtime is outside the c11-emit subset",
+            ));
+        }
         _ => {}
     }
     Ok(())

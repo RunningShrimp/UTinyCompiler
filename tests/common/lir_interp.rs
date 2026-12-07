@@ -50,6 +50,7 @@ fn bits_of(ty: LirType) -> u32 {
         LirType::I16 | LirType::U16 => 16,
         LirType::I32 | LirType::U32 | LirType::F32 => 32,
         LirType::I64 | LirType::U64 | LirType::F64 | LirType::Ptr | LirType::Dyn => 64,
+        LirType::Slice => 64,
     }
 }
 
@@ -338,6 +339,11 @@ impl LirInterp {
                 return Err(InterpError::Other(
                     "dynamic-value instructions are not supported by the test LIR interpreter"
                         .to_owned(),
+                ));
+            }
+            LirInst::Slice { .. } => {
+                return Err(InterpError::Other(
+                    "slice instructions are not supported by the test LIR interpreter".to_owned(),
                 ));
             }
             LirInst::Alloca { dst, size, count } => {

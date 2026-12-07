@@ -55,8 +55,21 @@ impl Lowerer<'_> {
                 stack.push(TypedReg { reg: dst, ty: *ty });
             }
             InstructionV2::ConstNull(ty) => {
-                let dst = self.const_int(LirType::Ptr, 0);
-                stack.push(TypedReg { reg: dst, ty: *ty });
+                if self.lir_ty(*ty)? == LirType::Slice {
+                    // A nil slice has no scalar representation; model it as the
+                    // zero-length slice descriptor (len 0, no capacity).
+                    let zero = self.const_int(LirType::I64, 0);
+                    let dst = self.fresh();
+                    self.emit(LirInst::Slice {
+                        dst: Some(dst),
+                        op: LirSliceOp::Make { has_cap: false },
+                        args: vec![zero],
+                    });
+                    stack.push(TypedReg { reg: dst, ty: *ty });
+                } else {
+                    let dst = self.const_int(LirType::Ptr, 0);
+                    stack.push(TypedReg { reg: dst, ty: *ty });
+                }
             }
             InstructionV2::ConstFunc { ty, function } => {
                 let dst = self.fresh();

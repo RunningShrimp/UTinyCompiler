@@ -176,7 +176,9 @@ pub fn dst_of(inst: &LirInst) -> Option<u32> {
         | LirInst::DynUnbox { dst, .. }
         | LirInst::DynUnary { dst, .. }
         | LirInst::DynBinary { dst, .. } => Some(dst.0),
-        LirInst::Call { dst, .. } | LirInst::DynContainer { dst, .. } => dst.map(|d| d.0),
+        LirInst::Call { dst, .. }
+        | LirInst::DynContainer { dst, .. }
+        | LirInst::Slice { dst, .. } => dst.map(|d| d.0),
         LirInst::Store { .. } => None,
     }
 }

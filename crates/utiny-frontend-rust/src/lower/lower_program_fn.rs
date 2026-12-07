@@ -131,11 +131,21 @@ impl Lowerer {
             self.request_fn(main, Vec::new());
         }
         let _ = require_entry;
+        // Only `main` and non-prelude functions are lowered eagerly. Prelude
+        // functions are still available to sema for method resolution, but an
+        // unreferenced one must not reach IR: the prelude carries String and
+        // closure types that LIR cannot lower yet, and dead prelude bodies would
+        // make every minimal Rust program fail Phase 2 lowering. Called prelude
+        // functions are queued on demand by the call lowering itself.
         let fns: Vec<FnId> = self
             .prog
             .fns
             .iter()
-            .filter(|f| f.body.is_some() && f.type_params.is_empty())
+            .filter(|f| {
+                f.body.is_some()
+                    && f.type_params.is_empty()
+                    && !f.qualified_name.starts_with("__rust_prelude__::")
+            })
             .map(|f| f.id)
             .collect();
         for fid in fns {

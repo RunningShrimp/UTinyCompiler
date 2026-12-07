@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
-use utiny_compiler::{CacheMode, ProjectInput, Session};
+use utiny_compiler::{CacheMode, CompiledProgram, ProjectInput, Session};
 use utiny_core::project::{Manifest, RUST2024_PROFILE, TARGET_VM64_V2};
 use utiny_ir::v2::RunLimitsV2;
 
@@ -1724,4 +1724,55 @@ fn main() {
     if let Some(expected) = run_with_rustc_oracle("result-map-wrap", src) {
         assert_eq!(stdout, expected);
     }
+}
+
+// ============================================================================
+// TEST-RUST-PRELUDE-REACH-01: the Rust 2024 prelude is injected into sema so
+// std method resolution works, but only functions the program actually calls
+// may reach IR. A minimal scalar `main` must therefore produce an IR whose
+// every function lowers to verified SSA LIR (P2.2-a of
+// docs/acceptance/evidence/phase2-lowering-matrix.md).
+// ============================================================================
+#[test]
+fn test_rust_prelude_reach_01_minimal_program_lowers_all_emitted_ir() {
+    let src = r#"
+fn main() {
+    let a: i32 = 1;
+    let b: i32 = 2;
+    let c: i32 = a + b;
+    let _ = c;
+}
+"#;
+    let (_p, input) = TempProject::single_file("prelude-reachability", src);
+    let outcome = Session::new()
+        .build(&input)
+        .unwrap_or_else(|e| panic!("build failed: {:#?}", e.diagnostics));
+    let verified = match &outcome.program {
+        CompiledProgram::V2(v) => v,
+        _ => panic!(
+            "rust2024/0.1 must emit IR v2, got {}",
+            outcome.artifact_format
+        ),
+    };
+    let funcs = utiny_compiler::driver::lower_to_lir(verified).unwrap_or_else(|e| {
+        panic!(
+            "every emitted IR function must lower to verified LIR: {:#?}",
+            e.diagnostics
+        )
+    });
+    let names: Vec<&str> = verified
+        .program()
+        .functions
+        .iter()
+        .map(|f| f.name.as_str())
+        .collect();
+    assert!(
+        names.iter().all(|n| !n.starts_with("__rust_prelude__::")),
+        "unreferenced prelude functions must not be emitted into IR: {names:?}"
+    );
+    assert!(names.contains(&"main"), "IR must contain main: {names:?}");
+    assert!(
+        funcs.iter().any(|f| f.name == "main"),
+        "LIR must contain main"
+    );
 }

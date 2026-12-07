@@ -4,7 +4,7 @@
 | 字段 | 值 |
 |---|---|
 | 需求 ID | P0.6-ABI（0.9 Phase 3 前置；P0.6 契约草案） |
-| 状态 | **草案（DRAFT，2026-12-08 draft.8）：M0 待批准；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分/ABI-CC-02 自动差分/ABI-CC-03 聚合强转/ABI-CC-05 导出方向 sret wrapper 已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/03/04/05 与 ABI-LAYOUT-05 已按 clang 实测修订（§16）** |
+| 状态 | **草案（DRAFT，2026-12-08 draft.9）：M0 待批准；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分/ABI-CC-02 自动差分/ABI-CC-03 聚合强转/ABI-CC-05 导出方向 sret wrapper/ABI-SYM-01·02 导出名与保留前缀已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/03/04/05 与 ABI-LAYOUT-05 已按 clang 实测修订（§16）** |
 | 验收人 | 用户与首席编译器架构师（lead 汇总） |
 | 日期 | 2026-12-07 |
 | 来源 | [ADR-018 支柱 4 / Phase 3](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)、[ADR-018 Phase 3 工作分解](../design/adr-018-work-dag.md)、[ADR-018 合规审计（2026-12-06）](../acceptance/adr-018-compliance-audit-2026-12-06.md)、[SPEC-NATIVE-001](./SPEC-NATIVE-001.md)、[SPEC-LINK-001](./SPEC-LINK-001.md)、[SPEC-TYPE-002](./SPEC-TYPE-002.md) |
@@ -66,8 +66,8 @@
 | 函数签名元数据 | 仅 name/params/results/entry/blocks | `crates/utiny-ir/src/v2/inst.rs:175-182` | 增 linkage/visibility/varargs/cc | 未实现 |
 | 调用属性发射 | extern `declare`/call site 带 `signext`/`zeroext`；聚合按 sret/byval/寄存器类强转发射 | `crates/utiny-backend/src/codegen/abi_cc.rs`、`abi_aggregate/mod.rs`、`export_abi.rs` | §5 全部属性 | 部分（导出方向已实现；变参/浮点寄存器类仍拒绝） |
 | 聚合返回 | 导出边界按 ABI-CC-05 发射 sret wrapper 或寄存器类强转；内部 utiny↔utiny 多值仍为 `{...}` 一等聚合，24B slice 用 out-pointer | `crates/utiny-backend/src/codegen/export_abi.rs`、`emit_result.rs:219-231`、`emit_cast.rs:267-269` | ABI-CC-05 统一 sret | 部分（导出方向已对齐；内部调用仍用内部约定） |
-| 符号名 | 裸 IR 名；非法字符加引号 | `crates/utiny-backend/src/codegen/int_bits.rs:93-104` | §6.1 文法；引号仅内部 | 部分 |
-| 可见性 | 无 hidden/internal 策略 | 后端无相关代码 | §6.4 | 未实现 |
+| 符号名 | 模块导出验证强制 ABI-SYM-01/02；`is_hidden` 导出从 C ABI 面排除；内部名字符加引号 | `crates/utiny-core/src/abi.rs:99-126`、`crates/utiny-ir/src/v2/module/verified_module_ir_v2.rs:43-61`、`crates/utiny-backend/src/codegen/int_bits.rs:93-104` | §6.1 文法；引号仅内部 | 已实现（P3.1m；`tests/abi_symbol_names.rs`） |
+| 可见性 | `ExportFunc::is_hidden` 语义已实现（hidden 不进 header/manifest/wrapper）；ELF `.hidden`/Mach-O `private_extern` 与 `nm` 断言未实现 | `crates/utiny-ir/src/v2/module/module_format_v1.rs:18`、`crates/utiny-backend/src/abi_header/modules.rs:20`、`crates/utiny-backend/src/abi_manifest.rs:34`、`crates/utiny-backend/src/codegen/export_abi.rs:23,39` | §6.4 | 部分（P3.1m；`nm` 可见性断言 TODO） |
 | extern 声明 | `declare` 带 signext/zeroext 与聚合 sret/byval/寄存器类形状 | `crates/utiny-backend/src/codegen/emit_result.rs:31-48`、`abi_aggregate/mod.rs` | §6.5 | 部分（变参仍不可表达） |
 | 可变参数 | C 前端解析 `is_variadic` 后丢弃 | `crates/utiny-frontend-c/src/c11/parse_top_level.rs:136` | ABI-CC-07 | 未实现（`UNKNOWN`） |
 | 混编清单 | 单 `language_profile` + `deny_unknown_fields` | `crates/utiny-core/src/workspace/manifest_loader.rs:3-24` | §7.5 schema v2 | 未实现 |
@@ -244,10 +244,12 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 
 - **ABI-SYM-01**：导出符号必须匹配 `[A-Za-z_][A-Za-z0-9_]{0,254}`；超长或非法 → `E-ABI-SYMBOL-INVALID`。
 - 内部符号可含任意字节（`llvm_name` 以引号转义，`crates/utiny-backend/src/codegen/int_bits.rs:93-104`），但**不得**作为导出名。
+- **已实现（P3.1m）**：文法常量与判定集中在 `crates/utiny-core/src/abi.rs:99-114`（`MAX_SYMBOL_LEN`、`is_valid_c_symbol`），链接期 `extern` 导入与模块导出共用同一函数；模块导出校验在 `crates/utiny-ir/src/v2/module/verified_module_ir_v2.rs:54-61`，只检查 `is_public && !is_hidden` 的导出，诊断 `stage = "link"`。
 
 ### 6.2 保留名
 
 - **ABI-SYM-02**：前缀 `utiny_`、`utiny_rt_`、`llvm.` 保留给编译器/运行时；用户导出使用 → `E-ABI-SYMBOL-RESERVED`。编译器生成的 helper 使用 `utiny_` 前缀并默认 hidden（§6.4）。
+- **已实现（P3.1m）**：`reserved_export_prefix`（`crates/utiny-core/src/abi.rs:116-126`）按最长前缀优先匹配 `utiny_rt_` → `utiny_` → `llvm.`；`is_public && !is_hidden` 的用户导出命中即报 `E-ABI-SYMBOL-RESERVED`（`verified_module_ir_v2.rs:44-53`）。helper 用 `ExportFunc::is_hidden = true` 声明（`crates/utiny-ir/src/v2/module/module_format_v1.rs:18`），stdlib 的 `utiny_isnan`/`utiny_isinf` 已按此标记（`crates/utiny-stdlib/src/c11_stdlib/build_libc_builtins_module_fn.rs:33,53`）；libc C 源里的 `utiny_print_int`/`utiny_sprintf_*`/`utiny_sscanf_d` 等 helper 在 `c11_stdlib_archive` 编译后统一标记 hidden（`crates/utiny-frontend-c/src/c11/stdlib_archive.rs` 的 `hide_stdlib_helpers`）。
 
 ### 6.3 符号修饰与各语言导出写法
 
@@ -263,6 +265,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 
 ### 6.4 可见性
 
+- **hidden helper 与 C ABI 面（P3.1m）**：`is_hidden = true` 的导出不进入 `utiny_abi.h`（`crates/utiny-backend/src/abi_header/modules.rs:20`）、不进入 ABI manifest（`crates/utiny-backend/src/abi_manifest.rs:34`）、不生成导出 wrapper（`crates/utiny-backend/src/codegen/export_abi.rs:23,39`），只保留模块间链接名。旧口径「所有 public 导出都必须满足用户文法的保留前缀限制」就此作废：编译器 helper 需要 `utiny_` 前缀，若强制拒绝会打断 stdlib 归档。libc C 源（`crates/utiny-stdlib/resources/libc_stdlib_core_src.c`）编译出的 `utiny_*` helper 由 `crates/utiny-frontend-c/src/c11/stdlib_archive.rs` 的 `hide_stdlib_helpers` 在 verify 前统一标记 hidden；该回归由 P3.1m 首次全量门禁的 `m6_cli` 抓到。同一轮全量还暴露了第二类 hidden：minilang 的模块限定导出名（`util::double_with_bias`、`util::Vec2`）是**内部链接**，不是程序 C ABI 面，因此 `crates/utiny-frontend-minilang/src/check_lower/compile_module_fn/assembly.rs` 对不满足 C 文法的 canonical name 置 `is_hidden = true`；它们仍参与模块间链接，但不进 header/manifest/wrapper。
 - **ABI-SYM-04**：导出符号可见性 `default`；其余 `internal` 或 `private`；跨 TU 内部符号使用 ELF `.hidden` / Mach-O `private_extern`（`TODO`）。验证：`nm -gU`（darwin）或 `nm -D --defined-only`（linux）与 `utiny abi dump` 的导出集合完全一致。验证：`TEST-ABI-SYM-04`。
 - **ABI-SYM-05**：v1 允许的 linkage 仅 `external`/`internal`/`private`；禁止 `weak`、`linkonce`、COMDAT、`ifunc`。TLS 变量越边界 → `E-ABI-TYPE-UNSUPPORTED`（TLS ABI `UNKNOWN`，U-ABI-07）。
 - **ABI-SYM-06**：两个模块导出同名符号 → `E-ABI-SYMBOL-COLLISION`，诊断必须带两侧源文件与 span。验证：`TEST-ABI-SYM-06`。
@@ -413,7 +416,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 | ABI-CC-05 | 导出 24 字节结构返回，检查 `sret` 属性、caller 分配与对齐；与 clang 产物互调 | `TEST-ABI-CC-05` | 已实现（P3.1l，`tests/abi_export_cc05.rs`；两目标导出形状 + clang 链接运行，2026-12-08） |
 | ABI-CC-07 | 变参声明越边界，期望 `E-ABI-VARARGS-UNSUPPORTED` | `TEST-ABI-CC-07` | TODO |
 | ABI-CC-12 | 同 IR `--jobs 1` 与 `--jobs 4` 的 `.ll` 与 `.o` 符号表 SHA-256 相等 | `TEST-ABI-CC-12` | TODO |
-| ABI-SYM-01/02 | 非法名/保留前缀导出，期望 `E-ABI-SYMBOL-INVALID`/`E-ABI-SYMBOL-RESERVED` | `TEST-ABI-SYM-01` | TODO |
+| ABI-SYM-01/02 | 非法名/保留前缀导出，期望 `E-ABI-SYMBOL-INVALID`/`E-ABI-SYMBOL-RESERVED`；hidden helper 与 private 导出豁免；hidden 不进 header/manifest | `TEST-ABI-SYM-01` | 已实现（P3.1m，`tests/abi_symbol_names.rs`；5 项，红 3/5 → 绿 5/5） |
 | ABI-SYM-04 | `nm -gU`（darwin）或 `nm -D --defined-only`（linux）导出集合与 `utiny abi dump` 完全相等 | `TEST-ABI-SYM-04` | dump 侧已可运行（P3.1h）；`nm` 断言 TODO |
 | ABI-SYM-09 | `utiny abi dump` 的 `symbols` 按名排序、`params`/`results` 为规范键、`layout_digest` 前缀 `sha256:`；同 IR 两次 stdout/`--out` 字节相等 | `TEST-ABI-SYM-09` | 已实现（P3.1h，`tests/abi_manifest.rs`、`tests/abi_dump_cli.rs`） |
 | ABI-SYM-06 | 两模块同名导出，期望 `E-ABI-SYMBOL-COLLISION` 且 JSON 诊断含两个 span | `TEST-ABI-SYM-06` | TODO |
@@ -427,6 +430,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 
 - `tests/abi_header.rs` 已建（P3.1c）
 - `tests/abi_manifest.rs` 已建（P3.1h）
+- `tests/abi_symbol_names.rs` 已建（P3.1m）
 - `tests/abi_dump_cli.rs` 已建（P3.1h）
 - `tests/abi_layout_conformance.rs` 已建（P3.1g）
 - `tests/native_p31j_abi_coerce.rs` 已建（P3.1j）
@@ -687,3 +691,4 @@ cargo test --locked --workspace --test abi_mixed_cpp_c
 | v1.0-draft.5 | 2026-12-08 | `utiny abi dump` 落地（P3.1h）：确定性 ABI manifest JSON（`abi`/`abi_version`/`symbols`，符号按名排序，`params`/`results` 复用 §7 规范键，`layout_digest = sha256("utiny.abi.v1|params|results")`），stdout 与 `--out` 字节一致；多模块合并、跨模块同名导出按 `ABI-SYM-06` 拒绝；新增 `E-ABI-MANIFEST-UNSUPPORTED`（整程序 profile）。ABI-SYM-09、ABI-SYM-04 与 §10 行状态更新。 |
 | v1.0-draft.7 | 2026-12-08 | 小整型类聚合寄存器类强转落地（P3.1j）：`tests/native_p31j_abi_coerce.rs` 三项——clang 编译的 provider 与 utiny consumer 互调 11 个 1..16 字节结构（修复 16 字节混合字段返回字段错误与 3 字节返回错误）、两目标 `--emit llvm-ir` 的 declare/call 形状断言（含禁止裸聚合 declare 的负向断言）、含浮点字段聚合按值拒绝 `E-ABI-CC-UNSUPPORTED`。实现：`abi_aggregate` 的 `ExternSig` 增加 `ArgAbi`/`RetAbi` 强转规则，SysV 第二 eightbyte 宽度按字段布局占用计算；over-aligned 与浮点寄存器类仍拒绝。ABI-CC-03 规则文本按实测细化，§10 新增 `TEST-ABI-CC-03` 行。 |
 | v1.0-draft.8 | 2026-12-08 | 导出方向 ABI-CC-05 落地（P3.1l）：`tests/abi_export_cc05.rs` 三项——SysV/AAPCS64 导出 wrapper 形状（sret、byval/裸指针、寄存器类拆分）、`<symbol>.utiny_internal` 内部重命名、clang 编出的 provider 与 utiny 导出互调（结构体字段往返）。新增 `crates/utiny-backend/src/codegen/export_abi.rs`，对每个 public export 生成 wrapper；§4 表格「调用属性发射」「聚合返回」与 §10 `TEST-ABI-CC-05` 状态更新。旧口径「导出符号直接使用 IR 符号、无 wrapper」作废（emit_module 原先根本不发射 export 符号，链接期 undefined）。 |
+| v1.0-draft.9 | 2026-12-08 | 导出符号名与保留前缀校验落地（P3.1m）：`tests/abi_symbol_names.rs` 五项——合法名（含 255 字节与 C 关键字形）、非法名（空/数字/连字符/点/空格/非 ASCII/256 字节）→ `E-ABI-SYMBOL-INVALID`、保留前缀（`utiny_rt_` 优先于 `utiny_`）→ `E-ABI-SYMBOL-RESERVED`、core helper 边界与 private 豁免、hidden helper 不进 `utiny_abi.h` 与 manifest。实现：`utiny_core::abi` 单一文法源，模块验证对 `is_public && !is_hidden` 导出执行；header/manifest/export wrapper 三处统一过滤 `is_hidden`。旧口径「全部 public 导出都受保留前缀拒绝」作废（stdlib helper 例外，§6.4）；libc C 源 helper 在 `c11_stdlib_archive` 编译后统一标记 hidden（`hide_stdlib_helpers`），修复首次全量门禁暴露的 `m6_cli` 回归；minilang 模块限定名（`util::double_with_bias`）作为内部链接同样置 hidden，修复 `frontend_spi_contract` 两项回归。 |

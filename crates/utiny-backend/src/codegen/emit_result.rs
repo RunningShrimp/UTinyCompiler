@@ -85,6 +85,7 @@ pub fn emit_module(module: &VerifiedModuleIrV2, opts: &CodegenOptions) -> Diagno
         .map(|i| (i.symbol.clone(), i.params.clone(), i.results.clone()))
         .collect();
     em.scan_closures(&program_view)?;
+    em.plan_export_wrappers(module);
     let mut out = String::new();
     em.emit_header(&mut out, &m.module_id);
     for imp in &m.imports {
@@ -103,6 +104,7 @@ pub fn emit_module(module: &VerifiedModuleIrV2, opts: &CodegenOptions) -> Diagno
     for (idx, f) in m.functions.iter().enumerate() {
         em.emit_function(&mut out, &program_view, idx, f)?;
     }
+    em.emit_export_wrappers(&mut out, module, &program_view)?;
     em.emit_iface_deep_eq(&mut out, &program_view)?;
     em.emit_dyn_call_dispatch(&mut out, &program_view)?;
     em.emit_string_globals(&mut out);

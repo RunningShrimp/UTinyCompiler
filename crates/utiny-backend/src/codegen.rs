@@ -39,6 +39,7 @@ mod emit_inst;
 mod emit_result;
 mod emit_select;
 mod emitter;
+mod export_abi;
 mod fn_ref_name;
 mod func_codegen;
 mod gen_eq;

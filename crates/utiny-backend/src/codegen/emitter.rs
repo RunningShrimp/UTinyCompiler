@@ -43,6 +43,9 @@ pub(super) struct Emitter<'a> {
     /// emitting a standalone module (empty for whole-program emission, where the
     /// linker has already rewritten `CallExtern` to `CallDirect`).
     pub(super) module_imports: Vec<(String, Vec<TypeId>, Vec<TypeId>)>,
+    /// ABI-CC-05: functions whose public symbol carries a C ABI wrapper, mapped
+    /// to the internal name their real definition is emitted under.
+    pub(super) fn_name_overrides: BTreeMap<usize, String>,
 }
 
 impl<'a> Emitter<'a> {
@@ -86,6 +89,7 @@ impl<'a> Emitter<'a> {
             eq_fns_emitted: BTreeSet::new(),
             dyn_call_fns: BTreeSet::new(),
             module_imports: Vec::new(),
+            fn_name_overrides: BTreeMap::new(),
         }
     }
 

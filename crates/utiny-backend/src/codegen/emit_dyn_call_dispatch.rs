@@ -221,6 +221,9 @@ impl<'a> Emitter<'a> {
     // ------------------------------------------------------------------ fns
 
     pub(super) fn llvm_fn_name(&self, ir: &ProgramIrV2, idx: usize) -> String {
+        if let Some(name) = self.fn_name_overrides.get(&idx) {
+            return name.clone();
+        }
         let f = &ir.functions[idx];
         if f.name == "main" && self.entry_policy == EntrySignaturePolicy::UnitReturn {
             "utiny_user_main".to_owned()

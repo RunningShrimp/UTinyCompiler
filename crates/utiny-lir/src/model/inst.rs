@@ -184,6 +184,14 @@ pub enum LirInst {
         op: LirChanOp,
         args: Vec<Reg>,
     },
+    /// Start a goroutine running `target` with `args`; it produces no value
+    /// and the spawn itself cannot fail, budget faults happen inside the
+    /// runtime. A direct target names the IR function; an indirect one reads
+    /// the function value or closure handle (a `Ptr`) the spawn lists first.
+    Spawn {
+        target: LirSpawnTarget,
+        args: Vec<Reg>,
+    },
     Phi {
         dst: Reg,
         ty: LirType,

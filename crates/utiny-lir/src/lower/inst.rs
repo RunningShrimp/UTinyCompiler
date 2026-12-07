@@ -97,6 +97,8 @@ impl Lowerer<'_> {
             | InstructionV2::ChanCloseAt { .. }
             | InstructionV2::ChanLen(..)
             | InstructionV2::ChanCap(..) => self.lower_inst_chan(inst, stack)?,
+            InstructionV2::SpawnGoroutineDirect { .. }
+            | InstructionV2::SpawnGoroutineIndirect { .. } => self.lower_inst_spawn(inst, stack)?,
             InstructionV2::BuiltinAt { .. } => self.lower_inst_builtin(inst, stack)?,
             InstructionV2::Drop => self.lower_inst_drop(inst, stack)?,
             other => self.lower_inst_unsupported(other)?,

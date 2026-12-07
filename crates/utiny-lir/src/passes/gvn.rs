@@ -164,7 +164,9 @@ fn value_key(inst: &LirInst) -> Option<Key> {
         // Interface handles carry runtime state; never CSE them.
         | LirInst::Interface { .. }
         // Channel operations mutate runtime state and can trap.
-        | LirInst::Chan { .. } => return None,
+        | LirInst::Chan { .. }
+        // A spawn schedules another goroutine; it is never a pure computation.
+        | LirInst::Spawn { .. } => return None,
     };
     if cfg::may_trap(inst) { None } else { Some(key) }
 }

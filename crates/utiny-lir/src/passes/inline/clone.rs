@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::passes::cfg;
-use crate::{LirBlock, LirFunction, LirInst, LirTerminator, Reg};
+use crate::{LirBlock, LirFunction, LirInst, LirSpawnTarget, LirTerminator, Reg};
 
 /// The continuation block id, the mapped entry block id, and the whole callee
 /// cloned with fresh register and block ids above everything the caller uses.
@@ -163,7 +163,7 @@ fn def_slot(inst: &mut LirInst) -> Option<&mut Reg> {
         | LirInst::Map { dst, .. }
         | LirInst::Interface { dst, .. }
         | LirInst::Chan { dst, .. } => dst.as_mut(),
-        LirInst::Store { .. } => None,
+        LirInst::Store { .. } | LirInst::Spawn { .. } => None,
     }
 }
 
@@ -204,6 +204,14 @@ fn map_operands(
         }
         LirInst::CallIndirect { callee, args, .. } => {
             *callee = rn(regs, *callee);
+            for a in args {
+                *a = rn(regs, *a);
+            }
+        }
+        LirInst::Spawn { target, args } => {
+            if let LirSpawnTarget::Indirect { callee, .. } = target {
+                *callee = rn(regs, *callee);
+            }
             for a in args {
                 *a = rn(regs, *a);
             }

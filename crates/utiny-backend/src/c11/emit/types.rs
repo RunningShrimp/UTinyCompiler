@@ -159,7 +159,7 @@ pub fn inst_def(inst: &LirInst) -> Option<Reg> {
         | LirInst::Interface { dst, .. }
         | LirInst::Chan { dst, .. } => dst.as_ref().copied(),
         LirInst::Str { dst, .. } => Some(*dst),
-        LirInst::Store { .. } => None,
+        LirInst::Store { .. } | LirInst::Spawn { .. } => None,
     }
 }
 
@@ -191,6 +191,6 @@ pub fn inst_def_ty(inst: &LirInst) -> Option<LirType> {
         LirInst::Chan { op, .. } => op.result_ty(),
         LirInst::Call { ty, .. } | LirInst::CallIndirect { ty, .. } => *ty,
         LirInst::Phi { ty, .. } => Some(*ty),
-        LirInst::Store { .. } => None,
+        LirInst::Store { .. } | LirInst::Spawn { .. } => None,
     }
 }

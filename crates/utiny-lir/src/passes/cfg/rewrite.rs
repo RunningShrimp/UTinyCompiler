@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 
 use super::{Cfg, block_of};
 use crate::{
-    BinOpKind, CastKind, LirBlock, LirFunction, LirInst, LirTerminator, LirType, Reg, UnOpKind,
+    BinOpKind, CastKind, LirBlock, LirFunction, LirInst, LirSpawnTarget, LirTerminator, LirType,
+    Reg, UnOpKind,
 };
 
 /// A register id that no parameter, definition, use or terminator operand
@@ -128,6 +129,14 @@ fn replace_inst_uses(inst: &mut LirInst, from: Reg, to: Reg, replaced: &mut bool
                 swap(a);
             }
         }
+        LirInst::Spawn { target, args } => {
+            if let LirSpawnTarget::Indirect { callee, .. } = target {
+                swap(callee);
+            }
+            for a in args {
+                swap(a);
+            }
+        }
         LirInst::Phi { incomings, .. } => {
             for (_, r) in incomings {
                 swap(r);
@@ -201,7 +210,9 @@ pub fn may_trap(inst: &LirInst) -> bool {
         // Interface make allocates; a call or an unchecked assertion can fault.
         | LirInst::Interface { .. }
         // Channels fault on nil handles, closed sends and allocation.
-        | LirInst::Chan { .. } => true,
+        | LirInst::Chan { .. }
+        // A spawn can fault on the goroutine budget or an allocation.
+        | LirInst::Spawn { .. } => true,
         LirInst::ConstInt { .. }
         | LirInst::ConstBool { .. }
         | LirInst::ConstFloat { .. }

@@ -7,6 +7,7 @@ mod inst_ops;
 mod interface_ops;
 mod map_ops;
 mod slice_ops;
+mod spawn;
 mod str_ops;
 
 pub use chan_ops::LirChanOp;
@@ -15,6 +16,7 @@ pub use inst::LirInst;
 pub use interface_ops::{LirIfaceMethod, LirIfaceMethodSig, LirIfaceTarget, LirInterfaceOp};
 pub use map_ops::LirMapOp;
 pub use slice_ops::LirSliceOp;
+pub use spawn::LirSpawnTarget;
 pub use str_ops::LirStrOp;
 
 /// An SSA virtual register (unique value name). Parameters occupy `Reg(0..n)`.

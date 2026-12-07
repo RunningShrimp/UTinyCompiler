@@ -185,7 +185,7 @@ pub fn dst_of(inst: &LirInst) -> Option<u32> {
         | LirInst::Map { dst, .. }
         | LirInst::Interface { dst, .. }
         | LirInst::Chan { dst, .. } => dst.map(|d| d.0),
-        LirInst::Store { .. } => None,
+        LirInst::Store { .. } | LirInst::Spawn { .. } => None,
     }
 }
 

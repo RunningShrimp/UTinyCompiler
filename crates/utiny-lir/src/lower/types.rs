@@ -32,6 +32,9 @@ impl Lowerer<'_> {
             // A map is an opaque runtime handle, like a slice; map
             // instructions interpret the key and value types.
             Some(TypeKind::Map { .. }) => Ok(LirType::Ptr),
+            // A channel is an opaque runtime handle; channel instructions
+            // interpret the element type.
+            Some(TypeKind::Chan { .. }) => Ok(LirType::Ptr),
             // A tagged enum is stack memory with a u32 tag at offset 0 and the
             // payload fields packed after it; its value is a pointer to that
             // memory, like a struct.

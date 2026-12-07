@@ -161,7 +161,8 @@ fn def_slot(inst: &mut LirInst) -> Option<&mut Reg> {
         | LirInst::DynContainer { dst, .. }
         | LirInst::Slice { dst, .. }
         | LirInst::Map { dst, .. }
-        | LirInst::Interface { dst, .. } => dst.as_mut(),
+        | LirInst::Interface { dst, .. }
+        | LirInst::Chan { dst, .. } => dst.as_mut(),
         LirInst::Store { .. } => None,
     }
 }
@@ -227,7 +228,8 @@ fn map_operands(
         | LirInst::Slice { args, .. }
         | LirInst::Str { args, .. }
         | LirInst::Map { args, .. }
-        | LirInst::Interface { args, .. } => {
+        | LirInst::Interface { args, .. }
+        | LirInst::Chan { args, .. } => {
             for a in args {
                 *a = rn(regs, *a);
             }

@@ -156,7 +156,8 @@ pub fn inst_def(inst: &LirInst) -> Option<Reg> {
         LirInst::DynContainer { dst, .. }
         | LirInst::Slice { dst, .. }
         | LirInst::Map { dst, .. }
-        | LirInst::Interface { dst, .. } => dst.as_ref().copied(),
+        | LirInst::Interface { dst, .. }
+        | LirInst::Chan { dst, .. } => dst.as_ref().copied(),
         LirInst::Str { dst, .. } => Some(*dst),
         LirInst::Store { .. } => None,
     }
@@ -187,6 +188,7 @@ pub fn inst_def_ty(inst: &LirInst) -> Option<LirType> {
         LirInst::Str { op, .. } => Some(op.result_ty()),
         LirInst::Map { op, .. } => op.result_ty(),
         LirInst::Interface { op, .. } => op.result_ty(),
+        LirInst::Chan { op, .. } => op.result_ty(),
         LirInst::Call { ty, .. } | LirInst::CallIndirect { ty, .. } => *ty,
         LirInst::Phi { ty, .. } => Some(*ty),
         LirInst::Store { .. } => None,

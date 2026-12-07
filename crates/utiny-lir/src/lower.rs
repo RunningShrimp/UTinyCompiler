@@ -26,9 +26,9 @@ use utiny_ir::v2::types::{FloatWidth, IntWidth, InterfaceMethodSig, TypeId, Type
 use utiny_ir::v2::{FunctionIrV2, VerifiedIrV2};
 
 use crate::{
-    BinOpKind, CastKind, CmpOpKind, LirBlock, LirDynBinaryOp, LirDynContainerOp, LirDynLiteral,
-    LirDynUnaryOp, LirFunction, LirIfaceMethod, LirIfaceMethodSig, LirIfaceTarget, LirInst,
-    LirInterfaceOp, LirMapOp, LirSliceOp, LirStrOp, LirTerminator, LirType, Reg, UnOpKind,
+    BinOpKind, CastKind, CmpOpKind, LirBlock, LirChanOp, LirDynBinaryOp, LirDynContainerOp,
+    LirDynLiteral, LirDynUnaryOp, LirFunction, LirIfaceMethod, LirIfaceMethodSig, LirIfaceTarget,
+    LirInst, LirInterfaceOp, LirMapOp, LirSliceOp, LirStrOp, LirTerminator, LirType, Reg, UnOpKind,
 };
 
 mod builtin;
@@ -39,6 +39,7 @@ mod inst;
 mod inst_aggregate;
 mod inst_alloc;
 mod inst_arith;
+mod inst_chan;
 mod inst_closure;
 mod inst_cmp;
 mod inst_const;

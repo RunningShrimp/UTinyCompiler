@@ -36,11 +36,8 @@ pub fn verify_lir_ssa(f: &LirFunction) -> DiagnosticResult<()> {
         for inst in &b.insts {
             if let Some(d) = inst.def() {
                 if def_block.contains_key(&d) {
-                    return Err(err(
-                        "E-LIR-SSA-REDEF",
-                        format!("register %{0} defined more than once", d.0)
-                            .replace("%{0}", &format!("%{}", d.0)),
-                    ));
+                    let dup = format!("register %{} defined more than once", d.0);
+                    return Err(err("E-LIR-SSA-REDEF", dup));
                 }
                 def_block.insert(d, b.id);
                 if let Some(t) = inst.result_ty() {
@@ -272,6 +269,7 @@ pub fn verify_lir_ssa(f: &LirFunction) -> DiagnosticResult<()> {
                     check_call_operands(inst, &def_ty)?;
                     check_string_operands(inst, &def_ty)?;
                     check_interface_operands(inst, &def_ty)?;
+                    check_chan_operands(inst, &def_ty)?;
                 }
             }
         }

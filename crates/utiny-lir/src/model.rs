@@ -1,5 +1,6 @@
 use super::*;
 
+mod chan_ops;
 mod dyn_ops;
 mod inst;
 mod inst_ops;
@@ -8,6 +9,7 @@ mod map_ops;
 mod slice_ops;
 mod str_ops;
 
+pub use chan_ops::LirChanOp;
 pub use dyn_ops::{LirDynBinaryOp, LirDynContainerOp, LirDynLiteral, LirDynUnaryOp};
 pub use inst::LirInst;
 pub use interface_ops::{LirIfaceMethod, LirIfaceMethodSig, LirIfaceTarget, LirInterfaceOp};

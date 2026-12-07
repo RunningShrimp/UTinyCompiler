@@ -210,6 +210,12 @@ fn scan_inst(
                 "a string instruction; the native string runtime is outside the c11-emit subset",
             ));
         }
+        LirInst::Chan { .. } => {
+            return Err(unsupported(
+                &f.name,
+                "a channel instruction; the native channel runtime is outside the c11-emit subset",
+            ));
+        }
         _ => {}
     }
     Ok(())

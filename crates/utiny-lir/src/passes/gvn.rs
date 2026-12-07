@@ -162,7 +162,9 @@ fn value_key(inst: &LirInst) -> Option<Key> {
         // Map operations expose opaque runtime state; never CSE them.
         | LirInst::Map { .. }
         // Interface handles carry runtime state; never CSE them.
-        | LirInst::Interface { .. } => return None,
+        | LirInst::Interface { .. }
+        // Channel operations mutate runtime state and can trap.
+        | LirInst::Chan { .. } => return None,
     };
     if cfg::may_trap(inst) { None } else { Some(key) }
 }

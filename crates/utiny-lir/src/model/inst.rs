@@ -176,6 +176,14 @@ pub enum LirInst {
         op: LirInterfaceOp,
         args: Vec<Reg>,
     },
+    /// One operation over an opaque channel handle; `dst` is the new channel,
+    /// the received element, the `ok` bool or the length/capacity, as the op
+    /// declares. The handle itself is a `Ptr`.
+    Chan {
+        dst: Option<Reg>,
+        op: LirChanOp,
+        args: Vec<Reg>,
+    },
     Phi {
         dst: Reg,
         ty: LirType,

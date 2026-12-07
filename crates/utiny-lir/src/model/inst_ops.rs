@@ -27,7 +27,8 @@ impl LirInst {
             LirInst::DynContainer { dst, .. }
             | LirInst::Slice { dst, .. }
             | LirInst::Map { dst, .. }
-            | LirInst::Interface { dst, .. } => *dst,
+            | LirInst::Interface { dst, .. }
+            | LirInst::Chan { dst, .. } => *dst,
             LirInst::Call { dst, .. } | LirInst::CallIndirect { dst, .. } => *dst,
             LirInst::Store { .. } => None,
         }
@@ -62,7 +63,8 @@ impl LirInst {
             | LirInst::Slice { args, .. }
             | LirInst::Str { args, .. }
             | LirInst::Map { args, .. }
-            | LirInst::Interface { args, .. } => args.clone(),
+            | LirInst::Interface { args, .. }
+            | LirInst::Chan { args, .. } => args.clone(),
             LirInst::Phi { incomings, .. } => incomings.iter().map(|(_, r)| *r).collect(),
         }
     }
@@ -91,6 +93,7 @@ impl LirInst {
             LirInst::Str { op, .. } => Some(op.result_ty()),
             LirInst::Map { op, .. } => op.result_ty(),
             LirInst::Interface { op, .. } => op.result_ty(),
+            LirInst::Chan { op, .. } => op.result_ty(),
             LirInst::Phi { ty, .. } => Some(*ty),
             LirInst::Store { .. } => None,
         }

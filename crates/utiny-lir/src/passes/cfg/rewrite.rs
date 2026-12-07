@@ -117,6 +117,17 @@ fn replace_inst_uses(inst: &mut LirInst, from: Reg, to: Reg, replaced: &mut bool
                 swap(a);
             }
         }
+        LirInst::MakeClosure { env, .. } => {
+            if let Some(env) = env {
+                swap(env);
+            }
+        }
+        LirInst::CallIndirect { callee, args, .. } => {
+            swap(callee);
+            for a in args {
+                swap(a);
+            }
+        }
         LirInst::Phi { incomings, .. } => {
             for (_, r) in incomings {
                 swap(r);
@@ -173,6 +184,7 @@ pub fn may_trap(inst: &LirInst) -> bool {
         | LirInst::Load { .. }
         | LirInst::Store { .. }
         | LirInst::Call { .. }
+        | LirInst::CallIndirect { .. }
         | LirInst::DynBox { .. }
         | LirInst::DynUnbox { .. }
         | LirInst::DynUnary { .. }
@@ -189,6 +201,7 @@ pub fn may_trap(inst: &LirInst) -> bool {
         | LirInst::ConstFloat { .. }
         | LirInst::ConstDyn { .. }
         | LirInst::ConstFunc { .. }
+        | LirInst::MakeClosure { .. }
         | LirInst::Cmp { .. }
         | LirInst::Gep { .. }
         | LirInst::PtrDiff { .. }

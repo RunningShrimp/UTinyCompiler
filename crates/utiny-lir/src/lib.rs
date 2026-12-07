@@ -24,6 +24,7 @@ use utiny_core::diagnostic_explain::{ExplainExample, ExplainRule};
 mod explain;
 mod model;
 mod verify_ssa;
+mod verify_ssa_call;
 mod verify_ssa_dyn;
 mod verify_ssa_map;
 mod verify_ssa_str;
@@ -36,6 +37,7 @@ pub use model::{
     Reg, UnOpKind,
 };
 pub use verify_ssa::verify_lir_ssa;
+use verify_ssa_call::check_call_operands;
 use verify_ssa_dyn::{check_dyn_operands, check_slice_operands};
 use verify_ssa_map::check_map_operands;
 use verify_ssa_str::check_string_operands;

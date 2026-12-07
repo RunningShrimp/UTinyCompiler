@@ -37,6 +37,11 @@ pub struct InterpOutcome {
 
 pub struct LirInterp {
     funcs: BTreeMap<String, LirFunction>,
+    /// Function names in the order of the lowered program, so a function index
+    /// (ConstFunc / closure target) resolves to the right name.
+    order: Vec<String>,
+    /// Closure handles: (function index, captured environment pointer).
+    closures: Vec<(usize, Option<u64>)>,
     mem: Vec<u8>,
     sizes: BTreeMap<u64, u64>,
     stdout: Vec<u8>,
@@ -135,6 +140,8 @@ impl LirInterp {
     pub fn new(funcs: &[LirFunction]) -> Self {
         Self {
             funcs: funcs.iter().map(|f| (f.name.clone(), f.clone())).collect(),
+            order: funcs.iter().map(|f| f.name.clone()).collect(),
+            closures: Vec::new(),
             // Address 0 stays reserved so it can act as the null pointer.
             mem: vec![0; 8],
             sizes: BTreeMap::new(),
@@ -325,11 +332,29 @@ impl LirInterp {
                         .to_owned(),
                 ));
             }
-            LirInst::ConstFunc { .. } => {
-                return Err(InterpError::Other(
-                    "function pointer constants are not supported by the test LIR interpreter"
-                        .to_owned(),
-                ));
+            LirInst::ConstFunc { dst, function } => {
+                regs.insert(
+                    dst.0,
+                    Val {
+                        ty: LirType::Ptr,
+                        bits: *function as u64,
+                    },
+                );
+            }
+            LirInst::MakeClosure { dst, function, env } => {
+                let env = match env {
+                    Some(env) => Some(Self::reg(regs, *env)?.bits),
+                    None => None,
+                };
+                // Handle 0 stays reserved so it can act as a null function value.
+                self.closures.push((*function, env));
+                regs.insert(
+                    dst.0,
+                    Val {
+                        ty: LirType::Ptr,
+                        bits: self.closures.len() as u64,
+                    },
+                );
             }
             LirInst::DynBox { .. }
             | LirInst::DynUnbox { .. }
@@ -501,6 +526,51 @@ impl LirInterp {
                 if let (Some(d), Some(t)) = (dst, ty) {
                     let v = out.first().copied().ok_or_else(|| {
                         InterpError::Other(format!("call to {callee} produced no value"))
+                    })?;
+                    regs.insert(
+                        d.0,
+                        Val {
+                            ty: *t,
+                            bits: mask(*t, v.bits),
+                        },
+                    );
+                }
+            }
+            LirInst::CallIndirect {
+                dst,
+                ty,
+                callee,
+                args,
+                is_closure,
+            } => {
+                let target = Self::reg(regs, *callee)?.bits;
+                let (function, env) = if *is_closure {
+                    if target == 0 {
+                        return Err(InterpError::Trap("E-VM-NULL-CALL".to_owned()));
+                    }
+                    *self.closures.get(target as usize - 1).ok_or_else(|| {
+                        InterpError::Other(format!("closure handle {target} is not known"))
+                    })?
+                } else {
+                    (target as usize, None)
+                };
+                let name = self.order.get(function).cloned().ok_or_else(|| {
+                    InterpError::Other(format!("function {function} is not known"))
+                })?;
+                let mut av = Vec::with_capacity(args.len() + usize::from(env.is_some()));
+                if let Some(env) = env {
+                    av.push(Val {
+                        ty: LirType::Ptr,
+                        bits: env,
+                    });
+                }
+                for r in args {
+                    av.push(Self::reg(regs, *r)?);
+                }
+                let out = self.call_symbol(&name, &av)?;
+                if let (Some(d), Some(t)) = (dst, ty) {
+                    let v = out.first().copied().ok_or_else(|| {
+                        InterpError::Other(format!("call to {name} produced no value"))
                     })?;
                     regs.insert(
                         d.0,

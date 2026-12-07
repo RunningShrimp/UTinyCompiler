@@ -138,6 +138,7 @@ pub fn inst_def(inst: &LirInst) -> Option<Reg> {
         | LirInst::ConstFloat { dst, .. }
         | LirInst::ConstDyn { dst, .. }
         | LirInst::ConstFunc { dst, .. }
+        | LirInst::MakeClosure { dst, .. }
         | LirInst::Alloca { dst, .. }
         | LirInst::BinOp { dst, .. }
         | LirInst::UnOp { dst, .. }
@@ -151,7 +152,7 @@ pub fn inst_def(inst: &LirInst) -> Option<Reg> {
         | LirInst::DynUnbox { dst, .. }
         | LirInst::DynUnary { dst, .. }
         | LirInst::DynBinary { dst, .. } => Some(*dst),
-        LirInst::Call { dst, .. } => *dst,
+        LirInst::Call { dst, .. } | LirInst::CallIndirect { dst, .. } => *dst,
         LirInst::DynContainer { dst, .. } | LirInst::Slice { dst, .. } => dst.as_ref().copied(),
         LirInst::Map { dst, .. } => dst.as_ref().copied(),
         LirInst::Str { dst, .. } => Some(*dst),
@@ -167,7 +168,7 @@ pub fn inst_def_ty(inst: &LirInst) -> Option<LirType> {
         LirInst::ConstInt { ty, .. } | LirInst::ConstFloat { ty, .. } => Some(*ty),
         LirInst::ConstBool { .. } => Some(LirType::Bool),
         LirInst::ConstDyn { .. } => Some(LirType::Dyn),
-        LirInst::ConstFunc { .. } => Some(LirType::Ptr),
+        LirInst::ConstFunc { .. } | LirInst::MakeClosure { .. } => Some(LirType::Ptr),
         LirInst::Alloca { .. } | LirInst::Gep { .. } => Some(LirType::Ptr),
         LirInst::BinOp { ty, .. }
         | LirInst::UnOp { ty, .. }
@@ -183,7 +184,7 @@ pub fn inst_def_ty(inst: &LirInst) -> Option<LirType> {
         LirInst::Slice { op, .. } => op.result_ty(),
         LirInst::Str { op, .. } => Some(op.result_ty()),
         LirInst::Map { op, .. } => op.result_ty(),
-        LirInst::Call { ty, .. } => *ty,
+        LirInst::Call { ty, .. } | LirInst::CallIndirect { ty, .. } => *ty,
         LirInst::Phi { ty, .. } => Some(*ty),
         LirInst::Store { .. } => None,
     }

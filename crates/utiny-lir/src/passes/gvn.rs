@@ -143,6 +143,8 @@ fn value_key(inst: &LirInst) -> Option<Key> {
         | LirInst::Load { .. }
         | LirInst::Store { .. }
         | LirInst::Call { .. }
+        | LirInst::CallIndirect { .. }
+        | LirInst::MakeClosure { .. }
         | LirInst::Phi { .. }
         // No structural key: dynamic literals and dynamic operations are not
         // CSE'd.

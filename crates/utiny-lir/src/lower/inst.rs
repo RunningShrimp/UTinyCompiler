@@ -80,6 +80,9 @@ impl Lowerer<'_> {
             InstructionV2::CallDirect { .. } | InstructionV2::CallExtern { .. } => {
                 self.lower_inst_call(inst, stack)?
             }
+            InstructionV2::MakeClosure { .. } | InstructionV2::CallIndirectAt { .. } => {
+                self.lower_inst_closure(inst, stack)?
+            }
             InstructionV2::BuiltinAt { .. } => self.lower_inst_builtin(inst, stack)?,
             InstructionV2::Drop => self.lower_inst_drop(inst, stack)?,
             other => self.lower_inst_unsupported(other)?,

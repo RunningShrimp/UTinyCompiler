@@ -112,6 +112,12 @@ pub fn emit_inst(
                 "a function pointer constant (ConstFunc); function values are outside the c11-emit subset",
             ));
         }
+        LirInst::MakeClosure { .. } | LirInst::CallIndirect { .. } => {
+            return Err(unsupported(
+                fn_name,
+                "a closure or indirect call; function values are outside the c11-emit subset",
+            ));
+        }
         LirInst::DynBox { .. }
         | LirInst::DynUnbox { .. }
         | LirInst::DynUnary { .. }

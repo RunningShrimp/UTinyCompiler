@@ -39,6 +39,7 @@ mod inst;
 mod inst_aggregate;
 mod inst_alloc;
 mod inst_arith;
+mod inst_closure;
 mod inst_cmp;
 mod inst_const;
 mod inst_dyn;

@@ -9,6 +9,7 @@ impl LirInst {
             | LirInst::ConstFloat { dst, .. }
             | LirInst::ConstDyn { dst, .. }
             | LirInst::ConstFunc { dst, .. }
+            | LirInst::MakeClosure { dst, .. }
             | LirInst::Alloca { dst, .. }
             | LirInst::BinOp { dst, .. }
             | LirInst::UnOp { dst, .. }
@@ -26,7 +27,7 @@ impl LirInst {
             LirInst::DynContainer { dst, .. }
             | LirInst::Slice { dst, .. }
             | LirInst::Map { dst, .. } => *dst,
-            LirInst::Call { dst, .. } => *dst,
+            LirInst::Call { dst, .. } | LirInst::CallIndirect { dst, .. } => *dst,
             LirInst::Store { .. } => None,
         }
     }
@@ -49,6 +50,10 @@ impl LirInst {
             LirInst::Load { addr, .. } => vec![*addr],
             LirInst::Store { addr, src, .. } => vec![*addr, *src],
             LirInst::Call { args, .. } => args.clone(),
+            LirInst::MakeClosure { env, .. } => env.iter().copied().collect(),
+            LirInst::CallIndirect { callee, args, .. } => std::iter::once(*callee)
+                .chain(args.iter().copied())
+                .collect(),
             LirInst::DynBox { src, .. } | LirInst::DynUnbox { src, .. } => vec![*src],
             LirInst::DynUnary { src, .. } => vec![*src],
             LirInst::DynBinary { lhs, rhs, .. } => vec![*lhs, *rhs],
@@ -66,7 +71,7 @@ impl LirInst {
             LirInst::ConstInt { ty, .. } | LirInst::ConstFloat { ty, .. } => Some(*ty),
             LirInst::ConstBool { .. } => Some(LirType::Bool),
             LirInst::ConstDyn { .. } => Some(LirType::Dyn),
-            LirInst::ConstFunc { .. } => Some(LirType::Ptr),
+            LirInst::ConstFunc { .. } | LirInst::MakeClosure { .. } => Some(LirType::Ptr),
             LirInst::Alloca { .. } | LirInst::Gep { .. } => Some(LirType::Ptr),
             LirInst::BinOp { ty, .. }
             | LirInst::UnOp { ty, .. }
@@ -74,7 +79,7 @@ impl LirInst {
             | LirInst::PtrDiff { ty, .. } => Some(*ty),
             LirInst::Cast { to, .. } => Some(*to),
             LirInst::Cmp { .. } => Some(LirType::Bool),
-            LirInst::Call { ty, .. } => *ty,
+            LirInst::Call { ty, .. } | LirInst::CallIndirect { ty, .. } => *ty,
             LirInst::DynBox { .. } => Some(LirType::Dyn),
             LirInst::DynUnbox { to, .. } => Some(*to),
             LirInst::DynUnary { op, .. } => Some(op.result_ty()),

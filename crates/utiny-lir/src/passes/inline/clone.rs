@@ -141,6 +141,7 @@ fn def_slot(inst: &mut LirInst) -> Option<&mut Reg> {
         | LirInst::ConstFloat { dst, .. }
         | LirInst::ConstDyn { dst, .. }
         | LirInst::ConstFunc { dst, .. }
+        | LirInst::MakeClosure { dst, .. }
         | LirInst::Alloca { dst, .. }
         | LirInst::BinOp { dst, .. }
         | LirInst::UnOp { dst, .. }
@@ -156,6 +157,7 @@ fn def_slot(inst: &mut LirInst) -> Option<&mut Reg> {
         | LirInst::DynBinary { dst, .. }
         | LirInst::Str { dst, .. } => Some(dst),
         LirInst::Call { dst, .. }
+        | LirInst::CallIndirect { dst, .. }
         | LirInst::DynContainer { dst, .. }
         | LirInst::Slice { dst, .. }
         | LirInst::Map { dst, .. } => dst.as_mut(),
@@ -189,6 +191,17 @@ fn map_operands(
             *src = rn(regs, *src);
         }
         LirInst::Call { args, .. } => {
+            for a in args {
+                *a = rn(regs, *a);
+            }
+        }
+        LirInst::MakeClosure { env, .. } => {
+            if let Some(env) = env {
+                *env = rn(regs, *env);
+            }
+        }
+        LirInst::CallIndirect { callee, args, .. } => {
+            *callee = rn(regs, *callee);
             for a in args {
                 *a = rn(regs, *a);
             }

@@ -67,6 +67,8 @@ pub(super) fn inst_value(analysis: &Analysis, inst: &LirInst) -> Lat {
         | LirInst::Load { .. }
         | LirInst::Store { .. }
         | LirInst::Call { .. }
+        | LirInst::CallIndirect { .. }
+        | LirInst::MakeClosure { .. }
         | LirInst::Gep { .. }
         | LirInst::PtrDiff { .. }
         | LirInst::Phi { .. }

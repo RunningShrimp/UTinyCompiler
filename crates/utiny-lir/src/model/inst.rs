@@ -1,0 +1,177 @@
+use super::*;
+
+/// A single SSA instruction (each `dst` is a fresh SSA definition).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "inst", rename_all = "snake_case")]
+pub enum LirInst {
+    ConstInt {
+        dst: Reg,
+        ty: LirType,
+        bits: u64,
+    },
+    ConstBool {
+        dst: Reg,
+        value: bool,
+    },
+    ConstFloat {
+        dst: Reg,
+        ty: LirType,
+        bits: u64,
+    },
+    /// Materialize a dynamic-value literal; `dst` is a `Dyn` handle. Reads no
+    /// registers. It is a pure constant (removable when unused) but, unlike the
+    /// scalar constants, it is not an arithmetic constant the optimizers fold.
+    ConstDyn {
+        dst: Reg,
+        lit: LirDynLiteral,
+    },
+    /// Materialize the address of function `function` as a `Ptr` (a plain
+    /// function value, not a closure).
+    ConstFunc {
+        dst: Reg,
+        function: usize,
+    },
+    /// Box a concrete scalar/pointer value into a fresh `Dyn` handle.
+    DynBox {
+        dst: Reg,
+        src: Reg,
+    },
+    /// Unbox a `Dyn` handle to the concrete type `to`.
+    DynUnbox {
+        dst: Reg,
+        to: LirType,
+        src: Reg,
+    },
+    /// Apply a dynamic unary operator; the result type comes from the op.
+    DynUnary {
+        dst: Reg,
+        op: LirDynUnaryOp,
+        src: Reg,
+    },
+    /// Apply a dynamic binary operator; the result type comes from the op.
+    DynBinary {
+        dst: Reg,
+        op: LirDynBinaryOp,
+        lhs: Reg,
+        rhs: Reg,
+    },
+    /// Apply a dynamic container/attribute operator. `args` are in operand
+    /// push order; pure-effect ops define no register.
+    DynContainer {
+        dst: Option<Reg>,
+        op: LirDynContainerOp,
+        args: Vec<Reg>,
+    },
+    /// Apply an opaque slice operation. `args` are in operand-push order and
+    /// the result type comes from the op; `Set` defines no register.
+    Slice {
+        dst: Option<Reg>,
+        op: LirSliceOp,
+        args: Vec<Reg>,
+    },
+    /// Apply a string operation. `args` are in operand-push order; the result
+    /// type comes from the op.
+    Str {
+        dst: Reg,
+        op: LirStrOp,
+        args: Vec<Reg>,
+    },
+    /// Apply an opaque map operation; a map handle is a `Ptr` and the result type comes from the op.
+    Map {
+        dst: Option<Reg>,
+        op: LirMapOp,
+        args: Vec<Reg>,
+    },
+    /// A stack slot of `size * count` bytes; `dst` is a `Ptr`.
+    Alloca {
+        dst: Reg,
+        size: u64,
+        count: Reg,
+    },
+    BinOp {
+        dst: Reg,
+        op: BinOpKind,
+        ty: LirType,
+        lhs: Reg,
+        rhs: Reg,
+        /// Trap when the result does not fit `ty` (checked overflow).
+        checked: bool,
+    },
+    UnOp {
+        dst: Reg,
+        op: UnOpKind,
+        ty: LirType,
+        src: Reg,
+        /// Trap when the result does not fit `ty` (checked overflow).
+        checked: bool,
+    },
+    /// Comparison of two `ty` operands producing a `Bool` in `dst`.
+    Cmp {
+        dst: Reg,
+        op: CmpOpKind,
+        ty: LirType,
+        lhs: Reg,
+        rhs: Reg,
+    },
+    /// Explicit conversion of `src` from `from` to `to`.
+    Cast {
+        dst: Reg,
+        kind: CastKind,
+        from: LirType,
+        to: LirType,
+        src: Reg,
+    },
+    /// `dst = base + index * scale` byte address arithmetic; `dst` is a `Ptr`.
+    Gep {
+        dst: Reg,
+        base: Reg,
+        index: Reg,
+        scale: u64,
+    },
+    /// `dst = (lhs - rhs) / scale` as an integer.
+    PtrDiff {
+        dst: Reg,
+        ty: LirType,
+        lhs: Reg,
+        rhs: Reg,
+        scale: u64,
+    },
+    Load {
+        dst: Reg,
+        ty: LirType,
+        addr: Reg,
+    },
+    Store {
+        ty: LirType,
+        addr: Reg,
+        src: Reg,
+    },
+    Call {
+        dst: Option<Reg>,
+        ty: Option<LirType>,
+        callee: String,
+        args: Vec<Reg>,
+    },
+    /// Build a closure value: function `function` plus the captured
+    /// environment pointer `env`; `dst` is an opaque closure handle (`Ptr`).
+    MakeClosure {
+        dst: Reg,
+        function: usize,
+        env: Option<Reg>,
+    },
+    /// Call through a function value or closure handle. `callee` is a `Ptr`;
+    /// `is_closure` prepends the captured environment as the first argument.
+    CallIndirect {
+        dst: Option<Reg>,
+        ty: Option<LirType>,
+        callee: Reg,
+        args: Vec<Reg>,
+        is_closure: bool,
+    },
+    Phi {
+        dst: Reg,
+        ty: LirType,
+        /// `(predecessor_block_id, incoming_reg)` pairs.
+        incomings: Vec<(usize, Reg)>,
+    },
+}

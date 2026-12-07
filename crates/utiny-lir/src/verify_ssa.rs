@@ -5,8 +5,7 @@ use super::*;
 /// - `E-LIR-SSA-REDEF`: every `Reg` has exactly one definition (params + insts);
 /// - `E-LIR-SSA-UNDEF`: every used `Reg` is defined and dominated by its def
 ///   (same block before use, or defined in a block that dominates the use);
-/// - `E-LIR-SSA-PHI-PRED`: every phi incoming block is an actual predecessor
-///   (via terminator edges) of the phi's block;
+/// - `E-LIR-SSA-PHI-PRED`: every phi incoming block is a terminator predecessor;
 /// - `E-LIR-TYPE`: instruction declared types match their operand types.
 pub fn verify_lir_ssa(f: &LirFunction) -> DiagnosticResult<()> {
     // 0. Entry block must exist and every terminator target must be a real block.
@@ -271,6 +270,7 @@ pub fn verify_lir_ssa(f: &LirFunction) -> DiagnosticResult<()> {
                     check_dyn_operands(inst, &def_ty)?;
                     check_slice_operands(inst, &def_ty)?;
                     check_map_operands(inst, &def_ty)?;
+                    check_call_operands(inst, &def_ty)?;
                     check_string_operands(inst, &def_ty)?;
                 }
             }

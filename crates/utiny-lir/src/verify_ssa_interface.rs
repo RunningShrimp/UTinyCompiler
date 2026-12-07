@@ -35,8 +35,11 @@ pub(super) fn check_interface_operands(
             None => Ok(()),
         }
     };
-    if let Some(receiver) = args.first() {
-        want(receiver, LirType::Ptr, "interface handle")?;
+    // Make takes the payload, not a handle: its operand may be any scalar.
+    if !matches!(op, LirInterfaceOp::Make { .. }) {
+        if let Some(receiver) = args.first() {
+            want(receiver, LirType::Ptr, "interface handle")?;
+        }
     }
     if let LirInterfaceOp::Call { method, .. } = op {
         for (i, (arg, ty)) in args[1..].iter().zip(method.params.iter()).enumerate() {

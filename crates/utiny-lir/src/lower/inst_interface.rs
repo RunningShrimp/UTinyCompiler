@@ -201,7 +201,9 @@ impl Lowerer<'_> {
         Ok(())
     }
 
-    /// Every method the concrete type implements, from the program itables.
+    /// Every method the concrete type implements, from the program itables. The
+    /// set is empty when the type has no registered interface methods, which is
+    /// the normal case for a value wrapped into the empty interface (`any`).
     fn iface_method_set(&self, concrete: TypeId) -> DiagnosticResult<Vec<LirIfaceMethod>> {
         let concrete = self.table.unwrap_named(concrete);
         let mut out: Vec<LirIfaceMethod> = Vec::new();
@@ -263,12 +265,6 @@ impl Lowerer<'_> {
                     None => out.push(method),
                 }
             }
-        }
-        if out.is_empty() {
-            return Err(invalid(
-                "E-IR-ITABLE",
-                "the concrete type implements no interface registered in this program",
-            ));
         }
         Ok(out)
     }

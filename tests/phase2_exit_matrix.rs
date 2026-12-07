@@ -12,12 +12,14 @@
 //! are not yet reachable are `#[ignore]`d with the current blocking stage so the
 //! default suite stays green while `-- --ignored` exposes the real gap.
 //!
-//! Current status (2026-12-07, HEAD b9b9546):
-//! - reachable (8): c11-v2, go1-v2, c11-v3, go1-v3, c23-v4, go1.27-v4,
-//!   minilang, cpp20.
-//! - ignored targets (4): c0/go0 (still IR v1), py3
-//!   (E-LIR-UNSUPPORTED-INST: DynConst), rust2024
-//!   (E-LIR-UNSUPPORTED-TYPE: String).
+//! Current status (2026-12-07):
+//! - reachable (9): c11-v2, go1-v2, c11-v3, go1-v3, c23-v4, go1.27-v4,
+//!   minilang, cpp20 and rust2024 (prelude functions are injected only when
+//!   the user program references them).
+//! - ignored targets (3): c0/go0 (still IR v1) and py3. Python's minimal
+//!   program still reaches FieldPtr, exception packets, Complex and
+//!   slice-typed runtime helpers; the dynamic-value family is lowered now, so
+//!   ThrowAt is the current first blocker.
 
 use std::fs;
 use std::path::PathBuf;
@@ -404,15 +406,12 @@ exit_target!(exit_c23_v4, 6);
 exit_target!(exit_go1_27_v4, 7);
 exit_target!(exit_minilang, 8);
 
-// IR v2 profiles blocked inside lowering.
+exit_target!(exit_cpp20, 10);
+exit_target!(exit_rust2024, 11);
+
+// IR v2 profile still blocked inside lowering.
 exit_target!(
     exit_py3,
     9,
-    ignore = "Phase 2 exit target: py3/0.1 IR v2 lowering fails with E-LIR-UNSUPPORTED-INST for DynConst, which utiny-lir cannot lower yet."
-);
-exit_target!(exit_cpp20, 10);
-exit_target!(
-    exit_rust2024,
-    11,
-    ignore = "Phase 2 exit target: rust2024/0.1 IR v2 lowering fails with E-LIR-UNSUPPORTED-TYPE for String, which utiny-lir cannot lower yet."
+    ignore = "Phase 2 exit target: py3/0.1 IR v2 lowering fails with E-LIR-UNSUPPORTED-INST for ThrowAt (exception packets); FieldPtr, Complex and slice-typed runtime helpers follow."
 );

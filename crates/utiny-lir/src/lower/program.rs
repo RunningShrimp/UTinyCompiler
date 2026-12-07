@@ -12,6 +12,7 @@ pub fn lower_program_to_lir(program: &VerifiedIrV2) -> DiagnosticResult<Vec<LirF
             &ir.functions,
             &ir.extern_imports,
             &ir.type_table,
+            &ir.itables,
         )?);
     }
     Ok(out)
@@ -23,11 +24,13 @@ pub fn lower_function_to_lir(
     functions: &[FunctionIrV2],
     imports: &[ImportFunc],
     table: &TypeTable,
+    itables: &[ITableDef],
 ) -> DiagnosticResult<LirFunction> {
     let mut lw = Lowerer {
         table,
         functions,
         imports,
+        itables,
         next_reg: f.params.len() as u32,
         next_block: f.blocks.len(),
         blocks: Vec::new(),

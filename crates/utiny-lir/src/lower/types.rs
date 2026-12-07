@@ -36,7 +36,11 @@ impl Lowerer<'_> {
             // payload fields packed after it; its value is a pointer to that
             // memory, like a struct.
             Some(TypeKind::TaggedEnum { .. }) => Ok(LirType::Ptr),
-            Some(TypeKind::Pointer { .. })
+            // An interface handle is opaque: its concrete type id and method
+            // set travel inside the handle, and interface instructions
+            // interpret them; the value itself is a pointer.
+            Some(TypeKind::Interface { .. })
+            | Some(TypeKind::Pointer { .. })
             | Some(TypeKind::Func { .. })
             | Some(TypeKind::Array { .. })
             | Some(TypeKind::Struct { .. })

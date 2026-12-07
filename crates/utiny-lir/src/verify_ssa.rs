@@ -61,9 +61,8 @@ pub fn verify_lir_ssa(f: &LirFunction) -> DiagnosticResult<()> {
     }
     let doms = compute_dominators(f, &preds);
 
-    // 3a. Phi incoming blocks must be actual predecessors (checked BEFORE the
-    // use-availability pass so a non-predecessor phi reports E-LIR-SSA-PHI-PRED
-    // rather than a spurious use-before-def).
+    // 3a. Phi incoming blocks must be actual predecessors; this runs BEFORE the
+    // use-availability pass so a bad phi reports PHI-PRED, not a use-before-def.
     for b in &f.blocks {
         for inst in &b.insts {
             if let LirInst::Phi { incomings, .. } = inst {
@@ -272,6 +271,7 @@ pub fn verify_lir_ssa(f: &LirFunction) -> DiagnosticResult<()> {
                     check_map_operands(inst, &def_ty)?;
                     check_call_operands(inst, &def_ty)?;
                     check_string_operands(inst, &def_ty)?;
+                    check_interface_operands(inst, &def_ty)?;
                 }
             }
         }

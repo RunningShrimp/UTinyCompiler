@@ -5,6 +5,9 @@
 
 use std::collections::BTreeMap;
 
+#[path = "lir_interp/iface.rs"]
+mod iface;
+
 use utiny_core::numerics::{
     IntFault, IntOverflowPolicy, NumericCmp, NumericFloatOp, NumericIntOp, canonicalize_f32,
     canonicalize_f64, eval_f32_cmp, eval_f32_op, eval_f32_to_f64, eval_f64_cmp, eval_f64_op,
@@ -12,7 +15,8 @@ use utiny_core::numerics::{
     eval_int_to_f64,
 };
 use utiny_lir::{
-    BinOpKind, CastKind, CmpOpKind, LirFunction, LirInst, LirTerminator, LirType, Reg, UnOpKind,
+    BinOpKind, CastKind, CmpOpKind, LirFunction, LirIfaceMethod, LirInst, LirTerminator, LirType,
+    Reg, UnOpKind,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +39,15 @@ pub struct InterpOutcome {
     pub stdout: Vec<u8>,
 }
 
+/// One interface handle: the concrete type id, every method that concrete
+/// type implements, and the payload value the handle wraps.
+#[derive(Debug, Clone)]
+struct IfaceVal {
+    concrete: u32,
+    methods: Vec<LirIfaceMethod>,
+    payload: Val,
+}
+
 pub struct LirInterp {
     funcs: BTreeMap<String, LirFunction>,
     /// Function names in the order of the lowered program, so a function index
@@ -42,6 +55,8 @@ pub struct LirInterp {
     order: Vec<String>,
     /// Closure handles: (function index, captured environment pointer).
     closures: Vec<(usize, Option<u64>)>,
+    /// Interface handles; handle 0 is the nil interface.
+    interfaces: Vec<IfaceVal>,
     mem: Vec<u8>,
     sizes: BTreeMap<u64, u64>,
     stdout: Vec<u8>,
@@ -142,6 +157,7 @@ impl LirInterp {
             funcs: funcs.iter().map(|f| (f.name.clone(), f.clone())).collect(),
             order: funcs.iter().map(|f| f.name.clone()).collect(),
             closures: Vec::new(),
+            interfaces: Vec::new(),
             // Address 0 stays reserved so it can act as the null pointer.
             mem: vec![0; 8],
             sizes: BTreeMap::new(),
@@ -381,6 +397,7 @@ impl LirInterp {
                     "string instructions are not supported by the test LIR interpreter".to_owned(),
                 ));
             }
+            LirInst::Interface { dst, op, args } => self.exec_interface(dst, op, args, regs)?,
             LirInst::Alloca { dst, size, count } => {
                 let c = Self::reg(regs, *count)?;
                 // `StackAllocAt` reads the element count as a signed integer and
@@ -585,6 +602,7 @@ impl LirInterp {
         Ok(())
     }
 
+    /// Interface handles live in a side table; see `iface.rs`.
     fn call_symbol(&mut self, name: &str, args: &[Val]) -> Result<Vec<Val>, InterpError> {
         if self.funcs.contains_key(name) {
             return self.call(name, args.to_vec());

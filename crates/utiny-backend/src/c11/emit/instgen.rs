@@ -118,6 +118,12 @@ pub fn emit_inst(
                 "a closure or indirect call; function values are outside the c11-emit subset",
             ));
         }
+        LirInst::Interface { .. } => {
+            return Err(unsupported(
+                fn_name,
+                "an interface instruction; the native interface runtime is outside the c11-emit subset",
+            ));
+        }
         LirInst::DynBox { .. }
         | LirInst::DynUnbox { .. }
         | LirInst::DynUnary { .. }

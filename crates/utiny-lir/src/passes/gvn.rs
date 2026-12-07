@@ -160,7 +160,9 @@ fn value_key(inst: &LirInst) -> Option<Key> {
         // String operations can trap on bounds checks.
         | LirInst::Str { .. }
         // Map operations expose opaque runtime state; never CSE them.
-        | LirInst::Map { .. } => return None,
+        | LirInst::Map { .. }
+        // Interface handles carry runtime state; never CSE them.
+        | LirInst::Interface { .. } => return None,
     };
     if cfg::may_trap(inst) { None } else { Some(key) }
 }

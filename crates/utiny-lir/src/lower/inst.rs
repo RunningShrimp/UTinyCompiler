@@ -86,6 +86,11 @@ impl Lowerer<'_> {
             InstructionV2::MakeClosure { .. } | InstructionV2::CallIndirectAt { .. } => {
                 self.lower_inst_closure(inst, stack)?
             }
+            InstructionV2::MakeInterface { .. }
+            | InstructionV2::WidenInterface { .. }
+            | InstructionV2::CallInterfaceAt { .. }
+            | InstructionV2::TypeAssertAt { .. }
+            | InstructionV2::InterfaceTypeId(..) => self.lower_inst_interface(inst, stack)?,
             InstructionV2::BuiltinAt { .. } => self.lower_inst_builtin(inst, stack)?,
             InstructionV2::Drop => self.lower_inst_drop(inst, stack)?,
             other => self.lower_inst_unsupported(other)?,

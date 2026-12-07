@@ -168,6 +168,14 @@ pub enum LirInst {
         args: Vec<Reg>,
         is_closure: bool,
     },
+    /// One operation over an opaque interface handle; `dst` is the payload
+    /// value, an `ok` bool, a method result or the concrete type id, as the
+    /// op declares. The handle itself is a `Ptr`.
+    Interface {
+        dst: Option<Reg>,
+        op: LirInterfaceOp,
+        args: Vec<Reg>,
+    },
     Phi {
         dst: Reg,
         ty: LirType,

@@ -16,6 +16,7 @@ pub(super) struct Lowerer<'a> {
     pub(super) table: &'a TypeTable,
     pub(super) functions: &'a [FunctionIrV2],
     pub(super) imports: &'a [ImportFunc],
+    pub(super) itables: &'a [ITableDef],
     pub(super) next_reg: u32,
     pub(super) next_block: usize,
     pub(super) blocks: Vec<LirBlock>,

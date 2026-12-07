@@ -346,6 +346,11 @@ impl LirInterp {
                     "slice instructions are not supported by the test LIR interpreter".to_owned(),
                 ));
             }
+            LirInst::Map { .. } => {
+                return Err(InterpError::Other(
+                    "map instructions are not supported by the test LIR interpreter".to_owned(),
+                ));
+            }
             LirInst::Str { .. } => {
                 return Err(InterpError::Other(
                     "string instructions are not supported by the test LIR interpreter".to_owned(),

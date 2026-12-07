@@ -273,15 +273,16 @@ fn test_lir_p2_2b_08_driver_facade_lowers_and_reports_unsupported() {
     g.write("go.mod", "module p22b\n\ngo 1.21\n");
     g.write(
         "main.go",
-        "package main\n\nfunc main() {\n\tm := map[string]int{\"a\": 1}\n\t_ = m\n}\n",
+        "package main\n\nfunc main() {\n\tc := make(chan int)\n\t_ = c\n}\n",
     );
     let go_input = ProjectInput::from_go_mod_root(g.0.clone()).expect("discover go.mod");
     let go_outcome = Session::new()
         .build(&go_input)
         .expect("go1 frontend build must succeed");
-    // Go slices lower since P2-1b; maps are still outside the LIR type model.
+    // Go slices lower since P2-1b and maps since P2-1e; channels are still
+    // outside the LIR type model.
     let report = utiny_compiler::driver::lower_to_lir(verified_v2(&go_outcome))
-        .expect_err("Go maps are outside the P2-2b lowering boundary");
+        .expect_err("Go channels are outside the P2-2b lowering boundary");
     assert!(
         report
             .diagnostics

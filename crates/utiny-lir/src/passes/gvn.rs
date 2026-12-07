@@ -156,7 +156,9 @@ fn value_key(inst: &LirInst) -> Option<Key> {
         // Slice operations mutate their backing storage and can trap.
         | LirInst::Slice { .. }
         // String operations can trap on bounds checks.
-        | LirInst::Str { .. } => return None,
+        | LirInst::Str { .. }
+        // Map operations expose opaque runtime state; never CSE them.
+        | LirInst::Map { .. } => return None,
     };
     if cfg::may_trap(inst) { None } else { Some(key) }
 }

@@ -48,6 +48,12 @@ impl Lowerer<'_> {
             | InstructionV2::StringIndexAt { .. }
             | InstructionV2::StringSliceAt { .. }
             | InstructionV2::StringConcatAt { .. } => self.lower_inst_str(inst, stack)?,
+            InstructionV2::MapMake { .. }
+            | InstructionV2::MapGetAt { .. }
+            | InstructionV2::MapSetAt { .. }
+            | InstructionV2::MapDeleteAt { .. }
+            | InstructionV2::MapLen(..)
+            | InstructionV2::MapEntriesAt { .. } => self.lower_inst_map(inst, stack)?,
             InstructionV2::ProjectField { .. }
             | InstructionV2::SetField { .. }
             | InstructionV2::FieldPtr { .. } => self.lower_inst_field(inst, stack)?,

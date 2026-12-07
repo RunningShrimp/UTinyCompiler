@@ -23,7 +23,9 @@ impl LirInst {
             | LirInst::DynBinary { dst, .. }
             | LirInst::Str { dst, .. }
             | LirInst::Phi { dst, .. } => Some(*dst),
-            LirInst::DynContainer { dst, .. } | LirInst::Slice { dst, .. } => *dst,
+            LirInst::DynContainer { dst, .. }
+            | LirInst::Slice { dst, .. }
+            | LirInst::Map { dst, .. } => *dst,
             LirInst::Call { dst, .. } => *dst,
             LirInst::Store { .. } => None,
         }
@@ -52,7 +54,8 @@ impl LirInst {
             LirInst::DynBinary { lhs, rhs, .. } => vec![*lhs, *rhs],
             LirInst::DynContainer { args, .. }
             | LirInst::Slice { args, .. }
-            | LirInst::Str { args, .. } => args.clone(),
+            | LirInst::Str { args, .. }
+            | LirInst::Map { args, .. } => args.clone(),
             LirInst::Phi { incomings, .. } => incomings.iter().map(|(_, r)| *r).collect(),
         }
     }
@@ -79,6 +82,7 @@ impl LirInst {
             LirInst::DynContainer { op, .. } => op.result_ty(),
             LirInst::Slice { op, .. } => op.result_ty(),
             LirInst::Str { op, .. } => Some(op.result_ty()),
+            LirInst::Map { op, .. } => op.result_ty(),
             LirInst::Phi { ty, .. } => Some(*ty),
             LirInst::Store { .. } => None,
         }

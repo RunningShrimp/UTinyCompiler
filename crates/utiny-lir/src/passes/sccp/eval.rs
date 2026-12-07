@@ -78,7 +78,8 @@ pub(super) fn inst_value(analysis: &Analysis, inst: &LirInst) -> Lat {
         | LirInst::DynBinary { .. }
         | LirInst::DynContainer { .. }
         | LirInst::Slice { .. }
-        | LirInst::Str { .. } => Lat::Over,
+        | LirInst::Str { .. }
+        | LirInst::Map { .. } => Lat::Over,
     }
 }
 

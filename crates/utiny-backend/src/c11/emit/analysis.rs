@@ -192,6 +192,12 @@ fn scan_inst(
                 "a slice instruction; the native slice runtime is outside the c11-emit subset",
             ));
         }
+        LirInst::Map { .. } => {
+            return Err(unsupported(
+                &f.name,
+                "a map instruction; the native map runtime is outside the c11-emit subset",
+            ));
+        }
         LirInst::Str { .. } => {
             return Err(unsupported(
                 &f.name,

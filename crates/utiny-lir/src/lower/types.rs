@@ -29,6 +29,9 @@ impl Lowerer<'_> {
             // A slice is an opaque runtime descriptor; element types are only
             // interpreted by slice instructions.
             Some(TypeKind::Slice { .. }) => Ok(LirType::Slice),
+            // A map is an opaque runtime handle, like a slice; map
+            // instructions interpret the key and value types.
+            Some(TypeKind::Map { .. }) => Ok(LirType::Ptr),
             Some(TypeKind::Pointer { .. })
             | Some(TypeKind::Func { .. })
             | Some(TypeKind::Array { .. })

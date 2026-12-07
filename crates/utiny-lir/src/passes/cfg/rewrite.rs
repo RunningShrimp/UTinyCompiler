@@ -131,7 +131,8 @@ fn replace_inst_uses(inst: &mut LirInst, from: Reg, to: Reg, replaced: &mut bool
         }
         LirInst::DynContainer { args, .. }
         | LirInst::Slice { args, .. }
-        | LirInst::Str { args, .. } => {
+        | LirInst::Str { args, .. }
+        | LirInst::Map { args, .. } => {
             for a in args {
                 swap(a);
             }
@@ -180,7 +181,9 @@ pub fn may_trap(inst: &LirInst) -> bool {
         // Slice make/get/set/append fault on allocation and bounds checks.
         | LirInst::Slice { .. }
         // String index/slice fault on bounds checks.
-        | LirInst::Str { .. } => true,
+        | LirInst::Str { .. }
+        // Map make can fail allocation; get/set/delete fault on a nil map.
+        | LirInst::Map { .. } => true,
         LirInst::ConstInt { .. }
         | LirInst::ConstBool { .. }
         | LirInst::ConstFloat { .. }

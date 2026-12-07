@@ -2,10 +2,12 @@ use super::*;
 
 mod dyn_ops;
 mod inst_ops;
+mod map_ops;
 mod slice_ops;
 mod str_ops;
 
 pub use dyn_ops::{LirDynBinaryOp, LirDynContainerOp, LirDynLiteral, LirDynUnaryOp};
+pub use map_ops::LirMapOp;
 pub use slice_ops::LirSliceOp;
 pub use str_ops::LirStrOp;
 
@@ -164,6 +166,12 @@ pub enum LirInst {
     Str {
         dst: Reg,
         op: LirStrOp,
+        args: Vec<Reg>,
+    },
+    /// Apply an opaque map operation; a map handle is a `Ptr` and the result type comes from the op.
+    Map {
+        dst: Option<Reg>,
+        op: LirMapOp,
         args: Vec<Reg>,
     },
     /// A stack slot of `size * count` bytes; `dst` is a `Ptr`.

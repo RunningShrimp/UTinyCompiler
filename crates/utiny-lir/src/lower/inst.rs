@@ -48,9 +48,9 @@ impl Lowerer<'_> {
             | InstructionV2::StringIndexAt { .. }
             | InstructionV2::StringSliceAt { .. }
             | InstructionV2::StringConcatAt { .. } => self.lower_inst_str(inst, stack)?,
-            InstructionV2::ProjectField { .. } | InstructionV2::SetField { .. } => {
-                self.lower_inst_field(inst, stack)?
-            }
+            InstructionV2::ProjectField { .. }
+            | InstructionV2::SetField { .. }
+            | InstructionV2::FieldPtr { .. } => self.lower_inst_field(inst, stack)?,
             InstructionV2::ReadUnionFieldAt { .. } | InstructionV2::WriteUnionFieldAt { .. } => {
                 self.lower_inst_union(inst, stack)?
             }

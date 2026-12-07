@@ -110,6 +110,25 @@ impl Lowerer<'_> {
                     ty: *ty,
                 });
             }
+            InstructionV2::FieldPtr {
+                ptr_ty,
+                field_idx,
+                out_ptr_ty,
+            } => {
+                let target = self.pointee(*ptr_ty)?;
+                let is_struct = matches!(self.kind(target)?, TypeKind::Struct { .. });
+                let (_, off) = if is_struct {
+                    self.struct_field(target, *field_idx)?
+                } else {
+                    self.union_field(target, *field_idx)?
+                };
+                let base = self.pop(stack, "FieldPtr")?;
+                let addr = self.gep_const(base.reg, off);
+                stack.push(TypedReg {
+                    reg: addr,
+                    ty: *out_ptr_ty,
+                });
+            }
             _ => unreachable!("lower_inst_field handles only field projection"),
         }
         Ok(())

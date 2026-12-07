@@ -4,6 +4,7 @@
 //! or the SSA LIR that `utiny-lir` lowers from it, and never depends on any
 //! language frontend AST.
 
+pub mod abi_header;
 pub mod c11;
 pub mod codegen;
 pub mod driver;

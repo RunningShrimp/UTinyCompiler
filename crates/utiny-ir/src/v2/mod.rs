@@ -2,6 +2,7 @@ pub mod artifact;
 pub mod bigint;
 pub mod dyn_runtime;
 pub mod inst;
+pub mod lift_v1;
 pub mod linker;
 pub mod memory;
 pub mod module;
@@ -17,6 +18,7 @@ pub use inst::{
     DynUnaryOp, FloatOp, FunctionIrV2, ITableDef, InstructionV2, IntOp, OverflowMode, ProgramIrV2,
     SelectCaseOp, StdlibBuiltinOp, TerminatorV2, VerifiedIrV2,
 };
+pub use lift_v1::lift_v1_program_to_v2;
 pub use linker::{link_modules_v2, link_modules_v2_bag, link_modules_v2_bag_extern};
 pub use memory::{AllocKind, MemoryStore, PtrHandle};
 pub use module::{

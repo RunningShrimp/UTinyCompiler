@@ -158,6 +158,36 @@ pub(super) fn add_ir_verify_rules(reg: &mut ExplainRegistry) {
                 "IR loads a local slot that is not definitely initialized",
                 "profiles requiring definite initialization must write every local slot before reading it",
             ),
+            (
+                "E-LIFT-CALL",
+                "IR v1 call cannot be lifted to IR v2",
+                "every lifted call must reference a defined v1 function whose parameter and result types match the v2 signature",
+            ),
+            (
+                "E-LIFT-COMPARE",
+                "IR v1 comparison cannot be lifted to IR v2",
+                "ordering comparisons in v2 only accept i32 operands; compare wider or pointer values with Eq/Ne or cast first",
+            ),
+            (
+                "E-LIFT-LOCAL",
+                "IR v1 local slot cannot be lifted to IR v2",
+                "lifted locals must be declared once, use a v2-representable type, and lie within the 65535-slot limit",
+            ),
+            (
+                "E-LIFT-PARAM",
+                "IR v1 parameter list cannot be lifted to IR v2",
+                "lifted parameters need a v2-representable type and must fit in the v2 local slot limit",
+            ),
+            (
+                "E-LIFT-STACK",
+                "IR v1 operand stack does not match its declared types",
+                "each lifted instruction must pop exactly the operands the v1 semantics require, with matching types",
+            ),
+            (
+                "E-LIFT-TARGET",
+                "IR v1 target cannot be lifted to IR v2",
+                "only `utiny-vm32-v1` programs can be lifted to `utiny-vm64-v2`",
+            ),
         ],
     );
 }

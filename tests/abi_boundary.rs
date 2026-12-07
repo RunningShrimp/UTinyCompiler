@@ -131,6 +131,7 @@ fn link_case(
             params: Vec::new(),
             results: vec![i32_ty],
             is_public: true,
+            is_hidden: false,
         }],
         imports: vec![ImportFunc {
             symbol: symbol.to_owned(),

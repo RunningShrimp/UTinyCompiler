@@ -20,7 +20,7 @@ impl<'a> Emitter<'a> {
     /// carry the C ABI wrapper.
     pub(super) fn plan_export_wrappers(&mut self, module: &VerifiedModuleIrV2) {
         for export in &module.module().exports {
-            if !export.is_public || export.symbol == "main" {
+            if !export.is_public || export.is_hidden || export.symbol == "main" {
                 continue;
             }
             self.fn_name_overrides
@@ -36,7 +36,7 @@ impl<'a> Emitter<'a> {
         ir: &ProgramIrV2,
     ) -> DiagnosticResult<()> {
         for export in &module.module().exports {
-            if !export.is_public || export.symbol == "main" {
+            if !export.is_public || export.is_hidden || export.symbol == "main" {
                 continue;
             }
             self.emit_export_wrapper(out, export, ir)?;

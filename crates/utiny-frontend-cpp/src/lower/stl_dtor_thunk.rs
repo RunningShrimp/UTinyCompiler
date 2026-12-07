@@ -287,6 +287,7 @@ impl<'u> Lowerer<'u> {
             params: sig_params,
             results: Vec::new(),
             is_public: false,
+            is_hidden: false,
         });
         idx
     }

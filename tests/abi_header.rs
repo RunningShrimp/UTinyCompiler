@@ -56,7 +56,7 @@ fn i32_const(ty: TypeId) -> InstructionV2 {
     InstructionV2::ConstInt { ty, bits: 0 }
 }
 
-fn build_module(table: TypeTable, specs: Vec<FuncSpec>) -> VerifiedModuleIrV2 {
+fn build_module_raw(table: TypeTable, specs: Vec<FuncSpec>) -> ModuleIrV2 {
     register_minilang();
     let functions = specs
         .iter()
@@ -83,6 +83,7 @@ fn build_module(table: TypeTable, specs: Vec<FuncSpec>) -> VerifiedModuleIrV2 {
             params: spec.params.clone(),
             results: spec.results.clone(),
             is_public: spec.public,
+            is_hidden: false,
         })
         .collect();
     let mut module = ModuleIrV2 {
@@ -102,7 +103,11 @@ fn build_module(table: TypeTable, specs: Vec<FuncSpec>) -> VerifiedModuleIrV2 {
         itables: Vec::new(),
     };
     module.interface_digest = module.compute_interface_digest();
-    verify_module_ir_v2(module).expect("fixture module must verify")
+    module
+}
+
+fn build_module(table: TypeTable, specs: Vec<FuncSpec>) -> VerifiedModuleIrV2 {
+    verify_module_ir_v2(build_module_raw(table, specs)).expect("fixture module must verify")
 }
 
 #[test]
@@ -112,7 +117,7 @@ fn test_abi_header_01_golden_single_export() {
     let module = build_module(
         table,
         vec![spec(
-            "utiny_add",
+            "abi_add",
             vec![i32_ty, i32_ty],
             vec![i32_ty],
             vec![i32_const(i32_ty)],
@@ -128,7 +133,7 @@ fn test_abi_header_01_golden_single_export() {
         "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n",
         "typedef struct utiny_string { const char *ptr; uint64_t len; } utiny_string;\n",
         "typedef struct utiny_slice { void *ptr; uint64_t len; uint64_t cap; } utiny_slice;\n\n",
-        "int32_t utiny_add(int32_t arg0, int32_t arg1);\n",
+        "int32_t abi_add(int32_t arg0, int32_t arg1);\n",
         "\n",
         "#ifdef __cplusplus\n}\n#endif\n\n",
         "#endif /* UTINY_ABI_H */\n",
@@ -161,7 +166,7 @@ fn test_abi_header_02_spells_the_abi_stable_surface() {
         is_closure: false,
     });
     let alpha = spec(
-        "utiny_alpha",
+        "abi_alpha",
         vec![
             i8_ty, u8_ty, i16_ty, u16_ty, bool_ty, f32_ty, f64_ty, ptr_ty, string_ty, c64_ty,
         ],
@@ -169,14 +174,14 @@ fn test_abi_header_02_spells_the_abi_stable_surface() {
         vec![i32_const(i32_ty)],
     );
     let beta = spec(
-        "utiny_beta",
+        "abi_beta",
         Vec::new(),
         vec![string_ty],
         vec![InstructionV2::ConstString(Vec::new())],
     );
-    let gamma = spec("utiny_gamma", Vec::new(), Vec::new(), Vec::new());
+    let gamma = spec("abi_gamma", Vec::new(), Vec::new(), Vec::new());
     let delta = spec(
-        "utiny_delta",
+        "abi_delta",
         vec![fn_ty],
         vec![i32_ty],
         vec![i32_const(i32_ty)],
@@ -184,9 +189,9 @@ fn test_abi_header_02_spells_the_abi_stable_surface() {
     let module = build_module(table, vec![delta, gamma, beta, alpha]);
     let header = emit_abi_header(&module).expect("header generation must succeed");
     for needle in [
-        "int32_t utiny_alpha(int8_t arg0, uint8_t arg1, int16_t arg2, uint16_t arg3, bool arg4, float arg5, double arg6, void * arg7, utiny_string arg8, float _Complex arg9);",
-        "utiny_string utiny_beta(void);",
-        "void utiny_gamma(void);",
+        "int32_t abi_alpha(int8_t arg0, uint8_t arg1, int16_t arg2, uint16_t arg3, bool arg4, float arg5, double arg6, void * arg7, utiny_string arg8, float _Complex arg9);",
+        "utiny_string abi_beta(void);",
+        "void abi_gamma(void);",
         "typedef int32_t (*utiny_fn_",
     ] {
         assert!(header.contains(needle), "missing {needle:?} in:\n{header}");
@@ -205,14 +210,14 @@ fn test_abi_header_02_spells_the_abi_stable_surface() {
         "{typedef_line}"
     );
     assert!(
-        header.contains(&format!("int32_t utiny_delta({name} arg0);")),
+        header.contains(&format!("int32_t abi_delta({name} arg0);")),
         "the export must reuse the typedef:\n{header}"
     );
     assert!(
         !header.contains("utiny_slice arg"),
         "no by-value slice may be spelled"
     );
-    assert!(header.find("utiny_alpha").unwrap() < header.find("utiny_beta").unwrap());
+    assert!(header.find("abi_alpha").unwrap() < header.find("abi_beta").unwrap());
 }
 
 #[test]
@@ -223,13 +228,13 @@ fn test_abi_header_03_byte_identical_across_export_order() {
         first_table,
         vec![
             spec(
-                "utiny_a",
+                "abi_a",
                 Vec::new(),
                 vec![first_i32],
                 vec![i32_const(first_i32)],
             ),
             spec(
-                "utiny_b",
+                "abi_b",
                 Vec::new(),
                 vec![first_i32],
                 vec![i32_const(first_i32)],
@@ -242,13 +247,13 @@ fn test_abi_header_03_byte_identical_across_export_order() {
         second_table,
         vec![
             spec(
-                "utiny_b",
+                "abi_b",
                 Vec::new(),
                 vec![second_i32],
                 vec![i32_const(second_i32)],
             ),
             spec(
-                "utiny_a",
+                "abi_a",
                 Vec::new(),
                 vec![second_i32],
                 vec![i32_const(second_i32)],
@@ -258,7 +263,7 @@ fn test_abi_header_03_byte_identical_across_export_order() {
     let first_header = emit_abi_header(&first).expect("first header");
     let second_header = emit_abi_header(&second).expect("second header");
     assert_eq!(first_header, second_header);
-    assert!(first_header.contains("int32_t utiny_a(void);\nint32_t utiny_b(void);\n"));
+    assert!(first_header.contains("int32_t abi_a(void);\nint32_t abi_b(void);\n"));
 }
 
 #[test]
@@ -271,7 +276,7 @@ fn test_abi_header_04_private_exports_are_omitted() {
         table,
         vec![
             spec(
-                "utiny_shown",
+                "abi_shown",
                 Vec::new(),
                 vec![i32_ty],
                 vec![i32_const(i32_ty)],
@@ -280,7 +285,7 @@ fn test_abi_header_04_private_exports_are_omitted() {
         ],
     );
     let header = emit_abi_header(&module).expect("header generation must succeed");
-    assert!(header.contains("int32_t utiny_shown(void);"));
+    assert!(header.contains("int32_t abi_shown(void);"));
     assert!(
         !header.contains("hidden"),
         "private exports must not leak:\n{header}"
@@ -302,7 +307,7 @@ fn test_abi_header_05_by_value_slice_is_rejected() {
     let message = expect_code(
         table,
         vec![spec(
-            "utiny_s",
+            "abi_s",
             vec![slice_ty],
             vec![i32_ty],
             vec![i32_const(i32_ty)],
@@ -322,7 +327,7 @@ fn test_abi_header_06_handles_and_closures_are_rejected() {
     });
     let message = expect_code(
         table,
-        vec![spec("utiny_m", vec![map_ty], Vec::new(), Vec::new())],
+        vec![spec("abi_m", vec![map_ty], Vec::new(), Vec::new())],
         "E-ABI-HANDLE-ESCAPE",
     );
     assert!(message.contains("runtime handle"), "{message}");
@@ -335,7 +340,7 @@ fn test_abi_header_06_handles_and_closures_are_rejected() {
     });
     let message = expect_code(
         table,
-        vec![spec("utiny_c", vec![closure_ty], Vec::new(), Vec::new())],
+        vec![spec("abi_c", vec![closure_ty], Vec::new(), Vec::new())],
         "E-ABI-HANDLE-ESCAPE",
     );
     assert!(message.contains("closure"), "{message}");
@@ -365,7 +370,7 @@ fn test_abi_header_07_aggregates_multi_results_and_symbols_are_rejected() {
     });
     let message = expect_code(
         table,
-        vec![spec("utiny_g", vec![struct_ty], Vec::new(), Vec::new())],
+        vec![spec("abi_g", vec![struct_ty], Vec::new(), Vec::new())],
         "E-ABI-CC-UNSUPPORTED",
     );
     assert!(message.contains("aggregate"), "{message}");
@@ -375,7 +380,7 @@ fn test_abi_header_07_aggregates_multi_results_and_symbols_are_rejected() {
     let message = expect_code(
         table,
         vec![spec(
-            "utiny_two",
+            "abi_two",
             Vec::new(),
             vec![i32_ty, i32_ty],
             vec![i32_const(i32_ty), i32_const(i32_ty)],
@@ -386,7 +391,7 @@ fn test_abi_header_07_aggregates_multi_results_and_symbols_are_rejected() {
 
     let table = TypeTable::new_v2();
     let i32_ty = table.i32_id();
-    let message = expect_code(
+    let module = build_module_raw(
         table,
         vec![spec(
             "9bad",
@@ -394,27 +399,18 @@ fn test_abi_header_07_aggregates_multi_results_and_symbols_are_rejected() {
             vec![i32_ty],
             vec![i32_const(i32_ty)],
         )],
-        "E-ABI-SYMBOL-INVALID",
     );
-    assert!(message.contains("ABI-SYM-01"), "{message}");
+    let error = verify_module_ir_v2(module).expect_err("invalid export name must be rejected");
+    assert_eq!(error.code, "E-ABI-SYMBOL-INVALID");
+    assert!(error.message.contains("ABI-SYM-01"), "{error:?}");
 
     let table = TypeTable::new_v2();
     let i32_ty = table.i32_id();
     let message = expect_code(
         table,
         vec![
-            spec(
-                "utiny_dup",
-                Vec::new(),
-                vec![i32_ty],
-                vec![i32_const(i32_ty)],
-            ),
-            spec(
-                "utiny_dup",
-                Vec::new(),
-                vec![i32_ty],
-                vec![i32_const(i32_ty)],
-            ),
+            spec("abi_dup", Vec::new(), vec![i32_ty], vec![i32_const(i32_ty)]),
+            spec("abi_dup", Vec::new(), vec![i32_ty], vec![i32_const(i32_ty)]),
         ],
         "E-ABI-SYMBOL-INVALID",
     );
@@ -430,13 +426,13 @@ fn test_abi_header_08_c11_compiler_accepts_the_header() {
         table,
         vec![
             spec(
-                "utiny_add",
+                "abi_add",
                 vec![i32_ty, i32_ty],
                 vec![i32_ty],
                 vec![i32_const(i32_ty)],
             ),
             spec(
-                "utiny_echo",
+                "abi_echo",
                 vec![string_ty],
                 vec![string_ty],
                 vec![InstructionV2::LoadLocal(0)],
@@ -473,21 +469,21 @@ fn test_abi_header_04_merges_modules_in_symbol_order() {
     let ib = table_b.i32_id();
     let first = build_module(
         table_b,
-        vec![spec("utiny_b", Vec::new(), vec![ib], vec![i32_const(ib)])],
+        vec![spec("abi_b", Vec::new(), vec![ib], vec![i32_const(ib)])],
     );
     let table_a = TypeTable::new_v2();
     let ia = table_a.i32_id();
     let second = build_module(
         table_a,
-        vec![spec("utiny_a", Vec::new(), vec![ia], vec![i32_const(ia)])],
+        vec![spec("abi_a", Vec::new(), vec![ia], vec![i32_const(ia)])],
     );
     let header = emit_abi_header_for_modules(&[first, second]).expect("merged header");
     let a = header
-        .find("int32_t utiny_a(void);")
-        .expect("utiny_a prototype");
+        .find("int32_t abi_a(void);")
+        .expect("abi_a prototype");
     let b = header
-        .find("int32_t utiny_b(void);")
-        .expect("utiny_b prototype");
+        .find("int32_t abi_b(void);")
+        .expect("abi_b prototype");
     assert!(a < b, "public exports are ordered by symbol:\n{header}");
 }
 
@@ -498,7 +494,7 @@ fn test_abi_header_05_duplicate_export_across_modules_is_rejected() {
         let ty = table.i32_id();
         build_module(
             table,
-            vec![spec("utiny_dup", Vec::new(), vec![ty], vec![i32_const(ty)])],
+            vec![spec("abi_dup", Vec::new(), vec![ty], vec![i32_const(ty)])],
         )
     };
     let err = emit_abi_header_for_modules(&[make(), make()])

@@ -1,3 +1,5 @@
+use utiny_core::abi::{is_valid_c_symbol, reserved_export_prefix};
+
 use super::*;
 
 #[derive(Debug, Clone)]
@@ -38,6 +40,28 @@ pub fn verify_module_ir_v2(module: ModuleIrV2) -> DiagnosticResult<VerifiedModul
         ));
     }
     for exp in &module.exports {
+        if exp.is_public && !exp.is_hidden {
+            if let Some(prefix) = reserved_export_prefix(&exp.symbol) {
+                return Err(abi_mod_err(
+                    "E-ABI-SYMBOL-RESERVED",
+                    &format!(
+                        "public export symbol {:?} uses the reserved prefix {prefix:?} (ABI-SYM-02)",
+                        exp.symbol
+                    ),
+                    "rename the export; utiny_, utiny_rt_ and llvm. are reserved for compiler and runtime helpers",
+                ));
+            }
+            if !is_valid_c_symbol(&exp.symbol) {
+                return Err(abi_mod_err(
+                    "E-ABI-SYMBOL-INVALID",
+                    &format!(
+                        "public export symbol {:?} is not a valid C identifier (ABI-SYM-01)",
+                        exp.symbol
+                    ),
+                    "rename the export to match [A-Za-z_][A-Za-z0-9_]{0,254}",
+                ));
+            }
+        }
         let Some(f) = module.functions.get(exp.local_fn_idx) else {
             return Err(mod_err("E-MOD-FORMAT", "export local_fn_idx out of bounds"));
         };
@@ -233,6 +257,14 @@ impl LibraryArchive {
             modules: verified,
         })
     }
+}
+
+/// An ABI boundary error raised while verifying a module: same stage as the
+/// linker boundary checker so diagnostics group under "link".
+fn abi_mod_err(code: &str, message: &str, help: &str) -> Box<Diagnostic> {
+    let mut diagnostic = Diagnostic::project_config(code, message, help);
+    diagnostic.stage = "link".to_owned();
+    diagnostic
 }
 
 pub(super) fn mod_err(code: &str, message: &str) -> Box<Diagnostic> {

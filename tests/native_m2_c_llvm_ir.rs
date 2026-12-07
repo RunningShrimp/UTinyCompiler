@@ -934,6 +934,7 @@ fn test_native_m2_18_module_imports_and_type_lowering() {
             params: vec![],
             results: vec![i32_ty],
             is_public: true,
+            is_hidden: false,
         }],
         imports: vec![ImportFunc {
             symbol: "extern_helper".to_owned(),

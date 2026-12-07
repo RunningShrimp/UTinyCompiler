@@ -28,7 +28,11 @@ pub fn emit_abi_manifest(modules: &[VerifiedModuleIrV2]) -> DiagnosticResult<Str
     for module in modules {
         let m = module.module();
         let table = &m.local_type_table;
-        for export in m.exports.iter().filter(|export| export.is_public) {
+        for export in m
+            .exports
+            .iter()
+            .filter(|export| export.is_public && !export.is_hidden)
+        {
             validate_symbol(&export.symbol)?;
             let mut fn_types: BTreeMap<String, TypeId> = BTreeMap::new();
             let mut params = Vec::with_capacity(export.params.len());

@@ -1129,6 +1129,7 @@ fn test_ir_v2_extended_builtins_and_linker_relocation() {
             params: vec![i32_a],
             results: vec![opt_a],
             is_public: true,
+            is_hidden: false,
         }],
         imports: vec![],
         functions: vec![FunctionIrV2 {
@@ -1189,6 +1190,7 @@ fn test_ir_v2_extended_builtins_and_linker_relocation() {
             params: vec![],
             results: vec![i32_b],
             is_public: true,
+            is_hidden: false,
         }],
         imports: vec![ImportFunc {
             symbol: "make_some".to_owned(),

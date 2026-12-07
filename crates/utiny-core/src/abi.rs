@@ -94,3 +94,33 @@ pub fn abi_codegen_profile(triple: &str) -> Option<AbiCodegenProfile> {
         _ => None,
     }
 }
+
+/// ABI-SYM-01: longest exported symbol accepted, in bytes.
+pub const MAX_SYMBOL_LEN: usize = 255;
+
+/// ABI-SYM-01: [A-Za-z_][A-Za-z0-9_]{0,254}.
+///
+/// The grammar is shared by the linker boundary checker (extern imports) and
+/// module verification (public exports), so both surfaces agree on what a
+/// legal symbol is.
+pub fn is_valid_c_symbol(symbol: &str) -> bool {
+    let bytes = symbol.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= MAX_SYMBOL_LEN
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        && bytes[1..]
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+}
+
+/// ABI-SYM-02: prefixes reserved for compiler-generated helpers and the
+/// runtime. Ordered longest first so the reported prefix is the specific one.
+const RESERVED_EXPORT_PREFIXES: [&str; 3] = ["utiny_rt_", "utiny_", "llvm."];
+
+/// The reserved prefix a symbol starts with, if any (ABI-SYM-02).
+pub fn reserved_export_prefix(symbol: &str) -> Option<&'static str> {
+    RESERVED_EXPORT_PREFIXES
+        .iter()
+        .copied()
+        .find(|prefix| symbol.starts_with(prefix))
+}

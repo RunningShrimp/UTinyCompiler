@@ -103,6 +103,7 @@ impl<'u> Lowerer<'u> {
                 params,
                 results,
                 is_public: f.is_public,
+                is_hidden: false,
             });
         }
     }

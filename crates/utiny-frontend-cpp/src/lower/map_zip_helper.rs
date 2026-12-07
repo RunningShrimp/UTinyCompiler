@@ -177,6 +177,7 @@ impl<'u> Lowerer<'u> {
             params: self.functions[idx].params.clone(),
             results: self.functions[idx].results.clone(),
             is_public: false,
+            is_hidden: false,
         });
         idx
     }

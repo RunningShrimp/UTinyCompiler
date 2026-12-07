@@ -221,6 +221,7 @@ pub fn compile_tu_module_with_mode_bag(
             params: f.params.clone(),
             results: f.results.clone(),
             is_public: !def.is_static,
+            is_hidden: false,
         });
     }
 

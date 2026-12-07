@@ -28,6 +28,9 @@ pub fn build_libc_builtins_module() -> ModuleIrV2 {
 
     let mut functions = Vec::new();
     let mut exports = Vec::new();
+    // ABI-SYM-02: compiler helpers keep the reserved utiny_ prefix and stay
+    // hidden from the C ABI surface (SPEC-ABI-001 6.4).
+    let is_compiler_helper = |name: &str| matches!(name, "utiny_isnan" | "utiny_isinf");
     let mut add_fn = |name: &str, params: Vec<_>, results: Vec<_>, insts: Vec<InstructionV2>| {
         let idx = functions.len();
         let ret_cnt = results.len();
@@ -47,6 +50,7 @@ pub fn build_libc_builtins_module() -> ModuleIrV2 {
             params,
             results,
             is_public: true,
+            is_hidden: is_compiler_helper(name),
         });
     };
 

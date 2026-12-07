@@ -11,6 +11,11 @@ pub struct ExportFunc {
     pub params: Vec<TypeId>,
     pub results: Vec<TypeId>,
     pub is_public: bool,
+    /// ABI-SYM-02: a compiler helper exported inside utiny but not part of the
+    /// C ABI surface. Hidden exports are exempt from the reserved-prefix rule
+    /// and are skipped by the header, manifest and wrapper emitters.
+    #[serde(default)]
+    pub is_hidden: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

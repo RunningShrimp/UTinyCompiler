@@ -124,6 +124,7 @@ fn helper_module(body_const: u64) -> VerifiedModuleIrV2 {
             params: vec![i32, i32],
             results: vec![i32],
             is_public: true,
+            is_hidden: false,
         }],
         imports: vec![],
         functions: vec![add_fn],
@@ -168,6 +169,7 @@ fn main_module() -> VerifiedModuleIrV2 {
             params: vec![],
             results: vec![i32],
             is_public: true,
+            is_hidden: false,
         }],
         imports: vec![ImportFunc {
             symbol: "add".to_owned(),

@@ -199,6 +199,7 @@ impl<'u> Lowerer<'u> {
             params: vec![any_ptr],
             results: vec![],
             is_public: false,
+            is_hidden: false,
         });
         idx
     }

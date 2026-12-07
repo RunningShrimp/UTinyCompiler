@@ -107,6 +107,7 @@ fn fixture_module() -> VerifiedModuleIrV2 {
             params: vec![],
             results: vec![i32_ty],
             is_public: true,
+            is_hidden: false,
         }],
         imports: vec![
             ImportFunc {

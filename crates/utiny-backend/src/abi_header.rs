@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use utiny_core::abi::is_valid_c_symbol;
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
 use utiny_ir::v2::{FloatWidth, TypeId, TypeKind, TypeTable, VerifiedModuleIrV2};
 
@@ -43,14 +44,7 @@ pub fn emit_abi_header(module: &VerifiedModuleIrV2) -> DiagnosticResult<String> 
 }
 
 pub(crate) fn validate_symbol(symbol: &str) -> DiagnosticResult<()> {
-    let bytes = symbol.as_bytes();
-    let valid = !bytes.is_empty()
-        && bytes.len() <= 255
-        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
-        && bytes[1..]
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
-    if valid {
+    if is_valid_c_symbol(symbol) {
         Ok(())
     } else {
         Err(abi_error(

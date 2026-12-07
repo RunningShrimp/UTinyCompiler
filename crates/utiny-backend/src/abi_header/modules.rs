@@ -14,7 +14,11 @@ pub(super) struct HeaderParts {
 pub(super) fn collect_module(module: &VerifiedModuleIrV2) -> DiagnosticResult<HeaderParts> {
     let m = module.module();
     let table = &m.local_type_table;
-    let mut public: Vec<&ExportFunc> = m.exports.iter().filter(|e| e.is_public).collect();
+    let mut public: Vec<&ExportFunc> = m
+        .exports
+        .iter()
+        .filter(|e| e.is_public && !e.is_hidden)
+        .collect();
     public.sort_by(|a, b| a.symbol.cmp(&b.symbol));
     let mut fn_types: BTreeMap<String, TypeId> = BTreeMap::new();
     for export in &public {

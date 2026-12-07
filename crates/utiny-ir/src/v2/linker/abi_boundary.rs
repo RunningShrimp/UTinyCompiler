@@ -10,15 +10,14 @@
 
 use std::collections::BTreeSet;
 
-use super::*;
+use utiny_core::abi::is_valid_c_symbol;
 
-/// ABI-SYM-01: [A-Za-z_][A-Za-z0-9_]{0,254}.
-const MAX_SYMBOL_LEN: usize = 255;
+use super::*;
 
 /// Runs every static boundary rule over the whole-program extern imports.
 pub(super) fn check_extern_abi(program: &ProgramIrV2, bag: &mut DiagnosticBag) {
     for import in &program.extern_imports {
-        if !valid_symbol(&import.symbol) {
+        if !is_valid_c_symbol(&import.symbol) {
             push(
                 bag,
                 "E-ABI-SYMBOL-INVALID",
@@ -142,20 +141,6 @@ fn push(
         Diagnostic::user_source_with_span(code, "link", message, source.clone(), help);
     diagnostic.anchor = Some(anchor);
     bag.push_boxed(diagnostic);
-}
-
-fn valid_symbol(symbol: &str) -> bool {
-    if symbol.len() > MAX_SYMBOL_LEN {
-        return false;
-    }
-    let mut chars = symbol.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if first != '_' && !first.is_ascii_alphabetic() {
-        return false;
-    }
-    chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
 /// ABI-BOUND-10: runtime-owned handles must not reach non-utiny code. The scan

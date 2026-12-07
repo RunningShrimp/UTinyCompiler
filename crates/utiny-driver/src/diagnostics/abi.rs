@@ -17,6 +17,16 @@ pub(super) fn add_abi_rules(registry: &mut ExplainRegistry) {
                 "native-extern",
             ),
             (
+                "E-ABI-SYMBOL-RESERVED",
+                "project_config",
+                "link",
+                "public export uses a reserved symbol prefix",
+                "the prefixes utiny_, utiny_rt_ and llvm. are reserved for compiler-generated helpers and runtime support, so a public export must not use them (ABI-SYM-02); compiler helpers stay hidden from the C ABI surface (SPEC-ABI-001 6.4)",
+                ALL_PROFILES,
+                "inspect",
+                "native-extern",
+            ),
+            (
                 "E-ABI-HANDLE-ESCAPE",
                 "user_source",
                 "link",

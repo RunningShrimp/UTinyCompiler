@@ -75,6 +75,7 @@ fn build_module(table: TypeTable, specs: Vec<Export>) -> VerifiedModuleIrV2 {
             params: spec.1.clone(),
             results: spec.2.clone(),
             is_public: true,
+            is_hidden: false,
         })
         .collect();
     let mut module = ModuleIrV2 {
@@ -119,18 +120,18 @@ fn test_abi_manifest_01_lists_public_exports_in_symbol_order() {
         table,
         vec![
             spec(
-                "utiny_b",
+                "abi_b",
                 vec![i32_ty, i32_ty],
                 vec![i32_ty],
                 vec![i32_const(i32_ty)],
             ),
-            spec("utiny_a", Vec::new(), vec![i32_ty], vec![i32_const(i32_ty)]),
+            spec("abi_a", Vec::new(), vec![i32_ty], vec![i32_const(i32_ty)]),
         ],
     );
     let value = parse(&[module]);
     assert_eq!(value["abi"], "utiny.abi.v1");
     assert_eq!(value["abi_version"], "1.0");
-    assert_eq!(names(&value), ["utiny_a", "utiny_b"]);
+    assert_eq!(names(&value), ["abi_a", "abi_b"]);
     let symbols = value["symbols"].as_array().expect("symbols");
     assert_eq!(symbols[0]["params"], Value::Array(Vec::new()));
     assert_eq!(
@@ -155,7 +156,7 @@ fn test_abi_manifest_02_merges_modules_and_rejects_duplicate_symbols() {
     let a = build_module(
         table,
         vec![spec(
-            "utiny_a",
+            "abi_a",
             Vec::new(),
             vec![i32_ty],
             vec![i32_const(i32_ty)],
@@ -166,20 +167,20 @@ fn test_abi_manifest_02_merges_modules_and_rejects_duplicate_symbols() {
     let b = build_module(
         table,
         vec![spec(
-            "utiny_b",
+            "abi_b",
             Vec::new(),
             vec![i32_ty],
             vec![i32_const(i32_ty)],
         )],
     );
-    assert_eq!(names(&parse(&[a, b])), ["utiny_a", "utiny_b"]);
+    assert_eq!(names(&parse(&[a, b])), ["abi_a", "abi_b"]);
 
     let table = TypeTable::new_v2();
     let i32_ty = table.i32_id();
     let a = build_module(
         table,
         vec![spec(
-            "utiny_a",
+            "abi_a",
             Vec::new(),
             vec![i32_ty],
             vec![i32_const(i32_ty)],
@@ -190,7 +191,7 @@ fn test_abi_manifest_02_merges_modules_and_rejects_duplicate_symbols() {
     let duplicate = build_module(
         table,
         vec![spec(
-            "utiny_a",
+            "abi_a",
             Vec::new(),
             vec![i32_ty],
             vec![i32_const(i32_ty)],
@@ -207,9 +208,9 @@ fn test_abi_manifest_03_is_byte_identical_across_export_order() {
         let table = TypeTable::new_v2();
         let i32_ty = table.i32_id();
         let mut specs = vec![
-            spec("utiny_a", Vec::new(), vec![i32_ty], vec![i32_const(i32_ty)]),
+            spec("abi_a", Vec::new(), vec![i32_ty], vec![i32_const(i32_ty)]),
             spec(
-                "utiny_b",
+                "abi_b",
                 vec![i32_ty, i32_ty],
                 vec![i32_ty],
                 vec![i32_const(i32_ty)],
@@ -224,7 +225,7 @@ fn test_abi_manifest_03_is_byte_identical_across_export_order() {
     let second = emit_abi_manifest(&[build(true)]).expect("manifest");
     assert_eq!(first, second, "export order must not change the manifest");
     assert!(
-        first.contains("\"utiny_a\"") && first.contains("\"utiny_b\""),
+        first.contains("\"abi_a\"") && first.contains("\"abi_b\""),
         "the manifest must list both exports: {first}"
     );
 }
@@ -236,7 +237,7 @@ fn test_abi_manifest_04_rejects_types_without_a_c_representation() {
     let slice_ty = table.push_raw(TypeKind::Slice { elem: i32_ty });
     let module = build_module(
         table,
-        vec![spec("utiny_slice", vec![slice_ty], Vec::new(), Vec::new())],
+        vec![spec("abi_slice", vec![slice_ty], Vec::new(), Vec::new())],
     );
     let error = emit_abi_manifest(&[module]).expect_err("by-value slice must be rejected");
     assert_eq!(error.code, "E-ABI-TYPE-UNSUPPORTED");

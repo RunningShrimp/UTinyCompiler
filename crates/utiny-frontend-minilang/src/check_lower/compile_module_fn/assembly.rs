@@ -1,4 +1,5 @@
 use super::*;
+use utiny_core::abi::is_valid_c_symbol;
 
 pub(super) fn assemble_module(
     env: ModuleEnv<'_>,
@@ -35,6 +36,9 @@ pub(super) fn assemble_module(
             params,
             results,
             is_public: finfo.is_pub,
+            // Module-qualified canonical names ("util::dot") are internal linkage:
+            // they link across modules but are not part of the program C ABI surface.
+            is_hidden: !is_valid_c_symbol(&finfo.canonical_name),
         });
     }
 

@@ -260,6 +260,7 @@ pub fn lower_program(
         functions,
         itables: Vec::new(),
         extern_imports: Vec::new(),
+        exports: Default::default(),
     }
 }
 

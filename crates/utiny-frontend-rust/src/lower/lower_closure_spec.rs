@@ -156,6 +156,7 @@ impl Lowerer {
             functions: self.cx.fns,
             itables: self.cx.itables,
             extern_imports: Vec::new(),
+            exports: Default::default(),
         }
     }
 }

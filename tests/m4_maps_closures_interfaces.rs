@@ -504,6 +504,7 @@ fn test_m4_irv2_verifier_rejects_invalid_maps_closures_and_itables() {
             }],
             itables,
             extern_imports: Vec::new(),
+            exports: Default::default(),
         }
     };
 

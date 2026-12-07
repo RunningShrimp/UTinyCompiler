@@ -102,6 +102,13 @@ pub fn link_modules_v2_bag_extern(
 
     // 4. Build global export map & check every ImportFunc resolves with matching signature
     let symbol_map = build_symbol_map(&active_mods, &type_remaps, &layout.fn_remaps, &global_table);
+    // Whole-program C ABI exports (ABI-CC-05): only symbols that are public and
+    // not hidden compiler helpers are promised to native callers.
+    let exports: BTreeMap<String, usize> = symbol_map
+        .iter()
+        .filter(|(_, export)| !export.is_hidden)
+        .map(|(symbol, export)| (symbol.clone(), export.global_fn_idx))
+        .collect();
     let ImportResolution {
         extern_imports,
         import_resolutions,
@@ -143,6 +150,7 @@ pub fn link_modules_v2_bag_extern(
         functions: relocated.functions,
         itables: relocated.itables,
         extern_imports,
+        exports,
     };
 
     // Mandatory whole-program verification before returning VerifiedIrV2!

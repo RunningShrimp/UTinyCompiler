@@ -5,6 +5,7 @@ pub(super) struct GlobalExport {
     pub(super) params: Vec<TypeId>,
     pub(super) results: Vec<TypeId>,
     pub(super) sig_key: String,
+    pub(super) is_hidden: bool,
 }
 
 pub(super) struct FunctionLayout {
@@ -85,6 +86,7 @@ pub(super) fn build_symbol_map(
                     params,
                     results,
                     sig_key,
+                    is_hidden: exp.is_hidden,
                 });
         }
     }

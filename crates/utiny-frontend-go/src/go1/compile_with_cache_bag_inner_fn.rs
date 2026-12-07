@@ -150,6 +150,7 @@ pub(super) fn compile_with_cache_bag_inner(
             functions: lowered,
             itables: env.itables,
             extern_imports: Vec::new(),
+            exports: Default::default(),
         }),
         bag,
     )

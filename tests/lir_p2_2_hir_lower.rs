@@ -51,6 +51,7 @@ fn make_program(fn_name: &str, insts: Vec<InstructionV2>, term: TerminatorV2) ->
         }],
         itables: vec![],
         extern_imports: vec![],
+        exports: Default::default(),
     }
 }
 
@@ -158,6 +159,7 @@ fn test_lir_p2_2_02_compare_branch_cfg() {
         }],
         itables: vec![],
         extern_imports: vec![],
+        exports: Default::default(),
     };
     let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid ir");
     let lir = utiny_lir::lower::lower_program_to_lir(&verified).expect("lower to lir");

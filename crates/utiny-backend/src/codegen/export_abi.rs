@@ -11,8 +11,6 @@
 //! 'Emitter::fn_name_overrides', so recursive, indirect and spawn calls stay
 //! coherent.
 
-use utiny_ir::v2::module::ExportFunc;
-
 use super::*;
 
 impl<'a> Emitter<'a> {
@@ -40,7 +38,49 @@ impl<'a> Emitter<'a> {
             if !export.is_public || export.is_hidden || export.symbol == "main" {
                 continue;
             }
-            self.emit_export_wrapper(out, export, ir)?;
+            self.emit_export_wrapper(
+                out,
+                &export.symbol,
+                export.local_fn_idx,
+                &export.params,
+                &export.results,
+                ir,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// ABI-CC-05 whole-program: rename the definition behind every promised
+    /// C ABI export so the wrapper can take over the public symbol.
+    pub(super) fn plan_program_export_wrappers(&mut self, ir: &ProgramIrV2) {
+        for (symbol, &fn_idx) in &ir.exports {
+            if symbol == "main" {
+                continue;
+            }
+            self.visible_export_symbols.insert(symbol.clone());
+            self.fn_name_overrides
+                .entry(fn_idx)
+                .or_insert_with(|| format!("{symbol}.utiny_internal"));
+        }
+    }
+
+    pub(super) fn emit_program_export_wrappers(
+        &mut self,
+        out: &mut String,
+        ir: &ProgramIrV2,
+    ) -> DiagnosticResult<()> {
+        for (symbol, &fn_idx) in &ir.exports {
+            if symbol == "main" {
+                continue;
+            }
+            let Some(function) = ir.functions.get(fn_idx) else {
+                return Err(utiny_core::diagnostic::Diagnostic::project_config(
+                    "E-ABI-CC-UNSUPPORTED",
+                    format!("whole-program export {symbol:?} references missing function {fn_idx}"),
+                    "rebuild the program so the export table points at a defined function",
+                ));
+            };
+            self.emit_export_wrapper(out, symbol, fn_idx, &function.params, &function.results, ir)?;
         }
         Ok(())
     }
@@ -48,11 +88,13 @@ impl<'a> Emitter<'a> {
     fn emit_export_wrapper(
         &mut self,
         out: &mut String,
-        export: &ExportFunc,
+        symbol: &str,
+        fn_idx: usize,
+        params: &[TypeId],
+        results: &[TypeId],
         ir: &ProgramIrV2,
     ) -> DiagnosticResult<()> {
-        let sig =
-            abi_aggregate::extern_sig(self.table, &self.triple, &export.params, &export.results)?;
+        let sig = abi_aggregate::extern_sig(self.table, &self.triple, params, results)?;
         let mut ctx = TyLower::new(self.table);
         let mut parameters: Vec<String> = Vec::new();
         let mut body = String::new();
@@ -60,7 +102,7 @@ impl<'a> Emitter<'a> {
         if sig.sret.is_some() {
             parameters.push(format!("ptr sret({}) align 8 %sret", sig.sret_llvm));
         }
-        for (index, (&param, arg_abi)) in export.params.iter().zip(&sig.args).enumerate() {
+        for (index, (&param, arg_abi)) in params.iter().zip(&sig.args).enumerate() {
             let lowered = ctx.ty(param)?;
             let align = self.table.align_of(param).unwrap_or(8);
             match arg_abi {
@@ -117,8 +159,8 @@ impl<'a> Emitter<'a> {
                 }
             }
         }
-        let internal = llvm_name(&self.llvm_fn_name(ir, export.local_fn_idx));
-        let raw_ret = ctx.ret_ty(&export.results)?;
+        let internal = llvm_name(&self.llvm_fn_name(ir, fn_idx));
+        let raw_ret = ctx.ret_ty(results)?;
         let call_args = raw_args.join(", ");
         let ret = match &sig.ret_abi {
             abi_aggregate::RetAbi::Coerced { llvm } => {
@@ -135,7 +177,7 @@ impl<'a> Emitter<'a> {
                 let _ = writeln!(body, "  ret void");
                 "void".to_owned()
             }
-            abi_aggregate::RetAbi::Plain if export.results.is_empty() => {
+            abi_aggregate::RetAbi::Plain if results.is_empty() => {
                 let _ = writeln!(body, "  call void {internal}({call_args})");
                 let _ = writeln!(body, "  ret void");
                 "void".to_owned()
@@ -149,7 +191,7 @@ impl<'a> Emitter<'a> {
         let _ = writeln!(
             out,
             "define {ret} {}({}) {{",
-            llvm_name(&export.symbol),
+            llvm_name(symbol),
             parameters.join(", ")
         );
         let _ = writeln!(out, "entry:");

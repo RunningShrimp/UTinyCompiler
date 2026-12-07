@@ -81,13 +81,22 @@ fn emitted_ir(tag: &str) -> String {
 #[test]
 fn test_p31b_01_definitions_carry_extension_attributes() {
     let ir = emitted_ir("defs");
+    // P3.1r: c11/0.3 whole-program exports are renamed to `<symbol>.utiny_internal`
+    // and wrapped by a C ABI entry point; both definitions must carry the
+    // extension attributes measured from clang.
     for needle in [
-        "define signext i8 @__m0_f_i8(i8 signext %arg0)",
-        "define zeroext i8 @__m0_f_u8(i8 zeroext %arg0)",
-        "define signext i16 @__m0_f_i16(i16 signext %arg0)",
-        "define zeroext i16 @__m0_f_u16(i16 zeroext %arg0)",
-        "define zeroext i1 @__m0_f_b(i1 zeroext %arg0)",
-        "define i32 @__m0_f_i32(i32 %arg0)",
+        "define signext i8 @f_i8(i8 signext %arg0)",
+        "define zeroext i8 @f_u8(i8 zeroext %arg0)",
+        "define signext i16 @f_i16(i16 signext %arg0)",
+        "define zeroext i16 @f_u16(i16 zeroext %arg0)",
+        "define zeroext i1 @f_b(i1 zeroext %arg0)",
+        "define i32 @f_i32(i32 %arg0)",
+        "define hidden signext i8 @f_i8.utiny_internal(i8 signext %arg0)",
+        "define hidden zeroext i8 @f_u8.utiny_internal(i8 zeroext %arg0)",
+        "define hidden signext i16 @f_i16.utiny_internal(i16 signext %arg0)",
+        "define hidden zeroext i16 @f_u16.utiny_internal(i16 zeroext %arg0)",
+        "define hidden zeroext i1 @f_b.utiny_internal(i1 zeroext %arg0)",
+        "define hidden i32 @f_i32.utiny_internal(i32 %arg0)",
     ] {
         assert!(
             ir.contains(needle),
@@ -107,13 +116,15 @@ fn test_p31b_01_definitions_carry_extension_attributes() {
 #[test]
 fn test_p31b_02_call_sites_carry_extension_attributes() {
     let ir = emitted_ir("calls");
+    // P3.1r: internal call sites target the renamed definition, still carrying
+    // the extension attributes on the narrow integer arguments.
     for needle in [
-        "call signext i8 @__m0_f_i8(i8 signext ",
-        "call zeroext i8 @__m0_f_u8(i8 zeroext ",
-        "call signext i16 @__m0_f_i16(i16 signext ",
-        "call zeroext i16 @__m0_f_u16(i16 zeroext ",
-        "call zeroext i1 @__m0_f_b(i1 zeroext ",
-        "call i32 @__m0_f_i32(i32 ",
+        "call signext i8 @f_i8.utiny_internal(i8 signext ",
+        "call zeroext i8 @f_u8.utiny_internal(i8 zeroext ",
+        "call signext i16 @f_i16.utiny_internal(i16 signext ",
+        "call zeroext i16 @f_u16.utiny_internal(i16 zeroext ",
+        "call zeroext i1 @f_b.utiny_internal(i1 zeroext ",
+        "call i32 @f_i32.utiny_internal(i32 ",
     ] {
         assert!(
             ir.contains(needle),

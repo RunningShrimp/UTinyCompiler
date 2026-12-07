@@ -49,6 +49,9 @@ impl CompileFailure {
     }
 }
 
+/// Whole-project analysis result, one value per compilation. `ProgramIrV2`
+/// carries its full type table inline; boxing it would only move the cost.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum AnalyzedProgram {
     V1(Option<ProgramIr>),
     V2(Option<ProgramIrV2>),

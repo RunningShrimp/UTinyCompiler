@@ -291,6 +291,7 @@ fn test_m6_security_boundary_hardening() {
         }],
         itables: Vec::new(),
         extern_imports: Vec::new(),
+        exports: Default::default(),
     };
 
     // 2. ConstFunc on closure-capable Func TypeId -> E-IR-TYPE

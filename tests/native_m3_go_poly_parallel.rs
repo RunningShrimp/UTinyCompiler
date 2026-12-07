@@ -980,6 +980,7 @@ fn test_native_m3c_07_refcell_lifecycle_and_conflict_trap() {
         functions: vec![main_fn],
         itables: vec![],
         extern_imports: Vec::new(),
+        exports: Default::default(),
     };
     let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid refcell program");
     let vm_err = execute_v2_with_output(&verified, RunLimitsV2::default())

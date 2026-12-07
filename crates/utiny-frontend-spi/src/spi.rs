@@ -86,6 +86,10 @@ pub struct FrontendUnitOutput {
     pub diagnostics: DiagnosticBag,
 }
 
+/// Outcome of a whole-project frontend compilation: one program per unit of
+/// work, never stored in hot collections. `ProgramIrV2` carries the full type
+/// table by value, so boxing it would change the SPI contract for no gain.
+#[allow(clippy::large_enum_variant)]
 pub enum FrontendProgram {
     None,
     V1(ProgramIr),

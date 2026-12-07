@@ -280,6 +280,7 @@ pub fn compile_with_cache_bag(
             functions,
             itables: Vec::new(),
             extern_imports: Vec::new(),
+            exports: Default::default(),
         }),
         bag,
     )

@@ -24,6 +24,12 @@ pub fn emit_program(program: &VerifiedIrV2, opts: &CodegenOptions) -> Diagnostic
         .map(|i| (i.symbol.clone(), i.params.clone(), i.results.clone()))
         .collect();
     em.scan_closures(ir)?;
+    // A whole-program build that promises C ABI exports emits the same wrappers
+    // and visibility discipline as a standalone module object (ABI-CC-05).
+    if !ir.exports.is_empty() {
+        em.plan_program_export_wrappers(ir);
+        em.abi_module = true;
+    }
     let mut out = String::new();
     em.emit_header(&mut out, &ir.snapshot_id);
     // Emit extern `declare`s for native-external imports so the native linker can
@@ -45,6 +51,9 @@ pub fn emit_program(program: &VerifiedIrV2, opts: &CodegenOptions) -> Diagnostic
     em.emit_runtime_decls(&mut out);
     for (idx, f) in ir.functions.iter().enumerate() {
         em.emit_function(&mut out, ir, idx, f)?;
+    }
+    if !ir.exports.is_empty() {
+        em.emit_program_export_wrappers(&mut out, ir)?;
     }
     em.emit_entry_wrapper(&mut out, ir)?;
     em.emit_spawn_stubs(&mut out);
@@ -77,6 +86,7 @@ pub fn emit_module(module: &VerifiedModuleIrV2, opts: &CodegenOptions) -> Diagno
         functions: m.functions.clone(),
         itables: m.itables.clone(),
         extern_imports: Vec::new(),
+        exports: Default::default(),
     };
     // Record module imports so `CallExtern { import_idx }` resolves to the extern symbol.
     em.module_imports = m

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use utiny_core::diagnostic::SourceSpan;
 
@@ -170,6 +172,11 @@ pub struct ProgramIrV2 {
     /// downstream native linker to resolve.
     #[serde(default)]
     pub extern_imports: Vec<crate::v2::module::ImportFunc>,
+    /// Whole-program C ABI exports: symbol -> function index (ABI-CC-05).
+    /// Populated by the module linker from public, non-hidden exports so a
+    /// whole-program native build still exposes the promised C ABI surface.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub exports: BTreeMap<String, usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

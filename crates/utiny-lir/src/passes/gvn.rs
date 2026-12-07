@@ -167,8 +167,11 @@ fn value_key(inst: &LirInst) -> Option<Key> {
         | LirInst::Chan { .. }
         // A spawn schedules another goroutine; it is never a pure computation.
         | LirInst::Spawn { .. }
-        // A select mutates frame locals and channel state; never CSE it.
-        | LirInst::Select { .. } => return None,
+        // A select mutates frame locals and channel state; never CSE it, and a
+        // defer push or run is an observable runtime effect with no value.
+        | LirInst::Select { .. }
+        | LirInst::DeferPush { .. }
+        | LirInst::DeferRun => return None,
     };
     if cfg::may_trap(inst) { None } else { Some(key) }
 }

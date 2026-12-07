@@ -164,7 +164,10 @@ fn def_slot(inst: &mut LirInst) -> Option<&mut Reg> {
         | LirInst::Map { dst, .. }
         | LirInst::Interface { dst, .. }
         | LirInst::Chan { dst, .. } => dst.as_mut(),
-        LirInst::Store { .. } | LirInst::Spawn { .. } => None,
+        LirInst::Store { .. }
+        | LirInst::Spawn { .. }
+        | LirInst::DeferPush { .. }
+        | LirInst::DeferRun => None,
     }
 }
 
@@ -236,6 +239,7 @@ fn map_operands(
                 }
             }
         }
+        LirInst::DeferPush { thunk, .. } => *thunk = rn(regs, *thunk),
         LirInst::Phi { incomings, .. } => {
             for (pred, r) in incomings.iter_mut() {
                 let Some(&mapped) = blocks.get(pred) else {
@@ -266,7 +270,8 @@ fn map_operands(
         | LirInst::ConstBool { .. }
         | LirInst::ConstFloat { .. }
         | LirInst::ConstDyn { .. }
-        | LirInst::ConstFunc { .. } => {}
+        | LirInst::ConstFunc { .. }
+        | LirInst::DeferRun => {}
     }
     true
 }

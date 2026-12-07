@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use super::*;
 
-/// Checks the operand shape of closure instructions: the captured environment
-/// and the indirect callee are opaque `Ptr` handles.
+/// Checks the operand shape of call-like instructions: the captured
+/// environment, the indirect callee and the deferred thunk are `Ptr` handles.
 pub(super) fn check_call_operands(
     inst: &LirInst,
     def_ty: &BTreeMap<Reg, LirType>,
@@ -11,6 +11,7 @@ pub(super) fn check_call_operands(
     let checked = match inst {
         LirInst::MakeClosure { env: Some(env), .. } => *env,
         LirInst::CallIndirect { callee, .. } => *callee,
+        LirInst::DeferPush { thunk, .. } => *thunk,
         _ => return Ok(()),
     };
     if let Some(&ty) = def_ty.get(&checked) {

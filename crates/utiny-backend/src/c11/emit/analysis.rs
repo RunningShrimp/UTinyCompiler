@@ -32,8 +32,7 @@ pub struct ModuleInfo<'a> {
     /// Position in the caller's slice of the LIR function named `main`.
     pub main_index: usize,
     pub needs: Needs,
-    /// Position of every function of the module by LIR name, so a call site
-    /// is resolved with one lookup instead of a scan of the whole module.
+    /// Position of every function by LIR name, so a call site resolves in one lookup.
     pub index: BTreeMap<&'a str, usize>,
 }
 
@@ -80,8 +79,7 @@ pub fn analyze_module<'a>(
     for (idx, f) in functions.iter().enumerate() {
         scan_function(f, &ctxs[idx], &mut state, safety_checks)?;
     }
-    // The heap shims and the dynamic-alloca helper call `utiny_trap`, so the
-    // trap helper is required whenever either is present.
+    // The heap shims and the dynamic-alloca helper call `utiny_trap`, so the helper is required if either is present.
     state.needs.is_trap =
         state.needs.is_trap || state.needs.has_heap_shims || state.needs.has_dyn_alloca;
 
@@ -162,8 +160,7 @@ fn scan_inst(
             state.needs.has_f32_bits |= *ty == LirType::F32;
             state.needs.has_f64_bits |= *ty == LirType::F64;
         }
-        // Dynamic values have no C representation in this backend; refuse the
-        // module before any text is produced instead of emitting a placeholder.
+        // Dynamic values have no C representation; refuse the module before emitting text.
         LirInst::ConstDyn { .. } => {
             return Err(unsupported(
                 &f.name,
@@ -228,14 +225,19 @@ fn scan_inst(
                 "a select instruction; the native channel runtime is outside the c11-emit subset",
             ));
         }
+        LirInst::DeferPush { .. } | LirInst::DeferRun => {
+            return Err(unsupported(
+                &f.name,
+                "a defer instruction; the native defer runtime is outside the c11-emit subset",
+            ));
+        }
         _ => {}
     }
     Ok(())
 }
 
-/// Notes what one `Alloca` needs. The classification is the one the
-/// declarations and the instruction share (`FuncCtx::alloca_kind`), so it
-/// refuses the same shapes too.
+/// Notes what one `Alloca` needs with the same classification the declarations
+/// and the instruction share (`FuncCtx::alloca_kind`), so it refuses the same shapes.
 fn note_alloca(
     f: &LirFunction,
     ctx: &FuncCtx,

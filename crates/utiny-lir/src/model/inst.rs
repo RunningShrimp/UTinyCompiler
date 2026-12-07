@@ -202,6 +202,16 @@ pub enum LirInst {
         has_default: bool,
         site_id: u32,
     },
+    /// Push `thunk` (an opaque function or closure handle, a `Ptr`) onto the
+    /// frame defer stack; `recover_block` is the block a panic unwinds to
+    /// while the thunk runs (Go recover), when the frontend supplies one.
+    DeferPush {
+        thunk: Reg,
+        recover_block: Option<u32>,
+    },
+    /// Run the pending deferred thunks of the frame in LIFO order; the
+    /// runtime re-executes this instruction until the stack is empty.
+    DeferRun,
     Phi {
         dst: Reg,
         ty: LirType,

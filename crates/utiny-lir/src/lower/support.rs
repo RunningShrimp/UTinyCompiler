@@ -108,7 +108,7 @@ pub(super) fn unsupported_inst(msg: impl Into<String>) -> Box<Diagnostic> {
     Diagnostic::project_config(
         "E-LIR-UNSUPPORTED-INST",
         msg,
-        "slices, strings, maps, closures, interfaces, channels, goroutines, defer/panic, exceptions and dynamic values land with the Go and polyglot lowering",
+        "slices, strings, maps, closures, interfaces, channels, goroutines, panic, exceptions and dynamic values land with the Go and polyglot lowering",
     )
 }
 

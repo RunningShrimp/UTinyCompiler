@@ -1,6 +1,5 @@
-//! Function-level rewriting on top of the CFG: fresh ids, register types,
-//! use replacement, trap classification, and the removal of unreachable
-//! blocks and of safety guards.
+//! Function-level rewriting on the CFG: fresh ids, register types, use
+//! replacement, trap classification, and unreachable/guard removal.
 
 use std::collections::BTreeMap;
 
@@ -10,8 +9,7 @@ use crate::{
     LirTerminator, LirType, Reg, UnOpKind,
 };
 
-/// A register id that no parameter, definition, use or terminator operand
-/// holds yet.
+/// A register id that no parameter, definition, use or terminator holds yet.
 pub fn fresh_reg(f: &LirFunction) -> Reg {
     let mut next = f.params.len() as u32;
     let mut see = |r: &Reg| next = next.max(r.0.saturating_add(1));
@@ -57,9 +55,8 @@ pub fn value_types(f: &LirFunction) -> BTreeMap<Reg, LirType> {
     types
 }
 
-/// Replaces every read of `from` by `to`: instruction operands, phi inputs and
-/// terminator operands. Definitions are left alone. The caller must make sure
-/// `to` is available wherever it is read.
+/// Replaces every read of `from` by `to`: instruction, phi and terminator
+/// operands. Definitions are left alone; `to` must be available at each read.
 pub fn replace_uses(f: &mut LirFunction, from: Reg, to: Reg) -> bool {
     let mut replaced = false;
     for b in &mut f.blocks {
@@ -153,6 +150,7 @@ fn replace_inst_uses(inst: &mut LirInst, from: Reg, to: Reg, replaced: &mut bool
                 }
             }
         }
+        LirInst::DeferPush { thunk, .. } => swap(thunk),
         LirInst::Phi { incomings, .. } => {
             for (_, r) in incomings {
                 swap(r);
@@ -179,7 +177,8 @@ fn replace_inst_uses(inst: &mut LirInst, from: Reg, to: Reg, replaced: &mut bool
         | LirInst::ConstBool { .. }
         | LirInst::ConstFloat { .. }
         | LirInst::ConstDyn { .. }
-        | LirInst::ConstFunc { .. } => {}
+        | LirInst::ConstFunc { .. }
+        | LirInst::DeferRun => {}
     }
 }
 
@@ -188,9 +187,7 @@ pub fn count_instructions(f: &LirFunction) -> usize {
 }
 
 /// Whether executing an instruction can raise a runtime fault. Dead code that
-/// can trap must stay: removing it would remove the fault. The answer is
-/// syntactic on purpose - a trap-capable instruction is kept even when its
-/// operands would make it succeed.
+/// can trap must stay - the answer is syntactic, not value-sensitive.
 pub fn may_trap(inst: &LirInst) -> bool {
     match inst {
         LirInst::BinOp {
@@ -223,10 +220,13 @@ pub fn may_trap(inst: &LirInst) -> bool {
         | LirInst::Str { .. }
         | LirInst::Map { .. }
         | LirInst::Interface { .. }
-        // Channels, spawns and selects fault on nil handles, closed sends, budgets.
+        // Channels, spawns, selects and defers fault on nil handles, closed
+        // sends, closed channels and exhausted frame budgets.
         | LirInst::Chan { .. }
         | LirInst::Spawn { .. }
-        | LirInst::Select { .. } => true,
+        | LirInst::Select { .. }
+        | LirInst::DeferPush { .. }
+        | LirInst::DeferRun => true,
         LirInst::ConstInt { .. }
         | LirInst::ConstBool { .. }
         | LirInst::ConstFloat { .. }

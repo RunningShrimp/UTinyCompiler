@@ -119,10 +119,12 @@ pub fn emit_inst(
         LirInst::Interface { .. }
         | LirInst::Chan { .. }
         | LirInst::Spawn { .. }
-        | LirInst::Select { .. } => {
+        | LirInst::Select { .. }
+        | LirInst::DeferPush { .. }
+        | LirInst::DeferRun => {
             return Err(unsupported(
                 fn_name,
-                "an interface, channel or goroutine instruction; the native runtime is outside the c11-emit subset",
+                "an interface, channel, goroutine or defer instruction; the native runtime is outside the c11-emit subset",
             ));
         }
         LirInst::DynBox { .. }
@@ -157,8 +159,7 @@ pub fn emit_inst(
     Ok(())
 }
 
-/// A constant instruction; `emit_inst` sends the three constant forms here
-/// and nothing else, so a form that is not one of them would be skipped.
+/// A constant instruction; `emit_inst` sends the three constant forms here only.
 fn emit_const(w: &mut Writer, inst: &LirInst) {
     if let LirInst::ConstInt { dst, ty, bits } = inst {
         w.line(&format!("v{} = {};", dst.0, const_int_text(*ty, *bits)));
@@ -175,8 +176,7 @@ fn emit_const(w: &mut Writer, inst: &LirInst) {
     }
 }
 
-/// Address formation and memory access; `emit_inst` sends the four memory
-/// forms here and nothing else.
+/// Address formation and memory access for the four forms `emit_inst` sends.
 fn emit_memory(w: &mut Writer, safety: bool, inst: &LirInst) {
     if let LirInst::Gep {
         dst,
@@ -203,9 +203,8 @@ fn emit_memory(w: &mut Writer, safety: bool, inst: &LirInst) {
 }
 
 fn emit_gep(w: &mut Writer, dst: u32, base: u32, index: u32, scale: u64) {
-    // Converting the index to `uintptr_t` reproduces the interpreter's
-    // sign/zero extension bit-for-bit, and unsigned arithmetic wraps exactly
-    // like the interpreter's `wrapping_add`/`wrapping_mul`.
+    // Converting the index to `uintptr_t` reproduces the interpreter bit for
+    // bit; unsigned arithmetic wraps like `wrapping_add`/`wrapping_mul`.
     w.line(&format!(
         "v{dst} = (void *)((uintptr_t){} + (uintptr_t){} * (uintptr_t){scale}ULL);",
         reg(base),

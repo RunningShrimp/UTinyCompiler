@@ -31,7 +31,10 @@ impl LirInst {
             | LirInst::Interface { dst, .. }
             | LirInst::Chan { dst, .. } => *dst,
             LirInst::Call { dst, .. } | LirInst::CallIndirect { dst, .. } => *dst,
-            LirInst::Store { .. } | LirInst::Spawn { .. } => None,
+            LirInst::Store { .. }
+            | LirInst::Spawn { .. }
+            | LirInst::DeferPush { .. }
+            | LirInst::DeferRun => None,
         }
     }
 
@@ -90,6 +93,8 @@ impl LirInst {
                 }
                 uses
             }
+            LirInst::DeferPush { thunk, .. } => vec![*thunk],
+            LirInst::DeferRun => Vec::new(),
             LirInst::Phi { incomings, .. } => incomings.iter().map(|(_, r)| *r).collect(),
         }
     }
@@ -121,7 +126,10 @@ impl LirInst {
             LirInst::Chan { op, .. } => op.result_ty(),
             LirInst::Select { .. } => Some(LirType::I64),
             LirInst::Phi { ty, .. } => Some(*ty),
-            LirInst::Store { .. } | LirInst::Spawn { .. } => None,
+            LirInst::Store { .. }
+            | LirInst::Spawn { .. }
+            | LirInst::DeferPush { .. }
+            | LirInst::DeferRun => None,
         }
     }
 }

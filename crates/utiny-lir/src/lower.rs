@@ -44,6 +44,7 @@ mod inst_chan;
 mod inst_closure;
 mod inst_cmp;
 mod inst_const;
+mod inst_defer;
 mod inst_dyn;
 mod inst_enum;
 mod inst_float;

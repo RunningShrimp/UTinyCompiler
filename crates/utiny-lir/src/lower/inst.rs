@@ -100,6 +100,9 @@ impl Lowerer<'_> {
             InstructionV2::SpawnGoroutineDirect { .. }
             | InstructionV2::SpawnGoroutineIndirect { .. } => self.lower_inst_spawn(inst, stack)?,
             InstructionV2::SelectAt { .. } => self.lower_inst_select(inst, stack)?,
+            InstructionV2::DeferPush { .. } | InstructionV2::DeferRun { .. } => {
+                self.lower_inst_defer(inst, stack)?
+            }
             InstructionV2::BuiltinAt { .. } => self.lower_inst_builtin(inst, stack)?,
             InstructionV2::Drop => self.lower_inst_drop(inst, stack)?,
             other => self.lower_inst_unsupported(other)?,

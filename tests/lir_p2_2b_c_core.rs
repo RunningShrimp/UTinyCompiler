@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use common::lir_interp::{InterpError, LirInterp, Val};
 use utiny_compiler::ir::v2::vm::{RunLimitsV2, VmValue, execute_v2_with_output};
 use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
+use utiny_core::project::{CPP20_PROFILE, TARGET_VM64_V2};
 use utiny_lir::{
     BinOpKind, CastKind, LirBlock, LirFunction, LirInst, LirTerminator, LirType, Reg,
     verify_lir_ssa,
@@ -269,20 +270,27 @@ fn test_lir_p2_2b_08_driver_facade_lowers_and_reports_unsupported() {
         .expect("driver must lower a C-family core program");
     assert!(funcs.iter().any(|f| f.name == "main"));
 
-    let g = TempProject::new("driver-go");
-    g.write("go.mod", "module p22b\n\ngo 1.21\n");
+    // A C++ exception is the first construct outside the C-core LIR model:
+    // the C++ frontend lowers \`throw 1\` to ThrowAt, which has no LIR form yet.
+    let g = TempProject::new("driver-cpp");
+    g.write("main.cpp", "int main() { throw 1; }\n");
     g.write(
-        "main.go",
-        "package main\n\nfunc worker() {}\n\nfunc main() {\n\tdefer worker()\n}\n",
+        "project.json",
+        &format!(
+            "{{\"language_profile\":\"{CPP20_PROFILE}\",\"target\":\"{TARGET_VM64_V2}\",\"files\":[\"main.cpp\"],\"stdlib\":true}}"
+        ),
     );
-    let go_input = ProjectInput::from_go_mod_root(g.0.clone()).expect("discover go.mod");
-    let go_outcome = Session::new()
-        .build(&go_input)
-        .expect("go1 frontend build must succeed");
-    // Go slices lower since P2-1b, maps since P2-1e, channels since P2-1i and
-    // goroutine spawns since P2-1i2; defer is still outside the LIR model.
-    let report = utiny_compiler::driver::lower_to_lir(verified_v2(&go_outcome))
-        .expect_err("Go defer is outside the P2-2b lowering boundary");
+    let session = Session::new();
+    let cpp_input =
+        ProjectInput::from_manifest_file(g.0.join("project.json")).expect("load cpp manifest");
+    let cpp_outcome = session
+        .build(&cpp_input)
+        .expect("cpp20 frontend build must succeed");
+    // Go slices lower since P2-1b, maps since P2-1e, channels since P2-1i,
+    // goroutine spawns since P2-1i2 and defers since P2-1j; a C++ exception is
+    // still outside the LIR model.
+    let report = utiny_compiler::driver::lower_to_lir(verified_v2(&cpp_outcome))
+        .expect_err("a C++ exception is outside the P2-2b lowering boundary");
     assert!(
         report
             .diagnostics

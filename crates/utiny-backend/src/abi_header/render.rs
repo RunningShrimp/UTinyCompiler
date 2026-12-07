@@ -10,11 +10,14 @@ use super::{ABI_HEADER_NAME, abi_error, resolved};
 
 const HEADER_GUARD: &str = "UTINY_ABI_H";
 
-pub(super) fn render(
-    table: &TypeTable,
-    public: &[&ExportFunc],
-    fn_names: &BTreeMap<TypeId, String>,
-) -> DiagnosticResult<String> {
+/// Renders the shared header skeleton around already-collected canonical parts.
+///
+/// Both maps are ordered by their key (typedef name / export symbol), so the
+/// output is independent of module order and export order.
+pub(super) fn render_header(
+    typedefs: &BTreeMap<String, String>,
+    prototypes: &BTreeMap<String, String>,
+) -> String {
     let mut out = String::new();
     out.push_str("/*\n");
     let _ = writeln!(
@@ -31,44 +34,66 @@ pub(super) fn render(
     out.push_str(
         "typedef struct utiny_slice { void *ptr; uint64_t len; uint64_t cap; } utiny_slice;\n\n",
     );
-    let mut typedefs: Vec<(TypeId, &String)> =
-        fn_names.iter().map(|(&ty, name)| (ty, name)).collect();
-    typedefs.sort_by(|a, b| a.1.cmp(b.1));
-    for (ty, name) in &typedefs {
-        let (ret, args) = fn_typedef(table, fn_names, *ty)?;
-        let _ = writeln!(out, "typedef {ret} (*{name})({args});");
+    for line in typedefs.values() {
+        let _ = writeln!(out, "{line}");
     }
     if !typedefs.is_empty() {
         out.push('\n');
     }
-    for export in public {
-        let ret = match export.results.as_slice() {
-            [] => "void".to_owned(),
-            [result] if resolved(table, *result) == table.unit_id() => "void".to_owned(),
-            [result] => spell(table, fn_names, *result)?,
-            _ => unreachable!("multi-result exports are rejected before rendering"),
-        };
-        let mut params = Vec::with_capacity(export.params.len());
-        for (index, &param) in export.params.iter().enumerate() {
-            params.push(format!("{} arg{index}", spell(table, fn_names, param)?));
-        }
-        let params = if params.is_empty() {
-            "void".to_owned()
-        } else {
-            params.join(", ")
-        };
-        let _ = writeln!(out, "{ret} {}({params});", export.symbol);
+    for line in prototypes.values() {
+        let _ = writeln!(out, "{line}");
     }
     out.push('\n');
     out.push_str("#ifdef __cplusplus\n}\n#endif\n\n");
     let _ = writeln!(out, "#endif /* {HEADER_GUARD} */");
-    Ok(out)
+    out
 }
 
 pub(super) fn fn_name(key: &str) -> String {
     let digest = digest_bytes(key.as_bytes());
     let hex = digest.strip_prefix("sha256:").unwrap_or(&digest);
     format!("utiny_fn_{}", &hex[..16])
+}
+
+/// One typedef line for a function-pointer type, named by its signature hash.
+pub(super) fn typedef_line(
+    table: &TypeTable,
+    fn_names: &BTreeMap<TypeId, String>,
+    ty: TypeId,
+) -> DiagnosticResult<String> {
+    let name = fn_names.get(&ty).ok_or_else(|| {
+        abi_error(
+            "E-ABI-TYPE-UNSUPPORTED",
+            "function pointer type was not collected for the header",
+            "report this as a compiler bug",
+        )
+    })?;
+    let (ret, args) = fn_typedef(table, fn_names, ty)?;
+    Ok(format!("typedef {ret} (*{name})({args});"))
+}
+
+/// One prototype line for a public export.
+pub(super) fn prototype_line(
+    table: &TypeTable,
+    fn_names: &BTreeMap<TypeId, String>,
+    export: &ExportFunc,
+) -> DiagnosticResult<String> {
+    let ret = match export.results.as_slice() {
+        [] => "void".to_owned(),
+        [result] if resolved(table, *result) == table.unit_id() => "void".to_owned(),
+        [result] => spell(table, fn_names, *result)?,
+        _ => unreachable!("multi-result exports are rejected before rendering"),
+    };
+    let mut params = Vec::with_capacity(export.params.len());
+    for (index, &param) in export.params.iter().enumerate() {
+        params.push(format!("{} arg{index}", spell(table, fn_names, param)?));
+    }
+    let params = if params.is_empty() {
+        "void".to_owned()
+    } else {
+        params.join(", ")
+    };
+    Ok(format!("{ret} {}({params});", export.symbol))
 }
 
 fn fn_typedef(

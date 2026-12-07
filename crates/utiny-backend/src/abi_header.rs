@@ -10,9 +10,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
-use utiny_ir::v2::{ExportFunc, FloatWidth, TypeId, TypeKind, TypeTable, VerifiedModuleIrV2};
+use utiny_ir::v2::{FloatWidth, TypeId, TypeKind, TypeTable, VerifiedModuleIrV2};
 
+mod modules;
 mod render;
+
+pub use modules::emit_abi_header_for_modules;
 
 pub const ABI_HEADER_NAME: &str = "utiny_abi.h";
 
@@ -33,53 +36,10 @@ pub(super) enum Position {
     Result,
 }
 
-/// Renders the C header for every public export of a verified module.
+/// Renders the C header for every public export of one verified module.
 pub fn emit_abi_header(module: &VerifiedModuleIrV2) -> DiagnosticResult<String> {
-    let m = module.module();
-    let table = &m.local_type_table;
-    let mut public: Vec<&ExportFunc> = m.exports.iter().filter(|e| e.is_public).collect();
-    public.sort_by(|a, b| a.symbol.cmp(&b.symbol));
-    let mut fn_types: BTreeMap<String, TypeId> = BTreeMap::new();
-    for export in &public {
-        validate_symbol(&export.symbol)?;
-        for &param in &export.params {
-            type_key(table, param, Position::Param, &mut fn_types)?;
-        }
-        match export.results.as_slice() {
-            [] => {}
-            [result] => {
-                type_key(table, *result, Position::Result, &mut fn_types)?;
-            }
-            _ => {
-                return Err(abi_error(
-                    "E-ABI-TYPE-UNSUPPORTED",
-                    format!(
-                        "public export {:?} returns {} values; a C prototype has exactly one result (ABI-CC-06)",
-                        export.symbol,
-                        export.results.len()
-                    ),
-                    "return one value and pass the rest through pointer parameters",
-                ));
-            }
-        }
-    }
-    for pair in public.windows(2) {
-        if pair[0].symbol == pair[1].symbol {
-            return Err(abi_error(
-                "E-ABI-SYMBOL-INVALID",
-                format!(
-                    "public export symbol {:?} is exported twice (ABI-SYM-06)",
-                    pair[0].symbol
-                ),
-                "give each public export a unique symbol",
-            ));
-        }
-    }
-    let fn_names = fn_types
-        .iter()
-        .map(|(key, &ty)| (ty, render::fn_name(key)))
-        .collect();
-    render::render(table, &public, &fn_names)
+    let parts = modules::collect_module(module)?;
+    Ok(render::render_header(&parts.typedefs, &parts.prototypes))
 }
 
 fn validate_symbol(symbol: &str) -> DiagnosticResult<()> {

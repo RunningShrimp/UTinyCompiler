@@ -1,6 +1,6 @@
 //! utiny_abi.h generation (SPEC-ABI-001 section 4.6, ABI-LAYOUT-08).
 
-use utiny_backend::abi_header::{ABI_HEADER_NAME, emit_abi_header};
+use utiny_backend::abi_header::{ABI_HEADER_NAME, emit_abi_header, emit_abi_header_for_modules};
 use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
 use utiny_core::project::{
     EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_VM64_V2, register_profile_descriptor,
@@ -465,4 +465,44 @@ fn test_abi_header_08_c11_compiler_accepts_the_header() {
         ),
         Err(err) => eprintln!("skipping clang check: {err}"),
     }
+}
+
+#[test]
+fn test_abi_header_04_merges_modules_in_symbol_order() {
+    let table_b = TypeTable::new_v2();
+    let ib = table_b.i32_id();
+    let first = build_module(
+        table_b,
+        vec![spec("utiny_b", Vec::new(), vec![ib], vec![i32_const(ib)])],
+    );
+    let table_a = TypeTable::new_v2();
+    let ia = table_a.i32_id();
+    let second = build_module(
+        table_a,
+        vec![spec("utiny_a", Vec::new(), vec![ia], vec![i32_const(ia)])],
+    );
+    let header = emit_abi_header_for_modules(&[first, second]).expect("merged header");
+    let a = header
+        .find("int32_t utiny_a(void);")
+        .expect("utiny_a prototype");
+    let b = header
+        .find("int32_t utiny_b(void);")
+        .expect("utiny_b prototype");
+    assert!(a < b, "public exports are ordered by symbol:\n{header}");
+}
+
+#[test]
+fn test_abi_header_05_duplicate_export_across_modules_is_rejected() {
+    let make = || {
+        let table = TypeTable::new_v2();
+        let ty = table.i32_id();
+        build_module(
+            table,
+            vec![spec("utiny_dup", Vec::new(), vec![ty], vec![i32_const(ty)])],
+        )
+    };
+    let err = emit_abi_header_for_modules(&[make(), make()])
+        .expect_err("a symbol exported by two modules must be rejected");
+    assert_eq!(err.code, "E-ABI-SYMBOL-INVALID", "{err:?}");
+    assert!(err.message.contains("ABI-SYM-06"), "{err:?}");
 }

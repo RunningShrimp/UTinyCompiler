@@ -22,6 +22,8 @@ pub fn c_type(ty: LirType) -> &'static str {
         LirType::F32 => "float",
         LirType::F64 => "double",
         LirType::Ptr => "void *",
+        // An opaque 8-byte dynamic-value handle; c11-emit never materializes one.
+        LirType::Dyn => "uint64_t",
     }
 }
 
@@ -39,7 +41,7 @@ pub fn bits_of(ty: LirType) -> u8 {
         LirType::I8 | LirType::U8 => 8,
         LirType::I16 | LirType::U16 => 16,
         LirType::I32 | LirType::U32 | LirType::F32 => 32,
-        LirType::I64 | LirType::U64 | LirType::F64 | LirType::Ptr => 64,
+        LirType::I64 | LirType::U64 | LirType::F64 | LirType::Ptr | LirType::Dyn => 64,
     }
 }
 
@@ -129,6 +131,8 @@ pub fn inst_def(inst: &LirInst) -> Option<Reg> {
         LirInst::ConstInt { dst, .. }
         | LirInst::ConstBool { dst, .. }
         | LirInst::ConstFloat { dst, .. }
+        | LirInst::ConstDyn { dst, .. }
+        | LirInst::ConstFunc { dst, .. }
         | LirInst::Alloca { dst, .. }
         | LirInst::BinOp { dst, .. }
         | LirInst::UnOp { dst, .. }
@@ -137,8 +141,13 @@ pub fn inst_def(inst: &LirInst) -> Option<Reg> {
         | LirInst::Gep { dst, .. }
         | LirInst::PtrDiff { dst, .. }
         | LirInst::Load { dst, .. }
-        | LirInst::Phi { dst, .. } => Some(*dst),
+        | LirInst::Phi { dst, .. }
+        | LirInst::DynBox { dst, .. }
+        | LirInst::DynUnbox { dst, .. }
+        | LirInst::DynUnary { dst, .. }
+        | LirInst::DynBinary { dst, .. } => Some(*dst),
         LirInst::Call { dst, .. } => *dst,
+        LirInst::DynContainer { dst, .. } => dst.as_ref().copied(),
         LirInst::Store { .. } => None,
     }
 }
@@ -150,6 +159,8 @@ pub fn inst_def_ty(inst: &LirInst) -> Option<LirType> {
     match inst {
         LirInst::ConstInt { ty, .. } | LirInst::ConstFloat { ty, .. } => Some(*ty),
         LirInst::ConstBool { .. } => Some(LirType::Bool),
+        LirInst::ConstDyn { .. } => Some(LirType::Dyn),
+        LirInst::ConstFunc { .. } => Some(LirType::Ptr),
         LirInst::Alloca { .. } | LirInst::Gep { .. } => Some(LirType::Ptr),
         LirInst::BinOp { ty, .. }
         | LirInst::UnOp { ty, .. }
@@ -157,6 +168,11 @@ pub fn inst_def_ty(inst: &LirInst) -> Option<LirType> {
         | LirInst::PtrDiff { ty, .. } => Some(*ty),
         LirInst::Cast { to, .. } => Some(*to),
         LirInst::Cmp { .. } => Some(LirType::Bool),
+        LirInst::DynBox { .. } => Some(LirType::Dyn),
+        LirInst::DynUnbox { to, .. } => Some(*to),
+        LirInst::DynUnary { op, .. } => Some(op.result_ty()),
+        LirInst::DynBinary { op, .. } => Some(op.result_ty()),
+        LirInst::DynContainer { op, .. } => op.result_ty(),
         LirInst::Call { ty, .. } => *ty,
         LirInst::Phi { ty, .. } => Some(*ty),
         LirInst::Store { .. } => None,

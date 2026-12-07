@@ -18,7 +18,14 @@ impl Lowerer<'_> {
             | InstructionV2::ConstInt { .. }
             | InstructionV2::ConstFloat { .. }
             | InstructionV2::ConstNull(..)
+            | InstructionV2::ConstFunc { .. }
+            | InstructionV2::DynConst { .. }
             | InstructionV2::ZeroInit(..) => self.lower_inst_const(inst, stack)?,
+            InstructionV2::DynBox { .. }
+            | InstructionV2::DynUnboxAt { .. }
+            | InstructionV2::DynUnaryAt { .. }
+            | InstructionV2::DynBinaryAt { .. }
+            | InstructionV2::DynContainerAt { .. } => self.lower_inst_dyn(inst, stack)?,
             InstructionV2::LoadLocal(..) | InstructionV2::StoreLocal(..) => {
                 self.lower_inst_local(inst, stack)?
             }

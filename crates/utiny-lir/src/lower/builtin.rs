@@ -98,6 +98,73 @@ impl Lowerer<'_> {
                     ty: ptr_ty,
                 });
             }
+            // String-valued builtins stay symbolic calls into the native
+            // runtime: LIR models a string as an opaque `Dyn` handle, so the
+            // dynamic-string calling convention is not executable by c11-emit
+            // yet. The call names match resources/rt_core.c.
+            StdlibBuiltinOp::WriteStdoutStr | StdlibBuiltinOp::WriteStderrStr => {
+                let v = self.pop(stack, "WriteStdoutStr")?;
+                let callee = match op {
+                    StdlibBuiltinOp::WriteStderrStr => "utiny_write_stderr_str",
+                    _ => "utiny_write_stdout_str",
+                };
+                let dst = self.fresh();
+                self.emit(LirInst::Call {
+                    dst: Some(dst),
+                    ty: Some(LirType::I64),
+                    callee: callee.to_owned(),
+                    args: vec![v.reg],
+                });
+                stack.push(TypedReg {
+                    reg: dst,
+                    ty: self.table.i64_id(),
+                });
+            }
+            StdlibBuiltinOp::FormatI64
+            | StdlibBuiltinOp::FormatU64
+            | StdlibBuiltinOp::FormatF64 => {
+                let v = self.pop(stack, "format builtin argument")?;
+                let callee = match op {
+                    StdlibBuiltinOp::FormatI64 => "utiny_format_i64",
+                    StdlibBuiltinOp::FormatU64 => "utiny_format_u64",
+                    _ => "utiny_format_f64",
+                };
+                self.emit_string_call(callee, vec![v.reg], stack);
+            }
+            StdlibBuiltinOp::FormatF64Prec => {
+                let precision = self.pop(stack, "FormatF64Prec precision")?;
+                let value = self.pop(stack, "FormatF64Prec value")?;
+                self.emit_string_call(
+                    "utiny_format_f64_prec",
+                    vec![value.reg, precision.reg],
+                    stack,
+                );
+            }
+            StdlibBuiltinOp::Utf8CharLen => {
+                let v = self.pop(stack, "Utf8CharLen")?;
+                let dst = self.fresh();
+                self.emit(LirInst::Call {
+                    dst: Some(dst),
+                    ty: Some(LirType::I64),
+                    callee: "utiny_utf8_len".to_owned(),
+                    args: vec![v.reg],
+                });
+                stack.push(TypedReg {
+                    reg: dst,
+                    ty: self.table.i64_id(),
+                });
+            }
+            StdlibBuiltinOp::Utf8EncodeChar => {
+                let v = self.pop(stack, "Utf8EncodeChar")?;
+                self.emit_string_call("utiny_utf8_encode", vec![v.reg], stack);
+            }
+            StdlibBuiltinOp::ParseI64
+            | StdlibBuiltinOp::ParseF64
+            | StdlibBuiltinOp::Utf8DecodeChar => {
+                return Err(unsupported_type(format!(
+                    "builtin {op:?} has multiple results, which the LIR call form cannot model yet"
+                )));
+            }
             StdlibBuiltinOp::MathSqrt
             | StdlibBuiltinOp::MathFloor
             | StdlibBuiltinOp::MathCeil
@@ -155,12 +222,23 @@ impl Lowerer<'_> {
                     ty: self.table.f64_id(),
                 });
             }
-            other => {
-                return Err(unsupported_type(format!(
-                    "builtin {other:?} needs the String type, which is not yet lowerable to LIR"
-                )));
-            }
         }
         Ok(())
+    }
+
+    /// Emit a call whose single result is an opaque string handle and push it
+    /// as the IR `String` type (LIR represents it as `Dyn`).
+    fn emit_string_call(&mut self, callee: &str, args: Vec<Reg>, stack: &mut Vec<TypedReg>) {
+        let dst = self.fresh();
+        self.emit(LirInst::Call {
+            dst: Some(dst),
+            ty: Some(LirType::Dyn),
+            callee: callee.to_owned(),
+            args,
+        });
+        stack.push(TypedReg {
+            reg: dst,
+            ty: self.table.string_id(),
+        });
     }
 }

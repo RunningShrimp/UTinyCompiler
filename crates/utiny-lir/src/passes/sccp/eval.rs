@@ -60,15 +60,23 @@ pub(super) fn inst_value(analysis: &Analysis, inst: &LirInst) -> Lat {
         } => fold1(analysis, *src, *from, |s| {
             numeric::cast_const(*kind, *from, *to, s)
         }),
-        // Memory, calls and pointer arithmetic are never trackable, and phis
-        // are merged over executable edges by the propagation itself.
+        // Memory, calls and pointer arithmetic are never trackable, phis are
+        // merged over executable edges by the propagation itself, and a dynamic
+        // literal has no scalar bit pattern to fold.
         LirInst::Alloca { .. }
         | LirInst::Load { .. }
         | LirInst::Store { .. }
         | LirInst::Call { .. }
         | LirInst::Gep { .. }
         | LirInst::PtrDiff { .. }
-        | LirInst::Phi { .. } => Lat::Over,
+        | LirInst::Phi { .. }
+        | LirInst::ConstDyn { .. }
+        | LirInst::ConstFunc { .. }
+        | LirInst::DynBox { .. }
+        | LirInst::DynUnbox { .. }
+        | LirInst::DynUnary { .. }
+        | LirInst::DynBinary { .. }
+        | LirInst::DynContainer { .. } => Lat::Over,
     }
 }
 

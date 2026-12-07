@@ -23,6 +23,9 @@ impl Lowerer<'_> {
                 FloatWidth::F32 => LirType::F32,
                 FloatWidth::F64 => LirType::F64,
             }),
+            // `String` is an opaque dynamic value until a dedicated LIR string
+            // type lands: both Python and Rust lower strings through DynValue.
+            Some(TypeKind::String) | Some(TypeKind::DynValue) => Ok(LirType::Dyn),
             Some(TypeKind::Pointer { .. })
             | Some(TypeKind::Func { .. })
             | Some(TypeKind::Array { .. })
@@ -117,6 +120,22 @@ impl Lowerer<'_> {
                 format!("expected a union type, got {other:?}"),
             )),
         }
+    }
+
+    /// The canonical `TypeKind::DynValue` row the IR verifier used for a
+    /// dynamic value; verified IR always carries one.
+    pub(super) fn dyn_value_id(&self) -> DiagnosticResult<TypeId> {
+        self.table
+            .entries()
+            .iter()
+            .position(|kind| matches!(kind, TypeKind::DynValue))
+            .map(|i| TypeId(i as u32))
+            .ok_or_else(|| {
+                invalid(
+                    "E-IR-DYN",
+                    "DynValue instruction requires a TypeKind::DynValue entry in TypeTable",
+                )
+            })
     }
 
     pub(super) fn int_shape(&self, ty: TypeId) -> DiagnosticResult<(u32, bool)> {

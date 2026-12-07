@@ -139,6 +139,8 @@ fn def_slot(inst: &mut LirInst) -> Option<&mut Reg> {
         LirInst::ConstInt { dst, .. }
         | LirInst::ConstBool { dst, .. }
         | LirInst::ConstFloat { dst, .. }
+        | LirInst::ConstDyn { dst, .. }
+        | LirInst::ConstFunc { dst, .. }
         | LirInst::Alloca { dst, .. }
         | LirInst::BinOp { dst, .. }
         | LirInst::UnOp { dst, .. }
@@ -147,8 +149,12 @@ fn def_slot(inst: &mut LirInst) -> Option<&mut Reg> {
         | LirInst::Gep { dst, .. }
         | LirInst::PtrDiff { dst, .. }
         | LirInst::Load { dst, .. }
-        | LirInst::Phi { dst, .. } => Some(dst),
-        LirInst::Call { dst, .. } => dst.as_mut(),
+        | LirInst::Phi { dst, .. }
+        | LirInst::DynBox { dst, .. }
+        | LirInst::DynUnbox { dst, .. }
+        | LirInst::DynUnary { dst, .. }
+        | LirInst::DynBinary { dst, .. } => Some(dst),
+        LirInst::Call { dst, .. } | LirInst::DynContainer { dst, .. } => dst.as_mut(),
         LirInst::Store { .. } => None,
     }
 }
@@ -192,7 +198,23 @@ fn map_operands(
                 *r = rn(regs, *r);
             }
         }
-        LirInst::ConstInt { .. } | LirInst::ConstBool { .. } | LirInst::ConstFloat { .. } => {}
+        LirInst::DynBox { src, .. }
+        | LirInst::DynUnbox { src, .. }
+        | LirInst::DynUnary { src, .. } => *src = rn(regs, *src),
+        LirInst::DynBinary { lhs, rhs, .. } => {
+            *lhs = rn(regs, *lhs);
+            *rhs = rn(regs, *rhs);
+        }
+        LirInst::DynContainer { args, .. } => {
+            for a in args {
+                *a = rn(regs, *a);
+            }
+        }
+        LirInst::ConstInt { .. }
+        | LirInst::ConstBool { .. }
+        | LirInst::ConstFloat { .. }
+        | LirInst::ConstDyn { .. }
+        | LirInst::ConstFunc { .. } => {}
     }
     true
 }

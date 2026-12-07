@@ -98,6 +98,30 @@ pub fn emit_inst(
         // Phi resolution is emitted at the head of the block by `funcgen`;
         // a phi is a no-op at its own position.
         LirInst::Phi { .. } => {}
+        // The pre-scan already refuses dynamic values; keep the generator from
+        // silently skipping one if that check ever stops running first.
+        LirInst::ConstDyn { .. } => {
+            return Err(unsupported(
+                fn_name,
+                "a dynamic-value constant (ConstDyn); dynamic values are outside the c11-emit subset",
+            ));
+        }
+        LirInst::ConstFunc { .. } => {
+            return Err(unsupported(
+                fn_name,
+                "a function pointer constant (ConstFunc); function values are outside the c11-emit subset",
+            ));
+        }
+        LirInst::DynBox { .. }
+        | LirInst::DynUnbox { .. }
+        | LirInst::DynUnary { .. }
+        | LirInst::DynBinary { .. }
+        | LirInst::DynContainer { .. } => {
+            return Err(unsupported(
+                fn_name,
+                "a dynamic-value instruction; dynamic values are outside the c11-emit subset",
+            ));
+        }
     }
     Ok(())
 }

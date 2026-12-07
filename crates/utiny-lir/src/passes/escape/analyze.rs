@@ -114,7 +114,7 @@ fn type_bits(ty: LirType) -> u32 {
         LirType::I8 | LirType::U8 => 8,
         LirType::I16 | LirType::U16 => 16,
         LirType::I32 | LirType::U32 | LirType::F32 => 32,
-        LirType::I64 | LirType::U64 | LirType::F64 | LirType::Ptr => 64,
+        LirType::I64 | LirType::U64 | LirType::F64 | LirType::Ptr | LirType::Dyn => 64,
     }
 }
 
@@ -239,7 +239,7 @@ fn accesses_fit(
         LirType::Bool | LirType::I8 | LirType::U8 => 1,
         LirType::I16 | LirType::U16 => 2,
         LirType::I32 | LirType::U32 | LirType::F32 => 4,
-        LirType::I64 | LirType::U64 | LirType::F64 | LirType::Ptr => 8,
+        LirType::I64 | LirType::U64 | LirType::F64 | LirType::Ptr | LirType::Dyn => 8,
     };
     for b in &f.blocks {
         for inst in &b.insts {

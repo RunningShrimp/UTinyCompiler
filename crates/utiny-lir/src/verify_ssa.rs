@@ -267,7 +267,7 @@ pub fn verify_lir_ssa(f: &LirFunction) -> DiagnosticResult<()> {
                     want(addr, LirType::Ptr, "store address")?;
                     want(src, *ty, "store value")?;
                 }
-                _ => {}
+                _ => check_dyn_operands(inst, &def_ty)?,
             }
         }
         match &b.terminator {

@@ -122,7 +122,23 @@ fn replace_inst_uses(inst: &mut LirInst, from: Reg, to: Reg, replaced: &mut bool
                 swap(r);
             }
         }
-        LirInst::ConstInt { .. } | LirInst::ConstBool { .. } | LirInst::ConstFloat { .. } => {}
+        LirInst::DynBox { src, .. }
+        | LirInst::DynUnbox { src, .. }
+        | LirInst::DynUnary { src, .. } => swap(src),
+        LirInst::DynBinary { lhs, rhs, .. } => {
+            swap(lhs);
+            swap(rhs);
+        }
+        LirInst::DynContainer { args, .. } => {
+            for a in args {
+                swap(a);
+            }
+        }
+        LirInst::ConstInt { .. }
+        | LirInst::ConstBool { .. }
+        | LirInst::ConstFloat { .. }
+        | LirInst::ConstDyn { .. }
+        | LirInst::ConstFunc { .. } => {}
     }
 }
 
@@ -153,10 +169,17 @@ pub fn may_trap(inst: &LirInst) -> bool {
         LirInst::Alloca { .. }
         | LirInst::Load { .. }
         | LirInst::Store { .. }
-        | LirInst::Call { .. } => true,
+        | LirInst::Call { .. }
+        | LirInst::DynBox { .. }
+        | LirInst::DynUnbox { .. }
+        | LirInst::DynUnary { .. }
+        | LirInst::DynBinary { .. }
+        | LirInst::DynContainer { .. } => true,
         LirInst::ConstInt { .. }
         | LirInst::ConstBool { .. }
         | LirInst::ConstFloat { .. }
+        | LirInst::ConstDyn { .. }
+        | LirInst::ConstFunc { .. }
         | LirInst::Cmp { .. }
         | LirInst::Gep { .. }
         | LirInst::PtrDiff { .. }

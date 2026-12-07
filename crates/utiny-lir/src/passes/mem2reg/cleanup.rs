@@ -102,7 +102,8 @@ fn prune_round(f: &mut LirFunction, zero_regs: &BTreeSet<Reg>) -> bool {
             }
             LirInst::ConstInt { dst, .. }
             | LirInst::ConstBool { dst, .. }
-            | LirInst::ConstFloat { dst, .. } => !zero_regs.contains(dst) || used.contains(dst),
+            | LirInst::ConstFloat { dst, .. }
+            | LirInst::ConstDyn { dst, .. } => !zero_regs.contains(dst) || used.contains(dst),
             _ => true,
         });
         changed |= before != b.insts.len();

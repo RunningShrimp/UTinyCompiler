@@ -1,0 +1,81 @@
+use super::*;
+
+impl LirInst {
+    /// The SSA register this instruction defines (if any).
+    pub(crate) fn def(&self) -> Option<Reg> {
+        match self {
+            LirInst::ConstInt { dst, .. }
+            | LirInst::ConstBool { dst, .. }
+            | LirInst::ConstFloat { dst, .. }
+            | LirInst::ConstDyn { dst, .. }
+            | LirInst::ConstFunc { dst, .. }
+            | LirInst::Alloca { dst, .. }
+            | LirInst::BinOp { dst, .. }
+            | LirInst::UnOp { dst, .. }
+            | LirInst::Cmp { dst, .. }
+            | LirInst::Cast { dst, .. }
+            | LirInst::Gep { dst, .. }
+            | LirInst::PtrDiff { dst, .. }
+            | LirInst::Load { dst, .. }
+            | LirInst::DynBox { dst, .. }
+            | LirInst::DynUnbox { dst, .. }
+            | LirInst::DynUnary { dst, .. }
+            | LirInst::DynBinary { dst, .. }
+            | LirInst::Phi { dst, .. } => Some(*dst),
+            LirInst::DynContainer { dst, .. } => *dst,
+            LirInst::Call { dst, .. } => *dst,
+            LirInst::Store { .. } => None,
+        }
+    }
+
+    /// The SSA registers this instruction reads.
+    pub(crate) fn uses(&self) -> Vec<Reg> {
+        match self {
+            LirInst::ConstInt { .. }
+            | LirInst::ConstBool { .. }
+            | LirInst::ConstFloat { .. }
+            | LirInst::ConstDyn { .. }
+            | LirInst::ConstFunc { .. } => Vec::new(),
+            LirInst::Alloca { count, .. } => vec![*count],
+            LirInst::BinOp { lhs, rhs, .. } => vec![*lhs, *rhs],
+            LirInst::UnOp { src, .. } => vec![*src],
+            LirInst::Cmp { lhs, rhs, .. } => vec![*lhs, *rhs],
+            LirInst::Cast { src, .. } => vec![*src],
+            LirInst::Gep { base, index, .. } => vec![*base, *index],
+            LirInst::PtrDiff { lhs, rhs, .. } => vec![*lhs, *rhs],
+            LirInst::Load { addr, .. } => vec![*addr],
+            LirInst::Store { addr, src, .. } => vec![*addr, *src],
+            LirInst::Call { args, .. } => args.clone(),
+            LirInst::DynBox { src, .. } | LirInst::DynUnbox { src, .. } => vec![*src],
+            LirInst::DynUnary { src, .. } => vec![*src],
+            LirInst::DynBinary { lhs, rhs, .. } => vec![*lhs, *rhs],
+            LirInst::DynContainer { args, .. } => args.clone(),
+            LirInst::Phi { incomings, .. } => incomings.iter().map(|(_, r)| *r).collect(),
+        }
+    }
+
+    /// The declared result type of the defined register (if typed).
+    pub(crate) fn result_ty(&self) -> Option<LirType> {
+        match self {
+            LirInst::ConstInt { ty, .. } | LirInst::ConstFloat { ty, .. } => Some(*ty),
+            LirInst::ConstBool { .. } => Some(LirType::Bool),
+            LirInst::ConstDyn { .. } => Some(LirType::Dyn),
+            LirInst::ConstFunc { .. } => Some(LirType::Ptr),
+            LirInst::Alloca { .. } | LirInst::Gep { .. } => Some(LirType::Ptr),
+            LirInst::BinOp { ty, .. }
+            | LirInst::UnOp { ty, .. }
+            | LirInst::Load { ty, .. }
+            | LirInst::PtrDiff { ty, .. } => Some(*ty),
+            LirInst::Cast { to, .. } => Some(*to),
+            LirInst::Cmp { .. } => Some(LirType::Bool),
+            LirInst::Call { ty, .. } => *ty,
+            LirInst::DynBox { .. } => Some(LirType::Dyn),
+            LirInst::DynUnbox { to, .. } => Some(*to),
+            LirInst::DynUnary { op, .. } => Some(op.result_ty()),
+            LirInst::DynBinary { op, .. } => Some(op.result_ty()),
+            LirInst::DynContainer { op, .. } => op.result_ty(),
+            LirInst::Phi { ty, .. } => Some(*ty),
+            LirInst::Store { .. } => None,
+        }
+    }
+}

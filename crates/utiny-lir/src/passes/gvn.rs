@@ -143,7 +143,16 @@ fn value_key(inst: &LirInst) -> Option<Key> {
         | LirInst::Load { .. }
         | LirInst::Store { .. }
         | LirInst::Call { .. }
-        | LirInst::Phi { .. } => return None,
+        | LirInst::Phi { .. }
+        // No structural key: dynamic literals and dynamic operations are not
+        // CSE'd.
+        | LirInst::ConstDyn { .. }
+        | LirInst::ConstFunc { .. }
+        | LirInst::DynBox { .. }
+        | LirInst::DynUnbox { .. }
+        | LirInst::DynUnary { .. }
+        | LirInst::DynBinary { .. }
+        | LirInst::DynContainer { .. } => return None,
     };
     if cfg::may_trap(inst) { None } else { Some(key) }
 }

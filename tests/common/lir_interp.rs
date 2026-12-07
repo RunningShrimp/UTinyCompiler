@@ -49,7 +49,7 @@ fn bits_of(ty: LirType) -> u32 {
         LirType::I8 | LirType::U8 => 8,
         LirType::I16 | LirType::U16 => 16,
         LirType::I32 | LirType::U32 | LirType::F32 => 32,
-        LirType::I64 | LirType::U64 | LirType::F64 | LirType::Ptr => 64,
+        LirType::I64 | LirType::U64 | LirType::F64 | LirType::Ptr | LirType::Dyn => 64,
     }
 }
 
@@ -317,6 +317,28 @@ impl LirInterp {
                         bits: mask(*ty, *bits),
                     },
                 );
+            }
+            LirInst::ConstDyn { .. } => {
+                return Err(InterpError::Other(
+                    "dynamic-value constants are not supported by the test LIR interpreter"
+                        .to_owned(),
+                ));
+            }
+            LirInst::ConstFunc { .. } => {
+                return Err(InterpError::Other(
+                    "function pointer constants are not supported by the test LIR interpreter"
+                        .to_owned(),
+                ));
+            }
+            LirInst::DynBox { .. }
+            | LirInst::DynUnbox { .. }
+            | LirInst::DynUnary { .. }
+            | LirInst::DynBinary { .. }
+            | LirInst::DynContainer { .. } => {
+                return Err(InterpError::Other(
+                    "dynamic-value instructions are not supported by the test LIR interpreter"
+                        .to_owned(),
+                ));
             }
             LirInst::Alloca { dst, size, count } => {
                 let c = Self::reg(regs, *count)?;

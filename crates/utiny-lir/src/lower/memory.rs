@@ -18,6 +18,10 @@ impl Lowerer<'_> {
         match ty {
             LirType::Bool => self.emit(LirInst::ConstBool { dst, value: false }),
             LirType::F32 | LirType::F64 => self.emit(LirInst::ConstFloat { dst, ty, bits: 0 }),
+            LirType::Dyn => self.emit(LirInst::ConstDyn {
+                dst,
+                lit: LirDynLiteral::Null,
+            }),
             _ => self.emit(LirInst::ConstInt { dst, ty, bits: 0 }),
         }
         dst

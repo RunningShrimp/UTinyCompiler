@@ -10,7 +10,7 @@ use utiny_core::diagnostic::DiagnosticResult;
 
 use super::LirPass;
 use super::cfg::{self, Cfg};
-use crate::{LirFunction, LirInst, LirType, Reg};
+use crate::{LirDynLiteral, LirFunction, LirInst, LirType, Reg};
 
 /// One promotable slot: `dst` of an `Alloca` whose every use reads or writes
 /// it with one fixed scalar type.
@@ -149,6 +149,11 @@ fn zero_const(dst: Reg, ty: LirType) -> LirInst {
     match ty {
         LirType::Bool => LirInst::ConstBool { dst, value: false },
         LirType::F32 | LirType::F64 => LirInst::ConstFloat { dst, ty, bits: 0 },
+        // A fresh Dyn slot holds a null dynamic value.
+        LirType::Dyn => LirInst::ConstDyn {
+            dst,
+            lit: LirDynLiteral::Null,
+        },
         // Integers and Ptr (a null pointer is a zero ConstInt).
         _ => LirInst::ConstInt { dst, ty, bits: 0 },
     }

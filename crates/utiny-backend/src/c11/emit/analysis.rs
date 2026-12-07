@@ -162,6 +162,30 @@ fn scan_inst(
             state.needs.has_f32_bits |= *ty == LirType::F32;
             state.needs.has_f64_bits |= *ty == LirType::F64;
         }
+        // Dynamic values have no C representation in this backend; refuse the
+        // module before any text is produced instead of emitting a placeholder.
+        LirInst::ConstDyn { .. } => {
+            return Err(unsupported(
+                &f.name,
+                "a dynamic-value constant (ConstDyn); dynamic values are outside the c11-emit subset",
+            ));
+        }
+        LirInst::ConstFunc { .. } => {
+            return Err(unsupported(
+                &f.name,
+                "a function pointer constant (ConstFunc); function values are outside the c11-emit subset",
+            ));
+        }
+        LirInst::DynBox { .. }
+        | LirInst::DynUnbox { .. }
+        | LirInst::DynUnary { .. }
+        | LirInst::DynBinary { .. }
+        | LirInst::DynContainer { .. } => {
+            return Err(unsupported(
+                &f.name,
+                "a dynamic-value instruction; dynamic values are outside the c11-emit subset",
+            ));
+        }
         _ => {}
     }
     Ok(())

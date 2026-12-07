@@ -161,6 +161,8 @@ pub fn dst_of(inst: &LirInst) -> Option<u32> {
         LirInst::ConstInt { dst, .. }
         | LirInst::ConstBool { dst, .. }
         | LirInst::ConstFloat { dst, .. }
+        | LirInst::ConstDyn { dst, .. }
+        | LirInst::ConstFunc { dst, .. }
         | LirInst::Alloca { dst, .. }
         | LirInst::BinOp { dst, .. }
         | LirInst::UnOp { dst, .. }
@@ -169,8 +171,12 @@ pub fn dst_of(inst: &LirInst) -> Option<u32> {
         | LirInst::Gep { dst, .. }
         | LirInst::PtrDiff { dst, .. }
         | LirInst::Load { dst, .. }
-        | LirInst::Phi { dst, .. } => Some(dst.0),
-        LirInst::Call { dst, .. } => dst.map(|d| d.0),
+        | LirInst::Phi { dst, .. }
+        | LirInst::DynBox { dst, .. }
+        | LirInst::DynUnbox { dst, .. }
+        | LirInst::DynUnary { dst, .. }
+        | LirInst::DynBinary { dst, .. } => Some(dst.0),
+        LirInst::Call { dst, .. } | LirInst::DynContainer { dst, .. } => dst.map(|d| d.0),
         LirInst::Store { .. } => None,
     }
 }

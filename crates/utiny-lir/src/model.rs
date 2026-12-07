@@ -1,5 +1,10 @@
 use super::*;
 
+mod dyn_ops;
+mod inst_ops;
+
+pub use dyn_ops::{LirDynBinaryOp, LirDynContainerOp, LirDynLiteral, LirDynUnaryOp};
+
 /// An SSA virtual register (unique value name). Parameters occupy `Reg(0..n)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Reg(pub u32);
@@ -20,6 +25,11 @@ pub enum LirType {
     F32,
     F64,
     Ptr,
+    /// An opaque 8-byte dynamic-value handle: the LIR representation of a
+    /// runtime boxed value (IR v2 `TypeKind::DynValue`, and `String` until a
+    /// dedicated string type lands). Passes treat it as an ordinary scalar;
+    /// only dynamic-value instructions may produce or consume it.
+    Dyn,
 }
 
 /// Binary operator kinds (subset; extended as the pipeline grows).
@@ -88,6 +98,50 @@ pub enum LirInst {
         dst: Reg,
         ty: LirType,
         bits: u64,
+    },
+    /// Materialize a dynamic-value literal; `dst` is a `Dyn` handle. Reads no
+    /// registers. It is a pure constant (removable when unused) but, unlike the
+    /// scalar constants, it is not an arithmetic constant the optimizers fold.
+    ConstDyn {
+        dst: Reg,
+        lit: LirDynLiteral,
+    },
+    /// Materialize the address of function `function` as a `Ptr` (a plain
+    /// function value, not a closure).
+    ConstFunc {
+        dst: Reg,
+        function: usize,
+    },
+    /// Box a concrete scalar/pointer value into a fresh `Dyn` handle.
+    DynBox {
+        dst: Reg,
+        src: Reg,
+    },
+    /// Unbox a `Dyn` handle to the concrete type `to`.
+    DynUnbox {
+        dst: Reg,
+        to: LirType,
+        src: Reg,
+    },
+    /// Apply a dynamic unary operator; the result type comes from the op.
+    DynUnary {
+        dst: Reg,
+        op: LirDynUnaryOp,
+        src: Reg,
+    },
+    /// Apply a dynamic binary operator; the result type comes from the op.
+    DynBinary {
+        dst: Reg,
+        op: LirDynBinaryOp,
+        lhs: Reg,
+        rhs: Reg,
+    },
+    /// Apply a dynamic container/attribute operator. `args` are in operand
+    /// push order; pure-effect ops define no register.
+    DynContainer {
+        dst: Option<Reg>,
+        op: LirDynContainerOp,
+        args: Vec<Reg>,
     },
     /// A stack slot of `size * count` bytes; `dst` is a `Ptr`.
     Alloca {
@@ -211,69 +265,5 @@ impl LirFunction {
 
     pub(crate) fn block(&self, id: usize) -> Option<&LirBlock> {
         self.blocks.iter().find(|b| b.id == id)
-    }
-}
-
-// ============================================================================
-// verify_lir_ssa
-// ============================================================================
-
-impl LirInst {
-    /// The SSA register this instruction defines (if any).
-    pub(crate) fn def(&self) -> Option<Reg> {
-        match self {
-            LirInst::ConstInt { dst, .. }
-            | LirInst::ConstBool { dst, .. }
-            | LirInst::ConstFloat { dst, .. }
-            | LirInst::Alloca { dst, .. }
-            | LirInst::BinOp { dst, .. }
-            | LirInst::UnOp { dst, .. }
-            | LirInst::Cmp { dst, .. }
-            | LirInst::Cast { dst, .. }
-            | LirInst::Gep { dst, .. }
-            | LirInst::PtrDiff { dst, .. }
-            | LirInst::Load { dst, .. }
-            | LirInst::Phi { dst, .. } => Some(*dst),
-            LirInst::Call { dst, .. } => *dst,
-            LirInst::Store { .. } => None,
-        }
-    }
-
-    /// The SSA registers this instruction reads.
-    pub(crate) fn uses(&self) -> Vec<Reg> {
-        match self {
-            LirInst::ConstInt { .. } | LirInst::ConstBool { .. } | LirInst::ConstFloat { .. } => {
-                Vec::new()
-            }
-            LirInst::Alloca { count, .. } => vec![*count],
-            LirInst::BinOp { lhs, rhs, .. } => vec![*lhs, *rhs],
-            LirInst::UnOp { src, .. } => vec![*src],
-            LirInst::Cmp { lhs, rhs, .. } => vec![*lhs, *rhs],
-            LirInst::Cast { src, .. } => vec![*src],
-            LirInst::Gep { base, index, .. } => vec![*base, *index],
-            LirInst::PtrDiff { lhs, rhs, .. } => vec![*lhs, *rhs],
-            LirInst::Load { addr, .. } => vec![*addr],
-            LirInst::Store { addr, src, .. } => vec![*addr, *src],
-            LirInst::Call { args, .. } => args.clone(),
-            LirInst::Phi { incomings, .. } => incomings.iter().map(|(_, r)| *r).collect(),
-        }
-    }
-
-    /// The declared result type of the defined register (if typed).
-    pub(crate) fn result_ty(&self) -> Option<LirType> {
-        match self {
-            LirInst::ConstInt { ty, .. } | LirInst::ConstFloat { ty, .. } => Some(*ty),
-            LirInst::ConstBool { .. } => Some(LirType::Bool),
-            LirInst::Alloca { .. } | LirInst::Gep { .. } => Some(LirType::Ptr),
-            LirInst::BinOp { ty, .. }
-            | LirInst::UnOp { ty, .. }
-            | LirInst::Load { ty, .. }
-            | LirInst::PtrDiff { ty, .. } => Some(*ty),
-            LirInst::Cast { to, .. } => Some(*to),
-            LirInst::Cmp { .. } => Some(LirType::Bool),
-            LirInst::Call { ty, .. } => *ty,
-            LirInst::Phi { ty, .. } => Some(*ty),
-            LirInst::Store { .. } => None,
-        }
     }
 }

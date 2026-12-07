@@ -24,11 +24,13 @@ use utiny_core::diagnostic_explain::{ExplainExample, ExplainRule};
 mod explain;
 mod model;
 mod verify_ssa;
+mod verify_ssa_dyn;
 
 pub use explain::explain_rules;
 use explain::{compute_dominators, err, ptr_int_compatible, terminator_targets};
 pub use model::{
-    BinOpKind, CastKind, CmpOpKind, LirBlock, LirFunction, LirInst, LirTerminator, LirType, Reg,
-    UnOpKind,
+    BinOpKind, CastKind, CmpOpKind, LirBlock, LirDynBinaryOp, LirDynContainerOp, LirDynLiteral,
+    LirDynUnaryOp, LirFunction, LirInst, LirTerminator, LirType, Reg, UnOpKind,
 };
 pub use verify_ssa::verify_lir_ssa;
+use verify_ssa_dyn::check_dyn_operands;

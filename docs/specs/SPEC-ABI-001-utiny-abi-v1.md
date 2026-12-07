@@ -4,7 +4,7 @@
 | 字段 | 值 |
 |---|---|
 | 需求 ID | P0.6-ABI（0.9 Phase 3 前置；P0.6 契约草案） |
-| 状态 | **草案（DRAFT，2026-12-08 draft.5）：M0 待批准；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/04/05 与 ABI-LAYOUT-05 已按 clang 实测修订（§16）** |
+| 状态 | **草案（DRAFT，2026-12-08 draft.6）：M0 待批准；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分/ABI-CC-02 自动差分已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/04/05 与 ABI-LAYOUT-05 已按 clang 实测修订（§16）** |
 | 验收人 | 用户与首席编译器架构师（lead 汇总） |
 | 日期 | 2026-12-07 |
 | 来源 | [ADR-018 支柱 4 / Phase 3](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)、[ADR-018 Phase 3 工作分解](../design/adr-018-work-dag.md)、[ADR-018 合规审计（2026-12-06）](../acceptance/adr-018-compliance-audit-2026-12-06.md)、[SPEC-NATIVE-001](./SPEC-NATIVE-001.md)、[SPEC-LINK-001](./SPEC-LINK-001.md)、[SPEC-TYPE-002](./SPEC-TYPE-002.md) |
@@ -408,7 +408,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 | ABI-LAYOUT-01/02/03 | 生成含 `_Static_assert(sizeof(struct X) == N, "")` 的 C 头，`clang -std=c11 -fsyntax-only` 通过；utiny 侧对 `type_table` 断言同值；两目标各跑 | `TEST-ABI-LAYOUT-01` | 已实现（P3.1g，`tests/abi_layout_conformance.rs`；clang 21 两目标差分通过，2026-12-08） |
 | ABI-LAYOUT-05 | 构造 over-aligned 结构按值导出，期望 `E-ABI-TYPE-UNSUPPORTED` | `TEST-ABI-LAYOUT-05` | TODO |
 | ABI-LAYOUT-08 | 同 IR 两次 `utiny abi header --out`，两次 SHA-256 相等 | `TEST-ABI-LAYOUT-08` | 已实现（P3.1f，`tests/abi_header_cli.rs`） |
-| ABI-CC-02 | `clang -S -emit-llvm -O0` 与 `utiny build --emit llvm-ir` 的 `define`/`declare`/call site 比较 ABI 必需属性集合（忽略 `noundef` 等 ABI 中性属性） | `TEST-ABI-CC-02` | TODO |
+| ABI-CC-02 | `clang -S -emit-llvm -O0` 与 utiny 发射的 `declare`/call site 比较 ABI 必需属性集合（忽略 `noundef` 等 ABI 中性属性）；边界为 extern（`utiny.abi.v1` 生效处） | `TEST-ABI-CC-02` | 已实现（P3.1i，`tests/abi_cc_differential.rs`；两目标与 clang 21 差分相等，含变异自检，2026-12-08） |
 | ABI-CC-05 | 导出返回 24 字节结构，检查 `sret` 属性、caller 分配与对齐；与 clang 产物互调 | `TEST-ABI-CC-05` | TODO |
 | ABI-CC-07 | 变参声明越边界，期望 `E-ABI-VARARGS-UNSUPPORTED` | `TEST-ABI-CC-07` | TODO |
 | ABI-CC-12 | 同 IR `--jobs 1` 与 `--jobs 4` 的 `.ll` 与 `.o` 符号表 SHA-256 相等 | `TEST-ABI-CC-12` | TODO |
@@ -681,4 +681,5 @@ cargo test --locked --workspace --test abi_mixed_cpp_c
 | v1.0-draft.2 | 2026-12-07 | 按 clang 实测（`docs/acceptance/evidence/abi-clang-baseline-2026-12-07.md`，16 次 `-S -emit-llvm`，两目标 rc=0）修订四条：ABI-CC-05（sret callee 返回 `void`，旧稿“返回该指针”作废）、ABI-CC-04（union 按目标 ABI 分类，旧稿“一律内存类”作废）、ABI-LAYOUT-05（clang 允许 over-aligned 按值，旧稿的 C ABI 依据与 `W-ABI-ALIGN-DOWNGRADE` 码位作废；v1 保留显式拒绝 `E-ABI-TYPE-UNSUPPORTED`）、ABI-CC-02（允许 `noundef` 等 ABI 中性属性，比较 ABI 必需集合）。位域/packed、HFA 等未测项仍为 `UNKNOWN`。 |
 | v1.0-draft.3 | 2026-12-08 | `utiny abi header` 落地（P3.1f）：CLI 子命令、单模块生成与多模块按符号合并、同 IR 字节确定性；新增 `E-ABI-HEADER-UNSUPPORTED`（整程序 profile 无逐模块导出表）。同时改写 `E-ABI-CC-UNSUPPORTED` 触发条件——sret/byval 自 P3.1e 已实现，旧稿“sret 未实现”表述作废留痕。 |
 | v1.0-draft.4 | 2026-12-08 | ABI-LAYOUT-01/02/03 差分落地（P3.1g）：`tests/abi_layout_conformance.rs` 从已验证 IR v2 类型表取 C 前端的 sizeof/alignof/字段偏移，回写成 `_Static_assert`/`__builtin_offsetof` 探针，对 §3.2 两目标跑 `clang -std=c11 -fsyntax-only`；`struct Mixed` 24/8（a=0,b=8,c=16）、`struct Nested` 32/8（m=0,tail=24）、`union Wide` 8/8 全部通过。§10 对应行状态更新。 |
+| v1.0-draft.6 | 2026-12-08 | ABI-CC-02 自动差分包（P3.1i）：`tests/abi_cc_differential.rs` 以 clang `-S -emit-llvm -O0` 为参考，按符号比较 `declare` 与全部 call site 的 ABI 必需属性集合（signext/zeroext/sret/byval/align，忽略 `noundef` 等）；两个支持目标各一例，并含“删掉 signext 必须报错”的比较器自检。范围限定 extern 边界——utiny 自定义函数仍用内部约定。§10 行状态更新。 |
 | v1.0-draft.5 | 2026-12-08 | `utiny abi dump` 落地（P3.1h）：确定性 ABI manifest JSON（`abi`/`abi_version`/`symbols`，符号按名排序，`params`/`results` 复用 §7 规范键，`layout_digest = sha256("utiny.abi.v1|params|results")`），stdout 与 `--out` 字节一致；多模块合并、跨模块同名导出按 `ABI-SYM-06` 拒绝；新增 `E-ABI-MANIFEST-UNSUPPORTED`（整程序 profile）。ABI-SYM-09、ABI-SYM-04 与 §10 行状态更新。 |

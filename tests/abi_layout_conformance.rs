@@ -1,0 +1,319 @@
+//! utiny.abi.v1 layout conformance (SPEC-ABI-001 section 10, TEST-ABI-LAYOUT-01/02/03).
+//!
+//! The C frontend computes struct/union layout while parsing a translation
+//! unit. This suite takes the layout numbers out of the verified IR v2 type
+//! table and feeds them back to clang as C11 _Static_assert probes: if utiny
+//! and clang disagree on sizeof, _Alignof or any field offset the probe stops
+//! compiling, so both targets in the identity table are checked against the
+//! same numbers in one run.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use utiny_compiler::ir::v2::VerifiedIrV2;
+use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
+use utiny_core::abi::SUPPORTED_TARGET_TRIPLES;
+use utiny_ir::v2::types::{TypeKind, TypeTable};
+
+const SOURCE: &str = r#"
+struct Mixed {
+    signed char a;
+    long b;
+    short c;
+};
+
+struct Nested {
+    struct Mixed m;
+    int tail;
+};
+
+union Wide {
+    int i;
+    double d;
+};
+
+int probe(void) {
+    struct Mixed x;
+    struct Nested n;
+    union Wide w;
+    x.a = 1;
+    x.b = 2;
+    x.c = 3;
+    n.m.a = x.a;
+    n.m.b = x.b;
+    n.m.c = x.c;
+    n.tail = 4;
+    w.i = 5;
+    return (int)(x.b + n.tail + w.i + n.m.b);
+}
+
+int main(void) {
+    return probe() & 0x7f;
+}
+"#;
+
+const DECLARATIONS: &str = r#"
+struct Mixed {
+    signed char a;
+    long b;
+    short c;
+};
+
+struct Nested {
+    struct Mixed m;
+    int tail;
+};
+
+union Wide {
+    int i;
+    double d;
+};
+"#;
+
+struct TempProject(PathBuf);
+
+impl TempProject {
+    fn new(tag: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("utiny-abi-layout-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self(path)
+    }
+
+    fn write(&self, rel: &str, contents: &str) {
+        fs::write(self.0.join(rel), contents).expect("write file");
+    }
+}
+
+impl Drop for TempProject {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fixture(tag: &str) -> (TempProject, BuildOutcome) {
+    let project = TempProject::new(tag);
+    project.write("main.c", SOURCE);
+    project.write(
+        "project.json",
+        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"],"stdlib":true}"#,
+    );
+    // Frontends register their workspace-manifest capability on first use, so
+    // the session must exist before the manifest is validated.
+    let session = Session::new();
+    let input = ProjectInput::from_manifest_file(project.0.join("project.json"))
+        .expect("project manifest must load");
+    let outcome = session.build(&input).expect("c11/0.3 build must succeed");
+    (project, outcome)
+}
+
+fn verified(outcome: &BuildOutcome) -> &VerifiedIrV2 {
+    match &outcome.program {
+        CompiledProgram::V2(v) => v,
+        _ => panic!("c11/0.3 must produce an IR v2 program"),
+    }
+}
+
+fn table(outcome: &BuildOutcome) -> &TypeTable {
+    &verified(outcome).program().type_table
+}
+
+/// One aggregate as the ABI sees it: keyword, name, size, align and the named
+/// struct fields (unions have no per-field offsets).
+struct Agg<'a> {
+    keyword: &'static str,
+    name: &'a str,
+    size: u64,
+    align: u64,
+    fields: Vec<(&'a str, u64)>,
+}
+
+fn aggregate<'a>(table: &'a TypeTable, needle: &str) -> Agg<'a> {
+    let mut seen = Vec::new();
+    for kind in table.entries() {
+        match kind {
+            TypeKind::Struct {
+                nominal_id,
+                fields,
+                size,
+                align,
+                ..
+            } => {
+                seen.push(nominal_id.name.clone());
+                if nominal_id.name.contains(needle) {
+                    return Agg {
+                        keyword: "struct",
+                        name: nominal_id.name.as_str(),
+                        size: *size,
+                        align: *align,
+                        fields: fields
+                            .iter()
+                            .filter(|field| field.bitfield.is_none())
+                            .map(|field| (field.name.as_str(), field.byte_offset))
+                            .collect(),
+                    };
+                }
+            }
+            TypeKind::Union {
+                nominal_id,
+                size,
+                align,
+                ..
+            } => {
+                seen.push(nominal_id.name.clone());
+                if nominal_id.name.contains(needle) {
+                    return Agg {
+                        keyword: "union",
+                        name: nominal_id.name.as_str(),
+                        size: *size,
+                        align: *align,
+                        fields: Vec::new(),
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("type table has no aggregate named {needle:?}; saw {seen:?}");
+}
+
+fn clang_available() -> bool {
+    Command::new("clang")
+        .arg("--version")
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false)
+}
+
+fn assert_clang_accepts(project: &TempProject, probe: &str) {
+    if !clang_available() {
+        eprintln!("skipping clang layout differential: clang is not on PATH");
+        return;
+    }
+    let path = project.0.join("layout_probe.c");
+    fs::write(&path, probe).expect("write clang probe");
+    for triple in SUPPORTED_TARGET_TRIPLES {
+        let output = Command::new("clang")
+            .args(["-std=c11", "-fsyntax-only", "-target", triple])
+            .arg(&path)
+            .output()
+            .expect("run clang");
+        assert!(
+            output.status.success(),
+            "clang rejected the utiny layout for {triple}:\n{probe}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+fn size_align_probe(outcome: &BuildOutcome) -> String {
+    let table = table(outcome);
+    let mut probe = String::from(DECLARATIONS);
+    let mut asserts = 0;
+    // The expected numbers come from the clang baseline recorded on 2026-12-07
+    // (docs/acceptance/evidence/abi-clang-baseline-2026-12-07.md) and are
+    // re-checked by clang itself through the probe below.
+    for (needle, size, align) in [("Mixed", 24u64, 8u64), ("Nested", 32, 8), ("Wide", 8, 8)] {
+        let agg = aggregate(table, needle);
+        assert_eq!(
+            (agg.size, agg.align),
+            (size, align),
+            "utiny layout for {needle} must match the clang baseline"
+        );
+        probe.push_str(&format!(
+            "_Static_assert(sizeof({kw} {name}) == {size}, \"sizeof {name}\");\n",
+            kw = agg.keyword,
+            name = agg.name,
+            size = agg.size
+        ));
+        probe.push_str(&format!(
+            "_Static_assert(_Alignof({kw} {name}) == {align}, \"alignof {name}\");\n",
+            kw = agg.keyword,
+            name = agg.name,
+            align = agg.align
+        ));
+        asserts += 2;
+    }
+    probe.push_str("\nint main(void) { return 0; }\n");
+    assert_eq!(
+        asserts, 6,
+        "every fixture aggregate must contribute two asserts"
+    );
+    probe
+}
+
+fn offset_probe(outcome: &BuildOutcome) -> String {
+    let table = table(outcome);
+    let mut probe = String::from(DECLARATIONS);
+    let mut asserts = 0;
+    let expected: [(&str, Vec<(&str, u64)>); 2] = [
+        ("Mixed", vec![("a", 0), ("b", 8), ("c", 16)]),
+        ("Nested", vec![("m", 0), ("tail", 24)]),
+    ];
+    for (needle, offsets) in expected {
+        let agg = aggregate(table, needle);
+        assert_eq!(agg.keyword, "struct", "offset probe needs a struct");
+        assert_eq!(
+            agg.fields, offsets,
+            "utiny field offsets for {needle} must match the clang baseline"
+        );
+        for (field, offset) in &agg.fields {
+            probe.push_str(&format!(
+                "_Static_assert(__builtin_offsetof(struct {name}, {field}) == {offset}, \"offset {name}.{field}\");\n",
+                name = agg.name,
+                field = field,
+                offset = offset
+            ));
+            asserts += 1;
+        }
+    }
+    probe.push_str("\nint main(void) { return 0; }\n");
+    assert!(
+        asserts == 5,
+        "the fixture must expose exactly five named field offsets (Mixed a/b/c, Nested m/tail), saw {asserts}"
+    );
+    probe
+}
+
+// TEST-ABI-LAYOUT-01: sizeof and alignof agree with clang on both targets.
+#[test]
+fn test_abi_layout_01_size_and_align_match_clang() {
+    let (project, outcome) = fixture("size-align");
+    assert_clang_accepts(&project, &size_align_probe(&outcome));
+}
+
+// TEST-ABI-LAYOUT-02: every field offset agrees with clang on both targets.
+#[test]
+fn test_abi_layout_02_field_offsets_match_clang() {
+    let (project, outcome) = fixture("offsets");
+    assert_clang_accepts(&project, &offset_probe(&outcome));
+}
+
+// TEST-ABI-LAYOUT-03: size is always a multiple of align.
+#[test]
+fn test_abi_layout_03_size_is_a_multiple_of_align() {
+    let (_project, outcome) = fixture("multiple");
+    let table = table(&outcome);
+    let mut checked = 0;
+    for kind in table.entries() {
+        let (size, align) = match kind {
+            TypeKind::Struct { size, align, .. } | TypeKind::Union { size, align, .. } => {
+                (*size, *align)
+            }
+            _ => continue,
+        };
+        assert!(align > 0, "aggregate alignment must be positive");
+        assert_eq!(
+            size % align,
+            0,
+            "aggregate size {size} is not a multiple of align {align}"
+        );
+        checked += 1;
+    }
+    assert!(
+        checked >= 3,
+        "fixture must intern at least three aggregates"
+    );
+}

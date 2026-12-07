@@ -13,7 +13,7 @@ pub use cache::{
     BodyReuse, CacheMode, FileReuse, FunctionReuse, ModuleReuse, ModuleReuseEntry, Reuse,
 };
 pub use graph::DependencyGraph;
-pub use lower_to_lir::lower_to_lir;
+pub use lower_to_lir::{lower_compiled_program_to_lir, lower_to_lir};
 pub use outcomes::{BuildOutcome, CheckOutcome, CompiledProgram};
 pub use session::Session;
 pub use utiny_core::project::ProjectInput;

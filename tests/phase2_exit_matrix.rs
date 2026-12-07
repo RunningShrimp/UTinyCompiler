@@ -1,10 +1,11 @@
 //! Phase 2 exit matrix: one minimal representative program per builtin profile.
 //!
 //! The matrix walks the real pipeline
-//! `FrontendRegistry::builtin()` -> `Session::build` -> `lower_to_lir`
-//! (which runs `verify_lir_ssa` on every produced function) for all 12
-//! registered profiles: C0, Go0, C11-v2, Go1-v2, C11-v3, Go1-v3, C23-v4,
-//! Go1.27-v4, MiniLang, Py3, C++20 and Rust2024.
+//! `FrontendRegistry::builtin()` -> `Session::build` ->
+//! `lower_compiled_program_to_lir` (which runs `verify_lir_ssa` on every
+//! produced function) for all 12 registered profiles: C0, Go0, C11-v2,
+//! Go1-v2, C11-v3, Go1-v3, C23-v4, Go1.27-v4, MiniLang, Py3, C++20 and
+//! Rust2024.
 //!
 //! `harness_self_check` always runs: it proves every profile is registered and
 //! that the representative input can be materialised under a unique temp dir.
@@ -13,19 +14,18 @@
 //! default suite stays green while `-- --ignored` exposes the real gap.
 //!
 //! Current status (2026-12-07):
-//! - reachable (10): c11-v2, go1-v2, c11-v3, go1-v3, c23-v4, go1.27-v4,
-//!   minilang, py3, cpp20 and rust2024 (prelude functions are injected only
-//!   when the user program references them). Python's whole runtime prelude
-//!   lowers now: the exception family, Complex and byte-slice to string casts
-//!   are part of the LIR model.
-//! - ignored targets (2): c0 and go0 still emit IR v1, which lower_to_lir
-//!   refuses to accept.
+//! - reachable (12): every registered profile reaches SSA LIR. c11-v2,
+//!   go1-v2, c11-v3, go1-v3, c23-v4, go1.27-v4, minilang, py3, cpp20 and
+//!   rust2024 lower directly from IR v2; c0 and go0 lower through the
+//!   documented v1->v2 lift bridge. Their artifact format stays
+//!   `utiny.ir.v1` and their execution stays on the v1 VM: the bridge is a
+//!   lowering path, not a migration of the 0.1 compatibility contract.
 
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use utiny_compiler::driver::lower_to_lir;
+use utiny_compiler::driver::{lower_compiled_program_to_lir, lower_to_lir};
 use utiny_compiler::ir::v2::artifact::ARTIFACT_FORMAT_V2;
 use utiny_compiler::project::{
     C0_PROFILE, C11_PROFILE, C11_V3_PROFILE, C23_V4_PROFILE, CPP20_PROFILE, GO0_PROFILE,
@@ -35,7 +35,6 @@ use utiny_compiler::project::{
 use utiny_compiler::{
     BuildOutcome, CompiledProgram, DiagnosticReport, FrontendRegistry, ProjectInput, Session,
 };
-use utiny_ir::v2::VerifiedIrV2;
 use utiny_lir::LirFunction;
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -261,21 +260,22 @@ fn build(case: &ExitCase) -> Result<BuildOutcome, DiagnosticReport> {
     Session::new().build(&input)
 }
 
-fn lower_verified(verified: &VerifiedIrV2) -> Result<Vec<LirFunction>, DiagnosticReport> {
-    let functions = lower_to_lir(verified)?;
-    for function in &functions {
-        utiny_lir::verify_lir_ssa(function).unwrap_or_else(|diagnostic| {
-            panic!(
-                "verify_lir_ssa rejected lowered function {}: {} [{}]",
-                function.name, diagnostic.message, diagnostic.code
-            )
-        });
+/// Lowers whichever IR version the build produced.
+///
+/// IR v1 by design: c0 and go0 keep the 0.1 artifact format and the v1 VM, so
+/// the Phase 2 exit reaches LIR through the documented lift bridge instead.
+fn lower_program(
+    outcome: &BuildOutcome,
+    case: &ExitCase,
+) -> Result<Vec<LirFunction>, DiagnosticReport> {
+    match &outcome.program {
+        CompiledProgram::V2(verified) => lower_to_lir(verified),
+        CompiledProgram::V1(_) => lower_compiled_program_to_lir(&outcome.program, case.profile),
     }
-    Ok(functions)
 }
 
-/// The Phase 2 exit target: a profile must reach IR v2 and lower to valid SSA LIR.
-fn assert_v2_exit_target(case: &ExitCase) {
+/// The Phase 2 exit target: a profile must reach valid SSA LIR.
+fn assert_exit_target(case: &ExitCase) {
     let outcome = build(case).unwrap_or_else(|report| {
         panic!(
             "Phase 2 exit target for {} ({}) not met: build failed before lowering. first diagnostic: {}",
@@ -289,23 +289,27 @@ fn assert_v2_exit_target(case: &ExitCase) {
         "{} ({}) built for an unexpected target",
         case.id, case.profile
     );
-    let verified = match &outcome.program {
-        CompiledProgram::V2(verified) => verified,
-        CompiledProgram::V1(_) => panic!(
-            "Phase 2 exit target for {} ({}) not met: build still emitted IR v1 ({}). \
-             lower_to_lir only accepts VerifiedIrV2, so Phase 2 exit requires this profile \
-             to produce WholeProjectV2/ModularV2 IR that lowers to SSA LIR.",
-            case.id, case.profile, outcome.artifact_format
-        ),
+    let produced = match &outcome.program {
+        CompiledProgram::V1(_) => IrVersion::V1,
+        CompiledProgram::V2(_) => IrVersion::V2,
     };
     assert_eq!(
-        outcome.artifact_format, ARTIFACT_FORMAT_V2,
-        "{} ({}) produced a V2 program with a non-V2 artifact format",
+        produced, case.ir_version,
+        "{} ({}) built {:?} IR but the matrix expects {:?}",
+        case.id, case.profile, produced, case.ir_version
+    );
+    let expected_format = match case.ir_version {
+        IrVersion::V1 => "utiny.ir.v1",
+        IrVersion::V2 => ARTIFACT_FORMAT_V2,
+    };
+    assert_eq!(
+        outcome.artifact_format, expected_format,
+        "{} ({}) produced an unexpected artifact format",
         case.id, case.profile
     );
-    let functions = lower_verified(verified).unwrap_or_else(|report| {
+    let functions = lower_program(&outcome, case).unwrap_or_else(|report| {
         panic!(
-            "Phase 2 exit target for {} ({}) not met: IR v2 -> LIR lowering failed. first diagnostic: {}",
+            "Phase 2 exit target for {} ({}) not met: IR -> LIR lowering failed. first diagnostic: {}",
             case.id,
             case.profile,
             summarize_report(&report)
@@ -317,6 +321,14 @@ fn assert_v2_exit_target(case: &ExitCase) {
         case.id,
         case.profile
     );
+    for function in &functions {
+        utiny_lir::verify_lir_ssa(function).unwrap_or_else(|diagnostic| {
+            panic!(
+                "verify_lir_ssa rejected lowered function {} for {} ({}): {} [{}]",
+                function.name, case.id, case.profile, diagnostic.message, diagnostic.code
+            )
+        });
+    }
 }
 
 #[test]
@@ -374,30 +386,22 @@ macro_rules! exit_target {
         #[test]
         #[ignore = $reason]
         fn $test() {
-            assert_v2_exit_target(&CASES[$index]);
+            assert_exit_target(&CASES[$index]);
         }
     };
     ($test:ident, $index:expr) => {
         #[test]
         fn $test() {
-            assert_v2_exit_target(&CASES[$index]);
+            assert_exit_target(&CASES[$index]);
         }
     };
 }
 
-// IR v1 profiles: cannot enter lower_to_lir until they emit VerifiedIrV2.
-exit_target!(
-    exit_c0,
-    0,
-    ignore = "Phase 2 exit target: c0-safe/0.1 still emits IR v1 (WholeProjectV1); lower_to_lir accepts only VerifiedIrV2."
-);
-exit_target!(
-    exit_go0,
-    1,
-    ignore = "Phase 2 exit target: go0/0.1 still emits IR v1 (WholeProjectV1); lower_to_lir accepts only VerifiedIrV2."
-);
+// IR v1 profiles: build -> lift_v1 bridge -> IR v2 -> lower_to_lir -> verify_lir_ssa.
+exit_target!(exit_c0, 0);
+exit_target!(exit_go0, 1);
 
-// Reached exits: build -> IR v2 -> lower_to_lir -> verify_lir_ssa.
+// Reached exits: build -> IR -> lower_to_lir -> verify_lir_ssa.
 exit_target!(exit_c11_v2, 2);
 exit_target!(exit_go1_v2, 3);
 exit_target!(exit_c11_v3, 4);

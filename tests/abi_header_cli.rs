@@ -211,10 +211,10 @@ fn test_abi_header_cli_04_requires_out() {
 fn test_abi_header_cli_05_rejects_unknown_subcommand() {
     let p = TempProject::new("05");
     write_c_module(&p, "c11/0.3");
-    let out = run_cli(&p.0, &["abi", "dump", "--manifest", "project.json"]);
+    let out = run_cli(&p.0, &["abi", "frobnicate", "--manifest", "project.json"]);
     assert_eq!(out.status.code(), Some(2), "stderr {}", stderr_of(&out));
     assert!(
-        stderr_of(&out).contains("expected abi header"),
+        stderr_of(&out).contains("expected abi header or dump"),
         "unknown abi subcommands must be a usage error: {}",
         stderr_of(&out)
     );

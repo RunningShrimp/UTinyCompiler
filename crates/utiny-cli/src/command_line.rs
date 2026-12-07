@@ -14,6 +14,8 @@ pub(crate) const USAGE: &str = "Usage:
               [--error-format short|human|json] [--max-errors N] [--deny-warnings]
   utiny abi header (--manifest PATH | --root DIR | --compile-commands PATH)
               --out PATH
+  utiny abi dump (--manifest PATH | --root DIR | --compile-commands PATH)
+              [--out PATH]
   utiny run --artifact PATH [--expect-snapshot ID] [--expect-digest DIGEST]
             [--max-steps N] [--max-frames N] [--error-format short|human|json]
   utiny graph (--manifest PATH | --root DIR | --compile-commands PATH)

@@ -57,6 +57,16 @@ pub(super) fn add_abi_rules(registry: &mut ExplainRegistry) {
                 "native-extern",
             ),
             (
+                "E-ABI-MANIFEST-UNSUPPORTED",
+                "project_config",
+                "codegen",
+                "language profile has no per-module export list for the ABI manifest",
+                "utiny abi dump renders verified modules; whole-project profiles such as c11/0.2 compile one unit and cannot name the public exports, so use a modular v2 profile (c11/0.3, c23/0.4, minilang/0.1)",
+                ALL_PROFILES,
+                "inspect",
+                "native-extern",
+            ),
+            (
                 "E-ABI-HEADER-UNSUPPORTED",
                 "project_config",
                 "codegen",

@@ -5,6 +5,7 @@
 //! language frontend AST.
 
 pub mod abi_header;
+pub mod abi_manifest;
 pub mod c11;
 pub mod codegen;
 pub mod driver;

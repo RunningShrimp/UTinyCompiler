@@ -20,7 +20,7 @@ pub use modules::emit_abi_header_for_modules;
 pub const ABI_HEADER_NAME: &str = "utiny_abi.h";
 
 /// Keeps the stage used by the linker boundary checker for the same codes.
-pub(super) fn abi_error(
+pub(crate) fn abi_error(
     code: &str,
     message: impl Into<String>,
     help: impl Into<String>,
@@ -31,7 +31,7 @@ pub(super) fn abi_error(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Position {
+pub(crate) enum Position {
     Param,
     Result,
 }
@@ -42,7 +42,7 @@ pub fn emit_abi_header(module: &VerifiedModuleIrV2) -> DiagnosticResult<String> 
     Ok(render::render_header(&parts.typedefs, &parts.prototypes))
 }
 
-fn validate_symbol(symbol: &str) -> DiagnosticResult<()> {
+pub(crate) fn validate_symbol(symbol: &str) -> DiagnosticResult<()> {
     let bytes = symbol.as_bytes();
     let valid = !bytes.is_empty()
         && bytes.len() <= 255
@@ -64,7 +64,7 @@ fn validate_symbol(symbol: &str) -> DiagnosticResult<()> {
 }
 
 /// Validates one position of a public signature and returns its canonical key.
-fn type_key(
+pub(crate) fn type_key(
     table: &TypeTable,
     ty: TypeId,
     position: Position,
@@ -201,7 +201,7 @@ fn fn_signature_key(
     ))
 }
 
-pub(super) fn resolved(table: &TypeTable, ty: TypeId) -> TypeId {
+pub(crate) fn resolved(table: &TypeTable, ty: TypeId) -> TypeId {
     table.unwrap_named(ty)
 }
 

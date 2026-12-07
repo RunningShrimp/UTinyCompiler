@@ -1,4 +1,5 @@
 mod abi_header;
+mod abi_manifest;
 mod analyze;
 pub mod artifact_io;
 pub mod cache;

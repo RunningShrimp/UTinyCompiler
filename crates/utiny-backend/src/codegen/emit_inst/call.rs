@@ -30,24 +30,51 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                     args.push(self.pop()?);
                 }
                 args.reverse();
-                let ret = self.ctx.ret_ty(&results)?;
-                let ret_decl = abi_cc::ret_decl(self.em.table, &results, &ret);
-                let name = llvm_name(&symbol);
-                let arg_text = args
-                    .iter()
-                    .map(|(t, v)| {
-                        let lt = self.ctx.ty(*t);
-                        lt.map(|lt| format!("{} {v}", abi_cc::typed(self.em.table, *t, &lt)))
-                    })
-                    .collect::<DiagnosticResult<Vec<_>>>()?
-                    .join(", ");
-                self.push_call_result(&ret, &results, |rcvr| {
-                    if results.is_empty() {
-                        format!("call void {name}({arg_text})")
-                    } else {
-                        format!("{rcvr} = call {ret_decl} {name}({arg_text})")
+                let sig =
+                    abi_aggregate::extern_sig(self.em.table, &self.em.triple, &params, &results)?;
+                let mut hidden = Vec::with_capacity(args.len() + 1);
+                let sret_slot = match sig.sret {
+                    Some(_) => {
+                        let slot = self.v();
+                        self.line(format!("{slot} = alloca {}, align 8", sig.sret_llvm));
+                        hidden.push(format!("ptr sret({}) align 8 {slot}", sig.sret_llvm));
+                        Some(slot)
                     }
-                })?;
+                    None => None,
+                };
+                for ((t, v), is_pointer) in args.iter().zip(&sig.pointer) {
+                    let lt = self.ctx.ty(*t)?;
+                    if *is_pointer {
+                        let slot = self.v();
+                        self.line(format!("{slot} = alloca {lt}, align 8"));
+                        self.line(format!("store {lt} {v}, ptr {slot}, align 8"));
+                        if sig.byval_attr {
+                            hidden.push(format!("ptr byval({lt}) align 8 {slot}"));
+                        } else {
+                            hidden.push(format!("ptr {slot}"));
+                        }
+                    } else {
+                        hidden.push(format!("{} {v}", abi_cc::typed(self.em.table, *t, &lt)));
+                    }
+                }
+                let name = llvm_name(&symbol);
+                let arg_text = hidden.join(", ");
+                match (sig.sret, sret_slot) {
+                    (Some(result_ty), Some(slot)) => {
+                        self.line(format!("call void {name}({arg_text})"));
+                        let llvm = self.ctx.ty(result_ty)?;
+                        let value = self.v();
+                        self.line(format!("{value} = load {llvm}, ptr {slot}"));
+                        self.push(result_ty, value);
+                    }
+                    _ => self.push_call_result(&sig.ret, &results, |rcvr| {
+                        if results.is_empty() {
+                            format!("call void {name}({arg_text})")
+                        } else {
+                            format!("{rcvr} = call {} {name}({arg_text})", sig.ret)
+                        }
+                    })?,
+                }
             }
             InstructionV2::MakeClosure {
                 func_ty,

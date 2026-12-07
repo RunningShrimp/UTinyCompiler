@@ -4,9 +4,9 @@
 //! docs/specs/SPEC-ABI-001-utiny-abi-v1.md for symbols that leave the utiny
 //! world: C identifier grammar (ABI-SYM-01/SYM-07), runtime-handle escape
 //! (ABI-BOUND-10), slices passed by value (SLICE-02), tagged enums passed by
-//! value (ABI-LAYOUT-07), multi-value returns (ABI-CC-06) and aggregate returns
-//! above the 16-byte by-value cap whose sret lowering is not implemented yet
-//! (ABI-CC-03/05).
+//! value (ABI-LAYOUT-07) and multi-value returns (ABI-CC-06). Aggregate returns
+//! above the 16-byte by-value limit are lowered through a hidden sret pointer
+//! by the native backend (P3.1e), so they are legal here.
 
 use std::collections::BTreeSet;
 
@@ -14,10 +14,6 @@ use super::*;
 
 /// ABI-SYM-01: [A-Za-z_][A-Za-z0-9_]{0,254}.
 const MAX_SYMBOL_LEN: usize = 255;
-
-/// ABI-CC-03/05: aggregate returns above 16 bytes need sret, which the
-/// native boundary does not emit yet.
-const BY_VALUE_AGGREGATE_LIMIT: u64 = 16;
 
 /// Runs every static boundary rule over the whole-program extern imports.
 pub(super) fn check_extern_abi(program: &ProgramIrV2, bag: &mut DiagnosticBag) {
@@ -128,20 +124,6 @@ pub(super) fn check_extern_abi(program: &ProgramIrV2, bag: &mut DiagnosticBag) {
                     &import.source,
                     format!("link:abi:slice:{}:r{index}", import.symbol),
                     "return a pointer to the slice or wait for the SLICE-02 boundary shim",
-                );
-            } else if let Some(size) = aggregate_size(&program.type_table, ty)
-                .filter(|&size| size > BY_VALUE_AGGREGATE_LIMIT)
-            {
-                push(
-                    bag,
-                    "E-ABI-CC-UNSUPPORTED",
-                    format!(
-                        "return value {index} of {:?} is a {size}-byte aggregate by value; sret is not implemented for the native boundary (ABI-CC-03/05)",
-                        import.symbol
-                    ),
-                    &import.source,
-                    format!("link:abi:sret:{}", import.symbol),
-                    "return a pointer or keep the aggregate within 16 bytes",
                 );
             }
         }
@@ -260,14 +242,5 @@ fn tagged_by_value(table: &TypeTable, ty: TypeId, visited: &mut BTreeSet<TypeId>
             .any(|field| tagged_by_value(table, field.ty, visited)),
         Some(TypeKind::Named { underlying, .. }) => tagged_by_value(table, *underlying, visited),
         _ => false,
-    }
-}
-
-fn aggregate_size(table: &TypeTable, ty: TypeId) -> Option<u64> {
-    match table.get(ty)? {
-        TypeKind::Struct { size, .. } | TypeKind::Union { size, .. } => Some(*size),
-        TypeKind::Array { .. } => table.size_of(ty),
-        TypeKind::Named { underlying, .. } => aggregate_size(table, *underlying),
-        _ => None,
     }
 }

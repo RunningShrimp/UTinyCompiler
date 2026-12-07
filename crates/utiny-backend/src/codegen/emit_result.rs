@@ -29,21 +29,15 @@ pub fn emit_program(program: &VerifiedIrV2, opts: &CodegenOptions) -> Diagnostic
     // Emit extern `declare`s for native-external imports so the native linker can
     // resolve them via `-L DIR -l LIB`.
     if !ir.extern_imports.is_empty() {
-        let mut ctx = TyLower::new(&ir.type_table);
         for imp in &ir.extern_imports {
-            let lowered_ret = ctx.ret_ty(&imp.results)?;
-            let ret = abi_cc::ret_decl(&ir.type_table, &imp.results, &lowered_ret);
-            let mut params = Vec::with_capacity(imp.params.len());
-            for &p in &imp.params {
-                let lowered = ctx.ty(p)?;
-                params.push(abi_cc::typed(&ir.type_table, p, &lowered));
-            }
+            let sig =
+                abi_aggregate::extern_sig(&ir.type_table, &em.triple, &imp.params, &imp.results)?;
             let _ = writeln!(
                 out,
                 "declare {} {}({})",
-                ret,
+                sig.ret,
                 llvm_name(&imp.symbol),
-                params.join(", ")
+                sig.params.join(", ")
             );
         }
         let _ = writeln!(out);
@@ -94,20 +88,14 @@ pub fn emit_module(module: &VerifiedModuleIrV2, opts: &CodegenOptions) -> Diagno
     let mut out = String::new();
     em.emit_header(&mut out, &m.module_id);
     for imp in &m.imports {
-        let mut ctx = TyLower::new(&m.local_type_table);
-        let lowered_ret = ctx.ret_ty(&imp.results)?;
-        let ret = abi_cc::ret_decl(&m.local_type_table, &imp.results, &lowered_ret);
-        let mut params = Vec::with_capacity(imp.params.len());
-        for &p in &imp.params {
-            let lowered = ctx.ty(p)?;
-            params.push(abi_cc::typed(&m.local_type_table, p, &lowered));
-        }
+        let sig =
+            abi_aggregate::extern_sig(&m.local_type_table, &em.triple, &imp.params, &imp.results)?;
         let _ = writeln!(
             out,
             "declare {} {}({})",
-            ret,
+            sig.ret,
             llvm_name(&imp.symbol),
-            params.join(", ")
+            sig.params.join(", ")
         );
     }
     let _ = writeln!(out);

@@ -256,7 +256,9 @@ fn test_abi_boundary_05_multi_value_result_is_rejected() {
 }
 
 #[test]
-fn test_abi_boundary_06_large_aggregate_result_is_rejected() {
+fn test_abi_boundary_06_large_aggregate_result_links() {
+    // ABI-CC-03/05: a result above 16 bytes is legal at the boundary; the
+    // native backend lowers it through a hidden sret pointer (P3.1e).
     let mut table = TypeTable::new_v2();
     let i64_ty = table.i64_id();
     let big = struct_ty(
@@ -266,12 +268,9 @@ fn test_abi_boundary_06_large_aggregate_result_is_rejected() {
         24,
         8,
     );
-    let bag = expect_failure("utiny_ext_big", Vec::new(), vec![big], table);
-    assert_eq!(codes(&bag), vec!["E-ABI-CC-UNSUPPORTED".to_owned()]);
-    assert_eq!(
-        find(&bag, "E-ABI-CC-UNSUPPORTED").anchor.as_deref(),
-        Some("link:abi:sret:utiny_ext_big")
-    );
+    let verified = link_case("utiny_ext_big", Vec::new(), vec![big], table)
+        .expect("a large aggregate result is sret-lowered, not rejected");
+    assert_eq!(verified.program().extern_imports[0].results, vec![big]);
 }
 
 #[test]

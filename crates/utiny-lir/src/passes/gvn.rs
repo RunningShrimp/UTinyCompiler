@@ -154,7 +154,9 @@ fn value_key(inst: &LirInst) -> Option<Key> {
         | LirInst::DynBinary { .. }
         | LirInst::DynContainer { .. }
         // Slice operations mutate their backing storage and can trap.
-        | LirInst::Slice { .. } => return None,
+        | LirInst::Slice { .. }
+        // String operations can trap on bounds checks.
+        | LirInst::Str { .. } => return None,
     };
     if cfg::may_trap(inst) { None } else { Some(key) }
 }

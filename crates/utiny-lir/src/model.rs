@@ -3,9 +3,11 @@ use super::*;
 mod dyn_ops;
 mod inst_ops;
 mod slice_ops;
+mod str_ops;
 
 pub use dyn_ops::{LirDynBinaryOp, LirDynContainerOp, LirDynLiteral, LirDynUnaryOp};
 pub use slice_ops::LirSliceOp;
+pub use str_ops::LirStrOp;
 
 /// An SSA virtual register (unique value name). Parameters occupy `Reg(0..n)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -28,9 +30,9 @@ pub enum LirType {
     F64,
     Ptr,
     /// An opaque 8-byte dynamic-value handle: the LIR representation of a
-    /// runtime boxed value (IR v2 `TypeKind::DynValue`, and `String` until a
-    /// dedicated string type lands). Passes treat it as an ordinary scalar;
-    /// only dynamic-value instructions may produce or consume it.
+    /// runtime boxed value (IR v2 `TypeKind::DynValue`, and `String`). Passes
+    /// treat it as an ordinary scalar; only dynamic-value and string
+    /// instructions may produce or consume it.
     Dyn,
     /// An opaque slice descriptor (data pointer, length, capacity). The LIR
     /// keeps it opaque; only slice instructions produce or consume it, and
@@ -155,6 +157,13 @@ pub enum LirInst {
     Slice {
         dst: Option<Reg>,
         op: LirSliceOp,
+        args: Vec<Reg>,
+    },
+    /// Apply a string operation. `args` are in operand-push order; the result
+    /// type comes from the op.
+    Str {
+        dst: Reg,
+        op: LirStrOp,
         args: Vec<Reg>,
     },
     /// A stack slot of `size * count` bytes; `dst` is a `Ptr`.

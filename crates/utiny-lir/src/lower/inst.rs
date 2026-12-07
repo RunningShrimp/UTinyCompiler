@@ -18,6 +18,7 @@ impl Lowerer<'_> {
             | InstructionV2::ConstInt { .. }
             | InstructionV2::ConstFloat { .. }
             | InstructionV2::ConstNull(..)
+            | InstructionV2::ConstString(..)
             | InstructionV2::ConstFunc { .. }
             | InstructionV2::DynConst { .. }
             | InstructionV2::ZeroInit(..) => self.lower_inst_const(inst, stack)?,
@@ -43,6 +44,10 @@ impl Lowerer<'_> {
             | InstructionV2::SliceSetAt { .. }
             | InstructionV2::SliceAppendAt { .. }
             | InstructionV2::SliceCopyAt { .. } => self.lower_inst_slice(inst, stack)?,
+            InstructionV2::StringLen
+            | InstructionV2::StringIndexAt { .. }
+            | InstructionV2::StringSliceAt { .. }
+            | InstructionV2::StringConcatAt { .. } => self.lower_inst_str(inst, stack)?,
             InstructionV2::ProjectField { .. } | InstructionV2::SetField { .. } => {
                 self.lower_inst_field(inst, stack)?
             }

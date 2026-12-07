@@ -129,7 +129,9 @@ fn replace_inst_uses(inst: &mut LirInst, from: Reg, to: Reg, replaced: &mut bool
             swap(lhs);
             swap(rhs);
         }
-        LirInst::DynContainer { args, .. } | LirInst::Slice { args, .. } => {
+        LirInst::DynContainer { args, .. }
+        | LirInst::Slice { args, .. }
+        | LirInst::Str { args, .. } => {
             for a in args {
                 swap(a);
             }
@@ -176,7 +178,9 @@ pub fn may_trap(inst: &LirInst) -> bool {
         | LirInst::DynBinary { .. }
         | LirInst::DynContainer { .. }
         // Slice make/get/set/append fault on allocation and bounds checks.
-        | LirInst::Slice { .. } => true,
+        | LirInst::Slice { .. }
+        // String index/slice fault on bounds checks.
+        | LirInst::Str { .. } => true,
         LirInst::ConstInt { .. }
         | LirInst::ConstBool { .. }
         | LirInst::ConstFloat { .. }

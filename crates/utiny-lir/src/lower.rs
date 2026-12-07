@@ -27,7 +27,8 @@ use utiny_ir::v2::{FunctionIrV2, VerifiedIrV2};
 
 use crate::{
     BinOpKind, CastKind, CmpOpKind, LirBlock, LirDynBinaryOp, LirDynContainerOp, LirDynLiteral,
-    LirDynUnaryOp, LirFunction, LirInst, LirSliceOp, LirTerminator, LirType, Reg, UnOpKind,
+    LirDynUnaryOp, LirFunction, LirInst, LirSliceOp, LirStrOp, LirTerminator, LirType, Reg,
+    UnOpKind,
 };
 
 mod builtin;
@@ -46,6 +47,7 @@ mod inst_local;
 mod inst_other;
 mod inst_ptr;
 mod inst_slice;
+mod inst_str;
 mod memory;
 mod program;
 mod support;

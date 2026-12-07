@@ -54,6 +54,17 @@ impl Lowerer<'_> {
                 });
                 stack.push(TypedReg { reg: dst, ty: *ty });
             }
+            InstructionV2::ConstString(bytes) => {
+                let dst = self.fresh();
+                self.emit(LirInst::ConstDyn {
+                    dst,
+                    lit: LirDynLiteral::Str(bytes.clone()),
+                });
+                stack.push(TypedReg {
+                    reg: dst,
+                    ty: self.table.string_id(),
+                });
+            }
             InstructionV2::ConstNull(ty) => {
                 if self.lir_ty(*ty)? == LirType::Slice {
                     // A nil slice has no scalar representation; model it as the

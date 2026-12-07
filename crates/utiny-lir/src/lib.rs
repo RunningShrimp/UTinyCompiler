@@ -25,12 +25,15 @@ mod explain;
 mod model;
 mod verify_ssa;
 mod verify_ssa_dyn;
+mod verify_ssa_str;
 
 pub use explain::explain_rules;
 use explain::{compute_dominators, err, ptr_int_compatible, terminator_targets};
 pub use model::{
     BinOpKind, CastKind, CmpOpKind, LirBlock, LirDynBinaryOp, LirDynContainerOp, LirDynLiteral,
-    LirDynUnaryOp, LirFunction, LirInst, LirSliceOp, LirTerminator, LirType, Reg, UnOpKind,
+    LirDynUnaryOp, LirFunction, LirInst, LirSliceOp, LirStrOp, LirTerminator, LirType, Reg,
+    UnOpKind,
 };
 pub use verify_ssa::verify_lir_ssa;
 use verify_ssa_dyn::{check_dyn_operands, check_slice_operands};
+use verify_ssa_str::check_string_operands;

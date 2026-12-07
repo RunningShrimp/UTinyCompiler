@@ -76,6 +76,7 @@ impl Lowerer<'_> {
             | InstructionV2::PtrDiffAt { .. } => self.lower_inst_ptr(inst, stack)?,
             InstructionV2::IntOpAt { .. } => self.lower_inst_int(inst, stack)?,
             InstructionV2::FloatOpAt { .. } => self.lower_inst_float(inst, stack)?,
+            InstructionV2::ComplexOpAt { .. } => self.lower_inst_complex(inst, stack)?,
             InstructionV2::CompareAt { .. } | InstructionV2::Not => {
                 self.lower_inst_cmp(inst, stack)?
             }
@@ -103,6 +104,12 @@ impl Lowerer<'_> {
             InstructionV2::DeferPush { .. } | InstructionV2::DeferRun { .. } => {
                 self.lower_inst_defer(inst, stack)?
             }
+            InstructionV2::TryPush { .. }
+            | InstructionV2::TryPop
+            | InstructionV2::ThrowAt { .. }
+            | InstructionV2::CatchValue { .. }
+            | InstructionV2::RethrowAt { .. }
+            | InstructionV2::ClearException => self.lower_inst_exception(inst, stack)?,
             InstructionV2::BuiltinAt { .. } => self.lower_inst_builtin(inst, stack)?,
             InstructionV2::Drop => self.lower_inst_drop(inst, stack)?,
             other => self.lower_inst_unsupported(other)?,

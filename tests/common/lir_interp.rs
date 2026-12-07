@@ -418,6 +418,12 @@ impl LirInterp {
                     "defer instructions are not supported by the test LIR interpreter".to_owned(),
                 ));
             }
+            LirInst::Exception { .. } => {
+                return Err(InterpError::Other(
+                    "exception instructions are not supported by the test LIR interpreter"
+                        .to_owned(),
+                ));
+            }
             LirInst::Alloca { dst, size, count } => {
                 let c = Self::reg(regs, *count)?;
                 // `StackAllocAt` reads the element count as a signed integer and

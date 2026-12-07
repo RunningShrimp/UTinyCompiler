@@ -87,7 +87,8 @@ pub(super) fn inst_value(analysis: &Analysis, inst: &LirInst) -> Lat {
         | LirInst::Spawn { .. }
         | LirInst::Select { .. }
         | LirInst::DeferPush { .. }
-        | LirInst::DeferRun => Lat::Over,
+        | LirInst::DeferRun
+        | LirInst::Exception { .. } => Lat::Over,
     }
 }
 

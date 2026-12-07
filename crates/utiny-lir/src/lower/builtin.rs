@@ -1,4 +1,4 @@
-use super::support::{TypedReg, unsupported_type};
+use super::support::TypedReg;
 
 use super::*;
 
@@ -161,9 +161,7 @@ impl Lowerer<'_> {
             StdlibBuiltinOp::ParseI64
             | StdlibBuiltinOp::ParseF64
             | StdlibBuiltinOp::Utf8DecodeChar => {
-                return Err(unsupported_type(format!(
-                    "builtin {op:?} has multiple results, which the LIR call form cannot model yet"
-                )));
+                self.lower_multi_result_builtin(op, stack)?;
             }
             StdlibBuiltinOp::MathSqrt
             | StdlibBuiltinOp::MathFloor

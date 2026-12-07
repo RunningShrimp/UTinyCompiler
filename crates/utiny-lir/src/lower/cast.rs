@@ -61,6 +61,17 @@ impl Lowerer<'_> {
                 return Ok(dst);
             }
             CastMode::PtrToPtr => return Ok(src.reg),
+            // A byte slice becomes an opaque string handle; the string runtime
+            // copies the bytes, so the cast is a `LirStrOp::FromBytes`.
+            CastMode::BytesToString => {
+                let dst = self.fresh();
+                self.emit(LirInst::Str {
+                    dst,
+                    op: LirStrOp::FromBytes,
+                    args: vec![src.reg],
+                });
+                return Ok(dst);
+            }
             other => {
                 return Err(unsupported_type(format!(
                     "cast mode {other:?} is not yet lowerable to LIR"

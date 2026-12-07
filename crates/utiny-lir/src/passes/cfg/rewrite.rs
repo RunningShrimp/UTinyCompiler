@@ -168,7 +168,8 @@ fn replace_inst_uses(inst: &mut LirInst, from: Reg, to: Reg, replaced: &mut bool
         | LirInst::Str { args, .. }
         | LirInst::Map { args, .. }
         | LirInst::Interface { args, .. }
-        | LirInst::Chan { args, .. } => {
+        | LirInst::Chan { args, .. }
+        | LirInst::Exception { args, .. } => {
             for a in args {
                 swap(a);
             }
@@ -214,19 +215,18 @@ pub fn may_trap(inst: &LirInst) -> bool {
         | LirInst::DynUnary { .. }
         | LirInst::DynBinary { .. }
         | LirInst::DynContainer { .. }
-        // Slice, string, map and interface operations fault on allocation,
-        // bounds checks, nil receivers and unchecked assertions.
+        // Slice, string, map and interface operations fault on allocation, bounds checks, nil receivers and unchecked assertions.
         | LirInst::Slice { .. }
         | LirInst::Str { .. }
         | LirInst::Map { .. }
         | LirInst::Interface { .. }
-        // Channels, spawns, selects and defers fault on nil handles, closed
-        // sends, closed channels and exhausted frame budgets.
+        // Channels, spawns, selects, defers and throws fault on nil handles and exhausted budgets.
         | LirInst::Chan { .. }
         | LirInst::Spawn { .. }
         | LirInst::Select { .. }
         | LirInst::DeferPush { .. }
-        | LirInst::DeferRun => true,
+        | LirInst::DeferRun
+        | LirInst::Exception { .. } => true,
         LirInst::ConstInt { .. }
         | LirInst::ConstBool { .. }
         | LirInst::ConstFloat { .. }

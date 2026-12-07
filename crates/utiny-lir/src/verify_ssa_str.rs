@@ -46,6 +46,7 @@ pub(super) fn check_string_operands(
     };
     match op {
         LirStrOp::Len => want(&args[0], LirType::Dyn, "string length")?,
+        LirStrOp::FromBytes => want(&args[0], LirType::Slice, "bytes to string source")?,
         LirStrOp::Index => {
             want(&args[0], LirType::Dyn, "string index source")?;
             want_int(&args[1], "string index")?;

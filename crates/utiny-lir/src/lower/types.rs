@@ -39,6 +39,9 @@ impl Lowerer<'_> {
             // payload fields packed after it; its value is a pointer to that
             // memory, like a struct.
             Some(TypeKind::TaggedEnum { .. }) => Ok(LirType::Ptr),
+            // A complex value is a two-float block in the frame (re at offset
+            // 0, im at elem.bytes()); its value is a pointer to that memory.
+            Some(TypeKind::Complex { .. }) => Ok(LirType::Ptr),
             // An interface handle is opaque: its concrete type id and method
             // set travel inside the handle, and interface instructions
             // interpret them; the value itself is a pointer.
@@ -92,7 +95,8 @@ impl Lowerer<'_> {
             Ok(TypeKind::Array { .. }
                 | TypeKind::Struct { .. }
                 | TypeKind::Union { .. }
-                | TypeKind::TaggedEnum { .. })
+                | TypeKind::TaggedEnum { .. }
+                | TypeKind::Complex { .. })
         )
     }
 

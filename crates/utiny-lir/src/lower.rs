@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
 use utiny_ir::v2::inst::{
-    CastMode, CompareOpV2, DynLiteral, FloatOp, ITableDef, InstructionV2, IntOp, OverflowMode,
-    SelectCaseOp, StdlibBuiltinOp, TerminatorV2,
+    CastMode, CompareOpV2, ComplexOp, DynLiteral, FloatOp, ITableDef, InstructionV2, IntOp,
+    OverflowMode, SelectCaseOp, StdlibBuiltinOp, TerminatorV2,
 };
 use utiny_ir::v2::module::ImportFunc;
 use utiny_ir::v2::types::{FloatWidth, IntWidth, InterfaceMethodSig, TypeId, TypeKind, TypeTable};
@@ -27,12 +27,13 @@ use utiny_ir::v2::{FunctionIrV2, VerifiedIrV2};
 
 use crate::{
     BinOpKind, CastKind, CmpOpKind, LirBlock, LirChanOp, LirDynBinaryOp, LirDynContainerOp,
-    LirDynLiteral, LirDynUnaryOp, LirFunction, LirIfaceMethod, LirIfaceMethodSig, LirIfaceTarget,
-    LirInst, LirInterfaceOp, LirMapOp, LirSelectCase, LirSliceOp, LirSpawnTarget, LirStrOp,
-    LirTerminator, LirType, Reg, UnOpKind,
+    LirDynLiteral, LirDynUnaryOp, LirExceptionOp, LirFunction, LirIfaceMethod, LirIfaceMethodSig,
+    LirIfaceTarget, LirInst, LirInterfaceOp, LirMapOp, LirSelectCase, LirSliceOp, LirSpawnTarget,
+    LirStrOp, LirTerminator, LirType, Reg, UnOpKind,
 };
 
 mod builtin;
+mod builtin_multi;
 mod call;
 mod cast;
 mod coerce;
@@ -43,10 +44,12 @@ mod inst_arith;
 mod inst_chan;
 mod inst_closure;
 mod inst_cmp;
+mod inst_complex;
 mod inst_const;
 mod inst_defer;
 mod inst_dyn;
 mod inst_enum;
+mod inst_exception;
 mod inst_float;
 mod inst_interface;
 mod inst_local;

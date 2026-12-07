@@ -121,10 +121,11 @@ pub fn emit_inst(
         | LirInst::Spawn { .. }
         | LirInst::Select { .. }
         | LirInst::DeferPush { .. }
-        | LirInst::DeferRun => {
+        | LirInst::DeferRun
+        | LirInst::Exception { .. } => {
             return Err(unsupported(
                 fn_name,
-                "an interface, channel, goroutine or defer instruction; the native runtime is outside the c11-emit subset",
+                "an interface, channel, goroutine, defer or exception instruction; the native runtime is outside the c11-emit subset",
             ));
         }
         LirInst::DynBox { .. }

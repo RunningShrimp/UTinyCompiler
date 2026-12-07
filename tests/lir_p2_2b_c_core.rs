@@ -270,10 +270,14 @@ fn test_lir_p2_2b_08_driver_facade_lowers_and_reports_unsupported() {
         .expect("driver must lower a C-family core program");
     assert!(funcs.iter().any(|f| f.name == "main"));
 
-    // A C++ exception is the first construct outside the C-core LIR model:
-    // the C++ frontend lowers \`throw 1\` to ThrowAt, which has no LIR form yet.
+    // A C++ object with a destructor is outside the C-core LIR model: the
+    // frontend registers an RAII cleanup thunk with CleanupPush, which has no
+    // LIR form yet (the VM consumes it during unwinding).
     let g = TempProject::new("driver-cpp");
-    g.write("main.cpp", "int main() { throw 1; }\n");
+    g.write(
+        "main.cpp",
+        "struct S { ~S() {} };\nint main() { S s; return 0; }\n",
+    );
     g.write(
         "project.json",
         &format!(
@@ -287,10 +291,11 @@ fn test_lir_p2_2b_08_driver_facade_lowers_and_reports_unsupported() {
         .build(&cpp_input)
         .expect("cpp20 frontend build must succeed");
     // Go slices lower since P2-1b, maps since P2-1e, channels since P2-1i,
-    // goroutine spawns since P2-1i2 and defers since P2-1j; a C++ exception is
-    // still outside the LIR model.
+    // goroutine spawns since P2-1i2, defers since P2-1j and exceptions since
+    // P2-1k; an RAII cleanup registration (CleanupPush) is still outside the
+    // LIR model.
     let report = utiny_compiler::driver::lower_to_lir(verified_v2(&cpp_outcome))
-        .expect_err("a C++ exception is outside the P2-2b lowering boundary");
+        .expect_err("an RAII cleanup is outside the P2-2b lowering boundary");
     assert!(
         report
             .diagnostics

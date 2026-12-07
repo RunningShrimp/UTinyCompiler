@@ -100,7 +100,7 @@ pub(super) fn unsupported_type(msg: impl Into<String>) -> Box<Diagnostic> {
     Diagnostic::project_config(
         "E-LIR-UNSUPPORTED-TYPE",
         msg,
-        "string, slice, map, interface, channel, closure, dynamic, Rc/RefCell, tagged-enum and complex values land with the Go and polyglot lowering",
+        "string, slice, map, interface, channel, closure, dynamic, Rc/RefCell and tagged-enum values land with the Go and polyglot lowering",
     )
 }
 
@@ -108,7 +108,7 @@ pub(super) fn unsupported_inst(msg: impl Into<String>) -> Box<Diagnostic> {
     Diagnostic::project_config(
         "E-LIR-UNSUPPORTED-INST",
         msg,
-        "slices, strings, maps, closures, interfaces, channels, goroutines, panic, exceptions and dynamic values land with the Go and polyglot lowering",
+        "slices, strings, maps, closures, interfaces, channels, goroutines, panic and dynamic values land with the Go and polyglot lowering",
     )
 }
 

@@ -17,13 +17,17 @@ pub enum LirStrOp {
     Slice,
     /// Concatenation (`StringConcatAt`), a fresh `Dyn` string handle.
     Concat,
+    /// Bytes of a `[]u8` slice as a fresh `Dyn` string handle
+    /// (`BytesToString`). The source is the only non-`Dyn` operand of the
+    /// family; the runtime copies the bytes.
+    FromBytes,
 }
 
 impl LirStrOp {
     /// Operand count in operand-push order.
     pub fn arity(self) -> usize {
         match self {
-            LirStrOp::Len => 1,
+            LirStrOp::Len | LirStrOp::FromBytes => 1,
             LirStrOp::Index | LirStrOp::Concat => 2,
             LirStrOp::Slice => 3,
         }
@@ -34,7 +38,7 @@ impl LirStrOp {
         match self {
             LirStrOp::Len => LirType::I64,
             LirStrOp::Index => LirType::U8,
-            LirStrOp::Slice | LirStrOp::Concat => LirType::Dyn,
+            LirStrOp::Slice | LirStrOp::Concat | LirStrOp::FromBytes => LirType::Dyn,
         }
     }
 }

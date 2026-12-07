@@ -29,7 +29,8 @@ impl LirInst {
             | LirInst::Slice { dst, .. }
             | LirInst::Map { dst, .. }
             | LirInst::Interface { dst, .. }
-            | LirInst::Chan { dst, .. } => *dst,
+            | LirInst::Chan { dst, .. }
+            | LirInst::Exception { dst, .. } => *dst,
             LirInst::Call { dst, .. } | LirInst::CallIndirect { dst, .. } => *dst,
             LirInst::Store { .. }
             | LirInst::Spawn { .. }
@@ -68,7 +69,8 @@ impl LirInst {
             | LirInst::Str { args, .. }
             | LirInst::Map { args, .. }
             | LirInst::Interface { args, .. }
-            | LirInst::Chan { args, .. } => args.clone(),
+            | LirInst::Chan { args, .. }
+            | LirInst::Exception { args, .. } => args.clone(),
             LirInst::Spawn { target, args } => {
                 let callee = match target {
                     LirSpawnTarget::Direct { .. } => None,
@@ -124,6 +126,7 @@ impl LirInst {
             LirInst::Map { op, .. } => op.result_ty(),
             LirInst::Interface { op, .. } => op.result_ty(),
             LirInst::Chan { op, .. } => op.result_ty(),
+            LirInst::Exception { op, .. } => op.result_ty(),
             LirInst::Select { .. } => Some(LirType::I64),
             LirInst::Phi { ty, .. } => Some(*ty),
             LirInst::Store { .. }

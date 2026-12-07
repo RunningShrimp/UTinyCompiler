@@ -212,6 +212,14 @@ pub enum LirInst {
     /// Run the pending deferred thunks of the frame in LIFO order; the
     /// runtime re-executes this instruction until the stack is empty.
     DeferRun,
+    /// One operation of the exception family: marking a try region, leaving
+    /// it, throwing, catching and clearing. `catch_block` is a plain LIR block
+    /// id; the CFG has no edge to it because unwinding stays opaque.
+    Exception {
+        dst: Option<Reg>,
+        op: LirExceptionOp,
+        args: Vec<Reg>,
+    },
     Phi {
         dst: Reg,
         ty: LirType,

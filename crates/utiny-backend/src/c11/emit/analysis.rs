@@ -225,10 +225,10 @@ fn scan_inst(
                 "a select instruction; the native channel runtime is outside the c11-emit subset",
             ));
         }
-        LirInst::DeferPush { .. } | LirInst::DeferRun => {
+        LirInst::DeferPush { .. } | LirInst::DeferRun | LirInst::Exception { .. } => {
             return Err(unsupported(
                 &f.name,
-                "a defer instruction; the native defer runtime is outside the c11-emit subset",
+                "a defer or exception instruction; the native unwinding runtime is outside the c11-emit subset",
             ));
         }
         _ => {}

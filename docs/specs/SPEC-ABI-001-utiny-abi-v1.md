@@ -1,0 +1,673 @@
+<!-- SuperProject template v0.1.0 -->
+# SPEC-ABI-001：跨语言统一 ABI 契约（`utiny.abi.v1`）草案
+
+| 字段 | 值 |
+|---|---|
+| 需求 ID | P0.6-ABI（0.9 Phase 3 前置；P0.6 契约草案） |
+| 状态 | **草案（DRAFT，2026-12-07）：M0 待批准；本文档只定义契约，不代表任何规则已实现** |
+| 验收人 | 用户与首席编译器架构师（lead 汇总） |
+| 日期 | 2026-12-07 |
+| 来源 | [ADR-018 支柱 4 / Phase 3](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)、[ADR-018 Phase 3 工作分解](../design/adr-018-work-dag.md)、[ADR-018 合规审计（2026-12-06）](../acceptance/adr-018-compliance-audit-2026-12-06.md)、[SPEC-NATIVE-001](./SPEC-NATIVE-001.md)、[SPEC-LINK-001](./SPEC-LINK-001.md)、[SPEC-TYPE-002](./SPEC-TYPE-002.md) |
+| 发布门 | ABI Conformance Oracle（本规格新增）+ Native Backend Oracle + Compiler Oracle + Frontend SPI Contract + Incremental/Parallel Parity |
+| 技术约束 | Rust 2024（≥ 1.85）；零新增第三方 Rust crate（R5）；纯编译器边界（ADR-015）；仅 64-bit 目标；无 GC；跨语言边界禁止异常展开；不改变单语言工作区既有行为 |
+
+**文档约定**（全文四类标记，不得混用）：
+
+- `已实现`：当前 HEAD 有代码与测试证据，并给出 `file:line`。
+- `TODO`：本规格要求、当前未实现；**不是承诺**，不得对外宣传为已具备能力。
+- `UNKNOWN`：无证据可判定，按 R6 记录；实现前不得假设其成立。
+- `DECISION-n`：需 M0 评审拍板的决策点（§15）。
+
+本文规则编号 `ABI-*` 在 P3.1 校验器中必须一一对应实现与诊断；未实现的规则必须显式拒绝（§9），不得静默放行。
+
+---
+
+## 1. 目标与边界绑定
+
+### 1.1 目标
+
+1. 给出 `utiny.abi.v1` 的**可判定契约**：跨模块/跨语言边界的类型布局、调用约定、符号与链接可见性、所有权与生命周期检查、版本兼容和诊断码。ADR-018 支柱 4 要求「定义 utiny.abi.v1 规范跨语言类型布局与调用契约……链接期执行跨语言静态签名校验与双端源码报错」（[ADR-018:76](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)）。
+2. 为 `P3.1` ABI 校验器提供唯一规则源：每条规则必须有诊断码、可执行断言与测试 ID，禁止「人工约定」式规则。
+3. 为 `P3.2` 的三个真实混编工程（C+Go、Rust+C、C+++C）提供统一验收口径（§11、§14）。
+
+### 1.2 范围
+
+- **语言 profile**：`c11/0.3`、`c23/0.4`、`go1/0.3`、`go1.27/0.4`、`rust2024/0.1`、`cpp20/0.1`。`py3/0.1` 仅允许经生成的 C shim 参与（Python 对象模型不进入 ABI，见 §12）。
+- **目标平台**：`aarch64-apple-darwin`（`cc_id = aapcs64`）与 `x86_64-unknown-linux-gnu`（`cc_id = sysv64`）；其他三元组按 §3.3 处理。
+- **可见边界**：跨模块 import/export、`staticlib`/`cdylib` 导出、`-L DIR` / `-l LIB` 外部库与系统头文件 `extern` 调用。
+- **产物与校验对象**：每模块 `.o`、最终二进制的符号表与可见性、ABI manifest（§6、§7.5）、可选的 `utiny_abi.h` 一致性头文件。
+- **不校验**：语言内部类型系统、单态化/模板实例化、Go 泛型实例化、语言私有运行时结构；这些由各前端在进入边界前完成。
+
+### 1.3 与 Phase 3 工作分解的依赖
+
+- `P0.6`（本规格）：先冻结契约，再实现校验器。
+- `P2.1`：LIR 聚合类型与指令扩展。当前 `LirType`（[crates/utiny-lir/src/model.rs](../../crates/utiny-lir/src/model.rs)）只有 `Bool`、`I8..I64`、`U8..U64`、`F32`、`F64`、`Ptr`；**没有 LIR 聚合类型就不可能有可信的 ABI 校验**（合规审计判据）。因此 P3.1 的聚合校验项在 P2.1 合入前为 `UNKNOWN`。
+- `P3.1`：ABI 校验器（归属待 §15-DECISION-2）+ 诊断 + manifest v2 + `utiny_abi.h` 生成。
+- `P3.2`：三个混编工程、双目标差分与 `--jobs` 等价验收。
+- 依赖链：`P0.6 → P2.1 → P3.1 → P3.2`；本文不承诺其中任何一项已完成。
+
+### 1.4 责任边界
+
+- 本契约只约束**跨模块/跨语言可见的边界**；语言内部布局（C++ `std::vector`、Rust `repr(Rust)` 聚合、Go 接口内部表示）不构成 ABI，也不在 `utiny_abi.h` 中暴露。
+- 寄存器分配、栈帧、指令选择由宿主 `clang`/`ld` 决定；utiny 只对**发射的签名、属性、符号与可见性**负责，并以 clang 对等价 C 声明的产物为差分基准。
+- 所有失败必须走既有 `Diagnostic`/`--explain` 通道；诊断渲染遵守 ADR-012/ADR-015，零 Agent 控制信封字段。
+
+---
+
+## 2. 现状基线
+
+### 2.1 逐项对照
+
+| 契约项 | 当前实现 | 证据 | 本规格要求 | 状态 |
+|---|---|---|---|---|
+| 标量/聚合布局计算 | `size_of`/`align_of`/`aggregate_layout_digest` 已实现 | `crates/utiny-ir/src/v2/types/layout.rs` | 与 clang 差分一致、digest 稳定 | 部分（无差分基线） |
+| IR 聚合类型 | `TypeKind` 全量（String/Slice/Map/Interface/Closure/TaggedEnum 等） | `crates/utiny-ir/src/v2/types.rs` | 边界规范化（§4） | 已实现（布局未冻结） |
+| LIR 聚合类型 | 仅标量 | `crates/utiny-lir/src/model.rs` | P2.1 扩展 | 未实现（`UNKNOWN`） |
+| 函数签名元数据 | 仅 name/params/results/entry/blocks | `crates/utiny-ir/src/v2/inst.rs:175-182` | 增 linkage/visibility/varargs/cc | 未实现 |
+| 调用属性发射 | 无 `signext`/`zeroext`/`sret`/`byval` | `crates/utiny-backend/src/codegen/`（全仓 grep 无命中） | §5 全部属性 | 未实现 |
+| 聚合返回 | 多值→`{...}` 一等聚合；24B slice 用显式 out-pointer 规避 sret | `crates/utiny-backend/src/codegen/emit_result.rs:219-231`、`emit_cast.rs:267-269` | ABI-CC-05 统一 sret | 部分（与 C ABI 未对齐） |
+| 符号名 | 裸 IR 名；非法字符加引号 | `crates/utiny-backend/src/codegen/int_bits.rs:93-104` | §6.1 文法；引号仅内部 | 部分 |
+| 可见性 | 无 hidden/internal 策略 | 后端无相关代码 | §6.4 | 未实现 |
+| extern 声明 | `declare ret @sym(params)`，无属性 | `crates/utiny-backend/src/codegen/emit_result.rs:31-48` | §6.5 | 部分 |
+| 可变参数 | C 前端解析 `is_variadic` 后丢弃 | `crates/utiny-frontend-c/src/c11/parse_top_level.rs:136` | ABI-CC-07 | 未实现（`UNKNOWN`） |
+| 混编清单 | 单 `language_profile` + `deny_unknown_fields` | `crates/utiny-core/src/workspace/manifest_loader.rs:3-24` | §7.5 schema v2 | 未实现 |
+| 运行时归档 | core/go/poly 按需链接 | `crates/utiny-backend/src/runtime.rs:30-33` | §5.9 | 已实现 |
+| 入口包装 | `I32Return` 原样；`UnitReturn` 生成 `utiny_user_main` + `i32 @main()` | `crates/utiny-ir/src/v2/verify/ir.rs:65-95`、`crates/utiny-backend/src/codegen/emit_dyn_call_dispatch.rs:248-269` | ABI-CC-08 | 已实现 |
+
+### 2.2 结论
+
+- 当前链路（Phase 1/2）足以生成纯语言内原生代码并对 C 符号做 `-L`/`-l` 调用；但**不存在任何 ABI 属性发射**，因此 §5 的 `signext`/`zeroext`/`sret`/`byval` 规则全部为 `TODO`。
+- 合规审计判据成立：`P3.1` 的聚合校验依赖 `P2.1`；在此之前校验器只能覆盖标量签名与符号，聚合相关范围记为 `UNKNOWN`（见 §15.4）。
+- 本文与实现冲突时**以本文为准**；某规则尚无实现时，校验器必须按 §9 显式诊断拒绝该边界，**不得静默放行**。
+
+---
+
+## 3. ABI 身份
+
+### 3.1 身份记录
+
+```text
+abi_id             = "utiny.abi.v1"
+abi_version        = 1.0                    # 仅 1.0；任何布局/CC 变更升 v2
+data_model_version = "lp64-det-v2"           # crates/utiny-core/src/numerics/data_model_version.rs
+type_rules_version = "type-rules-v2"
+numeric_semantics  = "ieee754-det-v2"
+target_triple      = clang -dumpmachine 的规范化值（§3.2）
+cc_id              = "sysv64" | "aapcs64"
+endianness         = "little"
+pointer_width      = 64
+layout_digest      = sha256(canonical_layout_table)
+```
+
+### 3.2 目标矩阵
+
+| target_triple（规范化） | `cc_id` | 指针 | `long` | 状态 |
+|---|---|---|---|---|
+| `aarch64-apple-darwin` | `aapcs64` | 64 | 64 | 已支持（Phase 1 实测） |
+| `x86_64-unknown-linux-gnu` | `sysv64` | 64 | 64 | 已支持（Phase 1 实测） |
+| `x86_64-apple-darwin` | `sysv64` | 64 | 64 | `UNKNOWN`（未实测） |
+| `aarch64-unknown-linux-gnu` | `aapcs64` | 64 | 64 | `UNKNOWN`（[unknowns U19](../research/unknowns.md)） |
+| `*-windows-*` | `win64` | — | — | 非目标（§12） |
+| 任意 32-bit 三元组 | — | 32 | 32 | 非目标（`utiny-vm32-v1` 仅 VM） |
+
+### 3.3 规则
+
+- **ABI-IDENT-01**：跨模块链接要求两侧 `abi_id`、`abi_version` 主次版本、`cc_id`、`endianness`、`pointer_width` 完全相等；否则 `E-ABI-IDENT-MISMATCH`（link 阶段，双侧源码 span）。验证：`TEST-ABI-IDENT-01`。
+- **ABI-IDENT-02**：`layout_digest` 相等是 by-value 聚合可交换的**必要条件**；不相等即 `E-ABI-LAYOUT-MISMATCH`，即使标量签名相同。
+- **ABI-IDENT-03**：`layout_digest` 由 `type_table` 的规范化 JSON（键排序、无空白歧义）计算 SHA-256；同一 IR 在 `--jobs 1` 与 `--jobs 4` 下必须字节一致。验证：`TEST-ABI-IDENT-03`。
+- **ABI-IDENT-04**：ABI 记录必须写入 `.utmod` 模块头（`abi_id`、`abi_version`、`abi_digest`，`TODO`）与 `staticlib`/`cdylib` 的 `.utiny.abi` 只读 note（`TODO`）；缺失按 `E-ABI-VERSION-MISSING` 处理。
+- **ABI-IDENT-05**：`_BitInt(N)`（C23）等非 8/16/32/64 宽度整数只能存在于语言内部；越过边界即 `E-ABI-TYPE-UNSUPPORTED`。
+- **ABI-IDENT-06**：目标三元组不在 §3.2「已支持」行内时，在任何代码生成前报 `E-ABI-TARGET-UNSUPPORTED`，且不创建任何产物。
+
+### 3.4 LP64 数据模型
+
+| C 类型 | 字节 | 对齐 | ABI 类别 |
+|---|---|---|---|
+| `char` / `_Bool` | 1 | 1 | INTEGER（`i1` 需 `zeroext`） |
+| `short` | 2 | 2 | INTEGER（`signext`） |
+| `int` | 4 | 4 | INTEGER |
+| `long` / `long long` / `size_t` / `ptrdiff_t` | 8 | 8 | INTEGER |
+| `float` / `double` | 4 / 8 | 4 / 8 | SSE（x86_64）/ FP（aapcs64） |
+| `float _Complex` / `double _Complex` | 8 / 16 | 4 / 8 | HFA（aapcs64）/ SSE 对（x86_64） |
+| 指针 / 函数指针 | 8 | 8 | INTEGER |
+| `long double` | — | — | `UNKNOWN`：x86_64 为 80-bit，aarch64 为 128-bit；v1 不允许越边界（U-ABI-01） |
+
+---
+
+## 4. 可移植类型布局
+
+### 4.1 标量与指针
+
+| `TypeKind` | `size_of` | `align_of` | C 等价 | 边界规则 |
+|---|---|---|---|---|
+| `Unit` | 0 | 1 | `void` | 仅作返回值/无值；不得作参数 |
+| `Bool` | 1 | 1 | `_Bool` / `bool` | `i1 zeroext` |
+| `Int{8,16,32,64}` | 1/2/4/8 | 同 size | `intN_t` / `uintN_t` | < 32 位必须 `signext`/`zeroext` |
+| `Float{32,64}` | 4/8 | 4/8 | `float` / `double` | 按值 |
+| `Pointer{..}` | 8 | 8 | `void *` / `T *` | `const`/`mut` 不入 ABI（§7.1） |
+| `Func{is_closure:false}` | 8 | 8 | 函数指针 | 同 CC（ABI-CC-11） |
+| `Func{is_closure:true}` | 16 | 8 | 无 | utiny-only（§7.4，BOUND-10） |
+
+### 4.2 聚合与运行时对象
+
+| `TypeKind` | `size_of` | `align_of` | 边界表示 | 规则 |
+|---|---|---|---|---|
+| `Array{elem,len}` | `elem*len` | `elem` | C 数组 | ≤16B 按值；>16B 间接 |
+| `Struct` | 声明 `size` | 声明 `align` | C struct | 字段序 + 尾填充（§4.5-02） |
+| `Union` | 声明 `size` | 声明 `align` | C union | 永远内存类（ABI-CC-04） |
+| `Enum` / `Named` | underlying | underlying | 固定底层 C enum | 按 underlying |
+| `TaggedEnum` | `align_up_8(4 + max_payload)`（实现定义） | 8 | 无 C 等价 | 禁止按值跨语言（§4.5-07） |
+| `String` | 16 | 8 | `{ const char *ptr; uint64_t len; }` | 按值（2 寄存器） |
+| `Slice` | 24 | 8 | `{ T *ptr; uint64_t len; uint64_t cap; }` | 跨语言降为 `{ptr,len}` 或指针 |
+| `Interface` | 16 | 8 | 无 | utiny-only 句柄 |
+| `Map` / `Chan` / `Rc` / `RefCell` / `DynValue` | 8 | 8 | 无 | utiny-only 句柄 |
+| `Closure` | 16 | 8 | 无 | utiny-only 句柄 |
+
+### 4.3 字符串与切片
+
+- **STRING-01**：`String` 是 16 字节 `{ptr,len}`；UTF-8 由前端保证；**不以 NUL 结尾**。跨语言时对端必须按显式 `(ptr,len)` 使用。
+- **STRING-02**：禁止 `char *` 与 `String` 隐式互转；需要时用显式边界函数（`utiny_cstr_to_str` / `utiny_str_to_cstr`，`TODO`）或拒绝（`E-ABI-TYPE-UNSUPPORTED`）。
+- **SLICE-01**：`cap` 仅对 Go 有意义；跨入非 Go 代码前调用方必须保证 `cap == len`，被调用方不得写越 `len`。静态可知的违反报 `E-ABI-SLICE-CAP`；运行期守卫 `TODO`。
+- **SLICE-02**：非 utiny 边界上的 slice 表示为 16 字节 `{ptr,len}`（Go 侧由 shim 拆包）；24 字节布局不得越过非 utiny 边界。
+- 验证：`TEST-ABI-STRING-01`、`TEST-ABI-SLICE-01`。
+
+### 4.4 位域
+
+- **BF-01**：分配顺序 = 声明顺序；小端下第一个字段占最低位；`storage_unit_offset`/`storage_unit_bytes` 指定存储单元；字段不得跨存储单元（放不下则新起单元）。
+- **BF-02**：含位域的聚合一律按内存类传递（`byval`/`sret`），不得进入寄存器分类。
+- **BF-03**：跨语言位域仅在 clang 对等价 C 声明产生相同布局时允许；差分断言失败 → `E-ABI-LAYOUT-MISMATCH`。
+- **BF-04**：大端位域布局 `UNKNOWN`；v1 大端非目标（§12）。
+
+### 4.5 布局规则
+
+- **ABI-LAYOUT-01**：对 §3.2 两个已支持目标，C 等价类型的 `sizeof`/`alignof` 必须与 clang 一致；以 `_Static_assert` 差分断言（§10）。验证：`TEST-ABI-LAYOUT-01`。
+- **ABI-LAYOUT-02**：结构体字段按声明顺序排列，`byte_offset` = 前一字段结束向上对齐；尾部填充计入 `size`。
+- **ABI-LAYOUT-03**：`size % align == 0`；违反即为前端/布局实现缺陷。
+- **ABI-LAYOUT-04**：`Unit`/空结构体只允许作返回值或 utiny 内部；C++ 空类按值越界需在头文件显式声明尺寸，否则 `E-ABI-LAYOUT-MISMATCH`（P3.1，`TODO`）。
+- **ABI-LAYOUT-05**：`align > 8` 的 over-aligned 类型不得按值跨边界，只能经指针/`byval`；违反报 `W-ABI-ALIGN-DOWNGRADE`（`--deny-warnings` 下为错误）。
+- **ABI-LAYOUT-06**：`MAX_BY_VALUE_AGGREGATE_BYTES = 65_536`（`crates/utiny-ir/src/v2/types.rs`）是内部健全性上限，**不是 ABI 许可**；边界按值上限为 16 字节，超过必须间接（ABI-CC-03）。
+- **ABI-LAYOUT-07**：`TaggedEnum` 的 `align_up_8(4 + max_payload)` 是当前实现公式，未在 C ABI 中定义；跨语言按值传递在 U-ABI-02 解决前一律 `E-ABI-TYPE-UNSUPPORTED`。
+- **ABI-LAYOUT-08**：生成的 `utiny_abi.h` 必须字节确定：同一 IR 在任意 `--jobs`、任意缓存状态下输出相同 SHA-256。验证：`TEST-ABI-LAYOUT-08`。
+- **ABI-LAYOUT-09**：`String`/`Slice`/`Interface` 的尺寸与字段偏移属于 ABI 明文；任何变更都是 v2 不兼容变更（§8）。
+
+### 4.6 生成头文件（片段）
+
+```c
+/* utiny_abi.h：由 utiny abi header 生成（TODO，P3.1） */
+typedef struct utiny_string { const char *ptr; uint64_t len; } utiny_string;
+typedef struct utiny_slice  { void *ptr; uint64_t len; uint64_t cap; } utiny_slice;
+/* 仅暴露 ABI 稳定类型；utiny-only 句柄不得出现在此头文件中 */
+```
+
+---
+
+## 5. 调用约定
+
+- **ABI-CC-01**：跨语言调用一律使用宿主 C ABI（x86_64 SysV / aarch64 AAPCS64）；utiny 不自定义寄存器分配。
+- **ABI-CC-02**：宽度 < 32 位的整数参数与返回值必须在 `define`/`declare` 与每个 call site 带 `signext`（有符号）或 `zeroext`（无符号/`_Bool`），与 clang 等价声明**逐属性一致**；缺失或错误 → `E-ABI-CC-ATTRIBUTE-MISSING`。验证：`TEST-ABI-CC-02`（clang `-S -emit-llvm` 差分）。
+- **ABI-CC-03**：≤ 16 字节聚合按寄存器类传递（x86_64：最多 2 个 eightbyte，INTEGER/SSE 分类；aapcs64：≤ 4 个 HFA 或 2 个 GP）；> 16 字节一律内存类（参数栈拷贝、返回隐藏指针）。
+- **ABI-CC-04**：含位域、union、packed/未对齐成员的聚合强制内存类：参数 `byval`，返回 `sret`。
+- **ABI-CC-05**：sret 规则：聚合返回 > 16 字节或非 HFA 时，签名必须为显式隐藏指针参数 `ptr sret(<type>) align N`，callee 返回该指针，caller 分配并保证 `align`。当前实现通过提升为 out-pointer 绕过（`emit_cast.rs:267-269`），与 C ABI 不一致，`TODO`（P3.1）；未实现前该形态越边界一律 `E-ABI-CC-UNSUPPORTED`。
+- **ABI-CC-06**：多值返回（`results.len() > 1`）合成为字段按结果顺序排列的结构体，布局遵循 §4；规范名 `utiny.tuple.<n>.<digest8>`，仅 utiny↔utiny；跨语言 → `E-ABI-TYPE-UNSUPPORTED`。
+- **ABI-CC-07**：变参在 IR v2 中不可表达（`FunctionIrV2` 无 varargs 字段；C 前端在 `crates/utiny-frontend-c/src/c11/parse_top_level.rs:136` 解析后丢弃）。v1 越边界的变参一律 `E-ABI-VARARGS-UNSUPPORTED`；`TODO`：`is_variadic` 字段、默认实参提升、`va_list` ABI（U-ABI-04）。
+- **ABI-CC-08**：入口：`I32Return` 导出必须是 `i32 @main(i32, ptr)` 或 `i32 @main()`；`UnitReturn` 导出为 `<ret> @utiny_user_main(...)` 加编译器生成的 `i32 @main()` 包装（`emit_dyn_call_dispatch.rs:248-269`）；`AnyScalarOrUnit` 语义 `UNKNOWN`（内置 profile 未使用）。违反 → `E-ABI-ENTRY-MISMATCH`。
+- **ABI-CC-09**：禁止内联汇编、自定义帧、跨边界 `setjmp`/`longjmp`；`--safety-checks on` 的陷阱函数标记 `noreturn`/`cold`，且不得改变公开签名。
+- **ABI-CC-10**：v1 不允许异常/panic 跨越边界；可静态判定的 `throw`/`panic` 出口 → `E-ABI-UNWIND-UNSUPPORTED`；不可判定部分 `TODO`（运行期守卫）。
+- **ABI-CC-11**：函数指针调用使用相同 CC；闭包（16 字节 `{fn,env}`）**不是**函数指针，不得转换为 `void (*)(...)`。
+- **ABI-CC-12**：同一 IR 在 `--jobs 1` 与 `--jobs 4` 下发射的签名与属性必须逐字节一致。验证：`TEST-ABI-CC-12`。
+
+目标签名形态（P3.1 必须发射成此形态，当前 `TODO`）：
+
+```llvm
+; C: int32_t f(int8_t a, _Bool b);
+define i32 @f(i8 signext %a, i1 zeroext %b) { ... }
+
+; C: struct S { int64_t a; int64_t b; int64_t c; };  struct S g(void);
+define void @g(ptr sret(%struct.S) align 8 %out) { ... }
+```
+
+### 5.9 运行时归档与边界
+
+| 归档 | 提供内容 | 跨语言可见性 |
+|---|---|---|
+| `libutiny_rt_core.a` | safety checks、`StdlibBuiltinOp`、陷阱 | 仅陷阱符号；内部结构不可见 |
+| `libutiny_rt_go.a` | Slice/String/Map/Interface/Chan/Spawn/Defer/Panic | 仅 ABI 稳定入口（`utiny_string`/`utiny_slice`） |
+| `libutiny_rt_poly.a` | Rc/RefCell/TryPush/ThrowAt/CleanupPush/DynValue/DetBigInt | utiny-only，不暴露给 C |
+
+---
+
+## 6. 符号修饰与链接可见性
+
+### 6.1 导出名文法
+
+- **ABI-SYM-01**：导出符号必须匹配 `[A-Za-z_][A-Za-z0-9_]{0,254}`；超长或非法 → `E-ABI-SYMBOL-INVALID`。
+- 内部符号可含任意字节（`llvm_name` 以引号转义，`crates/utiny-backend/src/codegen/int_bits.rs:93-104`），但**不得**作为导出名。
+
+### 6.2 保留名
+
+- **ABI-SYM-02**：前缀 `utiny_`、`utiny_rt_`、`llvm.` 保留给编译器/运行时；用户导出使用 → `E-ABI-SYMBOL-RESERVED`。编译器生成的 helper 使用 `utiny_` 前缀并默认 hidden（§6.4）。
+
+### 6.3 符号修饰与各语言导出写法
+
+| 语言 | 合法导出写法 | 说明 |
+|---|---|---|
+| C | 普通外部函数名 | 默认 external/default |
+| C++ | `extern "C"` 函数 | 未加 `extern "C"` 的 `_Z...` 名字不构成 ABI；若仍出现在 IR → `E-ABI-SYMBOL-INVALID` |
+| Rust | `#[no_mangle] pub extern "C"` | `repr(Rust)` 聚合不得按值越界（§7.4） |
+| Go | cgo `//export Name` 或 utiny pragma（`TODO`） | Go 内部名（包路径/`·`）不是 ABI |
+| Python | 生成的 C shim | 无 Python 对象 ABI（§12） |
+
+- **ABI-SYM-03**：v1 **不采用** Itanium/Rust legacy mangle 作为跨语言契约。未显式标注 C 名的导出按 §15-DECISION-3 处理：选 A（推荐）则直接报 `E-ABI-SYMBOL-IMPLICIT`；选 B 则生成 `utiny_x_<sha256(module_id:name) 前 16 hex>` 并登记进 ABI manifest（`TODO`）。
+
+### 6.4 可见性
+
+- **ABI-SYM-04**：导出符号可见性 `default`；其余 `internal` 或 `private`；跨 TU 内部符号使用 ELF `.hidden` / Mach-O `private_extern`（`TODO`）。验证：`nm -gU`（darwin）或 `nm -D --defined-only`（linux）与 `utiny abi dump` 的导出集合完全一致。验证：`TEST-ABI-SYM-04`。
+- **ABI-SYM-05**：v1 允许的 linkage 仅 `external`/`internal`/`private`；禁止 `weak`、`linkonce`、COMDAT、`ifunc`。TLS 变量越边界 → `E-ABI-TYPE-UNSUPPORTED`（TLS ABI `UNKNOWN`，U-ABI-07）。
+- **ABI-SYM-06**：两个模块导出同名符号 → `E-ABI-SYMBOL-COLLISION`，诊断必须带两侧源文件与 span。验证：`TEST-ABI-SYM-06`。
+
+### 6.5 外部符号与 manifest
+
+- **ABI-SYM-07**：`extern` 导入符号名精确匹配（不做平台下划线补丁；macOS 的 `_` 前缀由汇编器层处理，不出现在 IR/符号表面）。被导入符号在定义产物中必须 `default` 可见，否则 `E-ABI-SYMBOL-NOT-EXPORTED`。v1 不支持 ELF symbol version（`foo@GLIBC_2.2.5`）与 weak import（`UNKNOWN`）。
+- **ABI-SYM-08**：`cdylib` 导出使用平台默认可见性；Windows `.def`/`dllexport` 非目标（§12）。
+- **ABI-SYM-09**：ABI manifest 是符号名、签名、`layout_digest` 的**唯一事实源**；`utiny abi dump`（`TODO` CLI）输出确定 JSON，供 `nm` 差分与 `-L`/`-l` 解析使用。
+
+---
+
+## 7. 跨语言边界检查
+
+### 7.1 签名
+
+- **BOUND-01**：每个跨模块 import 与导出比对参数/结果个数、规范化类型键（`TypeKind` 递归规范化，`NominalId` 按 §7.2）、`layout_digest`、CC 属性集；全等才通过。仅 `Pointer` 的 `const`/`mut` 可不同。失败报 `E-ABI-SIGNATURE-MISMATCH`（跨语言）或既有 `E-LINK-SIGNATURE-MISMATCH`（同语言），诊断必须同时携带 importer 与 exporter 的源码 span。
+
+### 7.2 布局与名义类型
+
+- **BOUND-02**：by-value 聚合额外要求逐字段 `(offset, size, align, scalar class)` 相等，不仅 `layout_digest` 相等。
+- **BOUND-03**：`NominalId{profile,file,name,def_digest}` 是 profile 本地身份，**不跨语言可移植**；跨语言类型必须在共享 ABI 类型块（`utiny_abi.h` 或 manifest `types`）中以稳定名声明；否则 `E-ABI-NOMINAL-MISMATCH`。
+- **BOUND-04**：C++ 非 POD（虚函数/用户构造析构/引用成员/继承）与 Rust `repr(Rust)` 聚合不得按值越界；静态判定报 `W-ABI-UNSTABLE-LAYOUT`（默认警告，`--deny-warnings` 下为错误），且「按值」形态直接 `E-ABI-TYPE-UNSUPPORTED`（v1 只允许指针）。
+
+### 7.3 生命周期
+
+- **BOUND-05**：借用指针（无 `own` 标注）只在调用期间有效；被调用方不得存储、返回或在调用返回后使用。
+- **BOUND-06**：返回指向栈/临时对象的指针 → `E-ABI-LIFETIME-ESCAPE`（check 阶段，`TODO` P3.1）。
+- **BOUND-07**：`String`/`Slice` 是借用视图；不隐含所有权转移。
+
+### 7.4 所有权
+
+- **BOUND-08**：`own` 标注表示所有权转移（注解语法 `TODO`，随 DECISION-3 一并拍板）；接收方必须用同一分配器释放，否则运行期 `E-ABI-OWNERSHIP-VIOLATION`（`TODO` 运行期守卫）。
+- **BOUND-09**：分配器纪律：`libutiny_rt_*` 分配的内存只能由同一运行时释放；`malloc` 分配只能由 `free` 释放；静态可知的混用 → `E-ABI-OWNERSHIP-VIOLATION`。
+- **BOUND-10**：`Map`/`Chan`/`Interface`/`Closure`/`DynValue`/`Rc`/`RefCell` 句柄不得进入非 utiny 代码 → `E-ABI-HANDLE-ESCAPE`。
+- **BOUND-11**：见 SLICE-01/SLICE-02（Go cap 规则）。
+- **BOUND-12**：C `char *`（NUL 终止）与 utiny `String`（长度定界）禁止隐式互转；跨语言必须显式 shim（`TODO`）或 `E-ABI-TYPE-UNSUPPORTED`。
+
+### 7.5 混编工作区清单（schema v2）
+
+当前 `RawWorkspaceManifest`（`crates/utiny-core/src/workspace/manifest_loader.rs:3-24`）只允许单一 `language_profile`，且 `deny_unknown_fields` 使混编字段无法表达。v2 提案：
+
+```json
+{
+  "schema_version": 2,
+  "abi": "utiny.abi.v1",
+  "target": "native",
+  "target_triple": "aarch64-apple-darwin",
+  "modules": [
+    {
+      "name": "math",
+      "language_profile": "c11/0.3",
+      "files": ["c/scale.c"],
+      "exports": ["utiny_c_scale"]
+    },
+    {
+      "name": "app",
+      "language_profile": "go1.27/0.4",
+      "files": ["go/main.go"],
+      "imports": [{ "symbol": "utiny_c_scale", "module": "math" }]
+    }
+  ]
+}
+```
+
+- **BOUND-13**：v1 清单（无 `schema_version`、单 `language_profile`）必须保持字节级行为兼容：`deny_unknown_fields` 不得放宽，v2 字段仅在 `schema_version: 2` 下合法。验证：`TEST-ABI-MANIFEST-01`。
+- **BOUND-14**：v1 单语言清单缺省 `abi = "utiny.abi.v1"` 且不产生跨语言边界；若出现不同 `modules[].language_profile` 而清单仍为 v1 → `project_config` 阶段 `E-ABI-VERSION-MISSING`（引导升级 v2）。
+- **BOUND-15**：同一工作区所有模块共享同一 `target_triple` 与 `abi_id`；模块级覆盖 → `E-ABI-IDENT-MISMATCH`。
+
+---
+
+## 8. 版本与兼容规则
+
+- **ABI-VER-01**：`abi_version` 仅接受 `1.0`；任何布局/CC 语义变更升为 `utiny.abi.v2`，不做 minor 漂移。
+- **ABI-VER-02**：即使 `abi_id` 相同，`layout_digest` 不等也拒绝（纵深防御）。
+- **ABI-VER-03**：兼容判定以 §8.2 矩阵为准；矩阵外的新变更默认**不兼容**，需评审后补行。
+- **ABI-VER-04**：旧工具链产物缺少 ABI 记录 → `E-ABI-VERSION-MISSING`（`module_load` 阶段）。
+- **ABI-VER-05**：`.utmod` 模块头新增 `abi_id`/`abi_version`/`abi_digest`（`TODO`）；缺失字段视为 `utiny.abi.v0`，链接期拒绝。
+- **ABI-VER-06**：v1 无运行期协商、无 ELF symbol version、不支持同一二进制混链 v1 与 v2 模块。
+- **ABI-VER-07**：规则从 `TODO` 转为强制必须随工具链 minor 发布并在 §16 变更记录登记；删除或收紧视为不兼容变更，走 v2 加至少一个 minor 的 `W-ABI-DEPRECATED` 过渡期。
+
+### 8.2 兼容矩阵
+
+| 变更 | 判定 | 依据 | 测试 |
+|---|---|---|---|
+| 新增导出符号 | 兼容 | 不改变既有布局/签名 | `TEST-ABI-VER-01` |
+| 删除导出符号 | 不兼容 | `E-ABI-SYMBOL-NOT-EXPORTED` | `TEST-ABI-VER-02` |
+| by-value struct 增字段 | 不兼容 | `layout_digest` 变化 | `TEST-ABI-VER-03` |
+| 仅经指针使用的 struct 增字段 | 兼容，需 opaque 标注 | 布局不被观察；标注 `TODO` | `TEST-ABI-VER-04` |
+| 字段重排 | 不兼容 | offset 变化 | `TEST-ABI-VER-05` |
+| 位宽/符号改变 | 不兼容 | 标量类变化 | `TEST-ABI-VER-06` |
+| enum 增变体 | v1 保守判不兼容 | 穷尽匹配风险 | `TEST-ABI-VER-07` |
+| 函数重载 | 禁止 | C ABI 无重载 | `TEST-ABI-VER-08` |
+| `const` ↔ `mut` 指针 | ABI 兼容、源码不兼容 | qualifiers 不入 ABI | `TEST-ABI-VER-09` |
+| 函数改名 | 不兼容 | 符号变化 | `TEST-ABI-VER-10` |
+| 改变 sret 阈值 | 不兼容 | CC 变化 | `TEST-ABI-VER-11` |
+
+---
+
+## 9. 诊断码表
+
+阶段取值与既有规格一致：`project_config`、`module_load`、`check`、`codegen`、`link`。所有 `E-ABI-*` 默认 error；`W-ABI-*` 默认 warning，`--deny-warnings` 下升为 error。
+
+| 诊断码 | 默认级别 | `--deny-warnings` | 阶段 | 触发条件 |
+|---|---|---|---|---|
+| `E-ABI-TARGET-UNSUPPORTED` | error | — | `project_config` | target_triple 不在 §3.2 已支持行 |
+| `E-ABI-IDENT-MISMATCH` | error | — | `link` | abi_id/cc_id/endianness/pointer_width 不一致 |
+| `E-ABI-VERSION-MISMATCH` | error | — | `module_load`/`link` | abi_version 主次版本不一致 |
+| `E-ABI-VERSION-MISSING` | error | — | `module_load` | 模块/清单缺 ABI 记录 |
+| `E-ABI-LAYOUT-MISMATCH` | error | — | `check`/`link` | layout_digest 或逐字段布局不一致 |
+| `E-ABI-SIGNATURE-MISMATCH` | error | — | `check`/`link` | 跨语言参数/结果/属性不匹配 |
+| `E-ABI-NOMINAL-MISMATCH` | error | — | `check` | 跨语言名义类型未在共享类型块声明 |
+| `E-ABI-CC-MISMATCH` | error | — | `link` | 两侧调用约定属性集合不同 |
+| `E-ABI-CC-ATTRIBUTE-MISSING` | error | — | `codegen` | <32 位整数缺 signext/zeroext，或 sret/byval 缺失 |
+| `E-ABI-CC-UNSUPPORTED` | error | — | `check`/`codegen` | 当前实现无法表达的 CC 形态（sret 未实现等） |
+| `E-ABI-ENTRY-MISMATCH` | error | — | `check` | 入口签名与 EntrySignaturePolicy 不符 |
+| `E-ABI-TYPE-UNSUPPORTED` | error | — | `check` | 类型不许跨边界（long double、TaggedEnum 按值、TLS、句柄等） |
+| `E-ABI-HANDLE-ESCAPE` | error | — | `check` | utiny 运行时句柄进入非 utiny 边界 |
+| `E-ABI-SYMBOL-INVALID` | error | — | `codegen`/`link` | 导出名不满足 §6.1 文法 |
+| `E-ABI-SYMBOL-RESERVED` | error | — | `codegen` | 导出名使用保留前缀 |
+| `E-ABI-SYMBOL-COLLISION` | error | — | `link` | 两模块导出同名符号 |
+| `E-ABI-SYMBOL-NOT-EXPORTED` | error | — | `link` | import 指向的符号未 default 可见 |
+| `E-ABI-SYMBOL-IMPLICIT` | error | — | `check` | 未显式 C 名的导出（仅 DECISION-3 选严格模式时启用） |
+| `E-ABI-OWNERSHIP-VIOLATION` | error | — | `check`（静态）/运行期 | 分配器混用或 own 转移违约 |
+| `E-ABI-LIFETIME-ESCAPE` | error | — | `check` | 借用指针/栈对象引用逃逸调用期 |
+| `E-ABI-VARARGS-UNSUPPORTED` | error | — | `check` | 变参函数越边界（ABI-CC-07） |
+| `E-ABI-UNWIND-UNSUPPORTED` | error | — | `check` | 异常/panic/longjmp 可静态判定为跨边界 |
+| `E-ABI-SLICE-CAP` | error | — | `check` | 跨非 Go 边界时 `cap != len` |
+| `W-ABI-UNSTABLE-LAYOUT` | warning | error | `check` | 非 POD/repr(Rust) 聚合参与边界 |
+| `W-ABI-ALIGN-DOWNGRADE` | warning | error | `codegen` | over-aligned 类型按值越界 |
+| `W-ABI-IMPLICIT-CONVERSION` | warning | error | `check` | C 字符串与 utiny String 隐式适配 |
+| `W-ABI-DEPRECATED` | warning | error | 任意 | 使用过渡期内的旧 ABI 形态 |
+
+质量要求：§9 每个码在 `--explain` 中必须有正例、反例与修复建议；ExplainRegistry 覆盖率 100%（`TEST-ABI-EXPLAIN`）。
+
+---
+
+## 10. 验证断言与测试矩阵
+
+| 规则 | 可执行断言 | 测试 ID | 状态 |
+|---|---|---|---|
+| ABI-LAYOUT-01/02/03 | 生成含 `_Static_assert(sizeof(struct X) == N, "")` 的 C 头，`clang -std=c11 -fsyntax-only` 通过；utiny 侧对 `type_table` 断言同值；两目标各跑 | `TEST-ABI-LAYOUT-01` | TODO |
+| ABI-LAYOUT-05 | 构造 over-aligned 结构按值导出，期望 `W-ABI-ALIGN-DOWNGRADE`（加 `--deny-warnings` 后期望失败） | `TEST-ABI-LAYOUT-05` | TODO |
+| ABI-LAYOUT-08 | 同 IR 两次 `utiny abi header --out`，两次 SHA-256 相等 | `TEST-ABI-LAYOUT-08` | TODO |
+| ABI-CC-02 | `clang -S -emit-llvm -O0` 与 `utiny build --emit llvm-ir` 的 `define`/`declare` 行属性集合逐 token 比较 | `TEST-ABI-CC-02` | TODO |
+| ABI-CC-05 | 导出返回 24 字节结构，检查 `sret` 属性、caller 分配与对齐；与 clang 产物互调 | `TEST-ABI-CC-05` | TODO |
+| ABI-CC-07 | 变参声明越边界，期望 `E-ABI-VARARGS-UNSUPPORTED` | `TEST-ABI-CC-07` | TODO |
+| ABI-CC-12 | 同 IR `--jobs 1` 与 `--jobs 4` 的 `.ll` 与 `.o` 符号表 SHA-256 相等 | `TEST-ABI-CC-12` | TODO |
+| ABI-SYM-01/02 | 非法名/保留前缀导出，期望 `E-ABI-SYMBOL-INVALID`/`E-ABI-SYMBOL-RESERVED` | `TEST-ABI-SYM-01` | TODO |
+| ABI-SYM-04 | `nm -gU`（darwin）或 `nm -D --defined-only`（linux）导出集合与 `utiny abi dump` 完全相等 | `TEST-ABI-SYM-04` | TODO |
+| ABI-SYM-06 | 两模块同名导出，期望 `E-ABI-SYMBOL-COLLISION` 且 JSON 诊断含两个 span | `TEST-ABI-SYM-06` | TODO |
+| BOUND-01/02 | 构造签名/布局不等对，期望对应 `E-ABI-*` 且诊断有 importer/exporter 两侧 span | `TEST-ABI-BOUND-01` | TODO |
+| BOUND-06/09/10 | 借用逃逸、分配器混用、句柄外泄负例，期望对应 `E-ABI-*` | `TEST-ABI-BOUND-NEG` | TODO |
+| ABI-VER-01..07 | §8.2 矩阵每行一个 fixture，断言接受/拒绝与诊断码 | `TEST-ABI-VER-MATRIX` | TODO |
+| §9 全部码 | 每码一个正例与一个反例，`--explain <code>` 输出与快照一致 | `TEST-ABI-EXPLAIN` | TODO |
+| §11 三工程 | 双目标构建 + 运行 + `nm` 断言 | `TEST-ABI-MIXED-*` | TODO |
+
+计划测试文件（**均未创建**，P3.1/P3.2 交付）：
+
+- `tests/abi_layout_conformance.rs`
+- `tests/abi_calling_convention.rs`
+- `tests/abi_symbols.rs`
+- `tests/abi_version_matrix.rs`
+- `tests/abi_diagnostics_explain.rs`
+- `tests/abi_mixed_c_go.rs`
+- `tests/abi_mixed_rust_c.rs`
+- `tests/abi_mixed_cpp_c.rs`
+
+差分命令基线（任一断言必须可直接复制执行）：
+
+```bash
+clang -std=c11 -fsyntax-only -I include utiny_abi_layout_probe.c
+clang -S -emit-llvm -O0 -o /tmp/probe.ll utiny_abi_cc_probe.c
+utiny build --target native --emit llvm-ir --out /tmp/utiny --jobs 1
+nm -gU /tmp/utiny  # darwin
+nm -D --defined-only /tmp/utiny  # linux
+```
+
+注意：`utiny abi header` / `utiny abi dump` 目前不存在（`TODO`，P3.1）；上述命令在 P3.1 前不可执行，**不得**在验收记录中声称已运行。
+
+---
+
+## 11. 三个混编例子（P3.2 计划，当前不可运行）
+
+三个工程都在 `examples/` 下新建，均标注为 `TODO`；当前工具链不支持混编清单与跨语言布局校验，因此现在构建会失败。
+
+### 11.1 C + Go：`examples/abi-c-go/`
+
+```c
+/* c/scale.c */
+#include <stdint.h>
+int32_t utiny_c_scale(int32_t v, int32_t k) { return v * k; }
+```
+
+```go
+// go/main.go（pragma 语法为提案，TODO）
+package main
+
+import "fmt"
+
+//utiny:extern symbol="utiny_c_scale"
+func cScale(v int32, k int32) int32
+
+func main() {
+    fmt.Println(cScale(6, 7))
+}
+```
+
+- 期望 stdout：`42`；退出码 `0`。
+- 断言：`utiny build --manifest examples/abi-c-go/utiny.workspace.json --out bin` 成功；`./bin` 输出 `42`；`nm -g bin` 含 `utiny_c_scale`；`--jobs 1` 与 `--jobs 4` 输出一致。
+- 阻塞项（`TODO`）：schema v2 清单（BOUND-13）、Go extern pragma（ABI-SYM-03 之外的新前端能力）、`int32` 参数无属性差异（`i32` 无需 signext）。
+
+### 11.2 Rust + C：`examples/abi-rust-c/`
+
+```rust
+// rust/lib.rs
+#[no_mangle]
+pub extern "C" fn utiny_rust_checksum(data: *const u8, len: usize) -> u32 {
+    let mut h: u32 = 2166136261;
+    let mut i: usize = 0;
+    while i < len {
+        unsafe { h ^= *data.add(i) as u32; }
+        h = h.wrapping_mul(16777619);
+        i += 1;
+    }
+    h
+}
+```
+
+```c
+/* c/main.c */
+#include <stdint.h>
+#include <stdio.h>
+uint32_t utiny_rust_checksum(const uint8_t *data, size_t len);
+int main(void) {
+    const uint8_t xs[] = {1, 2, 3};
+    printf("%u", (unsigned)utiny_rust_checksum(xs, sizeof xs));
+    return 0;
+}
+```
+
+- 期望 stdout：`1456420779`（FNV-1a 32 对 `{1,2,3}`，已独立核算）；退出码 `0`。
+- 断言：Rust 符号名保持 `utiny_rust_checksum`（无 `_ZN`/`_R` 前缀）；`nm` 可见且 default；C 侧 `main` 为入口（`I32Return`）。
+- 阻塞项（`TODO`）：`*const u8` 与 `size_t` 跨边界布局（Pointer/Int64）、`cdylib` 可见性、`repr(Rust)` 不参与边界（本例仅指针，满足 §7.4）。
+
+### 11.3 C++ + C：`examples/abi-cpp-c/`
+
+```cpp
+// cpp/accum.cpp
+#include <cstdint>
+#include <vector>
+extern "C" int64_t utiny_cpp_accumulate(const int32_t *xs, std::size_t n) {
+    std::vector<int32_t> v(xs, xs + n);  // 仅 C++ 内部使用，不越边界
+    int64_t s = 0;
+    for (auto x : v) { s += x; }
+    return s;
+}
+```
+
+```c
+/* c/main.c */
+#include <stdint.h>
+#include <stdio.h>
+int64_t utiny_cpp_accumulate(const int32_t *xs, size_t n);
+int main(void) {
+    const int32_t xs[3] = {10, 20, 12};
+    printf("%lld", (long long)utiny_cpp_accumulate(xs, 3));
+    return 0;
+}
+```
+
+- 期望 stdout：`42`；退出码 `0`。
+- 断言：`nm` 中出现裸 `utiny_cpp_accumulate`，**不得**出现该函数的 `_Z` 修饰名；`std::vector` 不出现在任何跨边界签名。
+- 负例：把 `std::vector<int32_t>` 按值放入 `extern "C"` 签名 → 期望 `E-ABI-TYPE-UNSUPPORTED`（非 POD 越界）。
+- 阻塞项（`TODO`）：C++ 前端对 `extern "C"` 的导出语义、`size_t` 与 `uint64` 的规范化、双目标 `int64_t` 返回无特殊属性。
+
+---
+
+## 12. 显式排除边界
+
+- 无跨语言异常流：C++ `throw`、Rust `panic`、`longjmp` 不得跨边界（ABI-CC-10）；`catch`/`recover` 只在语言内部。
+- 无变参（直到 U-ABI-04 解决）：`printf` 式调用需经 C shim 或显式包装函数。
+- 无 Windows、32-bit、大端目标；无跨编译（Phase 1 已排除，[SPEC-NATIVE-001](./SPEC-NATIVE-001.md)）。
+- 无 C++ 模板/重载跨边界；无 Rust 泛型单态化跨边界；无 Go 泛型实例化跨边界。
+- 无 Python 对象 ABI：`py3/0.1` 只能经生成的 C shim 参与，GIL/异常映射不在 v1。
+- 无动态加载/插件 ABI（`dlopen`/`dlsym`）；无稳定 runtime 内部结构 ABI。
+- 无 GC 引用与跨语言托管堆；无跨语言线程安全保证（调用方负责同步）。
+- 无 ELF symbol version、无 weak/COMDAT/ifunc 边界语义。
+- 无 ABI 运行期协商；无 `utiny.abi.v1` 与 v2 混链。
+- 不承诺 `long double`、`_BitInt(N)`、TLS、`setjmp` 缓冲区的跨边界语义。
+
+---
+
+## 13. 五层规格
+
+- **战略层**：把「能生成原生代码」推进为「能与其他语言按同一契约互操作」，使 ADR-018 的混编支柱可验收、可诊断、可回归。
+- **范围层**：`utiny.abi.v1` 规则、P3.1 校验器与诊断、manifest v2、`utiny_abi.h`、P3.2 三个混编工程；不做语言内部 ABI、动态插件、跨编译。
+- **结构层**：`Frontend → IR v2 TypeTable/FunctionIrV2 → ABI 规范化（layout_digest + 签名键）→ 校验器/诊断 → CodegenBackend（LLVM 属性发射）→ 链接（nm 差分）`。
+- **框架层**：纯 Rust 2024 `std`，零新增第三方 crate；诊断复用 `Diagnostic`/`ExplainRegistry`；清单复用现有 loader 并新增 schema v2 分支；`clang` 仅作为差分与链接工具。
+- **表现层**：`utiny check/build` 的 `E-ABI-*`/`W-ABI-*` 诊断（`short`/`human`/`json`）、`utiny abi dump/header`（`TODO`）、ABI manifest。
+
+---
+
+## 14. 验收与追溯
+
+### 14.1 EARS 验收需求
+
+- **AC-ABI-01（布局差分）**：WHEN 任一 profile 的 IR 含 §4 类型按值越界，THEN 校验器 SHALL 以 clang 等价声明做差分并输出不一致项；差异 → `E-ABI-LAYOUT-MISMATCH`。
+- **AC-ABI-02（调用约定）**：WHEN 生成跨语言调用，THEN 发射的签名/属性 SHALL 与 clang 对等价 C 声明的 `define` 行逐属性一致（含 `signext`/`zeroext`/`sret`/`byval`）。
+- **AC-ABI-03（符号与可见性）**：WHEN 产出 `staticlib`/`cdylib`/`exe`，THEN 导出集合 SHALL 等于 manifest 导出集合且全部 `default` 可见，其余 `hidden`/`internal`。
+- **AC-ABI-04（边界诊断）**：WHEN 签名/布局/所有权任一不匹配，THEN 诊断 SHALL 为对应 `E-ABI-*` 并同时携带两侧源码 span，`--error-format json` 可机读。
+- **AC-ABI-05（混编）**：WHEN 构建 §11 三工程，THEN 双目标 SHALL 产出可脱离 `utiny` 运行的原生二进制，stdout 与退出码符合期望。
+- **AC-ABI-06（版本兼容）**：WHEN 链接 ABI 记录缺失/不匹配的模块，THEN SHALL 按 §8.2 判定拒绝或接受并给 `E-ABI-VERSION-*`。
+- **AC-ABI-07（所有权与生命周期）**：WHEN 静态可判定的借用逃逸、分配器混用、句柄外泄，THEN SHALL 报对应 `E-ABI-*`，不得降级为警告。
+- **AC-ABI-08（诊断质量）**：WHEN `--explain E-ABI-*`，THEN 每码 SHALL 有正例、反例与修复建议，ExplainRegistry 覆盖率 100%。
+- **AC-ABI-09（确定性/并行）**：WHEN 同 IR 以 `--jobs 1` 与 `--jobs 4` 构建，THEN `.ll`、签名、`.o` 符号表 SHA-256 相等。
+- **AC-ABI-10（零回归/零新依赖）**：WHEN 合入 P3.1/P3.2，THEN 既有单语言工作区行为字节级不变，`Cargo.toml`/`Cargo.lock` 无新增条目，全部门禁绿。
+
+### 14.2 里程碑
+
+- **M0**：本规格批准；§15 三决策拍板，UNKNOWN 清单登记到 [docs/research/unknowns.md](../research/unknowns.md)（本规格不改该文件）。
+- **M1（P3.1）**：校验器 + manifest v2 + `utiny_abi.h` + 诊断 explain + 单测；DoD：AC-ABI-01/02/03/04/07/08。
+- **M2（P3.2）**：三混编工程 + 双目标 + 差分；DoD：AC-ABI-05/06/09。
+- **M3（封板）**：全量门禁与覆盖率；DoD：AC-ABI-10。
+
+### 14.3 验证命令
+
+```bash
+cargo fmt --all -- --check
+cargo build --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace --all-targets
+cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80
+bash scripts/self-check.sh
+```
+
+P3.1/P3.2 新增测试（当前文件不存在，命令在交付前会失败，属 `TODO`）：
+
+```bash
+cargo test --locked --workspace --test abi_layout_conformance
+cargo test --locked --workspace --test abi_calling_convention
+cargo test --locked --workspace --test abi_symbols
+cargo test --locked --workspace --test abi_version_matrix
+cargo test --locked --workspace --test abi_diagnostics_explain
+cargo test --locked --workspace --test abi_mixed_c_go
+cargo test --locked --workspace --test abi_mixed_rust_c
+cargo test --locked --workspace --test abi_mixed_cpp_c
+```
+
+### 14.4 追溯表
+
+| AC | 规则 | 测试 ID | 交付里程碑 |
+|---|---|---|---|
+| AC-ABI-01 | ABI-LAYOUT-01..09 | `TEST-ABI-LAYOUT-*` | M1 |
+| AC-ABI-02 | ABI-CC-01..12 | `TEST-ABI-CC-*` | M1 |
+| AC-ABI-03 | ABI-SYM-01..09 | `TEST-ABI-SYM-*` | M1 |
+| AC-ABI-04 | BOUND-01..15 + §9 | `TEST-ABI-BOUND-*`、`TEST-ABI-EXPLAIN` | M1 |
+| AC-ABI-05 | §11 三工程 | `TEST-ABI-MIXED-*` | M2 |
+| AC-ABI-06 | ABI-VER-01..07 | `TEST-ABI-VER-MATRIX` | M1/M2 |
+| AC-ABI-07 | BOUND-05..10 | `TEST-ABI-BOUND-NEG` | M1 |
+| AC-ABI-08 | §9 全部码 | `TEST-ABI-EXPLAIN` | M1 |
+| AC-ABI-09 | ABI-CC-12 / ABI-IDENT-03 | `TEST-ABI-CC-12` | M1 |
+| AC-ABI-10 | 全量门禁 | 工作区全套命令 | M3 |
+
+---
+
+## 15. M0 评审决策点
+
+### DECISION-1：布局与调用约定的判定基准
+
+- **A（推荐）**：以宿主 `clang` 为唯一事实源，全部布局/CC 规则用「等价 C 声明 + clang 差分」验证。与真实 ABI 一致，可直接与系统库/外部 C 库互操作；代价是测试依赖本机 clang（Phase 1 已依赖）。
+- **B**：纯规则表 + 自定义 shim，不依赖 clang。跨平台可控，但与系统 C 库互操作需额外 shim，ADR-018 的「真实 libc/POSIX 调用」验收风险高。
+- 推荐 A；影响 §4.5-01、§5-02、§10 全部差分断言。
+
+### DECISION-2：校验器归属与混编清单格式
+
+- **A（推荐）**：校验器作为 `utiny-driver` 子模块（复用诊断与 `-L`/`-l` 解析），清单沿用 `project.json` 升 `schema_version: 2`；无新 crate、CLI 一致；代价是 driver 体积增大。
+- **B**：新建 `crates/utiny-abi` + 独立 `utiny.workspace.json`；边界清晰，但需新 crate 评审、与现有 manifest loader 双轨维护。
+- 推荐 A；影响 §7.5 字段名与 §6.5 manifest 命令。
+
+### DECISION-3：导出符号策略
+
+- **A（推荐）**：仅显式 C 名可导出；未标注 → 编译错误 `E-ABI-SYMBOL-IMPLICIT`。可预测、可审计。
+- **B**：未标注自动生成 `utiny_x_<hash>` 并登记 manifest；迁移平滑，但符号不可读且必须依赖 manifest 才能链接。
+- **C**：沿用各前端 mangle（不推荐）：C++ `_Z`、Rust legacy、Go 内部名互不兼容，违反跨语言可移植性。
+- 推荐 A；影响 §6.3 与 §10 `TEST-ABI-SYM-01`。
+
+### 15.4 未决 UNKNOWN 汇总（待登记到 docs/research/unknowns.md）
+
+| 编号 | 未决项 | 影响 | 解除条件 |
+|---|---|---|---|
+| U-ABI-01 | `long double` 布局与 ABI | §3.4 | v1 显式排除或补规则 |
+| U-ABI-02 | `TaggedEnum` 跨语言布局 | §4.5-07 | 定义 C 等价布局或永久 utiny-only |
+| U-ABI-03 | 大端位域布局 | BF-04 | 大端目标纳入时 |
+| U-ABI-04 | 变参与 `va_list` ABI | §5.7 | IR 增 `is_variadic` + 默认实参提升 + 实测 |
+| U-ABI-05 | `x86_64-apple-darwin` / `aarch64-linux` 实测 | §3.2 | 加目标时差分实测 |
+| U-ABI-06 | aapcs64 HFA 退化为内存的边界细节 | §5.5 | 差分实测（>4 HFA / 混合类） |
+| U-ABI-07 | TLS / weak / ifunc 边界语义 | §6.4 | 纳入 v2 时 |
+| U-ABI-08 | Python C shim 的 GIL/异常映射 | §12 | `py3` 真实混编时 |
+| U-ABI-09 | 运行期所有权守卫的成本与形态 | §7.4 | P3.1 设计评审 |
+| U-ABI-10 | `.utiny.abi` note 的格式与解析 | §3.3-04 | P3.1 设计 |
+| U-ABI-11 | `AnyScalarOrUnit` 入口策略语义 | §5.8 | 有 profile 启用时 |
+
+---
+
+## 16. 变更记录
+
+| 版本 | 日期 | 变更 |
+|---|---|---|
+| v1.0-draft.1 | 2026-12-07 | 首次草案（P0.6）；未实现项全部标 `TODO`/`UNKNOWN`；待 M0 评审 DECISION-1..3 |

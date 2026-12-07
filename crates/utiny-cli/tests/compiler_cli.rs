@@ -107,7 +107,14 @@ fn both_profiles_compile_and_run_from_a_cold_cache() {
 fn command_help_and_usage_errors_keep_stdout_and_stderr_separate() {
     let project = Project::new("c0-safe/0.1", "main.c0", "int main(void) { return 0; }");
     let help = project.command(&["--help"], 0);
-    assert!(String::from_utf8(help.stdout).unwrap().contains("Usage:"));
+    let help_text = String::from_utf8(help.stdout).unwrap();
+    assert!(help_text.contains("Usage:"));
+    for flag in ["--target native", "--backend", "--emit", "--safety-checks"] {
+        assert!(
+            help_text.contains(flag),
+            "help does not mention {flag}: {help_text}"
+        );
+    }
     assert!(help.stderr.is_empty());
     for (args, message) in [
         (

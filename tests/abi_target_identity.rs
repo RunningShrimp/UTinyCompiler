@@ -1,6 +1,6 @@
 //! TEST-ABI-TARGET-IDENTITY: the frozen `utiny.abi.v1` target table.
 //!
-//! SPEC-ABI-001 §3.2 lists exactly two supported triples. Every other triple is
+//! SPEC-ABI-001 §3.2 lists exactly three supported triples. Every other triple is
 //! unsupported by contract (ABI-IDENT-06), so `abi_target` must answer `None`
 //! instead of guessing a convention from a partial triple match.
 
@@ -16,6 +16,7 @@ fn abi_identity_constants_are_frozen() {
 fn cc_id_strings_match_the_contract_spelling() {
     assert_eq!(CcId::Aapcs64.as_str(), "aapcs64");
     assert_eq!(CcId::Sysv64.as_str(), "sysv64");
+    assert_eq!(CcId::WasmAbi.as_str(), "wasm_abi");
 }
 
 #[test]
@@ -45,11 +46,25 @@ fn x86_64_unknown_linux_gnu_is_sysv64_little_endian_64_bit() {
 }
 
 #[test]
+fn wasm32_unknown_unknown_is_wasm_abi_little_endian_32_bit() {
+    assert_eq!(
+        abi_target("wasm32-unknown-unknown"),
+        Some(AbiTarget {
+            triple: "wasm32-unknown-unknown",
+            cc_id: CcId::WasmAbi,
+            endianness: "little",
+            pointer_width: 4,
+        })
+    );
+}
+
+#[test]
 fn every_other_triple_is_unsupported() {
     for triple in [
         "x86_64-apple-darwin",
         "aarch64-unknown-linux-gnu",
         "i686-unknown-linux-gnu",
+        "wasm64-unknown-unknown",
         "",
     ] {
         assert_eq!(
@@ -70,12 +85,20 @@ fn cc_id_serializes_as_snake_case() {
         serde_json::to_string(&CcId::Sysv64).expect("serialize sysv64"),
         "\"sysv64\""
     );
+    assert_eq!(
+        serde_json::to_string(&CcId::WasmAbi).expect("serialize wasm_abi"),
+        "\"wasm_abi\""
+    );
 }
 #[test]
 fn supported_triples_are_the_contract_list() {
     assert_eq!(
         utiny_core::abi::SUPPORTED_TARGET_TRIPLES,
-        ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
+        [
+            "aarch64-apple-darwin",
+            "wasm32-unknown-unknown",
+            "x86_64-unknown-linux-gnu",
+        ]
     );
 }
 
@@ -95,7 +118,19 @@ fn codegen_profiles_cover_exactly_the_supported_triples() {
         x86.datalayout,
         "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
     );
-    for triple in ["x86_64-apple-darwin", "aarch64-unknown-linux-gnu", ""] {
+    let wasm = utiny_core::abi::abi_codegen_profile("wasm32-unknown-unknown")
+        .expect("wasm32 profile must exist");
+    assert_eq!(wasm.triple, "wasm32-unknown-unknown");
+    assert_eq!(
+        wasm.datalayout,
+        "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
+    );
+    for triple in [
+        "x86_64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "wasm64-unknown-unknown",
+        "",
+    ] {
         assert!(
             utiny_core::abi::abi_codegen_profile(triple).is_none(),
             "codegen profile must not approximate {triple:?}"

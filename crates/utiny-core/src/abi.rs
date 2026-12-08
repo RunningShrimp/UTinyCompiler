@@ -1,6 +1,6 @@
 //! `utiny.abi.v1` target identity table (SPEC-ABI-001 §3.2).
 //!
-//! Only the two measured targets are supported. Anything else is unsupported by
+//! Only the measured targets are supported. Anything else is unsupported by
 //! contract (ABI-IDENT-06) and must stay `None` instead of being approximated.
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,7 @@ pub const ABI_VERSION: &str = "1.0";
 pub enum CcId {
     Aapcs64,
     Sysv64,
+    WasmAbi,
 }
 
 impl CcId {
@@ -25,6 +26,7 @@ impl CcId {
         match self {
             CcId::Aapcs64 => "aapcs64",
             CcId::Sysv64 => "sysv64",
+            CcId::WasmAbi => "wasm_abi",
         }
     }
 }
@@ -56,21 +58,31 @@ pub fn abi_target(triple: &str) -> Option<AbiTarget> {
             endianness: "little",
             pointer_width: 8,
         }),
+        "wasm32-unknown-unknown" => Some(AbiTarget {
+            triple: "wasm32-unknown-unknown",
+            cc_id: CcId::WasmAbi,
+            endianness: "little",
+            pointer_width: 4,
+        }),
         _ => None,
     }
 }
 
 /// Triples in the v1 identity table, in contract order.
-pub const SUPPORTED_TARGET_TRIPLES: [&str; 2] =
-    ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"];
+pub const SUPPORTED_TARGET_TRIPLES: [&str; 3] = [
+    "aarch64-apple-darwin",
+    "wasm32-unknown-unknown",
+    "x86_64-unknown-linux-gnu",
+];
 
 /// The codegen spelling of a supported target: the triple written into emitted
 /// LLVM IR plus its datalayout string.
 ///
 /// The identity table stays exact; this companion record is what the native
 /// pipeline stamps into the module so a cross object matches the -target it is
-/// compiled with. Values measured 2026-12-07 with Apple clang 21.0.0
-/// (docs/acceptance/evidence/abi-clang-baseline-2026-12-07.md).
+/// compiled with. The native values were measured 2026-12-07 with Apple clang
+/// 21.0.0 (docs/acceptance/evidence/abi-clang-baseline-2026-12-07.md); the
+/// wasm32 layout was measured 2026-12-09 with the same clang.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AbiCodegenProfile {
     /// Triple written into the module header.
@@ -90,6 +102,10 @@ pub fn abi_codegen_profile(triple: &str) -> Option<AbiCodegenProfile> {
         "x86_64-unknown-linux-gnu" => Some(AbiCodegenProfile {
             triple: "x86_64-unknown-linux-gnu",
             datalayout: "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
+        }),
+        "wasm32-unknown-unknown" => Some(AbiCodegenProfile {
+            triple: "wasm32-unknown-unknown",
+            datalayout: "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20",
         }),
         _ => None,
     }

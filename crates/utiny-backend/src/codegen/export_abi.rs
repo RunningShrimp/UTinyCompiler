@@ -100,7 +100,10 @@ impl<'a> Emitter<'a> {
         let mut body = String::new();
         let mut raw_args: Vec<String> = Vec::new();
         if sig.sret.is_some() {
-            parameters.push(format!("ptr sret({}) align 8 %sret", sig.sret_llvm));
+            parameters.push(format!(
+                "ptr sret({}) align {} %sret",
+                sig.sret_llvm, sig.sret_align
+            ));
         }
         for (index, (&param, arg_abi)) in params.iter().zip(&sig.args).enumerate() {
             let lowered = ctx.ty(param)?;
@@ -113,9 +116,14 @@ impl<'a> Emitter<'a> {
                     ));
                     raw_args.push(format!("{lowered} %arg{index}"));
                 }
-                abi_aggregate::ArgAbi::Pointer { byval } => {
+                abi_aggregate::ArgAbi::Pointer {
+                    byval,
+                    align: arg_align,
+                } => {
                     if *byval {
-                        parameters.push(format!("ptr byval({lowered}) align 8 %arg{index}"));
+                        parameters.push(format!(
+                            "ptr byval({lowered}) align {arg_align} %arg{index}"
+                        ));
                     } else {
                         parameters.push(format!("ptr %arg{index}"));
                     }
@@ -173,7 +181,11 @@ impl<'a> Emitter<'a> {
             }
             abi_aggregate::RetAbi::Plain if sig.sret.is_some() => {
                 let _ = writeln!(body, "  %r0 = call {raw_ret} {internal}({call_args})");
-                let _ = writeln!(body, "  store {raw_ret} %r0, ptr %sret, align 8");
+                let _ = writeln!(
+                    body,
+                    "  store {raw_ret} %r0, ptr %sret, align {}",
+                    sig.sret_align
+                );
                 let _ = writeln!(body, "  ret void");
                 "void".to_owned()
             }

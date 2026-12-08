@@ -53,6 +53,11 @@ fn aggregate_size(table: &TypeTable, ty: TypeId) -> Option<u64> {
     table.size_of(resolved)
 }
 
+/// Whether `ty` is an aggregate at all, regardless of size.
+fn is_aggregate(table: &TypeTable, ty: TypeId) -> bool {
+    aggregate_size(table, ty).is_some()
+}
+
 /// One register-class piece of a coerced argument.
 pub(super) struct Chunk {
     pub(super) offset: u64,
@@ -64,7 +69,7 @@ pub(super) enum ArgAbi {
     /// First-class LLVM value (scalars, pointers, String and friends).
     Plain,
     /// A slot is allocated and its address passed (aggregates over 16 bytes).
-    Pointer { byval: bool },
+    Pointer { byval: bool, align: u64 },
     /// The aggregate is loaded piece by piece into the natural register classes.
     Split(Vec<Chunk>),
 }
@@ -84,6 +89,9 @@ pub(super) struct ExternSig {
     pub(super) sret: Option<TypeId>,
     /// Lowered LLVM type of the sret storage (empty when not sret).
     pub(super) sret_llvm: String,
+    /// Alignment carried in the sret parameter attribute (8 for the native
+    /// targets, the aggregate alignment for wasm32).
+    pub(super) sret_align: u64,
     /// Declared return spelling: void for sret, otherwise the ABI-lowered type.
     pub(super) ret: String,
     /// How the call site obtains the result.
@@ -102,24 +110,49 @@ pub(super) fn extern_sig(
 ) -> DiagnosticResult<ExternSig> {
     let mut lower = TyLower::new(table);
     let cc = cc_id(triple);
+    let wasm = matches!(cc, CcId::WasmAbi);
     let byval = matches!(cc, CcId::Sysv64);
-    let sret = sret_result(table, results);
+    let sret = if wasm {
+        // clang wasm32 returns every aggregate through a hidden sret pointer,
+        // regardless of size (measured 2026-12-09).
+        match results {
+            [only] if is_aggregate(table, *only) => Some(*only),
+            _ => None,
+        }
+    } else {
+        sret_result(table, results)
+    };
     let mut declared = Vec::with_capacity(params.len() + 1);
     let mut sret_llvm = String::new();
+    let mut sret_align = 8;
     if let Some(ty) = sret {
         sret_llvm = lower.ty(ty)?;
-        declared.push(format!("ptr sret({sret_llvm}) align 8"));
+        let align = if wasm {
+            table.align_of(ty).unwrap_or(8)
+        } else {
+            8
+        };
+        sret_align = align;
+        declared.push(format!("ptr sret({sret_llvm}) align {align}"));
     }
     let mut args = Vec::with_capacity(params.len());
     for (index, &param) in params.iter().enumerate() {
         let lowered = lower.ty(param)?;
+        if wasm && is_aggregate(table, param) {
+            // clang wasm32 passes every aggregate input as a byval pointer,
+            // no matter how small it is (measured 2026-12-09).
+            let align = table.align_of(param).unwrap_or(8);
+            declared.push(format!("ptr byval({lowered}) align {align}"));
+            args.push(ArgAbi::Pointer { byval: true, align });
+            continue;
+        }
         if large_param(table, param) {
             if byval {
                 declared.push(format!("ptr byval({lowered}) align 8"));
             } else {
                 declared.push("ptr".to_owned());
             }
-            args.push(ArgAbi::Pointer { byval });
+            args.push(ArgAbi::Pointer { byval, align: 8 });
             continue;
         }
         match register_aggregate(table, param, &format!("parameter {index}"))? {
@@ -162,6 +195,7 @@ pub(super) fn extern_sig(
     Ok(ExternSig {
         sret,
         sret_llvm,
+        sret_align,
         ret,
         ret_abi,
         params: declared,

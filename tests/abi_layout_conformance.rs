@@ -4,8 +4,10 @@
 //! unit. This suite takes the layout numbers out of the verified IR v2 type
 //! table and feeds them back to clang as C11 _Static_assert probes: if utiny
 //! and clang disagree on sizeof, _Alignof or any field offset the probe stops
-//! compiling, so both targets in the identity table are checked against the
-//! same numbers in one run.
+//! compiling. The LP64 triples are checked against utiny's VM64 numbers in one
+//! probe; wasm32's ILP32 C data model (`long` is 4 bytes) disagrees with the
+//! VM64 type table by design, so it gets its own clang probe while a
+//! target-aware utiny layout stays future work (P5.1c evidence).
 
 use std::fs;
 use std::path::PathBuf;
@@ -13,7 +15,6 @@ use std::process::Command;
 
 use utiny_compiler::ir::v2::VerifiedIrV2;
 use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
-use utiny_core::abi::SUPPORTED_TARGET_TRIPLES;
 use utiny_ir::v2::types::{TypeKind, TypeTable};
 
 const SOURCE: &str = r#"
@@ -187,14 +188,19 @@ fn clang_available() -> bool {
         .unwrap_or(false)
 }
 
-fn assert_clang_accepts(project: &TempProject, probe: &str) {
+/// The LP64 identity-table triples; utiny's type table is VM64, so these are
+/// the only triples the VM64 probe can be diffed against.
+const LP64_TRIPLES: [&str; 2] = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"];
+const WASM32_TRIPLE: &str = "wasm32-unknown-unknown";
+
+fn assert_clang_accepts(project: &TempProject, probe: &str, triples: &[&str]) {
     if !clang_available() {
         eprintln!("skipping clang layout differential: clang is not on PATH");
         return;
     }
     let path = project.0.join("layout_probe.c");
     fs::write(&path, probe).expect("write clang probe");
-    for triple in SUPPORTED_TARGET_TRIPLES {
+    for &triple in triples {
         let output = Command::new("clang")
             .args(["-std=c11", "-fsyntax-only", "-target", triple])
             .arg(&path)
@@ -277,18 +283,49 @@ fn offset_probe(outcome: &BuildOutcome) -> String {
     probe
 }
 
-// TEST-ABI-LAYOUT-01: sizeof and alignof agree with clang on both targets.
+/// clang wasm32 is ILP32 (`long` is 4 bytes), so its C layout numbers differ
+/// from the VM64 table; these probes pin clang's own wasm32 model so a triple
+/// regression shows up here too.
+const WASM32_SIZE_ALIGN_PROBE: &str = r#"
+struct Mixed { signed char a; long b; short c; };
+struct Nested { struct Mixed m; int tail; };
+union Wide { int i; double d; };
+_Static_assert(sizeof(struct Mixed) == 12, "sizeof Mixed");
+_Static_assert(_Alignof(struct Mixed) == 4, "alignof Mixed");
+_Static_assert(sizeof(struct Nested) == 16, "sizeof Nested");
+_Static_assert(_Alignof(struct Nested) == 4, "alignof Nested");
+_Static_assert(sizeof(union Wide) == 8, "sizeof Wide");
+_Static_assert(_Alignof(union Wide) == 8, "alignof Wide");
+int main(void) { return 0; }
+"#;
+
+const WASM32_OFFSET_PROBE: &str = r#"
+struct Mixed { signed char a; long b; short c; };
+struct Nested { struct Mixed m; int tail; };
+_Static_assert(__builtin_offsetof(struct Mixed, a) == 0, "offset Mixed.a");
+_Static_assert(__builtin_offsetof(struct Mixed, b) == 4, "offset Mixed.b");
+_Static_assert(__builtin_offsetof(struct Mixed, c) == 8, "offset Mixed.c");
+_Static_assert(__builtin_offsetof(struct Nested, m) == 0, "offset Nested.m");
+_Static_assert(__builtin_offsetof(struct Nested, tail) == 12, "offset Nested.tail");
+int main(void) { return 0; }
+"#;
+
+// TEST-ABI-LAYOUT-01: sizeof and alignof agree with clang on the LP64
+// targets, and clang's own wasm32 ILP32 model stays pinned.
 #[test]
 fn test_abi_layout_01_size_and_align_match_clang() {
     let (project, outcome) = fixture("size-align");
-    assert_clang_accepts(&project, &size_align_probe(&outcome));
+    assert_clang_accepts(&project, &size_align_probe(&outcome), &LP64_TRIPLES);
+    assert_clang_accepts(&project, WASM32_SIZE_ALIGN_PROBE, &[WASM32_TRIPLE]);
 }
 
-// TEST-ABI-LAYOUT-02: every field offset agrees with clang on both targets.
+// TEST-ABI-LAYOUT-02: every field offset agrees with clang on the LP64
+// targets, and clang's own wasm32 ILP32 offsets stay pinned.
 #[test]
 fn test_abi_layout_02_field_offsets_match_clang() {
     let (project, outcome) = fixture("offsets");
-    assert_clang_accepts(&project, &offset_probe(&outcome));
+    assert_clang_accepts(&project, &offset_probe(&outcome), &LP64_TRIPLES);
+    assert_clang_accepts(&project, WASM32_OFFSET_PROBE, &[WASM32_TRIPLE]);
 }
 
 // TEST-ABI-LAYOUT-03: size is always a multiple of align.

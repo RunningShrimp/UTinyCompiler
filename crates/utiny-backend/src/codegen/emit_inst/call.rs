@@ -36,8 +36,14 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 let sret_slot = match sig.sret {
                     Some(_) => {
                         let slot = self.v();
-                        self.line(format!("{slot} = alloca {}, align 8", sig.sret_llvm));
-                        hidden.push(format!("ptr sret({}) align 8 {slot}", sig.sret_llvm));
+                        self.line(format!(
+                            "{slot} = alloca {}, align {}",
+                            sig.sret_llvm, sig.sret_align
+                        ));
+                        hidden.push(format!(
+                            "ptr sret({}) align {} {slot}",
+                            sig.sret_llvm, sig.sret_align
+                        ));
                         Some(slot)
                     }
                     None => None,
@@ -48,12 +54,12 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                         abi_aggregate::ArgAbi::Plain => {
                             hidden.push(format!("{} {v}", abi_cc::typed(self.em.table, *t, &lt)));
                         }
-                        abi_aggregate::ArgAbi::Pointer { byval } => {
+                        abi_aggregate::ArgAbi::Pointer { byval, align } => {
                             let slot = self.v();
-                            self.line(format!("{slot} = alloca {lt}, align 8"));
-                            self.line(format!("store {lt} {v}, ptr {slot}, align 8"));
+                            self.line(format!("{slot} = alloca {lt}, align {align}"));
+                            self.line(format!("store {lt} {v}, ptr {slot}, align {align}"));
                             if *byval {
-                                hidden.push(format!("ptr byval({lt}) align 8 {slot}"));
+                                hidden.push(format!("ptr byval({lt}) align {align} {slot}"));
                             } else {
                                 hidden.push(format!("ptr {slot}"));
                             }

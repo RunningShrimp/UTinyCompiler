@@ -134,6 +134,11 @@ pub(super) fn arg_chunks(table: &TypeTable, cc: CcId, resolved: TypeId, size: u6
                 ]
             }
         }
+        CcId::WasmAbi => {
+            // Unreachable through extern_sig: every wasm32 aggregate crosses
+            // as a byval pointer before register coercion is considered.
+            Vec::new()
+        }
     }
 }
 
@@ -153,6 +158,10 @@ pub(super) fn ret_chunk(table: &TypeTable, cc: CcId, resolved: TypeId, size: u64
                 let second = second_eightbyte_width(table, resolved, size);
                 format!("{{ i64, {} }}", width(second))
             }
+        }
+        CcId::WasmAbi => {
+            // Unreachable through extern_sig; see arg_chunks.
+            String::new()
         }
     }
 }

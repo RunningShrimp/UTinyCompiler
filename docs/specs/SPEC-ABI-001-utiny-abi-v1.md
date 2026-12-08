@@ -4,7 +4,7 @@
 | 字段 | 值 |
 |---|---|
 | 需求 ID | P0.6-ABI（0.9 Phase 3 前置；P0.6 契约草案） |
-| 状态 | **草案（DRAFT，2026-12-08 draft.18）：M0 待批准；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分/ABI-CC-02 自动差分/ABI-CC-03 聚合强转/ABI-CC-05 导出方向 sret wrapper（模块与整程序）/ABI-CC-07 变参拒绝/ABI-CC-12 并行字节一致/ABI-SYM-01·02 导出名与保留前缀/ABI-SYM-04 符号可见性/ABI-SYM-06 双 span 冲突/ABI-LAYOUT-05 over-aligned 按值校验/ABI-BOUND-01·02 跨语言签名与布局分类（双侧 span）/ABI-BOUND-06·09 栈逃逸与分配器混用（值溯源）/导出方向 C ABI 类型面校验（ABI-BOUND-10、SLICE-02、ABI-LAYOUT-07、ABI-CC-06、ABI-LAYOUT-05）、工作区清单 schema v2（BOUND-13/14/15）已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/03/04/05/07/12 与 ABI-LAYOUT-05 已按 clang 实测或实现修订（§16）** |
+| 状态 | **草案（DRAFT，2026-12-08 draft.19）：M0 待批准；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分/ABI-CC-02 自动差分/ABI-CC-03 聚合强转/ABI-CC-05 导出方向 sret wrapper（模块与整程序）/ABI-CC-07 变参拒绝/ABI-CC-12 并行字节一致/ABI-SYM-01·02 导出名与保留前缀/ABI-SYM-04 符号可见性/ABI-SYM-06 双 span 冲突/ABI-LAYOUT-05 over-aligned 按值校验/ABI-BOUND-01·02 跨语言签名与布局分类（双侧 span）/ABI-BOUND-06·09 栈逃逸与分配器混用（值溯源）/导出方向 C ABI 类型面校验（ABI-BOUND-10、SLICE-02、ABI-LAYOUT-07、ABI-CC-06、ABI-LAYOUT-05）、工作区清单 schema v2（BOUND-13/14/15）、混编模块编译引擎（BOUND-16，`examples/abi-cpp-c` 可运行）已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/03/04/05/07/12 与 ABI-LAYOUT-05 已按 clang 实测或实现修订（§16）** |
 | 验收人 | 用户与首席编译器架构师（lead 汇总） |
 | 日期 | 2026-12-07 |
 | 来源 | [ADR-018 支柱 4 / Phase 3](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)、[ADR-018 Phase 3 工作分解](../design/adr-018-work-dag.md)、[ADR-018 合规审计（2026-12-06）](../acceptance/adr-018-compliance-audit-2026-12-06.md)、[SPEC-NATIVE-001](./SPEC-NATIVE-001.md)、[SPEC-LINK-001](./SPEC-LINK-001.md)、[SPEC-TYPE-002](./SPEC-TYPE-002.md) |
@@ -345,6 +345,9 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 - **已实现（P3.2a）**：`load_v1` 先比对混合 profile、再检查 v2 专属字段，两处都返回 `E-ABI-VERSION-MISSING`（message 指向 `schema_version 2`，help 说明每模块必须有显式 `language_profile`）；v2 的 `abi` 缺省 `utiny.abi.v1`。`test_abi_manifest_02` 覆盖混合 profile，`test_abi_manifest_03` 覆盖 v2 专属字段。
 - **BOUND-15**：同一工作区所有模块共享同一 `target_triple` 与 `abi_id`；模块级覆盖 → `E-ABI-IDENT-MISMATCH`。
 - **已实现（P3.2a）**：`load_v2` 对模块级 `target_triple`/`abi` 逐项比对工作区值，不等即报 `E-ABI-IDENT-MISMATCH`（stage `link`，help 引 ABI-BOUND-15）；模块级 triple 还需在 `SUPPORTED_TARGET_TRIPLES` 内。`test_abi_manifest_06` 覆盖两条覆盖路径。
+- **BOUND-16**：v2 工作区的每个模块 SHALL 由其声明的 `language_profile` 前端编译；只有 `compilation_mode() == ModularV2` 的 profile 能参与混编，其余（`WholeProject`/`WholeProjectV2`）→ `E-ABI-MIXED-UNSUPPORTED`（stage `module_load`），不得静默地由一个前端编译全部文件。
+- **已实现（P3.2b）**：`crates/utiny-driver/src/parallel/mixed.rs` 的 `compile_mixed_modular_v2_parallel` 按解析后的 profile 分组：空 `language_profile` 继承入口 profile，其余各自取 `FrontendRegistry` 中对应前端并校验 `compilation_mode() == ModularV2`；每组用过滤后的文件子快照调用既有 `compile_modular_v2_parallel`（PerFile/PerModule 只看到自己的文件），合并后按 `module_id` 排序以保证 `--jobs` 确定性；stdlib 归档取入口与各模块 profile 的并集、按 `(name, archive_digest)` 去重。任一组失败即返回空模块集与 `E-ABI-MIXED-UNSUPPORTED`（非模块化）或 `E-PROJECT-UNKNOWN-PROFILE`（未知 profile）。`examples/abi-cpp-c`（C11 入口 + C++20 `extern "C"` 模块）在 VM 与 native 两路都可构建运行；`tests/abi_mixed_cpp_c.rs` 另以 C11+C23 的 `constexpr` 模块证明逐模块前端分派（C11 前端会拒绝 `constexpr`）。验证：`TEST-ABI-MIXED-CPP-C`。
+- **边界（P3.2b）**：`go0/go1.*`、`rust2024/0.1` 仍是 `WholeProject`/`WholeProjectV2` 前端，C+Go 与 Rust+C 混编继续报 `E-ABI-MIXED-UNSUPPORTED`；`minilang/0.1` 虽是 `ModularV2`，但其非 `main` 函数的 canonical name 为 `module::fn`，不满足 §6.1 符号文法而落在 `is_hidden` 导出面之外，因此暂时不能作为 C ABI 提供方（模块间 IR 链接不受影响）。
 
 ---
 
@@ -386,6 +389,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 | `E-ABI-IDENT-MISMATCH` | error | — | `link` | abi_id/cc_id/endianness/pointer_width 不一致 |
 | `E-ABI-VERSION-MISMATCH` | error | — | `module_load`/`link` | abi_version 主次版本不一致 |
 | `E-ABI-VERSION-MISSING` | error | — | `module_load` | 模块/清单缺 ABI 记录 |
+| `E-ABI-MIXED-UNSUPPORTED` | error | — | `module_load` | v2 混编工作区里的模块 profile 不是 `ModularV2`（ABI-BOUND-16） |
 | `E-ABI-LAYOUT-MISMATCH` | error | — | `check`/`link` | layout_digest 或逐字段布局不一致 |
 | `E-ABI-SIGNATURE-MISMATCH` | error | — | `check`/`link` | 跨语言参数/结果/属性不匹配 |
 | `E-ABI-NOMINAL-MISMATCH` | error | — | `check` | 跨语言名义类型未在共享类型块声明 |
@@ -433,11 +437,12 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 | ABI-SYM-06 | 两模块同名导出，期望 `E-ABI-SYMBOL-COLLISION` 且 JSON 诊断含两个 span | `TEST-ABI-SYM-06` | 已实现 |
 | BOUND-01/02 | 构造签名/布局不等对，期望对应 `E-ABI-*` 且诊断有 importer/exporter 两侧 span | `TEST-ABI-BOUND-01` | 已实现（P3.1t，`tests/abi_bound_01.rs`；6 项：跨语言双 span、同语言 exporter span、纯布局分类、pointer const/mut 允许、跨语言相同签名通过、exporter 无 span 时保留两 module id；红 3/6 → 绿 6/6，2026-12-08） |
 | BOUND-13/14/15 | v1 单 profile 路径字节不变；v1 混合 profile 或 v2 专属字段 → `E-ABI-VERSION-MISSING`；v2 混编清单加载并逐模块保留 profile、header 取并集；模块级 `target_triple`/`abi` 覆盖 → `E-ABI-IDENT-MISMATCH` | `TEST-ABI-MANIFEST-01` | 已实现（P3.2a，`tests/abi_manifest_v2.rs`；6 项，红 3/6 → 绿 6/6，2026-12-08；v1 行为由既有 manifest 测试与全量套件兜底） |
+| BOUND-16 | v2 混编工作区逐模块前端分派：C11 入口 + C++20 `extern "C"` 模块 native 构建并运行；C11+C23 的 `constexpr` 模块证明不是单一前端编译全部文件；非 `ModularV2` profile → `E-ABI-MIXED-UNSUPPORTED`；`--jobs 1/4` 的 `.ll` 字节相等 | `TEST-ABI-MIXED-CPP-C` | 已实现（P3.2b，`tests/abi_mixed_cpp_c.rs`；4 项，红 0/4 → 绿 4/4；`examples/abi-cpp-c` 可 `check`/VM `build`/native `build` 并运行，2026-12-08） |
 | 导出面（ABI-BOUND-10/SLICE-02/ABI-LAYOUT-07/ABI-CC-06/ABI-LAYOUT-05） | 构造含 Map/Chan/Closure 参数或结果、Slice/TaggedEnum 按值、多值结果、over-aligned 按值的 public 导出，模块验证期报对应码；指针到标量与 String 按值、hidden/private 导出保持通过 | `TEST-ABI-EXPORT-SURFACE` | 已实现（P3.1u，`tests/abi_export_surface.rs`；8 项，红 1/8 → 绿 8/8，2026-12-08） |
 | BOUND-06/09/10 | 借用逃逸、分配器混用、句柄外泄负例，期望对应 `E-ABI-*` | `TEST-ABI-BOUND-NEG` | 已实现（BOUND-06/09 值溯源，P3.1v，`tests/abi_bound_neg.rs` 八项；BOUND-10 导出方向 P3.1u，`tests/abi_export_surface.rs`；BOUND-10 导入方向 `tests/abi_boundary.rs`） |
 | ABI-VER-01..07 | §8.2 矩阵每行一个 fixture，断言接受/拒绝与诊断码 | `TEST-ABI-VER-MATRIX` | TODO |
 | §9 全部码 | 每码一个正例与一个反例，`--explain <code>` 输出与快照一致 | `TEST-ABI-EXPLAIN` | TODO |
-| §11 三工程 | 双目标构建 + 运行 + `nm` 断言 | `TEST-ABI-MIXED-*` | TODO |
+| §11 三工程 | 双目标构建 + 运行 + `nm` 断言 | `TEST-ABI-MIXED-*` | 部分实现：C+++C（P3.2b，`tests/abi_mixed_cpp_c.rs` + `examples/abi-cpp-c`）可构建运行；C+Go 与 Rust+C 仍 `TODO`（Go/Rust 前端为整程序模式，ABI-BOUND-16） |
 
 测试文件（P3.1/P3.2 交付；已建者逐项标注，其余为计划）：
 
@@ -447,6 +452,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 - `tests/abi_cc07_varargs.rs` 已建（P3.1q）
 - `tests/abi_bound_01.rs` 已建（P3.1t）
 - `tests/abi_manifest_v2.rs` 已建（P3.2a）
+- `tests/abi_mixed_cpp_c.rs` 已建（P3.2b）
 - `tests/abi_export_surface.rs` 已建（P3.1u）
 - `tests/abi_dump_cli.rs` 已建（P3.1h）
 - `tests/abi_layout_conformance.rs` 已建（P3.1g）
@@ -457,7 +463,6 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 - `tests/abi_diagnostics_explain.rs`
 - `tests/abi_mixed_c_go.rs`
 - `tests/abi_mixed_rust_c.rs`
-- `tests/abi_mixed_cpp_c.rs`
 
 差分命令基线（任一断言必须可直接复制执行）：
 
@@ -473,9 +478,9 @@ nm -D --defined-only /tmp/utiny  # linux
 
 ---
 
-## 11. 三个混编例子（P3.2 计划，当前不可运行）
+## 11. 三个混编例子（P3.2；C++ + C 已可运行，C + Go / Rust + C 待前端模块化）
 
-三个工程都在 `examples/` 下新建，均标注为 `TODO`；当前工具链不支持混编清单与跨语言布局校验，因此现在构建会失败。
+三个工程都在 `examples/` 下新建。C++ + C 已随 P3.2b 落地并可在 VM 与 native 两路运行（`examples/abi-cpp-c/`）；C + Go 与 Rust + C 仍为计划，阻塞点不再是混编清单或布局校验，而是 Go/Rust 前端只有整程序模式（`WholeProject`/`WholeProjectV2`），v2 混编会按 ABI-BOUND-16 报 `E-ABI-MIXED-UNSUPPORTED`。
 
 ### 11.1 C + Go：`examples/abi-c-go/`
 
@@ -501,7 +506,7 @@ func main() {
 
 - 期望 stdout：`42`；退出码 `0`。
 - 断言：`utiny build --manifest examples/abi-c-go/utiny.workspace.json --out bin` 成功；`./bin` 输出 `42`；`nm -g bin` 含 `utiny_c_scale`；`--jobs 1` 与 `--jobs 4` 输出一致。
-- 阻塞项（`TODO`）：Go extern pragma（ABI-SYM-03 之外的新前端能力）、`int32` 参数无属性差异（`i32` 无需 signext）。
+- 阻塞项（`TODO`）：Go 前端需先具备 `ModularV2` 模块编译模式（否则 ABI-BOUND-16 直接拒绝），再补 Go extern pragma（ABI-SYM-03 之外的新前端能力）；`int32` 参数无属性差异（`i32` 无需 signext）。
 
 ### 11.2 Rust + C：`examples/abi-rust-c/`
 
@@ -534,38 +539,39 @@ int main(void) {
 
 - 期望 stdout：`1456420779`（FNV-1a 32 对 `{1,2,3}`，已独立核算）；退出码 `0`。
 - 断言：Rust 符号名保持 `utiny_rust_checksum`（无 `_ZN`/`_R` 前缀）；`nm` 可见且 default；C 侧 `main` 为入口（`I32Return`）。
-- 阻塞项（`TODO`）：`*const u8` 与 `size_t` 跨边界布局（Pointer/Int64）、`cdylib` 可见性、`repr(Rust)` 不参与边界（本例仅指针，满足 §7.4）。
+- 阻塞项（`TODO`）：Rust 前端需先具备 `ModularV2` 模块编译模式（否则 ABI-BOUND-16 直接拒绝）；`*const u8` 与 `size_t` 跨边界布局（Pointer/Int64）、`cdylib` 可见性、`repr(Rust)` 不参与边界（本例仅指针，满足 §7.4）。
 
-### 11.3 C++ + C：`examples/abi-cpp-c/`
+### 11.3 C++ + C：`examples/abi-cpp-c/`（已实现，P3.2b）
 
-```cpp
-// cpp/accum.cpp
-#include <cstdint>
-#include <vector>
-extern "C" int64_t utiny_cpp_accumulate(const int32_t *xs, std::size_t n) {
-    std::vector<int32_t> v(xs, xs + n);  // 仅 C++ 内部使用，不越边界
-    int64_t s = 0;
-    for (auto x : v) { s += x; }
-    return s;
-}
+已交付的最小工程（`examples/abi-cpp-c/`）：
+
+```c
+/* include/api.h */
+int cpp_twice(int value);
 ```
 
 ```c
-/* c/main.c */
-#include <stdint.h>
-#include <stdio.h>
-int64_t utiny_cpp_accumulate(const int32_t *xs, size_t n);
+/* src/main.c —— app 模块，language_profile c11/0.3 */
+#include "api.h"
 int main(void) {
-    const int32_t xs[3] = {10, 20, 12};
-    printf("%lld", (long long)utiny_cpp_accumulate(xs, 3));
+    if (cpp_twice(21) != 42) { return 1; }
     return 0;
 }
 ```
 
-- 期望 stdout：`42`；退出码 `0`。
-- 断言：`nm` 中出现裸 `utiny_cpp_accumulate`，**不得**出现该函数的 `_Z` 修饰名；`std::vector` 不出现在任何跨边界签名。
-- 负例：把 `std::vector<int32_t>` 按值放入 `extern "C"` 签名 → 期望 `E-ABI-TYPE-UNSUPPORTED`（非 POD 越界）。
-- 阻塞项（`TODO`）：C++ 前端对 `extern "C"` 的导出语义、`size_t` 与 `uint64` 的规范化、双目标 `int64_t` 返回无特殊属性。
+```cpp
+/* src/impl.cpp —— plugin 模块，language_profile cpp20/0.1 */
+namespace {
+int twice(int value) { return value * 2; }
+}  // namespace
+extern "C" int cpp_twice(int value) { return twice(value); }
+```
+
+`project.json` 用 schema v2 声明两个模块的 `language_profile`，入口 `app` 为 C11、`plugin` 为 C++20；C++ 的辅助函数留在匿名 namespace 内，只有 `extern "C"` 符号越过边界。
+
+- 断言（`tests/abi_mixed_cpp_c.rs`，4 项）：native 构建产物运行退出码 `0`；C11 入口 + C23 模块的 `constexpr` 用例证明逐模块前端分派（C11 前端拒绝 `constexpr`）；Go 模块混编报 `E-ABI-MIXED-UNSUPPORTED`（ABI-BOUND-16）；`--jobs 1/4` 的 `.ll` 字节相等，且含 `cpp_twice` 的 C ABI wrapper 与 `cpp_twice.utiny_internal` 隐藏内部定义。
+- 可运行命令见 `examples/abi-cpp-c/README.md`：`utiny check --root examples/abi-cpp-c`、VM 的 `utiny build` + `utiny run`、native 的 `--target native --target-triple`。
+- 边界（`TODO`）：本工程未使用 `std::vector`/`std::size_t`，因此「内部使用 STL、边界仅 POD」这一形态只有设计约束、尚无示例；把 `std::vector<int32_t>` 按值放入 `extern "C"` 的负例（期望 `E-ABI-TYPE-UNSUPPORTED`）留待 C++ 前端导出语义补齐时落地。
 
 ---
 
@@ -718,3 +724,4 @@ cargo test --locked --workspace --test abi_mixed_cpp_c
 | v1.0-draft.16 | 2026-12-08 | 导出方向 C ABI 类型面校验落地（P3.1u）：模块验证期新增 `module/verify_exports.rs::check_export_surface`，对 `is_public && !is_hidden` 导出依次校验符号名、多值结果（ABI-CC-06）、句柄逃逸（ABI-BOUND-10）、TaggedEnum 按值（ABI-LAYOUT-07）、Slice 按值（SLICE-02）、over-aligned 按值（ABI-LAYOUT-05）；类型谓词抽到 `types/abi_surface.rs`（`handle_escape`/`slice_by_value`/`tagged_by_value`）供模块验证与链接期 `linker/abi_boundary.rs` 共用。`tests/abi_export_surface.rs` 八项，红 1/8 → 绿 8/8。旧口径作废：导出侧此前只校验符号名与 over-aligned 按值，Slice/TaggedEnum/多值结果/handle 逃逸只在 header 生成或链接器 import 侧被拒，check 阶段可静默通过；`abi_header`/`abi_manifest` 夹具相应拆出 raw/verified 两层，因为类型面拒绝现在发生在模块验证期。首次全量还暴露 cpp20 前端把全部 C++ 修饰名导出当公开面（`_Z9find_even...` 返回 tagged enum 被拒），已在 `lowerer.rs` 的 `register_functions` 按 `main`/`extern "C"` 判定 `is_hidden`（其余 C++ 修饰名 hidden），`cpp20_frontend` 12 passed。§2.1/§4/§7.3/§7.4/§10 状态更新。 |
 | v1.0-draft.17 | 2026-12-08 | BOUND-06/09 值溯源负例落地（P3.1v）：模块验证期新增 `verify/abi_lifetime/{mod,trace,errors}.rs`——对每个 `is_public && !is_hidden` 导出重放已验证块（`verify_block_with_trace` 记录每条指令栈深 before/after），栈槽与局部变量携带 `Origin{Stack,UtinyHeap,Malloc}`；跨块不动点合并（仅两侧相同保留），`Return` 结果含 `Stack` → `E-ABI-LIFETIME-ESCAPE`（ABI-BOUND-06），`HeapFreeAt` 释放 `Malloc` 来源或 `CallExtern free` 释放 `UtinyHeap` 来源 → `E-ABI-OWNERSHIP-VIOLATION`（ABI-BOUND-09）。未建模指令按栈深净变化弹/压未知值，深度不变时清空全部来源（保守防空报）。`tests/abi_bound_neg.rs` 八项，红 4/8 → 绿 8/8。新增 `E-ABI-LIFETIME-ESCAPE`/`E-ABI-OWNERSHIP-VIOLATION` ExplainRule 两条。边界：只检查本函数栈（被调内部函数自身栈指针不追踪）、未建模的释放路径不判定。§7.3/§7.4/§10 状态更新。 |
 | v1.0-draft.18 | 2026-12-08 | 混编工作区清单 schema v2 落地（P3.2a，BOUND-13/14/15）：`RawWorkspaceManifest` 新增 `schema_version`/`abi`/`target_triple` 字段，`load_manifest_file` 按 `schema_version` 分派——v1 保持 `deny_unknown_fields` 单 profile 路径不变，`schema_version: 2` 交由新模块 `manifest_v2.rs::load_v2`（`target: native` 必须带受支持 `target_triple`；模块级 `target_triple`/`abi` 必须等于工作区值否则 `E-ABI-IDENT-MISMATCH`；`abi` 缺省 `utiny.abi.v1`）。`ModuleSpec` 新增 `language_profile`/`exports`/`imports`/`target_triple`/`abi`，`ModuleSnapshot` 新增 `language_profile`；`WorkspaceConfig` 新增 `schema_version`/`abi`/`target_triple`；`capture_workspace_fn.rs` 逐模块校验 profile/target pair、header 扩展名取模块 profile 并集、快照哈希纳入模块 profile；`parallel/schedule.rs` 与各 discovery 字面量同步。v1 清单出现混合模块 profile 或 v2 专属字段报 `E-ABI-VERSION-MISSING`（`module_load`）。新增 ExplainRule `E-ABI-VERSION-MISSING`、`E-ABI-IDENT-MISMATCH`。`tests/abi_manifest_v2.rs` 六项（v1 单 profile 不变、v1 混合 profile 拒绝、v1 v2 专属字段拒绝、v2 混编加载、capture 保留模块 profile 且 header 并集、模块级 target_triple/abi 覆盖拒绝），红 3/6 → 绿 6/6。旧口径「schema v2 清单为 TODO、混编工作区无法表达」作废；v2 只支持显式 `modules`（discovery 模式仍限 v1 单 profile），Go extern pragma 等 §11 混编工程阻塞项不变。§2.1/§7.5/§9/§10 状态更新。 |
+| v1.0-draft.19 | 2026-12-08 | 混编模块编译引擎落地（P3.2b，BOUND-16）：新增 `crates/utiny-driver/src/parallel/mixed.rs`——`is_mixed_workspace` 判定模块 profile 与入口不同，`compile_mixed_modular_v2_parallel` 按解析 profile 分组（空 profile 继承入口）、逐组取 `FrontendRegistry` 前端并校验 `compilation_mode() == ModularV2`，用按 `modules[].files` 过滤的子快照调用 `compile_modular_v2_parallel`（PerFile/PerModule 不会看到别组文件），合并后按 `module_id` 排序保证 `--jobs` 确定性，`mixed_stdlib_archives` 取入口+模块 profile 并集并按 `(name, archive_digest)` 去重；`analyze.rs` 的 `ModularV2` 分支对混编工作区分派到该路径，非模块化 profile（Go/Rust 整程序、`c11/0.2`）报 `E-ABI-MIXED-UNSUPPORTED`（stage `module_load`，新增 ExplainRule）。CLI `main.rs` 在解析清单前注册内置 frontend profiles（`utiny_driver::RegisteredFrontends::builtin()`），修复 `cpp20/0.1`/`minilang/0.1`/`rust2024/0.1` 等清单在 CLI 报 `E-PROJECT-UNKNOWN-PROFILE` 的既有限制。新增 `examples/abi-cpp-c/`（C11 入口 + C++20 `extern "C"` 模块，VM `check`/`build`/`run` 与 native `build` 均可运行）与 `tests/abi_mixed_cpp_c.rs` 四项：native 运行退出 0、C11+C23 `constexpr` 证明逐模块前端分派、Go 模块报 `E-ABI-MIXED-UNSUPPORTED`、`--jobs 1/4` 的 `.ll` 字节相等且含 C ABI wrapper 与内部隐藏定义；红 0/4 → 绿 4/4。旧口径作废：①「混编清单可加载但编译引擎仍只用一个前端」——已按模块 profile 分派；②「CLI 只识别 C/Go profile」——改为注册全部内置 profile；③「minilang 模块可作 C ABI 提供方」——其 canonical name 为 `module::fn`，不满足 ABI-SYM-01，导出恒为 `is_hidden`、无 C ABI 面。边界：Go/Rust 前端仍只有整程序模式，C+Go 与 Rust+C 两工程继续 TODO。§2.1/§7.5/§9/§10/§11 状态更新。 |

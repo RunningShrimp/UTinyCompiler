@@ -30,6 +30,10 @@ use run_commands::{
 };
 
 fn main() -> ExitCode {
+    // Manifest validation resolves language profiles from the global catalog, so
+    // every built-in frontend must be registered before the CLI reads a manifest.
+    // `Session::new()` registers them too, but the manifest is loaded first.
+    let _ = utiny_driver::RegisteredFrontends::builtin();
     let result = dispatch(std::env::args_os().skip(1));
     match result {
         Ok(code) => code,

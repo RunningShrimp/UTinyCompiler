@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 mod compile;
+mod mixed;
 mod package_interfaces;
 mod pool;
 mod schedule;
@@ -10,6 +11,7 @@ mod unit;
 mod wave;
 
 pub(crate) use compile::*;
+pub(crate) use mixed::*;
 pub(crate) use package_interfaces::*;
 pub use pool::*;
 

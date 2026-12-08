@@ -27,6 +27,16 @@ pub(super) fn add_abi_rules(registry: &mut ExplainRegistry) {
                 "native-extern",
             ),
             (
+                "E-ABI-MIXED-UNSUPPORTED",
+                "project_config",
+                "module_load",
+                "mixed workspace module uses a non-modular language profile",
+                "ABI-BOUND-16: every module of a schema_version 2 mixed workspace must compile through a ModularV2 frontend so the linker can join it under utiny.abi.v1; whole-project frontends have no independent module boundary and must be exposed through a C ABI static library instead (SPEC-ABI-001 7.5)",
+                ALL_PROFILES,
+                "inspect",
+                "native-extern",
+            ),
+            (
                 "E-ABI-SYMBOL-INVALID",
                 "user_source",
                 "link",

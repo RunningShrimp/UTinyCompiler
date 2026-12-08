@@ -145,22 +145,37 @@ pub(crate) fn analyze_workspace_bag(
         }
         CompilationMode::ModularV2 => {
             let jobs = cache.jobs;
-            let outcome = parallel::compile_modular_v2_parallel(
-                frontend.as_ref(),
-                ws,
-                &ws.snapshot,
-                profile,
-                target,
-                cache,
-                jobs,
-                limits,
-                false,
-            );
+            // A schema_version 2 workspace may mix language profiles; each
+            // language group then compiles with its own ModularV2 frontend and
+            // the linker joins them through utiny.abi.v1. A single-profile
+            // workspace keeps the byte-identical old path.
+            let mixed = parallel::is_mixed_workspace(ws, profile);
+            let outcome = if mixed {
+                parallel::compile_mixed_modular_v2_parallel(
+                    registry, ws, profile, target, cache, jobs, limits, false,
+                )
+            } else {
+                parallel::compile_modular_v2_parallel(
+                    frontend.as_ref(),
+                    ws,
+                    &ws.snapshot,
+                    profile,
+                    target,
+                    cache,
+                    jobs,
+                    limits,
+                    false,
+                )
+            };
             let mut bag = outcome.diagnostics;
             let mut linked_prog: Option<ProgramIrV2> = None;
             if !bag.has_errors() {
                 let entry_sym = frontend.entry_symbol();
-                let stdlib_libs = frontend.stdlib_archives(ws);
+                let stdlib_libs = if mixed {
+                    parallel::mixed_stdlib_archives(registry, ws, profile)
+                } else {
+                    frontend.stdlib_archives(ws)
+                };
                 let has_entry = outcome
                     .modules
                     .iter()

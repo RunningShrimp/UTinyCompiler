@@ -4,7 +4,7 @@
 | 字段 | 值 |
 |---|---|
 | 需求 ID | P0.6-ABI（0.9 Phase 3 前置；P0.6 契约草案） |
-| 状态 | **草案（DRAFT，2026-12-08 draft.19）：M0 待批准；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分/ABI-CC-02 自动差分/ABI-CC-03 聚合强转/ABI-CC-05 导出方向 sret wrapper（模块与整程序）/ABI-CC-07 变参拒绝/ABI-CC-12 并行字节一致/ABI-SYM-01·02 导出名与保留前缀/ABI-SYM-04 符号可见性/ABI-SYM-06 双 span 冲突/ABI-LAYOUT-05 over-aligned 按值校验/ABI-BOUND-01·02 跨语言签名与布局分类（双侧 span）/ABI-BOUND-06·09 栈逃逸与分配器混用（值溯源）/导出方向 C ABI 类型面校验（ABI-BOUND-10、SLICE-02、ABI-LAYOUT-07、ABI-CC-06、ABI-LAYOUT-05）、工作区清单 schema v2（BOUND-13/14/15）、混编模块编译引擎（BOUND-16，`examples/abi-cpp-c` 可运行）已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/03/04/05/07/12 与 ABI-LAYOUT-05 已按 clang 实测或实现修订（§16）** |
+| 状态 | **草案（DRAFT，2026-12-08 draft.20）：M0 待批准；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分/ABI-CC-02 自动差分/ABI-CC-03 聚合强转/ABI-CC-05 导出方向 sret wrapper（模块与整程序）/ABI-CC-07 变参拒绝/ABI-CC-12 并行字节一致/ABI-SYM-01·02 导出名与保留前缀/ABI-SYM-04 符号可见性/ABI-SYM-06 双 span 冲突/ABI-LAYOUT-05 over-aligned 按值校验/ABI-BOUND-01·02 跨语言签名与布局分类（双侧 span）/ABI-BOUND-06·09 栈逃逸与分配器混用（值溯源）/导出方向 C ABI 类型面校验（ABI-BOUND-10、SLICE-02、ABI-LAYOUT-07、ABI-CC-06、ABI-LAYOUT-05）、工作区清单 schema v2（BOUND-13/14/15）、混编模块编译引擎（BOUND-16，`examples/abi-cpp-c` 可运行）、ABI-VER-01..07 版本记录与兼容矩阵（ABI-VER-01/02/04/05，`.utmod`/`.utlib` 头与 §8.2 矩阵）已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/03/04/05/07/12 与 ABI-LAYOUT-05 已按 clang 实测或实现修订（§16）** |
 | 验收人 | 用户与首席编译器架构师（lead 汇总） |
 | 日期 | 2026-12-07 |
 | 来源 | [ADR-018 支柱 4 / Phase 3](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)、[ADR-018 Phase 3 工作分解](../design/adr-018-work-dag.md)、[ADR-018 合规审计（2026-12-06）](../acceptance/adr-018-compliance-audit-2026-12-06.md)、[SPEC-NATIVE-001](./SPEC-NATIVE-001.md)、[SPEC-LINK-001](./SPEC-LINK-001.md)、[SPEC-TYPE-002](./SPEC-TYPE-002.md) |
@@ -116,7 +116,8 @@ layout_digest      = sha256(canonical_layout_table)
 - **ABI-IDENT-01**：跨模块链接要求两侧 `abi_id`、`abi_version` 主次版本、`cc_id`、`endianness`、`pointer_width` 完全相等；否则 `E-ABI-IDENT-MISMATCH`（link 阶段，双侧源码 span）。验证：`TEST-ABI-IDENT-01`。
 - **ABI-IDENT-02**：`layout_digest` 相等是 by-value 聚合可交换的**必要条件**；不相等即 `E-ABI-LAYOUT-MISMATCH`，即使标量签名相同。
 - **ABI-IDENT-03**：`layout_digest` 由 `type_table` 的规范化 JSON（键排序、无空白歧义）计算 SHA-256；同一 IR 在 `--jobs 1` 与 `--jobs 4` 下必须字节一致。验证：`TEST-ABI-IDENT-03`。
-- **ABI-IDENT-04**：ABI 记录必须写入 `.utmod` 模块头（`abi_id`、`abi_version`、`abi_digest`，`TODO`）与 `staticlib`/`cdylib` 的 `.utiny.abi` 只读 note（`TODO`）；缺失按 `E-ABI-VERSION-MISSING` 处理。
+- **ABI-IDENT-04**：ABI 记录必须写入 `.utmod` 模块头与 `.utlib` 库头（`abi_id`、`abi_version`、`abi_digest`）；缺失按 `E-ABI-VERSION-MISSING` 处理。`staticlib`/`cdylib` 的 `.utiny.abi` 只读 note 仍为 `TODO`。
+- **已实现（P3.1w）**：`ModuleIrV2::compute_abi_digest` 计算 `ABI_ID|ABI_VERSION|target|interface_digest|aggregate_layout_digest` 的 SHA-256；`module_artifact.rs` 的 `ModuleEnvelope` 与 `library_artifact.rs` 的 `LibraryEnvelope` 写入 `abi_id`/`abi_version`/`abi_digest`（serde 默认，旧产物解码即得空字段），`decode_and_verify` 统一调用 `check_abi_record`：三字段任一为空 → `E-ABI-VERSION-MISSING`（message 含 ABI-VER-04、把旧产物视为 `utiny.abi.v0`），`abi_id` 不等 → `E-ABI-IDENT-MISMATCH`，`abi_version` 不等 → `E-ABI-VERSION-MISMATCH`（ABI-VER-01），`abi_digest` 与重算值不等 → `E-ABI-VERSION-MISMATCH`（ABI-VER-02）。库头 `library_abi_digest` 绑定成员模块的 `module_id:module_abi_digest` 序列，成员模块重命名/篡改同样被拒。验证：`TEST-ABI-VER-01/02/04/05`（`tests/abi_version_record.rs` 八项）。
 - **ABI-IDENT-05**：`_BitInt(N)`（C23）等非 8/16/32/64 宽度整数只能存在于语言内部；越过边界即 `E-ABI-TYPE-UNSUPPORTED`。
 - **ABI-IDENT-06**：目标三元组不在 §3.2「已支持」行内时，在任何代码生成前报 `E-ABI-TARGET-UNSUPPORTED`，且不创建任何产物。
 
@@ -360,6 +361,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 - **ABI-VER-05**：`.utmod` 模块头新增 `abi_id`/`abi_version`/`abi_digest`（`TODO`）；缺失字段视为 `utiny.abi.v0`，链接期拒绝。
 - **ABI-VER-06**：v1 无运行期协商、无 ELF symbol version、不支持同一二进制混链 v1 与 v2 模块。
 - **ABI-VER-07**：规则从 `TODO` 转为强制必须随工具链 minor 发布并在 §16 变更记录登记；删除或收紧视为不兼容变更，走 v2 加至少一个 minor 的 `W-ABI-DEPRECATED` 过渡期。
+- **已实现（P3.1w，ABI-VER-01/02/04/05）**：`.utmod`/`.utlib` 解码一律走 `decode_and_verify`（先 ABI 记录、再归档摘要、再逐模块 `verify_module_ir_v2`）；`.utmod` 与 `.utlib` 的 ABI 记录缺失/版本不符/摘要篡改分别报 `E-ABI-VERSION-MISSING`、`E-ABI-VERSION-MISMATCH`，成员模块身份篡改报同一码。链接器在解析 import 时若符号只匹配到 `is_public=false` 的定义，报 `E-ABI-SYMBOL-NOT-EXPORTED`（ABI-SYM-07，诊断带私有定义行 span）；同一符号多个 default 导出仍报 `E-LINK-DUPLICATE-SYMBOL`，message 追加 `ABI-VER-08`（v1 无函数重载）。§8.2 矩阵由 `tests/abi_ver_matrix.rs` 十一项逐行覆盖，布局分类中 Struct 的字段偏移按字段名比较（字段重排即使偏移多重集不变也判 `E-ABI-LAYOUT-MISMATCH`）。
 
 ### 8.2 兼容矩阵
 
@@ -377,6 +379,8 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 | 函数改名 | 不兼容 | 符号变化 | `TEST-ABI-VER-10` |
 | 改变 sret 阈值 | 不兼容 | CC 变化 | `TEST-ABI-VER-11` |
 
+以上十一行由 `tests/abi_ver_matrix.rs` 每行一个 fixture 锁定（P3.1w，11 项全绿）；「仅经指针使用的 struct 增字段」当前按指针 opaque 句柄兼容处理，显式的 opaque 标注语法仍为 `TODO`。
+
 ---
 
 ## 9. 诊断码表
@@ -387,8 +391,8 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 |---|---|---|---|---|
 | `E-ABI-TARGET-UNSUPPORTED` | error | — | `project_config` | target_triple 不在 §3.2 已支持行 |
 | `E-ABI-IDENT-MISMATCH` | error | — | `link` | abi_id/cc_id/endianness/pointer_width 不一致 |
-| `E-ABI-VERSION-MISMATCH` | error | — | `module_load`/`link` | abi_version 主次版本不一致 |
-| `E-ABI-VERSION-MISSING` | error | — | `module_load` | 模块/清单缺 ABI 记录 |
+| `E-ABI-VERSION-MISMATCH` | error | — | `module_load`/`link` | abi_version 主次版本不一致，或 abi_digest 与重算值不一致（ABI-VER-01/02） |
+| `E-ABI-VERSION-MISSING` | error | — | `module_load` | `.utmod`/`.utlib` 头或工作区清单缺 ABI 记录（ABI-VER-04、BOUND-13） |
 | `E-ABI-MIXED-UNSUPPORTED` | error | — | `module_load` | v2 混编工作区里的模块 profile 不是 `ModularV2`（ABI-BOUND-16） |
 | `E-ABI-LAYOUT-MISMATCH` | error | — | `check`/`link` | layout_digest 或逐字段布局不一致 |
 | `E-ABI-SIGNATURE-MISMATCH` | error | — | `check`/`link` | 跨语言参数/结果/属性不匹配 |
@@ -404,7 +408,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 | `E-ABI-SYMBOL-INVALID` | error | — | `codegen`/`link` | 导出名不满足 §6.1 文法 |
 | `E-ABI-SYMBOL-RESERVED` | error | — | `codegen` | 导出名使用保留前缀 |
 | `E-ABI-SYMBOL-COLLISION` | error | — | `link` | 两模块导出同名符号 |
-| `E-ABI-SYMBOL-NOT-EXPORTED` | error | — | `link` | import 指向的符号未 default 可见 |
+| `E-ABI-SYMBOL-NOT-EXPORTED` | error | — | `link` | import 指向的符号只匹配到非 public 定义（ABI-SYM-07） |
 | `E-ABI-SYMBOL-IMPLICIT` | error | — | `check` | 未显式 C 名的导出（仅 DECISION-3 选严格模式时启用） |
 | `E-ABI-OWNERSHIP-VIOLATION` | error | — | `check`（静态）/运行期 | 分配器混用或 own 转移违约 |
 | `E-ABI-LIFETIME-ESCAPE` | error | — | `check` | 借用指针/栈对象引用逃逸调用期 |
@@ -440,7 +444,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 | BOUND-16 | v2 混编工作区逐模块前端分派：C11 入口 + C++20 `extern "C"` 模块 native 构建并运行；C11+C23 的 `constexpr` 模块证明不是单一前端编译全部文件；非 `ModularV2` profile → `E-ABI-MIXED-UNSUPPORTED`；`--jobs 1/4` 的 `.ll` 字节相等 | `TEST-ABI-MIXED-CPP-C` | 已实现（P3.2b，`tests/abi_mixed_cpp_c.rs`；4 项，红 0/4 → 绿 4/4；`examples/abi-cpp-c` 可 `check`/VM `build`/native `build` 并运行，2026-12-08） |
 | 导出面（ABI-BOUND-10/SLICE-02/ABI-LAYOUT-07/ABI-CC-06/ABI-LAYOUT-05） | 构造含 Map/Chan/Closure 参数或结果、Slice/TaggedEnum 按值、多值结果、over-aligned 按值的 public 导出，模块验证期报对应码；指针到标量与 String 按值、hidden/private 导出保持通过 | `TEST-ABI-EXPORT-SURFACE` | 已实现（P3.1u，`tests/abi_export_surface.rs`；8 项，红 1/8 → 绿 8/8，2026-12-08） |
 | BOUND-06/09/10 | 借用逃逸、分配器混用、句柄外泄负例，期望对应 `E-ABI-*` | `TEST-ABI-BOUND-NEG` | 已实现（BOUND-06/09 值溯源，P3.1v，`tests/abi_bound_neg.rs` 八项；BOUND-10 导出方向 P3.1u，`tests/abi_export_surface.rs`；BOUND-10 导入方向 `tests/abi_boundary.rs`） |
-| ABI-VER-01..07 | §8.2 矩阵每行一个 fixture，断言接受/拒绝与诊断码 | `TEST-ABI-VER-MATRIX` | TODO |
+| ABI-VER-01..07 | §8.2 矩阵每行一个 fixture，断言接受/拒绝与诊断码；`.utmod`/`.utlib` ABI 记录往返与缺失/版本/摘要/成员篡改拒绝 | `TEST-ABI-VER-MATRIX` | 已实现（P3.1w，`tests/abi_ver_matrix.rs` 11 项 + `tests/abi_version_record.rs` 8 项全绿；红态为临时短路 `check_abi_record` 与布局分类，分别 6/8 与 3/11 失败，2026-12-08） |
 | §9 全部码 | 每码一个正例与一个反例，`--explain <code>` 输出与快照一致 | `TEST-ABI-EXPLAIN` | TODO |
 | §11 三工程 | 双目标构建 + 运行 + `nm` 断言 | `TEST-ABI-MIXED-*` | 部分实现：C+++C（P3.2b，`tests/abi_mixed_cpp_c.rs` + `examples/abi-cpp-c`）可构建运行；C+Go 与 Rust+C 仍 `TODO`（Go/Rust 前端为整程序模式，ABI-BOUND-16） |
 
@@ -453,13 +457,14 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 - `tests/abi_bound_01.rs` 已建（P3.1t）
 - `tests/abi_manifest_v2.rs` 已建（P3.2a）
 - `tests/abi_mixed_cpp_c.rs` 已建（P3.2b）
+- `tests/abi_version_record.rs` 已建（P3.1w）
+- `tests/abi_ver_matrix.rs` 已建（P3.1w）
 - `tests/abi_export_surface.rs` 已建（P3.1u）
 - `tests/abi_dump_cli.rs` 已建（P3.1h）
 - `tests/abi_layout_conformance.rs` 已建（P3.1g）
 - `tests/native_p31j_abi_coerce.rs` 已建（P3.1j）
 - `tests/abi_calling_convention.rs`
 - `tests/abi_symbols.rs`
-- `tests/abi_version_matrix.rs`
 - `tests/abi_diagnostics_explain.rs`
 - `tests/abi_mixed_c_go.rs`
 - `tests/abi_mixed_rust_c.rs`

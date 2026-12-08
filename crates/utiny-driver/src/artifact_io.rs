@@ -21,9 +21,11 @@ pub use utiny_ir::vm::{
     DEFAULT_MAX_FRAMES, MAX_FRAME_BUDGET, MAX_STEP_BUDGET, RunLimits, RunOutcome,
 };
 
+mod miri_run;
 mod publish_build_fn;
 mod temp_sequence;
 
+pub use miri_run::run_any_miri;
 pub(crate) use publish_build_fn::publish;
 use publish_build_fn::publish_build;
 pub use publish_build_fn::{read_project, run, run_any_with_frame_limit, run_with_frame_limit};

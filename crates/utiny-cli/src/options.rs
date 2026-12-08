@@ -33,8 +33,19 @@ impl RunOptions {
 }
 
 pub(crate) fn run_options(args: impl Iterator<Item = OsString>) -> Result<RunOptions, Error> {
+    let mut miri = false;
+    let rest: Vec<OsString> = args
+        .filter(|argument| {
+            if argument == "--miri" {
+                miri = true;
+                false
+            } else {
+                true
+            }
+        })
+        .collect();
     let [artifact, snapshot, digest, max_steps, max_frames] = parse_options(
-        args,
+        rest.into_iter(),
         [
             "--artifact",
             "--expect-snapshot",
@@ -49,6 +60,7 @@ pub(crate) fn run_options(args: impl Iterator<Item = OsString>) -> Result<RunOpt
         digest,
         max_steps,
         max_frames,
+        miri,
     })
 }
 

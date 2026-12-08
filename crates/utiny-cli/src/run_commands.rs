@@ -106,14 +106,25 @@ pub(crate) fn cmd_run(
     let rest = split_common_flags(args, "run", &mut opts)?;
     let options = run_options(rest.into_iter())?;
     let err_fmt = opts.effective_error_format();
-    let (identity, outcome) = artifact_io::run_any_with_frame_limit(
-        options.path()?,
-        options.snapshot()?,
-        options.digest()?,
-        options.limits()?,
-        options.max_frames()?,
-    )
-    .map_err(|err| Error::Report(DiagnosticReport::from(err), err_fmt))?;
+    let run_result = if options.miri {
+        artifact_io::run_any_miri(
+            options.path()?,
+            options.snapshot()?,
+            options.digest()?,
+            options.limits()?,
+            options.max_frames()?,
+        )
+    } else {
+        artifact_io::run_any_with_frame_limit(
+            options.path()?,
+            options.snapshot()?,
+            options.digest()?,
+            options.limits()?,
+            options.max_frames()?,
+        )
+    };
+    let (identity, outcome) =
+        run_result.map_err(|err| Error::Report(DiagnosticReport::from(err), err_fmt))?;
     report_identity(&identity);
     match outcome {
         RunOutput::V1(RunOutcome::I32(value)) => println!("language_result: {value}"),
@@ -270,4 +281,5 @@ pub(crate) struct RunOptions {
     pub(crate) digest: Option<OsString>,
     pub(crate) max_steps: Option<OsString>,
     pub(crate) max_frames: Option<OsString>,
+    pub(crate) miri: bool,
 }

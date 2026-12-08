@@ -30,6 +30,7 @@ mod imports;
 mod ir_primitives;
 mod ir_verify;
 mod linker;
+mod miri;
 mod preprocessor;
 mod project;
 mod project_limits;
@@ -69,6 +70,7 @@ pub fn core_explain_registry() -> ExplainRegistry {
     type_entries_1::add_type_rules_1(&mut reg);
     type_entries_2::add_type_rules_2(&mut reg);
     vm::add_vm_rules(&mut reg);
+    miri::add_miri_rules(&mut reg);
     examples::add_worked_examples(&mut reg);
     strict_checks::add_strict_check_rules(&mut reg);
     constraints::add_constraint_rules(&mut reg);

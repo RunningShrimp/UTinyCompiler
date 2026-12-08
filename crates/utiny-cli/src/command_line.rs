@@ -17,7 +17,7 @@ pub(crate) const USAGE: &str = "Usage:
   utiny abi dump (--manifest PATH | --root DIR | --compile-commands PATH)
               [--out PATH]
   utiny run --artifact PATH [--expect-snapshot ID] [--expect-digest DIGEST]
-            [--max-steps N] [--max-frames N] [--error-format short|human|json]
+            [--max-steps N] [--max-frames N] [--miri] [--error-format short|human|json]
   utiny graph (--manifest PATH | --root DIR | --compile-commands PATH)
               [--format text|json|dot] [--error-format short|human|json]
   utiny --explain CODE [--profile PROFILE]

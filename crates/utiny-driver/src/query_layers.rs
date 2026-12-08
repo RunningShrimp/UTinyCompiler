@@ -4,13 +4,19 @@
 //! Obj (object bytes). Inputs are content fingerprints: one per source file
 //! (src:<path>), one per published layer cell (<kind>:<id>) and one stable
 //! toolchain slot. Layer cells record the dep stamps observed at publish time;
-//! a later lookup turns Stale as soon as any recorded dep input changed. Values
+//! a later lookup turns Stale as soon as any recorded dep input changed, and
+//! it must also see every caller-asserted expected dep recorded with its
+//! current fingerprint -- an under-recorded publish cannot stay green. Values
 //! are shared as Arc so a fresh lookup hands out the memoized artifact without
 //! cloning the payload.
 
 use std::sync::{Arc, Mutex};
+use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+use utiny_core::project::ProjectInput;
 use utiny_ir::v2::VerifiedModuleIrV2;
 use utiny_query::{InputStamp, QueryDb, QueryKey, Verify, fingerprint_bytes, fingerprint_str};
+
+use crate::BUILD_ID;
 
 /// One of the five queryable compilation layers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,15 +135,28 @@ impl QueryLayers {
             .set_input("toolchain", fingerprint_str(build_id));
     }
 
-    /// Checks one layer cell; green cells count as reused, the rest as stale.
+    /// Checks one layer cell against the caller-asserted expected deps; green
+    /// cells count as reused, the rest as stale. Every expected dep must be
+    /// registered and recorded on the cell with its current fingerprint, so a
+    /// publish that under-reports its deps cannot stay green.
     pub fn lookup(&self, layer: QueryLayer, id: &str, expected: &[QueryDep]) -> LayerState {
         let key = QueryKey::new(layer.kind(), id);
         let green = {
             let db = self.db.lock().expect("query db lock");
-            let _ = expected; // declarative at this stage; wiring asserts it in P4.2b
-            match db.verify(&key) {
-                Verify::Green(value) => Some(Arc::clone(value)),
-                Verify::Red => None,
+            let expected_stamps: Option<Vec<(String, u64)>> = expected
+                .iter()
+                .map(|dep| {
+                    let input_id = dep.input_id();
+                    db.input_fingerprint(&input_id)
+                        .map(|fingerprint| (input_id, fingerprint))
+                })
+                .collect();
+            match expected_stamps {
+                Some(stamps) => match db.verify_with_expected(&key, &stamps) {
+                    Verify::Green(value) => Some(Arc::clone(value)),
+                    Verify::Red => None,
+                },
+                None => None,
             }
         };
         let mut stats = self.stats.lock().expect("query stats lock");
@@ -199,4 +218,25 @@ impl Default for QueryLayers {
     fn default() -> Self {
         Self::new()
     }
+}
+
+impl std::fmt::Debug for QueryLayers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QueryLayers")
+            .field("stats", &self.stats())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Stable identity of the compilation toolchain for query invalidation:
+/// package version, build id, the semantic version constants and the
+/// profile/target pair. Any change stales every layer cell at once.
+pub(crate) fn query_toolchain_id(input: &ProjectInput) -> String {
+    format!(
+        "{}|{}|{DATA_MODEL_VERSION}|{TYPE_RULES_VERSION}|{NUMERIC_SEMANTICS_VERSION}|{}|{}",
+        env!("CARGO_PKG_VERSION"),
+        BUILD_ID,
+        input.manifest.language_profile,
+        input.manifest.target,
+    )
 }

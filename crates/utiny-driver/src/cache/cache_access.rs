@@ -1,11 +1,14 @@
 use super::*;
 
+use crate::query_layers::QueryLayers;
+
 impl<'a> CacheAccess<'a> {
     pub(crate) fn with_jobs(
         cache: &'a Cache,
         input: &'a ProjectInput,
         mode: CacheMode,
         jobs: usize,
+        queries: Option<&'a QueryLayers>,
     ) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -20,6 +23,7 @@ impl<'a> CacheAccess<'a> {
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             jobs,
             reuse,
+            queries,
         }
     }
 
@@ -29,6 +33,16 @@ impl<'a> CacheAccess<'a> {
 
     pub(crate) fn mode(&self) -> CacheMode {
         self.mode
+    }
+
+    /// P4.2b: the five-layer query engine to consult and publish into, when the
+    /// caller owns one.
+    pub(crate) fn queries(&self) -> Option<&'a QueryLayers> {
+        self.queries
+    }
+
+    pub(crate) fn project_input(&self) -> &'a ProjectInput {
+        self.input
     }
 
     pub(crate) fn with_bodies<T, E>(

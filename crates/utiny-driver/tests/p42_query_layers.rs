@@ -241,3 +241,29 @@ fn test_p42a_06_unknown_source_dep_wakes_when_registered_later() {
         LayerState::Stale
     ));
 }
+
+#[test]
+fn test_p42b_07_expected_deps_catch_unrecorded_publish_gaps() {
+    // A publish that records fewer deps than the lookup asserts must not stay
+    // green when one of the unrecorded inputs changes: P4.2b makes lookup
+    // verify every expected dep against the recorded stamps instead of only
+    // the stamps that happened to be recorded at publish time.
+    let engine = QueryLayers::new();
+    engine.set_source("a.c", b"int a(void);");
+    engine.set_source("b.c", b"int b(void);");
+    engine.set_toolchain(TOOL);
+    engine.publish(
+        QueryLayer::Hir,
+        "m",
+        QueryValue::Text("hir-m".into()),
+        &[src("a.c"), tool()],
+    );
+    engine.set_source("b.c", b"int b(void) { return 2; }");
+    assert!(
+        matches!(
+            engine.lookup(QueryLayer::Hir, "m", &[src("a.c"), src("b.c"), tool()]),
+            LayerState::Stale
+        ),
+        "an expected-but-unrecorded dep change must stale the cell"
+    );
+}

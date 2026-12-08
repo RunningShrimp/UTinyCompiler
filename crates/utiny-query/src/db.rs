@@ -99,6 +99,36 @@ impl<V> QueryDb<V> {
         }
     }
 
+    /// P4.2b: verify with caller-asserted expected deps. The cell must record
+    /// a stamp for every expected (input_id, fingerprint) pair -- a dep the
+    /// producer failed to record is red even while the recorded stamps still
+    /// match -- and every recorded stamp must still be green.
+    pub fn verify_with_expected(
+        &self,
+        key: &QueryKey,
+        expected: &[(String, u64)],
+    ) -> Verify<'_, V> {
+        match self.cells.get(key) {
+            Some(cell) => {
+                let expected_recorded = expected.iter().all(|(input_id, fingerprint)| {
+                    cell.deps
+                        .iter()
+                        .any(|dep| &dep.input_id == input_id && &dep.fingerprint == fingerprint)
+                });
+                let still_green = cell
+                    .deps
+                    .iter()
+                    .all(|dep| self.inputs.get(&dep.input_id).copied() == Some(dep.fingerprint));
+                if expected_recorded && still_green {
+                    Verify::Green(&cell.value)
+                } else {
+                    Verify::Red
+                }
+            }
+            None => Verify::Red,
+        }
+    }
+
     /// Keys whose memoized cell is red under the current input table, in key order.
     pub fn dirty_keys(&self) -> Vec<QueryKey> {
         self.cells

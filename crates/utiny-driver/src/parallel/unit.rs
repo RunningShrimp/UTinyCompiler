@@ -12,8 +12,10 @@ use utiny_frontends::spi::{
     FrontendUnitOutput, LanguageFrontend, UnitCacheInput, UnitCompileContext,
 };
 use utiny_ir::v2::{VerifiedModuleIrV2, verify_module_ir_v2};
+use utiny_query::fingerprint_str;
 
 use crate::cache::{Cache, CacheMode};
+use crate::query_layers::{LayerState, QueryDep, QueryLayer, QueryLayers, QueryValue};
 
 pub(super) struct UnitOutcome {
     pub(super) module_id: String,
@@ -38,6 +40,7 @@ pub(super) struct UnitCompiler<'a> {
     pub(super) collect_facts: bool,
     pub(super) shared_cache: &'a Cache,
     pub(super) mode: CacheMode,
+    pub(super) queries: Option<&'a QueryLayers>,
     pub(super) units_by_id: &'a BTreeMap<String, ModuleSnapshot>,
     pub(super) module_deps: &'a BTreeMap<String, Vec<String>>,
     pub(super) dep_interfaces: &'a BTreeMap<String, String>,
@@ -97,6 +100,44 @@ impl UnitCompiler<'_> {
             &key_input.cache_key_material,
         );
 
+        // P4.2b: five-layer query lookup. Green cells reuse the memoized
+        // verified module without re-running the SPI compile or the module
+        // cache; stale cells fall through and republish after recompiling.
+        let query = match self.queries {
+            Some(queries) if self.mode == CacheMode::Default && !self.collect_facts => {
+                Some(queries)
+            }
+            _ => None,
+        };
+        let mut query_expected: Option<Vec<QueryDep>> = None;
+        if let Some(queries) = query {
+            let mut expected: Vec<QueryDep> = mod_snap
+                .files
+                .iter()
+                .map(|file| QueryDep::Source(file.clone()))
+                .collect();
+            for dep_id in my_dep_ifaces.keys() {
+                expected.push(QueryDep::Layer(QueryLayer::Hir, dep_id.clone()));
+            }
+            expected.push(QueryDep::Toolchain(String::new()));
+            query_expected = Some(expected.clone());
+            if let LayerState::Reuse(value) = queries.lookup(QueryLayer::Hir, &mid, &expected) {
+                if let QueryValue::Hir { module, .. } = value.as_ref() {
+                    let iface = module.module().interface_digest.clone();
+                    return UnitOutcome {
+                        module_id: mid,
+                        source_digest: key_input.source_digest,
+                        interface_digest: iface,
+                        vmod: Some(module.as_ref().clone()),
+                        facts: AnalysisFacts::default(),
+                        diagnostics: DiagnosticBag::new(self.limits),
+                        hit: true,
+                        reason: "query_hit",
+                    };
+                }
+            }
+        }
+
         if self.mode == CacheMode::Default && !self.collect_facts {
             if let Some((vmod, cached_warnings, reason)) =
                 self.shared_cache.load_v3_module(&mod_key)
@@ -130,7 +171,7 @@ impl UnitCompiler<'_> {
             limits: self.limits,
         };
         let out = self.frontend.compile_unit(&ctx);
-        self.finish_outcome(mid, key_input, mod_key, out)
+        self.finish_outcome(mid, key_input, mod_key, out, query.zip(query_expected))
     }
 
     /// Verifies the module IR, stores a successful v3 entry and packages the
@@ -141,6 +182,7 @@ impl UnitCompiler<'_> {
         key_input: UnitCacheInput,
         mod_key: String,
         out: FrontendUnitOutput,
+        query: Option<(&QueryLayers, Vec<QueryDep>)>,
     ) -> UnitOutcome {
         let mut unit_bag = out.diagnostics;
         let mut vmod_opt = None;
@@ -156,6 +198,21 @@ impl UnitCompiler<'_> {
                                 .cloned()
                                 .collect();
                             self.shared_cache.store_v3_module(&mod_key, &vm, &warnings);
+                        }
+                        // P4.2b: publish the verified module keyed by its
+                        // interface fingerprint, so private-body edits keep
+                        // dependents green while signature changes stale them.
+                        if let Some((queries, expected)) = query {
+                            let iface_digest = vm.module().interface_digest.clone();
+                            queries.publish(
+                                QueryLayer::Hir,
+                                &mid,
+                                QueryValue::Hir {
+                                    module: Box::new(vm.clone()),
+                                    content_fingerprint: fingerprint_str(&iface_digest),
+                                },
+                                &expected,
+                            );
                         }
                         vmod_opt = Some(vm);
                     }

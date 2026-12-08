@@ -86,6 +86,13 @@ fn default_example_for_code(code: &str, stage: &str, summary: &str, rule: &str) 
                 note: Some(rule.to_owned()),
             }
         }
+        c if c.starts_with("E-ABI-") || c.starts_with("W-ABI-") => ExplainExample {
+            bad: format!(
+                "// C source, manifest, or artifact violating the utiny.abi.v1 {stage} rule ({c}: {summary})"
+            ),
+            good: "// conform to utiny.abi.v1: share one ABI identity, match signatures and layouts on both sides, and export only C-grammar symbols".to_owned(),
+            note: Some(rule.to_owned()),
+        },
         c => ExplainExample {
             bad: format!("// source or invocation triggering {c}: {summary}"),
             good: format!("// satisfy rule: {rule}"),

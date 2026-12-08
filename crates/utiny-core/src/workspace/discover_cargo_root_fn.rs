@@ -83,6 +83,11 @@ pub(crate) fn discover_cargo_root(root: PathBuf) -> DiagnosticResult<ProjectInpu
                 files: rs_files,
                 include_dirs: Vec::new(),
                 defines: BTreeMap::new(),
+                language_profile: String::new(),
+                exports: Vec::new(),
+                imports: Vec::new(),
+                target_triple: None,
+                abi: None,
             });
         }
     }
@@ -112,6 +117,9 @@ pub(crate) fn discover_cargo_root(root: PathBuf) -> DiagnosticResult<ProjectInpu
             defines: BTreeMap::new(),
             stdlib: true,
             entry_module: None,
+            schema_version: None,
+            abi: None,
+            target_triple: None,
         }),
     })
 }

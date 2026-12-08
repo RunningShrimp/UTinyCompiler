@@ -18,6 +18,7 @@ mod discover_go_mod_root_fn;
 mod discover_pyproject_root_fn;
 mod discovery_mode;
 mod manifest_loader;
+mod manifest_v2;
 mod resolve_include_dir_fn;
 mod walk_files_by_ext_fn;
 
@@ -28,7 +29,7 @@ pub(crate) use discover_go_mod_root_fn::{discover_compile_commands, discover_go_
 pub(crate) use discover_pyproject_root_fn::{discover_cmake_root, discover_pyproject_root};
 use discovery_mode::CompileCommandEntry;
 pub use discovery_mode::{
-    DiscoveryMode, ModuleSnapshot, ModuleSpec, WorkspaceConfig, WorkspaceSnapshot,
+    DiscoveryMode, ModuleImportSpec, ModuleSnapshot, ModuleSpec, WorkspaceConfig, WorkspaceSnapshot,
 };
 pub(crate) use manifest_loader::load_manifest_file;
 use resolve_include_dir_fn::{

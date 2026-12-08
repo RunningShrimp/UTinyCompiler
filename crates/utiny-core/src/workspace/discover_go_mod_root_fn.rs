@@ -51,6 +51,11 @@ pub(crate) fn discover_go_mod_root(root: PathBuf) -> DiagnosticResult<ProjectInp
             files,
             include_dirs: Vec::new(),
             defines: BTreeMap::new(),
+            language_profile: String::new(),
+            exports: Vec::new(),
+            imports: Vec::new(),
+            target_triple: None,
+            abi: None,
         });
     }
     all_files.sort();
@@ -70,6 +75,9 @@ pub(crate) fn discover_go_mod_root(root: PathBuf) -> DiagnosticResult<ProjectInp
             defines: BTreeMap::new(),
             stdlib: true,
             entry_module: None,
+            schema_version: None,
+            abi: None,
+            target_triple: None,
         }),
     })
 }
@@ -210,6 +218,11 @@ pub(crate) fn discover_compile_commands(
             files: vec![logical],
             include_dirs: mod_includes,
             defines: mod_defines,
+            language_profile: String::new(),
+            exports: Vec::new(),
+            imports: Vec::new(),
+            target_triple: None,
+            abi: None,
         });
     }
 
@@ -236,6 +249,9 @@ pub(crate) fn discover_compile_commands(
             defines: all_defines,
             stdlib: true,
             entry_module: None,
+            schema_version: None,
+            abi: None,
+            target_triple: None,
         }),
     })
 }

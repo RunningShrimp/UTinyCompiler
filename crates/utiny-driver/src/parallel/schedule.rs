@@ -35,11 +35,11 @@ fn per_file_schedule(ws: &WorkspaceSnapshot) -> UnitSchedule {
     for f in &ws.snapshot.files {
         let mut inc_dirs = ws.include_dirs.clone();
         let mut defines = ws.defines.clone();
-        if let Some(parent) = ws
+        let parent = ws
             .modules
             .iter()
-            .find(|m| m.files.contains(&f.logical_path))
-        {
+            .find(|m| m.files.contains(&f.logical_path));
+        if let Some(parent) = parent {
             inc_dirs.extend(parent.include_dirs.iter().cloned());
             defines.extend(parent.defines.clone());
         }
@@ -47,6 +47,9 @@ fn per_file_schedule(ws: &WorkspaceSnapshot) -> UnitSchedule {
             f.logical_path.clone(),
             ModuleSnapshot {
                 module_id: f.logical_path.clone(),
+                language_profile: parent
+                    .map(|m| m.language_profile.clone())
+                    .unwrap_or_default(),
                 dir: None,
                 files: vec![f.logical_path.clone()],
                 include_dirs: inc_dirs,

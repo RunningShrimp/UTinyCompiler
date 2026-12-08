@@ -7,6 +7,26 @@ pub(super) fn add_abi_rules(registry: &mut ExplainRegistry) {
         registry,
         &[
             (
+                "E-ABI-VERSION-MISSING",
+                "project_config",
+                "module_load",
+                "workspace manifest omits the ABI schema version it relies on",
+                "schema_version 2 is required as soon as a workspace mixes language profiles or names abi/target_triple; a version 1 manifest must stay single-profile and byte-identical (BOUND-13, SPEC-ABI-001 2.2)",
+                ALL_PROFILES,
+                "inspect",
+                "native-extern",
+            ),
+            (
+                "E-ABI-IDENT-MISMATCH",
+                "project_config",
+                "link",
+                "module overrides the workspace ABI identity",
+                "abi and target_triple are workspace-wide identity values: a module that names a different value would link under two contracts at once, so the module must inherit the workspace identity (ABI-IDENT-05, SPEC-ABI-001 2.3)",
+                ALL_PROFILES,
+                "inspect",
+                "native-extern",
+            ),
+            (
                 "E-ABI-SYMBOL-INVALID",
                 "user_source",
                 "link",

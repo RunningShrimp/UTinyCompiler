@@ -14,6 +14,7 @@ pub(crate) fn capture_workspace(input: &ProjectInput) -> DiagnosticResult<Worksp
             module_path: None,
             modules: vec![ModuleSnapshot {
                 module_id: "main".to_owned(),
+                language_profile: input.manifest.language_profile.clone(),
                 dir: None,
                 files,
                 include_dirs: Vec::new(),
@@ -60,11 +61,24 @@ pub(crate) fn capture_workspace(input: &ProjectInput) -> DiagnosticResult<Worksp
     }
     files.sort_by(|a, b| a.logical_path.as_bytes().cmp(b.logical_path.as_bytes()));
 
-    // For profiles declaring header extensions (e.g. C11 `.h`), capture all root-internal headers deterministically
+    // Capture the union of header extensions of every module profile: a mixed
+    // schema_version 2 workspace may combine C and C++ headers.
+    let workspace_profile = input.manifest.language_profile.clone();
+    let mut module_profiles = BTreeSet::new();
+    module_profiles.insert(workspace_profile.clone());
+    for m in &cfg.modules {
+        if !m.language_profile.is_empty() {
+            module_profiles.insert(m.language_profile.clone());
+        }
+    }
+    let mut header_exts = BTreeSet::new();
+    for profile in &module_profiles {
+        if let Some(descriptor) = lookup_profile(profile) {
+            header_exts.extend(descriptor.header_extensions);
+        }
+    }
+    let header_exts: Vec<String> = header_exts.into_iter().collect();
     let mut headers = Vec::new();
-    let header_exts: Vec<String> = lookup_profile(&input.manifest.language_profile)
-        .map(|d| d.header_extensions)
-        .unwrap_or_default();
     if !header_exts.is_empty() {
         let mut header_paths = BTreeSet::new();
         walk_headers_by_ext(&canon_root, &canon_root, &header_exts, &mut header_paths)?;
@@ -78,20 +92,28 @@ pub(crate) fn capture_workspace(input: &ProjectInput) -> DiagnosticResult<Worksp
     let mut modules: Vec<ModuleSnapshot> = cfg
         .modules
         .iter()
-        .map(|m| {
+        .map(|m| -> DiagnosticResult<ModuleSnapshot> {
+            let profile = if m.language_profile.is_empty() {
+                workspace_profile.clone()
+            } else {
+                m.language_profile.clone()
+            };
+            validate_profile(&profile)?;
+            validate_profile_target_pair(&profile, &input.manifest.target)?;
             let mut mfiles = m.files.clone();
             mfiles.sort();
             let mut mincs = m.include_dirs.clone();
             mincs.sort();
-            ModuleSnapshot {
+            Ok(ModuleSnapshot {
                 module_id: m.id.clone(),
+                language_profile: profile,
                 dir: m.dir.clone(),
                 files: mfiles,
                 include_dirs: mincs,
                 defines: m.defines.clone(),
-            }
+            })
         })
-        .collect();
+        .collect::<DiagnosticResult<Vec<_>>>()?;
     modules.sort_by(|a, b| a.module_id.cmp(&b.module_id));
 
     let mut inc_dirs = cfg.include_dirs.clone();
@@ -135,6 +157,7 @@ pub(crate) fn capture_workspace(input: &ProjectInput) -> DiagnosticResult<Worksp
     for m in &modules {
         hash_str(&mut hasher, "mod");
         hash_str(&mut hasher, &m.module_id);
+        hash_str(&mut hasher, &m.language_profile);
         for mf in &m.files {
             hash_str(&mut hasher, mf);
         }

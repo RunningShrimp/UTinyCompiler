@@ -72,6 +72,11 @@ pub(crate) fn discover_pyproject_root(root: PathBuf) -> DiagnosticResult<Project
             files: vec![rel.clone()],
             include_dirs: Vec::new(),
             defines: BTreeMap::new(),
+            language_profile: String::new(),
+            exports: Vec::new(),
+            imports: Vec::new(),
+            target_triple: None,
+            abi: None,
         });
     }
     modules.sort_by(|a, b| a.id.cmp(&b.id));
@@ -91,6 +96,9 @@ pub(crate) fn discover_pyproject_root(root: PathBuf) -> DiagnosticResult<Project
             defines: BTreeMap::new(),
             stdlib: true,
             entry_module: None,
+            schema_version: None,
+            abi: None,
+            target_triple: None,
         }),
     })
 }
@@ -216,6 +224,11 @@ pub(crate) fn discover_cmake_root(root: PathBuf) -> DiagnosticResult<ProjectInpu
             files: vec![f.clone()],
             include_dirs: include_dirs.clone(),
             defines: defines.clone(),
+            language_profile: String::new(),
+            exports: Vec::new(),
+            imports: Vec::new(),
+            target_triple: None,
+            abi: None,
         })
         .collect();
 
@@ -234,6 +247,9 @@ pub(crate) fn discover_cmake_root(root: PathBuf) -> DiagnosticResult<ProjectInpu
             defines,
             stdlib: true,
             entry_module: None,
+            schema_version: None,
+            abi: None,
+            target_triple: None,
         }),
     })
 }

@@ -51,7 +51,7 @@ pub fn build_libc_builtins_module() -> ModuleIrV2 {
             results,
             is_public: true,
             is_hidden: is_compiler_helper(name),
-            source: None,
+            source: Some(span.clone()),
         });
     };
 
@@ -240,7 +240,7 @@ pub fn build_libc_builtins_module() -> ModuleIrV2 {
                 from: bool_id,
                 to: i32_id,
                 mode: CastMode::BoolToInt,
-                source: span,
+                source: span.clone(),
             },
         ],
     );

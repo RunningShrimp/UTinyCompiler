@@ -109,7 +109,11 @@ impl<'u> Lowerer<'u> {
                 results,
                 is_public: f.is_public,
                 is_hidden: !c_linkage,
-                source: None,
+                source: Some(utiny_core::diagnostic::SourceSpan {
+                    file: self.unit.file.clone(),
+                    start: f.span.start,
+                    end: f.span.end,
+                }),
             });
         }
     }

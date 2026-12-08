@@ -296,6 +296,7 @@ dependencies = [
  "utiny-core",
  "utiny-frontend-cpreproc",
  "utiny-frontend-spi",
+ "utiny-frontends-common",
  "utiny-ir",
  "utiny-stdlib",
 ]
@@ -315,6 +316,7 @@ version = "0.1.0"
 dependencies = [
  "utiny-core",
  "utiny-frontend-spi",
+ "utiny-frontends-common",
  "utiny-ir",
  "utiny-stdlib",
 ]
@@ -336,6 +338,7 @@ version = "0.1.0"
 dependencies = [
  "utiny-core",
  "utiny-frontend-spi",
+ "utiny-frontends-common",
  "utiny-ir",
  "utiny-stdlib",
 ]
@@ -346,6 +349,7 @@ version = "0.1.0"
 dependencies = [
  "utiny-core",
  "utiny-frontend-spi",
+ "utiny-frontends-common",
  "utiny-ir",
  "utiny-stdlib",
 ]

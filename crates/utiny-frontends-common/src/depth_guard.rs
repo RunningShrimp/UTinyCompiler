@@ -18,6 +18,12 @@ impl DepthGuard {
         Self { depth: 0, max }
     }
 
+    /// A guard resuming an inherited depth, as when a sub-parser
+    /// continues nesting from its parent's level.
+    pub fn resumed(depth: usize, max: usize) -> Self {
+        Self { depth, max }
+    }
+
     /// The current nesting depth.
     pub fn depth(&self) -> usize {
         self.depth
@@ -48,6 +54,15 @@ impl DepthGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guard_resumes_inherited_depth() {
+        let mut sub = DepthGuard::resumed(1, 1);
+        assert!(!sub.enter());
+        sub = DepthGuard::resumed(0, 1);
+        assert!(sub.enter());
+        assert!(!sub.enter());
+    }
 
     #[test]
     fn guard_tracks_balanced_nesting() {

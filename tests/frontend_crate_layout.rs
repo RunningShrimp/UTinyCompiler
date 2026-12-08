@@ -37,7 +37,14 @@ const FRONTEND_CRATES: [(&str, &[&str]); 10] = [
             "utiny-stdlib",
         ],
     ),
-    ("utiny-frontend-go", &["utiny-frontend-spi", "utiny-stdlib"]),
+    (
+        "utiny-frontend-go",
+        &[
+            "utiny-frontend-spi",
+            "utiny-stdlib",
+            "utiny-frontends-common",
+        ],
+    ),
     (
         "utiny-frontend-minilang",
         &[
@@ -48,19 +55,28 @@ const FRONTEND_CRATES: [(&str, &[&str]); 10] = [
     ),
     (
         "utiny-frontend-python",
-        &["utiny-frontend-spi", "utiny-stdlib"],
+        &[
+            "utiny-frontend-spi",
+            "utiny-stdlib",
+            "utiny-frontends-common",
+        ],
     ),
     (
         "utiny-frontend-cpp",
         &[
             "utiny-frontend-cpreproc",
             "utiny-frontend-spi",
+            "utiny-frontends-common",
             "utiny-stdlib",
         ],
     ),
     (
         "utiny-frontend-rust",
-        &["utiny-frontend-spi", "utiny-stdlib"],
+        &[
+            "utiny-frontend-spi",
+            "utiny-stdlib",
+            "utiny-frontends-common",
+        ],
     ),
 ];
 

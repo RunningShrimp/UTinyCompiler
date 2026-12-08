@@ -261,15 +261,14 @@ impl<'a> Parser<'a> {
 
     pub(super) fn parse_single_pattern(&mut self) -> Pattern {
         let start = self.cur_span().start;
-        if !self.check_depth() {
+        if !self.depth_enter_or_error() {
             return Pattern {
                 kind: PatternKind::Wildcard,
                 span: self.cur_span(),
             };
         }
-        self.depth += 1;
         let res = self.parse_single_pattern_inner(start);
-        self.depth -= 1;
+        self.depth.leave();
         res
     }
 }

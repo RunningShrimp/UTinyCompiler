@@ -1,5 +1,7 @@
 use super::*;
 
+use utiny_frontends_common::DepthGuard;
+
 impl<'a> FnLowerer<'a, '_, '_, '_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn parse_range_function(
@@ -102,8 +104,8 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                             named_results: Vec::new(),
                             bag: None,
                             recovery_steps: 0,
-                            expr_depth: 0,
-                            block_depth: 0,
+                            expr_depth: DepthGuard::new(MAX_PARSE_DEPTH),
+                            block_depth: DepthGuard::new(MAX_PARSE_DEPTH),
                             has_defer: false,
                             recover_block: None,
                             in_yield_range: true,

@@ -1,5 +1,7 @@
 use super::*;
 
+use utiny_frontends_common::DepthGuard;
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lower_function_impl<'a>(
     decl: &FunctionDecl<'a>,
@@ -39,8 +41,8 @@ pub(super) fn lower_function_impl<'a>(
             named_results: Vec::new(),
             bag: bag.as_deref_mut(),
             recovery_steps,
-            expr_depth: 0,
-            block_depth: 0,
+            expr_depth: DepthGuard::new(MAX_PARSE_DEPTH),
+            block_depth: DepthGuard::new(MAX_PARSE_DEPTH),
             has_defer: false,
             recover_block: None,
             in_yield_range: false,
@@ -104,8 +106,8 @@ pub(super) fn lower_function_impl<'a>(
         named_results: Vec::new(),
         bag,
         recovery_steps,
-        expr_depth: 0,
-        block_depth: 0,
+        expr_depth: DepthGuard::new(MAX_PARSE_DEPTH),
+        block_depth: DepthGuard::new(MAX_PARSE_DEPTH),
         has_defer,
         recover_block: None,
         in_yield_range: false,

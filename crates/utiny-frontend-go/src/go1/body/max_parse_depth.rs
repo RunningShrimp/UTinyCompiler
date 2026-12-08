@@ -1,5 +1,7 @@
 use super::*;
 
+use utiny_frontends_common::DepthGuard;
+
 pub(super) const MAX_PARSE_DEPTH: usize = 48;
 
 pub(in super::super) fn infer_pkg_var_type<'a>(
@@ -41,8 +43,8 @@ pub(in super::super) fn infer_pkg_var_type<'a>(
         named_results: Vec::new(),
         bag: None,
         recovery_steps: 0,
-        expr_depth: 0,
-        block_depth: 0,
+        expr_depth: DepthGuard::new(MAX_PARSE_DEPTH),
+        block_depth: DepthGuard::new(MAX_PARSE_DEPTH),
         has_defer: false,
         recover_block: None,
         in_yield_range: false,
@@ -101,8 +103,8 @@ pub(in super::super) fn eval_const_tokens(
         named_results: Vec::new(),
         bag: None,
         recovery_steps: 0,
-        expr_depth: 0,
-        block_depth: 0,
+        expr_depth: DepthGuard::new(MAX_PARSE_DEPTH),
+        block_depth: DepthGuard::new(MAX_PARSE_DEPTH),
         has_defer: false,
         recover_block: None,
         in_yield_range: false,

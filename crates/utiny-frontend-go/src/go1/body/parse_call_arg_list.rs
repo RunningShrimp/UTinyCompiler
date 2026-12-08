@@ -152,7 +152,7 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
     }
 
     pub(super) fn parse_primary(&mut self) -> Go1Result<Expr> {
-        if self.expr_depth >= MAX_PARSE_DEPTH {
+        if self.expr_depth.depth() >= MAX_PARSE_DEPTH {
             return Err(self
                 .cursor
                 .error("expression nesting exceeds maximum depth"));

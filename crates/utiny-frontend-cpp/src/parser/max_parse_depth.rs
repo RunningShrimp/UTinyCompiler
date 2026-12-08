@@ -1,5 +1,7 @@
 use super::*;
 
+use utiny_frontends_common::DepthGuard;
+
 pub(super) const MAX_PARSE_DEPTH: usize = 96;
 
 pub fn parse_unit(
@@ -21,7 +23,7 @@ pub(super) struct Parser<'a> {
     source_len: usize,
     pub(super) bag: &'a mut DiagnosticBag,
     recovery_steps: &'a mut usize,
-    depth: usize,
+    depth: DepthGuard,
     pub(super) known_types: BTreeSet<String>,
     pub(super) in_extern_c: bool,
 }
@@ -102,7 +104,7 @@ impl<'a> Parser<'a> {
             source_len,
             bag,
             recovery_steps,
-            depth: 0,
+            depth: DepthGuard::new(MAX_PARSE_DEPTH),
             known_types,
             in_extern_c: false,
         }
@@ -252,16 +254,16 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn enter_depth(&mut self) -> Result<(), ()> {
-        if self.depth >= MAX_PARSE_DEPTH {
+        if self.depth.enter() {
+            Ok(())
+        } else {
             self.err_here("nesting depth limit exceeded while parsing C++");
-            return Err(());
+            Err(())
         }
-        self.depth += 1;
-        Ok(())
     }
 
     pub(super) fn leave_depth(&mut self) {
-        self.depth = self.depth.saturating_sub(1);
+        self.depth.leave();
     }
 
     pub(super) fn sync_to_stmt_or_item(&mut self, prev_pos: usize) -> bool {

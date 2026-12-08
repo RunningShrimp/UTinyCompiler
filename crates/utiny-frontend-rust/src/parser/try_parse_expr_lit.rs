@@ -1,4 +1,7 @@
+use super::max_parse_depth::MAX_PARSE_DEPTH;
 use super::*;
+
+use utiny_frontends_common::DepthGuard;
 
 impl<'a> Parser<'a> {
     pub(super) fn try_parse_expr_lit(&mut self) -> Option<LitExpr> {
@@ -174,7 +177,7 @@ pub fn parse_macro_arg_exprs(
         tokens: toks,
         pos: 0,
         pending_gt: false,
-        depth: 0,
+        depth: DepthGuard::new(MAX_PARSE_DEPTH),
         recovery_steps: 0,
         max_recovery_steps: limits.max_recovery_steps,
         bag,
@@ -225,7 +228,7 @@ pub fn parse_vec_macro_args(
         tokens: toks,
         pos: 0,
         pending_gt: false,
-        depth: 0,
+        depth: DepthGuard::new(MAX_PARSE_DEPTH),
         recovery_steps: 0,
         max_recovery_steps: limits.max_recovery_steps,
         bag,

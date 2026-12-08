@@ -259,15 +259,14 @@ impl<'a> Parser<'a> {
 
     pub(super) fn parse_type_expr(&mut self) -> TypeExpr {
         let start = self.cur_span().start;
-        if !self.check_depth() {
+        if !self.depth_enter_or_error() {
             return TypeExpr {
                 kind: TypeExprKind::Infer,
                 span: self.cur_span(),
             };
         }
-        self.depth += 1;
         let res = self.parse_type_expr_inner(start);
-        self.depth -= 1;
+        self.depth.leave();
         res
     }
 }

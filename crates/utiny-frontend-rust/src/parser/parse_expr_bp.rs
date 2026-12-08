@@ -2,14 +2,13 @@ use super::*;
 
 impl<'a> Parser<'a> {
     pub(super) fn parse_expr_bp(&mut self, min_bp: u8, allow_struct: bool) -> Expr {
-        if !self.check_depth() {
+        if !self.depth_enter_or_error() {
             return Expr {
                 kind: ExprKind::Error,
                 span: self.cur_span(),
                 origin: self.cur_origin(),
             };
         }
-        self.depth += 1;
         let mut lhs = self.parse_prefix_expr(allow_struct);
 
         loop {
@@ -216,7 +215,7 @@ impl<'a> Parser<'a> {
             };
         }
 
-        self.depth -= 1;
+        self.depth.leave();
         lhs
     }
 

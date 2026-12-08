@@ -52,16 +52,15 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
     }
 
     pub(super) fn parse_block(&mut self) -> Go1Result<bool> {
-        if self.block_depth >= MAX_PARSE_DEPTH {
+        if !self.block_depth.enter() {
             return Err(self.cursor.error("block nesting exceeds maximum depth"));
         }
-        self.block_depth += 1;
         self.scopes.push(BTreeMap::new());
         self.local_consts.push(BTreeMap::new());
         let term = self.parse_block_contents();
         let unused_res = self.pop_scope_checked();
         self.local_consts.pop();
-        self.block_depth -= 1;
+        self.block_depth.leave();
         let term = term?;
         unused_res?;
         Ok(term)

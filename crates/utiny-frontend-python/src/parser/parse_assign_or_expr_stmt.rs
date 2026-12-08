@@ -237,7 +237,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_named_expr(&mut self) -> Expr {
-        if self.depth >= MAX_PARSE_DEPTH {
+        if !self.depth.enter() {
             let sp = self.cur_span();
             self.err_syntax(
                 sp.clone(),
@@ -249,7 +249,6 @@ impl<'a> Parser<'a> {
                 span: sp,
             };
         }
-        self.depth += 1;
         let res = if matches!(self.peek(), TokenKind::Ident(_))
             && matches!(self.peek_at(1), TokenKind::ColonEqual)
         {
@@ -273,7 +272,7 @@ impl<'a> Parser<'a> {
         } else {
             self.parse_conditional()
         };
-        self.depth -= 1;
+        self.depth.leave();
         res
     }
 }

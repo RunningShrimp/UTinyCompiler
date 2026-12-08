@@ -1,5 +1,7 @@
 use super::*;
 
+use utiny_frontends_common::DepthGuard;
+
 impl<'a> Parser<'a> {
     pub(super) fn parse_fstring_parts(
         &mut self,
@@ -207,7 +209,7 @@ impl<'a> Parser<'a> {
             file: self.file,
             tokens,
             pos: 0,
-            depth: self.depth + 1,
+            depth: DepthGuard::resumed(self.depth.depth() + 1, MAX_PARSE_DEPTH),
             recovery_steps: self.recovery_steps,
             max_recovery: self.max_recovery,
             bag: self.bag,

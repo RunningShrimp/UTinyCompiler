@@ -1,5 +1,7 @@
 use super::*;
 
+use utiny_frontends_common::DepthGuard;
+
 pub(super) const MAX_PARSE_DEPTH: usize = 96;
 
 pub fn parse_file(
@@ -13,7 +15,7 @@ pub fn parse_file(
         tokens,
         pos: 0,
         pending_gt: false,
-        depth: 0,
+        depth: DepthGuard::new(MAX_PARSE_DEPTH),
         recovery_steps: 0,
         max_recovery_steps: limits.max_recovery_steps,
         bag,
@@ -26,7 +28,7 @@ pub(super) struct Parser<'a> {
     pub(super) tokens: Vec<Token>,
     pub(super) pos: usize,
     pub(super) pending_gt: bool,
-    pub(super) depth: usize,
+    pub(super) depth: DepthGuard,
     pub(super) recovery_steps: usize,
     pub(super) max_recovery_steps: usize,
     pub(super) bag: &'a mut DiagnosticBag,
@@ -213,8 +215,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(super) fn check_depth(&mut self) -> bool {
-        if self.depth >= MAX_PARSE_DEPTH {
+    pub(super) fn depth_enter_or_error(&mut self) -> bool {
+        if !self.depth.enter() {
             self.syntax_error(
                 "nesting depth exceeds parser recursion limit",
                 self.cur_span(),

@@ -1,5 +1,7 @@
 use super::*;
 
+use utiny_frontends_common::DepthGuard;
+
 impl Expr {
     pub(super) fn is_poisoned(&self) -> bool {
         matches!(self.kind, ExprKind::Error { .. })
@@ -156,8 +158,8 @@ pub(super) struct FnLowerer<'a, 'proj, 'facts, 'bag> {
     pub(super) named_results: Vec<String>,
     pub(super) bag: Option<&'bag mut DiagnosticBag>,
     pub(super) recovery_steps: usize,
-    pub(super) expr_depth: usize,
-    pub(super) block_depth: usize,
+    pub(super) expr_depth: DepthGuard,
+    pub(super) block_depth: DepthGuard,
     pub(super) has_defer: bool,
     pub(super) recover_block: Option<usize>,
     pub(super) in_yield_range: bool,

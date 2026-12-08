@@ -7,5 +7,6 @@ rust-version.workspace = true
 [dependencies]
 utiny-core.workspace = true
 utiny-frontend-spi.workspace = true
+utiny-frontends-common.workspace = true
 utiny-ir.workspace = true
 utiny-stdlib.workspace = true

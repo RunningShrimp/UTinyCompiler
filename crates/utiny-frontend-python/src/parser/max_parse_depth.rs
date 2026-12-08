@@ -1,5 +1,7 @@
 use super::*;
 
+use utiny_frontends_common::DepthGuard;
+
 pub(super) const MAX_PARSE_DEPTH: usize = 96;
 
 pub fn parse_module(file: &str, src: &str, limits: DiagnosticLimits) -> (PyModule, DiagnosticBag) {
@@ -9,7 +11,7 @@ pub fn parse_module(file: &str, src: &str, limits: DiagnosticLimits) -> (PyModul
         file,
         tokens,
         pos: 0,
-        depth: 0,
+        depth: DepthGuard::new(MAX_PARSE_DEPTH),
         recovery_steps: 0,
         max_recovery: limits.max_recovery_steps,
         bag: &mut bag,
@@ -28,7 +30,7 @@ pub(super) struct Parser<'a> {
     pub(super) file: &'a str,
     pub(super) tokens: Vec<Token>,
     pub(super) pos: usize,
-    pub(super) depth: usize,
+    pub(super) depth: DepthGuard,
     pub(super) recovery_steps: usize,
     pub(super) max_recovery: usize,
     pub(super) bag: &'a mut DiagnosticBag,
@@ -181,13 +183,12 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_suite(&mut self) -> Vec<Stmt> {
-        if self.depth >= MAX_PARSE_DEPTH {
+        if !self.depth.enter() {
             let sp = self.cur_span();
             self.err_syntax(sp, "maximum nesting depth exceeded", "reduce block nesting");
             self.sync_to_stmt();
             return Vec::new();
         }
-        self.depth += 1;
         let mut out = Vec::new();
         if self.eat(&TokenKind::Newline) {
             while self.eat(&TokenKind::Newline) {}
@@ -205,7 +206,7 @@ impl<'a> Parser<'a> {
                     "indent the body statements under the compound header",
                 );
                 self.bag.push_boxed(diag);
-                self.depth -= 1;
+                self.depth.leave();
                 return out;
             }
             while !self.at_eof() && !matches!(self.peek(), TokenKind::Dedent) {
@@ -228,7 +229,7 @@ impl<'a> Parser<'a> {
             // Single-line suite: `simple_stmt (; simple_stmt)* [;] NEWLINE`
             self.parse_simple_stmt_line(&mut out);
         }
-        self.depth -= 1;
+        self.depth.leave();
         out
     }
 

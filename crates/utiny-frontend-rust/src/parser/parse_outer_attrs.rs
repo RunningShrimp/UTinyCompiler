@@ -101,13 +101,12 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_item(&mut self) -> Option<Item> {
-        if !self.check_depth() {
+        if !self.depth_enter_or_error() {
             self.recover_to_item_boundary();
             return None;
         }
-        self.depth += 1;
         let res = self.parse_item_inner();
-        self.depth -= 1;
+        self.depth.leave();
         res
     }
 

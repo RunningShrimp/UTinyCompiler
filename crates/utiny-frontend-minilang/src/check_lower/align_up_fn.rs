@@ -166,7 +166,7 @@ pub(super) struct FnLowerer<'a, 'b> {
     pub(super) fn_name: String,
     pub(super) caller_canonical: String,
     pub(super) ret_ty: MiniType,
-    pub(super) scopes: Vec<BTreeMap<String, LocalVar>>,
+    pub(super) scopes: ScopeStack<LocalVar>,
     pub(super) next_slot: usize,
     pub(super) blocks: Vec<BlockIrV2>,
     pub(super) cur: usize,
@@ -228,20 +228,10 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
     }
 
     pub(super) fn lookup_var(&self, name: &str) -> Option<&LocalVar> {
-        for scope in self.scopes.iter().rev() {
-            if let Some(v) = scope.get(name) {
-                return Some(v);
-            }
-        }
-        None
+        self.scopes.lookup(name)
     }
 
     pub(super) fn lookup_var_mut(&mut self, name: &str) -> Option<&mut LocalVar> {
-        for scope in self.scopes.iter_mut().rev() {
-            if let Some(v) = scope.get_mut(name) {
-                return Some(v);
-            }
-        }
-        None
+        self.scopes.lookup_mut(name)
     }
 }

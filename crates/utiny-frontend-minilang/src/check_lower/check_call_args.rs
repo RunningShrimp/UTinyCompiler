@@ -154,7 +154,7 @@ pub(super) fn check_and_lower_fn(
         fn_name: finfo.name.clone(),
         caller_canonical: finfo.canonical_name.clone(),
         ret_ty: finfo.ret_ty,
-        scopes: vec![param_scope],
+        scopes: ScopeStack::from_scope(param_scope),
         next_slot: finfo.params.len(),
         blocks: vec![BlockIrV2 {
             instructions: Vec::new(),
@@ -169,7 +169,7 @@ pub(super) fn check_and_lower_fn(
     };
 
     let definitely_returns = lowerer.lower_block(&fd.body);
-    if let Some(root_scope) = lowerer.scopes.first().cloned() {
+    if let Some(root_scope) = lowerer.scopes.root().cloned() {
         lowerer.check_unused_scope(&root_scope);
     }
     if !definitely_returns {

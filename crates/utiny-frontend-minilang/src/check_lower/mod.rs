@@ -16,6 +16,7 @@ use utiny_core::serde_json::json;
 use utiny_core::source::digest_bytes;
 use utiny_frontend_spi::facts::{AnalysisFacts, EntityKind};
 use utiny_frontend_spi::spi::{FrontendUnitOutput, UnitCompileContext};
+use utiny_frontends_common::ScopeStack;
 use utiny_ir::v2::{
     BlockIrV2, CastMode, CompareOpV2, ExportFunc, FloatOp, FloatWidth, FunctionIrV2, ImportFunc,
     InstructionV2, IntOp, IntWidth, MAX_BY_VALUE_AGGREGATE_BYTES, ModuleIrV2, NominalId,

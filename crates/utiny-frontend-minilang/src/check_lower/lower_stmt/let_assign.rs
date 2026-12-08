@@ -63,22 +63,20 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             0
         };
 
-        if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(
-                name.to_owned(),
-                LocalVar {
-                    slot,
-                    ty: final_ty,
-                    decl_file: self.file.to_owned(),
-                    decl_span: name_span.clone(),
-                    poison_root,
-                    is_param: false,
-                    read_count: 0,
-                    write_count: 0,
-                    last_write_span: None,
-                },
-            );
-        }
+        self.scopes.define(
+            name,
+            LocalVar {
+                slot,
+                ty: final_ty,
+                decl_file: self.file.to_owned(),
+                decl_span: name_span.clone(),
+                poison_root,
+                is_param: false,
+                read_count: 0,
+                write_count: 0,
+                last_write_span: None,
+            },
+        );
         false
     }
 

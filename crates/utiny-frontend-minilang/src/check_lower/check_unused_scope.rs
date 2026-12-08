@@ -57,7 +57,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
 
     pub(super) fn attach_ident_typo_help(&self, name: &str, diag: &mut Diagnostic) {
         let mut cands: Vec<(String, String, Range<usize>)> = Vec::new();
-        for sc in self.scopes.iter().rev() {
+        for sc in self.scopes.iter_scopes_rev() {
             for (k, v) in sc {
                 if v.ty != MiniType::Error && !cands.iter().any(|(n, _, _)| n == k) {
                     cands.push((k.clone(), v.decl_file.clone(), v.decl_span.clone()));
@@ -92,7 +92,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
     }
 
     pub(super) fn lower_block(&mut self, block: &BlockAst) -> bool {
-        self.scopes.push(BTreeMap::new());
+        self.scopes.push();
         let mut definitely_returns = false;
         let mut terminated_span: Option<Range<usize>> = None;
         let mut warned_unreachable = false;

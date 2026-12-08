@@ -142,6 +142,68 @@ fn fixture_module() -> VerifiedModuleIrV2 {
     verify_module_ir_v2(m).expect("fixture module must verify")
 }
 
+/// CC-05 export-direction variants: small integer aggregates and narrow
+/// scalars that were measured against clang on the import direction
+/// (tests/native_p31j_abi_coerce.rs) must keep the same shapes when utiny
+/// exports them. Each entry is an identity function exported under 'symbol'.
+fn variant_module(symbols: &[&str]) -> VerifiedModuleIrV2 {
+    register_minilang();
+    let i8_ty = TypeId(2);
+    let i64_ty = TypeId(8);
+    let mut table = TypeTable::new_v2();
+    let a3_ty = struct_ty(
+        &mut table,
+        "A3",
+        &[("a", i8_ty, 0), ("b", i8_ty, 1), ("c", i8_ty, 2)],
+        3,
+        1,
+    );
+    let a9_ty = struct_ty(&mut table, "A9", &[("a", i64_ty, 0), ("b", i8_ty, 8)], 9, 8);
+    let mut exports = Vec::new();
+    let mut functions = Vec::new();
+    for (index, symbol) in symbols.iter().enumerate() {
+        let ty = match *symbol {
+            "abi_export_a3" => a3_ty,
+            "abi_export_a9" => a9_ty,
+            "abi_export_i8" => TypeId(2),
+            "abi_export_u8" => TypeId(3),
+            "abi_export_i16" => TypeId(4),
+            other => unreachable!("unknown variant symbol {other}"),
+        };
+        exports.push(ExportFunc {
+            symbol: (*symbol).to_owned(),
+            local_fn_idx: index,
+            params: vec![ty],
+            results: vec![ty],
+            is_public: true,
+            is_hidden: false,
+            source: None,
+        });
+        functions.push(identity_fn(&format!("impl_{symbol}"), ty));
+    }
+    let mut m = ModuleIrV2 {
+        module_id: "variants".to_owned(),
+        language_profile: "minilang/0.1".to_owned(),
+        target: TARGET_VM64_V2.to_owned(),
+        snapshot_id: "sha256:variants".to_owned(),
+        data_model_version: DATA_MODEL_VERSION.to_owned(),
+        type_rules_version: TYPE_RULES_VERSION.to_owned(),
+        numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
+        interface_digest: String::new(),
+        local_type_table: table,
+        exports,
+        imports: Vec::new(),
+        functions,
+        init_functions: vec![],
+        itables: vec![],
+    };
+    m.interface_digest = m.compute_interface_digest();
+    verify_module_ir_v2(m).expect("variant module must verify")
+}
+
+fn emit_variant_for(triple: &str, symbols: &[&str]) -> String {
+    emit_module(&variant_module(symbols), &opts_for(triple)).expect("variant emission must succeed")
+}
 fn opts_for(triple: &str) -> CodegenOptions {
     CodegenOptions {
         target_triple: Some(triple.to_owned()),
@@ -313,5 +375,152 @@ int main(void) {
         run.status.code(),
         Some(0),
         "the C caller observed wrong values through the export ABI (expected exit 0)"
+    );
+}
+
+#[test]
+fn test_abi_export_cc05_04_sysv_small_aggregate_and_scalar_shapes() {
+    let ll = emit_variant_for(
+        SYSV_TRIPLE,
+        &[
+            "abi_export_a3",
+            "abi_export_a9",
+            "abi_export_i8",
+            "abi_export_u8",
+            "abi_export_i16",
+        ],
+    );
+    assert_all(
+        &ll,
+        &[
+            "define i24 @abi_export_a3(i24 %arg0_0)",
+            "define { i64, i8 } @abi_export_a9(i64 %arg0_0, i8 %arg0_1)",
+            "define signext i8 @abi_export_i8(i8 signext %arg0)",
+            "define zeroext i8 @abi_export_u8(i8 zeroext %arg0)",
+            "define signext i16 @abi_export_i16(i16 signext %arg0)",
+            "define hidden signext i8 @abi_export_i8.utiny_internal(i8 signext %arg0)",
+        ],
+    );
+}
+
+#[test]
+fn test_abi_export_cc05_05_aapcs_small_aggregate_and_scalar_shapes() {
+    let ll = emit_variant_for(
+        AAPCS_TRIPLE,
+        &[
+            "abi_export_a3",
+            "abi_export_a9",
+            "abi_export_i8",
+            "abi_export_u8",
+            "abi_export_i16",
+        ],
+    );
+    assert_all(
+        &ll,
+        &[
+            "define i24 @abi_export_a3(i64 %arg0_0)",
+            "define [2 x i64] @abi_export_a9([2 x i64] %arg0_0)",
+            "define signext i8 @abi_export_i8(i8 signext %arg0)",
+            "define zeroext i8 @abi_export_u8(i8 zeroext %arg0)",
+            "define signext i16 @abi_export_i16(i16 signext %arg0)",
+        ],
+    );
+    assert!(
+        !ll.contains("byval("),
+        "small register-class aggregates never cross as memory arguments:\n{ll}"
+    );
+}
+
+#[test]
+fn test_abi_export_cc05_06_c_interop_small_aggregates_and_scalars() {
+    let host_triple = if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+        AAPCS_TRIPLE
+    } else if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        SYSV_TRIPLE
+    } else {
+        eprintln!("skipping: the host target is not one of the two ABI identities");
+        return;
+    };
+    if !clang_available() {
+        eprintln!("skipping: clang is not available");
+        return;
+    }
+    let ll = emit_variant_for(
+        host_triple,
+        &["abi_export_a3", "abi_export_a9", "abi_export_u8"],
+    );
+    let dir = TempDir::new("abi-export-cc05-variants");
+    let ll_path = dir.0.join("variants.ll");
+    std::fs::write(&ll_path, &ll).expect("write variant IR");
+    let obj_path = dir.0.join("variants.o");
+    let compile = Command::new("clang")
+        .args(["-x", "ir", "-c"])
+        .arg(&ll_path)
+        .arg("-o")
+        .arg(&obj_path)
+        .output()
+        .expect("run clang on variant module IR");
+    assert!(
+        compile.status.success(),
+        "clang rejected the variant export-wrapper IR:\nstderr: {}\nir:\n{}",
+        String::from_utf8_lossy(&compile.stderr),
+        ll
+    );
+    let c_path = dir.0.join("main.c");
+    std::fs::write(
+        &c_path,
+        r#"#include <stdint.h>
+struct A3 {
+    signed char a;
+    signed char b;
+    signed char c;
+};
+struct A3 abi_export_a3(struct A3 v);
+struct A9 {
+    int64_t a;
+    signed char b;
+};
+struct A9 abi_export_a9(struct A9 v);
+unsigned char abi_export_u8(unsigned char v);
+int main(void) {
+    struct A3 t = {2, 3, 4};
+    t = abi_export_a3(t);
+    struct A9 n = {7, 8};
+    n = abi_export_a9(n);
+    unsigned char u = abi_export_u8(200);
+    if (t.a != 2 || t.b != 3 || t.c != 4) {
+        return 1;
+    }
+    if (n.a != 7 || n.b != 8) {
+        return 2;
+    }
+    if (u != 200) {
+        return 3;
+    }
+    return 0;
+}
+"#,
+    )
+    .expect("write variant C main");
+    let exe_path = dir.0.join("interop-variants");
+    let link = Command::new("clang")
+        .arg(&c_path)
+        .arg(&obj_path)
+        .arg("-o")
+        .arg(&exe_path)
+        .output()
+        .expect("link variant C main against module object");
+    assert!(
+        link.status.success(),
+        "variant link failed:\nstderr: {}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let run = Command::new(&exe_path)
+        .output()
+        .expect("run variant interop executable");
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "the C caller observed wrong values through the variant export ABI (expected exit 0)"
     );
 }

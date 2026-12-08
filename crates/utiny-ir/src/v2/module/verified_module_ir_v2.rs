@@ -1,6 +1,6 @@
 use super::module_artifact::mod_err;
 use super::*;
-use crate::v2::module::verify_exports::check_export_surface;
+use crate::v2::module::verify_exports::{check_export_surface, check_export_unwind_surface};
 
 #[derive(Debug, Clone)]
 pub struct VerifiedModuleIrV2 {
@@ -55,6 +55,9 @@ pub fn verify_module_ir_v2(module: ModuleIrV2) -> DiagnosticResult<VerifiedModul
                 "E-MOD-FORMAT",
                 "export signature does not match local function",
             ));
+        }
+        if exp.is_public && !exp.is_hidden {
+            check_export_unwind_surface(f, &exp.symbol)?;
         }
     }
     let import_sigs: Vec<(Vec<TypeId>, Vec<TypeId>)> = module

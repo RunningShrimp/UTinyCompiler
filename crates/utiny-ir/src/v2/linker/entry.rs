@@ -1,4 +1,4 @@
-use super::abi_boundary::check_extern_abi;
+use super::abi_boundary::{check_export_unwind, check_extern_abi};
 use super::imports::{ImportResolution, resolve_imports};
 use super::libraries::{
     collect_active_modules, collect_primary_exports, index_libraries, pull_reachable_modules,
@@ -163,6 +163,7 @@ pub fn link_modules_v2_bag_extern(
     };
     // utiny.abi.v1 native-external boundary rules (ADR-018 Phase 3 P3.1).
     check_extern_abi(verified.program(), &mut bag);
+    check_export_unwind(verified.program(), &mut bag);
     if !bag.is_empty() {
         return Err(bag);
     }

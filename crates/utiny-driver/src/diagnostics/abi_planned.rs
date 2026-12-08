@@ -61,16 +61,6 @@ pub(super) fn add_abi_planned_rules(registry: &mut ExplainRegistry) {
                 "native-extern",
             ),
             (
-                "E-ABI-UNWIND-UNSUPPORTED",
-                "user_source",
-                "check",
-                "exception, panic, or longjmp statically crosses the ABI boundary",
-                "unwinding cannot leave a utiny module; catch or convert the failure into an error-code result inside an export wrapper before it reaches the foreign call (SPEC-ABI-001 7.6, ABI-CC-08)",
-                ALL_PROFILES,
-                "inspect",
-                "native-extern",
-            ),
-            (
                 "E-ABI-SLICE-CAP",
                 "user_source",
                 "check",

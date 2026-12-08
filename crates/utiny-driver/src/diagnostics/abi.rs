@@ -177,6 +177,16 @@ pub(super) fn add_abi_rules(registry: &mut ExplainRegistry) {
                 "native-extern",
             ),
             (
+                "E-ABI-UNWIND-UNSUPPORTED",
+                "user_source",
+                "link",
+                "exception unwinding statically escapes a utiny.abi.v1 export",
+                "unwinding cannot leave a utiny.abi.v1 export; catch or convert the failure into an error-code result inside the export wrapper before it reaches foreign code (SPEC-ABI-001 7.6, ABI-CC-10); unmatched catch rethrows stay on the runtime-guard TODO",
+                ALL_PROFILES,
+                "inspect",
+                "native-extern",
+            ),
+            (
                 "E-ABI-MANIFEST-UNSUPPORTED",
                 "project_config",
                 "codegen",

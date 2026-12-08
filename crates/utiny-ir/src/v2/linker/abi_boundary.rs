@@ -149,6 +149,32 @@ pub(super) fn check_extern_abi(program: &ProgramIrV2, bag: &mut DiagnosticBag) {
     }
 }
 
+/// ABI-CC-10 (SPEC-ABI-001 7.6): an exception must not unwind out of a
+/// public export. Scans every exported function for a statically decidable
+/// escape at handler depth 0. The compiler's own rethrow tail for unmatched
+/// catch types runs inside an active handler and is not statically
+/// decidable here, so it stays on the SPEC runtime-guard TODO path.
+pub(super) fn check_export_unwind(program: &ProgramIrV2, bag: &mut DiagnosticBag) {
+    for (symbol, &fn_index) in &program.exports {
+        let Some(function) = program.functions.get(fn_index) else {
+            continue;
+        };
+        if let Some(source) = crate::v2::unwind_scan::first_unwind_escape(function) {
+            push(
+                bag,
+                "E-ABI-UNWIND-UNSUPPORTED",
+                format!(
+                    "public export {:?} can unwind out of the utiny.abi.v1 boundary with an exception at handler depth 0 (ABI-CC-10)",
+                    symbol
+                ),
+                &source,
+                format!("link:abi:unwind:{}", symbol),
+                "catch the exception or convert it into an error-code result inside the export wrapper before it reaches foreign code",
+            );
+        }
+    }
+}
+
 fn push(
     bag: &mut DiagnosticBag,
     code: &str,

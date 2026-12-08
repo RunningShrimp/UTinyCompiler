@@ -38,7 +38,7 @@ const ABI_SPEC9_CODES: &[(&str, &str, &str)] = &[
     ("E-ABI-OWNERSHIP-VIOLATION", "user_source", "link"),
     ("E-ABI-LIFETIME-ESCAPE", "user_source", "link"),
     ("E-ABI-VARARGS-UNSUPPORTED", "user_source", "link"),
-    ("E-ABI-UNWIND-UNSUPPORTED", "user_source", "check"),
+    ("E-ABI-UNWIND-UNSUPPORTED", "user_source", "link"),
     ("E-ABI-SLICE-CAP", "user_source", "check"),
     ("W-ABI-UNSTABLE-LAYOUT", "user_source", "check"),
     ("W-ABI-IMPLICIT-CONVERSION", "user_source", "check"),

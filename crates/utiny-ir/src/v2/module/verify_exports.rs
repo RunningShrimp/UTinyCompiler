@@ -15,6 +15,7 @@
 use utiny_core::abi::{is_valid_c_symbol, reserved_export_prefix};
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
 
+use crate::v2::inst::FunctionIrV2;
 use crate::v2::types::TypeId;
 
 use super::{ExportFunc, TypeTable};
@@ -164,4 +165,28 @@ fn abi_mod_err(code: &str, message: &str, help: &str) -> Box<Diagnostic> {
     let mut diagnostic = Diagnostic::project_config(code, message, help);
     diagnostic.stage = "link".to_owned();
     diagnostic
+}
+
+/// ABI-CC-10 (SPEC-ABI-001 7.6): rejects an exported function whose body
+/// statically unwinds past the C ABI boundary at exception-handler depth 0.
+/// The compiler's own rethrow tail for unmatched catch types runs inside an
+/// active handler and is not statically decidable here, so it stays on the
+/// SPEC runtime-guard TODO path.
+pub(super) fn check_export_unwind_surface(
+    function: &FunctionIrV2,
+    symbol: &str,
+) -> Result<(), Box<Diagnostic>> {
+    if let Some(source) = crate::v2::unwind_scan::first_unwind_escape(function) {
+        let mut diagnostic = abi_mod_err(
+            "E-ABI-UNWIND-UNSUPPORTED",
+            &format!(
+                "public export {:?} can unwind out of the C ABI boundary with an exception at handler depth 0 (ABI-CC-10), at {}:{}:{}",
+                symbol, source.file, source.start, source.end
+            ),
+            "catch the exception or convert it into an error-code result before the function is exported",
+        );
+        diagnostic.anchor = Some(format!("check:abi:unwind:{}", symbol));
+        return Err(diagnostic);
+    }
+    Ok(())
 }

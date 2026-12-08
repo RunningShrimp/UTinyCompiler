@@ -7,6 +7,7 @@ pub mod linker;
 pub mod memory;
 pub mod module;
 pub mod types;
+pub(crate) mod unwind_scan;
 pub mod verify;
 pub mod vm;
 

@@ -95,6 +95,10 @@ pub fn emit_module(module: &VerifiedModuleIrV2, opts: &CodegenOptions) -> Diagno
         .map(|i| (i.symbol.clone(), i.params.clone(), i.results.clone()))
         .collect();
     em.scan_closures(&program_view)?;
+    // ABI-SYM-06: the module export surface must not declare one public C
+    // symbol twice, or plan_export_wrappers emits duplicate wrapper and
+    // .utiny_internal definitions (SPEC-ABI-001 6.4).
+    crate::abi_symbol_collision::ensure_unique_public_exports(std::slice::from_ref(module))?;
     em.plan_export_wrappers(module);
     em.abi_module = true;
     let mut out = String::new();

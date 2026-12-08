@@ -97,13 +97,18 @@ impl<'u> Lowerer<'u> {
                     local_idx: Some(idx),
                 },
             );
+            // C++ linkage symbols are not part of the C ABI surface: only
+            // extern "C" functions (unmangled) and main stay visible. Module-
+            // internal linking still resolves through the export table because
+            // build_symbol_map ignores is_hidden.
+            let c_linkage = f.mangled == "main" || !f.mangled.starts_with("_Z");
             self.exports.push(ExportFunc {
                 symbol: f.mangled.clone(),
                 local_fn_idx: idx,
                 params,
                 results,
                 is_public: f.is_public,
-                is_hidden: false,
+                is_hidden: !c_linkage,
                 source: None,
             });
         }

@@ -8,8 +8,6 @@
 //! above the 16-byte by-value limit are lowered through a hidden sret pointer
 //! by the native backend (P3.1e), so they are legal here.
 
-use std::collections::BTreeSet;
-
 use utiny_core::abi::is_valid_c_symbol;
 
 use super::*;
@@ -32,8 +30,7 @@ pub(super) fn check_extern_abi(program: &ProgramIrV2, bag: &mut DiagnosticBag) {
             continue;
         }
         for (index, &ty) in import.params.iter().enumerate() {
-            let mut visited = BTreeSet::new();
-            if handle_escape(&program.type_table, ty, &mut visited) {
+            if program.type_table.handle_escape(ty) {
                 push(
                     bag,
                     "E-ABI-HANDLE-ESCAPE",
@@ -45,7 +42,7 @@ pub(super) fn check_extern_abi(program: &ProgramIrV2, bag: &mut DiagnosticBag) {
                     format!("link:abi:handle:{}:p{index}", import.symbol),
                     "handles such as Map, Chan, Interface, closure, DynValue, Rc or RefCell never cross the native boundary",
                 );
-            } else if tagged_by_value(&program.type_table, ty, &mut BTreeSet::new()) {
+            } else if program.type_table.tagged_by_value(ty) {
                 push(
                     bag,
                     "E-ABI-TYPE-UNSUPPORTED",
@@ -57,7 +54,7 @@ pub(super) fn check_extern_abi(program: &ProgramIrV2, bag: &mut DiagnosticBag) {
                     format!("link:abi:tagged:{}:p{index}", import.symbol),
                     "pass a pointer to the tagged enum or lower it to an explicit tag and payload",
                 );
-            } else if slice_by_value(&program.type_table, ty, &mut BTreeSet::new()) {
+            } else if program.type_table.slice_by_value(ty) {
                 push(
                     bag,
                     "E-ABI-TYPE-UNSUPPORTED",
@@ -99,8 +96,7 @@ pub(super) fn check_extern_abi(program: &ProgramIrV2, bag: &mut DiagnosticBag) {
             continue;
         }
         for (index, &ty) in import.results.iter().enumerate() {
-            let mut visited = BTreeSet::new();
-            if handle_escape(&program.type_table, ty, &mut visited) {
+            if program.type_table.handle_escape(ty) {
                 push(
                     bag,
                     "E-ABI-HANDLE-ESCAPE",
@@ -112,7 +108,7 @@ pub(super) fn check_extern_abi(program: &ProgramIrV2, bag: &mut DiagnosticBag) {
                     format!("link:abi:handle:{}:r{index}", import.symbol),
                     "handles such as Map, Chan, Interface, closure, DynValue, Rc or RefCell never cross the native boundary",
                 );
-            } else if tagged_by_value(&program.type_table, ty, &mut BTreeSet::new()) {
+            } else if program.type_table.tagged_by_value(ty) {
                 push(
                     bag,
                     "E-ABI-TYPE-UNSUPPORTED",
@@ -124,7 +120,7 @@ pub(super) fn check_extern_abi(program: &ProgramIrV2, bag: &mut DiagnosticBag) {
                     format!("link:abi:tagged:{}:r{index}", import.symbol),
                     "return a pointer or an explicit tag and payload pair",
                 );
-            } else if slice_by_value(&program.type_table, ty, &mut BTreeSet::new()) {
+            } else if program.type_table.slice_by_value(ty) {
                 push(
                     bag,
                     "E-ABI-TYPE-UNSUPPORTED",
@@ -165,91 +161,4 @@ fn push(
         Diagnostic::user_source_with_span(code, "link", message, source.clone(), help);
     diagnostic.anchor = Some(anchor);
     bag.push_boxed(diagnostic);
-}
-
-/// ABI-BOUND-10: runtime-owned handles must not reach non-utiny code. The scan
-/// follows saved pointers because a pointer to a handle is still a handle in
-/// the memory the native side receives. String and Slice are ABI-stable
-/// values (SPEC-ABI-001 section 4.2) and are not handles here: a by-value slice
-/// is caught by slice_by_value instead.
-fn handle_escape(table: &TypeTable, ty: TypeId, visited: &mut BTreeSet<TypeId>) -> bool {
-    if !visited.insert(ty) {
-        return false;
-    }
-    match table.get(ty) {
-        Some(
-            TypeKind::Map { .. }
-            | TypeKind::Chan { .. }
-            | TypeKind::Interface { .. }
-            | TypeKind::DynValue
-            | TypeKind::Rc { .. }
-            | TypeKind::RefCell { .. },
-        ) => true,
-        Some(TypeKind::Func { is_closure, .. }) => *is_closure,
-        Some(TypeKind::Pointer { target, .. }) => handle_escape(table, *target, visited),
-        Some(TypeKind::Array { elem, .. }) => handle_escape(table, *elem, visited),
-        Some(TypeKind::Struct { fields, .. }) => fields
-            .iter()
-            .any(|field| handle_escape(table, field.ty, visited)),
-        Some(TypeKind::Union { fields, .. }) => fields
-            .iter()
-            .any(|field| handle_escape(table, field.ty, visited)),
-        Some(TypeKind::Named { underlying, .. }) => handle_escape(table, *underlying, visited),
-        Some(TypeKind::TaggedEnum { variants, .. }) => variants.iter().any(|variant| {
-            variant
-                .payload
-                .iter()
-                .any(|&payload| handle_escape(table, payload, visited))
-        }),
-        _ => false,
-    }
-}
-
-/// SLICE-02: a by-value slice hands the 24-byte utiny_slice layout to native
-/// code, where the boundary representation is 16 bytes; the shim is not
-/// implemented. A pointer to a slice is opaque and stays allowed.
-fn slice_by_value(table: &TypeTable, ty: TypeId, visited: &mut BTreeSet<TypeId>) -> bool {
-    if !visited.insert(ty) {
-        return false;
-    }
-    match table.get(ty) {
-        Some(TypeKind::Slice { .. }) => true,
-        Some(TypeKind::Pointer { .. }) => false,
-        Some(TypeKind::Array { elem, .. }) => slice_by_value(table, *elem, visited),
-        Some(TypeKind::Struct { fields, .. }) => fields
-            .iter()
-            .any(|field| slice_by_value(table, field.ty, visited)),
-        Some(TypeKind::Union { fields, .. }) => fields
-            .iter()
-            .any(|field| slice_by_value(table, field.ty, visited)),
-        Some(TypeKind::Named { underlying, .. }) => slice_by_value(table, *underlying, visited),
-        Some(TypeKind::TaggedEnum { variants, .. }) => variants.iter().any(|variant| {
-            variant
-                .payload
-                .iter()
-                .any(|&payload| slice_by_value(table, payload, visited))
-        }),
-        _ => false,
-    }
-}
-
-/// ABI-LAYOUT-07 only forbids tagged enums passed by value: a pointer to one
-/// is an opaque address and stays allowed.
-fn tagged_by_value(table: &TypeTable, ty: TypeId, visited: &mut BTreeSet<TypeId>) -> bool {
-    if !visited.insert(ty) {
-        return false;
-    }
-    match table.get(ty) {
-        Some(TypeKind::TaggedEnum { .. }) => true,
-        Some(TypeKind::Pointer { .. }) => false,
-        Some(TypeKind::Array { elem, .. }) => tagged_by_value(table, *elem, visited),
-        Some(TypeKind::Struct { fields, .. }) => fields
-            .iter()
-            .any(|field| tagged_by_value(table, field.ty, visited)),
-        Some(TypeKind::Union { fields, .. }) => fields
-            .iter()
-            .any(|field| tagged_by_value(table, field.ty, visited)),
-        Some(TypeKind::Named { underlying, .. }) => tagged_by_value(table, *underlying, visited),
-        _ => false,
-    }
 }

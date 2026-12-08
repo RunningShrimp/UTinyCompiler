@@ -11,6 +11,7 @@ use utiny_core::source::digest_bytes;
 
 mod module_format_v1;
 mod verified_module_ir_v2;
+mod verify_exports;
 
 pub(crate) use module_format_v1::format_canonical_type;
 pub use module_format_v1::{

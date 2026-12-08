@@ -300,12 +300,21 @@ fn expect_code(table: TypeTable, specs: Vec<FuncSpec>, code: &str) -> String {
     err.message
 }
 
+/// The C ABI surface rules now run during module verification (P3.1u), so a
+/// fixture that violates them never reaches the header emitter.
+fn expect_verify_code(table: TypeTable, specs: Vec<FuncSpec>, code: &str) -> String {
+    let error = verify_module_ir_v2(build_module_raw(table, specs))
+        .expect_err("fixture module must be rejected at check time");
+    assert_eq!(error.code, code, "{}", error.message);
+    error.message
+}
+
 #[test]
 fn test_abi_header_05_by_value_slice_is_rejected() {
     let mut table = TypeTable::new_v2();
     let i32_ty = table.i32_id();
     let slice_ty = table.push_raw(TypeKind::Slice { elem: i32_ty });
-    let message = expect_code(
+    let message = expect_verify_code(
         table,
         vec![spec(
             "abi_s",
@@ -326,7 +335,7 @@ fn test_abi_header_06_handles_and_closures_are_rejected() {
         key: i32_ty,
         value: i32_ty,
     });
-    let message = expect_code(
+    let message = expect_verify_code(
         table,
         vec![spec("abi_m", vec![map_ty], Vec::new(), Vec::new())],
         "E-ABI-HANDLE-ESCAPE",
@@ -339,12 +348,12 @@ fn test_abi_header_06_handles_and_closures_are_rejected() {
         results: Vec::new(),
         is_closure: true,
     });
-    let message = expect_code(
+    let message = expect_verify_code(
         table,
         vec![spec("abi_c", vec![closure_ty], Vec::new(), Vec::new())],
         "E-ABI-HANDLE-ESCAPE",
     );
-    assert!(message.contains("closure"), "{message}");
+    assert!(message.contains("runtime handle"), "{message}");
 }
 
 #[test]
@@ -378,7 +387,7 @@ fn test_abi_header_07_aggregates_multi_results_and_symbols_are_rejected() {
 
     let table = TypeTable::new_v2();
     let i32_ty = table.i32_id();
-    let message = expect_code(
+    let message = expect_verify_code(
         table,
         vec![spec(
             "abi_two",

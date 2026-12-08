@@ -211,6 +211,7 @@ pub struct TypeTable {
     entries: Vec<TypeKind>,
 }
 
+mod abi_surface;
 mod enum_variants_serde;
 mod ids;
 mod layout;

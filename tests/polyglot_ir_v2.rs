@@ -1130,7 +1130,9 @@ fn test_ir_v2_extended_builtins_and_linker_relocation() {
             params: vec![i32_a],
             results: vec![opt_a],
             is_public: true,
-            is_hidden: false,
+            // A tagged enum cannot cross the C ABI boundary by value (ABI-LAYOUT-07);
+            // this fixture pins module linking, not the C ABI face.
+            is_hidden: true,
             source: None,
         }],
         imports: vec![],

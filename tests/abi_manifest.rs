@@ -48,7 +48,7 @@ fn i32_const(ty: TypeId) -> InstructionV2 {
     InstructionV2::ConstInt { ty, bits: 0 }
 }
 
-fn build_module(table: TypeTable, specs: Vec<Export>) -> VerifiedModuleIrV2 {
+fn build_module_raw(table: TypeTable, specs: Vec<Export>) -> ModuleIrV2 {
     register_minilang();
     let functions = specs
         .iter()
@@ -96,7 +96,11 @@ fn build_module(table: TypeTable, specs: Vec<Export>) -> VerifiedModuleIrV2 {
         itables: Vec::new(),
     };
     module.interface_digest = module.compute_interface_digest();
-    verify_module_ir_v2(module).expect("fixture module must verify")
+    module
+}
+
+fn build_module(table: TypeTable, specs: Vec<Export>) -> VerifiedModuleIrV2 {
+    verify_module_ir_v2(build_module_raw(table, specs)).expect("fixture module must verify")
 }
 
 fn parse(modules: &[VerifiedModuleIrV2]) -> Value {
@@ -236,10 +240,12 @@ fn test_abi_manifest_04_rejects_types_without_a_c_representation() {
     let mut table = TypeTable::new_v2();
     let i32_ty = table.i32_id();
     let slice_ty = table.push_raw(TypeKind::Slice { elem: i32_ty });
-    let module = build_module(
+    // The surface rule now rejects this module at check time (P3.1u); the
+    // manifest never sees a verified module with a by-value slice.
+    let error = verify_module_ir_v2(build_module_raw(
         table,
         vec![spec("abi_slice", vec![slice_ty], Vec::new(), Vec::new())],
-    );
-    let error = emit_abi_manifest(&[module]).expect_err("by-value slice must be rejected");
+    ))
+    .expect_err("by-value slice must be rejected");
     assert_eq!(error.code, "E-ABI-TYPE-UNSUPPORTED");
 }

@@ -814,7 +814,10 @@ fn test_v03_m3_linker_relocation_all_types_and_instructions() {
                 params: f_sig_carrier.params.clone(),
                 results: Vec::new(),
                 is_public: true,
-                is_hidden: false,
+                // This carrier exists to exercise every type kind through the
+                // linker; slices, closures, maps and channels cannot cross the
+                // C ABI boundary (ABI-BOUND-10/SLICE-02).
+                is_hidden: true,
                 source: None,
             },
         ],

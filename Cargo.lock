@@ -395,6 +395,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "utiny-query"
+version = "0.1.0"
+
+[[package]]
 name = "utiny-stdlib"
 version = "0.1.0"
 dependencies = [

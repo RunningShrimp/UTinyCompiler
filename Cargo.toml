@@ -24,6 +24,7 @@ members = [
     "crates/utiny-cli",
     "crates/utiny-backend",
     "crates/utiny-lir",
+    "crates/utiny-query",
 ]
 default-members = [
     ".",
@@ -43,6 +44,7 @@ default-members = [
     "crates/utiny-cli",
     "crates/utiny-backend",
     "crates/utiny-lir",
+    "crates/utiny-query",
 ]
 
 [workspace.package]
@@ -70,6 +72,7 @@ utiny-frontends = { path = "crates/utiny-frontends" }
 utiny-driver = { path = "crates/utiny-driver" }
 utiny-backend = { path = "crates/utiny-backend" }
 utiny-lir = { path = "crates/utiny-lir" }
+utiny-query = { path = "crates/utiny-query" }
 
 [dependencies]
 utiny-core.workspace = true

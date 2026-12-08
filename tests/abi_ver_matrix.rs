@@ -1,5 +1,6 @@
 //! ABI-VER compatibility matrix (SPEC-ABI-001 8.2): eleven changes, each with
-//! the verdict the linker must reach under utiny.abi.v1.
+//! the verdict the linker must reach under utiny.abi.v1, plus the out-of-matrix
+//! defaults (ABI-VER-03) exercised by tests 12 and 13.
 
 use std::sync::Once;
 
@@ -568,4 +569,83 @@ fn test_abi_ver_matrix_11_sret_threshold_change_is_a_layout_mismatch() {
     let bag =
         link(vec![consumer_mod, provider_mod]).expect_err("an sret threshold change must fail");
     assert_eq!(codes(&bag), vec!["E-ABI-LAYOUT-MISMATCH".to_owned()]);
+}
+
+#[test]
+fn test_abi_ver_matrix_12_out_of_matrix_class_change_defaults_incompatible() {
+    // ABI-VER-03: a change with no row in the SPEC-ABI-001 8.2 matrix defaults
+    // to incompatible. Flipping a field from i64 to f64 keeps the byte layout
+    // identical, so no layout row applies either; the linker must still refuse
+    // the link and the diagnostic must cite the governing rule.
+    let mut provider_table = TypeTable::new_v2();
+    let i64_p = provider_table.i64_id();
+    let int_cell = struct_ty(&mut provider_table, "Cell", vec![("a", i64_p, 0)], 8, 8);
+    let mut consumer_table = TypeTable::new_v2();
+    let f64_c = consumer_table.f64_id();
+    let float_cell = struct_ty(&mut consumer_table, "Cell", vec![("a", f64_c, 0)], 8, 8);
+    let provider_mod = provider(
+        "provider-class",
+        single_export("abi_cell", vec![int_cell], vec![int_cell]),
+        provider_table,
+    );
+    let consumer_mod = consumer(
+        "abi_cell",
+        vec![float_cell],
+        vec![float_cell],
+        importer_span(),
+        consumer_table,
+    );
+    let bag =
+        link(vec![consumer_mod, provider_mod]).expect_err("an out-of-matrix change must fail");
+    assert_eq!(codes(&bag), vec!["E-LINK-SIGNATURE-MISMATCH".to_owned()]);
+    let diag = find(&bag, "E-LINK-SIGNATURE-MISMATCH");
+    assert!(diag.message.contains("ABI-VER-03"), "{}", diag.message);
+}
+
+#[test]
+fn test_abi_ver_matrix_13_out_of_matrix_tagged_payload_change_defaults_incompatible() {
+    // ABI-VER-03: the matrix has no row for changing a tagged enum payload's
+    // scalar class, and the enum reaches the import path through the pointer
+    // field of a by-value struct. The link must fail with a signature mismatch.
+    let mut provider_table = TypeTable::new_v2();
+    let i64_p = provider_table.i64_id();
+    let tagged_p = provider_table.intern(TypeKind::TaggedEnum {
+        nominal_id: nominal("Box"),
+        variants: vec![TaggedVariantDef {
+            name: "A".to_owned(),
+            tag: 0,
+            payload: vec![i64_p],
+        }],
+    });
+    let box_ptr_p = pointer_to(&mut provider_table, tagged_p, false);
+    let cell_p = struct_ty(&mut provider_table, "Held", vec![("v", box_ptr_p, 0)], 8, 8);
+    let mut consumer_table = TypeTable::new_v2();
+    let f64_c = consumer_table.f64_id();
+    let tagged_c = consumer_table.intern(TypeKind::TaggedEnum {
+        nominal_id: nominal("Box"),
+        variants: vec![TaggedVariantDef {
+            name: "A".to_owned(),
+            tag: 0,
+            payload: vec![f64_c],
+        }],
+    });
+    let box_ptr_c = pointer_to(&mut consumer_table, tagged_c, false);
+    let cell_c = struct_ty(&mut consumer_table, "Held", vec![("v", box_ptr_c, 0)], 8, 8);
+    let provider_mod = provider(
+        "provider-tagged",
+        single_export("abi_held", vec![cell_p], vec![cell_p]),
+        provider_table,
+    );
+    let consumer_mod = consumer(
+        "abi_held",
+        vec![cell_c],
+        vec![cell_c],
+        importer_span(),
+        consumer_table,
+    );
+    let bag = link(vec![consumer_mod, provider_mod])
+        .expect_err("an out-of-matrix tagged payload change must fail");
+    assert_eq!(codes(&bag), vec!["E-LINK-SIGNATURE-MISMATCH".to_owned()]);
+    let diag = find(&bag, "E-LINK-SIGNATURE-MISMATCH");
+    assert!(diag.message.contains("ABI-VER-03"), "{}", diag.message);
 }

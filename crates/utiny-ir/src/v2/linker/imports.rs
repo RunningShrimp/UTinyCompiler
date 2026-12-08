@@ -190,10 +190,10 @@ pub(super) fn resolve_imports(
                     (
                         "E-LINK-SIGNATURE-MISMATCH",
                         format!(
-                            "signature mismatch for external symbol {:?}: module {:?} imports {} but module {:?} defines {}",
+                            "signature mismatch for external symbol {:?}: module {:?} imports {} but module {:?} defines {} (ABI-VER-03: a change with no row in the SPEC-ABI-001 8.2 compatibility matrix defaults to incompatible)",
                             imp.symbol, m.module_id, imp_key, exp.module_id, exp.sig_key
                         ),
-                        "ensure declarations and definitions agree on parameter and return types",
+                        "ensure declarations and definitions agree on parameter and return types; only deltas with a row in the SPEC-ABI-001 8.2 compatibility matrix are linkable",
                     )
                 };
                 let mut diag = Diagnostic::user_source_with_span(

@@ -1,3 +1,4 @@
+use super::type_compat::{struct_fields_unify, tagged_variants_unify};
 use super::*;
 
 pub(super) fn merge_type_table(local: &TypeTable, global: &mut TypeTable) -> Vec<TypeId> {
@@ -103,8 +104,16 @@ pub(super) fn remap_type_id(
                 )
             }) {
                 let gid = TypeId(existing_idx as u32);
+                // ABI-VER-03: bind the local id before comparing so
+                // self-referential fields resolve to the candidate; a
+                // scalar-class or field-shape collision leaves a distinct
+                // entry for the import check to report.
                 memo[id.0 as usize] = Some(gid);
-                return gid;
+                let candidate = global.entries()[existing_idx].clone();
+                if struct_fields_unify(&fields, &candidate, local, global, memo) {
+                    return gid;
+                }
+                memo[id.0 as usize] = None;
             }
             let gid = global.push_raw(TypeKind::Unit);
             memo[id.0 as usize] = Some(gid);
@@ -214,8 +223,15 @@ pub(super) fn remap_type_id(
                 )
             }) {
                 let gid = TypeId(existing_idx as u32);
+                // ABI-VER-03: bind before comparing; a payload scalar-class
+                // collision keeps both enums distinct so aggregate fields
+                // referencing them compare unequal at the import check.
                 memo[id.0 as usize] = Some(gid);
-                return gid;
+                let candidate = global.entries()[existing_idx].clone();
+                if tagged_variants_unify(&variants, &candidate, local, global, memo) {
+                    return gid;
+                }
+                memo[id.0 as usize] = None;
             }
             let gid = global.push_raw(TypeKind::Unit);
             memo[id.0 as usize] = Some(gid);

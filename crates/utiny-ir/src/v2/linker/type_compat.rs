@@ -1,3 +1,4 @@
+use super::merge::remap_type_id;
 use super::*;
 
 /// ABI-BOUND-01: when linking an import to an export, only a pointer's
@@ -65,6 +66,61 @@ pub(super) fn opaque_link_type_compat(table: &TypeTable, a: TypeId, b: TypeId) -
         }
         _ => false,
     }
+}
+
+/// ABI-VER-03: a candidate struct entry only unifies when every field keeps
+/// its name, offset, bitfield width and scalar class. Incoming field types
+/// resolve through the linker's remap; pointer fields may differ only by
+/// qualifiers (ABI-BOUND-01). A collision leaves both entries distinct so the
+/// import check reports E-LINK-SIGNATURE-MISMATCH.
+pub(super) fn struct_fields_unify(
+    fields: &[StructFieldDef],
+    candidate: &TypeKind,
+    local: &TypeTable,
+    global: &mut TypeTable,
+    memo: &mut [Option<TypeId>],
+) -> bool {
+    let TypeKind::Struct { fields: ef, .. } = candidate else {
+        return false;
+    };
+    let ef = ef.clone();
+    fields.len() == ef.len()
+        && fields.iter().zip(&ef).all(|(lf, gf)| {
+            lf.name == gf.name
+                && lf.byte_offset == gf.byte_offset
+                && lf.bitfield == gf.bitfield
+                && {
+                    let mapped = remap_type_id(lf.ty, local, global, memo);
+                    mapped == gf.ty || pointer_qualifier_compat(global, mapped, gf.ty)
+                }
+        })
+}
+
+/// ABI-VER-03: same reasoning for tagged enums: every variant must keep its
+/// name, tag and payload scalar classes, or both entries stay distinct and
+/// aggregate fields referencing them compare unequal at the import check.
+pub(super) fn tagged_variants_unify(
+    variants: &[TaggedVariantDef],
+    candidate: &TypeKind,
+    local: &TypeTable,
+    global: &mut TypeTable,
+    memo: &mut [Option<TypeId>],
+) -> bool {
+    let TypeKind::TaggedEnum { variants: ev, .. } = candidate else {
+        return false;
+    };
+    let ev = ev.clone();
+    variants.len() == ev.len()
+        && variants.iter().zip(&ev).all(|(lv, gv)| {
+            lv.name == gv.name
+                && lv.tag == gv.tag
+                && lv.payload.len() == gv.payload.len()
+                && lv
+                    .payload
+                    .iter()
+                    .zip(&gv.payload)
+                    .all(|(&lp, &gp)| remap_type_id(lp, local, global, memo) == gp)
+        })
 }
 
 pub(super) fn anon_aggregate_layout_compat(table: &TypeTable, a: TypeId, b: TypeId) -> bool {

@@ -275,6 +275,7 @@ dependencies = [
  "utiny-frontends",
  "utiny-ir",
  "utiny-lir",
+ "utiny-query",
 ]
 
 [[package]]

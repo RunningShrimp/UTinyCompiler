@@ -33,6 +33,7 @@ pub use types::{
 };
 pub use verify::verify_ir_v2;
 pub use vm::{
-    RunLimitsV2, VmExecResult, VmValue, execute_v2, execute_v2_function,
-    execute_v2_function_with_output, execute_v2_with_output,
+    BlockedSite, DeadlockTrace, ExploreConfig, ExploreReport, RunLimitsV2, VmExecResult, VmValue,
+    execute_v2, execute_v2_function, execute_v2_function_with_output, execute_v2_with_output,
+    explore_concurrency_v2,
 };

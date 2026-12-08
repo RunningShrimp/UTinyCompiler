@@ -2,6 +2,7 @@ use super::goroutine::{
     Channel, GoroutineState, WaitOp, build_deadlock_diag, find_blocked_receiver,
     find_blocked_sender, wake_receiver, wake_sender,
 };
+use super::goroutine_scan::{collect_blocked_receivers, collect_blocked_senders};
 use super::stack::pop_i64_int;
 use super::state::VmState;
 use super::*;
@@ -24,6 +25,7 @@ pub(super) fn step_chan(
         quantum_left,
         next_wait_order,
         limits,
+        oracle,
         ..
     } = st;
     match inst {
@@ -86,7 +88,9 @@ pub(super) fn step_chan(
                         Some(source),
                     ));
                 }
-                if let Some((rgid, sel_idx)) = find_blocked_receiver(goroutines, cid) {
+                let candidates = collect_blocked_receivers(goroutines, cid);
+                if !candidates.is_empty() {
+                    let (rgid, sel_idx) = candidates[oracle.next(candidates.len(), 0) as usize];
                     wake_receiver(&mut *goroutines, &mut *ready, rgid, sel_idx, val, true);
                 } else if ch.buffer.len() < ch.cap {
                     ch.buffer.push_back(val);
@@ -117,9 +121,11 @@ pub(super) fn step_chan(
                 goroutines[*cur_gid].frames = std::mem::take(frames);
                 goroutines[*cur_gid].stack = std::mem::take(stack);
                 goroutines[*cur_gid].active_panic = active_panic.take();
-                let Some(next_gid) = ready.pop_front() else {
+                if ready.is_empty() {
                     return Err(build_deadlock_diag(goroutines));
-                };
+                }
+                let pick = oracle.next(ready.len(), 0) as usize;
+                let next_gid = ready.remove(pick).expect("non-empty ready queue");
                 *cur_gid = next_gid;
                 *frames = std::mem::take(&mut goroutines[*cur_gid].frames);
                 *stack = std::mem::take(&mut goroutines[*cur_gid].stack);
@@ -138,7 +144,9 @@ pub(super) fn step_chan(
                 if !channels[(cid - 1) as usize].buffer.is_empty() {
                     let val = channels[(cid - 1) as usize].buffer.pop_front().unwrap();
                     // If a sender was waiting on this full buffered channel, move its value in
-                    if let Some((sgid, sel_idx)) = find_blocked_sender(goroutines, cid) {
+                    let candidates = collect_blocked_senders(goroutines, cid);
+                    if !candidates.is_empty() {
+                        let (sgid, sel_idx) = candidates[oracle.next(candidates.len(), 0) as usize];
                         let sval = wake_sender(&mut *goroutines, &mut *ready, sgid, sel_idx);
                         channels[(cid - 1) as usize].buffer.push_back(sval);
                     }
@@ -146,7 +154,9 @@ pub(super) fn step_chan(
                     if *checked {
                         stack.push(VmValue::Bool { value: true });
                     }
-                } else if let Some((sgid, sel_idx)) = find_blocked_sender(goroutines, cid) {
+                } else if !collect_blocked_senders(goroutines, cid).is_empty() {
+                    let candidates = collect_blocked_senders(goroutines, cid);
+                    let (sgid, sel_idx) = candidates[oracle.next(candidates.len(), 0) as usize];
                     let val = wake_sender(&mut *goroutines, &mut *ready, sgid, sel_idx);
                     stack.push(val);
                     if *checked {
@@ -187,9 +197,11 @@ pub(super) fn step_chan(
                 goroutines[*cur_gid].frames = std::mem::take(frames);
                 goroutines[*cur_gid].stack = std::mem::take(stack);
                 goroutines[*cur_gid].active_panic = active_panic.take();
-                let Some(next_gid) = ready.pop_front() else {
+                if ready.is_empty() {
                     return Err(build_deadlock_diag(goroutines));
-                };
+                }
+                let pick = oracle.next(ready.len(), 0) as usize;
+                let next_gid = ready.remove(pick).expect("non-empty ready queue");
                 *cur_gid = next_gid;
                 *frames = std::mem::take(&mut goroutines[*cur_gid].frames);
                 *stack = std::mem::take(&mut goroutines[*cur_gid].stack);

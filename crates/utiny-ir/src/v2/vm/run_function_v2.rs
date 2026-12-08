@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use super::limits::validate_limits;
 use super::state::{Flow, VmState};
 use super::step_builtin::step_builtin;
@@ -26,9 +29,31 @@ pub(super) fn run_function_v2(
     arguments: &[VmValue],
     limits: RunLimitsV2,
 ) -> DiagnosticResult<VmExecResult> {
+    run_function_v2_with_oracle(
+        verified,
+        entry,
+        arguments,
+        limits,
+        Vec::new(),
+        Rc::new(RefCell::new(Vec::new())),
+    )
+}
+
+/// P5.1b exploration entry: identical stepping loop, but the scheduler
+/// consults a replay-capable decision oracle so alternative goroutine
+/// schedules can be enumerated. Every (choice, arity) scheduling decision is
+/// appended to `decisions`.
+pub(super) fn run_function_v2_with_oracle(
+    verified: &VerifiedIrV2,
+    entry: usize,
+    arguments: &[VmValue],
+    limits: RunLimitsV2,
+    replay: Vec<u64>,
+    decisions: Rc<RefCell<Vec<(u64, u64)>>>,
+) -> DiagnosticResult<VmExecResult> {
     validate_limits(limits)?;
     let program = verified.program();
-    let mut st = VmState::new(verified, entry, arguments, limits);
+    let mut st = VmState::with_exploration(verified, entry, arguments, limits, replay, decisions);
 
     loop {
         if st.quantum_left == 0 && !st.ready.is_empty() {

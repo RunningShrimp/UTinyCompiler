@@ -24,6 +24,7 @@ mod constraints;
 mod driver_cli;
 mod enrich;
 mod examples;
+mod expl;
 mod go0;
 mod go1;
 mod imports;
@@ -71,6 +72,7 @@ pub fn core_explain_registry() -> ExplainRegistry {
     type_entries_2::add_type_rules_2(&mut reg);
     vm::add_vm_rules(&mut reg);
     miri::add_miri_rules(&mut reg);
+    expl::add_expl_rules(&mut reg);
     examples::add_worked_examples(&mut reg);
     strict_checks::add_strict_check_rules(&mut reg);
     constraints::add_constraint_rules(&mut reg);

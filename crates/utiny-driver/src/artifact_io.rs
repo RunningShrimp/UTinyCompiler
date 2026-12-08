@@ -15,16 +15,19 @@ use utiny_core::source::digest_bytes;
 use utiny_frontends::registry::ensure_builtin_registered;
 use utiny_ir::artifact::{Artifact, MAX_ARTIFACT_BYTES};
 use utiny_ir::v2::artifact::{AnyVerifiedArtifact, ArtifactV2};
-use utiny_ir::v2::{RunLimitsV2, VmExecResult, execute_v2_with_output};
+pub use utiny_ir::v2::{ExploreConfig, ExploreReport};
+use utiny_ir::v2::{RunLimitsV2, VmExecResult, execute_v2_with_output, explore_concurrency_v2};
 use utiny_ir::vm::execute_with_frame_limit;
 pub use utiny_ir::vm::{
     DEFAULT_MAX_FRAMES, MAX_FRAME_BUDGET, MAX_STEP_BUDGET, RunLimits, RunOutcome,
 };
 
+mod explore_run;
 mod miri_run;
 mod publish_build_fn;
 mod temp_sequence;
 
+pub use explore_run::run_any_explore;
 pub use miri_run::run_any_miri;
 pub(crate) use publish_build_fn::publish;
 use publish_build_fn::publish_build;

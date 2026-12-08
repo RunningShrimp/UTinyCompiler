@@ -30,21 +30,100 @@ impl RunOptions {
         )?
         .map_or(DEFAULT_MAX_FRAMES, |value| value as usize))
     }
+
+    pub(crate) fn explore_config(&self) -> Result<artifact_io::ExploreConfig, Error> {
+        let mut config = artifact_io::ExploreConfig::default();
+        if let Some(raw) = self.explore_max_schedules.as_deref() {
+            let value = text_option(Some(raw), "--explore-max-schedules")?
+                .expect("explore-max-schedules value is present");
+            let schedules: usize = value.parse().map_err(|_| {
+                Error::Usage("--explore-max-schedules requires a positive integer".to_owned())
+            })?;
+            if schedules == 0 {
+                return Err(Error::Usage(
+                    "--explore-max-schedules requires a positive integer".to_owned(),
+                ));
+            }
+            config.max_schedules = schedules;
+        }
+        Ok(config)
+    }
+
+    /// Runs the explore-concurrency path when requested; `None` means the
+    /// plain or miri run path should proceed.
+    pub(crate) fn run_explore(&self, err_fmt: ErrorFormat) -> Result<Option<ExitCode>, Error> {
+        if self.miri && self.explore {
+            return Err(Error::Usage(
+                "--miri and --explore-concurrency are mutually exclusive".to_owned(),
+            ));
+        }
+        if !self.explore {
+            return Ok(None);
+        }
+        let (identity, report) = artifact_io::run_any_explore(
+            self.path()?,
+            self.snapshot()?,
+            self.digest()?,
+            self.limits()?,
+            self.max_frames()?,
+            self.explore_config()?,
+        )
+        .map_err(|err| Error::Report(DiagnosticReport::from(err), err_fmt))?;
+        report_identity(&identity);
+        println!(
+            "explore_report: explored={} completed={} deadlocked={} budget_exhausted={} truncated={}",
+            report.schedules_explored,
+            report.completed,
+            report.deadlocked.len(),
+            report.budget_exhausted,
+            report.truncated
+        );
+        for (index, trace) in report.deadlocked.iter().enumerate() {
+            let decisions: Vec<String> = trace
+                .decisions
+                .iter()
+                .map(|decision| decision.to_string())
+                .collect();
+            println!(
+                "explore_deadlock[{}]: decisions=[{}]",
+                index,
+                decisions.join(",")
+            );
+            for site in &trace.blocked {
+                println!(
+                    "explore_deadlock[{}]: blocked {}:{}:{}",
+                    index, site.file, site.start, site.end
+                );
+            }
+        }
+        Ok(Some(ExitCode::SUCCESS))
+    }
 }
 
 pub(crate) fn run_options(args: impl Iterator<Item = OsString>) -> Result<RunOptions, Error> {
     let mut miri = false;
+    let mut explore = false;
     let rest: Vec<OsString> = args
         .filter(|argument| {
             if argument == "--miri" {
                 miri = true;
+                false
+            } else if argument == "--explore-concurrency" {
+                explore = true;
                 false
             } else {
                 true
             }
         })
         .collect();
-    let [artifact, snapshot, digest, max_steps, max_frames] = parse_options(
+    let [
+        artifact,
+        snapshot,
+        digest,
+        max_steps,
+        max_frames,
+        explore_max_schedules,
+    ] = parse_options(
         rest.into_iter(),
         [
             "--artifact",
@@ -52,6 +131,7 @@ pub(crate) fn run_options(args: impl Iterator<Item = OsString>) -> Result<RunOpt
             "--expect-digest",
             "--max-steps",
             "--max-frames",
+            "--explore-max-schedules",
         ],
     )?;
     Ok(RunOptions {
@@ -61,6 +141,8 @@ pub(crate) fn run_options(args: impl Iterator<Item = OsString>) -> Result<RunOpt
         max_steps,
         max_frames,
         miri,
+        explore,
+        explore_max_schedules,
     })
 }
 

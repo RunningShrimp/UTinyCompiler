@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use super::frame::FrameV2;
 use super::goroutine::{Channel, Goroutine, GoroutineState};
 use super::limits::RunLimitsV2;
@@ -23,6 +26,56 @@ pub(super) struct VmState {
     pub(super) total_steps: u64,
     pub(super) next_wait_order: u64,
     pub(super) limits: RunLimitsV2,
+    pub(super) oracle: DecisionOracle,
+}
+
+/// P5.1b scheduling decision oracle. Passive oracles (normal runs) keep the
+/// deterministic default choice untouched; exploring oracles replay a
+/// recorded choice while one is available and record every
+/// (choice, arity) pair for schedule enumeration.
+pub(super) struct DecisionOracle {
+    replay: Vec<u64>,
+    cursor: usize,
+    log: Rc<RefCell<Vec<(u64, u64)>>>,
+    active: bool,
+}
+
+impl DecisionOracle {
+    pub(super) fn passive() -> Self {
+        Self {
+            replay: Vec::new(),
+            cursor: 0,
+            log: Rc::new(RefCell::new(Vec::new())),
+            active: false,
+        }
+    }
+
+    pub(super) fn exploring(replay: Vec<u64>, log: Rc<RefCell<Vec<(u64, u64)>>>) -> Self {
+        Self {
+            replay,
+            cursor: 0,
+            log,
+            active: true,
+        }
+    }
+
+    /// Resolves the next scheduling decision among `arity` alternatives.
+    /// Single-alternative decisions always take the default and are not
+    /// recorded, keeping decision logs minimal.
+    pub(super) fn next(&mut self, arity: usize, default: u64) -> u64 {
+        if !self.active || arity <= 1 {
+            return default;
+        }
+        let arity = arity as u64;
+        let choice = if self.cursor < self.replay.len() {
+            self.replay[self.cursor].min(arity - 1)
+        } else {
+            default
+        };
+        self.cursor += 1;
+        self.log.borrow_mut().push((choice, arity));
+        choice
+    }
 }
 
 pub(super) enum Flow {
@@ -66,7 +119,23 @@ impl VmState {
             total_steps: 0,
             next_wait_order: 1,
             limits,
+            oracle: DecisionOracle::passive(),
         }
+    }
+
+    /// Builds a state whose scheduler replays `replay` choices and records
+    /// every decision into `log` (P5.1b exploration).
+    pub(super) fn with_exploration(
+        verified: &VerifiedIrV2,
+        entry: usize,
+        arguments: &[VmValue],
+        limits: RunLimitsV2,
+        replay: Vec<u64>,
+        log: Rc<RefCell<Vec<(u64, u64)>>>,
+    ) -> Self {
+        let mut st = Self::new(verified, entry, arguments, limits);
+        st.oracle = DecisionOracle::exploring(replay, log);
+        st
     }
 
     pub(super) fn switch_to_ready(&mut self) {
@@ -76,7 +145,8 @@ impl VmState {
         self.goroutines[self.cur_gid].active_exception = self.active_exception.take();
         self.goroutines[self.cur_gid].state = GoroutineState::Runnable;
         self.ready.push_back(self.cur_gid);
-        self.cur_gid = self.ready.pop_front().expect("non-empty ready queue");
+        let pick = self.oracle.next(self.ready.len(), 0) as usize;
+        self.cur_gid = self.ready.remove(pick).expect("non-empty ready queue");
         self.frames = std::mem::take(&mut self.goroutines[self.cur_gid].frames);
         self.stack = std::mem::take(&mut self.goroutines[self.cur_gid].stack);
         self.active_panic = self.goroutines[self.cur_gid].active_panic.take();

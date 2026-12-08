@@ -29,8 +29,10 @@ use super::types::{BitFieldSpec, FloatWidth, IntWidth, TypeId, TypeKind, TypeTab
 
 mod diag;
 mod entry;
+mod explore;
 mod frame;
 mod goroutine;
+mod goroutine_scan;
 mod limits;
 mod map_key;
 mod numeric_cast;
@@ -65,6 +67,9 @@ mod value_ops;
 pub use entry::{
     VmExecResult, execute_v2, execute_v2_function, execute_v2_function_with_output,
     execute_v2_with_output,
+};
+pub use explore::{
+    BlockedSite, DeadlockTrace, ExploreConfig, ExploreReport, explore_concurrency_v2,
 };
 pub use limits::{
     DEFAULT_MAX_GOROUTINES, DEFAULT_MAX_MEMORY_BYTES, DEFAULT_MAX_OUTPUT_BYTES,

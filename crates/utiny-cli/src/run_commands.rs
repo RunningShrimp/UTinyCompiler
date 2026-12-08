@@ -106,6 +106,9 @@ pub(crate) fn cmd_run(
     let rest = split_common_flags(args, "run", &mut opts)?;
     let options = run_options(rest.into_iter())?;
     let err_fmt = opts.effective_error_format();
+    if let Some(code) = options.run_explore(err_fmt)? {
+        return Ok(code);
+    }
     let run_result = if options.miri {
         artifact_io::run_any_miri(
             options.path()?,
@@ -282,4 +285,6 @@ pub(crate) struct RunOptions {
     pub(crate) max_steps: Option<OsString>,
     pub(crate) max_frames: Option<OsString>,
     pub(crate) miri: bool,
+    pub(crate) explore: bool,
+    pub(crate) explore_max_schedules: Option<OsString>,
 }

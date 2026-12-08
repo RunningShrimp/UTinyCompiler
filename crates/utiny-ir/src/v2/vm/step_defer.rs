@@ -20,6 +20,7 @@ pub(super) fn step_defer(
         active_panic,
         quantum_left,
         limits,
+        oracle,
         ..
     } = st;
     match inst {
@@ -71,9 +72,11 @@ pub(super) fn step_defer(
                     }));
                 }
                 goroutines[*cur_gid].state = GoroutineState::Finished;
-                let Some(next_gid) = ready.pop_front() else {
+                if ready.is_empty() {
                     return Err(build_deadlock_diag(goroutines));
-                };
+                }
+                let pick = oracle.next(ready.len(), 0) as usize;
+                let next_gid = ready.remove(pick).expect("non-empty ready queue");
                 *cur_gid = next_gid;
                 *frames = std::mem::take(&mut goroutines[*cur_gid].frames);
                 *stack = std::mem::take(&mut goroutines[*cur_gid].stack);

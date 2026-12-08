@@ -1,6 +1,6 @@
 //! TEST-LAYOUT-01 … TEST-LAYOUT-06: crate and file layout of the frontends.
 //!
-//! The frontends are nine workspace-internal crates behind the
+//! The frontends are ten workspace-internal crates behind the
 //! `utiny-frontends` facade (`ADR-019`). These tests pin that layout by
 //! reading the workspace manifests and the source tree directly; no
 //! subprocess is spawned and no file is written.
@@ -21,9 +21,10 @@ mod frontend_oversize;
 /// depend on besides `utiny-core` and `utiny-ir` (IC-5: no third-party crate
 /// other than `serde`, no dependency on the aggregator or on the layers above
 /// it, language crates never depend on each other).
-const FRONTEND_CRATES: [(&str, &[&str]); 9] = [
+const FRONTEND_CRATES: [(&str, &[&str]); 10] = [
     ("utiny-frontend-spi", &["serde"]),
     ("utiny-stdlib", &[]),
+    ("utiny-frontends-common", &[]),
     (
         "utiny-frontend-cpreproc",
         &["utiny-frontend-spi", "utiny-stdlib"],
@@ -39,7 +40,11 @@ const FRONTEND_CRATES: [(&str, &[&str]); 9] = [
     ("utiny-frontend-go", &["utiny-frontend-spi", "utiny-stdlib"]),
     (
         "utiny-frontend-minilang",
-        &["utiny-frontend-spi", "utiny-stdlib"],
+        &[
+            "utiny-frontend-spi",
+            "utiny-stdlib",
+            "utiny-frontends-common",
+        ],
     ),
     (
         "utiny-frontend-python",
@@ -59,7 +64,7 @@ const FRONTEND_CRATES: [(&str, &[&str]); 9] = [
     ),
 ];
 
-/// The facade may depend on the nine crates above and nothing else beyond
+/// The facade may depend on the ten crates above and nothing else beyond
 /// `utiny-core` and `utiny-ir`.
 const FACADE_CRATE: &str = "utiny-frontends";
 

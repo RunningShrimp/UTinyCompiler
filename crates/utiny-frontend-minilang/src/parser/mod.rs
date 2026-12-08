@@ -17,5 +17,5 @@ mod parse_or;
 mod parse_primary;
 mod parse_struct_lit;
 
+use max_parse_depth::Parser;
 pub use max_parse_depth::parse_file;
-use max_parse_depth::{MAX_PARSE_DEPTH, Parser};

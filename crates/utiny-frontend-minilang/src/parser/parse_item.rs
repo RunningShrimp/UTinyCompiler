@@ -13,7 +13,7 @@ impl<'a> Parser<'a> {
                     sp,
                     "expected `fn` or `struct` after `pub`",
                     "declare a public function (`pub fn ...`) or struct (`pub struct ...`)",
-                    format!("item:after_pub:{}", self.recovery_steps),
+                    format!("item:after_pub:{}", self.recovery.steps()),
                     None,
                 );
                 self.sync_top_level();
@@ -35,7 +35,7 @@ impl<'a> Parser<'a> {
                     sp,
                     "expected struct name after `struct`",
                     "write `struct Name { field: Type }`",
-                    format!("struct:name:{}", self.recovery_steps),
+                    format!("struct:name:{}", self.recovery.steps()),
                     None,
                 );
                 self.sync_top_level();

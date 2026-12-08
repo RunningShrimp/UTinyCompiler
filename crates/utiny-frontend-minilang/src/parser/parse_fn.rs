@@ -14,7 +14,7 @@ impl<'a> Parser<'a> {
                     sp,
                     "expected function name after `fn`",
                     "write `fn name(params) -> Type { ... }`",
-                    format!("fn:name:{}", self.recovery_steps),
+                    format!("fn:name:{}", self.recovery.steps()),
                     None,
                 );
                 self.sync_top_level();

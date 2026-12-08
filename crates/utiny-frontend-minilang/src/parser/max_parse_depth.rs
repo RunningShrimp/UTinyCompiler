@@ -1,21 +1,21 @@
 use super::*;
+use utiny_frontends_common::{DepthGuard, RecoveryBudget};
 
 pub(super) const MAX_PARSE_DEPTH: usize = 256;
 
 pub fn parse_file(file: &str, src: &str, bag: &mut DiagnosticBag) -> FileAst {
     let tokens = lex_file(file, src, bag);
-    let max_recovery_steps = bag.limits().max_recovery_steps;
+    let limits = bag.limits();
     let mut parser = Parser {
         file,
         src_len: src.len(),
         tokens,
         pos: 0,
         bag,
-        recovery_steps: 0,
-        max_recovery_steps,
+        recovery: RecoveryBudget::from_limits(&limits),
         current_fn: String::new(),
         stmt_counter: 0,
-        depth: 0,
+        depth: DepthGuard::new(MAX_PARSE_DEPTH),
     };
     parser.parse_file()
 }
@@ -26,11 +26,10 @@ pub(super) struct Parser<'a> {
     pub(super) tokens: Vec<Token>,
     pub(super) pos: usize,
     bag: &'a mut DiagnosticBag,
-    pub(super) recovery_steps: usize,
-    max_recovery_steps: usize,
+    pub(super) recovery: RecoveryBudget,
     pub(super) current_fn: String,
     pub(super) stmt_counter: usize,
-    pub(super) depth: usize,
+    pub(super) depth: DepthGuard,
 }
 
 impl<'a> Parser<'a> {
@@ -81,12 +80,11 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn bump_recovery(&mut self) -> bool {
-        if self.recovery_steps >= self.max_recovery_steps {
+        if !self.recovery.try_step() {
             // Drain to EOF to guarantee bounded termination on pathological inputs.
             self.pos = self.tokens.len().saturating_sub(1);
             return false;
         }
-        self.recovery_steps += 1;
         true
     }
 
@@ -173,7 +171,7 @@ impl<'a> Parser<'a> {
                         sp,
                         "unexpected token at top level",
                         "expected `import`, `struct`, or `fn` declaration",
-                        format!("top:unexpected:{}", self.recovery_steps),
+                        format!("top:unexpected:{}", self.recovery.steps()),
                         None,
                     );
                     self.sync_top_level();
@@ -274,7 +272,7 @@ impl<'a> Parser<'a> {
                     sp,
                     "expected module name after `import`",
                     "write `import <module_name>;`",
-                    format!("import:missing_name:{}", self.recovery_steps),
+                    format!("import:missing_name:{}", self.recovery.steps()),
                     None,
                 );
                 self.sync_top_level();

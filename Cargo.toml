@@ -10,6 +10,7 @@ members = [
     ".",
     "crates/utiny-core",
     "crates/utiny-ir",
+    "crates/utiny-frontends-common",
     "crates/utiny-frontend-spi",
     "crates/utiny-stdlib",
     "crates/utiny-frontend-cpreproc",
@@ -30,6 +31,7 @@ default-members = [
     ".",
     "crates/utiny-core",
     "crates/utiny-ir",
+    "crates/utiny-frontends-common",
     "crates/utiny-frontend-spi",
     "crates/utiny-stdlib",
     "crates/utiny-frontend-cpreproc",
@@ -60,6 +62,7 @@ sha2 = "0.10"
 utiny-core = { path = "crates/utiny-core" }
 utiny-ir = { path = "crates/utiny-ir" }
 utiny-frontend-spi = { path = "crates/utiny-frontend-spi" }
+utiny-frontends-common = { path = "crates/utiny-frontends-common" }
 utiny-stdlib = { path = "crates/utiny-stdlib" }
 utiny-frontend-cpreproc = { path = "crates/utiny-frontend-cpreproc" }
 utiny-frontend-c = { path = "crates/utiny-frontend-c" }

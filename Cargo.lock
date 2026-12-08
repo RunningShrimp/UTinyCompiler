@@ -325,6 +325,7 @@ version = "0.1.0"
 dependencies = [
  "utiny-core",
  "utiny-frontend-spi",
+ "utiny-frontends-common",
  "utiny-ir",
  "utiny-stdlib",
 ]
@@ -373,6 +374,13 @@ dependencies = [
  "utiny-frontend-spi",
  "utiny-ir",
  "utiny-stdlib",
+]
+
+[[package]]
+name = "utiny-frontends-common"
+version = "0.1.0"
+dependencies = [
+ "utiny-core",
 ]
 
 [[package]]

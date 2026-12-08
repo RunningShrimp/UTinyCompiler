@@ -2,7 +2,7 @@ use super::*;
 
 impl<'a> Parser<'a> {
     pub(super) fn parse_block(&mut self) -> BlockAst {
-        if self.depth >= MAX_PARSE_DEPTH {
+        if !self.depth.enter() {
             let sp = self.peek().span.clone();
             self.emit_syntax(
                 sp.clone(),
@@ -17,7 +17,6 @@ impl<'a> Parser<'a> {
                 span: sp,
             };
         }
-        self.depth += 1;
         let start = self.bump().span.start; // `{`
         let mut stmts = Vec::new();
         while !self.at_eof() && self.peek().kind != TokenKind::RBrace {
@@ -45,7 +44,7 @@ impl<'a> Parser<'a> {
             );
             self.prev_end()
         };
-        self.depth -= 1;
+        self.depth.leave();
         BlockAst {
             stmts,
             span: start..end,
@@ -250,7 +249,7 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_expr(&mut self, allow_struct_lit: bool) -> Expr {
-        if self.depth >= MAX_PARSE_DEPTH {
+        if !self.depth.enter() {
             let sp = self.peek().span.clone();
             self.emit_syntax(
                 sp.clone(),
@@ -265,9 +264,8 @@ impl<'a> Parser<'a> {
                 span: sp,
             };
         }
-        self.depth += 1;
         let expr = self.parse_or(allow_struct_lit);
-        self.depth -= 1;
+        self.depth.leave();
         expr
     }
 }

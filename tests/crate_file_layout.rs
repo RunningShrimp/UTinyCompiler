@@ -21,8 +21,9 @@ const LIMIT: usize = 300;
 /// The crates TEST-LAYOUT-05 covers. Their files are not reported here a
 /// second time. A name that is misspelled here leaves its crate in this
 /// scan, where its registered files show up as violations.
-const FRONTEND_CRATES: [&str; 10] = [
+const FRONTEND_CRATES: [&str; 11] = [
     "utiny-frontends",
+    "utiny-frontends-common",
     "utiny-frontend-c",
     "utiny-frontend-cpp",
     "utiny-frontend-cpreproc",

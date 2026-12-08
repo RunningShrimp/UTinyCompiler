@@ -43,7 +43,10 @@ pub(super) fn collect_primary_exports(
             if exp.is_public && !active_exports.insert(exp.symbol.clone()) {
                 let mut diag = Diagnostic::project_config(
                     "E-LINK-DUPLICATE-SYMBOL",
-                    format!("duplicate exported symbol {:?}", exp.symbol),
+                    format!(
+                        "duplicate exported symbol {:?} (ABI-VER-08: utiny.abi.v1 has no function overloading)",
+                        exp.symbol
+                    ),
                     "ensure each exported symbol is defined in only one module",
                 );
                 diag.stage = "link".to_owned();

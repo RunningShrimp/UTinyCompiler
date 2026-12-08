@@ -55,6 +55,41 @@ pub(super) fn resolve_imports(
         let mut resolved = Vec::with_capacity(m.imports.len());
         for imp in &m.imports {
             let Some(exp) = symbol_map.get(&imp.symbol) else {
+                // ABI-SYM-07: a symbol defined by a module with only private
+                // visibility is not a native extern either. Report the
+                // private definition with both declaration spans instead of
+                // falling through to E-LINK-UNRESOLVED-SYMBOL.
+                let private_definition = active_mods.iter().find_map(|def_mod| {
+                    def_mod
+                        .exports
+                        .iter()
+                        .find(|e| !e.is_public && e.symbol == imp.symbol)
+                        .map(|e| (*def_mod, e))
+                });
+                if let Some((def_mod, private_exp)) = private_definition {
+                    let mut diag = Diagnostic::user_source_with_span(
+                        "E-ABI-SYMBOL-NOT-EXPORTED",
+                        "link",
+                        format!(
+                            "external symbol {:?} is defined by module {:?} but is not a public export (ABI-SYM-07): the definition is not part of the module ABI surface",
+                            imp.symbol, def_mod.module_id
+                        ),
+                        imp.source.clone(),
+                        "mark the definition public, or import a symbol that the defining module promises to the C ABI",
+                    );
+                    if let Some(source) = &private_exp.source {
+                        diag.related.push(RelatedSpan::new(
+                            source.file.clone(),
+                            source.start,
+                            source.end,
+                            format!("private definition of {:?} here", imp.symbol),
+                        ));
+                    }
+                    diag.anchor = Some(format!("link:not-exported:{}:{}", m.module_id, imp.symbol));
+                    bag.push_boxed(diag);
+                    resolved.push(ResolvedImportTarget::exact(0));
+                    continue;
+                }
                 if allow_native_extern {
                     // Keep the import as a native-external symbol; its CallExtern sites
                     // stay unlinked and are emitted as extern `declare`s downstream.

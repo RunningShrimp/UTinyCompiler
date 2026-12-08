@@ -3,10 +3,12 @@ use super::*;
 /// ABI-BOUND-02: by-value aggregates require per-field equality of
 /// (offset, size, align, scalar class) in addition to any layout digest.
 ///
-/// This predicate isolates the case where two signatures differ *only* in
-/// aggregate layout so the linker can report E-ABI-LAYOUT-MISMATCH instead of
-/// a generic signature mismatch: the nominal name, field names, field order and
-/// field scalar classes are equal, while size, align or byte offsets differ.
+/// This predicate isolates the case where two signatures differ because of
+/// aggregate *layout* so the linker can report E-ABI-LAYOUT-MISMATCH instead of
+/// a generic signature mismatch. A struct with the same nominal name whose
+/// fields were added, removed or reordered (size/align/offset change) is a
+/// layout mismatch; a field whose scalar class changed (i32 -> i64) is not,
+/// and stays a signature mismatch (ABI-VER-06).
 pub(super) fn layout_only_mismatch(table: &TypeTable, a: TypeId, b: TypeId) -> bool {
     if a == b {
         return false;
@@ -30,13 +32,8 @@ pub(super) fn layout_only_mismatch(table: &TypeTable, a: TypeId, b: TypeId) -> b
         ) => {
             n1.name == n2.name
                 && fl1 == fl2
-                && fields_match(table, f1, f2)
-                && (s1 != s2
-                    || a1 != a2
-                    || f1
-                        .iter()
-                        .zip(f2.iter())
-                        .any(|(x, y)| x.byte_offset != y.byte_offset))
+                && common_fields_compatible(table, f1, f2)
+                && (s1 != s2 || a1 != a2 || f1.len() != f2.len() || field_offsets_differ(f1, f2))
         }
         (
             Some(TypeKind::Union {
@@ -53,23 +50,63 @@ pub(super) fn layout_only_mismatch(table: &TypeTable, a: TypeId, b: TypeId) -> b
             }),
         ) => {
             n1.name == n2.name
-                && f1.len() == f2.len()
-                && f1.iter().zip(f2.iter()).all(|(x, y)| {
-                    x.name == y.name && (x.ty == y.ty || layout_only_mismatch(table, x.ty, y.ty))
-                })
-                && (s1 != s2 || a1 != a2)
+                && union_fields_compatible(table, f1, f2)
+                && (s1 != s2 || a1 != a2 || f1.len() != f2.len())
         }
         _ => false,
     }
 }
 
-fn fields_match(table: &TypeTable, f1: &[StructFieldDef], f2: &[StructFieldDef]) -> bool {
-    f1.len() == f2.len()
-        && f1.iter().zip(f2.iter()).all(|(x, y)| {
-            x.name == y.name
-                && x.bitfield == y.bitfield
-                && (x.ty == y.ty || layout_only_mismatch(table, x.ty, y.ty))
+/// Reordering fields changes the byte offset of the fields that keep their
+/// name, even when the multiset of offsets is unchanged; compare by name.
+fn field_offsets_differ(f1: &[StructFieldDef], f2: &[StructFieldDef]) -> bool {
+    f1.iter()
+        .any(|x| match f2.iter().find(|y| y.name == x.name) {
+            Some(y) => x.byte_offset != y.byte_offset,
+            None => false,
         })
+}
+
+/// Fields present under the same name on both sides must keep their scalar
+/// class and bitfield shape; added or reordered fields are covered by the
+/// caller's size/align/offset comparison.
+fn common_fields_compatible(
+    table: &TypeTable,
+    f1: &[StructFieldDef],
+    f2: &[StructFieldDef],
+) -> bool {
+    f1.iter()
+        .all(|x| match f2.iter().find(|y| y.name == x.name) {
+            Some(y) => {
+                x.bitfield == y.bitfield
+                    && (x.ty == y.ty
+                        || layout_only_mismatch(table, x.ty, y.ty)
+                        || both_pointers(table, x.ty, y.ty))
+            }
+            None => true,
+        })
+}
+
+/// Unions keep a single scalar class per field name; the payload bytes are
+/// covered by the size/align comparison.
+fn union_fields_compatible(table: &TypeTable, f1: &[UnionFieldDef], f2: &[UnionFieldDef]) -> bool {
+    f1.iter()
+        .all(|x| match f2.iter().find(|y| y.name == x.name) {
+            Some(y) => {
+                x.ty == y.ty
+                    || layout_only_mismatch(table, x.ty, y.ty)
+                    || both_pointers(table, x.ty, y.ty)
+            }
+            None => true,
+        })
+}
+
+/// Pointer identity is not a layout property: two modules may each declare
+/// their own version of a self-referential node type, and the pointer field
+/// still occupies one machine word on both sides.
+fn both_pointers(table: &TypeTable, a: TypeId, b: TypeId) -> bool {
+    matches!(table.get(a), Some(TypeKind::Pointer { .. }))
+        && matches!(table.get(b), Some(TypeKind::Pointer { .. }))
 }
 
 /// BOUND-02 applies to every by-value aggregate in the signature; if at least

@@ -4,7 +4,7 @@
 | 字段 | 值 |
 |---|---|
 | 需求 ID | P0.6-ABI（0.9 Phase 3 前置；P0.6 契约草案） |
-| 状态 | **草案（DRAFT，2026-12-08 draft.17）：M0 待批准；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分/ABI-CC-02 自动差分/ABI-CC-03 聚合强转/ABI-CC-05 导出方向 sret wrapper（模块与整程序）/ABI-CC-07 变参拒绝/ABI-CC-12 并行字节一致/ABI-SYM-01·02 导出名与保留前缀/ABI-SYM-04 符号可见性/ABI-SYM-06 双 span 冲突/ABI-LAYOUT-05 over-aligned 按值校验/ABI-BOUND-01·02 跨语言签名与布局分类（双侧 span）/ABI-BOUND-06·09 栈逃逸与分配器混用（值溯源）/导出方向 C ABI 类型面校验（ABI-BOUND-10、SLICE-02、ABI-LAYOUT-07、ABI-CC-06、ABI-LAYOUT-05）已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/03/04/05/07/12 与 ABI-LAYOUT-05 已按 clang 实测或实现修订（§16）** |
+| 状态 | **草案（DRAFT，2026-12-08 draft.18）：M0 待批准；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分/ABI-CC-02 自动差分/ABI-CC-03 聚合强转/ABI-CC-05 导出方向 sret wrapper（模块与整程序）/ABI-CC-07 变参拒绝/ABI-CC-12 并行字节一致/ABI-SYM-01·02 导出名与保留前缀/ABI-SYM-04 符号可见性/ABI-SYM-06 双 span 冲突/ABI-LAYOUT-05 over-aligned 按值校验/ABI-BOUND-01·02 跨语言签名与布局分类（双侧 span）/ABI-BOUND-06·09 栈逃逸与分配器混用（值溯源）/导出方向 C ABI 类型面校验（ABI-BOUND-10、SLICE-02、ABI-LAYOUT-07、ABI-CC-06、ABI-LAYOUT-05）、工作区清单 schema v2（BOUND-13/14/15）已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/03/04/05/07/12 与 ABI-LAYOUT-05 已按 clang 实测或实现修订（§16）** |
 | 验收人 | 用户与首席编译器架构师（lead 汇总） |
 | 日期 | 2026-12-07 |
 | 来源 | [ADR-018 支柱 4 / Phase 3](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)、[ADR-018 Phase 3 工作分解](../design/adr-018-work-dag.md)、[ADR-018 合规审计（2026-12-06）](../acceptance/adr-018-compliance-audit-2026-12-06.md)、[SPEC-NATIVE-001](./SPEC-NATIVE-001.md)、[SPEC-LINK-001](./SPEC-LINK-001.md)、[SPEC-TYPE-002](./SPEC-TYPE-002.md) |
@@ -71,7 +71,7 @@
 | 可见性 | `ExportFunc::is_hidden` 语义（P3.1m）+ 模块对象可见性（P3.1n）与整程序 exports 可见性（P3.1r）：非导出定义发 LLVM `hidden`（ELF `.hidden`/Mach-O `private_extern`），itable/idesc 等模块级常量发 `private`；整程序在 `ProgramIrV2::exports` 非空时同样启用，空导出程序保持 default（序列化与 `.ll` 字节不变） | `crates/utiny-ir/src/v2/module/module_format_v1.rs:18`、`crates/utiny-backend/src/codegen/emitter.rs:109-121`、`crates/utiny-backend/src/codegen/export_abi.rs:21-30`、`crates/utiny-backend/src/abi_header/modules.rs:20`、`crates/utiny-backend/src/abi_manifest.rs:34` | §6.4 | 已实现（P3.1n；`tests/abi_symbol_visibility.rs` 的 `nm` 集合差分） |
 | extern 声明 | `declare` 带 signext/zeroext 与聚合 sret/byval/寄存器类形状 | `crates/utiny-backend/src/codegen/emit_result.rs:31-48`、`abi_aggregate/mod.rs` | §6.5 | 部分（变参仍不可表达） |
 | 可变参数 | C 前端在边界前拒绝：变参调用在 `lower_call` 报错（stdio 特例除外），变参定义在整程序与模组两条装配路径由 `reject_variadic_definitions` 拒绝 | `crates/utiny-frontend-c/src/c11/body/lower_call.rs:40`、`crates/utiny-frontend-c/src/c11/variadic_guard_fn.rs`、`compile_with_cache_bag_fn.rs`、`compile_tu_module_with_mode_bag_fn.rs` | ABI-CC-07 | 已实现（P3.1q；`tests/abi_cc07_varargs.rs`；IR v2 varargs 字段仍 `UNKNOWN`） |
-| 混编清单 | 单 `language_profile` + `deny_unknown_fields` | `crates/utiny-core/src/workspace/manifest_loader.rs:3-24` | §7.5 schema v2 | 未实现 |
+| 混编清单 | schema v2：`schema_version: 2` + 每模块 `language_profile`/`exports`/`imports`/`target_triple`/`abi`；工作区共享单一 `abi` id 与 `target_triple`，模块级覆盖 → `E-ABI-IDENT-MISMATCH`；v1 清单保持 `deny_unknown_fields` 与单 profile 路径 | `crates/utiny-core/src/workspace/manifest_loader.rs`、`manifest_v2.rs`、`discovery_mode.rs`、`capture_workspace_fn.rs` | §7.5 BOUND-13/14/15 | 已实现（P3.2a；`tests/abi_manifest_v2.rs` 六项） |
 | 运行时归档 | core/go/poly 按需链接 | `crates/utiny-backend/src/runtime.rs:30-33` | §5.9 | 已实现 |
 | 入口包装 | `I32Return` 原样；`UnitReturn` 生成 `utiny_user_main` + `i32 @main()` | `crates/utiny-ir/src/v2/verify/ir.rs:65-95`、`crates/utiny-backend/src/codegen/emit_dyn_call_dispatch.rs:248-269` | ABI-CC-08 | 已实现 |
 
@@ -314,7 +314,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 
 ### 7.5 混编工作区清单（schema v2）
 
-当前 `RawWorkspaceManifest`（`crates/utiny-core/src/workspace/manifest_loader.rs:3-24`）只允许单一 `language_profile`，且 `deny_unknown_fields` 使混编字段无法表达。v2 提案：
+已实现（P3.2a）：`manifest_loader.rs::load_manifest_file` 解析后按 `schema_version` 分派，v1 分支（`load_v1`）保持原有 `deny_unknown_fields` 单 profile 行为；`schema_version: 2` 交由 `manifest_v2.rs::load_v2` 解析——`target: native` 必须带属 §3.2 的 `target_triple`，`abi` 缺省 `utiny.abi.v1`，模块级 `target_triple`/`abi` 覆盖必须等于工作区值（否则 `E-ABI-IDENT-MISMATCH`），`entries`/`exports`/`imports` 允许逐模块声明。`capture_workspace_fn.rs` 逐模块解析 profile 并做 profile/target pair 校验，header 扩展名取所有模块 profile 的并集，模块快照与快照哈希都携带 `language_profile`。v1 清单出现混合 `modules[].language_profile` 或 v2 专属字段（`target_triple`/`abi`/`exports`/`imports`）→ `E-ABI-VERSION-MISSING`（stage `module_load`）；`schema_version` 非 1/2 同样报该码。下列 JSON 为 v2 形状示例：
 
 ```json
 {
@@ -340,8 +340,11 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 ```
 
 - **BOUND-13**：v1 清单（无 `schema_version`、单 `language_profile`）必须保持字节级行为兼容：`deny_unknown_fields` 不得放宽，v2 字段仅在 `schema_version: 2` 下合法。验证：`TEST-ABI-MANIFEST-01`。
+- **已实现（P3.2a）**：v1 分支保留 `ProjectInput{workspace: None}` 与既有 capture 路径；`test_abi_manifest_01` 验证 v1 单 profile 在 capture 后仍得到 `c11/0.2` 模块，`test_abi_manifest_03` 验证 v1 出现 `target_triple`/`abi` 即报 `E-ABI-VERSION-MISSING`。
 - **BOUND-14**：v1 单语言清单缺省 `abi = "utiny.abi.v1"` 且不产生跨语言边界；若出现不同 `modules[].language_profile` 而清单仍为 v1 → `project_config` 阶段 `E-ABI-VERSION-MISSING`（引导升级 v2）。
+- **已实现（P3.2a）**：`load_v1` 先比对混合 profile、再检查 v2 专属字段，两处都返回 `E-ABI-VERSION-MISSING`（message 指向 `schema_version 2`，help 说明每模块必须有显式 `language_profile`）；v2 的 `abi` 缺省 `utiny.abi.v1`。`test_abi_manifest_02` 覆盖混合 profile，`test_abi_manifest_03` 覆盖 v2 专属字段。
 - **BOUND-15**：同一工作区所有模块共享同一 `target_triple` 与 `abi_id`；模块级覆盖 → `E-ABI-IDENT-MISMATCH`。
+- **已实现（P3.2a）**：`load_v2` 对模块级 `target_triple`/`abi` 逐项比对工作区值，不等即报 `E-ABI-IDENT-MISMATCH`（stage `link`，help 引 ABI-BOUND-15）；模块级 triple 还需在 `SUPPORTED_TARGET_TRIPLES` 内。`test_abi_manifest_06` 覆盖两条覆盖路径。
 
 ---
 
@@ -429,6 +432,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 | ABI-SYM-09 | `utiny abi dump` 的 `symbols` 按名排序、`params`/`results` 为规范键、`layout_digest` 前缀 `sha256:`；同 IR 两次 stdout/`--out` 字节相等 | `TEST-ABI-SYM-09` | 已实现（P3.1h，`tests/abi_manifest.rs`、`tests/abi_dump_cli.rs`） |
 | ABI-SYM-06 | 两模块同名导出，期望 `E-ABI-SYMBOL-COLLISION` 且 JSON 诊断含两个 span | `TEST-ABI-SYM-06` | 已实现 |
 | BOUND-01/02 | 构造签名/布局不等对，期望对应 `E-ABI-*` 且诊断有 importer/exporter 两侧 span | `TEST-ABI-BOUND-01` | 已实现（P3.1t，`tests/abi_bound_01.rs`；6 项：跨语言双 span、同语言 exporter span、纯布局分类、pointer const/mut 允许、跨语言相同签名通过、exporter 无 span 时保留两 module id；红 3/6 → 绿 6/6，2026-12-08） |
+| BOUND-13/14/15 | v1 单 profile 路径字节不变；v1 混合 profile 或 v2 专属字段 → `E-ABI-VERSION-MISSING`；v2 混编清单加载并逐模块保留 profile、header 取并集；模块级 `target_triple`/`abi` 覆盖 → `E-ABI-IDENT-MISMATCH` | `TEST-ABI-MANIFEST-01` | 已实现（P3.2a，`tests/abi_manifest_v2.rs`；6 项，红 3/6 → 绿 6/6，2026-12-08；v1 行为由既有 manifest 测试与全量套件兜底） |
 | 导出面（ABI-BOUND-10/SLICE-02/ABI-LAYOUT-07/ABI-CC-06/ABI-LAYOUT-05） | 构造含 Map/Chan/Closure 参数或结果、Slice/TaggedEnum 按值、多值结果、over-aligned 按值的 public 导出，模块验证期报对应码；指针到标量与 String 按值、hidden/private 导出保持通过 | `TEST-ABI-EXPORT-SURFACE` | 已实现（P3.1u，`tests/abi_export_surface.rs`；8 项，红 1/8 → 绿 8/8，2026-12-08） |
 | BOUND-06/09/10 | 借用逃逸、分配器混用、句柄外泄负例，期望对应 `E-ABI-*` | `TEST-ABI-BOUND-NEG` | 已实现（BOUND-06/09 值溯源，P3.1v，`tests/abi_bound_neg.rs` 八项；BOUND-10 导出方向 P3.1u，`tests/abi_export_surface.rs`；BOUND-10 导入方向 `tests/abi_boundary.rs`） |
 | ABI-VER-01..07 | §8.2 矩阵每行一个 fixture，断言接受/拒绝与诊断码 | `TEST-ABI-VER-MATRIX` | TODO |
@@ -442,6 +446,7 @@ define void @g(ptr sret(%struct.S) align 8 %out) { ... }
 - `tests/abi_symbol_names.rs` 已建（P3.1m）
 - `tests/abi_cc07_varargs.rs` 已建（P3.1q）
 - `tests/abi_bound_01.rs` 已建（P3.1t）
+- `tests/abi_manifest_v2.rs` 已建（P3.2a）
 - `tests/abi_export_surface.rs` 已建（P3.1u）
 - `tests/abi_dump_cli.rs` 已建（P3.1h）
 - `tests/abi_layout_conformance.rs` 已建（P3.1g）
@@ -496,7 +501,7 @@ func main() {
 
 - 期望 stdout：`42`；退出码 `0`。
 - 断言：`utiny build --manifest examples/abi-c-go/utiny.workspace.json --out bin` 成功；`./bin` 输出 `42`；`nm -g bin` 含 `utiny_c_scale`；`--jobs 1` 与 `--jobs 4` 输出一致。
-- 阻塞项（`TODO`）：schema v2 清单（BOUND-13）、Go extern pragma（ABI-SYM-03 之外的新前端能力）、`int32` 参数无属性差异（`i32` 无需 signext）。
+- 阻塞项（`TODO`）：Go extern pragma（ABI-SYM-03 之外的新前端能力）、`int32` 参数无属性差异（`i32` 无需 signext）。
 
 ### 11.2 Rust + C：`examples/abi-rust-c/`
 
@@ -712,3 +717,4 @@ cargo test --locked --workspace --test abi_mixed_cpp_c
 | v1.0-draft.15 | 2026-12-08 | BOUND-01/02 双侧 span 与跨语言/布局分类落地（P3.1t）：`GlobalExport` 新增 exporter 的 `language_profile`/`module_id`/`source`；`imports.rs` 在签名不匹配分支按 `layout_compat::signature_layout_only_mismatch` 选 `E-ABI-LAYOUT-MISMATCH`、按 profile 差异选 `E-ABI-SIGNATURE-MISMATCH`，否则保留 `E-LINK-SIGNATURE-MISMATCH`；三类诊断都把 exporter `source` 挂到 `related`。新增 `pointer_qualifier_compat`：仅允许 `Pointer` 的 `is_const` 不同（其余 qualifier/target 必须相同），命中后经 `PtrToPtr` 转换。`tests/abi_bound_01.rs` 六项，红 3/6 → 绿 6/6。旧口径作废：此前签名不匹配一律报 `E-LINK-SIGNATURE-MISMATCH`、不带 exporter span，且 pointer 的 `const`/`mut` 差异会被误拒。§7.1/§7.2/§10 状态更新。 |
 | v1.0-draft.16 | 2026-12-08 | 导出方向 C ABI 类型面校验落地（P3.1u）：模块验证期新增 `module/verify_exports.rs::check_export_surface`，对 `is_public && !is_hidden` 导出依次校验符号名、多值结果（ABI-CC-06）、句柄逃逸（ABI-BOUND-10）、TaggedEnum 按值（ABI-LAYOUT-07）、Slice 按值（SLICE-02）、over-aligned 按值（ABI-LAYOUT-05）；类型谓词抽到 `types/abi_surface.rs`（`handle_escape`/`slice_by_value`/`tagged_by_value`）供模块验证与链接期 `linker/abi_boundary.rs` 共用。`tests/abi_export_surface.rs` 八项，红 1/8 → 绿 8/8。旧口径作废：导出侧此前只校验符号名与 over-aligned 按值，Slice/TaggedEnum/多值结果/handle 逃逸只在 header 生成或链接器 import 侧被拒，check 阶段可静默通过；`abi_header`/`abi_manifest` 夹具相应拆出 raw/verified 两层，因为类型面拒绝现在发生在模块验证期。首次全量还暴露 cpp20 前端把全部 C++ 修饰名导出当公开面（`_Z9find_even...` 返回 tagged enum 被拒），已在 `lowerer.rs` 的 `register_functions` 按 `main`/`extern "C"` 判定 `is_hidden`（其余 C++ 修饰名 hidden），`cpp20_frontend` 12 passed。§2.1/§4/§7.3/§7.4/§10 状态更新。 |
 | v1.0-draft.17 | 2026-12-08 | BOUND-06/09 值溯源负例落地（P3.1v）：模块验证期新增 `verify/abi_lifetime/{mod,trace,errors}.rs`——对每个 `is_public && !is_hidden` 导出重放已验证块（`verify_block_with_trace` 记录每条指令栈深 before/after），栈槽与局部变量携带 `Origin{Stack,UtinyHeap,Malloc}`；跨块不动点合并（仅两侧相同保留），`Return` 结果含 `Stack` → `E-ABI-LIFETIME-ESCAPE`（ABI-BOUND-06），`HeapFreeAt` 释放 `Malloc` 来源或 `CallExtern free` 释放 `UtinyHeap` 来源 → `E-ABI-OWNERSHIP-VIOLATION`（ABI-BOUND-09）。未建模指令按栈深净变化弹/压未知值，深度不变时清空全部来源（保守防空报）。`tests/abi_bound_neg.rs` 八项，红 4/8 → 绿 8/8。新增 `E-ABI-LIFETIME-ESCAPE`/`E-ABI-OWNERSHIP-VIOLATION` ExplainRule 两条。边界：只检查本函数栈（被调内部函数自身栈指针不追踪）、未建模的释放路径不判定。§7.3/§7.4/§10 状态更新。 |
+| v1.0-draft.18 | 2026-12-08 | 混编工作区清单 schema v2 落地（P3.2a，BOUND-13/14/15）：`RawWorkspaceManifest` 新增 `schema_version`/`abi`/`target_triple` 字段，`load_manifest_file` 按 `schema_version` 分派——v1 保持 `deny_unknown_fields` 单 profile 路径不变，`schema_version: 2` 交由新模块 `manifest_v2.rs::load_v2`（`target: native` 必须带受支持 `target_triple`；模块级 `target_triple`/`abi` 必须等于工作区值否则 `E-ABI-IDENT-MISMATCH`；`abi` 缺省 `utiny.abi.v1`）。`ModuleSpec` 新增 `language_profile`/`exports`/`imports`/`target_triple`/`abi`，`ModuleSnapshot` 新增 `language_profile`；`WorkspaceConfig` 新增 `schema_version`/`abi`/`target_triple`；`capture_workspace_fn.rs` 逐模块校验 profile/target pair、header 扩展名取模块 profile 并集、快照哈希纳入模块 profile；`parallel/schedule.rs` 与各 discovery 字面量同步。v1 清单出现混合模块 profile 或 v2 专属字段报 `E-ABI-VERSION-MISSING`（`module_load`）。新增 ExplainRule `E-ABI-VERSION-MISSING`、`E-ABI-IDENT-MISMATCH`。`tests/abi_manifest_v2.rs` 六项（v1 单 profile 不变、v1 混合 profile 拒绝、v1 v2 专属字段拒绝、v2 混编加载、capture 保留模块 profile 且 header 并集、模块级 target_triple/abi 覆盖拒绝），红 3/6 → 绿 6/6。旧口径「schema v2 清单为 TODO、混编工作区无法表达」作废；v2 只支持显式 `modules`（discovery 模式仍限 v1 单 profile），Go extern pragma 等 §11 混编工程阻塞项不变。§2.1/§7.5/§9/§10 状态更新。 |

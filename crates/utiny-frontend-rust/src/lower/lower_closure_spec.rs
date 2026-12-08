@@ -115,7 +115,7 @@ impl Lowerer {
                         init_span: None,
                     },
                 ));
-                if let Some(top) = ck.scopes.first_mut() {
+                if let Some(top) = ck.scopes.root_mut() {
                     top.insert(name.clone(), lid);
                 }
             }

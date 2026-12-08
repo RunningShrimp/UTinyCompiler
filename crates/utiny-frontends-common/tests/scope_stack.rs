@@ -92,3 +92,18 @@ fn t07_root_scope_and_single_construction() {
     st.define("q", 3);
     assert_eq!(st.root().and_then(|s| s.get("q")), None);
 }
+
+#[test]
+fn t08_root_mut_seeds_outermost_scope() {
+    let mut st: ScopeStack<u8> = ScopeStack::new();
+    assert_eq!(st.root_mut().map(|root| root.len()), None);
+    st.push();
+    if let Some(root) = st.root_mut() {
+        root.insert("seed".to_owned(), 7);
+    }
+    st.push();
+    st.define("seed", 1);
+    assert_eq!(st.lookup("seed"), Some(&1));
+    st.pop();
+    assert_eq!(st.lookup("seed"), Some(&7));
+}

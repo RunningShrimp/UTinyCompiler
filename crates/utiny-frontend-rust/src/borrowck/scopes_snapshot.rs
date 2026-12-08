@@ -3,7 +3,7 @@ use super::*;
 impl<'a> BorrowCk<'a> {
     pub(super) fn scopes_snapshot(&self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
-        for s in &self.scopes {
+        for s in self.scopes.iter_scopes_rev().rev() {
             out.extend(s.keys().cloned());
         }
         out

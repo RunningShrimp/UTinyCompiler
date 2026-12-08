@@ -1,4 +1,5 @@
 use super::*;
+use utiny_frontends_common::ScopeStack;
 
 // ============================================================================
 // Post-registration validation: trait impl completeness, bound resolution
@@ -198,7 +199,7 @@ pub struct FnChecker<'a> {
     pub module: ModPath,
     pub subst: BTreeMap<String, Ty>,
     pub self_ty: Option<Ty>,
-    pub scopes: Vec<BTreeMap<String, usize>>,
+    pub scopes: ScopeStack<usize>,
     pub locals: Vec<(String, LocalInfo)>,
     /// Path-expression sites referencing locals, for final type consistency.
     pub path_refs: Vec<((String, usize, usize), usize)>,
@@ -228,7 +229,7 @@ impl<'a> FnChecker<'a> {
             module: fdef.module.clone(),
             subst,
             self_ty,
-            scopes: vec![BTreeMap::new()],
+            scopes: ScopeStack::from_scope(BTreeMap::new()),
             locals: Vec::new(),
             path_refs: Vec::new(),
             ret_ty,
@@ -261,11 +262,11 @@ impl<'a> FnChecker<'a> {
     }
 
     pub fn push_scope(&mut self) {
-        self.scopes.push(BTreeMap::new());
+        self.scopes.push();
     }
 
     pub fn pop_scope(&mut self) {
-        if self.scopes.len() > 1 {
+        if self.scopes.depth() > 1 {
             self.scopes.pop();
         }
     }
@@ -273,9 +274,7 @@ impl<'a> FnChecker<'a> {
     pub fn declare(&mut self, name: &str, info: LocalInfo) -> usize {
         let id = self.locals.len();
         self.locals.push((name.to_owned(), info));
-        if let Some(top) = self.scopes.last_mut() {
-            top.insert(name.to_owned(), id);
-        }
+        self.scopes.define(name, id);
         id
     }
 }

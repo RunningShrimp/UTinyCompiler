@@ -106,7 +106,7 @@ impl<'p, 'x> FnLower<'p, 'x> {
 
     fn all_bound_names(&self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
-        for s in &self.scopes {
+        for s in self.scopes.iter_scopes_rev().rev() {
             out.extend(s.keys().cloned());
         }
         out

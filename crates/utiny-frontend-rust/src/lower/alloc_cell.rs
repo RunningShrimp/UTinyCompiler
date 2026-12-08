@@ -131,9 +131,7 @@ impl<'p, 'x> FnLower<'p, 'x> {
         }
         // Bind param names.
         for (i, name) in self.fdef.param_names.iter().enumerate() {
-            if let Some(top) = self.scopes.last_mut() {
-                top.insert(name.clone(), param_cells[i]);
-            }
+            self.scopes.define(name.clone(), param_cells[i]);
             if has_env && i == 0 {
                 continue;
             }
@@ -167,9 +165,7 @@ impl<'p, 'x> FnLower<'p, 'x> {
                     field_idx: fi,
                 });
                 self.emit(Inst::StoreLocal(slot));
-                if let Some(top) = self.scopes.last_mut() {
-                    top.insert(name, slot);
-                }
+                self.scopes.define(name, slot);
             }
         }
         // Return slot for non-unit fns.
@@ -265,7 +261,7 @@ impl<'p, 'x> FnLower<'p, 'x> {
     // ------------------------------------------------------------------
 
     pub(super) fn push_scope(&mut self) {
-        self.scopes.push(BTreeMap::new());
+        self.scopes.push();
         self.emit(Inst::ScopeEnter);
     }
 
@@ -277,9 +273,7 @@ impl<'p, 'x> FnLower<'p, 'x> {
     pub(super) fn declare_local(&mut self, name: &str, ty: &Ty) -> usize {
         let slot = self.new_cell_slot(ty);
         self.alloc_cell(slot);
-        if let Some(top) = self.scopes.last_mut() {
-            top.insert(name.to_owned(), slot);
-        }
+        self.scopes.define(name.to_owned(), slot);
         slot
     }
 }

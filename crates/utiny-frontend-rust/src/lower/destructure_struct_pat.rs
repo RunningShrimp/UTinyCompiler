@@ -162,12 +162,7 @@ impl<'p, 'x> FnLower<'p, 'x> {
     }
 
     fn lookup_slot(&self, name: &str) -> Option<&usize> {
-        for s in self.scopes.iter().rev() {
-            if let Some(slot) = s.get(name) {
-                return Some(slot);
-            }
-        }
-        None
+        self.scopes.lookup(name)
     }
 
     pub(super) fn slot_of(&self, name: &str) -> Option<usize> {

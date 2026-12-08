@@ -1,4 +1,5 @@
 use super::*;
+use utiny_frontends_common::ScopeStack;
 
 impl Cx {
     pub(super) fn map_enum_ty(&mut self, prog: &CheckedCrate, id: EnumId, args: &[Ty]) -> TypeId {
@@ -126,7 +127,7 @@ pub struct FnLower<'p, 'x> {
     pub(super) blocks: Vec<BlockIrV2>,
     cur: usize,
     pub(super) next_slot: usize,
-    pub(super) scopes: Vec<BTreeMap<String, usize>>,
+    pub(super) scopes: ScopeStack<usize>,
     pub(super) slot_front_tys: Vec<Ty>,
     pub(super) slot_ptr_tyids: Vec<TypeId>,
     pub(super) flag_slots: BTreeMap<usize, usize>,
@@ -164,7 +165,7 @@ impl<'p, 'x> FnLower<'p, 'x> {
             blocks: Vec::new(),
             cur: 0,
             next_slot: fdef.param_tys.len(),
-            scopes: vec![BTreeMap::new()],
+            scopes: ScopeStack::from_scope(BTreeMap::new()),
             slot_front_tys: vec![Ty::Unit; fdef.param_tys.len()],
             slot_ptr_tyids: vec![TypeId(0); fdef.param_tys.len()],
             flag_slots: BTreeMap::new(),

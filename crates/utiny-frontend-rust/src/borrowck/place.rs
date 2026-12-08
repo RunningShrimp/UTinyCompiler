@@ -1,4 +1,5 @@
 use super::*;
+use utiny_frontends_common::ScopeStack;
 
 /// A place identifies a local variable plus an optional field projection path.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -100,7 +101,7 @@ pub struct BorrowCk<'a> {
     bag: &'a mut DiagnosticBag,
     pub(super) fdef: &'a FnDef,
     pub(super) locals: Vec<LocalDecl>,
-    pub(super) scopes: Vec<BTreeMap<String, usize>>,
+    pub(super) scopes: ScopeStack<usize>,
     pub(super) state: FlowState,
     /// Precomputed last read position per local.
     pub(super) last_read: BTreeMap<usize, usize>,
@@ -118,7 +119,7 @@ impl<'a> BorrowCk<'a> {
             bag,
             fdef,
             locals: Vec::new(),
-            scopes: vec![BTreeMap::new()],
+            scopes: ScopeStack::from_scope(BTreeMap::new()),
             state: FlowState::default(),
             last_read: BTreeMap::new(),
             pos: 0,
@@ -147,7 +148,7 @@ impl<'a> BorrowCk<'a> {
         self.scan_reads_block(&body, 2);
         // Pass 2: the real analysis.
         self.pos = 0;
-        self.scopes = vec![BTreeMap::new()];
+        self.scopes = ScopeStack::from_scope(BTreeMap::new());
         self.locals.clear();
         for (i, name) in self.fdef.param_names.iter().enumerate() {
             let ty = self.fdef.param_tys[i].clone();
@@ -184,23 +185,16 @@ impl<'a> BorrowCk<'a> {
             mutable,
             decl_span: span,
         });
-        if let Some(top) = self.scopes.last_mut() {
-            top.insert(name.to_owned(), id);
-        }
+        self.scopes.define(name, id);
         id
     }
 
     pub(super) fn lookup(&self, name: &str) -> Option<usize> {
-        for s in self.scopes.iter().rev() {
-            if let Some(&id) = s.get(name) {
-                return Some(id);
-            }
-        }
-        None
+        self.scopes.lookup(name).copied()
     }
 
     pub(super) fn push_scope(&mut self) {
-        self.scopes.push(BTreeMap::new());
+        self.scopes.push();
     }
 
     pub(super) fn pop_scope(&mut self) {

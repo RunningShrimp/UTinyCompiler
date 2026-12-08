@@ -86,6 +86,12 @@ impl<V> ScopeStack<V> {
     pub fn root(&self) -> Option<&BTreeMap<String, V>> {
         self.scopes.first()
     }
+
+    /// Mutable access to the root scope, for consumers that seed captured
+    /// names into the outermost binding layer after construction.
+    pub fn root_mut(&mut self) -> Option<&mut BTreeMap<String, V>> {
+        self.scopes.first_mut()
+    }
 }
 
 #[cfg(test)]
@@ -105,6 +111,24 @@ mod tests {
         let mut stack = ScopeStack::new();
         stack.define("lost", 1);
         assert_eq!(stack.lookup("lost"), None);
+    }
+
+    #[test]
+    fn root_mut_targets_outermost_layer_only() {
+        let mut stack = ScopeStack::new();
+        assert_eq!(stack.root_mut().map(|root| root.len()), None);
+        stack.push();
+        if let Some(root) = stack.root_mut() {
+            root.insert("seed".to_owned(), 1);
+        }
+        stack.push();
+        stack.define("seed", 2);
+        if let Some(root) = stack.root_mut() {
+            root.insert("seed".to_owned(), 3);
+        }
+        assert_eq!(stack.lookup_in_current("seed"), Some(&2));
+        stack.pop();
+        assert_eq!(stack.lookup("seed"), Some(&3));
     }
 
     #[test]

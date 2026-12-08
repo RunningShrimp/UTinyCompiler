@@ -2,12 +2,7 @@ use super::*;
 
 impl<'a> FnChecker<'a> {
     pub fn lookup_local(&self, name: &str) -> Option<usize> {
-        for scope in self.scopes.iter().rev() {
-            if let Some(&id) = scope.get(name) {
-                return Some(id);
-            }
-        }
-        None
+        self.scopes.lookup(name).copied()
     }
 
     pub fn mark_read(&mut self, id: usize) {

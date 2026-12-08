@@ -1,5 +1,6 @@
 //! Whole-program verification for IR v2.
 
+mod abi_lifetime;
 mod block;
 mod block_aggregate;
 mod block_arith;
@@ -19,5 +20,6 @@ mod helpers;
 mod ir;
 mod types_state;
 
+pub(crate) use abi_lifetime::check_module_abi_lifetimes;
 pub(crate) use function::verify_functions_with_imports;
 pub use ir::verify_ir_v2;

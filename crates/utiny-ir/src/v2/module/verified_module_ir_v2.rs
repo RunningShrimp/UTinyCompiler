@@ -84,6 +84,7 @@ pub fn verify_module_ir_v2(module: ModuleIrV2) -> DiagnosticResult<VerifiedModul
         &module.itables,
         Some(&import_sigs),
     )?;
+    check_module_abi_lifetimes(&module, &import_sigs)?;
     Ok(VerifiedModuleIrV2 { module })
 }
 

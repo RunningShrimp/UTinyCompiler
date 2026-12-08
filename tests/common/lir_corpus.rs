@@ -122,7 +122,7 @@ pub const TRAPPING: &[(&str, &str, &str)] = &[
     ),
     (
         "trap-null-deref",
-        "int *pick(int c) { int x = 1; int *a = 0; int *b = &x; if (c) { return a; } return b; }\nint main(void) { int *p = pick(1); return *p; }\n",
+        "static int *pick(int c) { int x = 1; int *a = 0; int *b = &x; if (c) { return a; } return b; }\nint main(void) { int *p = pick(1); return *p; }\n",
         "E-VM-NULL-DEREF",
     ),
     (

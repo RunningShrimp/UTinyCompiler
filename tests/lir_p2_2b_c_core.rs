@@ -366,7 +366,7 @@ fn test_lir_p2_2b_10_implicit_trap_codes_match_the_vm() {
         ),
         (
             "trap-null",
-            "int *pick(int c) { int x = 1; int *a = 0; int *b = &x; if (c) { return a; } return b; }\nint main(void) { int *p = pick(1); return *p; }\n",
+            "static int *pick(int c) { int x = 1; int *a = 0; int *b = &x; if (c) { return a; } return b; }\nint main(void) { int *p = pick(1); return *p; }\n",
             "E-VM-NULL-DEREF",
         ),
         (

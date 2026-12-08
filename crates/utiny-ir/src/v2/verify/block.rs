@@ -14,6 +14,15 @@ struct VerifyCtx<'a> {
     imports: Option<&'a [(Vec<TypeId>, Vec<TypeId>)]>,
 }
 
+/// Records how many values an instruction consumed and produced, so later
+/// analysis passes (ABI lifetime provenance) can replay value origins without
+/// re-deriving per-family arity tables.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct StackDelta {
+    pub(super) before: usize,
+    pub(super) after: usize,
+}
+
 pub(super) fn verify_block_with_imports(
     block: &BlockIrV2,
     func: &FunctionIrV2,
@@ -22,6 +31,47 @@ pub(super) fn verify_block_with_imports(
     functions: &[FunctionIrV2],
     itables: &[ITableDef],
     imports: Option<&[(Vec<TypeId>, Vec<TypeId>)]>,
+) -> DiagnosticResult<LocalEffects> {
+    verify_block_inner(
+        block, func, locals, table, functions, itables, imports, None,
+    )
+}
+
+/// Same verification as verify_block_with_imports, additionally returning one
+/// StackDelta per instruction in declaration order.
+pub(super) fn verify_block_with_trace(
+    block: &BlockIrV2,
+    func: &FunctionIrV2,
+    locals: &[Option<TypeId>],
+    table: &TypeTable,
+    functions: &[FunctionIrV2],
+    itables: &[ITableDef],
+    imports: Option<&[(Vec<TypeId>, Vec<TypeId>)]>,
+) -> DiagnosticResult<(LocalEffects, Vec<StackDelta>)> {
+    let mut trace = Vec::with_capacity(block.instructions.len());
+    let effects = verify_block_inner(
+        block,
+        func,
+        locals,
+        table,
+        functions,
+        itables,
+        imports,
+        Some(&mut trace),
+    )?;
+    Ok((effects, trace))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_block_inner(
+    block: &BlockIrV2,
+    func: &FunctionIrV2,
+    locals: &[Option<TypeId>],
+    table: &TypeTable,
+    functions: &[FunctionIrV2],
+    itables: &[ITableDef],
+    imports: Option<&[(Vec<TypeId>, Vec<TypeId>)]>,
+    mut trace: Option<&mut Vec<StackDelta>>,
 ) -> DiagnosticResult<LocalEffects> {
     let mut stack: Vec<TypeId> = Vec::new();
     let mut effects = LocalEffects::default();
@@ -35,7 +85,14 @@ pub(super) fn verify_block_with_imports(
     };
 
     for inst in &block.instructions {
+        let before = stack.len();
         verify_instruction(inst, &mut stack, &mut effects, &cx)?;
+        if let Some(trace) = trace.as_deref_mut() {
+            trace.push(StackDelta {
+                before,
+                after: stack.len(),
+            });
+        }
     }
 
     verify_terminator(block.terminator, &mut stack, func, table)?;

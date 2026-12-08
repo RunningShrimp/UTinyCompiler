@@ -1,6 +1,6 @@
 use super::inst::{FunctionIrV2, ITableDef};
 use super::types::{TypeId, TypeKind, TypeTable};
-use super::verify::verify_functions_with_imports;
+use super::verify::{check_module_abi_lifetimes, verify_functions_with_imports};
 use crate::artifact::MAX_ARTIFACT_BYTES;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;

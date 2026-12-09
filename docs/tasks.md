@@ -169,13 +169,14 @@
   - 实现证据（2026-12-09）：红态 `--test harness` → `error: no test target named 'harness' in default-run packages`（exit 101）；绿态 ci.yml 重写为双 job——`quality-gate`（matrix ubuntu-latest/macos-latest × stable 工具链，fmt/build/check/clippy/all-targets + 五组显式门：R8 四门、crate_file_layout/frontend_crate_layout/phase2_exit_matrix、ABI 混编 5 目标、Query 4 目标、Miri 7 目标 + wasm32 3 目标、self-check、N/A checks）与 `coverage`（ubuntu 专岗，cargo-llvm-cov v0.9.2 sha256 钉死）。静态校验：ruby YAML 解析通过，ci.yml 引用的 26 个 `--test` 目标对当前树 124 个真实目标零缺失。本地验证 exit 0：四门 33+2+4+7 passed、`bash scripts/self-check.sh` PASS。
   - 冲突豁免（R6 留痕）：验收标准「Rust 1.85 矩阵全绿」与 U24 用户裁决（2026-12-06「不再实测 1.85、不再补证」，见 `docs/research/unknowns.md` U24）直接冲突，按裁决执行——CI 采用 stable 工具链（满足 AGENTS.md「Rust ≥ 1.85」与清单 `rust-version = "1.85"` 声明），不接入 1.85 专测，U24 维持不补证、待用户重新发起。U19 的 Linux ELF 证据待真实 GitHub Actions run 产出后补证（本地无法实证远端 runner）。
 
-- [ ] T15 瘦身 `docs/INSTANCE.md` 为活体状态首页并清理仓库上下文噪音（`OPT-02` · Wave 1）
+- [x] T15 瘦身 `docs/INSTANCE.md` 为活体状态首页并清理仓库上下文噪音（`OPT-02` · Wave 1）
   - 用户动作：将膨胀超 100KB 的历史账本归档，保留 ≤200 行单源活体状态索引，并清理废弃规格与临时 `.suggested.md` / `.mimosa/` 噪音。
   - 对应规格：AGENTS.md R1/R6；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P0-2。
   - 前置依赖：`G-OPT-0`。写入边界：`docs/INSTANCE.md`、`docs/archive/`、`docs/specs/deprecated/`、`AGENTS.md`、清理噪音文件。
   - 验收标准：`docs/INSTANCE.md` ≤200 行且无重复章节号；历史流水归档至 `docs/archive/instance-ledger-2026-12.md`；废弃规格移入 `docs/specs/deprecated/`；`AGENTS.md` ≤100 行且 <3,000 字符。
   - 验证命令：`test "$(wc -l < docs/INSTANCE.md)" -le 200 && test "$(wc -l < AGENTS.md)" -le 100 && bash scripts/self-check.sh`
   - Git 检查点：`docs: slim INSTANCE.md to live status index and archive legacy specs`
+  - 实现证据（2026-12-09）：红态红字数 `wc -l docs/INSTANCE.md` = 981（>200，RED_EXIT=1 留痕 `/tmp/t15_red.log`），AGENTS.md 3,714 字符（>3,000）。绿态：① `git mv docs/INSTANCE.md docs/archive/instance-ledger-2026-12.md` 无损归档（981 行 / 212,054 字符完整流水，顶部加归档留痕头）；新写 72 行 / 7,227 字符活体首页（章节号唯一：一、当前版本与各阶段状态表 / 二、八道 Gate 审批表 / 三、现行生效规格索引 / 四、活跃约束 / 五、UNKNOWN 链接）；② `git mv` SPEC-HARNESS/LOOP/METRIC/EVID-001 → `docs/specs/deprecated/`（CAP/SEM 按契约不动），`docs/specs/README.md` 废弃段更新指向，全仓断链扫描零命中；③ `AGENTS.md` 裁至 37 行 / 3,796 字符（保留 R1–R8 与全部验证命令，新增归档账本链接，R1 grep 锚 `^. G5[.]5 .* 已确认 ` 对新 Gate 表实跑命中）；④ 清理 5 个 `*.suggested.md`/`temp.md`（git rm）与 `.mimosa/`（rm -rf）。验证命令 exit 0 + `bash scripts/self-check.sh` PASS×2。
 
 - [x] T16 升级 `.claude/settings.json` 内环秒级确定性门禁（`OPT-03` · Wave 1）
   - 用户动作：补保 `Cargo.toml`、阻断高危 `Bash` 命令，并在编辑 `.rs` 文件后 <1s 内即时触发 300 行棘轮与 `rustfmt --check`。

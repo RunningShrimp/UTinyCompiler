@@ -1,6 +1,6 @@
 use super::*;
 
-/// Rust 2024 language frontend (`WholeProjectV2`).
+/// Rust 2024 language frontend (`ModularV2`, P3.2c mixed-language C ABI).
 pub struct Rust2024Frontend;
 
 impl LanguageFrontend for Rust2024Frontend {
@@ -16,15 +16,17 @@ impl LanguageFrontend for Rust2024Frontend {
             source_extensions: vec![".rs".to_owned()],
             entry_policy: EntrySignaturePolicy::UnitReturn,
             supports_stdlib: true,
-            // WholeProjectV2 mode: `--jobs N` parallelism is handled inside the
-            // frontend, not via the driver's v3 module-parallel pipeline.
+            // Whole-project parallelism is handled inside the frontend, not
+            // via the driver's v3 module-parallel pipeline.
             supports_parallel_modules: false,
             supports_multi_error_recovery: true,
         }
     }
 
     fn compilation_mode(&self) -> CompilationMode {
-        CompilationMode::WholeProjectV2
+        // P3.2c: rust2024 modules compile as self-contained ModularV2 units,
+        // which is what unlocks mixed-language (C + rust) workspaces.
+        CompilationMode::ModularV2
     }
 
     fn discover_workspace(&self, root: &Path) -> Option<DiagnosticResult<ProjectInput>> {
@@ -45,6 +47,26 @@ impl LanguageFrontend for Rust2024Frontend {
 
     fn compile_project(&self, ctx: &mut ProjectCompileContext<'_>) -> FrontendProjectOutput {
         compile_rust_project(ctx)
+    }
+
+    fn unit_granularity(&self) -> UnitGranularity {
+        // One self-contained crate per workspace module (SPEC-ABI-001 11.2:
+        // cross-crate references into other workspace modules are out of
+        // scope for utiny.abi.v1 mixed workspaces).
+        UnitGranularity::PerModule
+    }
+
+    fn prepare_unit_key(
+        &self,
+        ws: &WorkspaceSnapshot,
+        module: &ModuleSnapshot,
+        dep_interfaces: &BTreeMap<String, String>,
+    ) -> Result<UnitCacheInput, DiagnosticBag> {
+        prepare_rust_unit_key(ws, module, dep_interfaces)
+    }
+
+    fn compile_unit(&self, ctx: &UnitCompileContext<'_>) -> FrontendUnitOutput {
+        compile_rust_unit(ctx)
     }
 
     fn explain_rules(&self) -> Vec<ExplainRule> {

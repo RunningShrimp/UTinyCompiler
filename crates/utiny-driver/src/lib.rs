@@ -20,6 +20,7 @@ pub use lower_to_lir::{lower_compiled_program_to_lir, lower_to_lir};
 pub use outcomes::{BuildOutcome, CheckOutcome, CompiledProgram};
 pub use query_layers::{LayerState, QueryDep, QueryLayer, QueryLayers, QueryStats, QueryValue};
 pub use session::Session;
+pub use utiny_core::abi::SUPPORTED_TARGET_TRIPLES;
 pub use utiny_core::project::ProjectInput;
 pub use utiny_frontends::registry::FrontendRegistry as RegisteredFrontends;
 pub use utiny_frontends::spi::LanguageFrontend;

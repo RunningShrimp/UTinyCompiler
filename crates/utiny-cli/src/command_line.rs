@@ -14,7 +14,7 @@ pub(crate) const USAGE: &str = "Usage:
               [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
               [--error-format short|human|json|json-compact] [--max-errors N] [--deny-warnings]
   utiny abi header (--manifest PATH | --root DIR | --compile-commands PATH)
-              --out PATH
+              [--out PATH]
   utiny abi dump (--manifest PATH | --root DIR | --compile-commands PATH)
               [--out PATH]
   utiny run --artifact PATH [--expect-snapshot ID] [--expect-digest DIGEST]
@@ -23,6 +23,8 @@ pub(crate) const USAGE: &str = "Usage:
   utiny graph (--manifest PATH | --root DIR | --compile-commands PATH)
               [--format text|json|dot] [--error-format short|human|json|json-compact]
   utiny --explain CODE [--profile PROFILE]
+  utiny explain CODE [--profile PROFILE]
+  utiny info [--format json]
   utiny --help | --version
 
 With --target native, build emits a standalone artifact; --target-triple picks
@@ -239,12 +241,24 @@ pub(crate) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<ExitCode,
     }
 
     let command = args.next();
+    let sub_help = args
+        .peek()
+        .and_then(|arg| arg.to_str())
+        .is_some_and(|arg| arg == "--help" || arg == "-h");
     match command.as_deref().and_then(OsStr::to_str) {
+        Some(name @ ("check" | "build" | "run" | "graph" | "abi" | "explain" | "info"))
+            if sub_help =>
+        {
+            print!("{}", subcommand_help(name));
+            Ok(ExitCode::SUCCESS)
+        }
         Some("check") => cmd_check(args, opts),
         Some("build") => cmd_build(args, opts),
         Some("run") => cmd_run(args, opts),
         Some("abi") => cmd_abi(args, opts),
         Some("graph") => cmd_graph(args, opts),
+        Some("explain") => cmd_explain(args),
+        Some("info") => cmd_info(args),
         Some("--explain") => cmd_explain(args),
         Some("--help" | "-h") if args.peek().is_none() => {
             println!("{USAGE}");
@@ -256,7 +270,7 @@ pub(crate) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<ExitCode,
         }
         Some(other) => Err(Error::Usage(format!("unknown command or option: {other}"))),
         None => Err(Error::Usage(
-            "expected check, build, run, graph or --explain".to_owned(),
+            "expected check, build, run, graph, explain, info or --explain".to_owned(),
         )),
     }
 }

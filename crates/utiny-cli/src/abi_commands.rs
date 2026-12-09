@@ -42,7 +42,6 @@ fn cmd_abi_header(
         args,
         ["--manifest", "--root", "--compile-commands", "--out"],
     )?;
-    let out = required(out.as_deref(), "--out")?;
     let error_format = opts.effective_error_format();
     let (input, base) = resolve_cli_project(
         manifest.as_deref(),
@@ -54,7 +53,12 @@ fn cmd_abi_header(
     let header = session
         .abi_header(&input)
         .map_err(|report| Error::Report(report, error_format))?;
-    write_output(Path::new(out), header.as_bytes(), "abi header")?;
+    match out.as_deref() {
+        Some(out_path) => write_output(Path::new(out_path), header.as_bytes(), "abi header")?,
+        None => std::io::stdout()
+            .write_all(header.as_bytes())
+            .map_err(|error| Error::Io(format!("cannot write abi header to stdout: {error}")))?,
+    }
     Ok(ExitCode::SUCCESS)
 }
 

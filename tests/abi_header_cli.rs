@@ -194,16 +194,35 @@ fn test_abi_header_cli_03_whole_project_profile_is_rejected() {
     );
 }
 
+// Superseded by T19 (OPT-06): a missing `--out` is no longer an error — the
+// header now prints to stdout by default. The old error-path assertion
+// (exit 2 + stderr "--out") was replaced by the stdout contract below.
 #[test]
-fn test_abi_header_cli_04_requires_out() {
+fn test_abi_header_cli_04_defaults_to_stdout_without_out() {
     let p = TempProject::new("04");
     write_c_module(&p, "c11/0.3");
     let out = run_cli(&p.0, &["abi", "header", "--manifest", "project.json"]);
-    assert_eq!(out.status.code(), Some(2), "stderr {}", stderr_of(&out));
+    assert_eq!(out.status.code(), Some(0), "stderr {}", stderr_of(&out));
+    let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
-        stderr_of(&out).contains("--out"),
-        "missing --out must be reported: {}",
-        stderr_of(&out)
+        !stdout.trim().is_empty(),
+        "abi header without --out must print the header to stdout"
+    );
+    let _ = run_cli(
+        &p.0,
+        &[
+            "abi",
+            "header",
+            "--manifest",
+            "project.json",
+            "--out",
+            "hdr.h",
+        ],
+    );
+    assert_eq!(
+        stdout,
+        p.read("hdr.h"),
+        "stdout form and --out file form must carry the same header bytes"
     );
 }
 

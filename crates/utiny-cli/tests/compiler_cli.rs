@@ -283,3 +283,126 @@ fn json_format_routes_usage_errors_as_json_lines() {
         "usage message must be preserved: {usage}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// T19 (OPT-06): read-only `utiny info` self-description, `explain` subcommand
+// form, and per-subcommand help (post-adr-018 DAG T19).
+// ---------------------------------------------------------------------------
+
+/// T19-INFO-01: `utiny info --format json` is a read-only, deterministic,
+/// byte-stable self-description carrying profiles, target triples, backends,
+/// emit forms, and the diagnostic schema version.
+#[test]
+fn t19_info_json_is_deterministic_capability_snapshot() {
+    let project = Project::new("c11/0.3", "main.c", "int main(void) { return 0; }\n");
+    let first = project.command(&["info", "--format", "json"], 0);
+    let second = project.command(&["info", "--format", "json"], 0);
+    let stdout = String::from_utf8(first.stdout).unwrap();
+    assert!(
+        !stdout.is_empty(),
+        "info must print to stdout, stderr={}",
+        String::from_utf8(first.stderr).unwrap()
+    );
+    assert_eq!(
+        stdout,
+        String::from_utf8(second.stdout).unwrap(),
+        "info output must be byte-deterministic across runs"
+    );
+    let v: serde_json::Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|e| panic!("info --format json must be one JSON document: {e}: {stdout}"));
+    let profiles = v["profiles"].as_array().expect("profiles array");
+    assert_eq!(profiles.len(), 12, "12 registered profiles expected: {v}");
+    assert!(
+        profiles.iter().all(|p| p.is_string()),
+        "profiles must be strings: {v}"
+    );
+    let triples = v["target_triples"].as_array().expect("triples array");
+    assert_eq!(triples.len(), 3, "identity table has 3 triples: {v}");
+    assert!(
+        triples.iter().any(|t| t == "aarch64-apple-darwin")
+            && triples.iter().any(|t| t == "wasm32-unknown-unknown")
+            && triples.iter().any(|t| t == "x86_64-unknown-linux-gnu"),
+        "identity triples expected: {v}"
+    );
+    let backends = v["backends"].as_array().expect("backends array");
+    assert!(
+        backends.contains(&serde_json::json!("llvm-ir"))
+            && backends.contains(&serde_json::json!("c11-emit")),
+        "built-in backends expected: {v}"
+    );
+    let emit = v["emit_forms"].as_array().expect("emit forms array");
+    for form in ["exe", "obj", "staticlib", "cdylib", "llvm-ir", "c11"] {
+        assert!(
+            emit.contains(&serde_json::json!(form)),
+            "emit form {form} must be advertised: {v}"
+        );
+    }
+    assert_eq!(v["diagnostic_schema"], "v1", "schema version: {v}");
+}
+
+/// T19-INFO-02: `utiny info` without `--format` defaults to the human form and
+/// still succeeds; `--format json` is the only pinned machine form.
+#[test]
+fn t19_info_default_form_succeeds_readonly() {
+    let project = Project::new("c11/0.3", "main.c", "int main(void) { return 0; }\n");
+    let out = project.command(&["info"], 0);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        stdout.contains("c11/0.3") && stdout.contains("aarch64-apple-darwin"),
+        "human info must name profiles and triples: {stdout}"
+    );
+    let bad = project.command(&["info", "--format", "yaml"], 2);
+    let bad_err = String::from_utf8(bad.stderr).unwrap();
+    assert!(
+        bad_err.contains("--error-format") || bad_err.contains("format"),
+        "unknown info format must be a usage error: {bad_err}"
+    );
+}
+
+/// T19-EXPLAIN-01: `utiny explain CODE` (subcommand form) renders byte-identical
+/// text to `utiny --explain CODE` (flag form).
+#[test]
+fn t19_explain_subcommand_matches_flag_form() {
+    let project = Project::new("c11/0.3", "main.c", "int main(void) { return 0; }\n");
+    let flag = project.command(&["--explain", "E-C0-SYNTAX"], 0);
+    let sub = project.command(&["explain", "E-C0-SYNTAX"], 0);
+    let flag_out = String::from_utf8(flag.stdout).unwrap();
+    let sub_out = String::from_utf8(sub.stdout).unwrap();
+    assert!(!flag_out.is_empty(), "flag explain must render: {flag_out}");
+    assert_eq!(
+        flag_out, sub_out,
+        "explain subcommand and --explain flag must be byte-identical"
+    );
+    let unknown_flag = project.command(&["--explain", "E-NOT-A-CODE"], 1);
+    let unknown_sub = project.command(&["explain", "E-NOT-A-CODE"], 1);
+    assert_eq!(
+        String::from_utf8(unknown_flag.stderr).unwrap(),
+        String::from_utf8(unknown_sub.stderr).unwrap(),
+        "unknown-code diagnostics must match across both forms"
+    );
+}
+
+/// T19-HELP-01: `utiny <subcmd> --help` prints a concise per-subcommand help and
+/// exits 0 without touching the project.
+#[test]
+fn t19_subcommand_help_is_concise() {
+    let project = Project::new("c11/0.3", "main.c", "int main(void) { return 0; }\n");
+    for subcmd in ["check", "build", "run", "graph", "abi", "info", "explain"] {
+        let out = project.command(&[subcmd, "--help"], 0);
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            !stdout.trim().is_empty(),
+            "{subcmd} --help must print help, stderr={}",
+            String::from_utf8(out.stderr).unwrap()
+        );
+        assert!(
+            stdout.len() < 2000,
+            "{subcmd} --help must stay concise (<2000 bytes): {}",
+            stdout.len()
+        );
+        assert!(
+            stdout.contains(subcmd),
+            "{subcmd} --help must mention the subcommand: {stdout}"
+        );
+    }
+}

@@ -28,4 +28,8 @@ test -f docs/detailed-design/api-contracts/diagnostic-json.schema.json
 # needs only a Rust toolchain.
 cargo test --locked --workspace --test schema_self_check
 
+# Machine-readable docs stay in sync with the real CLI (tasks.md T23, OPT-10):
+# nav budget, registry parity, flag existence and the forbidden-vocabulary gate.
+cargo test --locked --workspace --test llms_txt_sync
+
 echo "PASS: self-check"

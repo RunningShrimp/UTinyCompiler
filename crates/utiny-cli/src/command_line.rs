@@ -251,9 +251,9 @@ pub(crate) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<ExitCode,
         .and_then(|arg| arg.to_str())
         .is_some_and(|arg| arg == "--help" || arg == "-h");
     match command.as_deref().and_then(OsStr::to_str) {
-        Some(name @ ("check" | "build" | "run" | "graph" | "abi" | "explain" | "info"))
-            if sub_help =>
-        {
+        Some(
+            name @ ("check" | "build" | "run" | "graph" | "abi" | "explain" | "info" | "query"),
+        ) if sub_help => {
             print!("{}", subcommand_help(name));
             Ok(ExitCode::SUCCESS)
         }

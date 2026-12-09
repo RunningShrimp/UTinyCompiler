@@ -1,0 +1,218 @@
+# UTinyCompiler — full agent reference (llms-full.txt)
+
+Single-source machine-readable reference. Synced against the real CLI by
+`tests/llms_txt_sync.rs` (run in CI via `scripts/self-check.sh`): every flag
+below exists in a subcommand `--help`, every profile/triple/backend matches
+`utiny info --format json`.
+
+## What this toolchain is
+
+UTinyCompiler is a pure-native multi-language compiler infrastructure:
+
+- Upstream: `LanguageFrontend` SPI; 12 built-in language profiles.
+- Middle end: layered HIR and SSA-form LIR with a small optimization set.
+- Downstream: `CodegenBackend` SPI producing LLVM IR or C11; native binaries are
+  produced by shelling out to the local `clang`/`cc`/`ld`.
+- The built-in VM is a bounded compatibility baseline and verification oracle
+  (step/frame limits), not a fat runtime.
+- CLI outputs are pure compiler diagnostics (NDJSON or rustc-style text); there
+  are no orchestrator envelope fields anywhere.
+
+Hard constraints: Rust 2024 edition, Rust >= 1.85, workspace line coverage
+>= 80%, new third-party dependencies require human approval.
+
+## Commands
+
+Concise usage per command: `utiny <command> --help`. Global flags shown per
+command below are the documented surface.
+
+### utiny check
+
+Type-check a project; read-only, never writes artifacts.
+
+```
+utiny check (--manifest PATH | --root DIR | --compile-commands PATH)
+            [--profile PROFILE] [--target native] [--target-triple TRIPLE]
+            [--error-format short|human|json|json-compact] [--max-errors N]
+            [--deny-warnings] [--full] [--jobs N] [--cache-dir PATH]
+            [--cache-max-bytes N] [--miri]
+```
+
+### utiny build
+
+Compile to a native artifact or an IR drop.
+
+```
+utiny build (--manifest PATH | --root DIR | --compile-commands PATH) --out PATH
+            [--target native] [--target-triple TRIPLE]
+            [--backend llvm-ir|c11-emit] [--emit exe|obj|staticlib|cdylib|llvm-ir|c11|utir]
+            [--opt-level 0|1|2|3] [--debug|-g] [--safety-checks on|off]
+            [--cc PATH] [--linker PATH] [-L DIR]... [-l LIB]...
+            [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
+            [--error-format short|human|json|json-compact] [--max-errors N] [--deny-warnings]
+```
+
+`--emit utir` writes the typed IR (`.utir`) instead of a native binary. Builds
+with errors (or warnings under `--deny-warnings`) never publish an `.utir`.
+
+### utiny run
+
+Execute a previously built artifact under the bounded VM.
+
+```
+utiny run --artifact PATH [--expect-snapshot ID] [--expect-digest DIGEST]
+          [--max-steps N] [--max-frames N] [--miri] [--explore-concurrency]
+          [--explore-max-schedules N]
+          [--error-format short|human|json|json-compact]
+```
+
+### utiny graph
+
+Print the compilation dependency graph; read-only.
+
+```
+utiny graph (--manifest PATH | --root DIR | --compile-commands PATH)
+            [--format text|json|dot]
+            [--error-format short|human|json|json-compact]
+```
+
+### utiny abi
+
+C ABI boundary utilities.
+
+```
+utiny abi header (--manifest PATH | --root DIR | --compile-commands PATH)
+                 [--out PATH]        # stdout when --out is omitted
+utiny abi dump   (--manifest PATH | --root DIR | --compile-commands PATH)
+                 [--out PATH]
+```
+
+### utiny explain
+
+Explain one diagnostic code; read-only. `utiny explain CODE` equals
+`utiny --explain CODE`.
+
+```
+utiny explain CODE [--profile PROFILE]
+```
+
+All 26 `E-ABI-*` codes and every compiler error code resolve here with a
+summary, the rule, and a bad/good example pair.
+
+### utiny info
+
+Toolchain capabilities; read-only and deterministic byte-for-byte.
+
+```
+utiny info [--format json]
+```
+
+Reports 12 profiles, 3 target triples, 2 backends, 6 emit forms and the
+diagnostic JSON schema version (v1).
+
+### utiny query
+
+Read-only semantic questions over the compiled IR program.
+
+```
+utiny query (symbols | refs --name SYMBOL | calls | impact --name SYMBOL)
+            [--limit N] [--jobs N] [--manifest PATH]
+            [--error-format short|human|json|json-compact]
+```
+
+Deterministic JSON to stdout; cold and warm cache runs are byte-identical and
+`--jobs N` does not change the answer. `--limit N` hard-truncates `items` and
+reports `truncated_total`.
+
+## Error output
+
+`--error-format` selects the diagnostic rendering:
+
+- `human` (default): rustc-style multi-line text.
+- `short`: one-line text.
+- `json`: one NDJSON object per diagnostic plus note lines (for example
+  `N-DIAG-TRUNCATED` when `--max-errors` truncates).
+- `json-compact`: the same stream with per-diagnostic `rendered` bodies
+  dropped, cutting repeated multi-line text from batch output.
+
+Diagnostic JSON schema v1 fields: `code`, `level` (error|warning|note),
+`stage` (project_input, preprocess, import, parse, bind, type_check,
+static_check, link, ir_verify, lower, runtime), `message`, `spans`,
+`expected`, `actual`, `help`, `note`, `suggestion`, `rendered`. Errors that
+abort before diagnostics exist (for example bad CLI usage under
+`--error-format json`) are emitted as parseable JSON on stderr instead of
+plain text.
+
+## Language profiles
+
+12 registered profiles (`utiny info --format json` is the live registry):
+
+| profile | family | IR |
+| --- | --- | --- |
+| c0-safe/0.1 | C subset | v1 (target utiny-vm32-v1) |
+| c11/0.2 | C11 | v1 |
+| c11/0.3 | C11 | v2 (utiny-vm64-v2) |
+| c23/0.4 | C23 | v2 |
+| cpp20/0.1 | C++20 subset | v2 |
+| go0/0.1 | Go subset | v1 |
+| go1/0.2 | Go | v2 |
+| go1/0.3 | Go modules | v2 |
+| go1.27/0.4 | Go | v2 |
+| minilang/0.1 | teaching language | v2 |
+| py3/0.1 | Python subset | v2 |
+| rust2024/0.1 | Rust subset | v2 |
+
+## Targets and backends
+
+- Target triples: `aarch64-apple-darwin`, `wasm32-unknown-unknown`,
+  `x86_64-unknown-linux-gnu` (pass via `--target-triple`).
+- Backends: `llvm-ir`, `c11-emit` (`--backend`).
+- Emit forms: `exe`, `obj`, `staticlib`, `cdylib`, `llvm-ir`, `c11` (`--emit`).
+
+## Mixed builds
+
+Projects may mix C with other languages through one manifest; the driver drives
+each unit through its own frontend and links one native binary.
+
+### mixed go
+
+C main calling a Go module function:
+
+```json
+{"profile": "c11/0.3", "target": "native", "files": ["main.c", "calc.go"]}
+```
+
+`main.c` declares `double calc(double x);` and calls it; `calc.go` exports the
+Go implementation. See `tests/abi_mixed_go_c.rs` for a runnable example
+(`GoDoub`).
+
+### mixed rust
+
+C main calling a Rust function:
+
+```json
+{"profile": "c11/0.3", "target": "native", "files": ["main.c", "lib.rs"]}
+```
+
+Runnable example: `tests/abi_mixed_rust_c.rs`.
+
+### mixed cpp
+
+C main calling a C++ translation unit (extern "C" surface):
+
+```json
+{"profile": "c11/0.3", "target": "native", "files": ["main.c", "lib.cpp"]}
+```
+
+Runnable example: `tests/abi_mixed_cpp_c.rs`. A minilang/C pair exists in
+`tests/abi_mixed_minilang_c.rs`.
+
+## Where to learn more
+
+- Docs index: `docs/README.md`; project constitution: `docs/constitution.md`.
+- Spec index: `docs/specs/README.md` (ABI, diagnostics, check, graph, feedback,
+  frontend SPI).
+- Diagnostic code explanations: `utiny explain <CODE>`; the 26 `E-ABI-*`
+  codes are covered 100%.
+- Layout and dependency gates: `tests/crate_file_layout.rs`,
+  `tests/frontend_crate_layout.rs`.

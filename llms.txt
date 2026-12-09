@@ -1,0 +1,42 @@
+# UTinyCompiler — llms.txt
+
+Pure-native multi-language compiler toolchain: upstream `LanguageFrontend` SPI,
+layered HIR/SSA LIR middle end, downstream `CodegenBackend` SPI that shells out
+to the local `clang`/`cc`/`ld`; a bounded built-in VM serves as the compatibility
+baseline and verification oracle. Rust 2024, no third-party runtime, no
+project-orchestrator envelope fields in any CLI output.
+
+## Quick start
+
+```
+utiny check --manifest utiny.json     # type-check (read-only)
+utiny build --manifest utiny.json --out app    # compile to a native binary
+utiny run --artifact app              # execute under the bounded VM
+utiny --help                          # full command surface
+```
+
+## Commands
+
+- `check` — type-check a project (read-only)
+- `build` — compile to exe/obj/staticlib/cdylib/llvm-ir/c11
+- `run` — execute a built artifact under the VM
+- `graph` — print the compilation dependency graph
+- `abi` — C ABI header/dump utilities
+- `explain` — explain one diagnostic code (read-only)
+- `info` — print profiles, triples, backends, schema version (read-only)
+- `query` — semantic symbols/refs/calls/impact over the compiled IR (read-only)
+
+Each command accepts `<command> --help` for a concise usage block.
+
+## Registry snapshot
+
+12 language profiles (`c0-safe/0.1`, `c11/0.2`, `c11/0.3`, `c23/0.4`,
+`cpp20/0.1`, `go0/0.1`, `go1/0.2`, `go1/0.3`, `go1.27/0.4`, `minilang/0.1`,
+`py3/0.1`, `rust2024/0.1`); targets `aarch64-apple-darwin`,
+`wasm32-unknown-unknown`, `x86_64-unknown-linux-gnu`; backends `llvm-ir` and
+`c11-emit`; diagnostic JSON schema v1. Verify live with `utiny info --format json`.
+
+## Learn more
+
+Full single-source reference for agents: `llms-full.txt` in the repository root.
+Docs index: `docs/README.md`. Specs: `docs/specs/README.md`.

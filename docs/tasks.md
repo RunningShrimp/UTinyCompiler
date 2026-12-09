@@ -244,7 +244,8 @@
   - 验证命令：`cargo test --locked --workspace --test query_cli --test pure_compiler_cli_contract --test incremental_parity`
   - Git 检查点：`feat(cli): expose read-only semantic utiny query command over utiny-query`
 
-- [ ] T23 生成并由 CI 门禁守护 `llms.txt` 与 `llms-full.txt` 机器可读单源文档（`OPT-10` · Wave 3）
+- [x] T23 生成并由 CI 门禁守护 `llms.txt` 与 `llms-full.txt` 机器可读单源文档（`OPT-10` · Wave 3）
+  - 证据（2026-12-10）：`docs/acceptance/evidence/adr-018-t23-llms-docs-2026-12-10.md`——llms.txt 1,771 字符导航 + llms-full.txt 全参考；`tests/llms_txt_sync.rs` 五测（预算/注册表对齐/schema+混编/flag ⊆ help 语料/CI 接入）红 5→绿 5；`scripts/self-check.sh` 接入 llms_txt_sync；顺带修复 `query --help` 落全量 USAGE 的 dispatch sub_help 名单缺漏（T22 遗留，随 T23 留痕）。
   - 用户动作：为外部 Agent 提供 ≤3,000 字符的 `llms.txt` 导航与覆盖全 CLI/Schema/12 profile/三类混编示例的 `llms-full.txt`，并由测试防漂移。
   - 对应规格：`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P1-1。
   - 前置依赖：T19、T22（待最终 CLI 形态冻结）。写入边界：`llms.txt`、`llms-full.txt`、`tests/llms_txt_sync.rs`。

@@ -54,11 +54,6 @@ pub(super) fn add_ir_verify_rules(reg: &mut ExplainRegistry) {
                 "every IR function must contain a valid entry block",
             ),
             (
-                "E-IR-ENTRY-SIGNATURE",
-                "IR entry function signature violates profile entry policy",
-                "the entry function signature must satisfy the profile's EntrySignaturePolicy",
-            ),
-            (
                 "E-IR-FIELD",
                 "IR aggregate field index out of bounds or invalid",
                 "field load/store instructions must reference a valid field index in the target struct or union type",
@@ -190,4 +185,24 @@ pub(super) fn add_ir_verify_rules(reg: &mut ExplainRegistry) {
             ),
         ],
     );
+
+    // TEST-EXPLAIN-AUTHORITATIVE-EXAMPLES: E-IR-ENTRY-SIGNATURE carries an authoritative
+    // example instead of the generic verifier placeholder. Protocol experiment
+    // (2026-12-10): both independent-Doer groups hit this rule as a second-order trap
+    // (fixing the first error exposed `main must have no return values`), so the
+    // example names the actual per-profile entry policy.
+    reg.register(ExplainRule {
+        explain_id: "E-IR-ENTRY-SIGNATURE".to_owned(),
+        code: "E-IR-ENTRY-SIGNATURE".to_owned(),
+        category: "ir_invalid".to_owned(),
+        stage: "ir_verify".to_owned(),
+        summary: "IR entry function signature violates profile entry policy".to_owned(),
+        rule: "the entry function signature must satisfy the profile's EntrySignaturePolicy; Go- and Rust-style profiles require `main` to have no parameters and no return values, so a failing exit status must be reported by other means".to_owned(),
+        applicable_profiles: ALL_PROFILES.iter().map(|p| (*p).to_owned()).collect(),
+        examples: vec![ExplainExample {
+            bad: "package main\n\nfunc main() int {\n\treturn 1\n}".to_owned(),
+            good: "package main\n\nimport \"os\"\n\nfunc main() {\n\tif failed() {\n\t\tos.Exit(1)\n\t}\n}".to_owned(),
+            note: Some("rust2024/0.1 follows the same rule: `fn main()` takes no parameters and returns no value; use `std::process::exit` for a failing status".to_owned()),
+        }],
+    });
 }

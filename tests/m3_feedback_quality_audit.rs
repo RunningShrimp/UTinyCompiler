@@ -271,6 +271,7 @@ fn test_m3_01_100_percent_explain_coverage_across_all_workspace_crates() {
         "E-MINILANG-TYPE-ASSIGN",
         "E-LINK-SIGNATURE-MISMATCH",
         "E-VM-DIVIDE-BY-ZERO",
+        "E-IR-ENTRY-SIGNATURE",
     ] {
         let out = run_cli(&p.0, &["--explain", code]);
         assert_eq!(out.status.code(), Some(0), "CLI --explain {code} failed");
@@ -287,6 +288,19 @@ fn test_m3_01_100_percent_explain_coverage_across_all_workspace_crates() {
             text.contains("Erroneous code:") && text.contains("Fixed code:"),
             "explain output missing bad/good examples for {code}:\n{text}"
         );
+        if code == "E-IR-ENTRY-SIGNATURE" {
+            // TEST-EXPLAIN-AUTHORITATIVE-EXAMPLES: the entry-signature rule must carry a
+            // concrete go/rust example (protocol experiment 2026-12-10: both Doer groups hit
+            // this rule as a second-order trap; the generic placeholder gave no guidance).
+            assert!(
+                !text.contains("// malformed IR"),
+                "E-IR-ENTRY-SIGNATURE still renders the generic placeholder example:\n{text}"
+            );
+            assert!(
+                text.contains("func main()") && text.contains("no return values"),
+                "E-IR-ENTRY-SIGNATURE example must show the concrete main-signature rule:\n{text}"
+            );
+        }
     }
 }
 

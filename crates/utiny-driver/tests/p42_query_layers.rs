@@ -267,3 +267,103 @@ fn test_p42b_07_expected_deps_catch_unrecorded_publish_gaps() {
         "an expected-but-unrecorded dep change must stale the cell"
     );
 }
+
+// --- P2-3 contract pins: early cutoff over the red-green dependency graph ---
+// Roadmap P2-3 requires the red-green dependency graph to cut off propagation
+// across revisions. Both semantics already live in the content-addressed
+// input table (set_input) and the layer-fingerprint inputs that publish
+// registers; these tests pin them so a future refactor cannot regress them.
+
+#[test]
+fn test_p42a_04_identical_upstream_value_keeps_downstream_green_early_cutoff() {
+    let engine = QueryLayers::new();
+    engine.set_source("a.c", b"int a(void) { return 1; }");
+    engine.publish(
+        QueryLayer::Signature,
+        "a",
+        QueryValue::Text("sig-a-v1".into()),
+        &[src("a.c")],
+    );
+    engine.publish(
+        QueryLayer::Body,
+        "b",
+        QueryValue::Text("body-b-v1".into()),
+        &[chain(QueryLayer::Signature, "a")],
+    );
+    assert!(
+        matches!(
+            engine.lookup(QueryLayer::Body, "b", &[chain(QueryLayer::Signature, "a")]),
+            LayerState::Reuse(_)
+        ),
+        "freshly published downstream cell must be green"
+    );
+    // Edit the source, forcing the upstream cell stale...
+    engine.set_source("a.c", b"int a(void) { return 1; } /* recompiled */");
+    assert!(matches!(
+        engine.lookup(QueryLayer::Signature, "a", &[src("a.c")]),
+        LayerState::Stale
+    ));
+    // ...but the recompute reproduces the identical artifact fingerprint.
+    engine.publish(
+        QueryLayer::Signature,
+        "a",
+        QueryValue::Text("sig-a-v1".into()),
+        &[src("a.c")],
+    );
+    // Early cutoff: the Body cell depends on the upstream layer fingerprint,
+    // which is unchanged, so it stays green without recomputation.
+    assert!(
+        matches!(
+            engine.lookup(QueryLayer::Body, "b", &[chain(QueryLayer::Signature, "a")]),
+            LayerState::Reuse(_)
+        ),
+        "a recomputed upstream cell with an identical value must keep downstream green"
+    );
+    let stats = engine.stats();
+    assert_eq!(
+        (stats.reused, stats.stale, stats.computed),
+        (2, 1, 3),
+        "reused=initial body lookup + post-cutoff body lookup; stale=edited signature; computed=three publishes (a, b, a again)"
+    );
+}
+
+#[test]
+fn test_p42a_05_content_rollback_keeps_unaffected_cells_green() {
+    let engine = QueryLayers::new();
+    engine.set_source("a.c", b"int a(void) { return 1; }");
+    engine.set_source("b.c", b"int b(void) { return 2; }");
+    for m in ["a", "b"] {
+        engine.publish(
+            QueryLayer::Signature,
+            m,
+            QueryValue::Text(format!("sig-{m}-v1")),
+            &[src(&format!("{m}.c"))],
+        );
+    }
+    // Touch b: break it, then roll the content back. The identical
+    // fingerprint must not bump the revision, so a's cell stays green.
+    engine.set_source("b.c", b"int b(void) { return 99; }");
+    assert!(matches!(
+        engine.lookup(QueryLayer::Signature, "a", &[src("a.c")]),
+        LayerState::Reuse(_)
+    ));
+    engine.set_source("b.c", b"int b(void) { return 2; }");
+    assert!(
+        matches!(
+            engine.lookup(QueryLayer::Signature, "a", &[src("a.c")]),
+            LayerState::Reuse(_)
+        ),
+        "a rollback to identical content must not invalidate unrelated cells"
+    );
+    // b itself is green again too: its dep stamp matches the rolled-back input.
+    assert!(matches!(
+        engine.lookup(QueryLayer::Signature, "b", &[src("b.c")]),
+        LayerState::Reuse(_)
+    ));
+    let stats = engine.stats();
+    assert_eq!(
+        stats.reused, 3,
+        "a before + a after rollback + b after rollback"
+    );
+    assert_eq!(stats.computed, 2, "only the two initial publishes");
+}

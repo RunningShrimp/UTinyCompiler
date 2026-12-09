@@ -264,7 +264,8 @@
   - 验证命令：`git diff --exit-code -- Cargo.toml Cargo.lock && cargo test --locked --workspace --test pure_compiler_cli_contract`
   - Git 检查点：`feat(tools): add zero-invasion thin MCP adapter wrapping headless utiny CLI`
 
-- [ ] T25 固化多 Agent `git worktree` 隔离协作与 Doer/Reviewer 审查协议（`OPT-12` · Wave 4）
+- [x] T25 固化多 Agent `git worktree` 隔离协作与 Doer/Reviewer 审查协议（`OPT-12` · Wave 4）
+  - 证据（2026-12-10）：`docs/acceptance/evidence/adr-018-t25-worktree-reviewer-protocol-2026-12-10.md`——commit-and-pr.md 补写入边界/worktree 隔离/Doer/Reviewer 独立上下文三节；self-repair.md 补 Constrain-Inform-Verify-Correct-Escalate 五步闭环 + Parallelize Last；.deja/live_rules.jsonl 20→4（清 16 条过时单文件互斥与历史会话临时补丁，清单留证据）；validation-matrix.md 增 C-G 协作纪律行（grep -E 验证 6+5 命中）；self-check PASS。
   - 用户动作：将 DAG 写入边界、`git worktree` 隔离与独立 Reviewer 审查固化为正式工程流程，清除 `.deja/live_rules.jsonl` 中的临时并发补丁。
   - 对应规格：`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P3-3。
   - 前置依赖：T15、T16。写入边界：`docs/coding/commit-and-pr.md`、`docs/coding/self-repair.md`、`.deja/live_rules.jsonl`。

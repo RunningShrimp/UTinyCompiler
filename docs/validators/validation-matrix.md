@@ -61,3 +61,4 @@ G4 只登记 AGENTS.md、工具映射、技能范围和当前文档事实。work
 | C-D | C 组·测试编写 | 生产级测试有契约、属性和覆盖率证据 | 测试设计和任务核对 | 补测试与覆盖命令 | `rg -n '严格 TDD|先写失败测试|覆盖率|cargo llvm-cov' docs/detailed-design/test-design.md ../tasks.md` | `../detailed-design/test-design.md` |
 | C-E | C 组·提交协作 | 任务有独立检查点，提交规则延后 G5.5 | 任务和实例核对 | G5.5 补提交规则 | `rg -n 'Git 检查点|G5.5|Conventional Commits' ../tasks.md ../INSTANCE.md` | `../tasks.md` |
 | C-F | C 组·安全与可观测 | 依赖审批、快照、诊断和事件可追踪 | 宪法、设计和指标核对 | 不得裁剪 C-F | `rg -n '新增直接依赖|快照|证据|诊断|OMTM|可观测' ../constitution.md ../design ../product` | `../constitution.md` |
+| C-G | C 组·协作纪律 | worktree 隔离与 Doer/Reviewer 独立上下文写进流程文档，live_rules 无过时临时互斥 | T25 文档与规则清单核对 | 文档补五要素闭环或清理规则 | `grep -cE '写入边界|worktree 隔离|Doer/Reviewer|Constrain|Parallelize Last' docs/coding/commit-and-pr.md docs/coding/self-repair.md` | `docs/coding/commit-and-pr.md` |

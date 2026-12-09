@@ -201,29 +201,43 @@ fn test_p44_03_private_edit_latency_below_module_level_baseline() {
     assert!(!warm.snapshot_id.is_empty());
     project.rewrite_module_01();
 
-    let incremental_start = Instant::now();
-    let incremental = session.check_with_mode(&project.input(), CacheMode::Default);
-    let incremental_elapsed = incremental_start.elapsed();
-    assert!(
-        incremental.ok,
-        "incremental rerun must pass: {:?}",
-        incremental.diagnostics
-    );
+    // The comparison alternates five rounds and takes medians. A 2026-12-10
+    // incident showed single-shot samples flip under a fully loaded machine
+    // (incremental 258ms vs baseline 174ms while idle runs measure ~10x):
+    // medians keep the discriminating power against a real regression while
+    // absorbing scheduler noise.
+    const ROUNDS: usize = 5;
+    let mut incremental_samples = Vec::with_capacity(ROUNDS);
+    let mut baseline_samples = Vec::with_capacity(ROUNDS);
+    for round in 0..ROUNDS {
+        let incremental_start = Instant::now();
+        let incremental = session.check_with_mode(&project.input(), CacheMode::Default);
+        incremental_samples.push(incremental_start.elapsed());
+        assert!(
+            incremental.ok,
+            "incremental rerun must pass (round {round}): {:?}",
+            incremental.diagnostics
+        );
 
-    let baseline_start = Instant::now();
-    let baseline = session.check_with_mode(&project.input(), CacheMode::Full);
-    let baseline_elapsed = baseline_start.elapsed();
-    assert!(
-        baseline.ok,
-        "module-level baseline rerun must pass: {:?}",
-        baseline.diagnostics
-    );
+        let baseline_start = Instant::now();
+        let baseline = session.check_with_mode(&project.input(), CacheMode::Full);
+        baseline_samples.push(baseline_start.elapsed());
+        assert!(
+            baseline.ok,
+            "module-level baseline rerun must pass (round {round}): {:?}",
+            baseline.diagnostics
+        );
+    }
+    incremental_samples.sort();
+    baseline_samples.sort();
+    let incremental_elapsed = incremental_samples[ROUNDS / 2];
+    let baseline_elapsed = baseline_samples[ROUNDS / 2];
 
     println!(
-        "p44 timings: incremental_private_edit={incremental_elapsed:?} module_level_full={baseline_elapsed:?}"
+        "p44 timings: incremental_private_edit={incremental_elapsed:?} module_level_full={baseline_elapsed:?} (medians of {ROUNDS} alternating rounds, samples inc={incremental_samples:?} base={baseline_samples:?})"
     );
     assert!(
         incremental_elapsed < baseline_elapsed,
-        "a one-of-forty private edit must rebuild faster than the module-level full baseline (incremental {incremental_elapsed:?} vs baseline {baseline_elapsed:?})"
+        "a one-of-forty private edit must rebuild faster than the module-level full baseline (median incremental {incremental_elapsed:?} vs median baseline {baseline_elapsed:?}, inc={incremental_samples:?}, base={baseline_samples:?})"
     );
 }

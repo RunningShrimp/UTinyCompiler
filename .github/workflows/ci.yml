@@ -52,7 +52,7 @@ jobs:
         run: cargo test --locked --workspace --test compiler_oracle --test pure_compiler_cli_contract --test rustc_diagnostics_parity --test frontend_spi_contract
 
       - name: Layout and Phase 2 exit gates
-        run: cargo test --locked --workspace --test crate_file_layout --test frontend_crate_layout --test phase2_exit_matrix
+        run: cargo test --locked --workspace --test crate_file_layout --test frontend_crate_layout --test schema_self_check --test phase2_exit_matrix
 
       - name: ABI mixed-compile gates
         run: cargo test --locked --workspace --test abi_boundary --test abi_manifest_v2_discovery --test abi_mixed_cpp_c --test abi_mixed_go_c --test abi_mixed_rust_c

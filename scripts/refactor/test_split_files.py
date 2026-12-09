@@ -844,3 +844,28 @@ class PhaseB(Lines):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Naming(unittest.TestCase):
+    """Pieces are named after what they hold, never after a configuration constant."""
+
+    def test_a_piece_is_never_named_after_a_constant(self) -> None:
+        table = "".join(f'    ("k{number}", {number}),\n' for number in range(12))
+        text = (
+            "pub const LOOKUP_TABLE: [(&str, usize); 12] = [\n"
+            + table
+            + "];\n\n"
+            + small_fn("run", "pub ")
+            + "".join(small_fn(f"step_{number}") for number in range(70))
+        )
+        with self.assertRaisesRegex(spec.SplitError, "is a const; a piece is not named after a constant"):
+            files.cut_file(TOOLS, text, idents={TOOLS: names(text)})
+
+    def test_constant_named_entry_files_are_gone(self) -> None:
+        gone = (
+            "crates/utiny-cli/src/render/tab_width.rs",
+            "crates/utiny-core/src/diagnostic/default_max_diagnostics.rs",
+            "crates/utiny-frontend-cpreproc/src/max_include_depth.rs",
+        )
+        for rel in gone:
+            self.assertFalse((REPO / rel).exists(), rel)

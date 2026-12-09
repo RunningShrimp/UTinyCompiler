@@ -7,19 +7,19 @@ use utiny_driver::diagnostics::{
     Diagnostic, DiagnosticLocation, DiagnosticSuggestion, LineIndex, RelatedSpan,
 };
 
+mod error_format;
 mod json_fn;
 mod render_primary_snippet_fn;
-mod tab_width;
 
+use error_format::TAB_WIDTH;
+pub use error_format::{ErrorFormat, render_by_format};
+#[cfg(test)]
+use error_format::{render_human, render_short};
 use json_fn::render_json;
 use render_primary_snippet_fn::{
     compact_value, is_macro_related, primary_inline_label, render_primary_snippet,
     render_related_block, render_suggestion_line,
 };
-use tab_width::TAB_WIDTH;
-pub use tab_width::{ErrorFormat, render_by_format};
-#[cfg(test)]
-use tab_width::{render_human, render_short};
 
 #[cfg(test)]
 mod tests {

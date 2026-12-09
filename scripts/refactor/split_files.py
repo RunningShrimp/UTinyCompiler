@@ -627,6 +627,10 @@ def cut_file(
     # gets one.
     def default_name(group: list[Atom]) -> str:
         base = snake(group[0].name)
+        if group[0].kind in ("const", "static") and (fix is None or base not in fix.names):
+            raise spec.SplitError(
+                f"`{group[0].name}` is a {group[0].kind}; a piece is not named after a constant: name the piece in `names`"
+            )
         name = base
         if name in taken and group[0].kind in KIND_SUFFIX:
             spelled = f"{base}_{KIND_SUFFIX[group[0].kind]}"

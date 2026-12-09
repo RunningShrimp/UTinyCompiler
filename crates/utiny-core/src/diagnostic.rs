@@ -4,12 +4,12 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-mod default_max_diagnostics;
 mod diagnostic_2;
+mod model;
 mod pure_json_expansion;
 mod suggestion;
 
-pub use default_max_diagnostics::{
+pub use model::{
     Applicability, DEFAULT_MAX_DIAGNOSTICS, DEFAULT_MAX_RECOVERY_STEPS, Diagnostic,
     DiagnosticFingerprint, DiagnosticLimits, DiagnosticLocation, DiagnosticResult,
     DiagnosticSuggestion, LineIndex, MAX_DIAGNOSTICS_CAP, RelatedSpan, SourceSpan, TruncationMeta,

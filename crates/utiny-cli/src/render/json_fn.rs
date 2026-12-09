@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use utiny_driver::diagnostics::Diagnostic;
 
-use super::tab_width::render_diagnostic_into;
+use super::error_format::render_diagnostic_into;
 
 /// Render diagnostics as NDJSON, one schema-shaped line per diagnostic.
 ///

@@ -12,7 +12,7 @@ use utiny_core::diagnostic_bag::DiagnosticBag;
 mod collect_ident_words_fn;
 mod expand_text;
 mod handle_define;
-mod max_include_depth;
+mod limits;
 mod pp_expr_parser;
 mod process_file;
 mod substitute_macro_body_fn;
@@ -20,12 +20,12 @@ mod tokenize_pp_expr_fn;
 
 pub use collect_ident_words_fn::attach_preproc_provenance;
 use collect_ident_words_fn::emit_unused_include_warnings;
-pub use max_include_depth::{
+pub use limits::{
     CStandardMode, DirectUserInclude, ExpansionSite, LineOrigin, MAX_INCLUDE_DEPTH,
     MAX_MACRO_DEPTH, MAX_PREPROC_OUTPUT_BYTES, MacroOrigin, PreprocessedUnit, preprocess_unit,
     preprocess_unit_bag, preprocess_unit_bag_with_mode, preprocess_unit_with_mode,
 };
-use max_include_depth::{CondFrame, MacroDef, Preprocessor};
+use limits::{CondFrame, MacroDef, Preprocessor};
 pub use pp_expr_parser::c11_error;
 use pp_expr_parser::pp_err;
 use substitute_macro_body_fn::{

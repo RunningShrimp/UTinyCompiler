@@ -28,8 +28,35 @@ from __future__ import annotations
 import split_spec as spec
 
 FIXES: dict[str, spec.Fix] = {
-    # utiny-frontend-cpreproc
+    # `GO_STD_*` are `const`s: a piece is not named after a constant, the
+    # table calls each piece after what it holds (the go package source).
+    "crates/utiny-stdlib/src/go1_stdlib.rs": spec.Fix(
+        names={
+            "go_std_strings": "strings_source",
+            "go_std_sort": "sort_source",
+            "go_std_math_bits": "math_bits_source",
+            "go_std_utf8": "utf8_source",
+        }
+    ),
+    # `VIRTUAL_PY3_STDLIB_MODULES` and the `PY_STD_*` constants hold python
+    # standard-library sources; the table names each piece after the module.
+    "crates/utiny-stdlib/src/py3_stdlib.rs": spec.Fix(
+        names={
+            "virtual_py3_stdlib_modules": "modules_registry",
+            "py_std_dataclasses": "dataclasses_source",
+            "py_std_functools": "functools_source",
+            "py_std_heapq": "heapq_source",
+            "py_std_itertools": "itertools_source",
+            "py_std_json": "json_source",
+            "py_std_math": "math_source",
+            "py_std_operator": "operator_source",
+        }
+    ),
+    "crates/utiny-stdlib/src/rust2024_stdlib.rs": spec.Fix(names={"supported_std_modules": "std_modules_registry"}),
+    # utiny-frontend-cpreproc — `MAX_INCLUDE_DEPTH` heads the limit constants:
+    # the piece is the limits module, the name the crate uses on disk.
     "crates/utiny-frontend-cpreproc/src/lib.rs": spec.Fix(
+        names={"max_include_depth": "limits"},
         fields=spec.members(
         CondFrame="any_taken parent_active saw_else this_active",
         MacroDef="body origin params variadic",
@@ -42,8 +69,15 @@ FIXES: dict[str, spec.Fix] = {
         Preprocessor="eval_if_expr expand_text handle_define handle_include process_file",
         ),
     ),
+    # utiny-frontends (phase-A pieces) — minilang constants must not name
+    # pieces: `MINILANG_PROFILE`/`MAX_PARSE_DEPTH`/`PRIV_STRUCT_MARKER` are
+    # values, the pieces are the profile table, parser limits and the marker.
+    "crates/utiny-frontends/src/minilang/mod.rs": spec.Fix(names={"minilang_profile": "profile_table"}),
+    "crates/utiny-frontends/src/minilang/parser.rs": spec.Fix(names={"max_parse_depth": "limits"}),
+    "crates/utiny-frontends/src/minilang/check_lower.rs": spec.Fix(names={"priv_struct_marker": "sentinel"}),
     # utiny-frontend-minilang
     "crates/utiny-frontend-minilang/src/check_lower.rs": spec.Fix(
+        names={"priv_struct_marker": "sentinel"},
         fields=spec.members(
         ExprResult="cascade_recorded decl_info poison_root ty",
         FnLowerer="blocks call_counter caller_canonical cur emit_ir env file fn_name next_slot op_counter "
@@ -69,6 +103,8 @@ FIXES: dict[str, spec.Fix] = {
         uses={"PRIV_STRUCT_MARKER"},
     ),
     "crates/utiny-frontend-minilang/src/parser.rs": spec.Fix(
+        names={'max_parse_depth': 'limits'},
+
         fields=spec.members(
         Parser="current_fn depth pos recovery_steps stmt_counter tokens",
         ),
@@ -109,6 +145,8 @@ FIXES: dict[str, spec.Fix] = {
         ),
     ),
     "crates/utiny-frontend-python/src/lower.rs": spec.Fix(
+        names={'builtins_module': 'builtins'},
+
         fields=spec.members(
         ClassSite="alloc_index cid",
         FnCtx="cell_index class_mode cur_file cur_span enclosing_class env_local env_n_cells env_ptr_ty fb "
@@ -136,6 +174,8 @@ FIXES: dict[str, spec.Fix] = {
         ),
     ),
     "crates/utiny-frontend-python/src/parser.rs": spec.Fix(
+        names={'max_parse_depth': 'limits'},
+
         fields=spec.members(
         Parser="bag depth file max_recovery pos recovery_steps tokens",
         ),
@@ -183,6 +223,8 @@ FIXES: dict[str, spec.Fix] = {
         ),
     ),
     "crates/utiny-frontend-cpp/src/parser.rs": spec.Fix(
+        names={'max_parse_depth': 'limits'},
+
         fields=spec.members(
         DeclSpecs="is_constexpr is_explicit is_extern is_friend is_inline is_maybe_unused is_mutable is_static "
             "is_typedef is_virtual",
@@ -203,6 +245,8 @@ FIXES: dict[str, spec.Fix] = {
         ),
     ),
     "crates/utiny-frontend-cpp/src/sema.rs": spec.Fix(
+        names={'max_template_depth': 'limits'},
+
         methods=spec.members(
         Sema="eval_const_block eval_const_inner match_type_pattern qualify_segments register_builtin_stl "
             "register_free_function register_out_of_line_method try_instantiate_stl_template",
@@ -269,12 +313,16 @@ FIXES: dict[str, spec.Fix] = {
         ),
     ),
     "crates/utiny-frontend-rust/src/macro_expand.rs": spec.Fix(
+        names={'max_macro_depth': 'limits'},
+
         fields=spec.members(
         MacroDef="arms",
         MacroArm="pattern template",
         ),
     ),
     "crates/utiny-frontend-rust/src/parser.rs": spec.Fix(
+        names={'max_parse_depth': 'limits'},
+
         fields=spec.members(
         Parser="depth file pending_gt pos tokens "
             "bag max_recovery_steps recovery_steps",
@@ -293,6 +341,8 @@ FIXES: dict[str, spec.Fix] = {
         ),
     ),
     "crates/utiny-frontend-rust/src/sema.rs": spec.Fix(
+        names={'prelude_mod': 'prelude'},
+
         methods=spec.members(
         FnChecker="bag_mut bind_err_here bound_trait_method canonicalize check_assign check_binary "
             "check_builtin_assoc_call check_call check_closure check_closure_call check_expr_inner "
@@ -344,6 +394,8 @@ FIXES: dict[str, spec.Fix] = {
         ),
     ),
     "crates/utiny-frontend-c/src/c11/body.rs": spec.Fix(
+        names={'max_parse_depth': 'limits'},
+
         fields=spec.members(
         BodyLowerer="addressed bag block_depth blocks cascade_recorded_in_expr current emit_ir env expr_depth facts "
             "file function index labels last_poison_root last_stmt_had_fallthrough_attr last_terminator_span loops "
@@ -407,6 +459,8 @@ FIXES: dict[str, spec.Fix] = {
         ),
     ),
     "crates/utiny-frontend-go/src/go1/body.rs": spec.Fix(
+        names={'max_parse_depth': 'limits'},
+
         fields=spec.members(
         Expr="kind multi span ty",
         FnLowerer="bag block_depth blocks captured_in_closure current_block cursor definitions emit_ir env escaped "
@@ -455,4 +509,12 @@ FIXES: dict[str, spec.Fix] = {
         GoTypeEnv="matches_interface_type_terms synthesize_method_wrapper",
         ),
     ),
+# const-name gate: pieces are named after what they hold, not the constant
+    "crates/utiny-frontend-minilang/src/lib.rs": spec.Fix(names={'minilang_profile': 'profile_table'}),
+
+    # const-name gate: pieces are named after what they hold, not the constant
+    "crates/utiny-frontend-python/src/pyrt.rs": spec.Fix(names={'py_core_rt': 'runtime_source'}),
+
+    # const-name gate: pieces are named after what they hold, not the constant
+    "crates/utiny-frontend-python/src/runtime.rs": spec.Fix(names={'cid_object': 'cid_objects'}),
 }

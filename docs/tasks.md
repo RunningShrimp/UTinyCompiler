@@ -205,7 +205,7 @@
   - 验证命令：`cargo test --locked --workspace --test compiler_cli --test pure_compiler_cli_contract --test rustc_diagnostics_parity`
   - Git 检查点：`feat(cli): emit structured truncation/usage json and add json-compact format`
 
-- [ ] T19 交付只读能力自省命令 `utiny info`、统一 CLI 参数形态与补齐 `E-ABI-*` 100% `--explain`（`OPT-06` · Wave 2）
+- [x] T19 交付只读能力自省命令 `utiny info`、统一 CLI 参数形态与补齐 `E-ABI-*` 100% `--explain`（`OPT-06` · Wave 2）——2026-12-09/10 闭环：`utiny info [--format json]` 只读能力快照（12 profiles/3 triples/2 backends/6 emit forms/schema v1，两次运行 shasum 相同 77ba9615…）、`explain CODE` ≡ `--explain CODE`（diff 为空）、`abi header` 缺省 stdout（SPEC-ABI-001 L483 修订留痕，04 重写断言两形态字节相同）、7 个子命令级 `--help`；`utiny-driver` 一行再导出 SUPPORTED_TARGET_TRIPLES 供给 CLI（R5 零新依赖，边界外一行留痕）；全仓 143 块 900 passed/0 failed/1 ignored（基线 896+4）；证据 docs/acceptance/evidence/adr-018-t19-info-explain-2026-12-09.md
   - 用户动作：通过 `utiny info --format json` 零猜测获取全部 profile、target triple、backend 与 Schema 版本；统一 `abi` 输出与 `explain` 子命令，并保证 `E-ABI-*` 100% 解释覆盖。
   - 对应规格：SPEC-ABI-001 §10（`TEST-ABI-EXPLAIN`）；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P1-1。
   - 前置依赖：T14、T16。写入边界：`crates/utiny-cli/src/{main,options,abi_commands}.rs`、`crates/utiny-core/src/diagnostic_explain.rs`、`tests/abi_*`。

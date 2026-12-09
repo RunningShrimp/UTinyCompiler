@@ -482,6 +482,8 @@ nm -D --defined-only /tmp/utiny  # linux
 
 注意：`utiny abi header --out PATH` 已实现（P3.1f），只接受模块化 v2 profile；整程序 profile 报 `E-ABI-HEADER-UNSUPPORTED`。`utiny abi dump [--out PATH]` 已实现（P3.1h），manifest 写 stdout 或文件，整程序 profile 报 `E-ABI-MANIFEST-UNSUPPORTED`；`nm` 差分的自动断言仍为 `TODO`。
 
+修订（2026-12-09，OPT-05 Wave 2 T19，`docs/design/post-adr-018-ai-optimization-dag.md`）：`utiny abi header` 的 `--out PATH` 改为可选（`[--out PATH]`），缺省时把头文件原样写 stdout（与 `abi dump` 同形态）；`TEST-ABI-HEADER-04` 断言 stdout 形态与 `--out` 文件形态字节相同。原「缺 `--out` 报错」行为作废，以本条为准。
+
 ---
 
 ## 11. 三个混编例子（P3.2；C++ + C 已可运行，C + Go / Rust + C 待前端模块化）

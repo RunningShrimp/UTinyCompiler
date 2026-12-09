@@ -254,7 +254,8 @@
   - 验证命令：`cargo test --locked --workspace --test llms_txt_sync && bash scripts/self-check.sh`
   - Git 检查点：`docs: add machine-readable llms.txt and llms-full.txt with drift tests`
 
-- [ ] T24 在核心 Workspace 之外构建零侵入独立薄壳 MCP Server（`OPT-11` · Wave 4）
+- [x] T24 在核心 Workspace 之外构建零侵入独立薄壳 MCP Server（`OPT-11` · Wave 4）
+  - 证据（2026-12-10）：`docs/acceptance/evidence/adr-018-t24-utiny-mcp-thin-shell-2026-12-10.md`——tools/utiny-mcp/ 独立 workspace（空 [workspace] 表 + 独立 Cargo.lock，唯一依赖 serde_json）；stdio JSON-RPC 2.0 薄壳（initialize/tools/list/tools/call/ping）；7 工具契约测试红 6→绿 6；根 `git diff --exit-code -- Cargo.toml Cargo.lock` 零污染；pure_compiler_cli_contract 3 passed。
   - 用户动作：通过独立 `tools/utiny-mcp/` 以 stdio MCP 封装无头 `utiny` CLI，使主流 Agent 客户端开箱即用，同时核心 `Cargo.toml`/`Cargo.lock` 零改动。
   - 对应规格：AGENTS.md R3/R5；docs/constitution.md C3/C8.5；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P3-1。
   - 前置依赖：T22、T23。写入边界：`tools/utiny-mcp/`（显式排除在根 Cargo workspace 外）。

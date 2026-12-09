@@ -224,7 +224,7 @@
   - 验证命令：`cargo test --locked --workspace --test crate_file_layout --test frontend_crate_layout --test schema_self_check && bash scripts/self-check.sh`
   - Git 检查点：`test(layout): enforce workspace crate dependency matrix and pure-rust schema checks`
 
-- [ ] T21 高频机械拆分核心文件的语义化重命名与拆分器命名约束（`OPT-08` · Wave 2）
+- [x] T21 高频机械拆分核心文件的语义化重命名与拆分器命名约束（`OPT-08` · Wave 2）
   - 用户动作：将 `tab_width.rs`、`default_max_diagnostics.rs`、`max_include_depth.rs` 等常量命名核心文件重命名为语义模块名，并加固 `split_files.py` 防回潮。
   - 对应规格：docs/coding/style-and-naming.md；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P1-3。
   - 前置依赖：T18、T20（排在 T18 之后避免重命名冲突）。写入边界：`crates/utiny-{core,cli,driver,frontend-cpreproc}/src/`、`scripts/refactor/split_files.py`。
@@ -232,6 +232,7 @@
   - 验收标准：核心 crate 消除无语义常量命名入口文件；300 行布局检查、全量 Rust 测试与 Python 单测全绿。
   - 验证命令：`cargo test --locked --workspace --all-targets && python3 -m unittest discover -s scripts/refactor -p 'test_*.py'`
   - Git 检查点：`refactor: rename mechanically split core files to semantic module names`
+  - 证据（2026-12-10）：`tab_width.rs`→`error_format.rs`（cli/render）、`default_max_diagnostics.rs`→`model.rs`（core/diagnostic）、`max_include_depth.rs`→`limits.rs`（cpreproc），挂线 8 处残留 0；`split_files.py` 拒绝常量命名 piece（缺 `names` 表项即 `SplitError`），重放链 13 个常量首项 piece 全部经 `split_fixes.py` 语义映射；Python 138 tests OK（Naming 2 + Registration 8 新契约），Rust 全仓与 fmt/clippy 见 docs/acceptance/evidence/adr-018-t21-semantic-renames-2026-12-10.md。
 
 - [ ] T22 基于 `utiny-query` 与 `AnalysisFacts` 开放纯编译器只读语义查询 `utiny query`（`OPT-09` · Wave 3）
   - 用户动作：通过 `utiny query (symbols|refs|calls|impact)` 以带 `--limit` 硬截断的确定性 JSON 直接查询符号、引用、调用与变更影响面。

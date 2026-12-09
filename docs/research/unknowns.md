@@ -30,3 +30,19 @@
 | U24 | UNKNOWN，MSRV Rust 1.85 上的可构建性：本机只装了 1.99.1（现行）与 1.98.1，`cargo +1.98.1 check --locked --workspace --all-targets` 通过（2026-12-05，exit 0），但 1.85 未实际构建；0.8 Phase 2 新增的内部依赖 `utiny-backend → utiny-lir` 的 1.85 兼容性因此只有旁证。ADR-019 的前端拆分（2026-12-06）新增九个 workspace 内部 crate，彼此之间与其余 crate 之间只有路径依赖、没有新的第三方 crate；同一命令在拆分后的最终提交 `b223d23` 的导出树上重跑通过（exit 0、0 警告），1.85 上仍然未构建，结论不变。2026-12-06 用户裁决「安装 1.85 并实测」，安装失败：`rustup toolchain install 1.85.0 --profile minimal` 五次（09:14 三次、09:52、10:04）都停在获取官方渠道清单 `channel-rust-1.85.0.toml.sha256`（`tls handshake eof`）；探测显示 `static.rust-lang.org` 解析到本机 TUN 代理的 `198.18.0.32`，经代理端口 `127.0.0.1:7890` 与 S3 源站访问同样失败；USTC、TUNA 镜像对 1.85.0 渠道返回 404，只有 `rsproxy.cn` 返回 200。没有从镜像安装：是否信任第三方镜像由用户决定，当时尚未给出；其后（2026-12-06）用户在对话框裁决「这个版本过低了，不在做了」——不再实测 1.85，也不从任何镜像安装，本项**不再计划补证** | `AGENTS.md` 工具链声明、`docs/coding/implementation-contract.md` IC-5（2026-12-05、2026-12-06）；`INSTANCE.md` 第三十八节第 7 项、第 12 项与 `docs/acceptance/evidence/frontend-split-followup-toolchain-1-85.log`（2026-12-06） | **不再补证**（2026-12-06 用户裁决）：不重试安装，不从镜像安装，`cargo +1.85 …` 不再执行。清单里的 `rust-version = "1.85"` 没有改动（用户没有裁决修改它）。将来若重新要求 MSRV 证据，由用户发起并指定可接受的下载来源。 |
 
 U1–U4 限制用户行为和市场结论。U5 由实现与验收补证。G1 已确认的范围包括现有证据、候选方案和缺项记录。
+
+## SPEC-ABI-001 M0 登记（2026-12-09，对应规格 §15.4 U-ABI-01..11）
+
+| ID | 当前状态 | 来源 | 补证时机与记录 |
+|---|---|---|---|
+| U25 | UNKNOWN，`long double` 布局与 ABI（U-ABI-01） | SPEC-ABI-001 §3.4 / M0（2026-12-09） | v1 显式排除；纳入更宽浮点时差分实测。 |
+| U26 | UNKNOWN，`TaggedEnum` 跨语言布局（U-ABI-02） | SPEC-ABI-001 §4.5-07 / M0（2026-12-09） | 定义 C 等价布局或永久 utiny-only；当前 ABI-LAYOUT-07 按值拒绝。 |
+| U27 | UNKNOWN，大端位域布局（U-ABI-03） | SPEC-ABI-001 BF-04 / M0（2026-12-09） | 大端目标纳入时差分实测。 |
+| U28 | UNKNOWN，变参与 `va_list` ABI（U-ABI-04） | SPEC-ABI-001 §5.7 / M0（2026-12-09） | IR 增 `is_variadic` + 默认实参提升 + 实测；当前 ABI-CC-07 显式拒绝变参越界。 |
+| U29 | UNKNOWN，`x86_64-apple-darwin` / `aarch64-linux` 实测（U-ABI-05） | SPEC-ABI-001 §3.2 / M0（2026-12-09） | 加目标时差分实测。 |
+| U30 | UNKNOWN，aapcs64 HFA 退化为内存的边界细节（U-ABI-06） | SPEC-ABI-001 §5.5 / M0（2026-12-09） | 差分实测（>4 HFA / 混合类）；当前浮点寄存器类按值显式拒绝。 |
+| U31 | UNKNOWN，TLS / weak / ifunc 边界语义（U-ABI-07） | SPEC-ABI-001 §6.4 / M0（2026-12-09） | 纳入 v2 时裁决。 |
+| U32 | UNKNOWN，Python C shim 的 GIL/异常映射（U-ABI-08） | SPEC-ABI-001 §12 / M0（2026-12-09） | `py3` 真实混编时。 |
+| U33 | UNKNOWN，运行期所有权守卫的成本与形态（U-ABI-09） | SPEC-ABI-001 §7.4 / M0（2026-12-09） | 静态面已落地（abi_lifetime 与 check --miri UB 溯源，P3.1v / P5.1d–f）；运行期守卫待设计评审。 |
+| U34 | UNKNOWN，`.utiny.abi` note 的格式与解析（U-ABI-10） | SPEC-ABI-001 §3.3-04 / M0（2026-12-09） | `.utmod`/`.utlib` 头记录已落地（P3.1w）；ELF note 面待 P3.1 设计评审。 |
+| U35 | UNKNOWN，`AnyScalarOrUnit` 入口策略语义（U-ABI-11） | SPEC-ABI-001 §5.8 / M0（2026-12-09） | 有 profile 启用时实测。 |

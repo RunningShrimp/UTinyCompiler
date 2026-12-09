@@ -4,7 +4,7 @@
 | 字段 | 值 |
 |---|---|
 | 需求 ID | P0.6-ABI（0.9 Phase 3 前置；P0.6 契约草案） |
-| 状态 | **草案（DRAFT，2026-12-08 draft.26）：M0 待批准；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分/ABI-CC-02 自动差分/ABI-CC-03 聚合强转/ABI-CC-05 导出方向 sret wrapper（模块与整程序）/ABI-CC-07 变参拒绝/ABI-CC-10 导出静态 unwind 校验（模块 verify 与链接双面）/ABI-CC-12 并行字节一致/ABI-SYM-01·02 导出名与保留前缀/ABI-SYM-04 符号可见性/ABI-SYM-06 双 span 冲突（header/manifest 与 codegen emit_module 面）/ABI-LAYOUT-05 over-aligned 按值校验/ABI-BOUND-01·02 跨语言签名与布局分类（双侧 span）/ABI-BOUND-06·09 栈逃逸与分配器混用（值溯源）/导出方向 C ABI 类型面校验（ABI-BOUND-10、SLICE-02、ABI-LAYOUT-07、ABI-CC-06、ABI-LAYOUT-05）、工作区清单 schema v2（BOUND-13/14/15）、混编模块编译引擎（BOUND-16，`examples/abi-cpp-c` 可运行）、ABI-VER-01..07 版本记录与兼容矩阵（ABI-VER-01/02/04/05 + P3.1y 补 ABI-VER-03/06/07：矩阵外默认不兼容由链接器同名类型合并按字段/载荷标量类判定，`.utmod`/`.utlib` 头与 §8.2 矩阵）、编译器生成导出 source span 补齐（P3.1ab）、ABI-CC-05 导出方向互调变体覆盖（P3.1ac）、--explain 全码覆盖（TEST-ABI-EXPLAIN，29 码注册与 CLI 渲染差分）已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/03/04/05/07/12 与 ABI-LAYOUT-05 已按 clang 实测或实现修订（§16）** |
+| 状态 | **活规格（2026-12-09 draft.27）：M0 已批准（2026-12-09 用户书面批准，§15 三决策取 A，见 [INSTANCE.md 四十一节](../INSTANCE.md)）；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分/ABI-CC-02 自动差分/ABI-CC-03 聚合强转/ABI-CC-05 导出方向 sret wrapper（模块与整程序）/ABI-CC-07 变参拒绝/ABI-CC-10 导出静态 unwind 校验（模块 verify 与链接双面）/ABI-CC-12 并行字节一致/ABI-SYM-01·02 导出名与保留前缀/ABI-SYM-04 符号可见性/ABI-SYM-06 双 span 冲突（header/manifest 与 codegen emit_module 面）/ABI-LAYOUT-05 over-aligned 按值校验/ABI-BOUND-01·02 跨语言签名与布局分类（双侧 span）/ABI-BOUND-06·09 栈逃逸与分配器混用（值溯源）/导出方向 C ABI 类型面校验（ABI-BOUND-10、SLICE-02、ABI-LAYOUT-07、ABI-CC-06、ABI-LAYOUT-05）、工作区清单 schema v2（BOUND-13/14/15）、混编模块编译引擎（BOUND-16，`examples/abi-cpp-c` 可运行）、ABI-VER-01..07 版本记录与兼容矩阵（ABI-VER-01/02/04/05 + P3.1y 补 ABI-VER-03/06/07：矩阵外默认不兼容由链接器同名类型合并按字段/载荷标量类判定，`.utmod`/`.utlib` 头与 §8.2 矩阵）、编译器生成导出 source span 补齐（P3.1ab）、ABI-CC-05 导出方向互调变体覆盖（P3.1ac）、--explain 全码覆盖（TEST-ABI-EXPLAIN，29 码注册与 CLI 渲染差分）已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/03/04/05/07/12 与 ABI-LAYOUT-05 已按 clang 实测或实现修订（§16）** |
 | 验收人 | 用户与首席编译器架构师（lead 汇总） |
 | 日期 | 2026-12-07 |
 | 来源 | [ADR-018 支柱 4 / Phase 3](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)、[ADR-018 Phase 3 工作分解](../design/adr-018-work-dag.md)、[ADR-018 合规审计（2026-12-06）](../acceptance/adr-018-compliance-audit-2026-12-06.md)、[SPEC-NATIVE-001](./SPEC-NATIVE-001.md)、[SPEC-LINK-001](./SPEC-LINK-001.md)、[SPEC-TYPE-002](./SPEC-TYPE-002.md) |
@@ -16,7 +16,7 @@
 - `已实现`：当前 HEAD 有代码与测试证据，并给出 `file:line`。
 - `TODO`：本规格要求、当前未实现；**不是承诺**，不得对外宣传为已具备能力。
 - `UNKNOWN`：无证据可判定，按 R6 记录；实现前不得假设其成立。
-- `DECISION-n`：需 M0 评审拍板的决策点（§15）。
+- `DECISION-n`：M0 评审决策点（§15）。2026-12-09 用户书面批准全部取推荐 A（批准记录见 [docs/INSTANCE.md 四十一节](../INSTANCE.md)）。
 
 本文规则编号 `ABI-*` 在 P3.1 校验器中必须一一对应实现与诊断；未实现的规则必须显式拒绝（§9），不得静默放行。
 
@@ -623,7 +623,7 @@ extern "C" int cpp_twice(int value) { return twice(value); }
 
 ### 14.2 里程碑
 
-- **M0**：本规格批准；§15 三决策拍板，UNKNOWN 清单登记到 [docs/research/unknowns.md](../research/unknowns.md)（本规格不改该文件）。
+- **M0**：本规格批准；§15 三决策拍板，UNKNOWN 清单登记到 [docs/research/unknowns.md](../research/unknowns.md)（本规格不改该文件）。✅ 2026-12-09 达成：用户书面批准三决策全部取 A（INSTANCE.md 四十一节），U-ABI-01..11 以 U25–U35 登记 unknowns.md。
 - **M1（P3.1）**：校验器 + manifest v2 + `utiny_abi.h` + 诊断 explain + 单测；DoD：AC-ABI-01/02/03/04/07/08。
 - **M2（P3.2）**：三混编工程 + 双目标 + 差分；DoD：AC-ABI-05/06/09。
 - **M3（封板）**：全量门禁与覆盖率；DoD：AC-ABI-10。
@@ -676,12 +676,14 @@ cargo test --locked --workspace --test abi_mixed_cpp_c
 - **A（推荐）**：以宿主 `clang` 为唯一事实源，全部布局/CC 规则用「等价 C 声明 + clang 差分」验证。与真实 ABI 一致，可直接与系统库/外部 C 库互操作；代价是测试依赖本机 clang（Phase 1 已依赖）。
 - **B**：纯规则表 + 自定义 shim，不依赖 clang。跨平台可控，但与系统 C 库互操作需额外 shim，ADR-018 的「真实 libc/POSIX 调用」验收风险高。
 - 推荐 A；影响 §4.5-01、§5-02、§10 全部差分断言。
+- **✅ 2026-12-09 M0 批准：取 A**（用户对话框书面批准）。
 
 ### DECISION-2：校验器归属与混编清单格式
 
 - **A（推荐）**：校验器作为 `utiny-driver` 子模块（复用诊断与 `-L`/`-l` 解析），清单沿用 `project.json` 升 `schema_version: 2`；无新 crate、CLI 一致；代价是 driver 体积增大。
 - **B**：新建 `crates/utiny-abi` + 独立 `utiny.workspace.json`；边界清晰，但需新 crate 评审、与现有 manifest loader 双轨维护。
 - 推荐 A；影响 §7.5 字段名与 §6.5 manifest 命令。
+- **✅ 2026-12-09 M0 批准：取 A**（用户对话框书面批准；2026-12-08 已按用户「先按照默认选择进行」的指示先行落地 P3.2a/P3.2b，本批准追认该实现路线）。
 
 ### DECISION-3：导出符号策略
 
@@ -689,6 +691,7 @@ cargo test --locked --workspace --test abi_mixed_cpp_c
 - **B**：未标注自动生成 `utiny_x_<hash>` 并登记 manifest；迁移平滑，但符号不可读且必须依赖 manifest 才能链接。
 - **C**：沿用各前端 mangle（不推荐）：C++ `_Z`、Rust legacy、Go 内部名互不兼容，违反跨语言可移植性。
 - 推荐 A；影响 §6.3 与 §10 `TEST-ABI-SYM-01`。
+- **✅ 2026-12-09 M0 批准：取 A**（用户对话框书面批准；P3.1m 已按此落地符号名与保留前缀校验，本批准追认）。
 
 ### 15.4 未决 UNKNOWN 汇总（待登记到 docs/research/unknowns.md）
 
@@ -737,4 +740,5 @@ cargo test --locked --workspace --test abi_mixed_cpp_c
 | v1.0-draft.26 | 2026-12-08 | ABI-CC-05 导出方向互调变体覆盖（P3.1ac）：`tests/abi_export_cc05.rs` 从 3 项扩到 6 项——新增 SysV/AAPCS ≤8B 聚合（A3 3×i8：SysV 参数宽度=返回宽度 i24、AAPCS 参数一律 i64）、不对称 9..16B（A9：SysV `{ i64, i8 }` 参数对、AAPCS `[2 x i64]`）、标量 signext/zeroext 导出形状与 hidden internal define 属性断言、host 真实互调（clang -x ir -c + C main 往返 A3/A9/u8）。零实现改动：导出 wrapper 自 P3.1l/P3.1r 起复用 `abi_aggregate::extern_sig`，与导入方向共享同一套寄存器强转。红态留痕：首轮 5/6，缺 needle 根因是测试期望误把 aarch64「≤8B 参数一律 i64」用于 SysV（正确为参数宽度=返回宽度 i24，见 P3.1j clang 基线与互调实测），作废并修正。§10 TEST-ABI-CC-05 状态同步。 |
 | v1.0-draft.25 | 2026-12-08 | 编译器生成导出 source span 补齐（P3.1ab）：libc builtins 模块（`crates/utiny-stdlib/src/c11_stdlib/build_libc_builtins_module_fn.rs` 的 `add_fn` 导出）、cpp20 builtins（`build_cpp20_builtins_module_fn/context.rs` 的 `add_fn`/`add_blocks`）与 C++ 前端公开导出（`crates/utiny-frontend-cpp/src/lower/lowerer.rs::register_functions`）统一填充 `ExportFunc.source` 定义 span；仅私有 helper（`is_public:false`）保持 `None`。`tests/abi_export_source_spans.rs` 三项（红 2/3 → 绿 3/3，producer 回退复现真实红）。§6.4 口径同步（P3.1s 时代「编译器生成导出为 None」作废并留痕）。 |
 | v1.0-draft.24 | 2026-12-08 | ABI-CC-10 静态 unwind 校验落地（P3.1aa）：新增 `crates/utiny-ir/src/v2/unwind_scan.rs`（CFG handler 深度传播：`TryPush` 经异常边把提升后的深度带进 `catch_block`、`TryPop` 递减、块入口合并取 max 保守少报）；模块 verify 对每个公开导出检查 `ThrowAt`/`RethrowAt`@depth0（`verify_exports.rs::check_export_unwind_surface` → `E-ABI-UNWIND-UNSUPPORTED`，stage `link`）；链接面 `abi_boundary.rs::check_export_unwind` 保留同一规则作档案导出纵深防御。诊断注册从 abi_planned 兜底迁入精确注册（rule 文本修正为引用 ABI-CC-10 而非 CC-08）。编译器自身未匹配 catch 的 rethrow 尾在活跃 handler 内运行、静态不可判定，保持接受并留 TODO（运行期守卫），测试钉住该保守缺口。`tests/abi_cc10_unwind.rs` 六项：真实红 4/6 → 绿 6/6。§7.6/§9/§10/诊断表状态同步。 |
+| v1.0-draft.27 | 2026-12-09 | M0 批准（用户对话框书面批准）：§15 DECISION-1/2/3 全部取推荐 A（DECISION-1 宿主 clang 为唯一事实源；DECISION-2 校验器留 `utiny-driver` 子模块、`project.json` 升 `schema_version: 2`、无新 crate；DECISION-3 仅显式 C 名可导出）。U-ABI-01..11 以 U25–U35 登记 `docs/research/unknowns.md`；批准记录见 INSTANCE.md 四十一节。本规格由「草案待批准」转为活规格。 |
 | v1.0-draft.23 | 2026-12-08 | ABI-SYM-06 codegen 面落地（P3.1z）：`emit_module` 在 `plan_export_wrappers` 前调用 `ensure_unique_public_exports`（`emit_result.rs`），同模块 public 导出重复声明同一 C 符号时按 `E-ABI-SYMBOL-COLLISION` 拒绝（双 span/双 module id 与 header/manifest 面同语义），修复此前静默发射两个同名 `<symbol>.utiny_internal` 定义与两个同名 wrapper 的缺陷。`tests/abi_sym06_codegen.rs` 三项（重复拒绝+双 span、唯一符号通过、hidden 重复豁免），红 2/3 → 绿 3/3。§6.4/§10 状态更新。 |

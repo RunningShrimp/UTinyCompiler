@@ -967,6 +967,13 @@ G5 已于 2026-12-01 经用户对话框确认。G5.5 的 [编码合约](./coding
 7. **文档与证据**：ADR-021 记录设计、TDD、等价性与边界；ADR-020 第 12 节记录旧豁免被取代的对象与原因；`docs/tasks.md` 新增 T13；证据块 `# ---- b9b9546 utiny-backend-driver ----` 追加到 `docs/acceptance/evidence/layout-all-crates-gates.log`，结尾 `STABLE run=utiny-backend-driver base=b9b9546 at 2026-12-07 09:21`。
 8. **提交**：`refactor(utiny-backend): centralize toolchain process launch behind a literal env launcher`（本分支本地提交，未 push）。
 
+## 四十一、SPEC-ABI-001（utiny.abi.v1）M0 批准与 P3.2 混编解锁（2026-12-09）
+
+1. **范围与批准**：分支 `refactor/driver-process-launcher`（HEAD `5f39f19`，Phase 5 P5.1h 闭口后），用户通过对话框书面批准 [SPEC-ABI-001](./specs/SPEC-ABI-001-utiny-abi-v1.md) §15 M0 三决策**全部取推荐 A**，解除 P3.2 混编余项自 2026-12-08 起的 M0 阻塞（此前用户已指示「先按照默认选择进行」，P3.2a/P3.2b 按方案 A 先行落地，本批准追认该实现路线）。规格升 `v1.0-draft.27`，由「草案待批准」转为活规格。
+2. **三决策**：DECISION-1 布局与调用约定判定基准取 A——宿主 `clang` 为唯一事实源，全部布局/CC 规则用「等价 C 声明 + clang 差分」验证；DECISION-2 校验器归属与混编清单格式取 A——校验器作为 `utiny-driver` 子模块（复用诊断与 `-L`/`-l` 解析），清单沿用 `project.json` 升 `schema_version: 2`，无新 crate；DECISION-3 导出符号策略取 A——仅显式 C 名可导出，未标注报 `E-ABI-SYMBOL-IMPLICIT`（P3.1m 已按此落地符号名与保留前缀校验）。
+3. **UNKNOWN 登记**：规格 §15.4 的 U-ABI-01..11 以 U25–U35 登记 [docs/research/unknowns.md](./research/unknowns.md)（2026-12-09；其中 U33/U34 注明静态面已由 P3.1v、P5.1d–f、P3.1w 部分落地的现状）。
+4. **解锁效果**：P3.2 混编边界余项（C+Go、Rust+C WholeProject 限制、manifest v2 discovery 扩展）按既定 ADR-018 DAG 继续推进；每步保留门禁证据，零新增第三方依赖。
+
 
 
 

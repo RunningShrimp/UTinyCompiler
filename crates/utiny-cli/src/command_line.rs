@@ -25,7 +25,12 @@ pub(crate) const USAGE: &str = "Usage:
   utiny --explain CODE [--profile PROFILE]
   utiny explain CODE [--profile PROFILE]
   utiny info [--format json]
+  utiny query (symbols | refs --name SYMBOL | calls | impact --name SYMBOL)
+              [--limit N] [--jobs N] [--manifest PATH]
+              [--error-format short|human|json|json-compact]
   utiny --help | --version
+
+--error-format accepts short, human, json or json-compact.
 
 With --target native, build emits a standalone artifact; --target-triple picks
 a utiny.abi.v1 triple (aarch64-apple-darwin or x86_64-unknown-linux-gnu) and
@@ -259,6 +264,7 @@ pub(crate) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<ExitCode,
         Some("graph") => cmd_graph(args, opts),
         Some("explain") => cmd_explain(args),
         Some("info") => cmd_info(args),
+        Some("query") => cmd_query(args),
         Some("--explain") => cmd_explain(args),
         Some("--help" | "-h") if args.peek().is_none() => {
             println!("{USAGE}");

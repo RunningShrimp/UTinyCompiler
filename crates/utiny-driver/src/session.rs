@@ -20,9 +20,9 @@ use crate::query_layers::{QueryLayers, QueryStats};
 
 #[derive(Debug)]
 pub struct Session {
-    cache: Cache,
-    cache_mode: CacheMode,
-    jobs: usize,
+    pub(crate) cache: Cache,
+    pub(crate) cache_mode: CacheMode,
+    pub(crate) jobs: usize,
     pub(crate) max_diagnostics: usize,
     pub(crate) deny_warnings: bool,
     custom_registry: Option<Arc<FrontendRegistry>>,
@@ -32,7 +32,7 @@ pub struct Session {
     pub(crate) native_extern: bool,
     /// P4.2b: five-layer red-green query engine consulted by the module compile
     /// path; source/toolchain fingerprints are registered on every check/build.
-    queries: QueryLayers,
+    pub(crate) queries: QueryLayers,
 }
 
 impl Default for Session {

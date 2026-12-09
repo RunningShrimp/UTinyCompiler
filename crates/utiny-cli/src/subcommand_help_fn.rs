@@ -22,6 +22,9 @@ pub(crate) fn subcommand_help(name: &str) -> &'static str {
         "info" => {
             "utiny info — print toolchain capabilities (read-only)\n\nUsage:\n  utiny info [--format json]\n\nPrints registered language profiles, supported target triples, codegen\nbackends, emit forms and the diagnostic JSON schema version.\n`--format json` is deterministic byte-for-byte.\n\nRun `utiny --help` for the full command surface.\n"
         }
+        "query" => {
+            "utiny query — read-only semantic questions over the compiled IR program\n\nUsage:\n  utiny query (symbols | refs --name SYMBOL | calls | impact --name SYMBOL)\n              [--limit N] [--jobs N] [--manifest PATH]\n              [--error-format short|human|json|json-compact]\n\nAnswers are deterministic JSON printed to stdout; cold and warm cache runs\nare byte-identical and `--jobs N` does not change the answer.\n\nRun `utiny --help` for the full command surface.\n"
+        }
         other => unreachable!("subcommand_help called for unknown subcommand {other}"),
     }
 }

@@ -54,7 +54,11 @@ fn test_m1_removed_agent_harness_loop_subcommands_and_flags_rejected() {
     let forbidden: &[&[&str]] = &[
         &["capabilities"],
         &["project", "inspect", "--manifest", "project.json"],
-        &["query", "calls", "--manifest", "project.json"],
+        // OPT-06 Wave 2 T22 (2026-12-10) revived `utiny query` as a pure
+        // compiler semantic query (symbols|refs|calls|impact over the IR
+        // index, QUERY_KEYS-whitelisted output). The agent-harness query
+        // channel stays forbidden: any non-semantic kind is a usage error.
+        &["query", "plan", "--manifest", "project.json"],
         &["impact", "--manifest", "project.json"],
         &["verify", "--manifest", "project.json", "--plan", "p.json"],
         &["suggest-verify", "--manifest", "project.json"],

@@ -17,6 +17,7 @@ mod check_build;
 mod command_line;
 mod info_commands;
 mod options;
+mod query_commands;
 mod run_commands;
 mod subcommand_help_fn;
 
@@ -27,6 +28,7 @@ use command_line::{
 };
 use info_commands::cmd_info;
 use options::{parse_options, report_identity, required, run_options, text_option, value_after};
+use query_commands::cmd_query;
 use run_commands::{
     RunOptions, cmd_explain, cmd_graph, cmd_run, compiler_session, resolve_cli_project,
     split_native_flags,

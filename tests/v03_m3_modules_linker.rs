@@ -185,7 +185,11 @@ fn test_v03_m3_c11_multi_tu_separate_compile_and_link_errors() {
     assert_eq!(r_sig.status, Status::Failed);
     assert_eq!(r_sig.diagnostics[0].code, "E-LINK-SIGNATURE-MISMATCH");
 
-    // 2. Duplicate symbol across TUs -> E-LINK-DUPLICATE-SYMBOL
+    // 2. Duplicate symbol across TUs -> E-ABI-SYMBOL-COLLISION
+    // (superseded-by-P3.2e: the cross-module public-symbol collision is now
+    // rejected in build_symbol_map with E-ABI-SYMBOL-COLLISION naming both
+    // module ids, before the archive/native-linker surface could report the
+    // older E-LINK-DUPLICATE-SYMBOL.)
     let p_dup = TempProject::new();
     p_dup.write(
         "a.c",
@@ -201,7 +205,12 @@ fn test_v03_m3_c11_multi_tu_separate_compile_and_link_errors() {
         &ProjectInput::from_manifest_file(p_dup.0.join("project.json")).unwrap(),
     );
     assert_eq!(r_dup.status, Status::Failed);
-    assert_eq!(r_dup.diagnostics[0].code, "E-LINK-DUPLICATE-SYMBOL");
+    assert_eq!(r_dup.diagnostics[0].code, "E-ABI-SYMBOL-COLLISION");
+    assert!(
+        r_dup.diagnostics[0].message.contains("dup"),
+        "collision message must name the symbol: {}",
+        r_dup.diagnostics[0].message
+    );
 
     // 3. Unresolved external symbol -> E-LINK-UNRESOLVED-SYMBOL
     let p_unres = TempProject::new();

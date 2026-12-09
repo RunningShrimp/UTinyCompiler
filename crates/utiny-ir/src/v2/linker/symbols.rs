@@ -77,6 +77,7 @@ pub(super) fn build_symbol_map(
     type_remaps: &[Vec<TypeId>],
     fn_remaps: &[Vec<usize>],
     global_table: &TypeTable,
+    bag: &mut DiagnosticBag,
 ) -> BTreeMap<String, GlobalExport> {
     let mut symbol_map: BTreeMap<String, GlobalExport> = BTreeMap::new();
     for (midx, m) in active_mods.iter().enumerate() {
@@ -88,9 +89,28 @@ pub(super) fn build_symbol_map(
             let params: Vec<TypeId> = exp.params.iter().map(|t| tremap[t.0 as usize]).collect();
             let results: Vec<TypeId> = exp.results.iter().map(|t| tremap[t.0 as usize]).collect();
             let sig_key = canonical_sig_key(global_table, &params, &results);
-            symbol_map
-                .entry(exp.symbol.clone())
-                .or_insert(GlobalExport {
+            if let Some(first) = symbol_map.get(&exp.symbol) {
+                // P3.2e: two public exports of the same plain name across
+                // modules collide at link time - the native object symbols
+                // would collide at the platform linker, and VM import
+                // resolution would silently pick the first module. Report the
+                // collision instead of a silent first-wins (ABI-SYM-06).
+                let mut diag = Diagnostic::project_config(
+                    "E-ABI-SYMBOL-COLLISION",
+                    format!(
+                        "public symbol {:?} is exported by modules {:?} and {:?} (ABI-SYM-06)",
+                        exp.symbol, first.module_id, m.module_id
+                    ),
+                    "rename one of the pub functions so every public export keeps a unique plain C symbol",
+                );
+                diag.stage = "link".to_owned();
+                diag.anchor = Some(format!("link:collision:{}", exp.symbol));
+                bag.push_boxed(diag);
+                continue;
+            }
+            symbol_map.insert(
+                exp.symbol.clone(),
+                GlobalExport {
                     global_fn_idx: fn_remaps[midx][exp.local_fn_idx],
                     params,
                     results,
@@ -99,7 +119,8 @@ pub(super) fn build_symbol_map(
                     language_profile: m.language_profile.clone(),
                     module_id: m.module_id.clone(),
                     source: exp.source.clone(),
-                });
+                },
+            );
         }
     }
     symbol_map

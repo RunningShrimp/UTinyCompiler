@@ -31,21 +31,34 @@ pub(super) fn assemble_module(
             .filter_map(|&t| env.ir_type(t))
             .collect();
         let results: Vec<TypeId> = env.ir_type(finfo.ret_ty).into_iter().collect();
+        // P3.2e: a pub function whose plain name is a valid C symbol is part of
+        // the program C ABI surface (SPEC-ABI-001 11.2). The export symbol and
+        // the IR function name both use the plain name so the native linker can
+        // resolve C extern declarations against this module. The module-
+        // qualified canonical name ("util::dot") remains internal linkage for
+        // private or non-C-symbol functions.
+        let c_surface = finfo.is_pub && is_valid_c_symbol(&finfo.name);
+        let symbol = if c_surface {
+            finfo.name.clone()
+        } else {
+            finfo.canonical_name.clone()
+        };
         exports.push(ExportFunc {
-            symbol: finfo.canonical_name.clone(),
+            symbol,
             local_fn_idx: finfo.local_fn_idx,
             params,
             results,
             is_public: finfo.is_pub,
-            // Module-qualified canonical names ("util::dot") are internal linkage:
-            // they link across modules but are not part of the program C ABI surface.
-            is_hidden: !is_valid_c_symbol(&finfo.canonical_name),
+            is_hidden: !c_surface && !is_valid_c_symbol(&finfo.canonical_name),
             source: Some(SourceSpan {
                 file: finfo.file.clone(),
                 start: finfo.name_span.start,
                 end: finfo.name_span.end,
             }),
         });
+        if c_surface {
+            functions[finfo.local_fn_idx].name = finfo.name.clone();
+        }
     }
 
     let mut module_ir = ModuleIrV2 {

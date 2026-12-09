@@ -101,7 +101,13 @@ pub fn link_modules_v2_bag_extern(
     let layout = assign_function_indices(&active_mods, entry_symbol, &mut bag);
 
     // 4. Build global export map & check every ImportFunc resolves with matching signature
-    let symbol_map = build_symbol_map(&active_mods, &type_remaps, &layout.fn_remaps, &global_table);
+    let symbol_map = build_symbol_map(
+        &active_mods,
+        &type_remaps,
+        &layout.fn_remaps,
+        &global_table,
+        &mut bag,
+    );
     // Whole-program C ABI exports (ABI-CC-05): only symbols that are public and
     // not hidden compiler helpers are promised to native callers.
     let exports: BTreeMap<String, usize> = symbol_map

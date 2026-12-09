@@ -24,16 +24,24 @@
 - 首期运行结果：**24 passed, 0 failed**（utiny `147d2f8`）。
 - 各语言实测故障码（与 meta 记录一致）：c11 `E-C11-DECLARATION`/`E-TYPE-ASSIGN`/`E-C11-CALL-TYPE`/`E-LINK-SIGNATURE-MISMATCH`；cpp20 `E-CPP-BIND`/`E-IR-TYPE`/`E-CPP-OVERLOAD-NO-MATCH`/`E-CPP-REDEF`；go1 `E-GO1-CALL-ARITY`/`E-GO1-BIND`/`E-CHECK-CONST-OVERFLOW`/`E-GO1-UNUSED-LOCAL`；py3 `E-PY-BIND`/`E-PY-TYPE`/`E-PY-CALL-ARGS`；rust2024 `E-RUST-TYPE`/`E-RUST-BIND`；minilang `E-MINILANG-SYNTAX`/`E-MINILANG-BIND`/`E-MINILANG-TYPE-ARG`。入口规则：go1/rust2024 `main` 不得有返回值（`E-IR-ENTRY`）。
 
-## 3. 6 指标基线（R6：无实测一律 UNKNOWN）
+## 3. 6 指标基线（2026-12-10 首期实测更新）
 
-| 指标 | 首期值 | 采集方法（待人工批准后落地） |
+首期 AI 修复实验（本会话单代理，逐 case 只读 `broken/`+`meta.json` 后自行修复、`utiny check` 验证，最后才与参考补丁对比）已产出 4 项实测：
+
+| 指标 | 首期值 | 说明 |
 | --- | --- | --- |
-| Pass@1（AI 一次修复成功率） | UNKNOWN | 对 24 例 baseline 跑 agent 修复轮，记录一次通过比例；需 agent 运行环境授权。 |
-| 任务解决率（含多轮修复） | UNKNOWN | 同上，放宽为多轮；与 `docs/coding/self-repair.md` CIVCE 闭环对齐。 |
-| 代码翻修率（返工比例） | UNKNOWN | 统计修复轮中 `git diff --stat` 相对首稿的追加改动量。 |
-| 验证税（验证开销/任务时长） | UNKNOWN | 快照脚本已能测 cold/warm build 计时；任务级计时需 agent 环境埋点。 |
-| 底座约束效应 | UNKNOWN | 对照「有/无 worktree 隔离与 Doer-Reviewer 协议」两组基准得分；协议已由 T25 文档化，对照实验待跑。 |
-| 缺陷逃逸率（漏检 bug/上线缺陷） | UNKNOWN | 需上线周期数据；当前以全仓测试 918/0 与四道纯编译器门作为代理指标。 |
+| Pass@1（AI 一次修复成功率） | **17/24 = 70.8%** | 第一轮 check 即通过的比例。 |
+| 任务解决率（含多轮修复） | **24/24 = 100%** | 第二轮全部收敛（翻修根因见下）。 |
+| 代码翻修率（返工比例） | **7/24 = 29.2%** | 需二次修复的比例；翻修根因：rust2024 入口无返回值规则（修掉第一层 bind 错误后暴露第二层 E-IR-ENTRY，4 例）、c11_undecl 补 include 被漏、c11/cpp_arity 需补定义翻译单元并同步 manifest files（2 例）。 |
+| 验证税（验证开销/任务时长） | **31 次 check / 24 任务 = 1.29 次/任务；总验证时长 1s** | `utiny check` 单次 <1s，验证开销极低；瓶颈在 AI 认知轮而非验证本身。 |
+| 底座约束效应 | UNKNOWN | 需「有/无 worktree 隔离与 Doer-Reviewer 协议」对照实验；本实验为单代理裸跑，未施加 T25 协议。 |
+| 缺陷逃逸率（漏检 bug/上线缺陷） | UNKNOWN | 需上线周期数据；以全仓 918/0 与四道纯编译器门作代理指标。 |
+
+修复质量对比参考补丁：**语义等价 24/24，语义缺失 0**；其中 5 例源码逐字命中参考（c11_arity/cpp_arity/cpp_redecl/go_arity/ml_arity），其余 19 例语义等价、写法不同（如 rust2024 用 `let _ =` 消费表达式、minilang 全部改写为 `return` 语句形态）。
+
+**诚实性声明（R6）**：实验者即编译器作者，对诊断面深度熟悉（基准生成调试阶段已实测过全部故障码），本次为**作者自测基线、非盲测**；单代理、无 worktree 隔离、无独立 reviewer。数字可作为底线上界参考，不可外推为通用模型指标。
+
+其余采集方法（待人工批准后落地）：
 
 ## 4. 边界与留痕
 

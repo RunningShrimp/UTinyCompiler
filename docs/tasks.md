@@ -214,7 +214,8 @@
   - 验证命令：`cargo test --locked --workspace --test compiler_cli --test abi_header_cli --test abi_dump_cli --test rustc_diagnostics_parity`
   - Git 检查点：`feat(cli): add read-only utiny info command and complete E-ABI explain coverage`
 
-- [ ] T20 扩展全工作区 Crate 依赖方向白名单并将 `self-check` 纯 Rust 化（`OPT-07` · Wave 2）
+- [x] T20 扩展全工作区 Crate 依赖方向白名单并将 `self-check` 纯 Rust 化（`OPT-07` · Wave 2）
+  - 证据（2026-12-10）：`tests/crate_file_layout.rs` TEST-LAYOUT-09 双向依赖白名单（18 成员，第三方白名单=rayon/serde/serde_json/sha2，`[workspace.dependencies]` 集中表不计入成员依赖边）；`tests/schema_self_check.rs` 新建（TEST-SCHEMA-01 纯编译器 Schema 形状、02 self-check 零 node、03 CI 四目标、04 INSTANCE ≤80 行）；`scripts/self-check.sh` node heredoc → `cargo test --workspace --test schema_self_check`；ci.yml L55 补 schema_self_check。红态 09+02+03 红（未登记 crate/node 残留/CI 缺目标均可拦）→ 绿态三套 3+6+4 全绿，`bash scripts/self-check.sh` exit 0；全仓 144 块 905 passed / 0 failed / 1 ignored。
   - 用户动作：用机器测试锁死全工作区所有 crate 分层依赖，并将 `scripts/self-check.sh` 的 Schema 与结构断言迁入纯 Rust 测试消除 `node` 依赖。
   - 对应规格：ADR-019 / ADR-020；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P1-3。
   - 前置依赖：T14、T15。写入边界：`tests/crate_file_layout.rs`、`tests/schema_self_check.rs`、`scripts/self-check.sh`。

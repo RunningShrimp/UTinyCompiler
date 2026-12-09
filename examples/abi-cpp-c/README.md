@@ -55,6 +55,10 @@ x86_64-unknown-linux-gnu):
 
 ## Known limits
 
-- C + Go and Rust + C mixtures stay blocked until the Go/Rust frontends gain a
-  modular compilation mode.
+- ~~C + Go and Rust + C mixtures stay blocked until the Go/Rust frontends gain
+  a modular compilation mode.~~
+  **作废（2026-12-10）**：P3.2c/P3.2d 已为 rust2024/go1 交付 ModularV2 单元编译，
+  该限制不再成立。工作示例见 `examples/abi-rust-c` 与 `examples/abi-c-go`，
+  回归见 `tests/abi_mixed_rust_c.rs` 与 `tests/abi_mixed_go_c.rs`
+  （ADR-018 DAG，P3.2 清单）。
 - The native triple must match the host toolchain described in the manifest.

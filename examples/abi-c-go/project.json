@@ -1,0 +1,27 @@
+{
+  "schema_version": 2,
+  "abi": "utiny.abi.v1",
+  "language_profile": "c11/0.3",
+  "target": "utiny-vm64-v2",
+  "entry_module": "app",
+  "include_dirs": [
+    "include"
+  ],
+  "stdlib": true,
+  "modules": [
+    {
+      "id": "app",
+      "language_profile": "c11/0.3",
+      "files": [
+        "src/main.c"
+      ]
+    },
+    {
+      "id": "calc",
+      "language_profile": "go1/0.3",
+      "files": [
+        "src/calc.go"
+      ]
+    }
+  ]
+}

@@ -483,15 +483,18 @@ fn emit_for(triple: &str) -> String {
     emit_module(&vmod, &opts).expect("module emission must succeed")
 }
 
-// P5.1c-06: on wasm32 every aggregate input crosses byval and every aggregate
-// result returns through sret, no matter the size; the small S4 aggregate is
-// never split into register chunks.
+// P5.1c-06 (superseded by P5.1h, 2026-12-09): the original claim that every
+// wasm32 aggregate input crosses byval and every aggregate result returns
+// through sret regardless of size was invalidated by clang probes — a
+// single-field struct whose field fills one scalar slot crosses as that
+// scalar (4-byte {i32} S4 becomes plain i32). Larger aggregates (S24) keep
+// crossing through memory: inputs byval, results through sret.
 #[test]
-fn test_native_p51c_06_wasm32_aggregates_cross_byval_and_sret() {
+fn test_native_p51c_06_wasm32_aggregates_cross_byval_sret_or_scalar() {
     let ll = emit_for(WASM32);
     let needles = [
-        "declare void @utiny_ext_put_s4(ptr byval({i32}) align 4, i64)",
-        "call void @utiny_ext_put_s4(ptr byval({i32}) align 4 ",
+        "declare void @utiny_ext_put_s4(i32, i64)",
+        "call void @utiny_ext_put_s4(i32 ",
         "declare void @utiny_ext_put_s24(ptr byval({i64, i64, i64}) align 8, i64)",
         "declare void @utiny_ext_s24(ptr sret({i64, i64, i64}) align 8, i64)",
         "call void @utiny_ext_s24(ptr sret({i64, i64, i64}) align 8 ",
@@ -503,7 +506,7 @@ fn test_native_p51c_06_wasm32_aggregates_cross_byval_and_sret() {
         );
     }
     assert!(
-        !ll.contains("declare void @utiny_ext_put_s4(i32, i64)"),
-        "wasm32 must not split the small aggregate into register classes:\n{ll}"
+        !ll.contains("declare void @utiny_ext_put_s4(ptr byval({i32}) align 4, i64)"),
+        "wasm32 must not pass a scalarized single-field aggregate byval:\n{ll}"
     );
 }

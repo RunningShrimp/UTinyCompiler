@@ -35,6 +35,8 @@
 | 代码翻修率（返工比例） | **7/24 = 29.2%** | 需二次修复的比例；翻修根因：rust2024 入口无返回值规则（修掉第一层 bind 错误后暴露第二层 E-IR-ENTRY，4 例）、c11_undecl 补 include 被漏、c11/cpp_arity 需补定义翻译单元并同步 manifest files（2 例）。 |
 | 验证税（验证开销/任务时长） | **31 次 check / 24 任务 = 1.29 次/任务；总验证时长 1s** | `utiny check` 单次 <1s，验证开销极低；瓶颈在 AI 认知轮而非验证本身。 |
 | 底座约束效应 | **已对照实测（2026-12-10）** | T25 协议组（2 个干净上下文 Doer 子代理 + 主线 Reviewer 独立复验，物理删除 `fixed/` 防偷看）解决率同为 **24/24 = 100%**、Reviewer 0 拒收、Doer 自报与实测零偏差；代价为验证税 2.25 轮/例（vs 裸跑 1.29，+74%，源于 Doer 无先验错误码知识）；逐字命中参考 6/24（vs 裸跑 5/24，相当）。**结论：协议不损解决率，验证税 +74% 是独立上下文的合理成本。** |
+
+**实验驱动改进落地（同日）**：两组 Doer 均把 `E-IR-ENTRY-SIGNATURE`（入口签名策略）当二阶陷阱踩中，而其 `--explain` 输出当时只有 `// malformed IR ...` 泛化占位示例。已补权威示例（go1 `func main() int` 反例 + `os.Exit` 正例，note 注明 rust2024 同规则），红→绿落在 `tests/m3_feedback_quality_audit.rs` spot-check（断言不再渲染占位、必须含 `func main()` 与 `no return values`），实现于 `crates/utiny-driver/src/diagnostics/ir_verify.rs`。
 | 缺陷逃逸率（漏检 bug/上线缺陷） | UNKNOWN | 需上线周期数据；以全仓 918/0 与四道纯编译器门作代理指标。 |
 
 修复质量对比参考补丁：**语义等价 24/24，语义缺失 0**；其中 5 例源码逐字命中参考（c11_arity/cpp_arity/cpp_redecl/go_arity/ml_arity），其余 19 例语义等价、写法不同（如 rust2024 用 `let _ =` 消费表达式、minilang 全部改写为 `return` 语句形态）。

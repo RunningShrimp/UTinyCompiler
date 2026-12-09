@@ -1,0 +1,10 @@
+{
+ "id": "cpp_redecl",
+ "language_profile": "cpp20/0.1",
+ "expected_code": "E-CPP-REDEF",
+ "kind": "redeclare",
+ "files": [
+  "src/main.cpp"
+ ],
+ "multi_file": false
+}

@@ -1,0 +1,10 @@
+{
+ "id": "ml_undecl",
+ "language_profile": "minilang/0.1",
+ "expected_code": "E-MINILANG-SYNTAX",
+ "kind": "undeclared-call",
+ "files": [
+  "src/main.ml"
+ ],
+ "multi_file": false
+}

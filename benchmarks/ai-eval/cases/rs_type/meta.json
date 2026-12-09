@@ -1,0 +1,10 @@
+{
+ "id": "rs_type",
+ "language_profile": "rust2024/0.1",
+ "expected_code": "E-RUST-TYPE",
+ "kind": "type-mismatch",
+ "files": [
+  "src/lib.rs"
+ ],
+ "multi_file": false
+}

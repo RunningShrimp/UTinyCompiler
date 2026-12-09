@@ -1,0 +1,10 @@
+{
+ "id": "ml_arity",
+ "language_profile": "minilang/0.1",
+ "expected_code": "E-MINILANG-TYPE-ARG",
+ "kind": "arity-mismatch",
+ "files": [
+  "src/main.ml"
+ ],
+ "multi_file": false
+}

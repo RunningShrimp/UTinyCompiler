@@ -1,0 +1,11 @@
+{
+ "id": "cpp_undecl",
+ "language_profile": "cpp20/0.1",
+ "expected_code": "E-CPP-BIND",
+ "kind": "undeclared-call",
+ "files": [
+  "src/main.cpp",
+  "src/util.cpp"
+ ],
+ "multi_file": true
+}

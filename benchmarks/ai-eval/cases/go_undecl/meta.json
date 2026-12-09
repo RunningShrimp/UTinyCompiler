@@ -1,0 +1,10 @@
+{
+ "id": "go_undecl",
+ "language_profile": "go1/0.3",
+ "expected_code": "E-GO1-BIND",
+ "kind": "undeclared-call",
+ "files": [
+  "src/main.go"
+ ],
+ "multi_file": false
+}

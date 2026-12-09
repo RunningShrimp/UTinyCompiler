@@ -1,0 +1,10 @@
+{
+ "id": "go_type",
+ "language_profile": "go1/0.3",
+ "expected_code": "E-CHECK-CONST-OVERFLOW",
+ "kind": "type-mismatch",
+ "files": [
+  "src/main.go"
+ ],
+ "multi_file": false
+}

@@ -273,13 +273,14 @@
   - 验证命令：`bash scripts/self-check.sh`
   - Git 检查点：`docs(coding): standardize git worktree isolation and Doer/Reviewer workflow`
 
-- [ ] T26 建设质量趋势快照与 6 大 AI 友好度量指标对照评测基准（`OPT-13` · Wave 4）
+- [x] T26 建设质量趋势快照与 6 大 AI 友好度量指标对照评测基准（`OPT-13` · Wave 4）
   - 用户动作：自动采集仓库质量快照 JSONL，并构建 20–30 个跨语言多文件修复评测集以量化追踪 Pass@1、验证税与底座约束效应。
   - 对应规格：AGENTS.md R6；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P3-3。
   - 前置依赖：T17、T22、T24。写入边界：`docs/verification/quality-snapshots.jsonl`、`benchmarks/ai-eval/`、`docs/verification/ai-eval-report.md`。
   - 验收标准：质量快照脚本可复现产出合法 JSONL；基准集故障态全红/参考补丁态全绿；首份 6 指标评测报告落盘（无实测数据项标 `UNKNOWN`）。
   - 验证命令：`bash scripts/self-check.sh`
   - Git 检查点：`chore(eval): add quality snapshot ledger and six-metric AI harness benchmark`
+  - 验证证据：2026-12-10 快照首行落盘 `docs/verification/quality-snapshots.jsonl`（147d2f8, 918/0, cov=UNKNOWN 本机无 llvm-cov 留痕）；基准 24 例三态断言 **24 passed, 0 failed**（`bash benchmarks/ai-eval/run_baseline.sh`）；报告 `docs/verification/ai-eval-report.md`（6 指标全 UNKNOWN+采集方法）；`bash scripts/self-check.sh` PASS。提交见该文件 Git 检查点。
 
 ## 任务完成定义
 

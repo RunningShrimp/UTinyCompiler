@@ -1,0 +1,10 @@
+{
+ "id": "py_type",
+ "language_profile": "py3/0.1",
+ "expected_code": "E-PY-TYPE",
+ "kind": "type-mismatch",
+ "files": [
+  "src/main.py"
+ ],
+ "multi_file": false
+}

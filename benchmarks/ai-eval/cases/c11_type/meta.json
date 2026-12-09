@@ -1,0 +1,12 @@
+{
+ "id": "c11_type",
+ "language_profile": "c11/0.3",
+ "expected_code": "E-TYPE-ASSIGN",
+ "kind": "type-mismatch",
+ "files": [
+  "src/main.c",
+  "src/util.c",
+  "src/util.h"
+ ],
+ "multi_file": true
+}

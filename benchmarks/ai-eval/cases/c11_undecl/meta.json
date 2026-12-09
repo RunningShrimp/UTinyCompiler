@@ -1,0 +1,12 @@
+{
+ "id": "c11_undecl",
+ "language_profile": "c11/0.3",
+ "expected_code": "E-C11-DECLARATION",
+ "kind": "undeclared-call",
+ "files": [
+  "src/main.c",
+  "src/util.c",
+  "src/util.h"
+ ],
+ "multi_file": true
+}

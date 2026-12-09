@@ -1,0 +1,10 @@
+{
+ "id": "rs_undecl",
+ "language_profile": "rust2024/0.1",
+ "expected_code": "E-RUST-BIND",
+ "kind": "undeclared-call",
+ "files": [
+  "src/lib.rs"
+ ],
+ "multi_file": false
+}

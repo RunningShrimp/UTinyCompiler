@@ -1,0 +1,10 @@
+{
+ "id": "cpp_type",
+ "language_profile": "cpp20/0.1",
+ "expected_code": "E-IR-TYPE",
+ "kind": "type-mismatch",
+ "files": [
+  "src/main.cpp"
+ ],
+ "multi_file": false
+}

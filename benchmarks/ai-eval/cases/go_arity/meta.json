@@ -1,0 +1,10 @@
+{
+ "id": "go_arity",
+ "language_profile": "go1/0.3",
+ "expected_code": "E-GO1-CALL-ARITY",
+ "kind": "arity-mismatch",
+ "files": [
+  "src/main.go"
+ ],
+ "multi_file": false
+}

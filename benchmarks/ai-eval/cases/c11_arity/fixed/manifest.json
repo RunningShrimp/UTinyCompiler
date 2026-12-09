@@ -1,0 +1,1 @@
+{"language_profile": "c11/0.3", "target": "utiny-vm64-v2", "files": ["src/main.c", "src/util.c", "src/util.h"]}

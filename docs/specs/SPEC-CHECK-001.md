@@ -17,7 +17,8 @@
 - **AC-CHK-03（严格类型、数值与接口/跨模块检查）**：WHEN C11 出现隐式窄化截断、有符号/无符号混算比较、常量溢出、浮点转整型精度丢失或 `switch` 缺 `default`/非意图 fallthrough，OR Go1 出现类型不匹配、无类型常量溢出、不可比较类型作 map 键/`==` 或结构体未满足接口，THEN 编译器 SHALL 给出精确的 `expected`/`actual` 对比；Go1 接口缺失 MUST 逐一列出缺失的方法名与签名差异，同时标注接口定义与结构体声明两处源码。
 - **AC-CHK-04（内存、指针、边界与并发静态检查）**：WHEN 编译期静态检测到明显空指针解引用、C11 返回局部栈变量地址逃逸（`&local`）、常量数组/切片下标越界、常量除零/取模、C `const` 写违规/限定符丢弃、Go 单向通道误收发或向明显已关闭通道发送，THEN 编译器 SHALL 在编译期直接拦截并报 `error`（不延迟到运行期）；运行期 VM 故障继续以同等 `rustc` 风格源码片段定位。
 - **AC-CHK-05（拼写纠错与克制可行动提示）**：WHEN 名称绑定失败且当前可见作用域中存在编辑距离 ≤ 2（且不超过标识符长度一半）的候选符号，THEN 编译器 SHALL 附带 `help: a local variable / function / field with a similar name exists: '<cand>'` 并关联候选符号声明位置；无确切依据时绝不猜测或伪造修复建议。
-- **AC-CHK-06（三种确定性输出格式与 100% `--explain` 覆盖）**：WHEN 用户通过 `utiny check/build/run` 指定 `--error-format=short|human|json`（默认 `human`）或调用 `utiny --explain CODE`，THEN 系统 SHALL 输出严格确定性的纯编译器诊断（`json` 严格符合 `diagnostic-json.schema.json`，零 `request_id`/`coverage`/`action_plan`/`loop_delta`/`stop_signal`/`next_actions` 字段），且所有已定义错误码与警告码在 `utiny --explain CODE` 中覆盖率达到 100%。
+- **AC-CHK-06（四种确定性输出格式与 100% `--explain` 覆盖）**：WHEN 用户通过 `utiny check/build/run` 指定 `--error-format=short|human|json|json-compact`（默认 `human`）或调用 `utiny --explain CODE`，THEN 系统 SHALL 输出严格确定性的纯编译器诊断（`json` 严格符合 `diagnostic-json.schema.json`，零 `request_id`/`coverage`/`action_plan`/`loop_delta`/`stop_signal`/`next_actions` 字段；`json-compact` 为机器可读紧凑格式——其余字段与 `json` 完全一致、`rendered` 置为空串、超限截断以 `N-DIAG-TRUNCATED` note 行表达，且同样零协议字段），且所有已定义错误码与警告码在 `utiny --explain CODE` 中覆盖率达到 100%。
+  - 修订 2026-12-09：`--error-format` 格式集由三种扩为四种（新增 `json-compact`），来源：`docs/design/post-adr-018-ai-optimization-dag.md` T18（M0 批准 DAG 的落地同步，验收行为不收紧）。
 - **AC-CHK-07（多错误并行与增量字节级等价）**：WHEN 含多错误/多警告的项目分别以 `--jobs 1/2/4/8`、冷全量 `--full` 与跨进程暖增量（含 `--deny-warnings`）编译检查，THEN `short`/`human`/`json` 三种格式的诊断输出与退出码 SHALL 逐字节完全一致。
 
 ## `rustc` 级严格静态检查矩阵（M2 冻结清单）

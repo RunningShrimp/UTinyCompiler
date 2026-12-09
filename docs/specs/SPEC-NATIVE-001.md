@@ -68,7 +68,7 @@ utiny build (--manifest PATH | --root DIR | --compile-commands PATH) --out PATH
             [--cc PATH] [--linker PATH] [--sysroot PATH] [--target-triple TRIPLE]
             [-L DIR]... [-l LIB]...
             [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
-            [--error-format short|human|json] [--max-errors N] [--deny-warnings]
+            [--error-format short|human|json|json-compact] [--max-errors N] [--deny-warnings]
 ```
 
 默认兼容性规则：

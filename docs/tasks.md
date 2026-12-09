@@ -196,7 +196,7 @@
   - 验证命令：`bash scripts/verify-in-container.sh`
   - Git 检查点：`chore(ci): add reproducible offline verification container with llvm-cov and wasm-ld`
 
-- [ ] T18 补齐 `--error-format=json` 截断/级联提示、`json-compact`、Usage/IO JSON 化与 Schema 强一致（`OPT-05` · Wave 2）
+- [x] T18 补齐 `--error-format=json` 截断/级联提示、`json-compact`、Usage/IO JSON 化与 Schema 强一致（`OPT-05` · Wave 2）——2026-12-09 闭环：N-DIAG-TRUNCATED note 行（截断+级联计数）、json-compact（rendered 置空，多错流实测 46.9% 降冗余）、Usage/IO 全 JSON 化（--error-format json|json-compact 下 exit 2 也出 schema 合法 NDJSON）、expected/actual canonical string、2 套新契约 + 既有 6 测同步；全仓 896 passed/0 failed；证据 docs/acceptance/evidence/adr-018-t18-json-diagnostics-2026-12-09.md
   - 用户动作：在严守零 Agent 编排信封前提下，让 JSON 诊断显式告知截断与级联计数、支持低 Token 冗余模式，并让 Usage/IO 错误与 `expected`/`actual` 严格符合 Schema。
   - 对应规格：SPEC-CHECK-001；`docs/detailed-design/api-contracts/diagnostic-json.schema.json`；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P0-4 / P1-2。
   - 前置依赖：T14、T16。写入边界：`crates/utiny-core/src/diagnostic/`、`crates/utiny-cli/src/render/`、`crates/utiny-cli/src/command_line.rs`、`crates/utiny-cli/tests/`。

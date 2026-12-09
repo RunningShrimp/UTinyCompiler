@@ -34,9 +34,15 @@ fn main() -> ExitCode {
     // every built-in frontend must be registered before the CLI reads a manifest.
     // `Session::new()` registers them too, but the manifest is loaded first.
     let _ = utiny_driver::RegisteredFrontends::builtin();
-    let result = dispatch(std::env::args_os().skip(1));
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let json_usage = command_line::json_format_requested(&args);
+    let result = dispatch(args.into_iter());
     match result {
         Ok(code) => code,
+        Err(command_line::Error::Usage(message)) if json_usage => {
+            eprintln!("{}", command_line::usage_json_line(&message));
+            ExitCode::from(2)
+        }
         Err(error) => error.report(),
     }
 }

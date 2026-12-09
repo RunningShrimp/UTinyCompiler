@@ -10,6 +10,7 @@ pub enum ErrorFormat {
     #[default]
     Human,
     Json,
+    JsonCompact,
 }
 
 pub fn render_by_format(
@@ -27,7 +28,20 @@ pub fn render_by_format(
             suppressed_cascade_count,
             truncated_total,
         ),
-        ErrorFormat::Json => render_json(diagnostics, sources),
+        ErrorFormat::Json => render_json(
+            diagnostics,
+            sources,
+            suppressed_cascade_count,
+            truncated_total,
+            false,
+        ),
+        ErrorFormat::JsonCompact => render_json(
+            diagnostics,
+            sources,
+            suppressed_cascade_count,
+            truncated_total,
+            true,
+        ),
     }
 }
 
@@ -56,19 +70,6 @@ pub fn render_short(diagnostics: &[Diagnostic], sources: &BTreeMap<String, Strin
         } else {
             let _ = writeln!(out, "{}[{}]: {}", diag.severity, diag.code, diag.message);
         }
-    }
-    out
-}
-
-pub fn render_json(diagnostics: &[Diagnostic], sources: &BTreeMap<String, String>) -> String {
-    let mut out = String::new();
-    for diag in diagnostics {
-        let mut rendered = String::new();
-        render_diagnostic_into(&mut rendered, diag, sources);
-        let pure = diag.to_pure_json(sources, rendered);
-        let line = serde_json::to_string(&pure).expect("pure diagnostic json is serializable");
-        out.push_str(&line);
-        out.push('\n');
     }
     out
 }

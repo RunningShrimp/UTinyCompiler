@@ -402,7 +402,11 @@ pub fn main() -> i32 {
     ]);
     assert_eq!(cli_json.status.code(), Some(1));
     let json_diags = parse_ndjson_stderr(&cli_json);
-    assert_eq!(json_diags.len(), 2);
+    let json_roots = json_diags
+        .iter()
+        .filter(|d| d["code"] != "N-DIAG-TRUNCATED")
+        .count();
+    assert_eq!(json_roots, 2);
     assert_eq!(json_diags[0]["code"], "E-MINILANG-TYPE-ASSIGN");
     assert_eq!(json_diags[0]["suggestion"]["replacement"], "f64(a)");
 

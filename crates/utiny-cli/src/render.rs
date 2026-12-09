@@ -7,9 +7,11 @@ use utiny_driver::diagnostics::{
     Diagnostic, DiagnosticLocation, DiagnosticSuggestion, LineIndex, RelatedSpan,
 };
 
+mod json_fn;
 mod render_primary_snippet_fn;
 mod tab_width;
 
+use json_fn::render_json;
 use render_primary_snippet_fn::{
     compact_value, is_macro_related, primary_inline_label, render_primary_snippet,
     render_related_block, render_suggestion_line,
@@ -17,7 +19,7 @@ use render_primary_snippet_fn::{
 use tab_width::TAB_WIDTH;
 pub use tab_width::{ErrorFormat, render_by_format};
 #[cfg(test)]
-use tab_width::{render_human, render_json, render_short};
+use tab_width::{render_human, render_short};
 
 #[cfg(test)]
 mod tests {
@@ -77,7 +79,7 @@ mod tests {
             "main.go:4:21: error[E-TYPE-ASSIGN]: mismatched types\n"
         );
 
-        let json_out = render_json(&[diag], &sources);
+        let json_out = render_json(&[diag], &sources, 0, None, false);
         let parsed: Value = serde_json::from_str(json_out.trim()).unwrap();
         assert_eq!(parsed["code"], "E-TYPE-ASSIGN");
         assert_eq!(parsed["level"], "error");

@@ -231,3 +231,95 @@ fn test_m1_pure_rustc_cli_error_formats_explain_graph_and_zero_envelope_keys() {
         String::from_utf8_lossy(&ok.stderr)
     );
 }
+
+#[test]
+fn test_m1_json_diagnostics_normalize_nonstring_fields_and_match_schema() {
+    let p = TempProject::new("json-canonical");
+    p.write(
+        "main.go0",
+        "package main\nfunc add(a int, b int) int { return a + b }\nfunc main() {\n    add(1)\n}\n",
+    );
+    p.write(
+        "project.json",
+        r#"{"language_profile":"go0/0.1","target":"utiny-vm32-v1","files":["main.go0"]}"#,
+    );
+
+    let json = p.run(&[
+        "check",
+        "--manifest",
+        "project.json",
+        "--error-format",
+        "json",
+    ]);
+    assert_eq!(
+        json.status.code(),
+        Some(1),
+        "stderr: {}",
+        String::from_utf8_lossy(&json.stderr)
+    );
+    let stderr = String::from_utf8(json.stderr).unwrap();
+
+    let schema_raw = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/detailed-design/api-contracts/diagnostic-json.schema.json"
+    ))
+    .expect("read diagnostic-json.schema.json");
+    let schema: Value = serde_json::from_str(&schema_raw).expect("parse schema");
+    let allowed: Vec<&str> = schema["properties"]
+        .as_object()
+        .expect("schema properties")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let required: Vec<&str> = schema["required"]
+        .as_array()
+        .expect("schema required")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let level_enum: Vec<&str> = schema["properties"]["level"]["enum"]
+        .as_array()
+        .expect("level enum")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+
+    let mut saw_arity = false;
+    for line in stderr.lines().filter(|l| !l.trim().is_empty()) {
+        let diag: Value = serde_json::from_str(line)
+            .unwrap_or_else(|e| panic!("non-JSON diagnostic line {line:?}: {e}"));
+        let obj = diag.as_object().expect("diagnostic object");
+        for key in obj.keys() {
+            assert!(
+                allowed.contains(&key.as_str()),
+                "field {key:?} is not in the schema whitelist"
+            );
+        }
+        for req in &required {
+            assert!(obj.contains_key(*req), "missing required field {req}");
+        }
+        let level = diag["level"].as_str().expect("string level");
+        assert!(
+            level_enum.contains(&level),
+            "level {level:?} not in schema enum {level_enum:?}"
+        );
+        assert!(diag["stage"].is_string(), "stage must stay a string");
+        if diag["code"] == "E-GO0-CALL-ARITY" {
+            saw_arity = true;
+            assert_eq!(
+                diag["expected"],
+                Value::String("2".into()),
+                "non-string expected must normalize to a canonical string"
+            );
+            assert_eq!(
+                diag["actual"],
+                Value::String("1".into()),
+                "non-string actual must normalize to a canonical string"
+            );
+        }
+    }
+    assert!(
+        saw_arity,
+        "expected E-GO0-CALL-ARITY in json diagnostics: {stderr}"
+    );
+}

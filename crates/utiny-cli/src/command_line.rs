@@ -3,7 +3,7 @@ use super::*;
 pub(crate) const USAGE: &str = "Usage:
   utiny check (--manifest PATH | --root DIR | --compile-commands PATH)
               [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
-              [--error-format short|human|json] [--max-errors N] [--deny-warnings]
+              [--error-format short|human|json|json-compact] [--max-errors N] [--deny-warnings]
               [--miri]
   utiny build (--manifest PATH | --root DIR | --compile-commands PATH) --out PATH
               [--target native] [--target-triple TRIPLE]
@@ -12,16 +12,16 @@ pub(crate) const USAGE: &str = "Usage:
               [--opt-level 0|1|2|3] [--debug|-g] [--safety-checks on|off]
               [--cc PATH] [--linker PATH] [-L DIR]... [-l LIB]...
               [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
-              [--error-format short|human|json] [--max-errors N] [--deny-warnings]
+              [--error-format short|human|json|json-compact] [--max-errors N] [--deny-warnings]
   utiny abi header (--manifest PATH | --root DIR | --compile-commands PATH)
               --out PATH
   utiny abi dump (--manifest PATH | --root DIR | --compile-commands PATH)
               [--out PATH]
   utiny run --artifact PATH [--expect-snapshot ID] [--expect-digest DIGEST]
             [--max-steps N] [--max-frames N] [--miri] [--explore-concurrency]
-            [--explore-max-schedules N] [--error-format short|human|json]
+            [--explore-max-schedules N] [--error-format short|human|json|json-compact]
   utiny graph (--manifest PATH | --root DIR | --compile-commands PATH)
-              [--format text|json|dot] [--error-format short|human|json]
+              [--format text|json|dot] [--error-format short|human|json|json-compact]
   utiny --explain CODE [--profile PROFILE]
   utiny --help | --version
 
@@ -129,10 +129,63 @@ pub(crate) fn parse_error_format(val: &OsStr) -> Result<ErrorFormat, Error> {
         Some("short") => Ok(ErrorFormat::Short),
         Some("human") => Ok(ErrorFormat::Human),
         Some("json") => Ok(ErrorFormat::Json),
+        Some("json-compact") => Ok(ErrorFormat::JsonCompact),
         _ => Err(Error::Usage(
-            "--error-format accepts short, human or json".to_owned(),
+            "--error-format accepts short, human, json or json-compact".to_owned(),
         )),
     }
+}
+
+/// True when the command line explicitly requests a machine-readable JSON
+/// diagnostic format (`--error-format json|json-compact`, in either the
+/// space-separated or `=` form, before or after the subcommand). Usage
+/// errors then surface as parseable JSON lines instead of plain text.
+pub(crate) fn json_format_requested(args: &[OsString]) -> bool {
+    let mut requested = false;
+    let mut tokens = args.iter();
+    while let Some(token) = tokens.next() {
+        let Some(raw) = token.to_str() else {
+            continue;
+        };
+        if let Some(value) = raw.strip_prefix("--error-format=") {
+            requested = matches!(
+                parse_error_format(OsStr::new(value)),
+                Ok(ErrorFormat::Json | ErrorFormat::JsonCompact)
+            );
+        } else if raw == "--error-format" {
+            if let Some(value) = tokens.next() {
+                requested = value.to_str().is_some_and(|value| {
+                    matches!(
+                        parse_error_format(OsStr::new(value)),
+                        Ok(ErrorFormat::Json | ErrorFormat::JsonCompact)
+                    )
+                });
+            }
+        }
+    }
+    requested
+}
+
+/// One NDJSON line reporting a CLI usage error, schema-shaped like every
+/// other diagnostic (`E-CLI-USAGE`, stage `project_input`).
+pub(crate) fn usage_json_line(message: &str) -> String {
+    let rendered = format!(
+        "error[E-CLI-USAGE]: {message}\n  = help: run `utiny --help` to see the accepted command surface\n"
+    );
+    let line = serde_json::json!({
+        "code": "E-CLI-USAGE",
+        "level": "error",
+        "stage": "project_input",
+        "message": message,
+        "spans": [],
+        "expected": serde_json::Value::Null,
+        "actual": serde_json::Value::Null,
+        "help": ["run `utiny --help` to see the accepted command surface"],
+        "note": [],
+        "suggestion": serde_json::Value::Null,
+        "rendered": rendered,
+    });
+    serde_json::to_string(&line).expect("usage json line is serializable")
 }
 
 pub(crate) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<ExitCode, Error> {

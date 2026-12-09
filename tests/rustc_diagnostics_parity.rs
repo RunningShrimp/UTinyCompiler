@@ -131,6 +131,15 @@ fn parse_ndjson_diagnostics(output: &Output) -> Vec<Value> {
     items
 }
 
+/// `N-DIAG-TRUNCATED` is a schema-shaped meta note line, not a diagnostic;
+/// count root diagnostics by filtering it out.
+fn count_root_diagnostics(diags: &[Value]) -> usize {
+    diags
+        .iter()
+        .filter(|d| d["code"] != "N-DIAG-TRUNCATED")
+        .count()
+}
+
 fn assert_valid_span(span: &Value) {
     let line_start = span["line_start"].as_u64().expect("line_start u64");
     let col_start = span["column_start"].as_u64().expect("column_start u64");
@@ -191,12 +200,16 @@ fn test_go1_example1_end_to_end_json_short_and_rustc_ascii_render() {
     assert_eq!(json_out.status.code(), Some(1));
     let diags = parse_ndjson_diagnostics(&json_out);
     assert_eq!(
-        diags.len(),
+        count_root_diagnostics(&diags),
         2,
         "expected exactly 2 root diagnostics (cascade suppressed), got: {diags:#?}"
     );
 
-    for d in &diags {
+    let roots: Vec<&serde_json::Value> = diags
+        .iter()
+        .filter(|d| d["code"] != "N-DIAG-TRUNCATED")
+        .collect();
+    for d in &roots {
         assert_eq!(d["level"], "error");
         assert!(d["stage"].as_str().is_some_and(|s| !s.is_empty()));
         assert!(d["message"].as_str().is_some_and(|s| !s.is_empty()));
@@ -323,7 +336,7 @@ fn test_c11_macro_expansion_backtrace_and_multi_error_recovery() {
     assert_eq!(json_out.status.code(), Some(1));
     let diags = parse_ndjson_diagnostics(&json_out);
     assert_eq!(
-        diags.len(),
+        count_root_diagnostics(&diags),
         2,
         "expected 2 root C11 diagnostics (macro type error + undeclared ident), got: {diags:#?}"
     );
@@ -826,7 +839,7 @@ fn test_adversarial_and_pathological_inputs_resilience_and_truncation() {
         ]);
         let j2 = parse_ndjson_diagnostics(&out2);
         assert_eq!(j1, j2);
-        assert_eq!(j1.len(), 16);
+        assert_eq!(count_root_diagnostics(&j1), 16);
 
         let input = ProjectInput::from_manifest_file(p.path("project.json")).expect("manifest");
         let resp = Session::new().with_max_diagnostics(16).check(&input);
@@ -877,7 +890,7 @@ fn test_adversarial_and_pathological_inputs_resilience_and_truncation() {
         ]);
         let j2 = parse_ndjson_diagnostics(&out2);
         assert_eq!(j1, j2);
-        assert_eq!(j1.len(), 16);
+        assert_eq!(count_root_diagnostics(&j1), 16);
     }
 }
 

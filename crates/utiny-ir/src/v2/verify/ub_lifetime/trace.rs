@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 
 use super::super::block::StackDelta;
 use super::errors::{double_free, uninitialized_read, use_after_free};
+use super::state::{BlockState, allocation_site};
 use crate::v2::inst::{CastMode, FunctionIrV2, InstructionV2};
 use crate::v2::module::ModuleIrV2;
 use crate::v2::types::*;
@@ -21,48 +22,6 @@ pub(super) const PARAM_SITE_BASE: u32 = 1 << 30;
 
 pub(super) fn param_site(k: usize) -> u32 {
     PARAM_SITE_BASE + k as u32
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct BlockState {
-    pub(super) locals: Vec<Option<u32>>,
-    pub(super) freed: BTreeSet<u32>,
-    pub(super) initialized: BTreeSet<u32>,
-}
-
-impl BlockState {
-    /// Definite-only join: locals keep an origin only when both paths agree;
-    /// a site stays freed or initialized only when every predecessor agrees.
-    pub(super) fn merge(&self, incoming: &BlockState) -> BlockState {
-        let locals = self
-            .locals
-            .iter()
-            .zip(incoming.locals.iter())
-            .map(|(a, b)| if a == b { *a } else { None })
-            .collect();
-        let freed = self.freed.intersection(&incoming.freed).copied().collect();
-        let initialized = self
-            .initialized
-            .intersection(&incoming.initialized)
-            .copied()
-            .collect();
-        BlockState {
-            locals,
-            freed,
-            initialized,
-        }
-    }
-}
-
-/// Whether an extern import produces heap memory that participates in the
-/// temporal lifecycle (same family table as the ownership pass).
-pub(super) fn allocation_site(symbol: &str) -> bool {
-    match symbol {
-        "malloc" | "calloc" | "realloc" | "aligned_alloc" | "strdup" => true,
-        s if s.starts_with("utiny_rt_") && (s.contains("alloc") || s.contains("new")) => true,
-        s if s.starts_with("utiny_alloc") => true,
-        _ => false,
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -124,12 +83,25 @@ pub(super) fn apply_instruction(
             stack.push(None);
         }
         InstructionV2::StorePtrAt { source, .. } => {
-            pop(stack);
-            if let Some(known) = pop(stack) {
-                if state.freed.contains(&known) && report {
-                    return Err(use_after_free(func, known, Some(source)));
+            let stored = pop(stack);
+            if let Some(base) = pop(stack) {
+                if state.freed.contains(&base) && report {
+                    return Err(use_after_free(func, base, Some(source)));
                 }
-                state.initialized.insert(known);
+                state.initialized.insert(base);
+                if state.escaped.contains(&base) {
+                    // The destination is itself observable from outside the
+                    // function, so a value stored there escapes with it.
+                    if let Some(value) = stored {
+                        state.escaped.insert(value);
+                    }
+                }
+            } else {
+                // Unknown destination provenance: the stored pointer may now
+                // live inside memory this analysis cannot see.
+                if let Some(value) = stored {
+                    state.escaped.insert(value);
+                }
             }
         }
         InstructionV2::PtrAddAt { .. } => {
@@ -157,6 +129,12 @@ pub(super) fn apply_instruction(
                 args.push(pop(stack));
             }
             // args[i] now holds the argument passed for parameter i.
+            // Passing an allocation to a callee may store or return it there,
+            // so every argument origin escapes unless a summary proves the
+            // callee definitely releases it (that fact is recorded below).
+            for arg in args.iter().flatten() {
+                state.escaped.insert(*arg);
+            }
             if let Some(frees) = summaries.get(*function) {
                 for (k, arg) in args.iter().enumerate() {
                     if !frees.contains(&k) {
@@ -199,6 +177,12 @@ pub(super) fn apply_instruction(
             }
             if symbol == "free" {
                 release_extern(&mut state.freed, func, &args, report)?;
+            } else {
+                // A foreign callee may store, capture or return every
+                // argument, so any tracked allocation escapes with it.
+                for arg in args.iter().flatten() {
+                    state.escaped.insert(*arg);
+                }
             }
             let produced = if allocation_site(symbol) {
                 Some(site)
@@ -215,7 +199,11 @@ pub(super) fn apply_instruction(
             }) = module.local_type_table.get(*func_ty)
             {
                 for _ in 0..params.len() + 1 {
-                    pop(stack);
+                    // The call target is unknown, so every popped origin may
+                    // be stored or returned by it.
+                    if let Some(known) = pop(stack) {
+                        state.escaped.insert(known);
+                    }
                 }
                 for _ in 0..results.len() {
                     stack.push(None);

@@ -15,17 +15,19 @@ use utiny_core::diagnostic::DiagnosticResult;
 use super::super::block::{StackDelta, verify_block_with_trace};
 use super::super::function::collect_locals;
 use super::super::helpers::successors;
-use super::trace::{BlockState, allocation_site, apply_instruction, param_site};
+use super::state::BlockState;
+use super::state::allocation_site;
+use super::trace::{apply_instruction, param_site};
 
 use crate::v2::inst::*;
 use crate::v2::module::ModuleIrV2;
 use crate::v2::types::*;
 
 pub(super) struct Prepared {
-    locals: Vec<Option<TypeId>>,
-    traces: Vec<Vec<StackDelta>>,
-    site_ids: Vec<Vec<u32>>,
-    seeded: BTreeSet<u32>,
+    pub(super) locals: Vec<Option<TypeId>>,
+    pub(super) traces: Vec<Vec<StackDelta>>,
+    pub(super) site_ids: Vec<Vec<u32>>,
+    pub(super) seeded: BTreeSet<u32>,
 }
 
 pub(super) fn prepare(
@@ -87,6 +89,7 @@ pub(super) fn fixpoint(
         locals: entry_locals,
         freed: BTreeSet::new(),
         initialized: entry_initialized,
+        escaped: BTreeSet::new(),
     });
     let mut queue: VecDeque<usize> = VecDeque::new();
     queue.push_back(func.entry);
@@ -125,6 +128,13 @@ pub(super) fn fixpoint(
                 prepared.site_ids[bidx][iidx],
                 false,
             )?;
+        }
+        if matches!(block.terminator, TerminatorV2::Return { .. }) {
+            // Everything still on the operand stack at a Return leaves the
+            // function, so those origins escape to the caller.
+            for known in stack.iter().flatten() {
+                state.escaped.insert(*known);
+            }
         }
         for succ in successors(block.terminator) {
             if succ >= states.len() {
@@ -198,46 +208,6 @@ pub(super) fn summarize(
         }
     }
     Ok(frees)
-}
-
-/// Phase 2 for one function: replay every block against the converged input
-/// states with reporting enabled, so a fact drained by a later merge never
-/// becomes a finding.
-pub(super) fn report_function(
-    module: &ModuleIrV2,
-    import_sigs: &[(Vec<TypeId>, Vec<TypeId>)],
-    summaries: &[BTreeSet<usize>],
-    func: &FunctionIrV2,
-    prepared: &Prepared,
-) -> DiagnosticResult<()> {
-    let states = fixpoint(module, import_sigs, summaries, func, prepared)?;
-    for (bidx, state_in) in states.iter().enumerate() {
-        let Some(state) = state_in.clone() else {
-            continue;
-        };
-        let mut replay = state;
-        let mut stack: Vec<Option<u32>> = Vec::new();
-        for (iidx, (inst, delta)) in func.blocks[bidx]
-            .instructions
-            .iter()
-            .zip(prepared.traces[bidx].iter())
-            .enumerate()
-        {
-            apply_instruction(
-                inst,
-                *delta,
-                module,
-                import_sigs,
-                summaries,
-                func,
-                &mut replay,
-                &mut stack,
-                prepared.site_ids[bidx][iidx],
-                true,
-            )?;
-        }
-    }
-    Ok(())
 }
 
 /// Deterministic site numbering: one ordinal per heap-producing instruction

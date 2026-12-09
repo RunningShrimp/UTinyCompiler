@@ -44,6 +44,27 @@ pub(super) fn double_free(
     diagnostic
 }
 
+pub(super) fn leaked_allocation(
+    func: &FunctionIrV2,
+    site: u32,
+    span: Option<&SourceSpan>,
+) -> Box<Diagnostic> {
+    let mut diagnostic = Diagnostic::project_config(
+        "E-UB-LEAK",
+        format!(
+            "function {:?} allocates heap memory that is released on no path and never escapes (allocation site {site}; memory leak)",
+            func.name
+        ),
+        format!(
+            "release the allocation with a matching free on every path, or return it to the caller so ownership leaves {:?} (check --miri)",
+            func.name
+        ),
+    );
+    diagnostic.primary = span.map(|span| Box::new(span.clone()));
+    diagnostic.anchor = Some(format!("check:ub:lifecycle:{}", func.name));
+    diagnostic
+}
+
 pub(super) fn uninitialized_read(
     func: &FunctionIrV2,
     site: u32,

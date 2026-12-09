@@ -218,3 +218,55 @@ fn t05_check_miri_traces_free_effect_across_callee() {
         "interprocedural UB diagnostic must carry a source span"
     );
 }
+
+const LEAK_MAIN: &str = "int main(void) {\n    int *p = malloc(8);\n    return 0;\n}\n";
+
+const ESCAPE_MAIN: &str = "int *get(void) {\n    int *p = malloc(8);\n    return p;\n}\nint main(void) {\n    int *q = get();\n    free(q);\n    return 0;\n}\n";
+
+#[test]
+fn t06_check_miri_flags_leaked_allocation() {
+    let (_p, input) = project(LEAK_MAIN, "leak");
+    let plain = Session::new().check(&input);
+    assert!(
+        plain.ok,
+        "plain check must accept the leaking program: {:?}",
+        outcome_codes(&plain.diagnostics)
+    );
+    let miri = Session::new().check_miri(&input);
+    assert!(!miri.ok, "check_miri must reject the leaking program");
+    let hit = miri
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "E-UB-LEAK")
+        .expect("E-UB-LEAK diagnostic must be present");
+    assert!(
+        hit.primary.is_some(),
+        "leak diagnostic must carry a source span"
+    );
+    let message = hit.message.clone();
+    assert!(
+        message.contains("allocation site"),
+        "message must name the allocation site: {message}"
+    );
+}
+
+#[test]
+fn t07_check_miri_allows_escaped_allocation() {
+    let (_p, input) = project(ESCAPE_MAIN, "escape");
+    let plain = Session::new().check(&input);
+    assert!(
+        plain.ok,
+        "plain check must accept the escaping program: {:?}",
+        outcome_codes(&plain.diagnostics)
+    );
+    let miri = Session::new().check_miri(&input);
+    let codes = outcome_codes(&miri.diagnostics);
+    assert!(
+        miri.ok,
+        "an allocation returned to the caller is not a leak: {codes:?}"
+    );
+    assert!(
+        !codes.iter().any(|c| c == "E-UB-LEAK"),
+        "escaped allocation must not be reported as a leak: {codes:?}"
+    );
+}

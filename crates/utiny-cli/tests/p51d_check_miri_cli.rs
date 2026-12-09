@@ -143,3 +143,44 @@ fn t04_duplicate_miri_flag_is_a_usage_error() {
         "usage error must name the flag: {stderr}"
     );
 }
+
+const LEAK_MAIN: &str = "int main(void) {\n    int *p = malloc(8);\n    return 0;\n}\n";
+
+const ESCAPE_MAIN: &str = "int *get(void) {\n    int *p = malloc(8);\n    return p;\n}\nint main(void) {\n    int *q = get();\n    free(q);\n    return 0;\n}\n";
+
+fn write_leak_project(dir: &TempDir, body: &str, tag: &str) -> PathBuf {
+    let _ = tag;
+    let mut source = String::from(DECLS);
+    source.push_str(body);
+    dir.write("src/main.c", &source);
+    dir.write("src/libc.c", LIBC_PROVIDER);
+    let manifest = "{\"schema_version\":2,\"abi\":\"utiny.abi.v1\",\"language_profile\":\"c11/0.3\",\"target\":\"utiny-vm64-v2\",\"entry_module\":\"main\",\"include_dirs\":[\"include\"],\"stdlib\":false,\"modules\":[{\"id\":\"main\",\"language_profile\":\"c11/0.3\",\"files\":[\"src/main.c\"]},{\"id\":\"libc\",\"language_profile\":\"c11/0.3\",\"files\":[\"src/libc.c\"]}]}";
+    dir.write("project.json", manifest);
+    dir.0.join("project.json")
+}
+
+#[test]
+fn t05_check_miri_rejects_leaked_allocation_with_exit_1() {
+    let bin = utiny_bin();
+    let dir = TempDir::new("leak");
+    let manifest = write_leak_project(&dir, LEAK_MAIN, "leak");
+    let (code, stdout, stderr) = check(&bin, &manifest, true);
+    let all = format!("{stdout}{stderr}");
+    assert_eq!(code, Some(1), "check --miri must exit 1 on a leak: {all}");
+    assert!(all.contains("E-UB-LEAK"), "missing code: {all}");
+}
+
+#[test]
+fn t06_check_miri_accepts_escaped_allocation() {
+    let bin = utiny_bin();
+    let dir = TempDir::new("escape-cli");
+    let manifest = write_leak_project(&dir, ESCAPE_MAIN, "escape");
+    let (code, stdout, stderr) = check(&bin, &manifest, true);
+    let all = format!("{stdout}{stderr}");
+    assert_eq!(
+        code,
+        Some(0),
+        "an allocation returned to the caller is not a leak: {all}"
+    );
+    assert!(!all.contains("E-UB-LEAK"), "unexpected leak code: {all}");
+}

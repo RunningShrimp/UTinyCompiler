@@ -22,10 +22,13 @@ use std::collections::BTreeSet;
 use utiny_core::diagnostic::DiagnosticResult;
 
 mod errors;
+mod report;
+mod state;
 mod summary;
 mod trace;
 
-use summary::{fixpoint, prepare, report_function, summarize};
+use report::report_function;
+use summary::{fixpoint, prepare, summarize};
 
 use crate::v2::module::VerifiedModuleIrV2;
 use crate::v2::types::*;

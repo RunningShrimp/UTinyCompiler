@@ -16,18 +16,22 @@ concurrency:
 
 jobs:
   quality-gate:
-    name: "format + build + test + clippy + coverage + docs"
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    name: "format + build + test + clippy + release gates (${{ matrix.os }})"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["ubuntu-latest", "macos-latest"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Rust
+      - name: Setup Rust (stable, MSRV declared 1.85 per U24 ruling)
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: "1.85.0"
-          components: rustfmt, clippy, llvm-tools-preview
+          toolchain: "stable"
+          components: rustfmt, clippy
 
       - name: Format
         run: cargo fmt --all -- --check
@@ -44,29 +48,23 @@ jobs:
       - name: Tests
         run: cargo test --locked --workspace --all-targets
 
-      - name: Install cargo-llvm-cov
-        shell: bash
-        run: |
-          archive="$RUNNER_TEMP/cargo-llvm-cov-0.9.2.tar.gz"
-          install_dir="$RUNNER_TEMP/utiny-tools/bin"
-          curl --proto '=https' --tlsv1.2 -fsSL -o "$archive" \
-            https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.2/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
-          printf '%s  %s\n' '1e0ed5c64f11e9217f7b9d7c776b3125eab26f27d49313919c909881a2fc7cff' "$archive" \
-            | sha256sum --check --strict
-          mkdir -p "$install_dir"
-          tar -xzf "$archive" -C "$install_dir" cargo-llvm-cov
-          "$install_dir/cargo-llvm-cov" llvm-cov --version
-          printf '%s\n' "$install_dir" >> "$GITHUB_PATH"
+      - name: R8 pure-compiler release gates
+        run: cargo test --locked --workspace --test compiler_oracle --test pure_compiler_cli_contract --test rustc_diagnostics_parity --test frontend_spi_contract
 
-      - name: Coverage
-        run: |
-          cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80
+      - name: Layout and Phase 2 exit gates
+        run: cargo test --locked --workspace --test crate_file_layout --test frontend_crate_layout --test phase2_exit_matrix
 
-      - name: Compiler oracle
-        run: cargo test --locked --workspace --test compiler_oracle
+      - name: ABI mixed-compile gates
+        run: cargo test --locked --workspace --test abi_boundary --test abi_manifest_v2_discovery --test abi_mixed_cpp_c --test abi_mixed_go_c --test abi_mixed_rust_c
 
-      - name: Harness contract
-        run: cargo test --locked --workspace --test harness
+      - name: Query gates
+        run: cargo test --locked --workspace --test query_red_green --test p42_query_layers --test p42b_session_query_wiring --test p44_phase4_exit
+
+      - name: Miri and concurrency oracle gates
+        run: cargo test --locked --workspace --test p51a_miri_mode --test p51b_explore_concurrency --test p51d_check_miri --test p51d_ub_lifecycle --test p51a_miri_cli --test p51b_explore_cli --test p51d_check_miri_cli
+
+      - name: wasm32 native gates
+        run: cargo test --locked --workspace --test native_p51c_wasm32 --test native_p51g_wasm_link --test native_p51h_wasm_abi_interop
 
       - name: Documentation and structure checks
         run: bash scripts/self-check.sh
@@ -76,3 +74,31 @@ jobs:
           echo "N/A: no UI surface, accessibility checks do not apply"
           echo "N/A: no business persistence or migrations"
           echo "N/A: SBOM publishing is deferred until dependencies and release packaging exist"
+
+  coverage:
+    name: "llvm-cov line coverage >= 80% (ubuntu)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust (stable, per U24 ruling)
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: "stable"
+          components: llvm-tools-preview
+
+      - name: Install cargo-llvm-cov
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/llvm-cov"
+          curl -fsSL --retry 3 --retry-delay 5 --connect-timeout 30 --max-time 180 \
+            -o "${RUNNER_TEMP}/llvm-cov/llvm-cov.tar.gz" \
+            https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.2/cargo-llvm-cov-x86_64-unknown-linux-musl.tar.gz
+          echo "31e815bd1a08a4b9fcd1e8fa58a9439db9953fb2e40e50ec5d4d5c147f2026ae  ${RUNNER_TEMP}/llvm-cov/llvm-cov.tar.gz" | sha256sum --check -
+          tar -xzf "${RUNNER_TEMP}/llvm-cov/llvm-cov.tar.gz" -C "${RUNNER_TEMP}/llvm-cov"
+          echo "${RUNNER_TEMP}/llvm-cov" >> "${GITHUB_PATH}"
+
+      - name: Coverage
+        run: cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80

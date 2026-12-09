@@ -6,7 +6,7 @@
 | 关联规划 | ./superpowers/plans/2026-12-01-utinycompiler-p0.md |
 | 质量档位 | production |
 | 任务负责人 | UNKNOWN |
-| 更新日期 | 2026-12-06 |
+| 更新日期 | 2026-12-08 |
 
 任务按用户旅程排列。UTinyCompiler 首先是一款可独立使用的 C0、Go0 本地编译器。Agent-friendly 能力提供机器可读反馈、语义关系、增量复用和可追溯证据。勾选表示本地验收通过，发布环境的待办与日志索引见 [P0 验收报告](./acceptance/p0.md)。各任务的 Git 检查点列出计划提交标题，当前目录缺少 Git 元数据。
 
@@ -154,6 +154,124 @@
   - 验证命令：`cargo test --locked -p utiny-backend --lib driver_process && cargo test --locked --test native_m1_spi_toolchain && cargo test --locked --workspace --test crate_file_layout && cargo test --locked --workspace --all-targets`
   - 实现证据：2026-12-07 完成，`driver.rs` 859 → 113 行根 + 7 个子模块 1,001 行；`process.rs` 4 个单测；门禁实测 576 passed / 76 块（含并发未跟踪 `tests/phase2_exit_matrix.rs` 的 9 passed / 4 ignored；干净树等价 567 passed / 75 块）；BUILD/FMT/CLIPPY/TEST/LAYOUTS/PYTHON/SELFCHECK/R1 = 0，R5 0 行，R6 22 处；证据块 `utiny-backend-driver`，详见 ADR-021 与 [INSTANCE.md](./INSTANCE.md) 第四十节。
   - Git 检查点：`refactor(utiny-backend): centralize toolchain process launch behind a literal env launcher`（分支 `refactor/driver-process-launcher`，基线 `b9b9546`，未 push）。
+
+## 旅程阶段 6：ADR-018 完成后的 AI 友好度专项优化（待 ADR-018 闭环后启动）
+
+本阶段所有任务统一受前置门禁 `G-OPT-0` 约束：**必须等待 [ADR-018](./design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)（Phase 1–5 全部完成并留存绿态验证证据）后方可启动**。完整 DAG、去重映射、写入边界与批次编排见 [Post-ADR-018 AI 友好度专项优化任务 DAG](./design/post-adr-018-ai-optimization-dag.md)，诊断依据见 [优化方向与演进路线图](./reviews/ai-friendly-optimization-roadmap-2026-12-08.md)。
+
+- [x] T14 修复外环 CI 断裂门禁并补齐 Linux / Rust 1.85 跨平台矩阵（`OPT-01` · Wave 1）
+  - 用户动作：在 GitHub Actions 中移除已失效的 `--test harness`，显式运行 R8 四道纯编译器发布门与布局/ADR-018 门禁，覆盖 Linux 与 Rust 1.85 MSRV。
+  - 对应规格：AGENTS.md R7/R8；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P0-1。
+  - 前置依赖：`G-OPT-0`（ADR-018 Phase 1–5 全部完成）。写入边界：`.github/workflows/ci.yml`。
+  - 验收标准：`ci.yml` 无失效测试目标；四道发布门与布局/Phase 2/ABI/Query/Miri 门禁显式接入；Linux 与 Rust 1.85 矩阵全绿，U19/U24 从 `UNKNOWN` 转为实证结论。
+  - 验证命令：`cargo test --locked --workspace --test compiler_oracle --test pure_compiler_cli_contract --test rustc_diagnostics_parity --test frontend_spi_contract && bash scripts/self-check.sh`
+  - Git 检查点：`ci: replace removed harness test with pure-compiler release gates and platform matrix`
+  - 实现证据（2026-12-09）：红态 `--test harness` → `error: no test target named 'harness' in default-run packages`（exit 101）；绿态 ci.yml 重写为双 job——`quality-gate`（matrix ubuntu-latest/macos-latest × stable 工具链，fmt/build/check/clippy/all-targets + 五组显式门：R8 四门、crate_file_layout/frontend_crate_layout/phase2_exit_matrix、ABI 混编 5 目标、Query 4 目标、Miri 7 目标 + wasm32 3 目标、self-check、N/A checks）与 `coverage`（ubuntu 专岗，cargo-llvm-cov v0.9.2 sha256 钉死）。静态校验：ruby YAML 解析通过，ci.yml 引用的 26 个 `--test` 目标对当前树 124 个真实目标零缺失。本地验证 exit 0：四门 33+2+4+7 passed、`bash scripts/self-check.sh` PASS。
+  - 冲突豁免（R6 留痕）：验收标准「Rust 1.85 矩阵全绿」与 U24 用户裁决（2026-12-06「不再实测 1.85、不再补证」，见 `docs/research/unknowns.md` U24）直接冲突，按裁决执行——CI 采用 stable 工具链（满足 AGENTS.md「Rust ≥ 1.85」与清单 `rust-version = "1.85"` 声明），不接入 1.85 专测，U24 维持不补证、待用户重新发起。U19 的 Linux ELF 证据待真实 GitHub Actions run 产出后补证（本地无法实证远端 runner）。
+
+- [ ] T15 瘦身 `docs/INSTANCE.md` 为活体状态首页并清理仓库上下文噪音（`OPT-02` · Wave 1）
+  - 用户动作：将膨胀超 100KB 的历史账本归档，保留 ≤200 行单源活体状态索引，并清理废弃规格与临时 `.suggested.md` / `.mimosa/` 噪音。
+  - 对应规格：AGENTS.md R1/R6；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P0-2。
+  - 前置依赖：`G-OPT-0`。写入边界：`docs/INSTANCE.md`、`docs/archive/`、`docs/specs/deprecated/`、`AGENTS.md`、清理噪音文件。
+  - 验收标准：`docs/INSTANCE.md` ≤200 行且无重复章节号；历史流水归档至 `docs/archive/instance-ledger-2026-12.md`；废弃规格移入 `docs/specs/deprecated/`；`AGENTS.md` ≤100 行且 <3,000 字符。
+  - 验证命令：`test "$(wc -l < docs/INSTANCE.md)" -le 200 && test "$(wc -l < AGENTS.md)" -le 100 && bash scripts/self-check.sh`
+  - Git 检查点：`docs: slim INSTANCE.md to live status index and archive legacy specs`
+
+- [ ] T16 升级 `.claude/settings.json` 内环秒级确定性门禁（`OPT-03` · Wave 1）
+  - 用户动作：补保 `Cargo.toml`、阻断高危 `Bash` 命令，并在编辑 `.rs` 文件后 <1s 内即时触发 300 行棘轮与 `rustfmt --check`。
+  - 对应规格：AGENTS.md R5；docs/coding/style-and-naming.md L6；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P0-3。
+  - 前置依赖：`G-OPT-0`。写入边界：`.claude/settings.json`、`scripts/pretool-protect.py`、`scripts/posttool-rust-gate.py`。
+  - TDD：先写 Python 单测覆盖 `Cargo.toml` 阻断、高危 `Bash` 阻断与超 300 行 `.rs` 的 `PostToolUse` 失败，再实现钩子转绿。
+  - 验收标准：钩子配置生效、全部 Python 单测通过且编辑内环反馈 <1s。
+  - 验证命令：`python3 -m unittest discover -s scripts -p 'test_*protect*.py' && python3 -m unittest discover -s scripts -p 'test_*posttool*.py' && bash scripts/self-check.sh`
+  - Git 检查点：`chore(harness): protect Cargo.toml and add fast PostToolUse rust gate`
+
+- [ ] T17 构建零配置可复现验证容器底座（含 `cargo-llvm-cov` 与 `wasm-ld`）（`OPT-04` · Wave 1）
+  - 用户动作：在断网容器内一条命令复现与 CI 完全一致的 Rust 1.85 / `clang` / `wasm-ld` / `cargo-llvm-cov ≥80%` 全套门禁。
+  - 对应规格：AGENTS.md R7；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P1-4（容器部分）。
+  - 前置依赖：`G-OPT-0`。写入边界：`Dockerfile.verify`、`scripts/verify-in-container.sh`、`docs/quickstart.md`。
+  - 验收标准：容器内无外网运行官方覆盖率命令与全量测试全部 exit 0；`docs/quickstart.md` 登记调用方式。
+  - 验证命令：`bash scripts/verify-in-container.sh`
+  - Git 检查点：`chore(ci): add reproducible offline verification container with llvm-cov and wasm-ld`
+
+- [ ] T18 补齐 `--error-format=json` 截断/级联提示、`json-compact`、Usage/IO JSON 化与 Schema 强一致（`OPT-05` · Wave 2）
+  - 用户动作：在严守零 Agent 编排信封前提下，让 JSON 诊断显式告知截断与级联计数、支持低 Token 冗余模式，并让 Usage/IO 错误与 `expected`/`actual` 严格符合 Schema。
+  - 对应规格：SPEC-CHECK-001；`docs/detailed-design/api-contracts/diagnostic-json.schema.json`；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P0-4 / P1-2。
+  - 前置依赖：T14、T16。写入边界：`crates/utiny-core/src/diagnostic/`、`crates/utiny-cli/src/render/`、`crates/utiny-cli/src/command_line.rs`、`crates/utiny-cli/tests/`。
+  - TDD：先在 `compiler_cli` 与 `pure_compiler_cli_contract` 写红态测试覆盖 `N-DIAG-TRUNCATED`、`json-compact` 降冗余 ≥35%、Usage/IO JSON 化与 canonical string 规范化，再实现转绿。
+  - 验收标准：全部 CLI 与纯编译器诊断契约测试全绿，零禁用 Agent 编排字段。
+  - 验证命令：`cargo test --locked --workspace --test compiler_cli --test pure_compiler_cli_contract --test rustc_diagnostics_parity`
+  - Git 检查点：`feat(cli): emit structured truncation/usage json and add json-compact format`
+
+- [ ] T19 交付只读能力自省命令 `utiny info`、统一 CLI 参数形态与补齐 `E-ABI-*` 100% `--explain`（`OPT-06` · Wave 2）
+  - 用户动作：通过 `utiny info --format json` 零猜测获取全部 profile、target triple、backend 与 Schema 版本；统一 `abi` 输出与 `explain` 子命令，并保证 `E-ABI-*` 100% 解释覆盖。
+  - 对应规格：SPEC-ABI-001 §10（`TEST-ABI-EXPLAIN`）；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P1-1。
+  - 前置依赖：T14、T16。写入边界：`crates/utiny-cli/src/{main,options,abi_commands}.rs`、`crates/utiny-core/src/diagnostic_explain.rs`、`tests/abi_*`。
+  - TDD：先写 `utiny info --format json`、`abi header` stdout 输出、`utiny explain` 与 `TEST-ABI-EXPLAIN` 红态测试，再实现转绿。
+  - 验收标准：只读确定性输出、子命令级 `--help` 可用、全部 `E-ABI-*` 与错误码 `--explain` 覆盖率 100%。
+  - 验证命令：`cargo test --locked --workspace --test compiler_cli --test abi_header_cli --test abi_dump_cli --test rustc_diagnostics_parity`
+  - Git 检查点：`feat(cli): add read-only utiny info command and complete E-ABI explain coverage`
+
+- [ ] T20 扩展全工作区 Crate 依赖方向白名单并将 `self-check` 纯 Rust 化（`OPT-07` · Wave 2）
+  - 用户动作：用机器测试锁死全工作区所有 crate 分层依赖，并将 `scripts/self-check.sh` 的 Schema 与结构断言迁入纯 Rust 测试消除 `node` 依赖。
+  - 对应规格：ADR-019 / ADR-020；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P1-3。
+  - 前置依赖：T14、T15。写入边界：`tests/crate_file_layout.rs`、`tests/schema_self_check.rs`、`scripts/self-check.sh`。
+  - TDD：先写 `TEST-LAYOUT-09` 与 `schema_self_check` 验证可拦截越界依赖、坏 Schema、缺失 CI 目标与过长 `INSTANCE.md`，再切换 `self-check.sh`。
+  - 验收标准：全工作区 crate 依赖白名单全绿；无 `node` 环境下 `bash scripts/self-check.sh` exit 0。
+  - 验证命令：`cargo test --locked --workspace --test crate_file_layout --test frontend_crate_layout --test schema_self_check && bash scripts/self-check.sh`
+  - Git 检查点：`test(layout): enforce workspace crate dependency matrix and pure-rust schema checks`
+
+- [ ] T21 高频机械拆分核心文件的语义化重命名与拆分器命名约束（`OPT-08` · Wave 2）
+  - 用户动作：将 `tab_width.rs`、`default_max_diagnostics.rs`、`max_include_depth.rs` 等常量命名核心文件重命名为语义模块名，并加固 `split_files.py` 防回潮。
+  - 对应规格：docs/coding/style-and-naming.md；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P1-3。
+  - 前置依赖：T18、T20（排在 T18 之后避免重命名冲突）。写入边界：`crates/utiny-{core,cli,driver,frontend-cpreproc}/src/`、`scripts/refactor/split_files.py`。
+  - TDD：先在 `scripts/refactor/test_split_files.py` 增补反常量命名测试（红态），再更新拆分器并逐 crate 语义重命名转绿。
+  - 验收标准：核心 crate 消除无语义常量命名入口文件；300 行布局检查、全量 Rust 测试与 Python 单测全绿。
+  - 验证命令：`cargo test --locked --workspace --all-targets && python3 -m unittest discover -s scripts/refactor -p 'test_*.py'`
+  - Git 检查点：`refactor: rename mechanically split core files to semantic module names`
+
+- [ ] T22 基于 `utiny-query` 与 `AnalysisFacts` 开放纯编译器只读语义查询 `utiny query`（`OPT-09` · Wave 3）
+  - 用户动作：通过 `utiny query (symbols|refs|calls|impact)` 以带 `--limit` 硬截断的确定性 JSON 直接查询符号、引用、调用与变更影响面。
+  - 对应规格：SPEC-SPI-001（AC-SPI-04-7）；ADR-018 支柱 6；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P1-2。
+  - 前置依赖：T18、T19、T21、ADR-018 Phase 4（`crates/utiny-query`）。写入边界：`crates/utiny-driver/src/`、`crates/utiny-cli/src/`、`tests/query_cli.rs`。
+  - TDD：先写 `tests/query_cli.rs` 覆盖多语言符号/引用/调用/影响查询、`--limit` 截断、冷暖与并行等价及零编排信封，再实现转绿。
+  - 验收标准：`query_cli`、`pure_compiler_cli_contract`、`incremental_parity` 全绿，覆盖至少 5 种主流语言。
+  - 验证命令：`cargo test --locked --workspace --test query_cli --test pure_compiler_cli_contract --test incremental_parity`
+  - Git 检查点：`feat(cli): expose read-only semantic utiny query command over utiny-query`
+
+- [ ] T23 生成并由 CI 门禁守护 `llms.txt` 与 `llms-full.txt` 机器可读单源文档（`OPT-10` · Wave 3）
+  - 用户动作：为外部 Agent 提供 ≤3,000 字符的 `llms.txt` 导航与覆盖全 CLI/Schema/12 profile/三类混编示例的 `llms-full.txt`，并由测试防漂移。
+  - 对应规格：`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P1-1。
+  - 前置依赖：T19、T22（待最终 CLI 形态冻结）。写入边界：`llms.txt`、`llms-full.txt`、`tests/llms_txt_sync.rs`。
+  - TDD：先写 `tests/llms_txt_sync.rs` 校验字符上限、12 profile 与全部子命令同步性及禁现废弃参数，再落盘文档转绿。
+  - 验收标准：`llms_txt_sync` 与 `self-check.sh` 全绿并接入 CI。
+  - 验证命令：`cargo test --locked --workspace --test llms_txt_sync && bash scripts/self-check.sh`
+  - Git 检查点：`docs: add machine-readable llms.txt and llms-full.txt with drift tests`
+
+- [ ] T24 在核心 Workspace 之外构建零侵入独立薄壳 MCP Server（`OPT-11` · Wave 4）
+  - 用户动作：通过独立 `tools/utiny-mcp/` 以 stdio MCP 封装无头 `utiny` CLI，使主流 Agent 客户端开箱即用，同时核心 `Cargo.toml`/`Cargo.lock` 零改动。
+  - 对应规格：AGENTS.md R3/R5；docs/constitution.md C3/C8.5；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P3-1。
+  - 前置依赖：T22、T23。写入边界：`tools/utiny-mcp/`（显式排除在根 Cargo workspace 外）。
+  - TDD：先写 stdio MCP 端到端契约测试（工具枚举、截断上限、错误码透传），再实现薄壳封装转绿。
+  - 验收标准：`git diff --exit-code -- Cargo.toml Cargo.lock` 通过；薄壳 MCP 契约测试全绿。
+  - 验证命令：`git diff --exit-code -- Cargo.toml Cargo.lock && cargo test --locked --workspace --test pure_compiler_cli_contract`
+  - Git 检查点：`feat(tools): add zero-invasion thin MCP adapter wrapping headless utiny CLI`
+
+- [ ] T25 固化多 Agent `git worktree` 隔离协作与 Doer/Reviewer 审查协议（`OPT-12` · Wave 4）
+  - 用户动作：将 DAG 写入边界、`git worktree` 隔离与独立 Reviewer 审查固化为正式工程流程，清除 `.deja/live_rules.jsonl` 中的临时并发补丁。
+  - 对应规格：`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P3-3。
+  - 前置依赖：T15、T16。写入边界：`docs/coding/commit-and-pr.md`、`docs/coding/self-repair.md`、`.deja/live_rules.jsonl`。
+  - 验收标准：协作与回滚升级规范文档落地；过时临时规则清理完成；`self-check.sh` 通过。
+  - 验证命令：`bash scripts/self-check.sh`
+  - Git 检查点：`docs(coding): standardize git worktree isolation and Doer/Reviewer workflow`
+
+- [ ] T26 建设质量趋势快照与 6 大 AI 友好度量指标对照评测基准（`OPT-13` · Wave 4）
+  - 用户动作：自动采集仓库质量快照 JSONL，并构建 20–30 个跨语言多文件修复评测集以量化追踪 Pass@1、验证税与底座约束效应。
+  - 对应规格：AGENTS.md R6；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P3-3。
+  - 前置依赖：T17、T22、T24。写入边界：`docs/verification/quality-snapshots.jsonl`、`benchmarks/ai-eval/`、`docs/verification/ai-eval-report.md`。
+  - 验收标准：质量快照脚本可复现产出合法 JSONL；基准集故障态全红/参考补丁态全绿；首份 6 指标评测报告落盘（无实测数据项标 `UNKNOWN`）。
+  - 验证命令：`bash scripts/self-check.sh`
+  - Git 检查点：`chore(eval): add quality snapshot ledger and six-metric AI harness benchmark`
 
 ## 任务完成定义
 

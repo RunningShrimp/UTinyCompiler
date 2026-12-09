@@ -36,7 +36,7 @@ fn ident_mismatch(message: String) -> Box<Diagnostic> {
     )
 }
 
-fn manifest_error(message: String, help: &str) -> Box<Diagnostic> {
+pub(super) fn manifest_error(message: String, help: &str) -> Box<Diagnostic> {
     Diagnostic::project_config("E-PROJECT-MANIFEST", message, help)
 }
 
@@ -54,18 +54,15 @@ fn validate_target_triple(triple: &str) -> DiagnosticResult<()> {
 
 /// Builds the project input of a schema_version 2 mixed-language manifest.
 ///
-/// The manifest must list its modules explicitly so every module can carry its
-/// own language_profile; discovery modes keep the v1 single-profile shape.
+/// Two shapes are legal (SPEC-ABI-001 7.5): an explicit `modules` list where
+/// every module carries its own language_profile, or a `go_mod` /
+/// `compile_commands` discovery whose discovered packages and translation
+/// units become modules of the discovered profile under the workspace abi
+/// identity. Other discovery modes keep the v1 single-profile shape.
 pub(super) fn load_v2(
     root: PathBuf,
     mut raw: RawWorkspaceManifest,
 ) -> DiagnosticResult<ProjectInput> {
-    if raw.discovery.is_some() && raw.discovery != Some(DiscoveryMode::Explicit) {
-        return Err(manifest_error(
-            "schema_version 2 manifests must list modules explicitly".to_owned(),
-            "set discovery to explicit and list modules with their language_profile",
-        ));
-    }
     let abi = raw.abi.clone().unwrap_or_else(|| ABI_ID.to_owned());
     if abi != ABI_ID {
         return Err(version_missing(format!(
@@ -94,6 +91,21 @@ pub(super) fn load_v2(
     };
     validate_profile(&raw.language_profile)?;
     validate_profile_target_pair(&raw.language_profile, &target)?;
+
+    match raw.discovery {
+        Some(mode @ (DiscoveryMode::GoMod | DiscoveryMode::CompileCommands)) => {
+            return load_v2_discovered(root, raw, mode, abi, target, workspace_triple);
+        }
+        Some(DiscoveryMode::Explicit) | None => {}
+        Some(mode) => {
+            return Err(manifest_error(
+                format!(
+                    "schema_version 2 discovery supports \"go_mod\" and \"compile_commands\", not {mode:?}; other discovery modes stay on schema_version 1"
+                ),
+                "set discovery \"go_mod\" or \"compile_commands\" under schema_version 2, or drop schema_version for pyproject/cmake/cargo_toml discovery",
+            ));
+        }
+    }
 
     if raw.modules.is_empty() && !raw.files.is_empty() {
         raw.modules.push(ModuleSpec {

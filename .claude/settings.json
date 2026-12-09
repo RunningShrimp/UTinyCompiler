@@ -1,7 +1,7 @@
 {
   "_header": "<!-- SuperProject template v0.1.0 -->",
-  "_note": "PreToolUse protects environment files and the dependency lockfile. The compiler project has no migration directory.",
-  "_protected_paths": [".env", "Cargo.lock"],
+  "_note": "PreToolUse protects environment files, Cargo.toml (R5: dependency changes need human approval) and the lockfile, and blocks high-risk Bash commands. PostToolUse enforces the 300-line ratchet and rustfmt --check on edited Rust sources within one second.",
+  "_protected_paths": [".env", "Cargo.toml", "Cargo.lock"],
   "hooks": {
     "PreToolUse": [
       {
@@ -9,7 +9,30 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 scripts/pretool-protect.py --root . --protected .env --protected Cargo.lock"
+            "command": "python3 scripts/pretool-protect.py --root . --protected .env --protected Cargo.toml --protected Cargo.lock",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 scripts/pretool-protect.py --root . --protected .env --protected Cargo.toml --protected Cargo.lock",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 scripts/posttool-rust-gate.py --root .",
+            "timeout": 10
           }
         ]
       }

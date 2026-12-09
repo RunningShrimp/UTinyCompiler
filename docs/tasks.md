@@ -177,7 +177,7 @@
   - 验证命令：`test "$(wc -l < docs/INSTANCE.md)" -le 200 && test "$(wc -l < AGENTS.md)" -le 100 && bash scripts/self-check.sh`
   - Git 检查点：`docs: slim INSTANCE.md to live status index and archive legacy specs`
 
-- [ ] T16 升级 `.claude/settings.json` 内环秒级确定性门禁（`OPT-03` · Wave 1）
+- [x] T16 升级 `.claude/settings.json` 内环秒级确定性门禁（`OPT-03` · Wave 1）
   - 用户动作：补保 `Cargo.toml`、阻断高危 `Bash` 命令，并在编辑 `.rs` 文件后 <1s 内即时触发 300 行棘轮与 `rustfmt --check`。
   - 对应规格：AGENTS.md R5；docs/coding/style-and-naming.md L6；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P0-3。
   - 前置依赖：`G-OPT-0`。写入边界：`.claude/settings.json`、`scripts/pretool-protect.py`、`scripts/posttool-rust-gate.py`。
@@ -185,6 +185,7 @@
   - 验收标准：钩子配置生效、全部 Python 单测通过且编辑内环反馈 <1s。
   - 验证命令：`python3 -m unittest discover -s scripts -p 'test_*protect*.py' && python3 -m unittest discover -s scripts -p 'test_*posttool*.py' && bash scripts/self-check.sh`
   - Git 检查点：`chore(harness): protect Cargo.toml and add fast PostToolUse rust gate`
+  - 实现证据（2026-12-09）：红态 `test_pretool_protect.py` 6 测 2 败（Bash 不拦 + settings 无接线）、`test_posttool_rust_gate.py` 11 测 9 败（脚本缺失），日志 `/tmp/t16_red_protect.log`、`/tmp/t16_red_posttool.log`；绿态 6 OK + 11 OK（`/tmp/t16_green_*.log`）。实现：`pretool-protect.py` 增 Bash 命令扫描（14 个高危模式：`git reset --hard`/`git clean -f`/`git checkout --`/`git restore .`/force push + `cargo add/rm/remove`、`pnpm/yarn add/remove`、`npm install/i`——R5 依赖变更须人工批准）；新增 `posttool-rust-gate.py`（范围 crates/*/src 与根 src 的 .rs；300 行棘轮实时解析 tests/crate_file_layout.rs 豁免表，单一事实源无双表；rustfmt --check --edition 2024；exit 2 反馈修复指向文案；零 cargo 调用保证 <1s，内含延迟断言实测通过）；`settings.json` PreToolUse 双 matcher（Edit|Write + Bash）+ PostToolUse（Edit|Write），保护清单补 `Cargo.toml`。验证命令全链 exit 0，self-check PASS。
 
 - [ ] T17 构建零配置可复现验证容器底座（含 `cargo-llvm-cov` 与 `wasm-ld`）（`OPT-04` · Wave 1）
   - 用户动作：在断网容器内一条命令复现与 CI 完全一致的 Rust 1.85 / `clang` / `wasm-ld` / `cargo-llvm-cov ≥80%` 全套门禁。

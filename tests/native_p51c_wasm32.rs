@@ -138,6 +138,56 @@ fn run_build(p: &TempProject, triple: &str, emit: &str, out: &str) -> Output {
     run_cli(&p.0, &refs)
 }
 
+fn run_build_maybe_cc(
+    p: &TempProject,
+    triple: &str,
+    emit: &str,
+    out: &str,
+    cc: Option<&Path>,
+) -> Output {
+    let mut args = native_build_args(triple, emit, out);
+    if let Some(cc) = cc {
+        args.push("--cc".to_owned());
+        args.push(cc.to_string_lossy().into_owned());
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_cli(&p.0, &refs)
+}
+
+// A cc can drive a wasm link only when it ships its own wasm-ld (the driver
+// clears the environment, so PATH lookups cannot find one). Accept the cc
+// named by UTINY_CC, otherwise the Homebrew llvm clang when present.
+fn wasm_link_cc() -> Option<PathBuf> {
+    if let Ok(from_env) = std::env::var("UTINY_CC") {
+        let candidate = PathBuf::from(from_env);
+        if ships_wasm_ld(&candidate) {
+            return Some(candidate);
+        }
+    }
+    let brew = PathBuf::from("/opt/homebrew/opt/llvm/bin/clang");
+    if ships_wasm_ld(&brew) {
+        return Some(brew);
+    }
+    None
+}
+
+fn ships_wasm_ld(cc: &Path) -> bool {
+    let Some(bin_dir) = cc.parent() else {
+        return false;
+    };
+    if bin_dir.join("wasm-ld").exists() {
+        return true;
+    }
+    let clang_lib = bin_dir.join("../lib/clang");
+    let Ok(entries) = fs::read_dir(clang_lib) else {
+        return false;
+    };
+    entries
+        .into_iter()
+        .flatten()
+        .any(|entry| entry.path().join("bin/wasm-ld").exists())
+}
+
 // P5.1c-01: wasm32 --emit obj produces a real wasm module (magic 0x00 0x61
 // 0x73 0x6D, version 1), proving clang compiles both the module and the
 // embedded runtime for the wasm32 target.
@@ -182,26 +232,46 @@ fn test_native_p51c_02_wasm32_llvm_ir_stamps_wasm_target() {
     );
 }
 
-// P5.1c-03: linking a wasm executable fails cleanly (wasm-ld is absent on
-// this host) with E-NATIVE-LINKER-FAILED and no half-written artifact.
+// P5.1c-03: linking a wasm executable follows wasm-ld availability. The
+// original negative assertion (clean E-NATIVE-LINKER-FAILED while wasm-ld was
+// absent) was invalidated on 2026-12-09 when the user approved installing an
+// llvm toolchain that bundles wasm-ld: with a wasm-capable cc the link must
+// succeed and produce a wasm binary; without one it must still fail cleanly
+// and leave no artifact.
 #[test]
-fn test_native_p51c_03_wasm32_exe_reports_clean_link_failure() {
+fn test_native_p51c_03_wasm32_exe_follows_toolchain_availability() {
     let p = TempProject::new("exe");
     write_c_unit(&p);
-    let out = run_build(&p, WASM32, "exe", "app");
-    assert!(
-        !out.status.success(),
-        "wasm32 --emit exe must fail while wasm-ld is unavailable"
-    );
-    let err = stderr_of(&out);
-    assert!(
-        err.contains("E-NATIVE-LINKER-FAILED"),
-        "link failure must surface E-NATIVE-LINKER-FAILED: {err}"
-    );
-    assert!(
-        !p.0.join("app").exists(),
-        "a failed link must not leave an artifact"
-    );
+    let wasm_cc = wasm_link_cc();
+    let out = run_build_maybe_cc(&p, WASM32, "exe", "app", wasm_cc.as_deref());
+    if let Some(cc) = wasm_cc {
+        assert!(
+            out.status.success(),
+            "wasm32 --emit exe must succeed with wasm-capable cc {}: {}",
+            cc.display(),
+            stderr_of(&out)
+        );
+        let bytes = fs::read(p.0.join("app")).expect("read linked wasm artifact");
+        assert!(
+            bytes.len() >= 8 && bytes[..8] == [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00],
+            "linked artifact must carry the wasm magic header, got {} bytes",
+            bytes.len()
+        );
+    } else {
+        assert!(
+            !out.status.success(),
+            "wasm32 --emit exe must fail while wasm-ld is unavailable"
+        );
+        let err = stderr_of(&out);
+        assert!(
+            err.contains("E-NATIVE-LINKER-FAILED"),
+            "link failure must surface E-NATIVE-LINKER-FAILED: {err}"
+        );
+        assert!(
+            !p.0.join("app").exists(),
+            "a failed link must not leave an artifact"
+        );
+    }
 }
 
 // P5.1c-04: wasm64 stays outside the identity table.

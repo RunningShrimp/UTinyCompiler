@@ -54,6 +54,22 @@ impl ToolchainDriver {
         let tmp_out = out_path.with_extension("tmp");
         let mut command = ToolchainCommand::new("native linker", &self.cc_path);
         self.apply_explicit_target(&mut command);
+        if self.explicit_target && self.target_triple.starts_with("wasm32") {
+            // Freestanding wasm32 image: no CRT scaffolding, no entry-point
+            // demand, every symbol exported for the embedder, unresolved
+            // symbols surfacing as embedder imports.
+            command.arg("-nostdlib");
+            command.arg("-Wl,--no-entry");
+            command.arg("-Wl,--export-all");
+            command.arg("-Wl,--allow-undefined");
+            // wasm-ld names the module after the temporary -o path, which
+            // would make identical builds differ by their output file name;
+            // pin the module name so images are byte-deterministic.
+            command.arg("-Wl,--soname,utiny");
+            if let Some(dir) = wasm_ld_search_dir(&self.cc_path) {
+                command.arg("-B").arg(dir);
+            }
+        }
         for p in &obj_paths {
             command.arg(p);
         }
@@ -192,4 +208,26 @@ impl ToolchainDriver {
         })?;
         Ok(())
     }
+}
+
+/// Resolves the `-B` directory that lets the pinned clang find its wasm-ld
+/// flavor even though toolchain invocations run with a cleared PATH: the
+/// `UTINY_WASM_LD` override first (file or directory), then a wasm-ld sibling
+/// of the compiler itself. `None` keeps the link command untouched so clang
+/// reports the missing linker through the normal E-NATIVE-LINKER-FAILED path.
+fn wasm_ld_search_dir(cc_path: &Path) -> Option<PathBuf> {
+    if let Some(raw) = std::env::var_os("UTINY_WASM_LD") {
+        let candidate = PathBuf::from(raw);
+        if candidate.is_file() {
+            return candidate.parent().map(Path::to_path_buf);
+        }
+        if candidate.join("wasm-ld").is_file() {
+            return Some(candidate);
+        }
+    }
+    let dir = cc_path.parent()?;
+    if dir.join("wasm-ld").is_file() {
+        return Some(dir.to_path_buf());
+    }
+    None
 }

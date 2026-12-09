@@ -234,7 +234,8 @@
   - Git 检查点：`refactor: rename mechanically split core files to semantic module names`
   - 证据（2026-12-10）：`tab_width.rs`→`error_format.rs`（cli/render）、`default_max_diagnostics.rs`→`model.rs`（core/diagnostic）、`max_include_depth.rs`→`limits.rs`（cpreproc），挂线 8 处残留 0；`split_files.py` 拒绝常量命名 piece（缺 `names` 表项即 `SplitError`），重放链 13 个常量首项 piece 全部经 `split_fixes.py` 语义映射；Python 138 tests OK（Naming 2 + Registration 8 新契约），Rust 全仓与 fmt/clippy 见 docs/acceptance/evidence/adr-018-t21-semantic-renames-2026-12-10.md。
 
-- [ ] T22 基于 `utiny-query` 与 `AnalysisFacts` 开放纯编译器只读语义查询 `utiny query`（`OPT-09` · Wave 3）
+- [x] T22 基于 `utiny-query` 与 `AnalysisFacts` 开放纯编译器只读语义查询 `utiny query`（`OPT-09` · Wave 3）
+  - 证据（2026-12-10）：`docs/acceptance/evidence/adr-018-t22-semantic-query-2026-12-10.md`——query_cli 8 测 + 契约 3+5 绿，覆盖 c0-safe/c11/go1/py3/rust2024/minilang 六语言；`semantic_index.rs` 语义名归一（`__m<unit>_` mangle 与 `模块:` 前缀剥离、`builtins:` 与 `__` 注入命名空间过滤、入口 shim 同名合并）；harness query 黑名单以 `query plan` 形态留痕保持禁止。
   - 用户动作：通过 `utiny query (symbols|refs|calls|impact)` 以带 `--limit` 硬截断的确定性 JSON 直接查询符号、引用、调用与变更影响面。
   - 对应规格：SPEC-SPI-001（AC-SPI-04-7）；ADR-018 支柱 6；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P1-2。
   - 前置依赖：T18、T19、T21、ADR-018 Phase 4（`crates/utiny-query`）。写入边界：`crates/utiny-driver/src/`、`crates/utiny-cli/src/`、`tests/query_cli.rs`。

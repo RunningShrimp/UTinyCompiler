@@ -43,6 +43,8 @@ const CLEAN_MAIN: &str =
 
 const UNINIT_READ_MAIN: &str = "int main(void) {\n    int *p = malloc(8);\n    return *p;\n}\n";
 
+const RELEASE_VIA_CALLEE_MAIN: &str = "void release(int *p) {\n    free(p);\n}\nint main(void) {\n    int *p = malloc(8);\n    release(p);\n    return *p;\n}\n";
+
 const LIBC_PROVIDER: &str = "static int pool[16];\nstatic unsigned long used;\nint *malloc(unsigned long size) {\n    int *p = &pool[used];\n    used += size;\n    return p;\n}\nvoid free(void *ptr) {\n}\n";
 
 struct TempProject {
@@ -189,5 +191,30 @@ fn t04_check_miri_flags_uninitialized_heap_read() {
     assert!(
         hit.primary.is_some(),
         "UB diagnostic must carry a source span"
+    );
+}
+
+#[test]
+fn t05_check_miri_traces_free_effect_across_callee() {
+    let (_p, input) = project(RELEASE_VIA_CALLEE_MAIN, "interop");
+    let plain = Session::new().check(&input);
+    assert!(
+        plain.ok,
+        "plain check must accept the cross-callee free program: {:?}",
+        outcome_codes(&plain.diagnostics)
+    );
+    let miri = Session::new().check_miri(&input);
+    assert!(
+        !miri.ok,
+        "check_miri must propagate the callee free effect into the caller"
+    );
+    let hit = miri
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "E-UB-USE-AFTER-FREE")
+        .expect("E-UB-USE-AFTER-FREE diagnostic must be present");
+    assert!(
+        hit.primary.is_some(),
+        "interprocedural UB diagnostic must carry a source span"
     );
 }

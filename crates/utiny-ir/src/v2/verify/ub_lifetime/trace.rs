@@ -14,6 +14,15 @@ use crate::v2::module::ModuleIrV2;
 use crate::v2::types::*;
 use utiny_core::diagnostic::DiagnosticResult;
 
+/// Synthetic origin for parameter slots: parameters enter a function as
+/// tracked values so an interprocedural free effect (a callee releasing its
+/// parameter) can flow back to the caller's allocation site.
+pub(super) const PARAM_SITE_BASE: u32 = 1 << 30;
+
+pub(super) fn param_site(k: usize) -> u32 {
+    PARAM_SITE_BASE + k as u32
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct BlockState {
     pub(super) locals: Vec<Option<u32>>,
@@ -62,6 +71,7 @@ pub(super) fn apply_instruction(
     delta: StackDelta,
     module: &ModuleIrV2,
     import_sigs: &[(Vec<TypeId>, Vec<TypeId>)],
+    summaries: &[BTreeSet<usize>],
     func: &FunctionIrV2,
     state: &mut BlockState,
     stack: &mut Vec<Option<u32>>,
@@ -139,13 +149,30 @@ pub(super) fn apply_instruction(
             stack.push(base);
         }
         InstructionV2::CallDirect { function } => {
-            if let Some(callee) = module.functions.get(*function) {
-                for _ in 0..callee.params.len() {
-                    pop(stack);
+            let Some(callee) = module.functions.get(*function) else {
+                return Ok(());
+            };
+            let mut args = Vec::with_capacity(callee.params.len());
+            for _ in 0..callee.params.len() {
+                args.push(pop(stack));
+            }
+            // args[i] now holds the argument passed for parameter i.
+            if let Some(frees) = summaries.get(*function) {
+                for (k, arg) in args.iter().enumerate() {
+                    if !frees.contains(&k) {
+                        continue;
+                    }
+                    let Some(known) = arg else {
+                        continue;
+                    };
+                    if state.freed.contains(known) && report {
+                        return Err(double_free(func, *known, None));
+                    }
+                    state.freed.insert(*known);
                 }
-                for _ in 0..callee.results.len() {
-                    stack.push(None);
-                }
+            }
+            for _ in 0..callee.results.len() {
+                stack.push(None);
             }
         }
         InstructionV2::CastAt {

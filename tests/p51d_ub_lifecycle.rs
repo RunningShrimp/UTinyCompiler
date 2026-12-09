@@ -422,3 +422,215 @@ fn t07_branchy_join_never_reports_paths_that_still_own_the_allocation() {
     check_module_undefined_behavior(&verified_module)
         .expect("paths that never free the allocation must not be reported as use-after-free");
 }
+
+/// Two-function module: the last function is the exported entry probe, the
+/// earlier ones are internal callees reachable through CallDirect.
+fn build_module_functions(
+    module_id: &str,
+    export_name: &str,
+    functions: Vec<FunctionIrV2>,
+    table: TypeTable,
+) -> ModuleIrV2 {
+    let export_idx = functions.len() - 1;
+    let export = ExportFunc {
+        symbol: export_name.to_owned(),
+        local_fn_idx: export_idx,
+        params: functions[export_idx].params.clone(),
+        results: functions[export_idx].results.clone(),
+        is_public: true,
+        is_hidden: false,
+        source: Some(span(0, 16)),
+    };
+    let mut module = ModuleIrV2 {
+        module_id: module_id.to_owned(),
+        language_profile: PROFILE.to_owned(),
+        target: TARGET_VM64_V2.to_owned(),
+        snapshot_id: "sha256:abi".to_owned(),
+        data_model_version: DATA_MODEL_VERSION.to_owned(),
+        type_rules_version: TYPE_RULES_VERSION.to_owned(),
+        numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
+        interface_digest: String::new(),
+        local_type_table: table,
+        exports: vec![export],
+        imports: vec![],
+        functions,
+        init_functions: vec![],
+        itables: vec![],
+    };
+    module.interface_digest = module.compute_interface_digest();
+    module
+}
+
+#[test]
+fn t08_callee_free_effect_marks_caller_local_freed() {
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = pointer_ty(&mut table);
+    let release = FunctionIrV2 {
+        name: "release".to_owned(),
+        params: vec![ptr_ty],
+        results: vec![],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::LoadLocal(0),
+                InstructionV2::HeapFreeAt {
+                    ptr_ty,
+                    source: span(1, 8),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 0 },
+        }],
+    };
+    let caller = FunctionIrV2 {
+        name: "caller_probe".to_owned(),
+        params: vec![],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(0, ptr_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty,
+                    count_on_stack: false,
+                    source: span(0, 40),
+                },
+                InstructionV2::StoreLocal(0),
+                InstructionV2::LoadLocal(0),
+                InstructionV2::CallDirect { function: 0 },
+                InstructionV2::LoadLocal(0),
+                InstructionV2::LoadPtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(81, 120),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module = build_module_functions("ub08", "caller_probe", vec![release, caller], table);
+    let code = first_finding_code(module);
+    assert_eq!(code, "E-UB-USE-AFTER-FREE");
+}
+
+#[test]
+fn t09_callee_using_freed_parameter_is_rejected() {
+    let mut table = TypeTable::new_v2();
+    let ptr_ty = pointer_ty(&mut table);
+    let i64_ty = table.i64_id();
+    let own = FunctionIrV2 {
+        name: "own".to_owned(),
+        params: vec![ptr_ty],
+        results: vec![],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(1, i64_ty),
+                InstructionV2::LoadLocal(0),
+                InstructionV2::HeapFreeAt {
+                    ptr_ty,
+                    source: span(1, 8),
+                },
+                InstructionV2::LoadLocal(0),
+                InstructionV2::LoadPtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(9, 16),
+                },
+                InstructionV2::StoreLocal(1),
+            ],
+            terminator: TerminatorV2::Return { count: 0 },
+        }],
+    };
+    let main = FunctionIrV2 {
+        name: "entry_probe".to_owned(),
+        params: vec![],
+        results: vec![],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![],
+            terminator: TerminatorV2::Return { count: 0 },
+        }],
+    };
+    let module = build_module_functions("ub09", "entry_probe", vec![own, main], table);
+    let code = first_finding_code(module);
+    assert_eq!(code, "E-UB-USE-AFTER-FREE");
+}
+
+#[test]
+fn t10_passing_pointer_to_clean_callee_keeps_caller_alive() {
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = table.intern(TypeKind::Pointer {
+        target: i64_ty,
+        qualifiers: Qualifiers::default(),
+        allow_arithmetic: true,
+    });
+    // The callee touches the pointer value but never frees it.
+    let observe = FunctionIrV2 {
+        name: "observe".to_owned(),
+        params: vec![ptr_ty],
+        results: vec![],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(1, ptr_ty),
+                InstructionV2::LoadLocal(0),
+                InstructionV2::ConstInt {
+                    ty: i64_ty,
+                    bits: 1,
+                },
+                InstructionV2::PtrAddAt {
+                    ptr_ty,
+                    source: span(1, 8),
+                },
+                InstructionV2::StoreLocal(1),
+            ],
+            terminator: TerminatorV2::Return { count: 0 },
+        }],
+    };
+    let caller = FunctionIrV2 {
+        name: "alive_probe".to_owned(),
+        params: vec![],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(0, ptr_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty,
+                    count_on_stack: false,
+                    source: span(0, 40),
+                },
+                InstructionV2::StoreLocal(0),
+                InstructionV2::LoadLocal(0),
+                InstructionV2::ConstInt {
+                    ty: i64_ty,
+                    bits: 7,
+                },
+                InstructionV2::StorePtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(41, 80),
+                },
+                InstructionV2::LoadLocal(0),
+                InstructionV2::CallDirect { function: 0 },
+                InstructionV2::LoadLocal(0),
+                InstructionV2::LoadPtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(121, 160),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module = build_module_functions("ub10", "alive_probe", vec![observe, caller], table);
+    let verified = verified(module);
+    check_module_undefined_behavior(&verified)
+        .expect("a callee that never frees must keep the caller's allocation alive");
+}

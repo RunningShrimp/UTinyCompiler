@@ -2,7 +2,7 @@
 //!
 //! - check --miri rejects temporal UB programs (E-UB-USE-AFTER-FREE, exit 1)
 //! - plain check accepts the same program (exit 0)
-//! - --explain documents both new codes
+//! - --explain documents all UB codes
 //! - duplicate --miri flags are a usage error (exit 2)
 
 use std::fs;
@@ -106,9 +106,13 @@ fn t02_plain_check_accepts_the_same_program() {
 }
 
 #[test]
-fn t03_explain_documents_both_ub_codes() {
+fn t03_explain_documents_all_ub_codes() {
     let bin = utiny_bin();
-    for code in ["E-UB-USE-AFTER-FREE", "E-UB-DOUBLE-FREE"] {
+    for code in [
+        "E-UB-USE-AFTER-FREE",
+        "E-UB-DOUBLE-FREE",
+        "E-UB-UNINITIALIZED-READ",
+    ] {
         let r = Command::new(&bin)
             .args(["--explain", code])
             .output()

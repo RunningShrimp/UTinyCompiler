@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use super::super::block::StackDelta;
-use super::errors::{double_free, use_after_free};
+use super::errors::{double_free, uninitialized_read, use_after_free};
 use crate::v2::inst::{CastMode, FunctionIrV2, InstructionV2};
 use crate::v2::module::ModuleIrV2;
 use crate::v2::types::*;
@@ -18,11 +18,12 @@ use utiny_core::diagnostic::DiagnosticResult;
 pub(super) struct BlockState {
     pub(super) locals: Vec<Option<u32>>,
     pub(super) freed: BTreeSet<u32>,
+    pub(super) initialized: BTreeSet<u32>,
 }
 
 impl BlockState {
     /// Definite-only join: locals keep an origin only when both paths agree;
-    /// a site stays freed only when every predecessor has released it.
+    /// a site stays freed or initialized only when every predecessor agrees.
     pub(super) fn merge(&self, incoming: &BlockState) -> BlockState {
         let locals = self
             .locals
@@ -31,7 +32,16 @@ impl BlockState {
             .map(|(a, b)| if a == b { *a } else { None })
             .collect();
         let freed = self.freed.intersection(&incoming.freed).copied().collect();
-        BlockState { locals, freed }
+        let initialized = self
+            .initialized
+            .intersection(&incoming.initialized)
+            .copied()
+            .collect();
+        BlockState {
+            locals,
+            freed,
+            initialized,
+        }
     }
 }
 
@@ -56,6 +66,7 @@ pub(super) fn apply_instruction(
     state: &mut BlockState,
     stack: &mut Vec<Option<u32>>,
     site: u32,
+    report: bool,
 ) -> DiagnosticResult<()> {
     match inst {
         InstructionV2::Local(slot, _) => {
@@ -82,7 +93,7 @@ pub(super) fn apply_instruction(
         }
         InstructionV2::HeapFreeAt { source, .. } => {
             if let Some(known) = pop(stack) {
-                if state.freed.contains(&known) {
+                if state.freed.contains(&known) && report {
                     return Err(double_free(func, known, Some(source)));
                 }
                 state.freed.insert(known);
@@ -93,8 +104,11 @@ pub(super) fn apply_instruction(
         }
         InstructionV2::LoadPtrAt { source, .. } => {
             if let Some(known) = pop(stack) {
-                if state.freed.contains(&known) {
+                if state.freed.contains(&known) && report {
                     return Err(use_after_free(func, known, Some(source)));
+                }
+                if !state.initialized.contains(&known) && report {
+                    return Err(uninitialized_read(func, known, Some(source)));
                 }
             }
             stack.push(None);
@@ -102,9 +116,10 @@ pub(super) fn apply_instruction(
         InstructionV2::StorePtrAt { source, .. } => {
             pop(stack);
             if let Some(known) = pop(stack) {
-                if state.freed.contains(&known) {
+                if state.freed.contains(&known) && report {
                     return Err(use_after_free(func, known, Some(source)));
                 }
+                state.initialized.insert(known);
             }
         }
         InstructionV2::PtrAddAt { .. } => {
@@ -156,7 +171,7 @@ pub(super) fn apply_instruction(
                 args.push(pop(stack));
             }
             if symbol == "free" {
-                release_extern(&mut state.freed, func, &args)?;
+                release_extern(&mut state.freed, func, &args, report)?;
             }
             let produced = if allocation_site(symbol) {
                 Some(site)
@@ -189,9 +204,10 @@ fn release_extern(
     freed: &mut BTreeSet<u32>,
     func: &FunctionIrV2,
     args: &[Option<u32>],
+    report: bool,
 ) -> DiagnosticResult<()> {
     for known in args.iter().flatten() {
-        if freed.contains(known) {
+        if freed.contains(known) && report {
             return Err(double_free(func, *known, None));
         }
     }

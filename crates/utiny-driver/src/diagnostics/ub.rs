@@ -23,6 +23,11 @@ pub(super) fn add_ub_rules(reg: &mut ExplainRegistry) {
                 "heap allocation was freed twice",
                 "freeing the same allocation twice corrupts the allocator; after the first free the pointer is invalid and must not be freed or used again. Restructure ownership so exactly one free site runs per allocation",
             ),
+            (
+                "E-UB-UNINITIALIZED-READ",
+                "heap allocation was read before it was initialized",
+                "check --miri only treats a heap allocation as initialized after a store through the pointer, or when the allocator zero-fills it (calloc). Store a value before loading, or use a zero-initializing allocator, so the read is defined",
+            ),
         ],
     );
 }

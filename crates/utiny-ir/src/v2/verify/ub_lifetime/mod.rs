@@ -2,12 +2,14 @@
 //!
 //! ADR-018 Phase 5: utiny check --miri traces heap allocations through their
 //! whole lifecycle. The analysis is deliberately definite-only: a site joins
-//! the freed set when every path to a block has released it, and a finding is
-//! raised only when the freed set proves a use-after-free or double-free.
-//! Unknown provenance never produces a finding, so real frontend programs
-//! cannot trigger false positives. Unlike the ownership pass, every function
-//! in the module is inspected: temporal safety is not tied to the export
-//! surface.
+//! the freed set when every path to a block has released it, and joins the
+//! initialized set only when every path stored through it (or it came from a
+//! zero-filling allocator). Findings are raised in a second pass against the
+//! converged per-block states, so later merges can retract a fact before it
+//! is ever reported. Unknown provenance never produces a finding, so real
+//! frontend programs cannot trigger false positives. Unlike the ownership
+//! pass, every function in the module is inspected: temporal safety is not
+//! tied to the export surface.
 
 use std::collections::{BTreeSet, VecDeque};
 
@@ -68,11 +70,12 @@ fn check_function(
     if func.entry >= func.blocks.len() {
         return Ok(());
     }
-    let site_ids = allocation_sites(module, func);
+    let (site_ids, seeded) = allocation_sites(module, func);
     let mut states: Vec<Option<BlockState>> = vec![None; func.blocks.len()];
     states[func.entry] = Some(BlockState {
         locals: vec![None; locals.len()],
         freed: BTreeSet::new(),
+        initialized: seeded.clone(),
     });
     let mut queue: VecDeque<usize> = VecDeque::new();
     queue.push_back(func.entry);
@@ -108,6 +111,7 @@ fn check_function(
                 &mut state,
                 &mut stack,
                 site_ids[bidx][iidx],
+                false,
             )?;
         }
         for succ in successors(block.terminator) {
@@ -125,14 +129,42 @@ fn check_function(
             }
         }
     }
+    // Phase 2: report findings against the converged per-block input states,
+    // so a block whose facts were drained by a later merge stays silent.
+    for bidx in 0..func.blocks.len() {
+        let Some(state) = states[bidx].clone() else {
+            continue;
+        };
+        let mut replay = state;
+        let mut stack: Vec<Option<u32>> = Vec::new();
+        for (iidx, (inst, delta)) in func.blocks[bidx]
+            .instructions
+            .iter()
+            .zip(traces[bidx].iter())
+            .enumerate()
+        {
+            apply_instruction(
+                inst,
+                *delta,
+                module,
+                import_sigs,
+                func,
+                &mut replay,
+                &mut stack,
+                site_ids[bidx][iidx],
+                true,
+            )?;
+        }
+    }
     Ok(())
 }
 
 /// Deterministic site numbering: one ordinal per heap-producing instruction
 /// in (block, instruction) order, stable across worklist replays and loop
 /// re-entries.
-fn allocation_sites(module: &ModuleIrV2, func: &FunctionIrV2) -> Vec<Vec<u32>> {
+fn allocation_sites(module: &ModuleIrV2, func: &FunctionIrV2) -> (Vec<Vec<u32>>, BTreeSet<u32>) {
     let mut site_ids = Vec::with_capacity(func.blocks.len());
+    let mut seeded = BTreeSet::new();
     let mut next_site = 0u32;
     for block in &func.blocks {
         let mut sites = Vec::with_capacity(block.instructions.len());
@@ -147,6 +179,17 @@ fn allocation_sites(module: &ModuleIrV2, func: &FunctionIrV2) -> Vec<Vec<u32>> {
                 _ => false,
             };
             if produces {
+                // calloc zero-fills, so its sites start out initialized.
+                if let InstructionV2::CallExtern { import_idx } = inst {
+                    if module
+                        .imports
+                        .get(*import_idx)
+                        .map(|i| i.symbol == "calloc")
+                        .unwrap_or(false)
+                    {
+                        seeded.insert(next_site);
+                    }
+                }
                 sites.push(next_site);
                 next_site += 1;
             } else {
@@ -155,5 +198,5 @@ fn allocation_sites(module: &ModuleIrV2, func: &FunctionIrV2) -> Vec<Vec<u32>> {
         }
         site_ids.push(sites);
     }
-    site_ids
+    (site_ids, seeded)
 }

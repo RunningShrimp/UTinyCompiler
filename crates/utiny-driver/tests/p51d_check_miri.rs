@@ -3,8 +3,9 @@
 //!
 //! Contract: plain `check` accepts well-formed C programs untouched, while
 //! `check_miri` additionally traces heap allocations through free/use and
-//! rejects use-after-free (E-UB-USE-AFTER-FREE) and double-free
-//! (E-UB-DOUBLE-FREE) with the original allocation site and a source span.
+//! rejects use-after-free (E-UB-USE-AFTER-FREE), double-free
+//! (E-UB-DOUBLE-FREE) and uninitialized heap reads
+//! (E-UB-UNINITIALIZED-READ) with the original allocation site and a span.
 //!
 //! Fixtures use a provider module that defines malloc/free so the pointer
 //! flows from the CallExtern import into locals without any conversion
@@ -39,6 +40,8 @@ const DOUBLE_FREE_MAIN: &str =
 
 const CLEAN_MAIN: &str =
     "int main(void) {\n    int *p = malloc(8);\n    *p = 7;\n    free(p);\n    return 0;\n}\n";
+
+const UNINIT_READ_MAIN: &str = "int main(void) {\n    int *p = malloc(8);\n    return *p;\n}\n";
 
 const LIBC_PROVIDER: &str = "static int pool[16];\nstatic unsigned long used;\nint *malloc(unsigned long size) {\n    int *p = &pool[used];\n    used += size;\n    return p;\n}\nvoid free(void *ptr) {\n}\n";
 
@@ -161,5 +164,30 @@ fn t03_check_miri_accepts_clean_heap_usage() {
         miri.ok,
         "clean heap usage must pass check_miri: {:?}",
         outcome_codes(&miri.diagnostics)
+    );
+}
+
+#[test]
+fn t04_check_miri_flags_uninitialized_heap_read() {
+    let (_p, input) = project(UNINIT_READ_MAIN, "uninit");
+    let plain = Session::new().check(&input);
+    assert!(
+        plain.ok,
+        "plain check must accept the uninitialized-read program: {:?}",
+        outcome_codes(&plain.diagnostics)
+    );
+    let miri = Session::new().check_miri(&input);
+    assert!(
+        !miri.ok,
+        "check_miri must reject the uninitialized heap read"
+    );
+    let hit = miri
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "E-UB-UNINITIALIZED-READ")
+        .expect("E-UB-UNINITIALIZED-READ diagnostic must be present");
+    assert!(
+        hit.primary.is_some(),
+        "UB diagnostic must carry a source span"
     );
 }

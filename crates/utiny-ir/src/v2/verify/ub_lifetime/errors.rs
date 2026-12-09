@@ -43,3 +43,24 @@ pub(super) fn double_free(
     diagnostic.anchor = Some(format!("check:ub:lifecycle:{}", func.name));
     diagnostic
 }
+
+pub(super) fn uninitialized_read(
+    func: &FunctionIrV2,
+    site: u32,
+    span: Option<&SourceSpan>,
+) -> Box<Diagnostic> {
+    let mut diagnostic = Diagnostic::project_config(
+        "E-UB-UNINITIALIZED-READ",
+        format!(
+            "function {:?} reads heap memory before it was initialized (allocation site {site}; uninitialized read)",
+            func.name
+        ),
+        format!(
+            "initialize heap memory through a store before loading from it, or use a zero-initializing allocator such as calloc in {:?} (check --miri)",
+            func.name
+        ),
+    );
+    diagnostic.primary = span.map(|span| Box::new(span.clone()));
+    diagnostic.anchor = Some(format!("check:ub:lifecycle:{}", func.name));
+    diagnostic
+}

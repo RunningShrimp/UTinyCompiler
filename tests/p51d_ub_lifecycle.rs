@@ -1,6 +1,7 @@
-// P5.1d --miri lifecycle tracing: definite-only use-after-free and
-// double-free detection over module IR v2 (ADR-018 Phase 5 pillar 2).
-// Red tests for utiny_ir::v2::check_module_undefined_behavior.
+// P5.1d/P5.1e --miri lifecycle tracing: definite-only use-after-free,
+// double-free and uninitialized-read detection over module IR v2
+// (ADR-018 Phase 5 pillar 2). Red tests for
+// utiny_ir::v2::check_module_undefined_behavior.
 use std::sync::Once;
 
 use utiny_core::diagnostic::SourceSpan;
@@ -10,7 +11,7 @@ use utiny_core::project::{
 };
 use utiny_ir::v2::types::{Qualifiers, TypeId, TypeKind, TypeTable};
 use utiny_ir::v2::{
-    BlockIrV2, ExportFunc, FunctionIrV2, InstructionV2, ModuleIrV2, TerminatorV2,
+    BlockIrV2, ExportFunc, FunctionIrV2, ImportFunc, InstructionV2, ModuleIrV2, TerminatorV2,
     VerifiedModuleIrV2, check_module_undefined_behavior, verify_module_ir_v2,
 };
 
@@ -54,12 +55,12 @@ fn pointer_ty(table: &mut TypeTable) -> TypeId {
     })
 }
 
-fn build_module(
+fn build_module_raw(
     module_id: &str,
     fn_name: &str,
     results: Vec<TypeId>,
-    instructions: Vec<InstructionV2>,
-    return_count: usize,
+    blocks: Vec<BlockIrV2>,
+    imports: Vec<ImportFunc>,
     table: TypeTable,
 ) -> ModuleIrV2 {
     let export = ExportFunc {
@@ -76,12 +77,7 @@ fn build_module(
         params: vec![],
         results,
         entry: 0,
-        blocks: vec![BlockIrV2 {
-            instructions,
-            terminator: TerminatorV2::Return {
-                count: return_count,
-            },
-        }],
+        blocks,
     };
     let mut module = ModuleIrV2 {
         module_id: module_id.to_owned(),
@@ -94,13 +90,59 @@ fn build_module(
         interface_digest: String::new(),
         local_type_table: table,
         exports: vec![export],
-        imports: vec![],
+        imports,
         functions: vec![func],
         init_functions: vec![],
         itables: vec![],
     };
     module.interface_digest = module.compute_interface_digest();
     module
+}
+
+fn single_block(instructions: Vec<InstructionV2>, return_count: usize) -> Vec<BlockIrV2> {
+    vec![BlockIrV2 {
+        instructions,
+        terminator: TerminatorV2::Return {
+            count: return_count,
+        },
+    }]
+}
+
+fn build_module(
+    module_id: &str,
+    fn_name: &str,
+    results: Vec<TypeId>,
+    instructions: Vec<InstructionV2>,
+    return_count: usize,
+    table: TypeTable,
+) -> ModuleIrV2 {
+    build_module_raw(
+        module_id,
+        fn_name,
+        results,
+        single_block(instructions, return_count),
+        vec![],
+        table,
+    )
+}
+
+fn build_module_with_imports(
+    module_id: &str,
+    fn_name: &str,
+    results: Vec<TypeId>,
+    instructions: Vec<InstructionV2>,
+    imports: Vec<ImportFunc>,
+    return_count: usize,
+    table: TypeTable,
+) -> ModuleIrV2 {
+    build_module_raw(
+        module_id,
+        fn_name,
+        results,
+        single_block(instructions, return_count),
+        imports,
+        table,
+    )
 }
 
 fn verified(module: ModuleIrV2) -> VerifiedModuleIrV2 {
@@ -195,4 +237,188 @@ fn t03_clean_alloc_use_free_passes() {
     let module = build_module("ub03", "clean_probe", vec![], instructions, 0, table);
     let verified = verified(module);
     check_module_undefined_behavior(&verified).expect("clean alloc/free cycle must not be flagged");
+}
+
+#[test]
+fn t04_uninitialized_heap_read_is_rejected() {
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = pointer_ty(&mut table);
+    let instructions = vec![
+        InstructionV2::Local(0, ptr_ty),
+        InstructionV2::HeapAllocAt {
+            ptr_ty,
+            count_on_stack: false,
+            source: span(0, 40),
+        },
+        InstructionV2::StoreLocal(0),
+        InstructionV2::LoadLocal(0),
+        InstructionV2::LoadPtrAt {
+            ptr_ty,
+            volatile: false,
+            atomic: false,
+            source: span(41, 80),
+        },
+    ];
+    let module = build_module("ub04", "uninit_probe", vec![i64_ty], instructions, 1, table);
+    let code = first_finding_code(module);
+    assert_eq!(code, "E-UB-UNINITIALIZED-READ");
+}
+
+#[test]
+fn t05_store_through_pointer_before_read_passes() {
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = pointer_ty(&mut table);
+    let instructions = vec![
+        InstructionV2::Local(0, ptr_ty),
+        InstructionV2::HeapAllocAt {
+            ptr_ty,
+            count_on_stack: false,
+            source: span(0, 40),
+        },
+        InstructionV2::StoreLocal(0),
+        InstructionV2::LoadLocal(0),
+        InstructionV2::ConstInt {
+            ty: i64_ty,
+            bits: 7,
+        },
+        InstructionV2::StorePtrAt {
+            ptr_ty,
+            volatile: false,
+            atomic: false,
+            source: span(41, 80),
+        },
+        InstructionV2::LoadLocal(0),
+        InstructionV2::LoadPtrAt {
+            ptr_ty,
+            volatile: false,
+            atomic: false,
+            source: span(81, 120),
+        },
+    ];
+    let module = build_module("ub05", "store_probe", vec![i64_ty], instructions, 1, table);
+    let verified = verified(module);
+    check_module_undefined_behavior(&verified)
+        .expect("a definite store must count as initialization");
+}
+
+#[test]
+fn t06_calloc_memory_reads_as_initialized() {
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = pointer_ty(&mut table);
+    let imports = vec![ImportFunc {
+        symbol: "calloc".to_owned(),
+        params: vec![i64_ty],
+        results: vec![ptr_ty],
+        source: span(0, 24),
+    }];
+    let instructions = vec![
+        InstructionV2::Local(0, ptr_ty),
+        InstructionV2::ConstInt {
+            ty: i64_ty,
+            bits: 8,
+        },
+        InstructionV2::CallExtern { import_idx: 0 },
+        InstructionV2::StoreLocal(0),
+        InstructionV2::LoadLocal(0),
+        InstructionV2::LoadPtrAt {
+            ptr_ty,
+            volatile: false,
+            atomic: false,
+            source: span(41, 80),
+        },
+    ];
+    let module = build_module_with_imports(
+        "ub06",
+        "calloc_probe",
+        vec![i64_ty],
+        instructions,
+        imports,
+        1,
+        table,
+    );
+    let verified = verified(module);
+    check_module_undefined_behavior(&verified)
+        .expect("calloc zeroes its memory, so reading it is defined");
+}
+
+#[test]
+fn t07_branchy_join_never_reports_paths_that_still_own_the_allocation() {
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = pointer_ty(&mut table);
+    let blocks = vec![
+        // 0: entry - allocate, initialize once, park the pointer in local 0.
+        BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(0, ptr_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty,
+                    count_on_stack: false,
+                    source: span(0, 40),
+                },
+                InstructionV2::StoreLocal(0),
+                InstructionV2::LoadLocal(0),
+                InstructionV2::ConstInt {
+                    ty: i64_ty,
+                    bits: 7,
+                },
+                InstructionV2::StorePtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(41, 80),
+                },
+                // Constant condition: the shape verifier explores both
+                // successors regardless of the condition's value.
+                InstructionV2::ConstBool(true),
+            ],
+            terminator: TerminatorV2::Branch {
+                if_true: 1,
+                if_false: 2,
+            },
+        },
+        // 1: frees on this branch only, then jumps to the join.
+        BlockIrV2 {
+            instructions: vec![
+                InstructionV2::LoadLocal(0),
+                InstructionV2::HeapFreeAt {
+                    ptr_ty,
+                    source: span(81, 120),
+                },
+            ],
+            terminator: TerminatorV2::Jump { target: 4 },
+        },
+        // 2: pass-through, enqueued before the join is first replayed.
+        BlockIrV2 {
+            instructions: vec![],
+            terminator: TerminatorV2::Jump { target: 3 },
+        },
+        // 3: second pass-through; merges into the join AFTER it was first
+        // seeded wholesale by block 1, so the pre-merge state must not fire.
+        BlockIrV2 {
+            instructions: vec![],
+            terminator: TerminatorV2::Jump { target: 4 },
+        },
+        // 4: join - the freeing path does not dominate, so a load here is
+        // not a definite use-after-free.
+        BlockIrV2 {
+            instructions: vec![
+                InstructionV2::LoadLocal(0),
+                InstructionV2::LoadPtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(121, 160),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        },
+    ];
+    let module = build_module_raw("ub07", "diamond_probe", vec![i64_ty], blocks, vec![], table);
+    let verified_module = verified(module);
+    check_module_undefined_behavior(&verified_module)
+        .expect("paths that never free the allocation must not be reported as use-after-free");
 }

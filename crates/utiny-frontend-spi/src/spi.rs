@@ -138,6 +138,15 @@ pub trait LanguageFrontend: Send + Sync {
         UnitGranularity::PerModule
     }
 
+    /// Whether this frontend can compile the whole workspace through the
+    /// modular unit pipeline. A `ModularV2` frontend whose workspace shape
+    /// needs whole-project resolution (e.g. go1 imports that reach another
+    /// workspace module) overrides this so those workspaces keep the old
+    /// single-program path instead of failing per-unit import resolution.
+    fn supports_modular_workspace(&self, _ws: &WorkspaceSnapshot) -> bool {
+        true
+    }
+
     /// `ModularV2` mode: computes per-module cache key material (including direct
     /// dependency `InterfaceDigest`s for Early Cutoff).
     fn prepare_unit_key(

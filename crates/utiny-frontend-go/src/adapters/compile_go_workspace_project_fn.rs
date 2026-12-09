@@ -1,5 +1,8 @@
 use super::*;
 
+use crate::compile_go_unit_fn::compile_go_unit;
+use crate::compile_go_unit_key::prepare_go_unit_key;
+
 pub(super) fn compile_go_workspace_project(
     ctx: &mut ProjectCompileContext<'_>,
     mode: go1::GoStandardMode,
@@ -78,7 +81,9 @@ impl LanguageFrontend for Go1V3Frontend {
     }
 
     fn compilation_mode(&self) -> CompilationMode {
-        CompilationMode::WholeProjectV2
+        // P3.2d: go1/0.3 modules compile as self-contained ModularV2 units,
+        // which is what unlocks mixed-language (C + go) workspaces.
+        CompilationMode::ModularV2
     }
 
     fn discover_workspace(&self, root: &Path) -> Option<DiagnosticResult<ProjectInput>> {
@@ -99,6 +104,40 @@ impl LanguageFrontend for Go1V3Frontend {
 
     fn compile_project(&self, ctx: &mut ProjectCompileContext<'_>) -> FrontendProjectOutput {
         compile_go_workspace_project(ctx, go1::GoStandardMode::Go1_22)
+    }
+
+    fn unit_granularity(&self) -> UnitGranularity {
+        // One self-contained package per workspace module (SPEC-ABI-001 11.2:
+        // cross-package references into other workspace modules are out of
+        // scope for utiny.abi.v1 mixed workspaces).
+        UnitGranularity::PerModule
+    }
+
+    fn supports_modular_workspace(&self, ws: &WorkspaceSnapshot) -> bool {
+        // A go1 unit resolves imports inside its own sub-workspace, so any
+        // workspace-internal import that reaches another module keeps the
+        // whole-project pipeline; the unit path stays for self-contained
+        // packages (single-module workspaces, mixed C+go library modules).
+        let mod_nodes: BTreeSet<&str> = ws.modules.iter().map(|m| m.module_id.as_str()).collect();
+        let (headers, _bag) = go1::packages::scan_workspace_go_packages_bag(ws, Default::default());
+        headers.iter().all(|(mid, hdr)| {
+            hdr.imports
+                .iter()
+                .all(|imp| !mod_nodes.contains(imp.path.as_str()) || imp.path == *mid)
+        })
+    }
+
+    fn prepare_unit_key(
+        &self,
+        ws: &WorkspaceSnapshot,
+        module: &ModuleSnapshot,
+        dep_interfaces: &BTreeMap<String, String>,
+    ) -> Result<UnitCacheInput, DiagnosticBag> {
+        prepare_go_unit_key(ws, module, dep_interfaces)
+    }
+
+    fn compile_unit(&self, ctx: &UnitCompileContext<'_>) -> FrontendUnitOutput {
+        compile_go_unit(ctx)
     }
 
     fn explain_rules(&self) -> Vec<ExplainRule> {

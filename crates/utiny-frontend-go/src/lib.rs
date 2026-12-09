@@ -3,5 +3,7 @@
 //! `LanguageFrontend` implementations (`SPEC-SPI-001`, `ADR-019`).
 
 pub mod adapters;
+mod compile_go_unit_fn;
+mod compile_go_unit_key;
 pub mod go0;
 pub mod go1;

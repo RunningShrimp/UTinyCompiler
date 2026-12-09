@@ -67,7 +67,12 @@ pub(crate) fn compile_mixed_modular_v2_parallel(
             Some(frontend) if frontend.compilation_mode() != CompilationMode::ModularV2 => {
                 total_bag.push_boxed(unsupported_profile(profile, modules));
             }
-            Some(_) => {}
+            Some(frontend) => {
+                let group_ws = group_workspace(ws, modules);
+                if !frontend.supports_modular_workspace(&group_ws) {
+                    total_bag.push_boxed(unsupported_profile(profile, modules));
+                }
+            }
         }
     }
 
@@ -186,7 +191,7 @@ fn unsupported_profile(profile: &str, modules: &[ModuleSnapshot]) -> Box<Diagnos
             "mixed workspace module(s) {} use profile {profile:?}, whose frontend is not module-compilable (ABI-BOUND-16)",
             ids.join(", ")
         ),
-        "mixed workspaces need ModularV2 frontends (c11/0.3, c23/0.4, cpp20/0.1, minilang/0.1); expose a whole-project frontend through a C ABI static library instead",
+        "mixed workspaces need ModularV2 frontends (c11/0.3, c23/0.4, cpp20/0.1, minilang/0.1, rust2024/0.1, go1/0.3); expose a whole-project frontend through a C ABI static library instead",
     );
     diag.stage = "module_load".to_owned();
     diag.anchor = Some(format!("mixed:{profile}"));

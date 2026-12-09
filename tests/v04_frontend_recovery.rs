@@ -135,9 +135,11 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
         builtin.get("c11/0.3").unwrap().compilation_mode(),
         CompilationMode::ModularV2
     );
+    // superseded by P3.2d: go1/0.3 compiles per-package under ModularV2 (whole-project
+    // resolution is still available via supports_modular_workspace fallback).
     assert_eq!(
         builtin.get("go1/0.3").unwrap().compilation_mode(),
-        CompilationMode::WholeProjectV2
+        CompilationMode::ModularV2
     );
 
     // extract_dependencies + discover_root for Go1 workspace

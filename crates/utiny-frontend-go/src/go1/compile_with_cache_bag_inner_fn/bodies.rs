@@ -9,6 +9,7 @@ pub(super) fn lower_bodies<'a>(
     templates: &GenericTemplates<'a>,
     env: &mut GoTypeEnv,
     require_entry: bool,
+    produce_program: bool,
     facts: &mut Option<&mut AnalysisFacts>,
     body_cache: &mut Option<&mut dyn BodyCacheV2>,
     bag: &mut DiagnosticBag,
@@ -16,7 +17,9 @@ pub(super) fn lower_bodies<'a>(
 ) -> Vec<FunctionIrV2> {
     let mut lowered = Vec::new();
     for func in functions {
-        let emit_this = require_entry && !bag.has_errors();
+        // P3.2d: unit compilation (library packages) also emits bodies, so the
+        // emit gate is "producing a program at all", not "is the entry package".
+        let emit_this = (require_entry || produce_program) && !bag.has_errors();
         if !bag.has_errors() {
             let has_closure_or_generics = func
                 .body

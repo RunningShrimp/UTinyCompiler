@@ -75,7 +75,18 @@ pub(crate) fn analyze_workspace_bag(
         };
     };
 
-    let (program, mut bag, modules) = match frontend.compilation_mode() {
+    let mut mode = frontend.compilation_mode();
+    if mode == CompilationMode::ModularV2
+        && !parallel::is_mixed_workspace(ws, profile)
+        && !frontend.supports_modular_workspace(ws)
+    {
+        // A ModularV2 frontend whose workspace shape needs whole-project
+        // resolution (e.g. go1 imports reaching another workspace module)
+        // keeps the old single-program path; mixed workspaces keep the
+        // grouped path inside the ModularV2 arm below.
+        mode = CompilationMode::WholeProjectV2;
+    }
+    let (program, mut bag, modules) = match mode {
         CompilationMode::WholeProjectV1 => {
             let jobs = cache.jobs;
             let out = cache.with_bodies(&ws.snapshot, |lex, bodies| {

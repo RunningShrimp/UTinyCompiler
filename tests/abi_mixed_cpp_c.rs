@@ -26,7 +26,9 @@ const HOST_TRIPLE: &str = if cfg!(all(target_arch = "aarch64", target_os = "maco
 
 const CPP_MODULES: &str = r#"[{"id":"app","language_profile":"c11/0.3","files":["src/main.c"]},{"id":"plugin","language_profile":"cpp20/0.1","files":["src/impl.cpp"]}]"#;
 const C23_MODULES: &str = r#"[{"id":"app","language_profile":"c11/0.3","files":["src/main.c"]},{"id":"cplug","language_profile":"c23/0.4","files":["src/plugin.c"]}]"#;
-const GO_MODULES: &str = r#"[{"id":"app","language_profile":"c11/0.3","files":["src/main.c"]},{"id":"svc","language_profile":"go1/0.3","files":["src/svc.go"]}]"#;
+// P3.2d promoted go1/0.3 to ModularV2, so the negative fixture must use the
+// remaining whole-project go profile (go1.27/0.4) to exercise ABI-BOUND-16.
+const GO_MODULES: &str = r#"[{"id":"app","language_profile":"c11/0.3","files":["src/main.c"]},{"id":"svc","language_profile":"go1.27/0.4","files":["src/svc.go"]}]"#;
 
 const API_H: &str = r#"#ifndef ABI_MIXED_API_H
 #define ABI_MIXED_API_H
@@ -229,7 +231,7 @@ fn test_abi_mixed_03_rejects_a_profile_without_module_boundary() {
         diagnostic.message
     );
     assert!(
-        diagnostic.message.contains("go1/0.3"),
+        diagnostic.message.contains("go1.27/0.4"),
         "message must name the offending profile: {}",
         diagnostic.message
     );

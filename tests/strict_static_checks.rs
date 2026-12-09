@@ -437,16 +437,20 @@ func main() {
         go_unused_local.diagnostics
     );
 
-    // 2. Go1 unused import -> ERROR (E-GO1-UNUSED-IMPORT), blank `_` exempt
+    // 2. Go1 unused import -> ERROR (E-GO1-UNUSED-IMPORT), blank `_` exempt.
+    //    Superseded by P3.2d: go1/0.3 now compiles ModularV2 units, and
+    //    cross-workspace-package imports are unit out-of-scope (SPEC-ABI-001
+    //    11.2), so the unused import is exercised against the deterministic
+    //    virtual stdlib ("math" unused; "strings" blank-exempt) instead of a
+    //    workspace sub-package.
     let p_go = TempProject::new("unused-go-import");
     p_go.write("go.mod", "module example.com/uimp\ngo 1.22\n");
-    p_go.write("sub/sub.go", "package sub\nfunc V() int { return 1 }\n");
     p_go.write(
         "main.go",
         r#"package main
 import (
-    "example.com/uimp/sub"
-    _ "math"
+    "math"
+    _ "strings"
 )
 func main() {}
 "#,

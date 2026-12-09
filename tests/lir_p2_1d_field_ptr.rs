@@ -89,5 +89,13 @@ fn test_lir_p2_1d_02_go_aggregate_chain_lowers() {
         "package main\n\ntype Point struct { X int; Y int }\ntype Box struct { P Point; N int }\n\nfunc structFields() int {\n\tp := Point{X: 1, Y: 2}\n\tp.X = p.X + 10\n\tb := Box{P: p, N: 3}\n\tb.P.Y = b.P.Y + 4\n\treturn b.P.X + b.P.Y + b.N\n}\n\nfunc fieldPtrs() int {\n\tp := Point{X: 5, Y: 6}\n\tq := &p\n\tq.X = 7\n\treturn p.X + q.Y\n}\n\nfunc arrayAggregate() int {\n\tvar a [3]int\n\ta[0] = 1\n\ta[1] = a[0] + 1\n\treturn a[0] + a[1] + a[2]\n}\n\nfunc main() {\n\tt := 0\n\tif t == 1 { t = structFields() }\n\tif t == 2 { t = fieldPtrs() }\n\tif t == 3 { t = arrayAggregate() }\n\t_ = t\n}\n",
     );
     let funcs = lower_verified(&outcome);
-    assert!(funcs.iter().any(|f| f.name == "fieldPtrs"));
+    // Name note (superseded by P3.2d): go1/0.3 now compiles through ModularV2,
+    // so the linker prefixes module-local symbols (__m0_fieldPtrs) while the
+    // entry fn keeps its plain "main" symbol; the lowered function is the same
+    // aggregate-chain body as before.
+    assert!(
+        funcs.iter().any(|f| f.name.ends_with("fieldPtrs")),
+        "expected a lowered fieldPtrs, got {:?}",
+        funcs.iter().map(|f| &f.name).collect::<Vec<_>>()
+    );
 }

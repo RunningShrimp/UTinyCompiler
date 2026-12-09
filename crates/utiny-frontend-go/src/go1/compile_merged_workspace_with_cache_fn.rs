@@ -20,6 +20,7 @@ pub fn compile_merged_workspace_with_cache(
         true,
         GoStandardMode::Go1_22,
         DiagnosticLimits::default(),
+        false,
     );
     if let Some(err) = bag.items().iter().find(|d| d.is_error()).cloned() {
         return Err(Box::new(err));
@@ -49,6 +50,7 @@ pub fn compile_with_cache_bag(
         false,
         GoStandardMode::Go1_22,
         limits,
+        false,
     )
 }
 
@@ -99,5 +101,35 @@ pub fn compile_merged_workspace_with_mode_bag(
         true,
         mode,
         limits,
+        false,
+    )
+}
+
+/// P3.2d: compiles one self-contained package as a program without the
+/// workspace-entry requirement, so library packages (not named `main`)
+/// produce a ProgramIrV2 like entry packages do.
+#[allow(clippy::too_many_arguments)]
+pub fn compile_unit_package_bag(
+    files: &[CapturedFile],
+    target: &str,
+    snapshot_id: &str,
+    facts: Option<&mut AnalysisFacts>,
+    cache: Option<&mut dyn LexCache>,
+    body_cache: Option<&mut dyn BodyCacheV2>,
+    mode: GoStandardMode,
+    limits: DiagnosticLimits,
+) -> (Option<ProgramIrV2>, DiagnosticBag) {
+    compile_with_cache_bag_inner(
+        files,
+        target,
+        snapshot_id,
+        false,
+        facts,
+        cache,
+        body_cache,
+        true,
+        mode,
+        limits,
+        true,
     )
 }

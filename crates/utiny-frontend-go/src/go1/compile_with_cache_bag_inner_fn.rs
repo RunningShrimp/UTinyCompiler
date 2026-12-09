@@ -17,6 +17,7 @@ pub(super) fn compile_with_cache_bag_inner(
     allow_multi_dir: bool,
     mode: GoStandardMode,
     limits: DiagnosticLimits,
+    produce_program: bool,
 ) -> (Option<ProgramIrV2>, DiagnosticBag) {
     let mut bag = DiagnosticBag::new(limits);
     let mut recovery_steps = bag.limits().max_recovery_steps;
@@ -116,6 +117,7 @@ pub(super) fn compile_with_cache_bag_inner(
         &decls.templates,
         &mut env,
         require_entry,
+        produce_program,
         &mut facts,
         &mut body_cache,
         &mut bag,
@@ -125,15 +127,17 @@ pub(super) fn compile_with_cache_bag_inner(
     if bag.has_errors() {
         return (None, bag);
     }
-    if require_entry {
+    if require_entry || produce_program {
         lowered.extend(env.extra_functions);
     }
-    if !require_entry {
+    if !require_entry && !produce_program {
         return (None, bag);
     }
-    if let Err(err) = require_main(package, definitions.get("main")) {
-        bag.push_boxed(err);
-        return (None, bag);
+    if require_entry {
+        if let Err(err) = require_main(package, definitions.get("main")) {
+            bag.push_boxed(err);
+            return (None, bag);
+        }
     }
     let type_table_digest = env.table.digest();
     let aggregate_layout_digest = env.table.aggregate_layout_digest();

@@ -240,6 +240,7 @@ pub fn compile_with_cache(
         false,
         GoStandardMode::Go1_22,
         DiagnosticLimits::default(),
+        false,
     );
     if let Some(err) = bag.items().iter().find(|d| d.is_error()).cloned() {
         return Err(Box::new(err));

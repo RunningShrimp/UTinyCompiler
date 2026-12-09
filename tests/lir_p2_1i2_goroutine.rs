@@ -92,7 +92,14 @@ fn test_lir_p2_1i2_01_direct_spawn_lowers() {
     assert_eq!(found.len(), 1, "expected exactly one spawn, got {found:?}");
     match &found[0] {
         (LirSpawnTarget::Direct { callee }, argc) => {
-            assert_eq!(callee, "worker", "direct spawn names the callee");
+            // Superseded by P3.2d: go1/0.3 now compiles under ModularV2, so the
+            // linker prefixes module-local symbols with "__m{idx}_" while the
+            // entry point keeps its plain name. The callee identity is still
+            // carried by the suffix.
+            assert!(
+                callee.ends_with("worker"),
+                "direct spawn names the callee, got {callee}"
+            );
             assert_eq!(*argc, 0, "worker takes no arguments");
         }
         other => panic!("expected a direct spawn, got {other:?}"),

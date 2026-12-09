@@ -15,12 +15,13 @@ use utiny_core::project::{
     ProfileDescriptor, ProjectInput, TARGET, TARGET_VM64_V2,
 };
 use utiny_core::source::Snapshot;
-use utiny_core::workspace::WorkspaceSnapshot;
+use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};
 use utiny_frontend_spi::facts::AnalysisFacts;
 use utiny_frontend_spi::graph::empty_module_deps;
 use utiny_frontend_spi::spi::{
     CompilationMode, FrontendDependencyGraph, FrontendGraphEdge, FrontendGraphNode,
-    FrontendProgram, FrontendProjectOutput, LanguageFrontend, ProjectCompileContext,
+    FrontendProgram, FrontendProjectOutput, FrontendUnitOutput, LanguageFrontend,
+    ProjectCompileContext, UnitCacheInput, UnitCompileContext, UnitGranularity,
 };
 use utiny_frontend_spi::{BodyCache, BodyCacheV2, LexCache};
 

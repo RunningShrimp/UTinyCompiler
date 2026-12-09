@@ -177,7 +177,9 @@ func main() {
             "checks": [
                 {"id": "check", "required": true, "dependencies": [], "kind": "check"},
                 {"id": "std_ops", "required": true, "dependencies": ["check"], "kind": "run",
-                 "entry": "std_ops", "expected": {"kind": "i64", "value": 66}}
+                 // superseded by P3.2d: go1/0.3 now compiles under ModularV2, so the
+                 // linker prefixes module-local symbols __m{idx}_ (entry main stays plain).
+                 "entry": "__m0_std_ops", "expected": {"kind": "i64", "value": 66}}
             ]
         }),
     );

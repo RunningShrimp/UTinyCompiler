@@ -19,7 +19,9 @@ mod function;
 mod helpers;
 mod ir;
 mod types_state;
+mod ub_lifetime;
 
 pub(crate) use abi_lifetime::check_module_abi_lifetimes;
 pub(crate) use function::verify_functions_with_imports;
 pub use ir::verify_ir_v2;
+pub use ub_lifetime::check_module_undefined_behavior;

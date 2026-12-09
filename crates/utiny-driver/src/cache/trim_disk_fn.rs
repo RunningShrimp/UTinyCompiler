@@ -58,6 +58,16 @@ impl Cache {
         digest_bytes(&bytes)[7..].to_owned()
     }
 
+    /// Visits every verified module retained by the cache in deterministic
+    /// (module id) order; used by `Session::check_miri` (P5.1d).
+    pub(crate) fn for_each_verified_module_v2(&self, mut visit: impl FnMut(&VerifiedModuleIrV2)) {
+        if let Ok(mods) = self.modules_v3.lock() {
+            for (module, _) in mods.values() {
+                visit(module);
+            }
+        }
+    }
+
     pub(crate) fn load_v3_module(
         &self,
         key: &str,

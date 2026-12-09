@@ -107,8 +107,22 @@ pub(crate) fn cmd_check(
     mut opts: CommonOpts,
 ) -> Result<ExitCode, Error> {
     let rest = split_common_flags(args, "check", &mut opts)?;
+    let mut miri = false;
+    let mut rest_options = Vec::new();
+    for arg in rest {
+        if arg.as_os_str() == std::ffi::OsStr::new("--miri") {
+            if miri {
+                return Err(Error::Usage(
+                    "--miri may only be passed once to check".to_owned(),
+                ));
+            }
+            miri = true;
+        } else {
+            rest_options.push(arg);
+        }
+    }
     let [manifest, root, ccdb] = parse_options(
-        rest.into_iter(),
+        rest_options.into_iter(),
         ["--manifest", "--root", "--compile-commands"],
     )?;
     let err_fmt = opts.effective_error_format();
@@ -119,7 +133,11 @@ pub(crate) fn cmd_check(
         err_fmt,
     )?;
     let session = compiler_session(&default_cache_base, &opts);
-    let outcome = session.check(&input);
+    let outcome = if miri {
+        session.check_miri(&input)
+    } else {
+        session.check(&input)
+    };
     if !outcome.diagnostics.is_empty() {
         let rendered = render::render_by_format(
             err_fmt,

@@ -6,6 +6,7 @@ use utiny_core::diagnostic::{DEFAULT_MAX_DIAGNOSTICS, Diagnostic, DiagnosticLimi
 use utiny_core::diagnostic_explain::ExplainRule;
 use utiny_core::project::ProjectInput;
 use utiny_frontends::registry::{FrontendRegistry, ensure_builtin_registered};
+use utiny_ir::v2::check_module_undefined_behavior;
 
 use crate::analyze::{analyze_workspace_bag, workspace_utf8_map};
 use crate::artifact_io::{CommandError, DiagnosticReport};
@@ -188,6 +189,22 @@ impl Session {
             truncation,
             reuse: cache.reuse,
         }
+    }
+
+    /// Runs `check` plus a temporal UB trace (allocation -> free -> use) across every
+    /// verified module (ADR-018 pillar 2 "check --miri"); emissions carry the site span.
+    pub fn check_miri(&self, input: &ProjectInput) -> CheckOutcome {
+        let mut outcome = self.check_with_mode(input, self.cache_mode);
+        if outcome.ok {
+            self.cache.for_each_verified_module_v2(|module| {
+                if let Err(diag) = check_module_undefined_behavior(module) {
+                    outcome.ok = false;
+                    outcome.error_count += 1;
+                    outcome.diagnostics.push(*diag);
+                }
+            });
+        }
+        outcome
     }
 
     /// Compiles and verifies a project into an in-memory executable `CompiledProgram`.

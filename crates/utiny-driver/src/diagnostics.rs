@@ -41,6 +41,7 @@ mod strict_checks;
 mod support;
 mod type_entries_1;
 mod type_entries_2;
+mod ub;
 mod vm;
 
 pub use api::{
@@ -73,6 +74,7 @@ pub fn core_explain_registry() -> ExplainRegistry {
     vm::add_vm_rules(&mut reg);
     miri::add_miri_rules(&mut reg);
     expl::add_expl_rules(&mut reg);
+    ub::add_ub_rules(&mut reg);
     examples::add_worked_examples(&mut reg);
     strict_checks::add_strict_check_rules(&mut reg);
     constraints::add_constraint_rules(&mut reg);

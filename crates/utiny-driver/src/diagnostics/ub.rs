@@ -1,0 +1,28 @@
+use super::support::*;
+use super::*;
+
+// 13. temporal UB tracing under check --miri (P5.1d, ADR-018 Phase 5)
+pub(super) fn add_ub_rules(reg: &mut ExplainRegistry) {
+    register_uniform_family(
+        reg,
+        RuleMeta {
+            category: "project_config",
+            stage: "project_input",
+            profiles: ALL_PROFILES,
+            action_kind: "inspect",
+            action_target: "artifact",
+        },
+        &[
+            (
+                "E-UB-USE-AFTER-FREE",
+                "heap allocation was used after being freed",
+                "check --miri traces every allocation to its last free; any load or store through a pointer that aliases a freed allocation is undefined behavior. Re-order the code so the final use happens before free, or allocate again if two owners need independent lifetimes",
+            ),
+            (
+                "E-UB-DOUBLE-FREE",
+                "heap allocation was freed twice",
+                "freeing the same allocation twice corrupts the allocator; after the first free the pointer is invalid and must not be freed or used again. Restructure ownership so exactly one free site runs per allocation",
+            ),
+        ],
+    );
+}

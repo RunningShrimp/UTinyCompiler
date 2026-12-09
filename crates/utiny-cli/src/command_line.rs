@@ -4,6 +4,7 @@ pub(crate) const USAGE: &str = "Usage:
   utiny check (--manifest PATH | --root DIR | --compile-commands PATH)
               [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
               [--error-format short|human|json] [--max-errors N] [--deny-warnings]
+              [--miri]
   utiny build (--manifest PATH | --root DIR | --compile-commands PATH) --out PATH
               [--target native] [--target-triple TRIPLE]
               [--backend llvm-ir|c11-emit]

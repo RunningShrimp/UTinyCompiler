@@ -31,7 +31,7 @@ pub use types::{
     MAX_TYPE_DEPTH, MAX_TYPE_TABLE_ENTRIES, NominalId, Qualifiers, StructFieldDef,
     TaggedVariantDef, TypeId, TypeKind, TypeTable, UnionFieldDef,
 };
-pub use verify::verify_ir_v2;
+pub use verify::{check_module_undefined_behavior, verify_ir_v2};
 pub use vm::{
     BlockedSite, DeadlockTrace, ExploreConfig, ExploreReport, RunLimitsV2, VmExecResult, VmValue,
     execute_v2, execute_v2_function, execute_v2_function_with_output, execute_v2_with_output,

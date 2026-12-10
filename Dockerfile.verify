@@ -1,0 +1,35 @@
+# UTinyCompiler one-shot verification container (P1-4, ADR-018 roadmap).
+#
+# Purpose: a fixed-toolchain image so any human or headless agent gets a
+# 100% reproducible verification environment (all gates, offline-capable
+# after the first build). Run it with scripts/verify-container.sh:
+#
+#   bash scripts/verify-container.sh          # podman (or docker) build + run
+#
+# Toolchain: Rust 1.85 (MSRV per AGENTS.md) + clang/lld + wasm-ld + the
+# coverage gate. The workspace is mounted read/write so target/ and
+# lcov.info persist across runs.
+
+FROM rust:1.85
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        clang \
+        lld \
+        git \
+    && rm -rf /var/lib/apt/lists/*
+
+# Coverage gate tooling (AGENTS.md ≥80% line coverage).
+# 0.6.21 is the newest cargo-llvm-cov compatible with the pinned
+# rust:1.85 MSRV image (0.9.x requires rustc >= 1.87).
+RUN cargo install cargo-llvm-cov --locked --version 0.6.21
+
+# Pre-warm the workspace dependency cache so an offline container run can
+# still build; the actual workspace is mounted over /workspace at run time.
+WORKDIR /workspace
+COPY Cargo.toml Cargo.lock rust-toolchain.toml* ./
+RUN mkdir -p crates && cargo fetch || true
+
+# The full gate chain (build/test/clippy/fmt/coverage/self-check) is invoked
+# by scripts/verify-container.sh, not by the image entrypoint, so callers can
+# run a subset with the same image.
+CMD ["bash", "scripts/self-check.sh"]

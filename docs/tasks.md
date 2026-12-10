@@ -300,6 +300,15 @@
   - Git 检查点：`feat(miri): track null through field addresses and null-returning callees`
   - 验证证据：2026-12-10 红态 16 passed/2 failed（t16/t17）→ 绿态 `p51d_ub_lifecycle` **18 passed / 0 failed** + m3 **4 passed** + fmt/clippy 绿 + 全仓 **148 套 945 passed / 0 failed**（300 行棘轮逮到 trace.rs 317 行 → origin 编码拆 `ub_lifetime/origins.rs`，trace.rs 299 行）；证据 `docs/acceptance/evidence/p51-null-deref-summaries-2026-12-10.md`（T28 节）。
 
+- [x] T29 null 经堆内存的别名值流追踪：per-site 内容摘要（`check --miri` · T27/T28 同族；用户五项裁决第 5 项批准立项）
+  - 用户动作：2026-12-10 五项裁决——批准立项（同 ask_user_question 第 5 问「立项推进」）。
+  - 对应规格：roadmap 维度 2「战略前移行为门禁」（Miri 级语义对齐）。
+  - 前置依赖：T27/T28。写入边界：`crates/utiny-ir/src/v2/verify/ub_lifetime/{trace,state,summary}.rs`、`trace` 拆出 `replay_fallback.rs`、`tests/p51d_ub_lifecycle.rs`。
+  - 验收标准：① `p` 为堆分配双指针时 `*p = null; x = *p; *x` 报 `E-UB-NULL-DEREF`（site_content definite-only 摘要：全路径存入同一 origin 才记账）；② 内容不一致或经 freed 后读取不报（无假阳哨兵）；③ 回归哨兵 t19（局部槽位传播）与全 p51d 存量 18 测保持绿。
+  - 验证命令：`cargo test --locked --workspace --test p51d_ub_lifecycle && bash scripts/self-check.sh`
+  - Git 检查点：`feat(miri): recover proven-null heap contents via per-site value summaries`
+  - 验证证据：2026-12-10 红态 19 passed/1 failed（t20）→ 绿态 `p51d_ub_lifecycle` **20 passed / 0 failed** + clippy -D warnings 绿 + fmt 绿（300 行棘轮逮 trace.rs 316 行 → 尾部辅助拆 `ub_lifetime/replay_fallback.rs`，trace.rs 271 行）；fixture 教训留痕：`StorePtrAt` 栈序为 `[base, value]`（value 在顶）。全仓回归 **147 套 947 passed / 0 failed**。
+
 ## 任务完成定义
 
 - 每项任务的验收标准均有测试输出或明确的未执行原因，不能以文档检查代替运行证据。

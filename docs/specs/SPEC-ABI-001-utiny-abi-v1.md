@@ -107,7 +107,7 @@ layout_digest      = sha256(canonical_layout_table)
 | `aarch64-apple-darwin` | `aapcs64` | 64 | 64 | 已支持（Phase 1 实测） |
 | `x86_64-unknown-linux-gnu` | `sysv64` | 64 | 64 | 已支持（Phase 1 实测） |
 | `x86_64-apple-darwin` | `sysv64` | 64 | 64 | `UNKNOWN`（未实测） |
-| `aarch64-unknown-linux-gnu` | `aapcs64` | 64 | 64 | `UNKNOWN`（[unknowns U19](../research/unknowns.md)） |
+| `aarch64-unknown-linux-gnu` | `aapcs64` | 64 | 64 | 已支持（修订 2026-12-10：容器实测 clang 15.0.6 闭环 [unknowns U19](../research/unknowns.md)，datalayout 实测值入 `abi_codegen_profile`） |
 | `*-windows-*` | `win64` | — | — | 非目标（§12） |
 | 任意 32-bit 三元组 | — | 32 | 32 | 非目标（`utiny-vm32-v1` 仅 VM） |
 

@@ -75,6 +75,14 @@ pub(super) fn apply_instruction(
                 state.freed.insert(known);
                 state.site_content.remove(&known);
             }
+            // Freeing the value a parameter dereference just produced
+            // releases that parameter's pointee (T31); record the index.
+            if let Some(base) = state.last_loaded_from.take() {
+                if is_param_origin(base) {
+                    let k = (base - super::origins::PARAM_SITE_BASE) as usize;
+                    state.pointee_free_of.insert(k);
+                }
+            }
         }
         InstructionV2::MarkReadonly { .. } => {
             pop(stack);
@@ -92,12 +100,12 @@ pub(super) fn apply_instruction(
                 }
                 if state.freed.contains(&known) && report {
                     return Err(use_after_free(func, known, Some(source)));
-                }
-                if !state.initialized.contains(&known) && report {
+                } else if !state.initialized.contains(&known) && report {
                     return Err(uninitialized_read(func, known, Some(source)));
                 }
-                // Heap-alias null value flow: a definite-only content record
-                // lets the loaded value inherit the stored origin (T30).
+                // Heap-alias flow (T30): the loaded value inherits the
+                // definite-only stored origin.
+                state.last_loaded_from = Some(known);
                 stack.push(state.site_content.get(&known).copied());
             } else {
                 stack.push(None);
@@ -116,30 +124,24 @@ pub(super) fn apply_instruction(
                     return Err(use_after_free(func, base, Some(source)));
                 }
                 state.initialized.insert(base);
-                // Definite-only content bookkeeping: an allocation site keeps
-                // a stored origin only while every path stores the same one;
-                // any other content (or an unknown store) clears the record.
-                if let Some(value) = stored {
-                    if !is_param_origin(value) || value == NULL_ORIGIN {
+                match stored {
+                    // Definite-only bookkeeping: a site keeps its stored
+                    // origin only while every path stores the same non-param
+                    // value; anything else clears the record (T30).
+                    Some(value) if !is_param_origin(value) || value == NULL_ORIGIN => {
                         state.site_content.insert(base, value);
-                    } else {
+                    }
+                    _ => {
                         state.site_content.remove(&base);
                     }
-                } else {
-                    state.site_content.remove(&base);
                 }
-                if state.escaped.contains(&base) {
-                    // The destination is itself observable from outside the
-                    // function, so a value stored there escapes with it.
+                // Storing into an observable (or unknown) destination
+                // makes the stored value observable outside the function.
+                let dest_observable = state.escaped.contains(&base) || stored.is_none();
+                if dest_observable {
                     if let Some(value) = stored {
                         state.escaped.insert(value);
                     }
-                }
-            } else {
-                // Unknown destination provenance: the stored pointer may now
-                // live inside memory this analysis cannot see.
-                if let Some(value) = stored {
-                    state.escaped.insert(value);
                 }
             }
         }
@@ -157,17 +159,14 @@ pub(super) fn apply_instruction(
         }
         InstructionV2::FieldPtr { .. } => {
             // `&p->f` is a null-pointer dereference when `p` is provably
-            // null (Miri-grade semantics: the pointer must point into a
-            // live object even though no memory is read). The instruction
-            // carries no source span, so the finding points at the function.
+            // null (Miri-grade: it must point into a live object even
+            // though no memory is read); the finding names the function.
             let base = pop(stack);
             if base == Some(NULL_ORIGIN) && report {
                 return Err(null_deref(func, None));
             }
-            if let Some(known) = base {
-                if is_param_origin(known) {
-                    state.deref_params.insert(known);
-                }
+            if let Some(known) = base.filter(|o| is_param_origin(*o)) {
+                state.deref_params.insert(known);
             }
             stack.push(base);
         }
@@ -183,23 +182,14 @@ pub(super) fn apply_instruction(
             for _ in 0..callee.params.len() {
                 args.push(pop(stack));
             }
-            // args[i] now holds the argument passed for parameter i.
-            // Passing an allocation to a callee may store or return it there,
-            // so every argument origin escapes unless a summary proves the
-            // callee definitely releases it (that fact is recorded below).
             for arg in args.iter().flatten() {
                 state.escaped.insert(*arg);
             }
             if let Some(summaries) = summaries.get(*function) {
                 for (k, arg) in args.iter().enumerate() {
-                    // A proven-null constant flowing into a parameter the
-                    // callee dereferences on every path is a definite crash.
                     if summaries.deref.contains(&k) && arg == &Some(NULL_ORIGIN) && report {
                         return Err(null_arg(func, *function, k, None));
                     }
-                    // An allocation smaller than the callee's definite
-                    // pointer-arithmetic reach is already out of bounds at
-                    // the call site.
                     if let Some(reach) = summaries.param_reach.get(&k) {
                         if let Some(known) = arg {
                             if let Some(len) = state.alloc_len.get(known) {
@@ -209,16 +199,24 @@ pub(super) fn apply_instruction(
                             }
                         }
                     }
-                    if !summaries.freed.contains(&k) {
+                    if !summaries.freed.contains(&k) && !summaries.pointee_free_of.contains(&k) {
                         continue;
                     }
                     let Some(known) = arg else {
                         continue;
                     };
-                    if state.freed.contains(known) && report {
-                        return Err(double_free(func, *known, None));
+                    // An alias-free callee releases the argument's pointee
+                    // (T31): the caller-side content record names it.
+                    let release = if summaries.pointee_free_of.contains(&k) {
+                        state.site_content.get(known).copied()
+                    } else {
+                        Some(*known)
+                    };
+                    let Some(release) = release else { continue };
+                    if state.freed.contains(&release) && report {
+                        return Err(double_free(func, release, None));
                     }
-                    state.freed.insert(*known);
+                    state.freed.insert(release);
                 }
             }
             // A single-result callee that returns the proven-null constant on

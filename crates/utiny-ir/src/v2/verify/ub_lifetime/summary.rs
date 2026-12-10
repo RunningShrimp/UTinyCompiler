@@ -95,14 +95,12 @@ pub(super) fn fixpoint(
         escaped: BTreeSet::new(),
         alloc_len: BTreeMap::new(),
         param_reach: BTreeMap::new(),
+        pointee_free_of: BTreeSet::new(),
+        last_loaded_from: None,
         last_const: None,
     });
-    let mut queue: VecDeque<usize> = VecDeque::new();
-    queue.push_back(func.entry);
-    let budget = func
-        .blocks
-        .len()
-        .saturating_mul(prepared.locals.len().max(1))
+    let mut queue: VecDeque<usize> = VecDeque::from([func.entry]);
+    let budget = (func.blocks.len() * prepared.locals.len().max(1))
         .saturating_mul(4)
         .saturating_add(16);
     let mut updates = 0usize;
@@ -158,18 +156,21 @@ pub(super) fn fixpoint(
     Ok(states)
 }
 
-/// Definite per-function effects over all reachable Return paths (states
-/// hold per-block INPUTs, so each Return block is replayed before
-/// intersecting): `freed`/`deref` -- parameter indexes released or
-/// dereferenced on every path (callers reject proven-null constants via
-/// `trace::NULL_ORIGIN`); `param_reach` -- definite minimum byte reach of
-/// pointer arithmetic per parameter (a caller passing a smaller allocation
-/// already steps out of bounds inside the callee); `returns_null` -- the
-/// sole result is a proven-null constant.
+/// Definite per-function effects over reachable Return paths (states hold
+/// per-block INPUTs, so each Return block replays before intersecting):
+/// `freed`/`deref`/`pointee_free_of` -- parameter indexes released,
+/// dereferenced, or pointee-released on every path (callers reject
+/// proven-null constants via `trace::NULL_ORIGIN`); `param_reach` --
+/// definite minimum byte reach per parameter (a caller passing a smaller
+/// allocation steps out of bounds inside the callee); `returns_null` --
+/// the sole result is proven-null.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct FuncSummary {
     pub(super) freed: BTreeSet<usize>,
     pub(super) deref: BTreeSet<usize>,
+    /// Parameters whose pointee is released on every path; a call site
+    /// then marks the argument's content record released (alias-free T31).
+    pub(super) pointee_free_of: BTreeSet<usize>,
     pub(super) param_reach: BTreeMap<usize, i64>,
     pub(super) returns_null: bool,
 }
@@ -186,12 +187,13 @@ pub(super) fn summarize(
         (Vec::new(), Vec::new());
     let (mut return_tops, mut reach_candidates): (Vec<Option<u32>>, Vec<BTreeMap<usize, i64>>) =
         (Vec::new(), Vec::new());
+    let mut pointee_free_candidates: Vec<BTreeSet<usize>> = Vec::new();
     for (bidx, state) in states.iter().enumerate() {
         let returns = matches!(&func.blocks[bidx].terminator, TerminatorV2::Return { .. });
         if !returns || state.is_none() {
             continue;
         }
-        let state = state.as_ref().expect("checked is_some above");
+        let state = state.as_ref().expect("checked is_some");
         let mut replay = state.clone();
         let mut stack: Vec<Option<u32>> = Vec::new();
         let insts = &func.blocks[bidx].instructions;
@@ -212,11 +214,13 @@ pub(super) fn summarize(
         }
         freed_candidates.push(replay.freed);
         deref_candidates.push(replay.deref_params);
+        pointee_free_candidates.push(replay.pointee_free_of);
         reach_candidates.push(replay.param_reach.clone());
         return_tops.push(stack.last().copied().flatten());
     }
     let mut freed = BTreeSet::new();
     let mut deref = BTreeSet::new();
+    let mut pointee_free_of = BTreeSet::new();
     if freed_candidates.is_empty() {
         return Ok(FuncSummary::default());
     }
@@ -228,35 +232,37 @@ pub(super) fn summarize(
         if deref_candidates.iter().all(|deref| deref.contains(&site)) {
             deref.insert(k);
         }
+        if pointee_free_candidates.iter().all(|free| free.contains(&k)) {
+            pointee_free_of.insert(k);
+        }
     }
-    // Proven-null return: every reachable Return ends with NULL_ORIGIN on top.
+    // Proven-null return: every reachable Return ends with NULL_ORIGIN on
+    // top. Definite minimum reach: intersect per-path bounds key by key.
     let returns_null = func.results.len() == 1
         && return_tops.len() == deref_candidates.len()
         && !deref_candidates.is_empty()
         && return_tops.iter().all(|top| *top == Some(NULL_ORIGIN));
-    // Definite minimum: intersect per-path bounds key by key.
     let mut param_reach = BTreeMap::new();
     if let Some(first) = reach_candidates.first() {
-        for (k, _) in first {
+        for k in first.keys() {
             let bound = reach_candidates
                 .iter()
                 .filter_map(|c| c.get(k).copied())
-                .min()
-                .expect("candidate holds the key");
-            param_reach.insert(*k, bound);
+                .min();
+            param_reach.insert(*k, bound.expect("candidate holds the key"));
         }
     }
     Ok(FuncSummary {
         freed,
         deref,
+        pointee_free_of,
         param_reach,
         returns_null,
     })
 }
 
-/// Deterministic site numbering: one ordinal per heap-producing instruction
-/// in (block, instruction) order, stable across worklist replays and loop
-/// re-entries.
+/// Deterministic site numbering: one ordinal per heap-producing
+/// instruction in (block, instruction) order, stable across replays.
 fn allocation_sites(module: &ModuleIrV2, func: &FunctionIrV2) -> (Vec<Vec<u32>>, BTreeSet<u32>) {
     let mut site_ids = Vec::with_capacity(func.blocks.len());
     let mut seeded = BTreeSet::new();
@@ -264,11 +270,10 @@ fn allocation_sites(module: &ModuleIrV2, func: &FunctionIrV2) -> (Vec<Vec<u32>>,
     for block in &func.blocks {
         let mut sites = Vec::with_capacity(block.instructions.len());
         for inst in &block.instructions {
+            let extern_of = |idx: usize| module.imports.get(idx);
             let produces = match inst {
                 InstructionV2::HeapAllocAt { .. } => true,
-                InstructionV2::CallExtern { import_idx } => module
-                    .imports
-                    .get(*import_idx)
+                InstructionV2::CallExtern { import_idx } => extern_of(*import_idx)
                     .map(|i| allocation_site(&i.symbol))
                     .unwrap_or(false),
                 _ => false,
@@ -276,9 +281,7 @@ fn allocation_sites(module: &ModuleIrV2, func: &FunctionIrV2) -> (Vec<Vec<u32>>,
             if produces {
                 // calloc zero-fills, so its sites start out initialized.
                 if let InstructionV2::CallExtern { import_idx } = inst {
-                    if module
-                        .imports
-                        .get(*import_idx)
+                    if extern_of(*import_idx)
                         .map(|i| i.symbol == "calloc")
                         .unwrap_or(false)
                     {

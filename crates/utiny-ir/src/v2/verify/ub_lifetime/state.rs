@@ -36,6 +36,15 @@ pub(super) struct BlockState {
     /// (HeapAllocAt with count_on_stack == false allocates exactly one
     /// element). Enables the const-offset out-of-bounds check on PtrAddAt.
     pub(super) alloc_len: BTreeMap<u32, u64>,
+    /// Parameter indices whose pointee (the value obtained by dereferencing
+    /// the parameter) is released through `HeapFreeAt` on every path of the
+    /// function. Feeds the interprocedural alias-free summary: a call site
+    /// can then mark the caller-side pointee allocation as released.
+    pub(super) pointee_free_of: BTreeSet<usize>,
+    /// The most recent pointer origin dereferenced by `LoadPtrAt`, or None.
+    /// A one-value window mirroring `last_const`: lowering always places
+    /// `HeapFreeAt` right after the load whose result it releases.
+    pub(super) last_loaded_from: Option<u32>,
     /// The most recent constant pushed on the operand stack (ConstInt), or
     /// None. This is a deliberately narrow one-value window: pointer
     /// arithmetic lowering always places ConstInt immediately before
@@ -96,6 +105,12 @@ impl BlockState {
                 joined
             },
             last_const: None,
+            last_loaded_from: None,
+            pointee_free_of: self
+                .pointee_free_of
+                .intersection(&incoming.pointee_free_of)
+                .copied()
+                .collect(),
         }
     }
 }

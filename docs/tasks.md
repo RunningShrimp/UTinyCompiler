@@ -282,6 +282,15 @@
   - Git 检查点：`chore(eval): add quality snapshot ledger and six-metric AI harness benchmark`
   - 验证证据：2026-12-10 快照首行落盘 `docs/verification/quality-snapshots.jsonl`（147d2f8, 918/0, cov=UNKNOWN 本机无 llvm-cov 留痕）；基准 24 例三态断言 **24 passed, 0 failed**（`bash benchmarks/ai-eval/run_baseline.sh`）；报告 `docs/verification/ai-eval-report.md`（6 指标全 UNKNOWN+采集方法）；`bash scripts/self-check.sh` PASS。提交见该文件 Git 检查点。
 
+- [x] T27 跨函数空指针静态检测（`check --miri` P5.1f 同构摘要扩展 · DAG 后可选深化）
+  - 用户动作：无（白板「可选深化」清单项：复用 P5.1f free 效应摘要管线扩展跨函数空指针检测）。
+  - 对应规格：`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` 维度 2「战略前移行为门禁」、P3-2 过程间分析最小切口。
+  - 前置依赖：P5.1f（free 效应摘要）。写入边界：`crates/utiny-ir/src/v2/verify/ub_lifetime/`、`crates/utiny-driver/src/diagnostics/ub.rs`、`tests/p51d_ub_lifecycle.rs`。
+  - 验收标准：`ConstNull` 在 `check --miri` 静态面获得来源追踪（经 PtrToPtr cast 保身份）；函数内解引用 proven-null 报 `E-UB-NULL-DEREF`；调用点把 proven-null 传入「每条路径都解引用」的参数报 `E-UB-NULL-ARG`；非 null 实参与部分路径解引用参数不报（definite-only 无假阳）；两新码 `--explain` 全覆盖。
+  - 验证命令：`cargo test --locked --workspace --test p51d_ub_lifecycle --test m3_feedback_quality_audit && bash scripts/self-check.sh`
+  - Git 检查点：`feat(miri): report proven-null dereferences across functions via deref summaries`
+  - 验证证据：2026-12-10 红态 12 passed/3 failed（t11/t12/t13 预期 finding 缺失）→ 绿态 `p51d_ub_lifecycle` **15 passed / 0 failed**（10 存量+5 新）+ `m3_feedback_quality_audit` **4 passed**（两新码 --explain 入表）+ fmt/clippy 绿 + 全仓 **147 套 942 passed / 0 failed**；证据 `docs/acceptance/evidence/p51-null-deref-summaries-2026-12-10.md`。提交见该文件 Git 检查点。
+
 ## 任务完成定义
 
 - 每项任务的验收标准均有测试输出或明确的未执行原因，不能以文档检查代替运行证据。

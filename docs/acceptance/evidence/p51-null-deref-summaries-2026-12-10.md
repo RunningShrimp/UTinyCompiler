@@ -42,3 +42,16 @@
 - 参数位进入摘要需「所有 Return 路径都解引用」——t15（diamond 单路径解引用）不报。
 - 仅 `ConstNull` 来源判空；运行时才能判定的 null（参数再透传、堆值比较等）不报——未来项：跨层 null 传播摘要。
 - `FieldPtr`（取字段地址）暂不计为解引用（首版保守面），后续按需扩。
+
+## T28 · null 追踪面补全（2026-12-10 同日追加）
+
+T27 留存的两条保守面按 Miri 级语义补全（红态 16 passed/2 failed → 绿态 18 passed/0 failed）：
+
+1. **`FieldPtr` 取字段地址报警**（t16）：`&p->f` 的基址为 proven-null 时报 `E-UB-NULL-DEREF`（取字段地址要求基址指向存活对象，即使不读内存；与 rustc Miri 的 invalid null pointer 语义对齐）。`InstructionV2::FieldPtr` 不携带 span，finding 指向函数；param 来源基址同时记入 `deref_params`。
+2. **跨层 null 返回传播**（t17/t18）：`FuncSummary` 增 `returns_null: bool`——单返回值函数且每个可达 Return 块的结果栈顶都是 `NULL_ORIGIN` 时置位（`summarize` 经 replay 收集 `return_tops`）；`CallDirect` 对 returns_null 的被调方把调用结果槽位压为 proven-null，调用方随后的 `LoadPtrAt`/`StorePtrAt`/`FieldPtr` 报 `E-UB-NULL-DEREF`（finding 指向调用方）。返回真实分配的被调方不产生 null 来源（t18 无假阳哨兵）。
+
+实现位置：`trace.rs`（FieldPtr 臂拆出 + CallDirect 结果传播）、`summary.rs`（returns_null 判定）。复用 T27 全部诊断码与管线，无新码、无新依赖。
+
+fixture 修正留痕：FieldPtr 形状验证要求 `ptr_ty` 指向 struct/union 且 `out_ptr_ty` 恰为「指向字段类型」的指针——t16 首版两处类型都不符（E-IR-TYPE / E-IR-TYPE output mismatch），修正为 `Pointer<Struct<Holder{value:i64}>>` 基址 + `Pointer<i64>` 出参；`TypeKind::Struct` 初始化需 `align` 与 `has_flex_array` 字段。
+
+回归：全仓 `cargo test --locked --workspace --all-targets` 结果见 tasks.md T28 行。

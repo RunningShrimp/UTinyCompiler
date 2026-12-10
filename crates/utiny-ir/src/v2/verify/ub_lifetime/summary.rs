@@ -15,9 +15,10 @@ use utiny_core::diagnostic::DiagnosticResult;
 use super::super::block::{StackDelta, verify_block_with_trace};
 use super::super::function::collect_locals;
 use super::super::helpers::successors;
+use super::origins::{NULL_ORIGIN, param_site};
 use super::state::BlockState;
 use super::state::allocation_site;
-use super::trace::{apply_instruction, param_site};
+use super::trace::apply_instruction;
 
 use crate::v2::inst::*;
 use crate::v2::module::ModuleIrV2;
@@ -167,6 +168,10 @@ pub(super) fn fixpoint(
 pub(super) struct FuncSummary {
     pub(super) freed: BTreeSet<usize>,
     pub(super) deref: BTreeSet<usize>,
+    /// True when the function has exactly one result and every reachable
+    /// Return path returns the proven-null constant. Callers then treat the
+    /// call's result as provably null (see `trace::NULL_ORIGIN`).
+    pub(super) returns_null: bool,
 }
 
 pub(super) fn summarize(
@@ -179,6 +184,7 @@ pub(super) fn summarize(
 ) -> DiagnosticResult<FuncSummary> {
     let mut freed_candidates: Vec<BTreeSet<u32>> = Vec::new();
     let mut deref_candidates: Vec<BTreeSet<u32>> = Vec::new();
+    let mut return_tops: Vec<Option<u32>> = Vec::new();
     for (bidx, state) in states.iter().enumerate() {
         if !matches!(&func.blocks[bidx].terminator, TerminatorV2::Return { .. }) {
             continue;
@@ -209,11 +215,16 @@ pub(super) fn summarize(
         }
         freed_candidates.push(replay.freed);
         deref_candidates.push(replay.deref_params);
+        return_tops.push(stack.last().copied().flatten());
     }
     let mut freed = BTreeSet::new();
     let mut deref = BTreeSet::new();
     if freed_candidates.is_empty() {
-        return Ok(FuncSummary { freed, deref });
+        return Ok(FuncSummary {
+            freed,
+            deref,
+            returns_null: false,
+        });
     }
     for k in 0..func.params.len() {
         let site = param_site(k);
@@ -224,7 +235,17 @@ pub(super) fn summarize(
             deref.insert(k);
         }
     }
-    Ok(FuncSummary { freed, deref })
+    // A single-result function returns proven null only when every reachable
+    // Return block ends with the null constant on top of the result stack.
+    let returns_null = func.results.len() == 1
+        && !deref_candidates.is_empty()
+        && freed_candidates.len() == deref_candidates.len()
+        && return_tops.iter().all(|top| *top == Some(NULL_ORIGIN));
+    Ok(FuncSummary {
+        freed,
+        deref,
+        returns_null,
+    })
 }
 
 /// Deterministic site numbering: one ordinal per heap-producing instruction

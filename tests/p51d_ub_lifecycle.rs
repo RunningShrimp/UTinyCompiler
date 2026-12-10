@@ -9,7 +9,7 @@ use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_R
 use utiny_core::project::{
     EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_VM64_V2, register_profile_descriptor,
 };
-use utiny_ir::v2::types::{Qualifiers, TypeId, TypeKind, TypeTable};
+use utiny_ir::v2::types::{NominalId, Qualifiers, StructFieldDef, TypeId, TypeKind, TypeTable};
 use utiny_ir::v2::{
     BlockIrV2, CastMode, ExportFunc, FunctionIrV2, ImportFunc, InstructionV2, ModuleIrV2,
     TerminatorV2, VerifiedModuleIrV2, check_module_undefined_behavior, verify_module_ir_v2,
@@ -872,4 +872,145 @@ fn t15_partially_dereferenced_parameter_is_not_summarized() {
     let verified = verified(module);
     check_module_undefined_behavior(&verified)
         .expect("a parameter dereferenced on only some paths must not join the summary");
+}
+
+// ---------------------------------------------------------------------------
+// Null-tracking surface completion (T28, sibling of the deref summary):
+// taking a field address through a proven-null base is rejected, and a
+// callee that returns the proven-null constant on every path propagates
+// that provenance to the caller, whose dereference is then rejected.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn t16_field_pointer_through_null_base_is_rejected() {
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let holder = table.intern(TypeKind::Struct {
+        nominal_id: NominalId {
+            profile: PROFILE.to_owned(),
+            file: FILE.to_owned(),
+            name: "Holder".to_owned(),
+            def_digest: "sha256:nullprobe".to_owned(),
+        },
+        fields: vec![StructFieldDef {
+            name: "value".to_owned(),
+            ty: i64_ty,
+            byte_offset: 0,
+            bitfield: None,
+            embedded: false,
+        }],
+        size: 8,
+        align: 8,
+        has_flex_array: false,
+    });
+    let ptr_ty = table.intern(TypeKind::Pointer {
+        target: holder,
+        qualifiers: Qualifiers::default(),
+        allow_arithmetic: false,
+    });
+    // FieldPtr yields a pointer to the field type (i64), not to the holder.
+    let field_ptr_ty = table.intern(TypeKind::Pointer {
+        target: i64_ty,
+        qualifiers: Qualifiers::default(),
+        allow_arithmetic: false,
+    });
+    let func = FunctionIrV2 {
+        name: "null_probe".to_owned(),
+        params: vec![],
+        results: vec![field_ptr_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::ConstNull(ptr_ty),
+                InstructionV2::FieldPtr {
+                    ptr_ty,
+                    field_idx: 0,
+                    out_ptr_ty: field_ptr_ty,
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module = build_module_functions("ub16", "null_probe", vec![func], table);
+    assert_eq!(first_finding_code(module), "E-UB-NULL-DEREF");
+}
+
+#[test]
+fn t17_callee_returning_null_on_every_path_poisons_caller_deref() {
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = pointer_ty(&mut table);
+    let callee = FunctionIrV2 {
+        name: "always_null".to_owned(),
+        params: vec![],
+        results: vec![ptr_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![InstructionV2::ConstNull(ptr_ty)],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let caller = FunctionIrV2 {
+        name: "caller_probe".to_owned(),
+        params: vec![],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::CallDirect { function: 0 },
+                InstructionV2::LoadPtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(41, 80),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module = build_module_functions("ub17", "caller_probe", vec![callee, caller], table);
+    assert_eq!(first_finding_code(module), "E-UB-NULL-DEREF");
+}
+
+#[test]
+fn t18_callee_returning_heap_is_accepted() {
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = pointer_ty(&mut table);
+    let callee = FunctionIrV2 {
+        name: "fresh_alloc".to_owned(),
+        params: vec![],
+        results: vec![ptr_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![InstructionV2::HeapAllocAt {
+                ptr_ty,
+                count_on_stack: false,
+                source: span(1, 40),
+            }],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let caller = FunctionIrV2 {
+        name: "caller_probe".to_owned(),
+        params: vec![],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::CallDirect { function: 0 },
+                InstructionV2::LoadPtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(41, 80),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module = build_module_functions("ub18", "caller_probe", vec![callee, caller], table);
+    let verified = verified(module);
+    check_module_undefined_behavior(&verified)
+        .expect("a callee returning a real allocation must not poison the caller");
 }

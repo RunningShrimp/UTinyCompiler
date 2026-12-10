@@ -11,8 +11,9 @@ use std::collections::BTreeSet;
 use utiny_core::diagnostic::DiagnosticResult;
 
 use super::errors::leaked_allocation;
+use super::origins::param_site;
 use super::summary::{Prepared, fixpoint};
-use super::trace::{apply_instruction, param_site};
+use super::trace::apply_instruction;
 
 use super::summary::FuncSummary;
 use crate::v2::inst::*;

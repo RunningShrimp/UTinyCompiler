@@ -291,6 +291,15 @@
   - Git 检查点：`feat(miri): report proven-null dereferences across functions via deref summaries`
   - 验证证据：2026-12-10 红态 12 passed/3 failed（t11/t12/t13 预期 finding 缺失）→ 绿态 `p51d_ub_lifecycle` **15 passed / 0 failed**（10 存量+5 新）+ `m3_feedback_quality_audit` **4 passed**（两新码 --explain 入表）+ fmt/clippy 绿 + 全仓 **147 套 942 passed / 0 failed**；证据 `docs/acceptance/evidence/p51-null-deref-summaries-2026-12-10.md`。提交见该文件 Git 检查点。
 
+- [x] T28 null 追踪面补全：`FieldPtr` 取字段地址报警 + 跨层 null 返回传播（`check --miri` · T27 同族）
+  - 用户动作：无（白板「可选深化」清单续项，T27 留存的两条保守面补全）。
+  - 对应规格：`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` 维度 2「战略前移行为门禁」（Miri 级语义对齐）。
+  - 前置依赖：T27。写入边界：`crates/utiny-ir/src/v2/verify/ub_lifetime/{trace,summary}.rs`、`tests/p51d_ub_lifecycle.rs`。
+  - 验收标准：① `&p->f`（FieldPtr）基址 proven-null 报 `E-UB-NULL-DEREF`（Miri 语义：取字段地址也要求基址指向存活对象；该指令无 span，finding 指向函数）；② 单返回值被调方「所有 Return 路径返回 proven-null」→ `FuncSummary.returns_null`，调用点结果槽位带 null 来源，调用方解引用报 `E-UB-NULL-DEREF`；③ 被调方返回真实分配不报（无假阳哨兵）。
+  - 验证命令：`cargo test --locked --workspace --test p51d_ub_lifecycle --test m3_feedback_quality_audit && bash scripts/self-check.sh`
+  - Git 检查点：`feat(miri): track null through field addresses and null-returning callees`
+  - 验证证据：2026-12-10 红态 16 passed/2 failed（t16/t17）→ 绿态 `p51d_ub_lifecycle` **18 passed / 0 failed** + m3 **4 passed** + fmt/clippy 绿 + 全仓 **148 套 945 passed / 0 failed**（300 行棘轮逮到 trace.rs 317 行 → origin 编码拆 `ub_lifetime/origins.rs`，trace.rs 299 行）；证据 `docs/acceptance/evidence/p51-null-deref-summaries-2026-12-10.md`（T28 节）。
+
 ## 任务完成定义
 
 - 每项任务的验收标准均有测试输出或明确的未执行原因，不能以文档检查代替运行证据。

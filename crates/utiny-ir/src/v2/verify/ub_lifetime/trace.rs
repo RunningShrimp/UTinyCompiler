@@ -9,31 +9,13 @@ use std::collections::BTreeSet;
 
 use super::super::block::StackDelta;
 use super::errors::{double_free, null_arg, null_deref, uninitialized_read, use_after_free};
+use super::origins::{NULL_ORIGIN, is_param_origin};
 use super::state::{BlockState, allocation_site};
 use super::summary::FuncSummary;
 use crate::v2::inst::{CastMode, FunctionIrV2, InstructionV2};
 use crate::v2::module::ModuleIrV2;
 use crate::v2::types::*;
 use utiny_core::diagnostic::DiagnosticResult;
-
-/// Synthetic origin for parameter slots: parameters enter a function as
-/// tracked values so an interprocedural free effect (a callee releasing its
-/// parameter) can flow back to the caller's allocation site.
-pub(super) const PARAM_SITE_BASE: u32 = 1 << 30;
-
-/// Synthetic origin for the proven-null constant (`ConstNull`). Casts that
-/// preserve pointer identity keep this origin, so a null constant stays
-/// provably null through implicit widenings on the way to a call.
-pub(super) const NULL_ORIGIN: u32 = PARAM_SITE_BASE - 1;
-
-pub(super) fn param_site(k: usize) -> u32 {
-    PARAM_SITE_BASE + k as u32
-}
-
-/// Whether an origin denotes a (synthetic) parameter slot of this function.
-pub(super) fn is_param_origin(origin: u32) -> bool {
-    origin >= PARAM_SITE_BASE
-}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_instruction(
@@ -140,9 +122,23 @@ pub(super) fn apply_instruction(
             pop(stack);
             stack.push(None);
         }
-        InstructionV2::FieldPtr { .. }
-        | InstructionV2::WrapNamed { .. }
-        | InstructionV2::UnwrapNamed { .. } => {
+        InstructionV2::FieldPtr { .. } => {
+            // `&p->f` is a null-pointer dereference when `p` is provably
+            // null (Miri-grade semantics: the pointer must point into a
+            // live object even though no memory is read). The instruction
+            // carries no source span, so the finding points at the function.
+            let base = pop(stack);
+            if base == Some(NULL_ORIGIN) && report {
+                return Err(null_deref(func, None));
+            }
+            if let Some(known) = base {
+                if is_param_origin(known) {
+                    state.deref_params.insert(known);
+                }
+            }
+            stack.push(base);
+        }
+        InstructionV2::WrapNamed { .. } | InstructionV2::UnwrapNamed { .. } => {
             let base = pop(stack);
             stack.push(base);
         }
@@ -180,8 +176,18 @@ pub(super) fn apply_instruction(
                     state.freed.insert(*known);
                 }
             }
+            // A single-result callee that returns the proven-null constant on
+            // every path keeps that provenance: the caller's result stack slot
+            // is null, so any later dereference reports against the caller.
+            let null_produced = summaries
+                .get(*function)
+                .is_some_and(|s| s.returns_null && callee.results.len() == 1);
             for _ in 0..callee.results.len() {
-                stack.push(None);
+                stack.push(if null_produced {
+                    Some(NULL_ORIGIN)
+                } else {
+                    None
+                });
             }
         }
         InstructionV2::CastAt {

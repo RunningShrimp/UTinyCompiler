@@ -20,6 +20,7 @@
 use utiny_core::diagnostic::DiagnosticResult;
 
 mod errors;
+mod origins;
 mod report;
 mod state;
 mod summary;

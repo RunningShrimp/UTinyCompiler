@@ -1048,3 +1048,67 @@ fn t19_null_provenance_survives_local_roundtrip_is_rejected() {
     let module = build_module_functions("ub19", "null_probe", vec![func], table);
     assert_eq!(first_finding_code(module), "E-UB-NULL-DEREF");
 }
+
+// ---------------------------------------------------------------------------
+// Heap-alias null value flow (T30 ruling, per-site content summary): a null
+// constant stored into a heap allocation is recovered when the allocation is
+// loaded through the same site, so the chained dereference reports.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn t20_null_stored_into_heap_is_recovered_on_load_chain() {
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    // A pointer-to-pointer slot: the heap cell holds a pointer value, and
+    // the null constant stored into it has the cell's pointee type.
+    let ptr_ty = pointer_ty(&mut table); // Pointer<i64>
+    let slot_ptr_ty = table.intern(TypeKind::Pointer {
+        target: ptr_ty,
+        qualifiers: Qualifiers::default(),
+        allow_arithmetic: false,
+    }); // Pointer<Pointer<i64>>
+    let func = FunctionIrV2 {
+        name: "heap_null_probe".to_owned(),
+        params: vec![],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(0, slot_ptr_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty: slot_ptr_ty,
+                    count_on_stack: false,
+                    source: span(1, 40),
+                },
+                InstructionV2::StoreLocal(0),
+                // *p = null;  (null has the cell's pointee type; the base
+                // is pushed first so the value sits on top of the stack)
+                InstructionV2::LoadLocal(0),
+                InstructionV2::ConstNull(ptr_ty),
+                InstructionV2::StorePtrAt {
+                    ptr_ty: slot_ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(41, 80),
+                },
+                // x = *p;  y = *x;  -- the second dereference sees null.
+                InstructionV2::LoadLocal(0),
+                InstructionV2::LoadPtrAt {
+                    ptr_ty: slot_ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(81, 120),
+                },
+                InstructionV2::LoadPtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(121, 160),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module = build_module_functions("ub20", "heap_null_probe", vec![func], table);
+    assert_eq!(first_finding_code(module), "E-UB-NULL-DEREF");
+}

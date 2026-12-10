@@ -8,7 +8,7 @@
 //! Findings inside the callee are raised by the normal two-phase replay;
 //! the summary only transports the effect to callers.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use utiny_core::diagnostic::DiagnosticResult;
 
@@ -88,6 +88,7 @@ pub(super) fn fixpoint(
     }
     states[func.entry] = Some(BlockState {
         deref_params: BTreeSet::new(),
+        site_content: BTreeMap::new(),
         locals: entry_locals,
         freed: BTreeSet::new(),
         initialized: entry_initialized,

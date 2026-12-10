@@ -4,7 +4,7 @@
 //! merge only when every predecessor agrees, while escape marks accumulate
 //! because any single escape path already disqualifies a leak report.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct BlockState {
@@ -22,12 +22,18 @@ pub(super) struct BlockState {
     /// summary: only parameters that a callee dereferences unconditionally
     /// reject proven-null arguments at call sites.
     pub(super) deref_params: BTreeSet<u32>,
+    /// Definite content of heap allocations keyed by allocation site: a site
+    /// maps to an origin only when every store into it (on every path) wrote
+    /// the same origin, so a load through the site can recover that origin
+    /// (T30 heap-alias null value flow; anything else stays unknown).
+    pub(super) site_content: BTreeMap<u32, u32>,
 }
 
 impl BlockState {
     /// Definite-only join: locals keep an origin only when both paths agree;
     /// a site stays freed or initialized only when every predecessor agrees;
-    /// escape marks accumulate (any escape path disqualifies a leak report).
+    /// escape marks accumulate (any escape path disqualifies a leak report);
+    /// site content survives only when every path stored the same origin.
     pub(super) fn merge(&self, incoming: &BlockState) -> BlockState {
         let locals = self
             .locals
@@ -48,12 +54,19 @@ impl BlockState {
             .intersection(&incoming.deref_params)
             .copied()
             .collect();
+        let mut site_content = BTreeMap::new();
+        for (site, origin) in &self.site_content {
+            if incoming.site_content.get(site) == Some(origin) {
+                site_content.insert(*site, *origin);
+            }
+        }
         BlockState {
             locals,
             freed,
             initialized,
             escaped,
             deref_params,
+            site_content,
         }
     }
 }

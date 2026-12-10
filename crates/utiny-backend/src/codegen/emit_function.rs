@@ -164,7 +164,7 @@ impl<'a> Emitter<'a> {
 
     // ---------------------------------------------------------------- dwarf
 
-    pub(super) fn dwarf_subprogram(&mut self, _out: &mut String, f: &FunctionIrV2) -> usize {
+    pub(super) fn dwarf_subprogram(&mut self, _out: &mut str, f: &FunctionIrV2) -> usize {
         // Associate the subprogram with the source file of its first span-carrying
         // instruction (falling back to the first known file), so each function's
         // DWARF scope matches the file its body actually came from (lldb needs this

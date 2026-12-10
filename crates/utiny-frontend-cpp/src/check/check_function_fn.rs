@@ -131,7 +131,9 @@ pub(super) fn check_function(
         let mut ty = ck.s.resolve_type(&p.ty);
         ty = substitute_tparam(&ty, &ck.tsubst);
         let name = p.name.clone().unwrap_or_default();
-        let has_dtor = !matches!(ty, CppType::Class(_)) && false;
+        // param dtor tracking is not wired yet; the old `… && false` guard
+        // (flagged as a logic bug by clippy 1.85) kept this permanently false.
+        let has_dtor = false;
         if !name.is_empty()
             && !ck.declare(
                 &name,

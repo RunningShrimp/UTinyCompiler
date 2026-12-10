@@ -209,8 +209,6 @@ impl<'s, 'a> Ck<'s, 'a> {
         args: &[Expr],
         span: &Span,
     ) -> CheckedExpr {
-        let is_arrow = matches!(&base.kind, ExprKind::Ident(_)) && false;
-        let _ = is_arrow;
         // Determine base expression; member() handles both . and ->
         let checked: Vec<CheckedExpr> = args.iter().map(|x| self.expr(x)).collect();
         self.member_full(base, name, template_args, Some(checked), span)

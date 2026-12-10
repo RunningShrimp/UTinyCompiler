@@ -22,6 +22,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if let Some(ty) = self.lower_bitfield_arrow_assignment(lhs, compound, rhs, span)? {
             return Ok(ty);
         }
+        // The mem-store lowering takes the address of a deref/arrow lvalue
+        // (`&*p` / `&p->field`), which bypasses the load-side deref check in
+        // lower_expr access/member lowering. Obvious-null store targets must
+        // be reported the same way as obvious-null loads (TEST-CHK-MEM-CONC-01
+        // store-target half).
+        match lhs {
+            Expr::Deref(inner, _) => self.check_null_pointer_deref(inner, &lhs.span())?,
+            Expr::Arrow(base, _, _) => self.check_null_pointer_deref(base, &lhs.span())?,
+            _ => {}
+        }
         let use_mem_store = match lhs {
             Expr::Deref(..) | Expr::Arrow(..) => true,
             Expr::Var(name, _) => self.find_local(name).is_some_and(|l| l.is_stack_cell),

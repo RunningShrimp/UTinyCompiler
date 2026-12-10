@@ -15,6 +15,12 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
             ));
         };
         let ptr_ir = self.env.intern_ir(&ptr_ty);
+        // Store targets through an obvious-nil pointer are undefined exactly
+        // like loads; primary_deref only guards the load path, so guard the
+        // assignment/inc-dec lowering here too (TEST-CHK-MEM-CONC-01 go1
+        // store-target half).
+        let deref_span = star.span.start..ptr_expr.span.end;
+        self.check_nil_deref(&ptr_expr, &deref_span)?;
         if let Some(inc_op) = match self.cursor.peek().map(|t| t.text) {
             Some("++") => Some(BinOp::Add),
             Some("--") => Some(BinOp::Sub),

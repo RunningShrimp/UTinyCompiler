@@ -1146,3 +1146,122 @@ fn test_chk_parity_01_jobs_and_incremental_byte_identical_with_warnings_and_deny
         }
     }
 }
+
+// ============================================================================
+// TEST-CHK-MEM-CONC-01 (store-target half): obvious-null deref as an
+// ASSIGNMENT TARGET must be reported the same way as a load. Regression for
+// the `*p = 1;` / `p->field = 1;` gaps found by probe (2026-12-10): the load
+// path reported E-CHECK-NULL-DEREF while the mem-store lowering silently
+// took the address of the deref without the null check.
+// ============================================================================
+#[test]
+fn test_c11_null_deref_store_targets() {
+    // 1. deref store target: `*p = 1` with p obviously null
+    let res = check_single_file(
+        "c11-null-store-deref",
+        "c11/0.3",
+        "main.c",
+        r#"struct Pair { int a; int b; };
+
+int main(void) {
+    int *p = 0;
+    *p = 1;
+    return 0;
+}
+"#,
+        false,
+    );
+    assert!(
+        !res.ok,
+        "obvious-null deref store target must fail the check; diagnostics={:#?}",
+        res.diagnostics
+    );
+    let codes: Vec<&str> = res.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(
+        codes.contains(&"E-CHECK-NULL-DEREF"),
+        "store-target null deref must report E-CHECK-NULL-DEREF; got codes={codes:?}"
+    );
+
+    // 2. arrow store target on a plain (non-bitfield) field: `p->a = 1`
+    let res = check_single_file(
+        "c11-null-store-arrow",
+        "c11/0.3",
+        "main.c",
+        r#"struct Pair { int a; int b; };
+
+int main(void) {
+    struct Pair *q = 0;
+    q->a = 1;
+    return 0;
+}
+"#,
+        false,
+    );
+    assert!(
+        !res.ok,
+        "obvious-null arrow store target must fail the check; diagnostics={:#?}",
+        res.diagnostics
+    );
+    let codes: Vec<&str> = res.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(
+        codes.contains(&"E-CHECK-NULL-DEREF"),
+        "arrow store-target null deref must report E-CHECK-NULL-DEREF; got codes={codes:?}"
+    );
+}
+
+// ============================================================================
+// TEST-CHK-MEM-CONC-01 (go1 store-target half): obvious-nil deref as an
+// assignment target must be reported like a load. Regression for the
+// `*p = 1;` / `*p += 1;` gaps found by probe (2026-12-10): parse_deref_assign
+// emitted StorePtrAt without the nil check that primary_deref performs.
+// ============================================================================
+#[test]
+fn test_go1_nil_deref_store_targets() {
+    let res = check_single_file(
+        "go1-nil-store-assign",
+        "go1/0.3",
+        "main.go",
+        r#"package main
+
+func main() {
+	var p *int = nil
+	*p = 1
+}
+"#,
+        false,
+    );
+    assert!(
+        !res.ok,
+        "obvious-nil deref store target must fail the check; diagnostics={:#?}",
+        res.diagnostics
+    );
+    let codes: Vec<&str> = res.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(
+        codes.contains(&"E-CHECK-NULL-DEREF"),
+        "nil store target must report E-CHECK-NULL-DEREF; got codes={codes:?}"
+    );
+
+    let res = check_single_file(
+        "go1-nil-store-incdec",
+        "go1/0.3",
+        "main.go",
+        r#"package main
+
+func main() {
+	var p *int = nil
+	*p++
+}
+"#,
+        false,
+    );
+    assert!(
+        !res.ok,
+        "obvious-nil deref inc/dec target must fail the check; diagnostics={:#?}",
+        res.diagnostics
+    );
+    let codes: Vec<&str> = res.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(
+        codes.contains(&"E-CHECK-NULL-DEREF"),
+        "nil inc/dec target must report E-CHECK-NULL-DEREF; got codes={codes:?}"
+    );
+}

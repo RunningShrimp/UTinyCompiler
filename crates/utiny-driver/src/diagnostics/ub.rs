@@ -28,6 +28,11 @@ pub(super) fn add_ub_rules(reg: &mut ExplainRegistry) {
                 "heap allocation was read before it was initialized",
                 "check --miri only treats a heap allocation as initialized after a store through the pointer, or when the allocator zero-fills it (calloc). Store a value before loading, or use a zero-initializing allocator, so the read is defined",
             ),
+            (
+                "E-UB-LEAK",
+                "heap allocation was never freed",
+                "check --miri tracks every allocation to the end of the program; an allocation that is still live at exit is a leak. Free the allocation on every path that outlives its use, or hand ownership to a structure that frees it",
+            ),
         ],
     );
 }

@@ -8,6 +8,7 @@
 use super::super::block::StackDelta;
 use super::errors::{double_free, null_arg, null_deref, uninitialized_read, use_after_free};
 use super::origins::{NULL_ORIGIN, is_param_origin};
+use super::ptr_arith;
 use super::replay_fallback::{generic_effect, pop, release_extern, set_local};
 use super::state::{BlockState, allocation_site};
 use super::summary::FuncSummary;
@@ -28,7 +29,13 @@ pub(super) fn apply_instruction(
     stack: &mut Vec<Option<u32>>,
     site: u32,
     report: bool,
+    table: &TypeTable,
 ) -> DiagnosticResult<()> {
+    // The last-const window only survives while nothing consumes the stack;
+    // PtrAddAt consumes it deliberately (checked in its own arm).
+    if delta.before != delta.after && !matches!(inst, InstructionV2::PtrAddAt { .. }) {
+        state.last_const = None;
+    }
     match inst {
         InstructionV2::Local(slot, _) => {
             set_local(&mut state.locals, *slot, None);
@@ -46,9 +53,15 @@ pub(super) fn apply_instruction(
             }
             stack.push(None);
         }
-        InstructionV2::HeapAllocAt { count_on_stack, .. } => {
+        InstructionV2::HeapAllocAt {
+            ptr_ty,
+            count_on_stack,
+            ..
+        } => {
             if *count_on_stack {
                 pop(stack);
+            } else {
+                ptr_arith::record_alloc_len(state, table, site, *ptr_ty);
             }
             stack.push(Some(site));
         }
@@ -128,10 +141,12 @@ pub(super) fn apply_instruction(
                 }
             }
         }
-        InstructionV2::PtrAddAt { .. } => {
-            pop(stack);
-            let base = pop(stack);
-            stack.push(base);
+        InstructionV2::ConstInt { bits, .. } => {
+            stack.push(None);
+            state.last_const = Some(*bits as i64);
+        }
+        InstructionV2::PtrAddAt { ptr_ty, source } => {
+            ptr_arith::ptr_add_at(func, state, stack, table, *ptr_ty, source, report)?;
         }
         InstructionV2::PtrDiffAt { .. } => {
             pop(stack);

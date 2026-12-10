@@ -124,3 +124,26 @@ pub(super) fn uninitialized_read(
     diagnostic.anchor = Some(format!("check:ub:lifecycle:{}", func.name));
     diagnostic
 }
+
+pub(super) fn out_of_bounds(
+    func: &FunctionIrV2,
+    site: u32,
+    offset: i64,
+    len: u64,
+    span: Option<&SourceSpan>,
+) -> Box<Diagnostic> {
+    let mut diagnostic = Diagnostic::project_config(
+        "E-UB-PTR-OUT-OF-BOUNDS",
+        format!(
+            "function {:?} computes a pointer {offset} bytes into allocation site {site} of {len} bytes (static out-of-bounds)",
+            func.name
+        ),
+        format!(
+            "keep pointer arithmetic within the allocation's bounds in {:?}, or grow the allocation (check --miri)",
+            func.name
+        ),
+    );
+    diagnostic.primary = span.map(|span| Box::new(span.clone()));
+    diagnostic.anchor = Some(format!("check:ub:lifecycle:{}", func.name));
+    diagnostic
+}

@@ -27,6 +27,15 @@ pub(super) struct BlockState {
     /// the same origin, so a load through the site can recover that origin
     /// (T30 heap-alias null value flow; anything else stays unknown).
     pub(super) site_content: BTreeMap<u32, u32>,
+    /// Static byte length of constant-count heap allocations keyed by site
+    /// (HeapAllocAt with count_on_stack == false allocates exactly one
+    /// element). Enables the const-offset out-of-bounds check on PtrAddAt.
+    pub(super) alloc_len: BTreeMap<u32, u64>,
+    /// The most recent constant pushed on the operand stack (ConstInt), or
+    /// None. This is a deliberately narrow one-value window: pointer
+    /// arithmetic lowering always places ConstInt immediately before
+    /// PtrAddAt, and any other stack-consuming instruction invalidates it.
+    pub(super) last_const: Option<i64>,
 }
 
 impl BlockState {
@@ -67,6 +76,12 @@ impl BlockState {
             escaped,
             deref_params,
             site_content,
+            alloc_len: {
+                let mut joined = self.alloc_len.clone();
+                joined.extend(incoming.alloc_len.iter().map(|(k, v)| (*k, *v)));
+                joined
+            },
+            last_const: None,
         }
     }
 }

@@ -21,6 +21,7 @@ use utiny_core::diagnostic::DiagnosticResult;
 
 mod errors;
 mod origins;
+mod ptr_arith;
 mod replay_fallback;
 mod report;
 mod state;

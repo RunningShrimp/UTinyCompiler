@@ -43,6 +43,11 @@ pub(super) fn add_ub_rules(reg: &mut ExplainRegistry) {
                 "the proven-null constant `null` was passed to a callee that dereferences it on every path",
                 "check --miri summarizes which parameters each function dereferences unconditionally; passing `null` into such a parameter crashes inside the callee. Check the pointer for `null` before the call, or make the callee tolerate missing data",
             ),
+            (
+                "E-UB-PTR-OUT-OF-BOUNDS",
+                "pointer arithmetic stepped past the end of a provably fixed-size allocation",
+                "check --miri tracks constant-size heap allocations and constant pointer offsets; an offset at or past the allocation size already crashes on first use. Keep the offset inside the allocation, or grow it with a larger count",
+            ),
         ],
     );
 }

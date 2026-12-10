@@ -1185,3 +1185,119 @@ fn t21_alias_recovered_through_heap_cell_uaf_is_rejected() {
     let module = build_module_functions("ub21", "alias_uaf_probe", vec![func], table);
     assert_eq!(first_finding_code(module), "E-UB-USE-AFTER-FREE");
 }
+
+// TEST-UB-OOB-01: pointer arithmetic past a constant-size allocation is a
+// static out-of-bounds when the offset is a known constant.
+#[test]
+fn t22_const_offset_past_alloc_len_is_rejected() {
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = table.intern(TypeKind::Pointer {
+        target: i64_ty,
+        qualifiers: Qualifiers::default(),
+        allow_arithmetic: true, // PtrAddAt requires an arithmetic pointer
+    });
+    let instructions = vec![
+        InstructionV2::Local(0, ptr_ty),
+        InstructionV2::HeapAllocAt {
+            ptr_ty,
+            count_on_stack: false, // one i64 -> 8 bytes
+            source: span(0, 40),
+        },
+        InstructionV2::StoreLocal(0),
+        // initialize the cell so the later load is not an uninitialized read
+        InstructionV2::LoadLocal(0),
+        InstructionV2::ConstInt {
+            ty: i64_ty,
+            bits: 7,
+        },
+        InstructionV2::StorePtrAt {
+            ptr_ty,
+            volatile: false,
+            atomic: false,
+            source: span(20, 30),
+        },
+        InstructionV2::LoadLocal(0),
+        InstructionV2::ConstInt {
+            ty: i64_ty,
+            bits: 16, // element offset 2 -> 16 bytes >= 8
+        },
+        InstructionV2::PtrAddAt {
+            ptr_ty,
+            source: span(41, 80),
+        },
+        InstructionV2::LoadPtrAt {
+            ptr_ty,
+            volatile: false,
+            atomic: false,
+            source: span(81, 120),
+        },
+    ];
+    let module = build_module("ub22", "oob_probe", vec![i64_ty], instructions, 1, table);
+    assert_eq!(first_finding_code(module), "E-UB-PTR-OUT-OF-BOUNDS");
+}
+
+// TEST-UB-OOB-02: an offset inside the allocation stays clean.
+#[test]
+fn t24_const_offset_inside_alloc_len_is_clean() {
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = table.intern(TypeKind::Pointer {
+        target: i64_ty,
+        qualifiers: Qualifiers::default(),
+        allow_arithmetic: true,
+    });
+    let instructions = vec![
+        InstructionV2::Local(0, ptr_ty),
+        InstructionV2::HeapAllocAt {
+            ptr_ty,
+            count_on_stack: false,
+            source: span(0, 40),
+        },
+        InstructionV2::StoreLocal(0),
+        InstructionV2::LoadLocal(0),
+        InstructionV2::ConstInt {
+            ty: i64_ty,
+            bits: 7,
+        },
+        InstructionV2::StorePtrAt {
+            ptr_ty,
+            volatile: false,
+            atomic: false,
+            source: span(20, 30),
+        },
+        InstructionV2::LoadLocal(0),
+        InstructionV2::ConstInt {
+            ty: i64_ty,
+            bits: 0,
+        },
+        InstructionV2::PtrAddAt {
+            ptr_ty,
+            source: span(41, 80),
+        },
+        InstructionV2::LoadPtrAt {
+            ptr_ty,
+            volatile: false,
+            atomic: false,
+            source: span(81, 120),
+        },
+        // free the allocation so the clean probe is not a leak finding
+        InstructionV2::LoadLocal(0),
+        InstructionV2::HeapFreeAt {
+            ptr_ty,
+            source: span(241, 280),
+        },
+    ];
+    let module = build_module(
+        "ub24",
+        "inbounds_probe",
+        vec![i64_ty],
+        instructions,
+        1,
+        table,
+    );
+    let finding = check_module_undefined_behavior(&verified(module))
+        .err()
+        .map(|d| d.code);
+    assert!(finding.is_none(), "finding: {finding:?}");
+}

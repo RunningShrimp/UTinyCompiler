@@ -62,6 +62,7 @@ pub(super) fn report_function(
                 &mut stack,
                 prepared.site_ids[bidx][iidx],
                 true,
+                &module.local_type_table,
             )?;
         }
         if !matches!(&func.blocks[bidx].terminator, TerminatorV2::Return { .. }) {

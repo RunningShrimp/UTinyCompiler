@@ -93,6 +93,8 @@ pub(super) fn fixpoint(
         freed: BTreeSet::new(),
         initialized: entry_initialized,
         escaped: BTreeSet::new(),
+        alloc_len: BTreeMap::new(),
+        last_const: None,
     });
     let mut queue: VecDeque<usize> = VecDeque::new();
     queue.push_back(func.entry);
@@ -130,6 +132,7 @@ pub(super) fn fixpoint(
                 &mut stack,
                 prepared.site_ids[bidx][iidx],
                 false,
+                &module.local_type_table,
             )?;
         }
         if matches!(block.terminator, TerminatorV2::Return { .. }) {
@@ -212,6 +215,7 @@ pub(super) fn summarize(
                 &mut stack,
                 prepared.site_ids[bidx][iidx],
                 false,
+                &module.local_type_table,
             )?;
         }
         freed_candidates.push(replay.freed);

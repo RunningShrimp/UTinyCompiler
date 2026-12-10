@@ -120,7 +120,11 @@ impl ToolchainDriver {
     /// Appends -target <triple> when the caller chose the triple explicitly.
     /// Host builds stay byte-identical: no flag is added for the probed host.
     pub(super) fn apply_explicit_target(&self, command: &mut process::ToolchainCommand) {
-        if self.explicit_target {
+        // Always pin -target: Debian's clang defaults to its build-time
+        // triple (e.g. x86_64-linux-gnu even when running on arm64), which
+        // resolves the wrong multiarch headers. The discovered host triple is
+        // authoritative for host builds, the override for cross builds.
+        if self.explicit_target || self.target_triple != "offline-offline-offline" {
             command.arg("-target").arg(&self.target_triple);
         }
     }

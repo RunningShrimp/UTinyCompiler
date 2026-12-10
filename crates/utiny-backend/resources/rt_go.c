@@ -399,10 +399,19 @@ extern void utiny_ctx_switch(uint64_t *save, const uint64_t *load);
 
 __asm__(
 #if defined(__aarch64__)
+/* Darwin prefixes C symbols with "_"; ELF (Linux) does not. The register
+ * save/restore body is identical for both ABIs (AAPCS64 callee-saved). */
+#if defined(__ELF__)
+    ".text\n"
+    ".globl utiny_ctx_switch\n"
+    ".p2align 2\n"
+    "utiny_ctx_switch:\n"
+#else
     ".text\n"
     ".globl _utiny_ctx_switch\n"
     ".p2align 2\n"
     "_utiny_ctx_switch:\n"
+#endif
     "    mov x9, sp\n"
     "    stp x19, x20, [x0, #0]\n"
     "    stp x21, x22, [x0, #16]\n"
@@ -420,6 +429,9 @@ __asm__(
     "    ldr x9, [x1, #96]\n"
     "    mov sp, x9\n"
     "    ret\n"
+#if defined(__ELF__)
+    ".section .note.GNU-stack,\"\",@progbits\n"
+#endif
 #elif defined(__x86_64__)
     ".text\n"
     ".globl utiny_ctx_switch\n"

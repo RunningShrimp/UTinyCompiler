@@ -82,6 +82,12 @@ impl ToolchainDriver {
         for l in link_libs {
             command.arg(format!("-l{l}"));
         }
+        if !(self.explicit_target && self.target_triple.starts_with("wasm32")) {
+            // ELF hosts keep the math builtins' runtime symbols (sqrt, pow,
+            // …) in libm and require the explicit -lm; Darwin folds them
+            // into libSystem, where the flag resolves to a stub.
+            command.arg("-lm");
+        }
         if debug {
             command.arg("-g");
         }
@@ -166,6 +172,12 @@ impl ToolchainDriver {
         }
         for l in link_libs {
             command.arg(format!("-l{l}"));
+        }
+        if !(self.explicit_target && self.target_triple.starts_with("wasm32")) {
+            // ELF hosts keep the math builtins' runtime symbols (sqrt, pow,
+            // …) in libm and require the explicit -lm; Darwin folds them
+            // into libSystem, where the flag resolves to a stub.
+            command.arg("-lm");
         }
         if debug {
             command.arg("-g");

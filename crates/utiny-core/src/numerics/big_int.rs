@@ -120,12 +120,10 @@ impl BigInt {
     pub fn to_i64(&self) -> Option<i64> {
         let mag = self.abs().to_u64()?;
         if self.negative {
-            if mag == (1_u64 << 63) {
-                Some(i64::MIN)
-            } else if mag < (1_u64 << 63) {
-                Some(-(mag as i64))
-            } else {
-                None
+            match mag.cmp(&(1_u64 << 63)) {
+                std::cmp::Ordering::Equal => Some(i64::MIN),
+                std::cmp::Ordering::Less => Some(-(mag as i64)),
+                std::cmp::Ordering::Greater => None,
             }
         } else {
             i64::try_from(mag).ok()

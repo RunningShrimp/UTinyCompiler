@@ -27,6 +27,12 @@ pub(super) struct BlockState {
     /// the same origin, so a load through the site can recover that origin
     /// (T30 heap-alias null value flow; anything else stays unknown).
     pub(super) site_content: BTreeMap<u32, u32>,
+    /// Heap cells that provably stash a parameter pointer: a site maps to
+    /// a parameter index only when every store into it (on every path)
+    /// wrote that same parameter, so a load through the cell recovers the
+    /// parameter origin and a later release still attributes to it (deep
+    /// heap value flow).
+    pub(super) heap_param_cells: BTreeMap<u32, usize>,
     /// Per-parameter maximum constant byte offset seen in pointer
     /// arithmetic on that parameter, kept only when every path reaching this
     /// block performs it (definite intersection). Feeds the interprocedural
@@ -83,6 +89,12 @@ impl BlockState {
                 site_content.insert(*site, *origin);
             }
         }
+        let mut heap_param_cells = BTreeMap::new();
+        for (site, param) in &self.heap_param_cells {
+            if incoming.heap_param_cells.get(site) == Some(param) {
+                heap_param_cells.insert(*site, *param);
+            }
+        }
         BlockState {
             locals,
             freed,
@@ -90,6 +102,7 @@ impl BlockState {
             escaped,
             deref_params,
             site_content,
+            heap_param_cells,
             alloc_len: {
                 let mut joined = self.alloc_len.clone();
                 joined.extend(incoming.alloc_len.iter().map(|(k, v)| (*k, *v)));

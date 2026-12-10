@@ -9,6 +9,7 @@ use super::super::block::StackDelta;
 use super::errors::{
     double_free, null_arg, null_deref, out_of_bounds, uninitialized_read, use_after_free,
 };
+use super::heap_flow;
 use super::origins::{NULL_ORIGIN, is_param_origin};
 use super::ptr_arith;
 use super::replay_fallback::{generic_effect, pop, release_extern, set_local};
@@ -67,23 +68,26 @@ pub(super) fn apply_instruction(
             }
             stack.push(Some(site));
         }
-        InstructionV2::HeapFreeAt { source, .. } => {
-            if let Some(known) = pop(stack) {
+        InstructionV2::HeapFreeAt { source, .. } => match pop(stack) {
+            // Freeing a stashed or direct parameter value releases the
+            // caller-side object the parameter points at: the free effect
+            // joins the summary as the parameter's own origin.
+            Some(known) if is_param_origin(known) => {
+                state.freed.insert(known);
+                state.last_loaded_from = None;
+            }
+            Some(known) => {
                 if state.freed.contains(&known) && report {
                     return Err(double_free(func, known, Some(source)));
                 }
                 state.freed.insert(known);
                 state.site_content.remove(&known);
+                // Freeing the value a parameter dereference just produced
+                // releases that parameter's pointee (T31); record the index.
+                heap_flow::release_via_last_load(state);
             }
-            // Freeing the value a parameter dereference just produced
-            // releases that parameter's pointee (T31); record the index.
-            if let Some(base) = state.last_loaded_from.take() {
-                if is_param_origin(base) {
-                    let k = (base - super::origins::PARAM_SITE_BASE) as usize;
-                    state.pointee_free_of.insert(k);
-                }
-            }
-        }
+            None => heap_flow::release_via_last_load(state),
+        },
         InstructionV2::MarkReadonly { .. } => {
             pop(stack);
         }
@@ -104,9 +108,10 @@ pub(super) fn apply_instruction(
                     return Err(uninitialized_read(func, known, Some(source)));
                 }
                 // Heap-alias flow (T30): the loaded value inherits the
-                // definite-only stored origin.
+                // definite-only stored origin; heap-stashed parameter
+                // origins flow through too (deep heap value flow).
                 state.last_loaded_from = Some(known);
-                stack.push(state.site_content.get(&known).copied());
+                stack.push(heap_flow::read_through(state, known));
             } else {
                 stack.push(None);
             }
@@ -124,17 +129,8 @@ pub(super) fn apply_instruction(
                     return Err(use_after_free(func, base, Some(source)));
                 }
                 state.initialized.insert(base);
-                match stored {
-                    // Definite-only bookkeeping: a site keeps its stored
-                    // origin only while every path stores the same non-param
-                    // value; anything else clears the record (T30).
-                    Some(value) if !is_param_origin(value) || value == NULL_ORIGIN => {
-                        state.site_content.insert(base, value);
-                    }
-                    _ => {
-                        state.site_content.remove(&base);
-                    }
-                }
+                // Definite-only bookkeeping (T30 + deep heap value flow).
+                heap_flow::record_store(state, base, stored);
                 // Storing into an observable (or unknown) destination
                 // makes the stored value observable outside the function.
                 let dest_observable = state.escaped.contains(&base) || stored.is_none();

@@ -1,12 +1,11 @@
 //! Per-function heap-lifecycle machinery (fixpoint, summary, reporting).
-//!
-//! Parameters enter a function as synthetic tracked origins (see
-//! param_site), so a callee that releases a parameter produces a
-//! per-function free summary. The summary lists the parameter indexes that
-//! are definitely freed on every path: it is the intersection of the freed
-//! sets over all reachable Return blocks, restricted to parameter origins.
-//! Findings inside the callee are raised by the normal two-phase replay;
-//! the summary only transports the effect to callers.
+//! Parameters enter a function as synthetic tracked origins (see param_site),
+//! so a callee that releases a parameter produces a per-function free
+//! summary. The summary lists the parameter indexes that are definitely freed
+//! on every path: it is the intersection of the freed sets over all reachable
+//! Return blocks, restricted to parameter origins. Findings inside the callee
+//! are raised by the normal two-phase replay; the summary only transports the
+//! effect to callers.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -89,6 +88,7 @@ pub(super) fn fixpoint(
     states[func.entry] = Some(BlockState {
         deref_params: BTreeSet::new(),
         site_content: BTreeMap::new(),
+        heap_param_cells: BTreeMap::new(),
         locals: entry_locals,
         freed: BTreeSet::new(),
         initialized: entry_initialized,
@@ -271,6 +271,7 @@ fn allocation_sites(module: &ModuleIrV2, func: &FunctionIrV2) -> (Vec<Vec<u32>>,
         let mut sites = Vec::with_capacity(block.instructions.len());
         for inst in &block.instructions {
             let extern_of = |idx: usize| module.imports.get(idx);
+            // calloc zero-fills, so its sites start out initialized.
             let produces = match inst {
                 InstructionV2::HeapAllocAt { .. } => true,
                 InstructionV2::CallExtern { import_idx } => extern_of(*import_idx)
@@ -279,7 +280,6 @@ fn allocation_sites(module: &ModuleIrV2, func: &FunctionIrV2) -> (Vec<Vec<u32>>,
                 _ => false,
             };
             if produces {
-                // calloc zero-fills, so its sites start out initialized.
                 if let InstructionV2::CallExtern { import_idx } = inst {
                     if extern_of(*import_idx)
                         .map(|i| i.symbol == "calloc")

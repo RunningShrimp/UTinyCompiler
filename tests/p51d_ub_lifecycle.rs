@@ -1458,3 +1458,91 @@ fn t25_callee_freeing_the_pointee_of_a_param_invalidates_the_callers_object() {
     let module = build_module_functions("ub25", "alias_free_caller", vec![callee, caller], table);
     assert_eq!(first_finding_code(module), "E-UB-USE-AFTER-FREE");
 }
+
+#[test]
+fn t26_callee_freeing_via_a_heap_stash_still_invalidates_the_callers_object() {
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = pointer_ty(&mut table);
+    let cell_ty = table.intern(TypeKind::Pointer {
+        target: ptr_ty,
+        qualifiers: Qualifiers::default(),
+        allow_arithmetic: true,
+    });
+    // callee: stashes the parameter pointer into a heap cell, frees the
+    // stashed pointer through the cell, and returns.
+    let stash_free = FunctionIrV2 {
+        name: "stash_free".to_owned(),
+        params: vec![ptr_ty],
+        results: vec![],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(1, cell_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty: cell_ty,
+                    count_on_stack: false,
+                    source: span(0, 40),
+                },
+                InstructionV2::StoreLocal(1),
+                InstructionV2::LoadLocal(1),
+                InstructionV2::LoadLocal(0),
+                InstructionV2::StorePtrAt {
+                    ptr_ty: cell_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(41, 80),
+                },
+                InstructionV2::LoadLocal(1),
+                InstructionV2::LoadPtrAt {
+                    ptr_ty: cell_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(81, 120),
+                },
+                InstructionV2::HeapFreeAt {
+                    ptr_ty,
+                    source: span(121, 160),
+                },
+                InstructionV2::LoadLocal(1),
+                InstructionV2::HeapFreeAt {
+                    ptr_ty: cell_ty,
+                    source: span(161, 200),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 0 },
+        }],
+    };
+    // caller: identical to the direct-free case, but the callee only
+    // reaches the object through its own heap stash.
+    let caller = FunctionIrV2 {
+        name: "stash_caller".to_owned(),
+        params: vec![],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(0, ptr_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty,
+                    count_on_stack: false,
+                    source: span(200, 240),
+                },
+                InstructionV2::StoreLocal(0),
+                InstructionV2::LoadLocal(0),
+                InstructionV2::CallDirect { function: 0 },
+                InstructionV2::LoadLocal(0),
+                InstructionV2::LoadPtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(241, 280),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module = build_module_functions("ub11", "stash_caller", vec![stash_free, caller], table);
+    let code = first_finding_code(module);
+    assert_eq!(code, "E-UB-USE-AFTER-FREE");
+}

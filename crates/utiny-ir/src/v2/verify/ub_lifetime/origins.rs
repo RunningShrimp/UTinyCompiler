@@ -20,6 +20,11 @@ pub(super) fn param_site(k: usize) -> u32 {
     PARAM_SITE_BASE + k as u32
 }
 
+/// The parameter index behind a (synthetic) parameter origin.
+pub(super) fn param_index(origin: u32) -> usize {
+    (origin - PARAM_SITE_BASE) as usize
+}
+
 /// Whether an origin denotes a (synthetic) parameter slot of this function.
 pub(super) fn is_param_origin(origin: u32) -> bool {
     origin >= PARAM_SITE_BASE

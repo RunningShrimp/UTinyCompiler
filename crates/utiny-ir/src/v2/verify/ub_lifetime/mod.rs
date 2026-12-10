@@ -20,6 +20,7 @@
 use utiny_core::diagnostic::DiagnosticResult;
 
 mod errors;
+mod heap_flow;
 mod origins;
 mod ptr_arith;
 mod replay_fallback;

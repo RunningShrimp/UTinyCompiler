@@ -1014,3 +1014,37 @@ fn t18_callee_returning_heap_is_accepted() {
     check_module_undefined_behavior(&verified)
         .expect("a callee returning a real allocation must not poison the caller");
 }
+
+#[test]
+fn t19_null_provenance_survives_local_roundtrip_is_rejected() {
+    // Regression guard for the local-slot provenance path: a proven-null
+    // constant stored into a local keeps its origin, so the later load and
+    // dereference still reports (no separate "dangling stack" pass needed
+    // for locals; heap aliases remain a value-flow extension).
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = pointer_ty(&mut table);
+    let func = FunctionIrV2 {
+        name: "null_probe".to_owned(),
+        params: vec![],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(1, ptr_ty),
+                InstructionV2::ConstNull(ptr_ty),
+                InstructionV2::StoreLocal(1),
+                InstructionV2::LoadLocal(1),
+                InstructionV2::LoadPtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(41, 80),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module = build_module_functions("ub19", "null_probe", vec![func], table);
+    assert_eq!(first_finding_code(module), "E-UB-NULL-DEREF");
+}

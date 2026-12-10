@@ -55,3 +55,7 @@ T27 留存的两条保守面按 Miri 级语义补全（红态 16 passed/2 failed
 fixture 修正留痕：FieldPtr 形状验证要求 `ptr_ty` 指向 struct/union 且 `out_ptr_ty` 恰为「指向字段类型」的指针——t16 首版两处类型都不符（E-IR-TYPE / E-IR-TYPE output mismatch），修正为 `Pointer<Struct<Holder{value:i64}>>` 基址 + `Pointer<i64>` 出参；`TypeKind::Struct` 初始化需 `align` 与 `has_flex_array` 字段。
 
 回归：全仓 `cargo test --locked --workspace --all-targets` 结果见 tasks.md T28 行。
+
+## T29 · null 家族深化收口判定（2026-12-10）
+
+「悬垂栈溯源」拆两半实测：经**局部槽位**的 null 传播（`ConstNull`→`StoreLocal`→`LoadLocal`→解引用）已被 origin 通用传递覆盖——固化回归哨兵 `t19_null_provenance_survives_local_roundtrip_is_rejected`（直接绿，p51d **19 passed**，self-check PASS）。经**堆内存**的别名传播需要 per-site 值流追踪（每个分配点记录存入内容），属大改——并入待用户裁决清单（第 5 项）。null 家族的既有管内深化到此收口。

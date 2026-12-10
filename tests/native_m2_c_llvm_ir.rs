@@ -1916,7 +1916,7 @@ fn test_native_m2_26_toolchain_driver_error_paths() {
     let fake2 = p.0.join("fake-link-clang.sh");
     std::fs::write(
         &fake2,
-        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'fake clang 0.2'; exit 0; fi\nif [ \"$1\" = \"-dumpmachine\" ]; then echo 'arm64-apple-macosx27.0.0'; exit 0; fi\nif [ \"$1\" = \"-x\" ]; then cat >/dev/null; printf 'x' ; exit 0; fi\nexit 1\n",
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'fake clang 0.2'; exit 0; fi\nif [ \"$1\" = \"-dumpmachine\" ]; then echo 'arm64-apple-macosx27.0.0'; exit 0; fi\nif [ \"$1\" = \"-target\" ]; then shift 2; fi\nif [ \"$1\" = \"-x\" ]; then cat >/dev/null; printf 'x' ; exit 0; fi\nexit 1\n",
     )
     .expect("write fake2");
     #[cfg(unix)]

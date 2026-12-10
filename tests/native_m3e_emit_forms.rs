@@ -85,12 +85,23 @@ fn test_native_m3e_a01_emit_object() {
     let info = build_native_artifact(verified_v2(&outcome), &out, EmitKind::Object, &opts(&p))
         .expect("obj build must succeed");
     let bytes = fs::read(&info.artifact_path).expect("read .o");
-    // Mach-O 64-bit magic (little-endian): cf fa ed fe
-    assert_eq!(
-        &bytes[0..4],
-        &[0xcf, 0xfa, 0xed, 0xfe],
-        "Mach-O object magic"
-    );
+    if cfg!(target_os = "macos") {
+        // Mach-O 64-bit magic (little-endian): cf fa ed fe
+        assert_eq!(
+            &bytes[0..4],
+            &[0xcf, 0xfa, 0xed, 0xfe],
+            "Mach-O object magic"
+        );
+    } else {
+        // ELF relocatable: 7f 45 4c 46 with ET_REL (type 1) in e_type.
+        assert_eq!(&bytes[0..4], b"\x7fELF", "ELF object magic");
+        assert_eq!(bytes[4], 2, "ELFCLASS64");
+        assert_eq!(
+            u16::from_le_bytes([bytes[16], bytes[17]]),
+            1,
+            "e_type must be ET_REL"
+        );
+    }
     assert!(!info.zero_runtime, "fmt.Println needs rt_go");
 }
 
@@ -115,6 +126,12 @@ fn test_native_m3e_a03_emit_cdylib() {
     let info = build_native_artifact(verified_v2(&outcome), &out, EmitKind::SharedLib, &opts(&p))
         .expect("cdylib build must succeed");
     let bytes = fs::read(&info.artifact_path).expect("read .dylib");
+    if !cfg!(target_os = "macos") {
+        // ELF shared object: check ELF magic; filetype/soname assertions are
+        // Mach-O specific and stay Darwin-only.
+        assert_eq!(&bytes[0..4], b"\x7fELF", "ELF cdylib magic");
+        return;
+    }
     assert_eq!(&bytes[0..4], &[0xcf, 0xfa, 0xed, 0xfe], "Mach-O magic");
     // Mach-O filetype field (bytes 12..16) == MH_DYLIB (0x6)
     let filetype = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);

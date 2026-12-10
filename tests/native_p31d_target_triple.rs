@@ -12,6 +12,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const HOST_TRIPLE: &str = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
     "aarch64-apple-darwin"
+} else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+    "x86_64-apple-darwin"
+} else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    "aarch64-unknown-linux-gnu"
 } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
     "x86_64-unknown-linux-gnu"
 } else {
@@ -111,7 +115,13 @@ fn stderr_of(out: &Output) -> String {
 #[test]
 fn test_p31d_01_supported_triple_emits_llvm_ir() {
     assert!(
-        !HOST_TRIPLE.is_empty(),
+        matches!(
+            HOST_TRIPLE,
+            "aarch64-apple-darwin"
+                | "x86_64-apple-darwin"
+                | "aarch64-unknown-linux-gnu"
+                | "x86_64-unknown-linux-gnu"
+        ),
         "host is outside the ABI target table"
     );
     let p = TempProject::new("ok");

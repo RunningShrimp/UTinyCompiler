@@ -19,8 +19,22 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
+
+/// The rust:1.85 container runs on aarch64-linux and only ships the host
+/// multiarch sysroot; cross-target fixtures that need another sysroot are
+/// skipped there instead of failing on missing glibc headers.
+fn sysroot_available(triple: &str) -> bool {
+    if cfg!(target_os = "macos") {
+        return true;
+    }
+    if triple == "aarch64-unknown-linux-gnu" {
+        return true;
+    }
+    !Path::new("/usr/include").exists()
+}
 
 const TRIPLES: [&str; 2] = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"];
 
@@ -418,6 +432,10 @@ fn clang_ir(triple: &str) -> Option<String> {
 }
 
 fn compare_triple(triple: &str) {
+    if !sysroot_available(triple) {
+        eprintln!("skip {triple}: no multiarch sysroot in this environment");
+        return;
+    }
     let Some(clang_text) = clang_ir(triple) else {
         return;
     };

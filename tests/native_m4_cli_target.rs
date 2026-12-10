@@ -158,11 +158,15 @@ fn test_native_m4_a03_emit_obj() {
         String::from_utf8_lossy(&out.stderr)
     );
     let bytes = fs::read(p.0.join("app.o")).expect("read app.o");
-    assert_eq!(
-        &bytes[0..4],
-        &[0xcf, 0xfa, 0xed, 0xfe],
-        "Mach-O object magic"
-    );
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            &bytes[0..4],
+            &[0xcf, 0xfa, 0xed, 0xfe],
+            "Mach-O object magic"
+        );
+    } else {
+        assert_eq!(&bytes[0..4], b"\x7fELF", "ELF object magic");
+    }
 }
 
 // M4-A-04: `--debug` emits DWARF line tables into the IR (the source of lldb
@@ -270,7 +274,11 @@ fn test_native_m4_a06_emit_staticlib_cdylib_opt_backend() {
         String::from_utf8_lossy(&cd.stderr)
     );
     let bytes = fs::read(p.0.join("lib.dylib")).expect("read lib.dylib");
-    assert_eq!(&bytes[0..4], &[0xcf, 0xfa, 0xed, 0xfe], "Mach-O magic");
+    if cfg!(target_os = "macos") {
+        assert_eq!(&bytes[0..4], &[0xcf, 0xfa, 0xed, 0xfe], "Mach-O magic");
+    } else {
+        assert_eq!(&bytes[0..4], b"\x7fELF", "ELF cdylib magic");
+    }
 }
 
 // M4-A-07: `--safety-checks off` and `--cc`/`--linker` overrides are accepted.

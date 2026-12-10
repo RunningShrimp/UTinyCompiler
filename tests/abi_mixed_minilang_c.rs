@@ -22,10 +22,13 @@ use utiny_compiler::ProjectInput;
 use utiny_driver::Session;
 use utiny_driver::artifact_io::NativeBuildRequest;
 
-const HOST_TRIPLE: &str = if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
-    "aarch64-apple-darwin"
-} else {
-    "x86_64-unknown-linux-gnu"
+// The container gate runs on aarch64-linux too: the triple must match the
+// actual host or clang resolves the wrong multiarch sysroot headers.
+const HOST_TRIPLE: &str = match (cfg!(target_os = "macos"), cfg!(target_arch = "aarch64")) {
+    (true, true) => "aarch64-apple-darwin",
+    (false, true) => "aarch64-unknown-linux-gnu",
+    (true, false) => "x86_64-apple-darwin",
+    (false, false) => "x86_64-unknown-linux-gnu",
 };
 
 const ML_MODULES: &str = r#"[{"id":"app","language_profile":"c11/0.3","files":["src/main.c"]},{"id":"calc","language_profile":"minilang/0.1","files":["src/calc.mlang"]}]"#;

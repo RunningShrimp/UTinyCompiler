@@ -349,6 +349,9 @@ int main(void){
     // Compile driver + rt_poly into one binary.
     let status = Command::new(driver.cc_path())
         .args(["-std=c11", "-O1"])
+        // ELF hosts need libm for rt_poly's fmod/pow; Darwin folds it into
+        // libSystem where the flag resolves to a stub.
+        .arg("-lm")
         .arg(&c_path)
         .arg(&poly_c)
         .arg("-o")

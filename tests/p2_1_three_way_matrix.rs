@@ -114,6 +114,17 @@ impl Project {
     /// Native channel: build an executable at the given optimization level
     /// and run it; returns the program's exit code.
     fn native_exit(&self, opt_level: u8) -> i32 {
+        let host_triple = if cfg!(target_os = "macos") {
+            if cfg!(target_arch = "aarch64") {
+                "aarch64-apple-darwin"
+            } else {
+                "x86_64-apple-darwin"
+            }
+        } else if cfg!(target_arch = "aarch64") {
+            "aarch64-unknown-linux-gnu"
+        } else {
+            "x86_64-unknown-linux-gnu"
+        };
         let out = format!("app-o{opt_level}");
         let lvl = opt_level.to_string();
         let build = self.command(&[
@@ -121,7 +132,9 @@ impl Project {
             "--target",
             "native",
             "--target-triple",
-            "aarch64-apple-darwin",
+            // Host triple: the matrix measures VM == Native equivalence on
+            // whatever machine the gate runs on (Darwin or Linux ELF).
+            host_triple,
             "--emit",
             "exe",
             "--opt-level",

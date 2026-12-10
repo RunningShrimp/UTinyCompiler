@@ -27,6 +27,11 @@ pub(super) struct BlockState {
     /// the same origin, so a load through the site can recover that origin
     /// (T30 heap-alias null value flow; anything else stays unknown).
     pub(super) site_content: BTreeMap<u32, u32>,
+    /// Per-parameter maximum constant byte offset seen in pointer
+    /// arithmetic on that parameter, kept only when every path reaching this
+    /// block performs it (definite intersection). Feeds the interprocedural
+    /// out-of-bounds summary at call sites.
+    pub(super) param_reach: BTreeMap<usize, i64>,
     /// Static byte length of constant-count heap allocations keyed by site
     /// (HeapAllocAt with count_on_stack == false allocates exactly one
     /// element). Enables the const-offset out-of-bounds check on PtrAddAt.
@@ -79,6 +84,15 @@ impl BlockState {
             alloc_len: {
                 let mut joined = self.alloc_len.clone();
                 joined.extend(incoming.alloc_len.iter().map(|(k, v)| (*k, *v)));
+                joined
+            },
+            param_reach: {
+                let mut joined = BTreeMap::new();
+                for (k, mine) in &self.param_reach {
+                    if let Some(theirs) = incoming.param_reach.get(k) {
+                        joined.insert(*k, (*mine).min(*theirs));
+                    }
+                }
                 joined
             },
             last_const: None,

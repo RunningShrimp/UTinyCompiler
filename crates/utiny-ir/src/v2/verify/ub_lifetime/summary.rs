@@ -94,6 +94,7 @@ pub(super) fn fixpoint(
         initialized: entry_initialized,
         escaped: BTreeSet::new(),
         alloc_len: BTreeMap::new(),
+        param_reach: BTreeMap::new(),
         last_const: None,
     });
     let mut queue: VecDeque<usize> = VecDeque::new();
@@ -135,12 +136,9 @@ pub(super) fn fixpoint(
                 &module.local_type_table,
             )?;
         }
+        // Origins still on the operand stack at a Return escape to the caller.
         if matches!(block.terminator, TerminatorV2::Return { .. }) {
-            // Everything still on the operand stack at a Return leaves the
-            // function, so those origins escape to the caller.
-            for known in stack.iter().flatten() {
-                state.escaped.insert(*known);
-            }
+            state.escaped.extend(stack.iter().flatten());
         }
         for succ in successors(block.terminator) {
             if succ >= states.len() {
@@ -160,21 +158,19 @@ pub(super) fn fixpoint(
     Ok(states)
 }
 
-/// Parameters definitely freed on every path: the intersection of the freed
-/// sets over all reachable Return blocks, restricted to parameter origins.
-/// The fixpoint stores per-block INPUT states, so each Return block is
-/// replayed locally to recover its OUTPUT freed set before intersecting.
-///
-/// The summary also carries `deref`: parameter indexes dereferenced on every
-/// path. Callers use it to reject proven-null constants passed into the
-/// callee (see `trace::NULL_ORIGIN`).
+/// Definite per-function effects over all reachable Return paths (states
+/// hold per-block INPUTs, so each Return block is replayed before
+/// intersecting): `freed`/`deref` -- parameter indexes released or
+/// dereferenced on every path (callers reject proven-null constants via
+/// `trace::NULL_ORIGIN`); `param_reach` -- definite minimum byte reach of
+/// pointer arithmetic per parameter (a caller passing a smaller allocation
+/// already steps out of bounds inside the callee); `returns_null` -- the
+/// sole result is a proven-null constant.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct FuncSummary {
     pub(super) freed: BTreeSet<usize>,
     pub(super) deref: BTreeSet<usize>,
-    /// True when the function has exactly one result and every reachable
-    /// Return path returns the proven-null constant. Callers then treat the
-    /// call's result as provably null (see `trace::NULL_ORIGIN`).
+    pub(super) param_reach: BTreeMap<usize, i64>,
     pub(super) returns_null: bool,
 }
 
@@ -186,24 +182,20 @@ pub(super) fn summarize(
     prepared: &Prepared,
     states: &[Option<BlockState>],
 ) -> DiagnosticResult<FuncSummary> {
-    let mut freed_candidates: Vec<BTreeSet<u32>> = Vec::new();
-    let mut deref_candidates: Vec<BTreeSet<u32>> = Vec::new();
-    let mut return_tops: Vec<Option<u32>> = Vec::new();
+    let (mut freed_candidates, mut deref_candidates): (Vec<BTreeSet<u32>>, Vec<BTreeSet<u32>>) =
+        (Vec::new(), Vec::new());
+    let (mut return_tops, mut reach_candidates): (Vec<Option<u32>>, Vec<BTreeMap<usize, i64>>) =
+        (Vec::new(), Vec::new());
     for (bidx, state) in states.iter().enumerate() {
-        if !matches!(&func.blocks[bidx].terminator, TerminatorV2::Return { .. }) {
+        let returns = matches!(&func.blocks[bidx].terminator, TerminatorV2::Return { .. });
+        if !returns || state.is_none() {
             continue;
         }
-        let Some(state) = state else {
-            continue;
-        };
+        let state = state.as_ref().expect("checked is_some above");
         let mut replay = state.clone();
         let mut stack: Vec<Option<u32>> = Vec::new();
-        for (iidx, (inst, delta)) in func.blocks[bidx]
-            .instructions
-            .iter()
-            .zip(prepared.traces[bidx].iter())
-            .enumerate()
-        {
+        let insts = &func.blocks[bidx].instructions;
+        for (iidx, (inst, delta)) in insts.iter().zip(prepared.traces[bidx].iter()).enumerate() {
             apply_instruction(
                 inst,
                 *delta,
@@ -220,16 +212,13 @@ pub(super) fn summarize(
         }
         freed_candidates.push(replay.freed);
         deref_candidates.push(replay.deref_params);
+        reach_candidates.push(replay.param_reach.clone());
         return_tops.push(stack.last().copied().flatten());
     }
     let mut freed = BTreeSet::new();
     let mut deref = BTreeSet::new();
     if freed_candidates.is_empty() {
-        return Ok(FuncSummary {
-            freed,
-            deref,
-            returns_null: false,
-        });
+        return Ok(FuncSummary::default());
     }
     for k in 0..func.params.len() {
         let site = param_site(k);
@@ -240,15 +229,27 @@ pub(super) fn summarize(
             deref.insert(k);
         }
     }
-    // A single-result function returns proven null only when every reachable
-    // Return block ends with the null constant on top of the result stack.
+    // Proven-null return: every reachable Return ends with NULL_ORIGIN on top.
     let returns_null = func.results.len() == 1
+        && return_tops.len() == deref_candidates.len()
         && !deref_candidates.is_empty()
-        && freed_candidates.len() == deref_candidates.len()
         && return_tops.iter().all(|top| *top == Some(NULL_ORIGIN));
+    // Definite minimum: intersect per-path bounds key by key.
+    let mut param_reach = BTreeMap::new();
+    if let Some(first) = reach_candidates.first() {
+        for (k, _) in first {
+            let bound = reach_candidates
+                .iter()
+                .filter_map(|c| c.get(k).copied())
+                .min()
+                .expect("candidate holds the key");
+            param_reach.insert(*k, bound);
+        }
+    }
     Ok(FuncSummary {
         freed,
         deref,
+        param_reach,
         returns_null,
     })
 }

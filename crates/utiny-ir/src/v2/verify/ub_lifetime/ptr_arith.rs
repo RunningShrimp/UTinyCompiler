@@ -2,6 +2,7 @@
 //! static out-of-bounds check for `PtrAddAt` (TEST-UB-OOB-01/02).
 
 use super::errors::out_of_bounds;
+use super::origins::{PARAM_SITE_BASE, is_param_origin};
 use super::state::BlockState;
 use crate::v2::inst::FunctionIrV2;
 use utiny_core::diagnostic::SourceSpan;
@@ -44,9 +45,17 @@ pub(super) fn ptr_add_at(
     stack.pop(); // the offset operand
     let base = stack.pop().flatten();
     if let (Some(base), Some(offset)) = (base, offset) {
+        let byte_offset = offset.checked_mul(esize).unwrap_or(i64::MAX);
+        if is_param_origin(base) {
+            // The callee arithmetic reaches `byte_offset` into this parameter
+            // on this path; the definite-intersection merge in `state` keeps
+            // only what every path performs.
+            let k = (base - PARAM_SITE_BASE) as usize;
+            let slot = state.param_reach.entry(k).or_insert(i64::MIN);
+            *slot = (*slot).max(byte_offset);
+        }
         if let Some(len) = state.alloc_len.get(&base) {
-            let byte_offset = offset.checked_mul(esize).unwrap_or(i64::MAX);
-            if (byte_offset < 0 || byte_offset >= *len as i64) && report {
+            if (byte_offset < 0 || byte_offset > *len as i64) && report {
                 return Err(out_of_bounds(func, base, byte_offset, *len, Some(source)));
             }
         }

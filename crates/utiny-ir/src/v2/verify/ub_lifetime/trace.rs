@@ -6,7 +6,9 @@
 //! instead of guessing, so unknown values never produce a finding.
 
 use super::super::block::StackDelta;
-use super::errors::{double_free, null_arg, null_deref, uninitialized_read, use_after_free};
+use super::errors::{
+    double_free, null_arg, null_deref, out_of_bounds, uninitialized_read, use_after_free,
+};
 use super::origins::{NULL_ORIGIN, is_param_origin};
 use super::ptr_arith;
 use super::replay_fallback::{generic_effect, pop, release_extern, set_local};
@@ -194,6 +196,18 @@ pub(super) fn apply_instruction(
                     // callee dereferences on every path is a definite crash.
                     if summaries.deref.contains(&k) && arg == &Some(NULL_ORIGIN) && report {
                         return Err(null_arg(func, *function, k, None));
+                    }
+                    // An allocation smaller than the callee's definite
+                    // pointer-arithmetic reach is already out of bounds at
+                    // the call site.
+                    if let Some(reach) = summaries.param_reach.get(&k) {
+                        if let Some(known) = arg {
+                            if let Some(len) = state.alloc_len.get(known) {
+                                if *reach as u64 > *len && report {
+                                    return Err(out_of_bounds(func, *known, *reach, *len, None));
+                                }
+                            }
+                        }
                     }
                     if !summaries.freed.contains(&k) {
                         continue;

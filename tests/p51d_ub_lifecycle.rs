@@ -1301,3 +1301,73 @@ fn t24_const_offset_inside_alloc_len_is_clean() {
         .map(|d| d.code);
     assert!(finding.is_none(), "finding: {finding:?}");
 }
+
+// TEST-UB-OOB-03: interprocedural reach — the callee offsets its parameter
+// by 16 bytes on every path, so passing an 8-byte allocation crashes before
+// the callee is even entered.
+#[test]
+fn t23_callee_reach_exceeds_caller_alloc_len_is_rejected() {
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = table.intern(TypeKind::Pointer {
+        target: i64_ty,
+        qualifiers: Qualifiers::default(),
+        allow_arithmetic: true,
+    });
+    // callee: dereferences param 0 at +16 bytes (probe fn, returns nothing)
+    let callee = FunctionIrV2 {
+        name: "reach_target".to_owned(),
+        params: vec![ptr_ty],
+        results: vec![],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                // *p = 0 through a +16 element offset: the arithmetic itself
+                // already steps past the caller's 8-byte allocation.
+                InstructionV2::LoadLocal(0),
+                InstructionV2::ConstInt {
+                    ty: i64_ty,
+                    bits: 16,
+                },
+                InstructionV2::PtrAddAt {
+                    ptr_ty,
+                    source: span(1, 40),
+                },
+                InstructionV2::ConstInt {
+                    ty: i64_ty,
+                    bits: 0,
+                },
+                InstructionV2::StorePtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(41, 80),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 0 },
+        }],
+    };
+    // caller: alloc 8 bytes, pass it to the callee
+    let caller = FunctionIrV2 {
+        name: "reach_caller".to_owned(),
+        params: vec![],
+        results: vec![],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(0, ptr_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty,
+                    count_on_stack: false,
+                    source: span(100, 140),
+                },
+                InstructionV2::StoreLocal(0),
+                InstructionV2::LoadLocal(0),
+                InstructionV2::CallDirect { function: 0 },
+            ],
+            terminator: TerminatorV2::Return { count: 0 },
+        }],
+    };
+    let module = build_module_functions("ub23", "reach_caller", vec![callee, caller], table);
+    assert_eq!(first_finding_code(module), "E-UB-PTR-OUT-OF-BOUNDS");
+}

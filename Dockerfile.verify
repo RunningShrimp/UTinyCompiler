@@ -12,11 +12,15 @@
 
 FROM rust:1.85
 
+# minimal profile lacks rustfmt/clippy; the gate chain needs both.
+RUN rustup component add rustfmt clippy
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        clang \
+        clang-15 \
         lld \
         git \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && update-alternatives --install /usr/bin/clang clang /usr/bin/clang-15 100
 
 # Coverage gate tooling (AGENTS.md ≥80% line coverage).
 # 0.6.21 is the newest cargo-llvm-cov compatible with the pinned

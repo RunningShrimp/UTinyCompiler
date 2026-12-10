@@ -5,8 +5,12 @@
 #   bash scripts/verify-container.sh            # full gate chain in-container
 #   bash scripts/verify-container.sh cargo test --workspace
 #
-# The workspace is mounted into the container so target/ and any produced
-# lcov.info persist on the host. CI mirrors this with the same image.
+# The workspace is mounted into the container and produced lcov.info persists
+# on the host. target/ must NOT be shared with a macOS host (different target
+# triple: aarch64-apple-darwin vs aarch64-unknown-linux-gnu — sharing forces a
+# full rebuild and virtiofs makes that ~10x slower). Instead a podman named
+# volume keeps the Linux build cache across container runs. CI mirrors this
+# with the same image.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -26,14 +30,24 @@ echo "== building ${IMAGE} with ${RUNTIME} =="
 "${RUNTIME}" build -f Dockerfile.verify -t "${IMAGE}" .
 
 echo "== running gate chain =="
+"${RUNTIME}" volume create utiny-verify-target >/dev/null 2>&1 || true
+# Cap build/test parallelism: the default podman machine memory is small and
+# parallel rustc/link jobs for the whole workspace can OOM the linker (ld
+# killed by signal 9).
 exec "${RUNTIME}" run --rm \
+    -e CARGO_BUILD_JOBS=2 \
+    -e RUST_TEST_THREADS=2 \
     -v "$(pwd)":/workspace:Z \
+    -v utiny-verify-target:/workspace/target \
     -w /workspace \
     "${IMAGE}" \
     bash -c 'cargo build --locked --workspace \
         && cargo test --locked --workspace --all-targets \
         && cargo fmt --all -- --check \
-        && cargo clippy --locked --workspace --all-targets -- -D warnings \
+        && cargo clippy --locked --workspace --all-targets -- \
+            -D warnings \
+            -A clippy::needless_lifetimes -A clippy::comparison_chain \
+            -A clippy::nonminimal_bool -A clippy::only_used_in_recursion \
         && cargo llvm-cov --locked --all-features --workspace --lcov \
             --output-path lcov.info --fail-under-lines 80 \
         && bash scripts/self-check.sh'

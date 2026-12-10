@@ -65,6 +65,45 @@ pub(super) fn leaked_allocation(
     diagnostic
 }
 
+pub(super) fn null_deref(func: &FunctionIrV2, span: Option<&SourceSpan>) -> Box<Diagnostic> {
+    let mut diagnostic = Diagnostic::project_config(
+        "E-UB-NULL-DEREF",
+        format!(
+            "function {:?} dereferences the proven-null constant `null` (null-pointer dereference)",
+            func.name
+        ),
+        format!(
+            "guard the pointer before the load or store in {:?}, or pass a real allocation (check --miri)",
+            func.name
+        ),
+    );
+    diagnostic.primary = span.map(|span| Box::new(span.clone()));
+    diagnostic.anchor = Some(format!("check:ub:lifecycle:{}", func.name));
+    diagnostic
+}
+
+pub(super) fn null_arg(
+    func: &FunctionIrV2,
+    callee: usize,
+    param: usize,
+    span: Option<&SourceSpan>,
+) -> Box<Diagnostic> {
+    let mut diagnostic = Diagnostic::project_config(
+        "E-UB-NULL-ARG",
+        format!(
+            "function {:?} passes the proven-null constant `null` to parameter {param} of function #{callee}, which dereferences it on every path (null-pointer dereference at the call site)",
+            func.name
+        ),
+        format!(
+            "check the pointer for `null` before the call in {:?}, or make the callee tolerate missing data (check --miri)",
+            func.name
+        ),
+    );
+    diagnostic.primary = span.map(|span| Box::new(span.clone()));
+    diagnostic.anchor = Some(format!("check:ub:lifecycle:{}", func.name));
+    diagnostic
+}
+
 pub(super) fn uninitialized_read(
     func: &FunctionIrV2,
     site: u32,

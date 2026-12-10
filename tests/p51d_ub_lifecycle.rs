@@ -11,8 +11,8 @@ use utiny_core::project::{
 };
 use utiny_ir::v2::types::{Qualifiers, TypeId, TypeKind, TypeTable};
 use utiny_ir::v2::{
-    BlockIrV2, ExportFunc, FunctionIrV2, ImportFunc, InstructionV2, ModuleIrV2, TerminatorV2,
-    VerifiedModuleIrV2, check_module_undefined_behavior, verify_module_ir_v2,
+    BlockIrV2, CastMode, ExportFunc, FunctionIrV2, ImportFunc, InstructionV2, ModuleIrV2,
+    TerminatorV2, VerifiedModuleIrV2, check_module_undefined_behavior, verify_module_ir_v2,
 };
 
 const PROFILE: &str = "minilang/0.1";
@@ -661,4 +661,215 @@ fn t10_passing_pointer_to_clean_callee_keeps_caller_alive() {
     let verified = verified(module);
     check_module_undefined_behavior(&verified)
         .expect("a callee that never frees must keep the caller's allocation alive");
+}
+
+// ---------------------------------------------------------------------------
+// Interprocedural null-pointer dereference (P5.1f sibling summary).
+//
+// The callee summary gains a second slot set: parameter indexes dereferenced
+// on every path. A caller that passes a proven-null constant (ConstNull,
+// possibly through a ptr-to-ptr cast that keeps pointer provenance) into such
+// a parameter is rejected at the call site, and an in-function dereference of
+// a proven-null constant is rejected directly.
+// ---------------------------------------------------------------------------
+
+fn deref_callee(name: &str, table: &mut TypeTable) -> FunctionIrV2 {
+    let i64_ty = table.i64_id();
+    let ptr_ty = pointer_ty(table);
+    FunctionIrV2 {
+        name: name.to_owned(),
+        params: vec![ptr_ty],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::LoadLocal(0),
+                InstructionV2::LoadPtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(21, 60),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    }
+}
+
+#[test]
+fn t11_in_function_const_null_deref_is_rejected() {
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = pointer_ty(&mut table);
+    let func = FunctionIrV2 {
+        name: "null_probe".to_owned(),
+        params: vec![],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::ConstNull(ptr_ty),
+                InstructionV2::LoadPtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(41, 80),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module = build_module_functions("ub11", "null_probe", vec![func], table);
+    assert_eq!(first_finding_code(module), "E-UB-NULL-DEREF");
+}
+
+#[test]
+fn t12_null_argument_to_dereferencing_callee_is_rejected() {
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = pointer_ty(&mut table);
+    let callee = deref_callee("load_at", &mut table);
+    let caller = FunctionIrV2 {
+        name: "caller_probe".to_owned(),
+        params: vec![],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::ConstNull(ptr_ty),
+                InstructionV2::CallDirect { function: 0 },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module = build_module_functions("ub12", "caller_probe", vec![callee, caller], table);
+    assert_eq!(first_finding_code(module), "E-UB-NULL-ARG");
+}
+
+#[test]
+fn t13_cast_null_keeps_provenance_into_call() {
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = pointer_ty(&mut table);
+    let callee = deref_callee("load_at", &mut table);
+    let caller = FunctionIrV2 {
+        name: "caller_probe".to_owned(),
+        params: vec![],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::ConstNull(ptr_ty),
+                InstructionV2::CastAt {
+                    from: ptr_ty,
+                    to: ptr_ty,
+                    mode: CastMode::PtrToPtr,
+                    source: span(11, 20),
+                },
+                InstructionV2::CallDirect { function: 0 },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module = build_module_functions("ub13", "caller_probe", vec![callee, caller], table);
+    assert_eq!(first_finding_code(module), "E-UB-NULL-ARG");
+}
+
+#[test]
+fn t14_heap_argument_to_dereferencing_callee_is_accepted() {
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = pointer_ty(&mut table);
+    let callee = deref_callee("load_at", &mut table);
+    let caller = FunctionIrV2 {
+        name: "caller_probe".to_owned(),
+        params: vec![],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::HeapAllocAt {
+                    ptr_ty,
+                    count_on_stack: false,
+                    source: span(1, 40),
+                },
+                InstructionV2::CallDirect { function: 0 },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module = build_module_functions("ub14", "caller_probe", vec![callee, caller], table);
+    let verified = verified(module);
+    check_module_undefined_behavior(&verified)
+        .expect("a proven non-null argument must not be reported");
+}
+
+#[test]
+fn t15_partially_dereferenced_parameter_is_not_summarized() {
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = pointer_ty(&mut table);
+    // The callee dereferences its parameter only on one of two paths; the
+    // definite-only summary must stay empty, so a null caller is not reported.
+    let callee = FunctionIrV2 {
+        name: "maybe_load".to_owned(),
+        params: vec![ptr_ty],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![
+            // Branch before any dereference: each successor is a full path.
+            BlockIrV2 {
+                instructions: vec![
+                    InstructionV2::Local(1, i64_ty),
+                    // Constant condition: the shape verifier explores both
+                    // successors regardless of the condition's value.
+                    InstructionV2::ConstBool(true),
+                ],
+                terminator: TerminatorV2::Branch {
+                    if_true: 1,
+                    if_false: 2,
+                },
+            },
+            // Path 1 dereferences the parameter...
+            BlockIrV2 {
+                instructions: vec![
+                    InstructionV2::LoadLocal(0),
+                    InstructionV2::LoadPtrAt {
+                        ptr_ty,
+                        volatile: false,
+                        atomic: false,
+                        source: span(21, 60),
+                    },
+                    InstructionV2::StoreLocal(1),
+                    InstructionV2::LoadLocal(1),
+                ],
+                terminator: TerminatorV2::Return { count: 1 },
+            },
+            // ...path 2 never touches it.
+            BlockIrV2 {
+                instructions: vec![InstructionV2::ConstInt {
+                    ty: i64_ty,
+                    bits: 7,
+                }],
+                terminator: TerminatorV2::Return { count: 1 },
+            },
+        ],
+    };
+    let caller = FunctionIrV2 {
+        name: "caller_probe".to_owned(),
+        params: vec![],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::ConstNull(ptr_ty),
+                InstructionV2::CallDirect { function: 0 },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module = build_module_functions("ub15", "caller_probe", vec![callee, caller], table);
+    let verified = verified(module);
+    check_module_undefined_behavior(&verified)
+        .expect("a parameter dereferenced on only some paths must not join the summary");
 }

@@ -14,6 +14,7 @@ use super::errors::leaked_allocation;
 use super::summary::{Prepared, fixpoint};
 use super::trace::{apply_instruction, param_site};
 
+use super::summary::FuncSummary;
 use crate::v2::inst::*;
 use crate::v2::module::ModuleIrV2;
 use crate::v2::types::*;
@@ -24,7 +25,7 @@ use crate::v2::types::*;
 pub(super) fn report_function(
     module: &ModuleIrV2,
     import_sigs: &[(Vec<TypeId>, Vec<TypeId>)],
-    summaries: &[BTreeSet<usize>],
+    summaries: &[FuncSummary],
     func: &FunctionIrV2,
     prepared: &Prepared,
 ) -> DiagnosticResult<()> {

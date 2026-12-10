@@ -8,8 +8,9 @@
 use std::collections::BTreeSet;
 
 use super::super::block::StackDelta;
-use super::errors::{double_free, uninitialized_read, use_after_free};
+use super::errors::{double_free, null_arg, null_deref, uninitialized_read, use_after_free};
 use super::state::{BlockState, allocation_site};
+use super::summary::FuncSummary;
 use crate::v2::inst::{CastMode, FunctionIrV2, InstructionV2};
 use crate::v2::module::ModuleIrV2;
 use crate::v2::types::*;
@@ -20,8 +21,18 @@ use utiny_core::diagnostic::DiagnosticResult;
 /// parameter) can flow back to the caller's allocation site.
 pub(super) const PARAM_SITE_BASE: u32 = 1 << 30;
 
+/// Synthetic origin for the proven-null constant (`ConstNull`). Casts that
+/// preserve pointer identity keep this origin, so a null constant stays
+/// provably null through implicit widenings on the way to a call.
+pub(super) const NULL_ORIGIN: u32 = PARAM_SITE_BASE - 1;
+
 pub(super) fn param_site(k: usize) -> u32 {
     PARAM_SITE_BASE + k as u32
+}
+
+/// Whether an origin denotes a (synthetic) parameter slot of this function.
+pub(super) fn is_param_origin(origin: u32) -> bool {
+    origin >= PARAM_SITE_BASE
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -30,7 +41,7 @@ pub(super) fn apply_instruction(
     delta: StackDelta,
     module: &ModuleIrV2,
     import_sigs: &[(Vec<TypeId>, Vec<TypeId>)],
-    summaries: &[BTreeSet<usize>],
+    summaries: &[FuncSummary],
     func: &FunctionIrV2,
     state: &mut BlockState,
     stack: &mut Vec<Option<u32>>,
@@ -71,8 +82,17 @@ pub(super) fn apply_instruction(
         InstructionV2::MarkReadonly { .. } => {
             pop(stack);
         }
+        InstructionV2::ConstNull(_) => {
+            stack.push(Some(NULL_ORIGIN));
+        }
         InstructionV2::LoadPtrAt { source, .. } => {
             if let Some(known) = pop(stack) {
+                if known == NULL_ORIGIN && report {
+                    return Err(null_deref(func, Some(source)));
+                }
+                if is_param_origin(known) {
+                    state.deref_params.insert(known);
+                }
                 if state.freed.contains(&known) && report {
                     return Err(use_after_free(func, known, Some(source)));
                 }
@@ -85,6 +105,12 @@ pub(super) fn apply_instruction(
         InstructionV2::StorePtrAt { source, .. } => {
             let stored = pop(stack);
             if let Some(base) = pop(stack) {
+                if base == NULL_ORIGIN && report {
+                    return Err(null_deref(func, Some(source)));
+                }
+                if is_param_origin(base) {
+                    state.deref_params.insert(base);
+                }
                 if state.freed.contains(&base) && report {
                     return Err(use_after_free(func, base, Some(source)));
                 }
@@ -135,9 +161,14 @@ pub(super) fn apply_instruction(
             for arg in args.iter().flatten() {
                 state.escaped.insert(*arg);
             }
-            if let Some(frees) = summaries.get(*function) {
+            if let Some(summaries) = summaries.get(*function) {
                 for (k, arg) in args.iter().enumerate() {
-                    if !frees.contains(&k) {
+                    // A proven-null constant flowing into a parameter the
+                    // callee dereferences on every path is a definite crash.
+                    if summaries.deref.contains(&k) && arg == &Some(NULL_ORIGIN) && report {
+                        return Err(null_arg(func, *function, k, None));
+                    }
+                    if !summaries.freed.contains(&k) {
                         continue;
                     }
                     let Some(known) = arg else {

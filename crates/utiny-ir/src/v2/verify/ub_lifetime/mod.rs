@@ -17,8 +17,6 @@
 //! iteration is bounded by the function count, so the pass stays definite
 //! only and always terminates.
 
-use std::collections::BTreeSet;
-
 use utiny_core::diagnostic::DiagnosticResult;
 
 mod errors;
@@ -28,7 +26,7 @@ mod summary;
 mod trace;
 
 use report::report_function;
-use summary::{fixpoint, prepare, summarize};
+use summary::{FuncSummary, fixpoint, prepare, summarize};
 
 use crate::v2::module::VerifiedModuleIrV2;
 use crate::v2::types::*;
@@ -44,7 +42,7 @@ pub fn check_module_undefined_behavior(module: &VerifiedModuleIrV2) -> Diagnosti
     for func in &module.functions {
         prepared.push(prepare(module, &import_sigs, func)?);
     }
-    let mut summaries: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); module.functions.len()];
+    let mut summaries: Vec<FuncSummary> = vec![FuncSummary::default(); module.functions.len()];
     for _ in 0..=module.functions.len() + 2 {
         let mut changed = false;
         for (idx, func) in module.functions.iter().enumerate() {

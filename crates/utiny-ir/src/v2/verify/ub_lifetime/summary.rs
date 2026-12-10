@@ -69,7 +69,7 @@ pub(super) fn prepare(
 pub(super) fn fixpoint(
     module: &ModuleIrV2,
     import_sigs: &[(Vec<TypeId>, Vec<TypeId>)],
-    summaries: &[BTreeSet<usize>],
+    summaries: &[FuncSummary],
     func: &FunctionIrV2,
     prepared: &Prepared,
 ) -> DiagnosticResult<Vec<Option<BlockState>>> {
@@ -86,6 +86,7 @@ pub(super) fn fixpoint(
         entry_initialized.insert(site);
     }
     states[func.entry] = Some(BlockState {
+        deref_params: BTreeSet::new(),
         locals: entry_locals,
         freed: BTreeSet::new(),
         initialized: entry_initialized,
@@ -158,15 +159,26 @@ pub(super) fn fixpoint(
 /// sets over all reachable Return blocks, restricted to parameter origins.
 /// The fixpoint stores per-block INPUT states, so each Return block is
 /// replayed locally to recover its OUTPUT freed set before intersecting.
+///
+/// The summary also carries `deref`: parameter indexes dereferenced on every
+/// path. Callers use it to reject proven-null constants passed into the
+/// callee (see `trace::NULL_ORIGIN`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct FuncSummary {
+    pub(super) freed: BTreeSet<usize>,
+    pub(super) deref: BTreeSet<usize>,
+}
+
 pub(super) fn summarize(
     module: &ModuleIrV2,
     import_sigs: &[(Vec<TypeId>, Vec<TypeId>)],
-    summaries: &[BTreeSet<usize>],
+    summaries: &[FuncSummary],
     func: &FunctionIrV2,
     prepared: &Prepared,
     states: &[Option<BlockState>],
-) -> DiagnosticResult<BTreeSet<usize>> {
-    let mut candidates: Vec<BTreeSet<u32>> = Vec::new();
+) -> DiagnosticResult<FuncSummary> {
+    let mut freed_candidates: Vec<BTreeSet<u32>> = Vec::new();
+    let mut deref_candidates: Vec<BTreeSet<u32>> = Vec::new();
     for (bidx, state) in states.iter().enumerate() {
         if !matches!(&func.blocks[bidx].terminator, TerminatorV2::Return { .. }) {
             continue;
@@ -195,19 +207,24 @@ pub(super) fn summarize(
                 false,
             )?;
         }
-        candidates.push(replay.freed);
+        freed_candidates.push(replay.freed);
+        deref_candidates.push(replay.deref_params);
     }
-    let mut frees = BTreeSet::new();
-    if candidates.is_empty() {
-        return Ok(frees);
+    let mut freed = BTreeSet::new();
+    let mut deref = BTreeSet::new();
+    if freed_candidates.is_empty() {
+        return Ok(FuncSummary { freed, deref });
     }
     for k in 0..func.params.len() {
         let site = param_site(k);
-        if candidates.iter().all(|freed| freed.contains(&site)) {
-            frees.insert(k);
+        if freed_candidates.iter().all(|freed| freed.contains(&site)) {
+            freed.insert(k);
+        }
+        if deref_candidates.iter().all(|deref| deref.contains(&site)) {
+            deref.insert(k);
         }
     }
-    Ok(frees)
+    Ok(FuncSummary { freed, deref })
 }
 
 /// Deterministic site numbering: one ordinal per heap-producing instruction

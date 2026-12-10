@@ -33,6 +33,16 @@ pub(super) fn add_ub_rules(reg: &mut ExplainRegistry) {
                 "heap allocation was never freed",
                 "check --miri tracks every allocation to the end of the program; an allocation that is still live at exit is a leak. Free the allocation on every path that outlives its use, or hand ownership to a structure that frees it",
             ),
+            (
+                "E-UB-NULL-DEREF",
+                "the proven-null constant `null` was dereferenced",
+                "check --miri tracks `null` constants through casts and locals; loading or storing through a pointer whose value is provably `null` crashes. Guard the pointer before the dereference, or pass a real allocation",
+            ),
+            (
+                "E-UB-NULL-ARG",
+                "the proven-null constant `null` was passed to a callee that dereferences it on every path",
+                "check --miri summarizes which parameters each function dereferences unconditionally; passing `null` into such a parameter crashes inside the callee. Check the pointer for `null` before the call, or make the callee tolerate missing data",
+            ),
         ],
     );
 }

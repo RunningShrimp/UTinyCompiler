@@ -17,6 +17,11 @@ pub(super) struct BlockState {
     /// path escaped it, so this set joins by union semantics while the merge
     /// keeps the definite-only intersection used by the other facts.
     pub(super) escaped: BTreeSet<u32>,
+    /// Parameter origins (see `param_site`) dereferenced on every path
+    /// reaching this block. Feeds the interprocedural null-dereference
+    /// summary: only parameters that a callee dereferences unconditionally
+    /// reject proven-null arguments at call sites.
+    pub(super) deref_params: BTreeSet<u32>,
 }
 
 impl BlockState {
@@ -38,11 +43,17 @@ impl BlockState {
             .collect();
         let mut escaped = self.escaped.clone();
         escaped.extend(incoming.escaped.iter().copied());
+        let deref_params = self
+            .deref_params
+            .intersection(&incoming.deref_params)
+            .copied()
+            .collect();
         BlockState {
             locals,
             freed,
             initialized,
             escaped,
+            deref_params,
         }
     }
 }

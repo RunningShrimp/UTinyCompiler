@@ -33,8 +33,8 @@ Each command accepts `<command> --help` for a concise usage block.
 12 language profiles (`c0-safe/0.1`, `c11/0.2`, `c11/0.3`, `c23/0.4`,
 `cpp20/0.1`, `go0/0.1`, `go1/0.2`, `go1/0.3`, `go1.27/0.4`, `minilang/0.1`,
 `py3/0.1`, `rust2024/0.1`); targets `aarch64-apple-darwin`,
-`wasm32-unknown-unknown`, `x86_64-unknown-linux-gnu`; backends `llvm-ir` and
-`c11-emit`; diagnostic JSON schema v1. Verify live with `utiny info --format json`.
+`wasm32-unknown-unknown`, `x86_64-unknown-linux-gnu`,
+`aarch64-unknown-linux-gnu`; backends `llvm-ir` and `c11-emit`; diagnostic JSON schema v1. Verify live with `utiny info --format json`.
 
 ## Learn more
 

@@ -64,15 +64,25 @@ pub fn abi_target(triple: &str) -> Option<AbiTarget> {
             endianness: "little",
             pointer_width: 4,
         }),
+        // Added 2026-12-10 after the container gate (aarch64 Linux) proved the
+        // AAPCS64 layout identical to the darwin row; measured with the
+        // rust:1.85 verify image clang (docs/acceptance/evidence/).
+        "aarch64-unknown-linux-gnu" => Some(AbiTarget {
+            triple: "aarch64-unknown-linux-gnu",
+            cc_id: CcId::Aapcs64,
+            endianness: "little",
+            pointer_width: 8,
+        }),
         _ => None,
     }
 }
 
 /// Triples in the v1 identity table, in contract order.
-pub const SUPPORTED_TARGET_TRIPLES: [&str; 3] = [
+pub const SUPPORTED_TARGET_TRIPLES: [&str; 4] = [
     "aarch64-apple-darwin",
     "wasm32-unknown-unknown",
     "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
 ];
 
 /// The codegen spelling of a supported target: the triple written into emitted
@@ -106,6 +116,12 @@ pub fn abi_codegen_profile(triple: &str) -> Option<AbiCodegenProfile> {
         "wasm32-unknown-unknown" => Some(AbiCodegenProfile {
             triple: "wasm32-unknown-unknown",
             datalayout: "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20",
+        }),
+        // Measured 2026-12-10 with the rust:1.85 verify image clang
+        // (`clang --target=aarch64-unknown-linux-gnu -S -emit-llvm`).
+        "aarch64-unknown-linux-gnu" => Some(AbiCodegenProfile {
+            triple: "aarch64-unknown-linux-gnu",
+            datalayout: "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128",
         }),
         _ => None,
     }

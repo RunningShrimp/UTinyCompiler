@@ -62,7 +62,6 @@ fn wasm32_unknown_unknown_is_wasm_abi_little_endian_32_bit() {
 fn every_other_triple_is_unsupported() {
     for triple in [
         "x86_64-apple-darwin",
-        "aarch64-unknown-linux-gnu",
         "i686-unknown-linux-gnu",
         "wasm64-unknown-unknown",
         "",
@@ -73,6 +72,17 @@ fn every_other_triple_is_unsupported() {
             "triple {triple:?} must be rejected, not approximated"
         );
     }
+}
+
+// 2026-12-10: aarch64-unknown-linux-gnu joined the identity table after the
+// container gate measured its layout with the verify-image clang (ABI-IDENT-06
+// revision; previously this triple was asserted unsupported).
+#[test]
+fn aarch64_linux_is_aapcs64_little_pointer8() {
+    let target = abi_target("aarch64-unknown-linux-gnu").expect("supported since 2026-12-10");
+    assert_eq!(target.cc_id, utiny_core::abi::CcId::Aapcs64);
+    assert_eq!(target.endianness, "little");
+    assert_eq!(target.pointer_width, 8);
 }
 
 #[test]
@@ -98,6 +108,7 @@ fn supported_triples_are_the_contract_list() {
             "aarch64-apple-darwin",
             "wasm32-unknown-unknown",
             "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
         ]
     );
 }
@@ -125,12 +136,15 @@ fn codegen_profiles_cover_exactly_the_supported_triples() {
         wasm.datalayout,
         "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
     );
-    for triple in [
-        "x86_64-apple-darwin",
-        "aarch64-unknown-linux-gnu",
-        "wasm64-unknown-unknown",
-        "",
-    ] {
+    // 2026-12-10: measured with the rust:1.85 verify image clang.
+    let arm_linux = utiny_core::abi::abi_codegen_profile("aarch64-unknown-linux-gnu")
+        .expect("aarch64 linux profile must exist");
+    assert_eq!(arm_linux.triple, "aarch64-unknown-linux-gnu");
+    assert_eq!(
+        arm_linux.datalayout,
+        "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+    );
+    for triple in ["x86_64-apple-darwin", "wasm64-unknown-unknown", ""] {
         assert!(
             utiny_core::abi::abi_codegen_profile(triple).is_none(),
             "codegen profile must not approximate {triple:?}"

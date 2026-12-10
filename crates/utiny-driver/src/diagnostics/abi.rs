@@ -151,7 +151,7 @@ pub(super) fn add_abi_rules(registry: &mut ExplainRegistry) {
                 "project_config",
                 "codegen",
                 "target triple is not part of the utiny.abi.v1 contract",
-                "supported native targets are aarch64-apple-darwin, wasm32-unknown-unknown and x86_64-unknown-linux-gnu; the identity table is the single source of truth (ABI-IDENT-06)",
+                "supported native targets are aarch64-apple-darwin, wasm32-unknown-unknown, x86_64-unknown-linux-gnu and aarch64-unknown-linux-gnu; the identity table is the single source of truth (ABI-IDENT-06)",
                 ALL_PROFILES,
                 "inspect",
                 "native-extern",

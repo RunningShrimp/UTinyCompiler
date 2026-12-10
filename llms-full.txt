@@ -165,7 +165,8 @@ plain text.
 ## Targets and backends
 
 - Target triples: `aarch64-apple-darwin`, `wasm32-unknown-unknown`,
-  `x86_64-unknown-linux-gnu` (pass via `--target-triple`).
+  `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (pass via
+  `--target-triple`).
 - Backends: `llvm-ir`, `c11-emit` (`--backend`).
 - Emit forms: `exe`, `obj`, `staticlib`, `cdylib`, `llvm-ir`, `c11` (`--emit`).
 

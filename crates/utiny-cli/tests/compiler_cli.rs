@@ -317,7 +317,7 @@ fn t19_info_json_is_deterministic_capability_snapshot() {
         "profiles must be strings: {v}"
     );
     let triples = v["target_triples"].as_array().expect("triples array");
-    assert_eq!(triples.len(), 3, "identity table has 3 triples: {v}");
+    assert_eq!(triples.len(), 4, "identity table has 4 triples: {v}");
     assert!(
         triples.iter().any(|t| t == "aarch64-apple-darwin")
             && triples.iter().any(|t| t == "wasm32-unknown-unknown")

@@ -296,6 +296,13 @@ fn t05_store_through_pointer_before_read_passes() {
             atomic: false,
             source: span(81, 120),
         },
+        // 993c617 added definite-leak reporting; the probe allocation is
+        // freed here so this test keeps asserting only initialization.
+        InstructionV2::LoadLocal(0),
+        InstructionV2::HeapFreeAt {
+            ptr_ty,
+            source: span(121, 160),
+        },
     ];
     let module = build_module("ub05", "store_probe", vec![i64_ty], instructions, 1, table);
     let verified = verified(module);
@@ -308,12 +315,20 @@ fn t06_calloc_memory_reads_as_initialized() {
     let mut table = TypeTable::new_v2();
     let i64_ty = table.i64_id();
     let ptr_ty = pointer_ty(&mut table);
-    let imports = vec![ImportFunc {
-        symbol: "calloc".to_owned(),
-        params: vec![i64_ty],
-        results: vec![ptr_ty],
-        source: span(0, 24),
-    }];
+    let imports = vec![
+        ImportFunc {
+            symbol: "calloc".to_owned(),
+            params: vec![i64_ty],
+            results: vec![ptr_ty],
+            source: span(0, 24),
+        },
+        ImportFunc {
+            symbol: "free".to_owned(),
+            params: vec![ptr_ty],
+            results: vec![],
+            source: span(25, 49),
+        },
+    ];
     let instructions = vec![
         InstructionV2::Local(0, ptr_ty),
         InstructionV2::ConstInt {
@@ -329,6 +344,12 @@ fn t06_calloc_memory_reads_as_initialized() {
             atomic: false,
             source: span(41, 80),
         },
+        // 993c617 added definite-leak reporting; the probe allocation is
+        // freed through the calloc allocator family (ABI-BOUND-09 keeps
+        // HeapFreeAt and extern calloc apart) so this test keeps asserting
+        // only initialization.
+        InstructionV2::LoadLocal(0),
+        InstructionV2::CallExtern { import_idx: 1 },
     ];
     let module = build_module_with_imports(
         "ub06",
@@ -412,6 +433,13 @@ fn t07_branchy_join_never_reports_paths_that_still_own_the_allocation() {
                     volatile: false,
                     atomic: false,
                     source: span(121, 160),
+                },
+                // 993c617 added definite-leak reporting; the non-freeing
+                // paths keep ownership, so the join frees before returning.
+                InstructionV2::LoadLocal(0),
+                InstructionV2::HeapFreeAt {
+                    ptr_ty,
+                    source: span(161, 200),
                 },
             ],
             terminator: TerminatorV2::Return { count: 1 },

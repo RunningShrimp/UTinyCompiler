@@ -211,12 +211,14 @@ pub(super) fn resolve_one_type(
 }
 
 pub(super) fn strip_pkg_mangle_prefix(name: &str) -> &str {
-    if let Some(rest) = name.strip_prefix("__utpkg")
-        && let Some(pos) = rest.find('_')
-        && pos > 0
-        && rest[..pos].bytes().all(|b| b.is_ascii_digit())
-    {
-        return &rest[pos + 1..];
+    // nested let-chains (stable in 1.88) are avoided so the rust:1.85 container
+    // gate can compile this file; logic is identical to a chained form.
+    if let Some(rest) = name.strip_prefix("__utpkg") {
+        if let Some(pos) = rest.find('_') {
+            if pos > 0 && rest[..pos].bytes().all(|b| b.is_ascii_digit()) {
+                return &rest[pos + 1..];
+            }
+        }
     }
     name
 }

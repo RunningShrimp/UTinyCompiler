@@ -127,10 +127,6 @@ pub fn required_components(
                             comps.insert(RuntimeComponent::Core);
                         }
                     }
-                    // ScopeExit runs registered cleanups (rt_go machinery)
-                    InstructionV2::ScopeEnter | InstructionV2::ScopeExit => {
-                        comps.insert(RuntimeComponent::Go);
-                    }
                     // Rc / RefCell (rt_poly)
                     InstructionV2::RcNewAt { .. }
                     | InstructionV2::RcClone { .. }

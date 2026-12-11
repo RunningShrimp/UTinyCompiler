@@ -3,14 +3,22 @@ use super::*;
 impl<'e, 'a> FuncCodegen<'e, 'a> {
     pub(super) fn emit_misc_family(&mut self, inst: &InstructionV2) -> DiagnosticResult<()> {
         match inst {
-            InstructionV2::ScopeEnter => {
+            // Scope bookkeeping matters only when the function registers
+            // cleanups (cpp RAII / rust drop): CleanupPush scopes pair with
+            // ScopeExit's LIFO run in the rt. A cleanup-free function's
+            // scope pair is a pure depth counter in the VM and a no-op
+            // here — without this guard every braced-block C program
+            // dragged rt_go (whose ctx_switch has no wasm32 port) into
+            // its wasm32 build (platform-cross-matrix evidence 2026-12-11).
+            InstructionV2::ScopeEnter if self.needs_cleanup_frame => {
                 self.rt_str_fn("utiny_scope_enter", "void", &[]);
                 self.line("call void @utiny_scope_enter()");
             }
-            InstructionV2::ScopeExit => {
+            InstructionV2::ScopeExit if self.needs_cleanup_frame => {
                 self.rt_str_fn("utiny_scope_exit", "void", &[]);
                 self.line("call void @utiny_scope_exit()");
             }
+            InstructionV2::ScopeEnter | InstructionV2::ScopeExit => {}
             InstructionV2::MakeTaggedEnum { ty, variant_idx } => {
                 let (variants, size) = match self.ctx.kind(*ty)? {
                     TypeKind::TaggedEnum { variants, .. } => {

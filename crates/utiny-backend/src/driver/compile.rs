@@ -22,6 +22,16 @@ impl ToolchainDriver {
                 "use ToolchainDriver::discover for native compilation",
             ));
         }
+        // wasm32 floor: at -O0 clang lowers `llvm.smul.with.overflow.i64` to an
+        // i128 mullohi that calls the compiler-rt helper `__multi3`, which a
+        // freestanding wasm image (built with -nostdlib) can only resolve as an
+        // unresolved `env:__multi3` import. -O1 keeps the i64 math inline with
+        // identical semantics, so wasm32 objects never depend on compiler-rt.
+        let opt_level = if self.target_triple.starts_with("wasm32") {
+            opt_level.max(1)
+        } else {
+            opt_level
+        };
         let opt = format!("-O{}", opt_level.min(MAX_HOST_OPT_LEVEL));
         let mut command = ToolchainCommand::new("native toolchain", &self.cc_path);
         self.apply_explicit_target(&mut command);

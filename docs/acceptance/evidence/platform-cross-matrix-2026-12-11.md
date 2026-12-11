@@ -44,3 +44,14 @@
    - `codegen/emit_inst/misc.rs`：scope 指令仅在函数含 cleanup frame（`needs_cleanup_frame`，cpp RAII / rust drop）时发射 `utiny_scope_enter/exit` 调用，否则 no-op——LLVM 的 alloca 生命周期由插入位置天然表达。
 3. **结果**：sum_loop / branch_max 的 wasm32 腿升级为全等价断言并绿（build→wasm-ld→node embedder，结果 42/43）；m3_memory_pointers 11/11 恢复绿；node embedder 以 `Proxy` env 提供 freestanding libc/编译器辅助符号（`__multi3` 以 BigInt 实现精确提供）。
 4. **新发现（独立 bug，documented skip 留痕）**：i64_math（`long long` 乘/移位链）wasm32 通道返回 3 ≠ VM/aarch64 的 44——i64 算术在 wasm codegen 路径存在跨端语义分歧（`__multi3` 路径），矩阵以 `assert_cross_wasm(2, None)` 逐次记录实测值而非静默通过；修复后恢复断言。
+
+## 追加（同日）：i64_math wasm32 分歧修复，矩阵 3/3 全等价（用户指令「继续修复」）
+
+4 号 bug 闭环（红→根因→修复→绿全链实证）：
+
+1. **根因（决定性隔离实证）**：driver 默认 `opt_level: 0`（native_build_options.rs）→ `compile_ll_text_to_object` 以 `-O0` 编 IR → **clang wasm32 -O0 把 `llvm.smul.with.overflow.i64` 展开成 i128 mullohi → call `__multi3`**（o0.o 反汇编实证；同一 `.ll` O1/O2 无引用）。链接 `-nostdlib` 无 compiler-rt，`--allow-undefined` 把 `__multi3` 留成 `env:__multi3` JS import；node embedder shim 按 2 参实现而真实 wasm32 ABI 是 4×i64 (a_lo,a_hi,b_lo,b_hi) + multi-value 返回，数值错 → `main()`=3。链接参数无问题（手动复刻全部参数 + O2 编 main.o = 44）。
+2. **修复**：
+   - `crates/utiny-backend/src/driver/compile.rs`：wasm32 target 编译强制最低 `-O1`（i64 数学内联、语义无损，wasm 对象不再依赖 compiler-rt）。
+   - `tests/platform_cross_matrix.rs` NODE_SCRIPT：`__multi3` shim 改正确 4 参 ABI + multi-value 返回（防御未来任何 i128 路径）。
+   - 断言恢复：`assert_cross_wasm(2, Some(44))`；`None` 分支翻为 panic（矩阵从此不允许静默 skip 值断言）。
+3. **结果**：platform_cross_matrix 4/4 绿（i64_math wasm32=44 == VM/aarch64）；fmt OK；clippy `-D warnings` OK。

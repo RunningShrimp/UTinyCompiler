@@ -271,7 +271,7 @@ fn wrapped_cc(sdk: &str) -> Option<PathBuf> {
     Some(wrapper)
 }
 
-const NODE_SCRIPT: &str = "const fs=require(\"fs\");const env=new Proxy({__multi3:function(x,y){return Number(BigInt.asIntN(64,BigInt.asIntN(64,BigInt(x))*BigInt.asIntN(64,BigInt(y))));}},{get:(t,k)=>k in t?t[k]:function(){return 0;}});const w=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const i=new WebAssembly.Instance(w,{env});console.log(i.exports.main());";
+const NODE_SCRIPT: &str = "const fs=require(\"fs\");const M64=(1n<<64n)-1n;const env=new Proxy({__multi3:function(a_lo,a_hi,b_lo,b_hi){var p=(BigInt.asIntN(64,BigInt(a_lo))&M64)|((BigInt.asIntN(64,BigInt(a_hi))&M64)<<64n);var q=(BigInt.asIntN(64,BigInt(b_lo))&M64)|((BigInt.asIntN(64,BigInt(b_hi))&M64)<<64n);var r=BigInt.asIntN(128,p*q);return [Number(BigInt.asIntN(64,r)),Number(BigInt.asIntN(64,r>>64n))];}},{get:(t,k)=>k in t?t[k]:function(){return 0;}});const w=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const i=new WebAssembly.Instance(w,{env});console.log(i.exports.main());";
 
 fn wasm_exit(p: &TempProject, cc: &Path, wasm_ld: &Path, out: &str) -> i32 {
     let build = Command::new(utiny_bin())
@@ -348,11 +348,10 @@ fn assert_cross_wasm(fixture_index: usize, wasm_expected: Option<i32>) {
                 wasm, w,
                 "{name}: wasm32 channel returned {wasm}, expected {w}"
             ),
-            // Known wasm64-arithmetic divergence (i64_math, __multi3 path):
-            // recorded per-run instead of asserted until the codegen bug is
-            // fixed — the matrix must not silently pass a wrong value.
-            None => eprintln!(
-                "documented skip: {name} wasm32 value assertion (known i64 codegen divergence), actual={wasm} expected={expected}"
+            // wasm32 objects no longer hit the -O0 __multi3 expansion (compile.rs
+            // floors wasm32 codegen at -O1), so every fixture is asserted.
+            None => panic!(
+                "{name}: wasm32 value assertion missing (expected {expected}); the matrix must not silently skip a value"
             ),
         }
     }
@@ -379,7 +378,7 @@ fn test_cross_matrix_02_branch_max() {
 
 #[test]
 fn test_cross_matrix_03_i64_math() {
-    assert_cross_wasm(2, None); // known i64 wasm divergence (returns 3, expected 44)
+    assert_cross_wasm(2, Some(44)); // fixed: wasm32 codegen no longer expands to __multi3
 }
 
 #[test]

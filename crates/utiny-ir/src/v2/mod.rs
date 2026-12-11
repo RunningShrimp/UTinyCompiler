@@ -1,3 +1,4 @@
+pub mod analysis;
 pub mod artifact;
 pub mod bigint;
 pub mod dyn_runtime;

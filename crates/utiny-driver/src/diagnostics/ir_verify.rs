@@ -205,4 +205,19 @@ pub(super) fn add_ir_verify_rules(reg: &mut ExplainRegistry) {
             note: Some("rust2024/0.1 follows the same rule: `fn main()` takes no parameters and returns no value; use `std::process::exit` for a failing status".to_owned()),
         }],
     });
+
+    reg.register(ExplainRule {
+        explain_id: "E-IR-UNREACHABLE".to_owned(),
+        code: "E-IR-UNREACHABLE".to_owned(),
+        category: "ir_invalid".to_owned(),
+        stage: "ir_verify".to_owned(),
+        summary: "an IR block cannot be reached from the function entry block".to_owned(),
+        rule: "every block must be reachable from the entry block through Jump or Branch terminators; delete the dead block or wire it into the control flow".to_owned(),
+        applicable_profiles: ALL_PROFILES.iter().map(|p| (*p).to_owned()).collect(),
+        examples: vec![ExplainExample {
+            bad: "block 0: [..], Jump { target: 2 }\nblock 1: [..], Return { count: 1 }  // no edge into block 1\nblock 2: [..], Return { count: 1 }".to_owned(),
+            good: "block 0: [..], Branch { if_true: 1, if_false: 2 }\nblock 1: [..], Return { count: 1 }\nblock 2: [..], Return { count: 1 }".to_owned(),
+            note: Some("reachability is computed from the function's entry block over TerminatorV2 edges; the entry block itself is always reachable".to_owned()),
+        }],
+    });
 }

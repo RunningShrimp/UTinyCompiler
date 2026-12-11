@@ -124,6 +124,11 @@ pub fn verify_ir_v2(
                 "entry does not refer to a block",
             ));
         }
+        // Reachability is reported by `v2::analysis::ControlFlowGraph` but is
+        // NOT a hard verify gate yet: existing frontends still emit dead blocks
+        // (e.g. go1 block 9 in `query symbols` fixtures), so enforcing it here
+        // would reject every currently-valid program. Wire it in once frontends
+        // clean up unreachable blocks.
         let locals = collect_locals(func, &program.type_table)?;
         let mut effects = Vec::with_capacity(func.blocks.len());
         for (bidx, block) in func.blocks.iter().enumerate() {

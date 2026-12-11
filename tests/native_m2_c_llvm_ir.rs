@@ -749,6 +749,7 @@ fn test_native_m2_17_stderr_builtin_and_strconv() {
         }],
         itables: vec![],
         extern_imports: Vec::new(),
+        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
     let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid program");
@@ -981,6 +982,7 @@ fn test_native_m2_18_module_imports_and_type_lowering() {
         functions: verified.module().functions.clone(),
         itables: vec![],
         extern_imports: Vec::new(),
+        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
     let verified_prog = utiny_ir::v2::verify_ir_v2(prog, "minilang/0.1").expect("valid program");
@@ -1427,6 +1429,7 @@ fn test_native_m2_22_ir_level_mega_coverage() {
         functions: vec![main_fn, f32work, voidfn, usevoid, withlocals, strs],
         itables: vec![],
         extern_imports: Vec::new(),
+        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
     let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid mega program");
@@ -1600,6 +1603,7 @@ fn test_native_m2_24_ir_union_rmw_and_const_bool() {
         functions: vec![main_fn],
         itables: vec![],
         extern_imports: Vec::new(),
+        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
     let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid union program");
@@ -1776,6 +1780,7 @@ fn test_native_m2_25_tylower_param_probe_and_debug_without_sources() {
         functions: vec![main_fn, probe],
         itables: vec![],
         extern_imports: Vec::new(),
+        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
     let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid probe program");
@@ -2194,6 +2199,7 @@ fn test_native_m2_27_ir_memory_and_aggregate_ops() {
         functions: vec![main_fn],
         itables: vec![],
         extern_imports: Vec::new(),
+        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
     let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid mega2 program");

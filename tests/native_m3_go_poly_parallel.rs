@@ -6,6 +6,7 @@
 //! Strict TDD (AGENTS.md R2): suites must FAIL before each M3 sub-milestone and
 //! PASS after implementation.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -980,6 +981,7 @@ fn test_native_m3c_07_refcell_lifecycle_and_conflict_trap() {
         functions: vec![main_fn],
         itables: vec![],
         extern_imports: Vec::new(),
+        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
     let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid refcell program");

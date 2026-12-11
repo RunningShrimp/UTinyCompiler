@@ -53,6 +53,7 @@ fn wrap_program(table: TypeTable, functions: Vec<FunctionIrV2>) -> ProgramIrV2 {
         functions,
         itables: Vec::new(),
         extern_imports: Vec::new(),
+        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     }
 }

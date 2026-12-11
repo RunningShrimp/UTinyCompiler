@@ -6,6 +6,7 @@
 //! - `verify_ir_v2` rejects blocks that are unreachable from the entry block
 //!   with `E-IR-UNREACHABLE`.
 
+use std::collections::BTreeMap;
 use utiny_compiler::ir::v2::analysis::{ControlFlowGraph, forward_fixpoint};
 use utiny_compiler::ir::v2::inst::{
     BlockIrV2, FunctionIrV2, InstructionV2, ProgramIrV2, TerminatorV2,
@@ -49,6 +50,7 @@ fn program_with(functions: Vec<FunctionIrV2>) -> ProgramIrV2 {
         functions,
         itables: Vec::new(),
         extern_imports: Vec::new(),
+        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     }
 }

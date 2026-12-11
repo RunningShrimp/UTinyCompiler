@@ -4,6 +4,7 @@
 //! Strict TDD (AGENTS.md R2): this suite must FAIL (compile or assert) before
 //! `crates/utiny-backend` is scaffolded, and PASS after M1 implementation.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use utiny_backend::driver::{ToolchainDriver, ToolchainOptions};
@@ -103,6 +104,7 @@ fn verified_main_program() -> VerifiedIrV2 {
         functions: m.functions.clone(),
         itables: vec![],
         extern_imports: Vec::new(),
+        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
     verify_ir_v2(prog, "minilang/0.1").expect("valid program")

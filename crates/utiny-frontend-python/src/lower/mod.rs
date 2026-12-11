@@ -54,6 +54,7 @@ mod emit_subscript_key;
 mod emit_try;
 mod intrinsic_binding_fn;
 mod lower_program_fn;
+mod prune_unreachable_fn;
 
 pub use builtins_module::LowerModule;
 use builtins_module::{
@@ -75,3 +76,4 @@ use emit_native_bind_fn::emit_native_bind;
 use emit_site_fn::{emit_alloc_cell_range, emit_site};
 use intrinsic_binding_fn::{aug_helper, fast_cmp_helper, intrinsic_binding, make_ctx};
 pub use lower_program_fn::lower_program;
+use prune_unreachable_fn::prune_unreachable_functions;

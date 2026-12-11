@@ -246,9 +246,13 @@ pub fn lower_program(
     let main_fn = emit_main(&prog, &modules, &modinit_indices, entry_idx);
     functions[0] = main_fn;
 
+    // 10. Drop runtime functions unreachable from `main` (TEST-PY3-DCE): the
+    // embedded `py_core_rt.py` + intrinsic family is far larger than any single
+    // program needs, and every call edge is a `CallDirect`/`MakeClosure`
+    // function index, so a plain closure renumber is exact.
     let type_table_digest = table.digest();
     let aggregate_layout_digest = table.aggregate_layout_digest();
-    ProgramIrV2 {
+    let mut program = ProgramIrV2 {
         target: target.to_owned(),
         snapshot_id: snapshot_id.to_owned(),
         data_model_version: utiny_core::numerics::DATA_MODEL_VERSION.to_owned(),
@@ -261,7 +265,9 @@ pub fn lower_program(
         itables: Vec::new(),
         extern_imports: Vec::new(),
         exports: Default::default(),
-    }
+    };
+    prune_unreachable_functions(&mut program);
+    program
 }
 
 pub(super) fn modinit_name(module_id: &str) -> String {

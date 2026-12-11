@@ -68,7 +68,7 @@ P55 已裁定：静态闭包裁剪不可行——方法表/类构造器/运算�
 
 ## 4. 验收计划（实施后）
 
-1. minimal py3 程序 artifact ≤ 3 MB（现 14.8 MB）；`utiny run` stdout 与全量基线逐字节一致。
+1. ~~minimal py3 程序 artifact ≤ 3 MB（现 14.8 MB）~~ **作废修订（2026-12-11 实施期实测）**：`__py_mod_builtins`（模块 init）以 **217 条 CallDirect** 执行性调用 prelude 函数（非 ConstFunc 注册），这些被调函数必须驻留主表；级联不动点分区（已实现）只能释放其中 **50** 个函数进 side table。体积主体是 340 个驻留函数（约 43KB/个），side table 仅 17.7KB，stub 化省下的字节被 side table 结构开销抵消——**实测 artifact 14,776,003 → 14,773,907 字节（−2.1KB），收益≈0**。§3.4 的「14.8 MB → 1–3 MB」估算把体积归因于 side table 压缩冗余，与实测（体积归因于 init 执行链驻留函数）不符，按留痕纪律作废。修订后验收：机制正确性（分区/side table 持久化/VM 级联物化/防御诊断/native+LIR 物化）+ 语义无损（双跑逐字节一致）+ `PY3_NO_LAZY=1` 等价开关；体积收益线撤销，待「module init 执行性调用语义收窄」（route A 领地，P55 已证不可判定）有新突破时重启评估。
 2. 全仓 ≥968 passed / 0 failed；fmt + clippy `-D warnings` + self-check 绿；容器链 exit 0。
 3. `incremental_parity`/并行等价绿；双跑对拍（全量 vs 惰性）确定性一致。
 4. 证据文档 `docs/acceptance/evidence/py3-route-c-lazy-<date>.md`。

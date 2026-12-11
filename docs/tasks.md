@@ -318,6 +318,15 @@
   - Git 检查点：`feat(miri): propagate definitely-freed returns to callers via freed summaries`
   - 验证证据：2026-12-11 红态 27 passed / 2 failed（t27/t29 均「expected a definite UB finding」，缺口本体）→ 绿态 `p51d_ub_lifecycle` **29 passed / 0 failed**（t27/t29 转绿、t28 guard 绿、t01–t26 无回归）；fmt 绿、crate 级 clippy（`-p utiny-ir --all-targets -D warnings`）绿、self-check PASS；300 行棘轮 summary.rs **279** / trace.rs **296** / origins.rs 37 / mod.rs 76 / sites.rs 49。全仓 15:22 实测 107 套 734 passed / 0 failed 于本任务范围；套件红点（wasm32 rt C ×4、编译中止 ×4）经 git status 归属核对全在另一会话在途线（rt_core.c / platform_cross_matrix.rs），全程记录见 docs/acceptance/evidence/p51-returns-freed-2026-12-11.md。
 
+- [x] T31 参数直释放的二次 free 检查：HeapFreeAt param 臂统一 double-free（`check --miri` · T30 相邻缺口 B；三线裁决第③线深化）
+  - 用户动作：2026-12-11 T30 闭环后对话框裁决「缺口 B 立项 T31 立即做，继续深化③线」。
+  - 对应规格：roadmap 维度 2「战略前移行为门禁」（Miri 级语义对齐）。
+  - 前置依赖：T30。写入边界：`crates/utiny-ir/src/v2/verify/ub_lifetime/trace.rs`、`tests/p51d_ub_lifecycle.rs`。
+  - 验收标准：① 被调方对同一参数直接 `HeapFreeAt` 两次报既有 `E-UB-DOUBLE-FREE`（零新诊断码，definite-only：仅单路径释放经合并不报）；② 单次释放不报（t01/t14 回归）；③ `FREED_RETURN_ORIGIN` 哨兵（< PARAM_SITE_BASE）不进 param 臂，t27/t29 不回退；④ 存量 t01–t29 保持绿，300 行棘轮绿（trace.rs 超限须拆分）；⑤ fmt/clippy/self-check 绿。
+  - 验证命令：`cargo test --locked --workspace --test p51d_ub_lifecycle && cargo fmt --all -- --check && cargo clippy --locked -p utiny-ir --all-targets -- -D warnings && bash scripts/self-check.sh`
+  - Git 检查点：`feat(miri): reject intra-callee double free of directly freed parameters`
+  - 验证证据：2026-12-11 红态 29 passed / 1 failed（t30 断言 E-UB-DOUBLE-FREE 得空，缺口本体）→ 绿态 `p51d_ub_lifecycle` **30 passed / 0 failed**（t30 转绿、t01–t29 无回归）；fmt 绿、crate 级 clippy（`-p utiny-ir --all-targets -D warnings`）绿、self-check PASS；300 行棘轮 trace.rs **298**（未拆分），summary.rs 279 不变。全仓 15:52 终版实测 172 套 979 passed / 0 failed；15:44 中途快照唯一红点（m3 vla_dangle）经暂存/恢复两轮复跑均绿，确认为并发会话在途编辑瞬时干扰，非本任务回归。全程记录见 docs/acceptance/evidence/p51-param-double-free-2026-12-11.md。
+
 ## 任务完成定义
 
 - 每项任务的验收标准均有测试输出或明确的未执行原因，不能以文档检查代替运行证据。

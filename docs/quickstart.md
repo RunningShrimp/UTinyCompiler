@@ -40,3 +40,13 @@ Agent 可以请求可解析的检查结果。JSON 包含状态、快照和结构
 ```bash
 target/debug/utiny --format json --cache-dir target/quickstart/cache check --manifest docs/examples/c0/project.json
 ```
+
+## 容器内一键复现全部门禁（离线）
+
+不想配本机工具链（Rust 1.85 / clang / wasm-ld / cargo-llvm-cov）时，用固定镜像在容器里跑与 CI 完全一致的门禁链（构建、全量测试、fmt、clippy、行覆盖率 ≥80%、self-check）。首次构建镜像后即可离线复用；`lcov.info` 保留在宿主仓库根目录。
+
+```bash
+bash scripts/verify-in-container.sh
+```
+
+需要 podman（或 docker）。工具链细节见 `Dockerfile.verify`；门禁链定义见 `scripts/verify-container.sh`（`verify-in-container.sh` 为其契约入口薄包装）。

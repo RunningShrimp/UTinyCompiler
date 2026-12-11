@@ -31,12 +31,12 @@ echo "== building ${IMAGE} with ${RUNTIME} =="
 
 echo "== running gate chain =="
 "${RUNTIME}" volume create utiny-verify-target >/dev/null 2>&1 || true
-# Cap build/test parallelism: the default podman machine memory is small and
-# parallel rustc/link jobs for the whole workspace can OOM the linker (ld
-# killed by signal 9).
+# Cap build/test parallelism: the default 4GiB podman machine OOM-kills the
+# linker (ld killed by signal 9) when rustc jobs run concurrently — even
+# jobs=2 was observed to OOM on the incremental_parity test link.
 exec "${RUNTIME}" run --rm \
-    -e CARGO_BUILD_JOBS=2 \
-    -e RUST_TEST_THREADS=2 \
+    -e CARGO_BUILD_JOBS=1 \
+    -e RUST_TEST_THREADS=1 \
     -v "$(pwd)":/workspace:Z \
     -v utiny-verify-target:/workspace/target \
     -w /workspace \

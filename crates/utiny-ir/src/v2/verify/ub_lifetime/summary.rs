@@ -14,7 +14,7 @@ use utiny_core::diagnostic::DiagnosticResult;
 use super::super::block::{StackDelta, verify_block_with_trace};
 use super::super::function::collect_locals;
 use super::super::helpers::successors;
-use super::origins::{NULL_ORIGIN, param_site};
+use super::origins::{FREED_RETURN_ORIGIN, NULL_ORIGIN, param_site};
 use super::sites::allocation_sites;
 use super::state::BlockState;
 use super::trace::apply_instruction;
@@ -250,14 +250,22 @@ pub(super) fn summarize(
     // Freed-return propagation (T30): every reachable Return ends with an
     // origin this path has already released (a parameter or a heap site
     // freed on that same path), so the callee hands back a dangling pointer
-    // unconditionally.
+    // unconditionally. T32 chains it: a caller that received the
+    // FREED_RETURN_ORIGIN sentinel from its own callee and hands that same
+    // stack slot back also qualifies, so the dangling return rides through
+    // arbitrarily many passthrough callers.
     let returns_freed = func.results.len() == 1
         && return_tops.len() == deref_candidates.len()
         && !deref_candidates.is_empty()
         && return_tops
             .iter()
             .zip(freed_candidates.iter())
-            .all(|(top, freed)| matches!(top, Some(origin) if freed.contains(origin)));
+            .all(|(top, freed)| {
+                matches!(
+                    top,
+                    Some(origin) if freed.contains(origin) || *origin == FREED_RETURN_ORIGIN
+                )
+            });
     let mut param_reach = BTreeMap::new();
     if let Some(first) = reach_candidates.first() {
         for k in first.keys() {

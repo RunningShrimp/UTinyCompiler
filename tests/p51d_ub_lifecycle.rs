@@ -1779,3 +1779,168 @@ fn t30_callee_double_freeing_its_param_directly_is_rejected() {
     let module = build_module_functions("ub30", "caller_probe", vec![callee, caller], table);
     assert_eq!(first_finding_code(module), "E-UB-DOUBLE-FREE");
 }
+
+#[test]
+fn t31_freed_return_sentinel_propagates_through_chained_callers() {
+    // T32: B frees its param and returns it; A forwards its own param to B
+    // and returns B's result unchanged; C allocates, calls A and
+    // dereferences the result. The FREED_RETURN_ORIGIN sentinel must ride
+    // through A's summary (returns_freed(A) has to become true even though
+    // A never freed anything itself), otherwise the hop-2 caller misses
+    // the dangling return.
+    let mut table = TypeTable::new_v2();
+    let ptr_ty = pointer_ty(&mut table);
+    let callee = FunctionIrV2 {
+        name: "free_and_return".to_owned(),
+        params: vec![ptr_ty],
+        results: vec![ptr_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::LoadLocal(0),
+                InstructionV2::HeapFreeAt {
+                    ptr_ty,
+                    source: span(1, 8),
+                },
+                InstructionV2::LoadLocal(0),
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let middle = FunctionIrV2 {
+        name: "passthrough".to_owned(),
+        params: vec![ptr_ty],
+        results: vec![ptr_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::LoadLocal(0),
+                InstructionV2::CallDirect { function: 0 },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let i64_ty = table.i64_id();
+    let caller = FunctionIrV2 {
+        name: "caller_probe".to_owned(),
+        params: vec![],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(0, ptr_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty,
+                    count_on_stack: false,
+                    source: span(0, 40),
+                },
+                InstructionV2::StoreLocal(0),
+                InstructionV2::LoadLocal(0),
+                InstructionV2::CallDirect { function: 1 },
+                InstructionV2::LoadPtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(41, 80),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module =
+        build_module_functions("ub31", "caller_probe", vec![callee, middle, caller], table);
+    assert_eq!(first_finding_code(module), "E-UB-USE-AFTER-FREE");
+}
+
+#[test]
+fn t32_freed_return_chain_stays_definite_only() {
+    // T32 guard: A hands back the chained sentinel on one path and a fresh
+    // allocation on the other, so its summary must stay returns_freed=false
+    // (definite-only) and C's dereference must stay clean.
+    let mut table = TypeTable::new_v2();
+    let ptr_ty = pointer_ty(&mut table);
+    let callee = FunctionIrV2 {
+        name: "free_and_return".to_owned(),
+        params: vec![ptr_ty],
+        results: vec![ptr_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::LoadLocal(0),
+                InstructionV2::HeapFreeAt {
+                    ptr_ty,
+                    source: span(1, 8),
+                },
+                InstructionV2::LoadLocal(0),
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let middle = FunctionIrV2 {
+        name: "mixed_passthrough".to_owned(),
+        params: vec![ptr_ty],
+        results: vec![ptr_ty],
+        entry: 0,
+        blocks: vec![
+            BlockIrV2 {
+                instructions: vec![InstructionV2::ConstBool(true)],
+                terminator: TerminatorV2::Branch {
+                    if_true: 1,
+                    if_false: 2,
+                },
+            },
+            // 1: the chained path — param flows into B and the (freed)
+            // result comes straight back.
+            BlockIrV2 {
+                instructions: vec![
+                    InstructionV2::LoadLocal(0),
+                    InstructionV2::CallDirect { function: 0 },
+                ],
+                terminator: TerminatorV2::Return { count: 1 },
+            },
+            // 2: the clean path — a fresh allocation nobody released.
+            BlockIrV2 {
+                instructions: vec![
+                    InstructionV2::Local(1, ptr_ty),
+                    InstructionV2::HeapAllocAt {
+                        ptr_ty,
+                        count_on_stack: false,
+                        source: span(21, 40),
+                    },
+                ],
+                terminator: TerminatorV2::Return { count: 1 },
+            },
+        ],
+    };
+    let i64_ty = table.i64_id();
+    let caller = FunctionIrV2 {
+        name: "caller_probe".to_owned(),
+        params: vec![],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(0, ptr_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty,
+                    count_on_stack: false,
+                    source: span(0, 40),
+                },
+                InstructionV2::StoreLocal(0),
+                InstructionV2::LoadLocal(0),
+                InstructionV2::CallDirect { function: 1 },
+                InstructionV2::LoadPtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(41, 80),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module =
+        build_module_functions("ub32", "caller_probe", vec![callee, middle, caller], table);
+    check_module_undefined_behavior(&verified(module))
+        .expect("partial-path chain must stay clean (definite-only)");
+}

@@ -281,6 +281,7 @@ pub fn compile_with_cache_bag(
             itables: Vec::new(),
             extern_imports: Vec::new(),
             exports: Default::default(),
+            lazy_functions: BTreeMap::new(),
         }),
         bag,
     )

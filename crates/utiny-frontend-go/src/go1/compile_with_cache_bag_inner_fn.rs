@@ -155,6 +155,7 @@ pub(super) fn compile_with_cache_bag_inner(
             itables: env.itables,
             extern_imports: Vec::new(),
             exports: Default::default(),
+            lazy_functions: BTreeMap::new(),
         }),
         bag,
     )

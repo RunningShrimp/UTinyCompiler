@@ -177,6 +177,12 @@ pub struct ProgramIrV2 {
     /// whole-program native build still exposes the promised C ABI surface.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub exports: BTreeMap<String, usize>,
+    /// Route C lazy side table (design `docs/design/py3-route-c-lazy-materialization-design-2026-12-11.md`):
+    /// function bodies reachable only through `ConstFunc` registration constants.
+    /// The main table carries `__lazy:<key>` stubs; the VM swaps in the real
+    /// body on first call. Empty = legacy eager layout (byte-compatible).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lazy_functions: BTreeMap<String, FunctionIrV2>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

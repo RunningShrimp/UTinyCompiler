@@ -115,6 +115,38 @@ pub fn verify_ir_v2(
         if !names.insert(func.name.as_str()) {
             return Err(invalid("E-IR-FUNCTIONS", "function names must be unique"));
         }
+        // Route C lazy stubs (design 2026-12-11 §3.2): a `__lazy:<key>` function
+        // is a placeholder swapped for its side-table body by the VM on first
+        // call. Verify the stub shape and its pairing instead of the body (the
+        // body is verified when materialized).
+        if let Some(key) = func.name.strip_prefix("__lazy:") {
+            let body = program.lazy_functions.get(key).ok_or_else(|| {
+                invalid(
+                    "E-IR-LAZY-STUB",
+                    "lazy stub has no matching side-table body",
+                )
+            })?;
+            if func.blocks.len() != 1
+                || !func.blocks[0].instructions.is_empty()
+                || !matches!(func.blocks[0].terminator, TerminatorV2::Return { count: 0 })
+            {
+                return Err(invalid(
+                    "E-IR-LAZY-STUB",
+                    "lazy stub must be a single empty block returning nothing",
+                ));
+            }
+            if body.name != key
+                || body.params.len() != func.params.len()
+                || body.results.len() != func.results.len()
+            {
+                return Err(invalid(
+                    "E-IR-LAZY-STUB",
+                    "lazy stub signature does not match its side-table body",
+                ));
+            }
+            local_counts.push(0usize);
+            continue;
+        }
         for &ret_ty in &func.results {
             require_non_unit_type(&program.type_table, ret_ty)?;
         }

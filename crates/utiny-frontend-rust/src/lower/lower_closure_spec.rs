@@ -157,6 +157,7 @@ impl Lowerer {
             itables: self.cx.itables,
             extern_imports: Vec::new(),
             exports: Default::default(),
+            lazy_functions: BTreeMap::new(),
         }
     }
 }

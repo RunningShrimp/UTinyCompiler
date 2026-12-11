@@ -82,6 +82,7 @@ pub fn lift_v1_program_to_v2(program: ProgramIr) -> DiagnosticResult<ProgramIrV2
         functions,
         itables: Vec::new(),
         extern_imports: Vec::new(),
+        lazy_functions: std::collections::BTreeMap::new(),
         exports: Default::default(),
     })
 }

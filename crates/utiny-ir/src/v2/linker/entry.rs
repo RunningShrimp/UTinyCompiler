@@ -157,6 +157,7 @@ pub fn link_modules_v2_bag_extern(
         itables: relocated.itables,
         extern_imports,
         exports,
+        lazy_functions: BTreeMap::new(),
     };
 
     // Mandatory whole-program verification before returning VerifiedIrV2!

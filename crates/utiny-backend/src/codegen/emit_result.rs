@@ -82,6 +82,7 @@ pub fn emit_module(module: &VerifiedModuleIrV2, opts: &CodegenOptions) -> Diagno
         numeric_semantics_version: m.numeric_semantics_version.clone(),
         type_table_digest: String::new(),
         aggregate_layout_digest: String::new(),
+        lazy_functions: BTreeMap::new(),
         type_table: m.local_type_table.clone(),
         functions: m.functions.clone(),
         itables: m.itables.clone(),

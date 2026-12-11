@@ -265,6 +265,7 @@ pub fn lower_program(
         itables: Vec::new(),
         extern_imports: Vec::new(),
         exports: Default::default(),
+        lazy_functions: BTreeMap::new(),
     };
     prune_unreachable_functions(&mut program);
     program

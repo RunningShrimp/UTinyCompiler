@@ -346,6 +346,16 @@
   - 验证命令：`cargo test --locked --workspace --test p51d_ub_lifecycle && cargo fmt --all -- --check && cargo clippy --locked -p utiny-ir --all-targets -- -D warnings && bash scripts/self-check.sh`
   - Git 检查点：`feat(miri): chain pointee-free transport through passthrough callers`
   - 验证证据：2026-12-11 红态 33 passed/1 failed（仅 t33 断言失败=链式缺口本体，/tmp/p51d_t33_red_2026-12-11.log）→ 绿态 34 passed/0 failed（/tmp/p51d_t33_green_2026-12-11.log）；fmt/clippy(-p utiny-ir)/self-check 绿，棘轮拆分 trace.rs 298→264 + call_transport.rs 74（新）；全仓 HEAD=c364e33 复跑 awk 聚合 154 套 983 passed/0 failed（/tmp/p51d_t33_full_2026-12-11.log）。证据文档 docs/acceptance/evidence/p51-pointee-chain-2026-12-11.md。
+- [x] T34 cell 写穿失效保守化：callee 摘要 cell_writes + 调用点过期记录清除（`check --miri` · T33 已知边界修正；goal-0b94bcbd「继续直到没有任何候选」授权）
+  - 用户动作：2026-12-11 goal-0b94bcbd「继续直到没有任何候选」授权连续推进，T34 不再逐项征询。
+  - 缺口（假阳）：callee 经自身参数 cell 写穿任意值（含未知）后，caller 侧 `site_content`/`heap_param_cells` 对该实参的记录过期；caller 之后经 cell 释放会解析出旧内容 → 假 `E-UB-DOUBLE-FREE`（真实程序释放的是 callee 写入的新分配，无冲突）。
+  - 机制：`record_store` 对 param base 记 `state.cell_writes`（任意写穿即记，union 合并——失效取「可能写」保守方向）；`FuncSummary.cell_writes` = Return 块 replay 并集；`call_transport` 对 cell_writes 的实参清除两记录。写回精确内容需全局分配身份（跨函数 site origin 不可翻译）——明确不做，留痕。
+  - 语义修正留痕：T33 契约「已知边界：M 自存 site_content 记录不重导出」实为**正确行为**（重导出会让 caller 误标其原始内容为已释放），本任务作废该「边界」表述。
+  - 前置依赖：T30–T33。写入边界：`crates/utiny-ir/src/v2/verify/ub_lifetime/{heap_flow,state,summary,call_transport}.rs`、`tests/p51d_ub_lifecycle.rs`。
+  - 验收标准：① t35 假阳 fixture（callee 写穿并自释 → caller 先直释 X 再经 cell 释放）修复后无发现（红态报 E-UB-DOUBLE-FREE）；② t33/t34 guard 与 t27–t32 存量绿；③ 300 行棘轮绿；④ fmt/clippy/self-check 绿。
+  - 验证命令：`cargo test --locked --workspace --test p51d_ub_lifecycle && cargo fmt --all -- --check && cargo clippy --locked -p utiny-ir --all-targets -- -D warnings && bash scripts/self-check.sh`
+  - Git 检查点：`feat(miri): invalidate stale caller cell records on callee cell writes`
+  - 验证证据：2026-12-11 红态 34 passed/1 failed（t35 假阳 E-UB-DOUBLE-FREE span(77,84)，/tmp/p51d_t34_red2_2026-12-11.log）→ 绿态 35 passed/0 failed（/tmp/p51d_t34_green_2026-12-11.log）；fmt/clippy(-p utiny-ir)/self-check 绿，棘轮 summary.rs 299/trace.rs 264；全仓 HEAD dfa73bb 终版 154 套 984 passed/0 failed（/tmp/p51d_t34_full_2026-12-11.log）。证据文档 docs/acceptance/evidence/p51-cell-overwrite-invalidation-2026-12-11.md。
 
 ## 任务完成定义
 

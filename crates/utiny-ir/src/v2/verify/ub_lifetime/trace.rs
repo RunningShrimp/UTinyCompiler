@@ -69,10 +69,12 @@ pub(super) fn apply_instruction(
             stack.push(Some(site));
         }
         InstructionV2::HeapFreeAt { source, .. } => match pop(stack) {
-            // Freeing a stashed or direct parameter value releases the
-            // caller-side object the parameter points at: the free effect
-            // joins the summary as the parameter's own origin.
+            // Freeing a parameter value releases the caller-side object it
+            // points at; freeing the same parameter twice is a double free.
             Some(known) if is_param_origin(known) => {
+                if state.freed.contains(&known) && report {
+                    return Err(double_free(func, known, Some(source)));
+                }
                 state.freed.insert(known);
                 state.last_loaded_from = None;
             }
@@ -83,7 +85,7 @@ pub(super) fn apply_instruction(
                 state.freed.insert(known);
                 state.site_content.remove(&known);
                 // Freeing the value a parameter dereference just produced
-                // releases that parameter's pointee (T31); record the index.
+                // releases that parameter's pointee (p51e); record the index.
                 heap_flow::release_via_last_load(state);
             }
             None => heap_flow::release_via_last_load(state),

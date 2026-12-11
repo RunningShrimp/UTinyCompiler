@@ -1729,3 +1729,53 @@ fn t29_callee_returning_self_freed_heap_site_poisons_caller_deref() {
     let module = build_module_functions("ub29", "caller_probe", vec![callee, caller], table);
     assert_eq!(first_finding_code(module), "E-UB-USE-AFTER-FREE");
 }
+
+#[test]
+fn t30_callee_double_freeing_its_param_directly_is_rejected() {
+    // T31: a callee that releases the same parameter twice with direct
+    // HeapFreeAt ops is a double free inside the callee itself — the param
+    // arm must consult `freed` exactly like the heap-site arm does.
+    let mut table = TypeTable::new_v2();
+    let ptr_ty = pointer_ty(&mut table);
+    let callee = FunctionIrV2 {
+        name: "free_param_twice".to_owned(),
+        params: vec![ptr_ty],
+        results: vec![],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::LoadLocal(0),
+                InstructionV2::HeapFreeAt {
+                    ptr_ty,
+                    source: span(1, 8),
+                },
+                InstructionV2::LoadLocal(0),
+                InstructionV2::HeapFreeAt {
+                    ptr_ty,
+                    source: span(2, 8),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 0 },
+        }],
+    };
+    let caller = FunctionIrV2 {
+        name: "caller_probe".to_owned(),
+        params: vec![],
+        results: vec![],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(0, ptr_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty,
+                    count_on_stack: false,
+                    source: span(0, 40),
+                },
+                InstructionV2::CallDirect { function: 0 },
+            ],
+            terminator: TerminatorV2::Return { count: 0 },
+        }],
+    };
+    let module = build_module_functions("ub30", "caller_probe", vec![callee, caller], table);
+    assert_eq!(first_finding_code(module), "E-UB-DOUBLE-FREE");
+}

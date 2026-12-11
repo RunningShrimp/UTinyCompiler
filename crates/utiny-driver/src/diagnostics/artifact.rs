@@ -47,6 +47,16 @@ pub(super) fn add_artifact_rules(reg: &mut ExplainRegistry) {
                 "manifest",
             ),
             (
+                "E-ARTIFACT-LAZY-SIDE-MISSING",
+                "artifact_invalid",
+                "project_input",
+                "lazy side table is missing or invalid",
+                "an artifact carrying `__lazy:` stubs must be read together with its `<artifact>.lazy` companion file",
+                ALL_PROFILES,
+                "run",
+                "artifact",
+            ),
+            (
                 "E-ARTIFACT-FORMAT",
                 "artifact_invalid",
                 "project_input",

@@ -25,6 +25,7 @@ pub use utiny_ir::vm::{
 mod explore_run;
 mod miri_run;
 mod publish_build_fn;
+mod side_table_fn;
 mod temp_sequence;
 
 pub use explore_run::run_any_explore;

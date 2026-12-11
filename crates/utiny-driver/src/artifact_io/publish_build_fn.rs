@@ -1,3 +1,4 @@
+use super::side_table_fn::{attach_side_table, encode_split_v2};
 use super::*;
 
 pub(super) fn publish_build(
@@ -26,14 +27,14 @@ pub(super) fn publish_build(
             artifact.encode().map_err(CommandError::Invalid)?
         }
         CompiledProgram::V2(verified) => {
-            let artifact = ArtifactV2::from_build(
+            // RA-2 side-table split (see side_table_fn.rs): the lazy map
+            // ships in `<output>.lazy`; the main artifact keeps stubs.
+            encode_split_v2(
                 &input.manifest.language_profile,
                 verified,
-                BUILD_ID,
                 &manifest_digest,
-            )
-            .map_err(CommandError::Invalid)?;
-            artifact.encode().map_err(CommandError::Invalid)?
+                output,
+            )?
         }
     };
     publish(output, &bytes).map_err(|error| {
@@ -122,6 +123,7 @@ pub(super) fn load_artifact(
     let artifact_digest = digest_bytes(&bytes);
     check_expectation("digest", expected_digest, &artifact_digest)?;
     let artifact = AnyVerifiedArtifact::decode_and_verify(&bytes).map_err(CommandError::Invalid)?;
+    let artifact = attach_side_table(artifact, path)?;
     check_expectation("snapshot", expected_snapshot, artifact.snapshot_id())?;
     let format = match &artifact {
         AnyVerifiedArtifact::V1(_) => "utiny.ir.v1",

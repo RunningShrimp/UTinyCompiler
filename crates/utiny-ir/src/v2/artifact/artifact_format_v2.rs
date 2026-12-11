@@ -182,7 +182,7 @@ impl ArtifactV2 {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct VerifiedArtifactV2 {
     envelope: ArtifactEnvelopeV2,
     verified: VerifiedIrV2,
@@ -215,6 +215,14 @@ impl VerifiedArtifactV2 {
 
     pub fn manifest_digest(&self) -> Option<&str> {
         self.envelope.manifest_digest.as_deref()
+    }
+
+    /// Swap in a rebuilt IR wrapper whose lazy map was re-attached from a
+    /// side table. The envelope is untouched: snapshot id and digests cover
+    /// the resident main-table layout, which the swap does not change.
+    pub fn with_verified_ir(mut self, verified: VerifiedIrV2) -> Self {
+        self.verified = verified;
+        self
     }
 }
 

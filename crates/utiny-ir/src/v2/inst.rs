@@ -710,6 +710,18 @@ impl VerifiedIrV2 {
         &self.language_profile
     }
 
+    /// Wrap a modified program copy with this verification context. Only the
+    /// artifact side-table split uses it: the replacement keeps every
+    /// main-table function and merely drops `lazy_functions`, so the cached
+    /// per-function local counts stay valid.
+    pub fn with_program(&self, program: ProgramIrV2) -> Self {
+        Self {
+            program,
+            local_counts: self.local_counts.clone(),
+            language_profile: self.language_profile.clone(),
+        }
+    }
+
     pub(crate) fn local_count(&self, function: usize) -> usize {
         self.local_counts[function]
     }

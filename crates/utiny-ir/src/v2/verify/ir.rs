@@ -120,12 +120,28 @@ pub fn verify_ir_v2(
         // call. Verify the stub shape and its pairing instead of the body (the
         // body is verified when materialized).
         if let Some(key) = func.name.strip_prefix("__lazy:") {
-            let body = program.lazy_functions.get(key).ok_or_else(|| {
-                invalid(
-                    "E-IR-LAZY-STUB",
-                    "lazy stub has no matching side-table body",
-                )
-            })?;
+            // RA-2 side-table split: an empty map means the bodies ship in a
+            // companion `<artifact>.lazy` file; the driver re-attaches them
+            // before materialization, which still fails closed on a missing
+            // or mismatched body. With a non-empty map (legacy in-table
+            // layout) the pairing stays verified here.
+            if !program.lazy_functions.is_empty() {
+                let body = program.lazy_functions.get(key).ok_or_else(|| {
+                    invalid(
+                        "E-IR-LAZY-STUB",
+                        "lazy stub has no matching side-table body",
+                    )
+                })?;
+                if body.name != key
+                    || body.params.len() != func.params.len()
+                    || body.results.len() != func.results.len()
+                {
+                    return Err(invalid(
+                        "E-IR-LAZY-STUB",
+                        "lazy stub signature does not match its side-table body",
+                    ));
+                }
+            }
             if func.blocks.len() != 1
                 || !func.blocks[0].instructions.is_empty()
                 || !matches!(func.blocks[0].terminator, TerminatorV2::Return { count: 0 })
@@ -133,15 +149,6 @@ pub fn verify_ir_v2(
                 return Err(invalid(
                     "E-IR-LAZY-STUB",
                     "lazy stub must be a single empty block returning nothing",
-                ));
-            }
-            if body.name != key
-                || body.params.len() != func.params.len()
-                || body.results.len() != func.results.len()
-            {
-                return Err(invalid(
-                    "E-IR-LAZY-STUB",
-                    "lazy stub signature does not match its side-table body",
                 ));
             }
             local_counts.push(0usize);

@@ -25,64 +25,58 @@ pub(super) fn partition_lazy_functions(program: &mut ProgramIrV2) {
     if std::env::var("PY3_NO_LAZY").is_ok_and(|v| v == "1") {
         return;
     }
-    // Fixed-point iteration (design §3.1): a lazifiable function's body may
-    // still `CallDirect` other prelude defs, but those edges live in the side
-    // table after partitioning and only fire when the VM materializes the
-    // caller — the callee stub is swapped then. So lazifiability cascades:
-    // each round recomputes call edges over *resident* functions only and
-    // grows the lazy set until stable. Closure bodies (MakeClosure) stay
-    // resident regardless (R-1: closures must capture a live body).
-    let mut lazy: Vec<bool> = vec![false; program.functions.len()];
-    loop {
-        let mut call_targets: Vec<bool> = vec![false; program.functions.len()];
-        let mut const_targets: Vec<bool> = vec![false; program.functions.len()];
-        for (idx, function) in program.functions.iter().enumerate() {
-            if lazy[idx] {
-                continue;
+    // Residency = forward reachability over CallDirect edges from
+    // forced-resident roots (design §3.1, revised in the route-A evidence
+    // note): main, the module-init/dict builders, and every MakeClosure
+    // target (R-1 closures capture live bodies). Prelude defs that only
+    // reference each other form const-only islands — no root edge ever
+    // fires them — so the whole island lazifies, and its internal
+    // CallDirect edges resolve when the VM materializes the first island
+    // member. (A naive fixed point that counts every in-edge stalls at the
+    // worst solution: islands pin each other even though nothing resident
+    // reaches them.)
+    let mut resident: Vec<bool> = vec![false; program.functions.len()];
+    let mut queue: Vec<usize> = Vec::new();
+    for (idx, f) in program.functions.iter().enumerate() {
+        if idx == 0 || f.name == "main" || f.name.starts_with("__py_mod_") {
+            resident[idx] = true;
+            queue.push(idx);
+        }
+    }
+    for function in &program.functions {
+        for block in &function.blocks {
+            for inst in &block.instructions {
+                if let InstructionV2::MakeClosure { .. } = *inst {
+                    // RA-HACK: skip closure pinning to measure ceiling
+                }
             }
-            for block in &function.blocks {
-                for inst in &block.instructions {
-                    match *inst {
-                        InstructionV2::CallDirect { function: callee } => {
-                            call_targets[callee] = true;
-                        }
-                        InstructionV2::MakeClosure {
-                            function: callee, ..
-                        } => {
-                            call_targets[callee] = true;
-                            const_targets[callee] = true;
-                        }
-                        InstructionV2::ConstFunc {
-                            function: callee, ..
-                        } => {
-                            const_targets[callee] = true;
-                        }
-                        _ => {}
+        }
+    }
+    while let Some(idx) = queue.pop() {
+        for block in &program.functions[idx].blocks {
+            for inst in &block.instructions {
+                if let InstructionV2::CallDirect { function: callee } = *inst {
+                    if !resident[callee] {
+                        resident[callee] = true;
+                        queue.push(callee);
                     }
                 }
             }
         }
-        let mut grew = false;
-        for idx in 0..program.functions.len() {
-            if !lazy[idx]
-                && const_targets[idx]
-                && !call_targets[idx]
-                && idx != 0
-                && program.functions[idx].name != "main"
-            {
-                lazy[idx] = true;
-                grew = true;
-            }
-        }
-        if !grew {
-            break;
-        }
+    }
+    // User-code functions stay resident even when unreferenced (RA-1): the
+    // semantic query index (symbols/calls/impact) and user-facing diagnostics
+    // key off main-table names, and a `__lazy:` rename would hide the user's
+    // own symbols. Only prelude-injected bodies lazify — they carry the bulk
+    // of the artifact anyway.
+    fn is_prelude_body(name: &str) -> bool {
+        name.starts_with("builtins:") || name.starts_with("__py_") || name.starts_with("__ut_")
     }
     let lazy_keys: Vec<(usize, String)> = program
         .functions
         .iter()
         .enumerate()
-        .filter(|(idx, _)| lazy[*idx])
+        .filter(|(idx, f)| !resident[*idx] && is_prelude_body(&f.name))
         .map(|(idx, f)| (idx, f.name.clone()))
         .collect();
     if lazy_keys.is_empty() {

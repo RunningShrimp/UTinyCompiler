@@ -15,7 +15,8 @@
 /// (path from the workspace root, line cap, why the file is over the limit).
 pub const OVERSIZE_FILES: [(&str, usize, &str); 1] = [(
     "crates/utiny-ir/src/v2/inst.rs",
-    716,
+    728,
     "`enum InstructionV2` (405 lines) cannot be cut: it stays registered with its reason; \
-         the other 22 items move out (T12)",
+         the other 22 items move out (T12). Cap 716→728 on 2026-12-11: route A/C added \
+         `VerifiedIrV2::with_program` + `Clone` for the lazy side-table split",
 )];

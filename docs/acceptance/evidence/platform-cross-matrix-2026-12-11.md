@@ -33,3 +33,14 @@
 
 - rt_go wasm32 ctx_switch 端口 或 c11 scope-lowering 瘦身（二选一可解锁一般程序 wasm32 exe）→ 矩阵 wasm32 腿升级为全等价。
 - linux x86_64 CI 宿主接入后恢复 x86_64 双腿。
+
+## 追加（同日）：scope-lowering 修复，wasm32 腿升级为全等价（用户对话框裁决 B）
+
+初版矩阵把含块 fixture 的 wasm32 腿记为 documented skip。后续两轮实测修正：
+
+1. **「删 scope 指令」路线证伪**：c11 直接停发 ScopeEnter/ScopeExit 后 `m3_memory_pointers` 的 `vla_dangle` 用例红（期望 E-VM-DANGLING-PTR 实得 ok）——ScopeExit 承担 VM 栈槽释放语义，不是纯 no-op，删除即语义回归（红态留痕于会话记录）。
+2. **落地方案（保留指令、修正归属）**：
+   - `runtime.rs required_components`：ScopeEnter/ScopeExit 移出 rt_go 触发集——scope 深度与栈释放是 VM 内建语义；真 cleanup 机制（CleanupPush/TryPush 等）自己会把 rt_go 拉进来。
+   - `codegen/emit_inst/misc.rs`：scope 指令仅在函数含 cleanup frame（`needs_cleanup_frame`，cpp RAII / rust drop）时发射 `utiny_scope_enter/exit` 调用，否则 no-op——LLVM 的 alloca 生命周期由插入位置天然表达。
+3. **结果**：sum_loop / branch_max 的 wasm32 腿升级为全等价断言并绿（build→wasm-ld→node embedder，结果 42/43）；m3_memory_pointers 11/11 恢复绿；node embedder 以 `Proxy` env 提供 freestanding libc/编译器辅助符号（`__multi3` 以 BigInt 实现精确提供）。
+4. **新发现（独立 bug，documented skip 留痕）**：i64_math（`long long` 乘/移位链）wasm32 通道返回 3 ≠ VM/aarch64 的 44——i64 算术在 wasm codegen 路径存在跨端语义分歧（`__multi3` 路径），矩阵以 `assert_cross_wasm(2, None)` 逐次记录实测值而非静默通过；修复后恢复断言。

@@ -924,11 +924,6 @@ def __utiny_raise(x):
     __utiny_raise_packet(x, _exc_display(x))
 
 
-def __py_name_error(name):
-    x = __utiny_call(_name2cls["NameError"], ["name '" + name + "' is not defined"], {})
-    __utiny_raise_packet(x, "NameError: name '" + name + "' is not defined")
-
-
 def __py_missing_arg(name):
     __utiny_raise(__utiny_call(_name2cls["TypeError"], ["missing required argument: '" + name + "'"], {}))
 

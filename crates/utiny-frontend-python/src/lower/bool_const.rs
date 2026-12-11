@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::CID_NAME_ERROR;
 
 impl<'a> FnCtx<'a> {
     pub(super) fn bool_const(&mut self, b: bool) -> Temp {
@@ -179,12 +180,31 @@ impl<'a> FnCtx<'a> {
         });
         self.t_store(res);
         self.fb.jump(blk_end);
-        // else: raise NameError
+        // else: raise NameError — directly emitted (class allocator + raise
+        // packet intrinsic), NOT via a builtins-dict helper lookup, so the
+        // miss path stays self-sufficient even when the prelude is narrowed
+        // (TEST-PY3-NARROW, route D of the 2026-12-11 research report).
         self.fb.switch_to(blk_fail);
         let name_t = self.str_const(name);
-        let r = self.emit_helper_call("__py_name_error", &[name_t]);
-        self.temp_free(r);
+        let disp = self.str_const(&format!("name '{name}' is not defined"));
+        let alloc_idx = self.prog.intrinsics.class_allocs[&CID_NAME_ERROR];
+        let unit = self.temp_alloc();
+        self.fb.emit(InstructionV2::DynConst {
+            lit: DynLiteral::Null,
+        });
+        self.t_store(unit);
+        self.t_load(unit);
+        self.t_load(unit);
+        self.fb.emit(InstructionV2::CallDirect {
+            function: alloc_idx,
+        });
+        let exc = self.temp_alloc();
+        self.t_store(exc);
+        let _ = self.emit_intrinsic("__ut_raise_packet", &[exc, disp]);
+        self.temp_free(exc);
+        self.temp_free(unit);
         self.temp_free(name_t);
+        self.temp_free(disp);
         self.fb.emit(InstructionV2::DynConst {
             lit: DynLiteral::Null,
         });

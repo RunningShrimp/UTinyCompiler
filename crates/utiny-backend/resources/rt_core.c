@@ -1,8 +1,28 @@
 /* libutiny_rt_core — deterministic native runtime for UTinyCompiler (SPEC-NATIVE-001) */
 #include <stdint.h>
+#if defined(__wasm__) || defined(__wasm32__)
+/* Freestanding wasm has no libc headers; the embedder provides the libc
+ * symbols at link time, so declarations suffice (SPEC-NATIVE-001 wasm32
+ * freestanding profile). */
+typedef struct _UTINY_RT_FILE FILE;
+extern int fputs(const char *, FILE *);
+extern int fputc(int, FILE *);
+extern int snprintf(char *, unsigned long, const char *, ...);
+extern void *stderr;
+typedef unsigned long size_t;
+extern void exit(int);
+extern void *malloc(unsigned long);
+extern void *memcpy(void *, const void *, unsigned long);
+extern unsigned long strlen(const char *);
+extern int memcmp(const void *, const void *, unsigned long);
+extern int strcmp(const char *, const char *);
+extern double strtod(const char *, char **);
+extern long long strtoll(const char *, char **, int);
+#else
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#endif
 
 typedef struct { const char *ptr; int64_t len; } utiny_str_t;
 typedef struct { int64_t value; int8_t ok; } utiny_parse_i64_t;

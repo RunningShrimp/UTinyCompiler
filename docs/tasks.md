@@ -335,6 +335,17 @@
   - 验证命令：`cargo test --locked --workspace --test p51d_ub_lifecycle && cargo fmt --all -- --check && cargo clippy --locked -p utiny-ir --all-targets -- -D warnings && bash scripts/self-check.sh`
   - Git 检查点：`feat(miri): propagate freed-return sentinel across chained callers`
   - 验证证据：2026-12-11 红态 31 passed/1 failed（仅 t31 在 expect_err 失败=缺口本体，/tmp/p51d_t32_red_2026-12-11.log）→ 绿态 32 passed/0 failed（/tmp/p51d_t32_green_2026-12-11.log）；fmt/clippy(-p utiny-ir)/self-check 绿，棘轮 summary.rs 287/trace.rs 298；全仓 16:10 终版 172 套 981 passed/0 failed（/tmp/p51d_t32_full_2026-12-11.log）。证据文档 docs/acceptance/evidence/p51-freed-return-chain-2026-12-11.md。
+- [x] T33 二级指针 cell 载荷链式传输：pointee_free_of 经透传调用方重导出（`check --miri` · T32 链式对称位；三线裁决第③线第 7 增量）
+  - 用户动作：2026-12-11 T32 闭环后用户裁决「继续」（引用候选「T33 二级指针 cell 载荷传输……立项继续」）。
+  - 缺口：单跳 cell→origin 传输已存在（p51e：`state.site_content` + `summary.pointee_free_of` + 调用点 `release = site_content.get(known)`）；链式场景 M 原样转发 cell 参数给 L（L 解引用释放 pointee）时，M 调用点 `site_content.get(param_site(k))` 为空 ⇒ 效果丢弃 ⇒ M.pointee_free_of 空 ⇒ 顶层解析不到，链断第二跳。
+  - 机制：调用点 arg 为自身 `param_site(k)` 且内容记录不可解析时，向 `state.pointee_free_of` 重导出 k（与 T32 returns_freed 链式对称）；trace.rs 298/300 达棘轮上限，同步把调用点摘要效果块拆出为 `call_transport.rs`。
+  - 已知边界：M 若经自身参数存储建立内容记录（`site_content[param_site(k)]`），沿用现单跳语义释放该记录，不重导出（pre-existing 不精确面，留后续候选）。
+  - 对应规格：roadmap 维度 2「战略前移行为门禁」（Miri 级语义对齐）。
+  - 前置依赖：T30/T31/T32。写入边界：`crates/utiny-ir/src/v2/verify/ub_lifetime/trace.rs`、`crates/utiny-ir/src/v2/verify/ub_lifetime/call_transport.rs`（新）、`tests/p51d_ub_lifecycle.rs`。
+  - 验收标准：① 三跳 cell 链（top 分配 cell C 并存入 X → M 原样转发 C → L 解引用释放 pointee）顶层解引用 X 报既有 `E-UB-USE-AFTER-FREE`（零新码）；② 单跳直传 guard（top→leaf，无透传）保持绿；③ t27/t29/t30/t31/t32 存量绿；④ 300 行棘轮绿（trace.rs 拆分后两文件均 <300）；⑤ fmt/clippy/self-check 绿。
+  - 验证命令：`cargo test --locked --workspace --test p51d_ub_lifecycle && cargo fmt --all -- --check && cargo clippy --locked -p utiny-ir --all-targets -- -D warnings && bash scripts/self-check.sh`
+  - Git 检查点：`feat(miri): chain pointee-free transport through passthrough callers`
+  - 验证证据：2026-12-11 红态 33 passed/1 failed（仅 t33 断言失败=链式缺口本体，/tmp/p51d_t33_red_2026-12-11.log）→ 绿态 34 passed/0 failed（/tmp/p51d_t33_green_2026-12-11.log）；fmt/clippy(-p utiny-ir)/self-check 绿，棘轮拆分 trace.rs 298→264 + call_transport.rs 74（新）；全仓 HEAD=c364e33 复跑 awk 聚合 154 套 983 passed/0 failed（/tmp/p51d_t33_full_2026-12-11.log）。证据文档 docs/acceptance/evidence/p51-pointee-chain-2026-12-11.md。
 
 ## 任务完成定义
 

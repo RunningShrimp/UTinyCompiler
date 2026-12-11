@@ -2120,3 +2120,104 @@ fn t34_single_hop_pointee_free_still_resolves_cell_content() {
     let module = build_module_functions("ub34", "caller_probe", vec![leaf, caller], table);
     assert_eq!(first_finding_code(module), "E-UB-USE-AFTER-FREE");
 }
+
+#[test]
+fn t35_callee_cell_overwrite_must_not_resurrect_stale_record() {
+    // T34: the callee stores its own fresh allocation through the cell
+    // parameter and releases it. The caller's content record for that cell
+    // is stale after the call; freeing "through the cell" afterwards must
+    // stay clean instead of reporting a phantom double free.
+    let mut table = TypeTable::new_v2();
+    let ptr_ty = pointer_ty(&mut table);
+    let cell_ty = table.intern(TypeKind::Pointer {
+        target: ptr_ty,
+        qualifiers: Qualifiers::default(),
+        allow_arithmetic: false,
+    });
+    let overwrite = FunctionIrV2 {
+        name: "overwrite_cell".to_owned(),
+        params: vec![cell_ty],
+        results: vec![],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(1, ptr_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty,
+                    count_on_stack: false,
+                    source: span(1, 8),
+                },
+                InstructionV2::StoreLocal(1),
+                InstructionV2::LoadLocal(0),
+                InstructionV2::LoadLocal(1),
+                InstructionV2::StorePtrAt {
+                    ptr_ty: cell_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(9, 16),
+                },
+                InstructionV2::LoadLocal(1),
+                InstructionV2::HeapFreeAt {
+                    ptr_ty,
+                    source: span(17, 24),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 0 },
+        }],
+    };
+    let caller = FunctionIrV2 {
+        name: "caller_probe".to_owned(),
+        params: vec![],
+        results: vec![],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(0, ptr_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty,
+                    count_on_stack: false,
+                    source: span(0, 20),
+                },
+                InstructionV2::StoreLocal(0),
+                InstructionV2::Local(1, cell_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty: cell_ty,
+                    count_on_stack: false,
+                    source: span(21, 40),
+                },
+                InstructionV2::StoreLocal(1),
+                InstructionV2::LoadLocal(1),
+                InstructionV2::LoadLocal(0),
+                InstructionV2::StorePtrAt {
+                    ptr_ty: cell_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(41, 60),
+                },
+                InstructionV2::LoadLocal(0),
+                InstructionV2::HeapFreeAt {
+                    ptr_ty,
+                    source: span(61, 68),
+                },
+                InstructionV2::LoadLocal(1),
+                InstructionV2::CallDirect { function: 0 },
+                InstructionV2::LoadLocal(1),
+                InstructionV2::LoadPtrAt {
+                    ptr_ty: cell_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(69, 76),
+                },
+                InstructionV2::HeapFreeAt {
+                    ptr_ty,
+                    source: span(77, 84),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 0 },
+        }],
+    };
+    let module = build_module_functions("ub35", "caller_probe", vec![overwrite, caller], table);
+    let verified = verified(module);
+    check_module_undefined_behavior(&verified)
+        .expect("a callee cell overwrite must not resurrect the caller's stale record");
+}

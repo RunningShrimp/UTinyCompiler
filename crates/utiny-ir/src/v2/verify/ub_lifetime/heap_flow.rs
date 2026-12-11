@@ -13,6 +13,13 @@ use super::state::BlockState;
 /// content record and clears any stash; a parameter value stashes the
 /// (site, parameter) pair; an unknown store clears both.
 pub(super) fn record_store(state: &mut BlockState, base: u32, stored: Option<u32>) {
+    // T34: any store through the callee's own cell parameter marks the
+    // write so the call site can invalidate the caller-side record for
+    // that argument (union semantics: the summary collects the mark from
+    // every reachable Return path).
+    if is_param_origin(base) {
+        state.cell_writes.insert(param_index(base));
+    }
     match stored {
         Some(value) if !is_param_origin(value) || value == NULL_ORIGIN => {
             state.site_content.insert(base, value);

@@ -8,7 +8,10 @@
 //! release whose argument is the caller's own parameter and whose
 //! content record does not resolve re-exports the effect for that
 //! parameter (T33), so the release rides through arbitrarily many
-//! passthrough callers.
+//! passthrough callers. A callee that instead writes through its own
+//! cell parameter invalidates the caller-side record for that argument
+//! (T34), so a later release through the cell resolves to unknown and
+//! stays clean.
 
 use super::errors::{double_free, null_arg, out_of_bounds};
 use super::origins::{NULL_ORIGIN, is_param_origin, param_index};
@@ -69,6 +72,15 @@ pub(super) fn transport(
             return Err(double_free(func, release, None));
         }
         state.freed.insert(release);
+    }
+    // T34: arguments whose cell the callee wrote through lose their
+    // caller-side records -- the stale origin can no longer be resolved,
+    // so a later release through the cell stays clean.
+    for k in &summary.cell_writes {
+        if let Some(known) = args.get(*k).copied().flatten() {
+            state.site_content.remove(&known);
+            state.heap_param_cells.remove(&known);
+        }
     }
     Ok(())
 }

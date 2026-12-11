@@ -47,6 +47,12 @@ pub(super) struct BlockState {
     /// function. Feeds the interprocedural alias-free summary: a call site
     /// can then mark the caller-side pointee allocation as released.
     pub(super) pointee_free_of: BTreeSet<usize>,
+    /// Parameter indices whose cell was written through on some path
+    /// (union semantics, unlike the definite facts above). Feeds the
+    /// interprocedural invalidation summary (T34): a call site clears the
+    /// caller-side content/stash records of arguments whose callee
+    /// overwrote the cell, so stale origins cannot resurrect.
+    pub(super) cell_writes: BTreeSet<usize>,
     /// The most recent pointer origin dereferenced by `LoadPtrAt`, or None.
     /// A one-value window mirroring `last_const`: lowering always places
     /// `HeapFreeAt` right after the load whose result it releases.
@@ -124,6 +130,11 @@ impl BlockState {
                 .intersection(&incoming.pointee_free_of)
                 .copied()
                 .collect(),
+            cell_writes: {
+                let mut joined = self.cell_writes.clone();
+                joined.extend(incoming.cell_writes.iter().copied());
+                joined
+            },
         }
     }
 }

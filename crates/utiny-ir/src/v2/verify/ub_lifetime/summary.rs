@@ -96,6 +96,7 @@ pub(super) fn fixpoint(
         alloc_len: BTreeMap::new(),
         param_reach: BTreeMap::new(),
         pointee_free_of: BTreeSet::new(),
+        cell_writes: BTreeSet::new(),
         last_loaded_from: None,
         last_const: None,
     });
@@ -178,6 +179,10 @@ pub(super) struct FuncSummary {
     /// that same path (a parameter or a heap site): the callee returns a
     /// dangling pointer unconditionally (T30).
     pub(super) returns_freed: bool,
+    /// Parameter indices whose cell is written through on some path (union
+    /// of the per-path marks, T34): a call site clears the caller-side
+    /// content/stash records of those arguments.
+    pub(super) cell_writes: BTreeSet<usize>,
 }
 
 pub(super) fn summarize(
@@ -193,6 +198,7 @@ pub(super) fn summarize(
     let (mut return_tops, mut reach_candidates): (Vec<Option<u32>>, Vec<BTreeMap<usize, i64>>) =
         (Vec::new(), Vec::new());
     let mut pointee_free_candidates: Vec<BTreeSet<usize>> = Vec::new();
+    let mut cell_write_candidates: Vec<BTreeSet<usize>> = Vec::new();
     for (bidx, state) in states.iter().enumerate() {
         let returns = matches!(&func.blocks[bidx].terminator, TerminatorV2::Return { .. });
         if !returns || state.is_none() {
@@ -221,6 +227,7 @@ pub(super) fn summarize(
         deref_candidates.push(replay.deref_params);
         pointee_free_candidates.push(replay.pointee_free_of);
         reach_candidates.push(replay.param_reach.clone());
+        cell_write_candidates.push(replay.cell_writes.clone());
         return_tops.push(stack.last().copied().flatten());
     }
     let mut freed = BTreeSet::new();
@@ -276,6 +283,10 @@ pub(super) fn summarize(
             param_reach.insert(*k, bound.expect("candidate holds the key"));
         }
     }
+    let mut cell_writes = BTreeSet::new();
+    for writes in &cell_write_candidates {
+        cell_writes.extend(writes.iter().copied());
+    }
     Ok(FuncSummary {
         freed,
         deref,
@@ -283,5 +294,6 @@ pub(super) fn summarize(
         param_reach,
         returns_null,
         returns_freed,
+        cell_writes,
     })
 }

@@ -113,6 +113,7 @@ fn create_preheader(f: &mut LirFunction, lp: &Loop, outside: &[usize]) -> usize 
         id,
         insts: Vec::new(),
         terminator: LirTerminator::Jump(lp.header),
+        source: None,
     });
     for block in &mut f.blocks {
         if !outside.contains(&block.id) {

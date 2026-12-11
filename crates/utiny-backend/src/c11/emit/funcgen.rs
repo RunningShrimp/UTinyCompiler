@@ -75,6 +75,7 @@ fn params_text(f: &LirFunction) -> String {
 }
 
 /// The full emission of one function definition.
+#[allow(clippy::too_many_arguments)]
 pub fn emit_function_body(
     w: &mut Writer,
     functions: &[LirFunction],
@@ -83,6 +84,9 @@ pub fn emit_function_body(
     index: &BTreeMap<&str, usize>,
     safety: bool,
     ret_ty: &ReturnType,
+    lines: &BTreeMap<String, utiny_core::diagnostic::LineIndex>,
+    sources: &BTreeMap<String, String>,
+    anchor: &mut Option<(String, usize)>,
 ) -> Result<(), Box<Diagnostic>> {
     let f = &functions[idx];
     let cname = super::fn_name(idx);
@@ -105,6 +109,7 @@ pub fn emit_function_body(
     let mut blocks: Vec<&utiny_lir::LirBlock> = f.blocks.iter().collect();
     blocks.sort_by_key(|b| if b.id == f.entry { 0 } else { 1 });
     for block in blocks {
+        emit_line_anchor(w, block, lines, sources, anchor);
         if targeted.contains(&block.id) {
             w.raw(&format!("utiny_bb{}: ;", block.id));
         }
@@ -148,5 +153,33 @@ fn emit_phi_temp_decls(w: &mut Writer, ctx: &FuncCtx) {
             p.dst.0,
             zero_init(p.ty)
         ));
+    }
+}
+
+/// Emits a `#line N "file"` anchor when the block carries a source span that
+/// resolves against `CodegenOptions.sources` and differs from the previous
+/// anchor. A wrong anchor is worse than no anchor, so any resolution failure
+/// (unknown file, offset past the source) silently keeps the previous state.
+fn emit_line_anchor(
+    w: &mut Writer,
+    block: &utiny_lir::LirBlock,
+    lines: &BTreeMap<String, utiny_core::diagnostic::LineIndex>,
+    sources: &BTreeMap<String, String>,
+    anchor: &mut Option<(String, usize)>,
+) {
+    let Some(span) = &block.source else {
+        return;
+    };
+    let Some(src) = sources.get(&span.file) else {
+        return;
+    };
+    let Some(index) = lines.get(&span.file) else {
+        return;
+    };
+    let end = span.end.max(span.start);
+    let loc = index.location(src, span.start, end);
+    if anchor.as_ref() != Some(&(span.file.clone(), loc.line)) {
+        w.raw(&format!("#line {} \"{}\"", loc.line, span.file));
+        *anchor = Some((span.file.clone(), loc.line));
     }
 }

@@ -22,6 +22,7 @@ pub(super) struct Lowerer<'a> {
     pub(super) blocks: Vec<LirBlock>,
     pub(super) cur_id: usize,
     pub(super) cur: Vec<LirInst>,
+    pub(super) cur_span: Option<utiny_core::diagnostic::SourceSpan>,
     pub(super) slots: BTreeMap<usize, Slot>,
     pub(super) traps: BTreeMap<String, usize>,
 }
@@ -42,6 +43,7 @@ impl Lowerer<'_> {
             id: self.cur_id,
             insts: std::mem::take(&mut self.cur),
             terminator,
+            source: self.cur_span.take(),
         });
     }
 
@@ -57,6 +59,7 @@ impl Lowerer<'_> {
             terminator: LirTerminator::Trap {
                 code: code.to_owned(),
             },
+            source: None,
         });
         self.traps.insert(code.to_owned(), id);
         id

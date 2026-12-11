@@ -128,6 +128,13 @@ pub struct LirBlock {
     pub id: usize,
     pub insts: Vec<LirInst>,
     pub terminator: LirTerminator,
+    /// Optional source anchor for `#line` mapping on emission. Filled by the
+    /// lowerer from the first spanned IR instruction of the block; `None` for
+    /// optimizer-rebuilt blocks and safety traps (a wrong anchor is worse than
+    /// no anchor, so late passes never guess). Absent from serialized `.ulir`
+    /// when `None`, keeping artifacts byte-stable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<utiny_core::diagnostic::SourceSpan>,
 }
 
 /// An SSA function: parameters `Reg(0..n)`, basic blocks, and an entry block id.

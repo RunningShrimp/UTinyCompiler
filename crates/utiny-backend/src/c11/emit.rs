@@ -23,7 +23,7 @@ mod writer;
 
 use analysis::{ModuleInfo, analyze_module};
 use funcgen::return_type;
-use utiny_core::diagnostic::DiagnosticResult;
+use utiny_core::diagnostic::{DiagnosticResult, LineIndex};
 use utiny_lir::LirFunction;
 use writer::Writer;
 
@@ -48,6 +48,12 @@ pub fn emit_lir_module_to_c11(
     opts: &CodegenOptions,
 ) -> DiagnosticResult<String> {
     let info = analyze_module(functions, opts.safety_checks)?;
+    let lines: std::collections::BTreeMap<String, LineIndex> = opts
+        .sources
+        .iter()
+        .map(|(k, v)| (k.clone(), LineIndex::from_str(v)))
+        .collect();
+    let mut anchor: Option<(String, usize)> = None;
     let mut w = Writer::new();
     write_file_header(&mut w);
     for inc in INCLUDES {
@@ -59,7 +65,16 @@ pub fn emit_lir_module_to_c11(
     write_extern_prototypes(&mut w, &info);
     write_forward_decls(&mut w, functions);
     for idx in 0..functions.len() {
-        emit_one_function(&mut w, &info, functions, idx, opts.safety_checks)?;
+        emit_one_function(
+            &mut w,
+            &info,
+            functions,
+            idx,
+            opts.safety_checks,
+            &lines,
+            &opts.sources,
+            &mut anchor,
+        )?;
     }
     emit_c_main(&mut w, &info, functions)?;
     Ok(w.finish())
@@ -129,17 +144,32 @@ fn params_decl(f: &LirFunction) -> String {
         .join(", ")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_one_function(
     w: &mut Writer,
     info: &ModuleInfo,
     functions: &[LirFunction],
     idx: usize,
     safety: bool,
+    lines: &std::collections::BTreeMap<String, LineIndex>,
+    sources: &std::collections::BTreeMap<String, String>,
+    anchor: &mut Option<(String, usize)>,
 ) -> DiagnosticResult<()> {
     let f = &functions[idx];
     let ctx = &info.ctxs[idx];
     let ret = return_type(idx, &f.results);
-    funcgen::emit_function_body(w, functions, idx, ctx, &info.index, safety, &ret)?;
+    funcgen::emit_function_body(
+        w,
+        functions,
+        idx,
+        ctx,
+        &info.index,
+        safety,
+        &ret,
+        lines,
+        sources,
+        anchor,
+    )?;
     Ok(())
 }
 

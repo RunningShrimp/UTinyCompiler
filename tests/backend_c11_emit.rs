@@ -26,6 +26,7 @@ fn function(
         results: results.to_vec(),
         entry: 0,
         blocks: vec![LirBlock {
+            source: None,
             id: 0,
             insts,
             terminator: LirTerminator::Return(ret.iter().map(|r| Reg(*r)).collect()),

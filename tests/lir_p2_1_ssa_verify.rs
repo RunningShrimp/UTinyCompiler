@@ -24,6 +24,7 @@ fn valid_add_fn() -> LirFunction {
         results: vec![i32_ty()],
         entry: 0,
         blocks: vec![LirBlock {
+            source: None,
             id: 0,
             insts: vec![LirInst::BinOp {
                 dst: r(2),
@@ -92,6 +93,7 @@ fn test_lir_p2_1_04_phi_incoming_block_correspondence() {
         entry: 0,
         blocks: vec![
             LirBlock {
+                source: None,
                 id: 0,
                 insts: vec![],
                 terminator: LirTerminator::Branch {
@@ -101,6 +103,7 @@ fn test_lir_p2_1_04_phi_incoming_block_correspondence() {
                 },
             },
             LirBlock {
+                source: None,
                 id: 1,
                 insts: vec![LirInst::ConstInt {
                     dst: r(1),
@@ -110,6 +113,7 @@ fn test_lir_p2_1_04_phi_incoming_block_correspondence() {
                 terminator: LirTerminator::Jump(3),
             },
             LirBlock {
+                source: None,
                 id: 2,
                 insts: vec![LirInst::ConstInt {
                     dst: r(2),
@@ -119,6 +123,7 @@ fn test_lir_p2_1_04_phi_incoming_block_correspondence() {
                 terminator: LirTerminator::Jump(3),
             },
             LirBlock {
+                source: None,
                 id: 3,
                 insts: vec![LirInst::Phi {
                     dst: r(3),
@@ -160,6 +165,7 @@ fn test_lir_p2_1_06_valid_phi_passes() {
         entry: 0,
         blocks: vec![
             LirBlock {
+                source: None,
                 id: 0,
                 insts: vec![],
                 terminator: LirTerminator::Branch {
@@ -169,6 +175,7 @@ fn test_lir_p2_1_06_valid_phi_passes() {
                 },
             },
             LirBlock {
+                source: None,
                 id: 1,
                 insts: vec![LirInst::ConstInt {
                     dst: r(1),
@@ -178,6 +185,7 @@ fn test_lir_p2_1_06_valid_phi_passes() {
                 terminator: LirTerminator::Jump(3),
             },
             LirBlock {
+                source: None,
                 id: 2,
                 insts: vec![LirInst::ConstInt {
                     dst: r(2),
@@ -187,6 +195,7 @@ fn test_lir_p2_1_06_valid_phi_passes() {
                 terminator: LirTerminator::Jump(3),
             },
             LirBlock {
+                source: None,
                 id: 3,
                 insts: vec![LirInst::Phi {
                     dst: r(3),

@@ -409,6 +409,7 @@ fn int_fn(name: &str, params: &[LirType], insts: Vec<LirInst>, ret: Reg) -> LirF
         ],
         entry: 0,
         blocks: vec![LirBlock {
+            source: None,
             id: 0,
             insts,
             terminator: LirTerminator::Return(vec![ret]),

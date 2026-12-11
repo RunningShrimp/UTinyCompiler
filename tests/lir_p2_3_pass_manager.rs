@@ -27,6 +27,7 @@ fn bb(id: usize, insts: Vec<LirInst>, terminator: LirTerminator) -> LirBlock {
         id,
         insts,
         terminator,
+        source: None,
     }
 }
 

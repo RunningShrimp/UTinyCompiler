@@ -126,6 +126,7 @@ fn clone_block(
         id,
         insts,
         terminator,
+        source: None,
     })
 }
 

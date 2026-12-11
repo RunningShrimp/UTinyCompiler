@@ -158,6 +158,7 @@ fn int_fn(name: &str, results: &[LirType], insts: Vec<LirInst>, ret: Vec<u32>) -
         results: results.to_vec(),
         entry: 0,
         blocks: vec![LirBlock {
+            source: None,
             id: 0,
             insts,
             terminator: LirTerminator::Return(ret.into_iter().map(Reg).collect()),

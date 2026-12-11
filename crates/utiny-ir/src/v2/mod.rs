@@ -3,6 +3,8 @@ pub mod artifact;
 pub mod bigint;
 pub mod dyn_runtime;
 pub mod inst;
+pub mod inst_span;
+pub use inst_span::instruction_span;
 pub mod lift_v1;
 pub mod linker;
 pub mod memory;

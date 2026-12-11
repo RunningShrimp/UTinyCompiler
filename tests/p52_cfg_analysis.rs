@@ -53,7 +53,10 @@ fn program_with(functions: Vec<FunctionIrV2>) -> ProgramIrV2 {
     }
 }
 
-#[expect(dead_code, reason = "kept for future verify-gate wiring of E-IR-UNREACHABLE")]
+#[expect(
+    dead_code,
+    reason = "kept for future verify-gate wiring of E-IR-UNREACHABLE"
+)]
 fn err_code<T: std::fmt::Debug>(
     result: Result<T, Box<utiny_compiler::diagnostic::Diagnostic>>,
 ) -> String {

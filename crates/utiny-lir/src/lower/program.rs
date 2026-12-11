@@ -33,6 +33,7 @@ pub fn lower_function_to_lir(
         itables,
         next_reg: f.params.len() as u32,
         next_block: f.blocks.len(),
+        cur_span: None,
         blocks: Vec::new(),
         cur_id: f.entry,
         cur: Vec::new(),
@@ -74,6 +75,10 @@ pub fn lower_function_to_lir(
 
     for (bidx, b) in f.blocks.iter().enumerate() {
         lw.cur_id = bidx;
+        lw.cur_span = b
+            .instructions
+            .iter()
+            .find_map(|inst| utiny_ir::v2::instruction_span(inst).cloned());
         lw.cur = if bidx == f.entry {
             prologue.take().unwrap_or_default()
         } else {

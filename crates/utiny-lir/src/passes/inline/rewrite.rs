@@ -126,6 +126,7 @@ fn rewrite_site(
         id: cont,
         insts: suffix,
         terminator: orig_term,
+        source: None,
     });
     f.blocks.extend(clone);
 

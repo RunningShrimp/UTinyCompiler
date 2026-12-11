@@ -19,6 +19,7 @@
 
 use utiny_core::diagnostic::DiagnosticResult;
 
+mod call_transport;
 mod errors;
 mod heap_flow;
 mod origins;

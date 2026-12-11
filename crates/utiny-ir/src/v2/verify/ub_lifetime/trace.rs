@@ -6,9 +6,8 @@
 //! instead of guessing, so unknown values never produce a finding.
 
 use super::super::block::StackDelta;
-use super::errors::{
-    double_free, null_arg, null_deref, out_of_bounds, uninitialized_read, use_after_free,
-};
+use super::call_transport;
+use super::errors::{double_free, null_deref, uninitialized_read, use_after_free};
 use super::heap_flow;
 use super::origins::{FREED_RETURN_ORIGIN, NULL_ORIGIN, is_param_origin};
 use super::ptr_arith;
@@ -186,40 +185,7 @@ pub(super) fn apply_instruction(
             for arg in args.iter().flatten() {
                 state.escaped.insert(*arg);
             }
-            if let Some(summaries) = summaries.get(*function) {
-                for (k, arg) in args.iter().enumerate() {
-                    if summaries.deref.contains(&k) && arg == &Some(NULL_ORIGIN) && report {
-                        return Err(null_arg(func, *function, k, None));
-                    }
-                    if let Some(reach) = summaries.param_reach.get(&k) {
-                        if let Some(known) = arg {
-                            if let Some(len) = state.alloc_len.get(known) {
-                                if *reach as u64 > *len && report {
-                                    return Err(out_of_bounds(func, *known, *reach, *len, None));
-                                }
-                            }
-                        }
-                    }
-                    if !summaries.freed.contains(&k) && !summaries.pointee_free_of.contains(&k) {
-                        continue;
-                    }
-                    let Some(known) = arg else {
-                        continue;
-                    };
-                    // An alias-free callee releases the argument's pointee
-                    // (T31): the caller-side content record names it.
-                    let release = if summaries.pointee_free_of.contains(&k) {
-                        state.site_content.get(known).copied()
-                    } else {
-                        Some(*known)
-                    };
-                    let Some(release) = release else { continue };
-                    if state.freed.contains(&release) && report {
-                        return Err(double_free(func, release, None));
-                    }
-                    state.freed.insert(release);
-                }
-            }
+            call_transport::transport(func, *function, &args, summaries, state, report)?;
             // A single-result callee hands provenance back when every path
             // returns it: the proven-null constant (T28) or a definitely
             // freed origin (T30) poisons the caller's result stack slot, so

@@ -1944,3 +1944,179 @@ fn t32_freed_return_chain_stays_definite_only() {
     check_module_undefined_behavior(&verified(module))
         .expect("partial-path chain must stay clean (definite-only)");
 }
+
+#[test]
+fn t33_pointee_free_rides_through_passthrough_callers() {
+    // T33: the leaf releases the pointee of its cell parameter (p51e
+    // single hop); a passthrough middle that forwards the cell without
+    // dereferencing it must re-export the effect, or the chain drops the
+    // release at the second hop and the caller's dereference goes silent.
+    let mut table = TypeTable::new_v2();
+    let ptr_ty = pointer_ty(&mut table);
+    let cell_ty = table.intern(TypeKind::Pointer {
+        target: ptr_ty,
+        qualifiers: Qualifiers::default(),
+        allow_arithmetic: false,
+    });
+    let i64_ty = table.i64_id();
+    let leaf = FunctionIrV2 {
+        name: "release_pointee".to_owned(),
+        params: vec![cell_ty],
+        results: vec![],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::LoadLocal(0),
+                InstructionV2::LoadPtrAt {
+                    ptr_ty: cell_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(1, 8),
+                },
+                InstructionV2::HeapFreeAt {
+                    ptr_ty,
+                    source: span(2, 8),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 0 },
+        }],
+    };
+    let middle = FunctionIrV2 {
+        name: "passthrough".to_owned(),
+        params: vec![cell_ty],
+        results: vec![],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::LoadLocal(0),
+                InstructionV2::CallDirect { function: 0 },
+            ],
+            terminator: TerminatorV2::Return { count: 0 },
+        }],
+    };
+    let caller = FunctionIrV2 {
+        name: "caller_probe".to_owned(),
+        params: vec![],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(0, ptr_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty,
+                    count_on_stack: false,
+                    source: span(0, 20),
+                },
+                InstructionV2::StoreLocal(0),
+                InstructionV2::Local(1, cell_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty: cell_ty,
+                    count_on_stack: false,
+                    source: span(21, 40),
+                },
+                InstructionV2::StoreLocal(1),
+                InstructionV2::LoadLocal(1),
+                InstructionV2::LoadLocal(0),
+                InstructionV2::StorePtrAt {
+                    ptr_ty: cell_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(41, 60),
+                },
+                InstructionV2::LoadLocal(1),
+                InstructionV2::CallDirect { function: 1 },
+                InstructionV2::LoadLocal(0),
+                InstructionV2::LoadPtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(61, 80),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module = build_module_functions("ub33", "caller_probe", vec![leaf, middle, caller], table);
+    assert_eq!(first_finding_code(module), "E-UB-USE-AFTER-FREE");
+}
+
+#[test]
+fn t34_single_hop_pointee_free_still_resolves_cell_content() {
+    // T33 guard: without a passthrough middle, the p51e single hop must
+    // keep resolving the caller-side content record; the chain re-export
+    // must not weaken it.
+    let mut table = TypeTable::new_v2();
+    let ptr_ty = pointer_ty(&mut table);
+    let cell_ty = table.intern(TypeKind::Pointer {
+        target: ptr_ty,
+        qualifiers: Qualifiers::default(),
+        allow_arithmetic: false,
+    });
+    let i64_ty = table.i64_id();
+    let leaf = FunctionIrV2 {
+        name: "release_pointee".to_owned(),
+        params: vec![cell_ty],
+        results: vec![],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::LoadLocal(0),
+                InstructionV2::LoadPtrAt {
+                    ptr_ty: cell_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(1, 8),
+                },
+                InstructionV2::HeapFreeAt {
+                    ptr_ty,
+                    source: span(2, 8),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 0 },
+        }],
+    };
+    let caller = FunctionIrV2 {
+        name: "caller_probe".to_owned(),
+        params: vec![],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(0, ptr_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty,
+                    count_on_stack: false,
+                    source: span(0, 20),
+                },
+                InstructionV2::StoreLocal(0),
+                InstructionV2::Local(1, cell_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty: cell_ty,
+                    count_on_stack: false,
+                    source: span(21, 40),
+                },
+                InstructionV2::StoreLocal(1),
+                InstructionV2::LoadLocal(1),
+                InstructionV2::LoadLocal(0),
+                InstructionV2::StorePtrAt {
+                    ptr_ty: cell_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(41, 60),
+                },
+                InstructionV2::LoadLocal(1),
+                InstructionV2::CallDirect { function: 0 },
+                InstructionV2::LoadLocal(0),
+                InstructionV2::LoadPtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(61, 80),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module = build_module_functions("ub34", "caller_probe", vec![leaf, caller], table);
+    assert_eq!(first_finding_code(module), "E-UB-USE-AFTER-FREE");
+}

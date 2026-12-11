@@ -1,0 +1,11 @@
+{
+  "schema_version": 2,
+  "language_profile": "c11/0.3",
+  "target": "utiny-vm64-v2",
+  "stdlib": true,
+  "include_dirs": ["src"],
+  "modules": [
+    { "id": "xxhash", "language_profile": "c11/0.3",
+      "files": ["src/xxhash.c"] }
+  ]
+}

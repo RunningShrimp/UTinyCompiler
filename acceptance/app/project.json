@@ -1,0 +1,42 @@
+{
+  "schema_version": 2,
+  "abi": "utiny.abi.v1",
+  "language_profile": "c11/0.3",
+  "target": "utiny-vm64-v2",
+  "entry_module": "app",
+  "include_dirs": [
+    "include"
+  ],
+  "stdlib": true,
+  "modules": [
+    {
+      "id": "app",
+      "language_profile": "c11/0.3",
+      "files": [
+        "src/main.c",
+        "src/base.c"
+      ]
+    },
+    {
+      "id": "calc",
+      "language_profile": "go1/0.3",
+      "files": [
+        "src/calc.go"
+      ]
+    },
+    {
+      "id": "scale",
+      "language_profile": "cpp20/0.1",
+      "files": [
+        "src/scale.cpp"
+      ]
+    },
+    {
+      "id": "fold",
+      "language_profile": "rust2024/0.1",
+      "files": [
+        "src/fold.rs"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "expected_exit": 0,
+  "expected_language_result": 0,
+  "stage_values": {
+    "c_base": 11,
+    "cpp_scale": 33,
+    "GoChecksum": 67,
+    "rust_fold": 88
+  },
+  "exported_symbols": "GoChecksum c_base cpp_scale rust_fold ",
+  "private_symbol_leaked": 0,
+  "toolchain": {
+    "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "clangxx": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "go": "go version go1.27.3 darwin/arm64",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "host": "Darwin 27.2.0 arm64"
+  }
+}

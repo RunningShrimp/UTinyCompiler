@@ -1,0 +1,9 @@
+{
+  "schema_version": 2,
+  "language_profile": "rust2024/0.1",
+  "target": "utiny-vm64-v2",
+  "stdlib": true,
+  "modules": [
+    { "id": "anyhow", "language_profile": "rust2024/0.1", "files": ["src/lib.rs"] }
+  ]
+}

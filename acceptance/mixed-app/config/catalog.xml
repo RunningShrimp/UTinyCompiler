@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  混编验收应用的输入配置。
+
+  三条条目会被 expat 解析成 (name, weight)，随后同一批数据分别交给
+  gods（Go）与 serde（Rust）聚合，两侧必须得出各自的期望值。
+-->
+<catalog>
+  <item name="alpha" weight="3"/>
+  <item name="beta" weight="7"/>
+  <item name="gamma" weight="11"/>
+</catalog>

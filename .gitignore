@@ -1,8 +1,13 @@
 /target/
 /lcov.info
+*.profraw
 .utiny/
 __pycache__/
 .DS_Store
 .mimosa/
 .v2c/
 .zcode/
+/.deja/
+/.workbuddy/
+/acceptance/**/target/
+/acceptance/**/build/

@@ -1,0 +1,27 @@
+{
+  "schema_version": 2,
+  "language_profile": "c11/0.3",
+  "target": "utiny-vm64-v2",
+  "entry_module": "app",
+  "include_dirs": [
+    "include",
+    "src"
+  ],
+  "stdlib": true,
+  "modules": [
+    {
+      "id": "app",
+      "language_profile": "c11/0.3",
+      "files": [
+        "src/autolink.c",
+        "src/buffer.c",
+        "src/houdini_href_e.c",
+        "src/houdini_html_e.c",
+        "src/html.c",
+        "src/html_smartypants.c",
+        "src/markdown.c",
+        "src/stack.c"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "schema_version": 2,
+  "language_profile": "py3/0.1",
+  "target": "utiny-vm64-v2",
+  "stdlib": true,
+  "modules": [
+    { "id": "boltons", "language_profile": "py3/0.1",
+      "files": ["boltons/__init__.py", "boltons/cacheutils.py", "boltons/iterutils.py", "boltons/dictutils.py"] }
+  ]
+}

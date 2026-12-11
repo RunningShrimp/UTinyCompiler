@@ -1,0 +1,14 @@
+{
+  "schema_version": 2,
+  "language_profile": "cpp20/0.1",
+  "target": "utiny-vm64-v2",
+  "stdlib": true,
+  "include_dirs": ["include"],
+  "modules": [
+    {
+      "id": "fmt",
+      "language_profile": "cpp20/0.1",
+      "files": ["src/format.cc", "src/os.cc"]
+    }
+  ]
+}

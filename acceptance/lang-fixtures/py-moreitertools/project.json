@@ -1,0 +1,10 @@
+{
+  "schema_version": 2,
+  "language_profile": "py3/0.1",
+  "target": "utiny-vm64-v2",
+  "stdlib": true,
+  "modules": [
+    { "id": "more_itertools", "language_profile": "py3/0.1",
+      "files": ["more_itertools/__init__.py", "more_itertools/recipes.py", "more_itertools/more.py"] }
+  ]
+}

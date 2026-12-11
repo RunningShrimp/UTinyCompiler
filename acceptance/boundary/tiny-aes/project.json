@@ -1,0 +1,20 @@
+{
+  "schema_version": 2,
+  "language_profile": "c11/0.3",
+  "target": "utiny-vm64-v2",
+  "entry_module": "app",
+  "include_dirs": [
+    "include",
+    "src"
+  ],
+  "stdlib": true,
+  "modules": [
+    {
+      "id": "app",
+      "language_profile": "c11/0.3",
+      "files": [
+        "src/aes.c"
+      ]
+    }
+  ]
+}

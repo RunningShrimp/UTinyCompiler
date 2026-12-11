@@ -1,0 +1,34 @@
+{
+  "schema_version": 2,
+  "language_profile": "c11/0.3",
+  "target": "utiny-vm64-v2",
+  "entry_module": "app",
+  "include_dirs": [
+    "include",
+    "src"
+  ],
+  "stdlib": true,
+  "modules": [
+    {
+      "id": "app",
+      "language_profile": "c11/0.3",
+      "files": [
+        "src/adler32.c",
+        "src/compress.c",
+        "src/crc32.c",
+        "src/deflate.c",
+        "src/gzclose.c",
+        "src/gzlib.c",
+        "src/gzread.c",
+        "src/gzwrite.c",
+        "src/infback.c",
+        "src/inffast.c",
+        "src/inflate.c",
+        "src/inftrees.c",
+        "src/trees.c",
+        "src/uncompr.c",
+        "src/zutil.c"
+      ]
+    }
+  ]
+}

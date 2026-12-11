@@ -1,0 +1,29 @@
+{
+  "schema_version": 2,
+  "language_profile": "py3/0.1",
+  "target": "utiny-vm64-v2",
+  "stdlib": true,
+  "modules": [
+    {
+      "id": "click",
+      "language_profile": "py3/0.1",
+      "files": [
+        "src/click/__init__.py",
+        "src/click/_compat.py",
+        "src/click/_termui_impl.py",
+        "src/click/_textwrap.py",
+        "src/click/core.py",
+        "src/click/decorators.py",
+        "src/click/exceptions.py",
+        "src/click/formatting.py",
+        "src/click/globals.py",
+        "src/click/parser.py",
+        "src/click/shell_completion.py",
+        "src/click/termui.py",
+        "src/click/testing.py",
+        "src/click/types.py",
+        "src/click/utils.py"
+      ]
+    }
+  ]
+}

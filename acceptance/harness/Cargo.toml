@@ -1,0 +1,26 @@
+[package]
+name = "utiny-acceptance"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+description = "Enterprise acceptance harness for UTinyCompiler: drives the real utiny CLI and verdicts EAC cases."
+
+# Independent workspace root: isolated from the repository root Cargo workspace
+# so the root Cargo.toml / Cargo.lock stay untouched (AGENTS.md R5 — no
+# third-party dependency may be added without human approval). This crate
+# deliberately depends on nothing but the standard library.
+[workspace]
+
+[dependencies]
+
+[[bin]]
+name = "utiny-acceptance"
+path = "src/main.rs"
+
+[lib]
+name = "utiny_acceptance"
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = 2

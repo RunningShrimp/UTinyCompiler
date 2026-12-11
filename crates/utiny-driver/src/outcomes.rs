@@ -94,7 +94,10 @@ impl CompiledProgram {
                 };
                 execute(verified, lim).map(RunOutput::V1)
             }
-            Self::V2(verified) => execute_v2_with_output(verified, limits).map(RunOutput::V2),
+            Self::V2(verified) => {
+                let verified = utiny_ir::v2::materialize_lazy_functions(verified.clone())?;
+                execute_v2_with_output(&verified, limits).map(RunOutput::V2)
+            }
         }
     }
 

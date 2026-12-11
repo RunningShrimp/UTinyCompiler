@@ -5,6 +5,7 @@
 //! Strict TDD (AGENTS.md R2): must FAIL before the lowering exists and PASS
 //! after. Every lowered function must satisfy `verify_lir_ssa`.
 
+use std::collections::BTreeMap;
 use utiny_core::diagnostic::SourceSpan;
 use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
 use utiny_core::project::TARGET_VM64_V2;
@@ -51,6 +52,7 @@ fn make_program(fn_name: &str, insts: Vec<InstructionV2>, term: TerminatorV2) ->
         }],
         itables: vec![],
         extern_imports: vec![],
+        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     }
 }
@@ -159,6 +161,7 @@ fn test_lir_p2_2_02_compare_branch_cfg() {
         }],
         itables: vec![],
         extern_imports: vec![],
+        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
     let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid ir");

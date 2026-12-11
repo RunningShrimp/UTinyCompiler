@@ -9,6 +9,7 @@ pub struct VmExecResult {
 }
 
 pub fn execute_v2(program: &VerifiedIrV2, limits: RunLimitsV2) -> DiagnosticResult<Vec<VmValue>> {
+    crate::v2::materialize::ensure_materialized(program.program())?;
     Ok(run_function_v2(program, 0, &[], limits)?.values)
 }
 
@@ -16,6 +17,7 @@ pub fn execute_v2_with_output(
     program: &VerifiedIrV2,
     limits: RunLimitsV2,
 ) -> DiagnosticResult<VmExecResult> {
+    crate::v2::materialize::ensure_materialized(program.program())?;
     run_function_v2(program, 0, &[], limits)
 }
 
@@ -25,6 +27,7 @@ pub fn execute_v2_function(
     arguments: &[VmValue],
     limits: RunLimitsV2,
 ) -> DiagnosticResult<Vec<VmValue>> {
+    crate::v2::materialize::ensure_materialized(program.program())?;
     Ok(execute_v2_function_with_output(program, name, arguments, limits)?.values)
 }
 
@@ -34,6 +37,7 @@ pub fn execute_v2_function_with_output(
     arguments: &[VmValue],
     limits: RunLimitsV2,
 ) -> DiagnosticResult<VmExecResult> {
+    crate::v2::materialize::ensure_materialized(program.program())?;
     let (entry, func) = program
         .program()
         .functions

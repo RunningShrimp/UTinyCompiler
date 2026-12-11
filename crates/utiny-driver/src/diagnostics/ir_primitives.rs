@@ -138,6 +138,26 @@ pub(super) fn add_ir_primitive_rules(reg: &mut ExplainRegistry) {
                 "inspect",
                 "refcell",
             ),
+            (
+                "E-IR-LAZY-STUB",
+                "artifact_invalid",
+                "ir_verify",
+                "lazy prelude stub is malformed or missing its side-table body",
+                "a `__lazy:<key>` stub must be a single empty block returning no values, keep the original function signature, and its `<key>` must exist in the artifact's lazy side table",
+                ALL_PROFILES,
+                "build",
+                "lazy",
+            ),
+            (
+                "E-VM-LAZY-UNMATERIALIZED",
+                "runtime_fault",
+                "execute",
+                "artifact still carries lazy prelude stubs at execution time",
+                "an artifact containing `__lazy:` stubs must be materialized (all stub bodies swapped in from the side table and re-verified) before execution, miri replay, or native lowering; the runner does this automatically",
+                ALL_PROFILES,
+                "inspect",
+                "lazy",
+            ),
         ],
     );
 }

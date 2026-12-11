@@ -77,6 +77,10 @@ fn verified_v2(outcome: &utiny_compiler::BuildOutcome) -> &utiny_compiler::ir::v
 
 fn vm_exec(outcome: &utiny_compiler::BuildOutcome) -> (i32, String) {
     let verified = verified_v2(outcome);
+    // Low-level VM API has no auto-materialization; the driver does it at
+    // publish time. Materialize here since this test calls the API directly.
+    let verified = &utiny_compiler::ir::v2::materialize_lazy_functions(verified.clone())
+        .expect("materialize lazy stubs");
     let result = execute_v2_with_output(verified, RunLimitsV2::default())
         .expect("VM execution must succeed");
     let exit = match result.values.first() {
@@ -87,7 +91,11 @@ fn vm_exec(outcome: &utiny_compiler::BuildOutcome) -> (i32, String) {
 }
 
 fn native_build_run(p: &TempProject, outcome: &utiny_compiler::BuildOutcome) -> NativeRun {
+    // Route C: the artifact may carry lazy stubs; native lowering consumes
+    // real bodies, so materialize before handing the program to the backend.
     let verified = verified_v2(outcome);
+    let verified = &utiny_compiler::ir::v2::materialize_lazy_functions(verified.clone())
+        .expect("materialize lazy stubs");
     let opts = NativeBuildOptions {
         cache_dir: p.0.join("cache"),
         debug: false,

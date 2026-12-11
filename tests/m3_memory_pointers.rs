@@ -1,5 +1,6 @@
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -478,6 +479,7 @@ fn test_m3_irv2_verifier_rejects_illegal_pointer_ops() {
         }],
         itables: Vec::new(),
         extern_imports: Vec::new(),
+        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
 
@@ -941,6 +943,7 @@ fn test_m3_irv2_verifier_and_vm_edge_cases() {
         }],
         itables: Vec::new(),
         extern_imports: Vec::new(),
+        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
 
@@ -1399,6 +1402,7 @@ fn test_m3_artifact_v2_and_frontend_coverage() {
         }],
         itables: Vec::new(),
         extern_imports: Vec::new(),
+        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
     let verified = verify_ir_v2(prog, "c11/0.2").expect("verified");

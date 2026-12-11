@@ -3,7 +3,12 @@ use super::support::{Lowerer, Slot, TypedReg, unsupported_type};
 use super::*;
 
 /// Lowers every function of a verified whole program into SSA LIR.
+///
+/// Route C (design `docs/design/py3-route-c-lazy-materialization-design-2026-12-11.md`
+/// §3.2): lowering consumes real bodies, so lazy side-table stubs are swapped
+/// in and re-verified first. Programs without stubs pass through unchanged.
 pub fn lower_program_to_lir(program: &VerifiedIrV2) -> DiagnosticResult<Vec<LirFunction>> {
+    let program = utiny_ir::v2::materialize_lazy_functions(program.clone())?;
     let ir = program.program();
     let mut out = Vec::with_capacity(ir.functions.len());
     for f in &ir.functions {

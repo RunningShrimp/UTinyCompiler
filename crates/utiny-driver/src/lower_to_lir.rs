@@ -23,6 +23,9 @@ fn report(diagnostic: Box<Diagnostic>) -> DiagnosticReport {
 pub fn lower_to_lir(
     program: &utiny_ir::v2::VerifiedIrV2,
 ) -> Result<Vec<utiny_lir::LirFunction>, DiagnosticReport> {
+    // Route C (design 2026-12-11): lower real bodies — swap lazy side-table
+    // stubs in and re-verify before lowering.
+    let program = &utiny_ir::v2::materialize_lazy_functions(program.clone()).map_err(report)?;
     let funcs = utiny_lir::lower::lower_program_to_lir(program).map_err(report)?;
     for f in &funcs {
         utiny_lir::verify_lir_ssa(f).map_err(report)?;

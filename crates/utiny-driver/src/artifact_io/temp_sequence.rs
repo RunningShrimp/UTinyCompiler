@@ -229,6 +229,10 @@ impl Session {
         let backend = utiny_backend::registry::BackendRegistry::builtin()
             .get(&request.backend)
             .map_err(|d| DiagnosticReport::from(CommandError::Invalid(d)))?;
+        // Route C (design 2026-12-11 §3.2): native lowering consumes real
+        // bodies — materialize lazy side-table stubs before codegen.
+        let verified = &utiny_ir::v2::materialize_lazy_functions(verified.clone())
+            .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
         let info = utiny_backend::pipeline::build_native_artifact_with_backend(
             verified,
             output,

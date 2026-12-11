@@ -1,5 +1,6 @@
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -450,6 +451,7 @@ fn test_m5_irv2_verifier_and_scheduler_edge_cases() {
         }],
         itables: Vec::new(),
         extern_imports: Vec::new(),
+        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
 

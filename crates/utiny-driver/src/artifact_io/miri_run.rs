@@ -26,10 +26,12 @@ pub fn run_any_miri(
                 max_frames,
                 ..RunLimitsV2::default()
             };
-            RunOutput::V2(match execute_v2_with_output(v2.verified(), limits_v2) {
-                Ok(values) => values,
-                Err(trap) => return Err(CommandError::Failed(classify_miri_trap(trap))),
-            })
+            RunOutput::V2(
+                match execute_v2_with_output(&materialized_v2(&v2)?, limits_v2) {
+                    Ok(values) => values,
+                    Err(trap) => return Err(CommandError::Failed(classify_miri_trap(trap))),
+                },
+            )
         }
     };
     Ok((identity, output))
@@ -65,4 +67,12 @@ fn classify_miri_trap(trap: Box<Diagnostic>) -> Box<Diagnostic> {
     miri.note
         .push(format!("underlying message: {}", trap.message));
     miri
+}
+
+/// Route C (design 2026-12-11): swap lazy side-table bodies into the main
+/// table and re-verify before handing the program to the VM.
+fn materialized_v2(
+    v2: &utiny_ir::v2::artifact::VerifiedArtifactV2,
+) -> Result<utiny_ir::v2::VerifiedIrV2, CommandError> {
+    utiny_ir::v2::materialize_lazy_functions(v2.verified().clone()).map_err(CommandError::Failed)
 }

@@ -268,6 +268,7 @@ pub fn lower_program(
         lazy_functions: BTreeMap::new(),
     };
     prune_unreachable_functions(&mut program);
+    partition_lazy_functions(&mut program);
     program
 }
 

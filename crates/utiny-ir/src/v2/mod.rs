@@ -7,6 +7,7 @@ pub mod inst_span;
 pub use inst_span::instruction_span;
 pub mod lift_v1;
 pub mod linker;
+pub mod materialize;
 pub mod memory;
 pub mod module;
 pub mod types;
@@ -24,6 +25,7 @@ pub use inst::{
 };
 pub use lift_v1::lift_v1_program_to_v2;
 pub use linker::{link_modules_v2, link_modules_v2_bag, link_modules_v2_bag_extern};
+pub use materialize::{has_lazy_stubs, materialize_lazy_functions};
 pub use memory::{AllocKind, MemoryStore, PtrHandle};
 pub use module::{
     ExportFunc, ImportFunc, LIBRARY_FORMAT_V1, LibraryArchive, MODULE_FORMAT_V1, ModuleArtifact,

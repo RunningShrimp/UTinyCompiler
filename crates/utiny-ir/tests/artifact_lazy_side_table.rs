@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use utiny_ir::v2::artifact::{ArtifactV2, VerifiedArtifactV2};
+use utiny_ir::v2::artifact::ArtifactV2;
 use utiny_ir::v2::{BlockIrV2, FunctionIrV2, TypeId, TypeTable};
 use utiny_ir::v2::{
     InstructionV2, IntWidth, ProgramIrV2, TerminatorV2, TypeKind, VmValue, verify_ir_v2,

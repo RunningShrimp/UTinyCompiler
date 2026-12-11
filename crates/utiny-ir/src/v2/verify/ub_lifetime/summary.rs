@@ -15,8 +15,8 @@ use super::super::block::{StackDelta, verify_block_with_trace};
 use super::super::function::collect_locals;
 use super::super::helpers::successors;
 use super::origins::{NULL_ORIGIN, param_site};
+use super::sites::allocation_sites;
 use super::state::BlockState;
-use super::state::allocation_site;
 use super::trace::apply_instruction;
 
 use crate::v2::inst::*;
@@ -163,7 +163,8 @@ pub(super) fn fixpoint(
 /// proven-null constants via `trace::NULL_ORIGIN`); `param_reach` --
 /// definite minimum byte reach per parameter (a caller passing a smaller
 /// allocation steps out of bounds inside the callee); `returns_null` --
-/// the sole result is proven-null.
+/// the sole result is proven-null; `returns_freed` -- the sole result
+/// origin is released on that same path, so it dangles unconditionally.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct FuncSummary {
     pub(super) freed: BTreeSet<usize>,
@@ -173,6 +174,10 @@ pub(super) struct FuncSummary {
     pub(super) pointee_free_of: BTreeSet<usize>,
     pub(super) param_reach: BTreeMap<usize, i64>,
     pub(super) returns_null: bool,
+    /// Every reachable Return hands back an origin the function released on
+    /// that same path (a parameter or a heap site): the callee returns a
+    /// dangling pointer unconditionally (T30).
+    pub(super) returns_freed: bool,
 }
 
 pub(super) fn summarize(
@@ -242,6 +247,17 @@ pub(super) fn summarize(
         && return_tops.len() == deref_candidates.len()
         && !deref_candidates.is_empty()
         && return_tops.iter().all(|top| *top == Some(NULL_ORIGIN));
+    // Freed-return propagation (T30): every reachable Return ends with an
+    // origin this path has already released (a parameter or a heap site
+    // freed on that same path), so the callee hands back a dangling pointer
+    // unconditionally.
+    let returns_freed = func.results.len() == 1
+        && return_tops.len() == deref_candidates.len()
+        && !deref_candidates.is_empty()
+        && return_tops
+            .iter()
+            .zip(freed_candidates.iter())
+            .all(|(top, freed)| matches!(top, Some(origin) if freed.contains(origin)));
     let mut param_reach = BTreeMap::new();
     if let Some(first) = reach_candidates.first() {
         for k in first.keys() {
@@ -258,43 +274,6 @@ pub(super) fn summarize(
         pointee_free_of,
         param_reach,
         returns_null,
+        returns_freed,
     })
-}
-
-/// Deterministic site numbering: one ordinal per heap-producing
-/// instruction in (block, instruction) order, stable across replays.
-fn allocation_sites(module: &ModuleIrV2, func: &FunctionIrV2) -> (Vec<Vec<u32>>, BTreeSet<u32>) {
-    let mut site_ids = Vec::with_capacity(func.blocks.len());
-    let mut seeded = BTreeSet::new();
-    let mut next_site = 0u32;
-    for block in &func.blocks {
-        let mut sites = Vec::with_capacity(block.instructions.len());
-        for inst in &block.instructions {
-            let extern_of = |idx: usize| module.imports.get(idx);
-            // calloc zero-fills, so its sites start out initialized.
-            let produces = match inst {
-                InstructionV2::HeapAllocAt { .. } => true,
-                InstructionV2::CallExtern { import_idx } => extern_of(*import_idx)
-                    .map(|i| allocation_site(&i.symbol))
-                    .unwrap_or(false),
-                _ => false,
-            };
-            if produces {
-                if let InstructionV2::CallExtern { import_idx } = inst {
-                    if extern_of(*import_idx)
-                        .map(|i| i.symbol == "calloc")
-                        .unwrap_or(false)
-                    {
-                        seeded.insert(next_site);
-                    }
-                }
-                sites.push(next_site);
-                next_site += 1;
-            } else {
-                sites.push(u32::MAX);
-            }
-        }
-        site_ids.push(sites);
-    }
-    (site_ids, seeded)
 }

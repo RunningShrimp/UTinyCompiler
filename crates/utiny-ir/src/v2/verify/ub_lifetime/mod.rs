@@ -25,6 +25,7 @@ mod origins;
 mod ptr_arith;
 mod replay_fallback;
 mod report;
+mod sites;
 mod state;
 mod summary;
 mod trace;

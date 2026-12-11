@@ -1546,3 +1546,186 @@ fn t26_callee_freeing_via_a_heap_stash_still_invalidates_the_callers_object() {
     let code = first_finding_code(module);
     assert_eq!(code, "E-UB-USE-AFTER-FREE");
 }
+
+#[test]
+fn t27_callee_returning_freed_param_poisons_caller_deref() {
+    // T30: a callee that releases its parameter on the sole path and hands
+    // the dangling origin back poisons the caller's dereference of the
+    // returned pointer (the freed twin of t17's proven-null return).
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = pointer_ty(&mut table);
+    let callee = FunctionIrV2 {
+        name: "free_and_return".to_owned(),
+        params: vec![ptr_ty],
+        results: vec![ptr_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::LoadLocal(0),
+                InstructionV2::HeapFreeAt {
+                    ptr_ty,
+                    source: span(1, 8),
+                },
+                InstructionV2::LoadLocal(0),
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let caller = FunctionIrV2 {
+        name: "caller_probe".to_owned(),
+        params: vec![],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(0, ptr_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty,
+                    count_on_stack: false,
+                    source: span(0, 40),
+                },
+                InstructionV2::CallDirect { function: 0 },
+                InstructionV2::LoadPtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(41, 80),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module = build_module_functions("ub27", "caller_probe", vec![callee, caller], table);
+    assert_eq!(first_finding_code(module), "E-UB-USE-AFTER-FREE");
+}
+
+#[test]
+fn t28_partially_freed_return_stays_clean() {
+    // T30 definite-only guard: only one of two paths frees the parameter
+    // before returning it, so the merge retracts the fact and the caller's
+    // dereference stays clean.
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = pointer_ty(&mut table);
+    let callee = FunctionIrV2 {
+        name: "sometimes_free".to_owned(),
+        params: vec![ptr_ty],
+        results: vec![ptr_ty],
+        entry: 0,
+        blocks: vec![
+            // 0: entry -- fork on a constant condition; the shape verifier
+            // explores both successors regardless of the value.
+            BlockIrV2 {
+                instructions: vec![InstructionV2::ConstBool(true)],
+                terminator: TerminatorV2::Branch {
+                    if_true: 1,
+                    if_false: 2,
+                },
+            },
+            // 1: frees the parameter on this branch only.
+            BlockIrV2 {
+                instructions: vec![
+                    InstructionV2::LoadLocal(0),
+                    InstructionV2::HeapFreeAt {
+                        ptr_ty,
+                        source: span(1, 8),
+                    },
+                ],
+                terminator: TerminatorV2::Jump { target: 3 },
+            },
+            // 2: pass-through.
+            BlockIrV2 {
+                instructions: vec![],
+                terminator: TerminatorV2::Jump { target: 3 },
+            },
+            // 3: join -- the free does not dominate, so returning the
+            // parameter is not a definite dangling return.
+            BlockIrV2 {
+                instructions: vec![InstructionV2::LoadLocal(0)],
+                terminator: TerminatorV2::Return { count: 1 },
+            },
+        ],
+    };
+    let caller = FunctionIrV2 {
+        name: "caller_probe".to_owned(),
+        params: vec![],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(0, ptr_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty,
+                    count_on_stack: false,
+                    source: span(0, 40),
+                },
+                InstructionV2::CallDirect { function: 0 },
+                InstructionV2::LoadPtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(41, 80),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module = build_module_functions("ub28", "caller_probe", vec![callee, caller], table);
+    let verified = verified(module);
+    check_module_undefined_behavior(&verified)
+        .expect("a return freed on only some paths must not poison the caller");
+}
+
+#[test]
+fn t29_callee_returning_self_freed_heap_site_poisons_caller_deref() {
+    // T30: the dangling return does not need a parameter -- a heap site the
+    // callee allocated and released on the sole path poisons the caller too.
+    let mut table = TypeTable::new_v2();
+    let i64_ty = table.i64_id();
+    let ptr_ty = pointer_ty(&mut table);
+    let callee = FunctionIrV2 {
+        name: "alloc_free_return".to_owned(),
+        params: vec![],
+        results: vec![ptr_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::Local(0, ptr_ty),
+                InstructionV2::HeapAllocAt {
+                    ptr_ty,
+                    count_on_stack: false,
+                    source: span(1, 8),
+                },
+                InstructionV2::StoreLocal(0),
+                InstructionV2::LoadLocal(0),
+                InstructionV2::HeapFreeAt {
+                    ptr_ty,
+                    source: span(9, 16),
+                },
+                InstructionV2::LoadLocal(0),
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let caller = FunctionIrV2 {
+        name: "caller_probe".to_owned(),
+        params: vec![],
+        results: vec![i64_ty],
+        entry: 0,
+        blocks: vec![BlockIrV2 {
+            instructions: vec![
+                InstructionV2::CallDirect { function: 0 },
+                InstructionV2::LoadPtrAt {
+                    ptr_ty,
+                    volatile: false,
+                    atomic: false,
+                    source: span(41, 80),
+                },
+            ],
+            terminator: TerminatorV2::Return { count: 1 },
+        }],
+    };
+    let module = build_module_functions("ub29", "caller_probe", vec![callee, caller], table);
+    assert_eq!(first_finding_code(module), "E-UB-USE-AFTER-FREE");
+}

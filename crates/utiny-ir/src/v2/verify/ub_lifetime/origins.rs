@@ -16,6 +16,12 @@ pub(super) const PARAM_SITE_BASE: u32 = 1 << 30;
 /// provably null through implicit widenings on the way to a call.
 pub(super) const NULL_ORIGIN: u32 = PARAM_SITE_BASE - 1;
 
+/// Synthetic origin for the result slot of a callee whose sole result is
+/// definitely released on every return path (T30): the caller receives a
+/// dangling pointer, so dereferencing (or storing through, or taking a
+/// field address with) it reports use-after-free against the caller.
+pub(super) const FREED_RETURN_ORIGIN: u32 = PARAM_SITE_BASE - 2;
+
 pub(super) fn param_site(k: usize) -> u32 {
     PARAM_SITE_BASE + k as u32
 }

@@ -10,7 +10,7 @@ use super::errors::{
     double_free, null_arg, null_deref, out_of_bounds, uninitialized_read, use_after_free,
 };
 use super::heap_flow;
-use super::origins::{NULL_ORIGIN, is_param_origin};
+use super::origins::{FREED_RETURN_ORIGIN, NULL_ORIGIN, is_param_origin};
 use super::ptr_arith;
 use super::replay_fallback::{generic_effect, pop, release_extern, set_local};
 use super::state::{BlockState, allocation_site};
@@ -102,7 +102,7 @@ pub(super) fn apply_instruction(
                 if is_param_origin(known) {
                     state.deref_params.insert(known);
                 }
-                if state.freed.contains(&known) && report {
+                if (state.freed.contains(&known) || known == FREED_RETURN_ORIGIN) && report {
                     return Err(use_after_free(func, known, Some(source)));
                 } else if !state.initialized.contains(&known) && report {
                     return Err(uninitialized_read(func, known, Some(source)));
@@ -125,7 +125,7 @@ pub(super) fn apply_instruction(
                 if is_param_origin(base) {
                     state.deref_params.insert(base);
                 }
-                if state.freed.contains(&base) && report {
+                if (state.freed.contains(&base) || base == FREED_RETURN_ORIGIN) && report {
                     return Err(use_after_free(func, base, Some(source)));
                 }
                 state.initialized.insert(base);
@@ -160,6 +160,9 @@ pub(super) fn apply_instruction(
             let base = pop(stack);
             if base == Some(NULL_ORIGIN) && report {
                 return Err(null_deref(func, None));
+            }
+            if base == Some(FREED_RETURN_ORIGIN) && report {
+                return Err(use_after_free(func, FREED_RETURN_ORIGIN, None));
             }
             if let Some(known) = base.filter(|o| is_param_origin(*o)) {
                 state.deref_params.insert(known);
@@ -215,18 +218,19 @@ pub(super) fn apply_instruction(
                     state.freed.insert(release);
                 }
             }
-            // A single-result callee that returns the proven-null constant on
-            // every path keeps that provenance: the caller's result stack slot
-            // is null, so any later dereference reports against the caller.
-            let null_produced = summaries
-                .get(*function)
-                .is_some_and(|s| s.returns_null && callee.results.len() == 1);
+            // A single-result callee hands provenance back when every path
+            // returns it: the proven-null constant (T28) or a definitely
+            // freed origin (T30) poisons the caller's result stack slot, so
+            // any later dereference reports against the caller.
+            let produced = match summaries.get(*function) {
+                Some(s) if callee.results.len() == 1 && s.returns_null => Some(NULL_ORIGIN),
+                Some(s) if callee.results.len() == 1 && s.returns_freed => {
+                    Some(FREED_RETURN_ORIGIN)
+                }
+                _ => None,
+            };
             for _ in 0..callee.results.len() {
-                stack.push(if null_produced {
-                    Some(NULL_ORIGIN)
-                } else {
-                    None
-                });
+                stack.push(produced);
             }
         }
         InstructionV2::CastAt {

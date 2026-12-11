@@ -309,6 +309,15 @@
   - Git 检查点：`feat(miri): recover proven-null heap contents via per-site value summaries`
   - 验证证据：2026-12-10 红态 19 passed/1 failed（t20）→ 绿态 `p51d_ub_lifecycle` **20 passed / 0 failed** + clippy -D warnings 绿 + fmt 绿（300 行棘轮逮 trace.rs 316 行 → 尾部辅助拆 `ub_lifetime/replay_fallback.rs`，trace.rs 271 行）；fixture 教训留痕：`StorePtrAt` 栈序为 `[base, value]`（value 在顶）。全仓回归 **147 套 947 passed / 0 failed**。
 
+- [x] T30 跨函数 freed 返回值传播：returns_freed 摘要（`check --miri` · T28 `returns_null` 的悬垂对称位；三线裁决第③线启动）
+  - 用户动作：2026-12-11 三线裁决第③线「过程间分析深化」经「继续」启动；缺口分析定案 returns_freed 为本轮增量（G5.5 已确认 2026-12-01，docs/INSTANCE.md:37）。
+  - 对应规格：roadmap 维度 2「战略前移行为门禁」（Miri 级语义对齐）。
+  - 前置依赖：T27/T28/p51e/p51f。写入边界：`crates/utiny-ir/src/v2/verify/ub_lifetime/{mod,origins,summary,trace}.rs`、`summary` 拆出 `sites.rs`、`tests/p51d_ub_lifecycle.rs`。
+  - 验收标准：① 被调方所有可达 Return 路径返回已释放 origin（参数或自分配堆 site）→ `FuncSummary.returns_freed`，调用点结果槽位带 `FREED_RETURN_ORIGIN` 哨兵（`PARAM_SITE_BASE - 2`），调用方解引用报既有 `E-UB-USE-AFTER-FREE`（零新诊断码）；② 经悬垂返回值存储（StorePtrAt 基址）与取字段地址（FieldPtr 基址）同报；③ 仅部分路径释放的返回经 definite-only 合并不报（t28 哨兵）；④ 被调方返回真实分配不报（t18 回归哨兵）；⑤ 存量 t01–t26 保持绿，300 行棘轮绿（summary.rs 先拆 allocation_sites → sites.rs）。
+  - 验证命令：`cargo test --locked --workspace --test p51d_ub_lifecycle && cargo fmt --all -- --check && cargo clippy --locked --workspace --all-targets -- -D warnings && bash scripts/self-check.sh`
+  - Git 检查点：`feat(miri): propagate definitely-freed returns to callers via freed summaries`
+  - 验证证据：2026-12-11 红态 27 passed / 2 failed（t27/t29 均「expected a definite UB finding」，缺口本体）→ 绿态 `p51d_ub_lifecycle` **29 passed / 0 failed**（t27/t29 转绿、t28 guard 绿、t01–t26 无回归）；fmt 绿、crate 级 clippy（`-p utiny-ir --all-targets -D warnings`）绿、self-check PASS；300 行棘轮 summary.rs **279** / trace.rs **296** / origins.rs 37 / mod.rs 76 / sites.rs 49。全仓 15:22 实测 107 套 734 passed / 0 failed 于本任务范围；套件红点（wasm32 rt C ×4、编译中止 ×4）经 git status 归属核对全在另一会话在途线（rt_core.c / platform_cross_matrix.rs），全程记录见 docs/acceptance/evidence/p51-returns-freed-2026-12-11.md。
+
 ## 任务完成定义
 
 - 每项任务的验收标准均有测试输出或明确的未执行原因，不能以文档检查代替运行证据。

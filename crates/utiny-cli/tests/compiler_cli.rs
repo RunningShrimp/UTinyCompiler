@@ -153,6 +153,21 @@ fn command_help_and_usage_errors_keep_stdout_and_stderr_separate() {
     }
 }
 
+/// Drift guard: the USAGE triple list must cover every entry of
+/// `utiny_core::abi::SUPPORTED_TARGET_TRIPLES` (contract order).
+#[test]
+fn help_target_triple_list_matches_abi_contract() {
+    let project = Project::new("c0-safe/0.1", "main.c0", "int main(void) { return 0; }");
+    let help = project.command(&["--help"], 0);
+    let help_text = String::from_utf8(help.stdout).unwrap();
+    for triple in utiny_core::abi::SUPPORTED_TARGET_TRIPLES {
+        assert!(
+            help_text.contains(triple),
+            "help does not mention supported triple {triple}: {help_text}"
+        );
+    }
+}
+
 /// Multi-error go1 source: three independent E-TYPE-ASSIGN diagnostics.
 const MULTI_ERROR_GO1: &str = "package main\nfunc main() {\n    var a int32 = true\n    var b float32 = a\n    var c bool = 3.14\n    _ = b\n    _ = c\n}\n";
 
@@ -405,4 +420,153 @@ fn t19_subcommand_help_is_concise() {
             "{subcmd} --help must mention the subcommand: {stdout}"
         );
     }
+}
+
+/// G6-B-UTIR-01: `build --target native --emit utir` must emit the `.utir`
+/// envelope (round-trippable via `run --artifact`), not a native binary.
+#[test]
+fn build_native_emit_utir_writes_utir_envelope() {
+    let project = Project::with_manifest(
+        "c11/0.3",
+        "main.c",
+        "int main(void) { return 42; }\n",
+        "utiny-vm64-v2",
+        false,
+    );
+    let out = project.command(
+        &[
+            "build",
+            "--manifest",
+            "project.json",
+            "--target",
+            "native",
+            "--emit",
+            "utir",
+            "--out",
+            "prog.utir",
+        ],
+        0,
+    );
+    let bytes = fs::read(project.0.join("prog.utir"))
+        .expect("build --target native --emit utir must write --out prog.utir");
+    assert!(
+        !bytes.starts_with(&[0xCF, 0xFA, 0xED, 0xFE]),
+        "--emit utir produced a Mach-O binary, not a .utir envelope: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        bytes.starts_with(b"{"),
+        "--emit utir must produce a JSON .utir envelope, got {:?}",
+        &bytes[..bytes.len().min(16)]
+    );
+    let executed = project.command(&["run", "--artifact", "prog.utir"], 0);
+    assert!(
+        String::from_utf8(executed.stdout)
+            .unwrap()
+            .contains("language_result: 42"),
+        "envelope must round-trip through run --artifact"
+    );
+}
+
+/// G6-B-UTIR-02: native-codegen-only flags are rejected alongside
+/// `--emit utir` instead of being silently dropped.
+#[test]
+fn build_native_emit_utir_rejects_codegen_only_flags() {
+    let project = Project::with_manifest(
+        "c11/0.3",
+        "main.c",
+        "int main(void) { return 42; }\n",
+        "utiny-vm64-v2",
+        false,
+    );
+    let out = project.command(
+        &[
+            "build",
+            "--manifest",
+            "project.json",
+            "--target",
+            "native",
+            "--emit",
+            "utir",
+            "--target-triple",
+            "aarch64-apple-darwin",
+            "--out",
+            "prog.utir",
+        ],
+        2,
+    );
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("--target-triple is not valid with --emit utir"),
+        "must reject --target-triple alongside --emit utir: {stderr}"
+    );
+}
+
+/// G6-A-LINKER-01: `--linker` must be honored — a missing explicit linker fails
+/// the toolchain probe (mirrors `--cc`), it is never silently ignored.
+#[test]
+fn build_native_missing_explicit_linker_fails_toolchain_probe() {
+    let project = Project::with_manifest(
+        "c11/0.3",
+        "main.c",
+        "int main(void) { return 42; }\n",
+        "utiny-vm64-v2",
+        false,
+    );
+    let out = project.command(
+        &[
+            "build",
+            "--manifest",
+            "project.json",
+            "--target",
+            "native",
+            "--linker",
+            "/nonexistent/utiny-fake-ld",
+            "--out",
+            "prog",
+        ],
+        1,
+    );
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("E-NATIVE-TOOLCHAIN-NOT-FOUND"),
+        "--linker /nonexistent/ld must fail the toolchain probe: {stderr}"
+    );
+    assert!(
+        stderr.contains("/nonexistent/utiny-fake-ld"),
+        "error must name the missing linker: {stderr}"
+    );
+}
+
+/// G6-A-LINKER-04: an explicit linker that resolves on PATH is honored — the
+/// build links through it and succeeds.
+#[test]
+fn build_native_explicit_linker_on_path_succeeds() {
+    let project = Project::with_manifest(
+        "c11/0.3",
+        "main.c",
+        "int main(void) { return 42; }\n",
+        "utiny-vm64-v2",
+        false,
+    );
+    let out = project.command(
+        &[
+            "build",
+            "--manifest",
+            "project.json",
+            "--target",
+            "native",
+            "--linker",
+            "cc",
+            "--out",
+            "prog",
+        ],
+        0,
+    );
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        !stderr.contains("E-NATIVE"),
+        "explicit linker `cc` must not be rejected: {stderr}"
+    );
+    assert!(project.0.join("prog").exists(), "linked binary must exist");
 }

@@ -80,8 +80,9 @@ impl Lowerer<'_> {
 
     pub(super) fn pop(&self, stack: &mut Vec<TypedReg>, what: &str) -> DiagnosticResult<TypedReg> {
         stack.pop().ok_or_else(|| {
-            Diagnostic::project_config(
+            Diagnostic::ir_invalid(
                 "E-LIR-STACK-UNDERFLOW",
+                "lower",
                 format!("operand stack underflow lowering {what}"),
                 "the verified IR must keep a balanced operand stack",
             )
@@ -100,23 +101,29 @@ impl Lowerer<'_> {
 }
 
 pub(super) fn unsupported_type(msg: impl Into<String>) -> Box<Diagnostic> {
-    Diagnostic::project_config(
+    Diagnostic::ir_invalid(
         "E-LIR-UNSUPPORTED-TYPE",
+        "lower",
         msg,
-        "string, slice, map, interface, channel, closure, dynamic, Rc/RefCell and tagged-enum values land with the Go and polyglot lowering",
+        "the lowering covers bool, integers, floats, complex, strings, slices, maps, channels, interfaces, pointers, functions, arrays, structs, unions, tagged enums and dynamic values; enum, Rc and RefCell values do not lower yet",
     )
 }
 
 pub(super) fn unsupported_inst(msg: impl Into<String>) -> Box<Diagnostic> {
-    Diagnostic::project_config(
+    Diagnostic::ir_invalid(
         "E-LIR-UNSUPPORTED-INST",
+        "lower",
         msg,
-        "slices, strings, maps, closures, interfaces, channels, goroutines, panic and dynamic values land with the Go and polyglot lowering",
+        "the lowering covers constants, dyn boxes, locals, aggregates, tagged enums, slices, strings, maps, fields, wrappers, allocation, pointer memory, int/float/complex ops, comparisons, casts, calls, closures, interfaces, channels, spawn, select, defer and exceptions; instructions without a lowering rule (today the Rc/RefCell family and a few special forms) fail here",
     )
 }
 
 pub(super) fn invalid(code: &str, msg: impl Into<String>) -> Box<Diagnostic> {
-    Diagnostic::project_config(code, msg, "")
+    if code.starts_with("E-LIR-") {
+        Diagnostic::ir_invalid(code, "lower", msg, "")
+    } else {
+        Diagnostic::project_config(code, msg, "")
+    }
 }
 
 pub(super) fn inst_name(inst: &InstructionV2) -> String {
@@ -124,4 +131,47 @@ pub(super) fn inst_name(inst: &InstructionV2) -> String {
         .chars()
         .take_while(|c| c.is_alphanumeric())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ADR audit fix G: diagnostics emitted by the HIR→LIR lowering stage must
+    /// carry the midend `lower` stage and the `ir_invalid` category, not the
+    /// project-input stage.
+    #[test]
+    fn test_unsupported_diagnostics_carry_lower_stage() {
+        let d = unsupported_type("type X is not yet lowerable to LIR");
+        assert_eq!(d.stage, "lower");
+        assert_eq!(d.category, "ir_invalid");
+        let d = unsupported_inst("instruction Foo is not yet lowerable to LIR");
+        assert_eq!(d.stage, "lower");
+        assert_eq!(d.category, "ir_invalid");
+    }
+
+    /// ADR audit fix F: the emitted help text must stop claiming that
+    /// string/slice/map/... land later -- they lower today.
+    #[test]
+    fn test_unsupported_help_text_matches_current_coverage() {
+        let stale = "land with the Go and polyglot lowering";
+        let type_help = unsupported_type("x").help.join(" ");
+        assert!(!type_help.contains(stale), "stale type help: {type_help}");
+        assert!(type_help.contains("Rc") && type_help.contains("RefCell"));
+        let inst_help = unsupported_inst("x").help.join(" ");
+        assert!(!inst_help.contains(stale), "stale inst help: {inst_help}");
+        assert!(inst_help.contains("slice") || inst_help.contains("Slice"));
+    }
+
+    /// ADR audit fix G: `E-LIR-*` codes routed through `invalid` get the
+    /// midend stage; non-LIR codes keep their project-input classification.
+    #[test]
+    fn test_invalid_routes_lir_codes_to_lower_stage() {
+        let d = invalid("E-LIR-ENTRY", "entry block missing");
+        assert_eq!(d.stage, "lower");
+        assert_eq!(d.category, "ir_invalid");
+        let d = invalid("E-IR-TYPE", "expected a slice type");
+        assert_eq!(d.stage, "project_input");
+        assert_eq!(d.category, "project_config");
+    }
 }

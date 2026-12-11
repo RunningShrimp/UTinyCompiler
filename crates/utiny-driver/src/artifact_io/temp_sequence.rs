@@ -222,6 +222,7 @@ impl Session {
             safety_checks: request.safety_checks,
             sources: sources.clone(),
             cc_override: request.cc_override.clone(),
+            linker_override: request.linker_override.clone(),
             link_dirs: request.link_dirs.clone(),
             link_libs: request.link_libs.clone(),
             target_triple: request.target_triple.clone(),

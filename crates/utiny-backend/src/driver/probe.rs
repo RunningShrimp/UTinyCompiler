@@ -53,6 +53,39 @@ pub(super) fn resolve_cc(opts: &ToolchainOptions) -> DiagnosticResult<PathBuf> {
     ))
 }
 
+/// Resolves the explicit linker override (`--linker`) the same way `resolve_cc`
+/// treats `--cc`: absolute paths must exist as files, relative names are looked
+/// up on `PATH`. `None` means "no explicit linker" — the caller then links
+/// through the probed compiler driver.
+pub(super) fn resolve_linker(opts: &ToolchainOptions) -> DiagnosticResult<Option<PathBuf>> {
+    let Some(explicit) = &opts.linker_override else {
+        return Ok(None);
+    };
+    let not_found = |explicit: &Path| {
+        native_config_error(
+            "E-NATIVE-TOOLCHAIN-NOT-FOUND",
+            format!(
+                "explicit native linker not found or not a file: {}",
+                explicit.display()
+            ),
+            "verify the --linker path points to an executable linker",
+        )
+    };
+    let resolved = if explicit.is_absolute() {
+        explicit.clone()
+    } else {
+        match which_in_path(explicit) {
+            Some(p) => p,
+            None => return Err(not_found(explicit)),
+        }
+    };
+    if resolved.is_file() {
+        Ok(Some(resolved))
+    } else {
+        Err(not_found(explicit))
+    }
+}
+
 fn which_in_path(program: &Path) -> Option<PathBuf> {
     let prog_str = program.to_str()?;
     let path_var = env::var_os("PATH")?;

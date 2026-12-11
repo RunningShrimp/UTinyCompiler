@@ -221,8 +221,9 @@ pub fn optimize(
 fn verify_module(module: &[LirFunction], pass: &'static str) -> DiagnosticResult<()> {
     for f in module {
         if let Err(e) = verify_lir_ssa(f) {
-            return Err(Diagnostic::project_config(
+            return Err(Diagnostic::ir_invalid(
                 PASS_VERIFY_CODE,
+                "lower",
                 format!(
                     "pass {pass} was given or produced invalid SSA in function {}: [{}] {}",
                     f.name, e.code, e.message

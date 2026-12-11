@@ -55,20 +55,23 @@ pub(crate) fn compute_dominators(
 }
 
 pub(crate) fn err(code: &str, message: impl Into<String>) -> Box<Diagnostic> {
-    Diagnostic::project_config(
+    Diagnostic::ir_invalid(
         code,
+        "lower",
         message,
         "fix the SSA IR structure to satisfy verify_lir_ssa",
     )
 }
 
 /// All `E-LIR-*` diagnostic explanation rules for `utiny --explain CODE`.
+/// Every rule carries the midend lowering stage (`lower` / `ir_invalid`):
+/// these are IR-structure violations, not project-input errors.
 pub fn explain_rules() -> Vec<ExplainRule> {
     let mk = |code: &str, summary: &str, rule: &str, bad: &str, good: &str| ExplainRule {
         explain_id: code.to_owned(),
         code: code.to_owned(),
-        category: "project_config".to_owned(),
-        stage: "project_input".to_owned(),
+        category: "ir_invalid".to_owned(),
+        stage: "lower".to_owned(),
         summary: summary.to_owned(),
         rule: rule.to_owned(),
         applicable_profiles: vec!["*".to_owned()],
@@ -124,15 +127,15 @@ pub fn explain_rules() -> Vec<ExplainRule> {
         mk(
             "E-LIR-UNSUPPORTED-TYPE",
             "an IR v2 type is not yet lowerable to LIR",
-            "the C-family core lowering covers bool, integers, floats, pointers, functions and array/struct/union values in memory; string, slice, map, interface, channel, closure, dynamic, Rc/RefCell, tagged-enum and complex types land with the Go and polyglot lowering",
-            "lower(a function using a String or Map typed value)",
+            "the HIR→LIR lowering covers bool, integers, floats, complex, strings, slices, maps, channels, interfaces, pointers, functions, arrays, structs, unions, tagged enums and dynamic values; enum, Rc and RefCell values do not lower yet",
+            "lower(a function using an enum, Rc or RefCell typed value)",
             "lower(a C-family function with scalar, pointer and aggregate values)",
         ),
         mk(
             "E-LIR-UNSUPPORTED-INST",
             "an IR v2 instruction is not yet lowerable to LIR",
-            "the C-family core lowering covers constants, int/float ops, comparisons, casts, locals, aggregates, pointer memory, direct and extern calls and the scalar stdlib builtins; slices, strings, maps, closures, interfaces, channels, goroutines, defer/panic, exceptions and dynamic values land later",
-            "lower(a function containing SliceMakeAt / MapMake / DynContainerAt)",
+            "the HIR→LIR lowering covers constants, dyn boxes, locals, aggregates, tagged enums, slices, strings, maps, fields, wrappers, allocation, pointer memory, int/float/complex ops, comparisons, casts, calls, closures, interfaces, channels, spawn, select, defer and exceptions; instructions without a lowering rule (today the Rc/RefCell family and a few special forms) fail here",
+            "lower(a function containing RcNewAt / RefCellNewAt / PanicAt)",
             "lower(a C-family function with scalars, pointers, aggregates and calls)",
         ),
         mk(

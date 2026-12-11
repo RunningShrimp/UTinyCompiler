@@ -12,7 +12,7 @@ use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use utiny_core::project::ProjectInput;
-use utiny_driver::{CacheMode, Session};
+use utiny_driver::{CacheMode, LayerState, QueryDep, QueryLayer, QueryValue, Session};
 
 static ONCE: Once = Once::new();
 
@@ -54,6 +54,17 @@ int lib_op(void) {
 
 const LIB_C_V3: &str = r#"int lib_op(int x) {
     return x + 1;
+}
+"#;
+
+// Interface growth that stays link-compatible with MAIN_C_V1: lib_op keeps
+// its signature and a new public export appears on the interface surface.
+const LIB_C_V4: &str = r#"int lib_op(void) {
+    return 7;
+}
+
+int lib_scale(int x) {
+    return x * 2;
 }
 "#;
 
@@ -155,7 +166,9 @@ fn test_p42b_02_private_body_edit_recomputes_only_lib() {
     let after = stats_tuple(session.query_stats());
     assert_eq!(
         delta(before, after),
-        (1, 1, 1),
+        // P4.2c: each recompute now publishes three layers, so lib's single
+        // recompute shows up as 3 computed (Signature + Body + Hir).
+        (3, 1, 1),
         "a private body edit recomputes lib only; app stays green because the lib interface fingerprint is unchanged"
     );
 }
@@ -216,7 +229,102 @@ fn test_p42b_04_interface_change_invalidates_dependents() {
     let after = stats_tuple(session.query_stats());
     assert_eq!(
         delta(before, after),
-        (2, 0, 2),
+        // P4.2c: both units recompute and each publishes three layers
+        // (Signature + Body + Hir): 2 units * 3 layers = 6 computed.
+        (6, 0, 2),
         "an exported-signature change must invalidate both the lib cell and the dependent app cell"
+    );
+}
+
+// G6-D-LAYERS: the Signature and Body layers participate in real Session runs.
+// The Signature cell mirrors the module interface digest (private-body edits
+// keep it identical); the Body cell summarizes function structure (a private
+// edit changes it while signatures stay stable).
+#[test]
+fn test_p42b_04_signature_body_layers_track_private_body_edit() {
+    ensure_profiles();
+    let project = TempProject::new("04", MAIN_C_V1, LIB_C_V1);
+    let session = Session::new();
+    let first = session.check(&project.input());
+    assert!(
+        first.ok,
+        "the first check must pass: {:?}",
+        first.diagnostics
+    );
+    let engine = session.query_engine();
+    let deps = vec![
+        QueryDep::Source("src/lib.c".to_string()),
+        QueryDep::Toolchain(String::new()),
+    ];
+    let cell_text = |layer: QueryLayer| match engine.lookup(layer, "src/lib.c", &deps) {
+        LayerState::Reuse(v) => match v.as_ref() {
+            QueryValue::Text(s) => s.clone(),
+            other => panic!("expected Text value, got {other:?}"),
+        },
+        LayerState::Stale => panic!("expected a published {layer:?} cell after the first run"),
+    };
+    let sig_v1 = cell_text(QueryLayer::Signature);
+    let body_v1 = cell_text(QueryLayer::Body);
+
+    project.rewrite("src/lib.c", LIB_C_V2);
+    let second = session.check(&project.input());
+    assert!(
+        second.ok,
+        "a private body edit must still pass: {:?}",
+        second.diagnostics
+    );
+    let sig_v2 = cell_text(QueryLayer::Signature);
+    let body_v2 = cell_text(QueryLayer::Body);
+    assert_eq!(
+        sig_v1, sig_v2,
+        "a private body edit must keep the Signature cell identical"
+    );
+    assert_ne!(
+        body_v1, body_v2,
+        "a private body edit must change the Body cell"
+    );
+}
+
+#[test]
+fn test_p42b_05_signature_layer_tracks_interface_change() {
+    ensure_profiles();
+    let project = TempProject::new("05", MAIN_C_V1, LIB_C_V1);
+    let session = Session::new();
+    let first = session.check(&project.input());
+    assert!(
+        first.ok,
+        "baseline check must pass: {:?}",
+        first.diagnostics
+    );
+    let engine = session.query_engine();
+    let deps = vec![
+        QueryDep::Source("src/lib.c".to_string()),
+        QueryDep::Toolchain(String::new()),
+    ];
+    let sig_v1 = match engine.lookup(QueryLayer::Signature, "src/lib.c", &deps) {
+        LayerState::Reuse(v) => match v.as_ref() {
+            QueryValue::Text(s) => s.clone(),
+            other => panic!("expected Text value, got {other:?}"),
+        },
+        LayerState::Stale => panic!("expected a published Signature cell"),
+    };
+
+    project.rewrite("src/lib.c", LIB_C_V4);
+    let second = session.check(&project.input());
+    assert!(
+        second.ok,
+        "signature edit must pass: {:?}",
+        second.diagnostics
+    );
+    let sig_v2 = match engine.lookup(QueryLayer::Signature, "src/lib.c", &deps) {
+        LayerState::Reuse(v) => match v.as_ref() {
+            QueryValue::Text(s) => s.clone(),
+            other => panic!("expected Text value, got {other:?}"),
+        },
+        LayerState::Stale => panic!("expected a republished Signature cell"),
+    };
+    assert_ne!(
+        sig_v1, sig_v2,
+        "an interface change must change the Signature cell"
     );
 }

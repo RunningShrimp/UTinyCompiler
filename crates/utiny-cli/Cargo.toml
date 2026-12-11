@@ -9,6 +9,9 @@ serde_json.workspace = true
 utiny-backend.workspace = true
 utiny-driver.workspace = true
 
+[dev-dependencies]
+utiny-core.workspace = true
+
 [[bin]]
 name = "utiny"
 path = "src/main.rs"

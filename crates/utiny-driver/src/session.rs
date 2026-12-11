@@ -2,18 +2,17 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use utiny_core::diagnostic::{DEFAULT_MAX_DIAGNOSTICS, Diagnostic, DiagnosticLimits};
+use utiny_core::diagnostic::{DEFAULT_MAX_DIAGNOSTICS, DiagnosticLimits};
 use utiny_core::diagnostic_explain::ExplainRule;
 use utiny_core::project::ProjectInput;
 use utiny_frontends::registry::{FrontendRegistry, ensure_builtin_registered};
 use utiny_ir::v2::check_module_undefined_behavior;
 
-use crate::analyze::{analyze_workspace_bag, workspace_utf8_map};
-use crate::artifact_io::{CommandError, DiagnosticReport};
+use crate::analyze::analyze_workspace_bag;
+use crate::artifact_io::DiagnosticReport;
 use crate::cache::{Cache, CacheAccess, CacheMode};
 use crate::compile::compile_any_with_session;
 use crate::diagnostics;
-use crate::graph::{self, DependencyGraph};
 use crate::outcomes::{BuildOutcome, CheckOutcome};
 use crate::parallel;
 use crate::query_layers::{QueryLayers, QueryStats};
@@ -114,6 +113,13 @@ impl Session {
     /// Aggregate computed/reused/stale counters of the five query layers (P4.2b).
     pub fn query_stats(&self) -> QueryStats {
         self.queries.stats()
+    }
+
+    /// Read-only access to the five-layer query engine (P4.2c): callers may
+    /// inspect Signature/Body/Hir cells and their layer stats, but publishing
+    /// stays internal to the compile pipeline.
+    pub fn query_engine(&self) -> &QueryLayers {
+        &self.queries
     }
 
     pub fn registry(&self) -> &FrontendRegistry {
@@ -221,65 +227,6 @@ impl Session {
             sources,
             reuse: cache.reuse,
         })
-    }
-
-    /// Builds the first-class dependency graph (`utiny.graph.v1`) for a project.
-    pub fn graph(&self, input: &ProjectInput) -> Result<DependencyGraph, DiagnosticReport> {
-        let ws = input
-            .capture_workspace()
-            .map_err(|d| DiagnosticReport::from(CommandError::Invalid(d)))?;
-        let sources = workspace_utf8_map(&ws);
-        let profile = input.manifest.language_profile.as_str();
-        match graph::build_dependency_graph_with_registry(self.registry(), profile, &ws) {
-            Ok(g) => {
-                if !g.cycles.is_empty() {
-                    let mut d = *Diagnostic::project_config(
-                        "E-DEP-CYCLE",
-                        format!("dependency graph contains cycles: {:?}", g.cycles),
-                        "break the circular import between the listed modules",
-                    );
-                    d.stage = "import".to_owned();
-                    d.anchor = Some(format!("cycle:{:?}", g.cycles));
-                    if let Some(frontend) = self.registry().get(profile) {
-                        diagnostics::enrich_diagnostics_for_profile(
-                            std::slice::from_mut(&mut d),
-                            &ws.snapshot,
-                            Some(profile),
-                            |diag, s| frontend.build_suggestion(diag, s),
-                        );
-                    }
-                    return Err(DiagnosticReport {
-                        exit_code: 1,
-                        diagnostics: vec![d],
-                        sources,
-                        suppressed_cascade_count: 0,
-                        truncated_total: None,
-                    });
-                }
-                Ok(g)
-            }
-            Err(bag) => {
-                let mut finalized = bag.finalize_with_options(&sources, self.deny_warnings);
-                if let Some(frontend) = self.registry().get(profile) {
-                    diagnostics::enrich_diagnostics_for_profile(
-                        &mut finalized.diagnostics,
-                        &ws.snapshot,
-                        Some(profile),
-                        |d, s| frontend.build_suggestion(d, s),
-                    );
-                }
-                Err(DiagnosticReport {
-                    exit_code: 1,
-                    diagnostics: finalized.diagnostics,
-                    sources,
-                    suppressed_cascade_count: finalized.suppressed_cascade_count,
-                    truncated_total: finalized
-                        .truncation
-                        .truncated
-                        .then_some(finalized.truncation.total_count),
-                })
-            }
-        }
     }
 
     /// Looks up a diagnostic explanation rule for `utiny --explain CODE`.

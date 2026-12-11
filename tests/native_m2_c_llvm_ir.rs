@@ -2333,3 +2333,21 @@ fn test_native_m2_28_spi_defaults_and_registry_merge() {
 fn _unused(_p: &Path) -> BTreeMap<String, String> {
     BTreeMap::new()
 }
+
+// G6-A-LINKER-02: discover must probe the explicit linker — a missing one is a
+// toolchain probe error, not a silently dropped option.
+#[test]
+fn test_native_linker_override_missing_fails_probe() {
+    use utiny_backend::driver::{ToolchainDriver, ToolchainOptions};
+    let err = ToolchainDriver::discover(ToolchainOptions {
+        linker_override: Some(PathBuf::from("/nonexistent/utiny-fake-ld")),
+        ..ToolchainOptions::default()
+    })
+    .expect_err("missing explicit linker must fail the probe");
+    assert_eq!(err.code, "E-NATIVE-TOOLCHAIN-NOT-FOUND");
+    assert!(
+        err.message.contains("/nonexistent/utiny-fake-ld"),
+        "error must name the missing linker: {}",
+        err.message
+    );
+}

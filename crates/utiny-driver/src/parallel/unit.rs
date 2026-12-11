@@ -12,10 +12,11 @@ use utiny_frontends::spi::{
     FrontendUnitOutput, LanguageFrontend, UnitCacheInput, UnitCompileContext,
 };
 use utiny_ir::v2::{VerifiedModuleIrV2, verify_module_ir_v2};
-use utiny_query::fingerprint_str;
 
 use crate::cache::{Cache, CacheMode};
 use crate::query_layers::{LayerState, QueryDep, QueryLayer, QueryLayers, QueryValue};
+
+use super::query_publish_fn;
 
 pub(super) struct UnitOutcome {
     pub(super) module_id: String,
@@ -199,20 +200,10 @@ impl UnitCompiler<'_> {
                                 .collect();
                             self.shared_cache.store_v3_module(&mod_key, &vm, &warnings);
                         }
-                        // P4.2b: publish the verified module keyed by its
-                        // interface fingerprint, so private-body edits keep
-                        // dependents green while signature changes stale them.
+                        // P4.2b/P4.2c: publish Signature/Body/Hir for the
+                        // verified module (see `query_publish_fn`).
                         if let Some((queries, expected)) = query {
-                            let iface_digest = vm.module().interface_digest.clone();
-                            queries.publish(
-                                QueryLayer::Hir,
-                                &mid,
-                                QueryValue::Hir {
-                                    module: Box::new(vm.clone()),
-                                    content_fingerprint: fingerprint_str(&iface_digest),
-                                },
-                                &expected,
-                            );
+                            query_publish_fn::publish_unit_layers(queries, &mid, &vm, &expected);
                         }
                         vmod_opt = Some(vm);
                     }

@@ -23,7 +23,7 @@ mod process;
 mod runtime_compile;
 mod support;
 
-use probe::{query_target_triple, query_version, resolve_cc};
+use probe::{query_target_triple, query_version, resolve_cc, resolve_linker};
 use support::hex_digest;
 
 #[derive(Debug, Clone, Default)]
@@ -42,6 +42,9 @@ const TOOLCHAIN_STDERR_CLIP_CHARS: usize = 512;
 #[derive(Debug, Clone)]
 pub struct ToolchainDriver {
     cc_path: PathBuf,
+    /// Program used to link: the explicit `--linker` override when probed, else
+    /// the probed compiler driver (default linking mode).
+    linker_path: PathBuf,
     cc_version: String,
     target_triple: String,
     /// True when the caller chose the triple via --target-triple, so every
@@ -57,6 +60,7 @@ impl ToolchainDriver {
         let fingerprint = hex_digest(b"utiny.offline.emitter.v1");
         Self {
             cc_path: PathBuf::from("/offline/none"),
+            linker_path: PathBuf::from("/offline/none"),
             cc_version: "offline".to_owned(),
             target_triple: "offline-offline-offline".to_owned(),
             explicit_target: false,
@@ -68,6 +72,9 @@ impl ToolchainDriver {
     /// Probes the host native toolchain (clang -> cc -> explicit override).
     pub fn discover(opts: ToolchainOptions) -> DiagnosticResult<Self> {
         let cc_path = resolve_cc(&opts)?;
+        // An explicit `--linker` is probed like `--cc`; absent one, linking goes
+        // through the probed compiler driver (its default linker behavior).
+        let linker_path = resolve_linker(&opts)?.unwrap_or_else(|| cc_path.clone());
         let cc_version = query_version(&cc_path)?;
         let explicit_target = opts.target_triple_override.is_some();
         let target_triple = opts.target_triple_override.clone().unwrap_or_else(|| {
@@ -84,6 +91,7 @@ impl ToolchainDriver {
 
         Ok(Self {
             cc_path,
+            linker_path,
             cc_version,
             target_triple,
             explicit_target,
@@ -94,6 +102,12 @@ impl ToolchainDriver {
 
     pub fn cc_path(&self) -> &Path {
         &self.cc_path
+    }
+
+    /// The resolved linking program: the explicit `--linker` override when one
+    /// was probed, else the probed compiler driver.
+    pub fn linker_path(&self) -> &Path {
+        &self.linker_path
     }
 
     pub fn cc_version(&self) -> &str {

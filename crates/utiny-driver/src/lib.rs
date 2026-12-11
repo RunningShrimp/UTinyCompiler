@@ -13,6 +13,7 @@ mod query_layers;
 mod query_runner;
 mod semantic_index;
 mod session;
+mod session_graph_fn;
 
 pub use artifact_io::DiagnosticReport;
 pub use cache::{

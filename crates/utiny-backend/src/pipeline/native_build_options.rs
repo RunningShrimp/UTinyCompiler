@@ -14,6 +14,9 @@ pub struct NativeBuildOptions {
     pub sources: BTreeMap<String, String>,
     /// Optional explicit native compiler override (`--cc` / `UTINY_CC`).
     pub cc_override: Option<PathBuf>,
+    /// Optional explicit native linker override (`--linker`); when absent the
+    /// probed compiler driver links by default.
+    pub linker_override: Option<PathBuf>,
     /// Extra `-L DIR` library search paths forwarded to the linker (AC-NATIVE-07).
     pub link_dirs: Vec<PathBuf>,
     /// Extra `-l LIB` library names forwarded to the linker (AC-NATIVE-07).
@@ -31,6 +34,7 @@ impl Default for NativeBuildOptions {
             safety_checks: true,
             sources: BTreeMap::new(),
             cc_override: None,
+            linker_override: None,
             link_dirs: Vec::new(),
             link_libs: Vec::new(),
             target_triple: None,
@@ -234,63 +238,14 @@ pub(super) fn codegen_options(opts: &NativeBuildOptions) -> CodegenOptions {
     }
 }
 
+use super::toolchain_forms_fn::{finish_toolchain_form, write_artifact};
+
 /// Probes the host toolchain with the caller's compiler override.
 pub(super) fn discover_driver(opts: &NativeBuildOptions) -> DiagnosticResult<ToolchainDriver> {
     ToolchainDriver::discover(ToolchainOptions {
         cc_override: opts.cc_override.clone(),
+        linker_override: opts.linker_override.clone(),
         target_triple_override: opts.target_triple.clone(),
         ..ToolchainOptions::default()
-    })
-}
-
-/// Completes a form that needs the toolchain: `obj` is the program object alone,
-/// `staticlib` archives it, `exe` and `cdylib` link it with the runtime archives.
-pub(super) fn finish_toolchain_form(
-    driver: &ToolchainDriver,
-    emit: EmitKind,
-    obj: &[u8],
-    runtime_archives: &[PathBuf],
-    out_path: &Path,
-    opts: &NativeBuildOptions,
-) -> DiagnosticResult<()> {
-    let objects = [obj.to_vec()];
-    let program_objects = objects.as_slice();
-    match emit {
-        EmitKind::Object => write_artifact(out_path, obj, "object"),
-        EmitKind::StaticLib => driver
-            .archive_staticlib(program_objects, out_path, &opts.cache_dir)
-            .map(|_| ()),
-        EmitKind::SharedLib => driver.link_shared(
-            program_objects,
-            runtime_archives,
-            out_path,
-            &opts.cache_dir,
-            opts.debug,
-            &opts.link_dirs,
-            &opts.link_libs,
-        ),
-        EmitKind::Executable => driver.link_executable(
-            program_objects,
-            runtime_archives,
-            out_path,
-            &opts.cache_dir,
-            opts.debug,
-            &opts.link_dirs,
-            &opts.link_libs,
-        ),
-        EmitKind::LlvmIr | EmitKind::C11 => {
-            unreachable!("text emit forms are written before the toolchain runs")
-        }
-    }
-}
-
-/// Writes a text form to `path`; `form` names it in the failure message.
-pub(super) fn write_artifact(path: &Path, bytes: &[u8], form: &str) -> DiagnosticResult<()> {
-    std::fs::write(path, bytes).map_err(|e| {
-        native_codegen_error(
-            "E-NATIVE-TOOLCHAIN-FAILED",
-            format!("failed to write {form} `{}`: {e}", path.display()),
-            "check output directory permissions",
-        )
     })
 }

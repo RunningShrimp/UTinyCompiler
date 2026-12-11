@@ -289,3 +289,25 @@ fn test_native_m3e_b03_modular_obj_deterministic() {
     b_vals.sort();
     assert_eq!(a_vals, b_vals, "module .o bytes must be deterministic");
 }
+
+// G6-A-E-LINKER-03: the modular path must forward linker_override (and
+// target_triple_override) into ToolchainDriver::discover — a missing explicit
+// linker fails the probe instead of being dropped.
+#[test]
+fn test_native_m3e_modular_linker_override_missing_fails_probe() {
+    let p = TempDir::new("g6linker");
+    let modules = vec![helper_module(0), main_module()];
+    let opts = NativeBuildOptions {
+        linker_override: Some(PathBuf::from("/nonexistent/utiny-fake-ld")),
+        target_triple: Some("aarch64-apple-darwin".to_owned()),
+        ..opts(&p)
+    };
+    let err = build_native_modular(&modules, "main", &p.0.join("app.bin"), &opts)
+        .expect_err("missing explicit linker must fail the modular probe");
+    assert_eq!(err.code, "E-NATIVE-TOOLCHAIN-NOT-FOUND");
+    assert!(
+        err.message.contains("/nonexistent/utiny-fake-ld"),
+        "error must name the missing linker: {}",
+        err.message
+    );
+}

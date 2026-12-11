@@ -154,7 +154,9 @@ fn test_p44_01_private_edit_at_scale_recomputes_single_module() {
     let after = stats_tuple(session.query_stats());
     assert_eq!(
         delta(before, after),
-        (1, 39, 1),
+        // P4.2c: the recomputed module publishes three layers
+        // (Signature + Body + Hir) in one recompute.
+        (3, 39, 1),
         "a single private-body edit must recompute exactly one of forty modules"
     );
 }

@@ -46,8 +46,17 @@ pub(super) fn partition_lazy_functions(program: &mut ProgramIrV2) {
     for function in &program.functions {
         for block in &function.blocks {
             for inst in &block.instructions {
-                if let InstructionV2::MakeClosure { .. } = *inst {
-                    // RA-HACK: skip closure pinning to measure ceiling
+                if let InstructionV2::MakeClosure {
+                    function: callee, ..
+                } = *inst
+                {
+                    // R-1: closures capture live bodies — the target must stay
+                    // resident, otherwise the closure would capture the
+                    // `__lazy:` stub left at its slot.
+                    if !resident[callee] {
+                        resident[callee] = true;
+                        queue.push(callee);
+                    }
                 }
             }
         }
@@ -100,4 +109,78 @@ pub(super) fn partition_lazy_functions(program: &mut ProgramIrV2) {
         };
     }
     program.lazy_functions = lazy_functions;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use utiny_ir::v2::{BlockIrV2, TypeId};
+
+    /// R-1 (file doc): `MakeClosure` edges force residency — a closure body
+    /// referenced only through `MakeClosure` must keep its live body in the
+    /// main table, otherwise the closure would capture the `__lazy:` stub.
+    #[test]
+    fn closure_targets_stay_resident() {
+        let void = TypeId(0);
+        let table = utiny_ir::v2::TypeTable::new_v2();
+        let type_table_digest = table.digest();
+        let aggregate_layout_digest = table.aggregate_layout_digest();
+        let mut program = ProgramIrV2 {
+            target: "utiny-vm64-v2".to_owned(),
+            snapshot_id: "test".to_owned(),
+            data_model_version: "dm-v2".to_owned(),
+            type_rules_version: "tr-v2".to_owned(),
+            numeric_semantics_version: "ns-v2".to_owned(),
+            type_table_digest,
+            aggregate_layout_digest,
+            type_table: table,
+            functions: vec![
+                FunctionIrV2 {
+                    name: "main".to_owned(),
+                    params: Vec::new(),
+                    results: Vec::new(),
+                    entry: 0,
+                    blocks: vec![BlockIrV2 {
+                        instructions: vec![InstructionV2::CallDirect { function: 1 }],
+                        terminator: TerminatorV2::Return { count: 0 },
+                    }],
+                },
+                FunctionIrV2 {
+                    name: "__py_make_adder".to_owned(),
+                    params: Vec::new(),
+                    results: Vec::new(),
+                    entry: 0,
+                    blocks: vec![BlockIrV2 {
+                        instructions: vec![InstructionV2::MakeClosure {
+                            func_ty: void,
+                            function: 2,
+                            env_ptr_ty: None,
+                        }],
+                        terminator: TerminatorV2::Return { count: 0 },
+                    }],
+                },
+                FunctionIrV2 {
+                    name: "__py_adder_body".to_owned(),
+                    params: Vec::new(),
+                    results: Vec::new(),
+                    entry: 0,
+                    blocks: vec![BlockIrV2 {
+                        instructions: Vec::new(),
+                        terminator: TerminatorV2::Return { count: 0 },
+                    }],
+                },
+            ],
+            itables: Vec::new(),
+            extern_imports: Vec::new(),
+            exports: Default::default(),
+            lazy_functions: BTreeMap::new(),
+        };
+        partition_lazy_functions(&mut program);
+        assert!(
+            !program.lazy_functions.contains_key("__py_adder_body"),
+            "MakeClosure target must stay resident (R-1), got lazified: {:?}",
+            program.lazy_functions.keys().collect::<Vec<_>>()
+        );
+        assert!(program.lazy_functions.is_empty());
+    }
 }

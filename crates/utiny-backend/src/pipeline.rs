@@ -20,6 +20,7 @@ use utiny_lir::{LirFunction, verify_lir_ssa};
 
 mod native_build_options;
 mod offline_info_fn;
+mod toolchain_forms_fn;
 
 pub use native_build_options::{
     DEFAULT_BACKEND, NativeBuildInfo, NativeBuildOptions, build_native_artifact,

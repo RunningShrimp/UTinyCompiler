@@ -52,7 +52,7 @@ impl ToolchainDriver {
             obj_paths.push(p);
         }
         let tmp_out = out_path.with_extension("tmp");
-        let mut command = ToolchainCommand::new("native linker", &self.cc_path);
+        let mut command = ToolchainCommand::new("native linker", &self.linker_path);
         self.apply_explicit_target(&mut command);
         if self.explicit_target && self.target_triple.starts_with("wasm32") {
             // Freestanding wasm32 image: no CRT scaffolding, no entry-point
@@ -66,7 +66,7 @@ impl ToolchainDriver {
             // would make identical builds differ by their output file name;
             // pin the module name so images are byte-deterministic.
             command.arg("-Wl,--soname,utiny");
-            if let Some(dir) = wasm_ld_search_dir(&self.cc_path) {
+            if let Some(dir) = wasm_ld_search_dir(&self.linker_path) {
                 command.arg("-B").arg(dir);
             }
         }
@@ -148,7 +148,7 @@ impl ToolchainDriver {
                 "use ToolchainDriver::discover for native linking",
             ));
         }
-        let mut command = ToolchainCommand::new("native shared linker", &self.cc_path);
+        let mut command = ToolchainCommand::new("native shared linker", &self.linker_path);
         self.apply_explicit_target(&mut command);
         command.arg("-shared");
         // Deterministic shared images: strip the linker-generated build UUID /

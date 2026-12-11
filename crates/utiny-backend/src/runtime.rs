@@ -34,7 +34,8 @@ impl RuntimeComponent {
         }
     }
 
-    /// Embedded C11 source for the component (`None`/`Go`/`Poly` are not yet available).
+    /// Embedded C11 source for the component (`None` carries no runtime
+    /// source; `Core`/`Go`/`Poly` embed theirs).
     pub fn c_source(self) -> Option<&'static str> {
         match self {
             Self::Core => Some(RT_CORE_C_SOURCE),

@@ -1,7 +1,10 @@
 //! P4.2a: five-layer red-green query facade (ADR-018 pillar 6) over utiny-query.
 //!
 //! Layers: Signature, Body, Hir (verified IR v2 module), Lir (lowered SSA text),
-//! Obj (object bytes). Inputs are content fingerprints: one per source file
+//! Obj (object bytes). The driver pipeline publishes Signature, Body and Hir
+//! per unit (P4.2c); Lir and Obj are produced inside the backend crate, so
+//! they remain unwired here until the backend exposes them. Inputs are content
+//! fingerprints: one per source file
 //! (src:<path>), one per published layer cell (<kind>:<id>) and one stable
 //! toolchain slot. Layer cells record the dep stamps observed at publish time;
 //! a later lookup turns Stale as soon as any recorded dep input changed, and
@@ -62,6 +65,7 @@ impl QueryDep {
 }
 
 /// A memoized layer artifact.
+#[derive(Debug, Clone)]
 pub enum QueryValue {
     /// Verified IR v2 module (Hir layer); the producer pairs it with the
     /// content fingerprint of the module identity it derived it from.
@@ -98,6 +102,7 @@ pub struct QueryStats {
 }
 
 /// Result of checking one layer cell against the current input fingerprints.
+#[derive(Debug, Clone)]
 pub enum LayerState {
     /// Cell is green — reuse the memoized artifact.
     Reuse(Arc<QueryValue>),

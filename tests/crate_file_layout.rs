@@ -199,7 +199,7 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
     ),
     (
         "utiny-cli",
-        &["serde_json", "utiny-backend", "utiny-driver"],
+        &["serde_json", "utiny-backend", "utiny-core", "utiny-driver"],
     ),
     ("utiny-core", &["serde", "serde_json", "sha2"]),
     (

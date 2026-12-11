@@ -69,6 +69,18 @@ impl Diagnostic {
         ))
     }
 
+    /// Diagnostic for an IR-structure violation found by a mid compilation
+    /// stage: category `ir_invalid`, `stage` names the midend pass (e.g.
+    /// `lower` for the HIR→LIR lowering and its SSA verification).
+    pub fn ir_invalid(
+        code: &str,
+        stage: &str,
+        message: impl Into<String>,
+        help: impl Into<String>,
+    ) -> Box<Self> {
+        Box::new(Self::new(code, "ir_invalid", stage, message, help))
+    }
+
     pub fn target_limitation(
         code: &str,
         message: impl Into<String>,

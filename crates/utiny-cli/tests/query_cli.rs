@@ -362,3 +362,86 @@ fn test_query_rejects_bad_kind_and_missing_name() {
     let value: Value = serde_json::from_str(line).expect("json usage line parses");
     assert_eq!(value["code"], "E-CLI-USAGE");
 }
+
+/// I-fix: `query` must honor the project-source flags its USAGE promises
+/// (`--root`, `--compile-commands`) and the `--error-format` report format.
+#[test]
+fn query_symbols_honors_root_flag() {
+    let p = c_project("q-root", "c11/0.3", C_THREE_FN);
+    // Run from the parent dir so only --root can locate the project.
+    let parent = p.0.parent().unwrap().to_path_buf();
+    let out = Command::new(env!("CARGO_BIN_EXE_utiny"))
+        .current_dir(&parent)
+        .args(["query", "symbols", "--root"])
+        .arg(&p.0)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("invoke utiny");
+    assert!(
+        out.status.success(),
+        "--root query failed: {:?} stderr={}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
+    assert!(stdout.contains("\"helper\""), "{stdout}");
+}
+
+#[test]
+fn query_symbols_honors_compile_commands_flag() {
+    let p = TempProject::new("q-ccdb");
+    p.write("main.c", C_THREE_FN);
+    let croot = p.0.canonicalize().unwrap().to_string_lossy().into_owned();
+    p.write(
+        "compile_commands.json",
+        &format!(
+            r#"[{{"directory":"{croot}","file":"main.c","arguments":["clang","-c","main.c"]}}]"#
+        ),
+    );
+    let (_, value, _) = p.run_json(&[
+        "query",
+        "symbols",
+        "--compile-commands",
+        "compile_commands.json",
+    ]);
+    assert_no_envelope(&value);
+}
+
+#[test]
+fn query_rejects_conflicting_project_sources() {
+    let p = c_project("q-conflict", "c11/0.3", C_THREE_FN);
+    let out = p.run(&[
+        "query",
+        "symbols",
+        "--manifest",
+        "project.json",
+        "--root",
+        ".",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8(out.stderr).expect("utf8 stderr");
+    assert!(
+        stderr.contains("provide exactly one of --manifest, --root, or --compile-commands"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn query_report_failures_honor_error_format() {
+    let p = c_project("q-fmt", "c11/0.3", C_THREE_FN);
+    let out = p.run(&[
+        "query",
+        "symbols",
+        "--manifest",
+        "missing.json",
+        "--error-format",
+        "json",
+    ]);
+    assert_ne!(out.status.code(), Some(0));
+    let stderr = String::from_utf8(out.stderr).expect("utf8 stderr");
+    let line = stderr.lines().next().expect("one report line");
+    let value: Value =
+        serde_json::from_str(line).expect("stderr must be JSON with --error-format json");
+    assert!(value.get("code").is_some(), "{stderr}");
+}

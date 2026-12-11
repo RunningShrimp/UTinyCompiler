@@ -177,6 +177,25 @@ pub(crate) fn cmd_build(
             "--target-triple requires --target native".to_owned(),
         ));
     }
+    // `--emit utir` under `--target native` emits the verified `.utir` envelope
+    // (the same artifact as a plain build), so native-codegen-only flags have no
+    // effect there and are rejected instead of being silently dropped.
+    if native.is_native() && native.emit.as_deref() == Some("utir") {
+        for (present, flag) in [
+            (native.backend.is_some(), "--backend"),
+            (native.cc.is_some(), "--cc"),
+            (native.linker.is_some(), "--linker"),
+            (!native.link_dirs.is_empty(), "-L"),
+            (!native.link_libs.is_empty(), "-l"),
+            (native.target_triple.is_some(), "--target-triple"),
+        ] {
+            if present {
+                return Err(Error::Usage(format!(
+                    "{flag} is not valid with --emit utir"
+                )));
+            }
+        }
+    }
     let [manifest, root, ccdb, output] = parse_options(
         rest.into_iter(),
         ["--manifest", "--root", "--compile-commands", "--out"],
@@ -190,7 +209,7 @@ pub(crate) fn cmd_build(
         err_fmt,
     )?;
     let session = compiler_session(&default_cache_base, &opts);
-    if native.is_native() {
+    if native.is_native() && native.emit.as_deref() != Some("utir") {
         let request = native.into_request(opts.cache_dir.clone());
         let res = session
             .build_native_artifact(&input, Path::new(output), &request)
@@ -215,7 +234,8 @@ pub(crate) fn cmd_build(
 
 /// Native (`--target native`) CLI options collected from the build command line
 /// (`SPEC-NATIVE-001` §3). `--target native` switches the artifact from `.utir`
-/// to a standalone native artifact; defaults then apply (`llvm-ir` backend, exe
+/// to a standalone native artifact (unless `--emit utir` is given, which emits
+/// the `.utir` envelope instead); defaults then apply (`llvm-ir` backend, exe
 /// emit, opt 0, safety on). `--backend c11-emit` selects the SSA-LIR backend,
 /// which also offers `--emit c11` for its intermediate C11 text.
 #[derive(Debug, Clone, Default)]
@@ -251,9 +271,9 @@ impl NativeOpts {
             Some("cdylib") => utiny_backend::spi::EmitKind::SharedLib,
             Some("llvm-ir") => utiny_backend::spi::EmitKind::LlvmIr,
             Some("c11") => utiny_backend::spi::EmitKind::C11,
-            Some("utir") => utiny_backend::spi::EmitKind::Executable,
+            // `--emit utir` never reaches `into_request`: `cmd_build` routes it
+            // to the `.utir` envelope path before building a native request.
             Some(other) => {
-                // validated in split_native_flags; unreachable here
                 unreachable!("invalid --emit {other}")
             }
         };

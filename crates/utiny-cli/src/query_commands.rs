@@ -12,10 +12,10 @@ use crate::command_line::Error;
 use crate::render::ErrorFormat;
 use crate::run_commands::{compiler_session, resolve_cli_project};
 
-/// Parses `query <kind> [--name SYMBOL] [--limit N] [--manifest PATH]
-/// [--error-format FMT] [extra project options]` and prints the deterministic
-/// JSON answer to stdout. Unknown kinds and malformed flags stay pure usage
-/// errors.
+/// Parses `query <kind> [--name SYMBOL] [--limit N]
+/// (--manifest PATH | --root DIR | --compile-commands PATH)
+/// [--error-format FMT]` and prints the deterministic JSON answer to stdout.
+/// Unknown kinds and malformed flags stay pure usage errors.
 pub(crate) fn cmd_query(args: impl Iterator<Item = OsString>) -> Result<ExitCode, Error> {
     let mut args: Vec<OsString> = args.collect();
     let kind = SemanticQueryKind::parse(
@@ -28,6 +28,9 @@ pub(crate) fn cmd_query(args: impl Iterator<Item = OsString>) -> Result<ExitCode
     let mut name: Option<String> = None;
     let mut limit: usize = usize::MAX;
     let mut manifest: Option<OsString> = None;
+    let mut root: Option<OsString> = None;
+    let mut ccdb: Option<OsString> = None;
+    let mut error_format = ErrorFormat::default();
     let mut jobs: Option<usize> = None;
     let mut index = 0usize;
     while index < args.len() {
@@ -40,6 +43,24 @@ pub(crate) fn cmd_query(args: impl Iterator<Item = OsString>) -> Result<ExitCode
             }
             "--manifest" | "--manifest=VALUE" => {
                 manifest = Some(flag_os_value(&text, args.get(index + 1)));
+                let consumed = usize::from(!text.contains('='));
+                args.drain(index..=index + consumed);
+            }
+            "--root" | "--root=VALUE" => {
+                root = Some(flag_os_value(&text, args.get(index + 1)));
+                let consumed = usize::from(!text.contains('='));
+                args.drain(index..=index + consumed);
+            }
+            "--compile-commands" | "--compile-commands=VALUE" => {
+                ccdb = Some(flag_os_value(&text, args.get(index + 1)));
+                let consumed = usize::from(!text.contains('='));
+                args.drain(index..=index + consumed);
+            }
+            "--error-format" | "--error-format=VALUE" => {
+                error_format = crate::command_line::parse_error_format(&flag_os_value(
+                    &text,
+                    args.get(index + 1),
+                ))?;
                 let consumed = usize::from(!text.contains('='));
                 args.drain(index..=index + consumed);
             }
@@ -69,8 +90,12 @@ pub(crate) fn cmd_query(args: impl Iterator<Item = OsString>) -> Result<ExitCode
             kind.as_str()
         )));
     }
-    let (input, base) =
-        resolve_cli_project(manifest.as_deref(), None, None, ErrorFormat::default())?;
+    let (input, base) = resolve_cli_project(
+        manifest.as_deref(),
+        root.as_deref(),
+        ccdb.as_deref(),
+        error_format,
+    )?;
     let opts = crate::command_line::CommonOpts {
         jobs,
         ..Default::default()
@@ -90,7 +115,7 @@ pub(crate) fn cmd_query(args: impl Iterator<Item = OsString>) -> Result<ExitCode
                     .filter(|truncation| truncation.truncated)
                     .map(|truncation| truncation.total_count),
             },
-            ErrorFormat::default(),
+            error_format,
         )
     })?;
     println!("{}", serde_json::to_string(&output).expect("semantic json"));

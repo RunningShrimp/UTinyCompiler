@@ -327,6 +327,15 @@
   - Git 检查点：`feat(miri): reject intra-callee double free of directly freed parameters`
   - 验证证据：2026-12-11 红态 29 passed / 1 failed（t30 断言 E-UB-DOUBLE-FREE 得空，缺口本体）→ 绿态 `p51d_ub_lifecycle` **30 passed / 0 failed**（t30 转绿、t01–t29 无回归）；fmt 绿、crate 级 clippy（`-p utiny-ir --all-targets -D warnings`）绿、self-check PASS；300 行棘轮 trace.rs **298**（未拆分），summary.rs 279 不变。全仓 15:52 终版实测 172 套 979 passed / 0 failed；15:44 中途快照唯一红点（m3 vla_dangle）经暂存/恢复两轮复跑均绿，确认为并发会话在途编辑瞬时干扰，非本任务回归。全程记录见 docs/acceptance/evidence/p51-param-double-free-2026-12-11.md。
 
+- [x] T32 跨函数 free 链多跳传播：`FREED_RETURN_ORIGIN` 哨兵经中间调用方摘要续传（`check --miri` · T30 哨兵链深化；三线裁决第③线第 6 增量）
+  - 用户动作：2026-12-11 T31 闭环后用户裁决「继续」（引用候选「跨函数 free 链多跳传播（被调方把 free 效果经返回值/二级指针再传播）」）；二级指针（cell 载荷跨函数释放传输）机制面更重，留作 T33 候选。
+  - 对应规格：roadmap 维度 2「战略前移行为门禁」（Miri 级语义对齐）。
+  - 前置依赖：T30/T31。写入边界：`crates/utiny-ir/src/v2/verify/ub_lifetime/summary.rs`、`tests/p51d_ub_lifecycle.rs`。
+  - 验收标准：① 三跳链（C 分配并传参 → A 原样转发参数给 B 并原样返回其结果 → B 释放参数并返回）顶层解引用报既有 `E-UB-USE-AFTER-FREE`（零新诊断码；现状 returns_freed(A)=false——哨兵 ∉ A 自身 freed 集，链在第二跳断）；② 部分路径链（A 一路返回哨兵、另一路返回新堆点）definite-only 不报；③ t27/t29/t30 哨兵互不回退；④ 存量 t01–t30 保持绿，300 行棘轮绿（summary.rs 279 起步）；⑤ fmt/clippy/self-check 绿。
+  - 验证命令：`cargo test --locked --workspace --test p51d_ub_lifecycle && cargo fmt --all -- --check && cargo clippy --locked -p utiny-ir --all-targets -- -D warnings && bash scripts/self-check.sh`
+  - Git 检查点：`feat(miri): propagate freed-return sentinel across chained callers`
+  - 验证证据：2026-12-11 红态 31 passed/1 failed（仅 t31 在 expect_err 失败=缺口本体，/tmp/p51d_t32_red_2026-12-11.log）→ 绿态 32 passed/0 failed（/tmp/p51d_t32_green_2026-12-11.log）；fmt/clippy(-p utiny-ir)/self-check 绿，棘轮 summary.rs 287/trace.rs 298；全仓 16:10 终版 172 套 981 passed/0 failed（/tmp/p51d_t32_full_2026-12-11.log）。证据文档 docs/acceptance/evidence/p51-freed-return-chain-2026-12-11.md。
+
 ## 任务完成定义
 
 - 每项任务的验收标准均有测试输出或明确的未执行原因，不能以文档检查代替运行证据。

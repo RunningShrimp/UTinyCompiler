@@ -58,6 +58,8 @@ pub(crate) fn parse_type_specifier_with_quals(
                 }
                 _ => break,
             }
+        } else if is_declaration_attribute_start(tokens, *index) {
+            consume_declaration_attribute(tokens, index, file, source_len)?;
         } else {
             break;
         }

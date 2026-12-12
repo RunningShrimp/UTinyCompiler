@@ -243,6 +243,8 @@ impl<'u> Lowerer<'u> {
             Some(CastMode::FloatToFloat)
         } else if from.is_int() && to.is_int() {
             Some(CastMode::IntToInt)
+        } else if from.is_int() && matches!(to, CppType::Pointer { .. }) {
+            Some(CastMode::IntToPtr)
         } else if *to == CppType::Bool {
             Some(CastMode::ScalarToBool)
         } else if matches!(from, CppType::Pointer { .. }) && matches!(to, CppType::Pointer { .. }) {

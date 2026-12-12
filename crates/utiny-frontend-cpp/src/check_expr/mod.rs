@@ -17,8 +17,10 @@ use std::collections::BTreeMap;
 
 mod binary_numeric;
 mod call;
+mod call_fallback;
 mod call_std;
 mod ck;
+mod ck_fill_defaults;
 mod construct_value;
 mod convert;
 mod convert_recv_to_base;
@@ -31,6 +33,7 @@ mod levenshtein_fn;
 mod math_call2;
 mod member_on;
 mod new_expr;
+mod overload_helpers;
 mod post_incdec;
 mod resolve_overload;
 mod stl_member_call;

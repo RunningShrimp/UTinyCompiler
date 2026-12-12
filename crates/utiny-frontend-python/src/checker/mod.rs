@@ -22,7 +22,9 @@ mod collect_class_meta;
 mod known_const_seq_len;
 mod parse_type_expr;
 mod parsed_module;
+mod py_builtins_table;
 mod record_import_target;
+mod resolve_name_read;
 mod try_catches_exception;
 
 use check_project_fn::ProjectChecker;
@@ -37,7 +39,6 @@ use known_const_seq_len::{
 };
 pub use known_const_seq_len::{is_main_name_guard, is_type_checking_guard};
 use parse_type_expr::ModuleChecker;
-use parsed_module::{
-    BUILTIN_NAMES, FuncContext, Scope, ScopeKind, UNSUPPORTED_BUILTINS, VarBinding,
-};
 pub use parsed_module::{CheckOutput, ClassMeta, FuncSig, ParsedModule, PyType};
+use parsed_module::{FuncContext, Scope, ScopeKind, UNSUPPORTED_BUILTINS, VarBinding};
+use py_builtins_table::{BUILTIN_NAMES, KNOWN_CPYTHON_EXCEPTIONS_NOT_PROFILED};

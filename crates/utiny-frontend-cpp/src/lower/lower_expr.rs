@@ -43,6 +43,17 @@ impl<'u> Lowerer<'u> {
             }
             CheckedExprKind::StrLit(bytes) => {
                 fb.emit(InstructionV2::ConstString(bytes.clone()));
+                // C string decay to char* (IR String -> Pointer, N-28).
+                if matches!(&e.ty, CppType::Pointer { pointee, .. }
+                    if matches!(**pointee, CppType::Char))
+                {
+                    fb.emit(InstructionV2::CastAt {
+                        from: self.table.string_id(),
+                        to: self.ty(&e.ty),
+                        mode: utiny_ir::v2::CastMode::StrToPtr,
+                        source: self.sp(),
+                    });
+                }
             }
             CheckedExprKind::Nullptr => {
                 let t = self.ty(&e.ty);
@@ -165,14 +176,33 @@ impl<'u> Lowerer<'u> {
                 );
             }
             CheckedExprKind::ArrayIndex { base, index } => {
-                // IndexArrayAt pops the index first, then the array value.
-                self.lower_expr(fb, base, bag);
-                self.lower_expr(fb, index, bag);
-                let at = self.ty(&base.ty.strip_ref().clone());
-                fb.emit(InstructionV2::IndexArrayAt {
-                    ty: at,
-                    source: self.sp(),
-                });
+                let base_stripped = base.ty.strip_ref().clone();
+                if matches!(base_stripped, CppType::Pointer { .. }) {
+                    // a[i] ≡ *(a + i) — pointer subscript (same shape as the C11
+                    // frontend's index.rs): PtrAddAt then LoadPtrAt.
+                    let ptr_ty = self.ty(&base_stripped);
+                    self.lower_expr(fb, base, bag);
+                    self.lower_expr(fb, index, bag);
+                    fb.emit(InstructionV2::PtrAddAt {
+                        ptr_ty,
+                        source: self.sp(),
+                    });
+                    fb.emit(InstructionV2::LoadPtrAt {
+                        ptr_ty,
+                        volatile: false,
+                        atomic: false,
+                        source: self.sp(),
+                    });
+                } else {
+                    // IndexArrayAt pops the index first, then the array value.
+                    self.lower_expr(fb, base, bag);
+                    self.lower_expr(fb, index, bag);
+                    let at = self.ty(&base.ty.strip_ref().clone());
+                    fb.emit(InstructionV2::IndexArrayAt {
+                        ty: at,
+                        source: self.sp(),
+                    });
+                }
             }
             CheckedExprKind::Cast { expr, from, to } => {
                 self.lower_expr(fb, expr, bag);

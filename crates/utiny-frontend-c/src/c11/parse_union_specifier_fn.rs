@@ -24,6 +24,30 @@ pub(super) fn parse_union_specifier(
     };
     if !matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "{") {
         let Some(&id) = env.union_by_name.get(&tag_name) else {
+            let next_is_ident = matches!(
+                tokens.get(*index),
+                Some(Token {
+                    kind: TokenKind::Ident(_),
+                    ..
+                })
+            );
+            if env.parsing_typedef && next_is_ident {
+                // C11 6.7.2.3: `typedef union Tag Alias;` forwards the union
+                // tag so the alias resolves before the definition appears.
+                let placeholder_ir = env.table.push_raw(TypeKind::Unit);
+                let id = env.unions.len();
+                env.unions.push(C11UnionDef {
+                    name: tag_name.clone(),
+                    fields: Vec::new(),
+                    anon_flags: Vec::new(),
+                    size: 0,
+                    align: 1,
+                    ir_id: placeholder_ir,
+                    def_digest: "__incomplete__".to_owned(),
+                });
+                env.union_by_name.insert(tag_name, id);
+                return Ok(C11Type::Union(id));
+            }
             return Err(c11_error(
                 file,
                 tag_span,
@@ -136,16 +160,34 @@ pub(super) fn parse_union_specifier(
         size,
         align: max_align,
     });
-    let id = env.unions.len();
-    env.unions.push(C11UnionDef {
-        name: tag_name.clone(),
-        fields,
-        anon_flags,
-        size,
-        align: max_align,
-        ir_id,
-        def_digest,
-    });
+    let id = match env.union_by_name.get(&tag_name) {
+        // Reuse the slot of a forwarded incomplete union so earlier
+        // `typedef union Tag Alias;` aliases keep pointing at the real
+        // definition once it arrives.
+        Some(&existing) if env.unions[existing].def_digest == "__incomplete__" => existing,
+        _ => env.unions.len(),
+    };
+    if id == env.unions.len() {
+        env.unions.push(C11UnionDef {
+            name: tag_name.clone(),
+            fields,
+            anon_flags,
+            size,
+            align: max_align,
+            ir_id,
+            def_digest,
+        });
+    } else {
+        env.unions[id] = C11UnionDef {
+            name: tag_name.clone(),
+            fields,
+            anon_flags,
+            size,
+            align: max_align,
+            ir_id,
+            def_digest,
+        };
+    }
     env.union_by_name.insert(tag_name, id);
     Ok(C11Type::Union(id))
 }

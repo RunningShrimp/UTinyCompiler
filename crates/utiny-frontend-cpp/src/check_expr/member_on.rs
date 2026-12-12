@@ -135,7 +135,25 @@ impl<'s, 'a> Ck<'s, 'a> {
             let mut worst = 0u8;
             let mut ok = true;
             for (i, a) in args.iter().enumerate() {
-                match self.conv_rank_cat(&a.ty, &m.params[i], a.cat) {
+                // C++ [conv.array]/[lex.string]: string literal decays to a
+                // pointer to its char element type — same rule the free-function
+                // overload path applies in resolve_overload.rs.
+                let rank = if crate::check_expr::resolve_overload::is_strlit_to_char_pointer(
+                    a,
+                    &m.params[i],
+                ) || crate::check_expr::resolve_overload::is_array_to_pointer_param(
+                    a,
+                    &m.params[i],
+                ) {
+                    Some(2u8)
+                } else if Self::udc_target_class(&m.params[i]).is_some()
+                    && self.udc_ctor_viable(a, &m.params[i])
+                {
+                    Some(4u8)
+                } else {
+                    self.conv_rank_cat(&a.ty, &m.params[i], a.cat)
+                };
+                match rank {
                     Some(r) => worst = worst.max(r),
                     None => {
                         rejected.push((
@@ -158,23 +176,15 @@ impl<'s, 'a> Ck<'s, 'a> {
         }
         viable.sort_by_key(|(r, _)| *r);
         let best = viable.first().map(|(r, _)| *r);
-        let top: Vec<MethodInfo> = viable
+        let mut top: Vec<MethodInfo> = viable
             .into_iter()
             .filter(|(r, _)| Some(*r) == best)
             .map(|(_, m)| m)
             .collect();
+        super::overload_helpers::tie_break_by_recv_const(&mut top, recv.cat);
         if top.len() > 1 {
-            let related: Vec<utiny_core::diagnostic::RelatedSpan> = top
-                .iter()
-                .map(|m| {
-                    utiny_core::diagnostic::RelatedSpan::new(
-                        self.s.file.to_owned(),
-                        m.span.start,
-                        m.span.end,
-                        format!("candidate: {}", m.display_sig),
-                    )
-                })
-                .collect();
+            let related =
+                super::overload_helpers::related_candidates(self.s.file, &top, "candidate: ");
             self.err_rel(
                 "E-CPP-OVERLOAD-AMBIGUOUS",
                 span,
@@ -236,7 +246,12 @@ impl<'s, 'a> Ck<'s, 'a> {
         let mut conv: Vec<CheckedExpr> = args
             .into_iter()
             .enumerate()
-            .map(|(i, a)| self.convert(a, &m.params[i], span))
+            .map(|(i, a)| {
+                if let Some(udc) = self.udc_convert_arg(&a, &m.params[i], span) {
+                    return udc;
+                }
+                self.convert(a, &m.params[i], span)
+            })
             .collect();
         let recv_conv = self.convert_recv_to_base(recv, &m.owner_class, span);
         // Virtual dispatch?
@@ -245,6 +260,7 @@ impl<'s, 'a> Ck<'s, 'a> {
             .classes
             .get(&m.owner_class)
             .is_some_and(|c| c.is_polymorphic);
+
         if m.is_virtual && is_poly {
             if let Some(slot) = m.vtable_slot {
                 let mut vargs = vec![recv_conv];
@@ -257,7 +273,7 @@ impl<'s, 'a> Ck<'s, 'a> {
                         args: vargs,
                     },
                     ty: m.ret_type.clone(),
-                    cat: ValueCat::PRValue,
+                    cat: super::overload_helpers::call_result_cat(&m.ret_type),
                     span: span.clone(),
                 };
             }
@@ -270,7 +286,7 @@ impl<'s, 'a> Ck<'s, 'a> {
                 args: all_args,
             },
             ty: m.ret_type.clone(),
-            cat: ValueCat::PRValue,
+            cat: super::overload_helpers::call_result_cat(&m.ret_type),
             span: span.clone(),
         }
     }

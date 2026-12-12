@@ -28,6 +28,44 @@ impl<'a> Sema<'a> {
                 );
                 continue;
             };
+            // Implicit base-class template instantiation ([temp.inst]):
+            // inheriting `detail::buffer<T>` must register
+            // `detail::buffer<char>` so derived-class member lookup walks
+            // into the instantiated base.
+            if !self.classes.contains_key(&bname) {
+                if let crate::ast::TypeExprKind::Named(ref tqn) = bspec.ty.kind {
+                    if let Some(seg) = tqn.segments.last() {
+                        if !seg.template_args.is_empty() {
+                            let mut parts = tqn.segments[..tqn.segments.len() - 1]
+                                .iter()
+                                .map(|x| x.name.clone())
+                                .collect::<Vec<_>>();
+                            parts.push(seg.name.clone());
+                            let base_path = parts.join("::");
+                            let mut rargs = Vec::with_capacity(seg.template_args.len());
+                            for a in &seg.template_args {
+                                match a {
+                                    crate::ast::TemplateArg::Type(t) => {
+                                        rargs.push(self.resolve_template_arg(t));
+                                    }
+                                    crate::ast::TemplateArg::Expr(e) => {
+                                        let v = self
+                                            .eval_const_expr(e)
+                                            .and_then(|c| c.as_i64())
+                                            .unwrap_or(0);
+                                        rargs.push(TemplateArgVal::Int(v));
+                                    }
+                                }
+                            }
+                            let _ = self.instantiate_class_or_alias_template(
+                                &base_path,
+                                &rargs,
+                                &bspec.span,
+                            );
+                        }
+                    }
+                }
+            }
             if let Some(binfo) = self.classes.get(&bname).cloned() {
                 if binfo.is_final {
                     self.emit_error_with_related(

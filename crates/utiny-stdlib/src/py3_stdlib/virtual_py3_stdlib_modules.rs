@@ -21,6 +21,11 @@ pub const VIRTUAL_PY3_STDLIB_MODULES: &[&str] = &[
     "types",
     "typing",
     "warnings",
+    "contextlib",
+    "queue",
+    "weakref",
+    "codecs",
+    "hashlib",
 ];
 
 pub(super) const UNSUPPORTED_HOST_ROOTS: &[&str] = &[
@@ -92,6 +97,11 @@ pub fn virtual_py3_stdlib_source(module: &str) -> Option<&'static str> {
         "types" => PY_STD_TYPES,
         "typing" => PY_STD_TYPING,
         "warnings" => PY_STD_WARNINGS,
+        "contextlib" => PY_STD_CONTEXTLIB,
+        "queue" => PY_STD_QUEUE,
+        "weakref" => PY_STD_WEAKREF,
+        "codecs" => PY_STD_CODECS,
+        "hashlib" => PY_STD_HASHLIB,
         _ => return None,
     })
 }

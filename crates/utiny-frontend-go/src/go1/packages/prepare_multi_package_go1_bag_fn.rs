@@ -1,3 +1,4 @@
+use super::import_spec::is_remote_module_path;
 use super::*;
 
 /// Multi-error variant of `prepare_multi_package_go1` collecting package/import/cycle/visibility
@@ -107,7 +108,7 @@ pub fn prepare_multi_package_go1_bag(
                 );
                 err.anchor = Some(format!("pkg:{mid}/import:{}", imp.path));
                 bag.push_boxed(err);
-            } else {
+            } else if is_remote_module_path(&imp.path) {
                 let mut err = go1_error(
                     &imp.file,
                     imp.span.clone(),
@@ -115,6 +116,19 @@ pub fn prepare_multi_package_go1_bag(
                     "import",
                     format!(
                         "external remote import {:?} is not present in local workspace",
+                        imp.path
+                    ),
+                );
+                err.anchor = Some(format!("pkg:{mid}/import:{}", imp.path));
+                bag.push_boxed(err);
+            } else {
+                let mut err = go1_error(
+                    &imp.file,
+                    imp.span.clone(),
+                    "E-IMPORT-STDLIB-UNSUPPORTED",
+                    "import",
+                    format!(
+                        "Go standard-library package {:?} is not implemented in the deterministic VM",
                         imp.path
                     ),
                 );

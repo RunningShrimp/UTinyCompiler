@@ -84,7 +84,16 @@ impl<'a> Sema<'a> {
         if self.current_ns.is_empty() {
             name.to_owned()
         } else {
-            format!("{}::{name}", self.current_ns.join("::"))
+            let ns = self.current_ns.join("::");
+            // Idempotent qualification: a name that already carries the
+            // enclosing namespace prefix (e.g. via a friend or using chain)
+            // must not be doubled ([basic.namespace.scope] registration
+            // keys are compared verbatim).
+            if name == ns || name.starts_with(&format!("{ns}::")) {
+                name.to_owned()
+            } else {
+                format!("{ns}::{name}")
+            }
         }
     }
 

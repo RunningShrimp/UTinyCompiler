@@ -241,7 +241,10 @@ impl<'a> Parser<'a> {
                         span: tok.span.start..end,
                     });
                 }
-                TokenKind::Ident(_) | TokenKind::Sym("::") => {
+                TokenKind::Ident(_) | TokenKind::Sym("::") | TokenKind::Kw("typename") => {
+                    // `typename` disambiguates a dependent qualified name in
+                    // expression position (`typename T::value_type()`).
+                    let _ = self.consume_kw("typename");
                     let qn = self.parse_expr_qualified_name()?;
                     // Brace construction: `Type{a, b}` or `std::vector<int>{1, 2}`
                     if self.peek_sym("{") && self.looks_like_type_brace_init(&qn) {

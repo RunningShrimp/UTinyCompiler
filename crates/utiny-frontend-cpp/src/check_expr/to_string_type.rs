@@ -86,7 +86,17 @@ impl<'s, 'a> Ck<'s, 'a> {
             let mut worst = 0u8;
             let mut ok = true;
             for (i, a) in args.iter().enumerate() {
-                match self.conv_rank_cat(&a.ty, &m.params[i], a.cat) {
+                // StrLit decays to char-pointer before ctor param matching
+                // (C++ [lex.string]/[conv.array]) — same rank-2 as overload.
+                let rank = if crate::check_expr::resolve_overload::is_strlit_to_char_pointer(
+                    a,
+                    &m.params[i],
+                ) {
+                    Some(2u8)
+                } else {
+                    self.conv_rank_cat(&a.ty, &m.params[i], a.cat)
+                };
+                match rank {
                     Some(r) => worst = worst.max(r),
                     None => {
                         ok = false;

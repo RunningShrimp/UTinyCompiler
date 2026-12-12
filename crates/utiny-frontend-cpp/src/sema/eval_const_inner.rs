@@ -34,7 +34,11 @@ impl<'a> Sema<'a> {
                         return Some(cv.clone());
                     }
                 }
-                // Static class member constant e.g. `Recur<N - 1>::value` or `std::numeric_limits<int>::max`
+                if let Some(cv) = self.fold_var_template(qn, locals, steps) {
+                    return Some(cv);
+                }
+                // Static class member constant e.g. `Recur<N - 1>::value` or
+                // `std::numeric_limits<int>::max`.
                 if qn.segments.len() >= 2 {
                     let member_name = qn.segments.last()?.name.clone();
                     let owner_qn = QualifiedName {
@@ -53,9 +57,20 @@ impl<'a> Sema<'a> {
                     if let Some((_, val)) = self.enum_consts.get(&cand) {
                         return Some(ConstVal::Int(*val));
                     }
-                    if let Some(gv) = self.global_vars.get(&cand) {
+                    if let Some(gv) = self.global_vars.get(&cand).cloned() {
                         if let Some(ref cv) = gv.const_val {
                             return Some(cv.clone());
+                        }
+                        // Lazy re-fold: collect-time folding may have failed on
+                        // packs; instantiation-time tsubst may be ready now.
+                        if gv.is_constexpr {
+                            if let Some(crate::ast::VarInit::Assign(ref ie)) = gv.raw_init {
+                                if let Some(cv) =
+                                    self.eval_const_inner(ie, locals, steps, &mut BTreeMap::new())
+                                {
+                                    return Some(cv);
+                                }
+                            }
                         }
                     }
                 }
@@ -199,6 +214,20 @@ impl<'a> Sema<'a> {
                 let ty = self.resolve_type(te);
                 Some(ConstVal::UInt(self.approx_sizeof(&ty)))
             }
+            ExprKind::SizeofExpr(inner) => {
+                // `sizeof...(T)` erases to the first pack element downstream;
+                // fold via the substituted type when tsubst carries it.
+                let ExprKind::Ident(qn) = &inner.kind else {
+                    return None;
+                };
+                if !qn.global && qn.segments.len() == 1 && qn.segments[0].template_args.is_empty() {
+                    let nm = &qn.segments[0].name;
+                    if let Some(TemplateArgVal::Type(t)) = self.current_tsubst.get(nm) {
+                        return Some(ConstVal::UInt(self.approx_sizeof(t)));
+                    }
+                }
+                None
+            }
             ExprKind::Call { callee, args } => {
                 // Constexpr function call evaluation
                 let ExprKind::Ident(qn) = &callee.kind else {
@@ -222,6 +251,11 @@ impl<'a> Sema<'a> {
                             if let Some(ref fd) = ov.body_ast {
                                 if let FuncBody::Block(ref stmts) = fd.body {
                                     let mut fn_env = BTreeMap::new();
+                                    for (k, v) in &self.current_tsubst {
+                                        if let TemplateArgVal::Int(n) = v {
+                                            fn_env.entry(k.clone()).or_insert(ConstVal::Int(*n));
+                                        }
+                                    }
                                     for (pname_opt, val) in ov.param_names.iter().zip(eval_args) {
                                         if let Some(pn) = pname_opt {
                                             fn_env.insert(pn.clone(), val);
@@ -232,6 +266,9 @@ impl<'a> Sema<'a> {
                             }
                         }
                     }
+                }
+                if let Some(cv) = self.fold_var_template(qn, locals, steps) {
+                    return Some(cv);
                 }
                 None
             }

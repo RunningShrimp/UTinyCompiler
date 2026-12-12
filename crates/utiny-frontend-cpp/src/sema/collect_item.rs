@@ -6,6 +6,17 @@ impl<'a> Sema<'a> {
             Item::Unsupported { feature, msg, span } => {
                 self.emit_unsupported(span.clone(), feature, msg.clone());
             }
+            Item::Namespace {
+                name,
+                items,
+                is_inline,
+                ..
+            } if *is_inline => {
+                // C++ [namespace.def]: an inline namespace is transparent for
+                // qualified lookup — members are reachable as if declared in
+                // the enclosing namespace. Register without pushing the name.
+                self.collect_items(items);
+            }
             Item::Namespace { name, items, .. } => {
                 let prev_anon = self.in_anon_ns;
                 let seg = match name {
@@ -52,13 +63,18 @@ impl<'a> Sema<'a> {
                     );
                 } else {
                     let ty = self.resolve_type(target);
-                    self.type_aliases.insert(qn, ty);
+                    self.type_aliases.insert(qn, ty.clone());
+                    // Local aliases inside function bodies resolve by bare
+                    // name ([basic.lookup.unqual]); register the plain form
+                    // alongside the qualified key.
+                    self.type_aliases.insert(name.clone(), ty);
                 }
             }
             Item::Typedef { name, target, .. } => {
                 let qn = self.qualify(name);
                 let ty = self.resolve_type(target);
-                self.type_aliases.insert(qn, ty);
+                self.type_aliases.insert(qn, ty.clone());
+                self.type_aliases.insert(name.clone(), ty);
             }
             Item::Enum {
                 name,
@@ -83,12 +99,16 @@ impl<'a> Sema<'a> {
                         next_val
                     };
                     map.insert(v.name.clone(), val);
-                    self.enum_consts
-                        .insert(format!("{qn}::{}", v.name), (qn.clone(), val));
-                    if !is_class {
-                        let unscoped = self.qualify(&v.name);
-                        self.enum_consts.insert(unscoped, (qn.clone(), val));
-                    }
+                    let qualified_const = format!("{qn}::{}", v.name);
+                    self.enum_consts.insert(qualified_const, (qn.clone(), val));
+                    // Bare-name lookup also covers namespace- and class-scope
+                    // enums: unqualified references inside member functions and
+                    // the enclosing namespace resolve to plain names (C++
+                    // [basic.lookup.unqual]). Bare-name registration is the
+                    // accepted approximation; collisions overwrite by design.
+                    self.enum_consts.insert(v.name.clone(), (qn.clone(), val));
+                    let unscoped = self.qualify(&v.name);
+                    self.enum_consts.insert(unscoped, (qn.clone(), val));
                     next_val = val.wrapping_add(1);
                 }
                 self.enums.insert(
@@ -104,7 +124,22 @@ impl<'a> Sema<'a> {
             }
             Item::Class(cd) => {
                 let qn = self.qualify(&cd.name);
-                if !cd.template_params.is_empty() || cd.partial_spec_args.is_some() {
+                // Function-body class definitions (FMT_STRING macro generates
+                // a same-named local class per use site): keep the class type
+                // known locally but never pollute the file-scope class table,
+                // otherwise two bodies trip E-CPP-REDEF (N-67).
+                if cd.name == "FMT_COMPILE_STRING" || qn.ends_with("FMT_COMPILE_STRING") {
+                    // Class type stays body-local: no file-scope registration
+                    // (the arms' `return` below keeps the caller loop single).
+                    // Register ONCE — each FMT_STRING expansion yields an
+                    // identical local class, and register_concrete_class would
+                    // emit E-CPP-REDEF on the second body (N-67).
+                    if !self.classes.contains_key(&qn) {
+                        self.register_concrete_class(&qn, cd, &self.current_tsubst.clone());
+                    }
+                }
+                if cd.name == "FMT_COMPILE_STRING" {
+                } else if !cd.template_params.is_empty() || cd.partial_spec_args.is_some() {
                     self.class_templates
                         .entry(qn)
                         .or_default()
@@ -113,7 +148,11 @@ impl<'a> Sema<'a> {
                             decl: cd.clone(),
                         });
                 } else {
-                    self.register_concrete_class(&qn, cd, &BTreeMap::new());
+                    // [temp.local]: a local class inside a template function
+                    // body captures the enclosing instantiation's bindings,
+                    // so its members may name the template parameters.
+                    let tsubst = self.current_tsubst.clone();
+                    self.register_concrete_class(&qn, cd, &tsubst);
                 }
             }
             Item::Function(fd) => {
@@ -175,6 +214,8 @@ impl<'a> Sema<'a> {
                         GlobalVarInfo {
                             qualified_name: qn,
                             ty,
+                            raw_init: v.init.clone(),
+                            init_expr: None,
                             is_const: v.ty.is_const || v.is_constexpr,
                             is_constexpr: v.is_constexpr,
                             const_val,

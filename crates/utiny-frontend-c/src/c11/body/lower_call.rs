@@ -34,7 +34,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         format!("function {name} is not declared at this point"),
                     ));
                 };
-                if sig.is_variadic && matches!(name.as_str(), "printf" | "sprintf" | "sscanf") {
+                if sig.is_variadic
+                    && matches!(name.as_str(), "printf" | "sprintf" | "sscanf" | "fprintf")
+                {
                     return self.lower_variadic_stdio_call(name, args, span);
                 }
                 if sig.is_variadic {
@@ -97,20 +99,29 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 ));
             }
         }
-
-        let fptr_ty = self.lower_expr(callee)?;
+        let callee_ty = self.lower_expr(callee)?;
+        // C11 6.5.2.2p1: "pointer to function returning T" adjusts to its pointed-to type.
+        let fptr_ty = match callee_ty {
+            ty @ C11Type::FuncPtr { .. } => ty,
+            C11Type::Pointer { target, .. } if matches!(*target, C11Type::FuncPtr { .. }) => {
+                *target
+            }
+            _ => {
+                return Err(c11_error(
+                    self.file,
+                    callee.span(),
+                    "E-C11-TYPE",
+                    "type_check",
+                    "called object is not a function or function pointer",
+                ));
+            }
+        };
         let C11Type::FuncPtr {
             params,
             return_type,
         } = fptr_ty.clone()
         else {
-            return Err(c11_error(
-                self.file,
-                callee.span(),
-                "E-C11-TYPE",
-                "type_check",
-                "called object is not a function or function pointer",
-            ));
+            unreachable!("callee normalized to FuncPtr above");
         };
         if params.len() != args.len() {
             return Err(c11_error(

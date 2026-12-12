@@ -93,6 +93,9 @@ impl<'a> Parser<'a> {
             });
         }
         if self.consume_kw("sizeof") {
+            // C++17 pack query `sizeof...(T)`: swallow the ellipsis, then reuse
+            // the paren-body path below (packs are erased downstream).
+            let _ = self.consume_sym("...");
             if self.consume_sym("(") {
                 let save = self.pos;
                 let save_bag = self.bag.len();
@@ -173,6 +176,47 @@ impl<'a> Parser<'a> {
                     is_array,
                 },
                 span: sp,
+            });
+        }
+
+        // Expression-position `decltype(expr[, expr...])` — the comma form is
+        // `decltype(a, b)` whose value type is that of `b`. A trailing
+        // `::member` turns the decltype into a qualified name
+        // (e.g. `decltype(f())::value`).
+        if self.consume_kw("decltype") {
+            self.expect_sym("(")?;
+            loop {
+                self.parse_expr_no_comma()?;
+                if !self.consume_sym(",") {
+                    break;
+                }
+            }
+            self.expect_sym(")")?;
+            let mut qn = QualifiedName {
+                global: false,
+                segments: Vec::new(),
+                span: start..self.prev_span().end,
+            };
+            if self.peek_sym("::") {
+                loop {
+                    if !self.consume_sym("::") {
+                        break;
+                    }
+                    let _ = self.consume_kw("template");
+                    let (name, nsp) = self.expect_ident()?;
+                    let template_args = self.try_parse_expr_template_args();
+                    qn.segments.push(QualifiedSeg {
+                        name,
+                        template_args,
+                        span: nsp,
+                    });
+                }
+            }
+            qn.span.end = self.prev_span().end;
+            let end = qn.span.end;
+            return Ok(Expr {
+                kind: ExprKind::Ident(qn),
+                span: start..end,
             });
         }
 

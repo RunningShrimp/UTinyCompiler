@@ -40,11 +40,21 @@ pub(super) fn resolve_forward_or_existing(
     if let Some(&id) = env.struct_by_name.get(&tag_name) {
         return Ok(Some(C11Type::Struct(id)));
     }
-    // Allow ISO C11 forward declaration (`struct Foo;` or `struct Foo *p;` / `typedef struct Foo *Bar;`)
+    // Allow ISO C11 forward declaration (`struct Foo;` or `struct Foo *p;` / `typedef struct Foo *Bar;`),
+    // plus the typedef-alias form `typedef struct Foo Bar;` / `typedef struct Foo Bar *P;`
+    // (C11 6.7.2.3: typedefs of incomplete types are legal). A plain variable
+    // declaration `struct Foo var;` keeps its incomplete-type diagnostic.
+    let next_is_ident = matches!(
+        tokens.get(*index),
+        Some(Token {
+            kind: TokenKind::Ident(_),
+            ..
+        })
+    );
     let is_forward_ref = matches!(
         tokens.get(*index),
         Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "*" || s == ";"
-    );
+    ) || (env.parsing_typedef && next_is_ident);
     if is_forward_ref {
         let (id, _) = push_incomplete_struct(&tag_name, tag_span, file, env);
         env.struct_by_name.insert(tag_name, id);

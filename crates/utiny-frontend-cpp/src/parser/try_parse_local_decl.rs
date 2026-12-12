@@ -6,6 +6,32 @@ impl<'a> Parser<'a> {
         start: usize,
         attr_maybe_unused: bool,
     ) -> Option<Stmt> {
+        // C++11 alignment specifier: `alignas(16) type name = init;`
+        // Skip the balanced parenthesised constant expression; the alignment
+        // value itself is irrelevant to lowering.
+        while self.peek_kw("alignas") {
+            self.pos += 1;
+            if self.peek_sym("(") {
+                let mut depth = 0_usize;
+                while !self.at_end() {
+                    let closed = match &self.tokens[self.pos].kind {
+                        TokenKind::Sym("(") => {
+                            depth += 1;
+                            false
+                        }
+                        TokenKind::Sym(")") => {
+                            depth = depth.saturating_sub(1);
+                            depth == 0
+                        }
+                        _ => false,
+                    };
+                    self.pos += 1;
+                    if closed {
+                        break;
+                    }
+                }
+            }
+        }
         let mut specs = self.parse_decl_specs();
         if attr_maybe_unused {
             specs.is_maybe_unused = true;
@@ -92,10 +118,16 @@ impl<'a> Parser<'a> {
         }
 
         let base_ty = self.parse_type_expr_base().ok()?;
-        let mut cur_ty = self.parse_ptr_ref_suffixes(base_ty.clone());
-
-        // Must be followed by an identifier (variable name)!
-        let (mut cur_name, mut cur_nspan) = self.consume_any_ident()?;
+        // Name-bearing fn-ptr declarator `Ret (*name)(Params)`: the name lives
+        // inside the pointer group.
+        let (mut cur_ty, mut cur_name, mut cur_nspan) =
+            if let Some((fpt, fname, fspan)) = self.try_parse_group_declarator(base_ty.clone()) {
+                (fpt, fname, fspan)
+            } else {
+                let t = self.parse_ptr_ref_suffixes(base_ty.clone()).ok()?;
+                let (n, s) = self.consume_any_ident()?;
+                (t, n, s)
+            };
 
         // Ambiguity check for `a * b;`: if `cur_ty` is `Pointer(Named(simple))` with no `const`/`static`/`constexpr`
         // and next token is `;` AND base name is NOT in `known_types`, treat as multiplication expression!
@@ -160,8 +192,16 @@ impl<'a> Parser<'a> {
             if !self.consume_sym(",") {
                 break;
             }
-            cur_ty = self.parse_ptr_ref_suffixes(base_ty.clone());
-            let (nn, nsp) = self.consume_any_ident()?;
+            let (nt, nn, nsp) = if let Some((fpt, fname, fspan)) =
+                self.try_parse_group_declarator(base_ty.clone())
+            {
+                (fpt, fname, fspan)
+            } else {
+                let t = self.parse_ptr_ref_suffixes(base_ty.clone()).ok()?;
+                let (n, s) = self.consume_any_ident()?;
+                (t, n, s)
+            };
+            cur_ty = nt;
             cur_name = nn;
             cur_nspan = nsp;
         }
@@ -169,7 +209,7 @@ impl<'a> Parser<'a> {
         Some(Stmt::VarDecl(vars, start..end))
     }
 
-    fn can_start_local_decl(&self) -> bool {
+    pub(super) fn can_start_local_decl(&self) -> bool {
         let Some(tok) = self.peek() else {
             return false;
         };
@@ -207,6 +247,7 @@ impl<'a> Parser<'a> {
         let mut args = Vec::new();
         while !self.at_end() && !self.peek_sym(close) {
             args.push(self.parse_expr_no_comma()?);
+            let _ = self.consume_sym("..."); // pack expansion marker: `expr...`
             if !self.consume_sym(",") {
                 break;
             }
@@ -240,30 +281,5 @@ impl<'a> Parser<'a> {
         let res = self.parse_assignment();
         self.leave_depth();
         res
-    }
-
-    pub(super) fn parse_template_arg_expr(&mut self) -> Result<Expr, ()> {
-        // Inside `<...>`, stop before unparenthesized `>` / `>>` / `,`!
-        self.enter_depth()?;
-        let res = self.parse_shift_for_template_arg();
-        self.leave_depth();
-        res
-    }
-
-    fn parse_shift_for_template_arg(&mut self) -> Result<Expr, ()> {
-        let mut lhs = self.parse_add()?;
-        while self.consume_sym("<<") {
-            let rhs = self.parse_add()?;
-            let sp = lhs.span.start..rhs.span.end;
-            lhs = Expr {
-                kind: ExprKind::Binary {
-                    op: BinOp::Shl,
-                    lhs: Box::new(lhs),
-                    rhs: Box::new(rhs),
-                },
-                span: sp,
-            };
-        }
-        Ok(lhs)
     }
 }

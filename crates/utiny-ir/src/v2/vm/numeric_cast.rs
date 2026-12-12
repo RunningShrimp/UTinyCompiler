@@ -1,3 +1,7 @@
+use super::cast_helpers::{
+    decode_int_to_ptr, decode_rune, encode_ptr_to_int_flat, eval_float_cast,
+    materialize_string_const, rune_ptr, slice_val,
+};
 use super::*;
 
 pub(super) fn eval_cast(
@@ -8,9 +12,57 @@ pub(super) fn eval_cast(
     mode: CastMode,
     source: &SourceSpan,
 ) -> DiagnosticResult<VmValue> {
+    if matches!(
+        mode,
+        CastMode::IntToFloat
+            | CastMode::FloatToIntC11
+            | CastMode::FloatToIntGo
+            | CastMode::FloatToFloat
+            | CastMode::ComplexToComplex
+    ) {
+        return eval_float_cast(table, value, to_kind, mode, source);
+    }
     match (mode, value, to_kind) {
-        (CastMode::PtrToPtr, VmValue::Pointer { handle }, TypeKind::Pointer { .. }) => {
+        // C11 6.3.2.1p3: pointer, function-designator and array values pass
+        // through / decay with only the type view changing.
+        (
+            CastMode::PtrToPtr,
+            value @ (VmValue::Pointer { .. } | VmValue::FuncPtr { .. }),
+            TypeKind::Pointer { .. },
+        ) => Ok(value),
+        (CastMode::PtrToPtr, VmValue::Array { elem_ty, elems }, TypeKind::Pointer { .. }) => {
+            // C11 array-to-pointer decay: materialize the inline array value into
+            // VM memory and yield a pointer to its first element.
+            let esize = table.size_of(elem_ty).unwrap_or(1).max(1) as usize;
+            let total = esize.checked_mul(elems.len()).ok_or_else(|| {
+                Diagnostic::runtime_fault(
+                    "E-VM-MEMORY-BUDGET",
+                    "decayed array overflows VM memory budget",
+                    "reduce array size",
+                    Some(source),
+                )
+            })?;
+            let handle = mem.alloc(total, esize, AllocKind::Heap, false, source)?;
+            for (i, e) in elems.iter().enumerate() {
+                let ep = PtrHandle {
+                    offset: handle.offset + (i as i64) * esize as i64,
+                    ..handle
+                };
+                store_value_to_mem(table, mem, ep, elem_ty, e, source)?;
+            }
             Ok(VmValue::Pointer { handle })
+        }
+        (CastMode::PtrToInt, VmValue::Pointer { handle }, TypeKind::Int { width, signed }) => {
+            Ok(VmValue::Int {
+                width: *width,
+                signed: *signed,
+                bits: eval_int_cast(64, false, width.bits(), encode_ptr_to_int_flat(handle)),
+            })
+        }
+        (CastMode::IntToPtr, VmValue::Int { bits, .. }, TypeKind::Pointer { .. }) => {
+            Ok(VmValue::Pointer {
+                handle: decode_int_to_ptr(bits),
+            })
         }
         (CastMode::BytesToString, VmValue::Slice { data, len, .. }, TypeKind::String) => {
             if len == 0 || data.is_null() {
@@ -25,26 +77,13 @@ pub(super) fn eval_cast(
             if len > 0 {
                 mem.write_raw(data, &bytes, 1, source)?;
             }
-            Ok(VmValue::Slice {
-                elem_ty: *elem,
-                data,
-                len,
-                cap: len,
-            })
+            Ok(slice_val(*elem, data, len))
         }
         (CastMode::RunesToString, VmValue::Slice { data, len, .. }, TypeKind::String) => {
             let mut out = String::new();
             for i in 0..len {
-                let p = PtrHandle {
-                    offset: data.offset + (i as i64) * 4,
-                    ..data
-                };
-                let b = mem.read_raw(p, 4, 4, source)?;
-                let code = i32::from_le_bytes(b.try_into().unwrap());
-                let ch = u32::try_from(code)
-                    .ok()
-                    .and_then(char::from_u32)
-                    .unwrap_or('\u{FFFD}');
+                let b = mem.read_raw(rune_ptr(data, i), 4, 4, source)?;
+                let ch = decode_rune(i64::from(i32::from_le_bytes(b.try_into().unwrap())));
                 out.push(ch);
             }
             Ok(VmValue::String {
@@ -57,18 +96,9 @@ pub(super) fn eval_cast(
             let len = runes.len();
             let data = mem.alloc(len * 4, 4, AllocKind::SliceBacking, false, source)?;
             for (i, r) in runes.iter().enumerate() {
-                let p = PtrHandle {
-                    offset: data.offset + (i as i64) * 4,
-                    ..data
-                };
-                mem.write_raw(p, &r.to_le_bytes(), 4, source)?;
+                mem.write_raw(rune_ptr(data, i), &r.to_le_bytes(), 4, source)?;
             }
-            Ok(VmValue::Slice {
-                elem_ty: *elem,
-                data,
-                len,
-                cap: len,
-            })
+            Ok(slice_val(*elem, data, len))
         }
         (
             CastMode::RuneToString,
@@ -84,10 +114,7 @@ pub(super) fn eval_cast(
             } else {
                 truncate_bits(bits, width.bits()) as i64
             };
-            let ch = u32::try_from(code)
-                .ok()
-                .and_then(char::from_u32)
-                .unwrap_or('\u{FFFD}');
+            let ch = decode_rune(code);
             let mut buf = [0_u8; 4];
             let s = ch.encode_utf8(&mut buf);
             Ok(VmValue::String {
@@ -110,98 +137,10 @@ pub(super) fn eval_cast(
             signed: *ts,
             bits: eval_int_cast(fw.bits(), fs, tw.bits(), bits),
         }),
-        (
-            CastMode::IntToFloat,
-            VmValue::Int {
-                width: fw,
-                signed: fs,
-                bits,
-            },
-            TypeKind::Float {
-                width: FloatWidth::F32,
-            },
-        ) => Ok(VmValue::Float32 {
-            bits: eval_int_to_f32(fw.bits(), fs, bits),
-        }),
-        (
-            CastMode::IntToFloat,
-            VmValue::Int {
-                width: fw,
-                signed: fs,
-                bits,
-            },
-            TypeKind::Float {
-                width: FloatWidth::F64,
-            },
-        ) => Ok(VmValue::Float64 {
-            bits: eval_int_to_f64(fw.bits(), fs, bits),
-        }),
-        (CastMode::FloatToIntC11, VmValue::Float32 { bits }, TypeKind::Int { width, signed }) => {
-            let out = eval_float_to_int_c11(f64::from(f32::from_bits(bits)), width.bits(), *signed)
-                .map_err(|_| {
-                    Diagnostic::runtime_fault(
-                        "E-VM-FLOAT-TO-INT",
-                        "float-to-integer conversion out of range or NaN",
-                        "ensure the floating-point value fits within the target integer range",
-                        Some(source),
-                    )
-                })?;
-            Ok(VmValue::Int {
-                width: *width,
-                signed: *signed,
-                bits: out,
-            })
+        (CastMode::StrToPtr, VmValue::String { bytes }, TypeKind::Pointer { .. }) => {
+            let sptr = materialize_string_const(&bytes, mem, source)?;
+            Ok(VmValue::Pointer { handle: sptr })
         }
-        (CastMode::FloatToIntC11, VmValue::Float64 { bits }, TypeKind::Int { width, signed }) => {
-            let out = eval_float_to_int_c11(f64::from_bits(bits), width.bits(), *signed).map_err(
-                |_| {
-                    Diagnostic::runtime_fault(
-                        "E-VM-FLOAT-TO-INT",
-                        "float-to-integer conversion out of range or NaN",
-                        "ensure the floating-point value fits within the target integer range",
-                        Some(source),
-                    )
-                },
-            )?;
-            Ok(VmValue::Int {
-                width: *width,
-                signed: *signed,
-                bits: out,
-            })
-        }
-        (CastMode::FloatToIntGo, VmValue::Float32 { bits }, TypeKind::Int { width, signed }) => {
-            Ok(VmValue::Int {
-                width: *width,
-                signed: *signed,
-                bits: eval_float_to_int_go(f64::from(f32::from_bits(bits)), width.bits(), *signed),
-            })
-        }
-        (CastMode::FloatToIntGo, VmValue::Float64 { bits }, TypeKind::Int { width, signed }) => {
-            Ok(VmValue::Int {
-                width: *width,
-                signed: *signed,
-                bits: eval_float_to_int_go(f64::from_bits(bits), width.bits(), *signed),
-            })
-        }
-        (
-            CastMode::FloatToFloat,
-            VmValue::Float32 { bits },
-            TypeKind::Float {
-                width: FloatWidth::F64,
-            },
-        ) => Ok(VmValue::Float64 {
-            bits: eval_f32_to_f64(bits),
-        }),
-        (
-            CastMode::FloatToFloat,
-            VmValue::Float64 { bits },
-            TypeKind::Float {
-                width: FloatWidth::F32,
-            },
-        ) => Ok(VmValue::Float32 {
-            bits: eval_f64_to_f32(bits),
-        }),
-        (CastMode::FloatToFloat, same, _) => Ok(same),
         (CastMode::ScalarToBool, val, TypeKind::Bool) => {
             let truthy = match val {
                 VmValue::Bool { value } => value,
@@ -291,6 +230,7 @@ pub(super) fn eval_cast(
             Ok(VmValue::Chan { elem_ty, chan_id })
         }
         (CastMode::ComplexToComplex, same, _) => Ok(same),
+
         _ => {
             let _ = table;
             unreachable!("verified cast combination")

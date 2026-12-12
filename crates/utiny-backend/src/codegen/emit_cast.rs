@@ -1,8 +1,6 @@
 use super::*;
 
 impl<'e, 'a> FuncCodegen<'e, 'a> {
-    // ------------------------------------------------------------- casts
-
     pub(super) fn emit_cast(
         &mut self,
         from: TypeId,
@@ -215,41 +213,28 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 self.line(format!("{b} = insertvalue {to_llvm} {a}, {tft} {im2}, 1"));
                 self.push(to_r, b);
             }
-            CastMode::PtrToPtr => {
-                self.push(to_r, v);
+            CastMode::PtrToPtr => self.push(to_r, v),
+            CastMode::PtrToInt => {
+                let from_llvm = self.llvm_ty(from_r)?;
+                let r = self.v();
+                self.line(format!("{r} = ptrtoint {from_llvm} {v} to {to_llvm}"));
+                self.push(to_r, r);
             }
-            CastMode::BytesToString => {
-                // []byte slice {ptr, len, cap} -> string {ptr, len} (drop cap)
-                let sp = self.v();
-                self.line(format!("{sp} = extractvalue {{ptr, i64, i64}} {v}, 0"));
-                let sl = self.v();
-                self.line(format!("{sl} = extractvalue {{ptr, i64, i64}} {v}, 1"));
-                let a = self.v();
-                self.line(format!("{a} = insertvalue {{ptr, i64}} undef, ptr {sp}, 0"));
-                let b = self.v();
-                self.line(format!("{b} = insertvalue {{ptr, i64}} {a}, i64 {sl}, 1"));
-                self.push(to_r, b);
+            CastMode::StrToPtr => {
+                // ConstString lowers to a {ptr, i64} fat value; a char* view is its address field.
+                let fat = self.llvm_ty(from_r)?;
+                let r = self.v();
+                self.line(format!("{r} = extractvalue {fat} {v}, 0"));
+                self.push(to_r, r);
             }
-            CastMode::StringToBytes => {
-                // string {ptr, len} -> []byte slice {ptr, len, cap=len}
-                let sp = self.v();
-                self.line(format!("{sp} = extractvalue {{ptr, i64}} {v}, 0"));
-                let sl = self.v();
-                self.line(format!("{sl} = extractvalue {{ptr, i64}} {v}, 1"));
-                let a = self.v();
-                self.line(format!(
-                    "{a} = insertvalue {{ptr, i64, i64}} undef, ptr {sp}, 0"
-                ));
-                let b = self.v();
-                self.line(format!(
-                    "{b} = insertvalue {{ptr, i64, i64}} {a}, i64 {sl}, 1"
-                ));
-                let c = self.v();
-                self.line(format!(
-                    "{c} = insertvalue {{ptr, i64, i64}} {b}, i64 {sl}, 2"
-                ));
-                self.push(to_r, c);
+            CastMode::IntToPtr => {
+                let from_llvm = self.llvm_ty(from_r)?;
+                let r = self.v();
+                self.line(format!("{r} = inttoptr {from_llvm} {v} to {to_llvm}"));
+                self.push(to_r, r);
             }
+            CastMode::BytesToString => self.emit_bytes_to_string(&v, to_r),
+            CastMode::StringToBytes => self.emit_string_to_bytes(&v, to_r),
             CastMode::RunesToString => {
                 // pops []rune slice -> build UTF-8 string via rt_core helper
                 self.rt_str_fn("utiny_runes_to_str", "{ptr, i64}", &["ptr", "i64"]);

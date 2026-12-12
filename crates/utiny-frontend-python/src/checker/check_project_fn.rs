@@ -18,7 +18,7 @@ pub fn check_project(
         mod_funcs: BTreeMap::new(),
         mod_exports: BTreeMap::new(),
     };
-    checker.seed_builtin_classes();
+    py_builtins_table::seed_builtin_exception_table(&mut checker.classes);
     checker.resolve_all_imports();
     checker.detect_import_cycles();
     let import_order = checker.topo_sort_modules();
@@ -84,75 +84,6 @@ pub(super) struct ProjectChecker<'a> {
 }
 
 impl<'a> ProjectChecker<'a> {
-    fn seed_builtin_classes(&mut self) {
-        let builtins: &[(&str, &[&str])] = &[
-            ("object", &[]),
-            ("type", &["object"]),
-            ("int", &["object"]),
-            ("bool", &["int"]),
-            ("float", &["object"]),
-            ("complex", &["object"]),
-            ("str", &["object"]),
-            ("bytes", &["object"]),
-            ("list", &["object"]),
-            ("tuple", &["object"]),
-            ("dict", &["object"]),
-            ("set", &["object"]),
-            ("frozenset", &["object"]),
-            ("Protocol", &["object"]),
-            ("Generic", &["object"]),
-            ("ABC", &["object"]),
-            ("BaseException", &["object"]),
-            ("Exception", &["BaseException"]),
-            ("ArithmeticError", &["Exception"]),
-            ("ZeroDivisionError", &["ArithmeticError"]),
-            ("OverflowError", &["ArithmeticError"]),
-            ("LookupError", &["Exception"]),
-            ("IndexError", &["LookupError"]),
-            ("KeyError", &["LookupError"]),
-            ("ValueError", &["Exception"]),
-            ("TypeError", &["Exception"]),
-            ("AttributeError", &["Exception"]),
-            ("StopIteration", &["Exception"]),
-            ("RuntimeError", &["Exception"]),
-            ("NotImplementedError", &["RuntimeError"]),
-            ("RecursionError", &["RuntimeError"]),
-            ("AssertionError", &["Exception"]),
-            ("NameError", &["Exception"]),
-            ("UnboundLocalError", &["NameError"]),
-            ("Warning", &["Exception"]),
-            ("DeprecationWarning", &["Warning"]),
-            ("UserWarning", &["Warning"]),
-            ("JSONDecodeError", &["ValueError"]),
-            ("FrozenInstanceError", &["AttributeError"]),
-        ];
-        for &(name, bases) in builtins {
-            let mut mro = vec![name.to_owned()];
-            let mut cur = bases.first().copied();
-            while let Some(b) = cur {
-                mro.push(b.to_owned());
-                cur = builtins
-                    .iter()
-                    .find(|&&(n, _)| n == b)
-                    .and_then(|&(_, bs)| bs.first().copied());
-            }
-            self.classes.insert(
-                name.to_owned(),
-                ClassMeta {
-                    qualname: name.to_owned(),
-                    module_id: "builtins".to_owned(),
-                    file: "<builtins>".to_owned(),
-                    span: 0..0,
-                    bases: bases.iter().map(|s| (*s).to_owned()).collect(),
-                    mro,
-                    fields: BTreeMap::new(),
-                    methods: BTreeMap::new(),
-                    is_protocol: name == "Protocol",
-                },
-            );
-        }
-    }
-
     fn resolve_all_imports(&mut self) {
         let mod_ids: Vec<String> = self.modules.keys().cloned().collect();
         for mid in mod_ids {
@@ -164,6 +95,7 @@ impl<'a> ProjectChecker<'a> {
                 &pm.file,
                 pm.is_pkg_init,
                 is_entry,
+                false,
                 &pm.ast.body,
             );
         }
@@ -179,13 +111,20 @@ impl<'a> ProjectChecker<'a> {
         file: &str,
         is_pkg_init: bool,
         is_entry: bool,
+        defer_edge: bool,
         stmts: &[Stmt],
     ) {
         for stmt in stmts {
             match &stmt.kind {
                 StmtKind::Import(aliases) => {
                     for alias in aliases {
-                        self.record_import_target(mod_id, file, &alias.name, &alias.span);
+                        self.record_import_target_ex(
+                            mod_id,
+                            file,
+                            &alias.name,
+                            &alias.span,
+                            defer_edge,
+                        );
                     }
                 }
                 StmtKind::ImportFrom {
@@ -209,18 +148,30 @@ impl<'a> ProjectChecker<'a> {
                             if alias.name == "*" {
                                 continue;
                             }
-                            self.record_import_target(mod_id, file, &alias.name, &alias.span);
+                            self.record_import_target_ex(
+                                mod_id,
+                                file,
+                                &alias.name,
+                                &alias.span,
+                                defer_edge,
+                            );
                         }
                     } else if self.modules.contains_key(&target)
                         || (self.stdlib_enabled && is_virtual_py3_stdlib(&target))
                         || is_unsupported_host_py3_module(&target)
                     {
-                        self.record_import_target(mod_id, file, &target, &stmt.span);
+                        self.record_import_target_ex(mod_id, file, &target, &stmt.span, defer_edge);
                         // Also check if `from pkg import submod` refers to a submodule
                         for alias in names {
                             let sub = format!("{target}.{}", alias.name);
                             if self.modules.contains_key(&sub) {
-                                self.record_import_target(mod_id, file, &sub, &alias.span);
+                                self.record_import_target_ex(
+                                    mod_id,
+                                    file,
+                                    &sub,
+                                    &alias.span,
+                                    defer_edge,
+                                );
                             }
                         }
                     } else {
@@ -232,34 +183,71 @@ impl<'a> ProjectChecker<'a> {
                                 || (self.stdlib_enabled && is_virtual_py3_stdlib(&sub))
                             {
                                 any_sub = true;
-                                self.record_import_target(mod_id, file, &sub, &alias.span);
+                                self.record_import_target_ex(
+                                    mod_id,
+                                    file,
+                                    &sub,
+                                    &alias.span,
+                                    defer_edge,
+                                );
                             }
                         }
                         if !any_sub {
-                            self.record_import_target(mod_id, file, &target, &stmt.span);
+                            self.record_import_target_ex(
+                                mod_id, file, &target, &stmt.span, defer_edge,
+                            );
                         }
                     }
                 }
                 StmtKind::If { test, body, orelse } => {
                     if is_type_checking_guard(test) || (!is_entry && is_main_name_guard(test)) {
-                        self.scan_stmt_imports(mod_id, file, is_pkg_init, is_entry, orelse);
+                        self.scan_stmt_imports(
+                            mod_id,
+                            file,
+                            is_pkg_init,
+                            is_entry,
+                            defer_edge,
+                            orelse,
+                        );
                     } else {
-                        self.scan_stmt_imports(mod_id, file, is_pkg_init, is_entry, body);
-                        self.scan_stmt_imports(mod_id, file, is_pkg_init, is_entry, orelse);
+                        self.scan_stmt_imports(
+                            mod_id,
+                            file,
+                            is_pkg_init,
+                            is_entry,
+                            defer_edge,
+                            body,
+                        );
+                        self.scan_stmt_imports(
+                            mod_id,
+                            file,
+                            is_pkg_init,
+                            is_entry,
+                            defer_edge,
+                            orelse,
+                        );
                     }
                 }
                 StmtKind::FunctionDef(fd) => {
-                    self.scan_stmt_imports(mod_id, file, is_pkg_init, is_entry, &fd.body);
+                    self.scan_stmt_imports(mod_id, file, is_pkg_init, is_entry, true, &fd.body);
+                    self.scan_stmt_imports(mod_id, file, is_pkg_init, is_entry, true, &fd.body);
                 }
                 StmtKind::ClassDef(cd) => {
-                    self.scan_stmt_imports(mod_id, file, is_pkg_init, is_entry, &cd.body);
+                    self.scan_stmt_imports(
+                        mod_id,
+                        file,
+                        is_pkg_init,
+                        is_entry,
+                        defer_edge,
+                        &cd.body,
+                    );
                 }
                 StmtKind::For { body, orelse, .. } | StmtKind::While { body, orelse, .. } => {
-                    self.scan_stmt_imports(mod_id, file, is_pkg_init, is_entry, body);
-                    self.scan_stmt_imports(mod_id, file, is_pkg_init, is_entry, orelse);
+                    self.scan_stmt_imports(mod_id, file, is_pkg_init, is_entry, defer_edge, body);
+                    self.scan_stmt_imports(mod_id, file, is_pkg_init, is_entry, defer_edge, orelse);
                 }
                 StmtKind::With { body, .. } => {
-                    self.scan_stmt_imports(mod_id, file, is_pkg_init, is_entry, body);
+                    self.scan_stmt_imports(mod_id, file, is_pkg_init, is_entry, defer_edge, body);
                 }
                 StmtKind::Try {
                     body,
@@ -267,12 +255,26 @@ impl<'a> ProjectChecker<'a> {
                     orelse,
                     finalbody,
                 } => {
-                    self.scan_stmt_imports(mod_id, file, is_pkg_init, is_entry, body);
+                    self.scan_stmt_imports(mod_id, file, is_pkg_init, is_entry, defer_edge, body);
                     for h in handlers {
-                        self.scan_stmt_imports(mod_id, file, is_pkg_init, is_entry, &h.body);
+                        self.scan_stmt_imports(
+                            mod_id,
+                            file,
+                            is_pkg_init,
+                            is_entry,
+                            defer_edge,
+                            &h.body,
+                        );
                     }
-                    self.scan_stmt_imports(mod_id, file, is_pkg_init, is_entry, orelse);
-                    self.scan_stmt_imports(mod_id, file, is_pkg_init, is_entry, finalbody);
+                    self.scan_stmt_imports(mod_id, file, is_pkg_init, is_entry, defer_edge, orelse);
+                    self.scan_stmt_imports(
+                        mod_id,
+                        file,
+                        is_pkg_init,
+                        is_entry,
+                        defer_edge,
+                        finalbody,
+                    );
                 }
                 _ => {}
             }

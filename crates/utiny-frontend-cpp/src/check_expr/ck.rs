@@ -246,8 +246,8 @@ impl<'s, 'a> Ck<'s, 'a> {
         {
             return CheckedExpr {
                 kind: CheckedExprKind::Cast {
+                    from: e.ty.clone(),
                     expr: Box::new(e),
-                    from: CppType::Error,
                     to: CppType::Bool,
                 },
                 ty: CppType::Bool,

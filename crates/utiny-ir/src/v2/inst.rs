@@ -686,11 +686,16 @@ pub enum CastMode {
     FloatToComplex,
     ComplexToComplex,
     PtrToPtr,
+    PtrToInt,
+    IntToPtr,
     BytesToString,
     StringToBytes,
     RunesToString,
     StringToRunes,
     RuneToString,
+    /// C string literal decay: materialize the string value as an immutable
+    /// global buffer and hand out its address (cpp lane StrLit -> char*).
+    StrToPtr,
     ChanToDir,
 }
 

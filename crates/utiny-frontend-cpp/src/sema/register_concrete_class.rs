@@ -49,6 +49,7 @@ impl<'a> Sema<'a> {
             ..ClassRegistration::default()
         };
         self.collect_nested_members(cd, &mut reg);
+        self.collect_member_type_aliases(qname, cd);
         self.collect_class_bases(cd, &mut reg);
         self.collect_class_fields(qname, cd, &mut reg);
         self.collect_class_methods(qname, cd, tsubst, &mut reg);
@@ -60,5 +61,49 @@ impl<'a> Sema<'a> {
 
         self.current_class = prev_class;
         self.current_tsubst = prev_tsubst;
+    }
+
+    /// Registers member type aliases (`using X = ...;` / `typedef ... X;`) declared in
+    /// the class body so dependent spellings `C::char_type` resolve after substitution
+    /// (C++ [class.mem]/[dcl.typedef]).
+    fn collect_member_type_aliases(&mut self, qname: &str, cd: &ClassDecl) {
+        for m in &cd.members {
+            if let ClassMember::NestedItem { item, .. } = m {
+                match item.as_ref() {
+                    Item::UsingAlias {
+                        name,
+                        template_params,
+                        target,
+                        ..
+                    } => {
+                        // Member alias *templates* register into the alias-template
+                        // table (keyed `Class::name`) so use sites like `W::fa<int>`
+                        // instantiate through the same path as namespace-level
+                        // alias templates; plain aliases resolve eagerly.
+                        if !template_params.is_empty() {
+                            self.alias_templates.insert(
+                                format!("{qname}::{name}"),
+                                AliasTemplateDef {
+                                    namespace: self.current_ns.clone(),
+                                    name: name.clone(),
+                                    params: template_params.clone(),
+                                    target: target.clone(),
+                                },
+                            );
+                        } else {
+                            let ty = self.resolve_type(target);
+                            self.class_member_aliases
+                                .insert(format!("{qname}::{name}"), ty);
+                        }
+                    }
+                    Item::Typedef { name, target, .. } => {
+                        let ty = self.resolve_type(target);
+                        self.class_member_aliases
+                            .insert(format!("{qname}::{name}"), ty);
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 }

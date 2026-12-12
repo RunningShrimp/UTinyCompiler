@@ -133,6 +133,12 @@ impl DiagnosticBag {
         &self.items
     }
 
+    /// Drop diagnostics pushed after `len` (used by speculative fallbacks
+    /// that retry a failed resolution and succeed on the second attempt).
+    pub fn truncate(&mut self, len: usize) {
+        self.items.truncate(len);
+    }
+
     pub fn merge(&mut self, other: DiagnosticBag) {
         self.suppressed_cascade_count += other.suppressed_cascade_count;
         for (sym, root) in other.poisoned_symbols {

@@ -62,6 +62,35 @@ impl<'a> Sema<'a> {
                     reg.friends.insert(class_name.clone());
                     reg.friends.insert(self.qualify(class_name));
                 }
+                // Friend function: register as a free function of the ENCLOSING
+                // namespace (no class-name push), giving it namespace-level
+                // visibility for unqualified calls ([namespace.memdef]p3).
+                ClassMember::FriendFunction { func, .. } => {
+                    // The friend function may access this class's private
+                    // members: grant it in the access-control friend set…
+                    match &func.name {
+                        crate::ast::FuncName::Ident(simple) => {
+                            reg.friends.insert(simple.clone());
+                            reg.friends.insert(self.qualify(simple));
+                        }
+                        // Operator friends register under the same decorated
+                        // key register_free_function derives for them.
+                        crate::ast::FuncName::Operator(op) => {
+                            let key = format!("operator{op:?}");
+                            reg.friends.insert(key.clone());
+                            reg.friends.insert(self.qualify(&key));
+                        }
+                        _ => {}
+                    }
+                    // …and check its body with the class context active, so
+                    // `cur == owner_class` grants private access ([class.friend]p5
+                    // approximation: friends are checked as if inside the class).
+                    let item = crate::ast::Item::Function(func.clone());
+                    let prev_class = self.current_class.take();
+                    self.current_class = Some(cd.name.clone());
+                    self.collect_item(&item);
+                    self.current_class = prev_class;
+                }
                 ClassMember::NestedItem { item, .. } => {
                     self.current_ns.push(cd.name.clone());
                     self.collect_item(item);

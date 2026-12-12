@@ -6,6 +6,7 @@ pub(super) fn check_function(
     decl: &FuncDecl,
     method: Option<(&str, usize)>,
     tsubst: BTreeMap<String, TemplateArgVal>,
+    friend_of: Option<&str>,
 ) {
     let prev_tsubst = std::mem::replace(&mut sema.current_tsubst, tsubst.clone());
     let (ret_ty, is_ctor, is_dtor, owner, display, is_public) = match method {
@@ -49,6 +50,7 @@ pub(super) fn check_function(
             (ret, false, false, None, String::new(), true)
         }
     };
+    let owner = owner.or_else(|| friend_of.map(|s| s.to_owned()));
     let prev_class = std::mem::replace(&mut sema.current_class, owner.clone());
     // Declared types of non-type template params (function template, or the
     // primary class template when checking a method of an instantiation).
@@ -166,6 +168,8 @@ pub(super) fn check_function(
             span: p.span.clone(),
         });
     }
+    // N-33 [dcl.fct.default]: publish checked parameter defaults.
+    ck.fill_param_defaults(decl, method);
     let mut body = Vec::new();
     let mut base_inits = Vec::new();
     let mut field_inits = Vec::new();

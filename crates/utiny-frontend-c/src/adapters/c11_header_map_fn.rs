@@ -1,5 +1,4 @@
 use super::*;
-
 pub(super) fn c11_header_map(
     ws: &WorkspaceSnapshot,
 ) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
@@ -12,6 +11,23 @@ pub(super) fn c11_header_map(
     for h in &ws.headers {
         if let Ok(s) = std::str::from_utf8(&h.bytes) {
             header_map.insert(h.logical_path.clone(), s.to_owned());
+        }
+    }
+    // Single-translation-unit idiom: `#include "impl.c"` inlines a sibling
+    // module source as plain text (clang semantics; expat's xmltok.c). Both
+    // extraction and compilation share this pool; the unit compiler skips
+    // files inlined this way via its own quoted-include scan.
+    for m in &ws.modules {
+        for f in &m.files {
+            let logical = match &m.dir {
+                Some(d) if !d.is_empty() => format!("{d}/{f}"),
+                _ => f.clone(),
+            };
+            if let Some(entry) = ws.snapshot.files.iter().find(|c| c.logical_path == logical) {
+                if let Ok(s) = std::str::from_utf8(&entry.bytes) {
+                    header_map.insert(logical.clone(), s.to_owned());
+                }
+            }
         }
     }
     (virtual_headers, header_map)

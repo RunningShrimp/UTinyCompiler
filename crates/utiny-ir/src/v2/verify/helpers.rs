@@ -105,7 +105,25 @@ pub(super) fn cast_is_valid(
             matches!(from, TypeKind::Complex { .. }) && matches!(to, TypeKind::Complex { .. })
         }
         CastMode::PtrToPtr => {
-            matches!(from, TypeKind::Pointer { .. }) && matches!(to, TypeKind::Pointer { .. })
+            matches!(to, TypeKind::Pointer { .. })
+                && matches!(from, TypeKind::Pointer { .. } | TypeKind::Array { .. })
+                // C11 6.3.2.1p3 function-designator decay: a function
+                // reference (Func) retypes to a pointer to that function.
+                || match (from, to) {
+                    (
+                        TypeKind::Func { .. },
+                        TypeKind::Pointer {
+                            target: func_target, ..
+                        },
+                    ) => matches!(table.get(*func_target), Some(TypeKind::Func { .. })),
+                    _ => false,
+                }
+        }
+        CastMode::PtrToInt => {
+            matches!(from, TypeKind::Pointer { .. }) && matches!(to, TypeKind::Int { .. })
+        }
+        CastMode::IntToPtr => {
+            matches!(from, TypeKind::Int { .. }) && matches!(to, TypeKind::Pointer { .. })
         }
         CastMode::BytesToString => {
             matches!(from, TypeKind::Slice { elem } if matches!(table.get(*elem), Some(TypeKind::Int { width: IntWidth::I8, signed: false })))
@@ -122,6 +140,10 @@ pub(super) fn cast_is_valid(
         CastMode::StringToRunes => {
             matches!(from, TypeKind::String)
                 && matches!(to, TypeKind::Slice { elem } if matches!(table.get(*elem), Some(TypeKind::Int { width: IntWidth::I32, signed: true })))
+        }
+        CastMode::StrToPtr => {
+            matches!(from, TypeKind::String)
+                && matches!(to, TypeKind::Pointer { target, .. } if matches!(table.get(*target), Some(TypeKind::Int { width: IntWidth::I8, .. })))
         }
         CastMode::RuneToString => {
             matches!(from, TypeKind::Int { .. }) && matches!(to, TypeKind::String)
@@ -153,7 +175,13 @@ pub(super) fn local_type(locals: &[Option<TypeId>], slot: usize) -> DiagnosticRe
 pub(super) fn pop_expect(stack: &mut Vec<TypeId>, expected: TypeId) -> DiagnosticResult<()> {
     let actual = stack.pop().ok_or_else(stack_err)?;
     if actual != expected {
-        return Err(invalid("E-IR-TYPE", "operand has the wrong type"));
+        return Err(invalid(
+            "E-IR-TYPE",
+            &format!(
+                "operand has the wrong type: expected {:?} actual {:?}",
+                expected, actual
+            ),
+        ));
     }
     Ok(())
 }

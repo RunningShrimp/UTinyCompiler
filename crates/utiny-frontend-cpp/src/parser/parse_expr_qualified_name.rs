@@ -38,9 +38,35 @@ impl<'a> Parser<'a> {
         let mut probe_bag = DiagnosticBag::new(self.bag.limits());
         std::mem::swap(&mut probe_bag, self.bag);
         let outcome = self.parse_template_args();
-        let ok = outcome.is_ok()
-            && self.bag.len() == save_bag_len
-            && (self.peek_sym("(") || self.peek_sym("::") || self.peek_sym("{"));
+        // Accept the speculative template arguments only when the following
+        // token cannot continue a `<` comparison. Beyond call/qualification
+        // contexts, terminal symbols (`;` `}` `]` `,` `)` `.` `->` `...`)
+        // also legitimately follow a template-id, e.g. `&fn<int, char>;`,
+        // `init_{&make<T>}`, `&invoke_parse<T, Char>...`.
+        let follower_ok = self.peek_sym("(")
+            || self.peek_sym("::")
+            || self.peek_sym("{")
+            || self.peek_sym(")")
+            || self.peek_sym("]")
+            || self.peek_sym("}")
+            || self.peek_sym(";")
+            || self.peek_sym(",")
+            || self.peek_sym(".")
+            || self.peek_sym("->")
+            || self.peek_sym("...")
+            || self.peek_sym("+")
+            || self.peek_sym("-")
+            || self.peek_sym("*")
+            || self.peek_sym("/")
+            || self.peek_sym("%")
+            || self.peek_sym("==")
+            || self.peek_sym("!=")
+            || self.peek_sym("&")
+            || self.peek_sym("|")
+            || self.peek_sym("^")
+            || self.peek_sym("<<")
+            || self.peek_sym(">>");
+        let ok = outcome.is_ok() && self.bag.len() == save_bag_len && follower_ok;
         let args = if ok {
             outcome.unwrap_or_default()
         } else {
@@ -48,7 +74,10 @@ impl<'a> Parser<'a> {
         };
         // Always restore the real bag (dropping probe diagnostics).
         std::mem::swap(&mut probe_bag, self.bag);
-        if ok && !args.is_empty() {
+        // Accept also an EMPTY argument list (`Foo<>()` / `counting_buffer<>`),
+        // which consumes the `<>` tokens; the qualified name keeps zero
+        // template args, which is semantically identical.
+        if ok {
             return args;
         }
         self.pos = save_pos;

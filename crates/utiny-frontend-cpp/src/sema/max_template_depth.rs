@@ -91,6 +91,8 @@ pub struct FreeFuncInfo {
 pub struct GlobalVarInfo {
     pub qualified_name: String,
     pub ty: CppType,
+    pub raw_init: Option<crate::ast::VarInit>,
+    pub init_expr: Option<crate::types::CheckedExpr>,
     pub is_const: bool,
     pub is_constexpr: bool,
     pub const_val: Option<ConstVal>,
@@ -140,6 +142,7 @@ pub struct Sema<'a> {
     pub enums: BTreeMap<String, EnumInfo>,
     pub enum_consts: BTreeMap<String, (String, i64)>, // qualified or unscoped -> (enum_name, val)
     pub type_aliases: BTreeMap<String, CppType>,
+    pub class_member_aliases: BTreeMap<String, CppType>, // "Class::alias" -> resolved type
     pub alias_templates: BTreeMap<String, AliasTemplateDef>,
     pub class_templates: BTreeMap<String, Vec<ClassTemplateDef>>, // primary + partial + full specs
     pub func_templates: BTreeMap<String, Vec<FuncTemplateDef>>,
@@ -160,6 +163,10 @@ pub struct Sema<'a> {
     pub inst_stack: Vec<InstFrame>,
     pub template_depth_hit: bool, // set once E-CPP-TEMPLATE-DEPTH fires; suppresses unwind cascade
     pub instantiated_classes: BTreeSet<String>,
+    /// [temp.local] injected-class-name memo: one Class resolution per
+    /// (bare name, current specialization) pair — keeps the body re-check
+    /// fixpoint from re-entering resolve cycles on the same pair.
+    pub icn_memo: BTreeSet<(String, String)>,
     pub instantiated_fn_templates: BTreeMap<String, String>, // key -> mangled
     pub generic_lambdas: BTreeMap<usize, GenericLambdaDef>,
     pub generic_lambda_inst: BTreeMap<String, usize>, // "id:t1,t2" -> instantiated lambda id
@@ -174,6 +181,7 @@ pub fn check_unit(file: &str, tu: &TranslationUnit, bag: &mut DiagnosticBag) -> 
     sema.register_builtin_stl();
     sema.collect_items(&tu.items);
     super::super::check::check_all_bodies(&mut sema);
+    super::super::check::check_global_inits(&mut sema);
     sema.into_checked_unit()
 }
 
@@ -206,6 +214,8 @@ impl<'a> Sema<'a> {
             inst_stack: Vec::new(),
             template_depth_hit: false,
             instantiated_classes: BTreeSet::new(),
+            icn_memo: BTreeSet::new(),
+            class_member_aliases: BTreeMap::new(),
             instantiated_fn_templates: BTreeMap::new(),
             generic_lambdas: BTreeMap::new(),
             generic_lambda_inst: BTreeMap::new(),
@@ -229,7 +239,15 @@ impl<'a> Sema<'a> {
             enums: self.enums,
             functions: self.checked_funcs,
             lambdas: self.checked_lambdas,
-            static_vars: BTreeMap::new(),
+            // Namespace-scope globals for the lower lane's per-entry cell
+            // materialization (see lower_function.rs). Initializers are None
+            // for now: global init expressions need a checker pass of their
+            // own before they can lower (layer 2 of N-37).
+            static_vars: self
+                .global_vars
+                .iter()
+                .map(|(n, gv)| (n.clone(), (gv.ty.clone(), gv.init_expr.clone())))
+                .collect(),
             extern_fns,
         }
     }

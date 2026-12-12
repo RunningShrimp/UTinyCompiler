@@ -123,7 +123,23 @@ pub(crate) struct C11TypeEnv {
     pub(crate) enums: Vec<C11EnumDef>,
     pub(crate) enum_by_name: BTreeMap<String, usize>,
     pub(crate) enum_consts: BTreeMap<String, (C11Type, i128)>,
+    /// True while parsing a function-body (block-scope) declaration: block-local
+    /// `enum` definitions may legitimately redeclare the same enumerator name
+    /// (the `STATIC_ASSERT` idiom), so duplicates are shadowed instead of rejected.
+    pub(crate) parsing_local_decl: bool,
     pub(crate) constexpr_vals: BTreeMap<String, (C11Type, i128)>,
     pub(crate) fn_attrs: BTreeMap<String, C23Attrs>,
     pub(crate) typedefs: BTreeMap<String, C11Type>,
+    /// True while a top-level `typedef` declaration is being parsed, so the
+    /// `struct Tag Alias;` forward form registers an incomplete record
+    /// (C11 6.7.2.3 allows typedefs of incomplete types).
+    pub(crate) parsing_typedef: bool,
+    /// Mirror of the body parser's local scope stack, keyed by declared name
+    /// and holding only the declared `C11Type`. Populated by the body parser
+    /// (`register_local`) and consumed by the constant-expression parser so
+    /// `sizeof(IDENT)` / `alignof(IDENT)` (C11 6.5.3.4 expression form) can
+    /// fold to the declared layout size without an expression lowering pass.
+    /// Bottom layer exists but stays empty: function parameters and globals
+    /// are not mirrored (not needed by `_Static_assert`-style uses).
+    pub(crate) local_type_scopes: Vec<BTreeMap<String, C11Type>>,
 }

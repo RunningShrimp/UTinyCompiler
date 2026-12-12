@@ -14,3 +14,6 @@ int utiny_printf_i(const char *fmt, long val);
 int printf(const char *fmt, ...);
 int sprintf(char *buf, const char *fmt, ...);
 int sscanf(const char *s, const char *fmt, ...);
+typedef struct FILE FILE;
+extern FILE *stderr;
+int fprintf(FILE *stream, const char *fmt, ...);

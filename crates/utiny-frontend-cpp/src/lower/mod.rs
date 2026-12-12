@@ -47,6 +47,7 @@ mod layout_fields;
 mod lower_assign;
 mod lower_expr;
 mod lower_function;
+mod lower_globals;
 mod lower_stl_op;
 mod lower_stmt;
 mod lower_store;

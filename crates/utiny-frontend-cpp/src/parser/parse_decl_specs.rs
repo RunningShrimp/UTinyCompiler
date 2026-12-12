@@ -47,6 +47,25 @@ impl<'a> Parser<'a> {
         let specs = self.parse_decl_specs();
         let tparams = template_params.unwrap_or_default();
 
+        // 0. Struct/class definition used as a decl-specifier at namespace
+        // scope: `constexpr struct {...} name[] = {{...}, {...}};` (anonymous
+        // aggregates) or `struct Tag {...} x{...};`.
+        if enclosing_class.is_none()
+            && (self.peek_kw("struct") || self.peek_kw("class") || self.peek_kw("union"))
+            && {
+                let save = self.pos;
+                let ok = self.looks_like_class_decl();
+                self.pos = save;
+                ok
+            }
+        {
+            let cd = self.parse_class_decl(start, None)?;
+            if let Some(vars) = self.parse_class_trailing_vars(&cd.name, cd.name_span.clone())? {
+                return Ok(Some(Item::GlobalVar(vars)));
+            }
+            return Ok(Some(Item::Class(cd)));
+        }
+
         // 1. Destructor inside class: `~ClassName(...)`
         if self.peek_sym("~") {
             self.pos += 1;

@@ -32,6 +32,11 @@ impl<'a> Parser<'a> {
             }));
         }
 
+        // C++17 `inline namespace` and `inline` before an out-of-line
+        // qualified member definition: see `parse_item_kw_skips.rs`.
+        let ns_was_inline = self.peek_inline_namespace();
+        self.skip_inline_specifier_prefixes();
+
         // namespace [a::b] { ... }
         if self.consume_kw("namespace") {
             let mut names = Vec::new();
@@ -58,6 +63,7 @@ impl<'a> Parser<'a> {
             for nm in names.into_iter().rev() {
                 cur = vec![Item::Namespace {
                     name: nm,
+                    is_inline: ns_was_inline,
                     items: cur,
                     span: start..end,
                 }];
@@ -174,9 +180,25 @@ impl<'a> Parser<'a> {
             }
         }
 
+        // extern template explicit instantiation declaration:
+        // `extern template [decl-head] name<Args>(params) -> T;`
+        // It never has a body; parse and drop (no lowering impact).
+        if self.try_extern_template_skip()? {
+            return Ok(None);
+        }
+
         // template <...>
-        let template_params = if self.peek_kw("template") {
-            let params = self.parse_template_params()?;
+        let template_params = if self.try_explicit_instantiation_skip()? {
+            return Ok(None);
+        } else if self.peek_kw("template") {
+            let mut params = self.parse_template_params()?;
+            // Stacked template headers on out-of-line member definitions:
+            // `template <class T> template <class C> Ret Outer<T>::inner(...) {}`
+            while self.peek_kw("template")
+                && matches!(self.peek_at(1), Some(t) if t.kind == TokenKind::Sym("<"))
+            {
+                params.extend(self.parse_template_params()?);
+            }
             for p in &params {
                 if let TemplateParam::Type { name, .. } = p {
                     self.known_types.insert(name.clone());
@@ -219,6 +241,18 @@ impl<'a> Parser<'a> {
             self.pos = save;
             if is_class_def {
                 let cd = self.parse_class_decl(start, template_params)?;
+                let vars = self.parse_class_trailing_vars(&cd.name, cd.name_span.clone())?;
+                if let Some(vars) = vars {
+                    // [dcl.dcl] anonymous-class-with-declarator: keep BOTH —
+                    // inline namespace wrapper registers the class; the variable
+                    // takes the normal global-variable path (N-13).
+                    return Ok(Some(Item::Namespace {
+                        name: None,
+                        is_inline: true,
+                        items: vec![Item::Class(cd), Item::GlobalVar(vars)],
+                        span: start..self.prev_span().end,
+                    }));
+                }
                 return Ok(Some(Item::Class(cd)));
             }
         }

@@ -16,9 +16,12 @@ impl C11TypeEnv {
             enums: Vec::new(),
             enum_by_name: BTreeMap::new(),
             enum_consts: BTreeMap::new(),
+            parsing_local_decl: false,
             constexpr_vals: BTreeMap::new(),
             fn_attrs: BTreeMap::new(),
             typedefs: BTreeMap::new(),
+            parsing_typedef: false,
+            local_type_scopes: vec![BTreeMap::new()],
         }
     }
 
@@ -84,6 +87,7 @@ impl C11TypeEnv {
         }
     }
 
+    /// `offsetof(T, m)` as a compile-time constant (C11 7.19). Walks the
     pub(crate) fn display_name(&self, ty: &C11Type) -> String {
         match ty {
             C11Type::Void => "void".to_owned(),

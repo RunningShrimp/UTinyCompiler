@@ -1,9 +1,7 @@
 use super::*;
-
 use utiny_frontends_common::DepthGuard;
 
 pub(super) const MAX_PARSE_DEPTH: usize = 96;
-
 pub fn parse_unit(
     file: &str,
     tokens: Vec<Token>,
@@ -251,6 +249,19 @@ impl<'a> Parser<'a> {
     pub(super) fn err_here(&mut self, msg: impl Into<String>) {
         let sp = self.cur_span();
         self.err_at(sp, msg);
+    }
+
+    /// Speculative-probe diagnostics sink: swaps the diagnostic bag for an
+    /// empty scratch bag so a rejected probe cannot leak noise into the real
+    /// diagnostic stream. Pair every `enter_probe` with `leave_probe`.
+    pub(super) fn enter_probe(&mut self) -> DiagnosticBag {
+        let limits = self.bag.limits();
+        std::mem::replace(self.bag, DiagnosticBag::new(limits))
+    }
+
+    /// Restores the caller's diagnostic bag, discarding probe emissions.
+    pub(super) fn leave_probe(&mut self, saved: DiagnosticBag) {
+        *self.bag = saved;
     }
 
     pub(super) fn enter_depth(&mut self) -> Result<(), ()> {

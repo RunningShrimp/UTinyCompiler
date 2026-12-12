@@ -19,6 +19,16 @@ pub(super) fn add_import_rules(reg: &mut ExplainRegistry) {
                 "stdlib.virtual_go1",
             ),
             (
+                "E-IMPORT-STDLIB-UNSUPPORTED",
+                "unsupported_feature",
+                "import",
+                "Go standard-library package is not implemented in the deterministic VM",
+                "restructure the program around the deterministic virtual stdlib packages, or vendor the needed logic locally",
+                GO1_V3_PROFILES,
+                "capabilities",
+                "stdlib.virtual_go1",
+            ),
+            (
                 "E-IMPORT-NOT-FOUND",
                 "user_source",
                 "import",

@@ -11,8 +11,17 @@ impl<'u> Lowerer<'u> {
         if let Some(l) = self.layouts.get(cn) {
             return l.ir_ty;
         }
-        // Build the class layout now (recursive for nested members)
-        self.build_class_layout(cn)
+        if self.building_classes.contains(cn) {
+            // Cyclic class graph (a member fn-ptr references the class itself,
+            // e.g. `using handler = void (*)(S&)` inside `S<T>`): the in-flight
+            // expansion supplies the canonical layout when it completes, and a
+            // fn-ptr param slot only needs *a* type id, not the full layout.
+            return self.table.unit_id();
+        }
+        self.building_classes.insert(cn.to_owned());
+        let ir = self.build_class_layout(cn);
+        self.building_classes.remove(cn);
+        ir
     }
 
     fn stl_ty(&mut self, kind: &StlKind, cn: &str) -> TypeId {

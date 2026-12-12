@@ -36,6 +36,8 @@ mod compile_rust_project_fn;
 mod compile_rust_unit_fn;
 mod compile_rust_unit_key;
 mod rust2024_frontend;
+#[cfg(test)]
+mod rust2024_frontend_depgraph_test;
 
 pub use compile_rust_project_fn::compile_rust_project;
 pub use compile_rust_unit_fn::compile_rust_unit;

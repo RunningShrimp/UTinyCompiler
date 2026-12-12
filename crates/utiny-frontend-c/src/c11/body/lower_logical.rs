@@ -89,6 +89,38 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             && matches!(&y_ty, C11Type::Pointer { target, .. } if **target == C11Type::Void)
         {
             n_ty.clone()
+        } else if matches!(&y_ty, C11Type::Pointer { .. })
+            && (matches!(no_expr, Expr::Null(_)) || no_expr.const_int_value(self.env) == Some(0))
+        {
+            // C11 6.5.15: a null pointer constant unifies with a pointer branch.
+            y_ty.clone()
+        } else if matches!(&n_ty, C11Type::Pointer { .. })
+            && (matches!(yes_expr, Expr::Null(_)) || yes_expr.const_int_value(self.env) == Some(0))
+        {
+            n_ty.clone()
+        } else if let (C11Type::Array(y_elem, _), C11Type::Array(n_elem, _)) = (&y_ty, &n_ty) {
+            // C11 6.5.15: two compatible-element arrays decay to a pointer to
+            // their first element (qualified with the union of both quals).
+            let _ = (y_elem, n_elem);
+            if !c11_types_compatible(y_elem, n_elem, self.env) {
+                return Err(c11_error(
+                    self.file,
+                    span.clone(),
+                    "E-TYPE-OPERATOR",
+                    "type_check",
+                    "incompatible branches in ternary expression",
+                ));
+            }
+            C11Type::Pointer {
+                target: y_elem.clone(),
+                quals: Qualifiers::default(),
+            }
+        } else if matches!(&y_ty, C11Type::Array(..)) && matches!(&n_ty, C11Type::Pointer { .. }) {
+            // C11 6.5.15: one branch is an array (lvalue conversion decays it
+            // to a pointer to its first element), the other a pointer.
+            n_ty.clone()
+        } else if matches!(&n_ty, C11Type::Array(..)) && matches!(&y_ty, C11Type::Pointer { .. }) {
+            y_ty.clone()
         } else if let (
             C11Type::Pointer {
                 target: t1,
@@ -160,97 +192,5 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.current = join;
         self.emit(InstructionV2::LoadLocal(res_slot));
         Ok(res_ty)
-    }
-
-    pub(super) fn lower_variadic_stdio_call(
-        &mut self,
-        name: &str,
-        args: &[Expr],
-        span: &Range<usize>,
-    ) -> C11Result<C11Type> {
-        let target_name = if name == "sscanf" && args.len() == 3 {
-            "utiny_sscanf_d"
-        } else if name == "printf" {
-            match args.len() {
-                1 => "utiny_printf_0",
-                2 => {
-                    let is_str_fmt = matches!(
-                        &args[0],
-                        Expr::StringLit(bytes, _) if bytes.windows(2).any(|w| w == b"%s")
-                    );
-                    if is_str_fmt {
-                        "utiny_printf_s"
-                    } else {
-                        "utiny_printf_i"
-                    }
-                }
-                _ => {
-                    return Err(c11_error(
-                        self.file,
-                        span.clone(),
-                        "E-C11-CALL-TYPE",
-                        "type_check",
-                        "unsupported variadic printf argument count",
-                    ));
-                }
-            }
-        } else if name == "sprintf" {
-            match args.len() {
-                2 => "utiny_sprintf_0",
-                3 => {
-                    // Inspect format string literal to choose double vs integer helper
-                    let is_float_fmt = matches!(
-                        &args[1],
-                        Expr::StringLit(bytes, _) if bytes.iter().any(|b| matches!(b, b'f' | b'g' | b'e' | b'G' | b'F' | b'E'))
-                    );
-                    if is_float_fmt {
-                        "utiny_sprintf_d"
-                    } else {
-                        "utiny_sprintf_i"
-                    }
-                }
-                5 => "utiny_sprintf_iii",
-                _ => {
-                    return Err(c11_error(
-                        self.file,
-                        span.clone(),
-                        "E-C11-CALL-TYPE",
-                        "type_check",
-                        "unsupported variadic sprintf argument count",
-                    ));
-                }
-            }
-        } else {
-            return Err(c11_error(
-                self.file,
-                span.clone(),
-                "E-C11-CALL-TYPE",
-                "type_check",
-                format!("unsupported variadic call to {name}"),
-            ));
-        };
-        let target_sig = self
-            .visible
-            .get(target_name)
-            .ok_or_else(|| {
-                c11_error(
-                    self.file,
-                    span.clone(),
-                    "E-C11-DECLARATION",
-                    "type_check",
-                    format!("virtual stdlib helper {target_name} is not declared"),
-                )
-            })?
-            .clone();
-        self.lower_call_args(args, &target_sig.params)?;
-        if let Some(&fidx) = self.symbols.indices.get(target_name) {
-            self.emit(InstructionV2::CallDirect { function: fidx });
-        } else if let Some(&imp_idx) = self.symbols.extern_imports.and_then(|m| m.get(target_name))
-        {
-            self.emit(InstructionV2::CallExtern {
-                import_idx: imp_idx,
-            });
-        }
-        Ok(target_sig.return_type)
     }
 }

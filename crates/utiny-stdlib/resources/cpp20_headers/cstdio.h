@@ -1,8 +1,15 @@
 #pragma once
 #include <cstddef>
-extern "C" {
-    int putchar(int c);
-}
+struct _IO_FILE;
+typedef struct _IO_FILE FILE;
+extern FILE* stderr;
+size_t fwrite(const void* ptr, size_t size, size_t count, FILE* stream);
+int fprintf(FILE* stream, const char* fmt, ...);
+int fputs(const char* s, FILE* stream);
 namespace std {
-    inline int putchar(int c) { return ::putchar(c); }
+typedef struct _IO_FILE FILE;
+extern FILE* stderr;
+size_t fwrite(const void* ptr, size_t size, size_t count, FILE* stream);
+int fprintf(FILE* stream, const char* fmt, ...);
+int fputs(const char* s, FILE* stream);
 }

@@ -1234,3 +1234,203 @@ print(pos, s[pos:], sys.version_info[0])
     let expected = concat!("[1, 2, 3, 4, 5] 0 True\n", "26 .25 3.25\n", "2 abc 3\n",);
     assert_eq!(stdout, expected);
 }
+
+// ---------------------------------------------------------------------
+// FIX-08: relative imports of ancestor packages and deferred
+// (function-body) imports must not be reported as circular imports.
+// ---------------------------------------------------------------------
+
+#[test]
+fn test_py_fix08_rel_parent_import_not_a_cycle() {
+    let proj = TempProject::new("fix08-parent");
+    proj.write("pkg/__init__.py", "from .core import Core as Core\n");
+    proj.write(
+        "pkg/core.py",
+        "from . import util\n\n\nclass Core:\n    def v(self) -> int:\n        return util.helper()\n",
+    );
+    proj.write("pkg/util.py", "def helper() -> int:\n    return 7\n");
+    let manifest = proj.write(
+        "project.json",
+        r#"{
+  "language_profile": "py3/0.1",
+  "target": "utiny-vm64-v2",
+  "modules": [
+    {"id": "pkg", "files": ["pkg/__init__.py", "pkg/core.py", "pkg/util.py"]}
+  ],
+  "stdlib": true
+}"#,
+    );
+    let sess = Session::new();
+    let input = ProjectInput::from_manifest_file(&manifest).expect("load");
+    let check = sess.check(&input);
+    let codes: BTreeSet<&str> = check.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(
+        !codes.contains("E-PY-IMPORT-CYCLE"),
+        "a child importing its own ancestor package is not a cycle: {codes:?}"
+    );
+}
+
+#[test]
+fn test_py_fix08_deferred_function_import_not_a_cycle() {
+    // Top-level down-edge (decorators -> core) plus a deferred up-edge
+    // (core -> decorators inside a function body) is NOT a cycle in CPython.
+    let proj = TempProject::new("fix08-deferred");
+    proj.write(
+        "core.py",
+        "import leaf\n\n\ndef register(fn):\n    from decorators import command\n    return command(fn)\n\n\ndef use(x: int) -> int:\n    return x\n",
+    );
+    proj.write(
+        "decorators.py",
+        "from core import use\n\n\ndef command(fn):\n    return fn\n",
+    );
+    proj.write("leaf.py", "VAL = 1\n");
+    let manifest = proj.write(
+        "project.json",
+        r#"{
+  "language_profile": "py3/0.1",
+  "target": "utiny-vm64-v2",
+  "modules": [
+    {"id": "core", "files": ["core.py"]},
+    {"id": "decorators", "files": ["decorators.py"]},
+    {"id": "leaf", "files": ["leaf.py"]}
+  ],
+  "stdlib": true
+}"#,
+    );
+    let sess = Session::new();
+    let input = ProjectInput::from_manifest_file(&manifest).expect("load");
+    let check = sess.check(&input);
+    let codes: BTreeSet<&str> = check.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(
+        !codes.contains("E-PY-IMPORT-CYCLE"),
+        "function-body imports never execute at import time: {codes:?}"
+    );
+
+    // Guard: a REAL top-level cycle must still be detected.
+    let real = TempProject::new("fix08-real-cycle");
+    real.write("x.py", "import y\n\n\ndef fx() -> int:\n    return 1\n");
+    real.write(
+        "y.py",
+        "import x\n\n\ndef fy() -> int:\n    return x.fx()\n",
+    );
+    let real_manifest = real.write(
+        "project.json",
+        r#"{
+  "language_profile": "py3/0.1",
+  "target": "utiny-vm64-v2",
+  "modules": [
+    {"id": "x", "files": ["x.py"]},
+    {"id": "y", "files": ["y.py"]}
+  ],
+  "stdlib": true
+}"#,
+    );
+    let real_input = ProjectInput::from_manifest_file(&real_manifest).expect("load");
+    let real_check = sess.check(&real_input);
+    assert!(!real_check.ok, "a real top-level cycle must fail check");
+    let real_codes: BTreeSet<&str> = real_check
+        .diagnostics
+        .iter()
+        .map(|d| d.code.as_str())
+        .collect();
+    assert!(
+        real_codes.contains("E-PY-IMPORT-CYCLE"),
+        "real cycle must still be reported: {real_codes:?}"
+    );
+}
+
+// ---------------------------------------------------------------------
+// FIX-10: builtin exception table + virtual stdlib coverage.
+// ---------------------------------------------------------------------
+
+#[test]
+fn test_py_fix10_builtin_exception_table() {
+    let proj = TempProject::new("fix10-exc");
+    proj.write(
+        "m.py",
+        "def loader() -> int:\n    try:\n        return 1\n    except ImportError:\n        return 0\n    except OSError:\n        return 2\n    except FileNotFoundError:\n        return 3\n    except KeyError:\n        return 4\n",
+    );
+    let manifest = proj.write(
+        "project.json",
+        r#"{
+  "language_profile": "py3/0.1",
+  "target": "utiny-vm64-v2",
+  "modules": [
+    {"id": "m", "files": ["m.py"]}
+  ],
+  "stdlib": true
+}"#,
+    );
+    let sess = Session::new();
+    let input = ProjectInput::from_manifest_file(&manifest).expect("load");
+    let check = sess.check(&input);
+    let codes: BTreeSet<&str> = check.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(
+        !codes.contains("E-PY-BIND"),
+        "ImportError/OSError/FileNotFoundError must be known builtins: {codes:?}"
+    );
+    assert!(
+        check.ok,
+        "deterministic exception handling must check clean"
+    );
+}
+
+#[test]
+fn test_py_fix10_virtual_stdlib_pure_modules() {
+    let proj = TempProject::new("fix10-stdlib");
+    proj.write(
+        "m.py",
+        "import contextlib\nimport queue\nimport weakref\nimport codecs\nimport hashlib\n\n\ndef run() -> int:\n    q = queue.Queue()\n    q.put(3)\n    v = q.get()\n    ref = weakref.ref(v)\n    wd = weakref.WeakKeyDictionary()\n    info = codecs.lookup(\"utf-8\")\n    name = info.name\n    h = hashlib.sha1()\n    h.update(\"x\")\n    with contextlib.closing(q):\n        pass\n    return v\n",
+    );
+    let manifest = proj.write(
+        "project.json",
+        r#"{
+  "language_profile": "py3/0.1",
+  "target": "utiny-vm64-v2",
+  "modules": [
+    {"id": "m", "files": ["m.py"]}
+  ],
+  "stdlib": true
+}"#,
+    );
+    let sess = Session::new();
+    let input = ProjectInput::from_manifest_file(&manifest).expect("load");
+    let check = sess.check(&input);
+    let codes: BTreeSet<&str> = check.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(
+        !codes.contains("E-PY-IMPORT-NOT-FOUND"),
+        "contextlib/queue/weakref/codecs/hashlib are pure-computation modules: {codes:?}"
+    );
+}
+
+#[test]
+fn test_py_fix10_closure_and_conditional_def_binding() {
+    let proj = TempProject::new("fix10-bind");
+    proj.write(
+        "m.py",
+        "FLAG = 1\n\nif FLAG:\n    def early_use(x: int) -> int:\n        return helper(x)\n\n\ndef helper(x: int) -> int:\n    return x * 2\n\n\ndef outer(items):\n    def _inner(i):\n        return size * i\n\n    size = len(items)\n    return _inner(1)\n",
+    );
+    let manifest = proj.write(
+        "project.json",
+        r#"{
+  "language_profile": "py3/0.1",
+  "target": "utiny-vm64-v2",
+  "modules": [
+    {"id": "m", "files": ["m.py"]}
+  ],
+  "stdlib": true
+}"#,
+    );
+    let sess = Session::new();
+    let input = ProjectInput::from_manifest_file(&manifest).expect("load");
+    let check = sess.check(&input);
+    let codes: BTreeSet<&str> = check.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(
+        !codes.contains("E-PY-BIND"),
+        "closure over later assignment and forward refs to conditionally-defined functions are valid Python: {codes:?}"
+    );
+    assert!(
+        check.ok,
+        "valid closure/conditional-def module must check clean"
+    );
+}

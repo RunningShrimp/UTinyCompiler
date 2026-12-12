@@ -193,7 +193,9 @@ impl<'s, 'a> Ck<'s, 'a> {
             if let Some(f) = self.std_free_function(&cand, span) {
                 return f;
             }
-            if self.s.free_funcs.contains_key(cand.as_str()) {
+            if self.s.free_funcs.contains_key(cand.as_str())
+                || self.s.func_templates.contains_key(cand.as_str())
+            {
                 return CheckedExpr {
                     kind: CheckedExprKind::FuncRef(cand),
                     ty: CppType::Error,

@@ -317,6 +317,7 @@ fn test_fb_explain_all_01_full_registry_coverage_and_spi_extension() {
         // Imports / Preprocessor / Modules / Linker (0.3)
         "E-IMPORT-EXTERNAL-UNSUPPORTED",
         "E-IMPORT-NOT-FOUND",
+        "E-IMPORT-STDLIB-UNSUPPORTED",
         "E-IMPORT-UNEXPORTED",
         "E-PP-BUDGET",
         "E-PP-DEPTH",

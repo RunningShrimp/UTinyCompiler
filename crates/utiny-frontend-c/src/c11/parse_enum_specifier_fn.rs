@@ -78,7 +78,7 @@ pub(super) fn parse_enum_specifier(
                 ));
             }
         };
-        if env.enum_consts.contains_key(&vname) {
+        if env.enum_consts.contains_key(&vname) && !env.parsing_local_decl {
             return Err(c11_error(
                 file,
                 vspan,

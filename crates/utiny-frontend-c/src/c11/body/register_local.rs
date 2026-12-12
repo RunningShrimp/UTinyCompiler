@@ -25,7 +25,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         let mut loc = Local::new(
             slot,
-            ty,
+            ty.clone(),
             quals,
             is_stack_cell,
             false,
@@ -35,6 +35,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         );
         loc.definitely_null = definitely_null;
         loc.null_assign_span = null_assign_span;
+        if let Some(type_scope) = self.env.local_type_scopes.last_mut() {
+            type_scope.insert(name.clone(), ty.clone());
+        }
         self.scopes.last_mut().expect("scope").insert(name, loc);
         Ok(())
     }

@@ -29,6 +29,10 @@ impl<'a> Parser<'a> {
             } else {
                 // Non-type template parameter (e.g. `size_t N = 3`, `int K`, `Json::Type tag`)
                 let ty = self.parse_type_expr()?;
+                // Optional named pack marker `bool... Tail` — accepted and
+                // recorded as a plain parameter, same treatment as the
+                // `typename...` pack above.
+                let _ = self.consume_sym("...");
                 let (name, _) = if let Some(pair) = self.consume_any_ident() {
                     pair
                 } else {
@@ -79,6 +83,8 @@ impl<'a> Parser<'a> {
                             || self.peek_sym(">>="))
                     {
                         args.push(TemplateArg::Type(ty));
+                        // Pack-expansion marker on a type argument (`X<Ts...>`).
+                        let _ = self.consume_sym("...");
                         if !self.consume_sym(",") {
                             break;
                         }
@@ -89,6 +95,9 @@ impl<'a> Parser<'a> {
             self.pos = save;
             let expr = self.parse_template_arg_expr()?;
             args.push(TemplateArg::Expr(expr));
+            // Pack-expansion marker on a value argument (`X<N...>` is rare
+            // but `Args...` inside a dependent list follows the same shape).
+            let _ = self.consume_sym("...");
             if !self.consume_sym(",") {
                 break;
             }

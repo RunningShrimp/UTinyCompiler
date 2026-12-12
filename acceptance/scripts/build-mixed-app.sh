@@ -6,7 +6,7 @@
 #   gods  v1.18.1   (Go)     cgo        -> libgods.a   (c-archive)
 #   serde v1.0.219  (Rust)   rustc      -> libserde.rlib -> libserdemod.a
 #   fmt   11.1.4    (C++)    clang++    -> libfmt.a
-#   click 8.1.7     (Python) CPython 嵌入 -> -lpython3.13
+#   click 8.1.7     (Python) CPython 嵌入 -> -lpython$py_ver（随解释器推导）
 #
 # 产物：build/mixed-app，加 build/baseline.json（期望退出码与各阶段值）。
 #
@@ -28,7 +28,8 @@ done
 # Python 嵌入所需的编译/链接参数。python3-config 的 --includes 不可靠，
 # 这里直接从解释器前缀推导，避免沙箱下的 which/python3-config 偏差。
 py_prefix="$(python3 -c 'import sys; print(sys.base_prefix)')"
-py_inc="$py_prefix/include/python$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+py_ver="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+py_inc="$py_prefix/include/python$py_ver"
 py_lib="$py_prefix/lib"
 [ -f "$py_inc/Python.h" ] || fail "Python.h not found under $py_inc"
 
@@ -93,7 +94,7 @@ echo "== 6/7 链接 =="
 clang++ -o "$build/mixed-app" \
   "$build/main.o" "$build/click_embed.o" "$build/report.o" \
   "$build/libserdemod.a" "$build/libgods.a" "$build/libfmt.a" "$build/libexpat.a" \
-  -L "$py_lib" -lpython3.13 -ldl -framework CoreFoundation \
+  -L "$py_lib" -lpython"$py_ver" -ldl -framework CoreFoundation \
   -Wl,-rpath,"$py_lib" -lpthread
 
 echo "== 7/7 运行并记录基准 =="

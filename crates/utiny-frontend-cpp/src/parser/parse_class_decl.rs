@@ -141,6 +141,36 @@ impl<'a> Parser<'a> {
         let _ = self.parse_attributes();
 
         if self.consume_kw("friend") {
+            // Friend CLASS: keep the original swallow-to-terminator path.
+            // Friend FUNCTION ([namespace.memdef]p3): when a '(' follows before
+            // the terminator, parse as a real declaration so the free function
+            // registers in the enclosing namespace and is visible to later
+            // unqualified calls.
+            if !self.peek_kw("class") && !self.peek_kw("struct") {
+                let save = self.pos;
+                let mut saw_paren = false;
+                while !self.at_end() && !self.peek_sym(";") && !self.peek_sym("{") {
+                    if self.peek_sym("(") {
+                        saw_paren = true;
+                        break;
+                    }
+                    self.pos += 1;
+                }
+                if saw_paren {
+                    self.pos = save;
+                    return match self.parse_decl_item(mstart, None, Some(class_name))? {
+                        Some(Item::Function(func)) => {
+                            Ok(vec![ClassMember::FriendFunction { func, access }])
+                        }
+                        Some(other) => Ok(vec![ClassMember::NestedItem {
+                            item: Box::new(other),
+                            access,
+                        }]),
+                        None => Ok(Vec::new()),
+                    };
+                }
+                self.pos = save;
+            }
             let _ = self.consume_kw("class") || self.consume_kw("struct");
             let cname = self.consume_any_ident().map(|(n, _)| n).unwrap_or_default();
             while !self.at_end() && !self.peek_sym(";") && !self.peek_sym("{") {
@@ -239,6 +269,14 @@ impl<'a> Parser<'a> {
             self.pos = save;
             if is_cd {
                 let cd = self.parse_class_decl(mstart, template_params)?;
+                // [class.union.anon]: anon union members join the enclosing scope.
+                if cd.name.starts_with("__anon") {
+                    let mut promoted = Vec::new();
+                    super::promote_anon_fields::promote_anon_fields(&cd.members, &mut promoted);
+                    if !promoted.is_empty() {
+                        return Ok(promoted);
+                    }
+                }
                 return Ok(vec![ClassMember::NestedItem {
                     item: Box::new(Item::Class(cd)),
                     access,

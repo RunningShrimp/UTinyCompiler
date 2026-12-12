@@ -26,8 +26,24 @@ impl<'a> Parser<'a> {
             }
             let pstart = self.cur_span().start;
             let (is_maybe_unused, _) = self.parse_attributes();
-            let mut ty = self.parse_type_expr()?;
-            let name = self.consume_any_ident().map(|(n, _)| n);
+            let base0 = self.parse_type_expr_base()?;
+            let (mut ty, mut name): (TypeExpr, Option<String>) =
+                if let Some((gt, gname, _)) = self.try_parse_group_declarator(base0.clone()) {
+                    (gt, Some(gname))
+                } else {
+                    let t = self.parse_ptr_ref_suffixes(base0)?;
+                    // [dcl.decl]: an identifier after the pointer/ref
+                    // suffixes names the parameter (`const T* e`).
+                    let name = self.consume_any_ident().map(|(n, _)| n);
+                    (t, name)
+                };
+            // Abstract pack expansion on a typed parameter, e.g.
+            // `const T&...` / `Args...`: swallow the ellipsis marker; packs are
+            // erased downstream, so the parameter keeps its element type.
+            let _ = self.consume_sym("...");
+            if name.is_none() {
+                name = self.consume_any_ident().map(|(n, _)| n);
+            }
             while self.consume_sym("[") {
                 let len = if !self.peek_sym("]") {
                     Some(Box::new(self.parse_expr()?))
@@ -80,7 +96,8 @@ impl<'a> Parser<'a> {
                 | "long" | "signed" | "unsigned" | "float" | "double" | "const" | "volatile"
                 | "auto" | "struct" | "class" | "enum" | "typename",
             ) => true,
-            TokenKind::Sym("[") => true, // [[maybe_unused]]
+            TokenKind::Sym("[") => true,   // [[maybe_unused]]
+            TokenKind::Sym("...") => true, // pure C-style varargs `(...)`
             TokenKind::Ident(id) => {
                 self.known_types.contains(id)
                     || matches!(
@@ -103,7 +120,12 @@ impl<'a> Parser<'a> {
         &mut self,
         base_ty: TypeExpr,
     ) -> Result<(TypeExpr, Vec<QualifiedSeg>, FuncName, Span), ()> {
-        let ty = self.parse_ptr_ref_suffixes(base_ty);
+        // Parenthesized declarator with inner name: `Ret (*name)(Params)` or
+        // `Ret (&name)[N]` — the name lives inside the pointer/ref group.
+        if let Some((gt, gname, gspan)) = self.try_parse_group_declarator(base_ty.clone()) {
+            return Ok((gt, Vec::new(), FuncName::Ident(gname), gspan));
+        }
+        let ty = self.parse_ptr_ref_suffixes(base_ty)?;
         let mut qualifier = Vec::new();
         let _ = self.consume_sym("::");
 
@@ -143,88 +165,16 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_operator_name(&mut self) -> Result<(FuncName, Span), ()> {
-        let start = self.cur_span().start;
-        self.consume_kw("operator");
-        let kind = if self.consume_sym("+") {
-            OpKind::Add
-        } else if self.consume_sym("-") {
-            OpKind::Sub
-        } else if self.consume_sym("*") {
-            OpKind::Mul
-        } else if self.consume_sym("/") {
-            OpKind::Div
-        } else if self.consume_sym("%") {
-            OpKind::Mod
-        } else if self.consume_sym("==") {
-            OpKind::Eq
-        } else if self.consume_sym("!=") {
-            OpKind::Ne
-        } else if self.consume_sym("<=") {
-            OpKind::Le
-        } else if self.consume_sym(">=") {
-            OpKind::Ge
-        } else if self.consume_sym("<") {
-            OpKind::Lt
-        } else if self.consume_sym(">") {
-            OpKind::Gt
-        } else if self.consume_sym("[") {
-            self.expect_sym("]")?;
-            OpKind::Subscript
-        } else if self.consume_sym("(") {
-            self.expect_sym(")")?;
-            OpKind::Call
-        } else if self.consume_sym("->") {
-            OpKind::Arrow
-        } else if self.consume_sym("++") {
-            OpKind::Inc
-        } else if self.consume_sym("--") {
-            OpKind::Dec
-        } else if self.consume_sym("<<") {
-            OpKind::Shl
-        } else if self.consume_sym(">>") {
-            OpKind::Shr
-        } else if self.consume_sym("=") {
-            OpKind::Assign
-        } else if self.consume_sym("+=") {
-            OpKind::AddAssign
-        } else if self.consume_sym("-=") {
-            OpKind::SubAssign
-        } else if self.consume_sym("*=") {
-            OpKind::MulAssign
-        } else if self.consume_sym("/=") {
-            OpKind::DivAssign
-        } else if self.consume_sym("&") {
-            OpKind::BitAnd
-        } else if self.consume_sym("|") {
-            OpKind::BitOr
-        } else if self.consume_sym("^") {
-            OpKind::BitXor
-        } else if self.consume_sym("~") {
-            OpKind::BitNot
-        } else if self.consume_sym("!") {
-            OpKind::LogNot
-        } else if self.consume_sym("&&") {
-            OpKind::LogAnd
-        } else if self.consume_sym("||") {
-            OpKind::LogOr
-        } else {
-            let target = self.parse_type_expr()?;
-            let end = self.prev_span().end;
-            return Ok((FuncName::Conversion(target), start..end));
-        };
-        let end = self.prev_span().end;
-        Ok((FuncName::Operator(kind), start..end))
-    }
-
     pub(super) fn parse_type_expr(&mut self) -> Result<TypeExpr, ()> {
         let base = self.parse_type_expr_base()?;
-        Ok(self.parse_ptr_ref_suffixes(base))
+        self.parse_ptr_ref_suffixes(base)
     }
 
-    pub(super) fn parse_ptr_ref_suffixes(&mut self, mut ty: TypeExpr) -> TypeExpr {
+    pub(super) fn parse_ptr_ref_suffixes(&mut self, mut ty: TypeExpr) -> Result<TypeExpr, ()> {
         loop {
-            if self.consume_sym("*") {
+            if let Some(fpt) = self.try_parse_fnptr_suffix(ty.clone()) {
+                ty = fpt;
+            } else if self.consume_sym("*") {
                 let is_const = self.consume_kw("const");
                 let is_volatile = self.consume_kw("volatile");
                 let sp = ty.span.start..self.prev_span().end;
@@ -256,10 +206,29 @@ impl<'a> Parser<'a> {
                 ty.is_const = true;
             } else if self.consume_kw("volatile") {
                 ty.is_volatile = true;
+            } else if self.consume_sym("[") {
+                // Array suffix on a type expression, including the unsized
+                // form used by alias targets: `using unused = int[];`.
+                let tstart = ty.span.start;
+                let len = if !self.peek_sym("]") {
+                    Some(Box::new(self.parse_expr()?))
+                } else {
+                    None
+                };
+                let end = self.expect_sym("]")?.end;
+                ty = TypeExpr {
+                    kind: TypeExprKind::Array {
+                        elem: Box::new(ty),
+                        len,
+                    },
+                    is_const: false,
+                    is_volatile: false,
+                    span: tstart..end,
+                };
             } else {
                 break;
             }
         }
-        ty
+        Ok(ty)
     }
 }

@@ -22,9 +22,13 @@ impl<'a> Preprocessor<'a> {
             ));
         }
         let mut out = String::with_capacity(input.len());
-        let bytes = input.as_bytes();
+        // Rescan worklist (ISO C 6.10.3.1): object-like macro expansion results are
+        // spliced back in front of the remaining input so a produced function-like
+        // macro name (e.g. `#define A B` + `A(x)` -> `B(x)`) is expanded in turn.
+        let mut work = input.to_owned();
         let mut i = 0;
-        while i < bytes.len() {
+        while i < work.len() {
+            let bytes = work.as_bytes();
             let b = bytes[i];
             if b == b'"' || b == b'\'' {
                 let quote = b;
@@ -41,7 +45,7 @@ impl<'a> Preprocessor<'a> {
                     }
                     i += 1;
                 }
-                out.push_str(&input[start..i]);
+                out.push_str(&work[start..i]);
                 continue;
             }
             if b.is_ascii_alphabetic() || b == b'_' {
@@ -50,7 +54,7 @@ impl<'a> Preprocessor<'a> {
                 while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                     i += 1;
                 }
-                let ident = &input[start..i];
+                let ident = &work[start..i];
                 if ident == "__LINE__" {
                     out.push_str(&line_no.to_string());
                     continue;
@@ -60,6 +64,12 @@ impl<'a> Preprocessor<'a> {
                     out.push_str(file);
                     out.push('"');
                     continue;
+                }
+                if ident == "_Pragma" {
+                    if let Some(end) = skip_pragma_operator(&work, i) {
+                        i = end;
+                        continue;
+                    }
                 }
                 if !hide.contains(ident) {
                     if let Some(mdef) = self.macros.get(ident).cloned() {
@@ -71,7 +81,7 @@ impl<'a> Preprocessor<'a> {
                             }
                             if j < bytes.len() && bytes[j] == b'(' {
                                 let (args, end_pos) =
-                                    parse_macro_args(input, j + 1).ok_or_else(|| {
+                                    parse_macro_args(&work, j + 1).ok_or_else(|| {
                                         pp_err(
                                             file,
                                             call_span.clone(),
@@ -120,6 +130,29 @@ impl<'a> Preprocessor<'a> {
                                 site_start,
                             )?;
                             hide.remove(ident);
+                            let trimmed = expanded.trim();
+                            let is_single_ident = !trimmed.is_empty()
+                                && trimmed
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+                            let redirects_to_fn_macro = is_single_ident
+                                && !hide.contains(trimmed)
+                                && self
+                                    .macros
+                                    .get(trimmed)
+                                    .map(|m| m.params.is_some())
+                                    .unwrap_or(false);
+                            if redirects_to_fn_macro {
+                                // ISO C 6.10.3.1 rescan (scoped): an object-like macro
+                                // whose body is exactly a function-like macro name must
+                                // splice the name back so the following argument tokens
+                                // form its invocation (e.g. `#define A B` + `A(x)`).
+                                // Scoped to this exact shape to keep hide-set semantics
+                                // intact for self-referential and chained object macros.
+                                work = format!("{}{}", expanded, &work[i..]);
+                                i = 0;
+                                continue;
+                            }
                             out.push_str(&expanded);
                             if record_sites && !expanded.is_empty() {
                                 self.expansion_sites.push(ExpansionSite {
@@ -147,7 +180,7 @@ impl<'a> Preprocessor<'a> {
         file: &str,
         span: &Range<usize>,
         raw: &str,
-    ) -> DiagnosticResult<i64> {
+    ) -> DiagnosticResult<u64> {
         // First resolve `defined(X)` and `defined X` before macro expansion
         let with_defined = resolve_defined_ops(raw, &self.macros);
         let mut hide = BTreeSet::new();

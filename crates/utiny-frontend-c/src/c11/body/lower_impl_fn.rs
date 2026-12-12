@@ -101,18 +101,12 @@ pub(super) fn lower_impl(
             }
         }
     }
-    // Materialize referenced file-scope globals (e.g. `static const` lookup tables) once at function entry
+    // Materialize referenced file-scope globals (e.g. `static const` lookup tables) once at
+    // function entry. The needed set is the transitive closure of body references plus
+    // initializer references, ordered dependencies-first (see order_globals_fn).
     if !symbols.globals.is_empty() {
-        let mut referenced_idents = BTreeSet::new();
-        for tok in body_tokens {
-            if let TokenKind::Ident(n) = &tok.kind {
-                referenced_idents.insert(n.as_str());
-            }
-        }
-        for gv in symbols.globals {
-            if !referenced_idents.contains(gv.name.as_str()) {
-                continue;
-            }
+        let ordered_globals = super::order_globals_fn::order_globals(symbols.globals, body_tokens);
+        for gv in ordered_globals {
             if lowerer.scopes[0].contains_key(&gv.name) {
                 continue;
             }

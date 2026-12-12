@@ -1,12 +1,16 @@
 use super::*;
 
 impl<'a> ProjectChecker<'a> {
-    pub(super) fn record_import_target(
+    /// `defer_edge`: the import statement sits inside a function body, so it
+    /// never executes at module-import time and must not join the module
+    /// import graph (FIX-08: deferred imports do not close import cycles).
+    pub(super) fn record_import_target_ex(
         &mut self,
         from_mod: &str,
         file: &str,
         target: &str,
         span: &Span,
+        defer_edge: bool,
     ) {
         if is_unsupported_host_py3_module(target) {
             self.push_unsupported(
@@ -18,14 +22,20 @@ impl<'a> ProjectChecker<'a> {
             return;
         }
         if self.modules.contains_key(target) {
-            self.module_edges
-                .entry(from_mod.to_owned())
-                .or_default()
-                .push((target.to_owned(), file.to_owned(), span.clone()));
             self.resolved_imports
                 .entry(from_mod.to_owned())
                 .or_default()
                 .insert(target.to_owned(), target.to_owned());
+            // FIX-08: CPython never re-executes a module that is already in
+            // `sys.modules`. A child importing its own ancestor package (or a
+            // prefix-package fallback hit on its own ancestor) is therefore
+            // not a circular import and must not join the cycle graph.
+            if !defer_edge && !is_ancestor_import(from_mod, target) {
+                self.module_edges
+                    .entry(from_mod.to_owned())
+                    .or_default()
+                    .push((target.to_owned(), file.to_owned(), span.clone()));
+            }
             return;
         }
         if self.stdlib_enabled && is_virtual_py3_stdlib(target) {
@@ -42,10 +52,12 @@ impl<'a> ProjectChecker<'a> {
             parts.pop();
             let pref = parts.join(".");
             if self.modules.contains_key(&pref) {
-                self.module_edges
-                    .entry(from_mod.to_owned())
-                    .or_default()
-                    .push((pref.clone(), file.to_owned(), span.clone()));
+                if !defer_edge && !is_ancestor_import(from_mod, &pref) {
+                    self.module_edges
+                        .entry(from_mod.to_owned())
+                        .or_default()
+                        .push((pref, file.to_owned(), span.clone()));
+                }
                 return;
             }
         }
@@ -200,7 +212,12 @@ impl<'a> ProjectChecker<'a> {
             let pm = &self.modules[&mid];
             let mut funcs = BTreeMap::new();
             let mut exports = BTreeSet::new();
-            for stmt in &pm.ast.body {
+            // FIX-10: defs nested in module-level `if`/`try`/`for`/`while`/
+            // `with` blocks execute at import time in CPython, so they are
+            // module declarations too (e.g. platform-guarded fallback defs).
+            // Function bodies are not descended into.
+            let mut pending: Vec<&Stmt> = pm.ast.body.iter().collect();
+            while let Some(stmt) = pending.pop() {
                 match &stmt.kind {
                     StmtKind::FunctionDef(fd) => {
                         exports.insert(fd.name.clone());
@@ -240,6 +257,30 @@ impl<'a> ProjectChecker<'a> {
                             }
                         }
                     }
+                    StmtKind::If { body, orelse, .. } => {
+                        pending.extend(body.iter());
+                        pending.extend(orelse.iter());
+                    }
+                    StmtKind::For { body, orelse, .. } | StmtKind::While { body, orelse, .. } => {
+                        pending.extend(body.iter());
+                        pending.extend(orelse.iter());
+                    }
+                    StmtKind::With { body, .. } => {
+                        pending.extend(body.iter());
+                    }
+                    StmtKind::Try {
+                        body,
+                        handlers,
+                        orelse,
+                        finalbody,
+                    } => {
+                        pending.extend(body.iter());
+                        for h in handlers {
+                            pending.extend(h.body.iter());
+                        }
+                        pending.extend(orelse.iter());
+                        pending.extend(finalbody.iter());
+                    }
                     _ => {}
                 }
             }
@@ -247,4 +288,12 @@ impl<'a> ProjectChecker<'a> {
             self.mod_exports.insert(mid, exports);
         }
     }
+}
+
+/// FIX-08: importing an ancestor package (or self) never closes a cycle; CPython keeps those modules in `sys.modules`.
+fn is_ancestor_import(from_mod: &str, target: &str) -> bool {
+    from_mod == target
+        || (from_mod.len() > target.len()
+            && from_mod.starts_with(target)
+            && from_mod.as_bytes()[target.len()] == b'.')
 }

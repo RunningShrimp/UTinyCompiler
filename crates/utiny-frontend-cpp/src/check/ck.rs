@@ -126,10 +126,21 @@ pub(crate) fn substitute_tparam(
     tsubst: &BTreeMap<String, TemplateArgVal>,
 ) -> CppType {
     match ty {
-        CppType::Class(n) | CppType::Enum(n) => match tsubst.get(n) {
-            Some(TemplateArgVal::Type(t)) => t.clone(),
-            _ => ty.clone(),
-        },
+        CppType::Class(n) | CppType::Enum(n) => {
+            if let Some(TemplateArgVal::Type(t)) = tsubst.get(n) {
+                return t.clone();
+            }
+            // Dependent member spelling like "C::char_type": substitute the leading
+            // segment so `typename C::char_type` under C->Ctx becomes Ctx::char_type.
+            let first = n.split("::").next().unwrap_or_default();
+            if !first.is_empty() && n.len() > first.len() {
+                if let Some(TemplateArgVal::Type(CppType::Class(sub_name))) = tsubst.get(first) {
+                    let rebuilt = format!("{sub_name}{}", &n[first.len()..]);
+                    return CppType::Class(rebuilt);
+                }
+            }
+            ty.clone()
+        }
         CppType::Pointer { pointee, is_const } => CppType::Pointer {
             pointee: Box::new(substitute_tparam(pointee, tsubst)),
             is_const: *is_const,

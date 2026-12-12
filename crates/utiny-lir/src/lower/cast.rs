@@ -61,6 +61,11 @@ impl Lowerer<'_> {
                 return Ok(dst);
             }
             CastMode::PtrToPtr => return Ok(src.reg),
+            CastMode::StrToPtr => return Ok(src.reg),
+            // Pointer→integer: keep the same SSA register; every backend
+            // (LLVM `ptrtoint`, VM flat encoding) reinterprets the handle.
+            CastMode::PtrToInt => return Ok(src.reg),
+            CastMode::IntToPtr => return Ok(src.reg),
             // A byte slice becomes an opaque string handle; the string runtime
             // copies the bytes, so the cast is a `LirStrOp::FromBytes`.
             CastMode::BytesToString => {

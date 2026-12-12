@@ -1,3 +1,4 @@
+use super::stmt_attr_dispatch::stmt_attrs_followed_by_item;
 use super::*;
 
 impl<'a> Parser<'a> {
@@ -92,9 +93,18 @@ impl<'a> Parser<'a> {
             if self.eat(&TokenKind::Semi) {
                 continue;
             }
+            let mut pending_attrs: Vec<Attr> = Vec::new();
+            if self.at(&TokenKind::Pound)
+                && self.peek_n(1).kind == TokenKind::LBracket
+                && !stmt_attrs_followed_by_item(self)
+            {
+                pending_attrs = self.parse_outer_attrs();
+            }
             if self.at_kw("let") {
                 let s = self.parse_let_stmt();
-                stmts.push(s);
+                if !is_cfg_test_disabled(&pending_attrs) {
+                    stmts.push(s);
+                }
             } else if self.is_local_item_start() {
                 let is = self.cur_span().start;
                 if let Some(it) = self.parse_item() {
@@ -126,10 +136,12 @@ impl<'a> Parser<'a> {
                     );
                 }
                 let ee = self.prev_end(es);
-                stmts.push(Stmt {
-                    kind: StmtKind::Expr { expr, has_semi },
-                    span: self.span_from(es, ee),
-                });
+                if !is_cfg_test_disabled(&pending_attrs) {
+                    stmts.push(Stmt {
+                        kind: StmtKind::Expr { expr, has_semi },
+                        span: self.span_from(es, ee),
+                    });
+                }
             }
             if self.pos == before && !self.at(&TokenKind::RBrace) {
                 self.advance();
@@ -199,5 +211,79 @@ impl<'a> Parser<'a> {
 
     pub(super) fn parse_expr(&mut self, allow_struct: bool) -> Expr {
         self.parse_expr_bp(0, allow_struct)
+    }
+}
+
+#[cfg(test)]
+mod fix09_stmt_attr_tests {
+    use super::super::max_parse_depth::MAX_PARSE_DEPTH;
+    use super::*;
+    use utiny_frontends_common::DepthGuard;
+
+    /// Parses `src` as a block and returns (statement count, has tail, no syntax errors).
+    fn parse_block_from(src: &str) -> (usize, bool, bool) {
+        let limits = utiny_core::diagnostic::DiagnosticLimits::default();
+        let mut bag = utiny_core::diagnostic_bag::DiagnosticBag::new(limits);
+        let toks = crate::lexer::lex_file("probe.rs", src, &mut bag);
+        let mut p = Parser {
+            file: "probe.rs".to_owned(),
+            tokens: toks,
+            pos: 0,
+            pending_gt: false,
+            depth: DepthGuard::new(MAX_PARSE_DEPTH),
+            recovery_steps: 0,
+            max_recovery_steps: limits.max_recovery_steps,
+            bag: &mut bag,
+        };
+        let block = p.parse_block();
+        (block.stmts.len(), block.tail.is_some(), !bag.has_errors())
+    }
+
+    #[test]
+    fn fix09_cfg_attr_on_expr_statement_is_not_item() {
+        let (stmts, tail, clean) = parse_block_from("{ #[cfg(feature = \"std\")] x += 1; }");
+        assert!(
+            clean,
+            "statement-level #[cfg] must not be parsed as an item"
+        );
+        assert_eq!(stmts, 1);
+        assert!(!tail);
+    }
+
+    #[test]
+    fn fix09_cfg_attr_on_let_statement() {
+        let (stmts, _tail, clean) = parse_block_from("{ #[cfg(feature = \"std\")] let y = 2; y; }");
+        assert!(clean);
+        assert_eq!(stmts, 2);
+    }
+
+    #[test]
+    fn fix09_cfg_test_expr_statement_dropped() {
+        let (stmts, _tail, clean) = parse_block_from("{ #[cfg(test)] x += 1; y; }");
+        assert!(clean);
+        assert_eq!(stmts, 1, "cfg(test)-disabled statement must be dropped");
+    }
+
+    #[test]
+    fn fix09_attr_annotated_local_item_still_works() {
+        let (stmts, _tail, clean) = parse_block_from("{ #[cfg(test)] fn f() {} x; }");
+        assert!(clean);
+        assert_eq!(stmts, 1, "local item behind attrs keeps the item path");
+    }
+
+    #[test]
+    fn fix09_minimal_repro_block() {
+        let (stmts, _tail, clean) =
+            parse_block_from("{ let mut x = 1; #[cfg(feature = \"std\")] x += 1; let _ = x; }");
+        assert!(clean);
+        assert_eq!(stmts, 3);
+    }
+
+    #[test]
+    fn fix09_stacked_attrs_on_statement() {
+        let (stmts, _tail, clean) =
+            parse_block_from("{ #[cfg(feature = \"std\")] #[allow(dead_code)] z; }");
+        assert!(clean);
+        assert_eq!(stmts, 1);
     }
 }

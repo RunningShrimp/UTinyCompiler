@@ -100,42 +100,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         Ok(left)
     }
 
-    fn parse_unary(&mut self) -> C11Result<Expr> {
+    pub(super) fn parse_unary(&mut self) -> C11Result<Expr> {
         let span = self.current_span();
-        if self.consume_kw("sizeof") {
-            if self.peek_sym("(")
-                && is_type_specifier_start(self.tokens.get(self.index + 1), self.env)
-            {
-                self.index += 1;
-                let (ty, q) = parse_type_specifier_with_quals(
-                    self.tokens,
-                    &mut self.index,
-                    self.file,
-                    self.source_len,
-                    self.env,
-                )?;
-                let (ty, _) =
-                    parse_pointer_stars(ty, q, self.tokens, &mut self.index, self.file, self.env)?;
-                let end = self.expect_sym(")")?.end;
-                return Ok(Expr::SizeofType(ty, span.start..end));
-            }
-            let operand = self.parse_unary()?;
-            let end = operand.span().end;
-            return Ok(Expr::SizeofValue(Box::new(operand), span.start..end));
-        }
-        if self.consume_kw("_Alignof") || self.consume_kw("alignof") {
-            self.expect_sym("(")?;
-            let (ty, q) = parse_type_specifier_with_quals(
-                self.tokens,
-                &mut self.index,
-                self.file,
-                self.source_len,
-                self.env,
-            )?;
-            let (ty, _) =
-                parse_pointer_stars(ty, q, self.tokens, &mut self.index, self.file, self.env)?;
-            let end = self.expect_sym(")")?.end;
-            return Ok(Expr::AlignofType(ty, span.start..end));
+        if let Some(builtin) = self.try_parse_builtin_unary() {
+            return builtin;
         }
         if self.consume_kw("__real__") {
             let operand = self.parse_unary()?;

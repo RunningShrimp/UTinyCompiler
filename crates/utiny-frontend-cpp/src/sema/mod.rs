@@ -12,6 +12,7 @@ mod collect_item;
 mod emit_error_with_related;
 mod eval_const_block;
 mod eval_const_inner;
+mod eval_const_vt;
 mod instantiate_class_or_alias_template;
 mod match_type_pattern;
 mod max_template_depth;

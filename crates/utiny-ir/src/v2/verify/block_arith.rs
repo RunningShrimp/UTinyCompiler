@@ -96,7 +96,10 @@ pub(super) fn verify_arithmetic_ops(
             if !cast_is_valid(table, from_kind, to_kind, *mode) {
                 return Err(invalid(
                     "E-IR-CAST",
-                    "invalid CastAt source/target type combination for mode",
+                    &format!(
+                        "invalid CastAt source/target type combination for mode {:?} (from {:?}, to {:?})",
+                        mode, from_kind, to_kind
+                    ),
                 ));
             }
             pop_expect(stack, *from)?;

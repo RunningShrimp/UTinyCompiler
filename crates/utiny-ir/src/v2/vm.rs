@@ -27,6 +27,7 @@ use super::memory::{
 };
 use super::types::{BitFieldSpec, FloatWidth, IntWidth, TypeId, TypeKind, TypeTable};
 
+mod cast_helpers;
 mod diag;
 mod entry;
 mod explore;

@@ -223,12 +223,25 @@ pub fn check_all_bodies(sema: &mut Sema) {
                 });
             }
             let prev_ns = std::mem::replace(&mut sema.current_ns, ns.clone());
-            check_function(sema, &fi.mangled, &decl, None, tsubst.clone());
+            let friend_owner = sema
+                .classes
+                .iter()
+                .find(|(_, ci)| ci.friends.contains(qn))
+                .map(|(k, _)| k.clone());
+            check_function(
+                sema,
+                &fi.mangled,
+                &decl,
+                None,
+                tsubst.clone(),
+                friend_owner.as_deref(),
+            );
             sema.current_ns = prev_ns;
             if framed {
                 sema.inst_stack.pop();
             }
         }
+
         for pm in &pend_meth {
             let mi = sema
                 .classes
@@ -251,6 +264,7 @@ pub fn check_all_bodies(sema: &mut Sema) {
                 &pm.decl,
                 Some((&pm.class_name, pm.method_idx)),
                 pm.tsubst.clone(),
+                None,
             );
             sema.current_ns = prev_ns;
             if framed {

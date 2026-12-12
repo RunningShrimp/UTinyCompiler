@@ -107,24 +107,32 @@ impl DeclParser {
 
     pub(super) fn parse_typedef(&mut self, env: &mut C11TypeEnv) -> C11Result<()> {
         self.index += 1;
-        let (base_ty, base_quals) = parse_type_specifier_with_quals(
-            &self.tokens,
-            &mut self.index,
-            &self.file,
-            self.source_len,
-            env,
-        )?;
-        let (alias_name, final_ty, _, _) = parse_declarator(
-            base_ty,
-            base_quals,
-            &self.tokens,
-            &mut self.index,
-            &self.file,
-            self.source_len,
-            env,
-        )?;
-        self.expect_sym(";")?;
-        env.typedefs.insert(alias_name, final_ty);
-        Ok(())
+        // Mark the typedef context so `struct Tag Alias;` forward forms
+        // register an incomplete record instead of erroring; a variable
+        // declaration of an incomplete type keeps its diagnostic.
+        env.parsing_typedef = true;
+        let result: C11Result<()> = (|| {
+            let (base_ty, base_quals) = parse_type_specifier_with_quals(
+                &self.tokens,
+                &mut self.index,
+                &self.file,
+                self.source_len,
+                env,
+            )?;
+            let (alias_name, final_ty, _, _) = parse_declarator(
+                base_ty,
+                base_quals,
+                &self.tokens,
+                &mut self.index,
+                &self.file,
+                self.source_len,
+                env,
+            )?;
+            self.expect_sym(";")?;
+            env.typedefs.insert(alias_name, final_ty);
+            Ok(())
+        })();
+        env.parsing_typedef = false;
+        result
     }
 }

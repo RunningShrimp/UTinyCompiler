@@ -148,15 +148,46 @@ impl<'s, 'a> Ck<'s, 'a> {
         let CppType::Class(cname) = recv.ty.strip_ref().clone() else {
             return None;
         };
-        let ci = self.s.classes.get(&cname)?;
-        let found: Vec<MethodInfo> = ci
-            .methods
-            .iter()
-            .filter(|m| m.op_kind == Some(super::super::ast::OpKind::Call))
-            .cloned()
-            .collect();
+        let (mut found, pending_raw): (Vec<MethodInfo>, Vec<Vec<Option<crate::ast::Expr>>>) = {
+            let ci = self.s.classes.get(&cname)?;
+            let filtered: Vec<(usize, MethodInfo)> = ci
+                .methods
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.op_kind == Some(super::super::ast::OpKind::Call))
+                .map(|(i, m)| (i, m.clone()))
+                .collect();
+            // N-33 [dcl.fct.default]: clones snapshot the class table where
+            // default_args are still empty until the body check runs; carry
+            // the raw defaults so the overload step can check them now.
+            let raws: Vec<Vec<Option<crate::ast::Expr>>> = filtered
+                .iter()
+                .map(|(i, m)| {
+                    if !m.default_args.is_empty() {
+                        return Vec::new();
+                    }
+                    self.s
+                        .pending_method_bodies
+                        .iter()
+                        .find(|pm| pm.class_name == cname && pm.method_idx == *i)
+                        .map(|pm| pm.decl.params.iter().map(|p| p.default.clone()).collect())
+                        .unwrap_or_default()
+                })
+                .collect();
+            (filtered.into_iter().map(|(_, m)| m).collect(), raws)
+        };
         if found.is_empty() {
             return None;
+        }
+        for (m, raw) in found.iter_mut().zip(pending_raw) {
+            if raw.is_empty() {
+                continue;
+            }
+            let defs: Vec<Option<CheckedExpr>> = raw
+                .iter()
+                .map(|d| d.as_ref().map(|e| self.expr(e)))
+                .collect();
+            m.default_args = defs;
         }
         Some(self.resolve_method_overload(recv, &cname, "operator()", found, args, span))
     }
@@ -170,13 +201,10 @@ impl<'s, 'a> Ck<'s, 'a> {
         let CppType::Class(cname) = recv.ty.strip_ref().clone() else {
             return None;
         };
-        let ci = self.s.classes.get(&cname)?;
-        let found: Vec<MethodInfo> = ci
-            .methods
-            .iter()
-            .filter(|m| m.op_kind == Some(super::super::ast::OpKind::Subscript))
-            .cloned()
-            .collect();
+        // [class.member.lookup]: inherited operator[] participates.
+        let found: Vec<MethodInfo> = self
+            .s
+            .find_methods_by_op_kind(&cname, super::super::ast::OpKind::Subscript);
         if found.is_empty() {
             return None;
         }

@@ -100,6 +100,16 @@ pub fn virtual_cpp20_headers() -> BTreeMap<String, String> {
     );
 
     h.insert(
+        "<cerrno>".to_owned(),
+        include_str!("../../resources/cpp20_headers/cerrno.h").to_owned(),
+    );
+
+    h.insert(
+        "<system_error>".to_owned(),
+        include_str!("../../resources/cpp20_headers/system_error.h").to_owned(),
+    );
+
+    h.insert(
         "<initializer_list>".to_owned(),
         include_str!("../../resources/cpp20_headers/initializer_list.h").to_owned(),
     );
@@ -150,6 +160,46 @@ pub fn virtual_cpp20_headers() -> BTreeMap<String, String> {
     );
 
     h.insert(
+        "<forward_list>".to_owned(),
+        include_str!("../../resources/cpp20_headers/forward_list.h").to_owned(),
+    );
+
+    h.insert(
+        "<valarray>".to_owned(),
+        include_str!("../../resources/cpp20_headers/valarray.h").to_owned(),
+    );
+
+    h.insert(
+        "<locale>".to_owned(),
+        include_str!("../../resources/cpp20_headers/locale.h").to_owned(),
+    );
+
+    h.insert(
+        "<filesystem>".to_owned(),
+        include_str!("../../resources/cpp20_headers/filesystem.h").to_owned(),
+    );
+
+    h.insert(
+        "<experimental/filesystem>".to_owned(),
+        include_str!("../../resources/cpp20_headers/experimental_filesystem.h").to_owned(),
+    );
+
+    h.insert(
+        "<clocale>".to_owned(),
+        include_str!("../../resources/cpp20_headers/clocale.h").to_owned(),
+    );
+
+    h.insert(
+        "<ios>".to_owned(),
+        include_str!("../../resources/cpp20_headers/ios.h").to_owned(),
+    );
+
+    h.insert(
+        "<any>".to_owned(),
+        include_str!("../../resources/cpp20_headers/any.h").to_owned(),
+    );
+
+    h.insert(
         "<unordered_set>".to_owned(),
         include_str!("../../resources/cpp20_headers/unordered_set.h").to_owned(),
     );
@@ -195,6 +245,11 @@ pub fn virtual_cpp20_headers() -> BTreeMap<String, String> {
     );
 
     h.insert(
+        "<iosfwd>".to_owned(),
+        include_str!("../../resources/cpp20_headers/iosfwd.h").to_owned(),
+    );
+
+    h.insert(
         "<sstream>".to_owned(),
         include_str!("../../resources/cpp20_headers/sstream.h").to_owned(),
     );
@@ -213,13 +268,18 @@ pub fn virtual_cpp20_headers() -> BTreeMap<String, String> {
     );
 
     h.insert(
+        "<exception>".to_owned(),
+        "#pragma once\n#include <stdexcept>\n".to_owned(),
+    );
+
+    h.insert(
         "<stdexcept>".to_owned(),
         include_str!("../../resources/cpp20_headers/stdexcept.h").to_owned(),
     );
 
     h.insert(
-        "<exception>".to_owned(),
-        "#pragma once\n#include <stdexcept>\n".to_owned(),
+        "<new>".to_owned(),
+        include_str!("../../resources/cpp20_headers/new.h").to_owned(),
     );
 
     h

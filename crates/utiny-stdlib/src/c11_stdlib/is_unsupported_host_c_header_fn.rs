@@ -3,12 +3,9 @@ use super::*;
 pub fn is_unsupported_host_c_header(name: &str) -> bool {
     matches!(
         name,
-        "unistd.h"
-            | "fcntl.h"
-            | "time.h"
+        "time.h"
             | "pthread.h"
             | "signal.h"
-            | "sys/types.h"
             | "sys/stat.h"
             | "sys/socket.h"
             | "netinet/in.h"
@@ -29,6 +26,10 @@ pub fn virtual_c11_headers() -> BTreeMap<String, String> {
     h.insert(
         "<stdbool.h>".to_owned(),
         include_str!("../../resources/c11_headers/stdbool.h").to_owned(),
+    );
+    h.insert(
+        "<stdalign.h>".to_owned(),
+        include_str!("../../resources/c11_headers/stdalign.h").to_owned(),
     );
     h.insert(
         "<limits.h>".to_owned(),
@@ -57,6 +58,30 @@ pub fn virtual_c11_headers() -> BTreeMap<String, String> {
     h.insert(
         "<memory.h>".to_owned(),
         "#pragma once\n#include <string.h>\n".to_owned(),
+    );
+    h.insert(
+        "<sys/time.h>".to_owned(),
+        "#pragma once\n// POSIX <sys/time.h> virtual header (subset used by real-world programs).\n// Declarations only: runtime bindings are supplied by the host toolchain layer.\ntypedef long suseconds_t;\nstruct timeval {\n    long tv_sec;\n    suseconds_t tv_usec;\n};\nint gettimeofday(struct timeval *tv, void *tz);\n".to_owned(),
+    );
+    h.insert(
+        "<sys/types.h>".to_owned(),
+        "#pragma once\n// POSIX <sys/types.h> virtual header (subset used by real-world programs).\ntypedef long ssize_t;\ntypedef int pid_t;\ntypedef unsigned int uid_t;\ntypedef unsigned int gid_t;\ntypedef long off_t;\n".to_owned(),
+    );
+    h.insert(
+        "<unistd.h>".to_owned(),
+        "#pragma once\n// POSIX <unistd.h> virtual header (subset used by real-world programs).\n#include <sys/types.h>\nssize_t read(int fd, void *buf, unsigned long count);\nssize_t write(int fd, const void *buf, unsigned long count);\nint close(int fd);\npid_t getpid(void);\n".to_owned(),
+    );
+    h.insert(
+        "<sys/random.h>".to_owned(),
+        "#pragma once\n// POSIX <sys/random.h> virtual header (subset used by real-world programs).\n#include <sys/types.h>\n#define GRND_NONBLOCK 0x0001\n#define GRND_RANDOM 0x0002\nssize_t getrandom(void *buf, unsigned long buflen, unsigned int flags);\n".to_owned(),
+    );
+    h.insert(
+        "<fcntl.h>".to_owned(),
+        "#pragma once\n// POSIX <fcntl.h> virtual header (subset used by real-world programs).\n#define O_RDONLY 0x0000\n#define O_WRONLY 0x0001\n#define O_RDWR 0x0002\n#define O_APPEND 0x0008\n#define O_CREAT 0x0200\n#define O_TRUNC 0x0400\n#define O_EXCL 0x0800\n#define O_BINARY 0x0000\nint open(const char *path, int flags, ...);\n".to_owned(),
+    );
+    h.insert(
+        "<errno.h>".to_owned(),
+        "#pragma once\n// POSIX <errno.h> virtual header (subset used by real-world programs).\n// `errno` is declared as a plain extern int: deterministic-VM builds never call the\n// libc entry points that would set it, so the thread-local indirection is unnecessary.\nextern int errno;\n#define EPERM 1\n#define ENOENT 2\n#define ESRCH 3\n#define EINTR 4\n#define EIO 5\n#define ENXIO 6\n#define E2BIG 7\n#define ENOEXEC 8\n#define EBADF 9\n#define ECHILD 10\n#define EAGAIN 11\n#define ENOMEM 12\n#define EACCES 13\n#define EFAULT 14\n#define EBUSY 16\n#define EEXIST 17\n#define EXDEV 18\n#define ENODEV 19\n#define ENOTDIR 20\n#define EISDIR 21\n#define EINVAL 22\n#define ENFILE 23\n#define EMFILE 24\n#define ENOTTY 25\n#define EFBIG 27\n#define ENOSPC 28\n#define ESPIPE 29\n#define EROFS 30\n#define EMLINK 31\n#define EPIPE 32\n#define EDOM 33\n#define ERANGE 34\n".to_owned(),
     );
     h.insert(
         "<string.h>".to_owned(),

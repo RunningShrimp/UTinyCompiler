@@ -51,7 +51,12 @@ impl<'a> Parser<'a> {
         }
         if self.consume_kw("decltype") {
             self.expect_sym("(")?;
-            let e = self.parse_expr()?;
+            // Comma form `decltype(a, b)`: each top-level comma separates
+            // another operand; the last one determines the value type.
+            let mut e = self.parse_expr()?;
+            while self.consume_sym(",") {
+                e = self.parse_expr()?;
+            }
             let end = self.expect_sym(")")?.end;
             return Ok(self.finish_trailing_cv(
                 TypeExprKind::Decltype(Box::new(e)),

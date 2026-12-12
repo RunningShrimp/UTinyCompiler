@@ -40,7 +40,12 @@ impl<'a> Sema<'a> {
         let mut param_types = Vec::with_capacity(func.params.len());
         let mut min_args = 0;
         for (idx, p) in func.params.iter().enumerate() {
-            param_types.push(self.resolve_type(&p.ty));
+            // Substitute class-template parameters (C=during instance registration)
+            // so MethodInfo.params and the mangled name carry concrete types — the
+            // body recheck substitutes too, but the LOWERER reads these slots.
+            let mut ty = self.resolve_type(&p.ty);
+            ty = crate::check::substitute_tparam(&ty, &self.current_tsubst);
+            param_types.push(ty);
             if p.default.is_none() {
                 min_args = idx + 1;
             }
@@ -50,7 +55,11 @@ impl<'a> Sema<'a> {
         } else {
             func.return_type
                 .as_ref()
-                .map(|t| self.resolve_type(t))
+                .map(|t| {
+                    let mut rt = self.resolve_type(t);
+                    rt = crate::check::substitute_tparam(&rt, &self.current_tsubst);
+                    rt
+                })
                 .unwrap_or(CppType::Void)
         };
         let full_mname = format!("{qname}::{mname}");

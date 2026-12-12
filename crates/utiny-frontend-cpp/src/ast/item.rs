@@ -4,6 +4,10 @@ use super::*;
 pub enum Item {
     Namespace {
         name: Option<String>,
+        /// C++ [namespace.def] `inline namespace`: its name is transparent
+        /// for qualified lookup, so sema does NOT push it onto the
+        /// namespace path (fixture case: libfmt's `inline namespace v11`).
+        is_inline: bool,
         items: Vec<Item>,
         span: Span,
     },

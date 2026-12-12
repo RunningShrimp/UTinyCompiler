@@ -156,6 +156,12 @@ pub enum OpKind {
     SubAssign,
     MulAssign,
     DivAssign,
+    ModAssign,
+    ShlAssign,
+    ShrAssign,
+    BitAndAssign,
+    BitOrAssign,
+    BitXorAssign,
     BitAnd,
     BitOr,
     BitXor,
@@ -246,10 +252,29 @@ pub enum VarInit {
 
 #[derive(Debug, Clone)]
 pub enum ClassMember {
-    Field { decl: VarDecl, access: Access },
-    Method { func: FuncDecl, access: Access },
-    NestedItem { item: Box<Item>, access: Access },
-    Friend { class_name: String, span: Span },
+    Field {
+        decl: VarDecl,
+        access: Access,
+    },
+    Method {
+        func: FuncDecl,
+        access: Access,
+    },
+    NestedItem {
+        item: Box<Item>,
+        access: Access,
+    },
+    Friend {
+        class_name: String,
+        span: Span,
+    },
+    /// `friend RTy name(params);` inside a class body ([namespace.memdef]p3).
+    /// Parsed as a real declaration and registered in the enclosing namespace
+    /// so later unqualified calls resolve (early-visibility approximation).
+    FriendFunction {
+        func: FuncDecl,
+        access: Access,
+    },
 }
 
 #[derive(Debug, Clone)]

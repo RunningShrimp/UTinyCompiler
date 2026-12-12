@@ -273,6 +273,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
             return Ok(());
         }
+        if matches!(from, C11Type::Pointer { .. }) && to.is_integer() {
+            self.emit_ptr_int_cast(from, to, CastMode::PtrToInt, span);
+            return Ok(());
+        }
+        if from.is_integer() && matches!(to, C11Type::Pointer { .. }) {
+            self.emit_ptr_int_cast(from, to, CastMode::IntToPtr, span);
+            return Ok(());
+        }
         self.emit_implicit_convert(from, to, span)
     }
 }

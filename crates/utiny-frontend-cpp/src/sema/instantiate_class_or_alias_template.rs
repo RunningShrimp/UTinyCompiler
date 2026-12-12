@@ -18,11 +18,18 @@ impl<'a> Sema<'a> {
             for (i, p) in at.params.iter().enumerate() {
                 match p {
                     TemplateParam::Type { name, default, .. } => {
-                        let val = args.get(i).cloned().or_else(|| {
-                            default
-                                .as_ref()
-                                .map(|d| TemplateArgVal::Type(self.resolve_type(d)))
-                        });
+                        // Defaults may reference earlier parameter names
+                        // ([temp.param]): resolve under the prefix mapping.
+                        let val = match args.get(i).cloned() {
+                            Some(v) => Some(v),
+                            None => default.as_ref().map(|d| {
+                                let prev =
+                                    std::mem::replace(&mut self.current_tsubst, subst.clone());
+                                let tv = TemplateArgVal::Type(self.resolve_type(d));
+                                self.current_tsubst = prev;
+                                tv
+                            }),
+                        };
                         if let Some(v) = val {
                             subst.insert(name.clone(), v);
                         }
@@ -81,25 +88,49 @@ impl<'a> Sema<'a> {
             .expect("template def");
         let mut full_args = args.to_vec();
         if full_args.len() < primary.decl.template_params.len() {
+            // Defaults may reference earlier parameter names ([temp.param]):
+            // seed the substitution map with the explicit prefix, extending it
+            // as each defaulted parameter is resolved.
+            let mut prefix: BTreeMap<String, TemplateArgVal> = BTreeMap::new();
+            for (i, p) in primary.decl.template_params.iter().enumerate() {
+                if i >= full_args.len() {
+                    break;
+                }
+                let name = match p {
+                    TemplateParam::Type { name, .. } => name.clone(),
+                    TemplateParam::NonType { name, .. } => name.clone(),
+                };
+                prefix.insert(name, full_args[i].clone());
+            }
+            let prev = std::mem::replace(&mut self.current_tsubst, prefix);
             for p in &primary.decl.template_params[full_args.len()..] {
                 match p {
                     TemplateParam::Type {
-                        default: Some(dty), ..
+                        name,
+                        default: Some(dty),
+                        ..
                     } => {
-                        full_args.push(TemplateArgVal::Type(self.resolve_type(dty)));
+                        let v = TemplateArgVal::Type(self.resolve_type(dty));
+                        self.current_tsubst.insert(name.clone(), v.clone());
+                        full_args.push(v);
                     }
                     TemplateParam::NonType {
-                        default: Some(de), ..
+                        name,
+                        default: Some(de),
+                        ..
                     } => {
                         let v = self
                             .eval_const_expr(de)
                             .and_then(|c| c.as_i64())
                             .unwrap_or(0);
+                        self.current_tsubst
+                            .insert(name.clone(), TemplateArgVal::Int(v));
                         full_args.push(TemplateArgVal::Int(v));
                     }
                     _ => break,
                 }
             }
+            self.current_tsubst = prev;
         }
 
         let args_disp = full_args
@@ -140,7 +171,7 @@ impl<'a> Sema<'a> {
             }
         }
 
-        let Some((_, chosen_def, bindings)) = chosen else {
+        let Some((_, chosen_def, mut bindings)) = chosen else {
             self.emit_error(
                 "E-CPP-TEMPLATE-INST",
                 call_span.clone(),
@@ -149,6 +180,15 @@ impl<'a> Sema<'a> {
             );
             return CppType::Error;
         };
+
+        // C++ [temp.local]: the injected-class-name — a bare `S` inside the
+        // definition of `S<T>` itself — names the current specialization.
+        // Seed the binding map so member signatures resolve `S&` to
+        // `S<int>&` at registration time instead of falling to E-CPP-BIND.
+        let simple = base_name.rsplit("::").next().unwrap_or(base_name);
+        bindings
+            .entry(simple.to_owned())
+            .or_insert_with(|| TemplateArgVal::Type(CppType::Class(inst_name.clone())));
 
         self.instantiated_classes.insert(inst_name.clone());
         self.inst_stack.push(InstFrame {

@@ -23,6 +23,9 @@ pub(super) fn parse_struct_fields(
     let mut parsed_fields: Vec<ParsedField> = Vec::new();
     let mut seen_names = BTreeSet::new();
     let mut saw_flex = false;
+    // C11 6.7.2.1p1: after a `,` the next declarator shares the previous base
+    // type instead of introducing a new one ("unsigned char buf[8], *p;").
+    let mut extra_declarator: Option<(C11Type, Qualifiers)> = None;
     while !matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "}")
     {
         if *index >= tokens.len() {
@@ -49,8 +52,12 @@ pub(super) fn parse_struct_fields(
             ));
         }
         let field_start_span = tokens[*index].span.clone();
-        let (fbase, fquals) =
-            parse_type_specifier_with_quals(tokens, index, file, source_len, env)?;
+        let (fbase, fquals) = match extra_declarator.take() {
+            Some((base, quals)) => (base, quals),
+            None => parse_type_specifier_with_quals(tokens, index, file, source_len, env)?,
+        };
+        // Kept alive for a following `, declarator;` which shares this base type.
+        let shared_base = (fbase.clone(), fquals);
         // ISO C11 §6.7.2.1p13: anonymous struct/union member `struct { ... };` / `union { ... };`
         if matches!(fbase, C11Type::Struct(_) | C11Type::Union(_))
             && matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ";")
@@ -215,6 +222,10 @@ pub(super) fn parse_struct_fields(
             continue;
         }
         let fty = parse_array_suffixes(fbase_ptr, tokens, index, file, source_len, env)?;
+        // C11 6.7.2.1p1: a struct-declaration may declare several declarators
+        // separated by commas ("unsigned char buf[8], *p;"). Each subsequent
+        // declarator restarts at the top of the loop, where its own pointer
+        // stars are parsed against the shared base type.
         if matches!(fty, C11Type::Struct(id) if env.structs[id].has_flex_array) {
             return Err(c11_error(
                 file,
@@ -224,7 +235,6 @@ pub(super) fn parse_struct_fields(
                 "struct with flexible array member cannot be nested by value",
             ));
         }
-        expect_slice_sym(tokens, index, ";", file, source_len)?;
         parsed_fields.push(ParsedField {
             name: Some(fname),
             ty: fty,
@@ -233,6 +243,16 @@ pub(super) fn parse_struct_fields(
             is_flex: false,
             is_anon: false,
         });
+        // C11 6.7.2.1p1: a `,` instead of `;` continues the declaration with
+        // further declarators sharing this base type ("uint64_t v0, v1;").
+        // The next loop iteration consumes them via `extra_declarator`.
+        if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ",")
+        {
+            extra_declarator = Some(shared_base);
+            *index += 1;
+            continue;
+        }
+        expect_slice_sym(tokens, index, ";", file, source_len)?;
     }
     *index += 1;
     Ok((parsed_fields, saw_flex))

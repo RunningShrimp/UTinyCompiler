@@ -155,12 +155,30 @@ pub(super) fn compile_c_unit(
     defs.extend(ctx.module.defines.clone());
 
     let mut bag = DiagnosticBag::new(ctx.limits);
+
+    // Single-translation-unit idiom pass: a module file pulled into a sibling
+    // unit via `#include "impl.c"` is inline text there, not a standalone
+    // translation unit (ISO C semantics; expat's build excludes such files
+    // from its object list for the same reason). Detect them through the
+    // preprocessor's include set and skip their standalone compilation.
+    // UnitGranularity is PerFile, so ctx.module.files names only the current
+    // file; the sibling scan below therefore runs over the full module file
+    // list from the workspace snapshot. A quoted `#include "x.c"` makes x.c
+    // inline text of that sibling unit (single-translation-unit idiom, e.g.
+    // expat's xmltok.c), so it must not compile standalone.
+    let inlined_units = c11_unit_inlining_fn::collect_inlined_units(
+        ctx.workspace,
+        ctx.module.language_profile.as_str(),
+    );
     let mut preprocessed_units = Vec::with_capacity(ctx.module.files.len());
     let mut expanded_pairs: Vec<(String, String)> = Vec::with_capacity(ctx.module.files.len());
     let mut digest_material = Vec::new();
     let mut single_digest: Option<String> = None;
 
     for fpath in &ctx.module.files {
+        if inlined_units.contains(fpath) {
+            continue;
+        }
         let Some(cf) = ctx
             .workspace
             .snapshot

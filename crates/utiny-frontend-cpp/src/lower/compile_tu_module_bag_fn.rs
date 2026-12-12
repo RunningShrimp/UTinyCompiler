@@ -83,6 +83,9 @@ pub(super) struct Lowerer<'u> {
     pub(super) fn_sigs: BTreeMap<String, FnSig>,
     pub(super) itables: Vec<ITableDef>,
     pub(super) layouts: BTreeMap<String, ClassLayout>,
+    /// Class layouts currently being expanded — cycle guard for types that
+    /// reference their own class through fn-ptr params ([temp.local]).
+    pub(super) building_classes: BTreeSet<String>,
     pub(super) iface_tys: BTreeMap<String, TypeId>,
     #[allow(dead_code)]
     generated_helpers: BTreeSet<String>,
@@ -114,6 +117,7 @@ impl<'u> Lowerer<'u> {
             fn_sigs: BTreeMap::new(),
             itables: Vec::new(),
             layouts: BTreeMap::new(),
+            building_classes: BTreeSet::new(),
             iface_tys: BTreeMap::new(),
             generated_helpers: BTreeSet::new(),
             lambda_fns: BTreeMap::new(),
@@ -170,8 +174,8 @@ impl<'u> Lowerer<'u> {
                 } else {
                     tgt
                 };
-                // Preserve constness only for char pointers (cstr stdlib signatures);
-                // all other pointers normalize to non-const to keep stores uniform.
+                // Preserve constness only for char pointers (cstr stdlib
+                // signatures); all other pointers normalize to non-const.
                 let kc = *is_const && tgt == self.table.i8_id();
                 self.table.intern(TypeKind::Pointer {
                     target: tgt,

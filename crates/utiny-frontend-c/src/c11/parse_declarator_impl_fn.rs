@@ -1,3 +1,4 @@
+use super::parse_fn_param_list_fn::parse_fn_param_list;
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
@@ -86,60 +87,7 @@ pub(super) fn parse_declarator_impl(
         }
         expect_slice_sym(tokens, index, ")", file, source_len)?;
         expect_slice_sym(tokens, index, "(", file, source_len)?;
-        let mut params = Vec::new();
-        if matches!(
-            (tokens.get(*index), tokens.get(*index + 1)),
-            (
-                Some(Token { kind: TokenKind::Keyword(k), .. }),
-                Some(Token { kind: TokenKind::Symbol(s), .. })
-            ) if k == "void" && s == ")"
-        ) {
-            *index += 2;
-        } else if !matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ")")
-        {
-            loop {
-                let (pt, pq) =
-                    parse_type_specifier_with_quals(tokens, index, file, source_len, env)?;
-                let (pt, _) = parse_pointer_stars(pt, pq, tokens, index, file, env)?;
-                // Optional parameter name
-                if matches!(
-                    tokens.get(*index),
-                    Some(Token {
-                        kind: TokenKind::Ident(_),
-                        ..
-                    })
-                ) {
-                    *index += 1;
-                }
-                // Optional unsized array parameter decay `T name[]` -> `T *`
-                let pt = if matches!(
-                    (tokens.get(*index), tokens.get(*index + 1)),
-                    (
-                        Some(Token { kind: TokenKind::Symbol(a), .. }),
-                        Some(Token { kind: TokenKind::Symbol(b), .. })
-                    ) if a == "[" && b == "]"
-                ) {
-                    *index += 2;
-                    let ptr = C11Type::Pointer {
-                        target: Box::new(pt),
-                        quals: pq,
-                    };
-                    env.intern_ir(&ptr);
-                    ptr
-                } else {
-                    pt
-                };
-                params.push(pt);
-                if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ")")
-                {
-                    *index += 1;
-                    break;
-                }
-                expect_slice_sym(tokens, index, ",", file, source_len)?;
-            }
-        } else {
-            *index += 1;
-        }
+        let params = parse_fn_param_list(tokens, index, file, source_len, env)?;
         let mut fptr = C11Type::FuncPtr {
             params,
             return_type: Box::new(ty_after_stars),
@@ -178,6 +126,27 @@ pub(super) fn parse_declarator_impl(
             ));
         }
     };
+    // ISO C11 §6.7.6 direct function declarator `name(param_types)`: a
+    // function *type*; per §6.7.6.3p7 it is adjusted to a function pointer
+    // so declaration/parameter/call sites share one shape.
+    if !decay_unsized_array
+        && matches!(
+            tokens.get(*index),
+            Some(Token {
+                kind: TokenKind::Symbol(s),
+                ..
+            }) if s == "("
+        )
+    {
+        *index += 1;
+        let params = parse_fn_param_list(tokens, index, file, source_len, env)?;
+        let fptr = C11Type::FuncPtr {
+            params,
+            return_type: Box::new(ty_after_stars),
+        };
+        env.intern_ir(&fptr);
+        return Ok((name, fptr, final_quals, span));
+    }
     let final_ty = if decay_unsized_array
         && matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "[")
         && matches!(tokens.get(*index + 1), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "]")

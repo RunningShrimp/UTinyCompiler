@@ -170,7 +170,12 @@ pub(crate) fn extract_rust_dependencies(
                             });
                         } else if first != "crate" && first != "self" && first != "super" {
                             for other in &crates {
-                                if other.name == first {
+                                // FIX-03: `use <own crate name> ...` (e.g.
+                                // rust-anyhow/src/lib.rs:286 `pub use anyhow as
+                                // format_err;`) is a legal Rust-2018 self-reference,
+                                // not a cross-crate import; a self edge here makes
+                                // find_cycles report a bogus E-DEP-CYCLE.
+                                if other.name == first && other.name != krate.name {
                                     edge_set.insert(FrontendGraphEdge {
                                         from: krate.name.clone(),
                                         to: other.name.clone(),

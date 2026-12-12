@@ -61,12 +61,15 @@ pub(crate) fn conversion_rank_raw(from: &CppType, to: &CppType) -> Option<u8> {
         return Some(0);
     }
     // Reference binding: const T& binds anything of type T
+    // (unqualified compare: the referent's top-level const must not block
+    // binding feasibility; from_b is already unqualified via strip_ref)
     if let CppType::LValueRef {
         inner,
         is_const: true,
     } = to
     {
-        if **inner == *from_b {
+        let inner_b = (**inner).strip_ref();
+        if inner_b == from_b {
             return Some(0);
         }
     }
@@ -145,8 +148,38 @@ pub(super) fn collect_deduction(
                         .or_insert_with(|| TemplateArgVal::Type(arg_ty.strip_ref().clone()));
                 }
             } else if let Some(last) = qn.segments.last() {
-                // Box<T> pattern: deduce from arg's template args (Class names carry them)
-                let _ = last;
+                // C++ [temp.deduct.type]: `Box<T>` pattern deduces T from the argument's
+                // class-template specialization. Resolved instances carry the mangled
+                // name "ns::Box<args>" inside CppType::Class, so compare the last
+                // namespace segment's base name and split the angle-bracket payload.
+                if !last.template_args.is_empty() {
+                    if let CppType::Class(arg_name) = arg_ty.strip_ref() {
+                        let seg = arg_name.rsplit("::").next().unwrap_or(arg_name);
+                        if let Some((base, payload)) = seg.split_once('<') {
+                            if base == last.name {
+                                let payload = payload.strip_suffix('>').unwrap_or(payload);
+                                for (i, pa) in last.template_args.iter().enumerate() {
+                                    let Some(one) =
+                                        split_top_level_args(payload).into_iter().nth(i)
+                                    else {
+                                        break;
+                                    };
+                                    match pa {
+                                        super::super::ast::TemplateArg::Type(te) => {
+                                            collect_deduction(te, &parse_type_atom(one), subst);
+                                        }
+                                        super::super::ast::TemplateArg::Expr(_) => {
+                                            // NonType deduction (e.g. Array<T, N>) not yet
+                                            // supported: pattern-side Array{len} matching is
+                                            // required first; leave unset so the def is
+                                            // skipped rather than mis-deduced.
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         super::super::ast::TypeExprKind::Pointer { pointee, .. } => {
@@ -159,5 +192,53 @@ pub(super) fn collect_deduction(
             collect_deduction(inner, arg_ty.strip_ref(), subst);
         }
         _ => {}
+    }
+}
+
+/// Split a template argument payload on top-level commas (angle/paren aware).
+pub(super) fn split_top_level_args(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, c) in s.char_indices() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                out.push(s[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if !s[start..].trim().is_empty() {
+        out.push(s[start..].trim());
+    }
+    out
+}
+
+/// Resolve a spelled type name from a template payload to a CppType atom.
+/// Primitive spellings map to their variants; anything else stays a
+/// qualified `Class(name)` so later substitution keeps the full name.
+pub(super) fn parse_type_atom(s: &str) -> CppType {
+    let s = s.trim();
+    let s = s.strip_prefix("const ").unwrap_or(s);
+    match s {
+        "void" => CppType::Void,
+        "bool" => CppType::Bool,
+        "char" => CppType::Char,
+        "signed char" => CppType::SChar,
+        "unsigned char" => CppType::UChar,
+        "short" | "short int" => CppType::Short,
+        "unsigned short" => CppType::UShort,
+        "int" => CppType::Int,
+        "unsigned" | "unsigned int" => CppType::UInt,
+        "long" | "long int" => CppType::Long,
+        "unsigned long" => CppType::ULong,
+        "long long" => CppType::LongLong,
+        "unsigned long long" => CppType::ULongLong,
+        "float" => CppType::Float,
+        "double" => CppType::Double,
+        other => CppType::Class(other.to_owned()),
     }
 }

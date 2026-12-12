@@ -102,6 +102,32 @@ impl<'s, 'a> Ck<'s, 'a> {
             // Method call: base.name(args)
             return self.method_call(base, name, template_args, args, span);
         }
+        // C++ [expr.cast] functional cast `T(args)` for type-alias names:
+        // the parser cannot distinguish typedef/using names from value
+        // names, so `uint32_t(x)` reaches here as a call to an identifier
+        // that resolves to no value. When the name IS a known alias and
+        // no value shadows it, rewrite to direct-initialization of a
+        // prvalue of the aliased type ([dcl.init]).
+        if let ExprKind::Ident(qn) = &callee.kind {
+            let name = qn.last_name().to_owned();
+            if self.lookup(&name).is_none() && self.s.type_aliases.contains_key(&name) {
+                let checked: Vec<CheckedExpr> = args.iter().map(|x| self.expr(x)).collect();
+                if checked.len() == 1 {
+                    let target = self.s.type_aliases[&name].clone();
+                    let mut arg = checked.into_iter().next().expect("single arg");
+                    arg = self.convert(arg, &target, span);
+                    arg.cat = ValueCat::PRValue;
+                    return arg;
+                }
+                self.err(
+                    "E-CPP-BIND",
+                    span,
+                    format!("functional cast to '{name}' expects exactly one argument"),
+                    "scalar functional casts take a single initializer value",
+                );
+                return self.error_expr(span);
+            }
+        }
         let ce = self.expr(callee);
         let checked: Vec<CheckedExpr> = args.iter().map(|x| self.expr(x)).collect();
         match &ce.kind {
@@ -239,7 +265,15 @@ impl<'s, 'a> Ck<'s, 'a> {
         // 1. Exact free function overloads
         let overloads = self.s.free_funcs.get(name).cloned().unwrap_or_default();
         if !overloads.is_empty() {
-            return self.resolve_overload(name, &overloads, args, span);
+            // With a same-name function template the first resolve is
+            // speculative ([temp.deduct]): suppress NoMatch, deduce a fresh
+            // instance, re-emit only if the fallback also fails.
+            let has_template = self.s.func_templates.contains_key(name);
+            let r = self.resolve_overload(name, &overloads, args.clone(), span, !has_template);
+            if has_template && matches!(r.ty, CppType::Error) {
+                return self.deduce_fresh_instance(name, args, span);
+            }
+            return r;
         }
         // 2. Function templates
         if let Some(defs) = self.s.func_templates.get(name).cloned() {

@@ -52,6 +52,8 @@ impl<'u> Lowerer<'u> {
             let base = p.ty.strip_ref().clone();
             fb.declare(&p.name, slot_of[i], &base);
         }
+        self.materialize_globals(&mut fb, bag);
+
         fb.push_scope();
         fb.emit(InstructionV2::ScopeEnter);
         fb.scope_depth += 1;

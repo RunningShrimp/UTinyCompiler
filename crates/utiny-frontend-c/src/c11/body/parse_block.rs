@@ -15,6 +15,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.block_depth += 1;
         if push_scope {
             self.scopes.push(BTreeMap::new());
+            self.env.local_type_scopes.push(BTreeMap::new());
             self.emit(InstructionV2::ScopeEnter);
         }
         let mut terminates = false;
@@ -36,6 +37,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.block_depth -= 1;
                 if push_scope {
                     self.scopes.pop();
+                    self.env.local_type_scopes.pop();
                 }
                 return Err(c11_error(
                     self.file,
@@ -149,6 +151,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.block_depth -= 1;
                     if push_scope {
                         self.scopes.pop();
+                        self.env.local_type_scopes.pop();
                     }
                     return Err(err);
                 }
@@ -157,6 +160,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if push_scope {
             self.emit(InstructionV2::ScopeExit);
             if let Some(popped) = self.scopes.pop() {
+                self.env.local_type_scopes.pop();
                 self.check_unused_scope(&popped);
             }
         }

@@ -39,9 +39,21 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let is_static_local = self.peek_kw("static");
         let is_constexpr_local = self.peek_kw("constexpr");
         // Handle C23 `typeof(local_var)` / `typeof_unqual(local_var)` cleanly before global type parser
+        let outer_local_flag = std::mem::replace(&mut self.env.parsing_local_decl, true);
         let (base_ty, mut base_quals) = self.parse_local_decl_base_type()?;
+        self.env.parsing_local_decl = outer_local_flag;
         if is_constexpr_local {
             base_quals.is_const = true;
+        }
+        // ISO C11 §6.7p1: a declaration may consist of declaration-specifiers with no
+        // init-declarator (pure type declaration), e.g. `enum { A = 1 };` or
+        // `struct S { int x; };` used for local type definitions.
+        if matches!(
+            self.tokens.get(self.index),
+            Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ";"
+        ) {
+            // leave `;` for the caller, which finishes the declaration
+            return Ok(());
         }
         let mut declared_names: Vec<String> = Vec::new();
         loop {

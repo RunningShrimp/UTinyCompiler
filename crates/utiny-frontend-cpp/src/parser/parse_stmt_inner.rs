@@ -95,6 +95,11 @@ impl<'a> Parser<'a> {
                 let s = self.parse_stmt()?;
                 init = Some(Box::new(s));
                 self.parse_expr()?
+            } else if let Some((cond_expr, decl_stmt)) = self.try_parse_condition_decl() {
+                // C++ condition-position declaration: `if (T x = expr)`.
+                // Hoist the declaration into init; the condition reads the name.
+                init = Some(Box::new(decl_stmt));
+                cond_expr
             } else {
                 self.parse_expr()?
             };
@@ -118,6 +123,19 @@ impl<'a> Parser<'a> {
 
         if self.consume_kw("while") {
             self.expect_sym("(")?;
+            // C++ condition-position declaration: `while (T x = expr)`.
+            // Desugared as a block scoping the hoisted declaration.
+            if let Some((cond_expr, decl_stmt)) = self.try_parse_condition_decl() {
+                self.expect_sym(")")?;
+                let body = Box::new(self.parse_stmt()?);
+                let end = self.prev_span().end;
+                let inner = Stmt::While {
+                    cond: cond_expr,
+                    body,
+                    span: start..end,
+                };
+                return Ok(Stmt::Block(vec![decl_stmt, inner], start..end));
+            }
             let cond = self.parse_expr()?;
             self.expect_sym(")")?;
             let body = Box::new(self.parse_stmt()?);
@@ -195,18 +213,44 @@ impl<'a> Parser<'a> {
             })
         {
             if let Some(item) = self.parse_item()? {
+                if let crate::ast::Item::Class(ref cd) = item {
+                    self.known_types.insert(cd.name.clone());
+                }
                 return Ok(Stmt::LocalItem(Box::new(item)));
             }
             return Ok(Stmt::Empty(start..self.prev_span().end));
         }
 
+        // goto label; — parse accepted, VM lowering unsupported (semantic note).
+        if self.consume_kw("goto") {
+            let start = self.prev_span().start;
+            let (label, _) = self.expect_ident()?;
+            let end = self.expect_sym(";")?.end;
+            return Ok(Stmt::Unsupported {
+                feature: "goto".into(),
+                msg: format!("goto {label}; VM lowering has no goto support"),
+                span: start..end,
+            });
+        }
+
+        // Label definition: `name:` — accepted as empty (harmless without goto).
+        if matches!(self.peek(), Some(t) if matches!(t.kind, TokenKind::Ident(_)))
+            && matches!(self.peek_at(1), Some(t) if t.kind == TokenKind::Sym(":"))
+            && !matches!(self.peek_at(2), Some(t) if t.kind == TokenKind::Sym(":"))
+        {
+            let start = self.cur_span().start;
+            self.pos += 2;
+            return Ok(Stmt::Empty(start..self.prev_span().end));
+        }
+
         // Speculatively try structured binding or local variable declaration!
         let save = self.pos;
-        let save_bag_len = self.bag.len();
-        if let Some(stmt) = self.try_parse_local_decl(start, attr_maybe_unused) {
-            if self.bag.len() == save_bag_len {
-                return Ok(stmt);
-            }
+        let probe_saved = self.enter_probe();
+        let stmt = self.try_parse_local_decl(start, attr_maybe_unused);
+        let clean = !self.bag.has_errors();
+        self.leave_probe(probe_saved);
+        if let (true, Some(stmt)) = (clean, stmt) {
+            return Ok(stmt);
         }
         self.pos = save;
 

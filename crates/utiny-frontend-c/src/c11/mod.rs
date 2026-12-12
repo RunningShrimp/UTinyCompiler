@@ -24,6 +24,7 @@ use utiny_ir::v2::types::{
     StructFieldDef, TypeId, TypeKind, TypeTable, UnionFieldDef,
 };
 
+mod c11_env_lookup;
 mod c11_result;
 mod c11_type;
 mod c11_type_env;
@@ -36,8 +37,10 @@ mod parse_c11_int_literal_fn;
 mod parse_c23_attributes_fn;
 mod parse_const_eq_fn;
 mod parse_const_unary_fn;
+mod parse_declaration_attribute_fn;
 mod parse_declarator_impl_fn;
 mod parse_enum_specifier_fn;
+mod parse_fn_param_list_fn;
 mod parse_struct_specifier_fn;
 mod parse_top_level;
 mod parse_type_specifier_with_quals_fn;
@@ -72,6 +75,9 @@ pub(crate) use parse_c23_attributes_fn::{
 };
 use parse_const_eq_fn::parse_const_eq;
 use parse_const_unary_fn::{consume_trailing_quals, parse_const_u64, parse_const_unary};
+use parse_declaration_attribute_fn::{
+    consume_declaration_attribute, is_declaration_attribute_start,
+};
 pub(crate) use parse_declarator_impl_fn::parse_array_suffixes;
 use parse_declarator_impl_fn::parse_declarator_impl;
 use parse_enum_specifier_fn::{align_up, expect_slice_sym, parse_enum_specifier};

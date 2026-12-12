@@ -379,6 +379,7 @@ fn test_v03_m2_edge_cases_and_c11_graph() {
     for (imp_path, code) in [
         ("example.com/errs/missing", "E-IMPORT-NOT-FOUND"),
         ("github.com/unknown/remote", "E-IMPORT-EXTERNAL-UNSUPPORTED"),
+        ("crypto/md5", "E-IMPORT-STDLIB-UNSUPPORTED"),
         ("os", "E-UNSUPPORTED-FEATURE"),
     ] {
         let pe = TempProject::new();

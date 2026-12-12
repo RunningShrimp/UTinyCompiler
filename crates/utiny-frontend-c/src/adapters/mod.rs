@@ -26,6 +26,7 @@ use utiny_frontend_spi::{BodyCache, BodyCacheV2, LexCache};
 use utiny_ir::v2::VerifiedLibraryArchive;
 
 mod c11_header_map_fn;
+mod c11_unit_inlining_fn;
 mod c11_v2_frontend;
 mod c11_v3_frontend;
 

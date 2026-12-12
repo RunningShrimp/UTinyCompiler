@@ -14,7 +14,10 @@ mod expand_text;
 mod handle_define;
 mod limits;
 mod pp_expr_parser;
+#[cfg(test)]
+mod pp_expr_parser_test;
 mod process_file;
+mod skip_pragma_operator_fn;
 mod substitute_macro_body_fn;
 mod tokenize_pp_expr_fn;
 
@@ -28,6 +31,7 @@ pub use limits::{
 use limits::{CondFrame, MacroDef, Preprocessor};
 pub use pp_expr_parser::c11_error;
 use pp_expr_parser::pp_err;
+use skip_pragma_operator_fn::skip_pragma_operator;
 use substitute_macro_body_fn::{
     normalize_rel_path, split_first_word, strip_comments_and_splice, substitute_macro_body,
 };

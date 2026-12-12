@@ -561,3 +561,42 @@ fn test_m2_incremental_parity_on_aggregate_type_changes() {
         );
     }
 }
+
+#[test]
+fn test_m2_c11_forward_struct_typedef_opaque_and_completed() {
+    let project = TempProject::new();
+    project.write(
+        "main.c",
+        r#"// Forward `typedef struct Tag Alias;` must register an incomplete record:
+// completable by a later body, and usable pointer-only when the body never
+// appears (opaque handle pattern used by xxhash/lz4).
+typedef struct Node Node;
+typedef struct OpaqueHandle OpaqueHandle;
+
+struct Node { int v; Node *next; };
+
+int node_sum(Node *a, Node *b) { return a->v + b->v; }
+
+int opaque_is_null(OpaqueHandle *h) { return h == 0; }
+
+int main(void) {
+    Node b = { 20, 0 };
+    Node a = { 22, &b };
+    return node_sum(&a, &b) + opaque_is_null(0);
+}
+"#,
+    );
+    let input = project.project("c11/0.2", &["main.c"]);
+    // node_sum = 22 + 20 = 42; opaque_is_null(0) = 1 -> 43
+    let resp = verify_run(
+        &input,
+        json!({
+            "checks": [
+                {"id": "check", "required": true, "kind": "check"},
+                {"id": "sum", "required": true, "dependencies": ["check"], "kind": "run",
+                 "expected": {"kind": "i32", "value": 43}}
+            ]
+        }),
+    );
+    assert_eq!(resp.status, Status::Ok, "{:#?}", resp);
+}

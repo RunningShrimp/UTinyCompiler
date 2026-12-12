@@ -25,6 +25,7 @@ mod parse_outer_attrs;
 mod parse_prefix_expr;
 mod parse_single_pattern_inner;
 mod parse_type_expr_inner;
+mod stmt_attr_dispatch;
 mod try_parse_expr_lit;
 mod try_parse_pattern_lit;
 

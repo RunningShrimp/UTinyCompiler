@@ -18,8 +18,36 @@ impl<'s, 'a> Ck<'s, 'a> {
             let decl = &def.decl;
             let tparams = &decl.template_params;
             let mut subst: BTreeMap<String, TemplateArgVal> = BTreeMap::new();
-            let mut ok = args.len() >= decl.params.iter().filter(|p| p.default.is_none()).count()
-                && args.len() <= decl.params.len();
+            // A trailing parameter whose type is a bare template type
+            // parameter is the function parameter pack ([dcl.fct]); it
+            // absorbs any number of extra arguments.
+            let pack_like = decl
+                .params
+                .last()
+                .map(|p| match &p.ty.kind {
+                    // `Ts&&...` parses as RValueRef(Named(Ts)); unwrap one
+                    // reference layer before the bare-parameter test.
+                    crate::ast::TypeExprKind::RValueRef(inner)
+                    | crate::ast::TypeExprKind::LValueRef(inner) => match &inner.kind {
+                        crate::ast::TypeExprKind::Named(qn)
+                            if qn.segments.len() == 1
+                                && qn.segments[0].template_args.is_empty() =>
+                        {
+                            tparams.iter().any(|t| {
+                                matches!(
+                                    t,
+                                    crate::ast::TemplateParam::Type { name, .. }
+                                        if *name == qn.segments[0].name
+                                )
+                            })
+                        }
+                        _ => false,
+                    },
+                    _ => false,
+                })
+                .unwrap_or(false);
+            let min_args = decl.params.iter().filter(|p| p.default.is_none()).count();
+            let mut ok = args.len() >= min_args && (args.len() <= decl.params.len() || pack_like);
             if !ok {
                 continue;
             }
@@ -81,6 +109,10 @@ impl<'s, 'a> Ck<'s, 'a> {
             let key = format!("{name}<{}>", key_args.join(", "));
             let existing = self.s.instantiated_fn_templates.get(&key).cloned();
             if let Some(mangled) = existing {
+                // Cache hit: signature types still carry template-param names (e.g. a
+                // trailing `-> T`), so resolve them under this instantiation's subst
+                // before the final substitute_tparam pass (double substitution no-ops).
+                let prev_cache = std::mem::replace(&mut self.s.current_tsubst, subst.clone());
                 let params: Vec<CppType> = decl
                     .params
                     .iter()
@@ -96,6 +128,7 @@ impl<'s, 'a> Ck<'s, 'a> {
                     .as_ref()
                     .map(|t| substitute_tparam(&self.s.resolve_type(t), &subst))
                     .unwrap_or(CppType::Void);
+                self.s.current_tsubst = prev_cache;
                 return CheckedExpr {
                     kind: CheckedExprKind::CallDirect {
                         mangled: mangled.clone(),
@@ -108,20 +141,35 @@ impl<'s, 'a> Ck<'s, 'a> {
             }
             // Register a new instantiation
             let prev = std::mem::replace(&mut self.s.current_tsubst, subst.clone());
-            let params: Vec<CppType> = decl
+            let mut params: Vec<CppType> = decl
                 .params
                 .iter()
                 .map(|p| self.s.resolve_type(&p.ty))
                 .collect();
+            // Pad the trailing pack to the argument count; each absorbed
+            // argument uses its own type (independent-type approximation of
+            // the pack expansion).
+            if pack_like {
+                for a in args.iter().skip(params.len()) {
+                    params.push(a.ty.strip_ref().clone());
+                }
+            }
             let ret = decl
                 .return_type
                 .as_ref()
                 .map(|t| self.s.resolve_type(t))
                 .unwrap_or(CppType::Void);
+            // Idempotent qualification ([basic.namespace.scope]): a name that
+            // already carries the declaring namespace prefix must not double.
             let qname = if def.namespace.is_empty() {
                 name.to_owned()
             } else {
-                format!("{}::{name}", def.namespace.join("::"))
+                let ns = def.namespace.join("::");
+                if name == ns || name.starts_with(&format!("{ns}::")) {
+                    name.to_owned()
+                } else {
+                    format!("{ns}::{name}")
+                }
             };
             let mangled = super::super::types::mangle_function(
                 &format!("{qname}<{}>", key_args.join(", ")),

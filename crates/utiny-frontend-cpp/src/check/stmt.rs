@@ -170,7 +170,43 @@ impl<'s, 'a> Ck<'s, 'a> {
             Stmt::LocalItem(item) => {
                 // Local class/enum definitions: collect but do not codegen methods here.
                 self.s.collect_item(item);
-                CheckedStmt::Empty
+                // Trailing variables of a function-local class declaration
+                // (`struct { ... } enter_state;`) arrive as an Item::GlobalVar,
+                // possibly wrapped in an anonymous namespace by the parser.
+                // They are function LOCALS: run them through the normal
+                // local-variable path so lookup and lowering treat them as
+                // locals instead of file-scope globals.
+                let local_vars: &[crate::ast::VarDecl] = match item.as_ref() {
+                    crate::ast::Item::GlobalVar(vs) => vs.as_slice(),
+                    crate::ast::Item::Namespace { items, .. } => items
+                        .iter()
+                        .find_map(|it| match it {
+                            crate::ast::Item::GlobalVar(vs) => Some(vs.as_slice()),
+                            _ => None,
+                        })
+                        .unwrap_or(&[]),
+                    _ => &[],
+                };
+                let mut out: Vec<CheckedStmt> = Vec::new();
+                let mut last_span: Option<Span> = None;
+                for v in local_vars {
+                    last_span = Some(v.span.clone());
+                    out.push(self.var_decl(v, &v.span));
+                    // These are function locals, not file-scope globals: drop
+                    // the collect-phase registration so check_global_inits
+                    // does not re-check their initializers without scopes.
+                    // Collect-phase registration is QUALIFIED (`detail::p`),
+                    // so drop both the bare and any qualified forms (N-62).
+                    let qn_suffix = format!("::{}", v.name);
+                    self.s
+                        .global_vars
+                        .retain(|k, _| k != &v.name && !k.ends_with(&qn_suffix));
+                }
+                match out.len() {
+                    0 => CheckedStmt::Empty,
+                    1 => out.remove(0),
+                    _ => CheckedStmt::Block(out, last_span.unwrap_or_else(|| item.span().clone())),
+                }
             }
             Stmt::Fallthrough(_) => CheckedStmt::Empty,
             Stmt::Unsupported { feature, msg, span } => {

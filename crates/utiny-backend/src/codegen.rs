@@ -30,6 +30,7 @@ mod abi_cc;
 mod coerce_int;
 mod emit_builtin;
 mod emit_cast;
+mod emit_cast_slices;
 mod emit_complex_op;
 mod emit_dyn_box;
 mod emit_dyn_call_dispatch;

@@ -190,6 +190,42 @@ impl<'a> Sema<'a> {
         }
     }
 
+    /// Inherited operator lookup: walks the base chain collecting methods
+    /// with the given operator kind ([class.member.lookup] applies to
+    /// operator functions like any other member).
+    pub fn find_methods_by_op_kind(&self, class_name: &str, kind: OpKind) -> Vec<MethodInfo> {
+        let mut out = Vec::new();
+        let mut visited = BTreeSet::new();
+        self.collect_ops_rec(class_name, kind, &mut visited, &mut out);
+        out
+    }
+
+    fn collect_ops_rec(
+        &self,
+        class_name: &str,
+        kind: OpKind,
+        visited: &mut BTreeSet<String>,
+        out: &mut Vec<MethodInfo>,
+    ) {
+        if !visited.insert(class_name.to_owned()) {
+            return;
+        }
+        let Some(ci) = self.classes.get(class_name) else {
+            return;
+        };
+        for m in &ci.methods {
+            if m.op_kind == Some(kind) {
+                out.push(m.clone());
+            }
+        }
+        if out.is_empty() {
+            for b in &ci.bases {
+                self.collect_ops_rec(&b.base_class, kind, visited, out);
+                self.collect_ops_rec(&b.base_class, kind, visited, out);
+            }
+        }
+    }
+
     pub fn check_member_access(
         &mut self,
         owner_class: &str,

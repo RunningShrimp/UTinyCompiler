@@ -51,6 +51,52 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 return Ok(true);
             }
         }
+        // C11 6.3.2.1p3: a function designator (function name) decays to a
+        // pointer to the function in every context except sizeof and &.
+        // Assignments to `F *` fields/variables expect the decayed pointer.
+        if let (
+            C11Type::FuncPtr {
+                params: p1,
+                return_type: r1,
+            },
+            C11Type::Pointer { target: t2, .. },
+        ) = (from, to)
+        {
+            if let C11Type::FuncPtr {
+                params: p2,
+                return_type: r2,
+            } = &**t2
+            {
+                if c11_types_compatible(r1, r2, self.env)
+                    && p1.len() == p2.len()
+                    && p1
+                        .iter()
+                        .zip(p2.iter())
+                        .all(|(x, y)| c11_types_compatible(x, y, self.env))
+                {
+                    // The stack value is a `Func`-shaped reference (ConstFunc
+                    // requires a Func TypeId); the target slot wants the
+                    // decayed `F *` view, so emit the retype cast.
+                    self.emit_pointer_cast(from, to, span);
+                    return Ok(true);
+                }
+            }
+        }
+        if let (
+            C11Type::Array(elem, _),
+            C11Type::Pointer {
+                target: t2,
+                quals: _,
+            },
+        ) = (from, to)
+        {
+            // C11 6.3.2.1: array lvalue decays to a pointer to its first
+            // element, then converts to the target pointer type.
+            if **t2 == C11Type::Void || c11_types_compatible(elem, t2, self.env) {
+                self.emit_pointer_cast(from, to, span);
+                return Ok(true);
+            }
+        }
         if let (
             C11Type::Vla(elem),
             C11Type::Pointer {

@@ -115,11 +115,23 @@ impl<'s, 'a> Ck<'s, 'a> {
                 span: span.clone(),
             };
         }
-        // Static class constants e.g. std::string::npos
+        // Static class constants e.g. std::string::npos. The parent may be
+        // a type alias (`using T1 = std::integral_constant<bool, true>`), so
+        // resolve it to the underlying class name first ([basic.lookup.qual]).
+        let mut const_parent = parent.clone();
+        if !self
+            .s
+            .static_class_consts
+            .contains_key(&(const_parent.clone(), last.clone()))
+        {
+            if let Some(CppType::Class(cls)) = self.s.type_aliases.get(&const_parent) {
+                const_parent = cls.clone();
+            }
+        }
         if let Some(v) = self
             .s
             .static_class_consts
-            .get(&(parent.clone(), last.clone()))
+            .get(&(const_parent.clone(), last.clone()))
             .cloned()
         {
             let ty = if matches!(v, ConstVal::UInt(_)) {

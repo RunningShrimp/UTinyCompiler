@@ -63,6 +63,13 @@ pub fn is_unsupported_host_go_stdlib(path: &str) -> bool {
         || path.starts_with("os/")
 }
 
+/// True when the import path's first segment contains a dot, which by Go module
+/// convention identifies a remote module (e.g. `github.com/x/y`). Standard-library
+/// paths (`crypto/md5`, `sync`) never carry a domain segment.
+pub fn is_remote_module_path(path: &str) -> bool {
+    path.split('/').next().is_some_and(|seg| seg.contains('.'))
+}
+
 /// Scans imports of every package in a `WorkspaceSnapshot` without running full compilation.
 /// Used by both `go1/0.3` multi-package compilation and `utiny graph`.
 pub fn scan_workspace_go_packages(

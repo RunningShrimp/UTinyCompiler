@@ -40,6 +40,32 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 });
                 Ok(Some(lty.clone()))
             }
+            BinOp::Add if matches!(rty, C11Type::Pointer { .. }) && lty.is_integer() => {
+                // C11 6.5.6: i + p is equivalent to p + i. The stack holds
+                // [int, ptr]; spill both slots and reload as [ptr, int] so
+                // PtrAddAt sees the pointer below the offset.
+                if matches!(rty, C11Type::Pointer { target, .. } if **target == C11Type::Void) {
+                    return Err(c11_error(
+                        self.file,
+                        span.clone(),
+                        "E-TYPE-PTR-ARITH",
+                        "type_check",
+                        "pointer arithmetic is disallowed on void*",
+                    ));
+                }
+                let lslot = self.alloc_slot(lty, left.span())?;
+                self.emit(InstructionV2::StoreLocal(lslot));
+                let rslot = self.alloc_slot(rty, right.span())?;
+                self.emit(InstructionV2::StoreLocal(rslot));
+                self.emit(InstructionV2::LoadLocal(rslot));
+                self.emit(InstructionV2::LoadLocal(lslot));
+                let pir = self.env.intern_ir(rty);
+                self.emit(InstructionV2::PtrAddAt {
+                    ptr_ty: pir,
+                    source: self.span(span),
+                });
+                Ok(Some(rty.clone()))
+            }
             BinOp::Sub if matches!(lty, C11Type::Pointer { .. }) && rty.is_integer() => {
                 if matches!(lty, C11Type::Pointer { target, .. } if **target == C11Type::Void) {
                     return Err(c11_error(

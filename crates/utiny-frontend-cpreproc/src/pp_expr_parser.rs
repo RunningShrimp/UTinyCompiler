@@ -1,5 +1,8 @@
 use super::*;
 
+/// FIX-04: every `#if` operand and intermediate is evaluated in `u64`
+/// (C11 `uintmax_t` width), so `ULONG_MAX 18446744073709551615UL` parses;
+/// the caller only consumes truthiness (`!= 0`).
 impl<'a> PpExprParser<'a> {
     fn peek(&self) -> Option<&str> {
         self.toks.get(self.pos).map(String::as_str)
@@ -14,7 +17,7 @@ impl<'a> PpExprParser<'a> {
         }
     }
 
-    pub(crate) fn parse_ternary(&mut self) -> DiagnosticResult<i64> {
+    pub(crate) fn parse_ternary(&mut self) -> DiagnosticResult<u64> {
         let cond = self.parse_log_or()?;
         if self.consume("?") {
             let yes = self.parse_ternary()?;
@@ -32,25 +35,25 @@ impl<'a> PpExprParser<'a> {
         Ok(cond)
     }
 
-    fn parse_log_or(&mut self) -> DiagnosticResult<i64> {
+    fn parse_log_or(&mut self) -> DiagnosticResult<u64> {
         let mut lhs = self.parse_log_and()?;
         while self.consume("||") {
             let rhs = self.parse_log_and()?;
-            lhs = i64::from(lhs != 0 || rhs != 0);
+            lhs = u64::from(lhs != 0 || rhs != 0);
         }
         Ok(lhs)
     }
 
-    fn parse_log_and(&mut self) -> DiagnosticResult<i64> {
+    fn parse_log_and(&mut self) -> DiagnosticResult<u64> {
         let mut lhs = self.parse_bit_or()?;
         while self.consume("&&") {
             let rhs = self.parse_bit_or()?;
-            lhs = i64::from(lhs != 0 && rhs != 0);
+            lhs = u64::from(lhs != 0 && rhs != 0);
         }
         Ok(lhs)
     }
 
-    fn parse_bit_or(&mut self) -> DiagnosticResult<i64> {
+    fn parse_bit_or(&mut self) -> DiagnosticResult<u64> {
         let mut lhs = self.parse_bit_xor()?;
         while self.consume("|") {
             lhs |= self.parse_bit_xor()?;
@@ -58,7 +61,7 @@ impl<'a> PpExprParser<'a> {
         Ok(lhs)
     }
 
-    fn parse_bit_xor(&mut self) -> DiagnosticResult<i64> {
+    fn parse_bit_xor(&mut self) -> DiagnosticResult<u64> {
         let mut lhs = self.parse_bit_and()?;
         while self.consume("^") {
             lhs ^= self.parse_bit_and()?;
@@ -66,7 +69,7 @@ impl<'a> PpExprParser<'a> {
         Ok(lhs)
     }
 
-    fn parse_bit_and(&mut self) -> DiagnosticResult<i64> {
+    fn parse_bit_and(&mut self) -> DiagnosticResult<u64> {
         let mut lhs = self.parse_eq()?;
         while self.consume("&") {
             lhs &= self.parse_eq()?;
@@ -74,13 +77,13 @@ impl<'a> PpExprParser<'a> {
         Ok(lhs)
     }
 
-    fn parse_eq(&mut self) -> DiagnosticResult<i64> {
+    fn parse_eq(&mut self) -> DiagnosticResult<u64> {
         let mut lhs = self.parse_rel()?;
         loop {
             if self.consume("==") {
-                lhs = i64::from(lhs == self.parse_rel()?);
+                lhs = u64::from(lhs == self.parse_rel()?);
             } else if self.consume("!=") {
-                lhs = i64::from(lhs != self.parse_rel()?);
+                lhs = u64::from(lhs != self.parse_rel()?);
             } else {
                 break;
             }
@@ -88,17 +91,17 @@ impl<'a> PpExprParser<'a> {
         Ok(lhs)
     }
 
-    fn parse_rel(&mut self) -> DiagnosticResult<i64> {
+    fn parse_rel(&mut self) -> DiagnosticResult<u64> {
         let mut lhs = self.parse_shift()?;
         loop {
             if self.consume("<") {
-                lhs = i64::from(lhs < self.parse_shift()?);
+                lhs = u64::from(lhs < self.parse_shift()?);
             } else if self.consume("<=") {
-                lhs = i64::from(lhs <= self.parse_shift()?);
+                lhs = u64::from(lhs <= self.parse_shift()?);
             } else if self.consume(">") {
-                lhs = i64::from(lhs > self.parse_shift()?);
+                lhs = u64::from(lhs > self.parse_shift()?);
             } else if self.consume(">=") {
-                lhs = i64::from(lhs >= self.parse_shift()?);
+                lhs = u64::from(lhs >= self.parse_shift()?);
             } else {
                 break;
             }
@@ -106,7 +109,7 @@ impl<'a> PpExprParser<'a> {
         Ok(lhs)
     }
 
-    fn parse_shift(&mut self) -> DiagnosticResult<i64> {
+    fn parse_shift(&mut self) -> DiagnosticResult<u64> {
         let mut lhs = self.parse_add()?;
         loop {
             if self.consume("<<") {
@@ -122,7 +125,7 @@ impl<'a> PpExprParser<'a> {
         Ok(lhs)
     }
 
-    fn parse_add(&mut self) -> DiagnosticResult<i64> {
+    fn parse_add(&mut self) -> DiagnosticResult<u64> {
         let mut lhs = self.parse_mul()?;
         loop {
             if self.consume("+") {
@@ -136,7 +139,7 @@ impl<'a> PpExprParser<'a> {
         Ok(lhs)
     }
 
-    fn parse_mul(&mut self) -> DiagnosticResult<i64> {
+    fn parse_mul(&mut self) -> DiagnosticResult<u64> {
         let mut lhs = self.parse_unary()?;
         loop {
             if self.consume("*") {
@@ -170,9 +173,9 @@ impl<'a> PpExprParser<'a> {
         Ok(lhs)
     }
 
-    fn parse_unary(&mut self) -> DiagnosticResult<i64> {
+    fn parse_unary(&mut self) -> DiagnosticResult<u64> {
         if self.consume("!") {
-            return Ok(i64::from(self.parse_unary()? == 0));
+            return Ok(u64::from(self.parse_unary()? == 0));
         }
         if self.consume("~") {
             return Ok(!self.parse_unary()?);
@@ -206,14 +209,14 @@ impl<'a> PpExprParser<'a> {
         self.pos += 1;
         if tok.starts_with('\'') && tok.ends_with('\'') && tok.len() >= 3 {
             let ch = tok.as_bytes()[1];
-            return Ok(i64::from(ch));
+            return Ok(u64::from(ch));
         }
         let cleaned = tok.trim_end_matches(['u', 'U', 'l', 'L']);
         if let Some(hex) = cleaned
             .strip_prefix("0x")
             .or_else(|| cleaned.strip_prefix("0X"))
         {
-            return i64::from_str_radix(hex, 16).map_err(|_| {
+            return u64::from_str_radix(hex, 16).map_err(|_| {
                 pp_err(
                     self.file,
                     self.span.clone(),
@@ -223,7 +226,7 @@ impl<'a> PpExprParser<'a> {
             });
         }
         if cleaned.as_bytes().first().is_some_and(u8::is_ascii_digit) {
-            return cleaned.parse::<i64>().map_err(|_| {
+            return cleaned.parse::<u64>().map_err(|_| {
                 pp_err(
                     self.file,
                     self.span.clone(),

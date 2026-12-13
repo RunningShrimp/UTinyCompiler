@@ -36,14 +36,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     quals: Qualifiers::default(),
                 };
                 let arr_ptr_ir = self.env.intern_ir(&arr_ptr_ty);
-                let const_char_ptr = C11Type::Pointer {
+                // C11 6.4.5p5: a string literal has type `char[N+1]`, so
+                // after the decay below it yields plain `char *` (decision
+                // 28a / C11 6.5.16.1p1). Read-only enforcement stays in the
+                // VM via MarkReadonly: writing through the pointer is
+                // undefined behavior in C, not a type error.
+                let char_ptr = C11Type::Pointer {
                     target: Box::new(C11Type::Char),
-                    quals: Qualifiers {
-                        is_const: true,
-                        ..Qualifiers::default()
-                    },
+                    quals: Qualifiers::default(),
                 };
-                let const_char_ptr_ir = self.env.intern_ir(&const_char_ptr);
+                let char_ptr_ir = self.env.intern_ir(&char_ptr);
                 let char_ir = self.env.intern_ir(&C11Type::Char);
                 let cell_slot = self.alloc_slot(&arr_ptr_ty, span.clone())?;
                 self.emit(InstructionV2::HeapAllocAt {
@@ -74,11 +76,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.emit(InstructionV2::LoadLocal(cell_slot));
                 self.emit(InstructionV2::CastAt {
                     from: arr_ptr_ir,
-                    to: const_char_ptr_ir,
+                    to: char_ptr_ir,
                     mode: CastMode::PtrToPtr,
                     source: self.span(span),
                 });
-                Ok(const_char_ptr)
+                Ok(char_ptr)
             }
             Expr::BoolLit(b, _) => {
                 self.emit(InstructionV2::ConstBool(*b));

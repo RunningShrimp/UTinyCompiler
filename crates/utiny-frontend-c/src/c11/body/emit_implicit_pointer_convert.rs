@@ -134,9 +134,23 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     "implicit conversion discards 'const' qualifier from pointer target",
                 ));
             }
+            // C11 6.5.16.1p1: the pointed-to type of the left operand has
+            // all the qualifiers of the right one, so adding a top-level
+            // qualifier (`char *` -> `const char *`) is a valid implicit
+            // conversion. Only the immediate pointed-to type may gain the
+            // qualifier: `char **` -> `const char **` stays rejected,
+            // matching common C implementations.
+            let qualifier_add = q2.is_const && !q1.is_const;
             if **t2 == C11Type::Void
                 || **t1 == C11Type::Void
                 || c11_types_compatible(t1, t2, self.env)
+                || (qualifier_add && {
+                    let mut t2_unqualified = (**t2).clone();
+                    if let C11Type::Pointer { quals, .. } = &mut t2_unqualified {
+                        *quals = Qualifiers::default();
+                    }
+                    c11_types_compatible(t1, &t2_unqualified, self.env)
+                })
             {
                 self.emit_pointer_cast(from, to, span);
                 return Ok(true);

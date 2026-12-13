@@ -42,6 +42,10 @@
 
 `docs/acceptance/repair-task-list-2026-12-11.md` 的 FIX-01..11（FIX-01 C11 `<stdalign.h>`、FIX-02 C++ `<iosfwd>`、FIX-03 Rust crate 名与模块名同名自环、FIX-04 `#if` 整数上限 i64→u64、FIX-05 `<cerrno>`/`<new>`、FIX-06 C11 结构体不完整类型字段、FIX-07 Go 标准库包误分类、FIX-08 Python 相对导入误判、FIX-09 Rust 语句级 `#[cfg]`、FIX-10 Python 内置异常与纯计算模块虚拟化、FIX-11 混合语言工程接入 utiny 构建）已随提交 `4d83b22` 入库，当时 Gate 表未登记批准（R2-23/R1 缺口，见 docs/reviews/2026-12-13-multiagent-readonly-review-r2.md:309）。补录：用户 2026-12-13 对审查 R2 裁决 24 选择「(a) 向前修」——批准该批修复保留入库，由后续提交把 8 个红测修绿并出提交说明勘误（docs/reviews/2026-12-13-corrections-commit-4d83b22.md）。各项任务的验收状态以 repair-task-list-2026-12-11.md 及 docs/acceptance/evidence/ 下的证据文档为准，本表只登记批准事实，不替代逐项验收。
 
+### R2-01/R2-02 可变全局止损批准记录（2026-12-13）
+
+审查 R2 裁决 27（docs/reviews/2026-12-13-multiagent-readonly-review-r2.md）经用户确认：R2-01..08 各项在正确实现落地前，先以 `E-UNSUPPORTED-FEATURE` 硬拒绝已知错值的输入面。首项落地为 R2-01/R2-02（C/C++ 文件作用域可变全局与 static 局部——VM 逐函数入口物化全局导致跨函数读到每函数私有副本的静默错值）：C 侧拒绝点在 c11 顶层解析（`parse_top_level.rs` 捕获 `extern` 后由 `variable_decl.rs` 判定）与 static 局部声明（`parse_local_decl_with_attrs.rs`），C++ 侧拒绝点在 `sema/collect_item.rs` 文件作用域收集与 `check/var_decl.rs` static 局部判定；`extern` 纯声明（无初始化）按 C11 6.9.2 属接口非存储，与 const/constexpr 全局一并放行，虚拟 `<name.h>` 标准库头因此不受影响（`tests/r2_mutable_globals_gate.rs` 8 用例）。其余 R2-03..08 仍按裁决 27 节奏逐项处理。
+
 ## 三、现行生效规格索引
 
 完整定义见 [docs/specs/README.md](./specs/README.md)：

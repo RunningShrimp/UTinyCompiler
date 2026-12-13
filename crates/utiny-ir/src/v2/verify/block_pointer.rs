@@ -10,6 +10,14 @@ pub(super) fn verify_pointer_ops(
     table: &TypeTable,
 ) -> DiagnosticResult<bool> {
     match inst {
+        InstructionV2::GlobalCell { ptr_ty, source, .. } => {
+            check_span(source)?;
+            let TypeKind::Pointer { target, .. } = *require_type(table, *ptr_ty)? else {
+                return Err(invalid("E-IR-TYPE", "GlobalCell requires a Pointer TypeId"));
+            };
+            require_non_unit_type(table, target)?;
+            stack.push(*ptr_ty);
+        }
         InstructionV2::StackAllocAt {
             ptr_ty,
             count_on_stack,

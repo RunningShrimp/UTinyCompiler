@@ -101,9 +101,16 @@ pub(super) fn lower_impl(
             }
         }
     }
-    // Materialize referenced file-scope globals (e.g. `static const` lookup tables) once at
-    // function entry. The needed set is the transitive closure of body references plus
-    // initializer references, ordered dependencies-first (see order_globals_fn).
+    // Shared global cells (R2-01 rework, 2026-12-13): every function binds
+    // each referenced file-scope variable to program-level storage via
+    // GlobalCell plus a local pointer slot, so all frames observe the same
+    // cell. Const globals replay their initializer in EVERY function
+    // prologue: C11 6.7.9 makes file-scope initializers constant
+    // expressions (no side effects), so replay is idempotent, and the entry
+    // TU may not define (nor reference) a const global that a non-entry TU
+    // reads — entry-only replay left such cells zero-filled (found via
+    // kokke/tiny-AES-c and jibsen/tinf acceptance cases). mem.mark_readonly
+    // is idempotent, so re-marking const cells is safe.
     if !symbols.globals.is_empty() {
         let ordered_globals = super::order_globals_fn::order_globals(symbols.globals, body_tokens);
         for gv in ordered_globals {
@@ -116,40 +123,22 @@ pub(super) fn lower_impl(
             };
             let cell_ptr_ir = lowerer.env.intern_ir(&cell_ptr_ty);
             let slot = lowerer.alloc_slot(&cell_ptr_ty, gv.span.clone())?;
-            lowerer.emit(InstructionV2::StackAllocAt {
+            lowerer.emit(InstructionV2::GlobalCell {
+                name: gv.name.clone(),
                 ptr_ty: cell_ptr_ir,
-                count_on_stack: false,
-                readonly: false,
                 source: lowerer.span(&gv.span),
             });
             lowerer.emit(InstructionV2::StoreLocal(slot));
-            if let Some(init_toks) = &gv.init_tokens {
-                let saved_tokens = std::mem::replace(&mut lowerer.tokens, init_toks.as_slice());
-                let saved_index = std::mem::replace(&mut lowerer.index, 0);
-                let saved_len = std::mem::replace(
-                    &mut lowerer.source_len,
-                    init_toks.last().map_or(gv.span.end, |t| t.span.end),
-                );
-                let init_item = lowerer.parse_initializer();
-                lowerer.tokens = saved_tokens;
-                lowerer.index = saved_index;
-                lowerer.source_len = saved_len;
-                let init_item = init_item?;
-                lowerer.emit(InstructionV2::LoadLocal(slot));
-                lowerer.lower_initializer(&init_item, &gv.ty, &gv.span)?;
-                lowerer.emit(InstructionV2::StorePtrAt {
-                    ptr_ty: cell_ptr_ir,
-                    volatile: gv.quals.is_volatile,
-                    atomic: gv.quals.is_atomic,
-                    source: lowerer.span(&gv.span),
-                });
-            }
-            if gv.quals.is_const {
-                lowerer.emit(InstructionV2::LoadLocal(slot));
-                lowerer.emit(InstructionV2::MarkReadonly {
-                    ptr_ty: cell_ptr_ir,
-                });
-            }
+            // Mutable globals initialize exactly once in the synthetic
+            // module init function (see body/global_init_fn.rs and the
+            // module.init_functions wiring in compile_tu); the per-function
+            // prologue only binds the cell pointer so every frame shares the
+            // same storage.
+            // Const globals replay there too (constant expressions are
+            // idempotent and the cell is marked read-only right after the
+            // single initializer pass), so the prologue performs NO replay:
+            // writing again here would hit the read-only cell (E-VM-CONST-
+            // WRITE).
             lowerer.scopes[0].insert(
                 gv.name.clone(),
                 Local::new(

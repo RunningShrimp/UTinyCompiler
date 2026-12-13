@@ -62,6 +62,7 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
             | InstructionV2::UnwrapNamed { .. } => self.emit_memory_family(inst),
             InstructionV2::StackAllocAt { .. }
             | InstructionV2::HeapAllocAt { .. }
+            | InstructionV2::GlobalCell { .. }
             | InstructionV2::HeapFreeAt { .. }
             | InstructionV2::MarkReadonly { .. }
             | InstructionV2::LoadPtrAt { .. }

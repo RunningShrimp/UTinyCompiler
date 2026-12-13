@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
 use utiny_ir::v2::inst::{
-    CastMode, CompareOpV2, ComplexOp, DynLiteral, FloatOp, ITableDef, InstructionV2, IntOp,
-    OverflowMode, SelectCaseOp, StdlibBuiltinOp, TerminatorV2,
+    BlockIrV2, CastMode, CompareOpV2, ComplexOp, DynLiteral, FloatOp, ITableDef, InstructionV2,
+    IntOp, OverflowMode, SelectCaseOp, StdlibBuiltinOp, TerminatorV2,
 };
 use utiny_ir::v2::module::ImportFunc;
 use utiny_ir::v2::types::{FloatWidth, IntWidth, InterfaceMethodSig, TypeId, TypeKind, TypeTable};

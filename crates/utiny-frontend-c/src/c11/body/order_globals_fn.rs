@@ -56,6 +56,49 @@ pub(super) fn order_globals<'a>(
     ordered
 }
 
+/// Orders EVERY file-scope global (declaration-order fallback) with its
+/// transitive initializer dependencies resolved first. Used by the synthetic
+/// module init function (`global_init_fn`), which must bind and initialize
+/// all globals of the module — not only the ones a single function body
+/// references.
+pub(super) fn order_all_globals(globals: &[GlobalVarDecl]) -> Vec<&GlobalVarDecl> {
+    let by_name: BTreeMap<&str, &GlobalVarDecl> =
+        globals.iter().map(|gv| (gv.name.as_str(), gv)).collect();
+    let mut needed: BTreeSet<&str> = by_name.keys().copied().collect();
+    let mut worklist: Vec<&str> = needed.iter().copied().collect();
+    while let Some(name) = worklist.pop() {
+        let Some(gv) = by_name.get(name).copied() else {
+            continue;
+        };
+        let Some(init_toks) = gv.init_tokens.as_ref() else {
+            continue;
+        };
+        for tok in init_toks {
+            if let TokenKind::Ident(n) = &tok.kind {
+                if let Some(dep) = by_name.get(n.as_str()) {
+                    if needed.insert(dep.name.as_str()) {
+                        worklist.push(dep.name.as_str());
+                    }
+                }
+            }
+        }
+    }
+    let mut ordered: Vec<&GlobalVarDecl> = Vec::new();
+    let mut done: BTreeSet<&str> = BTreeSet::new();
+    let mut visiting: BTreeSet<&str> = BTreeSet::new();
+    for name in needed.iter() {
+        visit_global(
+            name,
+            &by_name,
+            &needed,
+            &mut visiting,
+            &mut done,
+            &mut ordered,
+        );
+    }
+    ordered
+}
+
 #[allow(clippy::too_many_arguments)]
 fn visit_global<'a>(
     name: &'a str,

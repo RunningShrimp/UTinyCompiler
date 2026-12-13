@@ -19,10 +19,24 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         };
         let cell_ptr_ir = self.env.intern_ir(&cell_ptr_ty);
         let slot = self.alloc_slot(&cell_ptr_ty, span.clone())?;
-        if is_static_local {
+        if is_static_local && quals.is_const {
             self.emit(InstructionV2::HeapAllocAt {
                 ptr_ty: cell_ptr_ir,
                 count_on_stack: false,
+                source: self.span(&span),
+            });
+        } else if is_static_local {
+            // R2-02 rework: an uninitialized mutable static local gets
+            // unique program-lifetime storage. GlobalCell is zero-filled on
+            // first reference and shared across calls, so the variable keeps
+            // its value between invocations (cJSON `static char
+            // version[15]`). The name embeds the enclosing function to avoid
+            // collisions between static locals of different functions.
+            // Initializers on mutable static locals are rejected upstream.
+            let unique_name = format!("__utiny_sl_{}_{}", self.function, name);
+            self.emit(InstructionV2::GlobalCell {
+                name: unique_name,
+                ptr_ty: cell_ptr_ir,
                 source: self.span(&span),
             });
         } else {

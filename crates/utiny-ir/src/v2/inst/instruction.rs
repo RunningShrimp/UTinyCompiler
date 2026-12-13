@@ -99,6 +99,15 @@ pub enum InstructionV2 {
         count_on_stack: bool,
         source: SourceSpan,
     },
+    /// Pushes the pointer of a named program-level shared cell. Cells live in
+    /// the VM/global storage, not in any frame, so every function (and every
+    /// goroutine) observes the same storage. This is the lowering target for
+    /// real file-scope globals (R2-01 rework, 2026-12-13).
+    GlobalCell {
+        name: String,
+        ptr_ty: TypeId,
+        source: SourceSpan,
+    },
     HeapFreeAt {
         ptr_ty: TypeId,
         source: SourceSpan,

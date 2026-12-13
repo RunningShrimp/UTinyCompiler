@@ -36,6 +36,20 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 ));
                 self.push(*ptr_ty, slot);
             }
+            InstructionV2::GlobalCell { name, ptr_ty, .. } => {
+                // R2-01 rework: a file-scope mutable global lowers to one
+                // module-level zero-initialized cell per name. Every function
+                // references the same symbol, so cross-function writes are
+                // observable (matching the VM's shared globals map).
+                let target = match self.ctx.kind(*ptr_ty)? {
+                    TypeKind::Pointer { target, .. } => *target,
+                    _ => unreachable!(),
+                };
+                let elem_llvm = self.llvm_ty(target)?;
+                let align = self.ctx.align_of(target);
+                let symbol = self.em.intern_global_cell(name, &elem_llvm, align);
+                self.push(*ptr_ty, symbol);
+            }
             InstructionV2::HeapAllocAt {
                 ptr_ty,
                 count_on_stack,

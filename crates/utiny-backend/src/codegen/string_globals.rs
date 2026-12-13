@@ -29,4 +29,27 @@ impl<'a> Emitter<'a> {
         self.strings.insert(bytes.to_vec(), id);
         id
     }
+
+    /// R2-01 rework: interns one module-level mutable global cell. First
+    /// reference renders the zero-initialized definition; the returned symbol
+    /// is what every referencing function must use, so cross-function writes
+    /// observe one storage object.
+    pub(super) fn intern_global_cell(&mut self, name: &str, elem_llvm: &str, align: u64) -> String {
+        let escaped = name.replace('\\', "\\\\").replace('"', "\\22");
+        let sym = format!("@\"utiny.g.{escaped}\"");
+        let line = format!("{sym} = global {elem_llvm} zeroinitializer, align {align}");
+        self.global_cells.entry(name.to_string()).or_insert(line);
+        sym
+    }
+
+    pub(super) fn emit_global_cells(&mut self, out: &mut String) {
+        let cells = std::mem::take(&mut self.global_cells);
+        let had_cells = !cells.is_empty();
+        for def_line in cells.values() {
+            let _ = writeln!(out, "{def_line}");
+        }
+        if had_cells {
+            let _ = writeln!(out);
+        }
+    }
 }

@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::frame::FrameV2;
@@ -6,12 +7,17 @@ use super::goroutine::{Channel, Goroutine, GoroutineState};
 use super::limits::RunLimitsV2;
 use super::map_key::DeterministicMap;
 use super::*;
+use crate::v2::memory::PtrHandle;
 
 pub(super) struct VmState {
     pub(super) mem: MemoryStore,
     pub(super) dyn_arena: DynArena,
     pub(super) maps: Vec<DeterministicMap>,
     pub(super) channels: Vec<Channel>,
+    /// R2-01 rework: file-scope mutable global cells, name -> heap handle.
+    /// Allocated once on first GlobalCell reference and kept alive for the
+    /// whole program so every function observes the same storage.
+    pub(super) globals: BTreeMap<String, PtrHandle>,
     pub(super) stdout_buf: Vec<u8>,
     pub(super) stderr_buf: Vec<u8>,
     pub(super) goroutines: Vec<Goroutine>,
@@ -99,6 +105,7 @@ impl VmState {
             dyn_arena: DynArena::new(limits.max_memory_bytes),
             maps: Vec::new(),
             channels: Vec::new(),
+            globals: BTreeMap::new(),
             stdout_buf: Vec::new(),
             stderr_buf: Vec::new(),
             goroutines: vec![Goroutine {

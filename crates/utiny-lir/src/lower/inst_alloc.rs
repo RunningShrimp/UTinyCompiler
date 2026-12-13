@@ -63,6 +63,28 @@ impl Lowerer<'_> {
                     ty: *ptr_ty,
                 });
             }
+            InstructionV2::GlobalCell { name, ptr_ty, .. } => {
+                // A named global cell lowers to one storage slot per
+                // lowered function, cached by name: the module-global
+                // expansion replays const init segments into the entry, so
+                // the replayed references and the function's own prologue
+                // reference must all observe the same slot. Cross-function
+                // mutable sharing stays a VM/native concern (the expansion
+                // rejects mutable cells up front).
+                if let Some(&reg) = self.cells.get(name) {
+                    stack.push(TypedReg { reg, ty: *ptr_ty });
+                    return Ok(());
+                }
+                let target = self.pointee(*ptr_ty)?;
+                let size = self.size_of(target)?;
+                let count = self.const_i64(1);
+                let dst = self.alloca(size, count);
+                self.cells.insert(name.clone(), dst);
+                stack.push(TypedReg {
+                    reg: dst,
+                    ty: *ptr_ty,
+                });
+            }
             InstructionV2::HeapFreeAt { .. } => {
                 let p = self.pop(stack, "HeapFreeAt")?;
                 self.emit(LirInst::Call {

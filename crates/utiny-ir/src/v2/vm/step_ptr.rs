@@ -10,7 +10,11 @@ pub(super) fn step_ptr(
     let program = verified.program();
     let table = &program.type_table;
     let VmState {
-        mem, stack, frames, ..
+        mem,
+        globals,
+        stack,
+        frames,
+        ..
     } = st;
     let frame_depth = frames.len();
     let frame = frames.last_mut().expect("active frame");
@@ -96,6 +100,27 @@ pub(super) fn step_ptr(
                 )
             })?;
             let handle = mem.alloc(total, align, AllocKind::Heap, false, source)?;
+            stack.push(VmValue::Pointer { handle });
+        }
+        InstructionV2::GlobalCell {
+            name,
+            ptr_ty,
+            source,
+        } => {
+            let TypeKind::Pointer { target, .. } = *table.get(*ptr_ty).expect("ptr") else {
+                unreachable!()
+            };
+            // R2-01 rework: a global cell is program-lifetime storage, so it
+            // uses heap-kind allocation (never freed on frame pop) and is
+            // created exactly once, on first reference, in first-execution
+            // order. Every later reference resolves to the same handle.
+            if !globals.contains_key(name) {
+                let esize = table.size_of(target).unwrap_or(1) as usize;
+                let align = table.align_of(target).unwrap_or(1) as usize;
+                let handle = mem.alloc(esize.max(1), align, AllocKind::Heap, false, source)?;
+                globals.insert(name.clone(), handle);
+            }
+            let handle = globals[name];
             stack.push(VmValue::Pointer { handle });
         }
         InstructionV2::HeapFreeAt { source, .. } => {

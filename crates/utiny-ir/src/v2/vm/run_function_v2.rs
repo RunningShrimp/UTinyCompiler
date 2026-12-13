@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use super::frame::FrameV2;
 use super::limits::validate_limits;
 use super::state::{Flow, VmState};
 use super::step_builtin::step_builtin;
@@ -54,6 +55,23 @@ pub(super) fn run_function_v2_with_oracle(
     validate_limits(limits)?;
     let program = verified.program();
     let mut st = VmState::with_exploration(verified, entry, arguments, limits, replay, decisions);
+    // R2-01 rework: synthesized global-initializer functions (named with the
+    // reserved "__utiny_globals_init" prefix, emitted in declaration order)
+    // run before the entry function. Pre-pushing their frames in REVERSE
+    // program order makes the LIFO frame stack execute them in forward order:
+    // each Ret pops back to the next initializer until the entry frame, still
+    // parked at instruction 0, resumes. The globals map lives in the same
+    // VmState, so cells created here are shared with the whole program.
+    let init_indices: Vec<usize> = program
+        .functions
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.name.starts_with("__utiny_globals_init"))
+        .map(|(i, _)| i)
+        .collect();
+    for idx in init_indices.into_iter().rev() {
+        st.frames.push(FrameV2::new(verified, idx));
+    }
 
     loop {
         if st.quantum_left == 0 && !st.ready.is_empty() {
@@ -114,6 +132,7 @@ pub(super) fn run_function_v2_with_oracle(
                     step_scope(verified, &mut st, inst)?;
                 }
                 InstructionV2::StackAllocAt { .. }
+                | InstructionV2::GlobalCell { .. }
                 | InstructionV2::HeapAllocAt { .. }
                 | InstructionV2::HeapFreeAt { .. }
                 | InstructionV2::MarkReadonly { .. }

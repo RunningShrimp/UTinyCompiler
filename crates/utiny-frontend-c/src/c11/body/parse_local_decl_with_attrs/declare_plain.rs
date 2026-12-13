@@ -12,6 +12,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         is_static_local: bool,
         is_constexpr_local: bool,
     ) -> C11Result<bool> {
+        // R2-02 rework: mutable static scalars also need program-lifetime
+        // storage; route them through the cell path, which binds a unique
+        // GlobalCell instead of a fresh per-call stack slot. Static const
+        // scalars keep the plain value-semantics path (their initializer is
+        // a constant expression, so per-call replay is idempotent).
+        if is_static_local && !quals.is_const {
+            return self.declare_cell_local(name, ty, quals, span, true);
+        }
         let mut registered = false;
         let slot = self.alloc_slot(&ty, span.clone())?;
         let mut poisoned_fp: Option<Option<String>> = None;

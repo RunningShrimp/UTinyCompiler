@@ -166,19 +166,23 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     "variable cannot have incomplete type void",
                 ));
             }
-            // Review r2 stopgap R2-01 (decision 27): a `static` local replays
-            // its initializer at every call entry, so mutations are lost and
-            // callers silently read stale values. Reject mutable `static`
-            // locals; `static const` lookup tables stay accepted.
-            if is_static_local && !quals.is_const {
+            // Review r2 stopgaps R2-01/R2-02 (decision 27, reworked
+            // 2026-12-13): a mutable `static` local WITH an initializer would
+            // replay it at every call entry, so mutations are lost across
+            // calls — still rejected. An UNINITIALIZED mutable `static` local
+            // now lowers to real program-lifetime storage (a unique
+            // GlobalCell, zero-filled per C11 6.7.10; see declare_cell_local
+            // and declare_plain_local), which is what cJSON's
+            // `static char version[15]` needs.
+            if is_static_local && !quals.is_const && self.peek_sym("=") {
                 self.push_diag(utiny_frontend_spi::unsupported_feature(
                     self.file,
                     span.clone(),
-                    "mutable.static.local",
+                    "mutable.static.local.init",
                     &format!(
-                        "static local '{name}' is mutable; only static const locals are supported"
+                        "static local '{name}' is mutable and initialized; uninitialized mutable static locals are supported"
                     ),
-                    "add `const` or use an automatic (non-static) variable instead",
+                    "drop the initializer, add `const`, or use an automatic (non-static) variable instead",
                 ));
             }
             if let Some(prev) = self.scopes.last().and_then(|s| s.get(&name)) {

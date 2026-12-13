@@ -191,6 +191,36 @@ pub fn compile_tu_module_with_mode_bag(
     }
 
     functions.extend(thunk_functions);
+
+    // Synthetic module init function (R2-01/R2-02 rework): runs every
+    // file-scope initializer exactly once before the entry function. Pushed
+    // BEFORE used_imp_indices collection and the CallExtern remap so its own
+    // extern references (function addresses in initializers) participate in
+    // the same remapping as every other function. The linker turns
+    // module.init_functions into CallDirect instructions at the head of the
+    // linked entry function; exports are enumerated before this push, so
+    // their indices are unaffected.
+    let mut init_functions = Vec::new();
+    if !bag.has_errors() {
+        let init_file = file_sources.keys().next().cloned().unwrap_or_default();
+        match body::build_global_init_function(
+            &symbols,
+            &mut env,
+            &init_file,
+            Some(&mut bag),
+            recovery_steps,
+        ) {
+            Ok((Some(f), _)) => {
+                functions.push(f);
+                init_functions.push(functions.len() - 1);
+            }
+            Ok((None, _)) => {}
+            Err(err) => bag.push_boxed(err),
+        }
+        if bag.has_errors() {
+            return (None, bag);
+        }
+    }
     let mut used_imp_indices = BTreeSet::new();
     for f in &functions {
         for b in &f.blocks {
@@ -249,7 +279,7 @@ pub fn compile_tu_module_with_mode_bag(
         exports,
         imports,
         functions,
-        init_functions: Vec::new(),
+        init_functions,
         itables: Vec::new(),
     };
     module.interface_digest = module.compute_interface_digest();

@@ -1,0 +1,139 @@
+//! Synthetic module-level global initializer (R2-01/R2-02 rework).
+//!
+//! Mutable file-scope globals must run their initializer EXACTLY ONCE at
+//! program start. Per-function prologue replay would reset mutations made by
+//! earlier calls, and the entry function only sees its own TU's globals
+//! (single-TU view), so cross-TU initializers never ran (found via the
+//! DaveGamble/cJSON acceptance case: `static internal_hooks global_hooks` in
+//! cJSON.c stayed zero-filled and the first indirect call crashed with
+//! E-VM-NULL-CALL). Instead the module emits one synthetic
+//! `__utiny_globals_init` function; the linker collects
+//! `module.init_functions`, remaps the indices, and prepends a `CallDirect`
+//! to each before the linked entry function's first instruction. The linked
+//! program does not retain the init list, so runtimes execute it exactly
+//! once and the dormant VM `__utiny_globals_init` hook never fires in
+//! addition.
+//!
+//! Const globals also replay their initializer here (their per-function
+//! prologue replay stays: constant expressions are idempotent and
+//! `mem.mark_readonly` is idempotent), so cross-TU const cells are
+//! non-zero even for functions of the entry TU that never reference them.
+
+use super::*;
+
+pub(in crate::c11) const GLOBALS_INIT_FN_NAME: &str = "__utiny_globals_init";
+
+pub(in crate::c11) fn build_global_init_function(
+    symbols: &Symbols<'_>,
+    env: &mut C11TypeEnv,
+    file: &str,
+    bag: Option<&mut DiagnosticBag>,
+    recovery_steps: usize,
+) -> C11Result<(Option<FunctionIrV2>, usize)> {
+    let ordered = super::order_globals_fn::order_all_globals(symbols.globals);
+    if ordered.is_empty() {
+        return Ok((None, recovery_steps));
+    }
+    let mut lowerer = BodyLowerer {
+        tokens: &[],
+        index: 0,
+        source_len: 0,
+        file,
+        function: GLOBALS_INIT_FN_NAME,
+        return_type: C11Type::Void,
+        visible: symbols.signatures,
+        symbols,
+        env,
+        facts: None,
+        emit_ir: true,
+        addressed: BTreeSet::new(),
+        scopes: vec![BTreeMap::new()],
+        loops: Vec::new(),
+        next_slot: 0,
+        blocks: Vec::new(),
+        current: None,
+        labels: BTreeMap::new(),
+        bag,
+        recovery_steps,
+        last_poison_root: None,
+        cascade_recorded_in_expr: false,
+        expr_depth: 0,
+        block_depth: 0,
+        last_terminator_span: None,
+        last_stmt_had_fallthrough_attr: false,
+    };
+    lowerer.current = Some(lowerer.new_block());
+    // Bind every global to its program-level cell, then run initializers in
+    // dependency order (order_all_globals), mirroring the per-function
+    // prologue in `lower_impl_fn`.
+    for gv in ordered {
+        if lowerer.scopes[0].contains_key(&gv.name) {
+            continue;
+        }
+        let cell_ptr_ty = C11Type::Pointer {
+            target: Box::new(gv.ty.clone()),
+            quals: Qualifiers::default(),
+        };
+        let cell_ptr_ir = lowerer.env.intern_ir(&cell_ptr_ty);
+        let slot = lowerer.alloc_slot(&cell_ptr_ty, gv.span.clone())?;
+        lowerer.emit(InstructionV2::GlobalCell {
+            name: gv.name.clone(),
+            ptr_ty: cell_ptr_ir,
+            source: lowerer.span(&gv.span),
+        });
+        lowerer.emit(InstructionV2::StoreLocal(slot));
+        if let Some(init_toks) = &gv.init_tokens {
+            let saved_tokens = std::mem::replace(&mut lowerer.tokens, init_toks.as_slice());
+            let saved_index = std::mem::replace(&mut lowerer.index, 0);
+            let saved_len = std::mem::replace(
+                &mut lowerer.source_len,
+                init_toks.last().map_or(gv.span.end, |t| t.span.end),
+            );
+            let init_item = lowerer.parse_initializer();
+            lowerer.tokens = saved_tokens;
+            lowerer.index = saved_index;
+            lowerer.source_len = saved_len;
+            let init_item = init_item?;
+            lowerer.emit(InstructionV2::LoadLocal(slot));
+            lowerer.lower_initializer(&init_item, &gv.ty, &gv.span)?;
+            lowerer.emit(InstructionV2::StorePtrAt {
+                ptr_ty: cell_ptr_ir,
+                volatile: gv.quals.is_volatile,
+                atomic: gv.quals.is_atomic,
+                source: lowerer.span(&gv.span),
+            });
+        }
+        if gv.quals.is_const {
+            lowerer.emit(InstructionV2::LoadLocal(slot));
+            lowerer.emit(InstructionV2::MarkReadonly {
+                ptr_ty: cell_ptr_ir,
+            });
+        }
+        lowerer.scopes[0].insert(
+            gv.name.clone(),
+            Local::new(
+                slot,
+                gv.ty.clone(),
+                gv.quals,
+                true,
+                false,
+                true,
+                gv.span.clone(),
+                InitState::Initialized,
+            ),
+        );
+    }
+    lowerer.end(TerminatorV2::Return { count: 0 });
+    let rem = lowerer.recovery_steps;
+    let blocks = lowerer.blocks;
+    Ok((
+        Some(FunctionIrV2 {
+            name: GLOBALS_INIT_FN_NAME.to_owned(),
+            params: Vec::new(),
+            results: Vec::new(),
+            entry: 0,
+            blocks,
+        }),
+        rem,
+    ))
+}

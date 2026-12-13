@@ -1,7 +1,10 @@
-//! Review r2 action 7 stopgaps (R2-01/R2-02): mutable file-scope globals and
-//! mutable `static` locals must be rejected with `E-UNSUPPORTED-FEATURE`
-//! (decision 27) in both the C11 and C++20 lanes. Read-only `const`
-//! globals and `static const` lookup tables stay accepted.
+//! R2 stopgap status after the R2-01 rework (2026-12-13): mutable file-scope
+//! globals are REAL storage in the C11 lane (shared GlobalCell cells, entry
+//! prologue initialization) and must be accepted by `utiny check`; runtime
+//! semantics are covered by tests/c_mutable_globals_semantics.rs. The C++20
+//! lane and mutable `static` locals (R2-02) keep the original
+//! `E-UNSUPPORTED-FEATURE` stopgaps until their own rework. Read-only
+//! `const` globals and `static const` lookup tables stay accepted.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -125,16 +128,19 @@ fn cpp_const_scalar_global_still_accepted() {
 }
 
 #[test]
-fn c_mutable_global_is_rejected() {
+fn c_mutable_global_is_accepted() {
     let dir = c_project(
         "c-mut-g",
         "int g = 0;\nvoid setg(void) { g = 42; }\nint main(void) { setg(); return g; }\n",
     );
     let (code, text) = check_project(&dir.0);
-    assert_ne!(code, 0, "mutable global must fail check: {text}");
+    assert_eq!(
+        code, 0,
+        "mutable file-scope globals are real storage after the R2-01 rework: {text}"
+    );
     assert!(
-        text.contains("E-UNSUPPORTED-FEATURE"),
-        "expected E-UNSUPPORTED-FEATURE, got: {text}"
+        !text.contains("mutable.global"),
+        "mutable.global stopgap must not fire anymore: {text}"
     );
 }
 

@@ -11,6 +11,11 @@ pub(super) struct Emitter<'a> {
     pub(super) plan: ClosurePlan,
     pub(super) strings: BTreeMap<Vec<u8>, usize>,
     pub(super) decls: BTreeSet<String>,
+    /// R2-01 rework: interned mutable global cells. Maps the IR-level global
+    /// name to its pre-rendered module-level zero-initialized definition line;
+    /// first reference wins, all later references reuse the same symbol so
+    /// cross-function writes observe one storage object.
+    pub(super) global_cells: BTreeMap<String, String>,
     pub(super) uses_rt: BTreeSet<&'static str>,
     pub(super) dwarf_files: BTreeMap<String, usize>,
     pub(super) dwarf_nodes: Vec<String>,
@@ -76,6 +81,7 @@ impl<'a> Emitter<'a> {
             plan: ClosurePlan::default(),
             strings: BTreeMap::new(),
             decls: BTreeSet::new(),
+            global_cells: BTreeMap::new(),
             uses_rt: BTreeSet::new(),
             dwarf_files: BTreeMap::new(),
             dwarf_nodes: Vec::new(),

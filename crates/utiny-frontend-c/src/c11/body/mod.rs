@@ -23,6 +23,7 @@ mod emit_implicit_convert;
 mod emit_implicit_pointer_convert;
 mod emit_unary_arith;
 mod eval_sizeof_expr;
+mod global_init_fn;
 mod local;
 mod lower_addr_of;
 mod lower_assignment;
@@ -47,6 +48,7 @@ mod parse_statement;
 mod register_local;
 
 use emit_unary_arith::{binary_op, count_initializer_elements, int_width_bounds};
+pub(super) use global_init_fn::build_global_init_function;
 use local::{BinOp, BodyLowerer, Expr, InitDesig, InitItem, LoopCtx, LvalueStep, UnaryOp};
 use lower_impl_fn::{InitState, Local, lower_impl};
 use max_parse_depth::{MAX_PARSE_DEPTH, collect_addressed_names};

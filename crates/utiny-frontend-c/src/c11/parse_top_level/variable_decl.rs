@@ -12,7 +12,7 @@ impl DeclParser {
         base_quals: Qualifiers,
         base_ret: C11Type,
         is_constexpr: bool,
-        is_extern: bool,
+        _is_extern: bool,
         visible: &mut BTreeMap<String, Signature>,
         env: &mut C11TypeEnv,
     ) -> C11Result<Option<FunctionDecl>> {
@@ -104,10 +104,6 @@ impl DeclParser {
                         .insert(cur_name.clone(), (cur_ty.clone(), val));
                 }
             }
-            // Review r2 stopgap R2-01 (decision 27): the VM materializes
-            // file-scope variables at every function entry, so mutable globals
-            // silently read stale per-function copies. Reject them outright;
-            // const globals (and C23 constexpr objects) stay accepted.
             // `extern` declarations without an initializer are interface, not
             // storage (C11 6.9.2); virtual <name.h> stdlib headers rely on
             // them, so pure declarations stay accepted too.
@@ -116,24 +112,10 @@ impl DeclParser {
             // a tentative declaration of a function (C11 6.9.2), not data
             // storage: skip the gate and do not materialize a globals slot;
             // the later definition goes through the ordinary function path.
+            // (R2-01 rework, 2026-12-13: mutable file-scope variables are
+            // lowered to shared GlobalCell storage instead of rejected.)
             let is_function_tentative_decl =
                 init_tokens.is_none() && matches!(cur_ty, C11Type::FuncPtr { .. });
-            let is_pure_declaration = is_extern && init_tokens.is_none();
-            if !is_function_tentative_decl
-                && !cur_quals.is_const
-                && !is_constexpr
-                && !is_pure_declaration
-            {
-                return Err(utiny_frontend_spi::unsupported_feature(
-                    &self.file,
-                    cur_span.clone(),
-                    "mutable.global",
-                    &format!(
-                        "file-scope variable '{cur_name}' is mutable; only const globals are supported"
-                    ),
-                    "add `const` or make the variable function-local instead",
-                ));
-            }
             if is_function_tentative_decl {
                 // The declaration itself still declares the name for the
                 // rest of the translation unit (C11 6.9.2): register the

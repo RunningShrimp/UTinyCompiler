@@ -64,6 +64,7 @@ pub fn emit_program(program: &VerifiedIrV2, opts: &CodegenOptions) -> Diagnostic
     em.emit_iface_deep_eq(&mut out, ir)?;
     em.emit_dyn_call_dispatch(&mut out, ir)?;
     em.emit_string_globals(&mut out);
+    em.emit_global_cells(&mut out);
     em.emit_dwarf_footer(&mut out);
     Ok(out)
 }
@@ -124,6 +125,7 @@ pub fn emit_module(module: &VerifiedModuleIrV2, opts: &CodegenOptions) -> Diagno
     em.emit_iface_deep_eq(&mut out, &program_view)?;
     em.emit_dyn_call_dispatch(&mut out, &program_view)?;
     em.emit_string_globals(&mut out);
+    em.emit_global_cells(&mut out);
     em.emit_dwarf_footer(&mut out);
     Ok(out)
 }

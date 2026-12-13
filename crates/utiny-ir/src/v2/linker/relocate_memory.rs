@@ -25,6 +25,15 @@ pub(super) fn relocate_memory(
             count_on_stack,
             source,
         },
+        InstructionV2::GlobalCell {
+            name,
+            ptr_ty,
+            source,
+        } => InstructionV2::GlobalCell {
+            name,
+            ptr_ty: rt(ptr_ty),
+            source,
+        },
         InstructionV2::HeapFreeAt { ptr_ty, source } => InstructionV2::HeapFreeAt {
             ptr_ty: rt(ptr_ty),
             source,

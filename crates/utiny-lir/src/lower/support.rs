@@ -25,6 +25,11 @@ pub(super) struct Lowerer<'a> {
     pub(super) cur_span: Option<utiny_core::diagnostic::SourceSpan>,
     pub(super) slots: BTreeMap<usize, Slot>,
     pub(super) traps: BTreeMap<String, usize>,
+    /// R2-01 rework: named GlobalCell storage shared inside one lowered
+    /// function. The module-global expansion replays const init segments
+    /// ahead of the prologue, so the prologue reference and every replayed
+    /// reference must resolve to the same slot register.
+    pub(super) cells: BTreeMap<String, Reg>,
 }
 
 impl Lowerer<'_> {

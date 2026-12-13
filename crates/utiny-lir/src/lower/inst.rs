@@ -68,6 +68,7 @@ impl Lowerer<'_> {
             }
             InstructionV2::StackAllocAt { .. }
             | InstructionV2::HeapAllocAt { .. }
+            | InstructionV2::GlobalCell { .. }
             | InstructionV2::HeapFreeAt { .. } => self.lower_inst_alloc(inst, stack)?,
             InstructionV2::MarkReadonly { .. }
             | InstructionV2::LoadPtrAt { .. }

@@ -187,3 +187,20 @@ fn c_extern_declaration_accepted() {
         "extern declaration without initializer is interface, not storage: {text}"
     );
 }
+
+#[test]
+fn c_function_tentative_declaration_accepted() {
+    // A bare-name file-scope declarator whose type is a function typedef
+    // (`typedef int F(void); static F f;`) is a tentative declaration of a
+    // function (C11 6.9.2), not data storage - the R2-01 mutable-global gate
+    // must not reject it (expat-style `static Processor prologProcessor;`).
+    let dir = c_project(
+        "c-fn-tentative",
+        "typedef int F(void);\nstatic F step_fwd;\nstatic int step_fwd(void) { return 7; }\nint main(void) { return 0; }\n",
+    );
+    let (code, text) = check_project(&dir.0);
+    assert_eq!(
+        code, 0,
+        "function tentative declaration is code, not mutable storage: {text}"
+    );
+}

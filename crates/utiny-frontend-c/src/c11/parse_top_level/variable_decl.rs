@@ -13,6 +13,7 @@ impl DeclParser {
         base_ret: C11Type,
         is_constexpr: bool,
         is_extern: bool,
+        visible: &mut BTreeMap<String, Signature>,
         env: &mut C11TypeEnv,
     ) -> C11Result<Option<FunctionDecl>> {
         let mut cur_name = name;
@@ -110,8 +111,19 @@ impl DeclParser {
             // `extern` declarations without an initializer are interface, not
             // storage (C11 6.9.2); virtual <name.h> stdlib headers rely on
             // them, so pure declarations stay accepted too.
+            // A bare-name declarator whose type resolves to a function type
+            // (function typedef, `FuncPtr` in this IR) with no initializer is
+            // a tentative declaration of a function (C11 6.9.2), not data
+            // storage: skip the gate and do not materialize a globals slot;
+            // the later definition goes through the ordinary function path.
+            let is_function_tentative_decl =
+                init_tokens.is_none() && matches!(cur_ty, C11Type::FuncPtr { .. });
             let is_pure_declaration = is_extern && init_tokens.is_none();
-            if !cur_quals.is_const && !is_constexpr && !is_pure_declaration {
+            if !is_function_tentative_decl
+                && !cur_quals.is_const
+                && !is_constexpr
+                && !is_pure_declaration
+            {
                 return Err(utiny_frontend_spi::unsupported_feature(
                     &self.file,
                     cur_span.clone(),
@@ -122,13 +134,35 @@ impl DeclParser {
                     "add `const` or make the variable function-local instead",
                 ));
             }
-            self.globals.push(GlobalVarDecl {
-                name: cur_name,
-                ty: cur_ty,
-                quals: cur_quals,
-                init_tokens,
-                span: cur_span,
-            });
+            if is_function_tentative_decl {
+                // The declaration itself still declares the name for the
+                // rest of the translation unit (C11 6.9.2): register the
+                // signature like a prototype would, without data storage.
+                if let C11Type::FuncPtr {
+                    params,
+                    return_type: ret,
+                } = &cur_ty
+                {
+                    visible.insert(
+                        cur_name.clone(),
+                        Signature {
+                            name: cur_name.clone(),
+                            params: params.clone(),
+                            return_type: (**ret).clone(),
+                            is_variadic: false,
+                        },
+                    );
+                }
+            }
+            if !is_function_tentative_decl {
+                self.globals.push(GlobalVarDecl {
+                    name: cur_name,
+                    ty: cur_ty,
+                    quals: cur_quals,
+                    init_tokens,
+                    span: cur_span,
+                });
+            }
             if !self.consume_sym(",") {
                 break;
             }

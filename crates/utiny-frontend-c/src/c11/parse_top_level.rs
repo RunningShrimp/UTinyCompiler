@@ -134,6 +134,7 @@ impl DeclParser {
                 base_ret,
                 is_constexpr,
                 is_extern,
+                visible,
                 env,
             );
         }

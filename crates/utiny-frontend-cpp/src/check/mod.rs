@@ -21,6 +21,7 @@ mod stmt;
 mod structured_binding;
 mod switch_stmt;
 mod var_decl;
+mod var_init;
 
 pub use base_init_plan::check_all_bodies;
 pub(crate) use base_init_plan::{

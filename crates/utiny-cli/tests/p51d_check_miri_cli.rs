@@ -43,7 +43,11 @@ const DECLS: &str = "int *malloc(unsigned long size);\nvoid free(void *ptr);\n";
 const UAF_MAIN: &str =
     "int main(void) {\n    int *p = malloc(8);\n    free(p);\n    return *p;\n}\n";
 
-const LIBC_PROVIDER: &str = "static int pool[16];\nstatic unsigned long used;\nint *malloc(unsigned long size) {\n    int *p = &pool[used];\n    used += size;\n    return p;\n}\nvoid free(void *ptr) {\n}\n";
+// The Miri oracle identifies heap sites by imported symbol name (see
+// utiny-ir/src/v2/verify/ub_lifetime/sites.rs), so the provider only needs
+// linkable definitions of malloc/free. The R2-01 gate rejects mutable
+// file-scope globals, so the backing store is a const pool.
+const LIBC_PROVIDER: &str = "static const int pool[16];\nint *malloc(unsigned long size) {\n    (void)size;\n    return (int *)pool;\n}\nvoid free(void *ptr) {\n}\n";
 
 fn write_uaf_project(dir: &TempDir) -> PathBuf {
     let mut source = String::from(DECLS);

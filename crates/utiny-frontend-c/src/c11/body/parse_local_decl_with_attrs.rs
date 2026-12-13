@@ -166,6 +166,21 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     "variable cannot have incomplete type void",
                 ));
             }
+            // Review r2 stopgap R2-01 (decision 27): a `static` local replays
+            // its initializer at every call entry, so mutations are lost and
+            // callers silently read stale values. Reject mutable `static`
+            // locals; `static const` lookup tables stay accepted.
+            if is_static_local && !quals.is_const {
+                self.push_diag(utiny_frontend_spi::unsupported_feature(
+                    self.file,
+                    span.clone(),
+                    "mutable.static.local",
+                    &format!(
+                        "static local '{name}' is mutable; only static const locals are supported"
+                    ),
+                    "add `const` or use an automatic (non-static) variable instead",
+                ));
+            }
             if let Some(prev) = self.scopes.last().and_then(|s| s.get(&name)) {
                 let mut err = c11_error(
                     self.file,

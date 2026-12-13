@@ -91,10 +91,13 @@ fn build_and_run_main(tag: &str, code: &str) -> i32 {
 fn p_n10_fn_type_typedef_declaration_param_and_call() {
     let code = r#"
 typedef int HANDLER(int a, const char *b);
-static HANDLER h1;
 static int impl(int a, const char *b) { return a + (int)b[0]; }
 static int caller(HANDLER cb) { return cb(2, "x"); }
 int main(void) {
+    /* R2-01 stopgap: mutable file-scope variables are rejected, so the
+     * alias variable is a local; the N-10 adjustment semantics are
+     * unchanged (declaration, assignment and call share one shape). */
+    HANDLER h1;
     h1 = impl;                     /* assign through the function type alias */
     if (h1(1, "y") != 122) return 1;   /* 1 + 'y'(121) */
     if (caller(impl) != 122) return 2; /* 2 + 'x' via typedef-typed param */

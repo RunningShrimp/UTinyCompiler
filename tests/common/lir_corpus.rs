@@ -57,10 +57,12 @@ pub const RETURNING: &[(&str, &str, i32)] = &[
     ),
     (
         "file-scope-var",
-        // Pre-existing HIR/VM semantics: a file-scope variable is re-seeded
-        // with its initializer in every function that touches it.
-        "int g = 5;\nint bump(void) { g = g + 1; return g; }\nint main(void) { bump(); bump(); return g; }\n",
-        5,
+        // R2-01 stopgap (decision 27): mutable file-scope globals are
+        // rejected with E-UNSUPPORTED-FEATURE until cross-function global
+        // storage lands, so this entry covers const global reads through a
+        // helper call instead.
+        "const int g = 5;\nint use_g(void) { return g; }\nint main(void) { return use_g() + g; }\n",
+        10,
     ),
     (
         "char-widening",

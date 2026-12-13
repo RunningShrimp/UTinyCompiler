@@ -174,12 +174,19 @@ pub struct Sema<'a> {
     pub next_anon_ns_id: usize,
     pub in_anon_ns: bool,
     pub active_ns_stack: Vec<Vec<String>>,
+    /// R2-01/R2-02 gates fire only during the single top-level item walk:
+    /// Stmt::LocalItem replays collect_item on function-local items whose
+    /// trailing variables arrive as Item::GlobalVar, and that replay must
+    /// not re-trigger the file-scope verdicts.
+    pub collecting_toplevel: bool,
 }
 
 pub fn check_unit(file: &str, tu: &TranslationUnit, bag: &mut DiagnosticBag) -> CheckedUnit {
     let mut sema = Sema::new(file, bag);
     sema.register_builtin_stl();
+    sema.collecting_toplevel = true;
     sema.collect_items(&tu.items);
+    sema.collecting_toplevel = false;
     super::super::check::check_all_bodies(&mut sema);
     super::super::check::check_global_inits(&mut sema);
     sema.into_checked_unit()
@@ -223,6 +230,7 @@ impl<'a> Sema<'a> {
             next_anon_ns_id: 0,
             in_anon_ns: false,
             active_ns_stack: Vec::new(),
+            collecting_toplevel: false,
         }
     }
 

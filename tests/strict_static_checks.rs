@@ -378,9 +378,11 @@ int main(void) { return direct_uninit() + branch_uninit(1) + both_branches_ok(1)
         "uninit-c11-ok",
         "c11/0.3",
         "main.c",
+        // R2-02 stopgap: mutable static locals are hard-rejected; the
+        // const static keeps the static-storage + address-taken shape.
         r#"void fill(int *out) { *out = 7; }
 int main(void) {
-    static int s;
+    static const int s = 0;
     int x;
     fill(&x);
     return s + x;

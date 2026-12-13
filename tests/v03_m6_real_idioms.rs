@@ -76,12 +76,13 @@ int run_lib_checks(int x);
 
 static const unsigned int lut[] = { 10, 20, 30, 40 };
 static const int g_a = 3, g_b = 4;
-static Hooks g_hooks = { malloc, free };
+// R2-01 stopgap: file-scope globals must be const; g_hooks is read-only.
+static const Hooks g_hooks = { malloc, free };
 
+// R2-02 stopgap: mutable static locals are hard-rejected and the returned
+// buffer must outlive the call, so return a string literal instead.
 const char *lib_version(void) {
-    static char ver[16];
-    sprintf(ver, "%i.%i.%i", 1, 7, 19);
-    return ver;
+    return "1.7.19";
 }
 
 static int classify_switch(int k) {

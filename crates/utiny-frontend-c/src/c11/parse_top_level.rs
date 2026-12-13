@@ -23,6 +23,7 @@ impl DeclParser {
         }
         let mut is_static = false;
         let mut is_constexpr = false;
+        let mut is_extern = false;
         while self.tokens.get(self.index).is_some() {
             let a =
                 parse_c23_attributes(&self.tokens, &mut self.index, &self.file, self.source_len)?;
@@ -44,6 +45,9 @@ impl DeclParser {
                 {
                     if k == "_Noreturn" {
                         decl_attrs.noreturn = true;
+                    }
+                    if k == "extern" {
+                        is_extern = true;
                     }
                     self.index += 1;
                 }
@@ -129,6 +133,7 @@ impl DeclParser {
                 base_quals,
                 base_ret,
                 is_constexpr,
+                is_extern,
                 env,
             );
         }

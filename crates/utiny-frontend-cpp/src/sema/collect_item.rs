@@ -209,6 +209,37 @@ impl<'a> Sema<'a> {
                             "initialize constexpr variables with a compile-time constant expression",
                         );
                     }
+                    // Review r2 stopgaps R2-01/R2-02 (decision 27): the VM
+                    // materializes namespace-scope variables at every function
+                    // entry, so mutable globals silently read stale values across
+                    // calls and array globals hit a broken read path. Reject both
+                    // outright; const/constexpr scalar globals stay accepted.
+                    // `extern` declarations without an initializer are
+                    // interface, not storage; virtual <name> stdlib headers
+                    // rely on them, so pure declarations stay accepted too.
+                    let is_array = matches!(ty, CppType::Array { .. });
+                    let is_pure_declaration = v.is_extern && v.init.is_none();
+                    // Stmt::LocalItem replays collect_item on function-body
+                    // items whose trailing variables arrive as Item::GlobalVar
+                    // (check/stmt.rs); those are locals, so only the single
+                    // top-level walk owns the file-scope verdict.
+                    if self.collecting_toplevel
+                        && !is_pure_declaration
+                        && ((!v.ty.is_const && !v.is_constexpr) || is_array)
+                    {
+                        let (feature, what) = if is_array {
+                            ("global.array", "an array global")
+                        } else {
+                            ("mutable.global", "a mutable namespace-scope variable")
+                        };
+                        self.bag.push_boxed(utiny_frontend_spi::unsupported_feature(
+                            self.file,
+                            v.span.clone(),
+                            feature,
+                            &format!("'{qn}' is {what}; only const scalar globals are supported"),
+                            "use a const scalar global or a function-local variable instead",
+                        ));
+                    }
                     self.global_vars.insert(
                         qn.clone(),
                         GlobalVarInfo {

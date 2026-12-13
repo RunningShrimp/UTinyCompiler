@@ -218,7 +218,10 @@ impl<'u> Lowerer<'u> {
         base_path: &[usize],
         bag: &mut DiagnosticBag,
     ) {
-        if is_arrow || !matches!(base.ty, CppType::Class(_)) {
+        // LValue class objects live in pointer-convention slots: their field
+        // access goes through the FieldPtr/LoadPtrAt walk. Only a PRValue
+        // aggregate actually sitting on the operand stack uses ProjectField.
+        if is_arrow || !matches!(base.ty, CppType::Class(_)) || base.cat == ValueCat::LValue {
             // Pointer path: addr_of base then FieldPtr chain
             self.lower_addr_of(fb, base, bag);
             let mut cur_ty = base.ty.strip_ref().clone();
@@ -258,6 +261,17 @@ impl<'u> Lowerer<'u> {
                 atomic: false,
                 source: self.sp(),
             });
+            if cur_ty.is_ref() {
+                // Reference member via the pointer walk: the slot value IS
+                // the bound address; reading `r` reads `*r` (C++ [expr.ref]).
+                let ref_ir = self.ty(&cur_ty);
+                fb.emit(InstructionV2::LoadPtrAt {
+                    ptr_ty: ref_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: self.sp(),
+                });
+            }
         } else {
             // Value path: ProjectField from the struct value
             self.lower_expr(fb, base, bag);
@@ -269,6 +283,17 @@ impl<'u> Lowerer<'u> {
                     field_idx: *fidx,
                 });
                 cur_ty = self.field_cpp_type_of(&cur_ty, *fidx);
+            }
+            if cur_ty.is_ref() {
+                // Reference member: the projected value IS the bound address;
+                // reading `r` reads `*r` (reference transparency).
+                let ref_ir = self.ty(&cur_ty);
+                fb.emit(InstructionV2::LoadPtrAt {
+                    ptr_ty: ref_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: self.sp(),
+                });
             }
         }
     }

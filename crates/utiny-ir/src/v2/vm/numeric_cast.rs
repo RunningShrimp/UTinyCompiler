@@ -18,8 +18,9 @@ pub(super) fn eval_cast(
             | CastMode::FloatToIntC11
             | CastMode::FloatToIntGo
             | CastMode::FloatToFloat
-            | CastMode::ComplexToComplex
     ) {
+        // ComplexToComplex deliberately stays in the main match below: it
+        // needs Complex64/Complex128 value arms, not the float-only helper.
         return eval_float_cast(table, value, to_kind, mode, source);
     }
     match (mode, value, to_kind) {

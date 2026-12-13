@@ -261,9 +261,14 @@ int main(void) {
             .any(|n| n["kind"] == "stdlib")
     );
 
-    // Host-dependent C header (<unistd.h>) rejected deterministically
+    // Host-dependent C header (<pthread.h>) rejected deterministically.
+    // <unistd.h> moved to the virtual stdlib header set (FIX-01..11), so
+    // the probe uses a header that is still host-excluded.
     let bad = TempProject::new();
-    bad.write("main.c", "#include <unistd.h>\nint main(void){return 0;}\n");
+    bad.write(
+        "main.c",
+        "#include <pthread.h>\nint main(void){return 0;}\n",
+    );
     bad.write(
         "project.json",
         r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"],"stdlib":true}"#,

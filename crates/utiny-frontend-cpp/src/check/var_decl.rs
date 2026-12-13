@@ -248,8 +248,7 @@ impl<'s, 'a> Ck<'s, 'a> {
             if let Some(ci) = self.s.classes.get(cn).cloned() {
                 if !ci.fields.is_empty() && elems.len() == 1 {
                     // `fs{{1,2,3}}` single brace for array field
-                    if let CppType::Class(_) = &ci.fields[0].ty {
-                    } else if matches!(ci.fields[0].ty, CppType::Array { .. }) {
+                    if matches!(ci.fields[0].ty, CppType::Array { .. }) {
                         if let CheckedExprKind::InitList(inner) = &elems[0].kind.clone() {
                             let conv: Vec<CheckedExpr> = inner
                                 .iter()
@@ -265,6 +264,27 @@ impl<'s, 'a> Ck<'s, 'a> {
                             }]);
                         }
                     }
+                }
+            }
+            // C++ [dcl.init.aggr]: a class with no user-provided constructor
+            // and no STL kind is an aggregate — brace elements initialize
+            // members in declaration order. Route to the aggregate path
+            // instead of resolve_ctor: the synthesized default ctor never
+            // matches a non-empty brace list, which used to strand the
+            // object cell (orphan stack operand -> E-IR-SHAPE).
+            if let Some(ci) = self.s.classes.get(cn).cloned() {
+                let has_user_ctor = ci.methods.iter().any(|m| m.is_ctor && !m.is_defaulted);
+                if !has_user_ctor
+                    && ci.stl_kind.is_none()
+                    && !ci.fields.is_empty()
+                    && elems.len() == ci.fields.len()
+                {
+                    let converted = elems
+                        .into_iter()
+                        .zip(ci.fields.iter())
+                        .map(|(e, f)| self.convert(e, &f.ty, span))
+                        .collect();
+                    return CheckedVarInit::Aggregate(converted);
                 }
             }
             let ce = self.construct_value(ty, elems, span);

@@ -183,3 +183,20 @@ fn anon_aggregate_operator_call() {
     );
     assert_eq!(val, 42);
 }
+
+/// Coverage: binding a `const char&` member to a plain `char` lvalue must
+/// widen qualifiers via CastAt{PtrToPtr} in aggregate lowering (int drops
+/// const in the IR type map, char keeps it), then read transparently.
+#[test]
+fn reference_member_qualifier_widen() {
+    let val = build_and_run_single(
+        "ref_widen",
+        r#"int main() {
+  char c = 120;
+  struct { const char& r; int v; } q{c, 7};
+  return q.r * 1000 + q.v;
+}
+"#,
+    );
+    assert_eq!(val, 120007);
+}

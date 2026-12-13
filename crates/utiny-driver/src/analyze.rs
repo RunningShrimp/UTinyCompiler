@@ -192,7 +192,14 @@ pub(crate) fn analyze_workspace_bag(
                     .iter()
                     .any(|m| m.module().exports.iter().any(|e| e.symbol == entry_sym));
                 if require_entry || has_entry {
-                    let link_result = if native_extern {
+                    // Layer split (N-30 follow-up): `check` (require_entry=false)
+                    // verifies name resolution only -- an import with no defining
+                    // module stays a native-extern placeholder (AC-NATIVE-07), so
+                    // calls to declared-but-undefined functions (e.g. C++ friend
+                    // declarations) resolve without a link diagnostic. `build`
+                    // (require_entry=true) keeps strict resolution and reports
+                    // E-LINK-UNRESOLVED-SYMBOL.
+                    let link_result = if native_extern || !require_entry {
                         utiny_ir::v2::link_modules_v2_bag_extern(
                             profile,
                             target,

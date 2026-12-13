@@ -117,7 +117,11 @@ impl<'s, 'a> Ck<'s, 'a> {
                         field_idx: fidx,
                         base_path,
                     },
-                    ty: fty,
+                    // Reference members read transparently: the *value* of
+                    // `r` is the value of its bound object (C++ [expr.ref]),
+                    // same as explicit `obj.r` in field_of.rs. Lowering
+                    // materializes the deref (lower_field_access ref tails).
+                    ty: fty.strip_ref().clone(),
                     cat: ValueCat::LValue,
                     span: span.clone(),
                 };

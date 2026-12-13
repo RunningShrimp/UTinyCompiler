@@ -80,7 +80,11 @@ impl<'s, 'a> Ck<'s, 'a> {
                         field_idx: fidx,
                         base_path,
                     },
-                    ty: fty,
+                    // Reference members read transparently: the *value* of
+                    // `r` is the value of its bound object (C++ [expr.ref]),
+                    // so the checked type strips the reference. Lowering
+                    // materializes the deref (lower_field_access Value path).
+                    ty: fty.strip_ref().clone(),
                     cat: ValueCat::LValue,
                     span: span.clone(),
                 };

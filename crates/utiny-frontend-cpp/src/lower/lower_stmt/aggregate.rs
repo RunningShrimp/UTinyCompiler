@@ -82,7 +82,29 @@ impl<'u> Lowerer<'u> {
                     field_idx: f.field_idx,
                     out_ptr_ty: fptr,
                 });
-                self.lower_expr(fb, e, bag);
+                if f.ty.is_ref() {
+                    // Reference member: bind by address (C++ [dcl.init.ref]) —
+                    // the member aliases the initializer object, so store the
+                    // initializer's address, widening qualifiers if needed
+                    // (int* -> const int*).
+                    self.lower_addr_of(fb, e, bag);
+                    let elem_ir = self.ty(&e.ty.strip_ref().clone());
+                    let addr_ty = self.table.intern(TypeKind::Pointer {
+                        target: elem_ir,
+                        qualifiers: Qualifiers::default(),
+                        allow_arithmetic: true,
+                    });
+                    if addr_ty != fty_ir {
+                        fb.emit(InstructionV2::CastAt {
+                            from: addr_ty,
+                            to: fty_ir,
+                            mode: CastMode::PtrToPtr,
+                            source: self.sp(),
+                        });
+                    }
+                } else {
+                    self.lower_expr(fb, e, bag);
+                }
                 fb.emit(InstructionV2::StorePtrAt {
                     ptr_ty: fptr,
                     volatile: false,

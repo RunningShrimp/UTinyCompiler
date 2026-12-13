@@ -88,7 +88,7 @@ impl<'s, 'a> Ck<'s, 'a> {
             for (i, a) in args.iter().enumerate() {
                 // StrLit decays to char-pointer before ctor param matching
                 // (C++ [lex.string]/[conv.array]) — same rank-2 as overload.
-                let rank = if crate::check_expr::resolve_overload::is_strlit_to_char_pointer(
+                let rank = if crate::check_expr::overload_helpers::is_strlit_to_char_pointer(
                     a,
                     &m.params[i],
                 ) {

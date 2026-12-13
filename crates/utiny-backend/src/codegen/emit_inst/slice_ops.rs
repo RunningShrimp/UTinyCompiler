@@ -58,7 +58,9 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 let sc = self.v();
                 self.line(format!("{sc} = extractvalue {{ptr, i64, i64}} {s}, 2"));
                 let need = self.v();
-                self.line(format!("{need} = icmp ule i64 {sl}, {sc}"));
+                // Grow only when the length reached the capacity (or the slice
+                // is nil), mirroring the VM oracle: len >= cap || data == null.
+                self.line(format!("{need} = icmp sge i64 {sl}, {sc}"));
                 let isnull = self.v();
                 self.line(format!("{isnull} = icmp eq ptr {sp}, null"));
                 let grow = self.v();
@@ -74,9 +76,19 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 self.em.decl("declare i64 @llvm.umax.i64(i64, i64)");
                 let nbytes = self.v();
                 self.line(format!("{nbytes} = mul i64 {nc2}, {esize}"));
-                self.em.decl("declare ptr @realloc(ptr, i64)");
+                // Go copy-on-grow: allocate a FRESH backing array. realloc
+                // would move (and free) the shared backing while other slice
+                // headers still reference it (stale-pointer SIGABRT or silent
+                // clobber), so copy the live elements over instead.
                 let npp = self.v();
-                self.line(format!("{npp} = call ptr @realloc(ptr {sp}, i64 {nbytes})"));
+                self.em.decl("declare ptr @malloc(i64)");
+                self.line(format!("{npp} = call ptr @malloc(i64 {nbytes})"));
+                let ncopy = self.v();
+                self.line(format!("{ncopy} = mul i64 {sl}, {esize}"));
+                self.em.decl("declare ptr @memcpy(ptr, ptr, i64)");
+                self.line(format!(
+                    "call ptr @memcpy(ptr {npp}, ptr {sp}, i64 {ncopy})"
+                ));
                 self.line(format!("br label %merge{n}"));
                 let _ = writeln!(self.out, "keep{n}:");
                 self.line(format!("br label %merge{n}"));

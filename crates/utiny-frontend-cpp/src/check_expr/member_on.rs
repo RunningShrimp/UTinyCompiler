@@ -1,5 +1,7 @@
 use super::*;
 
+use super::overload_helpers::{is_array_to_pointer_param, is_strlit_to_char_pointer};
+
 // ============================================================================
 // Calls, overload resolution, member access, indexing, casts
 // ============================================================================
@@ -141,14 +143,10 @@ impl<'s, 'a> Ck<'s, 'a> {
             for (i, a) in args.iter().enumerate() {
                 // C++ [conv.array]/[lex.string]: string literal decays to a
                 // pointer to its char element type — same rule the free-function
-                // overload path applies in resolve_overload.rs.
-                let rank = if crate::check_expr::resolve_overload::is_strlit_to_char_pointer(
-                    a,
-                    &m.params[i],
-                ) || crate::check_expr::resolve_overload::is_array_to_pointer_param(
-                    a,
-                    &m.params[i],
-                ) {
+                // overload path applies in overload_helpers.rs.
+                let rank = if is_strlit_to_char_pointer(a, &m.params[i])
+                    || is_array_to_pointer_param(a, &m.params[i])
+                {
                     Some(2u8)
                 } else if Self::udc_target_class(&m.params[i]).is_some()
                     && self.udc_ctor_viable(a, &m.params[i])
@@ -208,17 +206,12 @@ impl<'s, 'a> Ck<'s, 'a> {
             return self.error_expr(span);
         }
         let Some(m) = top.into_iter().next() else {
-            let related: Vec<utiny_core::diagnostic::RelatedSpan> = rejected
-                .iter()
-                .map(|(m, why)| {
-                    utiny_core::diagnostic::RelatedSpan::new(
-                        self.s.file.to_owned(),
-                        m.span.start,
-                        m.span.end,
-                        format!("not viable: {} — {}", m.display_sig, why),
-                    )
-                })
-                .collect();
+            let related = super::overload_helpers::not_viable_related(
+                self.s.file,
+                rejected
+                    .iter()
+                    .map(|(m, why)| (&m.span, m.display_sig.as_str(), why.as_str())),
+            );
             self.err_rel(
                 "E-CPP-OVERLOAD-NO-MATCH",
                 span,

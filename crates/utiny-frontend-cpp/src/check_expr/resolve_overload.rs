@@ -32,8 +32,8 @@ impl<'s, 'a> Ck<'s, 'a> {
                 // [conv.array]/[lex.string]: a string literal decays to a
                 // pointer to its char element type — rank as an exact-ish
                 // match (2) ahead of arbitrary pointer conversions.
-                let r = if is_strlit_to_char_pointer(a, &f.params[i])
-                    || is_array_to_pointer_param(a, &f.params[i])
+                let r = if super::overload_helpers::is_strlit_to_char_pointer(a, &f.params[i])
+                    || super::overload_helpers::is_array_to_pointer_param(a, &f.params[i])
                 {
                     Some(2u8)
                 } else if Self::udc_target_class(&f.params[i]).is_some()
@@ -138,8 +138,8 @@ impl<'s, 'a> Ck<'s, 'a> {
                 if let Some(udc) = self.udc_convert_arg(&a, &f.params[i], span) {
                     return udc;
                 }
-                if is_strlit_to_char_pointer(&a, &f.params[i])
-                    || is_array_to_pointer_param(&a, &f.params[i])
+                if super::overload_helpers::is_strlit_to_char_pointer(&a, &f.params[i])
+                    || super::overload_helpers::is_array_to_pointer_param(&a, &f.params[i])
                 {
                     // Retag only: lowering emits ConstString, whose value is
                     // already the address of the literal's char storage; a
@@ -177,22 +177,6 @@ impl<'s, 'a> Ck<'s, 'a> {
     }
 }
 
-/// StrLit actual participating in char-pointer parameter matching
-/// (C++ [conv.array]/[lex.string]: a string literal decays to a pointer to
-/// its char element type). Shared with the member-call path.
-pub(crate) fn is_strlit_to_char_pointer(a: &CheckedExpr, param: &CppType) -> bool {
-    matches!(a.kind, CheckedExprKind::StrLit(_))
-        && matches!(param, CppType::Pointer { pointee, .. } if matches!(**pointee, CppType::Char))
-}
-/// Array argument decaying to a pointer-to-element parameter
-/// (C++ [conv.array]/[temp.deduct.call]): rank-2 decay like string literals.
-pub(crate) fn is_array_to_pointer_param(a: &CheckedExpr, param: &CppType) -> bool {
-    if let CppType::Array { elem, .. } = &a.ty {
-        matches!(param, CppType::Pointer { pointee, .. } if **pointee == **elem)
-    } else {
-        false
-    }
-}
 impl<'s, 'a> Ck<'s, 'a> {
     /// Best conversion rank over all viable non-template overloads,
     /// computed read-only (no diagnostics). Some(0) = an exact match
@@ -211,8 +195,8 @@ impl<'s, 'a> Ck<'s, 'a> {
             let mut worst: u8 = 0;
             let mut ok = true;
             for (i, a) in args.iter().enumerate() {
-                let r = if is_strlit_to_char_pointer(a, &f.params[i])
-                    || is_array_to_pointer_param(a, &f.params[i])
+                let r = if super::overload_helpers::is_strlit_to_char_pointer(a, &f.params[i])
+                    || super::overload_helpers::is_array_to_pointer_param(a, &f.params[i])
                 {
                     Some(2u8)
                 } else if Self::udc_target_class(&f.params[i]).is_some()

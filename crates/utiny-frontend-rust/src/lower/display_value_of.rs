@@ -48,6 +48,15 @@ impl<'p, 'x> FnLower<'p, 'x> {
                     });
                 }
             }
+            t if t.is_float() => {
+                // Float Display: widen to f64 and use the shared formatter.
+                self.emit_cast(ty, &Ty::Float(super::super::types::FloatKind::F64));
+                self.emit(Inst::BuiltinAt {
+                    op: StdlibBuiltinOp::FormatF64,
+                    aux_ty: None,
+                    source: expr.span.clone(),
+                });
+            }
             _ => {
                 self.emit(Inst::Drop);
                 self.const_string("<value>");

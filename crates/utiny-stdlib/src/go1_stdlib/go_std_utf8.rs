@@ -127,6 +127,10 @@ func __utiny_fmt_one(a any) string {
         return __utiny_fmt_i64(int(v))
     case int32:
         return __utiny_fmt_i64(int(v))
+    case int8:
+        return __utiny_fmt_i64(int(v))
+    case int16:
+        return __utiny_fmt_i64(int(v))
     case uint:
         return __utiny_fmt_u64(uint64(v))
     case uint64:
@@ -139,6 +143,8 @@ func __utiny_fmt_one(a any) string {
         return __utiny_fmt_u64(uint64(v))
     case float64:
         return __utiny_fmt_f64(v)
+    case float32:
+        return __utiny_fmt_f64(float64(v))
     case bool:
         if v { return "true" }
         return "false"

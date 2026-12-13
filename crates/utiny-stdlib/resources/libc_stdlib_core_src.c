@@ -120,6 +120,25 @@ static int utiny_append_hex4(char *buf, int pos, unsigned long v) {
     }
     return pos;
 }
+static int utiny_append_u64(char *buf, int pos, unsigned long ux) {
+    if (ux == 0) {
+        *(buf + pos) = 48;
+        return pos + 1;
+    }
+    char digits[24];
+    int n = 0;
+    while (ux > 0) {
+        digits[n] = (char)(48 + (int)(ux % 10));
+        ux = ux / 10;
+        n = n + 1;
+    }
+    while (n > 0) {
+        n = n - 1;
+        *(buf + pos) = digits[n];
+        pos = pos + 1;
+    }
+    return pos;
+}
 int utiny_sprintf_0(char *buf, const char *fmt) {
     int i = 0;
     while (*(fmt + i) != 0) {
@@ -152,6 +171,8 @@ int utiny_sprintf_i(char *buf, const char *fmt, long val) {
                 } else {
                     pos = utiny_append_i64(buf, pos, val);
                 }
+            } else if (spec == 117) {
+                pos = utiny_append_u64(buf, pos, (unsigned long)val);
             } else {
                 pos = utiny_append_i64(buf, pos, val);
             }
@@ -237,6 +258,8 @@ int utiny_sprintf_iii(char *buf, const char *fmt, long a, long b, long c) {
             } else if (spec == 99) {
                 *(buf + pos) = (char)val;
                 pos = pos + 1;
+            } else if (spec == 117) {
+                pos = utiny_append_u64(buf, pos, (unsigned long)val);
             } else {
                 pos = utiny_append_i64(buf, pos, val);
             }

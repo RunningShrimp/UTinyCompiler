@@ -7,9 +7,18 @@ impl<'p, 'x> FnLower<'p, 'x> {
             LitExpr::Int { value, .. } => self.const_int(ty, *value),
             LitExpr::Float { bits, .. } => {
                 let id = self.ty_id(ty);
+                // `bits` always carries the f64 bit pattern produced by the lexer.
+                // A `f32`-typed literal must be narrowed numerically before emission:
+                // the VM materializes F32 constants with `f32::from_bits(bits as u32)`,
+                // so handing it raw f64 bits would reinterpret the low half as garbage.
+                let value_bits = if matches!(ty, Ty::Float(super::super::types::FloatKind::F32)) {
+                    u64::from((f64::from_bits(*bits) as f32).to_bits())
+                } else {
+                    *bits
+                };
                 self.emit(Inst::ConstFloat {
                     ty: id,
-                    bits: *bits,
+                    bits: value_bits,
                 });
             }
             LitExpr::Char(c) => self.const_int(&Ty::Char, i128::from(*c as u32)),

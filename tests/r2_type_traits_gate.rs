@@ -24,15 +24,6 @@ impl TempProject {
         fs::create_dir_all(&path).expect("create temp dir");
         Self(path)
     }
-
-    fn write(&self, rel: &str, contents: &str) -> PathBuf {
-        let full = self.0.join(rel);
-        if let Some(parent) = full.parent() {
-            fs::create_dir_all(parent).expect("create parent");
-        }
-        fs::write(&full, contents).expect("write file");
-        full
-    }
 }
 
 impl Drop for TempProject {

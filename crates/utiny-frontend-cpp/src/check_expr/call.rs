@@ -145,54 +145,10 @@ impl<'s, 'a> Ck<'s, 'a> {
                     CppType::Closure { id, params, ret } => {
                         // Generic lambda: monomorphize with the concrete argument
                         // types and call the fresh instantiation instead.
-                        let gid = match &ce.kind {
-                            CheckedExprKind::MakeLambda { lambda_id, .. } => Some(*lambda_id),
-                            CheckedExprKind::Var(n) => self.generic_lambda_vars.get(n).copied(),
-                            _ => None,
-                        };
-                        if let Some(gid) = gid {
-                            if self.s.generic_lambdas.contains_key(&gid) {
-                                let arg_tys: Vec<CppType> =
-                                    checked.iter().map(|a| a.ty.clone()).collect();
-                                let new_id = self.instantiate_generic_lambda(gid, &arg_tys, span);
-                                let inst = self
-                                    .lambdas
-                                    .iter()
-                                    .find(|l| l.id == new_id)
-                                    .cloned()
-                                    .expect("instantiated lambda");
-                                let caps = inst.captures.clone();
-                                let ptys: Vec<CppType> =
-                                    inst.params.iter().map(|p| p.ty.clone()).collect();
-                                let rt = inst.ret_type.clone();
-                                let conv: Vec<CheckedExpr> = checked
-                                    .into_iter()
-                                    .zip(ptys.iter())
-                                    .map(|(a, p)| self.convert(a, p, span))
-                                    .collect();
-                                let callee = CheckedExpr {
-                                    kind: CheckedExprKind::MakeLambda {
-                                        lambda_id: new_id,
-                                        captures: caps,
-                                    },
-                                    ty: CppType::Closure {
-                                        id: new_id,
-                                        params: ptys,
-                                        ret: Box::new(rt.clone()),
-                                    },
-                                    cat: ValueCat::PRValue,
-                                    span: span.clone(),
-                                };
-                                return CheckedExpr {
-                                    kind: CheckedExprKind::CallIndirect {
-                                        callee: Box::new(callee),
-                                        args: conv,
-                                    },
-                                    ty: rt,
-                                    cat: ValueCat::PRValue,
-                                    span: span.clone(),
-                                };
-                            }
+                        if let Some(done) =
+                            self.monomorphize_generic_lambda_call(&ce, &checked, span)
+                        {
+                            return done;
                         }
                         let _ = id;
                         let conv: Vec<CheckedExpr> = checked

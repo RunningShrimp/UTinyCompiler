@@ -115,6 +115,7 @@ pub(crate) fn discover_cargo_root(root: PathBuf) -> DiagnosticResult<ProjectInpu
             modules,
             include_dirs: Vec::new(),
             defines: BTreeMap::new(),
+            forced_includes: Vec::new(),
             stdlib: true,
             entry_module: None,
             schema_version: None,

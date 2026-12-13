@@ -22,29 +22,17 @@ impl<'a> Preprocessor<'a> {
             ));
         }
         let mut out = String::with_capacity(input.len());
-        // Rescan worklist (ISO C 6.10.3.1): object-like macro expansion results are
-        // spliced back in front of the remaining input so a produced function-like
-        // macro name (e.g. `#define A B` + `A(x)` -> `B(x)`) is expanded in turn.
+        // Rescan worklist (ISO C 6.10.3.1): object-like expansion results are spliced
+        // back in front of the remaining input so a produced function-like macro name
+        // (e.g. `#define A B` + `A(x)` -> `B(x)`) is expanded in turn.
         let mut work = input.to_owned();
         let mut i = 0;
         while i < work.len() {
             let bytes = work.as_bytes();
             let b = bytes[i];
             if b == b'"' || b == b'\'' {
-                let quote = b;
                 let start = i;
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                        i += 2;
-                        continue;
-                    }
-                    if bytes[i] == quote {
-                        i += 1;
-                        break;
-                    }
-                    i += 1;
-                }
+                i = skip_quoted(bytes, i);
                 out.push_str(&work[start..i]);
                 continue;
             }
@@ -90,10 +78,31 @@ impl<'a> Preprocessor<'a> {
                                         )
                                     })?;
                                 i = end_pos;
-                                let substituted =
-                                    substitute_macro_body(&mdef.body, params, mdef.variadic, &args);
                                 let site_start = base_out_offset + out.len();
                                 hide.insert(ident.to_owned());
+                                // C11 6.10.3.1p1: each argument is fully macro-expanded
+                                // before substitution; #/## operands are exempt and
+                                // substitute_macro_body keeps the raw spelling there.
+                                let mut args_expanded = Vec::with_capacity(args.len());
+                                for arg in &args {
+                                    args_expanded.push(self.expand_text(
+                                        file,
+                                        line_no,
+                                        call_span,
+                                        arg,
+                                        hide,
+                                        depth + 1,
+                                        false,
+                                        site_start,
+                                    )?);
+                                }
+                                let substituted = substitute_macro_body(
+                                    &mdef.body,
+                                    params,
+                                    mdef.variadic,
+                                    &args,
+                                    &args_expanded,
+                                );
                                 let expanded = self.expand_text(
                                     file,
                                     line_no,
@@ -143,12 +152,10 @@ impl<'a> Preprocessor<'a> {
                                     .map(|m| m.params.is_some())
                                     .unwrap_or(false);
                             if redirects_to_fn_macro {
-                                // ISO C 6.10.3.1 rescan (scoped): an object-like macro
-                                // whose body is exactly a function-like macro name must
-                                // splice the name back so the following argument tokens
-                                // form its invocation (e.g. `#define A B` + `A(x)`).
-                                // Scoped to this exact shape to keep hide-set semantics
-                                // intact for self-referential and chained object macros.
+                                // ISO C 6.10.3.1 rescan (scoped): an object-like macro whose
+                                // body is exactly a function-like macro name splices the name
+                                // back so the following tokens form its invocation. Scoped to
+                                // this exact shape to keep hide-set semantics intact.
                                 work = format!("{}{}", expanded, &work[i..]);
                                 i = 0;
                                 continue;
@@ -181,7 +188,7 @@ impl<'a> Preprocessor<'a> {
         span: &Range<usize>,
         raw: &str,
     ) -> DiagnosticResult<u64> {
-        // First resolve `defined(X)` and `defined X` before macro expansion
+        // Resolve `defined(X)` / `defined X` before macro expansion.
         let with_defined = resolve_defined_ops(raw, &self.macros);
         let mut hide = BTreeSet::new();
         let expanded = self.expand_text(file, 1, span, &with_defined, &mut hide, 0, false, 0)?;
@@ -194,105 +201,4 @@ impl<'a> Preprocessor<'a> {
         };
         parser.parse_ternary()
     }
-}
-
-pub(crate) fn resolve_defined_ops(raw: &str, macros: &BTreeMap<String, MacroDef>) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let bytes = raw.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
-            let start = i;
-            i += 1;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            let word = &raw[start..i];
-            if word == "defined" {
-                let mut j = i;
-                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                let has_paren = j < bytes.len() && bytes[j] == b'(';
-                if has_paren {
-                    j += 1;
-                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                        j += 1;
-                    }
-                }
-                let id_start = j;
-                while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
-                    j += 1;
-                }
-                let name = &raw[id_start..j];
-                if has_paren {
-                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                        j += 1;
-                    }
-                    if j < bytes.len() && bytes[j] == b')' {
-                        j += 1;
-                    }
-                }
-                out.push(if macros.contains_key(name) { '1' } else { '0' });
-                i = j;
-                continue;
-            }
-            out.push_str(word);
-        } else {
-            out.push(bytes[i] as char);
-            i += 1;
-        }
-    }
-    out
-}
-
-pub(crate) fn parse_macro_args(input: &str, mut i: usize) -> Option<(Vec<String>, usize)> {
-    let bytes = input.as_bytes();
-    let mut args = Vec::new();
-    let mut cur = String::new();
-    let mut depth = 0_usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'"' || b == b'\'' {
-            let q = b;
-            let s = i;
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == q {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            cur.push_str(&input[s..i]);
-            continue;
-        }
-        match b {
-            b'(' => {
-                depth += 1;
-                cur.push('(');
-            }
-            b')' if depth == 0 => {
-                if !cur.trim().is_empty() || !args.is_empty() {
-                    args.push(cur.trim().to_owned());
-                }
-                return Some((args, i + 1));
-            }
-            b')' => {
-                depth -= 1;
-                cur.push(')');
-            }
-            b',' if depth == 0 => {
-                args.push(cur.trim().to_owned());
-                cur.clear();
-            }
-            _ => cur.push(b as char),
-        }
-        i += 1;
-    }
-    None
 }

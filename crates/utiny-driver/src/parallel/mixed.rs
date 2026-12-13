@@ -171,6 +171,7 @@ fn group_workspace(ws: &WorkspaceSnapshot, modules: &[ModuleSnapshot]) -> Worksp
         defines: ws.defines.clone(),
         stdlib: ws.stdlib,
         entry_module: ws.entry_module.clone(),
+        forced_includes: ws.forced_includes.clone(),
     }
 }
 

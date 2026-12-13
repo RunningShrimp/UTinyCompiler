@@ -63,6 +63,8 @@ pub struct WorkspaceConfig {
     pub include_dirs: Vec<String>,
     #[serde(default)]
     pub defines: BTreeMap<String, String>,
+    #[serde(default)]
+    pub forced_includes: Vec<String>,
     #[serde(default = "default_true")]
     pub stdlib: bool,
     #[serde(default)]
@@ -104,6 +106,7 @@ pub struct WorkspaceSnapshot {
     pub defines: BTreeMap<String, String>,
     pub stdlib: bool,
     pub entry_module: Option<String>,
+    pub forced_includes: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]

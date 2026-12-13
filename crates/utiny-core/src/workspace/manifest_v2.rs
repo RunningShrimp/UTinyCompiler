@@ -204,6 +204,7 @@ pub(super) fn load_v2(
         modules: raw.modules,
         include_dirs: raw.include_dirs,
         defines: raw.defines,
+        forced_includes: raw.forced_includes,
         stdlib: raw.stdlib.unwrap_or(true),
         entry_module: raw.entry_module,
         schema_version: Some(MANIFEST_SCHEMA_VERSION),

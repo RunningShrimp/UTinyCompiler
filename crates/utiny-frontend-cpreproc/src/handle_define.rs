@@ -128,7 +128,12 @@ impl<'a> Preprocessor<'a> {
         Ok(())
     }
 
-    fn resolve_header(&self, current_file: &str, target: &str, is_angle: bool) -> Option<String> {
+    pub(crate) fn resolve_header(
+        &self,
+        current_file: &str,
+        target: &str,
+        is_angle: bool,
+    ) -> Option<String> {
         // 1. Relative to current file directory (for quoted includes)
         if !is_angle {
             if let Some(parent) = Path::new(current_file).parent() {

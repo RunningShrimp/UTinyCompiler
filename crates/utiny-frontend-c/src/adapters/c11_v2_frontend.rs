@@ -103,13 +103,14 @@ pub(super) fn prepare_c_unit_key(
             ));
             continue;
         };
-        let (unit_opt, ubag) = utiny_frontend_cpreproc::preprocess_unit_bag_with_mode(
+        let (unit_opt, ubag) = utiny_frontend_cpreproc::preprocess_unit_bag_with_mode_and_forced(
             fpath,
             src,
             &header_map,
             &inc_dirs,
             &defs,
             mode,
+            &ws.forced_includes,
             Default::default(),
         );
         bag.merge(ubag);
@@ -201,13 +202,14 @@ pub(super) fn compile_c_unit(
             ));
             continue;
         };
-        let (unit_opt, ubag) = utiny_frontend_cpreproc::preprocess_unit_bag_with_mode(
+        let (unit_opt, ubag) = utiny_frontend_cpreproc::preprocess_unit_bag_with_mode_and_forced(
             fpath,
             src,
             &header_map,
             &inc_dirs,
             &defs,
             mode,
+            &ctx.workspace.forced_includes,
             ctx.limits,
         );
         bag.merge(ubag);

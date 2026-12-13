@@ -115,6 +115,28 @@ pub fn preprocess_unit_with_mode(
     defines: &BTreeMap<String, String>,
     mode: CStandardMode,
 ) -> DiagnosticResult<PreprocessedUnit> {
+    preprocess_unit_with_mode_and_forced(
+        file_path,
+        source,
+        headers,
+        include_dirs,
+        defines,
+        mode,
+        &[],
+    )
+}
+
+/// Variant of [`preprocess_unit_with_mode`] that force-includes the named
+/// headers before the unit's own first line (clang/gcc `-include` semantics).
+pub fn preprocess_unit_with_mode_and_forced(
+    file_path: &str,
+    source: &str,
+    headers: &BTreeMap<String, String>,
+    include_dirs: &[String],
+    defines: &BTreeMap<String, String>,
+    mode: CStandardMode,
+    forced_includes: &[String],
+) -> DiagnosticResult<PreprocessedUnit> {
     let stdc_ver = match mode {
         CStandardMode::C11 => "201112L",
         CStandardMode::C23 => "202311L",
@@ -167,6 +189,22 @@ pub fn preprocess_unit_with_mode(
         direct_user_includes: Vec::new(),
         output: String::new(),
     };
+    // Forced includes (clang/gcc `-include` semantics): each named header is
+    // processed as a real file pushed before the unit's own first line, so
+    // macro origins and diagnostic spans point at the forced file itself.
+    for fi in forced_includes {
+        let resolved = pp.resolve_header("", fi, true);
+        let text = resolved.as_ref().and_then(|r| pp.headers.get(r)).cloned();
+        let Some((resolved, text)) = resolved.zip(text) else {
+            return Err(pp_err(
+                file_path,
+                0..0,
+                "E-PP-INCLUDE-NOT-FOUND",
+                format!("forced include not found: {fi}"),
+            ));
+        };
+        pp.process_file(&resolved, &text, 0)?;
+    }
     pp.process_file(file_path, source, 0)?;
 
     let macro_defs = pp.macros.into_iter().map(|(k, v)| (k, v.origin)).collect();
@@ -210,8 +248,41 @@ pub fn preprocess_unit_bag_with_mode(
     mode: CStandardMode,
     limits: DiagnosticLimits,
 ) -> (Option<PreprocessedUnit>, DiagnosticBag) {
+    preprocess_unit_bag_with_mode_and_forced(
+        file_path,
+        source,
+        headers,
+        include_dirs,
+        defines,
+        mode,
+        &[],
+        limits,
+    )
+}
+
+/// Variant of [`preprocess_unit_bag_with_mode`] with forced includes
+/// (clang/gcc `-include` semantics).
+#[allow(clippy::too_many_arguments)]
+pub fn preprocess_unit_bag_with_mode_and_forced(
+    file_path: &str,
+    source: &str,
+    headers: &BTreeMap<String, String>,
+    include_dirs: &[String],
+    defines: &BTreeMap<String, String>,
+    mode: CStandardMode,
+    forced_includes: &[String],
+    limits: DiagnosticLimits,
+) -> (Option<PreprocessedUnit>, DiagnosticBag) {
     let mut bag = DiagnosticBag::new(limits);
-    match preprocess_unit_with_mode(file_path, source, headers, include_dirs, defines, mode) {
+    match preprocess_unit_with_mode_and_forced(
+        file_path,
+        source,
+        headers,
+        include_dirs,
+        defines,
+        mode,
+        forced_includes,
+    ) {
         Ok(unit) => {
             emit_unused_include_warnings(file_path, &unit, &mut bag);
             (Some(unit), bag)

@@ -7,7 +7,7 @@
 //! leak raw operator tokens into the parser (fmt/base.h routes all pragmas
 //! through such macros).
 
-use crate::expand_text::parse_macro_args;
+use crate::pp_text_utils::parse_macro_args;
 
 /// If a `_Pragma` invocation starts at `cursor` (the offset just past the
 /// `_Pragma` identifier), return the offset just past its closing `)`;

@@ -49,6 +49,7 @@ fn ws_with_modules(entries: &[(&str, &[(&str, &str)])]) -> WorkspaceSnapshot {
         defines: BTreeMap::new(),
         stdlib: false,
         entry_module: None,
+        forced_includes: Vec::new(),
     }
 }
 

@@ -19,6 +19,8 @@ pub(super) struct RawWorkspaceManifest {
     #[serde(default)]
     pub(super) defines: BTreeMap<String, String>,
     #[serde(default)]
+    pub(super) forced_includes: Vec<String>,
+    #[serde(default)]
     pub(super) stdlib: Option<bool>,
     #[serde(default)]
     pub(super) entry_module: Option<String>,
@@ -170,6 +172,9 @@ fn load_v1(root: PathBuf, raw: RawWorkspaceManifest) -> DiagnosticResult<Project
             for inc in &raw.include_dirs {
                 validate_logical_path(inc)?;
             }
+            for inc in &raw.forced_includes {
+                validate_logical_path(inc)?;
+            }
             if all_files.is_empty() {
                 return Err(Diagnostic::project_config(
                     "E-PROJECT-EMPTY-MANIFEST",
@@ -183,6 +188,7 @@ fn load_v1(root: PathBuf, raw: RawWorkspaceManifest) -> DiagnosticResult<Project
                 modules,
                 include_dirs: raw.include_dirs,
                 defines: raw.defines,
+                forced_includes: raw.forced_includes,
                 stdlib: raw.stdlib.unwrap_or(true),
                 entry_module: raw.entry_module,
                 schema_version: None,

@@ -25,6 +25,7 @@ pub(crate) fn capture_workspace(input: &ProjectInput) -> DiagnosticResult<Worksp
             defines: BTreeMap::new(),
             stdlib: false,
             entry_module: None,
+            forced_includes: Vec::new(),
         });
     };
 
@@ -198,6 +199,7 @@ pub(crate) fn capture_workspace(input: &ProjectInput) -> DiagnosticResult<Worksp
         defines: cfg.defines.clone(),
         stdlib: cfg.stdlib,
         entry_module: cfg.entry_module.clone(),
+        forced_includes: cfg.forced_includes.clone(),
     })
 }
 

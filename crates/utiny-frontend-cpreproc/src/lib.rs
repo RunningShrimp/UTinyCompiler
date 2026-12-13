@@ -16,6 +16,7 @@ mod limits;
 mod pp_expr_parser;
 #[cfg(test)]
 mod pp_expr_parser_test;
+mod pp_text_utils;
 mod process_file;
 mod skip_pragma_operator_fn;
 mod substitute_macro_body_fn;
@@ -26,13 +27,16 @@ use collect_ident_words_fn::emit_unused_include_warnings;
 pub use limits::{
     CStandardMode, DirectUserInclude, ExpansionSite, LineOrigin, MAX_INCLUDE_DEPTH,
     MAX_MACRO_DEPTH, MAX_PREPROC_OUTPUT_BYTES, MacroOrigin, PreprocessedUnit, preprocess_unit,
-    preprocess_unit_bag, preprocess_unit_bag_with_mode, preprocess_unit_with_mode,
+    preprocess_unit_bag, preprocess_unit_bag_with_mode, preprocess_unit_bag_with_mode_and_forced,
+    preprocess_unit_with_mode, preprocess_unit_with_mode_and_forced,
 };
 use limits::{CondFrame, MacroDef, Preprocessor};
 pub use pp_expr_parser::c11_error;
 use pp_expr_parser::pp_err;
-use skip_pragma_operator_fn::skip_pragma_operator;
-use substitute_macro_body_fn::{
-    normalize_rel_path, split_first_word, strip_comments_and_splice, substitute_macro_body,
+use pp_text_utils::{
+    normalize_rel_path, parse_macro_args, resolve_defined_ops, skip_quoted, split_first_word,
+    strip_comments_and_splice,
 };
+use skip_pragma_operator_fn::skip_pragma_operator;
+use substitute_macro_body_fn::substitute_macro_body;
 use tokenize_pp_expr_fn::{PpExprParser, tokenize_pp_expr};

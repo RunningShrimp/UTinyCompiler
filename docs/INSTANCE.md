@@ -63,7 +63,7 @@
 
 - **技术栈**（轮 3 已确认）：Rust 2024、最低 1.85、单机 CLI + 同进程 Rust 库、无网络服务；纯编译器边界（C3/C8.5/C10）2026-12-03 用户书面批准。
 - **质量档位**（轮 4 已确认）：production、严格 TDD、规格先行、AI 不得自行新增依赖、SKILL.md ≤300 行、工作区总行覆盖率 ≥80%（`cargo llvm-cov --fail-under-lines 80`）。
-- **文件纪律**：`crates/*/src` 下 `.rs` ≤300 行；唯一登记豁免 `crates/utiny-ir/src/v2/inst.rs`（703 行，`enum InstructionV2` 405 行须整体定义，ADR-020 登记，只可变短）。
+- **文件纪律**：`crates/*/src` 下 `.rs` ≤300 行；唯一登记豁免 `crates/utiny-ir/src/v2/inst/instruction.rs`（419 行，`enum InstructionV2` 405 行须整体定义，ADR-020 登记，只可变短）。T12 拆分（2026-12-13，review r2 裁决 25）：原 733 行单文件 `inst.rs` 拆为 `inst/{mod.rs 11, program.rs 205, instruction.rs 419, ops.rs 131}`，`mod.rs` 显式 re-export 保持 `v2::inst::X` 公开路径不变。
 - **ABI 三决策**（M0 全取 A，2026-12-09）：宿主 `clang` 为布局/调用约定唯一事实源；校验器为 `utiny-driver` 子模块、清单 `schema_version: 2`；仅显式 C 名可导出。
 - **冲突裁决序**：用户本轮确认 > 探测事实 > 上游沉淀 > 书单原则 > 模板默认值；无法裁决时单独询问用户，不静默选择。
 - **书单矩阵**：主体 9 + L/D/P/C 各 6 组共 225 本的启用状态（L-B/L-C/L-F/D-C/P-E 关闭、C-F 强制）见归档件第五节，不再在此重复。

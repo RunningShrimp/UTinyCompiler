@@ -13,12 +13,18 @@ pub(crate) fn call_result_cat(ret: &CppType) -> ValueCat {
     }
 }
 
-/// receiver prefers the non-const candidate and vice versa).
-pub(crate) fn tie_break_by_recv_const(top: &mut Vec<MethodInfo>, recv_cat: ValueCat) {
+/// [over.match.funcs]: the implicit object parameter carries the receiver's
+/// const qualification — a const lvalue receiver prefers the const overload;
+/// an rvalue (or non-const lvalue) receiver prefers the non-const one.
+pub(crate) fn tie_break_by_recv_const(
+    top: &mut Vec<MethodInfo>,
+    recv_cat: ValueCat,
+    recv_const: bool,
+) {
     if top.len() < 2 {
         return;
     }
-    let want_const = !matches!(recv_cat, ValueCat::LValue);
+    let want_const = recv_const && matches!(recv_cat, ValueCat::LValue);
     let pref: Vec<MethodInfo> = top
         .iter()
         .filter(|m| m.is_const == want_const)

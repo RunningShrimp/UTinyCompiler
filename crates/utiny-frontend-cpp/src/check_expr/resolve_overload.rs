@@ -193,10 +193,53 @@ pub(crate) fn is_array_to_pointer_param(a: &CheckedExpr, param: &CppType) -> boo
         false
     }
 }
-/// UDC viability ([over.best.istream]-style ctor conversion): the argument's
-/// type (or its decayed char-pointer form) must be constructible into the
-/// class parameter via a single-argument constructor.
 impl<'s, 'a> Ck<'s, 'a> {
+    /// Best conversion rank over all viable non-template overloads,
+    /// computed read-only (no diagnostics). Some(0) = an exact match
+    /// exists; None = no viable overload. Used by `call_named` for the
+    /// [over.match.best] template-vs-non-template ordering probe.
+    pub(crate) fn best_overload_rank(
+        &mut self,
+        overloads: &[FreeFuncInfo],
+        args: &[CheckedExpr],
+    ) -> Option<u8> {
+        let mut best: Option<u8> = None;
+        for f in overloads {
+            if args.len() < f.min_args || args.len() > f.params.len() {
+                continue;
+            }
+            let mut worst: u8 = 0;
+            let mut ok = true;
+            for (i, a) in args.iter().enumerate() {
+                let r = if is_strlit_to_char_pointer(a, &f.params[i])
+                    || is_array_to_pointer_param(a, &f.params[i])
+                {
+                    Some(2u8)
+                } else if Self::udc_target_class(&f.params[i]).is_some()
+                    && self.udc_ctor_viable(a, &f.params[i])
+                {
+                    Some(4u8)
+                } else {
+                    self.conv_rank_cat(&a.ty, &f.params[i], a.cat)
+                };
+                match r {
+                    Some(rank) => worst = worst.max(rank),
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                best = Some(match best {
+                    Some(b) => b.min(worst),
+                    None => worst,
+                });
+            }
+        }
+        best
+    }
+
     pub(crate) fn udc_ctor_viable(&mut self, a: &CheckedExpr, param: &CppType) -> bool {
         let Some(cname) = Self::udc_target_class(param) else {
             return false;

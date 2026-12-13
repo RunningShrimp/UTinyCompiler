@@ -269,6 +269,23 @@ impl<'s, 'a> Ck<'s, 'a> {
             // speculative ([temp.deduct]): suppress NoMatch, deduce a fresh
             // instance, re-emit only if the fallback also fails.
             let has_template = self.s.func_templates.contains_key(name);
+            if has_template {
+                // [over.match.best]: a function-template specialization that
+                // is an exact match beats a non-template overload that only
+                // converts. Without this ordering the speculative resolve
+                // silently picks the converted non-template candidate (probe
+                // ov3: f(1) must resolve to template<T> f(T), not f(long)).
+                let nt_rank = self.best_overload_rank(&overloads, &args);
+                if nt_rank.is_some_and(|rank| rank > 0) {
+                    if let Some(defs) = self.s.func_templates.get(name).cloned() {
+                        let t =
+                            self.instantiate_func_template(name, &defs, args.clone(), span, &[]);
+                        if !matches!(t.ty, CppType::Error) {
+                            return t;
+                        }
+                    }
+                }
+            }
             let r = self.resolve_overload(name, &overloads, args.clone(), span, !has_template);
             if has_template && matches!(r.ty, CppType::Error) {
                 return self.deduce_fresh_instance(name, args, span);

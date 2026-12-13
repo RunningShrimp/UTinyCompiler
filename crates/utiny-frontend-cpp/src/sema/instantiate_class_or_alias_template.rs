@@ -7,6 +7,35 @@ impl<'a> Sema<'a> {
         args: &[TemplateArgVal],
         call_span: &Span,
     ) -> CppType {
+        // Decision 27 stopgap (r2 action 11, R2-03): the bundled virtual
+        // <type_traits> carries deliberately wrong placeholder bodies for
+        // conditional (always selects T), make_unsigned(_t) (always
+        // unsigned long), remove_reference (identity) and is_unsigned
+        // (always true). Instantiating any of them would silently produce
+        // a wrong value, so reject at the instantiation point instead.
+        // is_same / is_pointer are real partial specializations and stay
+        // usable. Bare-name match also rejects unqualified spellings; a
+        // user-defined template sharing one of these names is rejected
+        // too, accepted as part of the stopgap.
+        const APPROX_TYPE_TRAITS: [&str; 5] = [
+            "conditional",
+            "make_unsigned",
+            "make_unsigned_t",
+            "remove_reference",
+            "is_unsigned",
+        ];
+        let bare = base_name.rsplit("::").next().unwrap_or(base_name);
+        if APPROX_TYPE_TRAITS.contains(&bare) {
+            self.bag.push_boxed(utiny_frontend_spi::unsupported_feature(
+                self.file,
+                call_span.clone(),
+                "cpp.type-traits",
+                &format!("std::{bare} from <type_traits> is not implemented; the bundled header only carries a placeholder body that would silently produce a wrong value"),
+                "avoid this type trait or track its real implementation",
+            ));
+            return CppType::Error;
+        }
+
         // 1. Built-in STL templates
         if let Some(stl_ty) = self.try_instantiate_stl_template(base_name, args, call_span) {
             return stl_ty;

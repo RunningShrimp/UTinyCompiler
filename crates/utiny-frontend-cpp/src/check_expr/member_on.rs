@@ -185,7 +185,16 @@ impl<'s, 'a> Ck<'s, 'a> {
             .filter(|(r, _)| Some(*r) == best)
             .map(|(_, m)| m)
             .collect();
-        super::overload_helpers::tie_break_by_recv_const(&mut top, recv.cat);
+        // [over.match.funcs]: the implicit object parameter carries the
+        // receiver's const qualification. Local-object constness lives in
+        // the symbol table (VInfo.is_const); `this` mirrors this_const;
+        // temporaries and call results are non-const values.
+        let recv_is_const = match &recv.kind {
+            CheckedExprKind::This => self.this_const,
+            CheckedExprKind::Var(name) => self.lookup(name).map(|v| v.is_const).unwrap_or(false),
+            _ => false,
+        };
+        super::overload_helpers::tie_break_by_recv_const(&mut top, recv.cat, recv_is_const);
         if top.len() > 1 {
             let related =
                 super::overload_helpers::related_candidates(self.s.file, &top, "candidate: ");

@@ -138,7 +138,8 @@
 | REV-02 | `docs/specs/SPEC-TYPE-001.md` 范围与版本条款 | 0.2 仅含 `f32`、固定数组、命名结构体；禁止隐式转换；字符串/切片/指针/枚举/泛型/`f64` 延期 | 由 `SPEC-TYPE-002` 承接并扩展至 C11/Go 全量类型（M1–M6）；`SPEC-TYPE-001` 的 `f32` 拼写、IEEE 除零与 64 KiB 值聚合上限作为 M1–M2 子集决策完整保留 | `c0-safe/0.1`、`go0/0.1` 不受影响 |
 | REV-03 | `docs/design/adr/ADR-005-type-table-and-ir-v2.md` | 仅定义 `f32`/数组/结构体 `TypeTable`，不承诺内存模型、指针、动态派发或并发 | 由 `ADR-006`（数据模型与数值语义）、`ADR-007`（全量 `TypeTable` 与 IR v2）与 `ADR-008`（`utiny-vm64-v2` 句柄内存、动态派发与单线程调度器）系统化扩展 | `utiny.ir.v1` 与 `utiny-vm32-v1` 完整保留 |
 | REV-04 | 虚拟目标数据模型默认值（`ADR-006`） | 首版仅有 `utiny-vm32-v1`（32 位 `i32`） | 拟定 `utiny-vm64-v2` 采用 `LP64-det` 小端模型：C `int=32`、`long=64`、`long long=64`、`long double=f64`、`char=signed`；Go `int`/`uint`/`uintptr=64` | 独立 target ID 隔离 |
-| REV-05 | C11 UB 与浮点转整越界策略（`ADR-006`） | C0 仅规定 32 位 `int` checked 算术 | 拟定 C11 有符号溢出/非法移位/浮点转整越界/非法指针均触发确定性 `E-VM-*` 陷阱；Go 整型补码回绕、浮点转整越界采用确定性饱和截断（或待裁决） | 仅作用于 `0.2` profiles |
+ | REV-05 | C11 UB 与浮点转整越界策略（`ADR-006`） | C0 仅规定 32 位 `int` checked 算术 | 拟定 C11 有符号溢出/非法移位/浮点转整越界/非法指针均触发确定性 `E-VM-*` 陷阱；Go 整型补码回绕、浮点转整越界采用确定性饱和截断（或待裁决） | 仅作用于 `0.2` profiles |
+ | REV-6 | `crates/utiny-ir/src/v2/types.rs` 值聚合上限 | `MAX_BY_VALUE_AGGREGATE_BYTES = 65_536`（64 KiB，`SPEC-TYPE-001` 子集决策） | 2026-12-13 r2 审查动作 10（裁决 31(a)，R2-41）上调为 `16_777_216`（16 MiB）；超限诊断带位置与 help；`c-lz4` 棘轮基线 2→0 | `0.1` 行为随共享 IR 验证器同步放宽；ABI 边界按值 16 字节上限（ABI-CC-03）不变 |
 
 ## 验收与追溯
 

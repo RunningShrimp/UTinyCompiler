@@ -187,7 +187,7 @@ layout_digest      = sha256(canonical_layout_table)
 - **ABI-LAYOUT-03**：`size % align == 0`；违反即为前端/布局实现缺陷。
 - **ABI-LAYOUT-04**：`Unit`/空结构体只允许作返回值或 utiny 内部；C++ 空类按值越界需在头文件显式声明尺寸，否则 `E-ABI-LAYOUT-MISMATCH`（P3.1，`TODO`）。
 - **ABI-LAYOUT-05**：`align > 8` 的 over-aligned 类型**并非 C ABI 禁止按值**：clang 实测（2026-12-07，证据见 `docs/acceptance/evidence/abi-clang-baseline-2026-12-07.md` 例 e）两目标均按值传递——16 字节 `aligned(16)` 结构在 aarch64 coerce 为 `i128`、在 x86_64 为 `i64`，签名无 `byval`/`align`。v1 出于跨目标一致性保留保守限制：该形态不得按值跨边界，只能经指针；违反报 `E-ABI-TYPE-UNSUPPORTED`（P3.1o 已接入：模块验证对 public export 的按值参数/结果、链接期对 extern import 的按值参数/结果都在 ABI 校验阶段拒绝并给出 align/size；指向该类型的指针与 `is_hidden` 编译器 helper 豁免，2026-12-08）。旧稿称其为 C ABI 要求并以 `W-ABI-ALIGN-DOWNGRADE` 报错，该依据与该码位已作废（2026-12-07 留痕）。
-- **ABI-LAYOUT-06**：`MAX_BY_VALUE_AGGREGATE_BYTES = 65_536`（`crates/utiny-ir/src/v2/types.rs`）是内部健全性上限，**不是 ABI 许可**；边界按值上限为 16 字节，超过必须间接（ABI-CC-03）。
+ - **ABI-LAYOUT-06**：`MAX_BY_VALUE_AGGREGATE_BYTES = 65_536`（`crates/utiny-ir/src/v2/types.rs`；2026-12-13 裁决 31(a) 由 64 KiB 上调）是内部健全性上限，**不是 ABI 许可**；边界按值上限为 16 字节，超过必须间接（ABI-CC-03）。
 - **ABI-LAYOUT-07**：`TaggedEnum` 的 `align_up_8(4 + max_payload)` 是当前实现公式，未在 C ABI 中定义；跨语言按值传递在 U-ABI-02 解决前一律 `E-ABI-TYPE-UNSUPPORTED`。
 - **ABI-LAYOUT-08**：生成的 `utiny_abi.h` 必须字节确定：同一 IR 在任意 `--jobs`、任意缓存状态下输出相同 SHA-256。验证：`TEST-ABI-LAYOUT-08`。
 - **ABI-LAYOUT-09**：`String`/`Slice`/`Interface` 的尺寸与字段偏移属于 ABI 明文；任何变更都是 v2 不兼容变更（§8）。

@@ -38,6 +38,10 @@
 
 各 Gate 按用户确认结果推进。G5.5 已确认后允许进入实现阶段，业务代码仍须遵守已确认规格、详细设计、TDD 和门禁要求。未实际运行的命令、测试和发布证据不得写成通过。
 
+### FIX-01..11 修复批准记录（2026-12-13 补录）
+
+`docs/acceptance/repair-task-list-2026-12-11.md` 的 FIX-01..11（FIX-01 C11 `<stdalign.h>`、FIX-02 C++ `<iosfwd>`、FIX-03 Rust crate 名与模块名同名自环、FIX-04 `#if` 整数上限 i64→u64、FIX-05 `<cerrno>`/`<new>`、FIX-06 C11 结构体不完整类型字段、FIX-07 Go 标准库包误分类、FIX-08 Python 相对导入误判、FIX-09 Rust 语句级 `#[cfg]`、FIX-10 Python 内置异常与纯计算模块虚拟化、FIX-11 混合语言工程接入 utiny 构建）已随提交 `4d83b22` 入库，当时 Gate 表未登记批准（R2-23/R1 缺口，见 docs/reviews/2026-12-13-multiagent-readonly-review-r2.md:309）。补录：用户 2026-12-13 对审查 R2 裁决 24 选择「(a) 向前修」——批准该批修复保留入库，由后续提交把 8 个红测修绿并出提交说明勘误（docs/reviews/2026-12-13-corrections-commit-4d83b22.md）。各项任务的验收状态以 repair-task-list-2026-12-11.md 及 docs/acceptance/evidence/ 下的证据文档为准，本表只登记批准事实，不替代逐项验收。
+
 ## 三、现行生效规格索引
 
 完整定义见 [docs/specs/README.md](./specs/README.md)：

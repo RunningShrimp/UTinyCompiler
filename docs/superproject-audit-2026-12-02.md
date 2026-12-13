@@ -13,11 +13,11 @@
 
 | finding_id | severity | claim | evidence | recommendation |
 |---|---|---|---|---|
-| LAYOUT-001 | P1 | 实例使用旧 `docs/INSTANCE.md`，现行 SuperProject 布局校验器原先只识别 `docs/project/INSTANCE.md` 与根 `INSTANCE.md`。 | `docs/INSTANCE.md:1-4`; SuperProject `validators/layout.py` | 使用本轮模板修复后的兼容识别，之后人工迁移为 canonical 布局并删除旧记录 |
-| STATE-001 | P1 | 文档对当前实现状态相互矛盾。 | `docs/INSTANCE.md:213-218`; `docs/agents-recall.md:15-22`; `docs/coding/implementation-contract.md:30-32` | 采用真实命令输出更新旧段落，保留历史状态说明并标记过时 |
+| LAYOUT-001 | P1 | 实例使用旧 `docs/project/INSTANCE.md`，现行 SuperProject 布局校验器原先只识别 `docs/project/INSTANCE.md` 与根 `docs/project/INSTANCE.md`。 | `docs/project/INSTANCE.md:1-4`; SuperProject `validators/layout.py` | 使用本轮模板修复后的兼容识别，之后人工迁移为 canonical 布局并删除旧记录 |
+| STATE-001 | P1 | 文档对当前实现状态相互矛盾。 | `docs/project/INSTANCE.md:213-218`; `docs/agents-recall.md:15-22`; `docs/coding/implementation-contract.md:30-32` | 采用真实命令输出更新旧段落，保留历史状态说明并标记过时 |
 | RELEASE-001 | P1 | 普通 CLI 尚未实现，发布门测试目标不存在。 | `crates/utiny-cli/src/main.rs:1-6`; `cargo test --locked --workspace --test compiler_oracle` 退出 101；`cargo test --locked --workspace --test harness` 退出 101 | 先完成 CLI 与两道发布门，再更新 Gate 证据 |
 | LINK-001 | P2 | 工具适配文档存在相对链接断链。 | `docs/tools-compat.md:9` | 采用 `docs/tools-compat.suggested.md` 的 `../CLAUDE.md` |
-| TRACE-001 | P2 | 测试设计有 36 个 TEST ID，但实现测试文件未绑定这些 ID，状态仍为 pending。 | `docs/detailed-design/test-design.md:8-43`; `tests/*.rs` | 逐个测试目标登记 TEST ID、红绿输出和证据路径 |
+| TRACE-001 | P2 | 测试设计有 36 个 TEST ID，但实现测试文件未绑定这些 ID，状态仍为 pending。 | `docs/design/test-design.md:8-43`; `tests/*.rs` | 逐个测试目标登记 TEST ID、红绿输出和证据路径 |
 | VERIFY-001 | P1 | 没有集中式验证报告，无法按工作流归档本轮验证证据。 | `workflows/WORKFLOW.md:47`; 目标无 `docs/verification/` | 创建并提交真实验证报告，未通过项保持 pending |
 | COVER-001 | P1 | 80% 覆盖率未验证。 | `cargo llvm-cov ...` 退出 101：当前环境没有该 Cargo 子命令 | 安装并锁定工具后运行命令，提交 LCOV 路径和退出码 |
 

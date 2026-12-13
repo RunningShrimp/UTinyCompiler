@@ -6,7 +6,7 @@
 
 **架构**：Rust Cargo workspace 由根 facade package 和五个职责 crate 组成。`utiny-core` 负责输入、快照和诊断，`utiny-ir` 负责共享 IR、产物和 VM，`utiny-frontends` 负责 C0 与 Go0，`utiny-driver` 负责统一 Driver 与协议，`utiny-cli` 负责 `utiny` 命令行，根 package `utiny-compiler` 保留公共 facade 和现有集成测试入口。两个语言专属前端实现已批准的子集，经同一个 Driver 产出共享事实和有类型非 SSA CFG IR。解释器只接收已校验 IR。普通 CLI 和 Rust 库先完成编译器主路径，再逐层加入 Agent 可消费的结构化协议、语义查询与会话缓存。
 
-**规范**：[设计包](../../design/00-product-vision.md) · [语法参考](../../design/03a-syntax-reference.md) · [语言语义](../../design/03-language-subsets.md) · [总体架构](../../design/04-architecture-overview.md) · [接口](../../design/05-agent-facing-compiler.md) · [增量](../../design/07-incremental-analysis.md) · [证据](../../design/08-verification-evidence.md)。
+**规范**：[设计包](../../product/00-product-vision.md) · [语法参考](../../architecture/03a-syntax-reference.md) · [语言语义](../../architecture/03-language-subsets.md) · [总体架构](../../architecture/04-architecture-overview.md) · [接口](../../architecture/05-agent-facing-compiler.md) · [增量](../../architecture/07-incremental-analysis.md) · [证据](../../architecture/08-verification-evidence.md)。
 
 ## 执行前置
 

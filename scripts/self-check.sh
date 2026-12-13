@@ -8,20 +8,20 @@ test -f AGENTS.md
 test -f CLAUDE.md
 grep -qx '@AGENTS.md' CLAUDE.md
 test "$(wc -l < AGENTS.md)" -le 100
-test -f docs/INSTANCE.md
-test -f docs/constitution.md
-test -f docs/tasks.md
+test -f docs/project/INSTANCE.md
+test -f docs/specs/constitution.md
+test -f docs/tasks/tasks.md
 test -f docs/analyze.md
-test -f docs/validators/validation-matrix.md
-test -f docs/references/booklist-mapping.md
+test -f validators/validation-matrix.md
+test -f references/booklist-mapping.md
 test -f docs/agents-recall.md
 test -f .claude/settings.json
 grep -q 'PreToolUse' .claude/settings.json
 
 # Pure-compiler diagnostic JSON schema check (zero Agent/Harness/Loop envelope fields)
-test ! -f docs/detailed-design/api-contracts/response-v1.schema.json
-test ! -f docs/detailed-design/api-contracts/events-v1.schema.json
-test -f docs/detailed-design/api-contracts/diagnostic-json.schema.json
+test ! -f docs/design/api-contracts/response-v1.schema.json
+test ! -f docs/design/api-contracts/events-v1.schema.json
+test -f docs/design/api-contracts/diagnostic-json.schema.json
 
 # Schema/structure assertions live in pure Rust since OPT-07 (tasks.md T20);
 # TEST-SCHEMA-01..04 replaces the former JavaScript heredoc, so this check

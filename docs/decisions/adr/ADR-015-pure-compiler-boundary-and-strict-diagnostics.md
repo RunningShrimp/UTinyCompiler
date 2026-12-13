@@ -2,7 +2,7 @@
 
 - 状态：已批准（2026-12-03，用户确认 `approve_all_m0` / `c11_balanced_warnings` / `pure_rustc_human`）
 - 关联规格：[SPEC-CHECK-001](../../specs/SPEC-CHECK-001.md)、[SPEC-DIAG-001](../../specs/SPEC-DIAG-001.md)、[SPEC-FEEDBACK-001](../../specs/SPEC-FEEDBACK-001.md)、[SPEC-SPI-001](../../specs/SPEC-SPI-001.md)
-- 关联宪法：[docs/constitution.md](../../constitution.md)（修订 C3 / C8 / C10，新增 C8.5 纯编译器回归边界）
+- 关联宪法：[docs/specs/constitution.md](../../specs/constitution.md)（修订 C3 / C8 / C10，新增 C8.5 纯编译器回归边界）
 
 ## 1. 背景与决策动因
 
@@ -41,7 +41,7 @@
 | `crates/utiny-cli/src/main.rs` & `render.rs` | 固化纯编译器 CLI：`check`、`build`、`run`、`graph`、`--explain CODE`，支持 `--error-format short|human|json`、`--max-errors N`、`--deny-warnings`、`--jobs N`、`--full`、`--cache-dir`、`--cache-max-bytes`、`--manifest|--root|--compile-commands`；`render.rs` 输出干净的 `rustc` 风格 `short`/`human`/`json`（逐条 NDJSON，严格匹配 `diagnostic-json.schema.json`） |
 | `src/lib.rs` | 移除所有 Agent/Harness/Loop 公开重导出，仅导出纯编译器库类型 |
 | 测试迁移 | 迁移 `tests/m1_scalars.rs`..`tests/m6_parity_compat.rs`、`tests/v03_m1..m5.rs`、`tests/frontend_spi_contract.rs`、`tests/rustc_diagnostics_parity.rs`、`tests/v04_diagnostics_unit.rs`、`tests/v04_frontend_recovery.rs`、`tests/snapshot.rs`、`tests/incremental_parity.rs`、`tests/diagnostic.rs`、`crates/utiny-cli/tests/m6_cli.rs` 中对旧 `Request::Verify`/`Capabilities`/`ProjectInspect`/`Query`/`Response` 的调用，改为直接调用纯编译器 `Session::check`/`build`/`graph`/`explain_code` 与 `utiny-ir` 执行器，确保 100% 语言/类型/增量/并发/SPI 测试覆蓋零丢失 |
-| 治理与门禁 | 修订 `docs/constitution.md`（C3/C8/C10，新增 C8.5）、`AGENTS.md`（≤ 100 行，R3/R4/R8 改为纯编译器门禁）、`scripts/self-check.sh`（将 `response-v1.schema.json` 校验改为校验 `diagnostic-json.schema.json` 且断言不含编排字段）、`docs/validators/validation-matrix.md`、`docs/specs/README.md` |
+| 治理与门禁 | 修订 `docs/specs/constitution.md`（C3/C8/C10，新增 C8.5）、`AGENTS.md`（≤ 100 行，R3/R4/R8 改为纯编译器门禁）、`scripts/self-check.sh`（将 `response-v1.schema.json` 校验改为校验 `diagnostic-json.schema.json` 且断言不含编排字段）、`validators/validation-matrix.md`、`docs/specs/README.md` |
 
 ### 2.3 完整保留（KEEP — 严禁破坏）
 
@@ -59,7 +59,7 @@
 
 ## 4. 治理与门禁修订草案摘要
 
-- **`docs/constitution.md`**：
+- **`docs/specs/constitution.md`**：
   - **C3（纯粹编译器定位）**：`UTinyCompiler` 只是本地多语言编译器（C0/Go0/C11/Go1/`minilang` + SPI），不内置任何 Harness Engine、Loop Engine、Agent 编排信封或 IDE/MCP/LSP 服务；对外只提供严格静态/运行检查、链接、确定性执行、依赖图与 `rustc` 级诊断反馈。
   - **C8.5（0.5 纯编译器回归与严格静态检查范围）**：记录本次彻底剥离与 `SPEC-CHECK-001` 严格静态检查矩阵。
   - **C10（发布门与新 OMTM）**：以**纯编译器发布门（Compiler Oracle + Diagnostics Quality Oracle + Incremental/Parallel Parity + Frontend SPI Contract）**取代旧 Harness OMTM。
@@ -68,7 +68,7 @@
   - R4：只执行经校验的 IR，增量/并行须与 `--full --jobs 1` 严格字节级等价（`ir_vm`、`incremental_parity`、`v03_m5_parallel_incremental`）。
   - R8：发布前核对纯编译器四道门（Compiler Oracle + Diagnostics Quality + Incremental/Parallel Parity + SPI Contract）及 `cargo llvm-cov --fail-under-lines 80`。
 - **`scripts/self-check.sh`**：
-  - 将第 21–29 行 `response-v1.schema.json` 检查替换为校验 `docs/detailed-design/api-contracts/diagnostic-json.schema.json`（确认包含 `code`/`level`/`stage`/`message`/`spans`/`rendered` 且禁止存在 `request_id`/`action_plan`/`loop_delta`/`stop_signal`/`next_actions`）。
+  - 将第 21–29 行 `response-v1.schema.json` 检查替换为校验 `docs/design/api-contracts/diagnostic-json.schema.json`（确认包含 `code`/`level`/`stage`/`message`/`spans`/`rendered` 且禁止存在 `request_id`/`action_plan`/`loop_delta`/`stop_signal`/`next_actions`）。
 
 ## 5. 验证方式
 

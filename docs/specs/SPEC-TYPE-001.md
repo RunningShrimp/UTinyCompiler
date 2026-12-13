@@ -6,7 +6,7 @@
 | 需求 ID | P0-TYPE / P1-TYPE |
 | 状态 | P0/P1 设计已批准，2026-12-02；实现未开始 |
 | 验收人 | 编译器维护者与 Harness 维护者 |
-| 来源 | `docs/design/10-type-system-extension.md`、`docs/design/11-type-semantics.md` |
+| 来源 | `docs/architecture/10-type-system-extension.md`、`docs/architecture/11-type-semantics.md` |
 | OMTM | 两语言确定性闭环通过率 |
 
 ## 范围

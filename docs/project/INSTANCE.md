@@ -19,7 +19,7 @@
 | Phase 3 | SPEC-ABI-001（utiny.abi.v1）M0 批准 draft.27、P3.1a–ac 边界全景、P3.2a–f 混编引擎与 manifest v2 discovery | 已闭（892 测试基线） | 归档件第 41 节 + `docs/acceptance/evidence/adr-018-*` |
 | Phase 4 | utiny-query 红绿微粒度、五层查询门面、Session 接线（P4.1–P4.4） | 出口达成 | `docs/acceptance/evidence/` |
 | Phase 5 | `--miri` UB 分类/溯源、并发调度探索、wasm32 第三 ABI 目标（P5.1a–h） | 已闭 | `docs/acceptance/evidence/` |
-| 旅程阶段 6 | AI 友好化 DAG：T14 CI 发布门、T16 harness 防护、T15 本任务 | 进行中（T14/T16 已闭；T17 受阻本机无 docker；T18+ 未启） | `docs/design/post-adr-018-ai-optimization-dag.md`、`docs/tasks.md` |
+| 旅程阶段 6 | AI 友好化 DAG：T14 CI 发布门、T16 harness 防护、T15 本任务 | 进行中（T14/T16 已闭；T17 受阻本机无 docker；T18+ 未启） | `docs/architecture/post-adr-018-ai-optimization-dag.md`、`docs/tasks/tasks.md` |
 
 现行分支 `refactor/driver-process-launcher`；全量门禁基线 143 结果块 / 892 passed / 0 failed / 1 ignored（2026-12-09 实测）；fmt、clippy `-D warnings`、双布局测试、self-check 全绿。
 
@@ -29,10 +29,10 @@
 |---|---|---|---|---|
 | G1 | ./research/ 调研摘要、四层记录、竞品证据矩阵、UNKNOWN 清单 | 已确认 | 用户 | 2026-12-01 |
 | G1.5 | `./product/` 十份产出（定位 / 价值主张 / 战略三段 / 主题路线图 / PRD / 指标树 / 实验设计 / GTM / 前置映射 / README） | 已确认 | 用户 | 2026-12-01 |
-| G2 | ./constitution.md + ./specs/ 规格树（EARS / Given-When-Then / 五层 / 本期不做 / 验收人 / OMTM） | 已确认 | 用户 | 2026-12-01 |
-| G3 | ./plan.md（技术方案 / 依赖方向 / 限界上下文） | 已确认 | 用户 | 2026-12-01 |
+| G2 | ../specs/constitution.md + ./specs/ 规格树（EARS / Given-When-Then / 五层 / 本期不做 / 验收人 / OMTM） | 已确认 | 用户 | 2026-12-01 |
+| G3 | ../architecture/plan.md（技术方案 / 依赖方向 / 限界上下文） | 已确认 | 用户 | 2026-12-01 |
 | G3.5 | `./detailed-design/` 七份产出 + 可追溯矩阵 | 已确认 | 用户 | 2026-12-01 |
-| G4 | ./tasks.md + Analyze 核对结果 + AGENTS.md + 工具适配 + 技能裁剪 + validation-matrix + 书单映射核对 + 背诵测试 | 已确认 | 用户 | 2026-12-01 |
+| G4 | ../tasks/tasks.md + Analyze 核对结果 + AGENTS.md + 工具适配 + 技能裁剪 + validation-matrix + 书单映射核对 + 背诵测试 | 已确认 | 用户 | 2026-12-01 |
 | G5 | CI + Hooks + pre-commit + lint / 静态分析 / 测试 / 覆盖率阈值 | 已确认 | 用户 | 2026-12-01 |
 | G5.5 | `./coding/` 九份产出 + 运行时技能挂载 | 已确认 | 用户 | 2026-12-01 |
 

@@ -6,7 +6,7 @@
 | 需求 ID | P0-IR |
 | 状态 | G2 已确认，2026-12-01 补充独立 CLI 验收 |
 | 验收人 | 编译器维护者 |
-| 来源 | docs/product/prd/diagnostics-and-verify.md、docs/design/04-architecture-overview.md |
+| 来源 | docs/product/prd/diagnostics-and-verify.md、docs/architecture/04-architecture-overview.md |
 | OMTM | 两语言确定性闭环通过率 |
 
 ## EARS

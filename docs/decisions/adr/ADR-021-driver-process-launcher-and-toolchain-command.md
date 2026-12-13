@@ -2,7 +2,7 @@
 
 - 状态：**已实施（2026-12-07）**。分支 `refactor/driver-process-launcher`，源码基线 `b9b9546`（`main`）；提交父节点 `eff3e20`（仅 ADR-018 文档提交）。**未 push**。
 - 取代对象：ADR-020 第 1、5、7、10、11 节中「`crates/utiny-backend/src/driver.rs` 登记豁免」的结论，以及「env 改写另立 TDD、不在本轮做」的边界。ADR-020 的其余结论不变；留痕见其第 12 节。
-- 关联：ADR-020 第 12 节；[docs/INSTANCE.md](../../INSTANCE.md) 第三十九节第 8、12 项与第四十节；[docs/tasks.md](../../tasks.md) T13；`docs/acceptance/evidence/layout-all-crates-gates.log` 的 `utiny-backend-driver` 块。
+- 关联：ADR-020 第 12 节；[docs/project/INSTANCE.md](../../project/INSTANCE.md) 第三十九节第 8、12 项与第四十节；[docs/tasks/tasks.md](../../tasks/tasks.md) T13；`docs/acceptance/evidence/layout-all-crates-gates.log` 的 `utiny-backend-driver` 块。
 - 规格：SPEC-NATIVE-001（本机工具链探测、编译、链接与诊断）。约束：R5 零未批新增依赖；源码只经 Write/Edit；分支本地提交。
 
 ---

@@ -4,10 +4,10 @@
 | 字段 | 值 |
 |---|---|
 | 需求 ID | P0.6-ABI（0.9 Phase 3 前置；P0.6 契约草案） |
-| 状态 | **活规格（2026-12-09 draft.27）：M0 已批准（2026-12-09 用户书面批准，§15 三决策取 A，见 [INSTANCE.md 四十一节](../INSTANCE.md)）；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分/ABI-CC-02 自动差分/ABI-CC-03 聚合强转/ABI-CC-05 导出方向 sret wrapper（模块与整程序）/ABI-CC-07 变参拒绝/ABI-CC-10 导出静态 unwind 校验（模块 verify 与链接双面）/ABI-CC-12 并行字节一致/ABI-SYM-01·02 导出名与保留前缀/ABI-SYM-04 符号可见性/ABI-SYM-06 双 span 冲突（header/manifest 与 codegen emit_module 面）/ABI-LAYOUT-05 over-aligned 按值校验/ABI-BOUND-01·02 跨语言签名与布局分类（双侧 span）/ABI-BOUND-06·09 栈逃逸与分配器混用（值溯源）/导出方向 C ABI 类型面校验（ABI-BOUND-10、SLICE-02、ABI-LAYOUT-07、ABI-CC-06、ABI-LAYOUT-05）、工作区清单 schema v2（BOUND-13/14/15）、混编模块编译引擎（BOUND-16，`examples/abi-cpp-c` 可运行）、ABI-VER-01..07 版本记录与兼容矩阵（ABI-VER-01/02/04/05 + P3.1y 补 ABI-VER-03/06/07：矩阵外默认不兼容由链接器同名类型合并按字段/载荷标量类判定，`.utmod`/`.utlib` 头与 §8.2 矩阵）、编译器生成导出 source span 补齐（P3.1ab）、ABI-CC-05 导出方向互调变体覆盖（P3.1ac）、--explain 全码覆盖（TEST-ABI-EXPLAIN，29 码注册与 CLI 渲染差分）已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/03/04/05/07/12 与 ABI-LAYOUT-05 已按 clang 实测或实现修订（§16）** |
+| 状态 | **活规格（2026-12-09 draft.27）：M0 已批准（2026-12-09 用户书面批准，§15 三决策取 A，见 [INSTANCE.md 四十一节](../project/INSTANCE.md)）；契约与已实现项分别标注（`utiny abi header`/`utiny abi dump`/`--target-triple`/signext·zeroext/sret·byval/layout 差分/ABI-CC-02 自动差分/ABI-CC-03 聚合强转/ABI-CC-05 导出方向 sret wrapper（模块与整程序）/ABI-CC-07 变参拒绝/ABI-CC-10 导出静态 unwind 校验（模块 verify 与链接双面）/ABI-CC-12 并行字节一致/ABI-SYM-01·02 导出名与保留前缀/ABI-SYM-04 符号可见性/ABI-SYM-06 双 span 冲突（header/manifest 与 codegen emit_module 面）/ABI-LAYOUT-05 over-aligned 按值校验/ABI-BOUND-01·02 跨语言签名与布局分类（双侧 span）/ABI-BOUND-06·09 栈逃逸与分配器混用（值溯源）/导出方向 C ABI 类型面校验（ABI-BOUND-10、SLICE-02、ABI-LAYOUT-07、ABI-CC-06、ABI-LAYOUT-05）、工作区清单 schema v2（BOUND-13/14/15）、混编模块编译引擎（BOUND-16，`examples/abi-cpp-c` 可运行）、ABI-VER-01..07 版本记录与兼容矩阵（ABI-VER-01/02/04/05 + P3.1y 补 ABI-VER-03/06/07：矩阵外默认不兼容由链接器同名类型合并按字段/载荷标量类判定，`.utmod`/`.utlib` 头与 §8.2 矩阵）、编译器生成导出 source span 补齐（P3.1ab）、ABI-CC-05 导出方向互调变体覆盖（P3.1ac）、--explain 全码覆盖（TEST-ABI-EXPLAIN，29 码注册与 CLI 渲染差分）已落地，其余仍按 §10 标 `TODO`）；ABI-CC-02/03/04/05/07/12 与 ABI-LAYOUT-05 已按 clang 实测或实现修订（§16）** |
 | 验收人 | 用户与首席编译器架构师（lead 汇总） |
 | 日期 | 2026-12-07 |
-| 来源 | [ADR-018 支柱 4 / Phase 3](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)、[ADR-018 Phase 3 工作分解](../design/adr-018-work-dag.md)、[ADR-018 合规审计（2026-12-06）](../acceptance/adr-018-compliance-audit-2026-12-06.md)、[SPEC-NATIVE-001](./SPEC-NATIVE-001.md)、[SPEC-LINK-001](./SPEC-LINK-001.md)、[SPEC-TYPE-002](./SPEC-TYPE-002.md) |
+| 来源 | [ADR-018 支柱 4 / Phase 3](../decisions/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)、[ADR-018 Phase 3 工作分解](../architecture/adr-018-work-dag.md)、[ADR-018 合规审计（2026-12-06）](../acceptance/adr-018-compliance-audit-2026-12-06.md)、[SPEC-NATIVE-001](./SPEC-NATIVE-001.md)、[SPEC-LINK-001](./SPEC-LINK-001.md)、[SPEC-TYPE-002](./SPEC-TYPE-002.md) |
 | 发布门 | ABI Conformance Oracle（本规格新增）+ Native Backend Oracle + Compiler Oracle + Frontend SPI Contract + Incremental/Parallel Parity |
 | 技术约束 | Rust 2024（≥ 1.85）；零新增第三方 Rust crate（R5）；纯编译器边界（ADR-015）；仅 64-bit 目标；无 GC；跨语言边界禁止异常展开；不改变单语言工作区既有行为 |
 
@@ -16,7 +16,7 @@
 - `已实现`：当前 HEAD 有代码与测试证据，并给出 `file:line`。
 - `TODO`：本规格要求、当前未实现；**不是承诺**，不得对外宣传为已具备能力。
 - `UNKNOWN`：无证据可判定，按 R6 记录；实现前不得假设其成立。
-- `DECISION-n`：M0 评审决策点（§15）。2026-12-09 用户书面批准全部取推荐 A（批准记录见 [docs/INSTANCE.md 四十一节](../INSTANCE.md)）。
+- `DECISION-n`：M0 评审决策点（§15）。2026-12-09 用户书面批准全部取推荐 A（批准记录见 [docs/project/INSTANCE.md 四十一节](../project/INSTANCE.md)）。
 
 本文规则编号 `ABI-*` 在 P3.1 校验器中必须一一对应实现与诊断；未实现的规则必须显式拒绝（§9），不得静默放行。
 
@@ -26,7 +26,7 @@
 
 ### 1.1 目标
 
-1. 给出 `utiny.abi.v1` 的**可判定契约**：跨模块/跨语言边界的类型布局、调用约定、符号与链接可见性、所有权与生命周期检查、版本兼容和诊断码。ADR-018 支柱 4 要求「定义 utiny.abi.v1 规范跨语言类型布局与调用契约……链接期执行跨语言静态签名校验与双端源码报错」（[ADR-018:76](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)）。
+1. 给出 `utiny.abi.v1` 的**可判定契约**：跨模块/跨语言边界的类型布局、调用约定、符号与链接可见性、所有权与生命周期检查、版本兼容和诊断码。ADR-018 支柱 4 要求「定义 utiny.abi.v1 规范跨语言类型布局与调用契约……链接期执行跨语言静态签名校验与双端源码报错」（[ADR-018:76](../decisions/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)）。
 2. 为 `P3.1` ABI 校验器提供唯一规则源：每条规则必须有诊断码、可执行断言与测试 ID，禁止「人工约定」式规则。
 3. 为 `P3.2` 的三个真实混编工程（C+Go、Rust+C、C+++C）提供统一验收口径（§11、§14）。
 
@@ -482,7 +482,7 @@ nm -D --defined-only /tmp/utiny  # linux
 
 注意：`utiny abi header --out PATH` 已实现（P3.1f），只接受模块化 v2 profile；整程序 profile 报 `E-ABI-HEADER-UNSUPPORTED`。`utiny abi dump [--out PATH]` 已实现（P3.1h），manifest 写 stdout 或文件，整程序 profile 报 `E-ABI-MANIFEST-UNSUPPORTED`；`nm` 差分的自动断言仍为 `TODO`。
 
-修订（2026-12-09，OPT-05 Wave 2 T19，`docs/design/post-adr-018-ai-optimization-dag.md`）：`utiny abi header` 的 `--out PATH` 改为可选（`[--out PATH]`），缺省时把头文件原样写 stdout（与 `abi dump` 同形态）；`TEST-ABI-HEADER-04` 断言 stdout 形态与 `--out` 文件形态字节相同。原「缺 `--out` 报错」行为作废，以本条为准。
+修订（2026-12-09，OPT-05 Wave 2 T19，`docs/architecture/post-adr-018-ai-optimization-dag.md`）：`utiny abi header` 的 `--out PATH` 改为可选（`[--out PATH]`），缺省时把头文件原样写 stdout（与 `abi dump` 同形态）；`TEST-ABI-HEADER-04` 断言 stdout 形态与 `--out` 文件形态字节相同。原「缺 `--out` 报错」行为作废，以本条为准。
 
 ---
 

@@ -3,7 +3,7 @@
 
 G5.5 产出。G5 和 G5.5 已由用户确认，当前进入实现阶段。实现仍须遵守本目录的编码合约和已确认规格。
 
-本目录只规定如何实现和验收已确认规格。UTinyCompiler 的实现顺序是普通 CLI 编译器主路径、Compiler oracle、Agent-friendly 能力、Harness contract。详细需求仍以 docs/specs/ 为准，任务顺序以 docs/tasks.md 为准。
+本目录只规定如何实现和验收已确认规格。UTinyCompiler 的实现顺序是普通 CLI 编译器主路径、Compiler oracle、Agent-friendly 能力、Harness contract。详细需求仍以 docs/specs/ 为准，任务顺序以 docs/tasks/tasks.md 为准。
 
 | 文件 | 用途 |
 |---|---|

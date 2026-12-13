@@ -6,7 +6,7 @@
 | 需求 ID | P0-SEM |
 | 状态 | G2 已确认，2026-12-01 |
 | 验收人 | 编译器维护者 |
-| 来源 | docs/product/prd/incremental-and-impact.md、docs/design/06-semantic-model.md |
+| 来源 | docs/product/prd/incremental-and-impact.md、docs/architecture/06-semantic-model.md |
 | OMTM | 两语言确定性闭环通过率 |
 
 ## EARS

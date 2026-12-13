@@ -1,6 +1,6 @@
 # UTinyCompiler 产品愿景
 
-> 定位演进说明：2026-12-01 首版（0.1）以 C0/Go0 + `utiny-vm32-v1` 完成最小闭环；2026-12-03 经用户先后批准纯编译器回归（[ADR-015](./adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md)）、多语言扩展（[ADR-017](./adr/ADR-017-ir-v2-polyglot-extensions.md)）与原生基础设施总蓝图（[ADR-018](./adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)），现行愿景正式确立为**纯粹的原生多语言编译器基础设施**。
+> 定位演进说明：2026-12-01 首版（0.1）以 C0/Go0 + `utiny-vm32-v1` 完成最小闭环；2026-12-03 经用户先后批准纯编译器回归（[ADR-015](../decisions/adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md)）、多语言扩展（[ADR-017](../decisions/adr/ADR-017-ir-v2-polyglot-extensions.md)）与原生基础设施总蓝图（[ADR-018](../decisions/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)），现行愿景正式确立为**纯粹的原生多语言编译器基础设施**。
 
 ## 愿景宣言
 
@@ -41,4 +41,4 @@ UTinyCompiler 是一款用 Rust 2024 打造的**本地原生多语言编译器�
 ## 历史演进与设计包导航
 
 - **历史基线留痕**：`0.1`（C0/Go0 + `utiny-vm32-v1`）→ `0.2–0.3`（C11/Go1 全类型、预处理器、IR 链接器、并行与 Early Cutoff）→ `0.4–0.5`（`rustc` 诊断、`LanguageFrontend` SPI 与纯编译器回归剥离 Harness）→ `0.6`（ISO C23 & Go 1.27 对齐）→ `0.7`（开发中：Python/C++20/Rust 2024）→ `0.8+`（原生多语言编译器基础设施六大纵深支柱）。
-- **核心设计文档**：[范围与路线图](./02-scope-and-roadmap.md) · [总体架构](./04-architecture-overview.md) · [ADR-015 纯编译器边界](./adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md) · [ADR-017 0.7 多语言扩展](./adr/ADR-017-ir-v2-polyglot-extensions.md) · [ADR-018 原生基础设施六支柱总蓝图](./adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md) · [SPEC-NATIVE-001](../specs/SPEC-NATIVE-001.md)
+- **核心设计文档**：[范围与路线图](./02-scope-and-roadmap.md) · [总体架构](../architecture/04-architecture-overview.md) · [ADR-015 纯编译器边界](../decisions/adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md) · [ADR-017 0.7 多语言扩展](../decisions/adr/ADR-017-ir-v2-polyglot-extensions.md) · [ADR-018 原生基础设施六支柱总蓝图](../decisions/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md) · [SPEC-NATIVE-001](../specs/SPEC-NATIVE-001.md)

@@ -3,7 +3,7 @@
 - 状态：**M0 已批准（2026-12-03，用户书面确认 `approve_m0_freeze` + `wait_v07_commit_first`；待 `0.7` 合流后启动 Phase 1 M1 编码）**
 - 演进基线：完整承接并构建于 `0.1–0.6`（9 个已验收内置 profile）与开发中 `0.7`（[ADR-017](./ADR-017-ir-v2-polyglot-extensions.md)、[SPEC-PY-001](../../specs/SPEC-PY-001.md)、[SPEC-CPP-001](../../specs/SPEC-CPP-001.md)、[SPEC-RUST-001](../../specs/SPEC-RUST-001.md)，共计 12 个 profile）之上，**对 0.7 开发中代码与既有产物保持 100% 零冲突、零破坏、零回归**。
 - 关联规格：[SPEC-NATIVE-001](../../specs/SPEC-NATIVE-001.md)（Phase 1）、[SPEC-SPI-001](../../specs/SPEC-SPI-001.md)、[SPEC-CHECK-001](../../specs/SPEC-CHECK-001.md)、[SPEC-LINK-001](../../specs/SPEC-LINK-001.md)、[SPEC-GRAPH-001](../../specs/SPEC-GRAPH-001.md)、[SPEC-INC-001](../../specs/SPEC-INC-001.md)
-- 关联宪法：[docs/constitution.md](../../constitution.md)（新增 `C8.7` 原生编译器基础设施演进范围，坚守 `C3` 纯编译器定位与 `R5` 零未批新增第三方 Rust crate）
+- 关联宪法：[docs/specs/constitution.md](../../specs/constitution.md)（新增 `C8.7` 原生编译器基础设施演进范围，坚守 `C3` 纯编译器定位与 `R5` 零未批新增第三方 Rust crate）
 
 ---
 

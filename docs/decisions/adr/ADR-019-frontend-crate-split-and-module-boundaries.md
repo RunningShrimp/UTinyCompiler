@@ -1,9 +1,9 @@
 # ADR-019：前端 crate 拆分与模块边界（`utiny-frontends` 按职责拆成九个 workspace 内部 crate，并落地 300 行文件规则）
 
-- 状态：**已批准并实施（2026-12-05 用户批准拆分计划，并确认三项范围取舍：同时拆超长文件、先分项提交再拆、可用子代理并行；2026-12-06 实施完成）**。实施记录、豁免清单与门禁真实结果见 [docs/INSTANCE.md](../../INSTANCE.md) 第三十七节。
+- 状态：**已批准并实施（2026-12-05 用户批准拆分计划，并确认三项范围取舍：同时拆超长文件、先分项提交再拆、可用子代理并行；2026-12-06 实施完成）**。实施记录、豁免清单与门禁真实结果见 [docs/project/INSTANCE.md](../../project/INSTANCE.md) 第三十七节。
 - 演进基线：构建于 0.8 Phase 2（[ADR-018](./ADR-018-native-compiler-infrastructure-and-six-pillars.md)）之上，分支 `refactor/split-utiny-frontends`。**不改任何语句（登记豁免的函数除外）、不改任何可观察行为、诊断或产物、不改任何对外路径。**
 - 关联规格：[SPEC-SPI-001](../../specs/SPEC-SPI-001.md)（`LanguageFrontend` SPI 与 `FrontendRegistry`）
-- 关联宪法：[docs/constitution.md](../../constitution.md)（新增 `C8.8`；坚守 `C3` 纯编译器定位与 `R5` 零未批新增第三方依赖）
+- 关联宪法：[docs/specs/constitution.md](../../specs/constitution.md)（新增 `C8.8`；坚守 `C3` 纯编译器定位与 `R5` 零未批新增第三方依赖）
 - 关联编码约定：[docs/coding/style-and-naming.md](../../coding/style-and-naming.md) L6（单文件超过 300 行时拆分）
 - 关联记录：[ADR-014](./ADR-014-language-frontend-spi-registry-and-minilang-proof.md)（SPI 与注册表的首个落地证明；本 ADR 不改它的任何结论）
 

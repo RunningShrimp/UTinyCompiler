@@ -7,9 +7,9 @@
 
 ## 背景
 
-UTinyCompiler 首版需要让业务开发者和 Agent 在本地完成编译、执行和验证。产品目标 G1 要求端到端可运行，G3 要求同一输入重复执行可复验，G4 要求报告记录命令、输入、产物和运行状态。对应[产品需求](../01-product-requirements.md)中的 S2、S5 和 S7。采用本机机器码会让这些场景依赖 ABI、链接器和主机平台。
+UTinyCompiler 首版需要让业务开发者和 Agent 在本地完成编译、执行和验证。产品目标 G1 要求端到端可运行，G3 要求同一输入重复执行可复验，G4 要求报告记录命令、输入、产物和运行状态。对应[产品需求](../../product/01-product-requirements.md)中的 S2、S5 和 S7。采用本机机器码会让这些场景依赖 ABI、链接器和主机平台。
 
-[总体架构](../04-architecture-overview.md)推荐独立前端、共享事实和执行 IR。[ADR-002](./ADR-002-ir-strategy.md)规定执行输入为类型化 CFG IR。
+[总体架构](../../architecture/04-architecture-overview.md)推荐独立前端、共享事实和执行 IR。[ADR-002](./ADR-002-ir-strategy.md)规定执行输入为类型化 CFG IR。
 
 ## 决策
 

@@ -42,7 +42,7 @@
 | response-v1 canonical envelope | TEST-PROTOCOL-01 | pending | schema 正例/负例及 CLI 单对象解析待实现 |
 | response-v1 library/CLI parity | TEST-PROTOCOL-02 | pending | 同输入规范化字段比较待实现 |
 
-测试命名：TEST-<上下文>-<编号>；每条 AC 使用唯一测试 ID，跨语言场景在同一测试目标中分 fixture 断言；夹具只在 tests/fixtures/ 中定义一次。表格保留 G3.5 设计时的 pending 初始状态，实际运行状态以 [P0 验收报告](../acceptance/p0.md)、`docs/tasks.md` 和对应日志为准。2026-12-02 的 workspace 运行结果为 208/208，Compiler oracle 33/33，Harness 3/3，覆盖率 94.75%。
+测试命名：TEST-<上下文>-<编号>；每条 AC 使用唯一测试 ID，跨语言场景在同一测试目标中分 fixture 断言；夹具只在 tests/fixtures/ 中定义一次。表格保留 G3.5 设计时的 pending 初始状态，实际运行状态以 [P0 验收报告](../acceptance/p0.md)、`docs/tasks/tasks.md` 和对应日志为准。2026-12-02 的 workspace 运行结果为 208/208，Compiler oracle 33/33，Harness 3/3，覆盖率 94.75%。
 
 ## 先测后码
 

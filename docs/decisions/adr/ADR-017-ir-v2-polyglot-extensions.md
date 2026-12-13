@@ -168,7 +168,7 @@ RefCell { elem: TypeId }, // size = 8, align = 8, opaque handle
 | **M2 子 Agent C（C++）** | `crates/utiny-frontends/src/cpp20/`、`crates/utiny-frontends/src/stdlib/cpp20_stdlib.rs`、`tests/cpp20_*.rs` | `crates/utiny-core`、`crates/utiny-ir`、`crates/utiny-frontends/src/{spi.rs, c11/preproc.rs}`（只读复用） | `utiny-ir`、`utiny-driver`、`utiny-cli`、`c11/`、`py3/`、`rust2024/`、`registry.rs`、`lib.rs`、`stdlib/mod.rs`、`Cargo.toml` |
 | **M2 子 Agent R（Rust）** | `crates/utiny-frontends/src/rust2024/`、`crates/utiny-frontends/src/stdlib/rust2024_stdlib.rs`、`tests/rust2024_*.rs` | `crates/utiny-core`、`crates/utiny-ir`、`crates/utiny-frontends/src/spi.rs` | `utiny-ir`、`utiny-driver`、`utiny-cli`、`py3/`、`cpp20/`、`registry.rs`、`lib.rs`、`stdlib/mod.rs`、`Cargo.toml` |
 | **M3 主控（合流同步点）** | `crates/utiny-frontends/src/{lib.rs, registry.rs, stdlib/mod.rs}`（仅模块声明与 `FrontendRegistry::builtin()` 注册 3 行）、`tests/{frontend_spi_contract,rustc_diagnostics_parity,compiler_oracle,incremental_parity}.rs` | 全仓只读 | 核验 `crates/utiny-driver/src/`（除通用 IR/VM 码外零语言逻辑）与 `crates/utiny-cli/src/` 零语言硬编码（SHA-256 校验） |
-| **M4 主控（差分验收与终审）** | `scripts/acceptance/polyglot-real-projects.sh`、`docs/INSTANCE.md`、`docs/research/unknowns.md` | 外部临时目录克隆的 GitHub 仓库（严禁进主仓库） | 严禁篡改第三方开源核心逻辑；严禁未批新增依赖 |
+| **M4 主控（差分验收与终审）** | `scripts/acceptance/polyglot-real-projects.sh`、`docs/project/INSTANCE.md`、`docs/research/unknowns.md` | 外部临时目录克隆的 GitHub 仓库（严禁进主仓库） | 严禁篡改第三方开源核心逻辑；严禁未批新增依赖 |
 
 ---
 

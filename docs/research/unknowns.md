@@ -8,8 +8,8 @@
 | U1 | UNKNOWN，真实使用场景和首批用户可访问性 | 轮 2 访谈 | 以首次闭环试用采集任务规模、参与者、日期与可复验输入。 |
 | U2 | UNKNOWN，实际采用的直接工具、人工替代、触发频次与当前耗时 | 轮 1 材料、轮 2 访谈 | 在首批试用前记录现行流程，采集痛点的次数与计数时间窗。 |
 | U3 | UNKNOWN，日历发布日期、外部市场窗口、发布渠道和项目止损条件 | 轮 1 与轮 3 | 在对外发布计划中由负责人确认。有日期承诺时记录来源。 |
-| U4 | UNKNOWN，M8 产品对照实验的失败阈值和实测基线 | [产品需求 M8](../design/01-product-requirements.md) | 在执行试验前确定阈值、停止规则、比较样本和模型预算。 |
-| U5 | UNKNOWN，语法适配率、实际增量性能和证据契约通过率 | [风险评审](../design/09-risks-and-open-decisions.md) | 用固定样本运行 Compiler oracle 与 Harness contract，并按 M6 记录性能。 |
+| U4 | UNKNOWN，M8 产品对照实验的失败阈值和实测基线 | [产品需求 M8](../product/01-product-requirements.md) | 在执行试验前确定阈值、停止规则、比较样本和模型预算。 |
+| U5 | UNKNOWN，语法适配率、实际增量性能和证据契约通过率 | [风险评审](../architecture/09-risks-and-open-decisions.md) | 用固定样本运行 Compiler oracle 与 Harness contract，并按 M6 记录性能。 |
 | U6 | UNKNOWN，跨宿主（macOS arm64 vs Linux x86_64）`f32`/`f64`/`complex64`/`complex128` 舍入与 NaN 规范化实测一致率（macOS arm64 黄金位模式向量已通过，Linux x86_64 实测待多宿主 CI） | M0–M6（2026-12-02），`ADR-006` | 已在 macOS arm64 完成黄金向量验证（`tests/m1_scalars.rs`），Linux x86_64 待远端多宿主 CI 实跑补证。 |
 | U7 | UNKNOWN，C11 宏预处理器（`#define`/`#include`）与显式 manifest 模型结合的产品边界与需求强度 | M0–M6（2026-12-02），`SPEC-TYPE-002` | 当前明确排除隐式头文件发现；后续仅在出现真实用户样本时立项评估。 |
 | U8 | UNKNOWN，纯 `std` 句柄内存、标记-清除 GC、`BTreeMap` 映射与单线程调度器在大规模真实项目下的时间/空间开销（200 步全类型增量回归在本地 <0.3s，生产级大规模基准待采集） | M0–M6（2026-12-02），`ADR-008` | 已在 `RunLimitsV2` 预算内通过 M3–M6 功能与 200 步回归验证；大规模生产级性能基准待后续实测归档。 |

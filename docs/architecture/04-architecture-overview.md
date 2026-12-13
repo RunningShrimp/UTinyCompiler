@@ -1,6 +1,6 @@
 # 总体架构
 
-> 2026-12-03 修订：按 [ADR-015](./adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md)（纯编译器回归）、[ADR-017](./adr/ADR-017-ir-v2-polyglot-extensions.md)（0.7 多语言扩展）与 [ADR-018](./adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)（0.8+ 原生多语言编译器基础设施六大纵深支柱）统一架构基线。
+> 2026-12-03 修订：按 [ADR-015](../decisions/adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md)（纯编译器回归）、[ADR-017](../decisions/adr/ADR-017-ir-v2-polyglot-extensions.md)（0.7 多语言扩展）与 [ADR-018](../decisions/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)（0.8+ 原生多语言编译器基础设施六大纵深支柱）统一架构基线。
 
 ## 架构定位：双 SPI 原生多语言编译器基础设施
 
@@ -29,7 +29,7 @@ flowchart LR
 
 依赖方向严格单向无环：**`utiny-cli` → `utiny-driver` → `{utiny-frontends, utiny-backend, utiny-lir, utiny-query}` → `utiny-ir` → `utiny-core`**。前端绝不依赖后端或 CLI，后端绝不依赖任何语言前端 AST，验证引擎（VM）绝不反向污染原生代码生成。
 
-前端内部自 2026-12-06（[ADR-019](./adr/ADR-019-frontend-crate-split-and-module-boundaries.md)）起同样单向分层：`utiny-frontends`（组合根）→ 语言 crate（`utiny-frontend-{c,go,minilang,python,cpp,rust}`）→ `utiny-frontend-cpreproc`（仅 `c` 与 `cpp` 依赖）→ {`utiny-stdlib`、`utiny-frontend-spi`} → `utiny-ir` → `utiny-core`。语言 crate 之间互不依赖，新 crate 不得依赖 `utiny-frontends`、`utiny-driver`、`utiny-cli`、`utiny-backend`、`utiny-lir`，由 `tests/frontend_crate_layout.rs`（`TEST-LAYOUT-01…06`）随全量测试强制。
+前端内部自 2026-12-06（[ADR-019](../decisions/adr/ADR-019-frontend-crate-split-and-module-boundaries.md)）起同样单向分层：`utiny-frontends`（组合根）→ 语言 crate（`utiny-frontend-{c,go,minilang,python,cpp,rust}`）→ `utiny-frontend-cpreproc`（仅 `c` 与 `cpp` 依赖）→ {`utiny-stdlib`、`utiny-frontend-spi`} → `utiny-ir` → `utiny-core`。语言 crate 之间互不依赖，新 crate 不得依赖 `utiny-frontends`、`utiny-driver`、`utiny-cli`、`utiny-backend`、`utiny-lir`，由 `tests/frontend_crate_layout.rs`（`TEST-LAYOUT-01…06`）随全量测试强制。
 
 | 模块 / Crate | 状态 | 输入 → 输出 | 核心职责与约束 |
 |---|---|---|---|

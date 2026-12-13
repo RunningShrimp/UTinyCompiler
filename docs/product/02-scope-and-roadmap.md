@@ -1,6 +1,6 @@
 # 能力范围与版本路线图
 
-> 2026-12-03 修订：反映 `0.1–0.6` 已验收基线、开发中 `0.7` 多语言扩展与已批准的 `0.8+` 原生多语言编译器基础设施五阶段路线图（详见 [ADR-018](./adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md) 与 [宪法 C8](../constitution.md)）。
+> 2026-12-03 修订：反映 `0.1–0.6` 已验收基线、开发中 `0.7` 多语言扩展与已批准的 `0.8+` 原生多语言编译器基础设施五阶段路线图（详见 [ADR-018](../decisions/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md) 与 [宪法 C8](../specs/constitution.md)）。
 
 ## 已交付基线（0.1–0.6，已验收并保持零回归）
 
@@ -9,7 +9,7 @@
 | **0.1 · P0 基线** | `c0-safe/0.1`、`go0/0.1`、`utiny.ir.v1`、`utiny-vm32-v1`、快照与基础增量 | Compiler oracle、208 项基础测试、覆盖率 94.75% |
 | **0.2 · 全量类型与 VM64** | `c11/0.2`、`go1/0.2`、`utiny.ir.v2`、`utiny-vm64-v2`（句柄+代际内存模型、动态派发、单线程确定性协程/通道） | 251/251 测试通过，200 步全类型增量等价 |
 | **0.3 · 工程化多模块** | 离线发现（`go.mod`/`compile_commands.json`）、C11 预处理器、Go 多包 `init()`、`.utmod`/`.utlib` IR 链接器、虚拟标准库、`utiny graph`、波次并行（`rayon`）与跨进程 Early Cutoff 缓存 | 6 个锁定 SHA GitHub C11/Go 真实项目差分全绿；50 模块大工程压测通过 |
-| **0.4–0.5 · 纯编译器回归与严格静态检查** | 彻底剥离 Harness/Loop/Agent 编排层（[ADR-015](./adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md)）；落地 `LanguageFrontend` SPI + `minilang/0.1` 零侵入证明；落地 `SPEC-CHECK-001` `rustc` 级严格静态检查、三格式渲染与 100% `--explain` | 纯编译器四道发布门全绿；全仓错误/警告码 100% 覆盖 |
+| **0.4–0.5 · 纯编译器回归与严格静态检查** | 彻底剥离 Harness/Loop/Agent 编排层（[ADR-015](../decisions/adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md)）；落地 `LanguageFrontend` SPI + `minilang/0.1` 零侵入证明；落地 `SPEC-CHECK-001` `rustc` 级严格静态检查、三格式渲染与 100% `--explain` | 纯编译器四道发布门全绿；全仓错误/警告码 100% 覆盖 |
 | **0.6 · 最新语言标准对齐** | `c23/0.4`（ISO/IEC 9899:2024）与 `go1.27/0.4`（Go 1.22–1.27 含 `defer`/`panic`/`recover`、泛型方法、range-over-func） | `v06_c11_c23_standards` 11/11、`v06_go_core_127_standards` 10/10 全绿 |
 
 ## 当前开发中（0.7 · 三语言高覆盖前端）

@@ -27,7 +27,7 @@
 
 ## 已废弃规格（DEPRECATED — 2026-12-03 纯编译器回归，保留历史留痕）
 
-以下规格涉及 Harness Engine、Loop Engine、能力/语义查询与验证计划编排，已依据宪法 C3 / C8.5 / C10 与 [ADR-015](../design/adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md) 彻底剥离并移出现行门禁；2026-12-09（T15）其中四份移入 [./deprecated/](./deprecated/) 目录，历史留痕不变：
+以下规格涉及 Harness Engine、Loop Engine、能力/语义查询与验证计划编排，已依据宪法 C3 / C8.5 / C10 与 [ADR-015](../decisions/adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md) 彻底剥离并移出现行门禁；2026-12-09（T15）其中四份移入 [./deprecated/](./deprecated/) 目录，历史留痕不变：
 - [`SPEC-HARNESS-001.md`](./deprecated/SPEC-HARNESS-001.md)（DEPRECATED）
 - [`SPEC-LOOP-001.md`](./deprecated/SPEC-LOOP-001.md)（DEPRECATED）
 - [`SPEC-METRIC-001.md`](./deprecated/SPEC-METRIC-001.md)（DEPRECATED）

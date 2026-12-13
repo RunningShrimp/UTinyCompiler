@@ -1,10 +1,10 @@
 # Post-ADR-018 AI 友好度专项优化任务 DAG 与执行计划（2026-12-08）
 
 > **设计依据**：[UTinyCompiler 下一步优化方向与 AI 友好度演进路线图](../reviews/ai-friendly-optimization-roadmap-2026-12-08.md)
-> **前置蓝图**：[ADR-018 原生多语言编译器基础设施总蓝图](./adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md) 与 [ADR-018 任务 DAG](./adr-018-work-dag.md)
-> **工作状态源**：[docs/tasks.md](../tasks.md)（旅程阶段 6，`T14`–`T26`，29/29 已闭环）
+> **前置蓝图**：[ADR-018 原生多语言编译器基础设施总蓝图](../decisions/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md) 与 [ADR-018 任务 DAG](./adr-018-work-dag.md)
+> **工作状态源**：[docs/tasks/tasks.md](../tasks/tasks.md)（旅程阶段 6，`T14`–`T26`，29/29 已闭环）
 > **2026-12-11 验收勾选（证据锚）**：Phase 1/门禁——本机全仓 152 块 968 passed（HEAD 950706d）+ 容器离线全链 exit 0（`scripts/verify-in-container.sh`，llvm-cov ≥80%）；Phase 2——`docs/acceptance/evidence/phase2-lowering-matrix.md`（12/12 profile 达 SSA LIR）+ P2.2b v1→v2 桥接；Phase 3——SPEC draft.27 M0 批准（e75073f）+ P3.1 全闭 + P3.2a–f（`tests/abi_mixed_go_c` 混编套件）；Phase 4——`docs/acceptance/evidence/adr-018-p44-phase4-exit-2026-12-09.md`（P4.1–P4.4）；Phase 5——`adr-018-p51a…p51d`（`--miri`/`--explore-concurrency`/wasm32）+ 过程间分析五类 + 容器 wasm-ld 门禁。
-> **架构红线**：严格遵守 `AGENTS.md`（R1–R8）与 `docs/constitution.md`（C3 / C8.5 / C8.7 / C8.8）——纯原生多语言编译器核心零 Agent 编排信封、核心 Cargo workspace 零未批新增第三方依赖。
+> **架构红线**：严格遵守 `AGENTS.md`（R1–R8）与 `docs/specs/constitution.md`（C3 / C8.5 / C8.7 / C8.8）——纯原生多语言编译器核心零 Agent 编排信封、核心 Cargo workspace 零未批新增第三方依赖。
 
 ---
 
@@ -13,8 +13,8 @@
 | 文件 | 唯一职责 | 更新顺序 |
 | :--- | :--- | :--- |
 | `docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` | 为什么做（五维差距诊断与路线图依据） | 方向变更时最先更新 |
-| `docs/design/post-adr-018-ai-optimization-dag.md`（本文） | 怎么做与何时启动（前置门禁、DAG 依赖、写入边界、批次编排） | 拆解或依赖调整时更新 |
-| `docs/tasks.md`（`T14`–`T26`） | 做什么与当前状态（勾选状态、TDD 证据、验收命令与提交锚点） | **与对应代码提交同一次 commit 同步更新** |
+| `docs/architecture/post-adr-018-ai-optimization-dag.md`（本文） | 怎么做与何时启动（前置门禁、DAG 依赖、写入边界、批次编排） | 拆解或依赖调整时更新 |
+| `docs/tasks/tasks.md`（`T14`–`T26`） | 做什么与当前状态（勾选状态、TDD 证据、验收命令与提交锚点） | **与对应代码提交同一次 commit 同步更新** |
 
 ---
 
@@ -79,7 +79,7 @@
 | 任务 ID | 路线图映射 | 批次 | 优先级 | 依赖 | 主要写入边界（严格隔离） | 计划提交标题（Conventional Commit） |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **T14** | P0-1 | Wave 1 | P0 | `G-OPT-0` | `.github/workflows/ci.yml` | `ci: replace removed harness test with pure-compiler release gates and platform matrix` |
-| **T15** | P0-2 | Wave 1 | P0 | `G-OPT-0` | `docs/INSTANCE.md`、`docs/archive/`、`docs/specs/deprecated/`、`AGENTS.md`、清理噪音文件 | `docs: slim INSTANCE.md to live status index and archive legacy specs` |
+| **T15** | P0-2 | Wave 1 | P0 | `G-OPT-0` | `docs/project/INSTANCE.md`、`docs/archive/`、`docs/specs/deprecated/`、`AGENTS.md`、清理噪音文件 | `docs: slim INSTANCE.md to live status index and archive legacy specs` |
 | **T16** | P0-3 | Wave 1 | P0 | `G-OPT-0` | `.claude/settings.json`、`scripts/pretool-protect.py`、`scripts/posttool-rust-gate.py` | `chore(harness): protect Cargo.toml and add fast PostToolUse rust gate` |
 | **T17** | P1-4(容器) | Wave 1 | P0 | `G-OPT-0` | `Dockerfile.verify`、`scripts/verify-in-container.sh`、`docs/quickstart.md` | `chore(ci): add reproducible offline verification container with llvm-cov and wasm-ld` |
 | **T18** | P0-4 + P1-2(compact) | Wave 2 | P0 | `T14`, `T16` | `crates/utiny-core/src/diagnostic/`、`crates/utiny-cli/src/render/`、`crates/utiny-cli/src/command_line.rs`、`crates/utiny-cli/tests/` | `feat(cli): emit structured truncation/usage json and add json-compact format` |
@@ -107,15 +107,15 @@
   3. 矩阵覆盖 `ubuntu-latest` + `macos-latest` 与 `1.85.0` MSRV，CI 运行全绿。
 - **验证命令**：`cargo test --locked --workspace --test compiler_oracle --test pure_compiler_cli_contract --test rustc_diagnostics_parity --test frontend_spi_contract && bash scripts/self-check.sh`
 
-#### `T15`（`OPT-02`）：瘦身 `docs/INSTANCE.md` 为活体状态首页并清理仓库上下文噪音
-- **目标**：解决 `docs/INSTANCE.md` 膨胀超 100KB（44 节且章节号重复）污染 Agent 上下文窗口的问题，同时归档废弃规格与过程性临时文件。
-- **TDD / 变更前验证**：记录改造前 `wc -l docs/INSTANCE.md`（>960 行）与仓内 `*.suggested.md`、`docs/temp.md`、`docs/acceptance/evidence/.mimosa/`、`DEPRECATED` 规格清单。
+#### `T15`（`OPT-02`）：瘦身 `docs/project/INSTANCE.md` 为活体状态首页并清理仓库上下文噪音
+- **目标**：解决 `docs/project/INSTANCE.md` 膨胀超 100KB（44 节且章节号重复）污染 Agent 上下文窗口的问题，同时归档废弃规格与过程性临时文件。
+- **TDD / 变更前验证**：记录改造前 `wc -l docs/project/INSTANCE.md`（>960 行）与仓内 `*.suggested.md`、`docs/temp.md`、`docs/acceptance/evidence/.mimosa/`、`DEPRECATED` 规格清单。
 - **验收标准**：
-  1. `docs/INSTANCE.md` ≤200 行，仅保留当前版本与各阶段状态、Gate 审批表、现行生效规格索引、活跃约束与 `UNKNOWN` 链接，无重复章节号；
+  1. `docs/project/INSTANCE.md` ≤200 行，仅保留当前版本与各阶段状态、Gate 审批表、现行生效规格索引、活跃约束与 `UNKNOWN` 链接，无重复章节号；
   2. 完整历史验收流水无损归档至 `docs/archive/instance-ledger-2026-12.md`；
   3. `SPEC-HARNESS-001`、`SPEC-LOOP-001`、`SPEC-METRIC-001`、`SPEC-EVID-001` 移至 `docs/specs/deprecated/`（同步更新 `docs/specs/README.md` 链接）；清理 `*.suggested.md`、`docs/temp.md` 与 `docs/acceptance/evidence/.mimosa/`；
   4. `AGENTS.md` 仍满足 ≤100 行且总字符 <3,000，保留 R1–R8 与极简“复现→定位→修改→验证”过程约束。
-- **验证命令**：`test "$(wc -l < docs/INSTANCE.md)" -le 200 && test "$(wc -l < AGENTS.md)" -le 100 && bash scripts/self-check.sh`
+- **验证命令**：`test "$(wc -l < docs/project/INSTANCE.md)" -le 200 && test "$(wc -l < AGENTS.md)" -le 100 && bash scripts/self-check.sh`
 
 #### `T16`（`OPT-03`）：升级 `.claude/settings.json` 内环秒级确定性门禁
 - **目标**：补齐 `AGENTS.md` R5 的 `Cargo.toml` 机械保护，增加 `Bash` 高危命令拦截，并建立 `PostToolUse (Edit|Write)` 秒级内环检查，在编辑当下拦截超 300 行与格式偏差。
@@ -157,7 +157,7 @@
 
 #### `T20`（`OPT-07`）：扩展全工作区 Crate 依赖方向白名单并将 `self-check` 纯 Rust 化
 - **目标**：把前端 9 crate 的架构边界纪律推广至全工作区所有 crate（含 ADR-018 新增 `utiny-query` 等），并移除 `scripts/self-check.sh` 对 `node` 的隐式外部依赖。
-- **TDD**：在 `tests/crate_file_layout.rs` 新增 `TEST-LAYOUT-09`（全工作区依赖方向白名单，禁止反向或跨层依赖）与 `tests/schema_self_check.rs`（纯 Rust 校验 `diagnostic-json.schema.json`、CI 中 `--test` 目标存在性、`docs/INSTANCE.md` ≤250 行、仓库无残留 `*.suggested.md`），先确认测试可拦截人为注入的越界边与坏配置，再精简 `scripts/self-check.sh` 调用该纯 Rust 测试。
+- **TDD**：在 `tests/crate_file_layout.rs` 新增 `TEST-LAYOUT-09`（全工作区依赖方向白名单，禁止反向或跨层依赖）与 `tests/schema_self_check.rs`（纯 Rust 校验 `diagnostic-json.schema.json`、CI 中 `--test` 目标存在性、`docs/project/INSTANCE.md` ≤250 行、仓库无残留 `*.suggested.md`），先确认测试可拦截人为注入的越界边与坏配置，再精简 `scripts/self-check.sh` 调用该纯 Rust 测试。
 - **验收标准**：全工作区所有成员 crate 受机器化依赖方向约束；`scripts/self-check.sh` 在无 `node` 环境下 exit 0；`TEST-LAYOUT-07..09` 全绿。
 - **验证命令**：`cargo test --locked --workspace --test crate_file_layout --test frontend_crate_layout --test schema_self_check && bash scripts/self-check.sh`
 
@@ -208,7 +208,7 @@
 - **验收标准**：
   1. `docs/coding/commit-and-pr.md` 与 `docs/coding/self-repair.md` 明确“DAG 写入边界 + `git worktree` 分支隔离 + Doer/Reviewer 独立上下文审查 + Constrain-Inform-Verify-Correct-Escalate + Parallelize Last”闭环；
   2. 清理 `.deja/live_rules.jsonl` 中过时的单文件临时互斥规则；
-  3. 同步更新 `docs/validators/validation-matrix.md` 与 `bash scripts/self-check.sh` 通过。
+  3. 同步更新 `validators/validation-matrix.md` 与 `bash scripts/self-check.sh` 通过。
 - **验证命令**：`bash scripts/self-check.sh`
 
 #### `T26`（`OPT-13`）：建设质量趋势快照与 6 大 AI 友好度量指标对照评测基准
@@ -224,6 +224,6 @@
 
 ## 6. 漂移检查与提交耦合规则
 
-1. **单源真理**：设计理由只维护在 `docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md`，批次编排只维护在本文，任务勾选与验证证据只维护在 `docs/tasks.md`（`T14`–`T26`）。
-2. **提交耦合**：每完成一项 `T14`–`T26`，必须在**同一个逻辑 commit** 中同步勾选 `docs/tasks.md` 对应条目并填写实测证据与验证输出，禁止把状态更新留到后续无关提交。
+1. **单源真理**：设计理由只维护在 `docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md`，批次编排只维护在本文，任务勾选与验证证据只维护在 `docs/tasks/tasks.md`（`T14`–`T26`）。
+2. **提交耦合**：每完成一项 `T14`–`T26`，必须在**同一个逻辑 commit** 中同步勾选 `docs/tasks/tasks.md` 对应条目并填写实测证据与验证输出，禁止把状态更新留到后续无关提交。
 3. **单任务门禁**：任一涉及 Rust 源码的任务收尾前必须执行 `AGENTS.md` 命令区全套验证，并确认四道纯编译器发布门零回归。

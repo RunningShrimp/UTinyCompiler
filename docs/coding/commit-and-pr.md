@@ -1,11 +1,11 @@
 <!-- SuperProject template v0.1.0 -->
 # 提交与评审
 
-每个检查点只处理一个任务或一个可回滚行为。功能、格式化和无关文档不混提。提交信息使用 Conventional Commits，提交信息原文取自 `docs/tasks.md` 对应任务块的「Git 检查点」行。
+每个检查点只处理一个任务或一个可回滚行为。功能、格式化和无关文档不混提。提交信息使用 Conventional Commits，提交信息原文取自 `docs/tasks/tasks.md` 对应任务块的「Git 检查点」行。
 
 ## 写入边界（DAG 纪律）
 
-任何任务开工前先读 `docs/tasks.md` 对应块与 DAG 设计节，把「写入边界」当作硬约束：
+任何任务开工前先读 `docs/tasks/tasks.md` 对应块与 DAG 设计节，把「写入边界」当作硬约束：
 - 边界内路径可写；边界外一律不动（含 `Cargo.toml`/`Cargo.lock` 的零污染断言，如 T24）。
 - 他方会话文件（如 `.deja/`、进行中的设计/评审文档）永不 stage。
 - 越界需求回到任务契约修订（captain amend），不用「顺手改」绕过。

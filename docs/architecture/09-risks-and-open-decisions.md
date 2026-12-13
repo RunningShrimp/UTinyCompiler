@@ -24,19 +24,19 @@
 
 ### ADR-001 · 语言范围
 
-版本化语言与目标，明确多文件绑定和算术。接受集合或执行语义变更须升级语言 profile。[ADR-001](./adr/ADR-001-language-scope.md)
+版本化语言与目标，明确多文件绑定和算术。接受集合或执行语义变更须升级语言 profile。[ADR-001](../decisions/adr/ADR-001-language-scope.md)
 
 ### ADR-002 · IR
 
-独立前端投影共享语义事实和有类型 CFG IR。实际增量基准和新消费者需求触发重审。[ADR-002](./adr/ADR-002-ir-strategy.md)
+独立前端投影共享语义事实和有类型 CFG IR。实际增量基准和新消费者需求触发重审。[ADR-002](../decisions/adr/ADR-002-ir-strategy.md)
 
 ### ADR-003 · 后端
 
-首版解释器消费版本内已校验的 IR。明确目标和等价证据后评估 ABI、链接与原生执行。[ADR-003](./adr/ADR-003-backend-strategy.md)
+首版解释器消费版本内已校验的 IR。明确目标和等价证据后评估 ABI、链接与原生执行。[ADR-003](../decisions/adr/ADR-003-backend-strategy.md)
 
 ### ADR-004 · Agent 接口
 
-CLI、Rust 库和单文档 JSON v1 经同一 Driver 产出事实与证据。操作模型稳定且外部有实际长会话需求时再评估传输。[ADR-004](./adr/ADR-004-agent-facing-interface.md)
+CLI、Rust 库和单文档 JSON v1 经同一 Driver 产出事实与证据。操作模型稳定且外部有实际长会话需求时再评估传输。[ADR-004](../decisions/adr/ADR-004-agent-facing-interface.md)
 
 ## P0 两道发布门
 
@@ -49,7 +49,7 @@ CLI、Rust 库和单文档 JSON v1 经同一 Driver 产出事实与证据。操�
 
 ## 已确认决策
 
-O1 已确认首版同时发布 C0 和 Go0。C0 保留显式原型跨文件绑定，Go0 保留同包多文件。产品负责人用固定任务验证优先场景，发现能力缺口时重审 [ADR-001](./adr/ADR-001-language-scope.md)。
+O1 已确认首版同时发布 C0 和 Go0。C0 保留显式原型跨文件绑定，Go0 保留同包多文件。产品负责人用固定任务验证优先场景，发现能力缺口时重审 [ADR-001](../decisions/adr/ADR-001-language-scope.md)。
 
 2026-12-01，用户在补齐首版语法参考后批准当前设计，并授权制定[首版实现计划](../superpowers/plans/2026-12-01-utinycompiler-p0.md)。
 

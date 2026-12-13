@@ -1,7 +1,7 @@
 <!-- SuperProject template v0.1.0 -->
 # G1 四层证据记录
 
-原始需求来自 2026-12-01 的项目任务。产品判断是先交付可独立使用的 C0、Go0 编译器，再提供 AI Agent 友好的机器可读反馈。文档事实和访谈出处可在 [实例记录](../INSTANCE.md)、[产品验收](../design/01-product-requirements.md)和 [P0 实现计划](../superpowers/plans/2026-12-01-utinycompiler-p0.md)复核。
+原始需求来自 2026-12-01 的项目任务。产品判断是先交付可独立使用的 C0、Go0 编译器，再提供 AI Agent 友好的机器可读反馈。文档事实和访谈出处可在 [实例记录](../project/INSTANCE.md)、[产品验收](../product/01-product-requirements.md)和 [P0 实现计划](../superpowers/plans/2026-12-01-utinycompiler-p0.md)复核。
 
 | ID | 用户原话 | 观察事实 | 分析假设 | 待验证 |
 |---|---|---|---|---|

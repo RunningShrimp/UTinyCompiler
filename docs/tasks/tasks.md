@@ -14,7 +14,7 @@
 
 实现使用仓库根目录 Cargo workspace。核心职责拆分为 `utiny-core`、`utiny-ir`、`utiny-frontends`、`utiny-driver` 和 `utiny-cli`。集成测试放在拥有公共 Driver facade 的 package 中，workspace 级门禁统一从根目录执行。
 
-2026-12-06 起（[ADR-019](./design/adr/ADR-019-frontend-crate-split-and-module-boundaries.md)）：`utiny-frontends` 是组合根，前端实现按职责分在 `utiny-frontend-spi`、`utiny-stdlib`、`utiny-frontend-cpreproc` 与 `utiny-frontend-{c,go,minilang,python,cpp,rust}`。依赖方向与「前端 crate 的 `src/` 下 `.rs` 文件不超过 300 行（登记豁免除外）」由 `tests/frontend_crate_layout.rs`（`TEST-LAYOUT-01…06`）随 workspace 全量门禁检查。
+2026-12-06 起（[ADR-019](../decisions/adr/ADR-019-frontend-crate-split-and-module-boundaries.md)）：`utiny-frontends` 是组合根，前端实现按职责分在 `utiny-frontend-spi`、`utiny-stdlib`、`utiny-frontend-cpreproc` 与 `utiny-frontend-{c,go,minilang,python,cpp,rust}`。依赖方向与「前端 crate 的 `src/` 下 `.rs` 文件不超过 300 行（登记豁免除外）」由 `tests/frontend_crate_layout.rs`（`TEST-LAYOUT-01…06`）随 workspace 全量门禁检查。
 
 ## 旅程阶段 1：程序员首次使用编译器
 
@@ -106,7 +106,7 @@
 
 - [x] T09 运行全量生产级门禁并归档发布证据
   - 用户动作：在发布候选上运行格式化、测试、Clippy 和覆盖率门禁，阅读 Compiler oracle、Harness contract 和 OMTM 结果。
-  - 对应规格：SPEC-METRIC-001 / AC-METRIC-02, AC-METRIC-03；docs/detailed-design/test-design.md；docs/constitution.md C7, C10
+  - 对应规格：SPEC-METRIC-001 / AC-METRIC-02, AC-METRIC-03；docs/design/test-design.md；docs/specs/constitution.md C7, C10
   - 前置依赖：T01-T08。
   - 验收标准：`cargo build --locked --workspace`、`cargo test --locked --workspace --all-targets`、`cargo clippy --locked --workspace --all-targets -- -D warnings` 和 `cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80` 均退出码为 0；发布报告明确记录 2/2、两道发布门、工具版本和任何未执行项。
   - 验证命令：`cargo build --locked --workspace && cargo fmt --all -- --check && cargo test --locked --workspace --all-targets && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80`
@@ -117,32 +117,32 @@
 
 - [x] T10 按职责拆分 `utiny-frontends` 并约束前端文件行数
   - 用户动作：修改一种语言的前端时只重编该语言的 crate；依赖方向越界或前端文件超过 300 行时，全量测试失败并指出文件。
-  - 对应规格：ADR-019 / docs/constitution.md C8.8；docs/coding/style-and-naming.md L6；SPEC-SPI-001 / AC-SPI-01, AC-SPI-03, AC-SPI-05（对外路径与 12 个 profile 的注册顺序不变）
+  - 对应规格：ADR-019 / docs/specs/constitution.md C8.8；docs/coding/style-and-naming.md L6；SPEC-SPI-001 / AC-SPI-01, AC-SPI-03, AC-SPI-05（对外路径与 12 个 profile 的注册顺序不变）
   - 前置依赖：T09；0.8 Phase 2（ADR-018）之后的基线 `f7f798b`。
   - TDD：先写 `TEST-LAYOUT-01` 至 `TEST-LAYOUT-06`，运行 `cargo test --locked --workspace --test frontend_crate_layout`，确认 `01/02/03` 因九个 crate 不存在而失败；Phase A 之后再写入 `TEST-LAYOUT-05`，确认它因 49 个文件超过 300 行而失败；然后按 ADR-019 拆 crate、切文件。
   - 验收标准：九个新 crate 是 workspace 成员且没有禁止的依赖边；`crates/utiny-frontends/src` 只剩组合根的三个文件；消费方用到的门面路径可解析；前端十个 crate 的 `src/` 下 `.rs` 文件不超过 300 行，登记豁免的 45 个文件不超过登记时的行数上限；`FrontendRegistry::builtin()` 的 12 个 profile 与顺序不变。
   - 验证命令：`cargo test --locked --workspace --test frontend_crate_layout && cargo test --locked --workspace --all-targets && python3 -m unittest discover -s scripts/refactor -p 'test_*.py'`
-  - 实现证据：2026-12-06，`frontend_crate_layout` 6 passed；全量 556 passed, 0 failed；Python 单测 106 项通过。基线提交 `f7f798b` 与最终提交 `b223d23` 各自构建的 CLI，对覆盖 12 个 profile 的 14 个语料项目的 `check`、`build` 输出与 `.utir` 摘要逐项相同。红/绿输出与等价性证据见 [frontend-split-red.log](./acceptance/evidence/frontend-split-red.log)、[frontend-split-files-red.log](./acceptance/evidence/frontend-split-files-red.log)、[frontend-split-files-green.log](./acceptance/evidence/frontend-split-files-green.log)、[frontend-split-equivalence.log](./acceptance/evidence/frontend-split-equivalence.log)；门禁、覆盖率、豁免清单与已知边界见 [INSTANCE.md](./INSTANCE.md) 第三十七节。
+  - 实现证据：2026-12-06，`frontend_crate_layout` 6 passed；全量 556 passed, 0 failed；Python 单测 106 项通过。基线提交 `f7f798b` 与最终提交 `b223d23` 各自构建的 CLI，对覆盖 12 个 profile 的 14 个语料项目的 `check`、`build` 输出与 `.utir` 摘要逐项相同。红/绿输出与等价性证据见 [frontend-split-red.log](./acceptance/evidence/frontend-split-red.log)、[frontend-split-files-red.log](./acceptance/evidence/frontend-split-files-red.log)、[frontend-split-files-green.log](./acceptance/evidence/frontend-split-files-green.log)、[frontend-split-equivalence.log](./acceptance/evidence/frontend-split-equivalence.log)；门禁、覆盖率、豁免清单与已知边界见 [docs/project/INSTANCE.md](../project/INSTANCE.md) 第三十七节。
   - Git 检查点：`test(frontends): layout contract for the frontend crate split (TEST-LAYOUT-01 to 04, 06)`、`refactor(frontends): extract utiny-frontend-spi`（Phase A 其后三步与 Phase B 八步各一个提交）
 
 - [x] T11 拆分前端 crate 里登记豁免的 45 个超长条目
   - 用户动作：修改前端 crate 里任何一个原本超过 300 行的函数时，它已经拆成若干不超过 300 行的文件，豁免表为空。
   - 对应规格：docs/coding/style-and-naming.md L6；ADR-019 第 3.2 节（豁免：「真正的函数拆分是另一轮工作，需要逐函数 TDD」）；SPEC-SPI-001 / AC-SPI-01、AC-SPI-03、AC-SPI-05（对外路径与 12 个 profile 的注册顺序不变）
-  - 前置依赖：T10。2026-12-06 用户裁决「45 个全拆」；实施计划 2026-12-06 经计划批准界面批准（[INSTANCE.md](./INSTANCE.md) 第三十八节第 12 项），排在 T12 的外围切分之后做，从小到大。约束：源码全部经 Write/Edit 写入，不用脚本落盘。
+  - 前置依赖：T10。2026-12-06 用户裁决「45 个全拆」；实施计划 2026-12-06 经计划批准界面批准（[docs/project/INSTANCE.md](../project/INSTANCE.md) 第三十八节第 12 项），排在 T12 的外围切分之后做，从小到大。约束：源码全部经 Write/Edit 写入，不用脚本落盘。
   - TDD：每个条目一个循环、一到几个提交——先按覆盖率数据列出该函数未覆盖的分支、能补的先补用例；从登记表 `tests/frontend_oversize/mod.rs` 删去该条目，运行 `cargo test --locked --workspace --test frontend_crate_layout`，确认 `TEST-LAYOUT-05` 因该文件超过 300 行而失败；然后拆分函数体（辅助函数不超过 200 行，所在文件不超过 300 行）；同一命令转绿。
   - 验收标准：登记表为空；前端十个 crate 的 `src/` 下所有 `.rs` 文件不超过 300 行；全量测试、Compiler Oracle 与拆分前后 `.utir` 摘要的比对结果一致。
   - 验证命令：`cargo test --locked --workspace --test frontend_crate_layout && cargo test --locked --workspace --all-targets`
-  - 实现证据：2026-12-06 完成，45 个条目（44 个函数 + 1 个 trait impl，基数共 28,060 行）用 45 个提交（`f92c42f` … `a133dde`）逐个清零；每个条目先删登记使 TEST-LAYOUT-05 报该文件超限，再拆分转绿。结束时 `tests/frontend_oversize/mod.rs` 的 `OVERSIZE_FUNCTIONS` 与 `OVERSIZE_TRAIT_IMPLS` 都是空数组，`DECOMPOSED_FUNCTIONS` 44 项、`DECOMPOSED_TRAIT_IMPLS` 1 项；前端十个 crate 的 `src/` 最大文件 298 行；`frontend_crate_layout` 6 passed；全量 563 passed / 0 failed（75 个结果块）。最后一项 `utiny-frontend-minilang/src/mini_lang_frontend.rs` 364 → 69 行根 + 4 个子模块。证据块见 [layout-all-crates-gates.log](./acceptance/evidence/layout-all-crates-gates.log)，总记录见 [INSTANCE.md](./INSTANCE.md) 第三十九节第 5 项；ADR-020 见 [ADR-020](./design/adr/ADR-020-non-frontend-crate-layout-and-module-splits.md)。
+  - 实现证据：2026-12-06 完成，45 个条目（44 个函数 + 1 个 trait impl，基数共 28,060 行）用 45 个提交（`f92c42f` … `a133dde`）逐个清零；每个条目先删登记使 TEST-LAYOUT-05 报该文件超限，再拆分转绿。结束时 `tests/frontend_oversize/mod.rs` 的 `OVERSIZE_FUNCTIONS` 与 `OVERSIZE_TRAIT_IMPLS` 都是空数组，`DECOMPOSED_FUNCTIONS` 44 项、`DECOMPOSED_TRAIT_IMPLS` 1 项；前端十个 crate 的 `src/` 最大文件 298 行；`frontend_crate_layout` 6 passed；全量 563 passed / 0 failed（75 个结果块）。最后一项 `utiny-frontend-minilang/src/mini_lang_frontend.rs` 364 → 69 行根 + 4 个子模块。证据块见 [layout-all-crates-gates.log](./acceptance/evidence/layout-all-crates-gates.log)，总记录见 [docs/project/INSTANCE.md](../project/INSTANCE.md) 第三十九节第 5 项；ADR-020 见 [ADR-020](../decisions/adr/ADR-020-non-frontend-crate-layout-and-module-splits.md)。
   - Git 检查点：`refactor(frontends): split the Python explain registry into lex rules and the rest`（`f92c42f`）起 45 个提交，最后一个是 `refactor(frontends): split the MiniLang frontend trait implementation by SPI concern`（`a133dde`）。
 
 - [x] T12 其余 crate 的 `src/` 加 300 行检查并拆分超长文件
   - 用户动作：非前端 crate 的 `src/` 下 `.rs` 文件超过 300 行时，全量测试失败并指出文件；测试文件不受限制。
   - 对应规格：docs/coding/style-and-naming.md L6；ADR-019 第 6 节把其他 crate 的超长文件列为本轮不在范围内，本任务接手
-  - 前置依赖：T10。2026-12-06 用户裁决「加检查并拆分现有文件」「不纳入，只管 `src/`」；实施计划 2026-12-06 经计划批准界面批准（[INSTANCE.md](./INSTANCE.md) 第三十八节第 12 项）。约束：源码全部经 Write/Edit 写入，不用脚本落盘（切分器只在 `/tmp` 下渲染期望树并与工作区逐字节比对）；其它 crate 用 `foo.rs` + `foo/` 布局；`enum InstructionV2` 与 `utiny-backend/src/driver.rs` 登记豁免并写明理由（2026-12-07 修订：`driver.rs` 豁免已由 ADR-021 与 T13 消除，最终例外表 1 条）。
+  - 前置依赖：T10。2026-12-06 用户裁决「加检查并拆分现有文件」「不纳入，只管 `src/`」；实施计划 2026-12-06 经计划批准界面批准（[docs/project/INSTANCE.md](../project/INSTANCE.md) 第三十八节第 12 项）。约束：源码全部经 Write/Edit 写入，不用脚本落盘（切分器只在 `/tmp` 下渲染期望树并与工作区逐字节比对）；其它 crate 用 `foo.rs` + `foo/` 布局；`enum InstructionV2` 与 `utiny-backend/src/driver.rs` 登记豁免并写明理由（2026-12-07 修订：`driver.rs` 豁免已由 ADR-021 与 T13 消除，最终例外表 1 条）。
   - TDD：先写 `TEST-LAYOUT-07/08`（`tests/crate_file_layout.rs`），不带例外表运行 `cargo test --locked --workspace --test crate_file_layout`，确认 `07` 列出 29 个超限文件而失败；加入 29 条登记转绿。然后逐个文件从例外表删去登记（红）、拆分、同一命令转绿，一个文件一个提交；最后分解 12 个超长单元并真分解 `run_function_v2`，例外表只剩两条。
   - 验收标准：`crates/*/src` 下所有 `.rs` 文件不超过 300 行；例外表只剩 `enum InstructionV2` 所在文件一条（历史验收曾为两条；`driver.rs` 已由 T13/ADR-021 消除），写明理由且只能变短；全量测试、Compiler Oracle、增量与并行一致性检查的结果与拆分前一致。
   - 验证命令：`cargo test --locked --workspace --test crate_file_layout && cargo test --locked --workspace --test frontend_crate_layout && cargo test --locked --workspace --all-targets`
-  - 实现证据：2026-12-06 / 2026-12-07 完成。基数（`b223d23` 的树，不含测试文件）是 29 个文件超过 300 行、共 40,513 行、906 个顶层项。`tests/crate_file_layout.rs` 的 TEST-LAYOUT-07/08 与登记表 `tests/crate_file_oversize/mod.rs::OVERSIZE_FILES` 先带 29 条登记转绿，再用阶段 1 的 19 个提交（16 个外围切分 + 3 个 `utiny-core` 语义拆分，结束时 14 条）、阶段 3 的 12 个单元（诊断族 2,732→73+25、driver 根 830→26+5、types 987→223+10、parallel 430→17+6、linker 1,372→34+14、bigint 652→33+8、memory 1,056→25+11、dyn_runtime 1,937→27+17、verify 2,353→23+18、lower 1,326→55+19、emit_inst 2,120→151+18、vm 外围 5,031→54+14）与最后 `run_function_v2` 的 8 个提交逐个清零。最终登记表只剩两条：`utiny-backend/src/driver.rs`（859 行；7 处变量路径进程调用在第 118/331/420/593/694/803/828 行，写入扫描器拒绝重写）与 `utiny-ir/src/v2/inst.rs`（703 行；405 行 `enum InstructionV2` 必须整体定义，其余 22 个条目已搬走）。`crates/*/src` 下其余 `.rs` 全部不超过 300 行；全量 **563 passed / 0 failed（75 个结果块）**，`crate_file_layout` 2 passed + `frontend_crate_layout` 6 passed，Python 重构套件 136 项通过，self-check PASS，R1/R5/R6 = 0/0/22；每个单元用去空白排序行多重集比对并逐条解释缺失行，`UNEXPLAINED=0`；八个具名套件（Compiler Oracle、Diagnostics Quality Oracle、Incremental/Parallel Parity、Frontend SPI Contract 等）随全量测试每次通过。覆盖率按 INSTANCE 第三十八节第 7 项口径在最终树复核，结果见第三十九节第 12 项。证据块见 [layout-all-crates-gates.log](./acceptance/evidence/layout-all-crates-gates.log)（64 个单元块），总记录见 [INSTANCE.md](./INSTANCE.md) 第三十九节；ADR-020 见 [ADR-020](./design/adr/ADR-020-non-frontend-crate-layout-and-module-splits.md)。2026-12-07 修订：上文「最终两条」的历史结论已被 T13/ADR-021 取代，最终例外表为 1 条（`inst.rs`）。
+  - 实现证据：2026-12-06 / 2026-12-07 完成。基数（`b223d23` 的树，不含测试文件）是 29 个文件超过 300 行、共 40,513 行、906 个顶层项。`tests/crate_file_layout.rs` 的 TEST-LAYOUT-07/08 与登记表 `tests/crate_file_oversize/mod.rs::OVERSIZE_FILES` 先带 29 条登记转绿，再用阶段 1 的 19 个提交（16 个外围切分 + 3 个 `utiny-core` 语义拆分，结束时 14 条）、阶段 3 的 12 个单元（诊断族 2,732→73+25、driver 根 830→26+5、types 987→223+10、parallel 430→17+6、linker 1,372→34+14、bigint 652→33+8、memory 1,056→25+11、dyn_runtime 1,937→27+17、verify 2,353→23+18、lower 1,326→55+19、emit_inst 2,120→151+18、vm 外围 5,031→54+14）与最后 `run_function_v2` 的 8 个提交逐个清零。最终登记表只剩两条：`utiny-backend/src/driver.rs`（859 行；7 处变量路径进程调用在第 118/331/420/593/694/803/828 行，写入扫描器拒绝重写）与 `utiny-ir/src/v2/inst.rs`（703 行；405 行 `enum InstructionV2` 必须整体定义，其余 22 个条目已搬走）。`crates/*/src` 下其余 `.rs` 全部不超过 300 行；全量 **563 passed / 0 failed（75 个结果块）**，`crate_file_layout` 2 passed + `frontend_crate_layout` 6 passed，Python 重构套件 136 项通过，self-check PASS，R1/R5/R6 = 0/0/22；每个单元用去空白排序行多重集比对并逐条解释缺失行，`UNEXPLAINED=0`；八个具名套件（Compiler Oracle、Diagnostics Quality Oracle、Incremental/Parallel Parity、Frontend SPI Contract 等）随全量测试每次通过。覆盖率按 INSTANCE 第三十八节第 7 项口径在最终树复核，结果见第三十九节第 12 项。证据块见 [layout-all-crates-gates.log](./acceptance/evidence/layout-all-crates-gates.log)（64 个单元块），总记录见 [docs/project/INSTANCE.md](../project/INSTANCE.md) 第三十九节；ADR-020 见 [ADR-020](../decisions/adr/ADR-020-non-frontend-crate-layout-and-module-splits.md)。2026-12-07 修订：上文「最终两条」的历史结论已被 T13/ADR-021 取代，最终例外表为 1 条（`inst.rs`）。
   - Git 检查点：阶段 0 的检查与切分器能力（`c9fcefc`、`56fe33a`、`2dcbe64`、`8e434fc` 等）→ 阶段 1 的 19 个提交（`7956f80` … `37b719a`）→ 阶段 3 的 12 个单元（`eb73300`、`c16038c`、`ede5d5b`、`70cca64`、`d152052`、`e21b2e2`、`466b633`、`cfbeb8f`、`19c8877`、`103ee2b`、`8dc0354`、`618cd42`）→ ADR-020 文档提交 `333b5ca` → 最后 `run_function_v2` 的 8 个提交（`c5208b2`、`b2c7859`、`9901a30`、`79b2019`、`5564555`、`15354b6`、`205a1e5`、`1a3e4e2`）→ 收尾文档提交。
 
 - [x] T13 消除 `driver.rs` 的 7 处变量进程调用并删除登记豁免（ADR-021）
@@ -152,12 +152,12 @@
   - TDD：先删除 `tests/crate_file_oversize/mod.rs` 的 `driver.rs` 条目（2 → 1），`cargo test --locked -p utiny-compiler --test crate_file_layout` 报 `crates/utiny-backend/src/driver.rs: 859 lines` 与 `test result: FAILED`；再以 `unimplemented!()` 桩写 3 个 `process` 单测并跑出 `0 passed; 3 failed`，实现后 4 个单测通过（含含空格路径的真实 spawn）。
   - 验收标准：新树唯一的进程构造是字面量 `Command::new("/usr/bin/env")`；7 处变量路径只作为 `env` 的 argv；`driver.rs` 与 7 个子模块全部 ≤300 行；登记表 1 条（仅 `inst.rs` 703）；诊断码与参数顺序不变；全量测试、布局、Python 重构套件、self-check 与 R1/R5/R6 通过。
   - 验证命令：`cargo test --locked -p utiny-backend --lib driver_process && cargo test --locked --test native_m1_spi_toolchain && cargo test --locked --workspace --test crate_file_layout && cargo test --locked --workspace --all-targets`
-  - 实现证据：2026-12-07 完成，`driver.rs` 859 → 113 行根 + 7 个子模块 1,001 行；`process.rs` 4 个单测；门禁实测 576 passed / 76 块（含并发未跟踪 `tests/phase2_exit_matrix.rs` 的 9 passed / 4 ignored；干净树等价 567 passed / 75 块）；BUILD/FMT/CLIPPY/TEST/LAYOUTS/PYTHON/SELFCHECK/R1 = 0，R5 0 行，R6 22 处；证据块 `utiny-backend-driver`，详见 ADR-021 与 [INSTANCE.md](./INSTANCE.md) 第四十节。
+  - 实现证据：2026-12-07 完成，`driver.rs` 859 → 113 行根 + 7 个子模块 1,001 行；`process.rs` 4 个单测；门禁实测 576 passed / 76 块（含并发未跟踪 `tests/phase2_exit_matrix.rs` 的 9 passed / 4 ignored；干净树等价 567 passed / 75 块）；BUILD/FMT/CLIPPY/TEST/LAYOUTS/PYTHON/SELFCHECK/R1 = 0，R5 0 行，R6 22 处；证据块 `utiny-backend-driver`，详见 ADR-021 与 [docs/project/INSTANCE.md](../project/INSTANCE.md) 第四十节。
   - Git 检查点：`refactor(utiny-backend): centralize toolchain process launch behind a literal env launcher`（分支 `refactor/driver-process-launcher`，基线 `b9b9546`，未 push）。
 
 ## 旅程阶段 6：ADR-018 完成后的 AI 友好度专项优化（待 ADR-018 闭环后启动）
 
-本阶段所有任务统一受前置门禁 `G-OPT-0` 约束：**必须等待 [ADR-018](./design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)（Phase 1–5 全部完成并留存绿态验证证据）后方可启动**。完整 DAG、去重映射、写入边界与批次编排见 [Post-ADR-018 AI 友好度专项优化任务 DAG](./design/post-adr-018-ai-optimization-dag.md)，诊断依据见 [优化方向与演进路线图](./reviews/ai-friendly-optimization-roadmap-2026-12-08.md)。
+本阶段所有任务统一受前置门禁 `G-OPT-0` 约束：**必须等待 [ADR-018](../decisions/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)（Phase 1–5 全部完成并留存绿态验证证据）后方可启动**。完整 DAG、去重映射、写入边界与批次编排见 [Post-ADR-018 AI 友好度专项优化任务 DAG](../architecture/post-adr-018-ai-optimization-dag.md)，诊断依据见 [优化方向与演进路线图](./reviews/ai-friendly-optimization-roadmap-2026-12-08.md)。
 
 - [x] T14 修复外环 CI 断裂门禁并补齐 Linux / Rust 1.85 跨平台矩阵（`OPT-01` · Wave 1）
   - 用户动作：在 GitHub Actions 中移除已失效的 `--test harness`，显式运行 R8 四道纯编译器发布门与布局/ADR-018 门禁，覆盖 Linux 与 Rust 1.85 MSRV。
@@ -169,14 +169,14 @@
   - 实现证据（2026-12-09）：红态 `--test harness` → `error: no test target named 'harness' in default-run packages`（exit 101）；绿态 ci.yml 重写为双 job——`quality-gate`（matrix ubuntu-latest/macos-latest × stable 工具链，fmt/build/check/clippy/all-targets + 五组显式门：R8 四门、crate_file_layout/frontend_crate_layout/phase2_exit_matrix、ABI 混编 5 目标、Query 4 目标、Miri 7 目标 + wasm32 3 目标、self-check、N/A checks）与 `coverage`（ubuntu 专岗，cargo-llvm-cov v0.9.2 sha256 钉死）。静态校验：ruby YAML 解析通过，ci.yml 引用的 26 个 `--test` 目标对当前树 124 个真实目标零缺失。本地验证 exit 0：四门 33+2+4+7 passed、`bash scripts/self-check.sh` PASS。
   - 冲突豁免（R6 留痕）：验收标准「Rust 1.85 矩阵全绿」与 U24 用户裁决（2026-12-06「不再实测 1.85、不再补证」，见 `docs/research/unknowns.md` U24）直接冲突，按裁决执行——CI 采用 stable 工具链（满足 AGENTS.md「Rust ≥ 1.85」与清单 `rust-version = "1.85"` 声明），不接入 1.85 专测，U24 维持不补证、待用户重新发起。U19 的 Linux ELF 证据待真实 GitHub Actions run 产出后补证（本地无法实证远端 runner）。
 
-- [x] T15 瘦身 `docs/INSTANCE.md` 为活体状态首页并清理仓库上下文噪音（`OPT-02` · Wave 1）
+- [x] T15 瘦身 `docs/project/INSTANCE.md` 为活体状态首页并清理仓库上下文噪音（`OPT-02` · Wave 1）
   - 用户动作：将膨胀超 100KB 的历史账本归档，保留 ≤200 行单源活体状态索引，并清理废弃规格与临时 `.suggested.md` / `.mimosa/` 噪音。
   - 对应规格：AGENTS.md R1/R6；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P0-2。
-  - 前置依赖：`G-OPT-0`。写入边界：`docs/INSTANCE.md`、`docs/archive/`、`docs/specs/deprecated/`、`AGENTS.md`、清理噪音文件。
-  - 验收标准：`docs/INSTANCE.md` ≤200 行且无重复章节号；历史流水归档至 `docs/archive/instance-ledger-2026-12.md`；废弃规格移入 `docs/specs/deprecated/`；`AGENTS.md` ≤100 行且 <3,000 字符。
-  - 验证命令：`test "$(wc -l < docs/INSTANCE.md)" -le 200 && test "$(wc -l < AGENTS.md)" -le 100 && bash scripts/self-check.sh`
-  - Git 检查点：`docs: slim INSTANCE.md to live status index and archive legacy specs`
-  - 实现证据（2026-12-09）：红态红字数 `wc -l docs/INSTANCE.md` = 981（>200，RED_EXIT=1 留痕 `/tmp/t15_red.log`），AGENTS.md 3,714 字符（>3,000）。绿态：① `git mv docs/INSTANCE.md docs/archive/instance-ledger-2026-12.md` 无损归档（981 行 / 212,054 字符完整流水，顶部加归档留痕头）；新写 72 行 / 7,227 字符活体首页（章节号唯一：一、当前版本与各阶段状态表 / 二、八道 Gate 审批表 / 三、现行生效规格索引 / 四、活跃约束 / 五、UNKNOWN 链接）；② `git mv` SPEC-HARNESS/LOOP/METRIC/EVID-001 → `docs/specs/deprecated/`（CAP/SEM 按契约不动），`docs/specs/README.md` 废弃段更新指向，全仓断链扫描零命中；③ `AGENTS.md` 裁至 37 行 / 3,796 字符（保留 R1–R8 与全部验证命令，新增归档账本链接，R1 grep 锚 `^. G5[.]5 .* 已确认 ` 对新 Gate 表实跑命中）；④ 清理 5 个 `*.suggested.md`/`temp.md`（git rm）与 `.mimosa/`（rm -rf）。验证命令 exit 0 + `bash scripts/self-check.sh` PASS×2。
+  - 前置依赖：`G-OPT-0`。写入边界：`docs/project/INSTANCE.md`、`docs/archive/`、`docs/specs/deprecated/`、`AGENTS.md`、清理噪音文件。
+  - 验收标准：`docs/project/INSTANCE.md` ≤200 行且无重复章节号；历史流水归档至 `docs/archive/instance-ledger-2026-12.md`；废弃规格移入 `docs/specs/deprecated/`；`AGENTS.md` ≤100 行且 <3,000 字符。
+  - 验证命令：`test "$(wc -l < docs/project/INSTANCE.md)" -le 200 && test "$(wc -l < AGENTS.md)" -le 100 && bash scripts/self-check.sh`
+  - Git 检查点：`docs: slim docs/project/INSTANCE.md to live status index and archive legacy specs`
+  - 实现证据（2026-12-09）：红态红字数 `wc -l docs/project/INSTANCE.md` = 981（>200，RED_EXIT=1 留痕 `/tmp/t15_red.log`），AGENTS.md 3,714 字符（>3,000）。绿态：① `git mv docs/project/INSTANCE.md docs/archive/instance-ledger-2026-12.md` 无损归档（981 行 / 212,054 字符完整流水，顶部加归档留痕头）；新写 72 行 / 7,227 字符活体首页（章节号唯一：一、当前版本与各阶段状态表 / 二、八道 Gate 审批表 / 三、现行生效规格索引 / 四、活跃约束 / 五、UNKNOWN 链接）；② `git mv` SPEC-HARNESS/LOOP/METRIC/EVID-001 → `docs/specs/deprecated/`（CAP/SEM 按契约不动），`docs/specs/README.md` 废弃段更新指向，全仓断链扫描零命中；③ `AGENTS.md` 裁至 37 行 / 3,796 字符（保留 R1–R8 与全部验证命令，新增归档账本链接，R1 grep 锚 `^. G5[.]5 .* 已确认 ` 对新 Gate 表实跑命中）；④ 清理 5 个 `*.suggested.md`/`temp.md`（git rm）与 `.mimosa/`（rm -rf）。验证命令 exit 0 + `bash scripts/self-check.sh` PASS×2。
 
 - [x] T16 升级 `.claude/settings.json` 内环秒级确定性门禁（`OPT-03` · Wave 1）
   - 用户动作：补保 `Cargo.toml`、阻断高危 `Bash` 命令，并在编辑 `.rs` 文件后 <1s 内即时触发 300 行棘轮与 `rustfmt --check`。
@@ -198,7 +198,7 @@
 
 - [x] T18 补齐 `--error-format=json` 截断/级联提示、`json-compact`、Usage/IO JSON 化与 Schema 强一致（`OPT-05` · Wave 2）——2026-12-09 闭环：N-DIAG-TRUNCATED note 行（截断+级联计数）、json-compact（rendered 置空，多错流实测 46.9% 降冗余）、Usage/IO 全 JSON 化（--error-format json|json-compact 下 exit 2 也出 schema 合法 NDJSON）、expected/actual canonical string、2 套新契约 + 既有 6 测同步；全仓 896 passed/0 failed；证据 docs/acceptance/evidence/adr-018-t18-json-diagnostics-2026-12-09.md
   - 用户动作：在严守零 Agent 编排信封前提下，让 JSON 诊断显式告知截断与级联计数、支持低 Token 冗余模式，并让 Usage/IO 错误与 `expected`/`actual` 严格符合 Schema。
-  - 对应规格：SPEC-CHECK-001；`docs/detailed-design/api-contracts/diagnostic-json.schema.json`；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P0-4 / P1-2。
+  - 对应规格：SPEC-CHECK-001；`docs/design/api-contracts/diagnostic-json.schema.json`；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P0-4 / P1-2。
   - 前置依赖：T14、T16。写入边界：`crates/utiny-core/src/diagnostic/`、`crates/utiny-cli/src/render/`、`crates/utiny-cli/src/command_line.rs`、`crates/utiny-cli/tests/`。
   - TDD：先在 `compiler_cli` 与 `pure_compiler_cli_contract` 写红态测试覆盖 `N-DIAG-TRUNCATED`、`json-compact` 降冗余 ≥35%、Usage/IO JSON 化与 canonical string 规范化，再实现转绿。
   - 验收标准：全部 CLI 与纯编译器诊断契约测试全绿，零禁用 Agent 编排字段。
@@ -219,7 +219,7 @@
   - 用户动作：用机器测试锁死全工作区所有 crate 分层依赖，并将 `scripts/self-check.sh` 的 Schema 与结构断言迁入纯 Rust 测试消除 `node` 依赖。
   - 对应规格：ADR-019 / ADR-020；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P1-3。
   - 前置依赖：T14、T15。写入边界：`tests/crate_file_layout.rs`、`tests/schema_self_check.rs`、`scripts/self-check.sh`。
-  - TDD：先写 `TEST-LAYOUT-09` 与 `schema_self_check` 验证可拦截越界依赖、坏 Schema、缺失 CI 目标与过长 `INSTANCE.md`，再切换 `self-check.sh`。
+  - TDD：先写 `TEST-LAYOUT-09` 与 `schema_self_check` 验证可拦截越界依赖、坏 Schema、缺失 CI 目标与过长 `docs/project/INSTANCE.md`，再切换 `self-check.sh`。
   - 验收标准：全工作区 crate 依赖白名单全绿；无 `node` 环境下 `bash scripts/self-check.sh` exit 0。
   - 验证命令：`cargo test --locked --workspace --test crate_file_layout --test frontend_crate_layout --test schema_self_check && bash scripts/self-check.sh`
   - Git 检查点：`test(layout): enforce workspace crate dependency matrix and pure-rust schema checks`
@@ -257,7 +257,7 @@
 - [x] T24 在核心 Workspace 之外构建零侵入独立薄壳 MCP Server（`OPT-11` · Wave 4）
   - 证据（2026-12-10）：`docs/acceptance/evidence/adr-018-t24-utiny-mcp-thin-shell-2026-12-10.md`——tools/utiny-mcp/ 独立 workspace（空 [workspace] 表 + 独立 Cargo.lock，唯一依赖 serde_json）；stdio JSON-RPC 2.0 薄壳（initialize/tools/list/tools/call/ping）；7 工具契约测试红 6→绿 6；根 `git diff --exit-code -- Cargo.toml Cargo.lock` 零污染；pure_compiler_cli_contract 3 passed。
   - 用户动作：通过独立 `tools/utiny-mcp/` 以 stdio MCP 封装无头 `utiny` CLI，使主流 Agent 客户端开箱即用，同时核心 `Cargo.toml`/`Cargo.lock` 零改动。
-  - 对应规格：AGENTS.md R3/R5；docs/constitution.md C3/C8.5；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P3-1。
+  - 对应规格：AGENTS.md R3/R5；docs/specs/constitution.md C3/C8.5；`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P3-1。
   - 前置依赖：T22、T23。写入边界：`tools/utiny-mcp/`（显式排除在根 Cargo workspace 外）。
   - TDD：先写 stdio MCP 端到端契约测试（工具枚举、截断上限、错误码透传），再实现薄壳封装转绿。
   - 验收标准：`git diff --exit-code -- Cargo.toml Cargo.lock` 通过；薄壳 MCP 契约测试全绿。
@@ -310,7 +310,7 @@
   - 验证证据：2026-12-10 红态 19 passed/1 failed（t20）→ 绿态 `p51d_ub_lifecycle` **20 passed / 0 failed** + clippy -D warnings 绿 + fmt 绿（300 行棘轮逮 trace.rs 316 行 → 尾部辅助拆 `ub_lifetime/replay_fallback.rs`，trace.rs 271 行）；fixture 教训留痕：`StorePtrAt` 栈序为 `[base, value]`（value 在顶）。全仓回归 **147 套 947 passed / 0 failed**。
 
 - [x] T30 跨函数 freed 返回值传播：returns_freed 摘要（`check --miri` · T28 `returns_null` 的悬垂对称位；三线裁决第③线启动）
-  - 用户动作：2026-12-11 三线裁决第③线「过程间分析深化」经「继续」启动；缺口分析定案 returns_freed 为本轮增量（G5.5 已确认 2026-12-01，docs/INSTANCE.md:37）。
+  - 用户动作：2026-12-11 三线裁决第③线「过程间分析深化」经「继续」启动；缺口分析定案 returns_freed 为本轮增量（G5.5 已确认 2026-12-01，docs/project/INSTANCE.md:37）。
   - 对应规格：roadmap 维度 2「战略前移行为门禁」（Miri 级语义对齐）。
   - 前置依赖：T27/T28/p51e/p51f。写入边界：`crates/utiny-ir/src/v2/verify/ub_lifetime/{mod,origins,summary,trace}.rs`、`summary` 拆出 `sites.rs`、`tests/p51d_ub_lifecycle.rs`。
   - 验收标准：① 被调方所有可达 Return 路径返回已释放 origin（参数或自分配堆 site）→ `FuncSummary.returns_freed`，调用点结果槽位带 `FREED_RETURN_ORIGIN` 哨兵（`PARAM_SITE_BASE - 2`），调用方解引用报既有 `E-UB-USE-AFTER-FREE`（零新诊断码）；② 经悬垂返回值存储（StorePtrAt 基址）与取字段地址（FieldPtr 基址）同报；③ 仅部分路径释放的返回经 definite-only 合并不报（t28 哨兵）；④ 被调方返回真实分配不报（t18 回归哨兵）；⑤ 存量 t01–t26 保持绿，300 行棘轮绿（summary.rs 先拆 allocation_sites → sites.rs）。

@@ -6,7 +6,7 @@
 | 需求 ID | P0-DIAG |
 | 状态 | G2 已确认，2026-12-01 |
 | 验收人 | 用户与 Harness 维护者 |
-| 来源 | docs/product/prd/diagnostics-and-verify.md、docs/design/05-agent-facing-compiler.md |
+| 来源 | docs/product/prd/diagnostics-and-verify.md、docs/architecture/05-agent-facing-compiler.md |
 | OMTM | 两语言确定性闭环通过率 |
 
 ## EARS
@@ -46,4 +46,4 @@
 ## 0.4 修订草案（待人工批准，2026-12-03）
 
 - 保持原 `AC-DIAG-01`–`AC-DIAG-04` 与全部既有字段语义 100% 兼容。
-- 多错误恢复收集、毒化级联抑制、跨编辑稳定 `fingerprint`、1-based `location`、纯 ASCII `rustc` 级源码片段渲染、全量错误码 `ExplainRegistry` 与通用 `SuggestionEngine` 由 [SPEC-FEEDBACK-001](./SPEC-FEEDBACK-001.md) 与 [ADR-012](../design/adr/ADR-012-diagnostic-bag-cascade-suppression-and-rustc-renderer.md) 规范定义。
+- 多错误恢复收集、毒化级联抑制、跨编辑稳定 `fingerprint`、1-based `location`、纯 ASCII `rustc` 级源码片段渲染、全量错误码 `ExplainRegistry` 与通用 `SuggestionEngine` 由 [SPEC-FEEDBACK-001](./SPEC-FEEDBACK-001.md) 与 [ADR-012](../decisions/adr/ADR-012-diagnostic-bag-cascade-suppression-and-rustc-renderer.md) 规范定义。

@@ -1,5 +1,5 @@
 //! Route C lazy partition (`TEST-PY3-LAZY`, design
-//! `docs/design/py3-route-c-lazy-materialization-design-2026-12-11.md` §3.1).
+//! `docs/architecture/py3-route-c-lazy-materialization-design-2026-12-11.md` §3.1).
 //!
 //! After `prune_unreachable_functions`, a `py3/0.1` program still carries the
 //! whole prelude because every prelude def is referenced by a `ConstFunc`

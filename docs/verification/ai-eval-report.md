@@ -2,7 +2,7 @@
 
 - 日期：2026-12-10
 - 仓库基线：`147d2f8`（分支 `refactor/driver-process-launcher`）
-- 依据：`docs/tasks.md` T26 块、`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P3-3、AGENTS.md R6。
+- 依据：`docs/tasks/tasks.md` T26 块、`docs/reviews/ai-friendly-optimization-roadmap-2026-12-08.md` P3-3、AGENTS.md R6。
 - 结论先行：**6 指标本机均无实测采集通道，全部按 R6 标 `UNKNOWN` 并写明采集方法**；两项可立即复现的配套交付（快照 JSONL 与 24 例三态基准）已落盘并可一键校验。
 
 ## 1. 质量趋势快照（可复现）
@@ -47,5 +47,5 @@
 
 ## 4. 边界与留痕
 
-- 本任务全部写入均在 T26 边界内：`docs/verification/`、`benchmarks/ai-eval/`、`docs/tasks.md`。
+- 本任务全部写入均在 T26 边界内：`docs/verification/`、`benchmarks/ai-eval/`、`docs/tasks/tasks.md`。
 - `gen_cases.py` 修正史（防回潮教训）：python 注解必须用 `int`（`i32` 会被前端宽松跳过导致 broken 不红）；minilang 只收 `return` 语句形态（裸尾表达式报 `E-MINILANG-SYNTAX`）；`broken/manifest.json` 只列 broken 文件、`fixed/manifest.json` 列并集（链接需要全部源文件）；`diff` 必须在 case 目录内执行（`-p1` 剥层）。

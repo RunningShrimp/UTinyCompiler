@@ -135,7 +135,7 @@ impl Diagnostic {
     }
 
     /// Converts this diagnostic into the pure `rustc`-style JSON object specified by
-    /// `docs/detailed-design/api-contracts/diagnostic-json.schema.json`.
+    /// `docs/design/api-contracts/diagnostic-json.schema.json`.
     pub fn to_pure_json(
         &self,
         sources: &BTreeMap<String, String>,

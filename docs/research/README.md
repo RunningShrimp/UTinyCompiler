@@ -20,8 +20,8 @@ UTinyCompiler 0.1 首先面向编写小型程序的程序员，交付可独立�
 
 ## 3. 决策依据
 
-- 首版用已批准的 C0、Go0 和虚拟执行目标约束调研样例。先按本地 CLI 验收编译与运行，再按两条固定脚本验收 Agent 集成闭环。[首版范围](../design/02-scope-and-roadmap.md) · [实现计划任务 10](../superpowers/plans/2026-12-01-utinycompiler-p0.md)
-- 编译器验证首先核对从源码到运行的语言行为和错误诊断。Agent 增强能力验证聚焦增量是否精确复用、诊断和证据是否对应当前源码。M8 的模型对照试验衡量反馈效果。[产品需求 M1–M9](../design/01-product-requirements.md)
+- 首版用已批准的 C0、Go0 和虚拟执行目标约束调研样例。先按本地 CLI 验收编译与运行，再按两条固定脚本验收 Agent 集成闭环。[首版范围](../product/02-scope-and-roadmap.md) · [实现计划任务 10](../superpowers/plans/2026-12-01-utinycompiler-p0.md)
+- 编译器验证首先核对从源码到运行的语言行为和错误诊断。Agent 增强能力验证聚焦增量是否精确复用、诊断和证据是否对应当前源码。M8 的模型对照试验衡量反馈效果。[产品需求 M1–M9](../product/01-product-requirements.md)
 - TinyCC、Go 工具链与 TinyGo 是候选编译运行基线，rustc JSON 是诊断设计参照。每项适用范围和证据见[替代方案矩阵](./alternatives.md)。
 
 ## 4. 对应关系

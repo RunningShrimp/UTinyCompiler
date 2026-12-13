@@ -6,7 +6,7 @@ should produce under a scratch directory: the expected files, formatted by
 rustfmt, and a plan holding their digests. ``check --file <path>`` compares
 the working tree with that plan and prints every difference. The files
 themselves are written through the editor, one by one; the byte comparison is
-what proves the transcription (`docs/INSTANCE.md` 第三十八节, item 12).
+what proves the transcription (`docs/project/INSTANCE.md` 第三十八节, item 12).
 
 The frontend crates stay with ``split_engine.py``, which plans and applies
 their steps per crate. A file here keeps its own name: the pieces go beside

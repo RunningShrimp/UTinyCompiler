@@ -2,7 +2,15 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_TYPE_TABLE_ENTRIES: usize = 65_536;
 pub const MAX_TYPE_DEPTH: usize = 64;
-pub const MAX_BY_VALUE_AGGREGATE_BYTES: u64 = 65_536;
+/// Internal sanity cap for by-value aggregates (structs, unions, fixed arrays).
+///
+/// Raised from 64 KiB to 16 MiB on 2026-12-13 (review r2 action 10, decision
+/// 31a, R2-41) so lz4-style lookup tables compile; recorded in SPEC-TYPE-002
+/// REV and docs/INSTANCE.md.
+pub const MAX_BY_VALUE_AGGREGATE_BYTES: u64 = 16_777_216;
+
+/// Shared help hint for every `E-IR-AGGREGATE-SIZE` emitter (action 10).
+pub const OVERSIZE_AGGREGATE_HELP: &str = "split the aggregate, pass it indirectly through a pointer or slice, or move the storage to the heap; the by-value limit is 16 MiB (MAX_BY_VALUE_AGGREGATE_BYTES)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct TypeId(pub u32);

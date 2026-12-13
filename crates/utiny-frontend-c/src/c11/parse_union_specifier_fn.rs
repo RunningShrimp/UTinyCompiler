@@ -134,13 +134,17 @@ pub(super) fn parse_union_specifier(
     }
     let size = align_up(max_size, max_align);
     if size > MAX_BY_VALUE_AGGREGATE_BYTES {
-        return Err(c11_error(
+        let mut diag = c11_error(
             file,
             tag_span,
             "E-IR-AGGREGATE-SIZE",
             "type_check",
-            "union exceeds 64 KiB by-value aggregate limit",
-        ));
+            "union exceeds the 16 MiB by-value aggregate limit",
+        );
+        diag.help = Box::new(vec![
+            utiny_ir::v2::types::OVERSIZE_AGGREGATE_HELP.to_owned(),
+        ]);
+        return Err(diag);
     }
     let def_digest =
         digest_bytes(format!("c11.union:{tag_name}:{ir_fields:?}:{size}:{max_align}").as_bytes());

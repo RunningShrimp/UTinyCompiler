@@ -93,7 +93,7 @@ impl TypeTable {
         if total > MAX_BY_VALUE_AGGREGATE_BYTES {
             return Err(type_table_err(
                 "E-IR-AGGREGATE-SIZE",
-                "tagged enum exceeds 64 KiB aggregate size limit",
+                "tagged enum exceeds the 16 MiB aggregate size limit",
             ));
         }
         Ok((total, max_child_depth))

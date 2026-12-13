@@ -231,13 +231,17 @@ pub(crate) fn parse_array_suffixes(
             ));
         };
         if sz > MAX_BY_VALUE_AGGREGATE_BYTES {
-            return Err(c11_error(
+            let mut diag = c11_error(
                 file,
                 span,
                 "E-IR-AGGREGATE-SIZE",
                 "type_check",
-                "fixed array exceeds 64 KiB by-value aggregate limit",
-            ));
+                "fixed array exceeds the 16 MiB by-value aggregate limit",
+            );
+            diag.help = Box::new(vec![
+                utiny_ir::v2::types::OVERSIZE_AGGREGATE_HELP.to_owned(),
+            ]);
+            return Err(diag);
         }
         env.intern_ir(&ty);
     }

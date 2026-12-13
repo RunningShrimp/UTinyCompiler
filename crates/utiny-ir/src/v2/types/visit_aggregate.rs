@@ -30,7 +30,7 @@ impl TypeTable {
         if total > MAX_BY_VALUE_AGGREGATE_BYTES {
             return Err(type_table_err(
                 "E-IR-AGGREGATE-SIZE",
-                "by-value array exceeds 64 KiB aggregate size limit",
+                "by-value array exceeds the 16 MiB aggregate size limit",
             ));
         }
         Ok((total, elem_depth + 1))
@@ -47,7 +47,7 @@ impl TypeTable {
         if size > MAX_BY_VALUE_AGGREGATE_BYTES {
             return Err(type_table_err(
                 "E-IR-AGGREGATE-SIZE",
-                "by-value struct exceeds 64 KiB aggregate size limit",
+                "by-value struct exceeds the 16 MiB aggregate size limit",
             ));
         }
         if has_flex_array && fields.is_empty() {

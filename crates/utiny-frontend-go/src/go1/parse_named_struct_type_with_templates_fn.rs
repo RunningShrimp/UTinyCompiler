@@ -147,13 +147,17 @@ pub(super) fn parse_named_struct_type_with_templates(
         align_up(offset, max_align)
     };
     if size > MAX_BY_VALUE_AGGREGATE_BYTES {
-        return Err(go1_error(
+        let mut diag = go1_error(
             file,
             span,
             "E-IR-AGGREGATE-SIZE",
             "type_check",
-            "struct exceeds 64 KiB by-value aggregate limit",
-        ));
+            "struct exceeds the 16 MiB by-value aggregate limit",
+        );
+        diag.help = Box::new(vec![
+            utiny_ir::v2::types::OVERSIZE_AGGREGATE_HELP.to_owned(),
+        ]);
+        return Err(diag);
     }
     let def_digest =
         digest_bytes(format!("go1.struct:{name}:{ir_fields:?}:{size}:{max_align}").as_bytes());

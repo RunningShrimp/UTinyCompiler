@@ -505,11 +505,11 @@ fn test_m1_irv2_verifier_rejects_malformed_types_and_instructions() {
         "E-IR-TYPE-CYCLE"
     );
 
-    // 3. Oversized by-value aggregate (> 64 KiB)
+    // 3. Oversized by-value aggregate (> 16 MiB since action 10, decision 31a)
     let mut big = TypeTable::new_v2();
     big.push_raw(TypeKind::Array {
         elem: i32_id,
-        len: 20_000, // 80 KiB > 64 KiB
+        len: 5_000_000, // 20 MB > 16 MiB
     });
     let big_prog = make_program(
         big,

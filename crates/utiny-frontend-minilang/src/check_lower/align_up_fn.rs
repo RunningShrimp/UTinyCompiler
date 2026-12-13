@@ -113,7 +113,10 @@ pub(super) fn resolve_local_struct(
         let mut diag = Diagnostic::user_source_with_span(
             "E-MINILANG-TYPE-FIELD",
             "type_check",
-            format!("struct `{}` exceeds 64 KiB by-value size limit", sd.name),
+            format!(
+                "struct `{}` exceeds the 16 MiB by-value size limit",
+                sd.name
+            ),
             SourceSpan {
                 file: file.clone(),
                 start: sd.name_span.start,

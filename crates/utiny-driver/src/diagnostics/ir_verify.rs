@@ -15,8 +15,8 @@ pub(super) fn add_ir_verify_rules(reg: &mut ExplainRegistry) {
         &[
             (
                 "E-IR-AGGREGATE-SIZE",
-                "by-value aggregate exceeds 65536-byte limit",
-                "by-value structs, unions, and fixed arrays in IR v2 must not exceed 65536 bytes",
+                "by-value aggregate exceeds the 16 MiB (16777216-byte) limit",
+                "by-value structs, unions, and fixed arrays in IR v2 must not exceed 16777216 bytes (16 MiB)",
             ),
             (
                 "E-IR-BITFIELD",

@@ -12,7 +12,7 @@ pub(super) struct StructLayout {
 
 /// Places every parsed member: ordinary fields, bit-fields and the flexible
 /// array member. Fails on an empty struct, an incomplete member type or a
-/// definition above the 64 KiB by-value limit.
+/// definition above the 16 MiB by-value limit.
 #[allow(clippy::too_many_lines)]
 pub(super) fn layout_struct_fields(
     parsed_fields: Vec<ParsedField>,
@@ -174,13 +174,17 @@ pub(super) fn layout_struct_fields(
 
     let size = align_up(offset, max_align);
     if size > MAX_BY_VALUE_AGGREGATE_BYTES {
-        return Err(c11_error(
+        let mut diag = c11_error(
             file,
             tag_span.clone(),
             "E-IR-AGGREGATE-SIZE",
             "type_check",
-            "struct exceeds 64 KiB by-value aggregate limit",
-        ));
+            "struct exceeds the 16 MiB by-value aggregate limit",
+        );
+        diag.help = Box::new(vec![
+            utiny_ir::v2::types::OVERSIZE_AGGREGATE_HELP.to_owned(),
+        ]);
+        return Err(diag);
     }
     Ok(StructLayout {
         fields,

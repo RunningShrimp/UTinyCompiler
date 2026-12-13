@@ -49,13 +49,17 @@ pub(super) fn parse_type_with_resolver_and_templates(
             )
         })?;
         if sz > MAX_BY_VALUE_AGGREGATE_BYTES {
-            return Err(go1_error(
+            let mut diag = go1_error(
                 cursor.file,
                 open_span,
                 "E-IR-AGGREGATE-SIZE",
                 "type_check",
-                "fixed array exceeds 64 KiB aggregate limit",
-            ));
+                "fixed array exceeds the 16 MiB aggregate limit",
+            );
+            diag.help = Box::new(vec![
+                utiny_ir::v2::types::OVERSIZE_AGGREGATE_HELP.to_owned(),
+            ]);
+            return Err(diag);
         }
         env.intern_ir(&arr);
         return Ok(arr);

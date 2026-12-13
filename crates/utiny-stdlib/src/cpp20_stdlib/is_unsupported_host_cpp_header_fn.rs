@@ -13,8 +13,11 @@ pub fn is_unsupported_host_cpp_header(name: &str) -> bool {
             | "semaphore"
             | "stop_token"
             | "fstream"
-            | "filesystem"
-            | "chrono"
+           | "filesystem"
+            // R2 decision 21/25: the <filesystem> virtual registrations are
+            // gone; both spellings must be rejected at the profile boundary.
+            | "experimental/filesystem"
+           | "chrono"
             | "random"
             | "regex"
             | "unistd.h"

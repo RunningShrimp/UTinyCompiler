@@ -175,16 +175,6 @@ pub fn virtual_cpp20_headers() -> BTreeMap<String, String> {
     );
 
     h.insert(
-        "<filesystem>".to_owned(),
-        include_str!("../../resources/cpp20_headers/filesystem.h").to_owned(),
-    );
-
-    h.insert(
-        "<experimental/filesystem>".to_owned(),
-        include_str!("../../resources/cpp20_headers/experimental_filesystem.h").to_owned(),
-    );
-
-    h.insert(
         "<clocale>".to_owned(),
         include_str!("../../resources/cpp20_headers/clocale.h").to_owned(),
     );

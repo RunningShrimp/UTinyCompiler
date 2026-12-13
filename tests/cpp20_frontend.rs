@@ -965,6 +965,16 @@ int main() { return warn_fn(1, 0); }
             "unsup-chrono",
             "#include <chrono>\nint main() { return 0; }",
         ),
+        // R2 decision 21/25: the <filesystem> virtual registrations are gone;
+        // both spellings must fail loudly as unsupported host headers.
+        (
+            "unsup-filesystem",
+            "#include <filesystem>\nint main() { return 0; }",
+        ),
+        (
+            "unsup-exp-filesystem",
+            "#include <experimental/filesystem>\nint main() { return 0; }",
+        ),
         ("unsup-asm", "int main() { asm(\"nop\"); return 0; }"),
         (
             "unsup-coro",

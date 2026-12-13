@@ -14,11 +14,12 @@
 
 /// (path from the workspace root, line cap, why the file is over the limit).
 pub const OVERSIZE_FILES: [(&str, usize, &str); 1] = [(
-    "crates/utiny-ir/src/v2/inst.rs",
-    733,
-    "`enum InstructionV2` (405 lines) cannot be cut: it stays registered with its reason; \
-         the other 22 items move out (T12). Cap 716→728 on 2026-12-11: route A/C added \
-         `VerifiedIrV2::with_program` + `Clone` for the lazy side-table split. Cap \
-         728→729 on 2026-12-12: G-B added `CastMode::PtrToInt` (explicit pointer→int cast). \
-         Cap 729→733 on 2026-12-12: N-28 added `CastMode::StrToPtr` (string-literal decay)",
+    "crates/utiny-ir/src/v2/inst/instruction.rs",
+    419,
+    "T12 split on 2026-12-13 (review r2 decision 25): the former 733-line inst.rs \
+         became inst/{mod.rs 11, program.rs 205, instruction.rs 419, ops.rs 131}; \
+         only `enum InstructionV2` (405 lines) cannot be cut and stays registered. \
+         History: cap 716→728 on 2026-12-11 (`VerifiedIrV2::with_program` + `Clone`), \
+         728→729 on 2026-12-12 (`CastMode::PtrToInt`), 729→733 on 2026-12-12 \
+         (`CastMode::StrToPtr`)",
 )];

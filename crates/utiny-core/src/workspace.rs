@@ -12,17 +12,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod capture_headers_fn;
 mod capture_workspace_fn;
 mod discover_cargo_root_fn;
 mod discover_go_mod_root_fn;
 mod discover_pyproject_root_fn;
 mod discovery_mode;
+mod include_closure_fn;
 mod load_v2_discovered_fn;
 mod manifest_loader;
 mod manifest_v2;
 mod resolve_include_dir_fn;
 mod walk_files_by_ext_fn;
 
+use capture_headers_fn::capture_workspace_headers;
 use capture_workspace_fn::canonical_relative_file;
 pub(crate) use capture_workspace_fn::capture_workspace;
 pub(crate) use discover_cargo_root_fn::{discover_auto_root, discover_cargo_root};
@@ -31,6 +34,9 @@ pub(crate) use discover_pyproject_root_fn::{discover_cmake_root, discover_pyproj
 use discovery_mode::CompileCommandEntry;
 pub use discovery_mode::{
     DiscoveryMode, ModuleImportSpec, ModuleSnapshot, ModuleSpec, WorkspaceConfig, WorkspaceSnapshot,
+};
+use include_closure_fn::{
+    extend_seeds_with_forced_includes, include_closure, include_dir_surface, workspace_include_dirs,
 };
 use load_v2_discovered_fn::load_v2_discovered;
 pub(crate) use manifest_loader::load_manifest_file;

@@ -81,13 +81,7 @@ pub(crate) fn capture_workspace(input: &ProjectInput) -> DiagnosticResult<Worksp
     let header_exts: Vec<String> = header_exts.into_iter().collect();
     let mut headers = Vec::new();
     if !header_exts.is_empty() {
-        let mut header_paths = BTreeSet::new();
-        walk_headers_by_ext(&canon_root, &canon_root, &header_exts, &mut header_paths)?;
-        let mut seen_h_phys = BTreeSet::new();
-        for hrel in header_paths {
-            headers.push(capture_regular_file(&canon_root, &hrel, &mut seen_h_phys)?);
-        }
-        headers.sort_by(|a, b| a.logical_path.as_bytes().cmp(b.logical_path.as_bytes()));
+        headers = capture_workspace_headers(&canon_root, &files, cfg, &header_exts)?;
     }
 
     let mut modules: Vec<ModuleSnapshot> = cfg

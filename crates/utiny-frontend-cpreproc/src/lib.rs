@@ -12,6 +12,8 @@ use utiny_core::diagnostic_bag::DiagnosticBag;
 mod collect_ident_words_fn;
 mod expand_text;
 mod handle_define;
+mod handle_define_va_rename;
+mod join_invocation_fn;
 mod limits;
 mod pp_expr_parser;
 #[cfg(test)]
@@ -24,13 +26,15 @@ mod tokenize_pp_expr_fn;
 
 pub use collect_ident_words_fn::attach_preproc_provenance;
 use collect_ident_words_fn::emit_unused_include_warnings;
+use handle_define_va_rename::rename_word;
+use join_invocation_fn::{JoinCtx, JoinLineOutcome};
 pub use limits::{
     CStandardMode, DirectUserInclude, ExpansionSite, LineOrigin, MAX_INCLUDE_DEPTH,
     MAX_MACRO_DEPTH, MAX_PREPROC_OUTPUT_BYTES, MacroOrigin, PreprocessedUnit, preprocess_unit,
     preprocess_unit_bag, preprocess_unit_bag_with_mode, preprocess_unit_bag_with_mode_and_forced,
     preprocess_unit_with_mode, preprocess_unit_with_mode_and_forced,
 };
-use limits::{CondFrame, MacroDef, Preprocessor};
+use limits::{CondFrame, MAX_MULTI_LINE_INVOCATION_LINES, MacroDef, Preprocessor};
 pub use pp_expr_parser::c11_error;
 use pp_expr_parser::pp_err;
 use pp_text_utils::{

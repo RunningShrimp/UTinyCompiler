@@ -34,6 +34,7 @@ impl<'a> Preprocessor<'a> {
             let param_str = &after_lp[..rp];
             let mut params = Vec::new();
             let mut variadic = false;
+            let mut body_owned: Option<String> = None;
             for part in param_str.split(',') {
                 let p = part.trim();
                 if p.is_empty() {
@@ -41,11 +42,22 @@ impl<'a> Preprocessor<'a> {
                 }
                 if p == "..." {
                     variadic = true;
+                } else if let Some(va_name) = p.strip_suffix("...") {
+                    // GNU named variadic parameter (`MEMBERS...`): the body
+                    // occurrences of the name are rewritten to the standard
+                    // `__VA_ARGS__` placeholder before storage.
+                    variadic = true;
+                    let va_name = va_name.trim();
+                    if !va_name.is_empty() {
+                        let owned = body_owned.get_or_insert_with(|| after_lp[rp + 1..].to_owned());
+                        *owned = rename_word(owned, va_name, "__VA_ARGS__");
+                    }
                 } else {
                     params.push(p.to_owned());
                 }
             }
-            (Some(params), variadic, after_lp[rp + 1..].trim().to_owned())
+            let body = body_owned.unwrap_or_else(|| after_lp[rp + 1..].to_owned());
+            (Some(params), variadic, body)
         } else {
             (None, false, after_name.trim().to_owned())
         };

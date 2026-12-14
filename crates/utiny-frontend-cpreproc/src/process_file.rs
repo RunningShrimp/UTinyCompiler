@@ -215,6 +215,7 @@ impl<'a> Preprocessor<'a> {
             let mut combined_buf: Option<String> = None;
             let mut cur_span = line_span.clone();
             let mut extra_newlines = 0usize;
+            let mut join_stack: Vec<CondFrame> = Vec::new();
             let expanded_line = loop {
                 let mut hide = BTreeSet::new();
                 let candidate = combined_buf.as_deref().unwrap_or(raw_line);
@@ -225,22 +226,35 @@ impl<'a> Preprocessor<'a> {
                     Err(err)
                         if err.message.starts_with("unterminated invocation of macro ")
                             && line_idx < all_lines.len()
-                            && extra_newlines < 64 =>
+                            && extra_newlines < MAX_MULTI_LINE_INVOCATION_LINES =>
                     {
-                        let next_l = all_lines[line_idx];
-                        if next_l.trim_start().starts_with('#') {
-                            return Err(err);
-                        }
                         let buf = combined_buf.get_or_insert_with(|| raw_line.to_owned());
-                        buf.push(' ');
-                        buf.push_str(next_l);
-                        cur_span.end = line_starts[line_idx] + next_l.len();
-                        line_idx += 1;
-                        extra_newlines += 1;
+                        let mut join_ctx = JoinCtx {
+                            buf,
+                            cur_span: &mut cur_span,
+                            join_stack,
+                        };
+                        let outcome = self.join_invocation_line(
+                            file,
+                            &all_lines,
+                            &line_starts,
+                            &mut line_idx,
+                            &mut join_ctx,
+                        )?;
+                        join_stack = join_ctx.join_stack;
+                        match outcome {
+                            JoinLineOutcome::Appended => extra_newlines += 1,
+                            JoinLineOutcome::Bail => return Err(err),
+                        }
                     }
                     Err(err) => return Err(err),
                 }
             };
+            // Groups left open when the invocation closed continue in the
+            // main-loop condition stack (their directives are consumed).
+            if !join_stack.is_empty() {
+                cond_stack.append(&mut join_stack);
+            }
             self.output.push_str(&expanded_line);
             let out_end = self.output.len();
             self.line_origins.push(LineOrigin {

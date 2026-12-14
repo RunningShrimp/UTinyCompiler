@@ -4,6 +4,10 @@ pub const MAX_INCLUDE_DEPTH: usize = 64;
 
 pub const MAX_MACRO_DEPTH: usize = 64;
 
+/// Max source lines one function-like invocation may span (skbuff.h 7.3.8
+/// `struct_group(headers,` spans ~118 lines).
+pub const MAX_MULTI_LINE_INVOCATION_LINES: usize = 256;
+
 pub const MAX_PREPROC_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone)]

@@ -46,11 +46,30 @@
    manifest multi-file support for quoted same-dir includes or a documented
    probe/manifest limitation. (E-PP-INCLUDE-NOT-FOUND.)
 
-## Pre-existing known gaps carried forward (unverified here)
+## Pre-existing known gaps carried forward
 
-- `capture_workspace` walks the whole tree hashing every header
-  (27,277 `.h` / 713 MB in this tree → ~50 s per check in debug):
-  must be narrowed before any full-tree (L2) run.
+- ~~`capture_workspace` walks the whole tree hashing every header
+  (27,277 `.h` / 713 MB in this tree → ~50 s per check in debug)~~
+  **Resolved (commit 473efe5)**: headers are now captured through the
+  include closure (`include_closure_fn.rs` + `capture_headers_fn.rs`),
+  seeded by manifest TUs and forced includes, union the direct children
+  of the include dirs. Verified on the probe: 22 TUs in 13.0 s total
+  release (`l1-probe15.sh`) vs ~50 s for a single TU in debug before,
+  and the v16 histogram is per-TU identical to v14
+  (`l1-probe16.sh` vs `l1-probe14.sh`).
+
+  ### Probe fidelity: shadowing trampolines (2026-12-14)
+
+  The prepared tree contained 82 `arch/x86/include/generated/asm/*.h`
+  trampolines (`#include <asm-generic/…>`) that shadow native
+  `arch/x86/include/asm/` headers although x86's `asm/Kbuild` never lists
+  them (`generic-y`); a real x86 build would not create them. With
+  generated dirs ordered first, `<asm/atomic.h>` resolved to the generic
+  redirect and `atomic-arch-fallback.h` hit `#error` (all 22 TUs,
+  `l1-results-v15.tsv`). The 82 shadows were moved to
+  `/tmp/utiny-kverify/shadow-backup/` and v16 matches v14 per TU. Any
+  fresh `make prepare` must re-check for these before probing.
+
 - Cross-TU same-name `static` collisions; `.utiny` cache is not
   compiler-version-aware; C++ mutable static locals gate; `printf`
   variadic support capped at 1 argument.

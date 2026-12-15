@@ -137,3 +137,34 @@ fn paste_dispatch_invokes_produced_macro() {
     .concat();
     build(&p, "c11-native/0.5", &src).expect("paste-dispatched macro must be invoked");
 }
+
+/// Kernel compiler_attributes.h:216 defines the `fallthrough` pseudo keyword
+/// with a value that itself contains a comment:
+/// `# define fallthrough do {} while (0) /* fallthrough */`.
+/// pp_text_utils keeps comments containing "fallthrough" verbatim (the
+/// strict-switch checker reads the marker), so macro expansion must never
+/// scan inside a kept comment — otherwise the value's `*/` terminates the
+/// enclosing comment and its tail leaks in as code (C11 5.1.1.2p3: comments
+/// are replaced by whitespace before tokenization).
+#[test]
+fn fallthrough_macro_value_does_not_cut_kept_comment() {
+    let p = TempProject::new("ftcm");
+    let filler = " * filler text line";
+    let src = [
+        "#define fallthrough do {} while (0) /* fallthrough */",
+        "/*",
+        filler,
+        filler,
+        filler,
+        filler,
+        filler,
+        filler,
+        " * fallthrough marker in an opaque directory.",
+        " */",
+        "int g_var;",
+        "int main(void) { return g_var - g_var; }",
+    ]
+    .join("\n");
+    build(&p, "c11-native/0.5", &src)
+        .expect("kept fallthrough comment must stay inert to macro expansion");
+}

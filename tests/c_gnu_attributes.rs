@@ -244,3 +244,22 @@ fn attribute_on_file_scope_variable_before_initializer() {
     ].concat();
     build(&p, "c11-native/0.5", &src).expect("attribute before initializer must parse");
 }
+
+#[test]
+fn attribute_between_static_and_inline_keyword_is_accepted() {
+    let src = [
+        "#define __must_check __attribute__((__must_check__))",
+        "#define __always_inline inline __attribute__((__always_inline__))",
+        "typedef _Bool bool;",
+        "static __must_check __always_inline bool f(const void *p, unsigned long n) { return n != 0; }",
+        "int main(void) { return f(0, 1) ? 0 : 1; }",
+    ]
+    .join("\n");
+    let p = TempProject::new("attr-inline");
+    let outcome = build(&p, "c11-native/0.5", &src);
+    assert!(
+        outcome.is_ok(),
+        "attribute between static and inline should parse: {:?}",
+        outcome.err(),
+    );
+}

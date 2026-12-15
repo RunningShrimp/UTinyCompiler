@@ -31,7 +31,18 @@ pub(super) fn parse_union_specifier(
                     ..
                 })
             );
-            if env.parsing_typedef && next_is_ident {
+            // Pointer (`union Tag *p`), extern interface and declarator
+            // positions all reference the union before its body; the
+            // declaration site decides storage vs interface (mirrors the
+            // struct tag rule).
+            // `)` covers the typeof operand position, mirroring the struct
+            // tag rule (hrtimer.h:172 DECLARE_PER_CPU family).
+            let next_is_ref = matches!(
+                tokens.get(*index),
+                Some(Token { kind: TokenKind::Symbol(s), .. })
+                    if s == "*" || s == ";" || s == ")"
+            ) || next_is_ident;
+            if next_is_ref {
                 // C11 6.7.2.3: `typedef union Tag Alias;` forwards the union
                 // tag so the alias resolves before the definition appears.
                 let placeholder_ir = env.table.push_raw(TypeKind::Unit);

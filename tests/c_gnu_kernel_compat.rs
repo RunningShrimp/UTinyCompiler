@@ -57,6 +57,75 @@ fn run_native_expect_stdout(p: &TempProject, profile: &str, src: &str, expected:
     assert_eq!(stdout, expected);
 }
 
+/// `__typeof(__builtin_choose_expr(__TYPE_IS_LL(t), 0LL, 0L))` —
+/// linux/syscalls.h `__SC_LONG` widens every syscall argument through
+/// this shape (GNU `__builtin_choose_expr` as a `typeof` operand).
+#[test]
+fn builtin_choose_expr_inside_typeof_selects_branch_type() {
+    let p = TempProject::new("choose-expr-typeof");
+    run_native_expect_stdout(
+        &p,
+        "c11-native/0.5",
+        r#"#include <stdio.h>
+#define __force
+#define __same_type(a, b) __builtin_types_compatible_p(typeof(a), typeof(b))
+#define __TYPE_AS(t, v) __same_type((__force t)0, v)
+#define __TYPE_IS_LL(t) (__TYPE_AS(t, 0LL) || __TYPE_AS(t, 0ULL))
+#define __SC_LONG(t) __typeof(__builtin_choose_expr(__TYPE_IS_LL(t), 0LL, 0L))
+int main(void) {
+    __SC_LONG(unsigned) widen = 0;
+    printf("%d\n", (int)sizeof(widen));
+    return 0;
+}
+"#,
+        "8\n",
+    );
+}
+
+/// `typeof(struct Opaque)` (hrtimer.h:172 DECLARE_PER_CPU) — the tag is
+/// entirely new inside the typeof operand; GCC registers an incomplete
+/// record, and the later body definition fills the same slot (sizeof
+/// then sees the complete layout, not the placeholder).
+#[test]
+fn typeof_undeclared_struct_tag_resolves_and_completes() {
+    let p = TempProject::new("typeof-new-tag");
+    run_native_expect_stdout(
+        &p,
+        "c11-native/0.5",
+        r#"#include <stdio.h>
+extern __typeof__(struct Opaque) tick_cpu_device;
+struct Opaque { int v; };
+int main(void) {
+    printf("%d\n", (int)sizeof(struct Opaque));
+    return 0;
+}
+"#,
+        "4\n",
+    );
+}
+
+/// `enum landlock_rule_type;` (linux/syscalls.h:74) — GNU tag forward
+/// declaration: prototypes reference the enum before its body appears,
+/// and the later body definition fills the same slot (GCC semantics).
+#[test]
+fn enum_forward_declaration_resolves_before_body() {
+    let p = TempProject::new("enum-forward");
+    run_native_expect_stdout(
+        &p,
+        "c11-native/0.5",
+        r#"#include <stdio.h>
+enum landlock_rule_type;
+static int probe(enum landlock_rule_type v) { return (int)v; }
+enum landlock_rule_type { LANDLOCK_RULE_PATH_BENEATH = 1, LANDLOCK_RULE_NET_PORT };
+int main(void) {
+    printf("%d\n", probe(LANDLOCK_RULE_NET_PORT));
+    return 0;
+}
+"#,
+        "2\n",
+    );
+}
+
 /// `struct K {};` — CONFIG-off member lists leave empty struct bodies
 /// (linux/types.h kcov_common_handle_id); GCC accepts them with size 0.
 #[test]
@@ -447,4 +516,75 @@ fn extern_incomplete_struct_global_is_interface() {
     .concat();
     build(&p, "c11-native/0.5", &src)
         .expect("extern incomplete-struct global must stay an interface");
+}
+
+/// `extern __typeof__(foo) foo;` — the kernel EXPORT_SYMBOL idiom
+/// (include/linux/export.h): the redeclaration must keep the function
+/// type so later calls still resolve.
+#[test]
+fn typeof_function_extern_redeclaration_stays_callable() {
+    let p = TempProject::new("tyfn");
+    let src = [
+        "#include <stdio.h>",
+        "static int foo(int x) { return x + 1; }",
+        "extern __typeof__(foo) foo;",
+        "int main(void) { printf(\"%d\\n\", foo(41)); return 0; }",
+    ]
+    .join("\n");
+    assert_eq!(
+        build(&p, "c11-native/0.5", &src).expect("must build"),
+        "built"
+    );
+}
+
+/// `typeof(&fn)` must yield the function-pointer type itself: in this
+/// model `FuncPtr` *is* pointer-to-function, so the kernel init.h
+/// `static_assert(__same_type(initcall_t, &fn))` idiom holds.
+#[test]
+fn typeof_address_of_function_matches_initcall_t() {
+    let p = TempProject::new("tyamp");
+    let src = [
+        "#include <stdio.h>",
+        "typedef int (*initcall_t)(void);",
+        "static int aio_setup(void) { return 1; }",
+        "_Static_assert(__builtin_types_compatible_p(typeof(initcall_t), typeof(&aio_setup)), \"same\");",
+        "int main(void) { printf(\"%d\\n\", aio_setup()); return 0; }",
+    ]
+    .join("\n");
+    assert_eq!(
+        build(&p, "c11-native/0.5", &src).expect("must build"),
+        "built"
+    );
+}
+
+/// `size_t (size)` — the kernel slab.h DECL_TOKEN_PARAMS idiom wraps
+/// parameter names in parentheses (a parenthesized declarator); the
+/// wrapping parens must be unwrapped and the name bound normally.
+#[test]
+fn parenthesized_parameter_names_are_accepted() {
+    let p = TempProject::new("parendecl");
+    let src = [
+        "#include <stdio.h>",
+        "typedef unsigned long size_t;",
+        "static long grab(size_t (n), int (flags)) { return (long)(n + flags); }",
+        "int main(void) { printf(\"%ld\\n\", grab(2, 3)); return 0; }",
+    ]
+    .join("\n");
+    run_native_expect_stdout(&p, "c11-native/0.5", &src, "5\n");
+}
+
+#[test]
+fn union_pointer_prototype_forwards_unknown_tag() {
+    let src = [
+        "long sys_bpf(int cmd, union bpf_attr *uattr, unsigned int size) { return cmd; }",
+        "int main(void) { return 0; }",
+    ]
+    .join("\n");
+    let p = TempProject::new("union-fwd");
+    let outcome = build(&p, "c11-native/0.5", &src);
+    assert!(
+        outcome.is_ok(),
+        "union forward reference in prototype should parse: {:?}",
+        outcome.err(),
+    );
 }

@@ -186,6 +186,18 @@ impl DeclParser {
             };
             let is_extern_interface_decl =
                 init_tokens.is_none() && is_extern && record_is_incomplete;
+            // A tentative definition of a still-incomplete record
+            // (`struct Foo x;` or `struct Foo x = ...;` without a body) has
+            // no storage size (C11 6.7.2.3p7); only the extern interface
+            // form above stays legal.
+            if record_is_incomplete && !is_extern {
+                return Err(self.error_at(
+                    cur_span,
+                    "E-TYPE-INCOMPLETE",
+                    "type_check",
+                    "storage size of a record is not yet known (missing struct body)",
+                ));
+            }
             if !is_function_tentative_decl && !is_extern_interface_decl {
                 self.globals.push(GlobalVarDecl {
                     name: cur_name.clone(),

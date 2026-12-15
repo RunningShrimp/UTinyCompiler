@@ -149,3 +149,26 @@ fn asm_goto_reports_structured_gap() {
     let err = build(&p, "c11-native/0.5", &src).expect_err("asm goto must be refused");
     assert!(err.contains("E-C11-ASM-GOTO"), "{}", err);
 }
+
+/// File-scope basic asm (`asm(".text\n");` — kernel init.h
+/// ____define_initcall and export.h emit these at top level) parses and
+/// builds; the dropped block carries no executable content.
+#[test]
+fn file_scope_asm_statement_is_accepted() {
+    let p = TempProject::new("tlasm");
+    let src = [
+        "#include <stdio.h>",
+        "asm(\".text\\n\");",
+        "__asm__(\".previous\\n\");",
+        "int main(void) { printf(\"%d\\n\", 6); return 0; }",
+    ]
+    .join("\n");
+    let outcome = build(&p, "c11-native/0.5", &src).unwrap_or_else(|e| panic!("must build: {e}"));
+    let verified = match &outcome.program {
+        CompiledProgram::V2(v) => v,
+        _ => panic!("expected a V2 program"),
+    };
+    let exec = execute_v2_with_output(verified, RunLimitsV2::default()).expect("VM must run");
+    let stdout = String::from_utf8(exec.stdout).expect("stdout must be utf-8");
+    assert_eq!(stdout, "6\n");
+}

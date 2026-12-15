@@ -40,7 +40,7 @@ pub(crate) fn parse_type_specifier_with_quals(
                     quals.is_atomic = true;
                     *index += 1;
                 }
-                "static" | "register" | "auto" | "_Thread_local" | "thread_local" => {
+                "inline" | "static" | "register" | "auto" | "_Thread_local" | "thread_local" => {
                     *index += 1;
                 }
                 "_Alignas" | "alignas" => {
@@ -60,6 +60,15 @@ pub(crate) fn parse_type_specifier_with_quals(
             }
         } else if is_declaration_attribute_start(tokens, *index) {
             consume_declaration_attribute(tokens, index, file, source_len)?;
+        } else if matches!(
+            tokens.get(*index),
+            Some(Token {
+                kind: TokenKind::Ident(name),
+                ..
+            }) if name == "__inline" || name == "__inline__"
+        ) {
+            // GNU inline spellings sit in qualifier position.
+            *index += 1;
         } else {
             break;
         }

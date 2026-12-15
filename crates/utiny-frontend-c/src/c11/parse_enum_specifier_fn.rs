@@ -42,13 +42,40 @@ pub(super) fn parse_enum_specifier(
 
     if !matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "{") {
         let Some(&id) = env.enum_by_name.get(&tag_name) else {
-            return Err(c11_error(
-                file,
-                tag_span,
-                "E-TYPE-ENUM",
-                "type_check",
-                format!("unknown enum {tag_name}"),
-            ));
+            // GNU/C23 tag forward reference (`enum Tag;` or a prototype
+            // use before the body — linux/syscalls.h:74): register an
+            // incomplete enum so later uses resolve; the body definition
+            // supersedes the mapping.
+            if !(env.mode.is_c23() || env.mode == CStandardMode::C11Native) {
+                return Err(c11_error(
+                    file,
+                    tag_span,
+                    "E-TYPE-ENUM",
+                    "type_check",
+                    format!("unknown enum {tag_name}"),
+                ));
+            }
+            let int_ir = env.intern_ir(&C11Type::Int);
+            let def_digest = digest_bytes(format!("c11.enum:{tag_name}:incomplete").as_bytes());
+            let ir_id = env.table.intern(TypeKind::Enum {
+                nominal_id: NominalId {
+                    profile: C11_PROFILE.to_owned(),
+                    file: file.to_owned(),
+                    name: tag_name.clone(),
+                    def_digest,
+                },
+                underlying: int_ir,
+                variants: Vec::new(),
+            });
+            let id = env.enums.len();
+            env.enums.push(C11EnumDef {
+                name: tag_name.clone(),
+                underlying: C11Type::Int,
+                variants: Vec::new(),
+                ir_id,
+            });
+            env.enum_by_name.insert(tag_name.clone(), id);
+            return Ok(C11Type::Enum(id));
         };
         return Ok(C11Type::Enum(id));
     }
@@ -174,13 +201,23 @@ pub(super) fn parse_enum_specifier(
         underlying: underlying_ir,
         variants: variants.clone(),
     });
-    let id = env.enums.len();
-    env.enums.push(C11EnumDef {
+    let placeholder = env
+        .enum_by_name
+        .get(&tag_name)
+        .copied()
+        .filter(|&id| env.enums[id].variants.is_empty());
+    let id = placeholder.unwrap_or(env.enums.len());
+    let def = C11EnumDef {
         name: tag_name.clone(),
         underlying,
         variants,
         ir_id,
-    });
+    };
+    if id == env.enums.len() {
+        env.enums.push(def);
+    } else {
+        env.enums[id] = def;
+    }
     env.enum_by_name.insert(tag_name, id);
     Ok(C11Type::Enum(id))
 }

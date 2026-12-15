@@ -21,6 +21,40 @@ impl DeclParser {
             )?;
             return Ok(None);
         }
+        // File-scope basic asm (`asm(".text\n");`): kernel init.h and
+        // export.h emit top-level asm blocks; parse and drop them (no
+        // executable content at file scope).
+        if self.peek_kw("asm") || self.peek_kw("__asm__") || self.peek_kw("__asm") {
+            self.index += 1;
+            while matches!(
+                self.tokens.get(self.index),
+                Some(Token {
+                    kind: TokenKind::Keyword(k),
+                    ..
+                }) if matches!(k.as_str(), "volatile" | "inline" | "goto")
+            ) {
+                self.index += 1;
+            }
+            self.expect_sym("(")?;
+            let mut depth = 1usize;
+            while depth > 0 {
+                match self.tokens.get(self.index) {
+                    Some(Token {
+                        kind: TokenKind::Symbol(s),
+                        ..
+                    }) if s == "(" => depth += 1,
+                    Some(Token {
+                        kind: TokenKind::Symbol(s),
+                        ..
+                    }) if s == ")" => depth -= 1,
+                    Some(_) => {}
+                    None => break,
+                }
+                self.index += 1;
+            }
+            self.consume_sym(";");
+            return Ok(None);
+        }
         let mut is_static = false;
         let mut is_constexpr = false;
         let mut is_extern = false;
@@ -186,6 +220,16 @@ impl DeclParser {
             return_type,
             is_variadic,
         };
+        // `typeof(fn)` (kernel EXPORT_SYMBOL idiom) needs the function's
+        // own type: record it so the typeof ident fallback resolves to a
+        // function pointer instead of `int`.
+        env.fn_signatures.insert(
+            name.clone(),
+            C11Type::FuncPtr {
+                params: signature.params.clone(),
+                return_type: Box::new(signature.return_type.clone()),
+            },
+        );
         env.fn_attrs
             .entry(name.clone())
             .or_default()

@@ -17,6 +17,9 @@ pub(super) fn ident_expr_type(env: &C11TypeEnv, name: &str) -> C11Type {
     if let Some(ty) = env.global_var_types.get(name) {
         return ty.clone();
     }
+    if let Some(ty) = env.fn_signatures.get(name) {
+        return ty.clone();
+    }
     if let Some(ty) = env.typedefs.get(name) {
         return ty.clone();
     }
@@ -158,4 +161,66 @@ pub(super) fn span_at(tokens: &[Token], index: usize, source_len: usize) -> Rang
         .get(index)
         .map(|t| t.span.clone())
         .unwrap_or(source_len..source_len)
+}
+
+/// Scans one balanced `__builtin_choose_expr` argument, returning the
+/// token range before the top-level `,` or closing `)`.
+pub(super) fn choose_expr_arg_range(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+) -> C11Result<(usize, usize)> {
+    let start = *index;
+    let mut depth = 0i32;
+    loop {
+        let Some(tok) = tokens.get(*index) else {
+            return Err(c11_error(
+                file,
+                span_at(tokens, *index, source_len),
+                "E-C11-SYNTAX",
+                "parse",
+                "unterminated __builtin_choose_expr in typeof(...)",
+            ));
+        };
+        if let TokenKind::Symbol(s) = &tok.kind {
+            if depth == 0 && (s == "," || s == ")") {
+                return Ok((start, *index));
+            }
+            match s.as_str() {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => depth -= 1,
+                _ => {}
+            }
+        }
+        *index += 1;
+    }
+}
+
+/// `__builtin_choose_expr(c, a, b)` (GNU) as a `typeof(...)` operand:
+/// evaluates the constant condition and synthesizes the selected
+/// branch's type (linux/syscalls.h `__SC_LONG` widening).
+pub(super) fn typeof_expr_choose_expr(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+    depth: usize,
+) -> C11Result<C11Type> {
+    expect_slice_sym(tokens, index, "(", file, source_len)?;
+    let cond = parse_const_i128(tokens, index, file, source_len, env)?;
+    expect_slice_sym(tokens, index, ",", file, source_len)?;
+    let then_range = choose_expr_arg_range(tokens, index, file, source_len)?;
+    expect_slice_sym(tokens, index, ",", file, source_len)?;
+    let else_range = choose_expr_arg_range(tokens, index, file, source_len)?;
+    expect_slice_sym(tokens, index, ")", file, source_len)?;
+    let (start, _) = if cond != 0 { then_range } else { else_range };
+    // The inner `)` is already consumed above; parse the selected branch
+    // from its own range, then resume right after the whole call.
+    let resume = *index;
+    *index = start;
+    let ty = super::typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
+    *index = resume;
+    Ok(ty)
 }

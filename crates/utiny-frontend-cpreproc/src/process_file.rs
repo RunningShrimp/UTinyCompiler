@@ -27,6 +27,9 @@ impl<'a> Preprocessor<'a> {
             }
         }
         let mut line_idx = 0usize;
+        // Cross-line state for kept "fallthrough" marker comments (see
+        // expand_text): true while a kept block comment is still open.
+        let mut kept_open = false;
         while line_idx < all_lines.len() {
             let raw_line = all_lines[line_idx];
             let line_no = line_idx + 1;
@@ -220,7 +223,15 @@ impl<'a> Preprocessor<'a> {
                 let mut hide = BTreeSet::new();
                 let candidate = combined_buf.as_deref().unwrap_or(raw_line);
                 match self.expand_text(
-                    file, line_no, &cur_span, candidate, &mut hide, 0, true, out_start,
+                    file,
+                    line_no,
+                    &cur_span,
+                    candidate,
+                    &mut hide,
+                    &mut kept_open,
+                    0,
+                    true,
+                    out_start,
                 ) {
                     Ok(exp) => break exp,
                     Err(err)

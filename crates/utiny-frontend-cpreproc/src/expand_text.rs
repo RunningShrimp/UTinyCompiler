@@ -9,6 +9,7 @@ impl<'a> Preprocessor<'a> {
         call_span: &Range<usize>,
         input: &str,
         hide: &mut BTreeSet<String>,
+        kept_open: &mut bool,
         depth: usize,
         record_sites: bool,
         base_out_offset: usize,
@@ -22,6 +23,13 @@ impl<'a> Preprocessor<'a> {
             ));
         }
         let mut out = String::with_capacity(input.len());
+        // Kept "fallthrough" marker comments stay inert to macro expansion
+        // (C11 5.1.1.2p3): interior lines of a kept block comment carry no
+        // `/*`, so the open state spans the depth-0 per-line top-level calls.
+        if depth == 0 && (*kept_open || opens_kept_comment(input)) {
+            *kept_open = !input.contains("*/");
+            return Ok(input.to_owned());
+        }
         // Rescan worklist (ISO C 6.10.3.1): object-like expansion results are spliced
         // back in front of the remaining input so a produced function-like macro name
         // (e.g. `#define A B` + `A(x)` -> `B(x)`) is expanded in turn.
@@ -33,6 +41,29 @@ impl<'a> Preprocessor<'a> {
             if b == b'"' || b == b'\'' {
                 let start = i;
                 i = skip_quoted(bytes, i);
+                out.push_str(&work[start..i]);
+                continue;
+            }
+            // Comments never enter macro expansion (C11 5.1.1.2p3: comments are
+            // replaced by whitespace before tokenization). pp_text_utils keeps
+            // "fallthrough" marker comments verbatim, so a macro whose value
+            // itself ends in such a comment (`do {} while (0) /* fallthrough */`)
+            // must not leak its `*/` into an enclosing kept comment.
+            if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                let start = i;
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                out.push_str(&work[start..i]);
+                continue;
+            }
+            if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                let start = i;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
                 out.push_str(&work[start..i]);
                 continue;
             }
@@ -110,6 +141,7 @@ impl<'a> Preprocessor<'a> {
                                         call_span,
                                         arg,
                                         hide,
+                                        kept_open,
                                         depth + 1,
                                         false,
                                         site_start,
@@ -131,6 +163,7 @@ impl<'a> Preprocessor<'a> {
                                     call_span,
                                     &substituted,
                                     hide,
+                                    kept_open,
                                     depth + 1,
                                     false,
                                     site_start,
@@ -184,6 +217,7 @@ impl<'a> Preprocessor<'a> {
                                 call_span,
                                 &mdef.body,
                                 hide,
+                                kept_open,
                                 depth + 1,
                                 false,
                                 site_start,
@@ -241,7 +275,18 @@ impl<'a> Preprocessor<'a> {
         // Resolve `defined(X)` / `defined X` before macro expansion.
         let with_defined = resolve_defined_ops(raw, &self.macros);
         let mut hide = BTreeSet::new();
-        let expanded = self.expand_text(file, 1, span, &with_defined, &mut hide, 0, false, 0)?;
+        let mut fresh_open = false;
+        let expanded = self.expand_text(
+            file,
+            1,
+            span,
+            &with_defined,
+            &mut hide,
+            &mut fresh_open,
+            0,
+            false,
+            0,
+        )?;
         let toks = tokenize_pp_expr(&expanded);
         let mut parser = PpExprParser {
             toks: &toks,

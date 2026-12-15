@@ -136,6 +136,9 @@ pub(crate) struct C11TypeEnv {
     /// global-variable parser so `typeof(IDENT)` (GNU, __same_type chains)
     /// resolves the object's declared type instead of falling back to `int`.
     pub(crate) global_var_types: BTreeMap<String, C11Type>,
+    /// File-scope function types for `typeof(fn)` synthesis (kernel
+    /// EXPORT_SYMBOL idiom re-declares functions this way).
+    pub(crate) fn_signatures: BTreeMap<String, C11Type>,
     pub(crate) fn_attrs: BTreeMap<String, C23Attrs>,
     pub(crate) typedefs: BTreeMap<String, C11Type>,
     /// True while a top-level `typedef` declaration is being parsed, so the

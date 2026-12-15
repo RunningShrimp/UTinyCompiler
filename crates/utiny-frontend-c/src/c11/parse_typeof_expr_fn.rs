@@ -3,19 +3,15 @@ use super::*;
 mod typeof_helpers;
 use typeof_helpers::{
     binary_sym, combine_binary, ident_expr_type, member_field_type, skip_balanced, span_at,
-    starts_expr, subscript_element_type, sym_at,
+    starts_expr, subscript_element_type, sym_at, typeof_expr_choose_expr,
 };
 
 /// Depth cap for `typeof(expr)` type synthesis (GNU expression form).
 const MAX_TYPEOF_EXPR_DEPTH: usize = 16;
 
-/// Synthesizes the type of a general expression for `typeof(expr)`
-/// (GNU). Supports parenthesized expressions and casts, literals,
-/// identifiers (local scopes, constexpr/enum tables, globals, typedefs),
-/// unary `* & + - ! ~ sizeof`, subscript, member access (`. ->`), calls
-/// (vacuous `int`, mirroring the previous undeclared-ident fallback) and
-/// coarse binary combinations. No instructions are emitted; the only
-/// mutation of `env` comes from reusing the shared type-name parser (GCC-like).
+/// Synthesizes the type of a general expression for `typeof(expr)` (GNU):
+/// literals, identifiers, unary ops, subscript, member access, calls, coarse
+/// binaries; `env` is mutated only by the shared type-name parser (GCC-like).
 pub(crate) fn typeof_expr_type(
     tokens: &[Token],
     index: &mut usize,
@@ -66,9 +62,16 @@ fn typeof_expr_unary(
         }) if s == "&" => {
             *index += 1;
             let operand = typeof_expr_unary(tokens, index, file, source_len, env, depth + 1)?;
-            C11Type::Pointer {
-                target: Box::new(operand),
-                quals: Qualifiers::default(),
+            // `&fn` keeps the function-pointer type: `FuncPtr` *is*
+            // pointer-to-function in this model, and GCC's
+            // `__same_type(initcall_t, &fn)` idiom relies on the types
+            // matching (kernel init.h ____define_initcall).
+            match operand {
+                C11Type::FuncPtr { .. } => operand,
+                other => C11Type::Pointer {
+                    target: Box::new(other),
+                    quals: Qualifiers::default(),
+                },
             }
         }
         Some(Token {
@@ -166,6 +169,12 @@ fn typeof_expr_primary(
         TokenKind::CharLit(_) => {
             *index += 1;
             Ok(C11Type::Int)
+        }
+        TokenKind::Ident(name) if name == "__builtin_choose_expr" => {
+            *index += 1;
+            Ok(typeof_expr_choose_expr(
+                tokens, index, file, source_len, env, depth,
+            )?)
         }
         TokenKind::Ident(name) => {
             *index += 1;

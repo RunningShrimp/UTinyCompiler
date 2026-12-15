@@ -51,10 +51,19 @@ pub(super) fn resolve_forward_or_existing(
             ..
         })
     );
+    // An identifier after the tag is a declarator: `extern struct Foo x;`
+    // (interface declaration, C11 6.7.2.3) and tentative `struct Foo x;`
+    // both reference the record before its body is seen. The parser
+    // resolves the placeholder here; the declaration site decides whether
+    // the name is storage or interface.
+    // `)` covers the typeof operand position (`typeof(struct Tag)`,
+    // hrtimer.h:172 DECLARE_PER_CPU): the tag starts as an incomplete
+    // record that the later definition fills in place.
     let is_forward_ref = matches!(
         tokens.get(*index),
-        Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "*" || s == ";"
-    ) || (env.parsing_typedef && next_is_ident);
+        Some(Token { kind: TokenKind::Symbol(s), .. })
+            if s == "*" || s == ";" || s == ")"
+    ) || next_is_ident;
     if is_forward_ref {
         let (id, _) = push_incomplete_struct(&tag_name, tag_span, file, env);
         env.struct_by_name.insert(tag_name, id);

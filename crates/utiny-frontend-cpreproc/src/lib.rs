@@ -39,8 +39,8 @@ pub use pp_expr_parser::c11_error;
 use pp_expr_parser::pp_err;
 use pp_text_utils::replace_counter_words;
 use pp_text_utils::{
-    normalize_rel_path, parse_macro_args, resolve_defined_ops, skip_quoted, split_first_word,
-    strip_comments_and_splice,
+    normalize_rel_path, opens_kept_comment, parse_macro_args, resolve_defined_ops, skip_quoted,
+    split_first_word, strip_comments_and_splice,
 };
 use skip_pragma_operator_fn::skip_pragma_operator;
 use substitute_macro_body_fn::substitute_macro_body;

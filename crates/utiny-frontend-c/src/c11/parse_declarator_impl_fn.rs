@@ -115,6 +115,20 @@ pub(super) fn parse_declarator_impl(
         return Ok((name, fptr, fp_quals, span));
     }
 
+    // A parenthesized declarator name (`size_t (size)` — kernel slab.h
+    // DECL_TOKEN_PARAMS idiom): unwrap the wrapping `(`; the matching `)`
+    // is consumed after the inner declarator and its suffixes below.
+    let is_paren_name = matches!(
+        (tokens.get(*index), tokens.get(*index + 1), tokens.get(*index + 2)),
+        (
+            Some(Token { kind: TokenKind::Symbol(a), .. }),
+            Some(Token { kind: TokenKind::Ident(_), .. }),
+            Some(Token { kind: TokenKind::Symbol(b), .. })
+        ) if a == "(" && matches!(b.as_str(), ")" | "," | "[")
+    );
+    if is_paren_name {
+        *index += 1;
+    }
     let (name, span) = match tokens.get(*index) {
         Some(Token {
             kind: TokenKind::Ident(n),
@@ -178,6 +192,9 @@ pub(super) fn parse_declarator_impl(
     } else {
         parse_array_suffixes(ty_after_stars, tokens, index, file, source_len, env)?
     };
+    if is_paren_name {
+        expect_slice_sym(tokens, index, ")", file, source_len)?;
+    }
     if final_quals.is_atomic && matches!(final_ty, C11Type::Array(..)) {
         return Err(c11_error(
             file,

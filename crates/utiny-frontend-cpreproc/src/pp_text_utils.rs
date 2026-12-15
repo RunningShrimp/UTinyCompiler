@@ -139,6 +139,41 @@ pub(crate) fn resolve_defined_ops(raw: &str, macros: &BTreeMap<String, MacroDef>
     out
 }
 
+/// True when `line` opens a block comment outside string/char literals with
+/// no closing `*/` on the same line. Normal comments are blanked by
+/// [`strip_comments_and_splice`], so a surviving opener belongs to a kept
+/// "fallthrough" marker comment.
+pub(crate) fn opens_kept_comment(line: &str) -> bool {
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'"' || b[i] == b'\'' {
+            let quote = b[i];
+            i += 1;
+            while i < b.len() && b[i] != quote {
+                i += if b[i] == b'\\' { 2 } else { 1 };
+            }
+            i += 1;
+            continue;
+        }
+        if b[i] == b'/' && b.get(i + 1) == Some(&b'/') {
+            return false;
+        }
+        if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
+            let rest = &b[i + 2..];
+            let mut k = 0;
+            while k + 1 < rest.len() {
+                if rest[k] == b'*' && rest[k + 1] == b'/' {
+                    return false;
+                }
+                k += 1;
+            }
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
 pub(crate) fn strip_comments_and_splice(src: &str) -> String {
     // 1. Line splicing: remove `\\\n` and `\\\r\n`
     let mut spliced = String::with_capacity(src.len());

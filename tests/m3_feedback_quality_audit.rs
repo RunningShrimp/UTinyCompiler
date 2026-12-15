@@ -271,6 +271,7 @@ fn test_m3_01_100_percent_explain_coverage_across_all_workspace_crates() {
         "E-MINILANG-TYPE-ASSIGN",
         "E-LINK-SIGNATURE-MISMATCH",
         "E-VM-DIVIDE-BY-ZERO",
+        "E-VM-ASM",
         "E-IR-ENTRY-SIGNATURE",
     ] {
         let out = run_cli(&p.0, &["--explain", code]);
@@ -299,6 +300,21 @@ fn test_m3_01_100_percent_explain_coverage_across_all_workspace_crates() {
             assert!(
                 text.contains("func main()") && text.contains("no return values"),
                 "E-IR-ENTRY-SIGNATURE example must show the concrete main-signature rule:\n{text}"
+            );
+        }
+        if code == "E-VM-ASM" {
+            // TEST-EXPLAIN-AUTHORITATIVE-EXAMPLES: no operand/bounds/budget guard makes
+            // inline assembly executable on the VM, so the generic `E-VM-*` placeholder
+            // ("guard operands/bounds/budgets ...") names the wrong remedy; the example
+            // must point at the native `c11-emit` build instead.
+            assert!(
+                !text.contains("guard operands/bounds/budgets"),
+                "E-VM-ASM still renders the generic VM placeholder example:\n{text}"
+            );
+            let fixed = text.split("Fixed code:").nth(1).unwrap_or("");
+            assert!(
+                fixed.contains("--backend c11-emit"),
+                "E-VM-ASM example must show the c11-emit native build as the fix:\n{text}"
             );
         }
     }

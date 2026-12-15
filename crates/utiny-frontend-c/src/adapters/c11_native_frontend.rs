@@ -96,7 +96,11 @@ impl LanguageFrontend for C11NativeFrontend {
                 summary: "`asm goto` is not supported".to_owned(),
                 rule: "`asm goto` transfers control out of the asm statement, which the portable VM cannot model".to_owned(),
                 applicable_profiles: vec![C11_NATIVE_V5_PROFILE.to_owned()],
-                examples: Vec::new(),
+                examples: vec![ExplainExample {
+                    bad: "int main(void) {\n\tasm volatile goto(\"jmp %l0\" : : : : out);\n\treturn 7;\nout:\n\treturn 8;\n}".to_owned(),
+                    good: "int main(void) {\n\tasm volatile(\"nop\"); // plain asm without labels is accepted\n\treturn 8; // express the exit path in ordinary C control flow\n}".to_owned(),
+                    note: None,
+                }],
             },
             ExplainRule {
                 explain_id: "E-PP-INCLUDE-NOT-FOUND".to_owned(),

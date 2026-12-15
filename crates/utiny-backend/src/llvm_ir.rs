@@ -214,6 +214,20 @@ impl CodegenBackend for LlvmIrBackend {
                 }],
             },
             ExplainRule {
+                explain_id: "E-NATIVE-ASM".to_owned(),
+                code: "E-NATIVE-ASM".to_owned(),
+                category: "project_config".to_owned(),
+                stage: "codegen".to_owned(),
+                summary: "Inline assembly is not representable in the llvm-ir backend".to_owned(),
+                rule: "the `llvm-ir` backend cannot lower `AsmAt` inline-assembly instructions to LLVM IR; emit them through the `c11-emit` backend under the `c11-native` profile, where the asm block is printed verbatim for the downstream native compiler".to_owned(),
+                applicable_profiles: vec!["*".to_owned()],
+                examples: vec![ExplainExample {
+                    bad: "utiny build --target native --backend llvm-ir  # on a c11-native/0.5 project that uses `asm`".to_owned(),
+                    good: "utiny build --target native --backend c11-emit  # asm blocks pass through verbatim; the deterministic VM still refuses them as E-VM-ASM".to_owned(),
+                    note: None,
+                }],
+            },
+            ExplainRule {
                 explain_id: "E-NATIVE-STACK-UNDERFLOW".to_owned(),
                 code: "E-NATIVE-STACK-UNDERFLOW".to_owned(),
                 category: "project_config".to_owned(),

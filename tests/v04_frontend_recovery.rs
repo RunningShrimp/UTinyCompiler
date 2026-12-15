@@ -77,6 +77,7 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
         builtin.profiles(),
         vec![
             "c0-safe/0.1",
+            "c11-native/0.5",
             "c11/0.2",
             "c11/0.3",
             "c23/0.4",
@@ -113,6 +114,7 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
     // Profiles with per-file/per-module wave-parallel compilation (ModularV2).
     const PARALLEL_PROFILES: &[&str] = &[
         "c11/0.3",
+        "c11-native/0.5",
         "go1/0.3",
         "c23/0.4",
         "go1.27/0.4",

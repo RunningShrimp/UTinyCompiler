@@ -175,4 +175,23 @@ pub(super) fn add_vm_rules(reg: &mut ExplainRegistry) {
             ),
         ],
     );
+
+    // TEST-EXPLAIN-AUTHORITATIVE-EXAMPLES: E-VM-ASM carries an authoritative example
+    // instead of the generic `E-VM-*` placeholder. No operand/bounds/budget guard
+    // makes inline assembly executable on the VM; the only remedy is the native
+    // `c11-emit` path, so the placeholder's "guard operands ..." fix would mislead.
+    reg.register(ExplainRule {
+        explain_id: "E-VM-ASM".to_owned(),
+        code: "E-VM-ASM".to_owned(),
+        category: "runtime_fault".to_owned(),
+        stage: "runtime".to_owned(),
+        summary: "inline assembly cannot execute on the portable VM".to_owned(),
+        rule: "the deterministic VM stays a pure-software verification oracle and refuses `AsmAt` blocks; build with the `c11-emit` native backend to run programs that use inline assembly".to_owned(),
+        applicable_profiles: ALL_PROFILES.iter().map(|p| (*p).to_owned()).collect(),
+        examples: vec![ExplainExample {
+            bad: "utiny run --artifact app.utir   // the program reaches an `asm` block: the VM refuses to execute it (E-VM-ASM)".to_owned(),
+            good: "utiny build --target native --backend c11-emit  // asm blocks pass through verbatim to the native compiler".to_owned(),
+            note: None,
+        }],
+    });
 }

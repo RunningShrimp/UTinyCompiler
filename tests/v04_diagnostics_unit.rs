@@ -425,6 +425,7 @@ fn test_fb_explain_all_01_full_registry_coverage_and_spi_extension() {
         // VM32 & VM64
         "E-VM-ARGUMENTS",
         "E-VM-ARRAY-BOUNDS",
+        "E-VM-ASM",
         "E-VM-BUDGET",
         "E-VM-CHAN-CAP",
         "E-VM-CLOSE-CLOSED-CHAN",

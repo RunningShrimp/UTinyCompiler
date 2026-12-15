@@ -115,8 +115,8 @@ fn llms_full_matches_the_cli_and_info_registry() {
     let profiles = value["profiles"].as_array().expect("profiles array");
     assert_eq!(
         profiles.len(),
-        12,
-        "TEST-LLMS-SYNC: the registry exposes 12 profiles"
+        13,
+        "TEST-LLMS-SYNC: the registry exposes 13 profiles"
     );
     for profile in profiles {
         let id = profile.as_str().expect("profile id string");

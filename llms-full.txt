@@ -9,7 +9,7 @@ below exists in a subcommand `--help`, every profile/triple/backend matches
 
 UTinyCompiler is a pure-native multi-language compiler infrastructure:
 
-- Upstream: `LanguageFrontend` SPI; 12 built-in language profiles.
+- Upstream: `LanguageFrontend` SPI; 13 built-in language profiles.
 - Middle end: layered HIR and SSA-form LIR with a small optimization set.
 - Downstream: `CodegenBackend` SPI producing LLVM IR or C11; native binaries are
   produced by shelling out to the local `clang`/`cc`/`ld`.
@@ -107,7 +107,7 @@ Toolchain capabilities; read-only and deterministic byte-for-byte.
 utiny info [--format json]
 ```
 
-Reports 12 profiles, 3 target triples, 2 backends, 6 emit forms and the
+Reports 13 profiles, 4 target triples, 2 backends, 6 emit forms and the
 diagnostic JSON schema version (v1).
 
 ### utiny query
@@ -145,11 +145,12 @@ plain text.
 
 ## Language profiles
 
-12 registered profiles (`utiny info --format json` is the live registry):
+13 registered profiles (`utiny info --format json` is the live registry):
 
 | profile | family | IR |
 | --- | --- | --- |
 | c0-safe/0.1 | C subset | v1 (target utiny-vm32-v1) |
+| c11-native/0.5 | C11 + GNU inline asm | v2 (utiny-vm64-v2) |
 | c11/0.2 | C11 | v1 |
 | c11/0.3 | C11 | v2 (utiny-vm64-v2) |
 | c23/0.4 | C23 | v2 |
@@ -161,6 +162,14 @@ plain text.
 | minilang/0.1 | teaching language | v2 |
 | py3/0.1 | Python subset | v2 |
 | rust2024/0.1 | Rust subset | v2 |
+
+`c11-native/0.5` mirrors the `c11/0.3` capability set (v2 IR, workspace
+manifest, stdlib, parallel modules) and additionally accepts GNU extended
+inline assembly: `asm`/`__asm__`/`__asm`/`asm_inline` statements, optionally
+`__volatile__`. Every asm block stays an opaque IR leaf: the deterministic VM
+refuses to execute it (`E-VM-ASM`), the `llvm-ir` backend refuses to lower it
+(`E-NATIVE-ASM`), and `c11-emit` prints it verbatim for the downstream native
+compiler. `asm goto` is refused with `E-C11-ASM-GOTO`.
 
 ## Targets and backends
 

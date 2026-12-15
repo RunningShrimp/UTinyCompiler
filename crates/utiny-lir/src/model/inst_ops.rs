@@ -33,6 +33,7 @@ impl LirInst {
             | LirInst::Exception { dst, .. } => *dst,
             LirInst::Call { dst, .. } | LirInst::CallIndirect { dst, .. } => *dst,
             LirInst::Store { .. }
+            | LirInst::Asm { .. }
             | LirInst::Spawn { .. }
             | LirInst::DeferPush { .. }
             | LirInst::DeferRun => None,
@@ -71,6 +72,7 @@ impl LirInst {
             | LirInst::Interface { args, .. }
             | LirInst::Chan { args, .. }
             | LirInst::Exception { args, .. } => args.clone(),
+            LirInst::Asm { operands, .. } => operands.iter().map(|op| op.reg).collect(),
             LirInst::Spawn { target, args } => {
                 let callee = match target {
                     LirSpawnTarget::Direct { .. } => None,
@@ -130,6 +132,7 @@ impl LirInst {
             LirInst::Select { .. } => Some(LirType::I64),
             LirInst::Phi { ty, .. } => Some(*ty),
             LirInst::Store { .. }
+            | LirInst::Asm { .. }
             | LirInst::Spawn { .. }
             | LirInst::DeferPush { .. }
             | LirInst::DeferRun => None,

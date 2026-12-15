@@ -188,6 +188,7 @@ pub fn dst_of(inst: &LirInst) -> Option<u32> {
         | LirInst::Chan { dst, .. }
         | LirInst::Exception { dst, .. } => dst.map(|d| d.0),
         LirInst::Store { .. }
+        | LirInst::Asm { .. }
         | LirInst::Spawn { .. }
         | LirInst::DeferPush { .. }
         | LirInst::DeferRun => None,

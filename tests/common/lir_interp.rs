@@ -348,6 +348,12 @@ impl LirInterp {
                         .to_owned(),
                 ));
             }
+            LirInst::Asm { .. } => {
+                return Err(InterpError::Other(
+                    "inline assembly is not executable by the test LIR interpreter (the VM faults E-VM-ASM)"
+                        .to_owned(),
+                ));
+            }
             LirInst::ConstFunc { dst, function } => {
                 regs.insert(
                     dst.0,

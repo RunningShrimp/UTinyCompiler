@@ -8,10 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{LirBlock, LirFunction, LirTerminator};
 
+mod fresh_fn;
 mod rewrite;
+pub use fresh_fn::{fresh_block_id, fresh_reg, value_types};
 pub use rewrite::{
-    count_instructions, fresh_block_id, fresh_reg, is_int, is_signed_int, is_trap_only, may_trap,
-    remove_unreachable_blocks, replace_uses, strip_safety_guards, value_types,
+    count_instructions, is_int, is_signed_int, is_trap_only, may_trap, remove_unreachable_blocks,
+    replace_uses, strip_safety_guards,
 };
 
 /// Block ids a terminator can jump to.

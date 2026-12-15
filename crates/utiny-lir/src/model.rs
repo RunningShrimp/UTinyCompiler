@@ -1,5 +1,6 @@
 use super::*;
 
+mod asm_ops;
 mod chan_ops;
 mod dyn_ops;
 mod exception_ops;
@@ -12,6 +13,7 @@ mod slice_ops;
 mod spawn;
 mod str_ops;
 
+pub use asm_ops::LirAsmOperand;
 pub use chan_ops::LirChanOp;
 pub use dyn_ops::{LirDynBinaryOp, LirDynContainerOp, LirDynLiteral, LirDynUnaryOp};
 pub use exception_ops::LirExceptionOp;

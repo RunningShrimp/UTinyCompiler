@@ -145,6 +145,11 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
             | InstructionV2::MakeTaggedEnum { .. }
             | InstructionV2::TaggedEnumTag { .. }
             | InstructionV2::TaggedEnumPayloadAt { .. } => self.emit_misc_family(inst),
+            InstructionV2::AsmAt { .. } => Err(native_codegen_error(
+                "E-NATIVE-ASM",
+                "inline assembly is not representable in the llvm-ir backend",
+                "emit through c11-emit (c11-native profile) instead; the VM refuses it as E-VM-ASM",
+            )),
         } // NOTE (M3-d complete): every `InstructionV2` variant is lowered above,
         // so this match is intentionally exhaustive with no catch-all — adding a
         // future variant without a lowering arm is a compile-time error (TDD net).

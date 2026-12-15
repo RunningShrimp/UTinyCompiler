@@ -113,6 +113,7 @@ impl Lowerer<'_> {
             | InstructionV2::ClearException => self.lower_inst_exception(inst, stack)?,
             InstructionV2::BuiltinAt { .. } => self.lower_inst_builtin(inst, stack)?,
             InstructionV2::Drop => self.lower_inst_drop(inst, stack)?,
+            InstructionV2::AsmAt { .. } => self.lower_inst_asm(inst, stack)?,
             other => self.lower_inst_unsupported(other)?,
         }
         Ok(())

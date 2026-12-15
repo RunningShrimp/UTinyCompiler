@@ -4,6 +4,7 @@ mod abi_lifetime;
 mod block;
 mod block_aggregate;
 mod block_arith;
+mod block_asm;
 mod block_builtin;
 mod block_calls;
 mod block_chan;

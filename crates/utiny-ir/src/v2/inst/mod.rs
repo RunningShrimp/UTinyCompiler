@@ -8,7 +8,8 @@ mod program;
 
 pub use instruction::InstructionV2;
 pub use ops::{
-    CastMode, CompareOpV2, ComplexOp, FloatOp, IntOp, OverflowMode, TerminatorV2, VerifiedIrV2,
+    AsmOperandV2, CastMode, CompareOpV2, ComplexOp, FloatOp, IntOp, OverflowMode, TerminatorV2,
+    VerifiedIrV2,
 };
 pub use program::{
     BlockIrV2, DynBinaryOp, DynContainerOp, DynLiteral, DynUnaryOp, FunctionIrV2, ITableDef,

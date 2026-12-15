@@ -163,6 +163,9 @@ fn verify_instruction(
     if super::block_rc::verify_rc_refcell(inst, stack, cx.table)? {
         return Ok(());
     }
+    if super::block_asm::verify_asm(inst, stack, cx.table)? {
+        return Ok(());
+    }
     unreachable!("every InstructionV2 variant is handled by a verification family")
 }
 

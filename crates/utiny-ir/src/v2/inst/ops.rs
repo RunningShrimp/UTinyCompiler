@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::program::ProgramIrV2;
+use crate::v2::types::TypeId;
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TerminatorV2 {
@@ -95,6 +96,21 @@ pub enum CastMode {
     /// global buffer and hand out its address (cpp lane StrLit -> char*).
     StrToPtr,
     ChanToDir,
+}
+
+/// One GNU inline-assembly operand (user ruling 2026-12-14, `c11-native/0.5`).
+/// Output operands carry the lvalue's pointer on the stack, input operands
+/// carry their value; the mid end treats every operand as an opaque barrier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AsmOperandV2 {
+    /// Optional `[symbol]` operand name from the source.
+    pub name: Option<String>,
+    /// Constraint letters as written (for example `=r`, `+r`, `0`, `i`).
+    pub constraint: String,
+    /// IR type of the stack value backing the operand.
+    pub ty: TypeId,
+    /// True for output operands (stack slot holds a pointer).
+    pub is_output: bool,
 }
 
 #[derive(Debug, Clone)]

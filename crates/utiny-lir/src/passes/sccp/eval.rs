@@ -88,6 +88,8 @@ pub(super) fn inst_value(analysis: &Analysis, inst: &LirInst) -> Lat {
         | LirInst::Select { .. }
         | LirInst::DeferPush { .. }
         | LirInst::DeferRun
+        // Inline assembly is an opaque hardware effect; never fold it.
+        | LirInst::Asm { .. }
         | LirInst::Exception { .. } => Lat::Over,
     }
 }

@@ -162,6 +162,7 @@ pub fn inst_def(inst: &LirInst) -> Option<Reg> {
         | LirInst::Exception { dst, .. } => dst.as_ref().copied(),
         LirInst::Str { dst, .. } => Some(*dst),
         LirInst::Store { .. }
+        | LirInst::Asm { .. }
         | LirInst::Spawn { .. }
         | LirInst::DeferPush { .. }
         | LirInst::DeferRun => None,
@@ -199,6 +200,7 @@ pub fn inst_def_ty(inst: &LirInst) -> Option<LirType> {
         LirInst::Call { ty, .. } | LirInst::CallIndirect { ty, .. } => *ty,
         LirInst::Phi { ty, .. } => Some(*ty),
         LirInst::Store { .. }
+        | LirInst::Asm { .. }
         | LirInst::Spawn { .. }
         | LirInst::DeferPush { .. }
         | LirInst::DeferRun => None,

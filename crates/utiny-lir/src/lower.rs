@@ -26,12 +26,13 @@ use utiny_ir::v2::types::{FloatWidth, IntWidth, InterfaceMethodSig, TypeId, Type
 use utiny_ir::v2::{FunctionIrV2, VerifiedIrV2};
 
 use crate::{
-    BinOpKind, CastKind, CmpOpKind, LirBlock, LirChanOp, LirDynBinaryOp, LirDynContainerOp,
-    LirDynLiteral, LirDynUnaryOp, LirExceptionOp, LirFunction, LirIfaceMethod, LirIfaceMethodSig,
-    LirIfaceTarget, LirInst, LirInterfaceOp, LirMapOp, LirSelectCase, LirSliceOp, LirSpawnTarget,
-    LirStrOp, LirTerminator, LirType, Reg, UnOpKind,
+    BinOpKind, CastKind, CmpOpKind, LirAsmOperand, LirBlock, LirChanOp, LirDynBinaryOp,
+    LirDynContainerOp, LirDynLiteral, LirDynUnaryOp, LirExceptionOp, LirFunction, LirIfaceMethod,
+    LirIfaceMethodSig, LirIfaceTarget, LirInst, LirInterfaceOp, LirMapOp, LirSelectCase,
+    LirSliceOp, LirSpawnTarget, LirStrOp, LirTerminator, LirType, Reg, UnOpKind,
 };
 
+mod asm;
 mod builtin;
 mod builtin_multi;
 mod call;

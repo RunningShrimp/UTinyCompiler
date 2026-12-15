@@ -167,6 +167,7 @@ fn def_slot(inst: &mut LirInst) -> Option<&mut Reg> {
         | LirInst::Chan { dst, .. }
         | LirInst::Exception { dst, .. } => dst.as_mut(),
         LirInst::Store { .. }
+        | LirInst::Asm { .. }
         | LirInst::Spawn { .. }
         | LirInst::DeferPush { .. }
         | LirInst::DeferRun => None,
@@ -189,6 +190,11 @@ fn map_operands(
             *rhs = rn(regs, *rhs);
         }
         LirInst::UnOp { src, .. } | LirInst::Cast { src, .. } => *src = rn(regs, *src),
+        LirInst::Asm { operands, .. } => {
+            for op in operands {
+                op.reg = rn(regs, op.reg);
+            }
+        }
         LirInst::Gep { base, index, .. } => {
             *base = rn(regs, *base);
             *index = rn(regs, *index);

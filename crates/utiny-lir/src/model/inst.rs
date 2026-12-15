@@ -226,4 +226,14 @@ pub enum LirInst {
         /// `(predecessor_block_id, incoming_reg)` pairs.
         incomings: Vec<(usize, Reg)>,
     },
+    /// GNU extended inline assembly block, lowered from `InstructionV2::AsmAt`.
+    /// The block is an opaque scheduling barrier: the mid-end must never fold,
+    /// duplicate, eliminate or reorder it, the VM refuses to execute it, and
+    /// only the C emitter prints it verbatim.
+    Asm {
+        template: String,
+        volatile: bool,
+        operands: Vec<LirAsmOperand>,
+        clobbers: Vec<String>,
+    },
 }

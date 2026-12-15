@@ -10,12 +10,14 @@
 
 mod analysis;
 mod arith;
+mod asm_inst;
 mod call;
 mod cast;
 mod control;
 mod fnctx;
 mod funcgen;
 mod instgen;
+mod memory_inst;
 mod prelude;
 mod shift;
 mod types;

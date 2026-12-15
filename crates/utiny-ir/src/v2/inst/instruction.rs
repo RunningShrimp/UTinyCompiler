@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use utiny_core::diagnostic::SourceSpan;
 
-use super::ops::{CastMode, CompareOpV2, ComplexOp, FloatOp, IntOp, OverflowMode};
+use super::ops::{AsmOperandV2, CastMode, CompareOpV2, ComplexOp, FloatOp, IntOp, OverflowMode};
 use super::program::{
     DynBinaryOp, DynContainerOp, DynLiteral, DynUnaryOp, SelectCaseOp, StdlibBuiltinOp,
 };
@@ -425,4 +425,17 @@ pub enum InstructionV2 {
         source: SourceSpan,
     },
     Drop,
+    /// GNU extended inline assembly (`c11-native/0.5`, user ruling
+    /// 2026-12-14): opaque to the mid end — no folding, no DCE, no reordering
+    /// across it. The deterministic VM refuses execution (`E-VM-ASM`); the
+    /// `c11-emit` backend prints the block verbatim for the downstream native
+    /// compiler. Operand stack order: outputs (pointers) first, then inputs
+    /// (values), mirroring the call-argument convention.
+    AsmAt {
+        template: String,
+        volatile: bool,
+        operands: Vec<AsmOperandV2>,
+        clobbers: Vec<String>,
+        source: SourceSpan,
+    },
 }

@@ -37,10 +37,10 @@ mod verify_ssa_str;
 pub use explain::explain_rules;
 use explain::{compute_dominators, err, ptr_int_compatible, terminator_targets};
 pub use model::{
-    BinOpKind, CastKind, CmpOpKind, LirBlock, LirChanOp, LirDynBinaryOp, LirDynContainerOp,
-    LirDynLiteral, LirDynUnaryOp, LirExceptionOp, LirFunction, LirIfaceMethod, LirIfaceMethodSig,
-    LirIfaceTarget, LirInst, LirInterfaceOp, LirMapOp, LirSelectCase, LirSliceOp, LirSpawnTarget,
-    LirStrOp, LirTerminator, LirType, Reg, UnOpKind,
+    BinOpKind, CastKind, CmpOpKind, LirAsmOperand, LirBlock, LirChanOp, LirDynBinaryOp,
+    LirDynContainerOp, LirDynLiteral, LirDynUnaryOp, LirExceptionOp, LirFunction, LirIfaceMethod,
+    LirIfaceMethodSig, LirIfaceTarget, LirInst, LirInterfaceOp, LirMapOp, LirSelectCase,
+    LirSliceOp, LirSpawnTarget, LirStrOp, LirTerminator, LirType, Reg, UnOpKind,
 };
 pub use verify_ssa::verify_lir_ssa;
 use verify_ssa_call::check_call_operands;

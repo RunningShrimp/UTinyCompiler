@@ -1,59 +1,11 @@
 //! Function-level rewriting on the CFG: fresh ids, register types, use
 //! replacement, trap classification, and unreachable/guard removal.
 
-use std::collections::BTreeMap;
-
 use super::{Cfg, block_of};
 use crate::{
     BinOpKind, CastKind, LirBlock, LirFunction, LirInst, LirSelectCase, LirSpawnTarget,
     LirTerminator, LirType, Reg, UnOpKind,
 };
-
-/// A register id that no parameter, definition, use or terminator holds yet.
-pub fn fresh_reg(f: &LirFunction) -> Reg {
-    let mut next = f.params.len() as u32;
-    let mut see = |r: &Reg| next = next.max(r.0.saturating_add(1));
-    for b in &f.blocks {
-        for inst in &b.insts {
-            if let Some(d) = inst.def() {
-                see(&d);
-            }
-            for u in inst.uses() {
-                see(&u);
-            }
-        }
-        if let LirTerminator::Branch { cond, .. } = &b.terminator {
-            see(cond);
-        }
-        if let LirTerminator::Return(regs) = &b.terminator {
-            for r in regs {
-                see(r);
-            }
-        }
-    }
-    Reg(next)
-}
-
-/// A block id the function does not use yet.
-pub fn fresh_block_id(f: &LirFunction) -> usize {
-    f.blocks.iter().map(|b| b.id + 1).max().unwrap_or(0)
-}
-
-/// The type of every defined register, parameters included.
-pub fn value_types(f: &LirFunction) -> BTreeMap<Reg, LirType> {
-    let mut types = BTreeMap::new();
-    for (i, ty) in f.params.iter().enumerate() {
-        types.insert(Reg(i as u32), *ty);
-    }
-    for b in &f.blocks {
-        for inst in &b.insts {
-            if let (Some(d), Some(t)) = (inst.def(), inst.result_ty()) {
-                types.insert(d, t);
-            }
-        }
-    }
-    types
-}
 
 /// Replaces every read of `from` by `to`: instruction, phi and terminator
 /// operands. Definitions are left alone; `to` must be available at each read.
@@ -106,6 +58,11 @@ fn replace_inst_uses(inst: &mut LirInst, from: Reg, to: Reg, replaced: &mut bool
             swap(rhs);
         }
         LirInst::Load { addr, .. } => swap(addr),
+        LirInst::Asm { operands, .. } => {
+            for op in operands {
+                swap(&mut op.reg);
+            }
+        }
         LirInst::Store { addr, src, .. } => {
             swap(addr);
             swap(src);
@@ -206,6 +163,9 @@ pub fn may_trap(inst: &LirInst) -> bool {
         LirInst::UnOp { op, checked, .. } => *checked && *op == UnOpKind::Neg,
         LirInst::Cast { kind, .. } => *kind == CastKind::FloatToInt,
         LirInst::Alloca { .. }
+        // Inline assembly executes real hardware instructions and can fault;
+        // treat it as potentially trapping like loads and calls.
+        | LirInst::Asm { .. }
         | LirInst::Load { .. }
         | LirInst::Store { .. }
         | LirInst::Call { .. }

@@ -246,6 +246,14 @@ pub(super) fn run_function_v2_with_oracle(
                 | InstructionV2::Drop => {
                     step_rc(verified, &mut st, inst)?;
                 }
+                InstructionV2::AsmAt { source, .. } => {
+                    return Err(Diagnostic::runtime_fault(
+                        "E-VM-ASM",
+                        "inline assembly cannot execute on the portable VM",
+                        "emit to a native backend instead; the VM stays a pure-software oracle",
+                        Some(source),
+                    ));
+                }
             }
             continue;
         }

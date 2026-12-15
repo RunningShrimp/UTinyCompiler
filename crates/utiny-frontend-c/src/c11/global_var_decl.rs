@@ -15,6 +15,10 @@ pub(super) struct DeclParser {
     pub(super) file: String,
     pub(super) source_len: usize,
     pub(super) globals: Vec<GlobalVarDecl>,
+    /// Tentative definitions of still-incomplete records (C11 6.9.2):
+    /// checked at end of the file's parse loop, when the record bodies have
+    /// all been seen (see `incomplete_record_guard_fn`).
+    pub(super) deferred_incomplete: Vec<DeferredIncompleteRecord>,
 }
 
 impl DeclParser {
@@ -25,6 +29,7 @@ impl DeclParser {
             file: file.to_owned(),
             source_len,
             globals: Vec::new(),
+            deferred_incomplete: Vec::new(),
         }
     }
 

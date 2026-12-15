@@ -154,6 +154,12 @@ pub fn compile_with_cache_bag(
                 }
             }
         }
+        // End of this translation unit: tentative definitions of
+        // still-incomplete records fail here, at their declaration span
+        // (C11 6.9.2p3, see `incomplete_record_guard_fn`).
+        for err in parser.flush_deferred_incomplete_records(&env) {
+            bag.push(err);
+        }
         globals.extend(parser.globals);
     }
 

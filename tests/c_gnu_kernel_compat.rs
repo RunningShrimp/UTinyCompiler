@@ -7,7 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use utiny_compiler::ir::v2::vm::{RunLimitsV2, execute_v2_with_output};
-use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
+use utiny_compiler::{BuildOutcome, CompiledProgram, Diagnostic, ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -33,6 +33,26 @@ impl Drop for TempProject {
 
 fn build(p: &TempProject, profile: &str, src: &str) -> Result<String, String> {
     build_outcome(p, profile, src).map(|_| "built".to_owned())
+}
+
+/// Runs the build and returns the produced diagnostics (must fail).
+fn check_error_diagnostics(p: &TempProject, profile: &str, src: &str) -> Vec<Diagnostic> {
+    p.write("main.c", src);
+    let manifest = format!(
+        "{{\"language_profile\":\"{profile}\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"],\"stdlib\":true}}"
+    );
+    p.write("project.json", &manifest);
+    let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
+    let report = Session::new().build(&input).expect_err("must fail");
+    report.diagnostics
+}
+
+/// The `E-TYPE-INCOMPLETE` diagnostic among the reported ones.
+fn find_incomplete_diag(diags: &[Diagnostic]) -> &Diagnostic {
+    diags
+        .iter()
+        .find(|d| d.code == "E-TYPE-INCOMPLETE")
+        .expect("E-TYPE-INCOMPLETE diagnostic")
 }
 
 fn build_outcome(p: &TempProject, profile: &str, src: &str) -> Result<BuildOutcome, String> {
@@ -586,5 +606,127 @@ fn union_pointer_prototype_forwards_unknown_tag() {
         outcome.is_ok(),
         "union forward reference in prototype should parse: {:?}",
         outcome.err(),
+    );
+}
+
+// --- Incomplete-record tentative definitions (C11 6.9.2) ---
+//
+// A file-scope object declaration without `extern` and without an
+// initializer (a tentative definition) needs the record body only by the
+// END of the translation unit (C11 6.9.2p3): `struct Foo x; struct Foo {
+// int a; };` is a complete definition of `x`. The later body definition
+// fills the same record slot, so the global lowers against the finished
+// layout. An initializer, in contrast, needs the storage size immediately.
+
+/// Case a: the tentative definition precedes the body definition and the
+/// object is still usable (`x.a = 1` after the body is known).
+#[test]
+fn tentative_definition_completed_later_in_tu_is_accepted() {
+    let p = TempProject::new("tentative-later");
+    let src = [
+        "struct Foo;",
+        "struct Foo x;",
+        "struct Foo { int a; };",
+        "int main(void) { x.a = 1; return x.a - 1; }",
+    ]
+    .join("\n");
+    run_native_expect_stdout(&p, "c11-native/0.5", &src, "");
+}
+
+/// Case c: a `static` tentative definition follows the same rule as the
+/// clang default (`-std=c11 -Wall` accepts it; C11 6.9.2p4 makes it a
+/// constraint violation, so `-pedantic-errors` rejects it).
+#[test]
+fn static_tentative_definition_completed_later_in_tu_is_accepted() {
+    let p = TempProject::new("tentative-static-later");
+    let src = [
+        "struct Foo;",
+        "static struct Foo x;",
+        "struct Foo { int a; };",
+        "int main(void) { return 0; }",
+    ]
+    .join("\n");
+    assert_eq!(
+        build(&p, "c11-native/0.5", &src).expect("must build"),
+        "built"
+    );
+}
+
+/// Case b: a record that is never completed in the TU is still an error
+/// (C11 6.9.2p3: the type is still incomplete at the end of the TU),
+/// reported at the tentative definition — not at the end of the file.
+#[test]
+fn tentative_definition_never_completed_is_rejected() {
+    let p = TempProject::new("tentative-never");
+    let src = [
+        "struct Foo;",
+        "struct Foo x;",
+        "int main(void) { return 0; }",
+    ]
+    .join("\n");
+    let diags = check_error_diagnostics(&p, "c11-native/0.5", &src);
+    let diag = find_incomplete_diag(&diags);
+    let decl_x = src.find("struct Foo x;").expect("declaration") + "struct Foo ".len();
+    let primary = diag.primary.as_ref().expect("primary span");
+    assert_eq!(primary.start, decl_x, "span {:?}", *primary);
+}
+
+/// Case g: a later `extern` re-declaration is an interface, not a
+/// definition (C11 6.9.2p3); the tentative definition stays an error and
+/// the diagnostic is anchored at its own declaration.
+#[test]
+fn tentative_definition_stays_rejected_when_only_extern_follows() {
+    let p = TempProject::new("tentative-extern-only");
+    let src = [
+        "struct Foo;",
+        "struct Foo x;",
+        "extern struct Foo x;",
+        "int main(void) { return 0; }",
+    ]
+    .join("\n");
+    let diags = check_error_diagnostics(&p, "c11-native/0.5", &src);
+    let diag = find_incomplete_diag(&diags);
+    let decl_x = src.find("struct Foo x;").expect("declaration") + "struct Foo ".len();
+    let primary = diag.primary.as_ref().expect("primary span");
+    assert_eq!(primary.start, decl_x, "span {:?}", *primary);
+    let extern_x = src.find("extern struct Foo x;").expect("extern line");
+    assert!(primary.start < extern_x, "span {:?}", *primary);
+}
+
+/// Case e: an initializer needs the record body immediately (clang:
+/// "variable has incomplete type" in place) — the later body definition
+/// does not rescue it.
+#[test]
+fn initialized_incomplete_record_is_rejected() {
+    let p = TempProject::new("tentative-init");
+    let src = [
+        "struct Foo;",
+        "struct Foo x = { 0 };",
+        "struct Foo { int a; };",
+        "int main(void) { return 0; }",
+    ]
+    .join("\n");
+    let diags = check_error_diagnostics(&p, "c11-native/0.5", &src);
+    let diag = find_incomplete_diag(&diags);
+    let decl_x = src.find("struct Foo x =").expect("declaration") + "struct Foo ".len();
+    let primary = diag.primary.as_ref().expect("primary span");
+    assert_eq!(primary.start, decl_x, "span {:?}", *primary);
+}
+
+/// Case d: an `extern` declaration of an incomplete record is an
+/// interface (no storage, C11 6.7.2.3), accepted regardless of the body.
+#[test]
+fn extern_declaration_of_incomplete_record_is_accepted() {
+    let p = TempProject::new("extern-incomplete");
+    let src = [
+        "struct Foo;",
+        "extern struct Foo x;",
+        "struct Foo { int a; };",
+        "int main(void) { return 0; }",
+    ]
+    .join("\n");
+    assert_eq!(
+        build(&p, "c11-native/0.5", &src).expect("must build"),
+        "built"
     );
 }

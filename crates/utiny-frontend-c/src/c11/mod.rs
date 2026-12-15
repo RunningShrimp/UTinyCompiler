@@ -32,6 +32,7 @@ mod compile_single_tu_module_bag_fn;
 mod compile_tu_module_with_mode_bag_fn;
 mod compile_with_cache_bag_fn;
 mod global_var_decl;
+mod incomplete_record_guard_fn;
 mod is_type_specifier_start_fn;
 mod parse_c11_int_literal_fn;
 mod parse_c23_attributes_fn;
@@ -65,6 +66,7 @@ pub use compile_tu_module_with_mode_bag_fn::compile_tu_module_with_mode_bag;
 pub use compile_with_cache_bag_fn::compile_with_cache_bag;
 use global_var_decl::DeclParser;
 pub(crate) use global_var_decl::GlobalVarDecl;
+use incomplete_record_guard_fn::DeferredIncompleteRecord;
 use is_type_specifier_start_fn::parse_param_declarator;
 pub(crate) use is_type_specifier_start_fn::{
     is_type_specifier_start, parse_declarator, parse_pointer_stars,

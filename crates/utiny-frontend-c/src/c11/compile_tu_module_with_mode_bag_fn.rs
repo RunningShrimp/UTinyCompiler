@@ -130,6 +130,12 @@ pub fn compile_tu_module_with_mode_bag(
                 }
             }
         }
+        // End of this translation unit: tentative definitions of
+        // still-incomplete records fail here, at their declaration span
+        // (C11 6.9.2p3, see `incomplete_record_guard_fn`).
+        for err in parser.flush_deferred_incomplete_records(&env) {
+            bag.push(err);
+        }
         all_globals.extend(parser.globals);
     }
 

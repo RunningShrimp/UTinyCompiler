@@ -1,5 +1,5 @@
 //! The registration `TEST-LAYOUT-07` keeps for the files outside the frontend
-//! crates that are over the 300-line limit (`docs/tasks.md`, T12).
+//! crates that are over the 300-line limit (`docs/tasks/tasks.md`, T12).
 //!
 //! Each entry is the path from the workspace root, the line count the file
 //! had when it was registered and the reason. `TEST-LAYOUT-08` holds the
@@ -8,7 +8,7 @@
 //! file cannot grow past its registration, any other change in its length has
 //! to change the table too, and the table stays sorted by path.
 //!
-//! Registered on 2026-12-06 for the round that cuts these files (`docs/INSTANCE.md`
+//! Registered on 2026-12-06 for the round that cuts these files (`docs/project/INSTANCE.md`
 //! 第三十八节, item 12). An entry leaves the table with the commit that
 //! brings its file within the limit.
 

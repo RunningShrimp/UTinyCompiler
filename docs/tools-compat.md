@@ -1,7 +1,7 @@
 <!-- SuperProject template v0.1.0 -->
 # 工具适配
 
-项目总纲存放在 [AGENTS.md](../AGENTS.md)。工具适配仅登记如何加载总纲，阶段状态见 [INSTANCE.md](./INSTANCE.md)。
+项目总纲存放在 [AGENTS.md](../AGENTS.md)。工具适配仅登记如何加载总纲，阶段状态见 [docs/project/INSTANCE.md](./project/INSTANCE.md)。
 
 | 工具 | 加载方式 | G4 核对 |
 |---|---|---|

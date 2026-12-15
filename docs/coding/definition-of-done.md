@@ -5,7 +5,7 @@
 
 | # | 项目 | 判据 | 验证命令 |
 |---|---|---|---|
-| 1 | 规格验收 | 任务对应规格为 G2 已确认，AC 和测试 ID 有证据，未突破本期不做 | grep -q 'G2 已确认' docs/specs/SPEC-IR-001.md && rg -n 'SPEC-|TEST-' docs/tasks.md docs/detailed-design/traceability.md |
+| 1 | 规格验收 | 任务对应规格为 G2 已确认，AC 和测试 ID 有证据，未突破本期不做 | grep -q 'G2 已确认' docs/specs/SPEC-IR-001.md && rg -n 'SPEC-|TEST-' docs/tasks/tasks.md docs/design/traceability.md |
 | 2 | 静态质量 | rustfmt、Cargo check 和 Clippy 通过 | cargo fmt --all -- --check && cargo check --locked --workspace --all-targets && cargo clippy --locked --workspace --all-targets -- -D warnings |
 | 3 | 测试 | 全部测试通过，Compiler oracle 先于 Harness contract | cargo test --locked --workspace --all-targets && cargo test --locked --workspace --test compiler_oracle && cargo test --locked --workspace --test harness |
 | 4 | 覆盖率 | 工作区行覆盖率至少 80% | cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80 |

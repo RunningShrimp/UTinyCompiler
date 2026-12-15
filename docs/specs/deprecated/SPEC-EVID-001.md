@@ -6,7 +6,7 @@
 | 需求 ID | P0-EVID |
 | 状态 | G2 已确认，2026-12-01 |
 | 验收人 | 用户与 Harness 维护者 |
-| 来源 | docs/product/prd/diagnostics-and-verify.md、docs/design/08-verification-evidence.md |
+| 来源 | docs/product/prd/diagnostics-and-verify.md、docs/architecture/08-verification-evidence.md |
 | OMTM | 两语言确定性闭环通过率 |
 
 ## EARS

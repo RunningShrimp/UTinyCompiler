@@ -23,7 +23,7 @@ UTinyCompiler 是一款用 Rust 2024 实现的**纯粹原生多语言编译器�
 ### 现行成员（0.1–0.7）
 - `crates/utiny-core`：项目输入、不可变源码快照、离线工作区发现、数值契约与 `DiagnosticBag`
 - `crates/utiny-ir`：`utiny.ir.v1` / `utiny.ir.v2`（含 `ADR-017` 扩展）、`.utmod`/`.utlib` IR 链接器、校验器与内置确定性验证引擎（VM / 未来 Miri·Loom Oracle）
-- `crates/utiny-frontends`：组合根——`FrontendRegistry` 只留注册机制，`lib.rs` 回导出全部旧路径（[ADR-019](./design/adr/ADR-019-frontend-crate-split-and-module-boundaries.md)，2026-12-06 拆分）
+- `crates/utiny-frontends`：组合根——`FrontendRegistry` 只留注册机制，`lib.rs` 回导出全部旧路径（[ADR-019](./decisions/adr/ADR-019-frontend-crate-split-and-module-boundaries.md)，2026-12-06 拆分）
 - `crates/utiny-frontend-spi`、`crates/utiny-stdlib`、`crates/utiny-frontend-cpreproc`：`LanguageFrontend` SPI 契约与分析事实、虚拟核心标准库数据与内建 IR 模块、C 预处理器
 - `crates/utiny-frontend-{c,go,minilang,python,cpp,rust}`：各语言前端。禁止的依赖边与「`src/` 下 `.rs` 文件不超过 300 行（登记豁免除外）」由 `tests/frontend_crate_layout.rs`（`TEST-LAYOUT-01…06`）随全量测试强制
 - `crates/utiny-driver`：依赖图、波次并行调度、跨进程 Early Cutoff 缓存、诊断解释注册与编译会话编排
@@ -36,7 +36,7 @@ UTinyCompiler 是一款用 Rust 2024 实现的**纯粹原生多语言编译器�
 
 ## 核心文档导航
 
-- **总纲与治理**：[项目宪法](./constitution.md) · [实例与决策记录](./INSTANCE.md) · [规格总索引](./specs/README.md) · [未知项清单](./research/unknowns.md)
-- **定位与架构**：[产品定位](./product/positioning.md) · [产品战略](./product/product-strategy.md) · [产品愿景](./design/00-product-vision.md) · [范围与路线图](./design/02-scope-and-roadmap.md) · [总体架构](./design/04-architecture-overview.md) · [技术计划](./plan.md)
-- **关键架构决策（ADR）**：[ADR-015 纯编译器边界](./design/adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md) · [ADR-016 C23/Go1.27 对齐](./design/adr/ADR-016-c23-and-go127-standard-alignment.md) · [ADR-017 0.7 多语言扩展](./design/adr/ADR-017-ir-v2-polyglot-extensions.md) · [ADR-018 原生编译基础设施六大支柱总蓝图](./design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md) · [ADR-019 前端 crate 拆分与模块边界](./design/adr/ADR-019-frontend-crate-split-and-module-boundaries.md)
+- **总纲与治理**：[项目宪法](./specs/constitution.md) · [实例与决策记录](./project/INSTANCE.md) · [规格总索引](./specs/README.md) · [未知项清单](./research/unknowns.md)
+- **定位与架构**：[产品定位](./product/positioning.md) · [产品战略](./product/product-strategy.md) · [产品愿景](./product/00-product-vision.md) · [范围与路线图](./product/02-scope-and-roadmap.md) · [总体架构](./architecture/04-architecture-overview.md) · [技术计划](./architecture/plan.md)
+- **关键架构决策（ADR）**：[ADR-015 纯编译器边界](./decisions/adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md) · [ADR-016 C23/Go1.27 对齐](./decisions/adr/ADR-016-c23-and-go127-standard-alignment.md) · [ADR-017 0.7 多语言扩展](./decisions/adr/ADR-017-ir-v2-polyglot-extensions.md) · [ADR-018 原生编译基础设施六大支柱总蓝图](./decisions/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md) · [ADR-019 前端 crate 拆分与模块边界](./decisions/adr/ADR-019-frontend-crate-split-and-module-boundaries.md)
 - **核心现行规格**：[SPEC-NATIVE-001 原生后端 Phase 1](./specs/SPEC-NATIVE-001.md) · [SPEC-SPI-001 前端 SPI](./specs/SPEC-SPI-001.md) · [SPEC-CHECK-001 严格静态检查](./specs/SPEC-CHECK-001.md) · [SPEC-STD-001 C23/Go1.27](./specs/SPEC-STD-001.md) · [SPEC-PY-001](./specs/SPEC-PY-001.md) · [SPEC-CPP-001](./specs/SPEC-CPP-001.md) · [SPEC-RUST-001](./specs/SPEC-RUST-001.md)

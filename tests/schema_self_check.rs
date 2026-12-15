@@ -5,13 +5,13 @@
 //! which made the self-check depend on a Node.js install. They now live in
 //! this integration test, together with the structural file checks that the
 //! script performs on the CI workflow, the script itself and the live
-//! `docs/INSTANCE.md` index. Every test reads files directly; no subprocess
+//! `docs/project/INSTANCE.md` index. Every test reads files directly; no subprocess
 //! is spawned and no file is written.
 
 use std::fs;
 
 /// The pure-compiler diagnostic JSON schema (SPEC-CHECK-001, AC-CHK-06).
-const SCHEMA_PATH: &str = "docs/detailed-design/api-contracts/diagnostic-json.schema.json";
+const SCHEMA_PATH: &str = "docs/design/api-contracts/diagnostic-json.schema.json";
 
 /// Properties the schema must require and define.
 const REQUIRED: [&str; 6] = ["code", "level", "stage", "message", "spans", "rendered"];
@@ -29,7 +29,7 @@ const FORBIDDEN: [&str; 9] = [
     "hypothetical_snapshot_id",
 ];
 
-/// The longest `docs/INSTANCE.md` may get while staying a live index.
+/// The longest `docs/project/INSTANCE.md` may get while staying a live index.
 const INSTANCE_LINE_CAP: usize = 80;
 
 fn read(path: &str) -> String {
@@ -106,15 +106,15 @@ fn test_schema_03_ci_runs_the_layout_and_schema_gates() {
     );
 }
 
-/// TEST-SCHEMA-04, `docs/INSTANCE.md` stays a live index: it was slimmed to
+/// TEST-SCHEMA-04, `docs/project/INSTANCE.md` stays a live index: it was slimmed to
 /// a status page in commit `aace9c4`; the cap keeps it from regrowing into
 /// the archived ledger (`docs/archive/instance-ledger-2026-12.md`).
 #[test]
 fn test_schema_04_instance_stays_a_live_index() {
-    let lines = read("docs/INSTANCE.md").lines().count();
+    let lines = read("docs/project/INSTANCE.md").lines().count();
     assert!(
         lines <= INSTANCE_LINE_CAP,
-        "TEST-SCHEMA-04: docs/INSTANCE.md is {lines} lines, cap \
+        "TEST-SCHEMA-04: docs/project/INSTANCE.md is {lines} lines, cap \
          {INSTANCE_LINE_CAP}; archive history into docs/archive/ instead"
     );
 }

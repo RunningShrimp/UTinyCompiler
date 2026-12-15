@@ -6,7 +6,7 @@
 | 需求 ID | P2-TYPE（M0–M6） |
 | 状态 | M0 已批准，2026-12-02；按 M1–M6 分里程碑严格 TDD 实现 |
 | 验收人 | 编译器维护者与 Harness 维护者 |
-| 来源 | 用户 M0–M6 架构演进授权（2026-12-02）、`docs/specs/SPEC-TYPE-001.md`、`docs/design/adr/ADR-006`–`ADR-008`、`docs/design/12-c11-go-type-system-and-capabilities.md` |
+| 来源 | 用户 M0–M6 架构演进授权（2026-12-02）、`docs/specs/SPEC-TYPE-001.md`、`docs/decisions/adr/ADR-006`–`ADR-008`、`docs/architecture/12-c11-go-type-system-and-capabilities.md` |
 | OMTM | 两语言确定性闭环通过率（Compiler oracle 先行，随后 Harness contract 2/2） |
 | 技术约束 | Rust 2024（最低 Rust 1.85）、Cargo workspace、纯 `std` + 现有直接依赖（`serde`、`serde_json`、`sha2`）、单响应 JSON v1 |
 
@@ -134,16 +134,16 @@
 
 | 编号 | 原文档与条款 | 原已确认承诺 | M0 拟议修订（待人工批准） | 兼容保障 |
 |---|---|---|---|---|
-| REV-01 | `docs/constitution.md` C8（范围纪律） | 首版只承诺 C0、Go0、`utiny-vm32-v1`、共享 CFG IR 等 | 新增 C8.2（0.2+ 演进范围）：在保持 `0.1` 基线完整冻结的前提下，批准 `c11/0.2`、`go1/0.2`、`utiny.ir.v2`、`utiny-vm64-v2`（确定性堆/句柄内存、动态派发、单线程确定性协程调度）；原生后端、系统标准库、包管理、网络服务、MCP、IDE、自动源码修改继续延期 | `0.1` 全部条款不变 |
+| REV-01 | `docs/specs/constitution.md` C8（范围纪律） | 首版只承诺 C0、Go0、`utiny-vm32-v1`、共享 CFG IR 等 | 新增 C8.2（0.2+ 演进范围）：在保持 `0.1` 基线完整冻结的前提下，批准 `c11/0.2`、`go1/0.2`、`utiny.ir.v2`、`utiny-vm64-v2`（确定性堆/句柄内存、动态派发、单线程确定性协程调度）；原生后端、系统标准库、包管理、网络服务、MCP、IDE、自动源码修改继续延期 | `0.1` 全部条款不变 |
 | REV-02 | `docs/specs/SPEC-TYPE-001.md` 范围与版本条款 | 0.2 仅含 `f32`、固定数组、命名结构体；禁止隐式转换；字符串/切片/指针/枚举/泛型/`f64` 延期 | 由 `SPEC-TYPE-002` 承接并扩展至 C11/Go 全量类型（M1–M6）；`SPEC-TYPE-001` 的 `f32` 拼写、IEEE 除零与 64 KiB 值聚合上限作为 M1–M2 子集决策完整保留 | `c0-safe/0.1`、`go0/0.1` 不受影响 |
-| REV-03 | `docs/design/adr/ADR-005-type-table-and-ir-v2.md` | 仅定义 `f32`/数组/结构体 `TypeTable`，不承诺内存模型、指针、动态派发或并发 | 由 `ADR-006`（数据模型与数值语义）、`ADR-007`（全量 `TypeTable` 与 IR v2）与 `ADR-008`（`utiny-vm64-v2` 句柄内存、动态派发与单线程调度器）系统化扩展 | `utiny.ir.v1` 与 `utiny-vm32-v1` 完整保留 |
+| REV-03 | `docs/decisions/adr/ADR-005-type-table-and-ir-v2.md` | 仅定义 `f32`/数组/结构体 `TypeTable`，不承诺内存模型、指针、动态派发或并发 | 由 `ADR-006`（数据模型与数值语义）、`ADR-007`（全量 `TypeTable` 与 IR v2）与 `ADR-008`（`utiny-vm64-v2` 句柄内存、动态派发与单线程调度器）系统化扩展 | `utiny.ir.v1` 与 `utiny-vm32-v1` 完整保留 |
 | REV-04 | 虚拟目标数据模型默认值（`ADR-006`） | 首版仅有 `utiny-vm32-v1`（32 位 `i32`） | 拟定 `utiny-vm64-v2` 采用 `LP64-det` 小端模型：C `int=32`、`long=64`、`long long=64`、`long double=f64`、`char=signed`；Go `int`/`uint`/`uintptr=64` | 独立 target ID 隔离 |
  | REV-05 | C11 UB 与浮点转整越界策略（`ADR-006`） | C0 仅规定 32 位 `int` checked 算术 | 拟定 C11 有符号溢出/非法移位/浮点转整越界/非法指针均触发确定性 `E-VM-*` 陷阱；Go 整型补码回绕、浮点转整越界采用确定性饱和截断（或待裁决） | 仅作用于 `0.2` profiles |
  | REV-6 | `crates/utiny-ir/src/v2/types.rs` 值聚合上限 | `MAX_BY_VALUE_AGGREGATE_BYTES = 65_536`（64 KiB，`SPEC-TYPE-001` 子集决策） | 2026-12-13 r2 审查动作 10（裁决 31(a)，R2-41）上调为 `16_777_216`（16 MiB）；超限诊断带位置与 help；`c-lz4` 棘轮基线 2→0 | `0.1` 行为随共享 IR 验证器同步放宽；ABI 边界按值 16 字节上限（ABI-CC-03）不变 |
 
 ## 验收与追溯
 
-- 详细能力矩阵、错误码表与 M1–M6 TDD 测试 ID 见 [C11/Go 类型系统能力与演进设计](../design/12-c11-go-type-system-and-capabilities.md)。
+- 详细能力矩阵、错误码表与 M1–M6 TDD 测试 ID 见 [C11/Go 类型系统能力与演进设计](../architecture/12-c11-go-type-system-and-capabilities.md)。
 - 每个里程碑完成后必须执行全量验证链：
   - `cargo build --locked --workspace`
   - `cargo fmt --all -- --check`

@@ -1,7 +1,7 @@
 <!-- SuperProject template v0.1.0 -->
 # 产品定位
 
-> 2026-12-03 经用户修订确认：由首版 `0.1` 的“C0/Go0 虚拟目标编译器”升级定位于**纯粹的原生多语言编译器基础设施**（见 [宪法 C3](../constitution.md)、[ADR-015](../design/adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md) 与 [ADR-018](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)）。
+> 2026-12-03 经用户修订确认：由首版 `0.1` 的“C0/Go0 虚拟目标编译器”升级定位于**纯粹的原生多语言编译器基础设施**（见 [宪法 C3](../specs/constitution.md)、[ADR-015](../decisions/adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md) 与 [ADR-018](../decisions/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)）。
 
 ## 一句话
 
@@ -27,8 +27,8 @@ UTinyCompiler 是一款用 Rust 2024 实现的**纯粹原生多语言编译器�
 
 ## 定位证据
 
-- [项目宪法 C3 / C8.5–C8.7](../constitution.md)
-- [产品愿景](../design/00-product-vision.md)
-- [总体架构](../design/04-architecture-overview.md)
-- [ADR-018 原生编译基础设施六支柱总蓝图](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)
+- [项目宪法 C3 / C8.5–C8.7](../specs/constitution.md)
+- [产品愿景](./00-product-vision.md)
+- [总体架构](../architecture/04-architecture-overview.md)
+- [ADR-018 原生编译基础设施六支柱总蓝图](../decisions/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)
 - [G1 四层记录](../research/evidence.md)

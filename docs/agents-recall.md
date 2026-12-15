@@ -6,7 +6,7 @@
 
 | 规则 | 触发场景 | 动作 | 验证方式 | 最近实测 |
 |------|----------|------|----------|----------|
-| R1 | 任何实现开始前 | 先查 `docs/INSTANCE.md` Gate 批准记录与现行规格，确认架构边界 | `grep -Eq '^. G5[.]5 .* 已确认 ' docs/INSTANCE.md` | G5.5 已确认（2026-12-01 用户批准），grep 通过 |
+| R1 | 任何实现开始前 | 先查 `docs/project/INSTANCE.md` Gate 批准记录与现行规格，确认架构边界 | `grep -Eq '^. G5[.]5 .* 已确认 ' docs/project/INSTANCE.md` | G5.5 已确认（2026-12-01 用户批准），grep 通过 |
 | R2 | 写功能/修 bug | 严格 TDD：先立能失败的关联测试 ID，保留红态输出，实现后重跑同一测试留绿态 | 任务内验证命令两次输出比对 + `cargo test --locked --workspace --all-targets` | 全仓 954 passed / 0 failed（2026-12-11，HEAD a29b510） |
 | R3 | 改编译器或诊断渲染 | 坚守纯编译器 CLI 与 rustc 级纯诊断，禁止 Agent 控制信封字段 | compiler_cli / compiler_oracle / pure_compiler_cli_contract / rustc_diagnostics_parity 四套 | 四套全绿（同上门禁批次） |
 | R4 | 发布/执行 IR | 只执行经校验的 IR；增量与并行须与 `--full --jobs 1` 字节级等价 | ir_vm / incremental_parity / v03_m5_parallel_incremental | 全绿（同上门禁批次） |
@@ -28,4 +28,4 @@
 ## 记录结论
 
 - R1–R8 均能从总纲复述触发场景、动作和验证方式（上表）。
-- 实测口径：2026-12-11 门禁批次（HEAD a29b510，954/0）。G4、G5 和 G5.5 的人工确认状态以 `docs/INSTANCE.md` 为准。
+- 实测口径：2026-12-11 门禁批次（HEAD a29b510，954/0）。G4、G5 和 G5.5 的人工确认状态以 `docs/project/INSTANCE.md` 为准。

@@ -6,7 +6,7 @@ pub const MAX_TYPE_DEPTH: usize = 64;
 ///
 /// Raised from 64 KiB to 16 MiB on 2026-12-13 (review r2 action 10, decision
 /// 31a, R2-41) so lz4-style lookup tables compile; recorded in SPEC-TYPE-002
-/// REV and docs/INSTANCE.md.
+/// REV and docs/project/INSTANCE.md.
 pub const MAX_BY_VALUE_AGGREGATE_BYTES: u64 = 16_777_216;
 
 /// Shared help hint for every `E-IR-AGGREGATE-SIZE` emitter (action 10).

@@ -1,6 +1,6 @@
 //! TDD route C (lazy materialization) artifact layer:
 //! `ProgramIrV2.lazy_functions` side table (design
-//! `docs/design/py3-route-c-lazy-materialization-design-2026-12-11.md` §3.1).
+//! `docs/architecture/py3-route-c-lazy-materialization-design-2026-12-11.md` §3.1).
 //!
 //! Contract:
 //! - a program with a populated side table round-trips through

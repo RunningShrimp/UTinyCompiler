@@ -6,7 +6,7 @@
 | 需求 ID | P8-NATIVE-P1（0.8 Phase 1，M0–M4） |
 | 状态 | **M0 已批准（2026-12-03，待 0.7 合流后启动 M1 编码）** |
 | 验收人 | 用户与首席编译器架构师 |
-| 来源 | 0.8+ 原生编译器基础设施六支柱蓝图（2026-12-03）、[ADR-018](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)、[ADR-015](../design/adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md)、[SPEC-SPI-001](./SPEC-SPI-001.md) |
+| 来源 | 0.8+ 原生编译器基础设施六支柱蓝图（2026-12-03）、[ADR-018](../decisions/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md)、[ADR-015](../decisions/adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md)、[SPEC-SPI-001](./SPEC-SPI-001.md) |
 | 发布门 | Compiler Oracle + Diagnostics Quality Oracle + Incremental/Parallel Parity + Frontend SPI Contract + **Native Backend Oracle** |
 | 技术约束 | Rust 2024（≥ 1.85）、纯编译器边界（零 Harness/Loop/Agent 控制信封）、零新增第三方 Rust crate（R5）、不破坏 0.1–0.6 既有测试与开发中 0.7 基线、独立新 crate `crates/utiny-backend` 隔离演进 |
 

@@ -18,7 +18,7 @@
 | 6 | 规格完整性 | PASS | docs/specs/*.md | 实例化后用 spec-review |
 | 7 | 调研可追溯 | PASS | docs/research/ | 来源/日期/UNKNOWN/竞品三类 |
 | 8 | Hooks 与 CI | FAIL | .claude/settings.json, .github/workflows/ci.yml | 静态检查配置、受保护路径与 CI 步骤；实例 Hook 运行证据另行记录 |
-| 9 | 问卷/Gate/INSTANCE.md | PASS | questionnaires/, bootstrap/SKILL.md, docs/INSTANCE.md | 八道 Gate（含 G1.5 / G3.5 / G5.5）确认记录 |
+| 9 | 问卷/Gate/INSTANCE.md | PASS | questionnaires/, bootstrap/SKILL.md, docs/project/INSTANCE.md | 八道 Gate（含 G1.5 / G3.5 / G5.5）确认记录 |
 | 10 | 上游状态 | N/A（尚无规范上游报告，待 S0 复核） | upstream/merge-notes.md, scripts/fetch-upstream.sh | MERGED 或 UNREACHABLE |
 | 11 | 规则间矛盾 | FAIL | validators/check_consistency.py | 阈值与映射一致性 |
 | 12 | 书单完整性（五套独立） | FAIL | references/BOOKS-81.md, references/ARCH-EXT.md, references/DETAIL-EXT.md, references/PRODUCT-EXT.md, references/CODING-EXT.md, references/BOOKS-TO-RULES.md | 主体 81 条/9 模块/14 星标 + 附录 L/D/P/C 各 36 条/6 组/6 星标；33 行映射/五矩阵/六选一主条款位置/未启用裁剪/可追溯无孤儿/路线图非功能清单/前置映射无孤儿/C-F 底线/语言一致/埋点命中/DoD 六项；合计 225 本（⭐ 38 个） |

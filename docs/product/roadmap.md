@@ -1,7 +1,7 @@
 <!-- SuperProject template v0.1.0 -->
 # 主题路线图
 
-> 2026-12-03 修订：与 [范围与路线图](../design/02-scope-and-roadmap.md) 及 [ADR-018](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md) 保持单一真相源一致。
+> 2026-12-03 修订：与 [范围与路线图](./02-scope-and-roadmap.md) 及 [ADR-018](../decisions/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md) 保持单一真相源一致。
 
 ## Done · 0.1–0.6（已验收主分支基线）
 

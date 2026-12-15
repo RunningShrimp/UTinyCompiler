@@ -39,7 +39,7 @@
   (`E-VM-ASM`) and in the llvm-ir backend (`E-NATIVE-ASM`), and prints
   the statement verbatim through `c11-emit` for the host clang as the
   downstream consumer (anti-cheat red line unchanged). See the
-  approval record in `docs/INSTANCE.md` and `tests/c11_native_asm.rs`.
+  approval record in `docs/project/INSTANCE.md` and `tests/c11_native_asm.rs`.
 
 ## Real gaps (candidates for a later round, smallest first)
 

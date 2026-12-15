@@ -6,7 +6,7 @@
 | 需求 ID | P0-OMTM |
 | 状态 | G2 已确认，2026-12-01 |
 | 验收人 | 产品负责人 |
-| 来源 | docs/product/metrics-tree.md、docs/design/01-product-requirements.md |
+| 来源 | docs/product/metrics-tree.md、docs/product/01-product-requirements.md |
 | OMTM | 两语言确定性闭环通过率 |
 
 ## EARS

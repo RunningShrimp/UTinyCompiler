@@ -1,7 +1,7 @@
 <!-- SuperProject template v0.1.0 -->
 # GTM 与对外叙事
 
-> 2026-12-03 修订：对齐 [宪法 C3 / C8.5–C8.7](../constitution.md)、[ADR-015](../design/adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md) 与 [ADR-018](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md) 确立的**原生多语言编译器基础设施**定位。
+> 2026-12-03 修订：对齐 [宪法 C3 / C8.5–C8.7](../specs/constitution.md)、[ADR-015](../decisions/adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md) 与 [ADR-018](../decisions/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md) 确立的**原生多语言编译器基础设施**定位。
 
 ## 一句话叙事
 

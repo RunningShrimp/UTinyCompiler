@@ -1,5 +1,5 @@
 //! Route C lazy materialization (design
-//! `docs/design/py3-route-c-lazy-materialization-design-2026-12-11.md` §3.2).
+//! `docs/architecture/py3-route-c-lazy-materialization-design-2026-12-11.md` §3.2).
 //!
 //! The artifact carries lazifiable prelude bodies in `ProgramIrV2::lazy_functions`
 //! with `__lazy:<key>` stubs at their main-table slots. Execution requires real

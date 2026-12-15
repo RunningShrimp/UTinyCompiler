@@ -14,7 +14,7 @@ use crate::passes::cfg;
 use crate::{LirFunction, LirInst, LirType, Reg};
 
 /// Largest heap block, in bytes, that may become a stack slot: the ADR-018
-/// stack-slot size limit (docs/INSTANCE.md), sized so a converted block can
+/// stack-slot size limit (docs/project/INSTANCE.md), sized so a converted block can
 /// never blow a native stack frame.
 pub(crate) const MAX_STACK_SLOT_BYTES: u64 = 65536;
 /// Callee names that allocate: the libc symbol and its stdlib wrapper.

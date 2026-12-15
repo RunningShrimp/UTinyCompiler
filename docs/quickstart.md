@@ -29,7 +29,7 @@ target/debug/utiny --cache-dir target/quickstart/cache build --manifest docs/exa
 target/debug/utiny run --artifact target/quickstart/go0.utir
 ```
 
-`run` 输出 `language_result: unit`，CLI 退出码为 `0`。两个项目的 `files` 列表均以各自清单所在目录为基准。可用类型、声明和控制结构见[C0 和 Go0 语法参考](./design/03a-syntax-reference.md)。
+`run` 输出 `language_result: unit`，CLI 退出码为 `0`。两个项目的 `files` 列表均以各自清单所在目录为基准。可用类型、声明和控制结构见[C0 和 Go0 语法参考](./architecture/03a-syntax-reference.md)。
 
 ## 查看诊断
 

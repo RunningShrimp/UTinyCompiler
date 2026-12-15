@@ -11,11 +11,11 @@ use super::LirPass;
 use crate::{LirFunction, LirInst, LirTerminator, passes::cfg};
 
 /// Largest callee body, in instructions, that may be copied: the ADR-018
-/// inline budget (docs/INSTANCE.md) bounds code growth while still covering
+/// inline budget (docs/project/INSTANCE.md) bounds code growth while still covering
 /// the small `__m1_*` stdlib wrappers.
 pub(crate) const MAX_INLINE_INSTRUCTIONS: usize = 256;
 /// A caller may not grow past this many instructions: the second ADR-018
-/// inline budget (docs/INSTANCE.md). A caller only grows, so a call site
+/// inline budget (docs/project/INSTANCE.md). A caller only grows, so a call site
 /// skipped for this budget stays skipped.
 pub(crate) const MAX_CALLER_INSTRUCTIONS: usize = 4096;
 /// Defensive work cap for the fixpoint loop. Every successful inline adds at

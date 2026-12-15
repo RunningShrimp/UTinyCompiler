@@ -1,7 +1,7 @@
 <!-- SuperProject template v0.1.0 -->
 # 产品战略
 
-> 2026-12-03 修订：按 [ADR-015](../design/adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md) 与 [ADR-018](../design/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md) 确立**原生多语言编译器基础设施**战略。
+> 2026-12-03 修订：按 [ADR-015](../decisions/adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md) 与 [ADR-018](../decisions/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md) 确立**原生多语言编译器基础设施**战略。
 
 ## 诊断
 

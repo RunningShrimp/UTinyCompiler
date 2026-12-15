@@ -265,7 +265,7 @@ fn test_m1_json_diagnostics_normalize_nonstring_fields_and_match_schema() {
 
     let schema_raw = fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../docs/detailed-design/api-contracts/diagnostic-json.schema.json"
+        "/../../docs/design/api-contracts/diagnostic-json.schema.json"
     ))
     .expect("read diagnostic-json.schema.json");
     let schema: Value = serde_json::from_str(&schema_raw).expect("parse schema");

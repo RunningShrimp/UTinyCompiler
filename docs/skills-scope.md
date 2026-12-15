@@ -1,6 +1,6 @@
 # G4 技能裁剪
 
-依据 [轮 4 五矩阵](./INSTANCE.md) 与上游 `validators/check_booklist.py` 的 `RUNTIME_SKILL_GROUPS`。这是实例化的技能选择结果。技能源库由 Bootstrap 按阶段读取，G4 当前核对源文件和选择结果。G5.5 确认后在 S6 处理独立运行时挂载。
+依据 [轮 4 五矩阵](./project/INSTANCE.md) 与上游 `validators/check_booklist.py` 的 `RUNTIME_SKILL_GROUPS`。这是实例化的技能选择结果。技能源库由 Bootstrap 按阶段读取，G4 当前核对源文件和选择结果。G5.5 确认后在 S6 处理独立运行时挂载。
 
 | 范围 | 计划保留的专项技能 | 计划裁剪 |
 |---|---|---|

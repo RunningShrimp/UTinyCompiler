@@ -219,7 +219,7 @@ Runnable example: `tests/abi_mixed_cpp_c.rs`. A minilang/C pair exists in
 
 ## Where to learn more
 
-- Docs index: `docs/README.md`; project constitution: `docs/constitution.md`.
+- Docs index: `docs/README.md`; project constitution: `docs/specs/constitution.md`.
 - Spec index: `docs/specs/README.md` (ABI, diagnostics, check, graph, feedback,
   frontend SPI).
 - Diagnostic code explanations: `utiny explain <CODE>`; the 26 `E-ABI-*`

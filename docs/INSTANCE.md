@@ -38,6 +38,10 @@
 
 各 Gate 按用户确认结果推进。G5.5 已确认后允许进入实现阶段，业务代码仍须遵守已确认规格、详细设计、TDD 和门禁要求。未实际运行的命令、测试和发布证据不得写成通过。
 
+### c11-native/0.5 内联汇编 profile 批准记录（2026-12-14）
+
+L2 全树探针（docs/acceptance/kernel-l2-tree-report.md，2026-12-14）实测 24,218/33,272 TU 终止于内联汇编的结构性拒绝（`asm_inline (ALTERNATIVE(...))` 经 `<linux/bitops.h>` 链），L3 门不可达需产品范围变化——经用户裁决批准新增 `c11-native/0.5` profile：文法接受 `asm`/`__asm__`/`__asm`/`asm_inline`（含 `__volatile__`）与 GNU 扩展内联汇编语法，IR 以 `AsmAt` 不透明叶透传（中端禁折叠/DCE/重排），VM 以 `E-VM-ASM` 拒绝执行，llvm-ir 后端以 `E-NATIVE-ASM` 结构化拒绝，`c11-emit` 后端原样打印 `__asm__` 语句交本机 clang 作为下游。反作弊红线不变：每个 TU 真实过 utiny 前端/中端，clang 只作 CodegenBackend 下游。Profile 注册为 V2 IR/workspace/stdlib/parallel 全能力（镜像 c11/0.3），版本号顺延 0.2→0.3→0.4→0.5。红绿证据 `tests/c11_native_asm.rs`（5 用例：basic/extended/dunder/asm-goto/c11 回归护栏），e2e 实测 c11-emit 产物 C 文本经 clang 编译执行结果正确（asm `mov` 生效）。
+
 ### FIX-01..11 修复批准记录（2026-12-13 补录）
 
 `docs/acceptance/repair-task-list-2026-12-11.md` 的 FIX-01..11（FIX-01 C11 `<stdalign.h>`、FIX-02 C++ `<iosfwd>`、FIX-03 Rust crate 名与模块名同名自环、FIX-04 `#if` 整数上限 i64→u64、FIX-05 `<cerrno>`/`<new>`、FIX-06 C11 结构体不完整类型字段、FIX-07 Go 标准库包误分类、FIX-08 Python 相对导入误判、FIX-09 Rust 语句级 `#[cfg]`、FIX-10 Python 内置异常与纯计算模块虚拟化、FIX-11 混合语言工程接入 utiny 构建）已随提交 `4d83b22` 入库，当时 Gate 表未登记批准（R2-23/R1 缺口，见 docs/reviews/2026-12-13-multiagent-readonly-review-r2.md:309）。补录：用户 2026-12-13 对审查 R2 裁决 24 选择「(a) 向前修」——批准该批修复保留入库，由后续提交把 8 个红测修绿并出提交说明勘误（docs/reviews/2026-12-13-corrections-commit-4d83b22.md）。各项任务的验收状态以 repair-task-list-2026-12-11.md 及 docs/acceptance/evidence/ 下的证据文档为准，本表只登记批准事实，不替代逐项验收。

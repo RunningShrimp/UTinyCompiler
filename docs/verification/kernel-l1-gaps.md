@@ -32,6 +32,14 @@
   The utiny VM backend executes no machine code, so inline `asm` is
   out of scope for c11/0.2; the diagnostic is the honest terminal state.
   Progress on these TUs requires a different profile, not a fix here.
+  **Resolved by profile (2026-12-14, user-approved)**: the new
+  `c11-native/0.5` profile accepts the GNU inline-assembly grammar
+  (`asm`/`__asm__`/`asm_inline`/`__volatile__`), carries `AsmAt` through
+  the mid end as an opaque leaf, refuses execution on the VM
+  (`E-VM-ASM`) and in the llvm-ir backend (`E-NATIVE-ASM`), and prints
+  the statement verbatim through `c11-emit` for the host clang as the
+  downstream consumer (anti-cheat red line unchanged). See the
+  approval record in `docs/INSTANCE.md` and `tests/c11_native_asm.rs`.
 
 ## Real gaps (candidates for a later round, smallest first)
 

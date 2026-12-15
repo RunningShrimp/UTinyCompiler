@@ -15,6 +15,22 @@ pub(in super::super) struct Symbols<'a> {
 pub(super) fn collect_addressed_names(tokens: &[Token]) -> BTreeSet<String> {
     let mut set = BTreeSet::new();
     for i in 0..tokens.len() {
+        // asm operand storage: `"constraint" ( name )` takes the address of
+        // `name` (outputs write through the pointer; inputs may alias), so the
+        // named local must live in a stack cell. `StringLit (` is otherwise
+        // invalid C, so the over-approximation only affects asm operands.
+        if i > 0
+            && matches!(tokens[i].kind, TokenKind::Symbol(ref s) if s == "(")
+            && matches!(tokens[i - 1].kind, TokenKind::StringLit(_))
+        {
+            if let Some(Token {
+                kind: TokenKind::Ident(name),
+                ..
+            }) = tokens.get(i + 1)
+            {
+                set.insert(name.clone());
+            }
+        }
         if matches!(tokens[i].kind, TokenKind::Symbol(ref s) if s == "&") {
             let mut j = i + 1;
             while matches!(tokens.get(j), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "(")

@@ -4,6 +4,9 @@ pub(super) fn restore_tokens(source: &str, spans: TokenSpans) -> Option<Vec<Toke
     let mut out = Vec::with_capacity(spans.len());
     for (start, end) in spans {
         let text = source.get(start..end)?;
+        if text == "__extension__" {
+            continue;
+        }
         let first = *text.as_bytes().first()?;
         let kind = if first == b'\'' {
             TokenKind::CharLit(decode_char_literal(text)?)
@@ -14,8 +17,9 @@ pub(super) fn restore_tokens(source: &str, spans: TokenSpans) -> Option<Vec<Toke
                 TokenKind::IntLit(text.to_owned())
             }
         } else if first.is_ascii_alphabetic() || first == b'_' {
-            if is_keyword(text) {
-                TokenKind::Keyword(text.to_owned())
+            let canonical = canonical_keyword(text);
+            if canonical.is_some() || is_keyword(text) {
+                TokenKind::Keyword(canonical.unwrap_or(text).to_owned())
             } else {
                 TokenKind::Ident(text.to_owned())
             }
@@ -151,6 +155,22 @@ pub(super) fn is_keyword(word: &str) -> bool {
     is_keyword_for_mode(word, CStandardMode::C11)
 }
 
+/// Canonical C keyword behind a GNU double-underscore spelling. Real kernel
+/// headers typedef the fixed-width types as `typedef __signed__ char __s8;`,
+/// so the GNU spellings must tokenize as their canonical keywords; the
+/// parser only matches canonical names.
+pub(super) fn canonical_keyword(word: &str) -> Option<&'static str> {
+    match word {
+        "__signed__" | "__signed" => Some("signed"),
+        "__const__" => Some("const"),
+        "__volatile__" => Some("volatile"),
+        "__inline__" => Some("inline"),
+        "__alignof__" | "__alignof" => Some("_Alignof"),
+        "__typeof__" | "__typeof" => Some("typeof"),
+        _ => None,
+    }
+}
+
 pub(super) fn is_keyword_for_mode(word: &str, mode: CStandardMode) -> bool {
     let base = matches!(
         word,
@@ -204,6 +224,24 @@ pub(super) fn is_keyword_for_mode(word: &str, mode: CStandardMode) -> bool {
     if base {
         return true;
     }
+    if matches!(mode, CStandardMode::C11Native) {
+        // GNU dialect asm keywords (`c11-native/0.5`); `asm_inline` covers the
+        // kernel spelling when its compatibility macro is not in scope.
+        return matches!(
+            word,
+            "asm"
+                | "__asm__"
+                | "__asm"
+                | "asm_inline"
+                | "__volatile__"
+                | "__int128"
+                | "__uint128"
+                // GNU `typeof` spellings: the kernel writes bare `typeof` in
+                // __same_type and friends regardless of the C dialect.
+                | "typeof"
+                | "typeof_unqual"
+        );
+    }
     mode.is_c23()
         && matches!(
             word,
@@ -220,6 +258,9 @@ pub(super) fn is_keyword_for_mode(word: &str, mode: CStandardMode) -> bool {
                 | "_BitInt"
                 | "thread_local"
         )
+        // GNU `typeof` spellings: the kernel writes bare `typeof` in
+        // __same_type and friends regardless of the C dialect.
+        || (mode == CStandardMode::C11Native && matches!(word, "typeof" | "typeof_unqual"))
 }
 
 pub(super) fn tokenize_bag(

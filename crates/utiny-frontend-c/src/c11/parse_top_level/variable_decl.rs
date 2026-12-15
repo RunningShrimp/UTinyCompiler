@@ -12,7 +12,7 @@ impl DeclParser {
         base_quals: Qualifiers,
         base_ret: C11Type,
         is_constexpr: bool,
-        _is_extern: bool,
+        is_extern: bool,
         visible: &mut BTreeMap<String, Signature>,
         env: &mut C11TypeEnv,
     ) -> C11Result<Option<FunctionDecl>> {
@@ -21,6 +21,33 @@ impl DeclParser {
         let mut cur_ty = return_type;
         let mut cur_quals = base_quals;
         loop {
+            // GNU asm label after the declarator name
+            // (`register unsigned long sp asm("rsp");`): decorative for the
+            // VM target. The asm keywords only become Keyword tokens in the
+            // native profile, so this branch is inert for strict C11.
+            if matches!(
+                self.tokens.get(self.index).map(|t| &t.kind),
+                Some(TokenKind::Keyword(k))
+                    if matches!(k.as_str(), "asm" | "__asm__" | "asm_inline")
+            ) {
+                self.index += 1;
+                self.expect_sym("(")?;
+                let mut depth = 0usize;
+                while let Some(t) = self.tokens.get(self.index) {
+                    match &t.kind {
+                        TokenKind::Symbol(s) if s == "(" => depth += 1,
+                        TokenKind::Symbol(s) if s == ")" => {
+                            if depth == 0 {
+                                break;
+                            }
+                            depth -= 1;
+                        }
+                        _ => {}
+                    }
+                    self.index += 1;
+                }
+                self.expect_sym(")")?;
+            }
             // Support unsized `arr[] = { ... }` as well as `[N]` / `[M][N]`
             let unsized_elem = if matches!(
                 (self.tokens.get(self.index), self.tokens.get(self.index + 1)),
@@ -42,6 +69,17 @@ impl DeclParser {
                 )?;
                 None
             };
+            // GNU declaration attributes may also sit between the
+            // declarator and the initializer
+            // (`static initcall_t call __used __attribute__((__section__("x"))) = fn;`).
+            while is_declaration_attribute_start(&self.tokens, self.index) {
+                consume_declaration_attribute(
+                    &self.tokens,
+                    &mut self.index,
+                    &self.file,
+                    self.source_len,
+                )?;
+            }
             let init_tokens = if self.consume_sym("=") {
                 let start = self.index;
                 let mut depth = 0usize;
@@ -136,14 +174,42 @@ impl DeclParser {
                     );
                 }
             }
-            if !is_function_tentative_decl {
+            // An `extern` declaration of a record that is still incomplete
+            // in this TU (only forward-declared, C11 6.7.2.3) is an
+            // interface declaration, not storage: register the type for
+            // later lookups but materialize no globals slot (linux/init.h:
+            // `extern struct file_system_type rootfs_fs_type;`).
+            let record_is_incomplete = match &cur_ty {
+                C11Type::Struct(idx) => env.structs[*idx].fields.is_empty(),
+                C11Type::Union(idx) => env.unions[*idx].fields.is_empty(),
+                _ => false,
+            };
+            let is_extern_interface_decl =
+                init_tokens.is_none() && is_extern && record_is_incomplete;
+            if !is_function_tentative_decl && !is_extern_interface_decl {
                 self.globals.push(GlobalVarDecl {
-                    name: cur_name,
-                    ty: cur_ty,
+                    name: cur_name.clone(),
+                    ty: cur_ty.clone(),
                     quals: cur_quals,
                     init_tokens,
                     span: cur_span,
                 });
+                env.global_var_types
+                    .insert(cur_name.clone(), cur_ty.clone());
+            } else if is_extern_interface_decl {
+                env.global_var_types
+                    .insert(cur_name.clone(), cur_ty.clone());
+            }
+            // GNU attributes may trail each declarator
+            // (`extern int debug_locks __read_mostly;`); consume them
+            // before the `,`/`;` that ends this declarator.
+            while is_declaration_attribute_start(&self.tokens, self.index) {
+                consume_declaration_attribute(
+                    &self.tokens,
+                    &mut self.index,
+                    &self.file,
+                    self.source_len,
+                )?;
             }
             if !self.consume_sym(",") {
                 break;

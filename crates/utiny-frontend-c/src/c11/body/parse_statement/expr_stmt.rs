@@ -39,7 +39,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         match self.lower_expr(&expr) {
             Ok(ty) => {
-                if ty != C11Type::Void {
+                // Inside a GNU statement expression the final expression
+                // statement's value is the whole expression's value: keep it
+                // on the IR stack instead of dropping it.
+                if self.stmt_expr_depth == 1
+                    && matches!(
+                        self.tokens.get(self.index),
+                        Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "}"
+                    )
+                {
+                    self.stmt_expr_result_ty = Some(ty);
+                } else if ty != C11Type::Void {
                     self.emit(InstructionV2::Drop);
                 }
             }

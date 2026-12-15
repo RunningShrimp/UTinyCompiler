@@ -112,6 +112,21 @@ pub(super) fn parse_enum_specifier(
         }
     }
     expect_slice_sym(tokens, index, "}", file, source_len)?;
+    // GNU packed attribute trailing the enum body (`} __packed;`): a packed
+    // enum is stored in the smallest integer type that fits its value range
+    // (asm/cpuid/types.h `static_assert(sizeof(enum ...) == 1)`).
+    let mut packed = false;
+    while is_declaration_attribute_start(tokens, *index) {
+        let start = *index;
+        consume_declaration_attribute(tokens, index, file, source_len)?;
+        packed = packed
+            || tokens[start..*index].iter().any(|t| {
+                matches!(
+                    &t.kind,
+                    TokenKind::Ident(n) if matches!(n.as_str(), "packed" | "__packed__")
+                )
+            });
+    }
     if variants.is_empty() {
         return Err(c11_error(
             file,
@@ -122,8 +137,17 @@ pub(super) fn parse_enum_specifier(
         ));
     }
 
+    let packed_fits = |lo: i128, hi: i128| min_val >= lo && max_val <= hi;
     let underlying = if let Some(ut) = explicit_underlying {
         ut
+    } else if packed && packed_fits(i128::from(i8::MIN), i128::from(i8::MAX)) {
+        C11Type::SChar
+    } else if packed && min_val >= 0 && max_val <= i128::from(u8::MAX) {
+        C11Type::UChar
+    } else if packed && packed_fits(i128::from(i16::MIN), i128::from(i16::MAX)) {
+        C11Type::Short
+    } else if packed && min_val >= 0 && max_val <= i128::from(u16::MAX) {
+        C11Type::UShort
     } else if min_val >= i128::from(i32::MIN) && max_val <= i128::from(i32::MAX) {
         C11Type::Int
     } else if min_val >= 0 && max_val <= i128::from(u32::MAX) {

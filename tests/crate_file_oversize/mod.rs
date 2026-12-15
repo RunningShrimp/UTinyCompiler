@@ -15,7 +15,7 @@
 /// (path from the workspace root, line cap, why the file is over the limit).
 pub const OVERSIZE_FILES: [(&str, usize, &str); 1] = [(
     "crates/utiny-ir/src/v2/inst/instruction.rs",
-    428,
+    441,
     "T12 split on 2026-12-13 (review r2 decision 25): the former 733-line inst.rs \
          became inst/{mod.rs 11, program.rs 205, instruction.rs 419, ops.rs 131}; \
          only `enum InstructionV2` (405 lines) cannot be cut and stays registered. \
@@ -23,5 +23,6 @@ pub const OVERSIZE_FILES: [(&str, usize, &str); 1] = [(
          728→729 on 2026-12-12 (`CastMode::PtrToInt`), 729→733 on 2026-12-12 \
          (`CastMode::StrToPtr`), 733→419 on 2026-12-13 (T12 split), 419→428 \
          on 2026-12-13 (`InstructionV2::GlobalCell` named global storage, R2-01 \
-         rework)",
+         rework), 428→441 on 2026-12-15 (`InstructionV2::AsmAt` + `AsmOperandV2`, \
+         c11-native/0.5 inline assembly profile)",
 )];

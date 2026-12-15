@@ -173,8 +173,14 @@ pub(super) fn tokenize_bag_with_mode(
                 i += 1;
             }
             let word = &source[start..i];
-            let kind = if is_keyword_for_mode(word, mode) {
-                TokenKind::Keyword(word.to_owned())
+            // GCC pedantic-warning switch; semantically transparent, so the
+            // token stream must not see it (kernel __extension__ typedefs).
+            if word == "__extension__" {
+                continue;
+            }
+            let canonical = canonical_keyword(word);
+            let kind = if canonical.is_some() || is_keyword_for_mode(word, mode) {
+                TokenKind::Keyword(canonical.unwrap_or(word).to_owned())
             } else {
                 TokenKind::Ident(word.to_owned())
             };

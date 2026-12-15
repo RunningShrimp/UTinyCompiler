@@ -15,6 +15,13 @@ pub(super) fn parse_declarator_impl(
     let (ty_after_stars, final_quals) =
         parse_pointer_stars(base_ty, base_quals, tokens, index, file, env)?;
 
+    // GNU attributes may sit between the pointer stars and the identifier
+    // (`void * __attribute__((must_check)) fn(...)`); skip them without
+    // interpretation.
+    while is_declaration_attribute_start(tokens, *index) {
+        consume_declaration_attribute(tokens, index, file, source_len)?;
+    }
+
     // Check function pointer declarator: `(*[const] name[[N]...])(param_types)`
     // and ISO C11 §6.7.6.3p8 function-parameter decay: `(name)(param_types)`
     let is_paren_fp = matches!(
@@ -24,8 +31,10 @@ pub(super) fn parse_declarator_impl(
             Some(Token { kind: TokenKind::Symbol(b), .. })
         ) if a == "(" && b == "*"
     );
+    // `(name)(param_types)` is the parenthesized function declarator
+    // (ISO C11 §6.7.6 direct-declarator); utiny models function typedefs
+    // (`typedef int (F)(int);`) as function pointers for its call sites.
     let is_param_fn_decay = !is_paren_fp
-        && decay_unsized_array
         && matches!(
             (
                 tokens.get(*index),
@@ -64,6 +73,13 @@ pub(super) fn parse_declarator_impl(
                 *index += 1;
                 (n.clone(), span.clone())
             }
+            // ISO C11 6.7.6.3: an abstract parameter declarator such as
+            // `int (*)(struct file *)` has no identifier; the parameter
+            // path synthesizes one afterwards.
+            Some(Token {
+                kind: TokenKind::Symbol(s),
+                span,
+            }) if decay_unsized_array && s == ")" => (String::new(), span.clone()),
             _ => {
                 return Err(c11_error(
                     file,
@@ -186,6 +202,22 @@ pub(crate) fn parse_array_suffixes(
     while matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "[") {
         let open_span = tokens[*index].span.clone();
         *index += 1;
+        // ISO C99 6.7.6.3p4/p5: a parameter array declarator may carry
+        // `static` (an access guarantee) and type qualifiers. Neither has
+        // layout effect here; consume them and keep parsing the length.
+        while let Some(Token {
+            kind: TokenKind::Keyword(k),
+            ..
+        }) = tokens.get(*index)
+        {
+            if !matches!(
+                k.as_str(),
+                "static" | "const" | "volatile" | "restrict" | "_Atomic"
+            ) {
+                break;
+            }
+            *index += 1;
+        }
         let len = parse_const_u64(tokens, index, file, source_len, env)?;
         if !matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "]")
         {
@@ -211,7 +243,7 @@ pub(crate) fn parse_array_suffixes(
                 "cannot form an array of structs containing a flexible array member",
             ));
         }
-        if len == 0 {
+        if len == 0 && env.mode != CStandardMode::C11Native {
             return Err(c11_error(
                 file,
                 span,

@@ -19,15 +19,27 @@ pub(super) fn layout_struct_fields(
     file: &str,
     env: &mut C11TypeEnv,
     tag_span: &Range<usize>,
+    packed: bool,
 ) -> C11Result<StructLayout> {
     if parsed_fields.is_empty() {
-        return Err(c11_error(
-            file,
-            tag_span.clone(),
-            "E-TYPE-EMPTY-STRUCT",
-            "type_check",
-            "C11 does not permit an empty struct",
-        ));
+        if env.mode != CStandardMode::C11Native {
+            return Err(c11_error(
+                file,
+                tag_span.clone(),
+                "E-TYPE-EMPTY-STRUCT",
+                "type_check",
+                "C11 does not permit an empty struct",
+            ));
+        }
+        // GNU extension: an empty struct has size 0 and alignment 1
+        // (CONFIG-off member lists, linux/types.h kcov_common_handle_id).
+        return Ok(StructLayout {
+            fields: Vec::new(),
+            ir_fields: Vec::new(),
+            size: 0,
+            max_align: 1,
+            flex_member: None,
+        });
     }
 
     let mut offset = 0_u64;
@@ -49,7 +61,7 @@ pub(super) fn layout_struct_fields(
         if is_flex {
             active_bf = None;
             let fa = env.size_and_align(&fty).map_or(1, |(_, a)| a);
-            let flex_off = align_up(offset, fa);
+            let flex_off = align_up(offset, if packed { 1 } else { fa });
             max_align = max_align.max(fa);
             if let Some(fname) = opt_name {
                 flex_member = Some((fname, fty, flex_off));
@@ -80,7 +92,7 @@ pub(super) fn layout_struct_fields(
             }
             if bf_width == 0 {
                 active_bf = None;
-                offset = align_up(offset, unit_align);
+                offset = align_up(offset, if packed { 1 } else { unit_align });
                 max_align = max_align.max(unit_align);
                 continue;
             }
@@ -93,7 +105,7 @@ pub(super) fn layout_struct_fields(
                     (uoff, used)
                 }
                 _ => {
-                    offset = align_up(offset, unit_align);
+                    offset = align_up(offset, if packed { 1 } else { unit_align });
                     let uoff = offset;
                     offset += unit_bytes_u64;
                     active_bf = Some((uoff, unit_bytes, bf_width));
@@ -142,7 +154,7 @@ pub(super) fn layout_struct_fields(
                 "struct member has incomplete or recursive type",
             )
         })?;
-        offset = align_up(offset, falign);
+        offset = align_up(offset, if packed { 1 } else { falign });
         let byte_offset = offset;
         offset = offset.checked_add(fsize).ok_or_else(|| {
             c11_error(
@@ -172,6 +184,7 @@ pub(super) fn layout_struct_fields(
         });
     }
 
+    let max_align = if packed { 1 } else { max_align };
     let size = align_up(offset, max_align);
     if size > MAX_BY_VALUE_AGGREGATE_BYTES {
         let mut diag = c11_error(

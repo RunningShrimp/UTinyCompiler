@@ -1,9 +1,9 @@
 use super::{
     C11Result, C11Type, C11TypeEnv, FunctionDecl, GlobalVarDecl, Signature, Token, TokenKind,
-    c11_error, c11_types_compatible, is_type_specifier_start, parse_array_suffixes,
-    parse_c11_float_literal, parse_c11_int_literal, parse_c23_attributes, parse_const_i128,
-    parse_declarator, parse_pointer_stars, parse_static_assert_decl,
-    parse_type_specifier_with_quals,
+    c11_error, c11_types_compatible, consume_declaration_attribute, is_declaration_attribute_start,
+    is_type_specifier_start, parse_array_suffixes, parse_c11_float_literal, parse_c11_int_literal,
+    parse_c23_attributes, parse_const_i128, parse_declarator, parse_pointer_stars,
+    parse_static_assert_decl, parse_type_specifier_with_quals,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -11,8 +11,8 @@ use utiny_core::diagnostic::{Diagnostic, RelatedSpan, SourceSpan, find_similar_n
 use utiny_core::diagnostic_bag::DiagnosticBag;
 use utiny_frontend_spi::facts::{AnalysisFacts, EntityKind};
 use utiny_ir::v2::inst::{
-    BlockIrV2, CastMode, CompareOpV2, ComplexOp, FloatOp, FunctionIrV2, InstructionV2, IntOp,
-    OverflowMode, TerminatorV2,
+    AsmOperandV2, BlockIrV2, CastMode, CompareOpV2, ComplexOp, FloatOp, FunctionIrV2,
+    InstructionV2, IntOp, OverflowMode, TerminatorV2,
 };
 use utiny_ir::v2::types::Qualifiers;
 
@@ -23,11 +23,14 @@ mod emit_implicit_convert;
 mod emit_implicit_pointer_convert;
 mod emit_unary_arith;
 mod eval_sizeof_expr;
+mod expr_static_ty_fn;
 mod global_init_fn;
+mod infer_generic_ctrl_fn;
 mod local;
 mod lower_addr_of;
 mod lower_assignment;
 mod lower_binary;
+mod lower_branch_hint_fn;
 mod lower_call;
 mod lower_expr;
 mod lower_expr_decayed;
@@ -36,9 +39,11 @@ mod lower_impl_fn;
 mod lower_initializer;
 mod lower_logical;
 mod lower_stdio_call_fn;
+mod lower_stmt_expr_fn;
 mod lvalue_root_uses_memory;
 mod max_parse_depth;
 mod order_globals_fn;
+mod parse_asm_statement;
 mod parse_block;
 mod parse_expr;
 mod parse_expr_builtins;

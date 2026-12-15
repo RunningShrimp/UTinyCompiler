@@ -326,7 +326,7 @@ fn t19_info_json_is_deterministic_capability_snapshot() {
     let v: serde_json::Value = serde_json::from_str(stdout.trim())
         .unwrap_or_else(|e| panic!("info --format json must be one JSON document: {e}: {stdout}"));
     let profiles = v["profiles"].as_array().expect("profiles array");
-    assert_eq!(profiles.len(), 12, "12 registered profiles expected: {v}");
+    assert_eq!(profiles.len(), 13, "13 registered profiles expected: {v}");
     assert!(
         profiles.iter().all(|p| p.is_string()),
         "profiles must be strings: {v}"

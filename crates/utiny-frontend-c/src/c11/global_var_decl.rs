@@ -119,6 +119,17 @@ impl DeclParser {
                 self.source_len,
                 env,
             )?;
+            // Typedef attributes appear between the specifier and the alias
+            // name (`typedef struct {...} __attribute__((packed)) T;`);
+            // consume them before declarator parsing.
+            while is_declaration_attribute_start(&self.tokens, self.index) {
+                consume_declaration_attribute(
+                    &self.tokens,
+                    &mut self.index,
+                    &self.file,
+                    self.source_len,
+                )?;
+            }
             let (alias_name, final_ty, _, _) = parse_declarator(
                 base_ty,
                 base_quals,
@@ -128,6 +139,16 @@ impl DeclParser {
                 self.source_len,
                 env,
             )?;
+            // GNU attributes may trail the alias declarator
+            // (`typedef struct {...} T __attribute__((aligned(16)));`).
+            while is_declaration_attribute_start(&self.tokens, self.index) {
+                consume_declaration_attribute(
+                    &self.tokens,
+                    &mut self.index,
+                    &self.file,
+                    self.source_len,
+                )?;
+            }
             self.expect_sym(";")?;
             env.typedefs.insert(alias_name, final_ty);
             Ok(())

@@ -14,6 +14,8 @@ pub const GO1_V3_PROFILE: &str = "go1/0.3";
 
 pub const C23_V4_PROFILE: &str = "c23/0.4";
 
+pub const C11_NATIVE_V5_PROFILE: &str = "c11-native/0.5";
+
 pub const GO1_27_V4_PROFILE: &str = "go1.27/0.4";
 
 pub const PY3_PROFILE: &str = "py3/0.1";
@@ -168,6 +170,23 @@ pub(super) fn builtin_core_descriptors() -> Vec<ProfileDescriptor> {
             supports_parallel_modules: true,
             supports_multi_error_recovery: true,
         },
+        // GNU C11 dialect: accepts `asm`/`__asm__` inline assembly as opaque
+        // IR leaves (user ruling 2026-12-14). The VM refuses to execute asm,
+        // the `c11-emit` backend prints it for the downstream native compiler.
+        ProfileDescriptor {
+            profile: C11_NATIVE_V5_PROFILE.to_owned(),
+            language_family: "c".to_owned(),
+            target: TARGET_VM64_V2.to_owned(),
+            ir_version: IrVersion::V2,
+            supports_workspace_manifest: true,
+            allow_inserted_lex_spans: false,
+            header_extensions: vec![".h".to_owned()],
+            source_extensions: vec![".c".to_owned()],
+            entry_policy: EntrySignaturePolicy::I32Return,
+            supports_stdlib: true,
+            supports_parallel_modules: true,
+            supports_multi_error_recovery: true,
+        },
         ProfileDescriptor {
             profile: GO1_27_V4_PROFILE.to_owned(),
             language_family: "go".to_owned(),
@@ -214,7 +233,10 @@ pub fn is_v3_profile(profile: &str) -> bool {
 }
 
 pub fn is_c11_profile(profile: &str) -> bool {
-    matches!(profile, C11_PROFILE | C11_V3_PROFILE | C23_V4_PROFILE)
+    matches!(
+        profile,
+        C11_PROFILE | C11_V3_PROFILE | C23_V4_PROFILE | C11_NATIVE_V5_PROFILE
+    )
 }
 
 pub fn is_c23_profile(profile: &str) -> bool {

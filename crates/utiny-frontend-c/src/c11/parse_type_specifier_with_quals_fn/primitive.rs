@@ -1,5 +1,24 @@
 use super::*;
 
+/// Rejects `signed unsigned`, which no builtin type combination allows.
+fn reject_signed_unsigned(
+    file: &str,
+    span: Range<usize>,
+    saw_signed: bool,
+    saw_unsigned: bool,
+) -> C11Result<()> {
+    if saw_signed && saw_unsigned {
+        return Err(c11_error(
+            file,
+            span,
+            "E-C11-TYPE",
+            "type_check",
+            "cannot combine 'signed' and 'unsigned'",
+        ));
+    }
+    Ok(())
+}
+
 /// Scans the builtin type-specifier keywords and resolves them into one
 /// `C11Type`, applying the qualifiers it meets to `quals`.
 pub(super) fn parse_primitive_type_specifier(
@@ -22,6 +41,8 @@ pub(super) fn parse_primitive_type_specifier(
     let mut long_count = 0_u8;
     let mut saw_signed = false;
     let mut saw_unsigned = false;
+    let mut saw_int128 = false;
+    let mut int128_unsigned = false;
     let mut saw_float = false;
     let mut saw_double = false;
     let mut saw_complex = false;
@@ -58,6 +79,13 @@ pub(super) fn parse_primitive_type_specifier(
             }
             "signed" => saw_signed = true,
             "unsigned" => saw_unsigned = true,
+            // GNU 128-bit ints (`c11-native/0.5` only; the tokenizer makes
+            // these keywords solely for that mode).
+            "__int128" => saw_int128 = true,
+            "__uint128" => {
+                saw_int128 = true;
+                int128_unsigned = true;
+            }
             "float" => saw_float = true,
             "double" => saw_double = true,
             "_Complex" => saw_complex = true,
@@ -96,16 +124,17 @@ pub(super) fn parse_primitive_type_specifier(
                 "signed _BitInt(N) requires N >= 2",
             ));
         }
-        if saw_signed && saw_unsigned {
-            return Err(c11_error(
-                file,
-                bspan,
-                "E-C11-TYPE",
-                "type_check",
-                "cannot combine 'signed' and 'unsigned'",
-            ));
-        }
+        reject_signed_unsigned(file, bspan, saw_signed, saw_unsigned)?;
         return Ok(C11Type::BitInt { bits, signed });
+    }
+
+    if saw_int128 {
+        reject_signed_unsigned(file, start_span.clone(), saw_signed, saw_unsigned)?;
+        return Ok(if saw_unsigned || int128_unsigned {
+            C11Type::UInt128
+        } else {
+            C11Type::Int128
+        });
     }
 
     if !any {
@@ -123,27 +152,20 @@ pub(super) fn parse_primitive_type_specifier(
         .unwrap_or(start_span.end);
     let full_span = start_span.start..end;
 
-    if saw_signed && saw_unsigned {
-        return Err(c11_error(
-            file,
-            full_span,
-            "E-C11-TYPE",
-            "type_check",
-            "cannot combine 'signed' and 'unsigned'",
-        ));
-    }
+    reject_signed_unsigned(file, full_span.clone(), saw_signed, saw_unsigned)?;
+    // Any integer/float specifier that must not combine with `void`/`_Bool`
+    // (and, except for `_Complex` itself, with plain `float`).
+    let scalar = saw_char
+        || saw_short
+        || saw_int
+        || long_count > 0
+        || saw_signed
+        || saw_unsigned
+        || saw_float
+        || saw_double
+        || saw_complex;
     let ty = if saw_void {
-        if saw_bool
-            || saw_char
-            || saw_short
-            || saw_int
-            || long_count > 0
-            || saw_signed
-            || saw_unsigned
-            || saw_float
-            || saw_double
-            || saw_complex
-        {
+        if scalar {
             return Err(c11_error(
                 file,
                 full_span,
@@ -154,16 +176,7 @@ pub(super) fn parse_primitive_type_specifier(
         }
         C11Type::Void
     } else if saw_bool {
-        if saw_char
-            || saw_short
-            || saw_int
-            || long_count > 0
-            || saw_signed
-            || saw_unsigned
-            || saw_float
-            || saw_double
-            || saw_complex
-        {
+        if scalar {
             return Err(c11_error(
                 file,
                 full_span,
@@ -174,14 +187,7 @@ pub(super) fn parse_primitive_type_specifier(
         }
         C11Type::Bool
     } else if saw_float {
-        if saw_char
-            || saw_short
-            || saw_int
-            || long_count > 0
-            || saw_signed
-            || saw_unsigned
-            || saw_double
-        {
+        if scalar && !saw_float && !saw_complex {
             return Err(c11_error(
                 file,
                 full_span,

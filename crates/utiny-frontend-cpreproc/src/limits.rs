@@ -4,8 +4,7 @@ pub const MAX_INCLUDE_DEPTH: usize = 64;
 
 pub const MAX_MACRO_DEPTH: usize = 64;
 
-/// Max source lines one function-like invocation may span (skbuff.h 7.3.8
-/// `struct_group(headers,` spans ~118 lines).
+/// Max source lines one function-like invocation may span (skbuff.h ~118).
 pub const MAX_MULTI_LINE_INVOCATION_LINES: usize = 256;
 
 pub const MAX_PREPROC_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
@@ -77,6 +76,8 @@ pub(crate) struct Preprocessor<'a> {
     pub(crate) expansion_sites: Vec<ExpansionSite>,
     pub(crate) line_origins: Vec<LineOrigin>,
     pub(crate) direct_user_includes: Vec<DirectUserInclude>,
+    /// GNU `__COUNTER__` builtin: monotonically increasing per unit.
+    pub(crate) counter: u32,
     pub(crate) output: String,
 }
 
@@ -86,11 +87,27 @@ pub enum CStandardMode {
     #[default]
     C11,
     C23,
+    /// GNU C11 dialect with inline assembly (`c11-native/0.5`).
+    C11Native,
 }
 
 impl CStandardMode {
     pub fn is_c23(self) -> bool {
         matches!(self, Self::C23)
+    }
+}
+
+/// A command-line/derived macro definition anchored to `file` with an empty span.
+fn macro_def(file: &str, name: &str, val: &str) -> MacroDef {
+    MacroDef {
+        origin: MacroOrigin {
+            name: name.to_owned(),
+            file: file.to_owned(),
+            span: 0..0,
+        },
+        params: None,
+        variadic: false,
+        body: val.to_owned(),
     }
 }
 
@@ -141,8 +158,13 @@ pub fn preprocess_unit_with_mode_and_forced(
     mode: CStandardMode,
     forced_includes: &[String],
 ) -> DiagnosticResult<PreprocessedUnit> {
+    let int128_size = if mode == CStandardMode::C11Native {
+        "16"
+    } else {
+        "0"
+    };
     let stdc_ver = match mode {
-        CStandardMode::C11 => "201112L",
+        CStandardMode::C11 | CStandardMode::C11Native => "201112L",
         CStandardMode::C23 => "202311L",
     };
     let mut macros = BTreeMap::new();
@@ -150,35 +172,13 @@ pub fn preprocess_unit_with_mode_and_forced(
         ("__STDC__", "1"),
         ("__STDC_VERSION__", stdc_ver),
         ("__UTINY_VM64__", "1"),
+        // GCC builtin: kernel `#ifdef __SIZEOF_INT128__` blocks enter here.
+        ("__SIZEOF_INT128__", int128_size),
     ] {
-        macros.insert(
-            name.to_owned(),
-            MacroDef {
-                origin: MacroOrigin {
-                    name: name.to_owned(),
-                    file: file_path.to_owned(),
-                    span: 0..0,
-                },
-                params: None,
-                variadic: false,
-                body: val.to_owned(),
-            },
-        );
+        macros.insert(name.to_owned(), macro_def(file_path, name, val));
     }
     for (name, val) in defines {
-        macros.insert(
-            name.clone(),
-            MacroDef {
-                origin: MacroOrigin {
-                    name: name.clone(),
-                    file: file_path.to_owned(),
-                    span: 0..0,
-                },
-                params: None,
-                variadic: false,
-                body: val.clone(),
-            },
-        );
+        macros.insert(name.clone(), macro_def(file_path, name, val));
     }
 
     let mut pp = Preprocessor {
@@ -191,11 +191,11 @@ pub fn preprocess_unit_with_mode_and_forced(
         expansion_sites: Vec::new(),
         line_origins: Vec::new(),
         direct_user_includes: Vec::new(),
+        counter: 0,
         output: String::new(),
     };
-    // Forced includes (clang/gcc `-include` semantics): each named header is
-    // processed as a real file pushed before the unit's own first line, so
-    // macro origins and diagnostic spans point at the forced file itself.
+    // Forced includes (`-include` semantics): processed as real files pushed
+    // before the unit's first line; origins/spans point at the forced file.
     for fi in forced_includes {
         let resolved = pp.resolve_header("", fi, true);
         let text = resolved.as_ref().and_then(|r| pp.headers.get(r)).cloned();

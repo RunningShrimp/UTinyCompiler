@@ -4,6 +4,33 @@
 
 use super::*;
 
+/// Replaces every standalone `__COUNTER__` word in `text` with successive
+/// counter values (GNU builtin: evaluated even inside `##` paste operands).
+pub(crate) fn replace_counter_words(text: &str, counter: &mut u32) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let s = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let w = &text[s..i];
+            if w == "__COUNTER__" {
+                out.push_str(&counter.to_string());
+                *counter += 1;
+            } else {
+                out.push_str(w);
+            }
+            continue;
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
+
 /// Skip one string/char literal whose opening quote is at `bytes[i]`,
 /// returning the index just past the closing quote.
 pub(crate) fn skip_quoted(bytes: &[u8], mut i: usize) -> usize {

@@ -54,7 +54,9 @@ pub(crate) fn parse_pointer_stars(
     file: &str,
     env: &mut C11TypeEnv,
 ) -> C11Result<(C11Type, Qualifiers)> {
+    let mut stars = 0usize;
     while matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "*") {
+        stars += 1;
         *index += 1;
         let mut ptr_quals = Qualifiers::default();
         while let Some(Token {
@@ -77,6 +79,17 @@ pub(crate) fn parse_pointer_stars(
         };
         env.intern_ir(&ty);
         target_quals = ptr_quals;
+    }
+    // Function typedefs model the function type as a function pointer; a
+    // `*` over one (`callback_fn *fn`) denotes the function pointer itself
+    // in kernel usage, so the extra indirection collapses in the native
+    // profile instead of yielding pointer-to-function-pointer.
+    if stars > 0 && env.mode == CStandardMode::C11Native {
+        if let C11Type::Pointer { target, .. } = &ty {
+            if matches!(**target, C11Type::FuncPtr { .. }) {
+                ty = (**target).clone();
+            }
+        }
     }
     if target_quals.is_restrict && !matches!(ty, C11Type::Pointer { .. }) {
         let sp = tokens

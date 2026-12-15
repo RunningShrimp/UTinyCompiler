@@ -158,7 +158,13 @@ pub(crate) fn c11_types_compatible(a: &C11Type, b: &C11Type, env: &C11TypeEnv) -
                 target: t2,
                 quals: q2,
             },
-        ) => q1.is_const == q2.is_const && c11_types_compatible(t1, t2, env),
+        ) => {
+            q1.is_const == q2.is_const
+                && q1.is_volatile == q2.is_volatile
+                && q1.is_restrict == q2.is_restrict
+                && q1.is_atomic == q2.is_atomic
+                && c11_types_compatible(t1, t2, env)
+        }
         (
             C11Type::FuncPtr {
                 params: p1,

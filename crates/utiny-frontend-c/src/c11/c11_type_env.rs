@@ -6,6 +6,19 @@ impl C11TypeEnv {
     }
 
     pub(crate) fn new_with_mode(mode: CStandardMode) -> Self {
+        let mut typedefs = BTreeMap::new();
+        if mode == CStandardMode::C11Native {
+            // linux/stdarg.h: `typedef __builtin_va_list va_list;` — the GNU
+            // builtin names the same pointer type the virtual stdarg.h
+            // spells `void *`.
+            typedefs.insert(
+                "__builtin_va_list".to_owned(),
+                C11Type::Pointer {
+                    target: Box::new(C11Type::Void),
+                    quals: Qualifiers::default(),
+                },
+            );
+        }
         Self {
             mode,
             table: TypeTable::new_v2(),
@@ -18,8 +31,9 @@ impl C11TypeEnv {
             enum_consts: BTreeMap::new(),
             parsing_local_decl: false,
             constexpr_vals: BTreeMap::new(),
+            global_var_types: BTreeMap::new(),
             fn_attrs: BTreeMap::new(),
-            typedefs: BTreeMap::new(),
+            typedefs,
             parsing_typedef: false,
             local_type_scopes: vec![BTreeMap::new()],
         }
@@ -103,6 +117,8 @@ impl C11TypeEnv {
             C11Type::ULong => "unsigned long".to_owned(),
             C11Type::LongLong => "long long".to_owned(),
             C11Type::ULongLong => "unsigned long long".to_owned(),
+            C11Type::Int128 => "__int128".to_owned(),
+            C11Type::UInt128 => "unsigned __int128".to_owned(),
             C11Type::Float => "float".to_owned(),
             C11Type::Double => "double".to_owned(),
             C11Type::LongDouble => "long double".to_owned(),
@@ -149,6 +165,10 @@ impl C11TypeEnv {
             C11Type::UInt => self.table.u32_id(),
             C11Type::Long | C11Type::LongLong => self.table.i64_id(),
             C11Type::ULong | C11Type::ULongLong => self.table.u64_id(),
+            // GNU 128-bit ints have no VM-wide 128-bit carrier yet; follow
+            // the BitInt precedent and intern the 64-bit approximation.
+            C11Type::Int128 => self.table.i64_id(),
+            C11Type::UInt128 => self.table.u64_id(),
             C11Type::BitInt { signed: true, .. } => self.table.i64_id(),
             C11Type::BitInt { signed: false, .. } => self.table.u64_id(),
             C11Type::Nullptr => {
@@ -233,6 +253,8 @@ impl C11TypeEnv {
             | C11Type::Pointer { .. }
             | C11Type::FuncPtr { .. }
             | C11Type::Nullptr => (8, 8),
+            // GCC: __int128 is 16 bytes, 16-byte aligned on x86-64 LP64.
+            C11Type::Int128 | C11Type::UInt128 => (16, 16),
             C11Type::BitInt { bits, .. } => {
                 let bytes = u64::from(*bits).div_ceil(8).next_power_of_two().clamp(1, 8);
                 (bytes, bytes)

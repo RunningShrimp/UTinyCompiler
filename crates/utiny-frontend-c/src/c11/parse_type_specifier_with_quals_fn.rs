@@ -105,29 +105,10 @@ pub(crate) fn parse_type_specifier_with_quals(
                     }
                     Err(_) => {
                         *index = save;
-                        match tokens.get(*index) {
-                            Some(Token {
-                                kind: TokenKind::IntLit(lit),
-                                span,
-                            }) => {
-                                let (t, _) = parse_c11_int_literal(lit, file, span.clone())?;
-                                *index += 1;
-                                (t, Qualifiers::default())
-                            }
-                            Some(Token {
-                                kind: TokenKind::Ident(name),
-                                ..
-                            }) => {
-                                let t = env
-                                    .constexpr_vals
-                                    .get(name)
-                                    .or_else(|| env.enum_consts.get(name))
-                                    .map(|(t, _)| t.clone())
-                                    .unwrap_or(C11Type::Int);
-                                *index += 1;
-                                (t, Qualifiers::default())
-                            }
-                            _ => {
+                        match typeof_expr_type(tokens, index, file, source_len, env, 0) {
+                            Ok(t) => (t, Qualifiers::default()),
+                            Err(_) => {
+                                *index = save;
                                 return Err(c11_error(
                                     file,
                                     tokens

@@ -1,5 +1,7 @@
 use super::*;
 
+use super::fields_bitfield::{parse_anon_bitfield, parse_named_bitfield};
+
 /// One member as written, before layout assigns its byte offset.
 pub(super) struct ParsedField {
     pub(super) name: Option<String>,
@@ -51,6 +53,15 @@ pub(super) fn parse_struct_fields(
                 "flexible array member must be the last member of a struct",
             ));
         }
+        // GNU extension (accepted natively): a stray `;` from a macro whose
+        // `__VA_ARGS__` ends up empty (`DEFINE_LOCK_GUARD_1` in
+        // linux/cleanup.h) is skipped inside a struct body.
+        if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ";")
+            && env.mode == CStandardMode::C11Native
+        {
+            *index += 1;
+            continue;
+        }
         let field_start_span = tokens[*index].span.clone();
         let (fbase, fquals) = match extra_declarator.take() {
             Some((base, quals)) => (base, quals),
@@ -58,7 +69,19 @@ pub(super) fn parse_struct_fields(
         };
         // Kept alive for a following `, declarator;` which shares this base type.
         let shared_base = (fbase.clone(), fquals);
+        // GNU attributes may sit between a member's type and its name
+        // (`int __attribute__((aligned(4))) counter;`, linux/types.h
+        // atomic_t); the specifier loop only covers the pre-type position,
+        // so consume the rest here.
+        while is_declaration_attribute_start(tokens, *index) {
+            consume_declaration_attribute(tokens, index, file, source_len)?;
+        }
         // ISO C11 §6.7.2.1p13: anonymous struct/union member `struct { ... };` / `union { ... };`
+        // GNU attributes may trail the anonymous body
+        // (asm/text-patching.h `struct { ... } __attribute__((packed));`).
+        while is_declaration_attribute_start(tokens, *index) {
+            consume_declaration_attribute(tokens, index, file, source_len)?;
+        }
         if matches!(fbase, C11Type::Struct(_) | C11Type::Union(_))
             && matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ";")
         {
@@ -77,26 +100,18 @@ pub(super) fn parse_struct_fields(
         if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ":")
         {
             let colon_span = tokens[*index].span.clone();
-            *index += 1;
-            let width = parse_const_i128(tokens, index, file, source_len, env)?;
-            if width < 0 {
-                return Err(c11_error(
-                    file,
-                    colon_span,
-                    "E-TYPE-BITFIELD",
-                    "type_check",
-                    "bit-field width cannot be negative",
-                ));
-            }
-            expect_slice_sym(tokens, index, ";", file, source_len)?;
-            parsed_fields.push(ParsedField {
-                name: None,
-                ty: fbase,
-                bf_width: Some(width as u32),
-                span: colon_span,
-                is_flex: false,
-                is_anon: false,
-            });
+            parse_anon_bitfield(
+                tokens,
+                index,
+                file,
+                source_len,
+                env,
+                &mut parsed_fields,
+                &mut extra_declarator,
+                shared_base.clone(),
+                fbase,
+                colon_span,
+            )?;
             continue;
         }
         let (fbase_ptr, fptr_quals) = parse_pointer_stars(fbase, fquals, tokens, index, file, env)?;
@@ -176,6 +191,11 @@ pub(super) fn parse_struct_fields(
             ) if a == "[" && b == "]"
         ) {
             *index += 2;
+            // GNU attributes may trail the flexible member
+            // (fs/aio.c `struct kioctx *table[] __counted_by(nr);`).
+            while is_declaration_attribute_start(tokens, *index) {
+                consume_declaration_attribute(tokens, index, file, source_len)?;
+            }
             expect_slice_sym(tokens, index, ";", file, source_len)?;
             if parsed_fields.iter().all(|f| f.name.is_none()) {
                 return Err(c11_error(
@@ -199,29 +219,27 @@ pub(super) fn parse_struct_fields(
         }
         if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ":")
         {
-            *index += 1;
-            let width = parse_const_i128(tokens, index, file, source_len, env)?;
-            if width <= 0 {
-                return Err(c11_error(
-                    file,
-                    fspan,
-                    "E-TYPE-BITFIELD",
-                    "type_check",
-                    "named bit-field width must be positive",
-                ));
-            }
-            expect_slice_sym(tokens, index, ";", file, source_len)?;
-            parsed_fields.push(ParsedField {
-                name: Some(fname),
-                ty: fbase_ptr,
-                bf_width: Some(width as u32),
-                span: fspan,
-                is_flex: false,
-                is_anon: false,
-            });
+            parse_named_bitfield(
+                tokens,
+                index,
+                file,
+                source_len,
+                env,
+                &mut parsed_fields,
+                &mut extra_declarator,
+                shared_base.clone(),
+                fbase_ptr,
+                fname,
+                fspan,
+            )?;
             continue;
         }
         let fty = parse_array_suffixes(fbase_ptr, tokens, index, file, source_len, env)?;
+        // GNU attributes may trail the completed member declarator
+        // (crypto/sha2.h `u8 buf[SHA256_BLOCK_SIZE] __aligned(__alignof__(__be64))`).
+        while is_declaration_attribute_start(tokens, *index) {
+            consume_declaration_attribute(tokens, index, file, source_len)?;
+        }
         // C11 6.7.2.1p1: a struct-declaration may declare several declarators
         // separated by commas ("unsigned char buf[8], *p;"). Each subsequent
         // declarator restarts at the top of the loop, where its own pointer

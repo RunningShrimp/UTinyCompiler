@@ -17,6 +17,10 @@ pub(crate) enum C11Type {
     ULong,
     LongLong,
     ULongLong,
+    /// GNU `__int128` (c11-native/0.5 only; IR-interned as i64, layout 16).
+    Int128,
+    /// GNU `unsigned __int128` / `__uint128`.
+    UInt128,
     Float,
     Double,
     LongDouble,
@@ -128,6 +132,10 @@ pub(crate) struct C11TypeEnv {
     /// (the `STATIC_ASSERT` idiom), so duplicates are shadowed instead of rejected.
     pub(crate) parsing_local_decl: bool,
     pub(crate) constexpr_vals: BTreeMap<String, (C11Type, i128)>,
+    /// Declared types of file-scope objects, keyed by name. Populated by the
+    /// global-variable parser so `typeof(IDENT)` (GNU, __same_type chains)
+    /// resolves the object's declared type instead of falling back to `int`.
+    pub(crate) global_var_types: BTreeMap<String, C11Type>,
     pub(crate) fn_attrs: BTreeMap<String, C23Attrs>,
     pub(crate) typedefs: BTreeMap<String, C11Type>,
     /// True while a top-level `typedef` declaration is being parsed, so the

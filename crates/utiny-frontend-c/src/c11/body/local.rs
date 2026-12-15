@@ -82,6 +82,10 @@ pub(super) enum Expr {
     Ternary(Box<Expr>, Box<Expr>, Box<Expr>, Range<usize>),
     Assign(Box<Expr>, Option<BinOp>, Box<Expr>, Range<usize>),
     Call(Box<Expr>, Vec<Expr>, Range<usize>),
+    StatementExpression {
+        body: Range<usize>,
+        span: Range<usize>,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -143,7 +147,8 @@ impl Expr {
             | Self::PostIncDec(_, _, s)
             | Self::Ternary(_, _, _, s)
             | Self::Assign(_, _, _, s)
-            | Self::Call(_, _, s) => s.clone(),
+            | Self::Call(_, _, s)
+            | Self::StatementExpression { span: s, .. } => s.clone(),
         }
     }
 
@@ -254,6 +259,13 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     pub(super) block_depth: usize,
     pub(super) last_terminator_span: Option<Range<usize>>,
     pub(super) last_stmt_had_fallthrough_attr: bool,
+    /// GNU statement expression: while lowering an embedded `{ ... }` block
+    /// the final expression statement's value stays on the IR stack.
+    /// Statement-expression nesting: `usize::MAX` = not inside one; `1` =
+    /// the root block (its final expression statement yields the value);
+    /// `>= 2` = nested blocks (loop/if bodies) that must not leak values.
+    pub(super) stmt_expr_depth: usize,
+    pub(super) stmt_expr_result_ty: Option<C11Type>,
 }
 
 impl<'a> BodyLowerer<'a, '_, '_> {

@@ -1,10 +1,23 @@
 use super::*;
 
 /// ABI-CC-07: IR v2 cannot express a variadic signature, so a C definition
-/// with "..." must never be lowered as a fixed-arity function.
+/// with "..." that consumes the variable tail (va_start) must never be
+/// lowered. Kernel fallback stubs (`static inline void f(...) { }`) never
+/// touch the tail and lower soundly as fixed-arity functions.
 pub(super) fn reject_variadic_definitions(definitions: &[FunctionDecl], bag: &mut DiagnosticBag) {
     for def in definitions {
         if !def.signature.is_variadic {
+            continue;
+        }
+        let consumes_varargs = def.body.as_deref().is_some_and(|body| {
+            body.iter().any(|t| {
+                matches!(
+                    &t.kind,
+                    TokenKind::Ident(name) if matches!(name.as_str(), "va_start" | "va_arg" | "va_copy")
+                )
+            })
+        });
+        if !consumes_varargs {
             continue;
         }
         let mut err = c11_error(

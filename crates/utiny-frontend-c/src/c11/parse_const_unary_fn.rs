@@ -1,5 +1,15 @@
 use super::*;
 
+mod parse_offsetof_fn;
+mod parse_types_compatible_fn;
+use parse_offsetof_fn::parse_builtin_offsetof;
+use parse_types_compatible_fn::parse_builtin_types_compatible_p;
+
+fn incomplete_err(file: &str, span: Range<usize>, what: &str) -> Box<Diagnostic> {
+    let msg = format!("cannot apply {what} to incomplete type");
+    c11_error(file, span, "E-TYPE-INCOMPLETE", "type_check", msg)
+}
+
 pub(super) fn parse_const_unary(
     tokens: &[Token],
     index: &mut usize,
@@ -39,15 +49,9 @@ pub(super) fn parse_const_unary(
         let (ty, _) = parse_pointer_stars(base, quals, tokens, index, file, env)?;
         let ty = parse_array_suffixes(ty, tokens, index, file, source_len, env)?;
         expect_slice_sym(tokens, index, ")", file, source_len)?;
-        let (sz, _) = env.size_and_align(&ty).ok_or_else(|| {
-            c11_error(
-                file,
-                sp,
-                "E-TYPE-INCOMPLETE",
-                "type_check",
-                "cannot apply sizeof to incomplete type",
-            )
-        })?;
+        let (sz, _) = env
+            .size_and_align(&ty)
+            .ok_or_else(|| incomplete_err(file, sp, "sizeof"))?;
         return Ok(i128::from(sz));
     }
     if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Keyword(k), .. }) if matches!(k.as_str(), "_Alignof" | "alignof"))
@@ -64,33 +68,39 @@ pub(super) fn parse_const_unary(
         let (ty, _) = parse_pointer_stars(base, quals, tokens, index, file, env)?;
         let ty = parse_array_suffixes(ty, tokens, index, file, source_len, env)?;
         expect_slice_sym(tokens, index, ")", file, source_len)?;
-        let (_, al) = env.size_and_align(&ty).ok_or_else(|| {
-            c11_error(
-                file,
-                sp,
-                "E-TYPE-INCOMPLETE",
-                "type_check",
-                "cannot apply alignof to incomplete type",
-            )
-        })?;
+        let (_, al) = env
+            .size_and_align(&ty)
+            .ok_or_else(|| incomplete_err(file, sp, "alignof"))?;
         return Ok(i128::from(al));
     }
-    if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Keyword(k), .. }) if k == "true")
+    if let Some(Token {
+        kind: TokenKind::Ident(n),
+        ..
+    }) = tokens.get(*index)
     {
-        *index += 1;
-        return Ok(1);
+        if n == "__builtin_types_compatible_p" {
+            return parse_builtin_types_compatible_p(tokens, index, file, source_len, env);
+        }
+        if n == "__builtin_offsetof" {
+            return parse_builtin_offsetof(tokens, index, file, source_len, env);
+        }
     }
-    if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Keyword(k), .. }) if k == "false")
-    {
+    if matches!(
+        tokens.get(*index),
+        Some(Token { kind: TokenKind::Keyword(k), .. }) if matches!(k.as_str(), "true" | "false")
+    ) {
+        let truthy = matches!(
+            tokens.get(*index),
+            Some(Token { kind: TokenKind::Keyword(k), .. }) if k == "true"
+        );
         *index += 1;
-        return Ok(0);
+        return Ok(i128::from(truthy));
     }
     if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "(") {
         let paren_open = *index;
         *index += 1;
         // ISO C11 §6.6: a constant expression may be a cast-expression
-        // `(TYPE) operand`. Try a plain parenthesized expression first; on
-        // failure, re-interpret `(` as the start of a C-style cast.
+        // `(TYPE) operand`: try parenthesized form, else re-read as a cast.
         match parse_const_i128(tokens, index, file, source_len, env) {
             Ok(v) => {
                 if !matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ")")

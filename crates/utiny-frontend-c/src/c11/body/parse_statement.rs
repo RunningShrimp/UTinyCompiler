@@ -47,6 +47,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if self.consume_sym(";") {
             return Ok(false);
         }
+        if self.peek_kw("asm")
+            || self.peek_kw("__asm__")
+            || self.peek_kw("__asm")
+            || self.peek_kw("asm_inline")
+        {
+            return self.parse_asm_statement();
+        }
         if self.consume_kw("goto") {
             return self.parse_goto_statement();
         }

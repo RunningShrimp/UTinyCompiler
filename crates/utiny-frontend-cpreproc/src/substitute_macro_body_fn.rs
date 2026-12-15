@@ -1,5 +1,11 @@
 use super::*;
 
+/// Marker for an empty variadic argument in a `##` operand position. GNU
+/// comma elision (`, ##X` / `X ## ,` with empty `X`) deletes the comma;
+/// C11 leaves that paste as a placemarker identity, so the marker is only
+/// consumed by the paste-collapse pass below.
+const EMPTY_VA_PIECE: &str = "\u{1}EMPTY_VA";
+
 /// Does the token at `body[word_start..word_end]` sit next to a `##` paste
 /// operator (C11 6.10.3.1p1 exception)? Checks the nearest non-whitespace
 /// bytes before and after the word.
@@ -78,6 +84,15 @@ pub(crate) fn substitute_macro_body(
                 i = j;
                 continue;
             }
+            if pname == "__VA_ARGS__" && variadic {
+                // GNU named-variadic bodies are renamed `#x` -> `#__VA_ARGS__`,
+                // so stringize must accept the variadic operand too; the raw
+                // joined spelling keeps C11 6.10.3.2p2 semantics.
+                let escaped = va_args.replace('\\', "\\\\").replace('"', "\\\"");
+                pieces.push(format!("\"{escaped}\""));
+                i = j;
+                continue;
+            }
             pieces.push("#".to_owned());
             i += 1;
             continue;
@@ -127,7 +142,11 @@ pub(crate) fn substitute_macro_body(
             }
             if w == "__VA_ARGS__" && variadic {
                 if paste_adjacent(body, s, i) {
-                    pieces.push(va_args.clone());
+                    if va_args.trim().is_empty() {
+                        pieces.push(EMPTY_VA_PIECE.to_owned());
+                    } else {
+                        pieces.push(va_args.clone());
+                    }
                 } else {
                     pieces.push(va_args_expanded.clone());
                 }
@@ -155,13 +174,48 @@ pub(crate) fn substitute_macro_body(
         i += 1;
     }
 
-    // Collapse `##` paste operators (trimming surrounding spaces)
+    // Collapse `##` paste operators (trimming surrounding spaces), with GNU
+    // comma elision: `, ##X` / `X ## ,` drop the comma when `X` expanded to
+    // nothing (linux/args.h `COUNT_ARGS`).
     let mut out = String::new();
     let mut idx = 0;
+    let mut pending_empty_va = false;
     while idx < pieces.len() {
+        if pieces[idx] == EMPTY_VA_PIECE {
+            pending_empty_va = true;
+            idx += 1;
+            continue;
+        }
         if pieces[idx] == "##" {
+            if pending_empty_va {
+                let mut j = idx + 1;
+                while j < pieces.len() && pieces[j].chars().all(|c| c.is_ascii_whitespace()) {
+                    j += 1;
+                }
+                if j < pieces.len() && pieces[j] == "," {
+                    idx = j + 1;
+                    while idx < pieces.len() && pieces[idx].chars().all(|c| c.is_ascii_whitespace())
+                    {
+                        idx += 1;
+                    }
+                    pending_empty_va = false;
+                    continue;
+                }
+            }
             while out.ends_with(|c: char| c.is_ascii_whitespace()) {
                 out.pop();
+            }
+            if out.ends_with(',') {
+                let mut j = idx + 1;
+                while j < pieces.len() && pieces[j].chars().all(|c| c.is_ascii_whitespace()) {
+                    j += 1;
+                }
+                if j < pieces.len() && pieces[j] == EMPTY_VA_PIECE {
+                    out.pop();
+                    pending_empty_va = false;
+                    idx = j + 1;
+                    continue;
+                }
             }
             idx += 1;
             while idx < pieces.len() && pieces[idx].chars().all(|c| c.is_ascii_whitespace()) {
@@ -169,6 +223,7 @@ pub(crate) fn substitute_macro_body(
             }
             continue;
         }
+        pending_empty_va = false;
         out.push_str(&pieces[idx]);
         idx += 1;
     }

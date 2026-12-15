@@ -76,6 +76,11 @@ pub(super) fn parse_union_specifier(
         let fstart = tokens[*index].span.clone();
         let (fbase, fquals) =
             parse_type_specifier_with_quals(tokens, index, file, source_len, env)?;
+        // GNU attributes may trail an anonymous nested body
+        // (asm/text-patching.h `struct { ... } __attribute__((packed));`).
+        while is_declaration_attribute_start(tokens, *index) {
+            consume_declaration_attribute(tokens, index, file, source_len)?;
+        }
         let (fname, fty, fspan, is_anon) = if matches!(
             fbase,
             C11Type::Struct(_) | C11Type::Union(_)

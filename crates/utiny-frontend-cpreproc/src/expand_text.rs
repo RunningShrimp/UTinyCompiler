@@ -47,6 +47,14 @@ impl<'a> Preprocessor<'a> {
                     out.push_str(&line_no.to_string());
                     continue;
                 }
+                // GNU builtin: sequential counter, expanded even next to `##`
+                // (the argument pre-pass below handles the paste case).
+                if ident == "__COUNTER__" {
+                    let value = self.counter;
+                    self.counter += 1;
+                    out.push_str(&value.to_string());
+                    continue;
+                }
                 if ident == "__FILE__" {
                     out.push('"');
                     out.push_str(file);
@@ -68,8 +76,8 @@ impl<'a> Preprocessor<'a> {
                                 j += 1;
                             }
                             if j < bytes.len() && bytes[j] == b'(' {
-                                let (args, end_pos) =
-                                    parse_macro_args(&work, j + 1).ok_or_else(|| {
+                                let (mut args, end_pos) = parse_macro_args(&work, j + 1)
+                                    .ok_or_else(|| {
                                         pp_err(
                                             file,
                                             call_span.clone(),
@@ -78,11 +86,22 @@ impl<'a> Preprocessor<'a> {
                                         )
                                     })?;
                                 i = end_pos;
+                                // GCC evaluates `__COUNTER__` even in `##`
+                                // operands, where C11 otherwise forbids macro
+                                // expansion; pre-substitute the raw spellings.
+                                for arg in &mut args {
+                                    if arg.contains("__COUNTER__") {
+                                        *arg = replace_counter_words(arg, &mut self.counter);
+                                    }
+                                }
                                 let site_start = base_out_offset + out.len();
-                                hide.insert(ident.to_owned());
                                 // C11 6.10.3.1p1: each argument is fully macro-expanded
-                                // before substitution; #/## operands are exempt and
-                                // substitute_macro_body keeps the raw spelling there.
+                                // before substitution, as if it formed the rest of the
+                                // preprocessing file — the invoking macro's own name is
+                                // NOT hidden during the argument prescan (nested
+                                // `__PASTE(_, __COUNTER__)` chains depend on this);
+                                // #/## operands are exempt and substitute_macro_body
+                                // keeps the raw spelling there.
                                 let mut args_expanded = Vec::with_capacity(args.len());
                                 for arg in &args {
                                     args_expanded.push(self.expand_text(
@@ -103,6 +122,9 @@ impl<'a> Preprocessor<'a> {
                                     &args,
                                     &args_expanded,
                                 );
+                                // Blue paint (C11 6.10.3.4): the macro's own name is
+                                // hidden only for the rescan of its replacement list.
+                                hide.insert(ident.to_owned());
                                 let expanded = self.expand_text(
                                     file,
                                     line_no,
@@ -114,6 +136,34 @@ impl<'a> Preprocessor<'a> {
                                     site_start,
                                 )?;
                                 hide.remove(ident);
+                                // ISO C 6.10.3.1 rescan (scoped), paste form: a
+                                // function-like expansion that collapses to a single
+                                // identifier naming another function-like macro (e.g.
+                                // `CONCATENATE(DEFINE_, COUNT_ARGS(X))(X)` dispatch)
+                                // splices the name back so the following tokens form
+                                // its invocation.
+                                let trimmed = expanded.trim();
+                                let is_single_ident = !trimmed.is_empty()
+                                    && trimmed
+                                        .bytes()
+                                        .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+                                if is_single_ident && !hide.contains(trimmed) {
+                                    let fn_params = self
+                                        .macros
+                                        .get(trimmed)
+                                        .map(|m| m.params.is_some())
+                                        .unwrap_or(false);
+                                    let rest = work.as_bytes();
+                                    let mut k = i;
+                                    while k < rest.len() && rest[k].is_ascii_whitespace() {
+                                        k += 1;
+                                    }
+                                    if fn_params && k < rest.len() && rest[k] == b'(' {
+                                        work = format!("{}{}", expanded, &work[i..]);
+                                        i = 0;
+                                        continue;
+                                    }
+                                }
                                 out.push_str(&expanded);
                                 if record_sites && !expanded.is_empty() {
                                     self.expansion_sites.push(ExpansionSite {

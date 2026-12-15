@@ -123,8 +123,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 span.start..end,
             ));
         }
-        if self.peek_sym("(") && is_type_specifier_start(self.tokens.get(self.index + 1), self.env)
-        {
+        let cast_entry = self.peek_sym("(")
+            && (is_type_specifier_start(self.tokens.get(self.index + 1), self.env)
+                || is_declaration_attribute_start(self.tokens, self.index + 1));
+        if cast_entry {
             self.index += 1;
             let (ty, q) = parse_type_specifier_with_quals(
                 self.tokens,
@@ -135,6 +137,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             )?;
             let (mut ty, _) =
                 parse_pointer_stars(ty, q, self.tokens, &mut self.index, self.file, self.env)?;
+            // GNU cast attribute: `( __force unsigned long )x` consumes
+            // declaration attributes between '(' and the type as well.
+            while is_declaration_attribute_start(self.tokens, self.index) {
+                consume_declaration_attribute(
+                    self.tokens,
+                    &mut self.index,
+                    self.file,
+                    self.source_len,
+                )?;
+            }
             // Optional array suffix for compound literal `(int[]){ 1, 2, 3 }` or `(int[4]){ ... }`
             let mut is_unsized_array_lit = false;
             if matches!(

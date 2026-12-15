@@ -26,6 +26,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Expr::Var(..) | Expr::AddrOf(..) | Expr::Deref(..) => self.lower_access_expr(expr),
             Expr::Arrow(..) | Expr::Field(..) => self.lower_member_expr(expr),
             Expr::Index(..) => self.lower_index_expr(expr),
+            Expr::StatementExpression { body, span } => self.lower_stmt_expr(body, span),
             _ => self.lower_sequence_expr(expr),
         }
     }

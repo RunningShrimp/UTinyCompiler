@@ -44,6 +44,7 @@ mod parse_fn_param_list_fn;
 mod parse_struct_specifier_fn;
 mod parse_top_level;
 mod parse_type_specifier_with_quals_fn;
+mod parse_typeof_expr_fn;
 mod parse_union_specifier_fn;
 mod restore_tokens_fn;
 mod sync_c11_top_level_fn;
@@ -83,10 +84,11 @@ use parse_declarator_impl_fn::parse_declarator_impl;
 use parse_enum_specifier_fn::{align_up, expect_slice_sym, parse_enum_specifier};
 use parse_struct_specifier_fn::parse_struct_specifier;
 pub(crate) use parse_type_specifier_with_quals_fn::parse_type_specifier_with_quals;
+pub(crate) use parse_typeof_expr_fn::typeof_expr_type;
 use parse_union_specifier_fn::parse_union_specifier;
 use restore_tokens_fn::{
-    count_brace_init_items, decode_char_literal, is_float_text, is_keyword_for_mode,
-    restore_tokens, tokenize, tokenize_bag,
+    canonical_keyword, count_brace_init_items, decode_char_literal, is_float_text,
+    is_keyword_for_mode, restore_tokens, tokenize, tokenize_bag,
 };
 pub(crate) use sync_c11_top_level_fn::{
     FunctionDecl, Parameter, Signature, Token, TokenKind, c11_types_compatible,

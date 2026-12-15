@@ -67,6 +67,18 @@ impl DeclParser {
         if is_constexpr {
             base_quals.is_const = true;
         }
+        // GNU attributes may sit between the declaration specifiers and the
+        // declarator (`void __attribute__((...)) fn(void);`) or trail a
+        // complete struct body (`} __attribute__((packed));`); the specifier
+        // loop only covers the pre-type position, so consume the rest here.
+        while is_declaration_attribute_start(&self.tokens, self.index) {
+            consume_declaration_attribute(
+                &self.tokens,
+                &mut self.index,
+                &self.file,
+                self.source_len,
+            )?;
+        }
         if self.consume_sym(";") {
             return Ok(None);
         }
@@ -78,6 +90,24 @@ impl DeclParser {
             &self.file,
             env,
         )?;
+        // GNU attributes may sit between the pointer stars and the
+        // identifier (`void * __attribute__((must_check)) fn(...)`); skip
+        // them without interpretation.
+        while is_declaration_attribute_start(&self.tokens, self.index) {
+            consume_declaration_attribute(
+                &self.tokens,
+                &mut self.index,
+                &self.file,
+                self.source_len,
+            )?;
+        }
+        // A completed specifier plus trailing GNU attributes and no declarator
+        // is a tagged struct/enum definition (text-patching.h
+        // `struct patched_insn { ... } __attribute__((packed));`): consume the
+        // empty declaration instead of demanding a declarator identifier.
+        if self.consume_sym(";") {
+            return Ok(None);
+        }
         // Support file-scope function pointer variable declarations: `static void *(*__malloc)(size_t) = NULL;`
         if matches!(
             (self.tokens.get(self.index), self.tokens.get(self.index + 1)),
@@ -95,6 +125,15 @@ impl DeclParser {
                 self.source_len,
                 env,
             )?;
+            // GNU attributes may trail the declarator before `=`/`;`.
+            while is_declaration_attribute_start(&self.tokens, self.index) {
+                consume_declaration_attribute(
+                    &self.tokens,
+                    &mut self.index,
+                    &self.file,
+                    self.source_len,
+                )?;
+            }
             let init_tokens = if self.consume_sym("=") {
                 let start = self.index;
                 let mut depth = 0usize;
@@ -152,6 +191,17 @@ impl DeclParser {
             .or_default()
             .merge(decl_attrs);
         visible.insert(name, signature.clone());
+        // GNU attributes may trail the complete declarator (`void
+        // panic(const char *fmt, ...) __attribute__((noreturn));`); skip
+        // them before the `;` or `{` that ends the declaration.
+        while is_declaration_attribute_start(&self.tokens, self.index) {
+            consume_declaration_attribute(
+                &self.tokens,
+                &mut self.index,
+                &self.file,
+                self.source_len,
+            )?;
+        }
         if self.consume_sym(";") {
             return Ok(Some(FunctionDecl {
                 signature,

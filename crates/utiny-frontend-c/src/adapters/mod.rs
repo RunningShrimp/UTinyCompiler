@@ -1,4 +1,6 @@
-//! Built-in C frontend adapters (`c0-safe/0.1`, `c11/0.2`, `c11/0.3`, `c23/0.4`) and their unit helpers (`SPEC-SPI-001`, `ADR-014`).
+//! Built-in C frontend adapters (`c0-safe/0.1`, `c11/0.2`, `c11/0.3`,
+//! `c23/0.4`, `c11-native/0.5`) and their unit helpers (`SPEC-SPI-001`,
+//! `ADR-014`).
 
 use crate::c0;
 use crate::c11;
@@ -10,8 +12,8 @@ use utiny_core::diagnostic::{
 use utiny_core::diagnostic_bag::DiagnosticBag;
 use utiny_core::diagnostic_explain::{ExplainExample, ExplainRule};
 use utiny_core::project::{
-    C0_PROFILE, C11_PROFILE, C11_V3_PROFILE, C23_V4_PROFILE, EntrySignaturePolicy, IrVersion,
-    ProfileDescriptor, ProjectInput, TARGET, TARGET_VM64_V2,
+    C0_PROFILE, C11_NATIVE_V5_PROFILE, C11_PROFILE, C11_V3_PROFILE, C23_V4_PROFILE,
+    EntrySignaturePolicy, IrVersion, ProfileDescriptor, ProjectInput, TARGET, TARGET_VM64_V2,
 };
 use utiny_core::source::{Snapshot, digest_bytes};
 use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};
@@ -26,6 +28,7 @@ use utiny_frontend_spi::{BodyCache, BodyCacheV2, LexCache};
 use utiny_ir::v2::VerifiedLibraryArchive;
 
 mod c11_header_map_fn;
+mod c11_native_frontend;
 mod c11_unit_inlining_fn;
 mod c11_v2_frontend;
 mod c11_v3_frontend;
@@ -35,6 +38,7 @@ use c11_header_map_fn::{
     build_c_semicolon_suggestion, c11_header_map, extract_c_dependencies_with_mode,
     extract_c11_dependencies,
 };
+pub use c11_native_frontend::C11NativeFrontend;
 pub use c11_v2_frontend::C11V3Frontend;
 use c11_v2_frontend::{compile_c_unit, prepare_c_unit_key};
 pub use c11_v3_frontend::C23V4Frontend;

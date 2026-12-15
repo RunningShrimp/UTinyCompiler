@@ -18,11 +18,22 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     C11Type::Int
                 }
             }
-            Expr::Deref(inner, _) => match inner.as_ref() {
-                Expr::Var(name, _) => match self.find_local(name).map(|l| l.ty) {
-                    Some(C11Type::Pointer { target, .. }) => *target,
-                    _ => C11Type::Int,
-                },
+            Expr::Deref(inner, _) => match self.expr_static_ty(inner) {
+                Some(C11Type::Pointer { target, .. }) | Some(C11Type::Array(target, _)) => *target,
+                _ => C11Type::Int,
+            },
+            Expr::Index(base, _, _) => match self.expr_static_ty(base) {
+                Some(C11Type::Array(elem, _)) | Some(C11Type::Pointer { target: elem, .. }) => {
+                    *elem
+                }
+                _ => C11Type::Int,
+            },
+            Expr::AddrOf(..) => C11Type::Pointer {
+                target: Box::new(C11Type::Void),
+                quals: Qualifiers::default(),
+            },
+            Expr::Field(..) | Expr::Arrow(..) => match self.expr_static_ty(expr) {
+                Some(t) => t,
                 _ => C11Type::Int,
             },
             _ => C11Type::Int,
@@ -40,50 +51,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     pub(super) fn expr_is_array_lvalue(&self, expr: &Expr) -> bool {
-        fn static_ty(this: &BodyLowerer<'_, '_, '_>, e: &Expr) -> Option<C11Type> {
-            match e {
-                Expr::Var(name, _) => this.find_local(name).map(|l| l.ty),
-                Expr::Field(obj, fname, _) => match static_ty(this, obj)? {
-                    C11Type::Struct(sid) => this.env.structs[sid]
-                        .fields
-                        .iter()
-                        .find(|f| f.name == *fname)
-                        .map(|f| f.ty.clone()),
-                    C11Type::Union(uid) => this.env.unions[uid]
-                        .fields
-                        .iter()
-                        .find(|(n, _)| n == fname)
-                        .map(|(_, t)| t.clone()),
-                    _ => None,
-                },
-                Expr::Arrow(ptr, fname, _) => match static_ty(this, ptr)? {
-                    C11Type::Pointer { target, .. } => match *target {
-                        C11Type::Struct(sid) => this.env.structs[sid]
-                            .fields
-                            .iter()
-                            .find(|f| f.name == *fname)
-                            .map(|f| f.ty.clone()),
-                        C11Type::Union(uid) => this.env.unions[uid]
-                            .fields
-                            .iter()
-                            .find(|(n, _)| n == fname)
-                            .map(|(_, t)| t.clone()),
-                        _ => None,
-                    },
-                    _ => None,
-                },
-                Expr::Deref(ptr, _) => match static_ty(this, ptr)? {
-                    C11Type::Pointer { target, .. } => Some(*target),
-                    _ => None,
-                },
-                Expr::Index(base, _, _) => match static_ty(this, base)? {
-                    C11Type::Array(elem, _) | C11Type::Pointer { target: elem, .. } => Some(*elem),
-                    _ => None,
-                },
-                _ => None,
-            }
-        }
-        matches!(static_ty(self, expr), Some(C11Type::Array(..)))
+        matches!(self.expr_static_ty(expr), Some(C11Type::Array(..)))
     }
 
     pub(super) fn lower_expr_converted(

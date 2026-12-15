@@ -106,3 +106,24 @@ int CAT(foo_, bar) = 42;\n\
 int main(void) { printf(\"%d\\n\", foo_bar); return 0; }\n";
     assert_eq!(vm_stdout(&build_c11(&p, src)), "42\n");
 }
+
+/// GNU named-variadic stringify: the kernel defines
+/// `#define __stringify_1(x...) #x`, so after the `x` -> `__VA_ARGS__` body
+/// rename the stringize operand is `#__VA_ARGS__`. The operand must resolve
+/// to the joined variadic argument spelling, not leak a bare `#` into the
+/// expansion (the bare `#` previously tripped the C tokenizer's
+/// E-UNSUPPORTED-FEATURE directive guard across the whole L1 sample).
+#[test]
+fn stringizes_va_args_of_named_variadic() {
+    let p = TempProject::new("vargc");
+    let src = "#include <stdio.h>\n\
+#define STR1(x...) #x\n\
+#define STR(x) STR1(x)\n\
+#define SIZE 768\n\
+int main(void) {
+    printf(\"%s\\n\", STR1(NAME));
+    printf(\"%s\\n\", STR(SIZE));
+    return 0;
+}\n";
+    assert_eq!(vm_stdout(&build_c11(&p, src)), "NAME\n768\n");
+}

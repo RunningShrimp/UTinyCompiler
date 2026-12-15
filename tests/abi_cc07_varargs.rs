@@ -1,8 +1,10 @@
 //! ABI-CC-07: C variadic functions cannot cross the utiny.abi.v1 boundary.
 //!
-//! IR v2 has no variadic signature, so the C frontend rejects an explicit
-//! variadic signature at the boundary instead of silently lowering it as a
-//! fixed-arity function.
+//! IR v2 has no variadic signature, so the C frontend rejects a variadic
+//! definition that consumes the variable tail (va_start/va_arg/va_copy)
+//! instead of silently lowering it as a fixed-arity function. A definition
+//! that never touches the tail is semantically fixed-arity and stays legal
+//! (kernel fallback stubs, e.g. linux/printk.h).
 
 use std::fs;
 use std::path::PathBuf;
@@ -105,7 +107,8 @@ fn test_abi_cc07_03_variadic_definition_is_rejected_in_program_profile() {
     let p = TempProject::new(
         "c11/0.2",
         "03",
-        "int abi_var_export(int a, ...) { return a; }\nint main(void) { return 0; }\n",
+        // Consumes the tail via va_start: unrepresentable in IR v2.
+        "int abi_var_export(int a, ...) { va_start(a); return a; }\nint main(void) { return 0; }\n",
     );
     let out = p.check();
     assert!(
@@ -144,7 +147,8 @@ fn test_abi_cc07_05_variadic_definition_is_rejected_in_modular_profile() {
     let p = TempProject::new(
         "c11/0.3",
         "05",
-        "int abi_var_export_v3(int a, ...) { return a; }\nint main(void) { return 0; }\n",
+        // Consumes the tail via va_arg: unrepresentable in IR v2.
+        "int abi_var_export_v3(int a, ...) { va_arg(a, int); return a; }\nint main(void) { return 0; }\n",
     );
     let out = p.check();
     assert!(

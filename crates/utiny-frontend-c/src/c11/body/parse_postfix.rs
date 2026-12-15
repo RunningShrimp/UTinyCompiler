@@ -164,6 +164,49 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
             TokenKind::Symbol(s) if s == "(" => {
                 self.index += 1;
+                // GNU statement expression `({ stmt; value; })`: capture the
+                // balanced `{ ... }` token range; statements lower in place
+                // when the enclosing expression lowers this node.
+                if matches!(
+                    self.tokens.get(self.index),
+                    Some(Token { kind: TokenKind::Symbol(b), .. }) if b == "{"
+                ) {
+                    let start = self.index;
+                    let mut depth = 0usize;
+                    let mut end = None;
+                    while let Some(t) = self.tokens.get(self.index) {
+                        if let TokenKind::Symbol(sym) = &t.kind {
+                            match sym.as_str() {
+                                "{" | "(" | "[" => depth += 1,
+                                "}" | ")" | "]" => {
+                                    depth -= 1;
+                                    if depth == 0 && sym == "}" {
+                                        self.index += 1;
+                                        end = Some(self.index);
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        self.index += 1;
+                    }
+                    let Some(end) = end else {
+                        return Err(c11_error(
+                            self.file,
+                            span,
+                            "E-C11-SYNTAX",
+                            "parse",
+                            "unterminated statement expression",
+                        ));
+                    };
+                    self.expect_sym(")")?;
+                    let span = span.start..self.tokens[self.index - 1].span.end;
+                    return Ok(Expr::StatementExpression {
+                        body: start..end,
+                        span,
+                    });
+                }
                 let e = self.parse_expr()?;
                 self.expect_sym(")")?;
                 Ok(e)

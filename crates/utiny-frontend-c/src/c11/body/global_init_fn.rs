@@ -61,6 +61,8 @@ pub(in crate::c11) fn build_global_init_function(
         block_depth: 0,
         last_terminator_span: None,
         last_stmt_had_fallthrough_attr: false,
+        stmt_expr_depth: usize::MAX,
+        stmt_expr_result_ty: None,
     };
     lowerer.current = Some(lowerer.new_block());
     // Bind every global to its program-level cell, then run initializers in

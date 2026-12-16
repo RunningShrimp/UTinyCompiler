@@ -108,3 +108,38 @@ int main(void) {
         "7\n",
     );
 }
+
+/// TEST-C-MACRODECL-03 — `arch/x86/include/asm/segment.h:255:31`
+/// (kernel/sys_ni.c first error, `E-C11-SYNTAX: expected symbol (`).
+/// The kernel's `alternative_io` macro expands `asm_inline` to
+/// `asm __inline volatile(...)`; the GNU `__inline` spelling inside an
+/// asm statement must behave exactly like `asm inline`. Check-only (the
+/// probe runs `utiny check`): the portable VM cannot execute real
+/// instructions, so the assertion is the parse/type-check gate.
+#[test]
+fn asm_inline_macro_expands_to_gnu_inline_qualifier() {
+    let p = TempProject::new("asm-inline-qual");
+    p.write(
+        "main.c",
+        r#"#define asm_inline asm __inline
+static unsigned long probe(void)
+{
+	unsigned long p;
+	asm_inline volatile("movl $7, %k[p]" : [p] "=r" (p) : "i" (0));
+	return p;
+}
+int main(void) {
+	(void)probe();
+	return 0;
+}
+"#,
+    );
+    p.write(
+        "project.json",
+        "{\"language_profile\":\"c11-native/0.5\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"],\"stdlib\":true}",
+    );
+    let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
+    Session::new()
+        .build(&input)
+        .unwrap_or_else(|e| panic!("asm __inline qualifier must build: {e:?}"));
+}

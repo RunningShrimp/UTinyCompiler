@@ -27,18 +27,29 @@ impl DynArena {
         }
     }
 
-    pub(super) fn charge(&mut self, count: usize, source: &SourceSpan) -> DiagnosticResult<()> {
-        let next = self.alloc_items.saturating_add(count);
-        if next > self.max_items {
-            return Err(Diagnostic::runtime_fault(
-                "E-VM-MEMORY-BUDGET",
-                "dynamic container allocation exceeds VM memory budget",
-                "reduce container size or increase max_memory_bytes",
-                Some(source),
-            ));
+    /// Rejects a container of `count` items that would not fit the budget,
+    /// without charging it: for a value that is built before `new_list` can
+    /// store it, so the fault comes before the allocation instead of after.
+    pub(super) fn ensure_budget(&self, count: usize, source: &SourceSpan) -> DiagnosticResult<()> {
+        if self.alloc_items.saturating_add(count) > self.max_items {
+            return Err(Self::budget_fault(source));
         }
-        self.alloc_items = next;
         Ok(())
+    }
+
+    pub(super) fn charge(&mut self, count: usize, source: &SourceSpan) -> DiagnosticResult<()> {
+        self.ensure_budget(count, source)?;
+        self.alloc_items = self.alloc_items.saturating_add(count);
+        Ok(())
+    }
+
+    fn budget_fault(source: &SourceSpan) -> Box<Diagnostic> {
+        Diagnostic::runtime_fault(
+            "E-VM-MEMORY-BUDGET",
+            "dynamic container allocation exceeds VM memory budget",
+            "reduce container size or increase max_memory_bytes",
+            Some(source),
+        )
     }
 
     pub fn new_list(&mut self, items: Vec<DynVal>, source: &SourceSpan) -> DiagnosticResult<u64> {

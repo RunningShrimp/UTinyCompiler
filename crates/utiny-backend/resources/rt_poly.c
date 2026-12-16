@@ -1402,33 +1402,52 @@ utiny_dyn_t *utiny_dyn_sub(const utiny_dyn_t *a, const utiny_dyn_t *b) {
     return utiny_dyn_float_bits(c.u);
 }
 
+/* The count of `seq * n`, as the VM reads it: a negative count repeats zero
+ * times, one outside the 64-bit range is a range fault, not zero. */
+static int64_t utiny_dyn_repeat_count(const utiny_dyn_t *count) {
+    int ok;
+    int64_t n = utiny_bigint_to_i64(utiny_dyn_as_bigint(count), &ok);
+    if (!ok) { utiny_dyn_trap("integer index out of 64-bit range"); }
+    return n < 0 ? 0 : n;
+}
+
+/* `count` elements of `size` bytes plus `extra` bytes, as a size to allocate.
+ * A span that does not fit in 64 bits cannot be allocated: it fails like an
+ * exhausted heap instead of wrapping into a small block the caller then
+ * writes past. */
+static int64_t utiny_dyn_span(int64_t size, int64_t count, int64_t extra) {
+    if (size > 0 && count > 0 && count > (INT64_MAX - extra) / size) { utiny_dyn_trap("out of memory"); }
+    return size * count + extra;
+}
+
 utiny_dyn_t *utiny_dyn_mul(const utiny_dyn_t *a, const utiny_dyn_t *b) {
     /* sequence repetition */
     if ((a->tag == UTINY_DYN_STR && utiny_dyn_is_int_like(b)) || (utiny_dyn_is_int_like(a) && b->tag == UTINY_DYN_STR)) {
         const utiny_dyn_t *s = a->tag == UTINY_DYN_STR ? a : b;
-        int64_t n = 0;
-        { int ok; n = utiny_bigint_to_i64(utiny_dyn_as_bigint(a->tag == UTINY_DYN_STR ? b : a), &ok); if (!ok || n < 0) { n = 0; } }
-        int64_t total = s->u.str.len * n;
-        uint8_t *buf = (uint8_t *)utiny_dyn_alloc(total + 1);
+        int64_t n = utiny_dyn_repeat_count(a->tag == UTINY_DYN_STR ? b : a);
+        /* one byte more than the repeats: the terminator */
+        int64_t bytes = utiny_dyn_span(s->u.str.len, n, 1);
+        if (bytes == 1) { return utiny_dyn_str(s->u.str.data, 0); }
+        uint8_t *buf = (uint8_t *)utiny_dyn_alloc(bytes);
         for (int64_t i = 0; i < n; i++) { memcpy(buf + i * s->u.str.len, s->u.str.data, (size_t)s->u.str.len); }
-        return utiny_dyn_str(buf, total);
+        return utiny_dyn_str(buf, bytes - 1);
     }
     if ((a->tag == UTINY_DYN_LIST && utiny_dyn_is_int_like(b)) || (utiny_dyn_is_int_like(a) && b->tag == UTINY_DYN_LIST)) {
         const utiny_dyn_t *lst = a->tag == UTINY_DYN_LIST ? a : b;
-        int64_t n = 0;
-        { int ok; n = utiny_bigint_to_i64(utiny_dyn_as_bigint(a->tag == UTINY_DYN_LIST ? b : a), &ok); if (!ok || n < 0) { n = 0; } }
+        int64_t n = utiny_dyn_repeat_count(a->tag == UTINY_DYN_LIST ? b : a);
         utiny_dyn_list_t *l = utiny_dyn_list_get(lst->u.arena_id);
-        int64_t total = l->len * n;
-        utiny_dyn_t **items = (utiny_dyn_t **)utiny_dyn_alloc((int64_t)sizeof(utiny_dyn_t *) * (total > 0 ? total : 1));
+        int64_t total = utiny_dyn_span(l->len, n, 0);
+        if (total == 0) { return utiny_dyn_list_from_items(l->items, 0); }
+        utiny_dyn_t **items = (utiny_dyn_t **)utiny_dyn_alloc(utiny_dyn_span((int64_t)sizeof(utiny_dyn_t *), total, 0));
         for (int64_t i = 0; i < n; i++) { for (int64_t j = 0; j < l->len; j++) { items[i * l->len + j] = l->items[j]; } }
         return utiny_dyn_list_from_items(items, total);
     }
     if ((a->tag == UTINY_DYN_TUPLE && utiny_dyn_is_int_like(b)) || (utiny_dyn_is_int_like(a) && b->tag == UTINY_DYN_TUPLE)) {
         const utiny_dyn_t *t = a->tag == UTINY_DYN_TUPLE ? a : b;
-        int64_t n = 0;
-        { int ok; n = utiny_bigint_to_i64(utiny_dyn_as_bigint(a->tag == UTINY_DYN_TUPLE ? b : a), &ok); if (!ok || n < 0) { n = 0; } }
-        int64_t total = t->u.tuple.len * n;
-        utiny_dyn_t **items = (utiny_dyn_t **)utiny_dyn_alloc((int64_t)sizeof(utiny_dyn_t *) * (total > 0 ? total : 1));
+        int64_t n = utiny_dyn_repeat_count(a->tag == UTINY_DYN_TUPLE ? b : a);
+        int64_t total = utiny_dyn_span(t->u.tuple.len, n, 0);
+        if (total == 0) { return utiny_dyn_tuple_from_items(t->u.tuple.items, 0); }
+        utiny_dyn_t **items = (utiny_dyn_t **)utiny_dyn_alloc(utiny_dyn_span((int64_t)sizeof(utiny_dyn_t *), total, 0));
         for (int64_t i = 0; i < n; i++) { for (int64_t j = 0; j < t->u.tuple.len; j++) { items[i * t->u.tuple.len + j] = t->u.tuple.items[j]; } }
         return utiny_dyn_tuple_from_items(items, total);
     }

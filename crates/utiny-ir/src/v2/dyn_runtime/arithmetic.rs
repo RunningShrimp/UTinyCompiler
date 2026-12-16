@@ -83,30 +83,23 @@ impl DynArena {
             (DynVal::List(id), DynVal::Int(_) | DynVal::Bool(_)) => {
                 let n = dyn_as_i64(&rhs, source)?.max(0) as usize;
                 let items = self.list(*id).cloned().unwrap_or_default();
-                let mut out = Vec::with_capacity(items.len().saturating_mul(n));
-                for _ in 0..n {
-                    out.extend(items.iter().cloned());
-                }
-                let nid = self.new_list(out, source)?;
+                self.ensure_budget(items.len().saturating_mul(n), source)?;
+                let nid = self.new_list(repeat_items(&items, n), source)?;
                 Ok(DynVal::List(nid))
             }
             (DynVal::Int(_) | DynVal::Bool(_), DynVal::List(id)) => {
                 let n = dyn_as_i64(&lhs, source)?.max(0) as usize;
                 let items = self.list(*id).cloned().unwrap_or_default();
-                let mut out = Vec::with_capacity(items.len().saturating_mul(n));
-                for _ in 0..n {
-                    out.extend(items.iter().cloned());
-                }
-                let nid = self.new_list(out, source)?;
+                self.ensure_budget(items.len().saturating_mul(n), source)?;
+                let nid = self.new_list(repeat_items(&items, n), source)?;
                 Ok(DynVal::List(nid))
             }
             (DynVal::Tuple(items), DynVal::Int(_) | DynVal::Bool(_)) => {
                 let n = dyn_as_i64(&rhs, source)?.max(0) as usize;
-                let mut out = Vec::with_capacity(items.len().saturating_mul(n));
-                for _ in 0..n {
-                    out.extend(items.iter().cloned());
-                }
-                Ok(DynVal::Tuple(out))
+                // tuples take no budget (as everywhere else), but one that
+                // could not fit is still refused before it is built
+                self.ensure_budget(items.len().saturating_mul(n), source)?;
+                Ok(DynVal::Tuple(repeat_items(items, n)))
             }
             _ => eval_numeric_mul(lhs, rhs, source),
         }
@@ -273,4 +266,17 @@ impl DynArena {
         .map_err(|e| bigint_err(e, source))?;
         Ok(DynVal::Int(res))
     }
+}
+
+/// `items` repeated `n` times: the result of `seq * n` (a negative count is
+/// already 0). An empty sequence is free whatever the count, which is never
+/// iterated for it.
+fn repeat_items(items: &[DynVal], n: usize) -> Vec<DynVal> {
+    let mut out = Vec::with_capacity(items.len().saturating_mul(n));
+    if !items.is_empty() {
+        for _ in 0..n {
+            out.extend_from_slice(items);
+        }
+    }
+    out
 }

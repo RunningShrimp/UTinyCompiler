@@ -3,6 +3,12 @@
 //! Every external process this crate starts is spawned through a fixed literal
 //! launcher and carries the probed compiler path as its own argv entry. No shell
 //! is involved and no dynamic value is ever parsed as a program name.
+//!
+//! Every child runs in a deterministic environment: `LC_ALL`, `TZ` and
+//! `SOURCE_DATE_EPOCH` stay pinned, and the parent `PATH` is kept verbatim
+//! because the clang/gcc drivers exec their own sub-binaries (`ld`, `as`) by
+//! bare name through `PATH`; dropping it turns native linking into a
+//! posix_spawn "No such file or directory" failure.
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
@@ -48,7 +54,11 @@ impl ToolchainCommand {
 
     /// Builds the real process command: the literal /usr/bin/env wrapper, the
     /// compiler path as argv[0] to env, then the compiler's own arguments.
-    /// The environment is cleared and pinned for reproducible host output.
+    /// The environment is cleared and pinned for reproducible host output,
+    /// keeping the parent `PATH`: the clang/gcc drivers exec their own
+    /// sub-binaries (`ld`, `as`) by bare name through `PATH`, so an empty
+    /// `PATH` fails native linking with posix_spawn "No such file or
+    /// directory". The pinned variables stay pinned.
     fn std_command(&self) -> Command {
         let mut command = Command::new("/usr/bin/env");
         command
@@ -58,6 +68,9 @@ impl ToolchainCommand {
             .env("LC_ALL", "C")
             .env("TZ", "UTC")
             .env("SOURCE_DATE_EPOCH", "0");
+        if let Some(path) = std::env::var_os("PATH") {
+            command.env("PATH", path);
+        }
         command
     }
 
@@ -225,6 +238,45 @@ mod tests {
             .expect("a program path with spaces must reach env as one argv entry");
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout), "hello world");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_driver_process_05_child_keeps_path_for_subprocess_tools() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "utiny path probe {}-{}",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::create_dir_all(&dir).expect("create fixture dir");
+        let path = dir.join("path probe");
+        std::fs::write(&path, "#!/bin/sh\nprintf '%s' \"$PATH\"\n").expect("write fixture");
+        let mut permissions = std::fs::metadata(&path)
+            .expect("fixture metadata")
+            .permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&path, permissions).expect("fixture mode");
+
+        let expected = std::env::var_os("PATH").expect("the test runner must export a PATH");
+        let output = ToolchainCommand::new("native toolchain", &path)
+            .output()
+            .expect("a PATH probe script must be spawnable");
+        assert!(
+            output.status.success(),
+            "the PATH probe script must succeed"
+        );
+        assert_eq!(
+            output.stdout,
+            expected.as_bytes(),
+            "the child must inherit the parent PATH byte for byte; expected {:?}, actual {:?}",
+            String::from_utf8_lossy(expected.as_bytes()),
+            String::from_utf8_lossy(&output.stdout),
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

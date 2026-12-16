@@ -174,7 +174,7 @@ impl<'a> Preprocessor<'a> {
                         }
                     }
                     "include" if active => {
-                        self.handle_include(file, &line_span, rest, depth)?;
+                        self.handle_include(file, &line_span, rest, depth, line_no)?;
                     }
                     "pragma" if active => {
                         if rest.trim() == "once" {

@@ -9,46 +9,11 @@ pub const MAX_MULTI_LINE_INVOCATION_LINES: usize = 256;
 
 pub const MAX_PREPROC_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Debug, Clone)]
-pub struct MacroOrigin {
-    pub name: String,
-    pub file: String,
-    pub span: Range<usize>,
-}
-
-#[derive(Debug, Clone)]
-pub struct ExpansionSite {
-    pub expanded_range: Range<usize>,
-    pub call_file: String,
-    pub call_span: Range<usize>,
-    pub macro_origin: MacroOrigin,
-}
-
-#[derive(Debug, Clone)]
-pub struct LineOrigin {
-    pub expanded_range: Range<usize>,
-    pub file: String,
-    pub orig_range: Range<usize>,
-}
-
-#[derive(Debug, Clone)]
-pub struct DirectUserInclude {
-    pub include_name: String,
-    pub resolved_path: String,
-    pub directive_span: Range<usize>,
-    pub expanded_range: Range<usize>,
-}
-
-#[derive(Debug, Clone)]
-pub struct PreprocessedUnit {
-    pub expanded: String,
-    pub included_headers: Vec<String>,
-    pub include_edges: Vec<(String, String)>,
-    pub macro_defs: BTreeMap<String, MacroOrigin>,
-    pub expansion_sites: Vec<ExpansionSite>,
-    pub line_origins: Vec<LineOrigin>,
-    pub direct_user_includes: Vec<DirectUserInclude>,
-}
+/// Cumulative expansion-work budget charged by `Preprocessor::charge_work`
+/// (expanded bytes, prescans, bodies, splice/join rewrites). Bombs never
+/// complete a line, so the final-output check cannot stop them; healthy
+/// kernel-scale units measure in the tens of MiB.
+pub const MAX_EXPANSION_WORK_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub(crate) struct MacroDef {
@@ -79,6 +44,7 @@ pub(crate) struct Preprocessor<'a> {
     /// GNU `__COUNTER__` builtin: monotonically increasing per unit.
     pub(crate) counter: u32,
     pub(crate) output: String,
+    pub(crate) expansion_work: usize,
 }
 
 /// C language standard edition mode (`SPEC-STD-001`, `ADR-016`).
@@ -148,7 +114,7 @@ pub fn preprocess_unit_with_mode(
 }
 
 /// Variant of [`preprocess_unit_with_mode`] that force-includes the named
-/// headers before the unit's own first line (clang/gcc `-include` semantics).
+/// headers before the unit's first line (clang/gcc `-include` semantics).
 pub fn preprocess_unit_with_mode_and_forced(
     file_path: &str,
     source: &str,
@@ -193,6 +159,7 @@ pub fn preprocess_unit_with_mode_and_forced(
         direct_user_includes: Vec::new(),
         counter: 0,
         output: String::new(),
+        expansion_work: 0,
     };
     // Forced includes (`-include` semantics): processed as real files pushed
     // before the unit's first line; origins/spans point at the forced file.

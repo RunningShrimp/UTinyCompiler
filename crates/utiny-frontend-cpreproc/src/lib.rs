@@ -9,6 +9,7 @@ use utiny_core::diagnostic::{
 };
 use utiny_core::diagnostic_bag::DiagnosticBag;
 
+mod charge_work_fn;
 mod collect_ident_words_fn;
 mod expand_text;
 mod handle_define;
@@ -23,16 +24,17 @@ mod process_file;
 mod skip_pragma_operator_fn;
 mod substitute_macro_body_fn;
 mod tokenize_pp_expr_fn;
+mod types;
 
 pub use collect_ident_words_fn::attach_preproc_provenance;
 use collect_ident_words_fn::emit_unused_include_warnings;
 use handle_define_va_rename::rename_word;
 use join_invocation_fn::{JoinCtx, JoinLineOutcome};
 pub use limits::{
-    CStandardMode, DirectUserInclude, ExpansionSite, LineOrigin, MAX_INCLUDE_DEPTH,
-    MAX_MACRO_DEPTH, MAX_PREPROC_OUTPUT_BYTES, MacroOrigin, PreprocessedUnit, preprocess_unit,
-    preprocess_unit_bag, preprocess_unit_bag_with_mode, preprocess_unit_bag_with_mode_and_forced,
-    preprocess_unit_with_mode, preprocess_unit_with_mode_and_forced,
+    CStandardMode, MAX_EXPANSION_WORK_BYTES, MAX_INCLUDE_DEPTH, MAX_MACRO_DEPTH,
+    MAX_PREPROC_OUTPUT_BYTES, preprocess_unit, preprocess_unit_bag, preprocess_unit_bag_with_mode,
+    preprocess_unit_bag_with_mode_and_forced, preprocess_unit_with_mode,
+    preprocess_unit_with_mode_and_forced,
 };
 use limits::{CondFrame, MAX_MULTI_LINE_INVOCATION_LINES, MacroDef, Preprocessor};
 pub use pp_expr_parser::c11_error;
@@ -45,3 +47,4 @@ use pp_text_utils::{
 use skip_pragma_operator_fn::skip_pragma_operator;
 use substitute_macro_body_fn::substitute_macro_body;
 use tokenize_pp_expr_fn::{PpExprParser, tokenize_pp_expr};
+pub use types::{DirectUserInclude, ExpansionSite, LineOrigin, MacroOrigin, PreprocessedUnit};

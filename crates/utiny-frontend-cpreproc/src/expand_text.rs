@@ -22,17 +22,16 @@ impl<'a> Preprocessor<'a> {
                 format!("macro expansion depth exceeded maximum ({MAX_MACRO_DEPTH})"),
             ));
         }
+        self.charge_work(file, call_span, input.len())?;
         let mut out = String::with_capacity(input.len());
-        // Kept "fallthrough" marker comments stay inert to macro expansion
-        // (C11 5.1.1.2p3): interior lines of a kept block comment carry no
-        // `/*`, so the open state spans the depth-0 per-line top-level calls.
+        // Kept "fallthrough" marker comments stay inert to macro expansion (C11 5.1.1.2p3): an unterminated opener spans depth-0 per-line calls.
         if depth == 0 && (*kept_open || opens_kept_comment(input)) {
             *kept_open = !input.contains("*/");
             return Ok(input.to_owned());
         }
-        // Rescan worklist (ISO C 6.10.3.1): object-like expansion results are spliced
-        // back in front of the remaining input so a produced function-like macro name
-        // (e.g. `#define A B` + `A(x)` -> `B(x)`) is expanded in turn.
+        // Rescan worklist (ISO C 6.10.3.1): expansion results are spliced back
+        // in front of the remaining input so a produced macro name (e.g.
+        // `#define A B` + `A(x)` -> `B(x)`) is expanded in turn.
         let mut work = input.to_owned();
         let mut i = 0;
         while i < work.len() {
@@ -44,11 +43,9 @@ impl<'a> Preprocessor<'a> {
                 out.push_str(&work[start..i]);
                 continue;
             }
-            // Comments never enter macro expansion (C11 5.1.1.2p3: comments are
-            // replaced by whitespace before tokenization). pp_text_utils keeps
-            // "fallthrough" marker comments verbatim, so a macro whose value
-            // itself ends in such a comment (`do {} while (0) /* fallthrough */`)
-            // must not leak its `*/` into an enclosing kept comment.
+            // Comments never enter macro expansion (C11 5.1.1.2p3). pp_text_utils
+            // keeps "fallthrough" marker comments verbatim, so a macro value that
+            // ends in one must not leak its `*/` into an enclosing kept comment.
             if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
                 let start = i;
                 i += 2;
@@ -78,8 +75,7 @@ impl<'a> Preprocessor<'a> {
                     out.push_str(&line_no.to_string());
                     continue;
                 }
-                // GNU builtin: sequential counter, expanded even next to `##`
-                // (the argument pre-pass below handles the paste case).
+                // GNU builtin: sequential counter, expanded even next to `##`.
                 if ident == "__COUNTER__" {
                     let value = self.counter;
                     self.counter += 1;
@@ -100,6 +96,7 @@ impl<'a> Preprocessor<'a> {
                 }
                 if !hide.contains(ident) {
                     if let Some(mdef) = self.macros.get(ident).cloned() {
+                        self.charge_work(file, call_span, mdef.body.len())?;
                         if let Some(ref params) = mdef.params {
                             // Function-like macro requires `(`
                             let mut j = i;
@@ -117,9 +114,8 @@ impl<'a> Preprocessor<'a> {
                                         )
                                     })?;
                                 i = end_pos;
-                                // GCC evaluates `__COUNTER__` even in `##`
-                                // operands, where C11 otherwise forbids macro
-                                // expansion; pre-substitute the raw spellings.
+                                // GCC evaluates `__COUNTER__` even in `##` operands,
+                                // where C11 forbids expansion; pre-substitute raw spellings.
                                 for arg in &mut args {
                                     if arg.contains("__COUNTER__") {
                                         *arg = replace_counter_words(arg, &mut self.counter);
@@ -127,14 +123,14 @@ impl<'a> Preprocessor<'a> {
                                 }
                                 let site_start = base_out_offset + out.len();
                                 // C11 6.10.3.1p1: each argument is fully macro-expanded
-                                // before substitution, as if it formed the rest of the
-                                // preprocessing file — the invoking macro's own name is
-                                // NOT hidden during the argument prescan (nested
-                                // `__PASTE(_, __COUNTER__)` chains depend on this);
-                                // #/## operands are exempt and substitute_macro_body
-                                // keeps the raw spelling there.
+                                // before substitution; the invoking macro's own name is
+                                // NOT hidden during the prescan (nested
+                                // `__PASTE(_, __COUNTER__)` chains depend on this).
+                                // #/## operands are exempt: substitute_macro_body keeps
+                                // the raw spelling there.
                                 let mut args_expanded = Vec::with_capacity(args.len());
                                 for arg in &args {
+                                    self.charge_work(file, call_span, arg.len())?;
                                     args_expanded.push(self.expand_text(
                                         file,
                                         line_no,
@@ -154,6 +150,7 @@ impl<'a> Preprocessor<'a> {
                                     &args,
                                     &args_expanded,
                                 );
+                                self.charge_work(file, call_span, substituted.len())?;
                                 // Blue paint (C11 6.10.3.4): the macro's own name is
                                 // hidden only for the rescan of its replacement list.
                                 hide.insert(ident.to_owned());
@@ -169,10 +166,9 @@ impl<'a> Preprocessor<'a> {
                                     site_start,
                                 )?;
                                 hide.remove(ident);
-                                // ISO C 6.10.3.1 rescan (scoped), paste form: a
-                                // function-like expansion that collapses to a single
-                                // identifier naming another function-like macro (e.g.
-                                // `CONCATENATE(DEFINE_, COUNT_ARGS(X))(X)` dispatch)
+                                // ISO C 6.10.3.1 rescan (scoped), paste form: an fn-like
+                                // expansion collapsing to a single identifier naming
+                                // another fn-like macro (`CONCATENATE(...)` dispatch)
                                 // splices the name back so the following tokens form
                                 // its invocation.
                                 let trimmed = expanded.trim();
@@ -192,6 +188,8 @@ impl<'a> Preprocessor<'a> {
                                         k += 1;
                                     }
                                     if fn_params && k < rest.len() && rest[k] == b'(' {
+                                        let splice_bytes = expanded.len() + work.len() - i;
+                                        self.charge_work(file, call_span, splice_bytes)?;
                                         work = format!("{}{}", expanded, &work[i..]);
                                         i = 0;
                                         continue;
@@ -237,9 +235,11 @@ impl<'a> Preprocessor<'a> {
                                     .unwrap_or(false);
                             if redirects_to_fn_macro {
                                 // ISO C 6.10.3.1 rescan (scoped): an object-like macro whose
-                                // body is exactly a function-like macro name splices the name
-                                // back so the following tokens form its invocation. Scoped to
-                                // this exact shape to keep hide-set semantics intact.
+                                // body is exactly a fn-like macro name splices the name back
+                                // for the following tokens; scoped to this shape so the
+                                // hide-set semantics stay intact.
+                                let splice_bytes = expanded.len() + work.len() - i;
+                                self.charge_work(file, call_span, splice_bytes)?;
                                 work = format!("{}{}", expanded, &work[i..]);
                                 i = 0;
                                 continue;
@@ -263,6 +263,7 @@ impl<'a> Preprocessor<'a> {
             out.push(b as char);
             i += 1;
         }
+        self.charge_work(file, call_span, out.len())?;
         Ok(out)
     }
 

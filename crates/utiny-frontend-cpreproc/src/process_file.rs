@@ -27,8 +27,7 @@ impl<'a> Preprocessor<'a> {
             }
         }
         let mut line_idx = 0usize;
-        // Cross-line state for kept "fallthrough" marker comments (see
-        // expand_text): true while a kept block comment is still open.
+        // Cross-line kept-"fallthrough" state (see expand_text): true while a kept block comment is open.
         let mut kept_open = false;
         while line_idx < all_lines.len() {
             let raw_line = all_lines[line_idx];
@@ -189,12 +188,11 @@ impl<'a> Preprocessor<'a> {
                             format!("#error {}", rest.trim()),
                         ));
                     }
-                    "warning" if active => {
-                        // C23 §6.10.6: #warning emits a non-fatal diagnostic message and continues preprocessing.
-                    }
+                    // C23 §6.10.6: `#warning` is non-fatal and emits no output.
+                    "warning" if active => {}
                     _ if !active => {}
                     _ => {
-                        // Ignore unknown non-fatal pragmas/line directives cleanly
+                        // Ignore unknown non-fatal pragmas/line directives.
                         if kw != "line" {
                             return Err(pp_err(
                                 file,
@@ -222,7 +220,9 @@ impl<'a> Preprocessor<'a> {
             let expanded_line = loop {
                 let mut hide = BTreeSet::new();
                 let candidate = combined_buf.as_deref().unwrap_or(raw_line);
-                match self.expand_text(
+                // Each join pass re-scans the whole candidate: charge it so the budget bounds never-closing invocations.
+                self.charge_work(file, &line_span, candidate.len())?;
+                let expand_result = self.expand_text(
                     file,
                     line_no,
                     &cur_span,
@@ -232,7 +232,8 @@ impl<'a> Preprocessor<'a> {
                     0,
                     true,
                     out_start,
-                ) {
+                );
+                match expand_result {
                     Ok(exp) => break exp,
                     Err(err)
                         if err.message.starts_with("unterminated invocation of macro ")
@@ -261,8 +262,7 @@ impl<'a> Preprocessor<'a> {
                     Err(err) => return Err(err),
                 }
             };
-            // Groups left open when the invocation closed continue in the
-            // main-loop condition stack (their directives are consumed).
+            // Groups left open when the invocation closed continue in the main-loop condition stack (directives consumed).
             if !join_stack.is_empty() {
                 cond_stack.append(&mut join_stack);
             }

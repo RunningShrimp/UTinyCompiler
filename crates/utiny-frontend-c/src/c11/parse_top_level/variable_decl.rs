@@ -13,7 +13,7 @@ impl DeclParser {
         base_ret: C11Type,
         is_constexpr: bool,
         is_extern: bool,
-        visible: &mut BTreeMap<String, Signature>,
+        sig_log: &mut Vec<(String, Signature)>,
         env: &mut C11TypeEnv,
     ) -> C11Result<Option<FunctionDecl>> {
         let mut cur_name = name;
@@ -163,7 +163,7 @@ impl DeclParser {
                     return_type: ret,
                 } = &cur_ty
                 {
-                    visible.insert(
+                    sig_log.push((
                         cur_name.clone(),
                         Signature {
                             name: cur_name.clone(),
@@ -171,7 +171,7 @@ impl DeclParser {
                             return_type: (**ret).clone(),
                             is_variadic: false,
                         },
-                    );
+                    ));
                 }
             }
             // An `extern` declaration of a record that is still incomplete

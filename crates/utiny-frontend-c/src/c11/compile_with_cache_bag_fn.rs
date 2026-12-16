@@ -19,6 +19,9 @@ pub fn compile_with_cache_bag(
     let mut all_signatures: BTreeMap<String, Signature> = BTreeMap::new();
     let mut declaration_spans: BTreeMap<String, SourceSpan> = BTreeMap::new();
     let mut globals: Vec<GlobalVarDecl> = Vec::new();
+    // Per-unit append-only signature logs (see compile_tu_module_with_mode_bag):
+    // declarations record `(unit_log, visible_upto)` instead of a map clone.
+    let mut sig_logs: Vec<Vec<(String, Signature)>> = Vec::new();
 
     for file in files {
         let Ok(source) = std::str::from_utf8(&file.bytes) else {
@@ -52,7 +55,8 @@ pub fn compile_with_cache_bag(
             tokenize_bag(source, &file.logical_path, &mut bag, &mut recovery_steps)
         };
         let mut parser = DeclParser::new(tokens, &file.logical_path, source.len());
-        let mut visible: BTreeMap<String, Signature> = BTreeMap::new();
+        let unit_log = sig_logs.len();
+        let mut sig_log: Vec<(String, Signature)> = Vec::new();
         while !parser.at_end() {
             if parser.consume_sym(";") {
                 continue;
@@ -67,7 +71,7 @@ pub fn compile_with_cache_bag(
                 }
                 continue;
             }
-            match parser.parse_top_level(&mut visible, &mut env) {
+            match parser.parse_top_level(&mut sig_log, unit_log, &mut env) {
                 Ok(Some(decl)) => {
                     if let Some(prev) = all_signatures.get(&decl.signature.name) {
                         if !signatures_compatible(prev, &decl.signature, &env) {
@@ -161,6 +165,7 @@ pub fn compile_with_cache_bag(
             bag.push(err);
         }
         globals.extend(parser.globals);
+        sig_logs.push(sig_log);
     }
 
     let mut definitions: Vec<_> = declarations
@@ -232,6 +237,7 @@ pub fn compile_with_cache_bag(
         let mut local_facts = AnalysisFacts::default();
         let lowered = body::lower_bag(
             def,
+            &sig_logs,
             &symbols,
             &mut env,
             emit_this,

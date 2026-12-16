@@ -29,7 +29,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     .or_else(|| self.env.constexpr_vals.get(name))
                 {
                     t.clone()
-                } else if let Some(sig) = self.visible.get(name) {
+                } else if let Some(sig) = self.visible.get(name.as_str()) {
                     C11Type::FuncPtr {
                         params: sig.params.clone(),
                         return_type: Box::new(sig.return_type.clone()),
@@ -96,7 +96,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Expr::Call(callee, _, _) => {
                 if let Expr::Var(name, _) = callee.as_ref() {
                     self.visible
-                        .get(name)
+                        .get(name.as_str())
                         .map(|s| s.return_type.clone())
                         .unwrap_or(C11Type::Int)
                 } else {

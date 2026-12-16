@@ -167,7 +167,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
             return;
         }
-        if let Some(best) = find_similar_name(name, self.visible.keys().map(String::as_str)) {
+        if let Some(best) = find_similar_name(name, self.visible.keys().copied()) {
             *err.help = vec![format!("a function with a similar name exists: `{best}`")];
             if let Some(sp) = self.symbols.spans.get(best) {
                 err.related.push(

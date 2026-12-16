@@ -259,7 +259,14 @@ pub(crate) struct FunctionDecl {
     pub(crate) body_span: Option<Range<usize>>,
     pub(crate) span: Range<usize>,
     pub(crate) file: String,
-    pub(crate) visible: BTreeMap<String, Signature>,
+    /// Name-resolution state for the body: instead of cloning the whole
+    /// file-scope signature map into every declaration (quadratic live
+    /// memory on header-heavy TUs), each declaration records a slice of the
+    /// append-only signature log kept by the compile loop. `unit_log`
+    /// selects the per-unit log and `visible_upto` is its prefix length at
+    /// the moment this declaration was parsed (its own signature included).
+    pub(crate) unit_log: usize,
+    pub(crate) visible_upto: usize,
     pub(crate) is_static: bool,
     #[allow(dead_code)]
     pub(crate) attrs: C23Attrs,

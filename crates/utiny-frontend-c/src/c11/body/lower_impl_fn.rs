@@ -1,7 +1,25 @@
 use super::*;
 
+/// Name-resolution view for one function body: fold the per-unit signature
+/// log prefix recorded at declaration time into a borrowed lookup map. The
+/// values are shared (no `Signature` clone); only the map shell is built.
+/// Later log entries overwrite earlier ones, matching the previous
+/// `BTreeMap::insert` snapshot semantics for redeclared names.
+pub(super) fn fold_visible<'a>(
+    log: &'a [(String, Signature)],
+    upto: usize,
+) -> BTreeMap<&'a str, &'a Signature> {
+    let mut map: BTreeMap<&'a str, &'a Signature> = BTreeMap::new();
+    for (name, sig) in log.iter().take(upto.min(log.len())) {
+        map.insert(name.as_str(), sig);
+    }
+    map
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn lower_impl(
     def: &FunctionDecl,
+    sig_logs: &[Vec<(String, Signature)>],
     symbols: &Symbols<'_>,
     env: &mut C11TypeEnv,
     emit_ir: bool,
@@ -9,6 +27,10 @@ pub(super) fn lower_impl(
     bag: Option<&mut DiagnosticBag>,
     recovery_steps: usize,
 ) -> C11Result<(Option<FunctionIrV2>, usize)> {
+    let log = sig_logs
+        .get(def.unit_log)
+        .expect("declaration references its own unit signature log");
+    let visible_map = fold_visible(log, def.visible_upto);
     if let Some(facts) = facts.as_deref_mut() {
         for param in &def.params {
             facts.declare(
@@ -47,7 +69,7 @@ pub(super) fn lower_impl(
         file: &def.file,
         function: &def.signature.name,
         return_type: def.signature.return_type.clone(),
-        visible: &def.visible,
+        visible: &visible_map,
         symbols,
         env,
         facts,

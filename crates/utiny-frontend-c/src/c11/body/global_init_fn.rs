@@ -34,6 +34,13 @@ pub(in crate::c11) fn build_global_init_function(
     if ordered.is_empty() {
         return Ok((None, recovery_steps));
     }
+    // Global initializers run with the final signature set visible (same
+    // set as `symbols.signatures`), borrowed into the resolution-view shape.
+    let visible_view: BTreeMap<&str, &Signature> = symbols
+        .signatures
+        .iter()
+        .map(|(k, v)| (k.as_str(), v))
+        .collect();
     let mut lowerer = BodyLowerer {
         tokens: &[],
         index: 0,
@@ -41,7 +48,7 @@ pub(in crate::c11) fn build_global_init_function(
         file,
         function: GLOBALS_INIT_FN_NAME,
         return_type: C11Type::Void,
-        visible: symbols.signatures,
+        visible: &visible_view,
         symbols,
         env,
         facts: None,

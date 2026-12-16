@@ -49,8 +49,10 @@ pub(super) fn collect_addressed_names(tokens: &[Token]) -> BTreeSet<String> {
     set
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in super::super) fn lower_bag(
     def: &FunctionDecl,
+    sig_logs: &[Vec<(String, Signature)>],
     symbols: &Symbols<'_>,
     env: &mut C11TypeEnv,
     emit_ir: bool,
@@ -59,7 +61,16 @@ pub(in super::super) fn lower_bag(
     recovery_steps: &mut usize,
 ) -> Option<FunctionIrV2> {
     let steps_in = *recovery_steps;
-    match lower_impl(def, symbols, env, emit_ir, facts, Some(bag), steps_in) {
+    match lower_impl(
+        def,
+        sig_logs,
+        symbols,
+        env,
+        emit_ir,
+        facts,
+        Some(bag),
+        steps_in,
+    ) {
         Ok((ir, rem)) => {
             *recovery_steps = rem;
             ir

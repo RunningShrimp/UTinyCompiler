@@ -86,7 +86,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     });
                     return Ok(ty);
                 }
-                if let Some(sig) = self.visible.get(name) {
+                if let Some(sig) = self.visible.get(name.as_str()) {
                     if let Some(&fidx) = self
                         .symbols
                         .indices

@@ -6,7 +6,8 @@ mod variable_decl;
 impl DeclParser {
     pub(super) fn parse_top_level(
         &mut self,
-        visible: &mut BTreeMap<String, Signature>,
+        sig_log: &mut Vec<(String, Signature)>,
+        unit_log: usize,
         env: &mut C11TypeEnv,
     ) -> C11Result<Option<FunctionDecl>> {
         let mut decl_attrs =
@@ -207,7 +208,7 @@ impl DeclParser {
                 base_ret,
                 is_constexpr,
                 is_extern,
-                visible,
+                sig_log,
                 env,
             );
         }
@@ -234,7 +235,10 @@ impl DeclParser {
             .entry(name.clone())
             .or_default()
             .merge(decl_attrs);
-        visible.insert(name, signature.clone());
+        // Append-only signature log: the compile loop folds the prefix up to
+        // `visible_upto` when a body needs name resolution, so the snapshot
+        // stays a two-usize record instead of a full map clone.
+        sig_log.push((name, signature.clone()));
         // GNU attributes may trail the complete declarator (`void
         // panic(const char *fmt, ...) __attribute__((noreturn));`); skip
         // them before the `;` or `{` that ends the declaration.
@@ -246,6 +250,7 @@ impl DeclParser {
                 self.source_len,
             )?;
         }
+        let visible_upto = sig_log.len();
         if self.consume_sym(";") {
             return Ok(Some(FunctionDecl {
                 signature,
@@ -254,7 +259,8 @@ impl DeclParser {
                 body_span: None,
                 span: name_span,
                 file: self.file.clone(),
-                visible: visible.clone(),
+                unit_log,
+                visible_upto,
                 is_static,
                 attrs: decl_attrs,
             }));
@@ -283,7 +289,8 @@ impl DeclParser {
             body_span: Some(open_span.start..body_end),
             span: name_span,
             file: self.file.clone(),
-            visible: visible.clone(),
+            unit_log,
+            visible_upto,
             is_static,
             attrs: decl_attrs,
         }))

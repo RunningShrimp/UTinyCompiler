@@ -32,7 +32,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 {
                     return self.lower_branch_hint_builtin(name, args, span);
                 }
-                let Some(sig) = self.visible.get(name) else {
+                let Some(sig) = self.visible.get(name.as_str()) else {
                     return Err(c11_error(
                         self.file,
                         nspan.clone(),

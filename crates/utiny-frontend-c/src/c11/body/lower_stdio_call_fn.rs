@@ -105,9 +105,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 format!("unsupported variadic call to {name}"),
             ));
         };
-        let target_sig = self
+        let target_sig: Signature = self
             .visible
             .get(target_name)
+            .copied()
             .ok_or_else(|| {
                 c11_error(
                     self.file,

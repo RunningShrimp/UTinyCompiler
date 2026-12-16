@@ -239,7 +239,7 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     pub(super) file: &'a str,
     pub(super) function: &'a str,
     pub(super) return_type: C11Type,
-    pub(super) visible: &'a BTreeMap<String, Signature>,
+    pub(super) visible: &'a BTreeMap<&'a str, &'a Signature>,
     pub(super) symbols: &'a Symbols<'a>,
     pub(super) env: &'a mut C11TypeEnv,
     pub(super) facts: Option<&'facts mut AnalysisFacts>,

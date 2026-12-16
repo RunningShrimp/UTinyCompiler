@@ -167,6 +167,9 @@ pub(super) fn canonical_keyword(word: &str) -> Option<&'static str> {
         "__inline__" => Some("inline"),
         "__alignof__" | "__alignof" => Some("_Alignof"),
         "__typeof__" | "__typeof" => Some("typeof"),
+        // GNU `__typeof_unqual__` (kernel rwonce.h READ_ONCE family expands
+        // to it through __unqual_scalar_typeof under CC_HAS_TYPEOF_UNQUAL).
+        "__typeof_unqual__" | "__typeof_unqual" => Some("typeof_unqual"),
         _ => None,
     }
 }

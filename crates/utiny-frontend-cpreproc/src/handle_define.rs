@@ -83,24 +83,45 @@ impl<'a> Preprocessor<'a> {
         span: &Range<usize>,
         rest: &str,
         depth: usize,
+        line_no: usize,
     ) -> DiagnosticResult<()> {
         let trimmed = rest.trim();
-        let (is_angle, target) = if let Some(inner) =
-            trimmed.strip_prefix('"').and_then(|s| s.split('"').next())
-        {
-            (false, inner)
-        } else if let Some(inner) = trimmed.strip_prefix('<').and_then(|s| s.split('>').next()) {
-            (true, inner)
+        // C11 6.10.2p4: the literal `<h-char-sequence>` / `"q-char-sequence"`
+        // forms are matched first and are never macro-expanded. Any other
+        // operand is macro-expanded and the directive is reprocessed against
+        // the expanded spellings; operands that still do not form a literal
+        // header keep the historical E-PP-DIRECTIVE diagnostic.
+        let (is_angle, target) = if let Some((is_angle, inner)) = include_operand_form(trimmed) {
+            (is_angle, inner.to_owned())
         } else {
-            return Err(pp_err(
+            let mut hide = BTreeSet::new();
+            let mut fresh_open = false;
+            let expanded = self.expand_text(
                 current_file,
-                span.clone(),
-                "E-PP-DIRECTIVE",
-                format!("invalid #include syntax: {trimmed}"),
-            ));
+                line_no,
+                span,
+                trimmed,
+                &mut hide,
+                &mut fresh_open,
+                0,
+                false,
+                0,
+            )?;
+            // The header name is the ordered concatenation of the expanded
+            // token spellings, so whitespace between tokens never joins it.
+            let expanded = expanded.trim();
+            let Some((is_angle, inner)) = include_operand_form(expanded) else {
+                return Err(pp_err(
+                    current_file,
+                    span.clone(),
+                    "E-PP-DIRECTIVE",
+                    format!("invalid #include syntax: {trimmed}"),
+                ));
+            };
+            (is_angle, inner.trim().to_owned())
         };
 
-        if is_angle && utiny_stdlib::is_unsupported_host_c_header(target) {
+        if is_angle && utiny_stdlib::is_unsupported_host_c_header(&target) {
             return Err(utiny_frontend_spi::unsupported_feature(
                 current_file,
                 span.clone(),
@@ -110,7 +131,7 @@ impl<'a> Preprocessor<'a> {
             ));
         }
         let resolved = self
-            .resolve_header(current_file, target, is_angle)
+            .resolve_header(current_file, &target, is_angle)
             .ok_or_else(|| {
                 pp_err(
                     current_file,
@@ -175,6 +196,19 @@ impl<'a> Preprocessor<'a> {
         if self.headers.contains_key(target) {
             return Some(target.to_owned());
         }
+        None
+    }
+}
+
+/// Literal `#include` operand forms (C11 6.10.2): `(is_angle, header)`.
+/// Macro expansion must never be applied to an operand matching either
+/// form; only operands failing both patterns are expandable.
+fn include_operand_form(op: &str) -> Option<(bool, &str)> {
+    if let Some(inner) = op.strip_prefix('"').and_then(|s| s.split('"').next()) {
+        Some((false, inner))
+    } else if let Some(inner) = op.strip_prefix('<').and_then(|s| s.split('>').next()) {
+        Some((true, inner))
+    } else {
         None
     }
 }

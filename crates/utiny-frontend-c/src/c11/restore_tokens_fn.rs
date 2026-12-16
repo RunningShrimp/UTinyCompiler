@@ -164,7 +164,9 @@ pub(super) fn canonical_keyword(word: &str) -> Option<&'static str> {
         "__signed__" | "__signed" => Some("signed"),
         "__const__" => Some("const"),
         "__volatile__" => Some("volatile"),
-        "__inline__" => Some("inline"),
+        // GNU `__inline` (kernel asm/alternative.h expands `asm_inline` to
+        // `asm __inline volatile(...)` at segment.h vdso_read_cpunode).
+        "__inline__" | "__inline" => Some("inline"),
         "__alignof__" | "__alignof" => Some("_Alignof"),
         "__typeof__" | "__typeof" => Some("typeof"),
         // GNU `__typeof_unqual__` (kernel rwonce.h READ_ONCE family expands

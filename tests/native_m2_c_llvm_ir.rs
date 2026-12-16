@@ -132,6 +132,17 @@ fn native_build_run(
     )
 }
 
+/// Hand-built-IR tests call `verify_ir_v2` / `verify_module_ir_v2` without ever
+/// creating a `Session`, but those verifiers consult the process-wide
+/// language-profile catalog, which is populated as a side effect of
+/// `Session::new()` (builtin frontend registration). Under parallel test
+/// scheduling no other test may have run yet, so verify-only tests must ensure
+/// the builtins themselves before verifying. Registration is idempotent
+/// (OnceLock-backed), so calling this repeatedly is free.
+fn ensure_builtin_profiles_registered() {
+    utiny_frontends::registry::ensure_builtin_registered();
+}
+
 fn clang_reference_run(p: &TempProject, sources: &[&str], std: &str) -> NativeRun {
     let exe = p.0.join("ref.bin");
     let mut cmd = Command::new("clang");
@@ -695,6 +706,7 @@ func main() {
 // + strconv-heavy Go (FormatU64 / ParseF64 / Utf8 rt_core helpers)
 #[test]
 fn test_native_m2_17_stderr_builtin_and_strconv() {
+    ensure_builtin_profiles_registered();
     use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
     use utiny_core::project::TARGET_VM64_V2;
     use utiny_ir::v2::{
@@ -807,6 +819,7 @@ func main() {
 // type branch coverage + backend SPI utility contracts
 #[test]
 fn test_native_m2_18_module_imports_and_type_lowering() {
+    ensure_builtin_profiles_registered();
     use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
     use utiny_core::project::TARGET_VM64_V2;
     use utiny_ir::v2::module::{ExportFunc, ImportFunc, verify_module_ir_v2};
@@ -1148,6 +1161,7 @@ fn test_native_m2_21_c11_vla_cast_trap_volatile_atomic() {
 // trampoline via ConstFunc, local-slot gaps, string intern cache hits, ZeroInit
 #[test]
 fn test_native_m2_22_ir_level_mega_coverage() {
+    ensure_builtin_profiles_registered();
     use utiny_core::diagnostic::SourceSpan;
     use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
     use utiny_core::project::TARGET_VM64_V2;
@@ -1487,6 +1501,7 @@ int main(void) {
 // ZeroInit union, ConstBool, Unit-typed edges
 #[test]
 fn test_native_m2_24_ir_union_rmw_and_const_bool() {
+    ensure_builtin_profiles_registered();
     use utiny_core::diagnostic::SourceSpan;
     use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
     use utiny_core::project::TARGET_VM64_V2;
@@ -1629,6 +1644,7 @@ fn test_native_m2_24_ir_union_rmw_and_const_bool() {
 // plain-fn/named/bool/f32/complex64), bool local slots, debug-without-sources
 #[test]
 fn test_native_m2_25_tylower_param_probe_and_debug_without_sources() {
+    ensure_builtin_profiles_registered();
     use utiny_core::diagnostic::SourceSpan;
     use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
     use utiny_core::project::TARGET_VM64_V2;
@@ -1826,6 +1842,7 @@ fn toolchain_discovery_with_empty_path_child() {
 // PATH discovery failure, fake cc probe-failure, and link-failure mapping
 #[test]
 fn test_native_m2_26_toolchain_driver_error_paths() {
+    ensure_builtin_profiles_registered();
     use utiny_backend::driver::{ToolchainDriver, ToolchainOptions};
     use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
     use utiny_core::project::TARGET_VM64_V2;
@@ -1960,6 +1977,7 @@ fn test_native_m2_26_toolchain_driver_error_paths() {
 // SetArrayElemAt/IndexArrayAt, ScopeEnter/ScopeExit
 #[test]
 fn test_native_m2_27_ir_memory_and_aggregate_ops() {
+    ensure_builtin_profiles_registered();
     use utiny_core::diagnostic::SourceSpan;
     use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
     use utiny_core::project::TARGET_VM64_V2;

@@ -106,6 +106,17 @@ fn go_mod(p: &TempProject, name: &str) {
     p.write("go.mod", &format!("module example.com/{name}\ngo 1.22\n"));
 }
 
+/// Hand-built-IR / manifest-parsing tests consult the process-wide
+/// language-profile catalog before ever creating a `Session`, but that catalog
+/// is populated as a side effect of `Session::new()` (builtin frontend
+/// registration). Under parallel test scheduling no other test may have run
+/// yet, so verify-only tests must ensure the builtins themselves before
+/// verifying or parsing a manifest. Registration is idempotent
+/// (OnceLock-backed), so calling this repeatedly is free.
+fn ensure_builtin_profiles_registered() {
+    utiny_frontends::registry::ensure_builtin_registered();
+}
+
 // M3-A-01: fmt.Println full stdout parity via interface type switches (string/int/bool/float)
 #[test]
 fn test_native_m3a_01_fmt_println_stdout_parity() {
@@ -878,6 +889,7 @@ fn probe_exit(x: i32) {
 // so repeated generic calls are a tracked frontend boundary, not a native one.
 #[test]
 fn test_native_m3c_07_refcell_lifecycle_and_conflict_trap() {
+    ensure_builtin_profiles_registered();
     use utiny_core::diagnostic::SourceSpan;
     use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
     use utiny_core::project::TARGET_VM64_V2;
@@ -1007,6 +1019,7 @@ fn test_native_m3c_07_refcell_lifecycle_and_conflict_trap() {
 // M3-C-08: C++ try/catch/throw + RAII reverse-order cleanup on exception
 #[test]
 fn test_native_m3c_08_cpp_exceptions_raii() {
+    ensure_builtin_profiles_registered();
     let p = TempProject::new("cpp-exc");
     p.write(
         "main.cpp",

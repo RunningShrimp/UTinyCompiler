@@ -48,12 +48,17 @@ utiny build (--manifest PATH | --root DIR | --compile-commands PATH) --out PATH
             [--backend llvm-ir|c11-emit] [--emit exe|obj|staticlib|cdylib|llvm-ir|c11|utir]
             [--opt-level 0|1|2|3] [--debug|-g] [--safety-checks on|off]
             [--cc PATH] [--linker PATH] [-L DIR]... [-l LIB]...
+            [--cc-arg FLAG]...
             [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
             [--error-format short|human|json|json-compact] [--max-errors N] [--deny-warnings]
 ```
 
 `--emit utir` writes the typed IR (`.utir`) instead of a native binary. Builds
 with errors (or warnings under `--deny-warnings`) never publish an `.utir`.
+`--cc-arg FLAG` (repeatable) appends FLAG verbatim, in command line order, to
+every downstream compile command (never to a link command); it requires
+`--target native` with a compiling `--emit` (`exe|obj|staticlib|cdylib`) and
+partitions the downstream compile caches.
 
 ### utiny run
 

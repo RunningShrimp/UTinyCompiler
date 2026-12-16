@@ -32,6 +32,10 @@ pub struct ToolchainOptions {
     pub linker_override: Option<PathBuf>,
     pub sysroot: Option<PathBuf>,
     pub target_triple_override: Option<String>,
+    /// Caller-supplied downstream compiler flags (`--cc-arg`, FEAT-F-02):
+    /// appended to every compile command, never to a link command, and folded
+    /// into the toolchain fingerprint.
+    pub cc_args: Vec<String>,
 }
 
 /// Highest -O level the host compiler is asked for.
@@ -51,6 +55,10 @@ pub struct ToolchainDriver {
     /// clang invocation must carry -target to agree with the module header.
     explicit_target: bool,
     fingerprint: String,
+    /// Caller-supplied `--cc-arg` flags (FEAT-F-02), appended verbatim to
+    /// every compile command after the fixed arguments and `-target`; never
+    /// applied to link commands.
+    extra_cc_args: Vec<String>,
     offline_only: bool,
 }
 
@@ -65,6 +73,7 @@ impl ToolchainDriver {
             target_triple: "offline-offline-offline".to_owned(),
             explicit_target: false,
             fingerprint,
+            extra_cc_args: Vec::new(),
             offline_only: true,
         }
     }
@@ -87,6 +96,18 @@ impl ToolchainDriver {
         material.extend_from_slice(cc_version.as_bytes());
         material.push(0);
         material.extend_from_slice(target_triple.as_bytes());
+        // The `--cc-arg` set is part of the toolchain identity (FEAT-F-02): it
+        // changes every object the compiler emits, so every cache keyed by the
+        // fingerprint (runtime archives, per-module `.o`) partitions on it,
+        // argument order included. An empty set keeps the pre-F-02 material so
+        // existing host-build fingerprints stay byte-identical.
+        if !opts.cc_args.is_empty() {
+            material.push(0);
+            for arg in &opts.cc_args {
+                material.extend_from_slice(arg.as_bytes());
+                material.push(0);
+            }
+        }
         let fingerprint = hex_digest(&material);
 
         Ok(Self {
@@ -96,6 +117,7 @@ impl ToolchainDriver {
             target_triple,
             explicit_target,
             fingerprint,
+            extra_cc_args: opts.cc_args,
             offline_only: false,
         })
     }
@@ -129,6 +151,22 @@ impl ToolchainDriver {
     /// True when the build pinned the target triple explicitly.
     pub fn has_explicit_target(&self) -> bool {
         self.explicit_target
+    }
+
+    /// The caller-supplied downstream compiler flags (`--cc-arg`).
+    pub fn extra_cc_args(&self) -> &[String] {
+        &self.extra_cc_args
+    }
+
+    /// Appends the caller's `--cc-arg` flags, verbatim and in command line
+    /// order, at the very end of a compile command (after the fixed arguments
+    /// and `-target`). Compile-only: the link commands in `driver/link.rs`
+    /// never call this, so link argument passthrough stays out of scope
+    /// (FEAT-F-02).
+    pub(super) fn append_extra_cc_args(&self, command: &mut process::ToolchainCommand) {
+        for arg in &self.extra_cc_args {
+            command.arg(arg);
+        }
     }
 
     /// Appends -target <triple> when the caller chose the triple explicitly.

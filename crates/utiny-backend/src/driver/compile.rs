@@ -8,6 +8,54 @@ use super::process::ToolchainCommand;
 use super::{MAX_HOST_OPT_LEVEL, TOOLCHAIN_STDERR_CLIP_CHARS, ToolchainDriver};
 
 impl ToolchainDriver {
+    /// Builds the fixed `.ll → .o` compile command: `-target` first, then the
+    /// fixed flag set, then the caller's `--cc-arg` flags in order (FEAT-F-02).
+    /// `-g` makes clang lower the IR's embedded DWARF metadata (!DICompileUnit /
+    /// !DILocation) into real __debug_* object sections for lldb (AC-NATIVE-06).
+    fn ll_compile_command(&self, opt: &str, debug: bool) -> ToolchainCommand {
+        let mut command = ToolchainCommand::new("native toolchain", &self.cc_path);
+        self.apply_explicit_target(&mut command);
+        command.args(["-x", "ir", "-c", opt]);
+        if debug {
+            command.arg("-g");
+        }
+        command.args(["-o", "-", "-"]);
+        self.append_extra_cc_args(&mut command);
+        command
+    }
+
+    /// Builds the fixed `.c → .o` compile command: `-target` first, then the
+    /// fixed flag set, then the caller's `--cc-arg` flags in order (FEAT-F-02).
+    fn c_compile_command(&self, opt: &str, debug: bool) -> ToolchainCommand {
+        let mut command = ToolchainCommand::new("native toolchain", &self.cc_path);
+        self.apply_explicit_target(&mut command);
+        command.args([
+            "-x",
+            "c",
+            "-std=c11",
+            "-c",
+            opt,
+            "-fno-strict-aliasing",
+            "-fwrapv",
+        ]);
+        if debug {
+            command.arg("-g");
+        }
+        command.args(["-o", "-", "-"]);
+        self.append_extra_cc_args(&mut command);
+        command
+    }
+
+    /// Builds the fixed module `→ .o` compile command: `-target` first, then
+    /// the fixed flag set, then the caller's `--cc-arg` flags (FEAT-F-02).
+    fn module_compile_command(&self) -> ToolchainCommand {
+        let mut command = ToolchainCommand::new("native toolchain", &self.cc_path);
+        self.apply_explicit_target(&mut command);
+        command.args(["-x", "ir", "-c", "-o", "-", "-"]);
+        self.append_extra_cc_args(&mut command);
+        command
+    }
+
     /// Compiles .ll text into a native object (.o) via the probed host toolchain.
     pub fn compile_ll_text_to_object(
         &self,
@@ -33,16 +81,9 @@ impl ToolchainDriver {
             opt_level
         };
         let opt = format!("-O{}", opt_level.min(MAX_HOST_OPT_LEVEL));
-        let mut command = ToolchainCommand::new("native toolchain", &self.cc_path);
-        self.apply_explicit_target(&mut command);
-        command.args(["-x", "ir", "-c", &opt]);
-        // -g makes clang lower the IR's embedded DWARF metadata (!DICompileUnit /
-        // !DILocation) into real __debug_* object sections for lldb (AC-NATIVE-06).
-        if debug {
-            command.arg("-g");
-        }
-        command.args(["-o", "-", "-"]);
-        let output = command.output_with_stdin(ll_text.as_bytes())?;
+        let output = self
+            .ll_compile_command(&opt, debug)
+            .output_with_stdin(ll_text.as_bytes())?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let clipped: String = stderr.chars().take(TOOLCHAIN_STDERR_CLIP_CHARS).collect();
@@ -80,22 +121,9 @@ impl ToolchainDriver {
         // emits conforming whatever C type it is read back through; -fwrapv pins
         // signed overflow to two's-complement wrapping, which is what unchecked signed
         // arithmetic means in the LIR.
-        let mut command = ToolchainCommand::new("native toolchain", &self.cc_path);
-        self.apply_explicit_target(&mut command);
-        command.args([
-            "-x",
-            "c",
-            "-std=c11",
-            "-c",
-            &opt,
-            "-fno-strict-aliasing",
-            "-fwrapv",
-        ]);
-        if debug {
-            command.arg("-g");
-        }
-        command.args(["-o", "-", "-"]);
-        let output = command.output_with_stdin(c_text.as_bytes())?;
+        let output = self
+            .c_compile_command(&opt, debug)
+            .output_with_stdin(c_text.as_bytes())?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let clipped: String = stderr.chars().take(TOOLCHAIN_STDERR_CLIP_CHARS).collect();
@@ -139,10 +167,9 @@ impl ToolchainDriver {
 
         let codegen_opts = self.codegen_options_with_target(&CodegenOptions::default());
         let ir_text = codegen::emit_module(module, &codegen_opts)?;
-        let mut command = ToolchainCommand::new("native toolchain", &self.cc_path);
-        self.apply_explicit_target(&mut command);
-        command.args(["-x", "ir", "-c", "-o", "-", "-"]);
-        let output = command.output_with_stdin(ir_text.as_bytes())?;
+        let output = self
+            .module_compile_command()
+            .output_with_stdin(ir_text.as_bytes())?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let clipped: String = stderr.chars().take(TOOLCHAIN_STDERR_CLIP_CHARS).collect();
@@ -158,5 +185,81 @@ impl ToolchainDriver {
             ));
         }
         Ok(output.stdout)
+    }
+}
+
+// ============================================================================
+// TEST-NATIVE-CC-ARG-03 (FEAT-F-02): downstream compile command construction
+// with the caller's `--cc-arg` flags. The flags are appended, in command line
+// order, after the fixed arguments and `-target`; link commands never receive
+// them (see `driver/link.rs`, which never calls `append_extra_cc_args`).
+// ============================================================================
+#[cfg(test)]
+mod cc_arg_command_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn driver_with(cc_args: &[&str]) -> ToolchainDriver {
+        ToolchainDriver {
+            cc_path: PathBuf::from("/usr/bin/clang"),
+            linker_path: PathBuf::from("/usr/bin/clang"),
+            cc_version: "utiny-test".to_owned(),
+            target_triple: "x86_64-unknown-linux-gnu".to_owned(),
+            explicit_target: true,
+            fingerprint: "test-fingerprint".to_owned(),
+            offline_only: false,
+            extra_cc_args: cc_args.iter().map(|arg| (*arg).to_owned()).collect(),
+        }
+    }
+
+    /// The full argv, space-joined (every asserted flag is space-free).
+    fn line(command: &ToolchainCommand) -> String {
+        command
+            .argv()
+            .iter()
+            .map(|arg| arg.to_str().expect("utf8 argv"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    // TEST-NATIVE-CC-ARG-03a: the C11 route appends the flags in order after
+    // the fixed arguments and `-target`.
+    #[test]
+    fn test_native_cc_arg_03a_c_command_appends_cc_args_in_order() {
+        let command =
+            driver_with(&["-ffreestanding", "-mno-red-zone"]).c_compile_command("-O0", false);
+        assert_eq!(
+            line(&command),
+            "-target x86_64-unknown-linux-gnu -x c -std=c11 -c -O0 \
+             -fno-strict-aliasing -fwrapv -o - - -ffreestanding -mno-red-zone"
+        );
+    }
+
+    // TEST-NATIVE-CC-ARG-03b: the verified-IR route behaves the same.
+    #[test]
+    fn test_native_cc_arg_03b_ll_command_appends_cc_args_in_order() {
+        let command = driver_with(&["-DPROBE_B=1", "-DPROBE_A=1"]).ll_compile_command("-O2", true);
+        assert_eq!(
+            line(&command),
+            "-target x86_64-unknown-linux-gnu -x ir -c -O2 -g -o - - \
+             -DPROBE_B=1 -DPROBE_A=1"
+        );
+    }
+
+    // TEST-NATIVE-CC-ARG-03c: without `--cc-arg` the commands stay identical
+    // to the pre-F-02 fixed argument lists (zero regression on host builds).
+    #[test]
+    fn test_native_cc_arg_03c_no_cc_args_keep_fixed_commands() {
+        let c = driver_with(&[]).c_compile_command("-O1", true);
+        assert_eq!(
+            line(&c),
+            "-target x86_64-unknown-linux-gnu -x c -std=c11 -c -O1 \
+             -fno-strict-aliasing -fwrapv -g -o - -"
+        );
+        let ll = driver_with(&[]).ll_compile_command("-O3", false);
+        assert_eq!(
+            line(&ll),
+            "-target x86_64-unknown-linux-gnu -x ir -c -O3 -o - -"
+        );
     }
 }

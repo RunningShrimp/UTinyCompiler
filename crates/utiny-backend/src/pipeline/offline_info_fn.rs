@@ -29,7 +29,9 @@ pub(super) fn offline_info(
 /// - Modules are compiled in canonical `module_id` sorted order;
 /// - Each module's `.o` is cached at `<cache>/v4/obj/mod_<key>.o`, where `key`
 ///   binds `(module_ir_digest, backend_id, target_triple, opt_level, debug,
-///   safety_checks, toolchain_fingerprint)`. A module-private edit changes only
+///   safety_checks, toolchain_fingerprint)`; the fingerprint covers the
+///   `--cc-arg` set as well, so different argument sets (order included) never
+///   share an entry (FEAT-F-02). A module-private edit changes only
 ///   that module's digest → only that `.o` is recompiled; unchanged modules hit
 ///   the cache and are reused byte-for-byte;
 /// - Global symbols (`utiny_dyn_call_dispatch` / `__eq_<N>` / itables) are emitted
@@ -64,6 +66,7 @@ pub fn build_native_modular(
         cc_override: opts.cc_override.clone(),
         linker_override: opts.linker_override.clone(),
         target_triple_override: opts.target_triple.clone(),
+        cc_args: opts.cc_args.clone(),
         ..ToolchainOptions::default()
     })?;
     let mut runtime_archives: Vec<PathBuf> = Vec::new();

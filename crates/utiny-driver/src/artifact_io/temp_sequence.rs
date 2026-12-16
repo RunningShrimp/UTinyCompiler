@@ -104,6 +104,12 @@ pub struct NativeBuildRequest {
     pub link_libs: Vec<String>,
     /// Explicit utiny.abi.v1 target triple (ABI-IDENT-06); None = host.
     pub target_triple: Option<String>,
+    /// Caller-supplied downstream compiler flags (`--cc-arg`, FEAT-F-02),
+    /// appended verbatim in command line order to every compile command the
+    /// build spawns (whole-program objects, per-module `.o` and on-demand
+    /// runtime archives) and folded into the toolchain fingerprint; never
+    /// passed to a link command.
+    pub cc_args: Vec<String>,
 }
 
 impl Default for NativeBuildRequest {
@@ -120,6 +126,7 @@ impl Default for NativeBuildRequest {
             link_dirs: Vec::new(),
             link_libs: Vec::new(),
             target_triple: None,
+            cc_args: Vec::new(),
         }
     }
 }
@@ -226,6 +233,7 @@ impl Session {
             link_dirs: request.link_dirs.clone(),
             link_libs: request.link_libs.clone(),
             target_triple: request.target_triple.clone(),
+            cc_args: request.cc_args.clone(),
         };
         let backend = utiny_backend::registry::BackendRegistry::builtin()
             .get(&request.backend)

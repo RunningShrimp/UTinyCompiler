@@ -311,3 +311,68 @@ fn test_native_m3e_modular_linker_override_missing_fails_probe() {
         err.message
     );
 }
+
+// TEST-NATIVE-CC-ARG-04b (FEAT-F-02): per-module `.o` cache keys partition on
+// the `--cc-arg` set; the identical set in the same order reuses the cached
+// objects byte for byte (AC-NATIVE-08: the cc args summary is folded into the
+// toolchain fingerprint that the key tuple binds).
+#[test]
+fn test_native_cc_arg_04b_modular_obj_cache_keys_partition_cc_args() {
+    let p = TempDir::new("b04");
+    let obj_dir = p.0.join("cache").join("v4").join("obj");
+    // Only the per-module cache entries (`mod_<key>.o`); the link stage also
+    // stages `link_*.o` files into the same directory.
+    let mod_objs = |dir: &PathBuf| -> std::collections::BTreeMap<String, Vec<u8>> {
+        snapshot_objs(dir)
+            .into_iter()
+            .filter(|(name, _)| name.starts_with("mod_"))
+            .collect()
+    };
+    let modules_a = vec![helper_module(0), main_module()];
+    let opts_a = NativeBuildOptions {
+        cc_args: vec!["-DPROBE_A=1".to_owned()],
+        ..opts(&p)
+    };
+    build_native_modular(&modules_a, "main", &p.0.join("a.bin"), &opts_a).expect("build A");
+    let objs_a = mod_objs(&obj_dir);
+    assert_eq!(objs_a.len(), 2, "both module objects cached under A");
+
+    let modules_b = vec![helper_module(0), main_module()];
+    let opts_b = NativeBuildOptions {
+        cc_args: vec!["-DPROBE_B=1".to_owned()],
+        ..opts(&p)
+    };
+    build_native_modular(&modules_b, "main", &p.0.join("b.bin"), &opts_b).expect("build B");
+    let objs_b = mod_objs(&obj_dir);
+    let new_in_b = objs_b
+        .keys()
+        .filter(|name| !objs_a.contains_key(*name))
+        .count();
+    assert_eq!(
+        new_in_b,
+        2,
+        "a different --cc-arg set must recompile every module under new keys: \
+         A={:?} B={:?}",
+        objs_a.keys().collect::<Vec<_>>(),
+        objs_b.keys().collect::<Vec<_>>()
+    );
+
+    // The identical set in the same order must hit the cache: no new files,
+    // and A's objects are reused byte for byte.
+    let modules_a2 = vec![helper_module(0), main_module()];
+    build_native_modular(&modules_a2, "main", &p.0.join("a2.bin"), &opts_a).expect("build A again");
+    let objs_a2 = mod_objs(&obj_dir);
+    assert_eq!(
+        objs_a2.len(),
+        objs_b.len(),
+        "the identical --cc-arg set must not add objects: {:?}",
+        objs_a2.keys().collect::<Vec<_>>()
+    );
+    for (name, bytes) in &objs_a {
+        assert_eq!(
+            objs_a2.get(name).map(|b| b.as_slice()),
+            Some(bytes.as_slice()),
+            "a reused per-module .o must be byte-identical: {name}"
+        );
+    }
+}

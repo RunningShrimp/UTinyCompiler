@@ -23,6 +23,11 @@ pub struct NativeBuildOptions {
     pub link_libs: Vec<String>,
     /// Explicit utiny.abi.v1 target triple for this build (ABI-IDENT-06).
     pub target_triple: Option<String>,
+    /// Caller-supplied downstream compiler flags (`--cc-arg`, FEAT-F-02):
+    /// appended verbatim to every compile command, never to a link command.
+    /// Folded into the toolchain fingerprint and therefore into every compile
+    /// cache key, argument order included.
+    pub cc_args: Vec<String>,
 }
 
 impl Default for NativeBuildOptions {
@@ -38,6 +43,7 @@ impl Default for NativeBuildOptions {
             link_dirs: Vec::new(),
             link_libs: Vec::new(),
             target_triple: None,
+            cc_args: Vec::new(),
         }
     }
 }
@@ -246,6 +252,7 @@ pub(super) fn discover_driver(opts: &NativeBuildOptions) -> DiagnosticResult<Too
         cc_override: opts.cc_override.clone(),
         linker_override: opts.linker_override.clone(),
         target_triple_override: opts.target_triple.clone(),
+        cc_args: opts.cc_args.clone(),
         ..ToolchainOptions::default()
     })
 }

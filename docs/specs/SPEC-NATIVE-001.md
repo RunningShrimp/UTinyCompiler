@@ -32,7 +32,7 @@
 ## 2. EARS 验收需求
 
 - **AC-NATIVE-01（对称下游 `CodegenBackend` SPI 与 `BackendRegistry`）**：WHEN 任意原生或中间代码生成后端接入 `UTinyCompiler`，THEN 该后端只需实现 `utiny_backend::spi::CodegenBackend` Trait（`descriptor()`、`supported_emits()`、`compile_module_ir()`、`compile_program_ir()`、`required_runtime_components()`、`explain_rules()`）并注册至 `BackendRegistry`，`utiny-driver` 与 `utiny-cli` SHALL 仅通过 SPI 与 `ToolchainDriver` 调度，严禁向 `utiny-driver`/`utiny-cli` 写入特定后端的指令降级逻辑；重复注册同一 `backend_id` 返回确定性错误 `E-NATIVE-DUPLICATE-BACKEND`，未知后端返回 `E-NATIVE-BACKEND-UNKNOWN`。
-- **AC-NATIVE-02（可审计的 `ToolchainDriver` 原生工具链探测与调用）**：WHEN 执行 `--target native` 且未显式指定 `--emit llvm-ir`，THEN `ToolchainDriver` SHALL 按优先级（CLI `--cc`/`--linker` 参数 → 环境变量 `UTINY_CC`/`CC` → 系统 `PATH` 中的 `clang`）探测本机原生编译器与归档/链接工具，采集工具绝对路径、版本签名、宿主目标三元组（`clang -dumpmachine`）与标准数据布局，计算稳定 `toolchain_fingerprint`；所有外部进程调用 SHALL 在净化的确定性环境（`LC_ALL=C`、`TZ=UTC`、`SOURCE_DATE_EPOCH=0`）中执行，绝不依赖 `opt`/`llc`/`lld`；缺失可用工具时确定性返回 `E-NATIVE-TOOLCHAIN-NOT-FOUND`，工具调用非零退出时捕获 stderr 并返回结构化 `E-NATIVE-TOOLCHAIN-FAILED` / `E-NATIVE-LINKER-FAILED`（零 panic，且绝不发布残缺产物）。
+- **AC-NATIVE-02（可审计的 `ToolchainDriver` 原生工具链探测与调用）**：WHEN 执行 `--target native` 且未显式指定 `--emit llvm-ir`，THEN `ToolchainDriver` SHALL 按优先级（CLI `--cc`/`--linker` 参数 → 环境变量 `UTINY_CC`/`CC` → 系统 `PATH` 中的 `clang`）探测本机原生编译器与归档/链接工具，采集工具绝对路径、版本签名、宿主目标三元组（`clang -dumpmachine`）与标准数据布局，计算稳定 `toolchain_fingerprint`（自 FEAT-F-02（2026-12-16）起，该指纹还覆盖 `--cc-arg` 参数集合摘要，逐条且顺序敏感；未传 `--cc-arg` 时指纹材料与既有算法逐字节一致）；所有外部进程调用 SHALL 在净化的确定性环境（`LC_ALL=C`、`TZ=UTC`、`SOURCE_DATE_EPOCH=0`）中执行，绝不依赖 `opt`/`llc`/`lld`；缺失可用工具时确定性返回 `E-NATIVE-TOOLCHAIN-NOT-FOUND`，工具调用非零退出时捕获 stderr 并返回结构化 `E-NATIVE-TOOLCHAIN-FAILED` / `E-NATIVE-LINKER-FAILED`（零 panic，且绝不发布残缺产物）。
 - **AC-NATIVE-03（仅编译经校验 IR 与拒绝发布错误产物）**：WHEN 源码存在任意静态 `error`（或 `--deny-warnings` 下存在 `warning`）或 IR 校验失败，THEN 系统 SHALL 在进入 `CodegenBackend` 与 `ToolchainDriver` 前立即阻断，绝不启动外部 `clang`/`cc`/`ld` 进程，且绝不在 `--out PATH` 创建或覆盖任何产物文件。
 - **AC-NATIVE-04（现代不透明指针 LLVM IR `.ll` 发射与完整 `utiny.ir.v2` 覆盖）**：WHEN `llvm-ir` 后端接收经校验的 `VerifiedIrV2`（涵盖 `c11/0.3`、`c23/0.4`、`go1/0.3`、`go1.27/0.4`、`minilang/0.1`），THEN 后端 SHALL 发射严格符合 LLVM 15+ 不透明指针（`ptr`）语法的规范 `.ll`：
   - 完整覆盖基础标量（`i8`/`i16`/`i32`/`i64`/`u*`/`f32`/`f64`/`complex64`/`complex128`/`bool`）、精确有符号/无符号溢出语义（C11 溢出陷阱 vs Go 补码回绕）、聚合类型（定长数组、结构体布局/对齐/位域/FAM、联合体、枚举）、指针算术、函数指针、闭包、切片、`string`、`map`、接口 `ITable` 动态派发、`chan`/`select`/协作式协程、`defer`/`panic`/`recover` 以及 `StdlibBuiltinOp`；
@@ -45,10 +45,10 @@
   - 使用 `ADR-017` 多语言扩展原语时：按需链接 `libutiny_rt_poly.a`；
   - 运行时归档按 `(runtime_src_digest, cc_fingerprint, target_triple, opt_level)` 缓存在 `<cache-dir>/v4/rt/`，跨进程复用且使用原子重命名写入防并发损坏。
 - **AC-NATIVE-06（源码级 DWARF 调试映射）**：WHEN 用户传入 `--debug`（`-g`）执行 `utiny build --target native --debug`，THEN `llvm-ir` 后端 SHALL 为每个编译单元、函数及带 `SourceSpan` 的指令发射有效 DWARF 元数据（`!DICompileUnit`、`!DIFile`、`!DISubprogram`、`!DILocation` 与 `!llvm.dbg.cu`），确保生成的可执行文件可被本机 `lldb` 加载并按原始 C/Go 源码文件路径与行号命中真实断点。
-- **AC-NATIVE-07（优化档位、安全开关与外部库透传）**：WHEN 用户传入 `--opt-level 0|1|2|3`、`--safety-checks on|off`、`-L DIR`、`-l LIB`，THEN `utiny build --target native` SHALL 正确传递优化级别与链接搜索路径/库名；当 `--safety-checks off` 时允许发射可抑制提示 `W-NATIVE-SAFETY-DISABLED`（仅当显式开启警告检查或按默认级别定义），且生成的原生产物在 `--opt-level 0` 与 `--opt-level 2` 下计算语义完全一致。
+- **AC-NATIVE-07（优化档位、安全开关与外部库透传）**：WHEN 用户传入 `--opt-level 0|1|2|3`、`--safety-checks on|off`、`-L DIR`、`-l LIB`，THEN `utiny build --target native` SHALL 正确传递优化级别与链接搜索路径/库名；当 `--safety-checks off` 时允许发射可抑制提示 `W-NATIVE-SAFETY-DISABLED`（仅当显式开启警告检查或按默认级别定义），且生成的原生产物在 `--opt-level 0` 与 `--opt-level 2` 下计算语义完全一致。WHEN 用户传入 `--cc-arg FLAG`（可重复，FEAT-F-02），THEN `utiny build --target native` SHALL 将每个 FLAG 按命令行顺序**原样**追加到每一次下游**编译**命令的末尾（固定参数与 `-target` 之后，含模块编译与按需运行时归档编译），SHALL NOT 将其传给任何链接命令；该旗标仅与编译型 emit（`exe|obj|staticlib|cdylib`）兼容，与 `--emit utir|llvm-ir|c11` 或无 `--target native` 同用报 Usage 错（exit 2）；构建结束的身份报告 SHALL 逐条回显实际下发的 `--cc-arg` 集合；下游因某参数失败时沿用既有 `E-NATIVE-TOOLCHAIN-FAILED`（stderr 片段含该参数），不新增诊断码。
 - **AC-NATIVE-08（原生构建并行与跨进程增量等价）**：WHEN 多模块工程以 `--target native --jobs 1/2/4/8`、冷全量 `--full` 与跨进程暖缓存（`--cache-dir`）编译，THEN：
   - 各模块 `.ll` 内容与模块顺序在 `--jobs 1/2/4/8` 下**逐字节一致**；
-  - Per-module `.o` 缓存于 `<cache-dir>/v4/obj/`，键绑定 `(module_ir_digest, backend_id, target_triple, opt_level, debug, safety_checks, toolchain_fingerprint)`，单模块私有改动触发 Early Cutoff 仅重编受影响 `.o` 并重新链接；
+  - Per-module `.o` 缓存于 `<cache-dir>/v4/obj/`，键绑定 `(module_ir_digest, backend_id, target_triple, opt_level, debug, safety_checks, toolchain_fingerprint)`（自 FEAT-F-02（2026-12-16）起该指纹含 `--cc-arg` 参数集合摘要，逐条、顺序敏感：不同集合或不同顺序互不复用产物，相同集合命中缓存），单模块私有改动触发 Early Cutoff 仅重编受影响 `.o` 并重新链接；
   - 生成的原生二进制在 `--jobs 1`、`--jobs 4`、`--full` 与暖增量下的运行 stdout/stderr 与退出码完全一致。
 - **AC-NATIVE-09（6 个真实 GitHub 项目原生二进制三方差分验收）**：WHEN 独立验收脚本对既有 6 个锁定 SHA GitHub 真实项目（C11：`jibsen/tinf`、`kokke/tiny-AES-c`、`DaveGamble/cJSON`；Go：`TheAlgorithms/Go`、`tidwall/match`、`emirpasic/gods`）执行 `utiny build --target native --out <bin>` 并脱离 `utiny` 直接运行 `<bin>`，THEN 6/6 原生可执行文件的 stdout/stderr 与退出码 SHALL 同时与 `utiny-vm64-v2` 及上游原生编译器（`clang -std=c11` / `go build`）逐字节一致，且 `-O0` 与 `-O2` 一致。
 - **AC-NATIVE-10（纯编译器 CLI/JSON 红线零破坏）**：WHEN 使用新增 `--target native` 相关参数执行 `utiny build` 或 `utiny --explain CODE`，THEN 所有错误/警告均严格遵守 `diagnostic-json.schema.json`（零 Agent/Harness 控制信封字段），所有 `E-NATIVE-*`/`W-NATIVE-*` 诊断码 100% 接入 `ExplainRegistry`（含正反例），且不传 `--target` 时既有全部测试套件（`compiler_cli`、`compiler_oracle`、`pure_compiler_cli_contract`、`rustc_diagnostics_parity`、`frontend_spi_contract`、`incremental_parity`、`v03_m1..m6`、`v06_*`、`strict_static_checks`）100% 零回归。
@@ -67,6 +67,7 @@ utiny build (--manifest PATH | --root DIR | --compile-commands PATH) --out PATH
             [--safety-checks on|off]
             [--cc PATH] [--linker PATH] [--sysroot PATH] [--target-triple TRIPLE]
             [-L DIR]... [-l LIB]...
+            [--cc-arg FLAG]...
             [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
             [--error-format short|human|json|json-compact] [--max-errors N] [--deny-warnings]
 ```
@@ -74,7 +75,8 @@ utiny build (--manifest PATH | --root DIR | --compile-commands PATH) --out PATH
 默认兼容性规则：
 - 未指定 `--target` 且未指定 `--backend`：维持 profile 原默认目标（`utiny-vm32-v1` / `utiny-vm64-v2`）与 `--emit utir`，100% 零破坏；
 - 指定 `--target native` 时：默认 `--backend llvm-ir`、`--emit exe`、`--opt-level 0`、`--safety-checks on`；
-- 指定 `--emit llvm-ir` 时：仅发射经校验 `.ll` 文本文件，**完全离线、无需调用外部 `clang`/`ld`**。
+- 指定 `--emit llvm-ir` 时：仅发射经校验 `.ll` 文本文件，**完全离线、无需调用外部 `clang`/`ld`**；
+- `--cc-arg FLAG`（可重复，FEAT-F-02，2026-12-16 用户裁决）：按命令行顺序**原样**追加到每一次下游**编译**命令的末尾（固定参数与 `-target` 之后，含模块编译与按需运行时归档编译），**不**传给任何链接命令（链接参数透传不在范围内）；仅当 `--target native` 且 `--emit exe|obj|staticlib|cdylib` 时有效，与 `--emit utir|llvm-ir|c11` 或未指定 `--target native` 同用报 Usage 错（exit 2，不静默丢弃）；参数集合（逐条、顺序敏感）并入 `toolchain_fingerprint`，并因此进入全部下游编译缓存键（per-module `.o` 与运行时归档），不同集合互不复用产物、相同集合复用。
 
 ---
 

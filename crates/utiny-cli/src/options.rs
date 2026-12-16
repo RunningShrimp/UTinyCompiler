@@ -218,3 +218,19 @@ pub(crate) fn report_identity(identity: &ArtifactIdentity) {
     println!("snapshot_id: {}", identity.snapshot_id);
     println!("artifact_digest: {}", identity.artifact_digest);
 }
+
+/// Native build identity report: the base identity lines plus the downstream
+/// compiler argument set actually applied (`--cc-arg`, FEAT-F-02), so the
+/// utiny-stage vs downstream-stage boundary stays auditable. Nothing is
+/// printed when no cc argument was supplied, keeping arg-less output
+/// byte-identical to the pre-F-02 report.
+pub(crate) fn report_native_identity(identity: &ArtifactIdentity, cc_args: &[String]) {
+    report_identity(identity);
+    if cc_args.is_empty() {
+        return;
+    }
+    println!("cc_args: {}", cc_args.len());
+    for (index, arg) in cc_args.iter().enumerate() {
+        println!("cc_arg[{index}]: {arg}");
+    }
+}

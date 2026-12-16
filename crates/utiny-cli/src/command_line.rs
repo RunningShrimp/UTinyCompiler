@@ -11,6 +11,7 @@ pub(crate) const USAGE: &str = "Usage:
               [--emit exe|obj|staticlib|cdylib|llvm-ir|c11|utir]
               [--opt-level 0|1|2|3] [--debug|-g] [--safety-checks on|off]
               [--cc PATH] [--linker PATH] [-L DIR]... [-l LIB]...
+              [--cc-arg FLAG]...
               [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
               [--error-format short|human|json|json-compact] [--max-errors N] [--deny-warnings]
   utiny abi header (--manifest PATH | --root DIR | --compile-commands PATH)
@@ -36,7 +37,10 @@ pub(crate) const USAGE: &str = "Usage:
 With --target native, build emits a standalone artifact; --target-triple picks
 a utiny.abi.v1 triple (aarch64-apple-darwin, wasm32-unknown-unknown,
 x86_64-unknown-linux-gnu or aarch64-unknown-linux-gnu) and --backend selects
-llvm-ir (default) or c11-emit. Without --target native, build emits .utir.";
+llvm-ir (default) or c11-emit. --cc-arg FLAG (repeatable) appends FLAG verbatim
+to every downstream compile command (never to a link command); it requires
+--target native and a compiling --emit (exe|obj|staticlib|cdylib). Without
+--target native, build emits .utir.";
 
 pub(crate) enum Error {
     Usage(String),

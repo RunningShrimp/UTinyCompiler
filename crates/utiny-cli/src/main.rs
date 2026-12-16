@@ -16,22 +16,26 @@ use utiny_driver::{CacheMode, ProjectInput, Session};
 mod check_build;
 mod command_line;
 mod info_commands;
+mod native_flags;
 mod options;
 mod query_commands;
 mod run_commands;
 mod subcommand_help_fn;
 
-use check_build::{NativeOpts, cmd_build, cmd_check, split_common_flags};
+use check_build::{cmd_build, cmd_check, split_common_flags};
 use command_line::{
     CommonOpts, Error, dispatch, parse_cache_max_bytes, parse_error_format, parse_jobs,
     parse_max_errors,
 };
 use info_commands::cmd_info;
-use options::{parse_options, report_identity, required, run_options, text_option, value_after};
+use native_flags::split_native_flags;
+use options::{
+    parse_options, report_identity, report_native_identity, required, run_options, text_option,
+    value_after,
+};
 use query_commands::cmd_query;
 use run_commands::{
     RunOptions, cmd_explain, cmd_graph, cmd_run, compiler_session, resolve_cli_project,
-    split_native_flags,
 };
 use subcommand_help_fn::subcommand_help;
 

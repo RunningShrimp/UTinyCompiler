@@ -52,6 +52,13 @@ impl ToolchainCommand {
         self
     }
 
+    /// The argv entries passed to the program (test access for
+    /// TEST-NATIVE-CC-ARG-03 command-construction assertions).
+    #[cfg(test)]
+    pub(super) fn argv(&self) -> &[OsString] {
+        &self.args
+    }
+
     /// Builds the real process command: the literal /usr/bin/env wrapper, the
     /// compiler path as argv[0] to env, then the compiler's own arguments.
     /// The environment is cleared and pinned for reproducible host output,

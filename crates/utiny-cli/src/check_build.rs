@@ -177,6 +177,7 @@ pub(crate) fn cmd_build(
             "--target-triple requires --target native".to_owned(),
         ));
     }
+    native.ensure_cc_args_usable()?;
     // `--emit utir` under `--target native` emits the verified `.utir` envelope
     // (the same artifact as a plain build), so native-codegen-only flags have no
     // effect there and are rejected instead of being silently dropped.
@@ -210,6 +211,7 @@ pub(crate) fn cmd_build(
     )?;
     let session = compiler_session(&default_cache_base, &opts);
     if native.is_native() && native.emit.as_deref() != Some("utir") {
+        let report_cc_args = native.cc_args.clone();
         let request = native.into_request(opts.cache_dir.clone());
         let res = session
             .build_native_artifact(&input, Path::new(output), &request)
@@ -218,7 +220,7 @@ pub(crate) fn cmd_build(
             let rendered = render::render_by_format(err_fmt, &res.warnings, &res.sources, 0, None);
             eprint!("{rendered}");
         }
-        report_identity(&res.identity);
+        report_native_identity(&res.identity, &report_cc_args);
         return Ok(ExitCode::SUCCESS);
     }
     let res = session
@@ -230,67 +232,4 @@ pub(crate) fn cmd_build(
     }
     report_identity(&res.identity);
     Ok(ExitCode::SUCCESS)
-}
-
-/// Native (`--target native`) CLI options collected from the build command line
-/// (`SPEC-NATIVE-001` §3). `--target native` switches the artifact from `.utir`
-/// to a standalone native artifact (unless `--emit utir` is given, which emits
-/// the `.utir` envelope instead); defaults then apply (`llvm-ir` backend, exe
-/// emit, opt 0, safety on). `--backend c11-emit` selects the SSA-LIR backend,
-/// which also offers `--emit c11` for its intermediate C11 text.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct NativeOpts {
-    pub(crate) target: Option<String>,
-    pub(crate) backend: Option<String>,
-    pub(crate) emit: Option<String>,
-    pub(crate) opt_level: Option<u8>,
-    pub(crate) debug: bool,
-    pub(crate) safety_checks: Option<bool>,
-    pub(crate) cc: Option<PathBuf>,
-    pub(crate) linker: Option<PathBuf>,
-    pub(crate) link_dirs: Vec<PathBuf>,
-    pub(crate) link_libs: Vec<String>,
-    pub(crate) target_triple: Option<String>,
-}
-
-impl NativeOpts {
-    fn is_native(&self) -> bool {
-        self.target.as_deref() == Some("native")
-    }
-
-    fn into_request(
-        self,
-        cache_dir: Option<PathBuf>,
-    ) -> utiny_driver::artifact_io::NativeBuildRequest {
-        use utiny_driver::artifact_io::NativeBuildRequest;
-        let emit = match self.emit.as_deref() {
-            None => utiny_backend::spi::EmitKind::Executable,
-            Some("exe") => utiny_backend::spi::EmitKind::Executable,
-            Some("obj") => utiny_backend::spi::EmitKind::Object,
-            Some("staticlib") => utiny_backend::spi::EmitKind::StaticLib,
-            Some("cdylib") => utiny_backend::spi::EmitKind::SharedLib,
-            Some("llvm-ir") => utiny_backend::spi::EmitKind::LlvmIr,
-            Some("c11") => utiny_backend::spi::EmitKind::C11,
-            // `--emit utir` never reaches `into_request`: `cmd_build` routes it
-            // to the `.utir` envelope path before building a native request.
-            Some(other) => {
-                unreachable!("invalid --emit {other}")
-            }
-        };
-        NativeBuildRequest {
-            backend: self
-                .backend
-                .unwrap_or_else(|| utiny_backend::pipeline::DEFAULT_BACKEND.to_owned()),
-            emit,
-            opt_level: self.opt_level.unwrap_or(0),
-            debug: self.debug,
-            safety_checks: self.safety_checks.unwrap_or(true),
-            cc_override: self.cc,
-            linker_override: self.linker,
-            cache_dir,
-            link_dirs: self.link_dirs,
-            link_libs: self.link_libs,
-            target_triple: self.target_triple,
-        }
-    }
 }

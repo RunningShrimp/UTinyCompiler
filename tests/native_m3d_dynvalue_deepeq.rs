@@ -360,6 +360,12 @@ int main(void){
         .env("LC_ALL", "C")
         .env("TZ", "UTC")
         .env("SOURCE_DATE_EPOCH", "0")
+        // Same environment shape as the backend driver's `std_command()`
+        // (crates/utiny-backend/src/driver/process.rs): the sanitized env
+        // keeps the parent PATH so the cc driver can locate its internal
+        // tools (`ld` et al.). Without PATH clang dies on Linux with
+        // `posix_spawn failed: No such file or directory`.
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .output()
         .expect("compile bigint driver");
     assert!(

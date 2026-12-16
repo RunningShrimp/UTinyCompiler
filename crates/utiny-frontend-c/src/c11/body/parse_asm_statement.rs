@@ -3,12 +3,16 @@ use super::*;
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// Parses and lowers a GNU extended inline assembly statement:
     ///
-    /// `asm [volatile] [inline] ( template
+    /// `asm [volatile] [inline|__inline] ( template
     ///     [ : output-operands [ : input-operands [ : clobbers ] ] ] ) ;`
     ///
     /// The asm spellings (`asm`, `__asm`, `__asm__`, `asm_inline`) are only
     /// keywords under the `c11-native` profile; other profiles never reach
-    /// this arm and keep treating them as plain identifiers. Each output
+    /// this arm and keep treating them as plain identifiers. The template, the
+    /// operand constraints and the clobbers may each be a run of adjacent
+    /// string literals (C merges them into one constant; kernel macros such as
+    /// `ALTERNATIVE` / `REG_OUT` expand to exactly that shape), and GCC also
+    /// accepts the template wrapped in redundant parentheses. Each output
     /// operand lowers to the address of its lvalue (the C emitter prints the
     /// pointer dereferenced through the operand's pointee type); each input
     /// operand lowers to its value. `asm goto` is rejected: the portable VM
@@ -35,6 +39,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             } else if self.consume_kw("inline") {
                 // `asm inline` (GCC): marks the block as size-optimizable;
                 // there is no distinct lowering for it here.
+            } else if self.consume_gnu_inline_spelling() {
+                // `asm __inline` — the kernel's `asm_inline` compatibility
+                // macro expands to this single-underscore spelling, which
+                // stays an identifier token (only `__inline__` canonicalizes).
             } else {
                 break;
             }
@@ -74,17 +82,35 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         Ok(false)
     }
 
-    /// One or more adjacent string literals, concatenated (GCC allows the
-    /// template to be split across literals).
-    fn parse_asm_template(&mut self) -> C11Result<String> {
-        let mut template = String::new();
+    /// Consumes the GNU `__inline` / `__inline__` qualifier spelling when the
+    /// token is an identifier (only `__inline__` canonicalizes to the keyword;
+    /// the single-underscore `__inline` of kernel `asm_inline` does not).
+    fn consume_gnu_inline_spelling(&mut self) -> bool {
+        let is_spelling = matches!(
+            self.peek(),
+            Some(Token {
+                kind: TokenKind::Ident(text),
+                ..
+            }) if text == "__inline" || text == "__inline__"
+        );
+        if is_spelling {
+            self.index += 1;
+        }
+        is_spelling
+    }
+
+    /// One or more adjacent string literals, merged into one constant (C
+    /// adjacent string literal concatenation; GCC lets a macro split a
+    /// template, constraint or clobber across literals).
+    fn parse_asm_string_const(&mut self) -> C11Result<String> {
+        let mut merged = String::new();
         let mut literals = 0usize;
         while let Some(Token {
             kind: TokenKind::StringLit(bytes),
             ..
         }) = self.peek()
         {
-            template.push_str(&String::from_utf8_lossy(bytes));
+            merged.push_str(&String::from_utf8_lossy(bytes));
             self.index += 1;
             literals += 1;
         }
@@ -94,8 +120,35 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.current_span(),
                 "E-C11-SYNTAX",
                 "parse",
-                "expected asm template string literal",
+                "expected string literal",
             ));
+        }
+        Ok(merged)
+    }
+
+    /// The asm template: one or more adjacent string literals merged into one
+    /// constant, optionally wrapped in redundant parentheses (`asm(("t1"
+    /// "t2"))`, which GCC accepts and macro expansions produce).
+    fn parse_asm_template(&mut self) -> C11Result<String> {
+        let mut depth = 0usize;
+        while self.peek_sym("(") {
+            self.index += 1;
+            depth += 1;
+        }
+        let template = match self.parse_asm_string_const() {
+            Ok(template) => template,
+            Err(_) => {
+                return Err(c11_error(
+                    self.file,
+                    self.current_span(),
+                    "E-C11-SYNTAX",
+                    "parse",
+                    "expected asm template string literal",
+                ));
+            }
+        };
+        for _ in 0..depth {
+            self.expect_sym(")")?;
         }
         Ok(template)
     }
@@ -136,16 +189,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 });
                 self.expect_sym("]")?;
             }
-            let constraint = match self.peek() {
-                Some(Token {
-                    kind: TokenKind::StringLit(bytes),
-                    ..
-                }) => {
-                    let taken = String::from_utf8_lossy(bytes).into_owned();
-                    self.index += 1;
-                    taken
-                }
-                _ => {
+            let constraint = match self.parse_asm_string_const() {
+                Ok(constraint) => constraint,
+                Err(_) => {
                     return Err(c11_error(
                         self.file,
                         self.current_span(),
@@ -205,21 +251,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         Ok(())
     }
 
-    /// A comma-separated clobber list of string literals.
+    /// A comma-separated clobber list; each clobber may be a run of adjacent
+    /// string literals, merged into one constant.
     fn parse_asm_clobbers(&mut self, clobbers: &mut Vec<String>) -> C11Result<()> {
         if self.peek_sym(":") || self.peek_sym(")") {
             return Ok(());
         }
         loop {
-            match self.peek() {
-                Some(Token {
-                    kind: TokenKind::StringLit(bytes),
-                    ..
-                }) => {
-                    clobbers.push(String::from_utf8_lossy(bytes).into_owned());
-                    self.index += 1;
-                }
-                _ => {
+            let clobber = match self.parse_asm_string_const() {
+                Ok(clobber) => clobber,
+                Err(_) => {
                     return Err(c11_error(
                         self.file,
                         self.current_span(),
@@ -228,7 +269,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         "expected asm clobber string",
                     ));
                 }
-            }
+            };
+            clobbers.push(clobber);
             if !self.consume_sym(",") {
                 break;
             }

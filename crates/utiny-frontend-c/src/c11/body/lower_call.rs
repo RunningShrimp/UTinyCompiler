@@ -40,6 +40,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 {
                     return self.lower_bswap_builtin(name, args, span);
                 }
+                if self.env.mode == CStandardMode::C11Native
+                    && matches!(
+                        name.as_str(),
+                        "__builtin_add_overflow"
+                            | "__builtin_sub_overflow"
+                            | "__builtin_mul_overflow"
+                    )
+                {
+                    return self.lower_overflow_builtin(name, args, span);
+                }
                 let Some(sig) = self.visible.get(name.as_str()) else {
                     return Err(c11_error(
                         self.file,

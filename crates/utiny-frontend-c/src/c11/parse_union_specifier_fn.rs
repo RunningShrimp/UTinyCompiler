@@ -9,6 +9,11 @@ pub(super) fn parse_union_specifier(
 ) -> C11Result<C11Type> {
     let kw_span = tokens[*index].span.clone();
     *index += 1;
+    // GNU attributes may sit between the keyword and the tag (mirrors the
+    // struct specifier rule).
+    while is_declaration_attribute_start(tokens, *index) {
+        consume_declaration_attribute(tokens, index, file, source_len)?;
+    }
     let (tag_name, tag_span) = match tokens.get(*index) {
         Some(Token {
             kind: TokenKind::Ident(n),

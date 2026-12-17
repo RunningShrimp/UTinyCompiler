@@ -40,7 +40,10 @@ pub(super) fn parse_fn_param_list(
     }
     loop {
         let (pt, pq) = parse_type_specifier_with_quals(tokens, index, file, source_len, env)?;
-        let (pt, _) = parse_pointer_stars(pt, pq, tokens, index, file, env)?;
+        // GNU attributes and reserved gap idents may interleave with the
+        // pointer stars of a parameter declarator (mm/percpu.c percpu
+        // variables appear in prototypes too).
+        let (pt, _) = parse_pointer_stars_with_attrs(pt, pq, tokens, index, file, source_len, env)?;
         // Optional parameter name
         if matches!(
             tokens.get(*index),

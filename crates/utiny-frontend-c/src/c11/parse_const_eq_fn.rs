@@ -29,7 +29,10 @@ pub(super) fn parse_const_ternary(
         let t = parse_const_ternary(tokens, index, file, source_len, env)?;
         expect_slice_sym(tokens, index, ":", file, source_len)?;
         let f = parse_const_ternary(tokens, index, file, source_len, env)?;
-        return Ok(if cond.bits != 0 { t } else { f });
+        // C11 6.5.15: both ?: result operands take the usual arithmetic
+        // conversions, e.g. `(1 ? -1 : 1U) > 0` holds.
+        let (tc, fc) = ConstVal::conditional(t, f);
+        return Ok(if cond.bits != 0 { tc } else { fc });
     }
     Ok(cond)
 }

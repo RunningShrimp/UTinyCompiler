@@ -258,6 +258,27 @@ fn zero_len_ptr_to_array_global() {
     run_expect_stdout(&p, &src, "7\n");
 }
 
+/// Zero-length array behind a typedef alias, both as the aliased array and
+/// as a pointer-to-array typedef (kfifo typedef shapes): the `[0]` length
+/// must survive alias expansion in every declarator position.
+#[test]
+fn zero_len_array_typedef_alias() {
+    let p = TempProject::new("z0td");
+    let src = [
+        "#include <stdio.h>",
+        "typedef char t0_ty[0];",
+        "typedef char (*t0_ptr)[0];",
+        "int main(void) {",
+        "\tt0_ty *p;",
+        "\tt0_ptr q;",
+        "\tprintf(\"%d\\n\", sizeof(*p) == 0 && sizeof(*q) == 0 ? 7 : 1);",
+        "\treturn 0;",
+        "}",
+    ]
+    .join("\n");
+    run_expect_stdout(&p, &src, "7\n");
+}
+
 /// Negative and non-constant lengths keep their existing diagnostics
 /// (regression lock).
 #[test]

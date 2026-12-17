@@ -38,6 +38,7 @@ mod builtin_multi;
 mod call;
 mod cast;
 mod coerce;
+mod global_expand;
 mod inst;
 mod inst_aggregate;
 mod inst_alloc;

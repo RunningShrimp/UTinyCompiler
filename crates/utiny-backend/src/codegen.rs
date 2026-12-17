@@ -50,8 +50,8 @@ mod int_bits;
 mod load_struct_field_bytes;
 mod rt_str_fn;
 mod string_globals;
+mod ty_lower;
 
-use emit_result::{ClosurePlan, TyLower};
 pub use emit_result::{EmitResult, emit_module, emit_program};
 use emitter::Emitter;
 use func_codegen::FuncCodegen;
@@ -65,3 +65,4 @@ use int_bits::{
 use load_struct_field_bytes::{
     collect_local_tys, float_hex_const, float_int_bounds, mask_bits, sign_bit_value,
 };
+use ty_lower::{ClosurePlan, TyLower};

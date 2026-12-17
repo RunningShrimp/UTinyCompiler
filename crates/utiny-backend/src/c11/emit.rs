@@ -14,6 +14,7 @@ mod asm_inst;
 mod call;
 mod cast;
 mod control;
+mod decls_fn;
 mod fnctx;
 mod funcgen;
 mod instgen;
@@ -24,6 +25,7 @@ mod types;
 mod writer;
 
 use analysis::{ModuleInfo, analyze_module};
+use decls_fn::{write_extern_prototypes, write_forward_decls, write_struct_typedefs};
 use funcgen::return_type;
 use utiny_core::diagnostic::{DiagnosticResult, LineIndex};
 use utiny_lir::LirFunction;
@@ -158,75 +160,6 @@ fn write_file_header(w: &mut Writer) {
     w.raw(" * Semantics contract: this text runs exactly like the utiny VM for the");
     w.raw(" * SSA LIR it was lowered from (exit status, stdout bytes and E-VM-* traps).");
     w.raw(" */");
-}
-
-fn write_struct_typedefs(w: &mut Writer, info: &ModuleInfo, functions: &[LirFunction]) {
-    for (idx, f) in functions.iter().enumerate() {
-        if Some(idx) == info.main_index || f.results.len() < 2 {
-            continue;
-        }
-        if let Some(text) = return_type(idx, &f.results).typedef_text() {
-            w.raw(&text);
-        }
-    }
-}
-
-fn write_extern_prototypes(w: &mut Writer, info: &ModuleInfo) {
-    if info.extern_protos.is_empty() {
-        return;
-    }
-    w.raw("");
-    w.raw("/* External callees the included headers do not declare. */");
-    for p in &info.extern_protos {
-        let params = if p.params.is_empty() {
-            "void".to_owned()
-        } else {
-            p.params
-                .iter()
-                .map(|t| types::c_type(*t))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        let ret = types::c_type(p.ret);
-        w.raw(&format!("{ret} {}({params});", p.name));
-    }
-}
-
-fn write_forward_decls(
-    w: &mut Writer,
-    functions: &[LirFunction],
-    names: &[String],
-    exported_of: &impl Fn(&LirFunction) -> bool,
-    absorbed_inits: &std::collections::BTreeSet<String>,
-) {
-    w.raw("");
-    w.raw("/* Internal functions, positionally named to avoid any source-name collision. */");
-    for (idx, f) in functions.iter().enumerate() {
-        if absorbed_inits.contains(&f.name) {
-            continue;
-        }
-        let name = &names[idx];
-        let decl = if exported_of(f) {
-            return_type(idx, &f.results).decl_text_visible(name)
-        } else {
-            return_type(idx, &f.results).decl_text(name)
-        };
-        let params = params_decl(f);
-        w.raw(&format!("{decl}({params});"));
-    }
-}
-
-/// The parameter list of a declaration: `T v0, T v1, ...` or `void`.
-fn params_decl(f: &LirFunction) -> String {
-    if f.params.is_empty() {
-        return "void".to_owned();
-    }
-    f.params
-        .iter()
-        .enumerate()
-        .map(|(i, t)| format!("{} v{i}", types::c_type(*t)))
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 #[allow(clippy::too_many_arguments)]

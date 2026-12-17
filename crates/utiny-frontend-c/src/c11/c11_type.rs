@@ -232,8 +232,18 @@ impl C11Type {
         if unsigned.int_rank() >= signed.int_rank() {
             return unsigned;
         }
-        let (s_width, _) = signed.int_info(env).expect("signed int");
-        let (u_width, _) = unsigned.int_info(env).expect("unsigned int");
+        // C11 6.3.1.8p2: the signed type wins only when it can represent all
+        // values of the unsigned type. A type without a known carrier width
+        // (e.g. `_Bool`) cannot prove representability, so the unsigned side
+        // wins instead of panicking on a `None` width.
+        let (s_width, _) = match signed.int_info(env) {
+            Some(info) => info,
+            None => return unsigned.clone(),
+        };
+        let (u_width, _) = match unsigned.int_info(env) {
+            Some(info) => info,
+            None => return unsigned.clone(),
+        };
         if s_width.bits() > u_width.bits() {
             signed
         } else {

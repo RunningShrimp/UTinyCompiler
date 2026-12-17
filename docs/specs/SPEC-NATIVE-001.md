@@ -163,3 +163,5 @@ utiny build (--manifest PATH | --root DIR | --compile-commands PATH) --out PATH
   - `cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80`
   - `bash scripts/self-check.sh`
   - `bash scripts/acceptance/native-real-projects.sh`
+
+- **AC-STD-NATIVE-02（GNU 属性布局语义：packed/aligned 保真）**：WHEN `c11-native/0.5` 的 record/成员/typedef 声明位出现 `__attribute__((packed))` 或 `__attribute__((aligned(N)))`（含内核宏展开后的拼写），THEN utiny 前端折叠的 sizeof/offsetof/对齐常量与 clang 对同一源程序的取值一致（x86_64、clang 21.1.8 实测 2026-12-18：packed 结构体 7 字节、对齐 1；成员 aligned(8) → 偏移 8、record 16 字节；typedef aligned(32) 只抬升 `_Alignof` 不改 `sizeof` 并传导成员布局，数组步长按元素对齐取整；packed union 对齐 1）；影响类型而未实现的属性（`mode`、`address_space`、`transparent_union`、`copy`、`force`）与成员级 `packed` 发 `E-C11-ATTR-UNSUPPORTED`，不再静默丢弃。范围说明：c11-emit 的 LIR 仅含标量类型、再生成 C 中不存在用户 record/typedef 声明（按值聚合被 E-ABI-CC-UNSUPPORTED 拒绝），故不涉及向再生成 C 透传属性文本。证据：`tests/kernel_attr_layout_fidelity.rs`（clang 当裁判、运行期实测期望值）；设计 `fix/k31/DESIGN.md`。UNKNOWN（2026-12-18）：枚举前缀位置的 packed（尾随已实现）、空 record 与 aligned 组合、位域成员上的 aligned。

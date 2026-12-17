@@ -71,11 +71,8 @@ pub(super) fn parse_struct_fields(
         let shared_base = (fbase.clone(), fquals);
         // GNU attributes may sit between a member's type and its name
         // (`int __attribute__((aligned(4))) counter;`, linux/types.h
-        // atomic_t); the specifier loop only covers the pre-type position,
-        // so consume the rest here.
-        while is_declaration_attribute_start(tokens, *index) {
-            consume_declaration_attribute(tokens, index, file, source_len)?;
-        }
+        // atomic_t); their aligned fact wraps this member's type at push.
+        let mut ffacts = capture_field_align(tokens, index, file, source_len, env)?;
         // ISO C11 §6.7.2.1p13: anonymous struct/union member `struct { ... };` / `union { ... };`
         // GNU attributes may trail the anonymous body
         // (asm/text-patching.h `struct { ... } __attribute__((packed));`).
@@ -240,9 +237,7 @@ pub(super) fn parse_struct_fields(
         let fty = parse_array_suffixes(fbase_ptr, tokens, index, file, source_len, env)?;
         // GNU attributes may trail the completed member declarator
         // (crypto/sha2.h `u8 buf[SHA256_BLOCK_SIZE] __aligned(__alignof__(__be64))`).
-        while is_declaration_attribute_start(tokens, *index) {
-            consume_declaration_attribute(tokens, index, file, source_len)?;
-        }
+        ffacts.merge(capture_field_align(tokens, index, file, source_len, env)?);
         // C11 6.7.2.1p1: a struct-declaration may declare several declarators
         // separated by commas ("unsigned char buf[8], *p;"). Each subsequent
         // declarator restarts at the top of the loop, where its own pointer
@@ -269,7 +264,7 @@ pub(super) fn parse_struct_fields(
         }
         parsed_fields.push(ParsedField {
             name: Some(fname),
-            ty: fty,
+            ty: wrap_field_aligned(fty, &ffacts),
             bf_width: None,
             span: fspan,
             is_flex: false,

@@ -10,10 +10,8 @@ pub(super) fn parse_union_specifier(
     let kw_span = tokens[*index].span.clone();
     *index += 1;
     // GNU attributes may sit between the keyword and the tag (mirrors the
-    // struct specifier rule).
-    while is_declaration_attribute_start(tokens, *index) {
-        consume_declaration_attribute(tokens, index, file, source_len)?;
-    }
+    // struct specifier rule); facts merge with the trailing capture below.
+    let mut facts = capture_type_attr_facts(tokens, index, file, source_len, env)?;
     let (tag_name, tag_span) = match tokens.get(*index) {
         Some(Token {
             kind: TokenKind::Ident(n),
@@ -206,6 +204,13 @@ pub(super) fn parse_union_specifier(
         anon_flags.push(is_anon);
     }
     *index += 1;
+    // `} __attribute__((packed))` / `aligned(N)` trailing the union body:
+    // packed drops the alignment to 1, aligned(N) raises it (clang rules).
+    facts.merge(capture_type_attr_facts(
+        tokens, index, file, source_len, env,
+    )?);
+    let union_align = if facts.packed { 1 } else { max_align };
+    let union_align = union_align.max(facts.aligned.unwrap_or(1));
     if fields.is_empty() && env.mode != CStandardMode::C11Native {
         return Err(c11_error(
             file,
@@ -221,7 +226,7 @@ pub(super) fn parse_union_specifier(
     // parse_struct_specifier_fn/layout.rs. The IR side represents it
     // like an empty struct; visit_aggregate no longer demands
     // non-empty unions.
-    let size = align_up(max_size, max_align);
+    let size = align_up(max_size, union_align);
     if size > MAX_BY_VALUE_AGGREGATE_BYTES {
         let mut diag = c11_error(
             file,
@@ -236,7 +241,7 @@ pub(super) fn parse_union_specifier(
         return Err(diag);
     }
     let def_digest =
-        digest_bytes(format!("c11.union:{tag_name}:{ir_fields:?}:{size}:{max_align}").as_bytes());
+        digest_bytes(format!("c11.union:{tag_name}:{ir_fields:?}:{size}:{union_align}").as_bytes());
     if let Some(&existing) = env.union_by_name.get(&tag_name) {
         if env.unions[existing].def_digest == def_digest {
             return Ok(C11Type::Union(existing));
@@ -251,7 +256,7 @@ pub(super) fn parse_union_specifier(
         },
         fields: ir_fields,
         size,
-        align: max_align,
+        align: union_align,
     });
     let id = match env.union_by_name.get(&tag_name) {
         // Reuse the slot of a forwarded incomplete union so earlier
@@ -266,7 +271,7 @@ pub(super) fn parse_union_specifier(
             fields,
             anon_flags,
             size,
-            align: max_align,
+            align: union_align,
             ir_id,
             def_digest,
         });
@@ -276,7 +281,7 @@ pub(super) fn parse_union_specifier(
             fields,
             anon_flags,
             size,
-            align: max_align,
+            align: union_align,
             ir_id,
             def_digest,
         };

@@ -1,9 +1,19 @@
 use super::*;
 
 impl C11Type {
+    /// Peels `Aligned` wrappers so every semantic predicate sees the base
+    /// type (K-31a: `typedef T __attribute__((aligned(N)))` behaves like `T`
+    /// everywhere except size/alignment).
+    pub(crate) fn strip_aligned(&self) -> &Self {
+        match self {
+            Self::Aligned(inner, _) => inner.strip_aligned(),
+            other => other,
+        }
+    }
+
     pub(crate) fn is_integer(&self) -> bool {
         matches!(
-            self,
+            self.strip_aligned(),
             Self::Bool
                 | Self::Char
                 | Self::SChar
@@ -22,12 +32,15 @@ impl C11Type {
     }
 
     pub(crate) fn is_real_float(&self) -> bool {
-        matches!(self, Self::Float | Self::Double | Self::LongDouble)
+        matches!(
+            self.strip_aligned(),
+            Self::Float | Self::Double | Self::LongDouble
+        )
     }
 
     pub(crate) fn is_complex(&self) -> bool {
         matches!(
-            self,
+            self.strip_aligned(),
             Self::FloatComplex | Self::DoubleComplex | Self::LongDoubleComplex
         )
     }
@@ -37,7 +50,10 @@ impl C11Type {
     }
 
     pub(crate) fn is_pointer_or_func(&self) -> bool {
-        matches!(self, Self::Pointer { .. } | Self::FuncPtr { .. })
+        matches!(
+            self.strip_aligned(),
+            Self::Pointer { .. } | Self::FuncPtr { .. }
+        )
     }
 
     pub(crate) fn is_scalar(&self) -> bool {
@@ -45,18 +61,18 @@ impl C11Type {
     }
 
     pub(crate) fn is_poisoned(&self) -> bool {
-        matches!(self, Self::Error)
+        matches!(self.strip_aligned(), Self::Error)
     }
 
     pub(crate) fn bitint_width(&self) -> Option<(u8, bool)> {
-        match *self {
-            Self::BitInt { bits, signed } => Some((bits, signed)),
+        match self.strip_aligned() {
+            Self::BitInt { bits, signed } => Some((*bits, *signed)),
             _ => None,
         }
     }
 
     pub(crate) fn int_info(&self, env: &C11TypeEnv) -> Option<(IntWidth, bool)> {
-        match env.unwrap_enum(self) {
+        match env.unwrap_enum(self.strip_aligned()) {
             Self::Char | Self::SChar => Some((IntWidth::I8, true)),
             Self::UChar => Some((IntWidth::I8, false)),
             Self::Short => Some((IntWidth::I16, true)),
@@ -71,7 +87,7 @@ impl C11Type {
     }
 
     pub(crate) fn float_width(&self) -> Option<FloatWidth> {
-        match self {
+        match self.strip_aligned() {
             Self::Float | Self::FloatComplex => Some(FloatWidth::F32),
             Self::Double | Self::LongDouble | Self::DoubleComplex | Self::LongDoubleComplex => {
                 Some(FloatWidth::F64)
@@ -81,7 +97,7 @@ impl C11Type {
     }
 
     pub(crate) fn complex_real_type(&self) -> Option<C11Type> {
-        match self {
+        match self.strip_aligned() {
             Self::FloatComplex => Some(Self::Float),
             Self::DoubleComplex => Some(Self::Double),
             Self::LongDoubleComplex => Some(Self::LongDouble),
@@ -118,7 +134,7 @@ impl C11Type {
     }
 
     pub(crate) fn integer_promotion(&self, env: &C11TypeEnv) -> Self {
-        match env.unwrap_enum(self) {
+        match env.unwrap_enum(self.strip_aligned()) {
             Self::Bool | Self::Char | Self::SChar | Self::UChar | Self::Short | Self::UShort => {
                 Self::Int
             }
@@ -127,8 +143,8 @@ impl C11Type {
     }
 
     pub(crate) fn usual_arith_conv(a: &Self, b: &Self, env: &C11TypeEnv) -> Self {
-        let a = env.unwrap_enum(a);
-        let b = env.unwrap_enum(b);
+        let a = env.unwrap_enum(a.strip_aligned());
+        let b = env.unwrap_enum(b.strip_aligned());
         let complex = a.is_complex() || b.is_complex();
         let real_a = a.complex_real_type().unwrap_or_else(|| a.clone());
         let real_b = b.complex_real_type().unwrap_or_else(|| b.clone());

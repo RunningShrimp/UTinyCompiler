@@ -24,6 +24,7 @@ use utiny_ir::v2::types::{
     StructFieldDef, TypeId, TypeKind, TypeTable, UnionFieldDef,
 };
 
+mod attr_capture;
 mod c11_env_lookup;
 mod c11_result;
 mod c11_type;
@@ -54,6 +55,7 @@ mod sync_c11_top_level_fn;
 mod tokenize_bag_with_mode_fn;
 mod variadic_guard_fn;
 
+pub(crate) use attr_capture::{capture_field_align, capture_type_attr_facts, wrap_field_aligned};
 pub use c11_result::C11Result;
 pub(crate) use c11_result::{
     C11EnumDef, C11Field, C11StructDef, C11Type, C11TypeEnv, C11UnionDef, C23Attrs,

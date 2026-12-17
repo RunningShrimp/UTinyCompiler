@@ -20,6 +20,7 @@ pub(super) fn layout_struct_fields(
     env: &mut C11TypeEnv,
     tag_span: &Range<usize>,
     packed: bool,
+    record_aligned: Option<u64>,
 ) -> C11Result<StructLayout> {
     if parsed_fields.is_empty() {
         if env.mode != CStandardMode::C11Native {
@@ -185,6 +186,10 @@ pub(super) fn layout_struct_fields(
     }
 
     let max_align = if packed { 1 } else { max_align };
+    // Type-level `aligned(N)` raises the record alignment after the packed
+    // reset and the size rounds to it (clang: struct {int a} aligned(16) is
+    // 16 bytes, align 16).
+    let max_align = max_align.max(record_aligned.unwrap_or(1));
     let size = align_up(offset, max_align);
     if size > MAX_BY_VALUE_AGGREGATE_BYTES {
         let mut diag = c11_error(

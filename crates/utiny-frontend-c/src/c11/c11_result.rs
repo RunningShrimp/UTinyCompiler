@@ -47,6 +47,10 @@ pub(crate) enum C11Type {
         bits: u8,
         signed: bool,
     },
+    /// GCC/clang `aligned(N)` carrier (typedef trailing aligned, member
+    /// aligned): raises alignment to `max(natural, N)` without changing
+    /// sizeof (clang-measured 2026-12-18); interned transparently.
+    Aligned(Box<C11Type>, u64),
     /// Poison error type used during multi-error recovery to suppress cascading noise.
     Error,
 }

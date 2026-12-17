@@ -67,6 +67,16 @@ pub(super) fn add_type_rules_1(reg: &mut ExplainRegistry) {
                 "type",
             ),
             (
+                "E-C11-ATTR-UNSUPPORTED",
+                "user_source",
+                "type_check",
+                "unsupported GNU type attribute",
+                "type-affecting attributes utiny does not implement (mode, address_space, transparent_union, copy, force) and member-level packed are diagnosed instead of silently dropped; packed/aligned are honored in layout",
+                C11_PROFILES,
+                "inspect",
+                "type",
+            ),
+            (
                 "E-TYPE-BITFIELD",
                 "user_source",
                 "type_check",

@@ -22,7 +22,10 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(tag: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("k31-{tag}-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+        let path = std::env::temp_dir().join(format!(
+            "k31-{tag}-{}",
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("create scratch");
         Self(path)
@@ -66,8 +69,17 @@ fn clang_values(src: &str) -> String {
     let c = s.0.join("probe.c");
     let b = s.0.join("probe.bin");
     fs::write(&c, src).expect("write referee probe");
-    let cc = Command::new("clang").arg(&c).arg("-o").arg(&b).output().expect("run clang");
-    assert!(cc.status.success(), "clang referee failed: {}", String::from_utf8_lossy(&cc.stderr));
+    let cc = Command::new("clang")
+        .arg(&c)
+        .arg("-o")
+        .arg(&b)
+        .output()
+        .expect("run clang");
+    assert!(
+        cc.status.success(),
+        "clang referee failed: {}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
     let run = Command::new(&b).output().expect("run referee binary");
     String::from_utf8(run.stdout).expect("referee stdout utf-8")
 }
@@ -77,7 +89,7 @@ fn utiny_build(src: &str) -> Result<String, String> {
     fs::write(s.0.join("main.c"), src).expect("write main.c");
     fs::write(
         s.0.join("project.json"),
-        "{\"language_profile\":\"c11-native/0.5\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"]}",
+        "{\"language_profile\":\"c11-native/0.5\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"],\"stdlib\":true}",
     )
     .expect("write manifest");
     let input = ProjectInput::from_manifest_file(s.0.join("project.json")).expect("load manifest");
@@ -96,31 +108,49 @@ fn utiny_build(src: &str) -> Result<String, String> {
 
 /// 端到端：同一段 C，clang 实测的每行输出必须与 utiny VM 输出一致。
 fn assert_layout_parity(tag: &str, body: &str) {
-    assert!(clang_accepts(body), "{tag}: snippet must be valid C for clang first");
-    let expected = clang_values(body);
-    match utiny_build(body) {
-        Ok(got) => assert_eq!(got, expected, "{tag}: utiny layout constants diverge from clang"),
+    let body = format!("#include <stdio.h>\n{body}");
+    assert!(
+        clang_accepts(&body),
+        "{tag}: snippet must be valid C for clang first"
+    );
+    let expected = clang_values(&body);
+    match utiny_build(&body) {
+        Ok(got) => assert_eq!(
+            got, expected,
+            "{tag}: utiny layout constants diverge from clang"
+        ),
         Err(e) => panic!("{tag}: utiny must accept clang-valid C: {e}"),
     }
 }
 
 /// 编译期形态：把 clang 实测值写进 `_Static_assert`，utiny 必须能折叠验证通过。
 fn assert_static_asserts_match_clang(tag: &str, asserts_src: &str) {
-    assert!(clang_accepts(asserts_src), "{tag}: snippet must be valid C for clang first");
+    assert!(
+        clang_accepts(asserts_src),
+        "{tag}: snippet must be valid C for clang first"
+    );
     // clang 端先证明这组断言为真。
     let probe = format!("{asserts_src}\nint main(void) {{ return 0; }}\n");
     let s = Scratch::new("sa");
     let c = s.0.join("probe.c");
     fs::write(&c, &probe).expect("write static-assert probe");
-    let cc = Command::new("clang").args(["-std=gnu11", "-fsyntax-only"]).arg(&c).output().expect("clang");
-    assert!(cc.status.success(), "{tag}: static asserts must hold under clang: {}",
-        String::from_utf8_lossy(&cc.stderr));
+    let cc = Command::new("clang")
+        .args(["-std=gnu11", "-fsyntax-only"])
+        .arg(&c)
+        .output()
+        .expect("clang");
+    assert!(
+        cc.status.success(),
+        "{tag}: static asserts must hold under clang: {}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
     if let Err(e) = utiny_build(&probe) {
         panic!("{tag}: utiny must fold the same layout constants as clang: {e}");
     }
 }
 
-const PACKED_PREFIX: &str = "struct __attribute__((packed)) S { unsigned a; unsigned short b; unsigned char c; };\n";
+const PACKED_PREFIX: &str =
+    "struct __attribute__((packed)) S { unsigned a; unsigned short b; unsigned char c; };\n";
 const UNPACKED: &str = "struct N { unsigned a; unsigned short b; unsigned char c; };\n";
 
 /// 前缀位置 packed（编译器基线曾把 `__attribute__` 当 tag 解析）。
@@ -135,8 +165,9 @@ fn packed_prefix_struct_matches_clang() {
 /// 对照组：不带 packed 的同一结构体（基线本就应通过）。
 #[test]
 fn unpacked_control_matches_clang() {
-    let body =
-        format!("{UNPACKED}int main(void) {{ printf(\"%d\\n\", (int)sizeof(struct N)); return 0; }}\n");
+    let body = format!(
+        "{UNPACKED}int main(void) {{ printf(\"%d\\n\", (int)sizeof(struct N)); return 0; }}\n"
+    );
     assert_layout_parity("unpacked-control", &body);
 }
 
@@ -246,7 +277,10 @@ fn unsupported_type_attr_gets_explicit_diagnostic() {
     assert!(clang_accepts(src), "mode attr must be clang-valid first");
     match utiny_build(src) {
         Ok(_) => panic!("mode attribute on a type declaration must be diagnosed, not dropped"),
-        Err(e) => assert!(e.contains("E-C11-ATTR-UNSUPPORTED"), "expected E-C11-ATTR-UNSUPPORTED, got {e}"),
+        Err(e) => assert!(
+            e.contains("E-C11-ATTR-UNSUPPORTED"),
+            "expected E-C11-ATTR-UNSUPPORTED, got {e}"
+        ),
     }
 }
 

@@ -151,7 +151,12 @@ pub(crate) fn parse_type_specifier_with_quals(
         ..
     }) = tokens.get(*index)
     {
-        if let Some(resolved) = env.typedefs.get(name).cloned() {
+        if let Some(resolved) = env.typedefs.get(name).cloned().or_else(|| {
+            env.local_typedef_scopes
+                .iter()
+                .rev()
+                .find_map(|scope| scope.get(name).cloned())
+        }) {
             *index += 1;
             consume_trailing_quals(tokens, index, &mut quals);
             return Ok((resolved, quals));

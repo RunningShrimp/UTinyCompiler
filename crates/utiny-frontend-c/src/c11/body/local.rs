@@ -232,43 +232,6 @@ pub(super) enum LvalueStep {
     Index(C11Type, usize, Range<usize>),
 }
 
-pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
-    pub(super) tokens: &'a [Token],
-    pub(super) index: usize,
-    pub(super) source_len: usize,
-    pub(super) file: &'a str,
-    pub(super) function: &'a str,
-    pub(super) return_type: C11Type,
-    pub(super) visible: &'a BTreeMap<&'a str, &'a Signature>,
-    pub(super) symbols: &'a Symbols<'a>,
-    pub(super) env: &'a mut C11TypeEnv,
-    pub(super) facts: Option<&'facts mut AnalysisFacts>,
-    pub(super) emit_ir: bool,
-    pub(super) addressed: BTreeSet<String>,
-    pub(super) scopes: Vec<BTreeMap<String, Local>>,
-    pub(super) loops: Vec<LoopCtx>,
-    pub(super) next_slot: usize,
-    pub(super) blocks: Vec<BlockIrV2>,
-    pub(super) current: Option<usize>,
-    pub(super) labels: BTreeMap<String, usize>,
-    pub(super) bag: Option<&'bag mut DiagnosticBag>,
-    pub(super) recovery_steps: usize,
-    pub(super) last_poison_root: Option<String>,
-    pub(super) cascade_recorded_in_expr: bool,
-    pub(super) expr_depth: usize,
-    pub(super) block_depth: usize,
-    pub(super) last_terminator_span: Option<Range<usize>>,
-    pub(super) last_stmt_had_fallthrough_attr: bool,
-    /// GNU statement expression: while lowering an embedded `{ ... }` block
-    /// the final expression statement's value stays on the IR stack.
-    /// Statement-expression nesting: `usize::MAX` = not inside one; `1` =
-    /// the root block (its final expression statement yields the value);
-    /// `>= 2` = nested blocks (loop/if bodies) that must not leak values.
-    pub(super) stmt_expr_depth: usize,
-    pub(super) stmt_expr_result_ty: Option<C11Type>,
-    pub(super) int128_reported: bool, // K-15 gate: one E-ABI-INT128 diag per function body
-}
-
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn in_recovery_mode(&self) -> bool {
         self.bag.is_some()

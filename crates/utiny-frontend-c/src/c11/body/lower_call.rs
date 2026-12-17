@@ -50,14 +50,26 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 {
                     return self.lower_overflow_builtin(name, args, span);
                 }
-                let Some(sig) = self.visible.get(name.as_str()) else {
-                    return Err(c11_error(
-                        self.file,
-                        nspan.clone(),
-                        "E-C11-DECLARATION",
-                        "type_check",
-                        format!("function {name} is not declared at this point"),
-                    ));
+                let mut from_block_decl = false;
+                let block_sig;
+                let sig = match self.visible.get(name.as_str()) {
+                    Some(s) => s,
+                    None => match self.lookup_block_fn(name) {
+                        Some(s) => {
+                            from_block_decl = true;
+                            block_sig = s;
+                            &block_sig
+                        }
+                        None => {
+                            return Err(c11_error(
+                                self.file,
+                                nspan.clone(),
+                                "E-C11-DECLARATION",
+                                "type_check",
+                                format!("function {name} is not declared at this point"),
+                            ));
+                        }
+                    },
                 };
                 if sig.is_variadic
                     && matches!(name.as_str(), "printf" | "sprintf" | "sscanf" | "fprintf")
@@ -114,6 +126,30 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                     self.emit(InstructionV2::CallExtern { import_idx });
                     return Ok(sig.return_type.clone());
+                }
+                if from_block_decl {
+                    // K-14: a block-scope `extern` function follows the
+                    // file-scope path (C11 6.2.2p5): a TU definition wins via
+                    // the `indices` branch above, otherwise the call is an
+                    // external import. The import table cannot grow
+                    // mid-descent, so the index is a placeholder past the
+                    // pre-collected candidates; the real imports are appended
+                    // in declaration order when body descent ends (see
+                    // `append_block_extern_imports`) and the link stage
+                    // reports `E-LINK-UNRESOLVED-SYMBOL` for unresolved ones,
+                    // exactly like a file-scope prototype.
+                    if let (Some(slot), Some(import_map)) = (
+                        self.env.block_extern_fns.get(name).map(|(slot, _)| *slot),
+                        self.symbols.extern_imports,
+                    ) {
+                        let import_idx = import_map.len() + slot;
+                        self.lower_call_args(args, &sig.params)?;
+                        if let Some(facts) = self.facts.as_deref_mut() {
+                            facts.call(self.file, nspan, self.function, name);
+                        }
+                        self.emit(InstructionV2::CallExtern { import_idx });
+                        return Ok(sig.return_type.clone());
+                    }
                 }
                 return Err(c11_error(
                     self.file,

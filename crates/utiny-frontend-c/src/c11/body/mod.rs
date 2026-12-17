@@ -16,6 +16,8 @@ use utiny_ir::v2::inst::{
 };
 use utiny_ir::v2::types::Qualifiers;
 
+mod block_extern_fn;
+mod block_typedef_fn;
 mod check_null_pointer_deref;
 mod check_unused_scope;
 mod emit_implicit_arithmetic_convert;
@@ -44,6 +46,7 @@ mod lower_overflow_detect_fn;
 mod lower_overflow_fn;
 mod lower_stdio_call_fn;
 mod lower_stmt_expr_fn;
+mod lowerer_struct;
 mod lvalue_root_uses_memory;
 mod max_parse_depth;
 mod order_globals_fn;
@@ -58,7 +61,8 @@ mod register_local;
 
 use emit_unary_arith::{binary_op, count_initializer_elements, int_width_bounds};
 pub(super) use global_init_fn::build_global_init_function;
-use local::{BinOp, BodyLowerer, Expr, InitDesig, InitItem, LoopCtx, LvalueStep, UnaryOp};
+use local::{BinOp, Expr, InitDesig, InitItem, LoopCtx, LvalueStep, UnaryOp};
 use lower_impl_fn::{InitState, Local, lower_impl};
+use lowerer_struct::BodyLowerer;
 use max_parse_depth::{MAX_PARSE_DEPTH, collect_addressed_names};
 pub(super) use max_parse_depth::{Symbols, lower_bag};

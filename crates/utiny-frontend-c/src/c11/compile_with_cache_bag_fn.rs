@@ -189,7 +189,6 @@ pub fn compile_with_cache_bag(
             "define int main(void) before building an executable",
         ));
     }
-
     let mut function_indices = BTreeMap::new();
     for (idx, def) in definitions.iter().enumerate() {
         function_indices.insert(def.signature.name.clone(), idx);
@@ -214,7 +213,6 @@ pub fn compile_with_cache_bag(
             cache.prepare(&declaration_environment(&symbols, &definitions, &env));
         }
     }
-
     let mut functions = Vec::new();
     for def in &definitions {
         let emit_this = require_entry && !bag.has_errors();

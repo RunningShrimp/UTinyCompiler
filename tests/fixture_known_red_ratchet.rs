@@ -6,6 +6,9 @@
 //! (R2-01/R2-02 gates + function tentative-declaration exemption):
 //!   c-expat = 5 errors (4x E-C11-CALL-TYPE + 1x E-TYPE-ASSIGN)
 //!   c-lz4   = 2 errors (2x E-IR-AGGREGATE-SIZE)
+//! 2026-12-18 (K-14): c-lz4 lowered to 0 - block-scope `extern`/`typedef`/
+//! GNU-attribute declarations now parse; the utiny-r2 baseline red was
+//! 5x E-C11-SYNTAX + 5x cascading E-C11-DECLARATION in lz4hc.c.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -105,5 +108,5 @@ fn c_lz4_known_red_does_not_grow() {
     // struct array init in lz4hc.c:811-854 are not supported yet). Baseline
     // is the full post-stopgap error count per action 8; lower it only by
     // fixing those idioms.
-    assert_baseline("c-lz4", 10);
+    assert_baseline("c-lz4", 0);
 }

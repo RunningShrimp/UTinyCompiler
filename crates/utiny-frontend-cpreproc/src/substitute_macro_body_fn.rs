@@ -28,13 +28,16 @@ fn paste_adjacent(body: &str, word_start: usize, word_end: usize) -> bool {
 /// Substitute macro parameters into `body`. `args` carry the raw argument
 /// spelling (required for # stringify and ## paste operands); `args_expanded`
 /// carry the fully macro-expanded arguments used everywhere else per C11
-/// 6.10.3.1p1.
+/// 6.10.3.1p1. `escapes_backslashes` selects the `#` stringize escaping rule:
+/// C11 modes double backslashes (6.10.3.2p2), asm-cpp keeps them verbatim
+/// like clang's `-x assembler-with-cpp` (measured 2026-12-18).
 pub(crate) fn substitute_macro_body(
     body: &str,
     params: &[String],
     variadic: bool,
     args: &[String],
     args_expanded: &[String],
+    escapes_backslashes: bool,
 ) -> String {
     let mut param_map: BTreeMap<&str, (String, String)> = BTreeMap::new();
     for (idx, p) in params.iter().enumerate() {
@@ -79,7 +82,11 @@ pub(crate) fn substitute_macro_body(
             if let Some(val) = param_map.get(pname) {
                 // Stringify (C11 6.10.3.2p2): the spelling of the argument
                 // *before* macro replacement is converted.
-                let escaped = val.0.replace('\\', "\\\\").replace('"', "\\\"");
+                let escaped = if escapes_backslashes {
+                    val.0.replace('\\', "\\\\").replace('"', "\\\"")
+                } else {
+                    val.0.replace('"', "\\\"")
+                };
                 pieces.push(format!("\"{escaped}\""));
                 i = j;
                 continue;
@@ -88,7 +95,11 @@ pub(crate) fn substitute_macro_body(
                 // GNU named-variadic bodies are renamed `#x` -> `#__VA_ARGS__`,
                 // so stringize must accept the variadic operand too; the raw
                 // joined spelling keeps C11 6.10.3.2p2 semantics.
-                let escaped = va_args.replace('\\', "\\\\").replace('"', "\\\"");
+                let escaped = if escapes_backslashes {
+                    va_args.replace('\\', "\\\\").replace('"', "\\\"")
+                } else {
+                    va_args.replace('"', "\\\"")
+                };
                 pieces.push(format!("\"{escaped}\""));
                 i = j;
                 continue;
@@ -134,6 +145,7 @@ pub(crate) fn substitute_macro_body(
                             variadic,
                             args,
                             args_expanded,
+                            escapes_backslashes,
                         ));
                     }
                     i = k;

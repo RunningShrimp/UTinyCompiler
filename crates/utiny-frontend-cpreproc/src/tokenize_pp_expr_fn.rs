@@ -56,3 +56,14 @@ pub(crate) struct PpExprParser<'a> {
     pub(crate) file: &'a str,
     pub(crate) span: &'a Range<usize>,
 }
+
+impl<'a> PpExprParser<'a> {
+    pub(crate) fn new(toks: &'a [String], file: &'a str, span: &'a Range<usize>) -> Self {
+        Self {
+            toks,
+            pos: 0,
+            file,
+            span,
+        }
+    }
+}

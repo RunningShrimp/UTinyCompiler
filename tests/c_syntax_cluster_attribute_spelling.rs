@@ -97,7 +97,13 @@ int main(void) { return 0; }
 /// TEST-C-SYNTAX-12 — generalized forms of the no-tail spelling at the
 /// positions where `__attribute__` is already consumed: between
 /// specifiers and declarator, trailing a complete function declarator,
-/// and trailing a struct body (without layout-sensitive attribute names).
+/// and trailing a struct body (layout-neutral names, per the doc below).
+/// The struct-trailing sample was `__attribute((mode(word)))`, but clang
+/// itself rejects `mode` on a struct ("only applies to variables, enums,
+/// typedefs, and non-static data members") and K-31a's capture layer must
+/// refuse layout-affecting attributes at type positions
+/// (E-C11-ATTR-UNSUPPORTED, see kernel_attr_layout_fidelity), so the
+/// sample uses the clang-valid neutral `used` spelling instead.
 #[test]
 fn no_tail_spelling_at_specifier_trailing_and_struct_positions() {
     let p = TempProject::new("attr-spelling-positions");
@@ -106,7 +112,7 @@ fn no_tail_spelling_at_specifier_trailing_and_struct_positions() {
         "c11-native/0.5",
         r#"int cold_fn(void) __attribute((noreturn));
 int slow __attribute((used));
-struct tag { int a; } __attribute((mode(word)));
+struct tag { int a; } __attribute((used));
 int main(void) { return 0; }
 "#,
     );

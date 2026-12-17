@@ -17,7 +17,7 @@
 - **AC-LINK-03（确定性 IR 链接器）**：WHEN 链接多个 `.utmod` 与 `.utlib`（含按需链接的虚拟标准库），THEN IR 链接器 SHALL 按依赖图确定性拓扑序完成：
   1. 跨模块 `TypeTable` 归一化合并与 `TypeId` 重映射；
   2. 跨模块函数索引、全局符号、Go `ITableDef` 与 `init()` 调度链合并；
-  3. 链接期完备校验：重复外部符号（`E-LINK-DUPLICATE-SYMBOL`）、未解析符号（`E-LINK-UNRESOLVED-SYMBOL`）、跨模块签名/类型不匹配（`E-LINK-SIGNATURE-MISMATCH`）、缺失/非法入口（`E-LINK-ENTRY`）；
+  3. 链接期完备校验：重复外部符号（`E-LINK-DUPLICATE-SYMBOL`）、未解析符号（`E-LINK-UNRESOLVED-SYMBOL`）、跨模块签名/类型不匹配（`E-LINK-SIGNATURE-MISMATCH`）、缺失/非法入口（`E-LINK-ENTRY`）；（N-01，2026-12-18 澄清：上述链接期校验——含 `E-LINK-ENTRY`——仅在执行 IR 链接时发生；`--emit obj|llvm-ir|c11` 对无入口程序的非链接发射形态不进入链接器，见 `SPEC-NATIVE-001` AC-NATIVE-12。批准状态：编排者依据规格原文裁定，用户裁决待确认）
   4. **强制对链接后的完整 `ProgramIrV2` 执行 `verify_ir_v2` 后方可发布 `.utir`**，绝不跳过整程序校验。
 - **AC-LINK-04（可编译链接的确定性虚拟标准库）**：WHEN `c11/0.3` 源码 `#include <...>` 或 `go1/0.3` 源码 `import "..."` 引用核心确定性标准库，THEN 编译器 SHALL 解析到由本编译器自身编译归档为带版本与内容摘要 `.utlib` 的虚拟标准库，并按需链接进入目标 `.utir`；标准库清单如下：
   - **C11 核心虚拟标准库**：`<stddef.h>`、`<stdint.h>`、`<stdbool.h>`、`<limits.h>`、`<float.h>`、`<stdarg.h>`、`<ctype.h>`、`<string.h>`（`memcpy`/`memmove`/`memset`/`memcmp`/`strlen`/`strcmp`/`strncmp`/`strcpy`/`strncpy`/`strchr`/`strstr`）、`<stdlib.h>`（`malloc`/`calloc`/`realloc`/`free`/`abs`/`labs`/`atoi`/`strtol`/`strtod`/`qsort`）、`<math.h>`（`fabs`/`floor`/`ceil`/`sqrt`/`pow`/`fmod`/`isnan`/`isinf`/`sin`/`cos`）、`<stdio.h>`（确定性内存/输出缓冲子集：`snprintf`/`sprintf`/`printf`/`puts`/`putchar`）。

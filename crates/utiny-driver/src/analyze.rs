@@ -35,6 +35,7 @@ pub(crate) fn analyze_workspace_bag(
     target: &str,
     ws: &WorkspaceSnapshot,
     require_entry: bool,
+    needs_whole_program: bool,
     cache: &mut CacheAccess<'_>,
     limits: DiagnosticLimits,
     deny_warnings: bool,
@@ -191,7 +192,17 @@ pub(crate) fn analyze_workspace_bag(
                     .modules
                     .iter()
                     .any(|m| m.module().exports.iter().any(|e| e.symbol == entry_sym));
-                if require_entry || has_entry {
+                // N-01 (2026-12-18, AC-NATIVE-12): a non-linked emit form
+                // (`obj`/`llvm-ir`/`c11`) skips IR linking entirely when no
+                // module exports the entry symbol; the driver then emits each
+                // verified module directly. Linked forms keep the
+                // entry-mandatory link below unchanged.
+                let wants_link = if needs_whole_program {
+                    require_entry || has_entry
+                } else {
+                    has_entry
+                };
+                if wants_link {
                     // Layer split (N-30 follow-up): `check` (require_entry=false)
                     // verifies name resolution only -- an import with no defining
                     // module stays a native-extern placeholder (AC-NATIVE-07), so

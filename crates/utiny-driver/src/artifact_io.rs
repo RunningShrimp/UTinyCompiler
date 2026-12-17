@@ -1,7 +1,7 @@
 use crate::cache::Reuse;
 use crate::{
     BUILD_ID, CompileFailure, CompiledProgram, Session, analyze_any_with_session,
-    compile_any_with_session, compile_any_with_session_extern,
+    compile_any_with_session,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -24,6 +24,7 @@ pub use utiny_ir::vm::{
 
 mod explore_run;
 mod miri_run;
+mod native_build_fn;
 mod publish_build_fn;
 mod side_table_fn;
 mod temp_sequence;

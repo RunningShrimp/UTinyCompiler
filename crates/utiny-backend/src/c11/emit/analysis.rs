@@ -29,8 +29,10 @@ pub struct ExternProto {
 pub struct ModuleInfo<'a> {
     pub ctxs: Vec<FuncCtx>,
     pub extern_protos: Vec<ExternProto>,
-    /// Position in the caller's slice of the LIR function named `main`.
-    pub main_index: usize,
+    /// Position in the caller's slice of the LIR function named `main`, if the
+    /// module has one. An entry-less unlinked module (N-01, AC-NATIVE-12) has
+    /// none, and the emitted C then carries no `int main` definition.
+    pub main_index: Option<usize>,
     pub needs: Needs,
     /// Position of every function by LIR name, so a call site resolves in one lookup.
     pub index: BTreeMap<&'a str, usize>,
@@ -53,16 +55,10 @@ pub fn analyze_module<'a>(
     for f in functions {
         ctxs.push(FuncCtx::build(f).map_err(|what| unsupported(&f.name, &what))?);
     }
-    let main_index = functions
-        .iter()
-        .position(|f| f.name == "main")
-        .ok_or_else(|| {
-            native_codegen_error(
-                "E-NATIVE-UNSUPPORTED-INST",
-                "the module has no `main` function, so the emitted C has no entry point",
-                "emit a module whose LIR contains a `main` function",
-            )
-        })?;
+    // N-01 (2026-12-18): an entry-less module is a valid unlinked emission
+    // target, so the scan no longer requires a `main` function. The `int main`
+    // wrapper is only emitted when one exists.
+    let main_index = functions.iter().position(|f| f.name == "main");
     // A duplicated name keeps its first definition, as a linear scan would.
     let mut index = BTreeMap::new();
     for (idx, f) in functions.iter().enumerate() {

@@ -29,6 +29,17 @@ pub enum ReturnType {
 
 impl ReturnType {
     /// The C text of `RET NAME` for a definition or declaration.
+    /// The visible (non-static) form for a C ABI export of an entry-less
+    /// unlinked module; plain `decl_text` keeps every whole-program function
+    /// static because the `int main` wrapper is the only required symbol.
+    pub fn decl_text_visible(&self, name: &str) -> String {
+        match self {
+            Self::Void => format!("void {name}"),
+            Self::Scalar(t) => format!("{} {name}", c_type(*t)),
+            Self::Struct { name: sname, .. } => format!("{sname} {name}"),
+        }
+    }
+
     pub fn decl_text(&self, name: &str) -> String {
         match self {
             Self::Void => format!("static void {name}"),
@@ -74,7 +85,10 @@ fn params_text(f: &LirFunction) -> String {
         .join(", ")
 }
 
-/// The full emission of one function definition.
+/// The full emission of one function definition. `cname` is the emitted C
+/// name (positional for whole programs, the LIR name for exported functions of
+/// an entry-less unlinked module, N-01) and `storage` prefixes the definition
+/// (`"static "` keeps a module-internal helper out of the object symbol table).
 #[allow(clippy::too_many_arguments)]
 pub fn emit_function_body(
     w: &mut Writer,
@@ -87,17 +101,19 @@ pub fn emit_function_body(
     lines: &BTreeMap<String, utiny_core::diagnostic::LineIndex>,
     sources: &BTreeMap<String, String>,
     anchor: &mut Option<(String, usize)>,
+    cname: &str,
+    visible: bool,
 ) -> Result<(), Box<Diagnostic>> {
     let f = &functions[idx];
-    let cname = super::fn_name(idx);
 
     w.raw("");
     w.raw(&format!("/* LIR function: {} */", f.name));
-    w.open(&format!(
-        "{}({}) {{",
-        ret_ty.decl_text(&cname),
-        params_text(f)
-    ));
+    let defn = if visible {
+        ret_ty.decl_text_visible(cname)
+    } else {
+        ret_ty.decl_text(cname)
+    };
+    w.open(&format!("{defn}({}) {{", params_text(f)));
     emit_local_decls(w, ctx);
     emit_phi_temp_decls(w, ctx);
     if ctx.has_dyn_alloca {

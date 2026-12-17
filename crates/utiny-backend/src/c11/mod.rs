@@ -14,7 +14,7 @@ use crate::spi::{
     native_codegen_error,
 };
 
-pub use emit::emit_lir_module_to_c11;
+pub use emit::{emit_lir_module_to_c11, emit_lir_module_to_c11_unlinked};
 
 /// C11 source backend: LIR in, `.c` text out; the host toolchain links the rest.
 pub struct C11EmitBackend;
@@ -57,6 +57,24 @@ impl CodegenBackend for C11EmitBackend {
 
     fn pipeline_input(&self) -> PipelineInput {
         PipelineInput::Lir
+    }
+
+    fn explain_rules(&self) -> Vec<utiny_core::diagnostic_explain::ExplainRule> {
+        use utiny_core::diagnostic_explain::{ExplainExample, ExplainRule};
+        vec![ExplainRule {
+            explain_id: "E-NATIVE-OBJ-MULTI-MODULE".to_owned(),
+            code: "E-NATIVE-OBJ-MULTI-MODULE".to_owned(),
+            category: "project_config".to_owned(),
+            stage: "project_input".to_owned(),
+            summary: "Entry-less unlinked emission supports exactly one module".to_owned(),
+            rule: "`--emit obj|llvm-ir|c11` without an entry symbol emits the single verified module without linking (N-01); a multi-module project has no single `--out` artifact to publish".to_owned(),
+            applicable_profiles: vec!["*".to_owned()],
+            examples: vec![ExplainExample {
+                bad: "utiny build --target native --emit obj  # a manifest with two entry-less modules".to_owned(),
+                good: "utiny build --target native --emit obj  # one translation unit per manifest".to_owned(),
+                note: None,
+            }],
+        }]
     }
 
     fn compile_lir(

@@ -69,4 +69,4 @@ mod types;
 
 use support::{Lowerer, TypedReg};
 
-pub use program::{lower_function_to_lir, lower_program_to_lir};
+pub use program::{lower_function_to_lir, lower_ir_functions, lower_program_to_lir};

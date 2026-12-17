@@ -194,7 +194,7 @@ fn attr_trailing_declarator_lock() {
 fn unterminated_attr_still_rejected() {
     let p = TempProject::new("unterm");
     let src = "int g __attribute__((aligned(4);\nint main(void) { return 0; }";
-    expect_err(&p, "c11-native/0.5", &src, "E-C11-SYNTAX");
+    expect_err(&p, "c11-native/0.5", src, "E-C11-SYNTAX");
 }
 
 // ============================================================================

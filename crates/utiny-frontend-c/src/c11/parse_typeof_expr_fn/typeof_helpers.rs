@@ -30,6 +30,10 @@ pub(super) fn ident_expr_type(env: &C11TypeEnv, name: &str) -> C11Type {
 pub(super) fn subscript_element_type(ty: &C11Type) -> C11Result<C11Type> {
     match ty {
         C11Type::Array(elem, _) => Ok((**elem).clone()),
+        // `*fp` / `fp[0]` on pointer-to-function yield the function type,
+        // which this model carries as `FuncPtr` (kernel static_call:
+        // `extern typeof(*gp) g2;`).
+        C11Type::FuncPtr { .. } => Ok(ty.clone()),
         C11Type::Pointer { target, .. } => Ok((**target).clone()),
         _ => Err(c11_error(
             "",

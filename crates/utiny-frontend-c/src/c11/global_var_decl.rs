@@ -126,16 +126,15 @@ impl DeclParser {
             )?;
             // Typedef attributes appear between the specifier and the alias
             // name (`typedef struct {...} __attribute__((packed)) T;`);
-            // consume them before declarator parsing.
-            while is_declaration_attribute_start(&self.tokens, self.index) {
-                consume_declaration_attribute(
-                    &self.tokens,
-                    &mut self.index,
-                    &self.file,
-                    self.source_len,
-                )?;
-            }
-            let (alias_name, final_ty, _, _) = parse_declarator(
+            // capture their facts before declarator parsing.
+            let pre_facts = capture_type_attr_facts(
+                &self.tokens,
+                &mut self.index,
+                &self.file,
+                self.source_len,
+                env,
+            )?;
+            let (alias_name, mut final_ty, _, _) = parse_declarator(
                 base_ty,
                 base_quals,
                 &self.tokens,
@@ -145,16 +144,21 @@ impl DeclParser {
                 env,
             )?;
             // GNU attributes may trail the alias declarator
-            // (`typedef struct {...} T __attribute__((aligned(16)));`).
-            while is_declaration_attribute_start(&self.tokens, self.index) {
-                consume_declaration_attribute(
-                    &self.tokens,
-                    &mut self.index,
-                    &self.file,
-                    self.source_len,
-                )?;
-            }
+            // (`typedef struct {...} T __attribute__((aligned(16)));`);
+            // aligned(N) raises the alias alignment without changing sizeof
+            // (clang-measured semantics), via the Aligned type wrapper.
+            let post_facts = capture_type_attr_facts(
+                &self.tokens,
+                &mut self.index,
+                &self.file,
+                self.source_len,
+                env,
+            )?;
+            let aligned = pre_facts.aligned.or(post_facts.aligned);
             self.expect_sym(";")?;
+            if let Some(n) = aligned {
+                final_ty = C11Type::Aligned(Box::new(final_ty), n);
+            }
             env.typedefs.insert(alias_name, final_ty);
             Ok(())
         })();

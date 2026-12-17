@@ -150,6 +150,7 @@ impl C11TypeEnv {
                     format!("unsigned _BitInt({bits})")
                 }
             }
+            C11Type::Aligned(inner, _) => self.display_name(inner),
             C11Type::Error => "<error>".to_owned(),
         }
     }
@@ -227,6 +228,7 @@ impl C11TypeEnv {
                     is_closure: false,
                 })
             }
+            C11Type::Aligned(inner, _) => self.intern_ir(inner),
             C11Type::Error => self.table.unit_id(),
         }
     }
@@ -264,7 +266,13 @@ impl C11TypeEnv {
             C11Type::DoubleComplex | C11Type::LongDoubleComplex => (16, 8),
             C11Type::Array(elem, len) => {
                 let (es, ea) = self.size_and_align(elem)?;
-                (es.checked_mul(*len)?, ea)
+                // Array stride rounds up to the element alignment (aligned
+                // typedef arrays); no change for sizes that already fit.
+                (align_up(es, ea).checked_mul(*len)?, ea)
+            }
+            C11Type::Aligned(inner, aligned) => {
+                let (inner_size, inner_align) = self.size_and_align(inner)?;
+                (inner_size, (*aligned).max(inner_align))
             }
             C11Type::Struct(id) => {
                 let s = &self.structs[*id];

@@ -13,10 +13,15 @@
 //!   (sizeof 16, align 16), clang-matching const-fold signedness and
 //!   usual-arithmetic-conversion ranks above `long long` (locked through the
 //!   type checker by `test_int128_conversions_and_uac_with_all_widths`).
-//! * Value-preserving carrier paths (initialization from narrow constants,
-//!   narrowing conversions, union half copies) keep building and running
-//!   exactly (T2 baseline; the strict lowering gate itself is asserted by
-//!   the `test_int128_compute_*` and `*_strict_gate` tests).
+//! * T2 strict lowering gate (K-15b orchestrator ruling, 2026-12-18): IR v2
+//!   scalar widths cap at 64 bits, and `check` materializes function bodies
+//!   exactly like `build`, so every function body holding a 128-bit
+//!   arithmetic/shift/comparison/unary operation reports exactly one
+//!   structured `E-ABI-INT128-UNSUPPORTED` — in check as in build, with no
+//!   reachability filter, never a panic, and with no parse/type-check
+//!   cascade (T1 must already hold). Value-preserving carrier paths
+//!   (initialization from narrow constants, narrowing conversions, union
+//!   half copies) keep building and running exactly.
 
 use std::fs;
 use std::path::PathBuf;
@@ -79,13 +84,42 @@ fn expect_check_ok(p: &TempProject, tag: &str, src: &str) {
     );
 }
 
-fn expect_check_err(p: &TempProject, tag: &str, src: &str, needle: &str) {
+/// Strict T2 gate (check level): the TU must fail with exactly one
+/// structured `E-ABI-INT128-UNSUPPORTED` per offending function, anchored at
+/// that function, helped with the 64-bit carrier guidance — and nothing
+/// else: no panic (the test completing is the no-panic proof) and no
+/// parse/type-check diagnostics (the T1 fixes must keep holding).
+fn expect_check_int128_gate(
+    p: &TempProject,
+    tag: &str,
+    src: &str,
+    expected_functions: usize,
+    anchor_fn: &str,
+) {
     let out = p.check(src);
     let text = format!("{:?}", out.diagnostics);
     assert!(
-        !out.ok && text.contains(needle),
-        "[{tag}] check must fail mentioning {needle}, ok={} diagnostics: {text}",
-        out.ok
+        !out.ok,
+        "[{tag}] strict 128-bit lowering gate must fail check, diagnostics: {text}"
+    );
+    assert!(
+        !text.contains("E-C11-SYNTAX")
+            && !text.contains("E-TYPE-OPERATOR")
+            && !text.contains("E-TYPE-ASSIGN"),
+        "[{tag}] T1 regression: parse/type-check errors must stay fixed, got: {text}"
+    );
+    assert_eq!(
+        text.matches("code: \"E-ABI-INT128-UNSUPPORTED\"").count(),
+        expected_functions,
+        "[{tag}] exactly one gate diagnostic per offending function, got: {text}"
+    );
+    assert!(
+        text.contains(&format!("fn:{anchor_fn}/int128:")),
+        "[{tag}] gate diagnostic must anchor the offending function, got: {text}"
+    );
+    assert!(
+        text.contains("64-bit halves"),
+        "[{tag}] gate help must point at the 64-bit carrier cap, got: {text}"
     );
 }
 
@@ -129,32 +163,38 @@ int main(void){ return (int)f(); }";
 
 /// n7 (orch-probe/snip/n7.c): block-scope `__int128` declarations used to be
 /// parsed as expressions (`E-C11-SYNTAX: expected expression`) because the
-/// declaration-vs-statement predicate lacked the GNU keyword.
+/// declaration-vs-statement predicate lacked the GNU keyword. The TU now
+/// reaches the lowering stage, where the strict gate reports `f` exactly
+/// once — the parse fix is locked by the *absence* of `E-C11-SYNTAX`.
 #[test]
-fn test_int128_n7_block_scope_declaration_checks() {
+fn test_int128_n7_block_scope_declaration_strict_gate() {
     let p = TempProject::new("n7");
-    expect_check_ok(&p, "n7", N7);
+    expect_check_int128_gate(&p, "n7", N7, 1, "f");
 }
 
 /// r3: an uncalled `static inline` over `unsigned __int128` used to fail with
-/// `E-TYPE-OPERATOR: shift requires integer operands`.
+/// `E-TYPE-OPERATOR: shift requires integer operands`. Uncalled bodies are
+/// materialized too, so the strict gate reports `g` exactly once in check.
 #[test]
-fn test_int128_r3_uncalled_static_inline_checks() {
+fn test_int128_r3_uncalled_static_inline_strict_gate() {
     let p = TempProject::new("r3");
-    expect_check_ok(&p, "r3", R3);
+    expect_check_int128_gate(&p, "r3", R3, 1, "g");
 }
 
 /// r4: call + conversions used to add `E-TYPE-ASSIGN: cannot convert
 /// unsigned __int128 to int` / `cannot convert int to unsigned __int128`.
+/// Only `g` computes in 128 bits; `main` holds a cast and a call, so the
+/// strict gate reports exactly one diagnostic.
 #[test]
-fn test_int128_r4_call_conversions_check() {
+fn test_int128_r4_call_conversions_strict_gate() {
     let p = TempProject::new("r4");
-    expect_check_ok(&p, "r4", R4);
+    expect_check_int128_gate(&p, "r4", R4, 1, "g");
 }
 
 /// G05: typedef chains (`__int128` -> `__s128` -> `s128`) and the narrowing
 /// conversion `(long)g` used to fail with `E-TYPE-ASSIGN`; the TU must check
-/// and build (entry point included).
+/// and build (entry point included). Narrowing is a carrier-exact path, so
+/// no gate diagnostic applies.
 #[test]
 fn test_int128_g05_typedef_chain_conversion_checks_and_builds() {
     let p = TempProject::new("g05");
@@ -208,7 +248,8 @@ long f(void){ \
 
 /// Regression lock for the `usual_arith_conv` `int_info` unwraps: mixed
 /// signedness pairs involving `unsigned __int128` and `_Bool`/`int`/`long`
-/// must produce diagnostics or results, never a panic.
+/// must produce diagnostics or results, never a panic. Each TU computes in
+/// 128 bits, so the strict gate reports `f` exactly once per snippet.
 #[test]
 fn test_int128_mixed_signedness_no_panic() {
     let p1 = "unsigned __int128 a; long f(long b){ return (long)(a + b); }";
@@ -216,14 +257,17 @@ fn test_int128_mixed_signedness_no_panic() {
         "unsigned __int128 a; _Bool c; long f(void){ return (long)(a + (unsigned __int128)c); }";
     let p3 = "unsigned __int128 a; int c; long f(void){ return (long)(a - c); }";
     let p = TempProject::new("panic");
-    expect_check_ok(&p, "panic1", p1);
-    expect_check_ok(&p, "panic2", p2);
-    expect_check_ok(&p, "panic3", p3);
+    expect_check_int128_gate(&p, "panic1", p1, 1, "f");
+    expect_check_int128_gate(&p, "panic2", p2, 1, "f");
+    expect_check_int128_gate(&p, "panic3", p3, 1, "f");
 }
 
 /// Casts, parameters, for-init declarations, compound literals and pointers.
+/// The loop comparison/increment is the TU's only 128-bit computation (`id`
+/// merely returns its parameter), so the strict gate reports `f` exactly
+/// once — locking that every declaration position parses (no `E-C11-SYNTAX`).
 #[test]
-fn test_int128_declaration_positions() {
+fn test_int128_declaration_positions_strict_gate() {
     let src = "static inline unsigned __int128 id(unsigned __int128 x){ return x; } \
 long f(void){ \
     long r = 0; \
@@ -233,14 +277,61 @@ long f(void){ \
     return r + (long)(long long)(__int128)*p + (long)id(cl); } \
 int main(void){ return (int)f(); }";
     let p = TempProject::new("declpos");
-    expect_check_ok(&p, "declpos", src);
+    expect_check_int128_gate(&p, "declpos", src, 1, "f");
+}
+
+// ============================================================================
+// T2: strict lowering gate. IR v2 scalar widths cap at 64 bits, and check
+// materializes bodies like build, so 128-bit arithmetic yields exactly one
+// structured E-ABI-INT128-UNSUPPORTED per function — never a panic.
+// ============================================================================
+
+/// Build level: `g`'s `>>` and `*` collapse into a single report and the
+/// error is structured (code field, 64-bit guidance); `main` holds none.
+#[test]
+fn test_int128_compute_build_reports_one_structured_diagnostic() {
+    let p = TempProject::new("t2");
+    let Err(err) = p.build(R4) else {
+        panic!("128-bit compute in emitted code must fail the build");
+    };
+    assert!(
+        err.contains("E-ABI-INT128-UNSUPPORTED"),
+        "structured lowering diagnostic expected, got: {err}"
+    );
+    assert!(
+        err.contains("64"),
+        "help must point at the 64-bit scalar cap, got: {err}"
+    );
+    assert_eq!(
+        err.matches("code: \"E-ABI-INT128-UNSUPPORTED\"").count(),
+        1,
+        "one structured diagnostic per function, got: {err}"
+    );
+}
+
+/// Uncalled `static inline` bodies are emitted into the module IR too, so
+/// the gate applies to them equally (build of R3 must fail with the same
+/// code).
+#[test]
+fn test_int128_uncalled_compute_build_reports_same_diagnostic() {
+    let p = TempProject::new("t2-uncalled");
+    let Err(err) = p.build(R3) else {
+        panic!("emitted 128-bit compute must fail the build even uncalled");
+    };
+    assert!(
+        err.contains("E-ABI-INT128-UNSUPPORTED"),
+        "structured lowering diagnostic expected, got: {err}"
+    );
 }
 
 /// Value-preserving carrier paths keep working end to end: initialization
 /// from narrow constants, narrowing conversions and the union-halves idiom
 /// (`union { u128 full; struct { unsigned long low, high; }; }`, the
 /// arch/x86 cmpxchg128.h shape) build and run exactly like clang for values
-/// that fit the 64-bit carrier.
+/// that fit the 64-bit carrier. Each printf call carries a single variadic
+/// argument: the pre-existing variadic-argument-count support tops out
+/// there (`E-C11-CALL-TYPE: unsupported variadic printf argument count` for
+/// two), which is unrelated to `__int128` and not exercised by K-15.
 #[test]
 fn test_int128_union_halves_carrier_run_exact() {
     let src = "#include <stdio.h>\ntypedef unsigned __int128 u128; \
@@ -248,8 +339,9 @@ union uh { u128 full; struct { unsigned long low, high; }; }; \
 long low_of(u128 v){ union uh o; o.full = v; return (long)o.low; } \
 long narrow(u128 v){ return (long)v; } \
 int main(void){ \
-    printf(\"%ld %ld\\n\", low_of((u128)42), narrow((u128)-1)); \
+    printf(\"%ld\\n\", low_of((u128)42)); \
+    printf(\"%ld\\n\", narrow((u128)-1)); \
     return 0; }";
     let p = TempProject::new("t2-run");
-    run_expect_stdout(&p, "t2-run", src, "42 -1\n");
+    run_expect_stdout(&p, "t2-run", src, "42\n-1\n");
 }

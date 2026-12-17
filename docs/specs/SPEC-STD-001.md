@@ -75,6 +75,7 @@
 - **AC-STD-NATIVE-02（指向零长数组的指针声明符）**：WHEN 声明符呈 `char (*p)[0]` 形态（include/linux/kfifo.h `__STRUCT_KFIFO_PTR`），THEN `c11-native/0.5` SHALL 按指向零长数组的指针接受（`sizeof(*p) == 0`，宿主 gcc/clang `-std=gnu11` x86_64 2026-12-18 实测）；严格 profile 维持 `E-TYPE-ARRAY-LENGTH`；负长度与非常量长度维持既有诊断。
 - **AC-STD-NATIVE-03（空匿名/空 union）**：WHEN `c11-native/0.5` 遇到无成员的 `union { };`（CONFIG-off 残留，mm/slab.h slabobj_ext 形态）或 `union E { };`，THEN SHALL 按 GNU 语义接受为完整类型：size 0、align 1，不向所在聚合贡献成员或字节（宿主 clang `-std=gnu11` 2026-12-18 实测 `sizeof(struct{union{};})==0`、`_Alignof==1`；与其它成员并置时按普通对齐布局，不插入占位成员、不改变聚合身份摘要）；严格 profile 维持 `E-TYPE-EMPTY-STRUCT`。
 - **AC-STD-NATIVE-04（引号包含兄弟源文件）**：WHEN `#include "x.c"` 的目标是包含者目录（或 `-I` 目录）下的常规文件，THEN 预处理器 SHALL 按 GCC 引号包含规则解析（先包含者目录、后 `-I` 目录），被包含文件的宏与定义对包含者可见（mm/percpu.c:1576 `#include "percpu-km.c"` 形态）；捕获按闭包最小化，仅实际被包含的文件进入 headers 表；`<x.c>` 尖角形式语义不变，不在任何 `-I` 目录时仍报 `E-PP-INCLUDE-NOT-FOUND`。
+- **AC-STD-NATIVE-05（GNU `__int128` 类型完整性，K-15）**：WHEN `c11-native/0.5` 在任何声明位置（块作用域、for 初始化、形参、强转、sizeof/_Alignof、复合字面量、指针、数组、typedef 链）使用 `__int128` / `unsigned __int128` / `__uint128`，THEN SHALL 按整数类型说明符处理：size 16、align 16（宿主 clang `-std=gnu11` x86_64 2026-12-18 实测）、整数排名高于 `long long`、有符号/无符号、整数提升、通常算术转换与全部整数运算符/复合赋值/比较/逻辑非/条件运算符的类型规则与 clang 一致、与各整数类型双向转换（截断、符号/零扩展）类型检查通过；函数体进入模块 IR 下降时，128 位算术 SHALL 报一条结构化 `E-ABI-INT128-UNSUPPORTED`（IR v2 标量整数上限 64 位；每函数首条，绝不 panic），而仅声明、初始化、窄化转换与 union 半区拷贝等载体精确路径不受影响；`check` 与 `build` 对带体函数同样执行该门控（严格行为，不做可达性过滤；K-15b 编排者裁定 2026-12-18，仅 analyze（facts）路径不触发）。来源：K-15 修复卡 2026-12-18，orch-probe 片段 n7/r3/r4/G05（clang 全部 rc=0）。
 
 ## 3. 新增诊断码与 `--explain` 注册
 
@@ -91,12 +92,14 @@
 | `E-VM-PANIC` | `error` (runtime) | `go1/0.3`, `go1.27/0.4` | Go `panic` 未被任何 `defer` 中的 `recover()` 捕获 |
 | `E-ASM-EXTENSION` | `error` | `asm-cpp/0.1` | 工作区包含非 `.S` 源（如小写 `.s`）：`.s` 不经预处理、不在本管线范围 |
 | `E-IR-ASM-UNIT` | `error` | `asm-cpp/0.1` | asm-cpp 程序携带函数或不含任何预处理汇编单元（`verify_ir_v2` 形状校验） |
+| `E-ABI-INT128-UNSUPPORTED` | `error` | `c11-native/0.5` | `__int128`/`unsigned __int128` 的算术/移位/比较/一元整数运算进入模块 IR 下降（IR v2 标量整数上限 64 位；每函数一条，绝不 panic） |
 
 所有新增诊断码 MUST 100% 注册于 `ExplainRegistry`（`utiny --explain CODE`）。
 
 ## 4. 验收测试 ID 与门禁
 
 - C11 核心补齐：`TEST-STD-C11-ANON`、`TEST-STD-C11-COMPOUND`、`TEST-STD-C11-STATIC-ASSERT`、`TEST-STD-C11-GENERIC`、`TEST-STD-C11-CAST-LVALUE`
+- 内核 C 侧 `__int128` 类型完整性（K-15，2026-12-18）：`TEST-STD-NATIVE-INT128`（`tests/c_int128_typecheck.rs`，11 例：类型完整性 check/build 通过 ×3、严格下降门 ×7（check ×5、build ×2，check 与 build 同语义）、union 半区运行 ×1）
 - ISO C23 对齐：`TEST-STD-C23-KEYWORDS`、`TEST-STD-C23-CONSTEXPR-TYPEOF-AUTO`、`TEST-STD-C23-LITERALS-BITINT`、`TEST-STD-C23-ATTRS`、`TEST-STD-C23-PREPROC-STDLIB`、`TEST-STD-C23-ORACLE`（与 `clang -std=c23` 差分）
 - Go 核心补齐：`TEST-STD-GO-DEFER-PANIC-RECOVER`、`TEST-STD-GO-CONTROL-RANGE`、`TEST-STD-GO-VARIADIC-DECL-LIT`
 - Go 1.22–1.27 对齐：`TEST-STD-GO122-RANGE-INT`、`TEST-STD-GO123-ITER-SEQ`、`TEST-STD-GO124-GENERIC-ALIAS`、`TEST-STD-GO126-NEW-SELFREF`、`TEST-STD-GO127-GENERIC-METHOD`、`TEST-STD-GO127-STRUCT-KEY-INFER`、`TEST-STD-GO-STDLIB-EXT`

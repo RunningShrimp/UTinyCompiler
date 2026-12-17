@@ -266,6 +266,7 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     /// `>= 2` = nested blocks (loop/if bodies) that must not leak values.
     pub(super) stmt_expr_depth: usize,
     pub(super) stmt_expr_result_ty: Option<C11Type>,
+    pub(super) int128_reported: bool, // K-15 gate: one E-ABI-INT128 diag per function body
 }
 
 impl<'a> BodyLowerer<'a, '_, '_> {

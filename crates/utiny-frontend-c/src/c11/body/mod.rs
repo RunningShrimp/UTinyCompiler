@@ -26,6 +26,7 @@ mod eval_sizeof_expr;
 mod expr_static_ty_fn;
 mod global_init_fn;
 mod infer_generic_ctrl_fn;
+mod int128_guard_fn;
 mod local;
 mod lower_addr_of;
 mod lower_assignment;

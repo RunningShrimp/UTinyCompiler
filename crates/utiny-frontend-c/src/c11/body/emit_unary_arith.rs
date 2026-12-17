@@ -9,6 +9,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         cop: ComplexOp,
         span: &Range<usize>,
     ) {
+        self.reject_int128_compute(ty, span);
         let ir_ty = self.env.intern_ir(ty);
         if ty.is_complex() {
             self.emit(InstructionV2::ComplexOpAt {

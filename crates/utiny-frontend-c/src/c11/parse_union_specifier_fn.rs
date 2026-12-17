@@ -92,6 +92,56 @@ pub(super) fn parse_union_specifier(
         while is_declaration_attribute_start(tokens, *index) {
             consume_declaration_attribute(tokens, index, file, source_len)?;
         }
+        // ISO C11 §6.7.2.1: an unnamed bit-field as a direct union member
+        // (`__u64 :64;` in `__bpf_md_ptr`, include/uapi/linux/bpf.h:6419).
+        // It is padding only: gcc/clang keep union size/align driven by the
+        // named members alone (measured on x86_64: `union { char c;
+        // long long :7; }` is size 1, align 1), so it contributes no field.
+        if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ":")
+        {
+            let colon_span = tokens[*index].span.clone();
+            *index += 1;
+            let width = parse_const_i128(tokens, index, file, source_len, env)?;
+            if width < 0 {
+                return Err(c11_error(
+                    file,
+                    colon_span,
+                    "E-TYPE-BITFIELD",
+                    "type_check",
+                    "bit-field width cannot be negative",
+                ));
+            }
+            let Some((unit_bytes, _)) = env.size_and_align(&fbase) else {
+                return Err(c11_error(
+                    file,
+                    fstart,
+                    "E-TYPE-INCOMPLETE",
+                    "type_check",
+                    "union member has incomplete type",
+                ));
+            };
+            if !fbase.is_integer() {
+                return Err(c11_error(
+                    file,
+                    fstart,
+                    "E-TYPE-BITFIELD",
+                    "type_check",
+                    "bit-field must have an integer or _Bool type",
+                ));
+            }
+            let unit_bits = u32::from(unit_bytes as u8) * 8;
+            if width > i128::from(unit_bits) {
+                return Err(c11_error(
+                    file,
+                    colon_span,
+                    "E-TYPE-BITFIELD",
+                    "type_check",
+                    format!("bit-field width {width} exceeds type width {unit_bits}"),
+                ));
+            }
+            expect_slice_sym(tokens, index, ";", file, source_len)?;
+            continue;
+        }
         let (fname, fty, fspan, is_anon) = if matches!(
             fbase,
             C11Type::Struct(_) | C11Type::Union(_)
@@ -107,6 +157,18 @@ pub(super) fn parse_union_specifier(
         } else {
             let (fname, fty, _, fspan) =
                 parse_declarator(fbase, fquals, tokens, index, file, source_len, env)?;
+            if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ":")
+            {
+                // A named bit-field as a direct union member has no union-IR
+                // semantics yet; report it instead of derailing the parse.
+                return Err(c11_error(
+                    file,
+                    fspan,
+                    "E-TYPE-BITFIELD",
+                    "type_check",
+                    "named bit-field as a direct union member is not supported",
+                ));
+            }
             expect_slice_sym(tokens, index, ";", file, source_len)?;
             if !seen.insert(fname.clone()) {
                 return Err(c11_error(

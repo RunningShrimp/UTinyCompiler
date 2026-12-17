@@ -77,6 +77,7 @@ pub(crate) use parse_c11_int_literal_fn::{parse_c11_float_literal, parse_c11_int
 pub(crate) use parse_c23_attributes_fn::{parse_c23_attributes, parse_static_assert_decl};
 pub(crate) use parse_const_eq_fn::parse_const_i128;
 use parse_const_eq_fn::parse_const_ternary;
+pub(crate) use parse_const_unary_fn::choose_expr_arg_range;
 use parse_const_unary_fn::{consume_trailing_quals, parse_const_u64, parse_const_unary};
 use parse_const_val::ConstVal;
 use parse_declaration_attribute_fn::{

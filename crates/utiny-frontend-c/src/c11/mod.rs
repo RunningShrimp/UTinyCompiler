@@ -28,6 +28,7 @@ mod attr_capture;
 mod c11_env_lookup;
 mod c11_result;
 mod c11_type;
+mod c11_type_entry_fn;
 mod c11_type_env;
 mod compile_single_tu_module_bag_fn;
 mod compile_tu_module_with_mode_bag_fn;
@@ -60,7 +61,7 @@ pub use c11_result::C11Result;
 pub(crate) use c11_result::{
     C11EnumDef, C11Field, C11StructDef, C11Type, C11TypeEnv, C11UnionDef, C23Attrs,
 };
-pub use c11_type::{
+pub use c11_type_entry_fn::{
     analyze_project, compile_project, compile_single_tu_module, compile_with_cache,
 };
 pub use compile_single_tu_module_bag_fn::{

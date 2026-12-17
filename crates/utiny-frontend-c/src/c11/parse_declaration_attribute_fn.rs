@@ -8,7 +8,12 @@ use super::*;
 pub(super) fn is_declaration_attribute_start(tokens: &[Token], index: usize) -> bool {
     match tokens.get(index).map(|t| &t.kind) {
         Some(TokenKind::Ident(name)) => {
-            name == "__attribute__"
+            // gcc/clang spell the GNU keyword both ways: `__attribute__`
+            // and `__attribute` (no trailing `__`, compiler_types.h
+            // `__noinstr_section`). Both are implementation-reserved
+            // identifiers, so both follow the established `__attribute__`
+            // acceptance behavior.
+            (name == "__attribute__" || name == "__attribute")
                 && matches!(
                     tokens.get(index + 1).map(|t| &t.kind),
                     Some(TokenKind::Symbol(s)) if s == "("
@@ -32,7 +37,7 @@ pub(super) fn consume_declaration_attribute(
     source_len: usize,
 ) -> C11Result<()> {
     match tokens.get(*index).map(|t| &t.kind) {
-        Some(TokenKind::Ident(name)) if name == "__attribute__" => {
+        Some(TokenKind::Ident(name)) if name == "__attribute__" || name == "__attribute" => {
             *index += 1;
             let mut depth = 0usize;
             while let Some(tok) = tokens.get(*index) {

@@ -150,7 +150,9 @@ pub(crate) struct C11TypeEnv {
     /// (`register_local`) and consumed by the constant-expression parser so
     /// `sizeof(IDENT)` / `alignof(IDENT)` (C11 6.5.3.4 expression form) can
     /// fold to the declared layout size without an expression lowering pass.
-    /// Bottom layer exists but stays empty: function parameters and globals
-    /// are not mirrored (not needed by `_Static_assert`-style uses).
+    /// Bottom layer stays empty; function definitions push one parameter
+    /// layer while their body lowers, so `typeof(param ...)` expression
+    /// synthesis resolves members. Globals are mirrored through
+    /// `global_var_types` instead of a scope layer.
     pub(crate) local_type_scopes: Vec<BTreeMap<String, C11Type>>,
 }

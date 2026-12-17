@@ -197,25 +197,19 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.scopes.last_mut().expect("scope").insert(name, loc);
         Ok(())
     }
-}
 
-/// C11 6.7.6.3p7 + 6.7.6: a function-typed declarator declares a FUNCTION
-/// only when the identifier is the direct declarator (`gf(void)`). A
-/// parenthesized pointer declarator (`(*fp)(int, int)`) or a bare
-/// function-type typedef object (`HANDLER h1`) adjusts to a
-/// pointer-to-function OBJECT that lowers as an ordinary local
-/// (see p_n10, P2-1f-01).
-pub(super) fn is_direct_fn_declarator(
-    tokens: &[Token],
-    start: usize,
-    end: usize,
-    name: &str,
-) -> bool {
-    let decl = tokens.get(start..end).unwrap_or(&[]);
-    decl.iter()
-        .enumerate()
-        .rev()
-        .find(|(_, t)| matches!(&t.kind, TokenKind::Ident(n) if n.as_str() == name))
-        .and_then(|(i, _)| decl.get(i + 1))
-        .is_some_and(|t| matches!(&t.kind, TokenKind::Symbol(s) if s == "("))
+    /// C11 6.7.6.3p7 + 6.7.6: a function-typed declarator declares a
+    /// FUNCTION only when the identifier is the direct declarator
+    /// (`gf(void)`); a parenthesized pointer declarator (`(*fp)(int, int)`)
+    /// or a bare function-type typedef object (`HANDLER h1`) adjusts to a
+    /// pointer-to-function OBJECT (an ordinary local; see p_n10, P2-1f-01).
+    pub(super) fn is_direct_fn_declarator(&self, start: usize, name: &str) -> bool {
+        let decl = self.tokens.get(start..self.index).unwrap_or(&[]);
+        decl.iter()
+            .enumerate()
+            .rev()
+            .find(|(_, t)| matches!(&t.kind, TokenKind::Ident(n) if n.as_str() == name))
+            .and_then(|(i, _)| decl.get(i + 1))
+            .is_some_and(|t| matches!(&t.kind, TokenKind::Symbol(s) if s == "("))
+    }
 }

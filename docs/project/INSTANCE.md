@@ -42,7 +42,9 @@
 
 L2 全树探针（docs/acceptance/kernel-l2-tree-report.md，2026-12-14）实测 24,218/33,272 TU 终止于内联汇编的结构性拒绝（`asm_inline (ALTERNATIVE(...))` 经 `<linux/bitops.h>` 链），L3 门不可达需产品范围变化——经用户裁决批准新增 `c11-native/0.5` profile：文法接受 `asm`/`__asm__`/`__asm`/`asm_inline`（含 `__volatile__`）与 GNU 扩展内联汇编语法，IR 以 `AsmAt` 不透明叶透传（中端禁折叠/DCE/重排），VM 以 `E-VM-ASM` 拒绝执行，llvm-ir 后端以 `E-NATIVE-ASM` 结构化拒绝，`c11-emit` 后端原样打印 `__asm__` 语句交本机 clang 作为下游。反作弊红线不变：每个 TU 真实过 utiny 前端/中端，clang 只作 CodegenBackend 下游。Profile 注册为 V2 IR/workspace/stdlib/parallel 全能力（镜像 c11/0.3），版本号顺延 0.2→0.3→0.4→0.5。红绿证据 `tests/c11_native_asm.rs`（5 用例：basic/extended/dunder/asm-goto/c11 回归护栏），e2e 实测 c11-emit 产物 C 文本经 clang 编译执行结果正确（asm `mov` 生效）。
 
-2026-12-13 的 FIX-01..11 修复批准记录与 R2-01/R2-02 可变全局止损批准记录已归档至 [归档账本](../archive/instance-ledger-2026-12.md)（第四十二、四十三节）。
+### asm-cpp/0.1 仅预处理汇编管线批准记录（2026-12-16）
+用户裁决（对话框，2026-12-16）：".S 不允许绕过 utiny 直接交下游" + "成立：立项 asm 预处理管线"——新增 `asm-cpp/0.1`：utiny C 预处理器处理 `.S` 的 `#include`/`#define`/宏展开，文本经 `AsmUnitV2` 载体（逐字节摘要校验）交 `asm-emit` 后端、`ToolchainDriver` 以 `-x assembler -c` 下游汇编；仅经预处理、不经 HIR/SSA/LIR；VM 复用 `E-VM-ASM`、IR 后端拒绝 `E-NATIVE-ASM-MODULE`、`.s` 以 `E-ASM-EXTENSION` 结构化拒绝；红绿证据 `tests/asm_cpp_pipeline.rs`（TEST-ASM-CPP-01..16）。
+2026-12-13 的 FIX-01..11 修复批准记录与 R2-01/R2-02 可变全局止损批准记录、2026-12-16 asm-cpp 管线的裁决细节已归档至 [归档账本](../archive/instance-ledger-2026-12.md)（第四十二、四十三、四十四节）。
 
 ## 三、现行生效规格索引
 

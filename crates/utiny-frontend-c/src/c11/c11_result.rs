@@ -1,4 +1,5 @@
 use super::*;
+use std::ops::Range;
 
 pub type C11Result<T> = DiagnosticResult<T>;
 
@@ -155,4 +156,23 @@ pub(crate) struct C11TypeEnv {
     /// synthesis resolves members. Globals are mirrored through
     /// `global_var_types` instead of a scope layer.
     pub(crate) local_type_scopes: Vec<BTreeMap<String, C11Type>>,
+    /// K-14: block-scope `typedef` names, one layer per block (C11 6.2.1);
+    /// resolution falls back here after the file-scope `typedefs` table.
+    pub(crate) local_typedef_scopes: Vec<BTreeMap<String, C11Type>>,
+    /// K-14: block-scope `extern` function declarations (C11 6.2.2p5) with
+    /// no TU definition; the usize is the declaration-order slot that call
+    /// sites bake into their `CallExtern` placeholder import index.
+    pub(crate) block_extern_fns: BTreeMap<String, (usize, BlockExternFn)>,
+}
+
+/// Declared shape of a block-scope `extern` function the TU does not define;
+/// call sites join the file-scope external-import path (see
+/// `append_block_extern_imports`).
+#[derive(Debug, Clone)]
+pub(crate) struct BlockExternFn {
+    pub(crate) params: Vec<C11Type>,
+    pub(crate) return_type: C11Type,
+    /// Span of the block declaration, reported by the link stage when the
+    /// symbol stays unresolved.
+    pub(crate) source: SourceSpan,
 }

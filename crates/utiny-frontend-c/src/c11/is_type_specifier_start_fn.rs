@@ -32,6 +32,8 @@ pub(crate) fn is_type_specifier_start(tok: Option<&Token>, env: &C11TypeEnv) -> 
                 | "typeof"
                 | "typeof_unqual"
                 | "static"
+                | "extern"
+                | "typedef"
                 | "register"
                 | "auto"
                 | "struct"
@@ -41,7 +43,14 @@ pub(crate) fn is_type_specifier_start(tok: Option<&Token>, env: &C11TypeEnv) -> 
         Some(Token {
             kind: TokenKind::Ident(name),
             ..
-        }) => env.typedefs.contains_key(name),
+        }) => {
+            env.typedefs.contains_key(name)
+                || env
+                    .local_typedef_scopes
+                    .iter()
+                    .rev()
+                    .any(|scope| scope.contains_key(name))
+        }
         _ => false,
     }
 }

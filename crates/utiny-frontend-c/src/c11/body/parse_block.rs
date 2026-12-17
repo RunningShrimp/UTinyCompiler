@@ -18,7 +18,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         if push_scope {
             self.scopes.push(BTreeMap::new());
+            self.block_fn_scopes.push(BTreeMap::new());
             self.env.local_type_scopes.push(BTreeMap::new());
+            self.env.local_typedef_scopes.push(BTreeMap::new());
             self.emit(InstructionV2::ScopeEnter);
         }
         let mut terminates = false;
@@ -40,7 +42,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.block_depth -= 1;
                 if push_scope {
                     self.scopes.pop();
+                    self.block_fn_scopes.pop();
                     self.env.local_type_scopes.pop();
+                    self.env.local_typedef_scopes.pop();
                 }
                 return Err(c11_error(
                     self.file,
@@ -127,7 +131,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                     Err(e) => Err(e),
                 }
-            } else if is_type_specifier_start(self.peek(), self.env) {
+            } else if is_type_specifier_start(self.peek(), self.env)
+                || is_declaration_attribute_start(self.tokens, self.index)
+            {
+                // A GNU `__attribute__((...))` may lead the declaration
+                // specifiers (kernel `BUILD_BUG_ON`: `__noreturn extern void
+                // f(void) __attribute__((__error__(...)));`). Attributes
+                // cannot start an expression statement, so this is always a
+                // declaration; `parse_local_decl_with_attrs` consumes the
+                // leading attributes interleaved with `extern`/`typedef`,
+                // exactly like the file-scope loop.
                 self.parse_local_decl()
                     .and_then(|()| self.expect_sym(";").map(|_| false))
             } else {
@@ -157,7 +170,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                     if push_scope {
                         self.scopes.pop();
+                        self.block_fn_scopes.pop();
                         self.env.local_type_scopes.pop();
+                        self.env.local_typedef_scopes.pop();
                     }
                     return Err(err);
                 }
@@ -165,6 +180,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         if push_scope {
             self.emit(InstructionV2::ScopeExit);
+            self.block_fn_scopes.pop();
+            self.env.local_typedef_scopes.pop();
             if let Some(popped) = self.scopes.pop() {
                 self.env.local_type_scopes.pop();
                 self.check_unused_scope(&popped);

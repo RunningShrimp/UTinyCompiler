@@ -1,3 +1,4 @@
+use super::block_extern_fn::is_direct_fn_declarator;
 use super::*;
 
 mod auto_inference;
@@ -13,6 +14,30 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let extra_attrs =
             parse_c23_attributes(self.tokens, &mut self.index, self.file, self.source_len)?;
         attrs.merge(extra_attrs);
+        // C11 6.7.1 storage-class specifiers may lead the declaration
+        // specifiers; GNU/C23 attributes may sit between them. Consumed here
+        // so `extern`/`typedef` reach the declarator loop without changing
+        // the shared type-specifier parser's signature.
+        let mut is_extern_local = false;
+        let mut is_typedef_local = false;
+        loop {
+            if self.peek_kw("extern") {
+                is_extern_local = true;
+                self.index += 1;
+            } else if self.peek_kw("typedef") {
+                is_typedef_local = true;
+                self.index += 1;
+            } else if is_declaration_attribute_start(self.tokens, self.index) {
+                consume_declaration_attribute(
+                    self.tokens,
+                    &mut self.index,
+                    self.file,
+                    self.source_len,
+                )?;
+            } else {
+                break;
+            }
+        }
         // ISO C23 §6.7.1: `auto x = expr;` object type inference
         if self.env.mode.is_c23()
             && self.peek_kw("auto")
@@ -144,10 +169,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.index = saved;
             }
 
+            let mut direct_fn_declarator = false;
             let (name, ty, quals, span) = if let Some(inferred) = unsized_array_decl {
                 inferred
             } else {
-                parse_declarator(
+                let decl_start = self.index;
+                let (name, ty, quals, span) = parse_declarator(
                     base_ty.clone(),
                     base_quals,
                     self.tokens,
@@ -155,8 +182,52 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.file,
                     self.source_len,
                     self.env,
-                )?
+                )?;
+                direct_fn_declarator =
+                    is_direct_fn_declarator(self.tokens, decl_start, self.index, &name);
+                (name, ty, quals, span)
             };
+            // GNU/C23 attributes may trail each declarator, exactly like
+            // the file-scope loop (kernel BUILD_BUG_ON emits __error__
+            // after the parameter list).
+            while is_declaration_attribute_start(self.tokens, self.index) {
+                consume_declaration_attribute(
+                    self.tokens,
+                    &mut self.index,
+                    self.file,
+                    self.source_len,
+                )?;
+            }
+            if is_typedef_local {
+                self.declare_block_typedef(name, ty)?;
+                if !self.consume_sym(",") {
+                    break;
+                }
+                continue;
+            }
+            let is_fn_decl =
+                matches!(ty, C11Type::FuncPtr { .. }) && (is_extern_local || direct_fn_declarator);
+            if is_extern_local || is_fn_decl {
+                if is_fn_decl {
+                    self.declare_block_extern_fn(name, ty, span)?;
+                } else {
+                    if self.peek_sym("=") {
+                        return Err(c11_error(
+                            self.file,
+                            span,
+                            "E-C11-DECLARATION",
+                            "type_check",
+                            "a block-scope extern declaration with an initializer is not \
+                             supported; move the definition to file scope",
+                        ));
+                    }
+                    self.declare_block_extern_var(name, ty, quals, span)?;
+                }
+                if !self.consume_sym(",") {
+                    break;
+                }
+                continue;
+            }
             if ty == C11Type::Void {
                 return Err(c11_error(
                     self.file,

@@ -4,6 +4,7 @@ use super::*;
 mod extern_imports;
 mod extern_thunks;
 
+use extern_imports::append_block_extern_imports;
 use extern_imports::collect_extern_imports;
 use extern_thunks::build_extern_thunks;
 
@@ -154,13 +155,12 @@ pub fn compile_tu_module_with_mode_bag(
     if bag.has_errors() {
         return (None, bag);
     }
-
     let mut function_indices = BTreeMap::new();
     for (idx, def) in definitions.iter().enumerate() {
         function_indices.insert(def.signature.name.clone(), idx);
     }
 
-    let (candidate_imports, extern_map) = collect_extern_imports(
+    let (mut candidate_imports, extern_map) = collect_extern_imports(
         &all_signatures,
         &function_indices,
         &declaration_spans,
@@ -201,9 +201,9 @@ pub fn compile_tu_module_with_mode_bag(
     if bag.has_errors() {
         return (None, bag);
     }
-
+    // K-14: resolve block-extern `CallExtern` placeholders (C11 6.2.2p5).
+    append_block_extern_imports(&mut candidate_imports, &mut env);
     functions.extend(thunk_functions);
-
     // Synthetic module init function (R2-01/R2-02 rework): runs every
     // file-scope initializer exactly once before the entry function. Pushed
     // BEFORE used_imp_indices collection and the CallExtern remap so its own

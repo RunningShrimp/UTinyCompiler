@@ -37,6 +37,8 @@ impl C11TypeEnv {
             typedefs,
             parsing_typedef: false,
             local_type_scopes: vec![BTreeMap::new()],
+            local_typedef_scopes: vec![BTreeMap::new()],
+            block_extern_fns: BTreeMap::new(),
         }
     }
 

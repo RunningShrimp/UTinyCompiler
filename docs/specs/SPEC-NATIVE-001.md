@@ -52,6 +52,7 @@
   - 生成的原生二进制在 `--jobs 1`、`--jobs 4`、`--full` 与暖增量下的运行 stdout/stderr 与退出码完全一致。
 - **AC-NATIVE-09（6 个真实 GitHub 项目原生二进制三方差分验收）**：WHEN 独立验收脚本对既有 6 个锁定 SHA GitHub 真实项目（C11：`jibsen/tinf`、`kokke/tiny-AES-c`、`DaveGamble/cJSON`；Go：`TheAlgorithms/Go`、`tidwall/match`、`emirpasic/gods`）执行 `utiny build --target native --out <bin>` 并脱离 `utiny` 直接运行 `<bin>`，THEN 6/6 原生可执行文件的 stdout/stderr 与退出码 SHALL 同时与 `utiny-vm64-v2` 及上游原生编译器（`clang -std=c11` / `go build`）逐字节一致，且 `-O0` 与 `-O2` 一致。
 - **AC-NATIVE-10（纯编译器 CLI/JSON 红线零破坏）**：WHEN 使用新增 `--target native` 相关参数执行 `utiny build` 或 `utiny --explain CODE`，THEN 所有错误/警告均严格遵守 `diagnostic-json.schema.json`（零 Agent/Harness 控制信封字段），所有 `E-NATIVE-*`/`W-NATIVE-*` 诊断码 100% 接入 `ExplainRegistry`（含正反例），且不传 `--target` 时既有全部测试套件（`compiler_cli`、`compiler_oracle`、`pure_compiler_cli_contract`、`rustc_diagnostics_parity`、`frontend_spi_contract`、`incremental_parity`、`v03_m1..m6`、`v06_*`、`strict_static_checks`）100% 零回归。
+- **AC-NATIVE-11（`asm-emit` 下游汇编后端，FEAT-F-04，2026-12-16 用户裁决）**：WHEN `asm-cpp/0.1` 程序（仅含 `AsmUnitV2` 预处理汇编单元、零函数）经 `verify_ir_v2` 校验后交 `--backend asm-emit`，THEN 后端 SHALL 把单元文本按序拼接并在头部加两阶段审计注释（`/* utiny asm-cpp/0.1 stage-1 output: … */`，GNU as 注释、零汇编语义）作为 `--emit asm` 审计文本，或经 `ToolchainDriver` 以固定参数 `-target <triple> -x assembler -c -O<N> [-g] -o - -`（stdin 喂入文本）汇编为 `--emit obj` 的可链接 `.o`；`--cc-arg FLAG`（FEAT-F-02）SHALL 按命令行顺序追加到该汇编命令末尾（与其他编译命令一致）；后端 SHALL NOT 解析、降级或"解释"汇编文本，文本逐字节来自前端预处理输出（`text_digest` 校验绑定）；VM 执行类操作复用 `E-VM-ASM` 结构化拒绝，`llvm-ir`/`c11-emit` 遇 asm-cpp 程序报 `E-NATIVE-ASM-MODULE`，构建结束报告携带 `W-ASM-STAGES` 两阶段审计警告。
 
 ---
 
@@ -60,8 +61,8 @@
 ```text
 utiny build (--manifest PATH | --root DIR | --compile-commands PATH) --out PATH
             [--target utiny-vm64-v2|native]
-            [--backend llvm-ir]
-            [--emit utir|exe|obj|staticlib|cdylib|llvm-ir]
+            [--backend llvm-ir|c11-emit|asm-emit]
+            [--emit utir|exe|obj|staticlib|cdylib|llvm-ir|c11|asm]
             [--opt-level 0|1|2|3]
             [--debug]
             [--safety-checks on|off]
@@ -93,7 +94,9 @@ utiny build (--manifest PATH | --root DIR | --compile-commands PATH) --out PATH
 | `E-NATIVE-LINKER-FAILED` | `error` | N/A | `link` | 外部 `ld`/`clang` 链接最终原生二进制/静态库/动态库失败（如缺失外部 `-l` 库或符号冲突） |
 | `E-NATIVE-UNSUPPORTED-OP` | `error` | N/A | `codegen` | 当前后端版本暂不支持某特定 IR 指令或特性（显式 `recognized_unsupported`，严禁静默降级出错） |
 | `E-NATIVE-IR-UNVERIFIED` | `error` | N/A | `codegen` | 内部防御不变量：拒绝编译任何未经 `verify_ir_v2` 校验的 IR |
+| `E-NATIVE-ASM-MODULE` | `error` | N/A | `codegen` | asm-cpp 预处理汇编模块交给 `llvm-ir`/`c11-emit`（不可降为 IR/LIR），或 `asm-emit` 收到不含汇编单元的程序 |
 | `W-NATIVE-NONREPRODUCIBLE-FLAG` | `warning` | `error` | `project_config` | 当前宿主工具链不支持路径重映射或确定性归档标志，原生产物字节级可复现性降级提示 |
+| `W-ASM-STAGES` | `warning` | `error` | `codegen` | asm-cpp 两阶段审计提示：stage 1 = utiny 预处理（`--emit asm` 文本），stage 2 = 下游汇编器（`.o` 字节，经 `ToolchainDriver`） |
 
 ---
 

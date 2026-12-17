@@ -22,6 +22,7 @@
 | `go1/0.3` | `utiny-vm64-v2` | `utiny.ir.v2` | Go 1.22+ 模块工程 | **回补 Go 核心规范缺口**（`defer`/`panic`/`recover`、`fallthrough`、标签跳转、字符串/数组 range、可变参数、分组 `var` 等） |
 | `c23/0.4` | `utiny-vm64-v2` | `utiny.ir.v2` | **ISO/IEC 9899:2024（C23）**（`__STDC_VERSION__ = 202311L`） | 全量 C11 核心 + ISO C23 关键字/类型/词法/属性/预处理器/标准头 |
 | `go1.27/0.4` | `utiny-vm64-v2` | `utiny.ir.v2` | **Go 1.27（2026-08）**（含 Go 1.22–1.26） | 全量 Go 核心 + Go 1.22–1.27 语言规范 + 确定性虚拟标准库扩展 |
+| `asm-cpp/0.1` | `utiny-vm64-v2` | `utiny.ir.v2` | GNU 汇编（`.S`，assembler-with-cpp 语法；FEAT-F-04，2026-12-16 用户裁决） | **仅预处理管线**：utiny 的 C 预处理器执行 `#include`/`#define`/条件编译/宏展开，文本原样交 `asm-emit` 后端下游汇编；中端与 VM 永不参与汇编语义 |
 
 ## 2. EARS 需求条款
 
@@ -54,6 +55,15 @@
 - **AC-STD-GO127-03（Go 1.27 赋值上下文泛型函数类型推导）**：WHEN 泛型函数未显式写类型实参而被直接赋值给具体函数类型变量、执行显式函数类型转换、放入复合字面量或发送到函数类型通道（如 `var fn func(int) string = GenericFmt`、`[]IntFmt{GenericFmt}`、`IntFmt(GenericFmt)`、`ch <- GenericFmt`），THEN 编译器 SHALL 按目标函数签名统一推导类型实参并完成单态化。
 - **AC-STD-GO-STD-01（确定性虚拟标准库扩展）**：虚拟 Go 标准库 SHALL 新增纯确定性包 `iter`、`math/bits`、`hash`（`Hash`/`Hash32`/`Hash64`）与 `encoding/binary`（`LittleEndian`/`BigEndian` 编解码），严禁引入任何非确定性宿主 I/O、时钟或随机源。
 
+### 2.5 仅预处理汇编管线（适用于 `asm-cpp/0.1`，FEAT-F-04，2026-12-16 用户裁决）
+
+用户裁决记录（对话框，2026-12-16）：**"成立：立项 asm 预处理管线"** 与先前裁决 **"`.S` 不允许绕过 utiny 直接交下游"**。据此：`.S` 的唯一合法路径是 utiny 预处理 → `asm-emit` 后端 → `ToolchainDriver` 下游汇编；utiny 只做预处理，不做汇编；下游只做汇编，不做预处理。
+
+- **AC-STD-ASM-01（预处理阶段边界）**：WHEN `asm-cpp/0.1` 工作区编译 `.S` 翻译单元，THEN 前端 SHALL 仅运行 utiny 的 C 预处理器（`#include`/`#define`/函数式宏展开（含 `##`/`#` 操作符）/条件编译），把展开后的全文作为不透明 `AsmUnitV2`（源逻辑路径 + 逐字节文本 + 文本摘要）挂载到 `ProgramIrV2.asm_units`；编译器 SHALL NOT 解析、校验或解释任何汇编语法，`verify_ir_v2` SHALL 拒绝携带任何函数的 asm-cpp 程序（`E-IR-ASM-UNIT`），且校验 SHALL 绑定每单元文本摘要（`E-IR-DIGEST`），使审计文本与下游对象字节同源。
+- **AC-STD-ASM-02（预处理保真）**：WHEN 预处理产生输出，THEN 输出 SHALL 保持行结构与汇编语义：`#include` 展开后的宏值进入指令行、带 `##`/`#` 操作符的函数式宏在同一汇编行内拼接、条件编译仅保留被选分支、指令行本身不被重排或改写；`--emit asm` 的审计文本 SHALL 以注释头标明两阶段（stage 1 = utiny 预处理，stage 2 = 下游汇编），注释头 SHALL NOT 改变汇编语义。
+- **AC-STD-ASM-03（`.s` 拒绝与结构化诊断）**：WHEN `asm-cpp/0.1` 工作区包含非 `.S` 源（如小写 `.s`），THEN 前端 SHALL 以 `E-ASM-EXTENSION` 结构化拒绝，绝不静默预处理或绕过 utiny；预处理错误（缺失 include、宏用法错误等）SHALL 复用既有 `E-PP-*` 诊断码并遵守 `--deny-warnings`/截断语义。
+- **AC-STD-ASM-04（执行与中端拒绝）**：WHEN 对含 `asm_units` 的程序执行 VM 运行类操作或将其交给 `llvm-ir`/`c11-emit` 后端，THEN 系统 SHALL 结构化拒绝（VM 复用 `E-VM-ASM`；IR 后端报 `E-NATIVE-ASM-MODULE`；LIR 路由在下沉前拒绝），汇编文本永不进入 HIR/SSA/LIR。
+
 ## 3. 新增诊断码与 `--explain` 注册
 
 | 诊断码 | 级别 | 语言/Profile | 触发条件 |
@@ -67,6 +77,8 @@
 | `E-TYPE-GENERIC-METHOD-IFACE` | `error` | `go1.27/0.4` | 接口方法声明类型参数，或试图以泛型方法实现接口方法 |
 | `E-TYPE-STRUCT-LIT-KEY` | `error` | `go1/0.3`, `go1.27/0.4` | 结构体字面量提升/选择器字段键不存在、存在歧义或与外层字段初始化冲突 |
 | `E-VM-PANIC` | `error` (runtime) | `go1/0.3`, `go1.27/0.4` | Go `panic` 未被任何 `defer` 中的 `recover()` 捕获 |
+| `E-ASM-EXTENSION` | `error` | `asm-cpp/0.1` | 工作区包含非 `.S` 源（如小写 `.s`）：`.s` 不经预处理、不在本管线范围 |
+| `E-IR-ASM-UNIT` | `error` | `asm-cpp/0.1` | asm-cpp 程序携带函数或不含任何预处理汇编单元（`verify_ir_v2` 形状校验） |
 
 所有新增诊断码 MUST 100% 注册于 `ExplainRegistry`（`utiny --explain CODE`）。
 
@@ -76,4 +88,5 @@
 - ISO C23 对齐：`TEST-STD-C23-KEYWORDS`、`TEST-STD-C23-CONSTEXPR-TYPEOF-AUTO`、`TEST-STD-C23-LITERALS-BITINT`、`TEST-STD-C23-ATTRS`、`TEST-STD-C23-PREPROC-STDLIB`、`TEST-STD-C23-ORACLE`（与 `clang -std=c23` 差分）
 - Go 核心补齐：`TEST-STD-GO-DEFER-PANIC-RECOVER`、`TEST-STD-GO-CONTROL-RANGE`、`TEST-STD-GO-VARIADIC-DECL-LIT`
 - Go 1.22–1.27 对齐：`TEST-STD-GO122-RANGE-INT`、`TEST-STD-GO123-ITER-SEQ`、`TEST-STD-GO124-GENERIC-ALIAS`、`TEST-STD-GO126-NEW-SELFREF`、`TEST-STD-GO127-GENERIC-METHOD`、`TEST-STD-GO127-STRUCT-KEY-INFER`、`TEST-STD-GO-STDLIB-EXT`
+- 仅预处理汇编管线（`tests/asm_cpp_pipeline.rs`）：`TEST-ASM-CPP-01`（manifest 注册）、`TEST-ASM-CPP-02`（check 预处理通过）、`TEST-ASM-CPP-03/04`（`E-PP-*` 结构化预处理诊断）、`TEST-ASM-CPP-05`（`.s` 拒绝）、`TEST-ASM-CPP-06`（`utiny info` 注册）、`TEST-ASM-CPP-07..10`（`--emit asm` 保真：include/`##` 拼接/条件编译）、`TEST-ASM-CPP-11`（端到端 `.o` 链接运行）、`TEST-ASM-CPP-12..14`（VM/`llvm-ir`/`c11-emit` 结构化拒绝）、`TEST-ASM-CPP-15`（`--explain` 接入）、`TEST-ASM-CPP-16`（两阶段审计）
 - 全量门禁：`cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --all-targets`、`cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80`、`bash scripts/self-check.sh`、`bash scripts/acceptance/github-real-projects.sh`。

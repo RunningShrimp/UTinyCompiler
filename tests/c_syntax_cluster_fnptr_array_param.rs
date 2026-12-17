@@ -11,7 +11,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use utiny_compiler::{Diagnostic, ProjectInput, Session};
+use utiny_compiler::ir::v2::vm::{RunLimitsV2, execute_v2_with_output};
+use utiny_compiler::{CompiledProgram, Diagnostic, ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -147,4 +148,108 @@ int main(void) { return 0; }
         diags.iter().any(|d| d.code == "E-C11-SYNTAX"),
         "expected E-C11-SYNTAX, got: {diags:?}"
     );
+}
+
+/// Builds, runs in the VM and asserts the captured stdout.
+fn run_vm_expect_stdout(p: &TempProject, profile: &str, src: &str, expected: &str) {
+    p.write("main.c", src);
+    p.write("project.json", &manifest(profile));
+    let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
+    let outcome = Session::new()
+        .build(&input)
+        .unwrap_or_else(|r| panic!("must build under {profile}: {:?}", r.diagnostics));
+    let verified = match &outcome.program {
+        CompiledProgram::V2(v) => v,
+        _ => panic!("expected a V2 program"),
+    };
+    let exec = execute_v2_with_output(verified, RunLimitsV2::default()).expect("VM must run");
+    let stdout = String::from_utf8(exec.stdout).expect("stdout must be utf-8");
+    assert_eq!(stdout, expected);
+}
+
+/// TEST-C-SYNTAX-09 — 2-D parameter `int a[][4]` adjusts to `int (*a)[4]`
+/// (C11 §6.7.6.3p7: only the outermost dimension decays), so `sizeof(*a)`
+/// is one row (16 bytes) and the 3x4 array `g` is accepted as `f(g)`.
+#[test]
+fn two_dim_array_param_is_pointer_to_row() {
+    let p = TempProject::new("mdim-2d");
+    run_vm_expect_stdout(
+        &p,
+        "c11-native/0.5",
+        r#"#include <stdio.h>
+int g[3][4];
+int f(int a[][4]) { return (int)sizeof(*a); }
+int main(void) {
+	printf("%d\n", f(g));
+	printf("%d\n", (int)sizeof(g));
+	return 0;
+}
+"#,
+        "16\n48\n",
+    );
+}
+
+/// TEST-C-SYNTAX-10 — 3-D parameter `int b[][2][3]` adjusts to
+/// `int (*b)[2][3]`: `sizeof(*b)` is the inner 2x3 block (24 bytes).
+#[test]
+fn three_dim_array_param_is_pointer_to_inner_array() {
+    let p = TempProject::new("mdim-3d");
+    run_vm_expect_stdout(
+        &p,
+        "c11-native/0.5",
+        r#"#include <stdio.h>
+int hs[4][2][3];
+int h(int b[][2][3]) { return (int)sizeof(*b); }
+int main(void) {
+	printf("%d\n", h(hs));
+	return 0;
+}
+"#,
+        "24\n",
+    );
+}
+
+/// TEST-C-SYNTAX-11 — decay guards: a 1-D parameter still decays to a
+/// pointer (`sizeof(a) == 8`), and so does a 2-D parameter with either an
+/// explicit (`int a[3][4]`) or an empty (`int a[][4]`) outer dimension.
+#[test]
+fn decay_guards_1d_and_2d_param_pointer_size() {
+    let p = TempProject::new("mdim-guards");
+    run_vm_expect_stdout(
+        &p,
+        "c11-native/0.5",
+        r#"#include <stdio.h>
+int oned[16];
+int twod[3][4];
+int q(int a[16]) { return (int)sizeof(a); }
+int r(int a[3][4]) { return (int)sizeof(a); }
+int s(int a[][4]) { return (int)sizeof(a); }
+int main(void) {
+	printf("%d\n", q(oned));
+	printf("%d\n", r(twod));
+	printf("%d\n", s(twod));
+	return 0;
+}
+"#,
+        "8\n8\n8\n",
+    );
+}
+
+/// TEST-C-SYNTAX-12 — ISO strictness: multidimensional array parameters
+/// are plain C11, so the strict c11/0.3 profile accepts them (no GNU
+/// gating), and the adjusted sizes are the C-correct ones.
+#[test]
+fn multidim_array_params_accepted_under_strict_iso_profile() {
+    let p = TempProject::new("mdim-strict-iso");
+    try_build(
+        &p,
+        "c11/0.3",
+        r#"int g[3][4];
+int hs[4][2][3];
+int f(int a[][4]) { return (int)sizeof(*a); }
+int h(int b[][2][3]) { return (int)sizeof(*b); }
+int main(void) { return f(g) == 16 && h(hs) == 24 ? 0 : 1; }
+"#,
+    )
+    .unwrap_or_else(|d| panic!("ISO multidim array params must build under c11/0.3: {d:?}"));
 }

@@ -179,9 +179,10 @@ pub(super) fn parse_declarator_impl(
     }
     let final_ty = if decay_unsized_array
         && matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "[")
-        && matches!(tokens.get(*index + 1), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "]")
     {
-        *index += 2;
+        super::parse_fn_param_list_fn::skip_balanced_bracket_group(
+            tokens, index, file, source_len,
+        )?;
         let elem_ty = parse_array_suffixes(ty_after_stars, tokens, index, file, source_len, env)?;
         let ptr_ty = C11Type::Pointer {
             target: Box::new(elem_ty),

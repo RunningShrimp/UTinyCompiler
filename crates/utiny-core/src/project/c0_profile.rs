@@ -221,7 +221,9 @@ pub(super) fn builtin_core_descriptors() -> Vec<ProfileDescriptor> {
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: false,
-            header_extensions: vec![".h".to_owned()],
+            // Quoted includes of assembly fragments (`verify_cpu.S`, `.inc`)
+            // resolve includer-dir-first only when captured like `.h` headers.
+            header_extensions: vec![".h".to_owned(), ".S".to_owned(), ".inc".to_owned()],
             source_extensions: vec![".S".to_owned()],
             entry_policy: EntrySignaturePolicy::AsmUnit,
             supports_stdlib: false,

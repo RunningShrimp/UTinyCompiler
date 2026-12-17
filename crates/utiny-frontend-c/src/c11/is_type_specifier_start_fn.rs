@@ -16,6 +16,11 @@ pub(crate) fn is_type_specifier_start(tok: Option<&Token>, env: &C11TypeEnv) -> 
                 | "long"
                 | "signed"
                 | "unsigned"
+                // GNU 128-bit ints (c11-native/0.5 keywords; the tokenizer
+                // spells `unsigned __int128` via the `unsigned` keyword plus
+                // `__int128`, and `__uint128` is the fused GNU spelling).
+                | "__int128"
+                | "__uint128"
                 | "float"
                 | "double"
                 | "_Complex"

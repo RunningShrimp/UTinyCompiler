@@ -149,6 +149,7 @@ impl<'a> Preprocessor<'a> {
                                     mdef.variadic,
                                     &args,
                                     &args_expanded,
+                                    !self.asm_hash_passthrough,
                                 );
                                 self.charge_work(file, call_span, substituted.len())?;
                                 // Blue paint (C11 6.10.3.4): the macro's own name is
@@ -289,12 +290,7 @@ impl<'a> Preprocessor<'a> {
             0,
         )?;
         let toks = tokenize_pp_expr(&expanded);
-        let mut parser = PpExprParser {
-            toks: &toks,
-            pos: 0,
-            file,
-            span,
-        };
+        let mut parser = PpExprParser::new(&toks, file, span);
         parser.parse_ternary()
     }
 }

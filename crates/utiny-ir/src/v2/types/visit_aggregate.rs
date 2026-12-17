@@ -106,10 +106,14 @@ impl TypeTable {
         state: &mut [u8],
         memo: &mut [Option<(u64, usize)>],
     ) -> DiagnosticResult<(u64, usize)> {
-        if fields.is_empty() || size > MAX_BY_VALUE_AGGREGATE_BYTES {
+        // An empty union is a complete GNU-dialect record (size 0,
+        // alignment 1; mm/slab.h CONFIG-off residuals) and mirrors the
+        // empty-struct representation above: no field constraint here,
+        // only the by-value aggregate limit.
+        if size > MAX_BY_VALUE_AGGREGATE_BYTES {
             return Err(type_table_err(
                 "E-IR-AGGREGATE-SIZE",
-                "union must be non-empty and within 64 KiB aggregate size limit",
+                "union exceeds the 64 KiB aggregate size limit",
             ));
         }
         let mut max_child_depth = 0_usize;

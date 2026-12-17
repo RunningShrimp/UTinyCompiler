@@ -103,6 +103,27 @@ pub(super) fn parse_declarator_impl(
             array_dims.push(len);
         }
         expect_slice_sym(tokens, index, ")", file, source_len)?;
+        if !matches!(
+            tokens.get(*index),
+            Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "("
+        ) {
+            // GNU C pointer-to-array declarator: `char (*r)[0]`
+            // (include/linux/kfifo.h __STRUCT_KFIFO_PTR). The parenthesized
+            // declarator names a pointer whose target carries its own array
+            // suffixes after `)`; strict profiles keep rejecting `[0]`
+            // lengths through parse_array_suffixes.
+            let target =
+                parse_array_suffixes(ty_after_stars, tokens, index, file, source_len, env)?;
+            let mut ty = C11Type::Pointer {
+                target: Box::new(target),
+                quals: fp_quals,
+            };
+            for &dim in array_dims.iter().rev() {
+                ty = C11Type::Array(Box::new(ty), dim);
+            }
+            env.intern_ir(&ty);
+            return Ok((name, ty, fp_quals, span));
+        }
         expect_slice_sym(tokens, index, "(", file, source_len)?;
         let params = parse_fn_param_list(tokens, index, file, source_len, env)?;
         let mut fptr = C11Type::FuncPtr {

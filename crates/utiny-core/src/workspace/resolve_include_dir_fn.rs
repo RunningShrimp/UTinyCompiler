@@ -180,10 +180,15 @@ pub(super) fn go_build_tags_compatible(bytes: &[u8]) -> bool {
     true
 }
 
-pub(super) fn walk_headers_by_ext(
+/// Every regular file under the root, workspace-relative. This is the
+/// membership universe for `#include` resolution: GCC looks a quoted include
+/// up in the including file's directory for any file name (kernel
+/// `#include "percpu-km.c"`, mm/percpu.c:1576), not only for header
+/// extensions. Only files the include closure actually reaches get their
+/// bytes captured, so this stays a path set, never a content map.
+pub(super) fn walk_all_regular_files(
     canon_root: &Path,
     dir: &Path,
-    header_exts: &[String],
     out: &mut BTreeSet<String>,
 ) -> DiagnosticResult<()> {
     let mut entries: Vec<_> = fs::read_dir(dir)
@@ -216,8 +221,8 @@ pub(super) fn walk_headers_by_ext(
             if should_skip_dir_name(&name) {
                 continue;
             }
-            walk_headers_by_ext(canon_root, &path, header_exts, out)?;
-        } else if meta.is_file() && header_exts.iter().any(|ext| name.ends_with(ext.as_str())) {
+            walk_all_regular_files(canon_root, &path, out)?;
+        } else if meta.is_file() {
             let rel = path
                 .strip_prefix(canon_root)
                 .expect("under root")

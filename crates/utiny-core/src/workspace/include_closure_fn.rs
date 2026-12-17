@@ -182,7 +182,7 @@ fn resolve_operand(
 }
 
 /// Lexical include closure of `seeds` over `universe` (workspace-relative
-/// header paths plus the seed files themselves). Sound because the C/C++
+/// file paths plus the seed files themselves). Sound because the C/C++
 /// preprocessor never macro-expands an include operand (such forms are
 /// rejected outright), so the reachable set is exactly this fixed point.
 /// Unresolvable operands are skipped: they map to frontend

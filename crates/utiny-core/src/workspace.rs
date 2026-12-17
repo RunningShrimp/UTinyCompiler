@@ -42,7 +42,8 @@ use load_v2_discovered_fn::load_v2_discovered;
 pub(crate) use manifest_loader::load_manifest_file;
 use resolve_include_dir_fn::{
     hash_str, is_cpp_source_ext, parse_go_mod_module_path, resolve_include_dir,
-    should_skip_dir_name, split_command_line, split_define, walk_go_packages, walk_headers_by_ext,
+    should_skip_dir_name, split_command_line, split_define, walk_all_regular_files,
+    walk_go_packages,
 };
 use walk_files_by_ext_fn::{
     clean_cmake_path_arg, is_cmake_keyword, parse_cmake_commands, parse_toml_section_string,

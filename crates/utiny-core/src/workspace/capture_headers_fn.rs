@@ -3,7 +3,10 @@ use super::*;
 
 /// Captures every header a workspace actually reaches: the include closure
 /// of its translation units and forced includes, plus the include-dir
-/// surface (direct children of the include dirs).
+/// surface (direct children of the include dirs). The closure universe
+/// covers every regular file so quoted includes of sibling source files
+/// (`#include "percpu-km.c"`, mm/percpu.c:1576) resolve like they do under
+/// GCC; source files that nothing includes still contribute no bytes.
 pub(super) fn capture_workspace_headers(
     canon_root: &Path,
     files: &[CapturedFile],
@@ -11,7 +14,7 @@ pub(super) fn capture_workspace_headers(
     header_exts: &[String],
 ) -> DiagnosticResult<Vec<CapturedFile>> {
     let mut universe = BTreeSet::new();
-    walk_headers_by_ext(canon_root, canon_root, header_exts, &mut universe)?;
+    walk_all_regular_files(canon_root, canon_root, &mut universe)?;
     let mut seeds = Vec::new();
     for f in files {
         seeds.push((

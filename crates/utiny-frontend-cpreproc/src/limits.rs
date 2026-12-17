@@ -45,6 +45,9 @@ pub(crate) struct Preprocessor<'a> {
     pub(crate) counter: u32,
     pub(crate) output: String,
     pub(crate) expansion_work: usize,
+    /// asm-cpp (`-x assembler-with-cpp`): unrecognized `#` lines are copied
+    /// to the output verbatim instead of erroring.
+    pub(crate) asm_hash_passthrough: bool,
 }
 
 /// C language standard edition mode (`SPEC-STD-001`, `ADR-016`).
@@ -55,6 +58,9 @@ pub enum CStandardMode {
     C23,
     /// GNU C11 dialect with inline assembly (`c11-native/0.5`).
     C11Native,
+    /// Preprocess-only assembly (`asm-cpp/0.1`): unrecognized `#` lines are
+    /// assembler input and pass through to the output verbatim.
+    AsmCpp,
 }
 
 impl CStandardMode {
@@ -130,7 +136,7 @@ pub fn preprocess_unit_with_mode_and_forced(
         "0"
     };
     let stdc_ver = match mode {
-        CStandardMode::C11 | CStandardMode::C11Native => "201112L",
+        CStandardMode::C11 | CStandardMode::C11Native | CStandardMode::AsmCpp => "201112L",
         CStandardMode::C23 => "202311L",
     };
     let mut macros = BTreeMap::new();
@@ -160,6 +166,7 @@ pub fn preprocess_unit_with_mode_and_forced(
         counter: 0,
         output: String::new(),
         expansion_work: 0,
+        asm_hash_passthrough: mode == CStandardMode::AsmCpp,
     };
     // Forced includes (`-include` semantics): processed as real files pushed
     // before the unit's first line; origins/spans point at the forced file.

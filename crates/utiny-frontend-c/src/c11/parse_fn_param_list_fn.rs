@@ -73,7 +73,7 @@ pub(super) fn parse_fn_param_list(
             }) if s == "["
         ) {
             skip_balanced_bracket_group(tokens, index, file, source_len)?;
-            let elem = super::parse_declarator_impl_fn::parse_array_suffixes(
+            let elem = super::parse_array_suffixes_fn::parse_array_suffixes(
                 pt, tokens, index, file, source_len, env,
             )?;
             let ptr = C11Type::Pointer {

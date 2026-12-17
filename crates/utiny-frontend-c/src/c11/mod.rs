@@ -34,6 +34,7 @@ mod compile_with_cache_bag_fn;
 mod global_var_decl;
 mod incomplete_record_guard_fn;
 mod is_type_specifier_start_fn;
+mod parse_array_suffixes_fn;
 mod parse_c11_int_literal_fn;
 mod parse_c23_attributes_fn;
 mod parse_const_eq_fn;
@@ -72,6 +73,7 @@ use is_type_specifier_start_fn::parse_param_declarator;
 pub(crate) use is_type_specifier_start_fn::{
     is_type_specifier_start, parse_declarator, parse_pointer_stars,
 };
+pub(crate) use parse_array_suffixes_fn::parse_array_suffixes;
 use parse_c11_int_literal_fn::cached_tokens;
 pub(crate) use parse_c11_int_literal_fn::{parse_c11_float_literal, parse_c11_int_literal};
 pub(crate) use parse_c23_attributes_fn::{parse_c23_attributes, parse_static_assert_decl};
@@ -83,7 +85,6 @@ use parse_const_val::ConstVal;
 use parse_declaration_attribute_fn::{
     consume_declaration_attribute, is_declaration_attribute_start,
 };
-pub(crate) use parse_declarator_impl_fn::parse_array_suffixes;
 use parse_declarator_impl_fn::parse_declarator_impl;
 use parse_enum_specifier_fn::{align_up, expect_slice_sym, parse_enum_specifier};
 use parse_struct_specifier_fn::parse_struct_specifier;

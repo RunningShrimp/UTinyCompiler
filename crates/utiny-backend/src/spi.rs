@@ -56,6 +56,9 @@ pub enum EmitKind {
     LlvmIr,
     /// Pure offline C11 source text (`.c`) — never invokes an external toolchain.
     C11,
+    /// Pure offline preprocessed assembly text (`.S` audit form of the
+    /// `asm-cpp/0.1` pipeline, FEAT-F-04) — never invokes an external toolchain.
+    Asm,
     /// Native relocatable object file (`.o`).
     Object,
     /// Static library archive (`.a`).
@@ -71,6 +74,7 @@ impl EmitKind {
         match self {
             Self::LlvmIr => "llvm-ir",
             Self::C11 => "c11",
+            Self::Asm => "asm",
             Self::Object => "obj",
             Self::StaticLib => "staticlib",
             Self::SharedLib => "cdylib",
@@ -148,6 +152,14 @@ pub trait CodegenBackend: Send + Sync {
     /// The verified IR the build pipeline hands this backend.
     fn pipeline_input(&self) -> PipelineInput {
         PipelineInput::VerifiedIrV2
+    }
+
+    /// The textual emit form the native pipeline requests from this backend
+    /// in its first (pure offline) step: `.ll` text for verified-IR backends,
+    /// preprocessed assembly for `asm-emit`. The pipeline then feeds that
+    /// text to the matching `ToolchainDriver` compile command (FEAT-F-04).
+    fn text_emit(&self) -> EmitKind {
+        EmitKind::LlvmIr
     }
 
     /// Compiles a whole SSA LIR program into the requested emit form. Only a

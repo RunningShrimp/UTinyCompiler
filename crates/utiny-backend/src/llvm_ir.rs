@@ -16,6 +16,18 @@ use crate::spi::{
 /// Core LLVM IR backend (`.ll` text emission + toolchain object compilation).
 pub struct LlvmIrBackend;
 
+/// Structured refusal for preprocessed-assembly programs reaching an
+/// IR-language backend (`FEAT-F-04`, explains as `E-NATIVE-ASM-MODULE`).
+fn asm_units_refusal(backend_id: &str) -> Box<utiny_core::diagnostic::Diagnostic> {
+    native_codegen_error(
+        "E-NATIVE-ASM-MODULE",
+        format!(
+            "backend `{backend_id}` cannot lower asm-cpp modules: preprocessed assembly is not representable in IR"
+        ),
+        "assemble asm-cpp programs with `--backend asm-emit` (the mid end never sees assembly)",
+    )
+}
+
 static LLVM_IR_EMITS: &[EmitKind] = &[
     EmitKind::LlvmIr,
     EmitKind::Object,
@@ -40,6 +52,11 @@ impl CodegenBackend for LlvmIrBackend {
         emit: EmitKind,
         opts: &CodegenOptions,
     ) -> DiagnosticResult<CodegenOutput> {
+        // asm-cpp/0.1 (FEAT-F-04): preprocessed assembly is not representable
+        // in LLVM IR; only `asm-emit` consumes it.
+        if !module.module().asm_units.is_empty() {
+            return Err(asm_units_refusal("llvm-ir"));
+        }
         match emit {
             EmitKind::LlvmIr => {
                 let text = codegen::emit_module(module, opts)?;
@@ -62,6 +79,11 @@ impl CodegenBackend for LlvmIrBackend {
         emit: EmitKind,
         opts: &CodegenOptions,
     ) -> DiagnosticResult<CodegenOutput> {
+        // asm-cpp/0.1 (FEAT-F-04): preprocessed assembly is not representable
+        // in LLVM IR; only `asm-emit` consumes it.
+        if !program.program().asm_units.is_empty() {
+            return Err(asm_units_refusal("llvm-ir"));
+        }
         match emit {
             EmitKind::LlvmIr => {
                 let text = codegen::emit_program(program, opts)?;

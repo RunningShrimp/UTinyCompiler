@@ -42,13 +42,15 @@ fn expect_native(outcome: NativeOutcome, tag: &str) -> NativeRun {
     run
 }
 
-// P2-4-01: the built-in registry offers both backends and nothing else.
+// P2-4-01: the built-in registry offers the three backends and nothing else
+// (`asm-emit` joined with FEAT-F-04, the preprocess-only assembly pipeline).
 #[test]
 fn test_backend_p2_4_01_builtin_registry_offers_both_backends() {
     let reg = BackendRegistry::builtin();
-    assert_eq!(reg.backends(), ["c11-emit", "llvm-ir"]);
+    assert_eq!(reg.backends(), ["asm-emit", "c11-emit", "llvm-ir"]);
     assert!(reg.get(C11_BACKEND).is_ok());
     assert!(reg.get(LLVM_IR_BACKEND).is_ok());
+    assert!(reg.get("asm-emit").is_ok());
     assert_eq!(reg.get("gcc").unwrap_err().code, "E-NATIVE-BACKEND-UNKNOWN");
 }
 

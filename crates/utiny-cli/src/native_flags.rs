@@ -26,10 +26,10 @@ pub(crate) fn split_native_flags(
                 let v = value_after(&mut iter, "--backend")?;
                 let b = v.to_string_lossy().into_owned();
                 match b.as_str() {
-                    "llvm-ir" | "c11-emit" => native.backend = Some(b),
+                    "llvm-ir" | "c11-emit" | "asm-emit" => native.backend = Some(b),
                     _ => {
                         return Err(Error::Usage(format!(
-                            "--backend accepts llvm-ir|c11-emit (got {b})"
+                            "--backend accepts llvm-ir|c11-emit|asm-emit (got {b})"
                         )));
                     }
                 }
@@ -38,12 +38,12 @@ pub(crate) fn split_native_flags(
                 let v = value_after(&mut iter, "--emit")?;
                 let e = v.to_string_lossy().into_owned();
                 match e.as_str() {
-                    "utir" | "exe" | "obj" | "staticlib" | "cdylib" | "llvm-ir" | "c11" => {
+                    "utir" | "exe" | "obj" | "staticlib" | "cdylib" | "llvm-ir" | "c11" | "asm" => {
                         native.emit = Some(e)
                     }
                     _ => {
                         return Err(Error::Usage(format!(
-                            "--emit accepts utir|exe|obj|staticlib|cdylib|llvm-ir|c11 (got {e})"
+                            "--emit accepts utir|exe|obj|staticlib|cdylib|llvm-ir|c11|asm (got {e})"
                         )));
                     }
                 }
@@ -159,7 +159,7 @@ impl NativeOpts {
         if let Some(emit) = self
             .emit
             .as_deref()
-            .filter(|emit| matches!(*emit, "utir" | "llvm-ir" | "c11"))
+            .filter(|emit| matches!(*emit, "utir" | "llvm-ir" | "c11" | "asm"))
         {
             return Err(Error::Usage(format!(
                 "--cc-arg is not valid with --emit {emit}"
@@ -181,6 +181,7 @@ impl NativeOpts {
             Some("cdylib") => utiny_backend::spi::EmitKind::SharedLib,
             Some("llvm-ir") => utiny_backend::spi::EmitKind::LlvmIr,
             Some("c11") => utiny_backend::spi::EmitKind::C11,
+            Some("asm") => utiny_backend::spi::EmitKind::Asm,
             // `--emit utir` never reaches `into_request`: `cmd_build` routes it
             // to the `.utir` envelope path before building a native request.
             Some(other) => {

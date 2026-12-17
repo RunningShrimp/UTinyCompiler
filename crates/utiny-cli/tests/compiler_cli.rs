@@ -326,7 +326,7 @@ fn t19_info_json_is_deterministic_capability_snapshot() {
     let v: serde_json::Value = serde_json::from_str(stdout.trim())
         .unwrap_or_else(|e| panic!("info --format json must be one JSON document: {e}: {stdout}"));
     let profiles = v["profiles"].as_array().expect("profiles array");
-    assert_eq!(profiles.len(), 13, "13 registered profiles expected: {v}");
+    assert_eq!(profiles.len(), 14, "14 registered profiles expected: {v}");
     assert!(
         profiles.iter().all(|p| p.is_string()),
         "profiles must be strings: {v}"
@@ -342,11 +342,12 @@ fn t19_info_json_is_deterministic_capability_snapshot() {
     let backends = v["backends"].as_array().expect("backends array");
     assert!(
         backends.contains(&serde_json::json!("llvm-ir"))
-            && backends.contains(&serde_json::json!("c11-emit")),
+            && backends.contains(&serde_json::json!("c11-emit"))
+            && backends.contains(&serde_json::json!("asm-emit")),
         "built-in backends expected: {v}"
     );
     let emit = v["emit_forms"].as_array().expect("emit forms array");
-    for form in ["exe", "obj", "staticlib", "cdylib", "llvm-ir", "c11"] {
+    for form in ["exe", "obj", "staticlib", "cdylib", "llvm-ir", "c11", "asm"] {
         assert!(
             emit.contains(&serde_json::json!(form)),
             "emit form {form} must be advertised: {v}"

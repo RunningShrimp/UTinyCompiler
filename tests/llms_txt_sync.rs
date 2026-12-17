@@ -115,8 +115,8 @@ fn llms_full_matches_the_cli_and_info_registry() {
     let profiles = value["profiles"].as_array().expect("profiles array");
     assert_eq!(
         profiles.len(),
-        13,
-        "TEST-LLMS-SYNC: the registry exposes 13 profiles"
+        14,
+        "TEST-LLMS-SYNC: the registry exposes 14 profiles"
     );
     for profile in profiles {
         let id = profile.as_str().expect("profile id string");
@@ -141,7 +141,7 @@ fn llms_full_matches_the_cli_and_info_registry() {
             "TEST-LLMS-SYNC: llms-full.txt must document backend {id}"
         );
     }
-    for emit in ["exe", "obj", "staticlib", "cdylib", "llvm-ir", "c11"] {
+    for emit in ["exe", "obj", "staticlib", "cdylib", "llvm-ir", "c11", "asm"] {
         assert!(
             full.contains(emit),
             "TEST-LLMS-SYNC: llms-full.txt must document --emit form {emit}"

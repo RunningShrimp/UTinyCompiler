@@ -31,6 +31,7 @@ mod lower_addr_of;
 mod lower_assignment;
 mod lower_binary;
 mod lower_branch_hint_fn;
+mod lower_bswap_fn;
 mod lower_call;
 mod lower_expr;
 mod lower_expr_decayed;

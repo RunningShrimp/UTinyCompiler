@@ -2,6 +2,7 @@
 //! subscript/member access, binary combination and token utilities.
 
 use super::*;
+use crate::c11::choose_expr_arg_range;
 pub(super) fn ident_expr_type(env: &C11TypeEnv, name: &str) -> C11Type {
     for scope in env.local_type_scopes.iter().rev() {
         if let Some(ty) = scope.get(name) {
@@ -161,40 +162,6 @@ pub(super) fn span_at(tokens: &[Token], index: usize, source_len: usize) -> Rang
         .get(index)
         .map(|t| t.span.clone())
         .unwrap_or(source_len..source_len)
-}
-
-/// Scans one balanced `__builtin_choose_expr` argument, returning the
-/// token range before the top-level `,` or closing `)`.
-pub(super) fn choose_expr_arg_range(
-    tokens: &[Token],
-    index: &mut usize,
-    file: &str,
-    source_len: usize,
-) -> C11Result<(usize, usize)> {
-    let start = *index;
-    let mut depth = 0i32;
-    loop {
-        let Some(tok) = tokens.get(*index) else {
-            return Err(c11_error(
-                file,
-                span_at(tokens, *index, source_len),
-                "E-C11-SYNTAX",
-                "parse",
-                "unterminated __builtin_choose_expr in typeof(...)",
-            ));
-        };
-        if let TokenKind::Symbol(s) = &tok.kind {
-            if depth == 0 && (s == "," || s == ")") {
-                return Ok((start, *index));
-            }
-            match s.as_str() {
-                "(" | "[" | "{" => depth += 1,
-                ")" | "]" | "}" => depth -= 1,
-                _ => {}
-            }
-        }
-        *index += 1;
-    }
 }
 
 /// `__builtin_choose_expr(c, a, b)` (GNU) as a `typeof(...)` operand:

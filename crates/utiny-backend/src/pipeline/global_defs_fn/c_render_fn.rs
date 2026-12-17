@@ -20,8 +20,7 @@ pub fn render_c_def(table: &TypeTable, def: &GlobalDefIR) -> DiagnosticResult<St
     Ok(format!("{storage}{base} {}{suffix}{init};", def.name))
 }
 
-#[allow(dead_code)]
-pub(super) fn c_pointee(table: &TypeTable, ptr_ty: TypeId) -> DiagnosticResult<(String, String)> {
+pub fn c_pointee(table: &TypeTable, ptr_ty: TypeId) -> DiagnosticResult<(String, String)> {
     let resolved = table.unwrap_named(ptr_ty);
     match table.get(resolved) {
         Some(TypeKind::Pointer { target, .. }) => c_type_target(table, *target),

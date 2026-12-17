@@ -167,6 +167,16 @@ pub(super) fn add_abi_rules(registry: &mut ExplainRegistry) {
                 "native-extern",
             ),
             (
+                "E-ABI-INT128-UNSUPPORTED",
+                "user_source",
+                "link",
+                "128-bit integer arithmetic cannot be lowered",
+                "IR v2 scalar integers cap at 64 bits (K-15, 2026-12-18); compute in 64-bit halves (a union of two unsigned long) or narrow explicitly with a cast; declarations, initializations and narrowing conversions stay accepted",
+                ALL_PROFILES,
+                "inspect",
+                "native-extern",
+            ),
+            (
                 "E-ABI-VARARGS-UNSUPPORTED",
                 "user_source",
                 "link",

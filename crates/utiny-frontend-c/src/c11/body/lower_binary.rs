@@ -88,6 +88,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
 
         let common = C11Type::usual_arith_conv(&lty, &rty, self.env);
+        self.reject_int128_compute(&common, span);
         // 1. Static divide/remainder by constant zero -> E-CHECK-DIV-ZERO
         if matches!(op, BinOp::Div | BinOp::Rem)
             && common.is_integer()

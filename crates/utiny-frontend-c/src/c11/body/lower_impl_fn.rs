@@ -91,6 +91,7 @@ pub(super) fn lower_impl(
         last_stmt_had_fallthrough_attr: false,
         stmt_expr_depth: usize::MAX,
         stmt_expr_result_ty: None,
+        int128_reported: false,
     };
     if emit_ir {
         lowerer.current = Some(lowerer.new_block());

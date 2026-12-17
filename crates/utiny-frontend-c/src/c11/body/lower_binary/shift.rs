@@ -24,6 +24,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         let pl = lty.integer_promotion(self.env);
         let pr = rty.integer_promotion(self.env);
+        self.reject_int128_compute(&pl, span);
         let r_tmp = if let Some(sr) = spilled_right {
             sr
         } else {

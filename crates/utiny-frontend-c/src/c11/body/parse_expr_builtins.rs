@@ -3,6 +3,7 @@
 //! `eval_sizeof_expr.rs` to keep those dispatchers within the layout budget.
 
 use super::*;
+use crate::c11::CStandardMode;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// Tries the builtin unary prefixes at the current token; returns
@@ -86,8 +87,80 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 };
                 return Ok(Some(Expr::IntLit(C11Type::ULong, offset, span.start..end)));
             }
+            // GNU constant-expression builtins (c11-native/0.5): the
+            // condition folds at parse time, so the unselected
+            // `__builtin_choose_expr` branch never reaches the lowering and
+            // `__builtin_constant_p` answers without evaluating its operand.
+            if self.env.mode == CStandardMode::C11Native {
+                match name.as_str() {
+                    "__builtin_choose_expr" => {
+                        return Ok(Some(self.parse_choose_expr_body()?));
+                    }
+                    "__builtin_constant_p" => {
+                        return Ok(Some(self.parse_constant_p_body(span)?));
+                    }
+                    _ => {}
+                }
+            }
         }
         Ok(None)
+    }
+
+    /// `__builtin_choose_expr(c, a, b)`: folds the constant condition and
+    /// returns only the selected branch; the unselected branch parses for
+    /// validity but is never lowered (clang differential: side effects in
+    /// the unselected branch must not run).
+    fn parse_choose_expr_body(&mut self) -> C11Result<Expr> {
+        self.index += 1;
+        self.expect_sym("(")?;
+        let cond = parse_const_i128(
+            self.tokens,
+            &mut self.index,
+            self.file,
+            self.source_len,
+            self.env,
+        )?;
+        self.expect_sym(",")?;
+        // parse_expr_no_comma: a comma expression inside a branch would
+        // swallow the argument separator.
+        let yes = self.parse_expr_no_comma()?;
+        self.expect_sym(",")?;
+        let no = self.parse_expr_no_comma()?;
+        self.expect_sym(")")?;
+        Ok(if cond != 0 { yes } else { no })
+    }
+
+    /// `__builtin_constant_p(x)`: 1 when the operand folds as a constant
+    /// expression, 0 otherwise; the operand is never lowered.
+    fn parse_constant_p_body(&mut self, span: Range<usize>) -> C11Result<Expr> {
+        self.index += 1;
+        self.expect_sym("(")?;
+        let entry = self.index;
+        let folded = parse_const_i128(
+            self.tokens,
+            &mut self.index,
+            self.file,
+            self.source_len,
+            self.env,
+        )
+        .is_ok()
+            && matches!(
+                self.tokens.get(self.index),
+                Some(Token {
+                    kind: TokenKind::Symbol(s),
+                    ..
+                }) if s == ")"
+            );
+        let value = if folded {
+            1
+        } else {
+            self.index = entry;
+            // Parse the operand for validity, then drop it (no IR).
+            let _operand = self.parse_expr()?;
+            0
+        };
+        let end = self.expect_sym(")")?.end;
+        Ok(Expr::IntLit(C11Type::Int, value, span.start..end))
     }
 
     /// C11 6.3.2.3: explicit pointer↔integer casts are well-defined

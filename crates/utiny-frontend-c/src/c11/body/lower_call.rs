@@ -32,6 +32,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 {
                     return self.lower_branch_hint_builtin(name, args, span);
                 }
+                if self.env.mode == CStandardMode::C11Native
+                    && matches!(
+                        name.as_str(),
+                        "__builtin_bswap16" | "__builtin_bswap32" | "__builtin_bswap64"
+                    )
+                {
+                    return self.lower_bswap_builtin(name, args, span);
+                }
                 let Some(sig) = self.visible.get(name.as_str()) else {
                     return Err(c11_error(
                         self.file,

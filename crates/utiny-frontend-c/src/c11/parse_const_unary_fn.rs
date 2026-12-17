@@ -1,8 +1,13 @@
 use super::*;
 
+mod parse_const_builtins_fn;
+mod parse_const_sizeof_deref_fn;
 mod parse_const_u64_fn;
 mod parse_offsetof_fn;
 mod parse_types_compatible_fn;
+pub(crate) use parse_const_builtins_fn::choose_expr_arg_range;
+use parse_const_builtins_fn::try_parse_const_gnu_builtin;
+use parse_const_sizeof_deref_fn::parse_const_sizeof_deref;
 use parse_const_u64_fn::parse_const_sizeof_expr_operand;
 pub(super) use parse_const_u64_fn::{consume_trailing_quals, parse_const_u64};
 use parse_offsetof_fn::parse_builtin_offsetof;
@@ -50,6 +55,18 @@ pub(super) fn parse_const_unary(
         *index += 1;
         expect_slice_sym(tokens, index, "(", file, source_len)?;
         if !is_type_specifier_start(tokens.get(*index), env) {
+            // `sizeof(*E)` (native profile): the kernel `__is_constexpr`
+            // idiom needs the pointee inferred without evaluating E.
+            if matches!(
+                tokens.get(*index),
+                Some(Token {
+                    kind: TokenKind::Symbol(s),
+                    ..
+                }) if s == "*"
+            ) && env.mode == CStandardMode::C11Native
+            {
+                return parse_const_sizeof_deref(tokens, index, file, source_len, env, &sp);
+            }
             return parse_const_sizeof_expr_operand(
                 tokens, index, file, source_len, env, &sp, "sizeof", false,
             );
@@ -98,6 +115,11 @@ pub(super) fn parse_const_unary(
             // offsetof yields size_t (unsigned, 64-bit).
             let v = parse_builtin_offsetof(tokens, index, file, source_len, env)?;
             return Ok(ConstVal::new(v, 64, true));
+        }
+        // GNU builtins (c11-native/0.5 only): dispatching keeps strict
+        // profiles on the pre-existing "expected integer constant" path.
+        if let Some(res) = try_parse_const_gnu_builtin(n, tokens, index, file, source_len, env) {
+            return res;
         }
     }
     if matches!(

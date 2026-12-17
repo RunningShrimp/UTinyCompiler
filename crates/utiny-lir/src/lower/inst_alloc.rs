@@ -64,13 +64,25 @@ impl Lowerer<'_> {
                 });
             }
             InstructionV2::GlobalCell { name, ptr_ty, .. } => {
+                // N-01b (AC-NATIVE-12): a mutable module-level cell lowers to
+                // `CellAddr` — one shared object per name across functions.
+                if self.mutable_cells.contains(name) {
+                    let dst = self.fresh();
+                    self.emit(LirInst::CellAddr {
+                        dst,
+                        name: name.clone(),
+                    });
+                    stack.push(TypedReg {
+                        reg: dst,
+                        ty: *ptr_ty,
+                    });
+                    return Ok(());
+                }
                 // A named global cell lowers to one storage slot per
                 // lowered function, cached by name: the module-global
                 // expansion replays const init segments into the entry, so
                 // the replayed references and the function's own prologue
-                // reference must all observe the same slot. Cross-function
-                // mutable sharing stays a VM/native concern (the expansion
-                // rejects mutable cells up front).
+                // reference must all observe the same slot.
                 if let Some(&reg) = self.cells.get(name) {
                     stack.push(TypedReg { reg, ty: *ptr_ty });
                     return Ok(());

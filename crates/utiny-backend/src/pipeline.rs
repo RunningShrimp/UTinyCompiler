@@ -18,12 +18,14 @@ use utiny_core::diagnostic::DiagnosticResult;
 use utiny_ir::v2::VerifiedIrV2;
 use utiny_lir::{LirFunction, verify_lir_ssa};
 
+pub mod global_defs_fn;
 mod module_object_cache_fn;
 mod native_build_options;
 mod offline_info_fn;
 mod toolchain_forms_fn;
 mod unlinked_module_fn;
 
+pub use global_defs_fn::{GlobalConst, GlobalDefIR, GlobalDefs, render_c_def, resolve_global_defs};
 pub use native_build_options::{
     DEFAULT_BACKEND, NativeBuildInfo, NativeBuildOptions, build_native_artifact,
     build_native_artifact_with_backend, build_native_executable,

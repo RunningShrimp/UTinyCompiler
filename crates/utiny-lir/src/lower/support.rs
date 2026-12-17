@@ -30,6 +30,10 @@ pub(super) struct Lowerer<'a> {
     /// ahead of the prologue, so the prologue reference and every replayed
     /// reference must resolve to the same slot register.
     pub(super) cells: BTreeMap<String, Reg>,
+    /// N-01b (AC-NATIVE-12): names whose GlobalCell references lower to
+    /// `CellAddr` (one module-level shared object per name) instead of a
+    /// per-function alloca copy.
+    pub(super) mutable_cells: BTreeSet<String>,
 }
 
 impl Lowerer<'_> {

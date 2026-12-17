@@ -11,6 +11,7 @@ impl LirInst {
             | LirInst::ConstFunc { dst, .. }
             | LirInst::MakeClosure { dst, .. }
             | LirInst::Alloca { dst, .. }
+            | LirInst::CellAddr { dst, .. }
             | LirInst::BinOp { dst, .. }
             | LirInst::UnOp { dst, .. }
             | LirInst::Cmp { dst, .. }
@@ -48,6 +49,7 @@ impl LirInst {
             | LirInst::ConstFloat { .. }
             | LirInst::ConstDyn { .. }
             | LirInst::ConstFunc { .. } => Vec::new(),
+            LirInst::CellAddr { .. } => Vec::new(),
             LirInst::Alloca { count, .. } => vec![*count],
             LirInst::BinOp { lhs, rhs, .. } => vec![*lhs, *rhs],
             LirInst::UnOp { src, .. } => vec![*src],
@@ -110,7 +112,9 @@ impl LirInst {
             LirInst::ConstBool { .. } => Some(LirType::Bool),
             LirInst::ConstDyn { .. } => Some(LirType::Dyn),
             LirInst::ConstFunc { .. } | LirInst::MakeClosure { .. } => Some(LirType::Ptr),
-            LirInst::Alloca { .. } | LirInst::Gep { .. } => Some(LirType::Ptr),
+            LirInst::Alloca { .. } | LirInst::Gep { .. } | LirInst::CellAddr { .. } => {
+                Some(LirType::Ptr)
+            }
             LirInst::BinOp { ty, .. }
             | LirInst::UnOp { ty, .. }
             | LirInst::Load { ty, .. }

@@ -158,16 +158,54 @@ fn module_c_text(
     utiny_lir::passes::optimize(&mut functions, cg_opts.opt_level, cg_opts.safety_checks)?;
     verify_lir_module(&functions)?;
     // Whole-program builds reach the LIR backend through the compile_lir SPI;
-    // the entry-less unlinked text additionally needs the exported C ABI
-    // names, which the SPI has no channel for, so the pipeline calls the
-    // c11-emit emitter directly (both live in this crate, N-01 2026-12-18).
+    // the entry-less unlinked text additionally needs the exported C ABI names
+    // and the static global definitions, which the SPI has no channel for, so
+    // the pipeline calls the c11-emit emitter directly (both live in this
+    // crate, N-01/N-01b 2026-12-18).
     let exported: std::collections::BTreeSet<String> = m
         .exports
         .iter()
         .filter(|e| e.is_public && !e.is_hidden)
         .map(|e| e.symbol.clone())
         .collect();
-    crate::c11::emit_lir_module_to_c11_unlinked(&functions, cg_opts, &exported)
+    let gdefs = crate::pipeline::global_defs_fn::resolve_global_defs(module)?;
+    let mut global_defs = Vec::with_capacity(gdefs.defs.len());
+    // String-literal backing objects come first, then the value cells, then
+    // the pointer cells that reference the other objects' addresses.
+    for d in &gdefs.lits {
+        global_defs.push(crate::pipeline::global_defs_fn::render_c_def(
+            &m.local_type_table,
+            d,
+        )?);
+    }
+    let mut pointer_defs = Vec::new();
+    for d in &gdefs.defs {
+        let is_pointer_init = matches!(
+            &d.init,
+            Some(crate::pipeline::global_defs_fn::GlobalConst::PtrCell { .. })
+        );
+        if is_pointer_init {
+            pointer_defs.push(d);
+        } else {
+            global_defs.push(crate::pipeline::global_defs_fn::render_c_def(
+                &m.local_type_table,
+                d,
+            )?);
+        }
+    }
+    for d in &pointer_defs {
+        global_defs.push(crate::pipeline::global_defs_fn::render_c_def(
+            &m.local_type_table,
+            d,
+        )?);
+    }
+    crate::c11::emit_lir_module_to_c11_unlinked(
+        &functions,
+        cg_opts,
+        &exported,
+        &global_defs,
+        &gdefs.absorbed,
+    )
 }
 
 fn object_cache_dir(opts: &NativeBuildOptions) -> DiagnosticResult<std::path::PathBuf> {

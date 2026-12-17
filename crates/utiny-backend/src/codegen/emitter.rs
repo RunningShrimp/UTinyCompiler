@@ -16,6 +16,10 @@ pub(super) struct Emitter<'a> {
     /// first reference wins, all later references reuse the same symbol so
     /// cross-function writes observe one storage object.
     pub(super) global_cells: BTreeMap<String, String>,
+    /// N-01b (AC-NATIVE-12): pre-rendered static initializers for mutable
+    /// global cells (entry-less per-module emission). Empty on the linked
+    /// whole-program path, where the linker's init chain runs them.
+    pub(super) global_cell_inits: BTreeMap<String, String>,
     pub(super) uses_rt: BTreeSet<&'static str>,
     pub(super) dwarf_files: BTreeMap<String, usize>,
     pub(super) dwarf_nodes: Vec<String>,
@@ -80,6 +84,7 @@ impl<'a> Emitter<'a> {
             entry_policy,
             plan: ClosurePlan::default(),
             strings: BTreeMap::new(),
+            global_cell_inits: BTreeMap::new(),
             decls: BTreeSet::new(),
             global_cells: BTreeMap::new(),
             uses_rt: BTreeSet::new(),

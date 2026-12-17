@@ -136,6 +136,7 @@ fn replace_inst_uses(inst: &mut LirInst, from: Reg, to: Reg, replaced: &mut bool
         | LirInst::ConstFloat { .. }
         | LirInst::ConstDyn { .. }
         | LirInst::ConstFunc { .. }
+        | LirInst::CellAddr { .. }
         | LirInst::DeferRun => {}
     }
 }
@@ -148,6 +149,7 @@ pub fn count_instructions(f: &LirFunction) -> usize {
 /// can trap must stay - the answer is syntactic, not value-sensitive.
 pub fn may_trap(inst: &LirInst) -> bool {
     match inst {
+        LirInst::CellAddr { .. } => false,
         LirInst::BinOp {
             op, ty, checked, ..
         } => {

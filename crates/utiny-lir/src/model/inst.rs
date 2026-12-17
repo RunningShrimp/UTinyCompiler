@@ -31,6 +31,15 @@ pub enum LirInst {
         dst: Reg,
         function: usize,
     },
+    /// Materialize the address of a named module-level global cell (N-01b,
+    /// 2026-12-18, AC-NATIVE-12): every function referencing the name observes
+    /// the same storage, so cross-function writes are observable. The emitters
+    /// define one zero-initialized (or statically initialized) object per name
+    /// and lower references to that address.
+    CellAddr {
+        dst: Reg,
+        name: String,
+    },
     /// Box a concrete scalar/pointer value into a fresh `Dyn` handle.
     DynBox {
         dst: Reg,

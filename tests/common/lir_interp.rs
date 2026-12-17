@@ -315,6 +315,17 @@ impl LirInterp {
     fn exec(&mut self, inst: &LirInst, regs: &mut BTreeMap<u32, Val>) -> Result<(), InterpError> {
         match inst {
             LirInst::Phi { .. } => {}
+            // N-01b (AC-NATIVE-12): a mutable module-level cell is shared
+            // storage; the interpreter models it as one named slot per cell.
+            LirInst::CellAddr { dst, name } => {
+                regs.insert(
+                    dst.0,
+                    Val {
+                        ty: LirType::Ptr,
+                        bits: name.len() as u64,
+                    },
+                );
+            }
             LirInst::ConstInt { dst, ty, bits } => {
                 regs.insert(
                     dst.0,

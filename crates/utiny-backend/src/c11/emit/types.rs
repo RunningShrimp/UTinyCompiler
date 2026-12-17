@@ -140,6 +140,7 @@ pub fn inst_def(inst: &LirInst) -> Option<Reg> {
         | LirInst::ConstFunc { dst, .. }
         | LirInst::MakeClosure { dst, .. }
         | LirInst::Alloca { dst, .. }
+        | LirInst::CellAddr { dst, .. }
         | LirInst::BinOp { dst, .. }
         | LirInst::UnOp { dst, .. }
         | LirInst::Cmp { dst, .. }
@@ -178,7 +179,9 @@ pub fn inst_def_ty(inst: &LirInst) -> Option<LirType> {
         LirInst::ConstBool { .. } => Some(LirType::Bool),
         LirInst::ConstDyn { .. } => Some(LirType::Dyn),
         LirInst::ConstFunc { .. } | LirInst::MakeClosure { .. } => Some(LirType::Ptr),
-        LirInst::Alloca { .. } | LirInst::Gep { .. } => Some(LirType::Ptr),
+        LirInst::Alloca { .. } | LirInst::Gep { .. } | LirInst::CellAddr { .. } => {
+            Some(LirType::Ptr)
+        }
         LirInst::BinOp { ty, .. }
         | LirInst::UnOp { ty, .. }
         | LirInst::Load { ty, .. }

@@ -21,10 +21,10 @@
 - **支持产出物形态（`--emit`）**：
   - `utir`（默认当 `--target` 为 VM 目标时，保持 100% 旧行为零回归）；
   - `exe`（默认当 `--target native` 时：独立原生可执行文件）；
-  - `obj`（单个或每模块原生目标文件 `.o`）；
+  - `obj`（单个或每模块原生目标文件 `.o`）：程序存在入口符号（任一模块导出 `main`）时为整程序单个 `.o`（既有行为逐字节不变）；无入口符号时跳过 IR 链接，对单个经校验模块直接发射 `.o`，多模块无入口项目报确定性 usage 错（`E-NATIVE-OBJ-MULTI-MODULE`，exit 2）（N-01，2026-12-18）；
   - `staticlib`（静态库归档 `.a`）；
   - `cdylib`（动态共享库 `.dylib` / `.so`）；
-  - `llvm-ir`（可读、经校验、确定性排序的文本 `.ll` 模块文件，便于离线检查与审计）。
+  - `llvm-ir`（可读、经校验、确定性排序的文本 `.ll` 模块文件，便于离线检查与审计）：无入口符号时按模块发射经 `verify_module_ir_v2` 校验的 `.ll`（N-01，2026-12-18）。
 - **兼容的前端输入**：消费任意经 `verify_ir_v2` / `verify_module_ir_v2` 校验的 `VerifiedIrV2` / `VerifiedModuleIrV2`，天然覆盖既有 `c11/0.2`、`go1/0.2`、`c11/0.3`、`go1/0.3`、`c23/0.4`、`go1.27/0.4`、`minilang/0.1`，并对开发中 `0.7`（`ADR-017` 的 `py3/0.1`、`cpp20/0.1`、`rust2024/0.1`）预留原语降级钩子与静态运行时分档。
 
 ---
@@ -53,6 +53,8 @@
 - **AC-NATIVE-09（6 个真实 GitHub 项目原生二进制三方差分验收）**：WHEN 独立验收脚本对既有 6 个锁定 SHA GitHub 真实项目（C11：`jibsen/tinf`、`kokke/tiny-AES-c`、`DaveGamble/cJSON`；Go：`TheAlgorithms/Go`、`tidwall/match`、`emirpasic/gods`）执行 `utiny build --target native --out <bin>` 并脱离 `utiny` 直接运行 `<bin>`，THEN 6/6 原生可执行文件的 stdout/stderr 与退出码 SHALL 同时与 `utiny-vm64-v2` 及上游原生编译器（`clang -std=c11` / `go build`）逐字节一致，且 `-O0` 与 `-O2` 一致。
 - **AC-NATIVE-10（纯编译器 CLI/JSON 红线零破坏）**：WHEN 使用新增 `--target native` 相关参数执行 `utiny build` 或 `utiny --explain CODE`，THEN 所有错误/警告均严格遵守 `diagnostic-json.schema.json`（零 Agent/Harness 控制信封字段），所有 `E-NATIVE-*`/`W-NATIVE-*` 诊断码 100% 接入 `ExplainRegistry`（含正反例），且不传 `--target` 时既有全部测试套件（`compiler_cli`、`compiler_oracle`、`pure_compiler_cli_contract`、`rustc_diagnostics_parity`、`frontend_spi_contract`、`incremental_parity`、`v03_m1..m6`、`v06_*`、`strict_static_checks`）100% 零回归。
 - **AC-NATIVE-11（`asm-emit` 下游汇编后端，FEAT-F-04，2026-12-16 用户裁决）**：WHEN `asm-cpp/0.1` 程序（仅含 `AsmUnitV2` 预处理汇编单元、零函数）经 `verify_ir_v2` 校验后交 `--backend asm-emit`，THEN 后端 SHALL 把单元文本按序拼接并在头部加两阶段审计注释（`/* utiny asm-cpp/0.1 stage-1 output: … */`，GNU as 注释、零汇编语义）作为 `--emit asm` 审计文本，或经 `ToolchainDriver` 以固定参数 `-target <triple> -x assembler -c -O<N> [-g] -o - -`（stdin 喂入文本）汇编为 `--emit obj` 的可链接 `.o`；`--cc-arg FLAG`（FEAT-F-02）SHALL 按命令行顺序追加到该汇编命令末尾（与其他编译命令一致）；后端 SHALL NOT 解析、降级或"解释"汇编文本，文本逐字节来自前端预处理输出（`text_digest` 校验绑定）；VM 执行类操作复用 `E-VM-ASM` 结构化拒绝，`llvm-ir`/`c11-emit` 遇 asm-cpp 程序报 `E-NATIVE-ASM-MODULE`，构建结束报告携带 `W-ASM-STAGES` 两阶段审计警告。
+- **AC-NATIVE-12（无入口程序的非链接发射形态，N-01，2026-12-18）**：WHEN `--target native` 且 `--emit obj|llvm-ir|c11` 且无任何模块导出入口符号，THEN 编译器 SHALL 跳过 IR 链接与入口校验（不产生 `E-LINK-ENTRY`），对单个经 `verify_module_ir_v2` 校验的模块独立发射产物：导出符号保持 C ABI 外部名（`nm` 可见、无模块前缀），未解析导入保留为产物的未定义外部符号，`--safety-checks on`（默认）下产物引用确定性运行时符号，freestanding 用法须显式 `--safety-checks off`；多模块无入口项目 SHALL 返回确定性 usage 错误 `E-NATIVE-OBJ-MULTI-MODULE`（exit 2，接入 `ExplainRegistry`）；`--cc-arg` 与 `--target-triple` SHALL 照常生效并进入工具链指纹与缓存键。WHEN `--emit exe|staticlib|cdylib|utir` 或程序存在入口符号，THEN 既有链接行为 SHALL 逐字节不变。批准状态：编排者依据规格原文裁定（`E-LINK-ENTRY` 属链接期校验，本规格 §1 本就承诺 `obj` 为"单个或每模块"），用户裁决待确认（2026-12-18 对话框未答）。
+- **AC-NATIVE-13（无入口发射路径的并行与缓存等价，N-01，2026-12-18）**：WHEN 无入口程序以 `--emit obj` 编译，THEN 产物在 `--jobs 1` 与 `--jobs 4` 下逐字节一致；per-module `.o` 缓存沿用 AC-NATIVE-08 的键材料 `(module_ir_digest, backend_id, target_triple, opt_level, debug, safety_checks, toolchain_fingerprint)`（含 `--cc-arg` 集合摘要）缓存于 `<cache-dir>/v4/obj/`，与模块化可执行构建共享同一缓存且互不投毒；跨进程暖缓存重建命中缓存时产物逐字节不变。校验链：模块经 `verify_module_ir_v2` 校验（上游强制）、`c11-emit` 路径的 LIR 经中端优化后 `verify_lir_module` 再校验，`verify_ir_v2`（整程序校验）在无链接路径不运行——整程序校验绑定于链接产物与 `.utir` 发布（AC-LINK-03 第 4 条）。批准状态同 AC-NATIVE-12。
 
 ---
 

@@ -64,6 +64,15 @@
 - **AC-STD-ASM-03（`.s` 拒绝与结构化诊断）**：WHEN `asm-cpp/0.1` 工作区包含非 `.S` 源（如小写 `.s`），THEN 前端 SHALL 以 `E-ASM-EXTENSION` 结构化拒绝，绝不静默预处理或绕过 utiny；预处理错误（缺失 include、宏用法错误等）SHALL 复用既有 `E-PP-*` 诊断码并遵守 `--deny-warnings`/截断语义。
 - **AC-STD-ASM-04（执行与中端拒绝）**：WHEN 对含 `asm_units` 的程序执行 VM 运行类操作或将其交给 `llvm-ir`/`c11-emit` 后端，THEN 系统 SHALL 结构化拒绝（VM 复用 `E-VM-ASM`；IR 后端报 `E-NATIVE-ASM-MODULE`；LIR 路由在下沉前拒绝），汇编文本永不进入 HIR/SSA/LIR。
 
+### 2.6 内核 C 侧语法簇第一波（适用于 `c11-native/0.5`，来源：RP3-L 行级缺口细化，2026-12-18）
+
+本节把 linux-7.3.8 内核源码集上 RP3-L 行级缺口细化（2026-12-18）确认的四类 GNU 方言缺口固化为验收行为。严格 profile（`c11/0.2`、`c11/0.3`、`c23/0.4` 中的既有拒绝条款）不受影响，维持既有诊断码。
+
+- **AC-STD-NATIVE-01（声明符任意位置的 GNU 属性与保留间隙标识符）**：WHEN `c11-native/0.5` 声明符在两个 `*` 之间、`*` 与内层声明符之间、`struct`/`union` 关键字与 tag 之间、声明符尾或参数声明符中出现 `__attribute__((...))` / `[[...]]`（fs/mount.h:71 形态），或声明说明符与声明符之间残留 `__` 前缀保留标识符（`__percpu_qual` 宏链，mm/percpu.c 形态；宿主 gcc/clang 2026-12-18 实测拒绝该字面形态），THEN 编译器 SHALL 接受并跳过这些 token，处理方式与既有已接受位置完全一致（跳过而不解释，不进入 `c11-emit` 输出）；普通误拼声明仍报 `E-C11-SYNTAX`。
+- **AC-STD-NATIVE-02（指向零长数组的指针声明符）**：WHEN 声明符呈 `char (*p)[0]` 形态（include/linux/kfifo.h `__STRUCT_KFIFO_PTR`），THEN `c11-native/0.5` SHALL 按指向零长数组的指针接受（`sizeof(*p) == 0`，宿主 gcc/clang `-std=gnu11` x86_64 2026-12-18 实测）；严格 profile 维持 `E-TYPE-ARRAY-LENGTH`；负长度与非常量长度维持既有诊断。
+- **AC-STD-NATIVE-03（空匿名/空 union）**：WHEN `c11-native/0.5` 遇到无成员的 `union { };`（CONFIG-off 残留，mm/slab.h slabobj_ext 形态）或 `union E { };`，THEN SHALL 按 GNU 语义接受为完整类型：size 0、align 1，不向所在聚合贡献成员或字节（宿主 clang `-std=gnu11` 2026-12-18 实测 `sizeof(struct{union{};})==0`、`_Alignof==1`；与其它成员并置时按普通对齐布局，不插入占位成员、不改变聚合身份摘要）；严格 profile 维持 `E-TYPE-EMPTY-STRUCT`。
+- **AC-STD-NATIVE-04（引号包含兄弟源文件）**：WHEN `#include "x.c"` 的目标是包含者目录（或 `-I` 目录）下的常规文件，THEN 预处理器 SHALL 按 GCC 引号包含规则解析（先包含者目录、后 `-I` 目录），被包含文件的宏与定义对包含者可见（mm/percpu.c:1576 `#include "percpu-km.c"` 形态）；捕获按闭包最小化，仅实际被包含的文件进入 headers 表；`<x.c>` 尖角形式语义不变，不在任何 `-I` 目录时仍报 `E-PP-INCLUDE-NOT-FOUND`。
+
 ## 3. 新增诊断码与 `--explain` 注册
 
 | 诊断码 | 级别 | 语言/Profile | 触发条件 |
@@ -89,4 +98,5 @@
 - Go 核心补齐：`TEST-STD-GO-DEFER-PANIC-RECOVER`、`TEST-STD-GO-CONTROL-RANGE`、`TEST-STD-GO-VARIADIC-DECL-LIT`
 - Go 1.22–1.27 对齐：`TEST-STD-GO122-RANGE-INT`、`TEST-STD-GO123-ITER-SEQ`、`TEST-STD-GO124-GENERIC-ALIAS`、`TEST-STD-GO126-NEW-SELFREF`、`TEST-STD-GO127-GENERIC-METHOD`、`TEST-STD-GO127-STRUCT-KEY-INFER`、`TEST-STD-GO-STDLIB-EXT`
 - 仅预处理汇编管线（`tests/asm_cpp_pipeline.rs`）：`TEST-ASM-CPP-01`（manifest 注册）、`TEST-ASM-CPP-02`（check 预处理通过）、`TEST-ASM-CPP-03/04`（`E-PP-*` 结构化预处理诊断）、`TEST-ASM-CPP-05`（`.s` 拒绝）、`TEST-ASM-CPP-06`（`utiny info` 注册）、`TEST-ASM-CPP-07..10`（`--emit asm` 保真：include/`##` 拼接/条件编译）、`TEST-ASM-CPP-11`（端到端 `.o` 链接运行）、`TEST-ASM-CPP-12..14`（VM/`llvm-ir`/`c11-emit` 结构化拒绝）、`TEST-ASM-CPP-15`（`--explain` 接入）、`TEST-ASM-CPP-16`（两阶段审计）
+- 内核 C 侧语法簇第一波（`tests/c_syntax_wave1.rs`，21 例）：声明符属性位置 ×8（含保留间隙标识符与回归锁）、零长数组指针 ×7（含严格 profile 锁）、空匿名 union ×3（含严格 profile 锁）、引号包含兄弟源文件 ×3（含尖角反例锁）
 - 全量门禁：`cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --all-targets`、`cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80`、`bash scripts/self-check.sh`、`bash scripts/acceptance/github-real-projects.sh`。

@@ -188,6 +188,8 @@ impl DeclParser {
                 None
             };
             self.expect_sym(";")?;
+            // Registered so `typeof(*name)` (static_call) resolves, not `int`.
+            env.global_var_types.insert(fp_name.clone(), fp_ty.clone());
             self.globals.push(GlobalVarDecl {
                 name: fp_name,
                 ty: fp_ty,

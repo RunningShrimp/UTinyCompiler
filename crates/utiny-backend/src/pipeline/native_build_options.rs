@@ -138,7 +138,8 @@ pub fn build_native_artifact_with_backend(
     }
 }
 
-/// The verified-IR-v2 route: `.ll` text, then objects, runtime archives and the link.
+/// The verified-IR-v2 route: backend text (`.ll` or preprocessed assembly),
+/// then objects, runtime archives and the link.
 pub(super) fn build_from_verified_ir(
     program: &VerifiedIrV2,
     out_path: &Path,
@@ -147,24 +148,30 @@ pub(super) fn build_from_verified_ir(
     backend: &dyn CodegenBackend,
 ) -> DiagnosticResult<NativeBuildInfo> {
     let cg_opts = codegen_options(opts);
-    // 1. Pure offline `.ll` emission (zero subprocess)
-    let ll_text = backend
-        .compile_program_ir(program, EmitKind::LlvmIr, &cg_opts)?
+    // 1. Pure offline text emission (zero subprocess): `.ll` for IR backends,
+    // preprocessed assembly for `asm-emit` (FEAT-F-04).
+    let text_emit = backend.text_emit();
+    let text = backend
+        .compile_program_ir(program, text_emit, &cg_opts)?
         .text;
 
-    // 2. Runtime component scan
+    // 2. Runtime component scan (an asm-cpp program has no functions, so no
+    // runtime component is ever pulled).
     let comps = required_components(program.program(), opts.safety_checks);
     let zero_runtime = comps.is_empty();
 
-    // 3a. Pure offline `llvm-ir`: write text, never invoke the toolchain.
-    if emit == EmitKind::LlvmIr {
-        write_artifact(out_path, ll_text.as_bytes(), "llvm-ir")?;
-        return Ok(offline_info(out_path, emit, ll_text, zero_runtime));
+    // 3a. Pure offline text forms: write text, never invoke the toolchain.
+    if emit == text_emit {
+        write_artifact(out_path, text.as_bytes(), text_emit.as_str())?;
+        return Ok(offline_info(out_path, emit, text, zero_runtime));
     }
 
-    // 3b. Toolchain forms: discover driver, compile .ll -> .o, stage runtime.
+    // 3b. Toolchain forms: discover driver, compile text -> .o, stage runtime.
     let driver = discover_driver(opts)?;
-    let obj = driver.compile_ll_text_to_object(&ll_text, opts.opt_level, opts.debug)?;
+    let obj = match text_emit {
+        EmitKind::Asm => driver.compile_asm_text_to_object(&text, opts.opt_level, opts.debug)?,
+        _ => driver.compile_ll_text_to_object(&text, opts.opt_level, opts.debug)?,
+    };
 
     let mut runtime_archives: Vec<PathBuf> = Vec::new();
     for comp in &comps {
@@ -180,7 +187,7 @@ pub(super) fn build_from_verified_ir(
 
     Ok(NativeBuildInfo {
         exe_path: out_path.to_path_buf(),
-        llvm_ir: ll_text,
+        llvm_ir: text,
         runtime_archives,
         zero_runtime,
         toolchain_fingerprint: driver.fingerprint().to_owned(),
@@ -199,6 +206,15 @@ pub(super) fn build_from_lir(
     opts: &NativeBuildOptions,
     backend: &dyn CodegenBackend,
 ) -> DiagnosticResult<NativeBuildInfo> {
+    // asm-cpp/0.1 (FEAT-F-04): preprocessed assembly must never reach the mid
+    // end — there is no SSA lowering for assembly text.
+    if !program.program().asm_units.is_empty() {
+        return Err(native_codegen_error(
+            "E-NATIVE-ASM-MODULE",
+            "asm-cpp modules carry opaque preprocessed assembly and cannot be lowered to SSA LIR",
+            "assemble them with `--backend asm-emit` (the mid end never participates in the asm-cpp pipeline)",
+        ));
+    }
     let mut functions = utiny_lir::lower::lower_program_to_lir(program)?;
     utiny_lir::passes::optimize(&mut functions, opts.opt_level, opts.safety_checks)?;
     verify_lir_module(&functions)?;

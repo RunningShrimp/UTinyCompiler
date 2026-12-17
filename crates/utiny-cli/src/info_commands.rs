@@ -14,7 +14,7 @@ pub(crate) fn cmd_info(mut args: impl Iterator<Item = OsString>) -> Result<ExitC
     let format = text_option(format.as_deref(), "--format")?;
     let profiles = RegisteredFrontends::builtin().profiles();
     let backends = BackendRegistry::builtin().backends();
-    let emit_forms = ["exe", "obj", "staticlib", "cdylib", "llvm-ir", "c11"];
+    let emit_forms = ["exe", "obj", "staticlib", "cdylib", "llvm-ir", "c11", "asm"];
     match format {
         Some("json") => {
             let payload = serde_json::json!({

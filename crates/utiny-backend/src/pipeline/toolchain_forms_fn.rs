@@ -46,7 +46,7 @@ pub(super) fn finish_toolchain_form(
             &opts.link_dirs,
             &opts.link_libs,
         ),
-        EmitKind::LlvmIr | EmitKind::C11 => {
+        EmitKind::LlvmIr | EmitKind::C11 | EmitKind::Asm => {
             unreachable!("text emit forms are written before the toolchain runs")
         }
     }

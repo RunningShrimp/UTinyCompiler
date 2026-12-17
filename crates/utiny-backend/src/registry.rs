@@ -8,6 +8,7 @@ use std::sync::{Arc, OnceLock};
 use utiny_core::diagnostic::DiagnosticResult;
 use utiny_core::diagnostic_explain::ExplainRule;
 
+use crate::asm_emit::AsmEmitBackend;
 use crate::c11::C11EmitBackend;
 use crate::llvm_ir::LlvmIrBackend;
 use crate::spi::{CodegenBackend, native_config_error};
@@ -56,7 +57,7 @@ impl BackendRegistry {
             native_config_error(
                 "E-NATIVE-BACKEND-UNKNOWN",
                 format!("unknown code generation backend: {backend_id}"),
-                "select a registered backend (`llvm-ir` or `c11-emit`) or check --backend spelling",
+                "select a registered backend (`llvm-ir`, `c11-emit` or `asm-emit`) or check --backend spelling",
             )
         })
     }
@@ -92,6 +93,8 @@ impl BackendRegistry {
             reg.register(Arc::new(LlvmIrBackend))
                 .expect("built-in backends must have unique identifiers");
             reg.register(Arc::new(C11EmitBackend))
+                .expect("built-in backends must have unique identifiers");
+            reg.register(Arc::new(AsmEmitBackend))
                 .expect("built-in backends must have unique identifiers");
             reg
         })

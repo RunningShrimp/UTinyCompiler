@@ -261,6 +261,18 @@ impl Session {
             w.severity = "warning".to_owned();
             warnings.push(*w);
         }
+        // asm-cpp/0.1 (FEAT-F-04): audit note distinguishing the two stages —
+        // stage 1 is utiny's preprocessor (the `--emit asm` text), stage 2 is
+        // the downstream assembler invoked through the toolchain driver.
+        if request.backend == "asm-emit" {
+            let mut w = Diagnostic::project_config(
+                "W-ASM-STAGES",
+                "asm-cpp pipeline stages: utiny preprocesses, the downstream toolchain assembles",
+                "the --emit asm text is utiny's stage-1 preprocessor output; the .o bytes are produced downstream by the assembler via the toolchain driver",
+            );
+            w.severity = "warning".to_owned();
+            warnings.push(*w);
+        }
         let artifact_bytes = std::fs::read(&info.artifact_path).unwrap_or_default();
         Ok(BuildArtifactResult {
             identity: ArtifactIdentity {

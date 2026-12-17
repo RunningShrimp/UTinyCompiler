@@ -16,6 +16,7 @@ use crate::codegen;
 use crate::spi::CodegenOptions;
 
 mod artifact;
+mod asm_compile;
 mod compile;
 mod link;
 mod probe;

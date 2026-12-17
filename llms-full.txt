@@ -45,7 +45,7 @@ Compile to a native artifact or an IR drop.
 ```
 utiny build (--manifest PATH | --root DIR | --compile-commands PATH) --out PATH
             [--target native] [--target-triple TRIPLE]
-            [--backend llvm-ir|c11-emit] [--emit exe|obj|staticlib|cdylib|llvm-ir|c11|utir]
+            [--backend llvm-ir|c11-emit|asm-emit] [--emit exe|obj|staticlib|cdylib|llvm-ir|c11|asm|utir]
             [--opt-level 0|1|2|3] [--debug|-g] [--safety-checks on|off]
             [--cc PATH] [--linker PATH] [-L DIR]... [-l LIB]...
             [--cc-arg FLAG]...
@@ -58,7 +58,9 @@ with errors (or warnings under `--deny-warnings`) never publish an `.utir`.
 `--cc-arg FLAG` (repeatable) appends FLAG verbatim, in command line order, to
 every downstream compile command (never to a link command); it requires
 `--target native` with a compiling `--emit` (`exe|obj|staticlib|cdylib`) and
-partitions the downstream compile caches.
+partitions the downstream compile caches. `--backend asm-emit --emit asm|obj`
+runs the `asm-cpp/0.1` assembly pipeline (utiny preprocesses `.S`, the
+downstream toolchain assembles; see Language profiles).
 
 ### utiny run
 
@@ -112,7 +114,7 @@ Toolchain capabilities; read-only and deterministic byte-for-byte.
 utiny info [--format json]
 ```
 
-Reports 13 profiles, 4 target triples, 2 backends, 6 emit forms and the
+Reports 14 profiles, 4 target triples, 3 backends, 7 emit forms and the
 diagnostic JSON schema version (v1).
 
 ### utiny query
@@ -150,10 +152,11 @@ plain text.
 
 ## Language profiles
 
-13 registered profiles (`utiny info --format json` is the live registry):
+14 registered profiles (`utiny info --format json` is the live registry):
 
 | profile | family | IR |
 | --- | --- | --- |
+| asm-cpp/0.1 | preprocess-only assembly | v2 (utiny-vm64-v2) |
 | c0-safe/0.1 | C subset | v1 (target utiny-vm32-v1) |
 | c11-native/0.5 | C11 + GNU inline asm | v2 (utiny-vm64-v2) |
 | c11/0.2 | C11 | v1 |
@@ -176,13 +179,24 @@ refuses to execute it (`E-VM-ASM`), the `llvm-ir` backend refuses to lower it
 (`E-NATIVE-ASM`), and `c11-emit` prints it verbatim for the downstream native
 compiler. `asm goto` is refused with `E-C11-ASM-GOTO`.
 
+`asm-cpp/0.1` (FEAT-F-04, user ruling 2026-12-16) preprocesses GNU-style `.S`
+sources with utiny's C preprocessor (`#include`, `#define`, conditional
+compilation, macro expansion; a `.s` source is refused with `E-ASM-EXTENSION`)
+and never parses assembly. The `asm-emit` backend assembles the verified text
+downstream through the toolchain driver (`cc -x assembler -c`, stdin): `--emit
+asm` writes the audited stage-1 text, `--emit obj` produces the relocatable
+object. The VM refuses to execute an asm-only program (`E-VM-ASM`) and the
+`llvm-ir`/`c11-emit` backends refuse asm-cpp modules (`E-NATIVE-ASM-MODULE`);
+`--cc-arg` flags reach the assembler command like every other compile command.
+
 ## Targets and backends
 
 - Target triples: `aarch64-apple-darwin`, `wasm32-unknown-unknown`,
   `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (pass via
   `--target-triple`).
-- Backends: `llvm-ir`, `c11-emit` (`--backend`).
-- Emit forms: `exe`, `obj`, `staticlib`, `cdylib`, `llvm-ir`, `c11` (`--emit`).
+- Backends: `llvm-ir`, `c11-emit`, `asm-emit` (`--backend`).
+- Emit forms: `exe`, `obj`, `staticlib`, `cdylib`, `llvm-ir`, `c11`, `asm`
+  (`--emit`).
 
 ## Mixed builds
 

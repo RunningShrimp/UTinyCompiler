@@ -324,6 +324,14 @@ fn test_n01b_04_llvm_ir_initializer_and_semantics() {
         ll.contains("i32 1"),
         "the array initializer constants must appear in the global definition: {ll}"
     );
+    // N-01c regression (2026-12-18): a const scalar initialized *after* the
+    // string-literal global in the init segment used to lose its static
+    // initializer (the literal-buffer store aborted the init interpreter), so
+    // the shared cell fell back to zeroinitializer and read() returned 3.
+    assert!(
+        ll.contains("@\"utiny.g.scale\" = global i32 7, align"),
+        "the const scalar initializer must land on the shared cell: {ll}"
+    );
     link_and_run(&p, "tu.ll", "return read();", 10);
     link_and_run(
         &p,

@@ -11,6 +11,7 @@ use utiny_core::diagnostic_bag::DiagnosticBag;
 
 mod charge_work_fn;
 mod collect_ident_words_fn;
+mod emit_asm_hash_line_fn;
 mod expand_text;
 mod handle_define;
 mod handle_define_va_rename;

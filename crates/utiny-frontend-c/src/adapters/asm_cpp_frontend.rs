@@ -94,7 +94,7 @@ impl LanguageFrontend for AsmCppFrontend {
                     &headers,
                     &include_dirs,
                     &defines,
-                    CStandardMode::C11,
+                    CStandardMode::AsmCpp,
                     &ws.forced_includes,
                 ) {
                     Ok(pp) => units.push(AsmUnitV2::new(file.clone(), pp.expanded)),

@@ -192,8 +192,8 @@ impl<'a> Preprocessor<'a> {
                     "warning" if active => {}
                     _ if !active => {}
                     _ => {
-                        // Ignore unknown non-fatal pragmas/line directives.
-                        if kw != "line" {
+                        // asm-cpp passes unknown `#` lines to the assembler.
+                        if kw != "line" && !self.emit_asm_hash_line(raw_line) {
                             return Err(pp_err(
                                 file,
                                 line_span,

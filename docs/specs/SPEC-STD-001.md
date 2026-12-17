@@ -63,6 +63,7 @@
 - **AC-STD-ASM-02（预处理保真）**：WHEN 预处理产生输出，THEN 输出 SHALL 保持行结构与汇编语义：`#include` 展开后的宏值进入指令行、带 `##`/`#` 操作符的函数式宏在同一汇编行内拼接、条件编译仅保留被选分支、指令行本身不被重排或改写；`--emit asm` 的审计文本 SHALL 以注释头标明两阶段（stage 1 = utiny 预处理，stage 2 = 下游汇编），注释头 SHALL NOT 改变汇编语义。
 - **AC-STD-ASM-03（`.s` 拒绝与结构化诊断）**：WHEN `asm-cpp/0.1` 工作区包含非 `.S` 源（如小写 `.s`），THEN 前端 SHALL 以 `E-ASM-EXTENSION` 结构化拒绝，绝不静默预处理或绕过 utiny；预处理错误（缺失 include、宏用法错误等）SHALL 复用既有 `E-PP-*` 诊断码并遵守 `--deny-warnings`/截断语义。
 - **AC-STD-ASM-04（执行与中端拒绝）**：WHEN 对含 `asm_units` 的程序执行 VM 运行类操作或将其交给 `llvm-ir`/`c11-emit` 后端，THEN 系统 SHALL 结构化拒绝（VM 复用 `E-VM-ASM`；IR 后端报 `E-NATIVE-ASM-MODULE`；LIR 路由在下沉前拒绝），汇编文本永不进入 HIR/SSA/LIR。
+- **AC-STD-ASM-05（未知 `#` 行透传，2026-12-18 实测裁定）**：WHEN `asm-cpp/0.1` 预处理遇到以 `#` 开头、去空白后不属于受支持指令（`define`/`include`/条件编译/`pragma`/`error`/`warning`/`line` 等）的行——内核式汇编注释（`#Kernel`/`#Setup`）、行标记（`# 1 "x.S"`）与指令拼写错误（`#includ`）——THEN 预处理器 SHALL 把该行逐字节透传进输出且不产生诊断，C 模式（`c11`/`c23`/`c11-native`）SHALL 维持既有 `E-PP-DIRECTIVE` 拒绝。来源与证据：clang 21.1.8 `-x assembler-with-cpp -E` 实测全部透传（2026-12-18 实测）；修复 L2-ASM 整树统计 8 例失败（代表 `arch/x86/boot/header.S:224`，统计来源 L2-ASM 整树统计，2026-12-18）。
 
 ## 3. 新增诊断码与 `--explain` 注册
 
@@ -88,5 +89,5 @@
 - ISO C23 对齐：`TEST-STD-C23-KEYWORDS`、`TEST-STD-C23-CONSTEXPR-TYPEOF-AUTO`、`TEST-STD-C23-LITERALS-BITINT`、`TEST-STD-C23-ATTRS`、`TEST-STD-C23-PREPROC-STDLIB`、`TEST-STD-C23-ORACLE`（与 `clang -std=c23` 差分）
 - Go 核心补齐：`TEST-STD-GO-DEFER-PANIC-RECOVER`、`TEST-STD-GO-CONTROL-RANGE`、`TEST-STD-GO-VARIADIC-DECL-LIT`
 - Go 1.22–1.27 对齐：`TEST-STD-GO122-RANGE-INT`、`TEST-STD-GO123-ITER-SEQ`、`TEST-STD-GO124-GENERIC-ALIAS`、`TEST-STD-GO126-NEW-SELFREF`、`TEST-STD-GO127-GENERIC-METHOD`、`TEST-STD-GO127-STRUCT-KEY-INFER`、`TEST-STD-GO-STDLIB-EXT`
-- 仅预处理汇编管线（`tests/asm_cpp_pipeline.rs`）：`TEST-ASM-CPP-01`（manifest 注册）、`TEST-ASM-CPP-02`（check 预处理通过）、`TEST-ASM-CPP-03/04`（`E-PP-*` 结构化预处理诊断）、`TEST-ASM-CPP-05`（`.s` 拒绝）、`TEST-ASM-CPP-06`（`utiny info` 注册）、`TEST-ASM-CPP-07..10`（`--emit asm` 保真：include/`##` 拼接/条件编译）、`TEST-ASM-CPP-11`（端到端 `.o` 链接运行）、`TEST-ASM-CPP-12..14`（VM/`llvm-ir`/`c11-emit` 结构化拒绝）、`TEST-ASM-CPP-15`（`--explain` 接入）、`TEST-ASM-CPP-16`（两阶段审计）
+- 仅预处理汇编管线（`tests/asm_cpp_pipeline.rs`）：`TEST-ASM-CPP-01`（manifest 注册）、`TEST-ASM-CPP-02`（check 预处理通过）、`TEST-ASM-CPP-03/04`（`E-PP-*` 结构化预处理诊断）、`TEST-ASM-CPP-05`（`.s` 拒绝）、`TEST-ASM-CPP-06`（`utiny info` 注册）、`TEST-ASM-CPP-07..10`（`--emit asm` 保真：include/`##` 拼接/条件编译）、`TEST-ASM-CPP-11`（端到端 `.o` 链接运行）、`TEST-ASM-CPP-12..14`（VM/`llvm-ir`/`c11-emit` 结构化拒绝）、`TEST-ASM-CPP-15`（`--explain` 接入）、`TEST-ASM-CPP-16`（两阶段审计）、`TEST-ASM-CPP-17/18`（未知 `#` 行透传与 C 模式维持拒绝，`tests/asm_cpp_hash_passthrough.rs`）
 - 全量门禁：`cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --all-targets`、`cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80`、`bash scripts/self-check.sh`、`bash scripts/acceptance/github-real-projects.sh`。

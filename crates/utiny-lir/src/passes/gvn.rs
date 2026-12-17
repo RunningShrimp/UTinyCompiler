@@ -139,7 +139,8 @@ fn value_key(inst: &LirInst) -> Option<Key> {
             scale,
             ..
         } => Key::PtrDiff(*ty, *lhs, *rhs, *scale),
-        LirInst::Alloca { .. }
+        LirInst::CellAddr { .. }
+        | LirInst::Alloca { .. }
         // Inline assembly touches opaque hardware state; never CSE it.
         | LirInst::Asm { .. }
         | LirInst::Load { .. }

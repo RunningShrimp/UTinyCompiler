@@ -91,6 +91,54 @@ pub fn emit_module(module: &VerifiedModuleIrV2, opts: &CodegenOptions) -> Diagno
         exports: Default::default(),
         asm_units: m.asm_units.clone(),
     };
+    // N-01b (AC-NATIVE-12): an entry-less module cannot run the
+    // `__utiny_globals_init` chain, so its constant init segments become
+    // static initializers on the module-level cells and the init functions
+    // are absorbed. The linked whole-program path keeps the runtime chain.
+    let gdefs = crate::pipeline::global_defs_fn::resolve_global_defs(module)?;
+    {
+        let mut ty_lower = TyLower::new(&m.local_type_table);
+        let cell_tys: std::collections::BTreeMap<String, TypeId> = gdefs
+            .defs
+            .iter()
+            .chain(gdefs.lits.iter())
+            .map(|d| (d.name.clone(), d.content_ty))
+            .collect();
+        for d in &gdefs.defs {
+            if let Some(k) = &d.init {
+                let text = render_llvm_init(
+                    &mut ty_lower,
+                    &m.local_type_table,
+                    &cell_tys,
+                    d.content_ty,
+                    k,
+                    &mut em,
+                    false,
+                )?;
+                em.global_cell_inits.insert(d.name.clone(), text);
+            }
+        }
+        // String-literal backing buffers: private constant byte objects.
+        for lit in &gdefs.lits {
+            let Some(crate::pipeline::global_defs_fn::GlobalConst::Agg(items)) = &lit.init else {
+                continue;
+            };
+            let mut bytes = Vec::with_capacity(items.len());
+            for it in items {
+                if let crate::pipeline::global_defs_fn::GlobalConst::Scalar { bits, .. } = it {
+                    bytes.push(*bits as u8);
+                }
+            }
+            let line = format!(
+                "@\"utiny.g.{}\" = private global [{} x i8] c\"{}\", align 1",
+                lit.name,
+                bytes.len(),
+                crate::codegen::escape_llvm_string(&bytes)
+            );
+            em.global_cells.insert(lit.name.clone(), line);
+        }
+    }
+    let absorbed = gdefs.absorbed.clone();
     // Record module imports so `CallExtern { import_idx }` resolves to the extern symbol.
     em.module_imports = m
         .imports
@@ -120,6 +168,9 @@ pub fn emit_module(module: &VerifiedModuleIrV2, opts: &CodegenOptions) -> Diagno
     let _ = writeln!(out);
     em.emit_runtime_decls(&mut out);
     for (idx, f) in m.functions.iter().enumerate() {
+        if absorbed.contains(&f.name) {
+            continue;
+        }
         em.emit_function(&mut out, &program_view, idx, f)?;
     }
     em.emit_export_wrappers(&mut out, module, &program_view)?;
@@ -129,6 +180,90 @@ pub fn emit_module(module: &VerifiedModuleIrV2, opts: &CodegenOptions) -> Diagno
     em.emit_global_cells(&mut out);
     em.emit_dwarf_footer(&mut out);
     Ok(out)
+}
+
+/// N-01b (AC-NATIVE-12): renders one static initializer into LLVM constant
+/// text for a cell whose content type is `content_ty`.
+fn render_llvm_init(
+    ty_lower: &mut TyLower,
+    table: &TypeTable,
+    cell_tys: &std::collections::BTreeMap<String, TypeId>,
+    content_ty: TypeId,
+    k: &crate::pipeline::global_defs_fn::GlobalConst,
+    em: &mut Emitter,
+    typed: bool,
+) -> DiagnosticResult<String> {
+    use crate::pipeline::global_defs_fn::GlobalConst;
+    match k {
+        GlobalConst::Null => Ok("zeroinitializer".to_owned()),
+        GlobalConst::Scalar { ty, bits } => {
+            let ty_text = ty_lower.ty(*ty)?;
+            if typed {
+                Ok(format!("{ty_text} {bits}"))
+            } else {
+                Ok(format!("{bits}"))
+            }
+        }
+        GlobalConst::Float { ty, bits } => {
+            let value = crate::pipeline::global_defs_fn::float_value(table, *ty, *bits);
+            if typed {
+                Ok(format!("{} {value:e}", ty_lower.ty(*ty)?))
+            } else {
+                Ok(format!("{value:e}"))
+            }
+        }
+        GlobalConst::Str(bytes) => {
+            let id = em.intern_string(bytes);
+            if typed {
+                Ok(format!("ptr @\"str{id}\""))
+            } else {
+                Ok(format!("@\"str{id}\""))
+            }
+        }
+        GlobalConst::Agg(items) => {
+            let resolved = table.unwrap_named(content_ty);
+            match table.get(resolved) {
+                Some(TypeKind::Array { elem, len }) => {
+                    let mut parts = Vec::with_capacity(items.len());
+                    for item in items {
+                        // Array elements always carry their type in LLVM.
+                        parts.push(render_llvm_init(
+                            ty_lower, table, cell_tys, *elem, item, em, true,
+                        )?);
+                    }
+                    if typed {
+                        let et = ty_lower.ty(*elem)?;
+                        Ok(format!("[{len} x {et}] [{}]", parts.join(", ")))
+                    } else {
+                        Ok(format!("[{}]", parts.join(", ")))
+                    }
+                }
+                _ => Err(native_codegen_error(
+                    "E-NATIVE-UNSUPPORTED-INST",
+                    "an aggregate initializer over a non-array cell",
+                    "keep the global initializer scalar or an array constant",
+                )),
+            }
+        }
+        GlobalConst::PtrCell { base, elem_offset } => {
+            // The referenced cell's own content type decides the step type:
+            // an array cell steps by its element, a scalar cell by itself.
+            let base_ty = cell_tys.get(base).copied().unwrap_or(content_ty);
+            let resolved = table.unwrap_named(base_ty);
+            let step_ty = match table.get(resolved) {
+                Some(TypeKind::Array { elem, .. }) => *elem,
+                Some(TypeKind::Pointer { target, .. }) => *target,
+                _ => base_ty,
+            };
+            let et = ty_lower.ty(step_ty)?;
+            let gep = format!("getelementptr ({et}, ptr @\"utiny.g.{base}\", i64 {elem_offset})");
+            if typed {
+                Ok(format!("ptr {gep}"))
+            } else {
+                Ok(gep)
+            }
+        }
+    }
 }
 
 // ============================================================================

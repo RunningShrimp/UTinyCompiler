@@ -25,6 +25,7 @@ enum Operands {
 pub(super) fn inst_value(analysis: &Analysis, inst: &LirInst) -> Lat {
     match inst {
         LirInst::ConstInt { ty, bits, .. } => Lat::Const(numeric::int_const(*ty, mask(*ty, *bits))),
+        LirInst::CellAddr { .. } => Lat::Over,
         LirInst::ConstBool { value, .. } => Lat::Const(Const::Bool(*value)),
         LirInst::ConstFloat { ty, bits, .. } => Lat::Const(Const::Float(*ty, mask(*ty, *bits))),
         LirInst::BinOp {

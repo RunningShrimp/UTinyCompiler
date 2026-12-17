@@ -14,7 +14,7 @@
 //! - Instructions that fault in the VM (array bounds, division by zero) lower to
 //!   an explicit guard that branches to a Trap block.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
 use utiny_ir::v2::inst::{

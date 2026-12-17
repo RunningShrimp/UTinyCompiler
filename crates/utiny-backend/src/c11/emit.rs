@@ -50,7 +50,15 @@ pub fn emit_lir_module_to_c11(
     opts: &CodegenOptions,
 ) -> DiagnosticResult<String> {
     let names: Vec<String> = (0..functions.len()).map(fn_name).collect();
-    emit_lir_text(functions, opts, &names, |_| false, emit_c_main)
+    emit_lir_text(
+        functions,
+        opts,
+        &names,
+        |_| false,
+        &[],
+        &std::collections::BTreeSet::new(),
+        emit_c_main,
+    )
 }
 
 /// Emits an entry-less module's C11 text (N-01, AC-NATIVE-12): the exported
@@ -61,6 +69,8 @@ pub fn emit_lir_module_to_c11_unlinked(
     functions: &[LirFunction],
     opts: &CodegenOptions,
     exported: &std::collections::BTreeSet<String>,
+    global_defs: &[String],
+    absorbed_inits: &std::collections::BTreeSet<String>,
 ) -> DiagnosticResult<String> {
     let names: Vec<String> = functions
         .iter()
@@ -78,6 +88,8 @@ pub fn emit_lir_module_to_c11_unlinked(
         opts,
         &names,
         |f| exported.contains(&f.name),
+        global_defs,
+        absorbed_inits,
         |_, _, _| Ok(()),
     )
 }
@@ -90,6 +102,8 @@ fn emit_lir_text(
     opts: &CodegenOptions,
     names: &[String],
     exported_of: impl Fn(&LirFunction) -> bool,
+    global_defs: &[String],
+    absorbed_inits: &std::collections::BTreeSet<String>,
     tail: impl Fn(&mut Writer, &analysis::ModuleInfo, &[LirFunction]) -> DiagnosticResult<()>,
 ) -> DiagnosticResult<String> {
     let info = analyze_module(functions, opts.safety_checks)?;
@@ -108,8 +122,19 @@ fn emit_lir_text(
     prelude::write_prelude(&mut w, &info.needs);
     write_struct_typedefs(&mut w, &info, functions);
     write_extern_prototypes(&mut w, &info);
-    write_forward_decls(&mut w, functions, names, &exported_of);
+    // N-01b (AC-NATIVE-12): the mutable file-scope globals with their static
+    // initializers land right after the runtime prelude.
+    for g in global_defs {
+        w.raw(g);
+    }
+    if !global_defs.is_empty() {
+        w.raw("");
+    }
+    write_forward_decls(&mut w, functions, names, &exported_of, absorbed_inits);
     for idx in 0..functions.len() {
+        if absorbed_inits.contains(&functions[idx].name) {
+            continue;
+        }
         emit_one_function(
             &mut w,
             &info,
@@ -172,10 +197,14 @@ fn write_forward_decls(
     functions: &[LirFunction],
     names: &[String],
     exported_of: &impl Fn(&LirFunction) -> bool,
+    absorbed_inits: &std::collections::BTreeSet<String>,
 ) {
     w.raw("");
     w.raw("/* Internal functions, positionally named to avoid any source-name collision. */");
     for (idx, f) in functions.iter().enumerate() {
+        if absorbed_inits.contains(&f.name) {
+            continue;
+        }
         let name = &names[idx];
         let decl = if exported_of(f) {
             return_type(idx, &f.results).decl_text_visible(name)

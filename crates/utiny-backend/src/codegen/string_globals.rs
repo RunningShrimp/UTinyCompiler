@@ -37,7 +37,12 @@ impl<'a> Emitter<'a> {
     pub(super) fn intern_global_cell(&mut self, name: &str, elem_llvm: &str, align: u64) -> String {
         let escaped = name.replace('\\', "\\\\").replace('"', "\\22");
         let sym = format!("@\"utiny.g.{escaped}\"");
-        let line = format!("{sym} = global {elem_llvm} zeroinitializer, align {align}");
+        let init = self
+            .global_cell_inits
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| "zeroinitializer".to_owned());
+        let line = format!("{sym} = global {elem_llvm} {init}, align {align}");
         self.global_cells.entry(name.to_string()).or_insert(line);
         sym
     }

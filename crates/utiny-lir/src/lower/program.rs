@@ -12,12 +12,36 @@ use super::*;
 pub fn lower_program_to_lir(program: &VerifiedIrV2) -> DiagnosticResult<Vec<LirFunction>> {
     let program = utiny_ir::v2::materialize_lazy_functions(program.clone())?;
     let ir = program.program();
-    lower_ir_functions(
-        &ir.functions,
-        &ir.extern_imports,
-        &ir.type_table,
-        &ir.itables,
-    )
+    // Whole-program (linked) lowering keeps the historical behavior: a mutable
+    // file-scope global still requires the VM or an IR-level backend; the
+    // linked entry prologue carries the init calls.
+    let mut mutable_cells = BTreeSet::new();
+    let functions = expand_module_globals(
+        ir.functions.clone(),
+        GlobalMode::WholeProgram,
+        &mut mutable_cells,
+    )?;
+    let mut out = Vec::with_capacity(functions.len());
+    for f in &functions {
+        out.push(lower_function_to_lir(
+            f,
+            &functions,
+            &ir.extern_imports,
+            &ir.type_table,
+            &ir.itables,
+            &mutable_cells,
+        )?);
+    }
+    Ok(out)
+}
+
+/// N-01b (2026-12-18, AC-NATIVE-12): `Module` unlocks mutable file-scope
+/// globals for the entry-less per-module emission (one module-level object per
+/// name, statically initialized); `WholeProgram` keeps the linked behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlobalMode {
+    WholeProgram,
+    Module,
 }
 
 /// Lowers one verified module's own function table into SSA LIR without
@@ -32,7 +56,9 @@ pub fn lower_ir_functions(
     type_table: &TypeTable,
     itables: &[ITableDef],
 ) -> DiagnosticResult<Vec<LirFunction>> {
-    let functions = expand_module_globals(functions.to_vec())?;
+    let mut mutable_cells = BTreeSet::new();
+    let functions =
+        expand_module_globals(functions.to_vec(), GlobalMode::Module, &mut mutable_cells)?;
     let mut out = Vec::with_capacity(functions.len());
     for f in &functions {
         out.push(lower_function_to_lir(
@@ -41,6 +67,7 @@ pub fn lower_ir_functions(
             extern_imports,
             type_table,
             itables,
+            &mutable_cells,
         )?);
     }
     Ok(out)
@@ -57,7 +84,11 @@ pub fn lower_ir_functions(
 /// cells would diverge across functions, so the pipeline rejects them
 /// until a module-level global segment exists; the VM and the native
 /// backends keep full shared-cell support.
-fn expand_module_globals(mut functions: Vec<FunctionIrV2>) -> DiagnosticResult<Vec<FunctionIrV2>> {
+fn expand_module_globals(
+    mut functions: Vec<FunctionIrV2>,
+    mode: GlobalMode,
+    mutable_cells: &mut BTreeSet<String>,
+) -> DiagnosticResult<Vec<FunctionIrV2>> {
     const INIT_MARKER: &str = "__utiny_globals_init";
     let init_indices: Vec<usize> = functions
         .iter()
@@ -128,14 +159,23 @@ fn expand_module_globals(mut functions: Vec<FunctionIrV2>) -> DiagnosticResult<V
         }
     }
     if !mutable_names.is_empty() {
-        for f in functions.iter().filter(|f| !f.name.contains(INIT_MARKER)) {
-            for blk in &f.blocks {
-                for inst in &blk.instructions {
-                    if let InstructionV2::GlobalCell { name, .. } = inst {
-                        if mutable_names.contains(name) {
-                            return Err(unsupported_inst(format!(
-                                "mutable file-scope global cell \"{name}\" needs cross-function shared storage, which the per-function LIR lowering does not provide yet; the VM and native backends keep supporting it"
-                            )));
+        match mode {
+            // N-01b (2026-12-18, AC-NATIVE-12): a module-level entry-less
+            // emission lowers every mutable GlobalCell reference to `CellAddr`;
+            // the emitters define one module-level object per name and the
+            // backend translates the init segment into a static initializer.
+            GlobalMode::Module => mutable_cells.extend(mutable_names),
+            GlobalMode::WholeProgram => {
+                for f in functions.iter().filter(|f| !f.name.contains(INIT_MARKER)) {
+                    for blk in &f.blocks {
+                        for inst in &blk.instructions {
+                            if let InstructionV2::GlobalCell { name, .. } = inst {
+                                if mutable_names.contains(name) {
+                                    return Err(unsupported_inst(format!(
+                                        "mutable file-scope global cell \"{name}\" needs cross-function shared storage, which the per-function LIR lowering does not provide yet; the VM and native backends keep supporting it"
+                                    )));
+                                }
+                            }
                         }
                     }
                 }
@@ -221,6 +261,7 @@ pub fn lower_function_to_lir(
     imports: &[ImportFunc],
     table: &TypeTable,
     itables: &[ITableDef],
+    mutable_cells: &BTreeSet<String>,
 ) -> DiagnosticResult<LirFunction> {
     let mut lw = Lowerer {
         table,
@@ -236,6 +277,7 @@ pub fn lower_function_to_lir(
         slots: BTreeMap::new(),
         traps: BTreeMap::new(),
         cells: BTreeMap::new(),
+        mutable_cells: mutable_cells.clone(),
     };
     let params: Vec<LirType> = f
         .params

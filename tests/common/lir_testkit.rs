@@ -165,6 +165,7 @@ pub fn dst_of(inst: &LirInst) -> Option<u32> {
         | LirInst::ConstFunc { dst, .. }
         | LirInst::MakeClosure { dst, .. }
         | LirInst::Alloca { dst, .. }
+        | LirInst::CellAddr { dst, .. }
         | LirInst::BinOp { dst, .. }
         | LirInst::UnOp { dst, .. }
         | LirInst::Cmp { dst, .. }

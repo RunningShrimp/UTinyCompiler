@@ -83,6 +83,12 @@ pub fn emit_inst(
         LirInst::Alloca { dst, size, count } => {
             emit_alloca(w, ctx, safety, fn_name, *dst, *size, *count)?;
         }
+        // N-01b (AC-NATIVE-12): the address of the module-level object `name`.
+        // `&arr` (array decay) and `&counter` (scalar) both produce the object
+        // address, so one shape serves every cell.
+        LirInst::CellAddr { dst, name } => {
+            w.line(&format!("v{} = (void *)&{};", dst.0, name));
+        }
         LirInst::Call {
             dst, callee, args, ..
         } => emit_call(w, fn_name, ctx, index, dst.as_ref(), callee, args)?,

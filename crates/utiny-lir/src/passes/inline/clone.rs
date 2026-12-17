@@ -144,6 +144,7 @@ fn def_slot(inst: &mut LirInst) -> Option<&mut Reg> {
         | LirInst::ConstFunc { dst, .. }
         | LirInst::MakeClosure { dst, .. }
         | LirInst::Alloca { dst, .. }
+        | LirInst::CellAddr { dst, .. }
         | LirInst::BinOp { dst, .. }
         | LirInst::UnOp { dst, .. }
         | LirInst::Cmp { dst, .. }
@@ -182,6 +183,7 @@ fn map_operands(
     blocks: &BTreeMap<usize, usize>,
 ) -> bool {
     match inst {
+        LirInst::CellAddr { .. } => {}
         LirInst::Alloca { count, .. } => *count = rn(regs, *count),
         LirInst::BinOp { lhs, rhs, .. }
         | LirInst::Cmp { lhs, rhs, .. }

@@ -10,7 +10,7 @@ use utiny_core::diagnostic_explain::ExplainRule;
 use utiny_core::project::{ProjectInput, register_profile_descriptor};
 
 pub use utiny_frontend_c::adapters::{
-    C0Frontend, C11NativeFrontend, C11V2Frontend, C11V3Frontend, C23V4Frontend,
+    AsmCppFrontend, C0Frontend, C11NativeFrontend, C11V2Frontend, C11V3Frontend, C23V4Frontend,
 };
 pub use utiny_frontend_go::adapters::{Go0Frontend, Go1V2Frontend, Go1V3Frontend, Go127V4Frontend};
 use utiny_frontend_spi::spi::LanguageFrontend;
@@ -106,6 +106,7 @@ impl FrontendRegistry {
                 Arc::new(C23V4Frontend),
                 Arc::new(C11NativeFrontend),
                 Arc::new(Go127V4Frontend),
+                Arc::new(AsmCppFrontend),
                 Arc::new(utiny_frontend_minilang::MiniLangFrontend),
                 Arc::new(utiny_frontend_python::Py3Frontend),
                 Arc::new(utiny_frontend_cpp::Cpp20Frontend),

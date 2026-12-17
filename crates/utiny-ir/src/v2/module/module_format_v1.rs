@@ -49,6 +49,11 @@ pub struct ModuleIrV2 {
     pub init_functions: Vec<usize>,
     #[serde(default)]
     pub itables: Vec<ITableDef>,
+    /// Preprocess-only assembly units (`asm-cpp/0.1`, FEAT-F-04): opaque
+    /// verified text handed to the downstream assembler. Empty for every
+    /// IR-language module.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asm_units: Vec<crate::v2::asm_unit::AsmUnitV2>,
 }
 
 use super::canonical_type::format_canonical_type;

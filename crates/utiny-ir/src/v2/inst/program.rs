@@ -187,6 +187,12 @@ pub struct ProgramIrV2 {
     /// body on first call. Empty = legacy eager layout (byte-compatible).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub lazy_functions: BTreeMap<String, FunctionIrV2>,
+    /// Preprocess-only assembly units (`asm-cpp/0.1`, FEAT-F-04): opaque
+    /// verified text handed to the downstream assembler. Empty for every
+    /// IR-language program; a non-empty list makes the VM refuse execution
+    /// (`E-VM-ASM`) and every IR-language backend refuse the module.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asm_units: Vec<crate::v2::asm_unit::AsmUnitV2>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

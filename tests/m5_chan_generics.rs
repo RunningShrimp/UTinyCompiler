@@ -450,6 +450,7 @@ fn test_m5_irv2_verifier_and_scheduler_edge_cases() {
             }],
         }],
         itables: Vec::new(),
+        asm_units: Vec::new(),
         extern_imports: Vec::new(),
         lazy_functions: BTreeMap::new(),
         exports: Default::default(),

@@ -75,5 +75,8 @@ fn lift_verification_profile(language_profile: &str) -> Option<&'static str> {
         EntrySignaturePolicy::UnitReturn | EntrySignaturePolicy::AnyScalarOrUnit => {
             Some(GO1_PROFILE)
         }
+        // asm-cpp (`AsmUnit`) has no v1 counterpart and no LIR lowering:
+        // assembly text never reaches the mid end (FEAT-F-04).
+        EntrySignaturePolicy::AsmUnit => None,
     }
 }

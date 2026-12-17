@@ -52,6 +52,7 @@ fn wrap_program(table: TypeTable, functions: Vec<FunctionIrV2>) -> ProgramIrV2 {
         type_table: table,
         functions,
         itables: Vec::new(),
+        asm_units: Vec::new(),
         extern_imports: Vec::new(),
         lazy_functions: BTreeMap::new(),
         exports: Default::default(),
@@ -1155,6 +1156,7 @@ fn test_ir_v2_extended_builtins_and_linker_relocation() {
         }],
         init_functions: vec![],
         itables: vec![],
+        asm_units: Vec::new(),
     };
     mod_a.interface_digest = mod_a.compute_interface_digest();
     let va = verify_module_ir_v2(mod_a).expect("verify mod_a");
@@ -1244,6 +1246,7 @@ fn test_ir_v2_extended_builtins_and_linker_relocation() {
         }],
         init_functions: vec![],
         itables: vec![],
+        asm_units: Vec::new(),
     };
     mod_b.interface_digest = mod_b.compute_interface_digest();
     let vb = verify_module_ir_v2(mod_b).expect("verify mod_b");

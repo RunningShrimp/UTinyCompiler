@@ -91,6 +91,7 @@ fn minimal_program(with_lazy: bool) -> ProgramIrV2 {
         extern_imports: Vec::new(),
         exports: BTreeMap::new(),
         lazy_functions,
+        asm_units: Vec::new(),
     }
 }
 

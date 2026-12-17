@@ -432,6 +432,7 @@ fn test_m1_irv2_verifier_rejects_malformed_types_and_instructions() {
                 }],
             }],
             itables: Vec::new(),
+            asm_units: Vec::new(),
             extern_imports: Vec::new(),
             lazy_functions: BTreeMap::new(),
             exports: Default::default(),

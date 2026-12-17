@@ -363,6 +363,7 @@ fn emit_utiny(triple: &str) -> String {
         }],
         init_functions: vec![],
         itables: vec![],
+        asm_units: Vec::new(),
     };
     module.interface_digest = module.compute_interface_digest();
     let verified = verify_module_ir_v2(module).expect("module must verify");

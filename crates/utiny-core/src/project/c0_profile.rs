@@ -16,6 +16,10 @@ pub const C23_V4_PROFILE: &str = "c23/0.4";
 
 pub const C11_NATIVE_V5_PROFILE: &str = "c11-native/0.5";
 
+/// Preprocess-only assembly (`FEAT-F-04`, user ruling 2026-12-16): utiny's C
+/// preprocessor runs on `.S` sources and the text is assembled downstream.
+pub const ASM_CPP_PROFILE: &str = "asm-cpp/0.1";
+
 pub const GO1_27_V4_PROFILE: &str = "go1.27/0.4";
 
 pub const PY3_PROFILE: &str = "py3/0.1";
@@ -41,6 +45,10 @@ pub enum EntrySignaturePolicy {
     I32Return,
     UnitReturn,
     AnyScalarOrUnit,
+    /// `asm-cpp/0.1`: preprocess-only assembly — the program carries no
+    /// functions, only verified preprocessed assembly units (user ruling
+    /// 2026-12-16). The VM refuses execution (`E-VM-ASM`).
+    AsmUnit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +207,25 @@ pub(super) fn builtin_core_descriptors() -> Vec<ProfileDescriptor> {
             entry_policy: EntrySignaturePolicy::UnitReturn,
             supports_stdlib: true,
             supports_parallel_modules: true,
+            supports_multi_error_recovery: true,
+        },
+        // Preprocess-only assembly (`asm-cpp/0.1`, user ruling 2026-12-16):
+        // utiny's C preprocessor handles `#include`/`#define`/macro expansion
+        // for `.S` sources and the verified text is handed to the downstream
+        // assembler through the `asm-emit` backend. The mid end never sees
+        // assembly (it cannot be lowered to IR) and a plain `.s` is refused.
+        ProfileDescriptor {
+            profile: ASM_CPP_PROFILE.to_owned(),
+            language_family: "asm".to_owned(),
+            target: TARGET_VM64_V2.to_owned(),
+            ir_version: IrVersion::V2,
+            supports_workspace_manifest: true,
+            allow_inserted_lex_spans: false,
+            header_extensions: vec![".h".to_owned()],
+            source_extensions: vec![".S".to_owned()],
+            entry_policy: EntrySignaturePolicy::AsmUnit,
+            supports_stdlib: false,
+            supports_parallel_modules: false,
             supports_multi_error_recovery: true,
         },
     ]

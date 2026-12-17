@@ -29,6 +29,11 @@ pub fn verify_ir_v2(
             "IR v2 requires a registered v2 language profile",
         ));
     };
+    // asm-cpp/0.1 (FEAT-F-04, user ruling 2026-12-16): preprocess-only
+    // assembly verifies as opaque units — no entry, no functions, no blocks.
+    if profile_desc.entry_policy == EntrySignaturePolicy::AsmUnit {
+        return super::ir_asm_unit::verify_asm_unit_program(program, language_profile);
+    }
     if program.data_model_version != DATA_MODEL_VERSION
         || program.numeric_semantics_version != NUMERIC_SEMANTICS_VERSION
         || program.type_rules_version != TYPE_RULES_VERSION
@@ -100,11 +105,14 @@ pub fn verify_ir_v2(
                 ) {
                     return Err(invalid(
                         "E-IR-ENTRY",
-                        &format!("{language_profile} main return type must be scalar or unit"),
+                        "main return type must be scalar or unit",
                     ));
                 }
             }
         }
+        // asm-cpp/0.1 programs returned from `verify_asm_unit_program` above:
+        // they never reach the entry-signature checks.
+        EntrySignaturePolicy::AsmUnit => unreachable!("handled before the entry checks"),
     }
 
     verify_itables(&program.itables, &program.type_table, &program.functions)?;

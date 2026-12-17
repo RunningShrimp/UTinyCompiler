@@ -1,5 +1,6 @@
 pub mod analysis;
 pub mod artifact;
+pub mod asm_unit;
 pub mod bigint;
 pub mod dyn_runtime;
 pub mod inst;
@@ -16,6 +17,7 @@ pub mod verify;
 pub mod vm;
 
 pub use artifact::{ARTIFACT_FORMAT_V2, AnyVerifiedArtifact, ArtifactV2, VerifiedArtifactV2};
+pub use asm_unit::AsmUnitV2;
 pub use bigint::{BigIntError, DetBigInt, MAX_BIGINT_BITS};
 pub use dyn_runtime::{DynHashKey, DynVal};
 pub use inst::{

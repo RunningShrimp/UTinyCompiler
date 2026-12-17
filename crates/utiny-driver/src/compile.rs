@@ -152,5 +152,10 @@ fn verify_v1_program(
         EntrySignaturePolicy::UnitReturn | EntrySignaturePolicy::AnyScalarOrUnit => {
             verify_ir_go0(program)
         }
+        // asm-cpp (`AsmUnit`) is IR v2 only: its programs never reach the v1
+        // verifier (FEAT-F-04).
+        EntrySignaturePolicy::AsmUnit => {
+            unreachable!("asm-cpp programs are IR v2 and never reach the v1 verifier")
+        }
     }
 }

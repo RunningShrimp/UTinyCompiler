@@ -131,6 +131,7 @@ fn helper_module(body_const: u64) -> VerifiedModuleIrV2 {
         functions: vec![add_fn],
         init_functions: vec![],
         itables: vec![],
+        asm_units: Vec::new(),
     };
     m.interface_digest = m.compute_interface_digest();
     verify_module_ir_v2(m).expect("valid helper module")
@@ -182,6 +183,7 @@ fn main_module() -> VerifiedModuleIrV2 {
         functions: vec![main_fn],
         init_functions: vec![],
         itables: vec![],
+        asm_units: Vec::new(),
     };
     m.interface_digest = m.compute_interface_digest();
     verify_module_ir_v2(m).expect("valid main module")

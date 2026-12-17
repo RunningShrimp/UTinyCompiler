@@ -76,6 +76,7 @@ pub(super) fn assemble_module(
         functions,
         init_functions: Vec::new(),
         itables: Vec::new(),
+        asm_units: Vec::new(),
     };
     let interface_digest = module_ir.compute_interface_digest();
     module_ir.interface_digest = interface_digest.clone();

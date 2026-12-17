@@ -9,6 +9,7 @@ pub struct VmExecResult {
 }
 
 pub fn execute_v2(program: &VerifiedIrV2, limits: RunLimitsV2) -> DiagnosticResult<Vec<VmValue>> {
+    refuse_asm_units(program)?;
     crate::v2::materialize::ensure_materialized(program.program())?;
     Ok(run_function_v2(program, 0, &[], limits)?.values)
 }
@@ -17,8 +18,23 @@ pub fn execute_v2_with_output(
     program: &VerifiedIrV2,
     limits: RunLimitsV2,
 ) -> DiagnosticResult<VmExecResult> {
+    refuse_asm_units(program)?;
     crate::v2::materialize::ensure_materialized(program.program())?;
     run_function_v2(program, 0, &[], limits)
+}
+
+/// asm-cpp/0.1 (FEAT-F-04, user ruling 2026-12-16): a preprocess-only
+/// assembly program has no executable semantics — the deterministic VM
+/// refuses it with the structured inline-assembly code.
+fn refuse_asm_units(program: &VerifiedIrV2) -> DiagnosticResult<()> {
+    if !program.program().asm_units.is_empty() {
+        return Err(Diagnostic::project_config(
+            "E-VM-ASM",
+            "the VM cannot execute a preprocess-only assembly program",
+            "assemble it downstream: `utiny build --target native --backend asm-emit --emit obj`",
+        ));
+    }
+    Ok(())
 }
 
 pub fn execute_v2_function(

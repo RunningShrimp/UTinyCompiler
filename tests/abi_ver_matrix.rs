@@ -139,6 +139,7 @@ fn raw_module(
         functions,
         init_functions: Vec::new(),
         itables: Vec::new(),
+        asm_units: Vec::new(),
     }
 }
 

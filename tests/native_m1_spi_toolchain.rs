@@ -79,6 +79,7 @@ fn const_main_module() -> ModuleIrV2 {
         }],
         init_functions: vec![],
         itables: vec![],
+        asm_units: Vec::new(),
     }
 }
 
@@ -103,6 +104,7 @@ fn verified_main_program() -> VerifiedIrV2 {
         type_table,
         functions: m.functions.clone(),
         itables: vec![],
+        asm_units: Vec::new(),
         extern_imports: Vec::new(),
         lazy_functions: BTreeMap::new(),
         exports: Default::default(),

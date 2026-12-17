@@ -266,6 +266,7 @@ pub fn lower_program(
         extern_imports: Vec::new(),
         exports: Default::default(),
         lazy_functions: BTreeMap::new(),
+        asm_units: Vec::new(),
     };
     prune_unreachable_functions(&mut program);
     partition_lazy_functions(&mut program);

@@ -174,6 +174,7 @@ mod tests {
             extern_imports: Vec::new(),
             exports: Default::default(),
             lazy_functions: BTreeMap::new(),
+            asm_units: Vec::new(),
         };
         partition_lazy_functions(&mut program);
         assert!(

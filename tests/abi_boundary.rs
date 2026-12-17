@@ -143,6 +143,7 @@ fn link_case(
         functions: vec![main, probe],
         init_functions: Vec::new(),
         itables: Vec::new(),
+        asm_units: Vec::new(),
     };
     module.interface_digest = module.compute_interface_digest();
     let verified = verify_module_ir_v2(module).expect("fixture module must verify");

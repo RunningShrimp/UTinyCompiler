@@ -4,7 +4,7 @@
 //! frontends, the virtual standard library and the SPI live in their own
 //! crates and are re-exported unchanged; [`registry`] and [`stdlib`] stay.
 
-pub use utiny_frontend_c::{c0, c11};
+pub use utiny_frontend_c::{asm_cpp, c0, c11};
 pub use utiny_frontend_cpp as cpp20;
 pub use utiny_frontend_go::{go0, go1};
 pub use utiny_frontend_minilang as minilang;

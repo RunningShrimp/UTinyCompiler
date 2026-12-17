@@ -150,6 +150,7 @@ fn fixture_module() -> VerifiedModuleIrV2 {
         ],
         init_functions: vec![],
         itables: vec![],
+        asm_units: Vec::new(),
     };
     m.interface_digest = m.compute_interface_digest();
     verify_module_ir_v2(m).expect("fixture module must verify")
@@ -209,6 +210,7 @@ fn variant_module(symbols: &[&str]) -> VerifiedModuleIrV2 {
         functions,
         init_functions: vec![],
         itables: vec![],
+        asm_units: Vec::new(),
     };
     m.interface_digest = m.compute_interface_digest();
     verify_module_ir_v2(m).expect("variant module must verify")

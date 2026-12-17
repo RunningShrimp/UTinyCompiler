@@ -178,7 +178,19 @@ pub(super) fn lower_impl(
             );
         }
     }
-    let terminates = lowerer.parse_block(false)?;
+    // Mirror parameter declared types into the env scope stack while the body
+    // lowers: `typeof(expr)` synthesis (kernel READ_ONCE
+    // `typeof(_Generic((v)->counter, ...))` / `__typeof_unqual__((v)->counter)`)
+    // resolves identifiers via `local_type_scopes`, which held only block
+    // locals before, so parameters fell back to `int` and member access
+    // failed. Popped on both exits so a failed body cannot leak names.
+    lowerer
+        .env
+        .local_type_scopes
+        .push(def.params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect());
+    let parsed_block = lowerer.parse_block(false);
+    lowerer.env.local_type_scopes.pop();
+    let terminates = parsed_block?;
     if let Some(root_scope) = lowerer.scopes.first().cloned() {
         lowerer.check_unused_scope(&root_scope);
     }

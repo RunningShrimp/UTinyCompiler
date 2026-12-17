@@ -199,6 +199,34 @@ fn module_c_text(
             d,
         )?);
     }
+    // N-01d: names referenced by module code but absent from the init
+    // segments are extern-only declarations (C11 6.9.2) — the emitted C must
+    // declare them `extern` so the object carries an undefined reference
+    // instead of inventing a definition; the definition lives in another TU.
+    let defined: std::collections::BTreeSet<String> = gdefs
+        .defs
+        .iter()
+        .chain(gdefs.lits.iter())
+        .map(|d| d.name.clone())
+        .collect();
+    let mut seen_extern = std::collections::BTreeSet::new();
+    for f in &m.functions {
+        if f.name.starts_with("__utiny_globals_init") {
+            continue;
+        }
+        for blk in &f.blocks {
+            for inst in &blk.instructions {
+                if let utiny_ir::v2::InstructionV2::GlobalCell { name, ptr_ty, .. } = inst {
+                    if defined.contains(name) || !seen_extern.insert(name.clone()) {
+                        continue;
+                    }
+                    let (base, suffix) =
+                        crate::pipeline::global_defs_fn::c_pointee(&m.local_type_table, *ptr_ty)?;
+                    global_defs.push(format!("extern {base} {name}{suffix};"));
+                }
+            }
+        }
+    }
     crate::c11::emit_lir_module_to_c11_unlinked(
         &functions,
         cg_opts,

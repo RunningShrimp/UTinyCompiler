@@ -193,6 +193,7 @@ impl DeclParser {
                 ty: fp_ty,
                 quals: fp_quals,
                 init_tokens,
+                is_extern_interface: false,
                 span: fp_span,
             });
             return Ok(None);

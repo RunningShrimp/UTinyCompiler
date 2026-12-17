@@ -30,7 +30,15 @@ pub(in crate::c11) fn build_global_init_function(
     bag: Option<&mut DiagnosticBag>,
     recovery_steps: usize,
 ) -> C11Result<(Option<FunctionIrV2>, usize)> {
-    let ordered = super::order_globals_fn::order_all_globals(symbols.globals);
+    // N-01d (2026-12-18): extern-only interface declarations own no storage
+    // in this TU — binding them here would put their GlobalCell into the
+    // init-segment run and make the emitters treat a cell the next TU owns
+    // as TU-defined. Keep them out (order_all_globals dedups by name
+    // last-wins, so this preserves the pre-existing tentative-decl order).
+    let ordered = super::order_globals_fn::order_all_globals(symbols.globals)
+        .into_iter()
+        .filter(|gv| !gv.is_extern_interface)
+        .collect::<Vec<_>>();
     if ordered.is_empty() {
         return Ok((None, recovery_steps));
     }

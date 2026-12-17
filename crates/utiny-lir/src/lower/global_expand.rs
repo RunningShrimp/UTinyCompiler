@@ -93,6 +93,17 @@ pub(super) fn expand_module_globals(
 
     let mut const_segments: Vec<Vec<InstructionV2>> = Vec::new();
     let mut mutable_names: BTreeSet<String> = BTreeSet::new();
+    // N-01d: every name that owns an init-segment run. Names referenced by
+    // module code but absent here are extern-only declarations — they lower
+    // to `CellAddr` in Module mode too, but no emitter may define them.
+    let segment_names: BTreeSet<String> = segments
+        .iter()
+        .flat_map(|(_, seg)| seg.iter())
+        .filter_map(|inst| match inst {
+            InstructionV2::GlobalCell { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
     for (is_const, seg) in segments {
         if is_const {
             const_segments.push(seg);
@@ -110,7 +121,25 @@ pub(super) fn expand_module_globals(
             // emission lowers every mutable GlobalCell reference to `CellAddr`;
             // the emitters define one module-level object per name and the
             // backend translates the init segment into a static initializer.
-            GlobalMode::Module => mutable_cells.extend(mutable_names),
+            // N-01d: extern-only declarations (referenced, but no init-segment
+            // run of their own) lower to `CellAddr` as well — the cell model
+            // gives every reference one address per name, and whether the
+            // emitted object *defines* the symbol stays an emission-boundary
+            // decision driven by the init segments.
+            GlobalMode::Module => {
+                mutable_cells.extend(mutable_names);
+                for f in functions.iter().filter(|f| !f.name.contains(INIT_MARKER)) {
+                    for blk in &f.blocks {
+                        for inst in &blk.instructions {
+                            if let InstructionV2::GlobalCell { name, .. } = inst {
+                                if !segment_names.contains(name) {
+                                    mutable_cells.insert(name.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             GlobalMode::WholeProgram => {
                 for f in functions.iter().filter(|f| !f.name.contains(INIT_MARKER)) {
                     for blk in &f.blocks {

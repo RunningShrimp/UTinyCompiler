@@ -24,7 +24,7 @@ mod global_const;
 mod interp_fn;
 mod interp_value_fn;
 
-pub use c_render_fn::{float_value, render_c_def};
+pub use c_render_fn::{c_pointee, float_value, render_c_def};
 pub use global_const::{GlobalConst, GlobalDefIR, GlobalDefs};
 
 use std::collections::{BTreeMap, BTreeSet};

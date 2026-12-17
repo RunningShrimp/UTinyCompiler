@@ -6,6 +6,12 @@ pub(crate) struct GlobalVarDecl {
     pub(crate) ty: C11Type,
     pub(crate) quals: Qualifiers,
     pub(crate) init_tokens: Option<Vec<Token>>,
+    /// N-01d (2026-12-18): `extern` declaration without an initializer —
+    /// an interface (C11 6.9.2), not storage. The name stays resolvable
+    /// (every function binds the cell), but the synthetic init function
+    /// keeps it out of the init-segment run, so emitters render an
+    /// `extern` declaration instead of a definition the next TU owns.
+    pub(crate) is_extern_interface: bool,
     pub(crate) span: Range<usize>,
 }
 

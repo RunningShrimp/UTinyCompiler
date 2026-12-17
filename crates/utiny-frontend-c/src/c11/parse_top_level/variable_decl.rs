@@ -184,8 +184,13 @@ impl DeclParser {
                 C11Type::Union(idx) => env.unions[*idx].fields.is_empty(),
                 _ => false,
             };
-            let is_extern_interface_decl =
-                init_tokens.is_none() && is_extern && record_is_incomplete;
+            // N-01d (2026-12-18): every `extern` declaration without an
+            // initializer is an interface declaration (C11 6.9.2), not
+            // storage — complete scalar/pointer types included, not only
+            // records whose body this TU never saw. Treating `extern int
+            // gvar;` as a tentative definition made the emitted object
+            // *define* a symbol another translation unit owns.
+            let is_extern_interface_decl = init_tokens.is_none() && is_extern;
             // A tentative definition of a still-incomplete record
             // (`struct Foo x;` without an initializer and without `extern`)
             // only needs the record body by the END of the translation unit
@@ -213,19 +218,33 @@ impl DeclParser {
                     _ => {}
                 }
             }
-            if !is_function_tentative_decl && !is_extern_interface_decl {
-                self.globals.push(GlobalVarDecl {
-                    name: cur_name.clone(),
-                    ty: cur_ty.clone(),
-                    quals: cur_quals,
-                    init_tokens,
-                    span: cur_span,
-                });
-                env.global_var_types
-                    .insert(cur_name.clone(), cur_ty.clone());
-            } else if is_extern_interface_decl {
-                env.global_var_types
-                    .insert(cur_name.clone(), cur_ty.clone());
+            if !is_function_tentative_decl {
+                if is_extern_interface_decl && record_is_incomplete {
+                    // Interface declaration of a record this TU never saw
+                    // (C11 6.7.2.3): keep the pre-existing contract — no
+                    // globals slot at all (linux/init.h: `extern struct
+                    // file_system_type rootfs_fs_type;`).
+                    env.global_var_types
+                        .insert(cur_name.clone(), cur_ty.clone());
+                } else {
+                    self.globals.push(GlobalVarDecl {
+                        name: cur_name.clone(),
+                        ty: cur_ty.clone(),
+                        quals: cur_quals,
+                        init_tokens,
+                        // N-01d (2026-12-18): an `extern` declaration without
+                        // an initializer is an interface (C11 6.9.2), not
+                        // storage: the name stays resolvable (every function
+                        // binds the cell) but `build_global_init_function`
+                        // keeps it out of the init-segment run, so the
+                        // emitters render an `extern` declaration instead of
+                        // a definition the next TU owns.
+                        is_extern_interface: is_extern_interface_decl,
+                        span: cur_span,
+                    });
+                    env.global_var_types
+                        .insert(cur_name.clone(), cur_ty.clone());
+                }
             }
             // GNU attributes may trail each declarator
             // (`extern int debug_locks __read_mostly;`); consume them

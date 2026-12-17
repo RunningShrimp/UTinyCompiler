@@ -1,4 +1,3 @@
-use super::block_extern_fn::is_direct_fn_declarator;
 use super::*;
 
 mod auto_inference;
@@ -169,12 +168,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.index = saved;
             }
 
-            let mut direct_fn_declarator = false;
             let (name, ty, quals, span) = if let Some(inferred) = unsized_array_decl {
                 inferred
             } else {
-                let decl_start = self.index;
-                let (name, ty, quals, span) = parse_declarator(
+                parse_declarator(
                     base_ty.clone(),
                     base_quals,
                     self.tokens,
@@ -182,11 +179,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.file,
                     self.source_len,
                     self.env,
-                )?;
-                direct_fn_declarator =
-                    is_direct_fn_declarator(self.tokens, decl_start, self.index, &name);
-                (name, ty, quals, span)
+                )?
             };
+            let direct_fn = self.is_direct_fn_declarator(saved, &name);
             // GNU/C23 attributes may trail each declarator, exactly like
             // the file-scope loop (kernel BUILD_BUG_ON emits __error__
             // after the parameter list).
@@ -206,7 +201,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 continue;
             }
             let is_fn_decl =
-                matches!(ty, C11Type::FuncPtr { .. }) && (is_extern_local || direct_fn_declarator);
+                matches!(ty, C11Type::FuncPtr { .. }) && (is_extern_local || direct_fn);
             if is_extern_local || is_fn_decl {
                 if is_fn_decl {
                     self.declare_block_extern_fn(name, ty, span)?;

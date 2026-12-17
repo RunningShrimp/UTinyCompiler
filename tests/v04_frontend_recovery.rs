@@ -76,6 +76,7 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
     assert_eq!(
         builtin.profiles(),
         vec![
+            "asm-cpp/0.1",
             "c0-safe/0.1",
             "c11-native/0.5",
             "c11/0.2",

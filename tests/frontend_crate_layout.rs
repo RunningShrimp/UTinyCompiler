@@ -90,7 +90,7 @@ const FACADE_SRC_FILES: [&str; 3] = ["lib.rs", "registry.rs", "stdlib.rs"];
 
 /// Profiles registered by `FrontendRegistry::builtin()`, in registration order
 /// (the registry reports them sorted).
-const BUILTIN_PROFILES: [&str; 13] = [
+const BUILTIN_PROFILES: [&str; 14] = [
     "c0-safe/0.1",
     "go0/0.1",
     "c11/0.2",
@@ -100,6 +100,7 @@ const BUILTIN_PROFILES: [&str; 13] = [
     "c23/0.4",
     "c11-native/0.5",
     "go1.27/0.4",
+    "asm-cpp/0.1",
     "minilang/0.1",
     "py3/0.1",
     "cpp20/0.1",

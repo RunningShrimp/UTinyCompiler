@@ -20,7 +20,6 @@ pub fn compile_with_cache_bag(
     let mut declaration_spans: BTreeMap<String, SourceSpan> = BTreeMap::new();
     let mut globals: Vec<GlobalVarDecl> = Vec::new();
     // Per-unit append-only signature logs (see compile_tu_module_with_mode_bag):
-    // declarations record `(unit_log, visible_upto)` instead of a map clone.
     let mut sig_logs: Vec<Vec<(String, Signature)>> = Vec::new();
 
     for file in files {

@@ -27,7 +27,7 @@ pub(crate) fn compile_any_with_session_extern(
     native_extern: bool,
 ) -> Result<CompiledUnitResult, Box<CompileFailure>> {
     let (snapshot_id, analyzed, warnings, sources, _modules) =
-        analyze_any_with_session_extern(session, input, true, cache, native_extern)?;
+        analyze_any_with_session_extern(session, input, true, cache, native_extern, true)?;
     let profile = &input.manifest.language_profile;
     let verified = match analyzed {
         AnalyzedProgram::V1(program) => {
@@ -83,7 +83,14 @@ pub(crate) fn analyze_any_with_session(
     ),
     Box<CompileFailure>,
 > {
-    analyze_any_with_session_extern(session, input, require_entry, cache, session.native_extern)
+    analyze_any_with_session_extern(
+        session,
+        input,
+        require_entry,
+        cache,
+        session.native_extern,
+        true,
+    )
 }
 
 #[allow(clippy::type_complexity)]
@@ -93,6 +100,7 @@ pub(crate) fn analyze_any_with_session_extern(
     require_entry: bool,
     cache: &mut CacheAccess<'_>,
     native_extern: bool,
+    needs_whole_program: bool,
 ) -> Result<
     (
         String,
@@ -116,6 +124,7 @@ pub(crate) fn analyze_any_with_session_extern(
         &input.manifest.target,
         &ws,
         require_entry,
+        needs_whole_program,
         cache,
         limits,
         session.deny_warnings,

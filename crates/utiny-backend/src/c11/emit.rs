@@ -49,6 +49,49 @@ pub fn emit_lir_module_to_c11(
     functions: &[LirFunction],
     opts: &CodegenOptions,
 ) -> DiagnosticResult<String> {
+    let names: Vec<String> = (0..functions.len()).map(fn_name).collect();
+    emit_lir_text(functions, opts, &names, |_| false, emit_c_main)
+}
+
+/// Emits an entry-less module's C11 text (N-01, AC-NATIVE-12): the exported
+/// functions keep their C ABI LIR names so the object's symbols stay linkable,
+/// module-internal helpers keep their positional names and stay `static`, and
+/// no `int main` wrapper is emitted because the module has no entry function.
+pub fn emit_lir_module_to_c11_unlinked(
+    functions: &[LirFunction],
+    opts: &CodegenOptions,
+    exported: &std::collections::BTreeSet<String>,
+) -> DiagnosticResult<String> {
+    let names: Vec<String> = functions
+        .iter()
+        .enumerate()
+        .map(|(idx, f)| {
+            if exported.contains(&f.name) {
+                f.name.clone()
+            } else {
+                fn_name(idx)
+            }
+        })
+        .collect();
+    emit_lir_text(
+        functions,
+        opts,
+        &names,
+        |f| exported.contains(&f.name),
+        |_, _, _| Ok(()),
+    )
+}
+
+/// Shared C11 text shape: header, includes, prelude, prototypes, declarations,
+/// definitions and then the caller's tail (the whole-program route appends the
+/// `int main` wrapper; the entry-less route stops after the definitions).
+fn emit_lir_text(
+    functions: &[LirFunction],
+    opts: &CodegenOptions,
+    names: &[String],
+    exported_of: impl Fn(&LirFunction) -> bool,
+    tail: impl Fn(&mut Writer, &analysis::ModuleInfo, &[LirFunction]) -> DiagnosticResult<()>,
+) -> DiagnosticResult<String> {
     let info = analyze_module(functions, opts.safety_checks)?;
     let lines: std::collections::BTreeMap<String, LineIndex> = opts
         .sources
@@ -65,7 +108,7 @@ pub fn emit_lir_module_to_c11(
     prelude::write_prelude(&mut w, &info.needs);
     write_struct_typedefs(&mut w, &info, functions);
     write_extern_prototypes(&mut w, &info);
-    write_forward_decls(&mut w, functions);
+    write_forward_decls(&mut w, functions, names, &exported_of);
     for idx in 0..functions.len() {
         emit_one_function(
             &mut w,
@@ -76,9 +119,11 @@ pub fn emit_lir_module_to_c11(
             &lines,
             &opts.sources,
             &mut anchor,
+            &names[idx],
+            exported_of(&functions[idx]),
         )?;
     }
-    emit_c_main(&mut w, &info, functions)?;
+    tail(&mut w, &info, functions)?;
     Ok(w.finish())
 }
 
@@ -92,7 +137,7 @@ fn write_file_header(w: &mut Writer) {
 
 fn write_struct_typedefs(w: &mut Writer, info: &ModuleInfo, functions: &[LirFunction]) {
     for (idx, f) in functions.iter().enumerate() {
-        if idx == info.main_index || f.results.len() < 2 {
+        if Some(idx) == info.main_index || f.results.len() < 2 {
             continue;
         }
         if let Some(text) = return_type(idx, &f.results).typedef_text() {
@@ -122,12 +167,21 @@ fn write_extern_prototypes(w: &mut Writer, info: &ModuleInfo) {
     }
 }
 
-fn write_forward_decls(w: &mut Writer, functions: &[LirFunction]) {
+fn write_forward_decls(
+    w: &mut Writer,
+    functions: &[LirFunction],
+    names: &[String],
+    exported_of: &impl Fn(&LirFunction) -> bool,
+) {
     w.raw("");
     w.raw("/* Internal functions, positionally named to avoid any source-name collision. */");
     for (idx, f) in functions.iter().enumerate() {
-        let name = fn_name(idx);
-        let decl = return_type(idx, &f.results).decl_text(&name);
+        let name = &names[idx];
+        let decl = if exported_of(f) {
+            return_type(idx, &f.results).decl_text_visible(name)
+        } else {
+            return_type(idx, &f.results).decl_text(name)
+        };
         let params = params_decl(f);
         w.raw(&format!("{decl}({params});"));
     }
@@ -156,6 +210,8 @@ fn emit_one_function(
     lines: &std::collections::BTreeMap<String, LineIndex>,
     sources: &std::collections::BTreeMap<String, String>,
     anchor: &mut Option<(String, usize)>,
+    cname: &str,
+    visible: bool,
 ) -> DiagnosticResult<()> {
     let f = &functions[idx];
     let ctx = &info.ctxs[idx];
@@ -171,6 +227,8 @@ fn emit_one_function(
         lines,
         sources,
         anchor,
+        cname,
+        visible,
     )?;
     Ok(())
 }
@@ -180,7 +238,10 @@ fn emit_c_main(
     info: &ModuleInfo,
     functions: &[LirFunction],
 ) -> DiagnosticResult<()> {
-    let idx = info.main_index;
+    let Some(idx) = info.main_index else {
+        // Entry-less unlinked module (N-01): no `int main` wrapper exists.
+        return Ok(());
+    };
     let f = &functions[idx];
     if !f.params.is_empty() {
         return Err(native_codegen_error(

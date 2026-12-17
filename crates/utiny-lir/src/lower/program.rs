@@ -12,15 +12,35 @@ use super::*;
 pub fn lower_program_to_lir(program: &VerifiedIrV2) -> DiagnosticResult<Vec<LirFunction>> {
     let program = utiny_ir::v2::materialize_lazy_functions(program.clone())?;
     let ir = program.program();
-    let functions = expand_module_globals(ir.functions.clone())?;
+    lower_ir_functions(
+        &ir.functions,
+        &ir.extern_imports,
+        &ir.type_table,
+        &ir.itables,
+    )
+}
+
+/// Lowers one verified module's own function table into SSA LIR without
+/// building (and verifying) a whole program: the module is already
+/// `verify_module_ir_v2`d upstream and the lowered LIR is re-verified by
+/// `verify_lir_module` downstream (N-01 2026-12-18, AC-NATIVE-12). A whole
+/// program cannot exist without an entry, so `verify_ir_v2` never runs on the
+/// entry-less emission path.
+pub fn lower_ir_functions(
+    functions: &[FunctionIrV2],
+    extern_imports: &[ImportFunc],
+    type_table: &TypeTable,
+    itables: &[ITableDef],
+) -> DiagnosticResult<Vec<LirFunction>> {
+    let functions = expand_module_globals(functions.to_vec())?;
     let mut out = Vec::with_capacity(functions.len());
     for f in &functions {
         out.push(lower_function_to_lir(
             f,
             &functions,
-            &ir.extern_imports,
-            &ir.type_table,
-            &ir.itables,
+            extern_imports,
+            type_table,
+            itables,
         )?);
     }
     Ok(out)

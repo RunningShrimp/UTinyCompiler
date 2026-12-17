@@ -173,6 +173,7 @@ impl Session {
             &input.manifest.target,
             &ws,
             false,
+            true,
             &mut cache,
             limits,
             self.deny_warnings,

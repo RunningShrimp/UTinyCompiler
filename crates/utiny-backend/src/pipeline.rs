@@ -18,9 +18,11 @@ use utiny_core::diagnostic::DiagnosticResult;
 use utiny_ir::v2::VerifiedIrV2;
 use utiny_lir::{LirFunction, verify_lir_ssa};
 
+mod module_object_cache_fn;
 mod native_build_options;
 mod offline_info_fn;
 mod toolchain_forms_fn;
+mod unlinked_module_fn;
 
 pub use native_build_options::{
     DEFAULT_BACKEND, NativeBuildInfo, NativeBuildOptions, build_native_artifact,
@@ -28,3 +30,4 @@ pub use native_build_options::{
 };
 pub use offline_info_fn::build_native_modular;
 use offline_info_fn::offline_info;
+pub use unlinked_module_fn::build_native_unlinked_modules;

@@ -31,7 +31,5 @@ pub use utiny_core::project::ProjectInput;
 pub use utiny_frontends::registry::FrontendRegistry as RegisteredFrontends;
 pub use utiny_frontends::spi::LanguageFrontend;
 
-pub(crate) use compile::{
-    analyze_any_with_session, compile_any_with_session, compile_any_with_session_extern,
-};
+pub(crate) use compile::{analyze_any_with_session, compile_any_with_session};
 pub(crate) use outcomes::{BUILD_ID, CompileFailure};

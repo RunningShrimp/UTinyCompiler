@@ -43,7 +43,6 @@ pub fn build_native_modular(
     out_path: &Path,
     opts: &NativeBuildOptions,
 ) -> DiagnosticResult<NativeBuildInfo> {
-    use sha2::{Digest, Sha256};
     use utiny_ir::v2::link_modules_v2;
 
     // 1. Link the whole program (mandatory verify) for runtime scanning + glue.
@@ -102,51 +101,19 @@ pub fn build_native_modular(
     let mut obj_bytes: Vec<Vec<u8>> = Vec::with_capacity(sorted.len());
     let mut ll_concat = String::new();
     for m in &sorted {
-        let module = m.module();
-        // module_ir_digest covers the FULL module (private bodies included), so a
-        // private edit changes the key while an unchanged module keeps it.
-        let module_bytes = serde_json::to_vec(module).expect("ModuleIrV2 serializable for digest");
-        let module_digest = format!("{:x}", Sha256::digest(&module_bytes));
-        let key_material = format!(
-            "{module_digest}|llvm-ir|{}|{}|{}|{}|{}",
-            driver.target_triple(),
-            opts.opt_level,
-            opts.debug,
-            opts.safety_checks,
-            driver.fingerprint()
-        );
-        let key = format!("{:x}", Sha256::digest(key_material.as_bytes()));
-        let obj_path = obj_dir.join(format!("mod_{key}.o"));
-        let bytes = if obj_path.is_file() {
-            std::fs::read(&obj_path).map_err(|e| {
-                crate::spi::native_codegen_error(
-                    "E-NATIVE-TOOLCHAIN-FAILED",
-                    format!("failed to read cached object `{}`: {e}", obj_path.display()),
-                    "check cache directory permissions",
-                )
-            })?
-        } else {
-            let ll = codegen::emit_module(m, &cg_opts)?;
-            ll_concat.push_str(&ll);
-            let obj = driver.compile_ll_text_to_object(&ll, opts.opt_level, opts.debug)?;
-            let tmp = obj_dir.join(format!(".mod_{key}.o.tmp"));
-            std::fs::write(&tmp, &obj).map_err(|e| {
-                crate::spi::native_codegen_error(
-                    "E-NATIVE-TOOLCHAIN-FAILED",
-                    format!("failed to write object `{}`: {e}", tmp.display()),
-                    "check cache directory permissions",
-                )
-            })?;
-            std::fs::rename(&tmp, &obj_path).map_err(|e| {
-                crate::spi::native_codegen_error(
-                    "E-NATIVE-TOOLCHAIN-FAILED",
-                    format!("failed to publish object `{}`: {e}", obj_path.display()),
-                    "check cache directory permissions",
-                )
-            })?;
-            obj
-        };
-        obj_bytes.push(bytes);
+        let (obj, _) = super::module_object_cache_fn::cached_module_object(
+            "llvm-ir",
+            &driver,
+            m,
+            opts,
+            &obj_dir,
+            || {
+                let ll = codegen::emit_module(m, &cg_opts)?;
+                ll_concat.push_str(&ll);
+                driver.compile_ll_text_to_object(&ll, opts.opt_level, opts.debug)
+            },
+        )?;
+        obj_bytes.push(obj);
     }
 
     // 5. Link all module .o + runtime into the final executable.

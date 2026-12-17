@@ -27,7 +27,6 @@ pub fn compile_tu_module_with_mode_bag(
     let mut declarations: Vec<FunctionDecl> = Vec::new();
     let mut all_globals: Vec<GlobalVarDecl> = Vec::new();
     // Per-unit append-only signature logs: each parsed declaration records
-    // `(unit_log, visible_upto)` instead of cloning the whole running
     // signature map, keeping name-resolution state linear in TU size.
     let mut sig_logs: Vec<Vec<(String, Signature)>> = Vec::new();
 

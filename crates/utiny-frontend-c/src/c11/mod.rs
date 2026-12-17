@@ -101,3 +101,5 @@ use sync_c11_top_level_fn::{
     declaration_environment, signatures_compatible, sync_c11_top_level, try_load_cached_c11,
 };
 use tokenize_bag_with_mode_fn::tokenize_bag_with_mode;
+
+use parse_declaration_attribute_fn::parse_pointer_stars_with_attrs;

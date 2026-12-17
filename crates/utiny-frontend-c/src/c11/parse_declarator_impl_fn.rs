@@ -12,15 +12,11 @@ pub(super) fn parse_declarator_impl(
     env: &mut C11TypeEnv,
     decay_unsized_array: bool,
 ) -> C11Result<(String, C11Type, Qualifiers, Range<usize>)> {
+    // GNU attributes and reserved gap idents may interleave with the
+    // pointer stars (`struct s * __attribute__((aligned(1))) *p;`,
+    // fs/mount.h:71); one loop covers every interleaving.
     let (ty_after_stars, final_quals) =
-        parse_pointer_stars(base_ty, base_quals, tokens, index, file, env)?;
-
-    // GNU attributes may sit between the pointer stars and the identifier
-    // (`void * __attribute__((must_check)) fn(...)`); skip them without
-    // interpretation.
-    while is_declaration_attribute_start(tokens, *index) {
-        consume_declaration_attribute(tokens, index, file, source_len)?;
-    }
+        parse_pointer_stars_with_attrs(base_ty, base_quals, tokens, index, file, source_len, env)?;
 
     // Check function pointer declarator: `(*[const] name[[N]...])(param_types)`
     // and ISO C11 §6.7.6.3p8 function-parameter decay: `(name)(param_types)`
@@ -64,6 +60,11 @@ pub(super) fn parse_declarator_impl(
                 _ => break,
             }
             *index += 1;
+        }
+        // GNU attributes may sit between `*` and the inner declarator
+        // (`int (* __attribute__((may_alias)))(void)`).
+        while is_declaration_attribute_start(tokens, *index) {
+            consume_declaration_attribute(tokens, index, file, source_len)?;
         }
         let (name, span) = match tokens.get(*index) {
             Some(Token {

@@ -114,7 +114,10 @@ pub(super) fn parse_struct_fields(
             )?;
             continue;
         }
-        let (fbase_ptr, fptr_quals) = parse_pointer_stars(fbase, fquals, tokens, index, file, env)?;
+        // GNU attributes and reserved gap idents may interleave with the
+        // pointer stars of a member declarator (fs/mount.h:71).
+        let (fbase_ptr, fptr_quals) =
+            parse_pointer_stars_with_attrs(fbase, fquals, tokens, index, file, source_len, env)?;
         if matches!(
             (tokens.get(*index), tokens.get(*index + 1)),
             (

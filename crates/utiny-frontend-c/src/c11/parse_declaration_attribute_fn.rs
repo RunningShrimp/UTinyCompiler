@@ -91,3 +91,58 @@ pub(super) fn consume_declaration_attribute(
         }
     }
 }
+
+/// Skips a reserved-namespace identifier in the gap between the declaration
+/// specifiers and the declarator (`note_buf_t __percpu *crash_notes;`,
+/// mm/percpu.c: the kernel `__percpu_qual` macro chain leaves such a token
+/// after macro painting). Only `__`-prefixed identifiers immediately
+/// followed by an attribute or a pointer star are skipped, so ordinary
+/// misspelled declarations still diagnose.
+pub(super) fn skip_reserved_gap_ident(tokens: &[Token], index: &mut usize) -> bool {
+    let is_reserved = matches!(
+        tokens.get(*index).map(|t| &t.kind),
+        Some(TokenKind::Ident(n)) if n.starts_with("__")
+    );
+    let continues_declarator = matches!(
+        tokens.get(*index + 1).map(|t| &t.kind),
+        Some(TokenKind::Symbol(s)) if s == "*"
+    ) || is_declaration_attribute_start(tokens, *index + 1);
+    if is_reserved && continues_declarator {
+        *index += 1;
+        true
+    } else {
+        false
+    }
+}
+
+/// Pointer-declarator front with GNU attribute positions: reserved gap
+/// idents, pointer stars and `__attribute__((...))` may interleave freely
+/// (`struct s * __attribute__((aligned(1))) *p;`, fs/mount.h:71). One loop
+/// subsumes the stars-only and stars-then-attrs shapes the call sites used
+/// to spell out.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn parse_pointer_stars_with_attrs(
+    mut ty: C11Type,
+    mut quals: Qualifiers,
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+) -> C11Result<(C11Type, Qualifiers)> {
+    loop {
+        let before = *index;
+        while skip_reserved_gap_ident(tokens, index) {}
+        let (next_ty, next_quals) = parse_pointer_stars(ty, quals, tokens, index, file, env)?;
+        ty = next_ty;
+        quals = next_quals;
+        let mut progressed = *index != before;
+        while is_declaration_attribute_start(tokens, *index) {
+            consume_declaration_attribute(tokens, index, file, source_len)?;
+            progressed = true;
+        }
+        if !progressed {
+            return Ok((ty, quals));
+        }
+    }
+}

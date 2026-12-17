@@ -117,25 +117,20 @@ impl DeclParser {
         if self.consume_sym(";") {
             return Ok(None);
         }
-        let (return_type, _ptr_quals) = parse_pointer_stars(
+        // GNU attributes and reserved gap idents may sit between the
+        // declaration specifiers and the declarator, among the pointer
+        // stars (`struct s * __attribute__((aligned(1))) *p;`,
+        // fs/mount.h:71) or ahead of them (`note_buf_t __percpu
+        // *crash_notes`, mm/percpu.c); one loop covers every interleaving.
+        let (return_type, _ptr_quals) = parse_pointer_stars_with_attrs(
             base_ret.clone(),
             base_quals,
             &self.tokens,
             &mut self.index,
             &self.file,
+            self.source_len,
             env,
         )?;
-        // GNU attributes may sit between the pointer stars and the
-        // identifier (`void * __attribute__((must_check)) fn(...)`); skip
-        // them without interpretation.
-        while is_declaration_attribute_start(&self.tokens, self.index) {
-            consume_declaration_attribute(
-                &self.tokens,
-                &mut self.index,
-                &self.file,
-                self.source_len,
-            )?;
-        }
         // A completed specifier plus trailing GNU attributes and no declarator
         // is a tagged struct/enum definition (text-patching.h
         // `struct patched_insn { ... } __attribute__((packed));`): consume the

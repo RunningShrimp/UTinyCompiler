@@ -241,12 +241,13 @@ impl DeclParser {
             if !self.consume_sym(",") {
                 break;
             }
-            let (nt, nq) = parse_pointer_stars(
+            let (nt, nq) = parse_pointer_stars_with_attrs(
                 base_ret.clone(),
                 base_quals,
                 &self.tokens,
                 &mut self.index,
                 &self.file,
+                self.source_len,
                 env,
             )?;
             let (nn, ns) = self.expect_ident()?;

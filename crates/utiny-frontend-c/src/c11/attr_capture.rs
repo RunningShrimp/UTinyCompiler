@@ -126,6 +126,14 @@ fn attr_facts_from_span(
             match s.as_str() {
                 "(" => {
                     depth += 1;
+                    // Paren opening an attribute-argument group (depth 3+)
+                    // stays inside the segment: `aligned(sizeof(int))` needs
+                    // balanced parens for the constant fold, and the
+                    // aligned-argument extraction walks them. Only the two
+                    // wrapper parens (`__attribute__((`) sit at depth <= 2.
+                    if depth >= 3 {
+                        seg.push(t);
+                    }
                     continue;
                 }
                 ")" => {
@@ -137,7 +145,9 @@ fn attr_facts_from_span(
                         }
                         break;
                     }
-                    // Closing paren of an argument list stays out of the segment.
+                    // Paren closing an argument group stays inside the
+                    // segment so the argument token range stays balanced.
+                    seg.push(t);
                     continue;
                 }
                 "," if depth == 2 => {

@@ -158,6 +158,7 @@ impl Lowerer {
             extern_imports: Vec::new(),
             exports: Default::default(),
             lazy_functions: BTreeMap::new(),
+            asm_units: Vec::new(),
         }
     }
 }

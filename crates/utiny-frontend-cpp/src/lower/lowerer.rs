@@ -42,6 +42,7 @@ impl<'u> Lowerer<'u> {
                 functions: self.functions.clone(),
                 init_functions: init_functions.clone(),
                 itables: self.itables.clone(),
+                asm_units: Vec::new(),
             };
             m.compute_interface_digest()
         };
@@ -60,6 +61,7 @@ impl<'u> Lowerer<'u> {
             functions: self.functions.clone(),
             init_functions,
             itables: self.itables.clone(),
+            asm_units: Vec::new(),
         };
         if std::env::var("CPP20_DUMP_IR").is_ok() {
             eprintln!("{:#?}", module);

@@ -294,6 +294,7 @@ pub fn compile_tu_module_with_mode_bag(
         functions,
         init_functions,
         itables: Vec::new(),
+        asm_units: Vec::new(),
     };
     module.interface_digest = module.compute_interface_digest();
     (Some(module), bag)

@@ -19,6 +19,7 @@ mod block_slice_string;
 mod function;
 mod helpers;
 mod ir;
+mod ir_asm_unit;
 mod types_state;
 mod ub_lifetime;
 

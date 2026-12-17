@@ -225,6 +225,7 @@ pub fn compile_rust_unit(ctx: &UnitCompileContext<'_>) -> FrontendUnitOutput {
         functions: program.functions,
         init_functions: Vec::new(),
         itables: program.itables,
+        asm_units: Vec::new(),
     };
     let interface_digest = module_ir.compute_interface_digest();
     module_ir.interface_digest = interface_digest.clone();

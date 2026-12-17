@@ -992,6 +992,7 @@ fn test_native_m3c_07_refcell_lifecycle_and_conflict_trap() {
         type_table: table,
         functions: vec![main_fn],
         itables: vec![],
+        asm_units: Vec::new(),
         extern_imports: Vec::new(),
         lazy_functions: BTreeMap::new(),
         exports: Default::default(),

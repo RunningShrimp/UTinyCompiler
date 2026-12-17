@@ -156,6 +156,7 @@ pub(super) fn compile_with_cache_bag_inner(
             extern_imports: Vec::new(),
             exports: Default::default(),
             lazy_functions: BTreeMap::new(),
+            asm_units: Vec::new(),
         }),
         bag,
     )

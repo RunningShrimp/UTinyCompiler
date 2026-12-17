@@ -483,6 +483,7 @@ fn test_native_m4_a11_native_extern_link_and_emit() {
         }],
         init_functions: vec![],
         itables: vec![],
+        asm_units: Vec::new(),
     };
     m.interface_digest = m.compute_interface_digest();
     let vmod = verify_module_ir_v2(m).expect("valid module");

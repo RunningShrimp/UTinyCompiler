@@ -49,6 +49,7 @@ fn program_with(functions: Vec<FunctionIrV2>) -> ProgramIrV2 {
         type_table: table,
         functions,
         itables: Vec::new(),
+        asm_units: Vec::new(),
         extern_imports: Vec::new(),
         lazy_functions: BTreeMap::new(),
         exports: Default::default(),

@@ -109,6 +109,7 @@ fn build(module_id: &str, specs: &[ExportSpec]) -> utiny_ir::v2::VerifiedModuleI
         functions,
         init_functions: Vec::new(),
         itables: Vec::new(),
+        asm_units: Vec::new(),
     };
     module.interface_digest = module.compute_interface_digest();
     verify_module_ir_v2(module).expect("fixture module must verify")

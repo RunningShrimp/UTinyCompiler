@@ -158,6 +158,12 @@ pub fn link_modules_v2_bag_extern(
         extern_imports,
         exports,
         lazy_functions: BTreeMap::new(),
+        // asm-cpp modules never reach the linker (no functions, no entry), but
+        // the struct field stays complete for the shared constructor.
+        asm_units: active_mods
+            .iter()
+            .flat_map(|m| m.asm_units.iter().cloned())
+            .collect(),
     };
 
     // Mandatory whole-program verification before returning VerifiedIrV2!

@@ -110,6 +110,7 @@ fn base_module(
         functions,
         init_functions: Vec::new(),
         itables: Vec::new(),
+        asm_units: Vec::new(),
     };
     module.interface_digest = module.compute_interface_digest();
     verify_module_ir_v2(module).expect("fixture module must verify")

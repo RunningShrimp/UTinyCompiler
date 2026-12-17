@@ -39,6 +39,11 @@ pub(super) fn add_ir_verify_rules(reg: &mut ExplainRegistry) {
                 "IR channel operations must respect send-only, receive-only, or bidirectional channel types",
             ),
             (
+                "E-IR-ASM-UNIT",
+                "preprocess-only assembly program has an invalid shape",
+                "an asm-cpp/0.1 program must carry no functions and at least one preprocessed assembly unit (the mid end never participates)",
+            ),
+            (
                 "E-IR-DIGEST",
                 "IR module or type-table digest mismatch",
                 "verified IR digests must equal the SHA-256 of their canonical representation",

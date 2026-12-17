@@ -291,6 +291,7 @@ fn test_m6_security_boundary_hardening() {
             }],
         }],
         itables: Vec::new(),
+        asm_units: Vec::new(),
         extern_imports: Vec::new(),
         lazy_functions: BTreeMap::new(),
         exports: Default::default(),

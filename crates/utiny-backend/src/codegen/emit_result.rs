@@ -89,6 +89,7 @@ pub fn emit_module(module: &VerifiedModuleIrV2, opts: &CodegenOptions) -> Diagno
         itables: m.itables.clone(),
         extern_imports: Vec::new(),
         exports: Default::default(),
+        asm_units: m.asm_units.clone(),
     };
     // Record module imports so `CallExtern { import_idx }` resolves to the extern symbol.
     em.module_imports = m

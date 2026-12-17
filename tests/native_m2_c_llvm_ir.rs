@@ -760,6 +760,7 @@ fn test_native_m2_17_stderr_builtin_and_strconv() {
             }],
         }],
         itables: vec![],
+        asm_units: Vec::new(),
         extern_imports: Vec::new(),
         lazy_functions: BTreeMap::new(),
         exports: Default::default(),
@@ -967,6 +968,7 @@ fn test_native_m2_18_module_imports_and_type_lowering() {
         }],
         init_functions: vec![],
         itables: vec![],
+        asm_units: Vec::new(),
     };
     m.interface_digest = m.compute_interface_digest();
     let verified = verify_module_ir_v2(m).expect("valid module");
@@ -994,6 +996,7 @@ fn test_native_m2_18_module_imports_and_type_lowering() {
         type_table: verified.module().local_type_table.clone(),
         functions: verified.module().functions.clone(),
         itables: vec![],
+        asm_units: Vec::new(),
         extern_imports: Vec::new(),
         lazy_functions: BTreeMap::new(),
         exports: Default::default(),
@@ -1442,6 +1445,7 @@ fn test_native_m2_22_ir_level_mega_coverage() {
         type_table: table,
         functions: vec![main_fn, f32work, voidfn, usevoid, withlocals, strs],
         itables: vec![],
+        asm_units: Vec::new(),
         extern_imports: Vec::new(),
         lazy_functions: BTreeMap::new(),
         exports: Default::default(),
@@ -1617,6 +1621,7 @@ fn test_native_m2_24_ir_union_rmw_and_const_bool() {
         type_table: table,
         functions: vec![main_fn],
         itables: vec![],
+        asm_units: Vec::new(),
         extern_imports: Vec::new(),
         lazy_functions: BTreeMap::new(),
         exports: Default::default(),
@@ -1795,6 +1800,7 @@ fn test_native_m2_25_tylower_param_probe_and_debug_without_sources() {
         type_table: table,
         functions: vec![main_fn, probe],
         itables: vec![],
+        asm_units: Vec::new(),
         extern_imports: Vec::new(),
         lazy_functions: BTreeMap::new(),
         exports: Default::default(),
@@ -1879,6 +1885,7 @@ fn test_native_m2_26_toolchain_driver_error_paths() {
             }],
             init_functions: vec![],
             itables: vec![],
+            asm_units: Vec::new(),
         };
         m.interface_digest = m.compute_interface_digest();
         verify_module_ir_v2(m).expect("valid module")
@@ -2216,6 +2223,7 @@ fn test_native_m2_27_ir_memory_and_aggregate_ops() {
         type_table: table,
         functions: vec![main_fn],
         itables: vec![],
+        asm_units: Vec::new(),
         extern_imports: Vec::new(),
         lazy_functions: BTreeMap::new(),
         exports: Default::default(),

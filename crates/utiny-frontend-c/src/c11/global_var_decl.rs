@@ -161,6 +161,16 @@ impl DeclParser {
                 env,
             )?;
             let aligned = pre_facts.aligned.or(post_facts.aligned);
+            // GNU transparent_union trailing a typedef alias
+            // (`typedef union {...} T __attribute__((transparent_union));`,
+            // mm.h:2265 release_pages_arg — the attribute sits after the
+            // alias declarator, so parse_union_specifier never sees it):
+            // mark the union so call sites accept member-type arguments.
+            if pre_facts.transparent_union || post_facts.transparent_union {
+                if let C11Type::Union(id) = final_ty.strip_aligned() {
+                    env.unions[*id].transparent = true;
+                }
+            }
             self.expect_sym(";")?;
             if let Some(n) = aligned {
                 final_ty = C11Type::Aligned(Box::new(final_ty), n);

@@ -5,12 +5,13 @@
 //! diverged from clang's values on the original source (measured: packed
 //! struct 7 vs 8 bytes, `aligned(16)` record 4 vs 16 bytes, typedef-aligned
 //! member placement). This module is the single interpretation point:
-//! `packed` flags, `aligned(N)` constant evaluation, an explicit diagnostic
-//! for type-affecting attributes this compiler does not implement
-//! (`mode`, `address_space`, `transparent_union`, `copy`, `force`), and a
-//! plain skip for layout-neutral ones (`section`, `used`, `counted_by`, ...).
-//! Attribute spellings are normalized (`__packed__` == `packed`) and record
-//! prefix and trailing positions feed the same facts.
+//! `packed` flags, `aligned(N)` constant evaluation, `transparent_union` as a
+//! union-type fact consumed by call-argument checking (W4-A), an explicit
+//! diagnostic for type-affecting attributes this compiler does not implement
+//! (`mode`, `address_space`, `copy`, `force`), and a plain skip for
+//! layout-neutral ones (`section`, `used`, `counted_by`, ...). Attribute
+//! spellings are normalized (`__packed__` == `packed`) and record prefix and
+//! trailing positions feed the same facts.
 
 use super::*;
 
@@ -18,6 +19,10 @@ use super::*;
 pub(crate) struct TypeAttrFacts {
     pub(crate) packed: bool,
     pub(crate) aligned: Option<u64>,
+    /// GNU `transparent_union` on a union type (typedef trailing form, tag
+    /// prefix form and `}` trailing form): call arguments accept the union
+    /// itself or any member type (GCC "attribute transparent_union").
+    pub(crate) transparent_union: bool,
 }
 
 impl TypeAttrFacts {
@@ -25,6 +30,7 @@ impl TypeAttrFacts {
         Self {
             packed: false,
             aligned: None,
+            transparent_union: false,
         }
     }
 
@@ -35,18 +41,13 @@ impl TypeAttrFacts {
         if other.aligned.is_some() {
             self.aligned = other.aligned;
         }
+        self.transparent_union |= other.transparent_union;
     }
 }
 
 /// Type-affecting attributes utiny does not implement. Silently dropping them
 /// would miscompile layout/ABI, so they get an explicit diagnostic instead.
-const TYPE_ATTR_UNSUPPORTED: [&str; 5] = [
-    "mode",
-    "address_space",
-    "transparent_union",
-    "copy",
-    "force",
-];
+const TYPE_ATTR_UNSUPPORTED: [&str; 4] = ["mode", "address_space", "copy", "force"];
 
 /// Captures every attribute at the current position and returns its layout
 /// facts, advancing `index` past them. Replaces the plain skip loops at
@@ -181,6 +182,17 @@ fn attr_facts_from_seg(
         return Ok(TypeAttrFacts {
             packed: true,
             aligned: None,
+            transparent_union: false,
+        });
+    }
+    if name == "transparent_union" {
+        // GNU transparent_union: recorded as a union-type fact; the union
+        // definition site flips `C11UnionDef::transparent` and call-argument
+        // lowering accepts the union itself or any member type.
+        return Ok(TypeAttrFacts {
+            packed: false,
+            aligned: None,
+            transparent_union: true,
         });
     }
     if name == "aligned" {
@@ -227,6 +239,7 @@ fn attr_facts_from_seg(
         return Ok(TypeAttrFacts {
             packed: false,
             aligned: Some(n),
+            transparent_union: false,
         });
     }
     if TYPE_ATTR_UNSUPPORTED.contains(&name.as_str()) {

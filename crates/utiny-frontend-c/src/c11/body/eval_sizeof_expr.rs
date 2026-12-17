@@ -59,6 +59,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         expr: &Expr,
         expected: &C11Type,
     ) -> C11Result<()> {
+        // GNU transparent_union (W4-A): a statically typed member argument is
+        // passed by value through MakeUnion ahead of the plain machinery.
+        if matches!(expected.strip_aligned(), C11Type::Union(id) if self.env.unions[*id].transparent)
+            && self.lower_transparent_union_arg(expr, expected)?
+        {
+            return Ok(());
+        }
         if matches!(expected, C11Type::Pointer { .. } | C11Type::FuncPtr { .. })
             && expr.const_int_value(self.env) == Some(0)
         {
@@ -122,6 +129,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
         }
         let aty = self.lower_expr(expr)?;
+        // GNU transparent_union (W4-A): match on the lowered type for
+        // statically opaque expressions (address-of, casts, ...).
+        if matches!(expected.strip_aligned(), C11Type::Union(id) if self.env.unions[*id].transparent)
+            && !aty.is_poisoned()
+            && self.lower_transparent_union_wrap(expr, expected, &aty)?
+        {
+            return Ok(());
+        }
         self.check_implicit_narrowing(expr, &aty, expected, None);
         self.emit_implicit_convert(&aty, expected, &expr.span())
     }

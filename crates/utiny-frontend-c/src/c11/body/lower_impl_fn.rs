@@ -184,10 +184,12 @@ pub(super) fn lower_impl(
     // resolves identifiers via `local_type_scopes`, which held only block
     // locals before, so parameters fell back to `int` and member access
     // failed. Popped on both exits so a failed body cannot leak names.
-    lowerer
-        .env
-        .local_type_scopes
-        .push(def.params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect());
+    lowerer.env.local_type_scopes.push(
+        def.params
+            .iter()
+            .map(|p| (p.name.clone(), p.ty.clone()))
+            .collect(),
+    );
     let parsed_block = lowerer.parse_block(false);
     lowerer.env.local_type_scopes.pop();
     let terminates = parsed_block?;

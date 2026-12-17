@@ -44,8 +44,9 @@ fn project_input(p: &TempProject, profile: &str) -> ProjectInput {
 /// Builds and runs in the VM, asserting the captured stdout (must build).
 fn run_native_expect_stdout(p: &TempProject, profile: &str, src: &str, expected: &str) {
     p.write("main.c", src);
-    let outcome =
-        Session::new().build(&project_input(p, profile)).unwrap_or_else(|e| panic!("must build, got: {e:?}"));
+    let outcome = Session::new()
+        .build(&project_input(p, profile))
+        .unwrap_or_else(|e| panic!("must build, got: {e:?}"));
     let verified = match &outcome.program {
         CompiledProgram::V2(v) => v,
         _ => panic!("expected a V2 program"),

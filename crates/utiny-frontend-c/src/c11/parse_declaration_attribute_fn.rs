@@ -92,12 +92,82 @@ pub(super) fn consume_declaration_attribute(
     }
 }
 
+/// Lookahead for `skip_reserved_gap_ident`: starting at an attribute-group
+/// position, do the groups still lead to a pointer star? Only that shape
+/// (`note_buf_t __percpu __attribute__((x)) *crash_notes`) proves the
+/// reserved identifier was a qualifier-style gap token. When the tokens
+/// after the attribute groups end a declarator or name the entity
+/// (`typedef unsigned long __u64 __attribute__((aligned(8)));`,
+/// uapi/linux/types.h `__s128`/`__u128`), the identifier is the declarator
+/// *name* and must stay in place for the name parser.
+fn attr_groups_then_pointer_star(tokens: &[Token], mut i: usize) -> bool {
+    loop {
+        if matches!(
+            tokens.get(i).map(|t| &t.kind),
+            Some(TokenKind::Ident(n)) if n == "__attribute__" || n == "__attribute"
+        ) {
+            i += 1;
+            let mut depth = 0usize;
+            while let Some(tok) = tokens.get(i) {
+                if let TokenKind::Symbol(s) = &tok.kind {
+                    match s.as_str() {
+                        "(" => depth += 1,
+                        ")" => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                i += 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if matches!(
+            tokens.get(i).map(|t| &t.kind),
+            Some(TokenKind::Symbol(s)) if s == "["
+        ) && matches!(
+            tokens.get(i + 1).map(|t| &t.kind),
+            Some(TokenKind::Symbol(s2)) if s2 == "["
+        ) {
+            // C23 `[[ ... ]]` group: skip to the closing `]]`.
+            i += 2;
+            while let Some(tok) = tokens.get(i) {
+                if let TokenKind::Symbol(s) = &tok.kind {
+                    if s == "]"
+                        && matches!(
+                            tokens.get(i + 1).map(|t| &t.kind),
+                            Some(TokenKind::Symbol(s2)) if s2 == "]"
+                        )
+                    {
+                        i += 2;
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            continue;
+        }
+        break;
+    }
+    matches!(
+        tokens.get(i).map(|t| &t.kind),
+        Some(TokenKind::Symbol(s)) if s == "*"
+    )
+}
+
 /// Skips a reserved-namespace identifier in the gap between the declaration
 /// specifiers and the declarator (`note_buf_t __percpu *crash_notes;`,
 /// mm/percpu.c: the kernel `__percpu_qual` macro chain leaves such a token
 /// after macro painting). Only `__`-prefixed identifiers immediately
-/// followed by an attribute or a pointer star are skipped, so ordinary
-/// misspelled declarations still diagnose.
+/// followed by a pointer star, or by attribute groups that themselves lead
+/// to a pointer star, are skipped; when the attribute groups end the
+/// declarator the identifier is the declarator name (`typedef ... __u64
+/// __attribute__((aligned(8)));`) and stays, so ordinary misspelled
+/// declarations still diagnose.
 pub(super) fn skip_reserved_gap_ident(tokens: &[Token], index: &mut usize) -> bool {
     let is_reserved = matches!(
         tokens.get(*index).map(|t| &t.kind),
@@ -106,7 +176,7 @@ pub(super) fn skip_reserved_gap_ident(tokens: &[Token], index: &mut usize) -> bo
     let continues_declarator = matches!(
         tokens.get(*index + 1).map(|t| &t.kind),
         Some(TokenKind::Symbol(s)) if s == "*"
-    ) || is_declaration_attribute_start(tokens, *index + 1);
+    ) || attr_groups_then_pointer_star(tokens, *index + 1);
     if is_reserved && continues_declarator {
         *index += 1;
         true

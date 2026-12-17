@@ -26,6 +26,8 @@ impl C11Type {
                 | Self::ULong
                 | Self::LongLong
                 | Self::ULongLong
+                | Self::Int128
+                | Self::UInt128
                 | Self::Enum(_)
                 | Self::BitInt { .. }
         )
@@ -81,6 +83,11 @@ impl C11Type {
             Self::UInt => Some((IntWidth::I32, false)),
             Self::Long | Self::LongLong => Some((IntWidth::I64, true)),
             Self::ULong | Self::ULongLong => Some((IntWidth::I64, false)),
+            // GNU 128-bit ints ride the documented i64/u64 IR carrier
+            // (`C11TypeEnv::intern_ir`, same precedent as `_BitInt`); the
+            // true width and rank live in `int_rank`/`size_and_align`.
+            Self::Int128 => Some((IntWidth::I64, true)),
+            Self::UInt128 => Some((IntWidth::I64, false)),
             Self::BitInt { signed, .. } => Some((IntWidth::I64, *signed)),
             _ => None,
         }
@@ -113,6 +120,8 @@ impl C11Type {
             Self::Int | Self::UInt => 4,
             Self::Long | Self::ULong => 5,
             Self::LongLong | Self::ULongLong => 6,
+            // GCC: `__int128` ranks above `long long` (GNU C manual).
+            Self::Int128 | Self::UInt128 => 7,
             _ => 0,
         }
     }
@@ -120,7 +129,13 @@ impl C11Type {
     fn is_signed_int(&self) -> bool {
         matches!(
             self,
-            Self::Char | Self::SChar | Self::Short | Self::Int | Self::Long | Self::LongLong
+            Self::Char
+                | Self::SChar
+                | Self::Short
+                | Self::Int
+                | Self::Long
+                | Self::LongLong
+                | Self::Int128
         )
     }
 
@@ -129,6 +144,7 @@ impl C11Type {
             Self::Int => Self::UInt,
             Self::Long => Self::ULong,
             Self::LongLong => Self::ULongLong,
+            Self::Int128 => Self::UInt128,
             other => other.clone(),
         }
     }

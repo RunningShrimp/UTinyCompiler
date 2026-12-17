@@ -58,6 +58,7 @@ pub(super) fn parse_union_specifier(
                     align: 1,
                     ir_id: placeholder_ir,
                     def_digest: "__incomplete__".to_owned(),
+                    transparent: false,
                 });
                 env.union_by_name.insert(tag_name, id);
                 return Ok(C11Type::Union(id));
@@ -274,6 +275,7 @@ pub(super) fn parse_union_specifier(
             align: union_align,
             ir_id,
             def_digest,
+            transparent: facts.transparent_union,
         });
     } else {
         env.unions[id] = C11UnionDef {
@@ -284,6 +286,7 @@ pub(super) fn parse_union_specifier(
             align: union_align,
             ir_id,
             def_digest,
+            transparent: facts.transparent_union,
         };
     }
     env.union_by_name.insert(tag_name, id);

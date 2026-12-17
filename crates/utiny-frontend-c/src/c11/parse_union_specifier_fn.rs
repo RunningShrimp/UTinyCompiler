@@ -206,23 +206,21 @@ pub(super) fn parse_union_specifier(
         anon_flags.push(is_anon);
     }
     *index += 1;
-    if fields.is_empty() {
-        if env.mode != CStandardMode::C11Native {
-            return Err(c11_error(
-                file,
-                tag_span,
-                "E-TYPE-EMPTY-STRUCT",
-                "type_check",
-                "C11 does not permit an empty union",
-            ));
-        }
-        // GNU extension: an empty union is a complete record with size 0
-        // and alignment 1 (CONFIG-off member lists, mm/slab.h
-        // slabobj_ext), mirroring the empty-struct rule in
-        // parse_struct_specifier_fn/layout.rs. The IR side represents it
-        // like an empty struct; visit_aggregate no longer demands
-        // non-empty unions.
+    if fields.is_empty() && env.mode != CStandardMode::C11Native {
+        return Err(c11_error(
+            file,
+            tag_span,
+            "E-TYPE-EMPTY-STRUCT",
+            "type_check",
+            "C11 does not permit an empty union",
+        ));
     }
+    // GNU extension (c11-native): an empty union is a complete record with
+    // size 0 and alignment 1 (CONFIG-off member lists, mm/slab.h
+    // slabobj_ext), mirroring the empty-struct rule in
+    // parse_struct_specifier_fn/layout.rs. The IR side represents it
+    // like an empty struct; visit_aggregate no longer demands
+    // non-empty unions.
     let size = align_up(max_size, max_align);
     if size > MAX_BY_VALUE_AGGREGATE_BYTES {
         let mut diag = c11_error(

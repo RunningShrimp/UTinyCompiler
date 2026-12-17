@@ -1,7 +1,10 @@
 use super::*;
 
+mod parse_const_u64_fn;
 mod parse_offsetof_fn;
 mod parse_types_compatible_fn;
+use parse_const_u64_fn::parse_const_sizeof_expr_operand;
+pub(super) use parse_const_u64_fn::{consume_trailing_quals, parse_const_u64};
 use parse_offsetof_fn::parse_builtin_offsetof;
 use parse_types_compatible_fn::parse_builtin_types_compatible_p;
 
@@ -16,23 +19,29 @@ pub(super) fn parse_const_unary(
     file: &str,
     source_len: usize,
     env: &mut C11TypeEnv,
-) -> C11Result<i128> {
+) -> C11Result<ConstVal> {
     if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "-") {
         *index += 1;
-        return Ok(-parse_const_unary(tokens, index, file, source_len, env)?);
+        return Ok(ConstVal::neg(parse_const_unary(
+            tokens, index, file, source_len, env,
+        )?));
     }
     if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "+") {
         *index += 1;
         return parse_const_unary(tokens, index, file, source_len, env);
     }
+    // `~` must respect the operand's type: `~0U` folds to 4294967295 inside
+    // `unsigned int`, not to -1 (K-14: kernel mm_types.h:2004 misfire).
     if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "~") {
         *index += 1;
-        return Ok(!parse_const_unary(tokens, index, file, source_len, env)?);
+        return Ok(ConstVal::bitnot(parse_const_unary(
+            tokens, index, file, source_len, env,
+        )?));
     }
     if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "!") {
         *index += 1;
-        return Ok(i128::from(
-            parse_const_unary(tokens, index, file, source_len, env)? == 0,
+        return Ok(ConstVal::logical(
+            parse_const_unary(tokens, index, file, source_len, env)?.bits == 0,
         ));
     }
     if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Keyword(k), .. }) if k == "sizeof")
@@ -52,10 +61,12 @@ pub(super) fn parse_const_unary(
         let (sz, _) = env
             .size_and_align(&ty)
             .ok_or_else(|| incomplete_err(file, sp, "sizeof"))?;
-        return Ok(i128::from(sz));
+        return Ok(ConstVal::new(i128::from(sz), 64, true));
     }
-    if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Keyword(k), .. }) if matches!(k.as_str(), "_Alignof" | "alignof"))
-    {
+    if matches!(
+        tokens.get(*index),
+        Some(Token { kind: TokenKind::Keyword(k), .. }) if matches!(k.as_str(), "_Alignof" | "alignof")
+    ) {
         let sp = tokens[*index].span.clone();
         *index += 1;
         expect_slice_sym(tokens, index, "(", file, source_len)?;
@@ -71,7 +82,7 @@ pub(super) fn parse_const_unary(
         let (_, al) = env
             .size_and_align(&ty)
             .ok_or_else(|| incomplete_err(file, sp, "alignof"))?;
-        return Ok(i128::from(al));
+        return Ok(ConstVal::new(i128::from(al), 64, true));
     }
     if let Some(Token {
         kind: TokenKind::Ident(n),
@@ -79,10 +90,14 @@ pub(super) fn parse_const_unary(
     }) = tokens.get(*index)
     {
         if n == "__builtin_types_compatible_p" {
-            return parse_builtin_types_compatible_p(tokens, index, file, source_len, env);
+            // bool result, int-typed (the helper still folds untyped).
+            let v = parse_builtin_types_compatible_p(tokens, index, file, source_len, env)?;
+            return Ok(ConstVal::new(v, 32, false));
         }
         if n == "__builtin_offsetof" {
-            return parse_builtin_offsetof(tokens, index, file, source_len, env);
+            // offsetof yields size_t (unsigned, 64-bit).
+            let v = parse_builtin_offsetof(tokens, index, file, source_len, env)?;
+            return Ok(ConstVal::new(v, 64, true));
         }
     }
     if matches!(
@@ -94,14 +109,15 @@ pub(super) fn parse_const_unary(
             Some(Token { kind: TokenKind::Keyword(k), .. }) if k == "true"
         );
         *index += 1;
-        return Ok(i128::from(truthy));
+        return Ok(ConstVal::logical(truthy));
     }
     if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "(") {
         let paren_open = *index;
         *index += 1;
         // ISO C11 §6.6: a constant expression may be a cast-expression
         // `(TYPE) operand`: try parenthesized form, else re-read as a cast.
-        match parse_const_i128(tokens, index, file, source_len, env) {
+        // The parenthesized form keeps the inner expression's type.
+        match parse_const_ternary(tokens, index, file, source_len, env) {
             Ok(v) => {
                 if !matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ")")
                 {
@@ -121,9 +137,10 @@ pub(super) fn parse_const_unary(
                 if !is_type_specifier_start(tokens.get(*index), env) {
                     return Err(inner_err);
                 }
-                let (_cast_ty, _cast_quals) =
+                let (cast_ty, cast_quals) =
                     parse_type_specifier_with_quals(tokens, index, file, source_len, env)?;
-                let _ = parse_pointer_stars(_cast_ty, _cast_quals, tokens, index, file, env)?;
+                let target = cast_ty.int_info(env);
+                let _ = parse_pointer_stars(cast_ty, cast_quals, tokens, index, file, env)?;
                 if !matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ")")
                 {
                     return Err(c11_error(
@@ -135,9 +152,14 @@ pub(super) fn parse_const_unary(
                     ));
                 }
                 *index += 1;
-                // The cast itself is value-preserving at constant-evaluation
-                // time; narrowing applies to the operand's stored width only.
-                return parse_const_unary(tokens, index, file, source_len, env);
+                // A cast reinterprets the value through the target type
+                // (C11 6.3.1.3): `(u64)-1` is ULLONG_MAX. Non-integer cast
+                // targets stay value-preserving.
+                let operand = parse_const_unary(tokens, index, file, source_len, env)?;
+                return Ok(match target {
+                    Some((w, signed)) => operand.cast(u32::from(w.bits()), !signed),
+                    None => operand,
+                });
             }
         }
     }
@@ -155,25 +177,35 @@ pub(super) fn parse_const_unary(
             let (ty, bits) = parse_c11_int_literal(text, file, tok.span.clone())?;
             *index += 1;
             let (w, signed) = ty.int_info(env).unwrap();
-            Ok(if signed {
-                i128::from(utiny_core::numerics::sign_extend(bits, w.bits()))
-            } else {
-                i128::from(bits)
-            })
+            let width = u32::from(w.bits());
+            Ok(ConstVal::new(
+                if signed {
+                    i128::from(utiny_core::numerics::sign_extend(bits, w.bits()))
+                } else {
+                    i128::from(bits)
+                },
+                width,
+                !signed,
+            ))
         }
         TokenKind::CharLit(c) => {
             *index += 1;
-            Ok(i128::from(*c))
+            Ok(ConstVal::new(i128::from(*c), 32, false))
         }
         TokenKind::Ident(name) => {
-            if let Some((_, v)) = env
+            if let Some((ty, v)) = env
                 .enum_consts
                 .get(name)
                 .or_else(|| env.constexpr_vals.get(name))
             {
-                let v = *v;
+                let (ty, v) = (ty.clone(), *v);
                 *index += 1;
-                return Ok(v);
+                // Normalize a stored constant through its declared type so
+                // unsigned enumerators/constexprs keep their non-negative
+                // value and signed ones stay sign-extended.
+                let (w, signed) = ty.int_info(env).unwrap_or((IntWidth::I64, true));
+                let width = u32::from(w.bits());
+                return Ok(ConstVal::new(v, width, !signed).cast(width, !signed));
             }
             Err(c11_error(
                 file,
@@ -190,107 +222,5 @@ pub(super) fn parse_const_unary(
             "type_check",
             "expected integer constant expression",
         )),
-    }
-}
-
-/// Folds the constant-expression form `sizeof(IDENT)` / `alignof(IDENT)`
-/// (C11 6.5.3.4) against the body parser's local-type mirror. Only the simple
-/// identifier operand is supported here; `sizeof` of a general expression is
-/// evaluated by the expression lowering path instead.
-#[allow(clippy::too_many_arguments)]
-fn parse_const_sizeof_expr_operand(
-    tokens: &[Token],
-    index: &mut usize,
-    file: &str,
-    source_len: usize,
-    env: &mut C11TypeEnv,
-    sp: &Range<usize>,
-    label: &str,
-    want_align: bool,
-) -> C11Result<i128> {
-    let (name, span) = match tokens.get(*index) {
-        Some(Token {
-            kind: TokenKind::Ident(name),
-            span,
-        }) => (name.clone(), span.clone()),
-        _ => {
-            return Err(c11_error(
-                file,
-                sp.clone(),
-                "E-C11-SYNTAX",
-                "parse",
-                format!("expected type name or declared identifier after {label}("),
-            ));
-        }
-    };
-    *index += 1;
-    let ty = env.local_type(&name).ok_or_else(|| {
-        c11_error(
-            file,
-            span,
-            "E-C11-DECLARATION",
-            "type_check",
-            format!("unknown identifier {name} in {label}"),
-        )
-    })?;
-    let (sz, al) = env.size_and_align(&ty).ok_or_else(|| {
-        c11_error(
-            file,
-            sp.clone(),
-            "E-TYPE-INCOMPLETE",
-            "type_check",
-            format!("cannot apply {label} to incomplete type"),
-        )
-    })?;
-    expect_slice_sym(tokens, index, ")", file, source_len)?;
-    Ok(i128::from(if want_align { al } else { sz }))
-}
-
-pub(super) fn parse_const_u64(
-    tokens: &[Token],
-    index: &mut usize,
-    file: &str,
-    source_len: usize,
-    env: &mut C11TypeEnv,
-) -> C11Result<u64> {
-    let sp = tokens
-        .get(*index)
-        .map(|t| t.span.clone())
-        .unwrap_or(source_len..source_len);
-    let v = parse_const_i128(tokens, index, file, source_len, env)?;
-    if v < 0 {
-        return Err(c11_error(
-            file,
-            sp,
-            "E-TYPE-ARRAY-LENGTH",
-            "type_check",
-            "array length cannot be negative",
-        ));
-    }
-    u64::try_from(v).map_err(|_| {
-        c11_error(
-            file,
-            sp,
-            "E-TYPE-ARRAY-LENGTH",
-            "type_check",
-            "array length exceeds supported bounds",
-        )
-    })
-}
-
-pub(super) fn consume_trailing_quals(tokens: &[Token], index: &mut usize, quals: &mut Qualifiers) {
-    while let Some(Token {
-        kind: TokenKind::Keyword(k),
-        ..
-    }) = tokens.get(*index)
-    {
-        match k.as_str() {
-            "const" => quals.is_const = true,
-            "volatile" => quals.is_volatile = true,
-            "restrict" => quals.is_restrict = true,
-            "_Atomic" => quals.is_atomic = true,
-            _ => break,
-        }
-        *index += 1;
     }
 }

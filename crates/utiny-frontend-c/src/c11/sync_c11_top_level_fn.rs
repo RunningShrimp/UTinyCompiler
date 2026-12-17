@@ -191,7 +191,8 @@ pub(super) fn declaration_environment(
     definitions: &[FunctionDecl],
     env: &C11TypeEnv,
 ) -> Vec<u8> {
-    let mut out = b"utiny.c11.declarations.v2".to_vec();
+    // v3 (K-14): type-aware constant fold changes stored values; drop cached snapshots.
+    let mut out = b"utiny.c11.declarations.v3".to_vec();
     encode_str(&mut out, DATA_MODEL_VERSION);
     encode_str(&mut out, NUMERIC_SEMANTICS_VERSION);
     encode_str(&mut out, TYPE_RULES_VERSION);

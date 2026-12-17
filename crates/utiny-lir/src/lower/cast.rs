@@ -62,10 +62,27 @@ impl Lowerer<'_> {
             }
             CastMode::PtrToPtr => return Ok(src.reg),
             CastMode::StrToPtr => return Ok(src.reg),
-            // Pointer→integer: keep the same SSA register; every backend
-            // (LLVM `ptrtoint`, VM flat encoding) reinterprets the handle.
-            CastMode::PtrToInt => return Ok(src.reg),
-            CastMode::IntToPtr => return Ok(src.reg),
+            // Pointer↔integer must materialise an explicit Cast: the SSA
+            // register's definition-site type is what `verify_lir_ssa` checks
+            // operand uses against, so a bare register reuse leaves a
+            // Ptr-typed definition feeding U64-declared ops (`E-LIR-TYPE:
+            // binop operand type Ptr != declared U64` in the kernel boot
+            // TUs' `__get_heap`). Same-width pairs bitcast; Ptr narrows with
+            // Trunc; an integer widens to Ptr with Sext (signed) / Zext.
+            // Both arms yield the `CastKind`; the shared tail after this
+            // match emits the instruction and returns the fresh register.
+            CastMode::PtrToInt => {
+                if matches!(to_lty, LirType::I64 | LirType::U64) {
+                    CastKind::Bitcast
+                } else {
+                    CastKind::Trunc
+                }
+            }
+            CastMode::IntToPtr => match from_lty {
+                LirType::I64 | LirType::U64 => CastKind::Bitcast,
+                LirType::I8 | LirType::I16 | LirType::I32 => CastKind::Sext,
+                _ => CastKind::Zext,
+            },
             // A byte slice becomes an opaque string handle; the string runtime
             // copies the bytes, so the cast is a `LirStrOp::FromBytes`.
             CastMode::BytesToString => {

@@ -270,10 +270,12 @@ fn static_assert_layout_matches_clang() {
     assert_static_asserts_match_clang("static-asserts", &asserts);
 }
 
-/// 影响类型而本卡不实现的属性必须发明确诊断（不再静默丢弃）。
+/// 影响类型而本卡不实现的属性必须发明确诊断（不再静默丢弃）。形态用内核
+/// compiler_types.h 的 typedef 前缀位（`struct __attribute__((mode(DI))) S`
+/// 会被 clang 自身拒绝，不是合法 C，改用 clang 接受的 typedef 形态）。
 #[test]
 fn unsupported_type_attr_gets_explicit_diagnostic() {
-    let src = "struct __attribute__((mode(DI))) S { unsigned a; };\nint main(void) { return 0; }\n";
+    let src = "typedef int __attribute__((mode(DI))) T;\nint main(void) { return 0; }\n";
     assert!(clang_accepts(src), "mode attr must be clang-valid first");
     match utiny_build(src) {
         Ok(_) => panic!("mode attribute on a type declaration must be diagnosed, not dropped"),
@@ -281,6 +283,24 @@ fn unsupported_type_attr_gets_explicit_diagnostic() {
             e.contains("E-C11-ATTR-UNSUPPORTED"),
             "expected E-C11-ATTR-UNSUPPORTED, got {e}"
         ),
+    }
+}
+
+/// include/uapi/linux/types.h:17 原句单独成行：`__signed__ __int128` 别名 +
+/// 尾随 aligned(16) 必须解析、别名可再用。`__signed__` 是内核对 `signed`
+/// 的保留字拼写，本分支既已支持；完整的 `__int128` 转换/类型检查归 K-15，
+/// 这里只断言接受（无布局常量断言）。
+#[test]
+fn kernel_s128_typedef_with_trailing_attr_parses() {
+    let src = "typedef __signed__ __int128 __s128 __attribute__((aligned(16)));\n\
+               typedef __s128 s128;\n\
+               int main(void) { return 0; }\n";
+    assert!(
+        clang_accepts(src),
+        "kernel __s128 typedef must be clang-valid first"
+    );
+    if let Err(e) = utiny_build(src) {
+        panic!("kernel __s128 typedef with trailing aligned must parse: {e}");
     }
 }
 

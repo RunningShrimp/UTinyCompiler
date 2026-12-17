@@ -441,11 +441,31 @@ impl Interp {
                     let (name, offset) = match ptr {
                         Value::CellPtr { name, elem_offset } => (name, elem_offset),
                         Value::HeapRef(id) => {
-                            // The literal buffer receives its constant bytes.
+                            // N-01c fix (2026-12-18): this arm used to `return
+                            // Ok(())`, aborting the rest of the init program, so
+                            // any cell initialized after the first string literal
+                            // (e.g. `const int scale = 7` following
+                            // `msg = "hi"`) silently lost its static initializer
+                            // and fell back to zeroinitializer (read() returned 3
+                            // instead of 10, n01b_04). Record the byte content and
+                            // keep interpreting the remaining instructions.
                             let content_ty = self.heaps[id].content_ty;
-                            let konst = self.const_of(value, content_ty)?;
-                            self.heaps[id].content = Some(konst);
-                            return Ok(());
+                            match value {
+                                // Actual byte content of the static object.
+                                Value::Str(_)
+                                | Value::Agg(_)
+                                | Value::Bits(_)
+                                | Value::Float(_) => {
+                                    let konst = self.const_of(value, content_ty)?;
+                                    self.heaps[id].content = Some(konst);
+                                }
+                                // Pointer-valued stores (the literal's own address,
+                                // materialized by the frontend for the VM's
+                                // `{ptr, len}` string values) are structural
+                                // overhead, not byte content: skip them.
+                                _ => {}
+                            }
+                            continue;
                         }
                         _ => {
                             return Err(dynamic_init(

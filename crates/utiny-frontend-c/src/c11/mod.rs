@@ -38,6 +38,7 @@ mod parse_c11_int_literal_fn;
 mod parse_c23_attributes_fn;
 mod parse_const_eq_fn;
 mod parse_const_unary_fn;
+mod parse_const_val;
 mod parse_declaration_attribute_fn;
 mod parse_declarator_impl_fn;
 mod parse_enum_specifier_fn;
@@ -73,11 +74,11 @@ pub(crate) use is_type_specifier_start_fn::{
 };
 use parse_c11_int_literal_fn::cached_tokens;
 pub(crate) use parse_c11_int_literal_fn::{parse_c11_float_literal, parse_c11_int_literal};
-pub(crate) use parse_c23_attributes_fn::{
-    parse_c23_attributes, parse_const_i128, parse_static_assert_decl,
-};
-use parse_const_eq_fn::parse_const_eq;
+pub(crate) use parse_c23_attributes_fn::{parse_c23_attributes, parse_static_assert_decl};
+pub(crate) use parse_const_eq_fn::parse_const_i128;
+use parse_const_eq_fn::parse_const_ternary;
 use parse_const_unary_fn::{consume_trailing_quals, parse_const_u64, parse_const_unary};
+use parse_const_val::ConstVal;
 use parse_declaration_attribute_fn::{
     consume_declaration_attribute, is_declaration_attribute_start,
 };

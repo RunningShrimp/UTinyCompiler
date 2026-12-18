@@ -6,6 +6,7 @@ mod parse_const_sizeof_deref_fn;
 mod parse_const_u64_fn;
 mod parse_offsetof_fn;
 mod parse_types_compatible_fn;
+mod sizeof_deref_expr_type_fn;
 pub(super) use offsetof_designator_fn::{OffsetofWalk, parse_offsetof_designator};
 use parse_const_builtins_fn::bitops_const_fn::{fold_bitop, lookup_const_bitop, width_mask};
 pub(crate) use parse_const_builtins_fn::choose_expr_arg_range;
@@ -16,6 +17,7 @@ pub(in crate::c11) use parse_const_u64_fn::take_string_literal_bytes;
 pub(super) use parse_const_u64_fn::{consume_trailing_quals, parse_const_u64};
 use parse_offsetof_fn::parse_builtin_offsetof;
 use parse_types_compatible_fn::parse_builtin_types_compatible_p;
+use sizeof_deref_expr_type_fn::sizeof_deref_by_expr_type;
 
 fn incomplete_err(file: &str, span: Range<usize>, what: &str) -> Box<Diagnostic> {
     let msg = format!("cannot apply {what} to incomplete type");

@@ -9,23 +9,37 @@
 //! source-level definition.
 //!
 //! Scope: constant initializers only (scalar, aggregate, string literal,
-//! pointer-to-cell). A dynamic initializer (`int x = f();`) cannot become a
-//! static initializer in C or LLVM, so it keeps the historical refusal
-//! instead of silently producing a wrong product. Const cells are untouched:
-//! their per-function prologue replay already carries the values and an
-//! immutable private copy is observationally equivalent to the shared cell.
+//! pointer-to-cell, function address). A dynamic initializer (`int x = f();`)
+//! cannot become a static initializer in C or LLVM, so it keeps the
+//! historical refusal instead of silently producing a wrong product.
+//!
+//! N-03 (2026-12-18): the interpreter also recognizes `ConstFunc` (function
+//! addresses), `MakeUnion`, and the `MarkReadonly`/volatile qualifiers; the
+//! C renderer spells function-pointer declarators, unions and const/volatile
+//! objects; and the nominal types (struct/union/enum) the data definitions
+//! reference are re-emitted as C definitions (`type_defs_fn`). Const cells
+//! additionally keep their per-function prologue replay: an immutable
+//! private copy is observationally equivalent to the shared cell, and the
+//! emitted definition is what other translation units link against.
 //!
 //! Split by responsibility (N-01c refactor, 2026-12-18): `global_const`
-//! carries the data model, `c_render_fn` renders the C definitions, and
-//! `interp_fn`/`interp_value_fn` interpret the init programs.
+//! carries the data model, `c_render_fn` renders the C definitions,
+//! `interp_fn`/`interp_value_fn` interpret the init programs, `type_defs_fn`
+//! renders the nominal type definitions and `render_fn` assembles the data
+//! section.
 
 mod c_render_fn;
+mod const_text_fn;
 mod global_const;
 mod interp_fn;
 mod interp_value_fn;
+mod render_fn;
+mod type_defs_fn;
 
-pub use c_render_fn::{c_pointee, float_value, render_c_def};
+pub use c_render_fn::{c_pointee, is_function_pointee};
+pub use const_text_fn::{float_value, render_c_def};
 pub use global_const::{GlobalConst, GlobalDefIR, GlobalDefs};
+pub use render_fn::render_module_data_defs;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,6 +59,9 @@ pub fn resolve_global_defs(module: &VerifiedModuleIrV2) -> DiagnosticResult<Glob
         .iter()
         .map(|e| (e.symbol.clone(), e.is_public))
         .collect();
+    // N-03: `ConstFunc` references module functions by index; the names feed
+    // both the `FnAddr` constants and the emitted C names.
+    let fn_names: Vec<String> = m.functions.iter().map(|f| f.name.clone()).collect();
     let mut defs: Vec<GlobalDefIR> = Vec::new();
     let mut lits: Vec<GlobalDefIR> = Vec::new();
     let mut absorbed = BTreeSet::new();
@@ -56,7 +73,7 @@ pub fn resolve_global_defs(module: &VerifiedModuleIrV2) -> DiagnosticResult<Glob
         let entry_idx = f.entry;
         for (bi, blk) in f.blocks.iter().enumerate() {
             if bi == entry_idx {
-                interp.exec(&blk.instructions, &m.local_type_table)?;
+                interp.exec(&blk.instructions, &m.local_type_table, &fn_names)?;
             } else if !blk.instructions.is_empty() {
                 return Err(dynamic_init(
                     "an initializer block with side effects outside the entry block",
@@ -67,12 +84,14 @@ pub fn resolve_global_defs(module: &VerifiedModuleIrV2) -> DiagnosticResult<Glob
         // the init program are zero-initialized (tentative C definition).
         for (name, ptr_ty) in &interp.cell_tys {
             let init = interp.writes.get(name).cloned().flatten();
-            let is_public = *is_public.get(name).unwrap_or(&true);
+            let is_public = *is_public.get(name).unwrap_or(&false);
             defs.push(GlobalDefIR {
                 name: name.clone(),
                 is_public,
                 content_ty: pointee_of(&m.local_type_table, *ptr_ty)?,
                 init,
+                is_const: interp.readonly.contains(name),
+                is_volatile: interp.volatile.contains(name),
             });
         }
         absorbed.insert(f.name.clone());
@@ -84,6 +103,8 @@ pub fn resolve_global_defs(module: &VerifiedModuleIrV2) -> DiagnosticResult<Glob
                 is_public: false,
                 content_ty: buf.content_ty,
                 init: buf.content.clone(),
+                is_const: true,
+                is_volatile: false,
             });
         }
     }

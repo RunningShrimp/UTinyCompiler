@@ -169,40 +169,34 @@ fn module_c_text(
         .map(|e| e.symbol.clone())
         .collect();
     let gdefs = crate::pipeline::global_defs_fn::resolve_global_defs(module)?;
-    let mut global_defs = Vec::with_capacity(gdefs.defs.len());
-    // String-literal backing objects come first, then the value cells, then
-    // the pointer cells that reference the other objects' addresses.
-    for d in &gdefs.lits {
-        global_defs.push(crate::pipeline::global_defs_fn::render_c_def(
-            &m.local_type_table,
-            d,
-        )?);
-    }
-    let mut pointer_defs = Vec::new();
-    for d in &gdefs.defs {
-        let is_pointer_init = matches!(
-            &d.init,
-            Some(crate::pipeline::global_defs_fn::GlobalConst::PtrCell { .. })
-        );
-        if is_pointer_init {
-            pointer_defs.push(d);
-        } else {
-            global_defs.push(crate::pipeline::global_defs_fn::render_c_def(
-                &m.local_type_table,
-                d,
-            )?);
-        }
-    }
-    for d in &pointer_defs {
-        global_defs.push(crate::pipeline::global_defs_fn::render_c_def(
-            &m.local_type_table,
-            d,
-        )?);
-    }
+    // N-03: the emitted C name of every module function — exported functions
+    // keep their LIR name, module-internal helpers stay positional. Global
+    // definitions that store a function address must use the same mapping as
+    // the emitted function definitions.
+    let fn_names: std::collections::BTreeMap<String, String> = functions
+        .iter()
+        .enumerate()
+        .map(|(idx, f)| {
+            let cname = if exported.contains(&f.name) {
+                f.name.clone()
+            } else {
+                crate::c11::emit::fn_name(idx)
+            };
+            (f.name.clone(), cname)
+        })
+        .collect();
+    let mut global_defs = crate::pipeline::global_defs_fn::render_module_data_defs(
+        &m.local_type_table,
+        &gdefs,
+        &fn_names,
+    )?;
     // N-01d: names referenced by module code but absent from the init
     // segments are extern-only declarations (C11 6.9.2) — the emitted C must
     // declare them `extern` so the object carries an undefined reference
     // instead of inventing a definition; the definition lives in another TU.
+    // N-03: function-address references (`GlobalCell` of a function) are
+    // skipped — functions are declared by the emitter's prototypes and the
+    // forward declarations, never as `extern` objects.
     let defined: std::collections::BTreeSet<String> = gdefs
         .defs
         .iter()
@@ -218,6 +212,12 @@ fn module_c_text(
             for inst in &blk.instructions {
                 if let utiny_ir::v2::InstructionV2::GlobalCell { name, ptr_ty, .. } = inst {
                     if defined.contains(name) || !seen_extern.insert(name.clone()) {
+                        continue;
+                    }
+                    if crate::pipeline::global_defs_fn::is_function_pointee(
+                        &m.local_type_table,
+                        *ptr_ty,
+                    ) {
                         continue;
                     }
                     let (base, suffix) =

@@ -1,5 +1,6 @@
 //! Data model of the entry-less module-level global definitions (N-01b,
 //! AC-NATIVE-12): the static-initializer tree and one emitted object each.
+//! N-03 (2026-12-18) adds function addresses and per-object qualifiers.
 
 use std::collections::BTreeSet;
 
@@ -28,6 +29,12 @@ pub enum GlobalConst {
         base: String,
         elem_offset: i64,
     },
+    /// N-03: the address of a module function (a `ConstFunc` in the init
+    /// program). A function designator cannot be indexed, so this renders
+    /// `&name` rather than `&name[0]`.
+    FnAddr {
+        name: String,
+    },
 }
 
 /// One emitted module-level object.
@@ -39,6 +46,12 @@ pub struct GlobalDefIR {
     /// its length so the C definition is complete).
     pub content_ty: TypeId,
     pub init: Option<GlobalConst>,
+    /// N-03: the init segment ended in `MarkReadonly` — the source object is
+    /// `const`, so the C definition must carry the qualifier (clang places a
+    /// const object in `.rodata`, a mutable one in `.data`).
+    pub is_const: bool,
+    /// N-03: the init segment stored through a volatile-qualified store.
+    pub is_volatile: bool,
 }
 
 #[derive(Debug)]

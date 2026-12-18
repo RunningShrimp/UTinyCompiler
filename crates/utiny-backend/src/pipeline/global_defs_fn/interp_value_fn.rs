@@ -1,10 +1,11 @@
 //! Interpreter value model (N-01b, AC-NATIVE-12): the constant-expression
 //! stack values, the string-literal backing buffers and the write-recording
-//! half of the `Interp` impl.
+//! half of the `Interp` impl. N-03 (2026-12-18) adds function addresses,
+//! `MakeUnion` and the readonly/volatile qualifiers.
 
 use utiny_core::diagnostic::DiagnosticResult;
 use utiny_ir::v2::inst::InstructionV2;
-use utiny_ir::v2::types::TypeId;
+use utiny_ir::v2::types::{TypeId, TypeKind, TypeTable};
 
 use super::dynamic_init;
 use super::global_const::GlobalConst;
@@ -22,6 +23,9 @@ pub(super) enum Value {
         name: String,
         elem_offset: i64,
     },
+    /// N-03: the address of a module function (a `ConstFunc` in the init
+    /// program); rendered as `&name`.
+    FnRef(String),
     Zero,
     /// Address of a string-literal backing buffer (a `HeapAllocAt` inside the
     /// init function); the buffer's bytes become a private static object.
@@ -50,6 +54,7 @@ impl Interp {
                 base: name,
                 elem_offset,
             }),
+            Value::FnRef(name) => Ok(GlobalConst::FnAddr { name }),
             Value::HeapRef(id) => {
                 // A pointer cell whose value is a string-literal buffer points
                 // at the private static object the emitter emits for it.
@@ -104,6 +109,62 @@ impl Interp {
             }
         }
         Ok(())
+    }
+
+    /// N-03: a `ConstFunc` in the init program — the address of module
+    /// function `function`, resolved through the module function table.
+    pub(super) fn const_func(
+        &mut self,
+        function: usize,
+        fn_names: &[String],
+    ) -> DiagnosticResult<()> {
+        let name = fn_names.get(function).cloned().ok_or_else(|| {
+            dynamic_init(format!(
+                "a ConstFunc index {function} outside the module function table"
+            ))
+        })?;
+        self.stack.push(Value::FnRef(name));
+        Ok(())
+    }
+
+    /// N-03: a `MakeUnion` in the init program — one designated (or first)
+    /// member value. Every union member lives at offset 0, so the C
+    /// initializer `{ value }` reproduces the same bytes regardless of which
+    /// member was designated.
+    pub(super) fn make_union(
+        &mut self,
+        table: &TypeTable,
+        ty: TypeId,
+        field_idx: usize,
+    ) -> DiagnosticResult<()> {
+        let resolved = table.unwrap_named(ty);
+        let field_ty = match table.get(resolved) {
+            Some(TypeKind::Union { fields, .. }) => fields.get(field_idx).map(|f| f.ty),
+            _ => None,
+        }
+        .ok_or_else(|| dynamic_init("a MakeUnion over a non-union type or field"))?;
+        let v = self
+            .stack
+            .pop()
+            .ok_or_else(|| dynamic_init("empty stack"))?;
+        let konst = self.const_of(v, field_ty)?;
+        self.stack.push(Value::Agg(vec![konst]));
+        Ok(())
+    }
+
+    /// N-03: the `MarkReadonly` trailer of a const cell. The frontend pushes
+    /// the cell pointer right before it; pop it (the old no-op handling left
+    /// it on the stack) and record the object as `const`.
+    pub(super) fn mark_readonly_cell(&mut self) -> DiagnosticResult<()> {
+        match self.stack.pop() {
+            Some(Value::CellPtr { name, .. }) => {
+                self.readonly.insert(name);
+                Ok(())
+            }
+            Some(_) | None => Err(dynamic_init(
+                "a MarkReadonly not applied to a global cell pointer",
+            )),
+        }
     }
 }
 

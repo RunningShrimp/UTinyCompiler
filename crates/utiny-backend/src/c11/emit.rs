@@ -237,6 +237,6 @@ fn emit_c_main(
 }
 
 /// Positional, collision-free internal name; the LIR name stays in a comment.
-pub(super) fn fn_name(idx: usize) -> String {
+pub(crate) fn fn_name(idx: usize) -> String {
     format!("utiny_fn{idx}")
 }

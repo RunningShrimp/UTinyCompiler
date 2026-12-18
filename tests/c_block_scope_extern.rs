@@ -497,10 +497,13 @@ fn native_obj_block_extern_var_matches_file_scope_llvm_ir() {
     );
 }
 
-// K14-EXT-21: c11-emit backend — the per-function LIR route has a
-// pre-existing baseline limitation for mutable FILE-SCOPE globals
-// (E-LIR-UNSUPPORTED-INST, "does not provide yet"); this card must not
-// change it. A block-only extern object still lowers to a working object.
+// K14-EXT-21: c11-emit backend — a block-only extern object still lowers to
+// a working object. The pre-existing K-14 baseline limitation for mutable
+// FILE-SCOPE globals (E-LIR-UNSUPPORTED-INST) was lifted by the N-01d cell
+// model (33fa7ad+d2e2795): a file-scope `extern int gvar;` with no
+// definition is an interface declaration (C11 6.9.2) that lowers
+// successfully and stays an undefined symbol (U); the U semantics are locked
+// by native_n01d_lir_types::test_n01d_04 (c11-emit route).
 #[test]
 fn native_obj_block_extern_var_c11_emit_baseline_boundary() {
     let p = TempProject::new("nv-c11-blk");
@@ -524,11 +527,8 @@ fn native_obj_block_extern_var_c11_emit_baseline_boundary() {
     f.write("project.json", &manifest());
     let out = native_obj_cli(&f, "c11-emit");
     assert!(
-        !out.status.success(),
-        "K14: file-scope mutable globals stay unsupported on the c11-emit LIR route"
-    );
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("E-LIR-UNSUPPORTED-INST"),
-        "K14: the baseline limitation diagnostic must be unchanged"
+        out.status.success(),
+        "N01d: file-scope extern-only globals must lower on c11-emit: {}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }

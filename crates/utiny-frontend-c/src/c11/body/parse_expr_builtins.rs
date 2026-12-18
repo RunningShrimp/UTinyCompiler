@@ -75,6 +75,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     "__builtin_constant_p" => {
                         return Ok(Some(self.parse_constant_p_body(span)?));
                     }
+                    "__builtin_strlen" => {
+                        if let Some(expr) = self.parse_strlen_body(span)? {
+                            return Ok(Some(expr));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -137,6 +142,34 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         };
         let end = self.expect_sym(")")?.end;
         Ok(Expr::IntLit(C11Type::Int, value, span.start..end))
+    }
+
+    /// `__builtin_strlen(<string literal>)` in the body channel: folds to an
+    /// int constant from the same decoded bytes the const folder uses (N,
+    /// without the NUL — W5-J). A non-literal argument restores the index
+    /// and yields `None`, so the pre-existing undeclared-function
+    /// diagnostic (the runtime-call channel's current contract, out of this
+    /// card's scope) stays byte-identical.
+    fn parse_strlen_body(&mut self, span: Range<usize>) -> C11Result<Option<Expr>> {
+        let entry = self.index;
+        self.index += 1;
+        self.expect_sym("(")?;
+        let bytes = match crate::c11::parse_const_unary_fn::take_string_literal_bytes(
+            self.tokens,
+            &mut self.index,
+        ) {
+            Some(bytes) => bytes,
+            None => {
+                self.index = entry;
+                return Ok(None);
+            }
+        };
+        let end = self.expect_sym(")")?.end;
+        let n = match bytes.iter().position(|&b| b == 0) {
+            Some(stop) => stop,
+            None => bytes.len(),
+        };
+        Ok(Some(Expr::IntLit(C11Type::Int, n as _, span.start..end)))
     }
 
     /// C11 6.3.2.3: explicit pointer↔integer casts are well-defined

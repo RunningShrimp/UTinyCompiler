@@ -4,6 +4,38 @@
 
 use super::*;
 
+/// Consumes the run of adjacent string-literal tokens starting at `*index`
+/// (C11 6.4.5p4 concatenation) and returns their decoded bytes WITHOUT the
+/// terminating NUL: the single decode result shared by `sizeof(<string
+/// literal>)` (W5-H: N + 1) and `__builtin_strlen(<string literal>)` (W5-J:
+/// N). `None` when the next token is not a string literal; the index is
+/// left untouched in that case and advanced past the run otherwise.
+pub(in crate::c11) fn take_string_literal_bytes(
+    tokens: &[Token],
+    index: &mut usize,
+) -> Option<Vec<u8>> {
+    // A lone `""` is a real string-literal token with zero decoded bytes:
+    // presence is decided on the token match, not on the byte count.
+    let Some(Token {
+        kind: TokenKind::StringLit(first),
+        ..
+    }) = tokens.get(*index)
+    else {
+        return None;
+    };
+    let mut lit_bytes: Vec<u8> = first.clone();
+    *index += 1;
+    while let Some(Token {
+        kind: TokenKind::StringLit(bytes),
+        ..
+    }) = tokens.get(*index)
+    {
+        lit_bytes.extend_from_slice(bytes);
+        *index += 1;
+    }
+    Some(lit_bytes)
+}
+
 /// Typed array-length / constant-size entry point. K-14: unsigned constant
 /// values arrive as their non-negative value, so `(u64)(~0U)` folds to
 /// 4294967295 and a genuinely negative length is still rejected.
@@ -85,16 +117,7 @@ pub(in crate::c11) fn parse_const_sizeof_expr_operand(
     // MODULE_LICENSE chain (include/linux/module.h:238). The TokenKind
     // carries the decoded bytes WITHOUT the NUL (the char-array initializer
     // path counts `bytes.len() + 1`).
-    let mut lit_bytes: Vec<u8> = Vec::new();
-    while let Some(Token {
-        kind: TokenKind::StringLit(bytes),
-        ..
-    }) = tokens.get(*index)
-    {
-        lit_bytes.extend_from_slice(bytes);
-        *index += 1;
-    }
-    if !lit_bytes.is_empty() {
+    if let Some(lit_bytes) = take_string_literal_bytes(tokens, index) {
         expect_slice_sym(tokens, index, ")", file, source_len)?;
         // `_Alignof(<string literal>)` sees the char array's alignment (1);
         // `sizeof` sees its byte count including the NUL.

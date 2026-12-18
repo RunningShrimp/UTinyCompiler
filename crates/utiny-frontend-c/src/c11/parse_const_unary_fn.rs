@@ -11,6 +11,7 @@ pub(crate) use parse_const_builtins_fn::choose_expr_arg_range;
 use parse_const_builtins_fn::try_parse_const_gnu_builtin;
 use parse_const_sizeof_deref_fn::parse_const_sizeof_deref;
 use parse_const_u64_fn::parse_const_sizeof_expr_operand;
+pub(in crate::c11) use parse_const_u64_fn::take_string_literal_bytes;
 pub(super) use parse_const_u64_fn::{consume_trailing_quals, parse_const_u64};
 use parse_offsetof_fn::parse_builtin_offsetof;
 use parse_types_compatible_fn::parse_builtin_types_compatible_p;

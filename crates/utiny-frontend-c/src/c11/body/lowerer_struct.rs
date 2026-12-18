@@ -40,4 +40,6 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     pub(super) stmt_expr_depth: usize,
     pub(super) stmt_expr_result_ty: Option<C11Type>,
     pub(super) int128_reported: bool, // K-15 gate: one E-ABI-INT128 diag per function body
+    /// AG-2 `asm goto` label bookkeeping (`asm_goto_flow.rs`).
+    pub(super) asm_goto: AsmGotoCtx,
 }

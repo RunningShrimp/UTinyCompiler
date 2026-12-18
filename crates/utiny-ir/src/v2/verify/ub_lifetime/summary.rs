@@ -136,10 +136,10 @@ pub(super) fn fixpoint(
             )?;
         }
         // Origins still on the operand stack at a Return escape to the caller.
-        if matches!(block.terminator, TerminatorV2::Return { .. }) {
+        if matches!(&block.terminator, TerminatorV2::Return { .. }) {
             state.escaped.extend(stack.iter().flatten());
         }
-        for succ in successors(block.terminator) {
+        for succ in successors(&block.terminator) {
             if succ >= states.len() {
                 continue;
             }

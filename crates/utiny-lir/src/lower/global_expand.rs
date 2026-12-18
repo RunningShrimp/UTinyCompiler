@@ -170,7 +170,7 @@ pub(super) fn expand_module_globals(
             // calls were retained away above, so the body is dead: replace
             // it with an empty entry that keeps the index and terminator.
             if let Some(entry) = f.blocks.get_mut(f.entry) {
-                let terminator = entry.terminator;
+                let terminator = entry.terminator.clone();
                 *entry = BlockIrV2 {
                     instructions: Vec::new(),
                     terminator,

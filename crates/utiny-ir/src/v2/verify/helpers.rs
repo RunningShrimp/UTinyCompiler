@@ -201,11 +201,11 @@ pub(super) fn invalid(code: &str, message: &str) -> Box<Diagnostic> {
     )
 }
 
-pub(super) fn successors(term: TerminatorV2) -> impl Iterator<Item = usize> {
-    let targets = match term {
-        TerminatorV2::Return { .. } => [None, None],
-        TerminatorV2::Jump { target } => [Some(target), None],
-        TerminatorV2::Branch { if_true, if_false } => [Some(if_true), Some(if_false)],
-    };
-    targets.into_iter().flatten()
+pub(super) fn successors(term: &TerminatorV2) -> Vec<usize> {
+    match term {
+        TerminatorV2::Return { .. } => Vec::new(),
+        TerminatorV2::Jump { target } => vec![*target],
+        TerminatorV2::Branch { if_true, if_false } => vec![*if_true, *if_false],
+        TerminatorV2::AsmGoto { targets, .. } => targets.clone(),
+    }
 }

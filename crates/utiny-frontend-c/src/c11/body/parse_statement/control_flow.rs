@@ -29,6 +29,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let (label, _) = self.expect_ident()?;
         self.index += 1; // consume `:`
         let target = self.get_or_create_label(&label);
+        self.asm_goto_bind_label(&label);
         self.jump(target);
         self.current = target;
         if self.peek_sym("}") {

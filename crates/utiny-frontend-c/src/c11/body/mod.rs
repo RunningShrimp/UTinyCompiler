@@ -16,6 +16,7 @@ use utiny_ir::v2::inst::{
 };
 use utiny_ir::v2::types::Qualifiers;
 
+mod asm_goto_flow;
 mod block_extern_fn;
 mod block_typedef_fn;
 mod check_null_pointer_deref;
@@ -54,6 +55,7 @@ mod lowerer_struct;
 mod lvalue_root_uses_memory;
 mod max_parse_depth;
 mod order_globals_fn;
+mod parse_asm_operands;
 mod parse_asm_statement;
 mod parse_block;
 mod parse_expr;
@@ -64,6 +66,7 @@ mod parse_postfix;
 mod parse_statement;
 mod register_local;
 
+use asm_goto_flow::AsmGotoCtx;
 use emit_unary_arith::{binary_op, count_initializer_elements, int_width_bounds};
 pub(super) use global_init_fn::build_global_init_function;
 use local::{BinOp, Expr, InitDesig, InitItem, LoopCtx, LvalueStep, UnaryOp};

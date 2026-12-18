@@ -13,7 +13,7 @@ use std::process::{Command, Output};
 use std::sync::OnceLock;
 
 use utiny_compiler::ir::v2::vm::{RunLimitsV2, execute_v2_with_output};
-use utiny_compiler::{BuildOutcome, CompiledProgram, Diagnostic, ProjectInput, Session};
+use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
 
 struct TempProject(PathBuf);
 

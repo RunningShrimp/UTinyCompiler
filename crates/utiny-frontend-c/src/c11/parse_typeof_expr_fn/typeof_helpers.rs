@@ -151,7 +151,11 @@ pub(super) fn skip_balanced(tokens: &[Token], index: &mut usize, open: &str, clo
         if sym == Some(open) {
             depth += 1;
         } else if sym == Some(close) {
-            depth -= 1;
+            // W5-B robustness: kernel macro expansions can hand this walker
+            // unbalanced `)` groups (parser.h typeof chains); saturate
+            // instead of panicking on the unsigned underflow — the walker
+            // then stops at that stray closer rather than aborting the TU.
+            depth = depth.saturating_sub(1);
             if depth == 0 {
                 *index += 1;
                 return;

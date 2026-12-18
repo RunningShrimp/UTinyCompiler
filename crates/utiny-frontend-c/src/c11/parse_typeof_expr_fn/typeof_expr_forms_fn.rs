@@ -15,7 +15,7 @@ pub(super) fn typeof_expr_call(
     file: &str,
     source_len: usize,
     env: &mut C11TypeEnv,
-    mut ty: C11Type,
+    ty: C11Type,
     depth: usize,
 ) -> C11Result<C11Type> {
     // Function call postfix (unevaluated): the callee must be a

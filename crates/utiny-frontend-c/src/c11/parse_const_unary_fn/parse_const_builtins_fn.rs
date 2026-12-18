@@ -184,12 +184,10 @@ pub(super) fn try_parse_const_gnu_builtin(
         "__builtin_bswap16" | "__builtin_bswap32" | "__builtin_bswap64" => {
             parse_const_bswap(name, tokens, index, file, source_len, env)
         }
-        _ => match lookup_const_bitop(name) {
-            Some((arg, fold)) => {
-                parse_const_bitop(name, arg, fold, tokens, index, file, source_len, env)
-            }
-            None => return None,
-        },
+        _ => {
+            let spec = lookup_const_bitop(name)?;
+            parse_const_bitop(name, spec, tokens, index, file, source_len, env)
+        }
     };
     Some(res)
 }

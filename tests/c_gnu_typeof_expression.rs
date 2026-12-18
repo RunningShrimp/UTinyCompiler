@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 use utiny_compiler::ir::v2::vm::{RunLimitsV2, execute_v2_with_output};
-use utiny_compiler::{CompiledProgram, ProjectInput, RunOutput, Session};
+use utiny_compiler::{CompiledProgram, ProjectInput, Session};
 
 struct TempProject(PathBuf);
 

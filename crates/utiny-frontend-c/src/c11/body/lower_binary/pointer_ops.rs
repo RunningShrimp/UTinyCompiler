@@ -1,3 +1,4 @@
+use super::void_ptr_step_fn::VoidStepKind;
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
@@ -35,7 +36,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
                 if self.void_arith_allowed(lty) {
                     return self
-                        .lower_void_step(false, false, lty, rty, left, right, span)
+                        .lower_void_step(VoidStepKind::Add, lty, rty, left, right, span)
                         .map(Some);
                 }
                 let pir = self.env.intern_ir(lty);
@@ -58,7 +59,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
                 if self.void_arith_allowed(rty) {
                     return self
-                        .lower_void_step(false, true, rty, lty, left, right, span)
+                        .lower_void_step(VoidStepKind::AddRev, rty, lty, left, right, span)
                         .map(Some);
                 }
                 let lslot = self.alloc_slot(lty, left.span())?;
@@ -86,7 +87,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
                 if self.void_arith_allowed(lty) {
                     return self
-                        .lower_void_step(true, false, lty, rty, left, right, span)
+                        .lower_void_step(VoidStepKind::Sub, lty, rty, left, right, span)
                         .map(Some);
                 }
                 let pir = self.env.intern_ir(lty);

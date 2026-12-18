@@ -308,7 +308,7 @@ fn builtin_values_in_file_scope_array_lengths() {
     for (i, (call, expect)) in CASES
         .iter()
         .enumerate()
-        .filter(|(_, (_, e))| *e >= 0 && *e + 1 <= 4096)
+        .filter(|(_, (_, e))| *e >= 0 && *e < 4096)
     {
         let p = TempProject::new(&format!("arr-file-{i}"));
         let src = format!(
@@ -413,7 +413,7 @@ fn builtin_values_as_bitfield_widths() {
     for (i, call, _) in CASES
         .iter()
         .enumerate()
-        .filter(|(_, (_, e))| *e >= 0 && *e + 1 <= 31)
+        .filter(|(_, (_, e))| *e >= 0 && *e < 31)
         .map(|(i, (c, e))| (i, *c, *e))
     {
         let p = TempProject::new(&format!("bitfield-{i}"));

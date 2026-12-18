@@ -14,6 +14,14 @@
 
 use super::*;
 
+/// One table row payload: the builtin parameter type and the fold
+/// applied to the converted operand.
+#[derive(Clone, Copy)]
+pub(super) struct BitopSpec {
+    pub(super) arg: ArgTy,
+    pub(super) fold: BitopFold,
+}
+
 /// The builtin parameter type the argument is converted to.
 #[derive(Clone, Copy)]
 pub(super) enum ArgTy {
@@ -51,42 +59,155 @@ pub(super) enum BitopFold {
 /// `name -> (parameter type, fold)`. The `_l`/`_ll` suffixes only widen the
 /// parameter: `unsigned long` and `unsigned long long` are both 64-bit at
 /// this target, so the rows share a width.
-const BITOPS: &[(&str, ArgTy, BitopFold)] = &[
-    ("__builtin_clz", ArgTy::U32, BitopFold::Clz),
-    ("__builtin_clzl", ArgTy::U64, BitopFold::Clz),
-    ("__builtin_clzll", ArgTy::U64, BitopFold::Clz),
-    ("__builtin_ctz", ArgTy::U32, BitopFold::Ctz),
-    ("__builtin_ctzl", ArgTy::U64, BitopFold::Ctz),
-    ("__builtin_ctzll", ArgTy::U64, BitopFold::Ctz),
-    ("__builtin_ffs", ArgTy::U32, BitopFold::Ffs),
-    ("__builtin_ffsl", ArgTy::U64, BitopFold::Ffs),
-    ("__builtin_ffsll", ArgTy::U64, BitopFold::Ffs),
-    ("__builtin_popcount", ArgTy::U32, BitopFold::Popcount),
-    ("__builtin_popcountl", ArgTy::U64, BitopFold::Popcount),
-    ("__builtin_popcountll", ArgTy::U64, BitopFold::Popcount),
-    ("__builtin_parity", ArgTy::U32, BitopFold::Parity),
-    ("__builtin_parityl", ArgTy::U64, BitopFold::Parity),
-    ("__builtin_parityll", ArgTy::U64, BitopFold::Parity),
-    ("__builtin_clrsb", ArgTy::I32, BitopFold::Clrsb),
-    ("__builtin_clrsbl", ArgTy::I64, BitopFold::Clrsb),
-    ("__builtin_clrsbll", ArgTy::I64, BitopFold::Clrsb),
-    ("__builtin_abs", ArgTy::I32, BitopFold::Abs),
+const BITOPS: &[(&str, BitopSpec)] = &[
+    (
+        "__builtin_clz",
+        BitopSpec {
+            arg: ArgTy::U32,
+            fold: BitopFold::Clz,
+        },
+    ),
+    (
+        "__builtin_clzl",
+        BitopSpec {
+            arg: ArgTy::U64,
+            fold: BitopFold::Clz,
+        },
+    ),
+    (
+        "__builtin_clzll",
+        BitopSpec {
+            arg: ArgTy::U64,
+            fold: BitopFold::Clz,
+        },
+    ),
+    (
+        "__builtin_ctz",
+        BitopSpec {
+            arg: ArgTy::U32,
+            fold: BitopFold::Ctz,
+        },
+    ),
+    (
+        "__builtin_ctzl",
+        BitopSpec {
+            arg: ArgTy::U64,
+            fold: BitopFold::Ctz,
+        },
+    ),
+    (
+        "__builtin_ctzll",
+        BitopSpec {
+            arg: ArgTy::U64,
+            fold: BitopFold::Ctz,
+        },
+    ),
+    (
+        "__builtin_ffs",
+        BitopSpec {
+            arg: ArgTy::U32,
+            fold: BitopFold::Ffs,
+        },
+    ),
+    (
+        "__builtin_ffsl",
+        BitopSpec {
+            arg: ArgTy::U64,
+            fold: BitopFold::Ffs,
+        },
+    ),
+    (
+        "__builtin_ffsll",
+        BitopSpec {
+            arg: ArgTy::U64,
+            fold: BitopFold::Ffs,
+        },
+    ),
+    (
+        "__builtin_popcount",
+        BitopSpec {
+            arg: ArgTy::U32,
+            fold: BitopFold::Popcount,
+        },
+    ),
+    (
+        "__builtin_popcountl",
+        BitopSpec {
+            arg: ArgTy::U64,
+            fold: BitopFold::Popcount,
+        },
+    ),
+    (
+        "__builtin_popcountll",
+        BitopSpec {
+            arg: ArgTy::U64,
+            fold: BitopFold::Popcount,
+        },
+    ),
+    (
+        "__builtin_parity",
+        BitopSpec {
+            arg: ArgTy::U32,
+            fold: BitopFold::Parity,
+        },
+    ),
+    (
+        "__builtin_parityl",
+        BitopSpec {
+            arg: ArgTy::U64,
+            fold: BitopFold::Parity,
+        },
+    ),
+    (
+        "__builtin_parityll",
+        BitopSpec {
+            arg: ArgTy::U64,
+            fold: BitopFold::Parity,
+        },
+    ),
+    (
+        "__builtin_clrsb",
+        BitopSpec {
+            arg: ArgTy::I32,
+            fold: BitopFold::Clrsb,
+        },
+    ),
+    (
+        "__builtin_clrsbl",
+        BitopSpec {
+            arg: ArgTy::I64,
+            fold: BitopFold::Clrsb,
+        },
+    ),
+    (
+        "__builtin_clrsbll",
+        BitopSpec {
+            arg: ArgTy::I64,
+            fold: BitopFold::Clrsb,
+        },
+    ),
+    (
+        "__builtin_abs",
+        BitopSpec {
+            arg: ArgTy::I32,
+            fold: BitopFold::Abs,
+        },
+    ),
 ];
 
 /// Table lookup for the constant-context dispatch; `None` keeps the caller on
 /// the pre-existing "expected integer constant" diagnostic.
-pub(super) fn lookup_const_bitop(name: &str) -> Option<(ArgTy, BitopFold)> {
+pub(super) fn lookup_const_bitop(name: &str) -> Option<BitopSpec> {
     BITOPS
         .iter()
-        .find(|(n, _, _)| *n == name)
-        .map(|&(_, arg, fold)| (arg, fold))
+        .find(|(n, _)| *n == name)
+        .map(|&(_, spec)| spec)
 }
 
 /// Parses `NAME(arg)` in a constant context and folds it to an `int` result.
 pub(super) fn parse_const_bitop(
     name: &str,
-    arg: ArgTy,
-    fold: BitopFold,
+    spec: BitopSpec,
     tokens: &[Token],
     index: &mut usize,
     file: &str,
@@ -113,8 +234,8 @@ pub(super) fn parse_const_bitop(
         ));
     }
     *index += 1;
-    let converted = value.cast(arg.width(), arg.unsigned());
-    let out = fold_bitop(fold, arg, converted.bits).ok_or_else(|| {
+    let converted = value.cast(spec.arg.width(), spec.arg.unsigned());
+    let out = fold_bitop(spec.fold, spec.arg, converted.bits).ok_or_else(|| {
         c11_error(
             file,
             operand_sp,

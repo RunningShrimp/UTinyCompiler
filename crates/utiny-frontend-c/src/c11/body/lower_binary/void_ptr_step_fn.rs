@@ -7,6 +7,17 @@
 use super::*;
 use crate::c11::CStandardMode;
 
+/// Operand arrangement of a GNU `void *` byte-step: which side carries the
+/// pointer and whether the byte offset is subtracted.
+pub(super) enum VoidStepKind {
+    /// `ptr + off`
+    Add,
+    /// `off + ptr` (C11 6.5.6: i + p is equivalent to p + i)
+    AddRev,
+    /// `ptr - off`
+    Sub,
+}
+
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// GNU byte-step arithmetic on `void *` is allowed in `c11-native/0.5`
     /// (GCC extension; kernel container_of `(void *)(ptr) - offsetof(...)`).
@@ -26,17 +37,20 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// through `PtrToInt`, the byte offset folds into i64
     /// (`OverflowMode::Checked`), and `IntToPtr` restores the pointer type.
     /// The offset is never scaled: GCC steps `void *` by one byte.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn lower_void_step(
         &mut self,
-        negate: bool,
-        rev: bool,
+        kind: VoidStepKind,
         ptr_ty: &C11Type,
         off_ty: &C11Type,
         left: &Expr,
         right: &Expr,
         span: &Range<usize>,
     ) -> C11Result<C11Type> {
+        let (negate, rev) = match kind {
+            VoidStepKind::Add => (false, false),
+            VoidStepKind::AddRev => (false, true),
+            VoidStepKind::Sub => (true, false),
+        };
         let (ptr_span, off_span) = if rev {
             (right.span(), left.span())
         } else {

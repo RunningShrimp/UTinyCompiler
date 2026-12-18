@@ -31,7 +31,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     .iter()
                     .find(|f| f.name == *fname)
                     .map(|f| f.ty.clone())
-                    .or_else(|| flex_field_array_ty(&self.env, sid, fname)),
+                    .or_else(|| flex_field_array_ty(self.env, sid, fname)),
                 C11Type::Union(uid) => self.env.unions[uid]
                     .fields
                     .iter()
@@ -46,7 +46,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         .iter()
                         .find(|f| f.name == *fname)
                         .map(|f| f.ty.clone())
-                        .or_else(|| flex_field_array_ty(&self.env, sid, fname)),
+                        .or_else(|| flex_field_array_ty(self.env, sid, fname)),
                     C11Type::Union(uid) => self.env.unions[uid]
                         .fields
                         .iter()

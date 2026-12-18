@@ -133,6 +133,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     yt
                 }
             }
+            Expr::CondOmitted(a, b, _) => {
+                let at = self.infer_generic_ctrl_type(a)?;
+                let bt = self.infer_generic_ctrl_type(b)?;
+                if at.is_arithmetic() && bt.is_arithmetic() {
+                    C11Type::usual_arith_conv(&at, &bt, self.env)
+                } else {
+                    at
+                }
+            }
             Expr::Comma(_, r, _) => self.infer_generic_ctrl_type(r)?,
             Expr::PostIncDec(inner, _, _) | Expr::Assign(inner, _, _, _) => {
                 self.infer_generic_ctrl_type(inner)?

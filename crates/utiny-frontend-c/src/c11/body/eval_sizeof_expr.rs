@@ -36,6 +36,18 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 Some(t) => t,
                 _ => C11Type::Int,
             },
+            Expr::CondOmitted(a, b, _) => {
+                // sizeof never evaluates: unify the two static operand
+                // types exactly like the equivalent `c ? a : b`.
+                match (self.expr_static_ty(a), self.expr_static_ty(b)) {
+                    (Some(x), Some(y)) if x.is_arithmetic() && y.is_arithmetic() => {
+                        C11Type::usual_arith_conv(&x, &y, self.env)
+                    }
+                    (Some(x), _) => x,
+                    (None, Some(y)) => y,
+                    (None, None) => C11Type::Int,
+                }
+            }
             _ => C11Type::Int,
         };
         let Some((sz, _)) = self.env.size_and_align(&ty) else {

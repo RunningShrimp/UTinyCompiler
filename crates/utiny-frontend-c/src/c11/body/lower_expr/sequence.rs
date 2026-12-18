@@ -8,6 +8,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Expr::Binary(BinOp::Or, l, r, span) => self.lower_logical(l, r, true, span),
             Expr::Binary(op, l, r, span) => self.lower_binary(*op, l, r, span),
             Expr::Ternary(cond, yes, no, span) => self.lower_ternary(cond, yes, no, span),
+            Expr::CondOmitted(a, b, span) => self.lower_cond_omitted(a, b, span),
             Expr::Comma(l, r, _) => {
                 let lty = self.lower_expr(l)?;
                 if lty != C11Type::Void {

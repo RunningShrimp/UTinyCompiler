@@ -144,8 +144,11 @@ pub(super) fn starts_expr(token: Option<&Token>) -> bool {
     }
 }
 
+/// Skips a balanced `open ... close` group. Both call sites consume the
+/// opening token before calling, so the scan starts one token past `open`
+/// with depth 1; a stray `close` at the start would otherwise underflow.
 pub(super) fn skip_balanced(tokens: &[Token], index: &mut usize, open: &str, close: &str) {
-    let mut depth = 0usize;
+    let mut depth = 1usize;
     while *index < tokens.len() {
         let sym = sym_at(tokens, *index);
         if sym == Some(open) {
@@ -204,4 +207,41 @@ pub(super) fn typeof_expr_choose_expr(
     let ty = super::typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
     *index = resume;
     Ok(ty)
+}
+
+pub(super) fn typeof_expr_paren(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+    depth: usize,
+) -> C11Result<C11Type> {
+    *index += 1; // opening paren
+    let save = *index;
+    if is_type_specifier_start(tokens.get(*index), env) {
+        let parsed = parse_type_specifier_with_quals(tokens, index, file, source_len, env)
+            .ok()
+            .and_then(|(base, quals)| {
+                parse_pointer_stars(base, quals, tokens, index, file, env).ok()
+            })
+            .and_then(|(ty, _)| {
+                parse_array_suffixes(ty, tokens, index, file, source_len, env).ok()
+            });
+        match parsed {
+            Some(ty) if sym_at(tokens, *index) == Some(")") => {
+                *index += 1; // cast close paren
+                if starts_expr(tokens.get(*index)) {
+                    let _ = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
+                }
+                return Ok(ty);
+            }
+            _ => *index = save, // not a cast after all: rewind and parse as expression
+        }
+    }
+    let inner = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
+    if sym_at(tokens, *index) == Some(")") {
+        *index += 1;
+    }
+    Ok(inner)
 }

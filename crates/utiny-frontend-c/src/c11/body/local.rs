@@ -80,6 +80,10 @@ pub(super) enum Expr {
     Comma(Box<Expr>, Box<Expr>, Range<usize>),
     PostIncDec(Box<Expr>, bool, Range<usize>),
     Ternary(Box<Expr>, Box<Expr>, Box<Expr>, Range<usize>),
+    /// GNU `a ?: b`: the condition is the taken-as-is truth branch, so
+    /// `a` is evaluated exactly once and its own value is the result
+    /// when non-zero (GCC "Omitted Operands"); not an lvalue.
+    CondOmitted(Box<Expr>, Box<Expr>, Range<usize>),
     Assign(Box<Expr>, Option<BinOp>, Box<Expr>, Range<usize>),
     Call(Box<Expr>, Vec<Expr>, Range<usize>),
     StatementExpression {
@@ -146,6 +150,7 @@ impl Expr {
             | Self::Comma(_, _, s)
             | Self::PostIncDec(_, _, s)
             | Self::Ternary(_, _, _, s)
+            | Self::CondOmitted(_, _, s)
             | Self::Assign(_, _, _, s)
             | Self::Call(_, _, s)
             | Self::StatementExpression { span: s, .. } => s.clone(),
@@ -154,7 +159,9 @@ impl Expr {
 
     pub(super) fn can_branch(&self) -> bool {
         match self {
-            Self::Binary(BinOp::And | BinOp::Or, _, _, _) | Self::Ternary(..) => true,
+            Self::Binary(BinOp::And | BinOp::Or, _, _, _)
+            | Self::Ternary(..)
+            | Self::CondOmitted(..) => true,
             Self::Unary(_, e, _)
             | Self::PostIncDec(e, _, _)
             | Self::Cast(_, e, _)
@@ -214,6 +221,11 @@ impl Expr {
                     BinOp::And => i128::from(lv != 0 && rv != 0),
                     BinOp::Or => i128::from(lv != 0 || rv != 0),
                 })
+            }
+            Self::CondOmitted(a, b, _) => {
+                let av = a.const_int_value(env)?;
+                let bv = b.const_int_value(env)?;
+                Some(if av != 0 { av } else { bv })
             }
             Self::Var(name, _) => env
                 .enum_consts

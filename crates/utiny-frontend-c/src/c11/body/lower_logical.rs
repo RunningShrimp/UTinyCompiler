@@ -52,10 +52,72 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         span: &Range<usize>,
     ) -> C11Result<C11Type> {
         self.lower_condition(cond)?;
+        self.lower_ternary_branches(yes_expr, no_expr, span, None)
+    }
+
+    /// GNU `a ?: b` (GCC "Omitted Operands"): `a` has been lowered exactly
+    /// once into `a_slot` with type `a_ty`; the condition and the
+    /// taken-as-is truth branch both read that slot. Type rules follow the
+    /// equivalent `a ? a : b`.
+    pub(super) fn lower_cond_omitted(
+        &mut self,
+        a: &Expr,
+        b: &Expr,
+        span: &Range<usize>,
+    ) -> C11Result<C11Type> {
+        // Both operands integer constants: fold to `a != 0 ? a : b` right
+        // on the lowering path — constant-then-lower channels (single
+        // `case` labels, file-scope global initializers) still walk the
+        // expression AST and emit code for it.
+        if let (Some(av), Some(bv)) = (a.const_int_value(self.env), b.const_int_value(self.env)) {
+            let bits = if av != 0 { av } else { bv };
+            let i32_id = self.env.table.i32_id();
+            self.emit(InstructionV2::ConstInt {
+                ty: i32_id,
+                bits: bits as u64,
+            });
+            return Ok(C11Type::Int);
+        }
+        let a_ty = self.lower_expr_decayed(a)?;
+        if a_ty == C11Type::Void {
+            return Err(c11_error(
+                self.file,
+                a.span().clone(),
+                "E-TYPE-OPERATOR",
+                "type_check",
+                "void operand in GNU omitted-middle conditional",
+            ));
+        }
+        let a_slot = self.alloc_slot_at_entry(&a_ty, a.span().clone())?;
+        self.emit(InstructionV2::StoreLocal(a_slot));
+        self.emit(InstructionV2::LoadLocal(a_slot));
+        self.emit_scalar_to_bool(&a_ty, &a.span())?;
+        self.lower_ternary_branches(b, b, span, Some((a, a_slot, a_ty)))
+    }
+
+    /// Shared `?:` branch skeleton: lowers both arms, unifies the result
+    /// type (arithmetic conversions / pointer rules as in C11 6.5.15) and
+    /// threads the selected value through `res_slot` into the join block.
+    /// `pre` carries the GNU omitted-middle condition slot: the truth arm
+    /// then reads the already-evaluated `a` instead of re-lowering it.
+    fn lower_ternary_branches(
+        &mut self,
+        yes_expr: &Expr,
+        no_expr: &Expr,
+        span: &Range<usize>,
+        pre: Option<(&Expr, usize, C11Type)>,
+    ) -> C11Result<C11Type> {
         let (yes_blk, no_blk) = self.branch();
         let join = self.current_or_new(yes_blk.or(no_blk));
         self.current = yes_blk;
-        let y_ty = self.lower_expr(yes_expr)?;
+        let yes_for_rules = pre.as_ref().map_or(yes_expr, |(a, _, _)| *a);
+        let y_ty = match &pre {
+            Some((_, s, ty)) => {
+                self.emit(InstructionV2::LoadLocal(*s));
+                ty.clone()
+            }
+            None => self.lower_expr(yes_expr)?,
+        };
         let y_slot = if y_ty != C11Type::Void && self.current.is_some() {
             let s = self.alloc_slot(&y_ty, yes_expr.span())?;
             self.emit(InstructionV2::StoreLocal(s));
@@ -95,7 +157,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             // C11 6.5.15: a null pointer constant unifies with a pointer branch.
             y_ty.clone()
         } else if matches!(&n_ty, C11Type::Pointer { .. })
-            && (matches!(yes_expr, Expr::Null(_)) || yes_expr.const_int_value(self.env) == Some(0))
+            && (matches!(yes_for_rules, Expr::Null(_))
+                || yes_for_rules.const_int_value(self.env) == Some(0))
         {
             n_ty.clone()
         } else if let (C11Type::Array(y_elem, _), C11Type::Array(n_elem, _)) = (&y_ty, &n_ty) {
@@ -177,15 +240,35 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let res_slot = self.alloc_slot_at_entry(&res_ty, span.clone())?;
         if let (Some(yb), Some(ys)) = (y_end, y_slot) {
             self.current = Some(yb);
-            self.emit(InstructionV2::LoadLocal(ys));
-            self.emit_implicit_convert(&y_ty, &res_ty, &yes_expr.span())?;
+            // C11 6.5.15: an integer constant expression 0 is a null
+            // pointer constant and unifies with a pointer result type.
+            // ConstNull generates the value on an empty operand stack, so
+            // the branch load is skipped instead of stacked on top of it.
+            if matches!(&res_ty, C11Type::Pointer { .. } | C11Type::FuncPtr { .. })
+                && yes_for_rules.const_int_value(self.env) == Some(0)
+            {
+                let tir = self.env.intern_ir(&res_ty);
+                self.emit(InstructionV2::ConstNull(tir));
+            } else {
+                self.emit(InstructionV2::LoadLocal(ys));
+                self.emit_implicit_convert(&y_ty, &res_ty, &yes_for_rules.span())?;
+            }
             self.emit(InstructionV2::StoreLocal(res_slot));
             self.jump(join);
         }
         if let (Some(nb), Some(ns)) = (n_end, n_slot) {
             self.current = Some(nb);
-            self.emit(InstructionV2::LoadLocal(ns));
-            self.emit_implicit_convert(&n_ty, &res_ty, &no_expr.span())?;
+            // Same null-pointer-constant rule for the false arm: ConstNull
+            // generates the value on an empty operand stack.
+            if matches!(&res_ty, C11Type::Pointer { .. } | C11Type::FuncPtr { .. })
+                && no_expr.const_int_value(self.env) == Some(0)
+            {
+                let tir = self.env.intern_ir(&res_ty);
+                self.emit(InstructionV2::ConstNull(tir));
+            } else {
+                self.emit(InstructionV2::LoadLocal(ns));
+                self.emit_implicit_convert(&n_ty, &res_ty, &no_expr.span())?;
+            }
             self.emit(InstructionV2::StoreLocal(res_slot));
             self.jump(join);
         }

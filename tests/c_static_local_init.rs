@@ -48,7 +48,8 @@ fn build(p: &TempProject, profile: &str, src: &str) -> Result<BuildOutcome, Stri
 }
 
 fn run_expect_stdout(p: &TempProject, profile: &str, src: &str, expected: &str) {
-    let outcome = build(p, profile, src).unwrap_or_else(|e| panic!("static-local-init must build: {e}"));
+    let outcome =
+        build(p, profile, src).unwrap_or_else(|e| panic!("static-local-init must build: {e}"));
     let verified = match &outcome.program {
         CompiledProgram::V2(v) => v,
         _ => panic!("expected a V2 program"),

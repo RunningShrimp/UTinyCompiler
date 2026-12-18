@@ -166,9 +166,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             | Expr::StringLit(..)
             | Expr::Null(..)
             | Expr::Nullptr(..) => Some(()),
-            Expr::SizeofType(..) | Expr::AlignofType(..) => {
-                e.const_int_value(self.env).map(|_| ())
-            }
+            Expr::SizeofType(..) | Expr::AlignofType(..) => e.const_int_value(self.env).map(|_| ()),
             // `sizeof(expr)` / `alignof`-style operands: sizes of any
             // operand whose type and length are fully static (ARRAY_SIZE
             // macro in video-vga.c's `static int mode_count[]`).

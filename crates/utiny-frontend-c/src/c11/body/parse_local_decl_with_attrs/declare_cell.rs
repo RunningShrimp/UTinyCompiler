@@ -102,8 +102,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                             err.anchor = Some(format!("fn:{}/var:{name}", self.function));
                         }
                         err.related.push(
-                            RelatedSpan::new(self.file, span.start, span.end, "variable declared here")
-                                .with_kind("declaration"),
+                            RelatedSpan::new(
+                                self.file,
+                                span.start,
+                                span.end,
+                                "variable declared here",
+                            )
+                            .with_kind("declaration"),
                         );
                         let fp = self.push_diag(err);
                         self.poison_local_symbol(&name, &fp);

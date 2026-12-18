@@ -1,5 +1,9 @@
 use super::*;
 
+/// GNU case range metadata (W4-C): low expr, high expr, inclusive
+/// `i128` bounds and the source span of the whole `case` head.
+type CaseRangeInfo = (Expr, Expr, (i128, i128), Range<usize>);
+
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// Lowers a `switch` statement: case tests, fallthrough tracking and the
     /// exit join. The dispatch consumed the `switch`.
@@ -75,7 +79,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 // symbol :` behavior is untouched; single values keep the
                 // exact pre-existing path (plus the clang-parity duplicate
                 // check).
-                let mut range_info: Option<(Expr, Expr, (i128, i128), Range<usize>)> = None;
+                let mut range_info: Option<CaseRangeInfo> = None;
                 if self.is_gnu_dialect() && self.peek_sym("...") {
                     let (hi_expr, bounds, rng_span) = self.parse_case_range_tail(&cexpr)?;
                     self.check_case_range_overlap(

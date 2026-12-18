@@ -79,6 +79,11 @@ pub(super) fn add_vm_rules(reg: &mut ExplainRegistry) {
                 "recursion depth must stay within `--max-frames` to prevent unbounded call stacks",
             ),
             (
+                "E-VM-FUNC-PTR-CAST",
+                "integer-to-function-pointer cast cannot materialize an unnamed function in the VM",
+                "VM function pointers only carry a function index, so casting a nonzero integer materializes no function; integer 0 casts to the legal null function pointer, and full value semantics require the native channel",
+            ),
+            (
                 "E-VM-FUNCTION",
                 "VM could not resolve target function",
                 "VM calls must target a verified function present in the loaded artifact",

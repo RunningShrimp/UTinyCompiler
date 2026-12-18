@@ -1,0 +1,106 @@
+//! W5-Q (AC-STD-NATIVE-20, 2026-12-18): runtime lowering of the GNU memory
+//! builtins for the `c11-native/0.5` freestanding profile. Kernel sources
+//! reach these through boot's string.h mappings to
+//! `__builtin_memset`/`__builtin_memcpy` (`arch/x86/boot/cpucheck.c:116`,
+//! `arch/x86/boot/main.c:39`). A call lowers to the same-named C function:
+//! a TU declaration/definition wins, otherwise the builtin prototype types
+//! the arguments and the call joins the external-import path via the
+//! block-extern placeholder table appended at descent end. No constant
+//! folding is added here.
+
+use super::super::c11_result::BlockExternFn;
+use super::*;
+
+impl<'a> BodyLowerer<'a, '_, '_> {
+    /// `__builtin_{memset,memcpy,memmove,memcmp}` to a call of the
+    /// same-named C function. Dispatched from `lower_call` when the builtin
+    /// name itself is not declared (a TU-declared `__builtin_memset` keeps
+    /// the ordinary call path).
+    pub(super) fn lower_mem_builtin(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: &Range<usize>,
+    ) -> C11Result<C11Type> {
+        let Some(c_name) = name.strip_prefix("__builtin_") else {
+            unreachable!("lower_call dispatches only __builtin_mem* names");
+        };
+        let (params, return_type) = match self.visible.get(c_name) {
+            Some(sig) => (sig.params.clone(), sig.return_type.clone()),
+            None => mem_builtin_prototype(c_name),
+        };
+        if args.len() != params.len() {
+            let mut err = c11_error(
+                self.file,
+                span.clone(),
+                "E-C11-CALL-TYPE",
+                "type_check",
+                "argument count does not match function declaration",
+            );
+            err.expected = Some(Box::new(params.len().into()));
+            err.actual = Some(Box::new(args.len().into()));
+            return Err(err);
+        }
+        if let Some(&fidx) = self.symbols.indices.get(c_name) {
+            self.lower_call_args(args, &params)?;
+            if let Some(facts) = self.facts.as_deref_mut() {
+                facts.call(self.file, span, self.function, c_name);
+            }
+            self.emit(InstructionV2::CallDirect { function: fidx });
+            return Ok(return_type);
+        }
+        if let Some(&import_idx) = self.symbols.extern_imports.and_then(|m| m.get(c_name)) {
+            self.lower_call_args(args, &params)?;
+            if let Some(facts) = self.facts.as_deref_mut() {
+                facts.call(self.file, span, self.function, c_name);
+            }
+            self.emit(InstructionV2::CallExtern { import_idx });
+            return Ok(return_type);
+        }
+        // Never declared in this TU: register the builtin prototype as a
+        // placeholder extern import (same appended-imports path as a
+        // block-scope `extern` function; the call site emits the placeholder
+        // index `extern_map.len() + slot`).
+        let source = self.span(span);
+        let next_slot = self.env.block_extern_fns.len();
+        self.env
+            .block_extern_fns
+            .entry(c_name.to_owned())
+            .or_insert((
+                next_slot,
+                BlockExternFn {
+                    params: params.clone(),
+                    return_type: return_type.clone(),
+                    source,
+                },
+            ));
+        let slot = self
+            .env
+            .block_extern_fns
+            .get(c_name)
+            .map_or(next_slot, |(s, _)| *s);
+        self.lower_call_args(args, &params)?;
+        if let Some(facts) = self.facts.as_deref_mut() {
+            facts.call(self.file, span, self.function, c_name);
+        }
+        let import_idx = self.symbols.extern_imports.map_or(0, |m| m.len()) + slot;
+        self.emit(InstructionV2::CallExtern { import_idx });
+        Ok(return_type)
+    }
+}
+
+/// Builtin prototype per the C standard signatures on LP64 (`size_t` =
+/// `unsigned long`): `memset`/`memcpy`/`memmove` return `void *`, `memcmp`
+/// returns `int`.
+fn mem_builtin_prototype(c_name: &str) -> (Vec<C11Type>, C11Type) {
+    let void_ptr = || C11Type::Pointer {
+        target: Box::new(C11Type::Void),
+        quals: Qualifiers::default(),
+    };
+    match c_name {
+        "memset" => (vec![void_ptr(), C11Type::Int, C11Type::ULong], void_ptr()),
+        "memcpy" | "memmove" => (vec![void_ptr(), void_ptr(), C11Type::ULong], void_ptr()),
+        "memcmp" => (vec![void_ptr(), void_ptr(), C11Type::ULong], C11Type::Int),
+        _ => unreachable!("guarded by lower_call dispatch"),
+    }
+}

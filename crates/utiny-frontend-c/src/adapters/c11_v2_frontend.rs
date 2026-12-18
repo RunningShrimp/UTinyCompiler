@@ -249,6 +249,7 @@ pub(super) fn compile_c_unit(
         ctx.limits,
         mode,
         profile,
+        ctx.workspace.stdlib,
     );
     compile_bag.map_diagnostics(|d| {
         if let Some(ref primary) = d.primary {

@@ -18,10 +18,11 @@ pub fn compile_tu_module_with_mode_bag(
     limits: DiagnosticLimits,
     mode: CStandardMode,
     language_profile: &str,
+    stdlib: bool,
 ) -> (Option<ModuleIrV2>, DiagnosticBag) {
     let mut bag = DiagnosticBag::new(limits);
     let mut recovery_steps = bag.limits().max_recovery_steps;
-    let mut env = C11TypeEnv::new_with_mode(mode);
+    let mut env = C11TypeEnv::new_with_mode(mode, stdlib);
     let mut all_signatures: BTreeMap<String, Signature> = BTreeMap::new();
     let mut declaration_spans: BTreeMap<String, SourceSpan> = BTreeMap::new();
     let mut defined_names: BTreeSet<String> = BTreeSet::new();
@@ -30,7 +31,6 @@ pub fn compile_tu_module_with_mode_bag(
     // Per-unit append-only signature logs: each parsed declaration records
     // signature map, keeping name-resolution state linear in TU size.
     let mut sig_logs: Vec<Vec<(String, Signature)>> = Vec::new();
-
     for (file_path, source) in units {
         let tokens = tokenize_bag_with_mode(source, file_path, mode, &mut bag, &mut recovery_steps);
         let unit_log = sig_logs.len();

@@ -24,7 +24,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         match op {
             BinOp::Add if matches!(lty, C11Type::Pointer { .. }) && rty.is_integer() => {
-                if matches!(lty, C11Type::Pointer { target, .. } if **target == C11Type::Void) {
+                if self.void_ptr_needs_rejection(lty) {
                     return Err(c11_error(
                         self.file,
                         span.clone(),
@@ -32,6 +32,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         "type_check",
                         "pointer arithmetic is disallowed on void*",
                     ));
+                }
+                if self.void_arith_allowed(lty) {
+                    return self
+                        .lower_void_step(false, false, lty, rty, left, right, span)
+                        .map(Some);
                 }
                 let pir = self.env.intern_ir(lty);
                 self.emit(InstructionV2::PtrAddAt {
@@ -41,10 +46,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 Ok(Some(lty.clone()))
             }
             BinOp::Add if matches!(rty, C11Type::Pointer { .. }) && lty.is_integer() => {
-                // C11 6.5.6: i + p is equivalent to p + i. The stack holds
-                // [int, ptr]; spill both slots and reload as [ptr, int] so
-                // PtrAddAt sees the pointer below the offset.
-                if matches!(rty, C11Type::Pointer { target, .. } if **target == C11Type::Void) {
+                // C11 6.5.6: i + p is equivalent to p + i.
+                if self.void_ptr_needs_rejection(rty) {
                     return Err(c11_error(
                         self.file,
                         span.clone(),
@@ -52,6 +55,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         "type_check",
                         "pointer arithmetic is disallowed on void*",
                     ));
+                }
+                if self.void_arith_allowed(rty) {
+                    return self
+                        .lower_void_step(false, true, rty, lty, left, right, span)
+                        .map(Some);
                 }
                 let lslot = self.alloc_slot(lty, left.span())?;
                 self.emit(InstructionV2::StoreLocal(lslot));
@@ -67,7 +75,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 Ok(Some(rty.clone()))
             }
             BinOp::Sub if matches!(lty, C11Type::Pointer { .. }) && rty.is_integer() => {
-                if matches!(lty, C11Type::Pointer { target, .. } if **target == C11Type::Void) {
+                if self.void_ptr_needs_rejection(lty) {
                     return Err(c11_error(
                         self.file,
                         span.clone(),
@@ -75,6 +83,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         "type_check",
                         "pointer arithmetic is disallowed on void*",
                     ));
+                }
+                if self.void_arith_allowed(lty) {
+                    return self
+                        .lower_void_step(true, false, lty, rty, left, right, span)
+                        .map(Some);
                 }
                 let pir = self.env.intern_ir(lty);
                 let r_ir = self.env.intern_ir(rty);
@@ -103,7 +116,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 if matches!(lty, C11Type::Pointer { .. })
                     && matches!(rty, C11Type::Pointer { .. }) =>
             {
-                if matches!(lty, C11Type::Pointer { target, .. } if **target == C11Type::Void) {
+                if self.void_ptr_needs_rejection(lty) {
                     return Err(c11_error(
                         self.file,
                         span.clone(),
@@ -111,6 +124,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         "type_check",
                         "cannot subtract void* pointers",
                     ));
+                }
+                if self.void_arith_allowed(lty) {
+                    return self
+                        .lower_void_ptr_diff(lty, rty, left, right, span)
+                        .map(Some);
                 }
                 let pir = self.env.intern_ir(lty);
                 let rir = self.env.intern_ir(rty);

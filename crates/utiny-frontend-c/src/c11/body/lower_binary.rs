@@ -4,6 +4,7 @@ mod common_op;
 mod func_ptr_compare;
 mod pointer_ops;
 mod shift;
+mod void_ptr_step_fn;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn lower_binary(

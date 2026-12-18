@@ -1,9 +1,11 @@
 use super::*;
 
+mod typeof_expr_forms_fn;
 mod typeof_helpers;
+use typeof_expr_forms_fn::{typeof_expr_call, typeof_expr_forms, typeof_expr_generic};
 use typeof_helpers::{
-    binary_sym, combine_binary, ident_expr_type, member_field_type, skip_balanced, span_at,
-    starts_expr, subscript_element_type, sym_at, typeof_expr_choose_expr,
+    assignment_sym, binary_sym, combine_binary, ident_expr_type, member_field_type, skip_balanced,
+    span_at, starts_expr, subscript_element_type, sym_at, typeof_expr_choose_expr,
 };
 
 /// Depth cap for `typeof(expr)` type synthesis (GNU expression form).
@@ -36,7 +38,7 @@ pub(crate) fn typeof_expr_type(
         let right = typeof_expr_unary(tokens, index, file, source_len, env, depth + 1)?;
         combined = combine_binary(combined, right);
     }
-    Ok(combined)
+    typeof_expr_forms(combined, tokens, index, file, source_len, env, depth)
 }
 
 fn typeof_expr_unary(
@@ -100,6 +102,12 @@ fn typeof_expr_unary(
                 *index += 1;
                 skip_balanced(tokens, index, "[", "]");
                 ty = subscript_element_type(&ty)?;
+            }
+            Some(Token {
+                kind: TokenKind::Symbol(s),
+                ..
+            }) if s == "(" => {
+                ty = typeof_expr_call(tokens, index, file, source_len, env, ty, depth)?;
             }
             Some(Token {
                 kind: TokenKind::Symbol(s),
@@ -178,7 +186,15 @@ fn typeof_expr_primary(
         }
         TokenKind::Ident(name) => {
             *index += 1;
-            Ok(ident_expr_type(env, name))
+            ident_expr_type(env, name).ok_or_else(|| {
+                c11_error(
+                    file,
+                    span,
+                    "E-C11-DECLARATION",
+                    "type_check",
+                    format!("unknown identifier {name}"),
+                )
+            })
         }
         TokenKind::StringLit(_) => {
             *index += 1;
@@ -248,53 +264,4 @@ fn typeof_expr_paren(
         *index += 1;
     }
     Ok(inner)
-}
-
-/// `_Generic(ctrl, type: expr, ..., default: expr)` in `typeof(...)`: synthesize the
-/// type of the arm whose type name is compatible with the controlling
-/// expression, else the default arm (C11 6.5.1.1).
-fn typeof_expr_generic(
-    tokens: &[Token],
-    index: &mut usize,
-    file: &str,
-    source_len: usize,
-    env: &mut C11TypeEnv,
-    depth: usize,
-) -> C11Result<C11Type> {
-    expect_slice_sym(tokens, index, "(", file, source_len)?;
-    let ctrl = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
-    let mut matched = None;
-    let mut default_ty = None;
-    while sym_at(tokens, *index) == Some(",") {
-        *index += 1;
-        if matches!(
-            tokens.get(*index),
-            Some(Token {
-                kind: TokenKind::Keyword(k),
-                ..
-            }) if k == "default"
-        ) {
-            *index += 1;
-            expect_slice_sym(tokens, index, ":", file, source_len)?;
-            default_ty = Some(typeof_expr_unary(
-                tokens,
-                index,
-                file,
-                source_len,
-                env,
-                depth + 1,
-            )?);
-        } else {
-            let (ty, quals) =
-                parse_type_specifier_with_quals(tokens, index, file, source_len, env)?;
-            let (ty, _) = parse_pointer_stars(ty, quals, tokens, index, file, env)?;
-            expect_slice_sym(tokens, index, ":", file, source_len)?;
-            let arm_ty = typeof_expr_unary(tokens, index, file, source_len, env, depth + 1)?;
-            if matched.is_none() && c11_types_compatible(&ctrl, &ty, env) {
-                matched = Some(arm_ty);
-            }
-        }
-    }
-    expect_slice_sym(tokens, index, ")", file, source_len)?;
-    Ok(matched.or(default_ty).unwrap_or(ctrl))
 }

@@ -51,9 +51,22 @@ pub(super) fn parse_const_sizeof_deref(
         ));
     };
     expect_slice_sym(tokens, index, ")", file, source_len)?;
-    let (sz, _) = env
-        .size_and_align(&target)
-        .ok_or_else(|| incomplete_err(file, sp))?;
+    // GNU `sizeof(void) == 1`: the non-constant `__is_constexpr` arm reaches
+    // this point with a void pointee — `*(8 ? (void *)(expr) : (int *)8)`
+    // where `expr` folds to neither null-pointer-constant nor ICE — and the
+    // kernel idiom needs the fold to yield 1 instead of an incomplete-type
+    // error (clang 21.1.8 measures `sizeof(*(void *)) == 1` under
+    // `-std=gnu11` and `-std=c11` alike, 2026-12-19). This cashes in the
+    // promise made by `merge_branches` ("void (sizeof 1 — the non-constant
+    // `__is_constexpr` arm)"); without it every `BUILD_BUG_ON_ZERO` call on
+    // a runtime value dies with `E-TYPE-INCOMPLETE`.
+    let sz = if target == C11Type::Void {
+        1
+    } else {
+        env.size_and_align(&target)
+            .map(|(sz, _)| sz)
+            .ok_or_else(|| incomplete_err(file, sp))?
+    };
     Ok(ConstVal::new(i128::from(sz), 64, true))
 }
 

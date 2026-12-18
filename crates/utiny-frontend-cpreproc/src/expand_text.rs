@@ -261,8 +261,7 @@ impl<'a> Preprocessor<'a> {
                 out.push_str(ident);
                 continue;
             }
-            out.push(b as char);
-            i += 1;
+            i += push_utf8_at(&mut out, &work, i);
         }
         self.charge_work(file, call_span, out.len())?;
         Ok(out)

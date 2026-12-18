@@ -21,6 +21,8 @@ mod pp_expr_parser;
 #[cfg(test)]
 mod pp_expr_parser_test;
 mod pp_text_utils;
+mod push_utf8_at_fn;
+use push_utf8_at_fn::push_utf8_at;
 mod process_file;
 mod skip_pragma_operator_fn;
 mod substitute_macro_body_fn;

@@ -54,7 +54,9 @@ mod parse_type_specifier_with_quals_fn;
 mod parse_typeof_expr_fn;
 mod parse_union_specifier_fn;
 mod restore_tokens_fn;
+mod string_escape_decode_fn;
 mod sync_c11_top_level_fn;
+use string_escape_decode_fn::decode_escape_at;
 mod tokenize_bag_with_mode_fn;
 mod variadic_guard_fn;
 

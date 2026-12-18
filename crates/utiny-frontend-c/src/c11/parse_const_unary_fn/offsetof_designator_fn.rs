@@ -28,8 +28,9 @@ pub(in crate::c11) fn parse_offsetof_designator(
     first_name: &str,
     first_span: Range<usize>,
 ) -> C11Result<i128> {
-    let mut cur = fold_segment(walk.env, walk.ty, first_name, walk.file, first_span)?;
-    let mut designator = member_type(walk.env, walk.ty, first_name);
+    let (first_off, first_ty) = fold_segment(walk.env, walk.ty, first_name, walk.file, first_span)?;
+    let mut cur = first_off;
+    let mut designator = first_ty;
     while let Some(Token {
         kind: step_kind,
         span: step_span,
@@ -95,8 +96,10 @@ pub(in crate::c11) fn parse_offsetof_designator(
                 let name = next.clone();
                 let span = next_span.clone();
                 *walk.index += 1;
-                cur += fold_segment(walk.env, &designator, &name, walk.file, span)?;
-                designator = member_type(walk.env, &designator, &name);
+                let (seg_off, seg_ty) =
+                    fold_segment(walk.env, &designator, &name, walk.file, span)?;
+                cur += seg_off;
+                designator = seg_ty;
             }
             _ => break,
         }
@@ -104,24 +107,30 @@ pub(in crate::c11) fn parse_offsetof_designator(
     Ok(cur)
 }
 
-/// Byte offset of one named designator segment inside `ty`, resolved with
-/// the shared fold (anonymous promotion, union steps at zero, flexible
-/// array members, bit-fields rejected). Failure keeps the
-/// `E-TYPE-STRUCT-FIELD` contract but points at the real trigger token.
+/// Byte offset and type of one named designator segment inside `ty`,
+/// resolved with the shared fold (anonymous promotion, union steps at zero,
+/// flexible array members — including behind anonymous chains — and
+/// bit-fields rejected). Failure keeps the `E-TYPE-STRUCT-FIELD` contract
+/// but points at the real trigger token; an ambiguous injected name (C11
+/// 6.7.2.1p17) is reported instead of silently folding the first match.
 fn fold_segment(
     env: &C11TypeEnv,
     ty: &C11Type,
     name: &str,
     file: &str,
     span: std::ops::Range<usize>,
-) -> C11Result<i128> {
-    if let Some(off) = env.offsetof_fold(ty, name) {
-        return Ok(off as i128);
+) -> C11Result<(i128, C11Type)> {
+    if let Some((off, member_ty)) = env.offsetof_segment(ty, name) {
+        return Ok((off as i128, member_ty));
     }
-    let msg = match ty {
-        C11Type::Union(_) => "union has no member for __builtin_offsetof",
-        C11Type::Struct(_) => "struct has no member for __builtin_offsetof",
-        _ => "__builtin_offsetof requires a struct or union type",
+    let msg = if env.member_ambiguous(ty, name) {
+        format!("member '{name}' is ambiguous: redeclared through anonymous struct/union members")
+    } else {
+        match ty {
+            C11Type::Union(_) => "union has no member for __builtin_offsetof".to_owned(),
+            C11Type::Struct(_) => "struct has no member for __builtin_offsetof".to_owned(),
+            _ => "__builtin_offsetof requires a struct or union type".to_owned(),
+        }
     };
     Err(c11_error(
         file,
@@ -130,35 +139,6 @@ fn fold_segment(
         "type_check",
         msg,
     ))
-}
-
-/// The declared type of member `name` in the struct/union type `ty`,
-/// walking through anonymous members when the designator is promoted
-/// (C11 6.7.2.1p15 keeps promoted members unqualified). A trailing flexible
-/// array member resolves through the layout's `flex_member`, matching the
-/// offset fold (C11 6.7.2.1p18).
-fn member_type(env: &C11TypeEnv, ty: &C11Type, name: &str) -> C11Type {
-    let (is_union, agg_id) = match ty {
-        C11Type::Struct(id) => (false, *id),
-        C11Type::Union(id) => (true, *id),
-        _ => return C11Type::Error,
-    };
-    if let Some(path) = env.resolve_member_path(is_union, agg_id, name) {
-        return path
-            .last()
-            .map(|step| step.3.clone())
-            .unwrap_or(C11Type::Error);
-    }
-    if !is_union {
-        if let Some(def) = env.structs.get(agg_id) {
-            if let Some((flex_name, flex_ty, _)) = def.flex_member.as_ref() {
-                if flex_name == name {
-                    return C11Type::Vla(Box::new(flex_ty.clone()));
-                }
-            }
-        }
-    }
-    C11Type::Error
 }
 
 /// Element type of an array designator step; non-array types pass through

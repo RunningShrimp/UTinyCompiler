@@ -100,7 +100,7 @@ pub(super) fn consume_declaration_attribute(
 /// (`typedef unsigned long __u64 __attribute__((aligned(8)));`,
 /// uapi/linux/types.h `__s128`/`__u128`), the identifier is the declarator
 /// *name* and must stay in place for the name parser.
-fn attr_groups_then_pointer_star(tokens: &[Token], mut i: usize) -> bool {
+pub(super) fn attr_groups_then_pointer_star(tokens: &[Token], mut i: usize) -> bool {
     loop {
         if matches!(
             tokens.get(i).map(|t| &t.kind),
@@ -157,6 +157,22 @@ fn attr_groups_then_pointer_star(tokens: &[Token], mut i: usize) -> bool {
         tokens.get(i).map(|t| &t.kind),
         Some(TokenKind::Symbol(s)) if s == "*"
     )
+}
+
+/// W5-K1 (B, AC-STD-NATIVE-18): does the declarator `(` at `index` start the
+/// `(*name)(params)` function-pointer branch — either `(` + `*`, or `(` +
+/// attribute groups that lead to a `*` (`efi_status_t (__efiapi
+/// *handler_addr)(u64, void *)`, include/linux/efi.h:1210)?
+pub(super) fn paren_declarator_starts_fn_ptr(tokens: &[Token], index: usize) -> bool {
+    let paren = matches!(
+        tokens.get(index),
+        Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "("
+    );
+    let star = matches!(
+        tokens.get(index + 1),
+        Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "*"
+    );
+    paren && (star || attr_groups_then_pointer_star(tokens, index + 1))
 }
 
 /// Skips a reserved-namespace identifier in the gap between the declaration

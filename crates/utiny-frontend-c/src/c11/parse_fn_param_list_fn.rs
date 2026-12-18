@@ -40,51 +40,17 @@ pub(super) fn parse_fn_param_list(
     }
     loop {
         let (pt, pq) = parse_type_specifier_with_quals(tokens, index, file, source_len, env)?;
-        // GNU attributes and reserved gap idents may interleave with the
-        // pointer stars of a parameter declarator (mm/percpu.c percpu
-        // variables appear in prototypes too).
-        let (pt, _) = parse_pointer_stars_with_attrs(pt, pq, tokens, index, file, source_len, env)?;
-        // Optional parameter name
-        if matches!(
-            tokens.get(*index),
-            Some(Token {
-                kind: TokenKind::Ident(_),
-                ..
-            })
-        ) {
-            *index += 1;
-        }
-        // Optional array parameter decay (ISO C11 §6.7.6.3p7): only the
-        // outermost `[...]` suffix is dropped and the parameter adjusts to
-        // a pointer; any further `[...]` suffixes belong to the *element*
-        // type, so `int a[][4]` / `int a[N][M]` adjust to `int (*a)[M]` —
-        // a pointer to an M-element array — and never to `int **a`. The
-        // outermost brackets are consumed without interpretation (clang/gcc
-        // accept `T name[]`, `T name[N]`, `[static N]`, `[const]`, `[*]`);
-        // inner dimensions go through the regular array-suffix parser so a
-        // non-constant inner dimension gets the standard array-length
-        // diagnostics instead of being silently skipped.
-        let mut pt = pt;
-        if matches!(
-            tokens.get(*index),
-            Some(Token {
-                kind: TokenKind::Symbol(s),
-                ..
-            }) if s == "["
-        ) {
-            skip_balanced_bracket_group(tokens, index, file, source_len)?;
-            let elem = super::parse_array_suffixes_fn::parse_array_suffixes(
-                pt, tokens, index, file, source_len, env,
-            )?;
-            let ptr = C11Type::Pointer {
-                target: Box::new(elem),
-                quals: pq,
-            };
-            env.intern_ir(&ptr);
-            pt = ptr;
-        }
-        let pt = pt;
-        params.push(pt);
+        // W5-K1 (A, AC-STD-NATIVE-18): each parameter goes through the full
+        // recursive declarator parser, so a parameter may itself be a
+        // function pointer with its own parameter list
+        // (`int (*setup_vq)(unsigned int idx, void (*callback)(int vq))`,
+        // drivers/virtio/virtio_pci_common.h:104) or carry GNU attributes
+        // before `*` (include/linux/efi.h:1210). Parameter names are not
+        // recorded here — function-pointer parameter lists keep types
+        // only — and the C11 §6.7.6.3p7 array decay stays inside
+        // parse_declarator_impl, driven by parse_param_declarator below.
+        let (_, pty, _, _) = parse_param_declarator(pt, pq, tokens, index, file, source_len, env)?;
+        params.push(pty);
         if matches!(
             tokens.get(*index),
             Some(Token {

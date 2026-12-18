@@ -15,8 +15,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// accepts the template wrapped in redundant parentheses. Each output
     /// operand lowers to the address of its lvalue (the C emitter prints the
     /// pointer dereferenced through the operand's pointee type); each input
-    /// operand lowers to its value. `asm goto` is rejected: the portable VM
-    /// cannot model control transfers out of an opaque asm statement.
+    /// operand lowers to its value. PROBE ONLY (throwaway branch): `asm goto`
+    /// is accepted leniently — `goto` may appear in any qualifier position,
+    /// the parenthesized body is consumed wholesale by bracket matching
+    /// (string literal contents are single tokens and never count), nothing
+    /// is emitted, and the statement returns like an empty statement.
     pub(super) fn parse_asm_statement(&mut self) -> C11Result<bool> {
         let start = self.current_span();
         if !(self.consume_kw("asm")
@@ -33,6 +36,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             ));
         }
         let mut volatile = false;
+        let mut goto_seen = false;
         loop {
             if self.consume_kw("volatile") || self.consume_kw("__volatile__") {
                 volatile = true;
@@ -43,18 +47,43 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 // `asm __inline` — the kernel's `asm_inline` compatibility
                 // macro expands to this single-underscore spelling, which
                 // stays an identifier token (only `__inline__` canonicalizes).
+            } else if self.consume_kw("goto") {
+                // PROBE ONLY (throwaway branch): `goto` is accepted in any
+                // qualifier position (GCC's asm qualifiers are unordered);
+                // the whole statement is skipped below, never lowered.
+                goto_seen = true;
             } else {
                 break;
             }
         }
-        if self.consume_kw("goto") {
-            return Err(c11_error(
-                self.file,
-                self.current_span(),
-                "E-C11-ASM-GOTO",
-                "parse",
-                "`asm goto` transfers control out of the asm statement, which the portable VM cannot model",
-            ));
+        if goto_seen {
+            // PROBE ONLY (throwaway branch): lenient `asm goto` skip. The
+            // statement is not modeled (no IR instruction is emitted); its
+            // parenthesized body is consumed wholesale by bracket matching on
+            // the token stream, so parens inside string literals do not
+            // count, and the trailing `;` is optional. Returns like an empty
+            // statement.
+            self.expect_sym("(")?;
+            let mut depth = 1usize;
+            while depth > 0 {
+                if self.peek().is_none() {
+                    return Err(c11_error(
+                        self.file,
+                        self.current_span(),
+                        "E-C11-SYNTAX",
+                        "parse",
+                        "unterminated `asm goto` parenthesized body",
+                    ));
+                }
+                if self.peek_sym("(") {
+                    depth += 1;
+                } else if self.peek_sym(")") {
+                    depth -= 1;
+                }
+                self.index += 1;
+            }
+            let _ = self.consume_sym(";");
+            return Ok(false);
         }
         self.expect_sym("(")?;
         let template = self.parse_asm_template()?;

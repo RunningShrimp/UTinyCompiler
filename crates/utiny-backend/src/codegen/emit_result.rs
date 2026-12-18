@@ -89,8 +89,7 @@ pub fn emit_module(module: &VerifiedModuleIrV2, opts: &CodegenOptions) -> Diagno
         itables: m.itables.clone(),
         extern_imports: Vec::new(),
         exports: Default::default(),
-        asm_units: m.asm_units.clone(),
-    };
+        asm_units: m.asm_units.clone(),    };
     // N-01b (AC-NATIVE-12): an entry-less module cannot run the
     // `__utiny_globals_init` chain, so its constant init segments become
     // static initializers on the module-level cells and the init functions

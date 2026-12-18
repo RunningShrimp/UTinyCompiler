@@ -102,6 +102,7 @@ fn build_module_raw(table: TypeTable, specs: Vec<FuncSpec>) -> ModuleIrV2 {
         functions,
         init_functions: Vec::new(),
         itables: Vec::new(),
+        data_exports: Vec::new(),
         asm_units: Vec::new(),
     };
     module.interface_digest = module.compute_interface_digest();

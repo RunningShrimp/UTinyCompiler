@@ -165,6 +165,7 @@ fn fixture_module() -> VerifiedModuleIrV2 {
         }],
         init_functions: vec![],
         itables: vec![],
+        data_exports: Vec::new(),
         asm_units: Vec::new(),
     };
     m.interface_digest = m.compute_interface_digest();

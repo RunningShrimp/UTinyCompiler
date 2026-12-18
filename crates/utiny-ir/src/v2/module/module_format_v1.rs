@@ -54,6 +54,15 @@ pub struct ModuleIrV2 {
     /// IR-language module.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asm_units: Vec<crate::v2::asm_unit::AsmUnitV2>,
+    /// N-04 (2026-12-18): names of the file-scope variables this module
+    /// DEFINES with external linkage (tentative definitions included, C11
+    /// 6.9.2). The function-only `exports` surface cannot carry the source
+    /// storage class; the entry-less C emission renders these definitions
+    /// without `static` so other TUs' `extern` references bind, while
+    /// `static` definitions stay private. Empty keeps serialization bytes
+    /// unchanged for every existing module.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data_exports: Vec<String>,
 }
 
 use super::canonical_type::format_canonical_type;

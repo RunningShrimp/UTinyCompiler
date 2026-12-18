@@ -168,7 +168,12 @@ fn module_c_text(
         .filter(|e| e.is_public && !e.is_hidden)
         .map(|e| e.symbol.clone())
         .collect();
-    let gdefs = crate::pipeline::global_defs_fn::resolve_global_defs(module)?;
+    let mut gdefs = crate::pipeline::global_defs_fn::resolve_global_defs(module)?;
+    // N-04 (2026-12-18): fold the source storage class into the data
+    // definitions — see `data_exports_fn` for why this applies on the
+    // entry-less C route only (llvm-ir keeps its documented cell-naming gap,
+    // linked routes keep the runtime init chain).
+    crate::pipeline::global_defs_fn::apply_data_exports(&mut gdefs, &m.data_exports);
     // N-03c: extern-address thunks (`__utiny_thunk_<extern>`) give the VM a
     // unique local address for an extern function. The entry-less object must
     // reference the extern symbol directly — clang emits no trampoline — so

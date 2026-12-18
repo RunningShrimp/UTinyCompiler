@@ -1156,6 +1156,7 @@ fn test_ir_v2_extended_builtins_and_linker_relocation() {
         }],
         init_functions: vec![],
         itables: vec![],
+        data_exports: Vec::new(),
         asm_units: Vec::new(),
     };
     mod_a.interface_digest = mod_a.compute_interface_digest();
@@ -1246,6 +1247,7 @@ fn test_ir_v2_extended_builtins_and_linker_relocation() {
         }],
         init_functions: vec![],
         itables: vec![],
+        data_exports: Vec::new(),
         asm_units: Vec::new(),
     };
     mod_b.interface_digest = mod_b.compute_interface_digest();

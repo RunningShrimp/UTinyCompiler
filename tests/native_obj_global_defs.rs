@@ -226,10 +226,10 @@ fn compare_with_clang(p: &TempProject, tag: &str) {
             ));
         }
     }
-    // Binding-fold: 'D'/'d' and 'R'/'r' are the same data class; the
-    // local/global binding difference comes from the static storage
-    // class not being carried into the IR export surface. Recorded,
-    // not swallowed.
+    // Binding-fold: 'D'/'d' and 'R'/'r' are the same data class. N-04
+    // (2026-12-18) carries the source storage class into the IR, so the
+    // unfolded binding case is asserted by `n04_external_static_tentative_linkage`;
+    // the folded set stays as the structural comparison.
     let fold = |rows: &[&(String, char, u64, u64)]| -> Vec<(String, char, u64)> {
         rows.iter()
             .map(|(n, l, s, _)| (n.clone(), l.to_ascii_uppercase(), *s))
@@ -812,4 +812,133 @@ fn n03_shared_cache_dir_two_tus_stay_distinct() {
         assert_data_parity(tag, &p.0.join(warm), &p.0.join("refc.o"));
     }
     let _ = fs::remove_dir_all(&shared);
+}
+
+// ---------------------------------------------------------------------------
+// N-04 (2026-12-18): source storage class must survive the entry-less
+// c11-emit. The N-03 comparisons above fold the local/global binding case
+// because the IR export surface carried no storage class; N-04 threads it
+// through (`ModuleIrV2::data_exports`), so the binding case itself is now
+// asserted: non-static file-scope definitions (tentative included) are
+// external (uppercase D/B/R), `static` stays local (lowercase), a
+// clang-compiled driver binds the externals across objects, and every
+// binding case matches clang's own compile of the same TU.
+// ---------------------------------------------------------------------------
+
+const LINKAGE_TU: &str = "int shared = 7;\n\
+                          static int hidden = 1;\n\
+                          int tentative;\n\
+                          int read_all(void) { return shared + hidden + tentative; }\n";
+
+#[test]
+fn n04_external_static_tentative_linkage() {
+    let p = TempProject::new("linkage", LINKAGE_TU);
+    let utiny_out = run_cli(
+        &p.0,
+        &[
+            "build",
+            "--manifest",
+            "project.json",
+            "--target",
+            "native",
+            "--target-triple",
+            TRIPLE,
+            "--backend",
+            "c11-emit",
+            "--emit",
+            "obj",
+            "--cc-arg",
+            "-O0",
+            "--safety-checks",
+            "off",
+            "--out",
+            "utiny.o",
+        ],
+    );
+    assert!(
+        utiny_out.status.success(),
+        "[linkage] utiny --emit obj must succeed: {}",
+        err_of(&utiny_out)
+    );
+    let utiny_rows = defined_symbols(&p.0.join("utiny.o"));
+    let letter_of = |rows: &[(String, char, u64, u64)], name: &str| {
+        rows.iter()
+            .find(|(n, _, _, _)| n == name)
+            .map(|(_, l, _, _)| *l)
+            .unwrap_or_else(|| panic!("[linkage] object must define {name}"))
+    };
+    for name in ["shared", "tentative"] {
+        let l = letter_of(&utiny_rows, name);
+        assert!(
+            matches!(l, 'D' | 'B' | 'R'),
+            "[linkage] {name} must be an external-linkage definition (D/B/R), got '{l}'"
+        );
+    }
+    let hidden_letter = letter_of(&utiny_rows, "hidden");
+    assert!(
+        hidden_letter.is_ascii_lowercase(),
+        "[linkage] static hidden must stay local (lowercase class), got '{hidden_letter}'"
+    );
+
+    // clang oracle: the same TU must show the same binding letter per symbol.
+    let clang = Command::new("clang")
+        .current_dir(&p.0)
+        .args([
+            "--target=x86_64-unknown-linux-gnu",
+            "-O0",
+            "-c",
+            "-o",
+            "ref.o",
+            "tu.c",
+        ])
+        .output()
+        .expect("spawn clang");
+    assert!(
+        clang.status.success(),
+        "[linkage] clang reference compile must succeed: {}",
+        String::from_utf8_lossy(&clang.stderr)
+    );
+    let ref_rows = defined_symbols(&p.0.join("ref.o"));
+    for name in ["shared", "tentative", "hidden"] {
+        let a = letter_of(&utiny_rows, name);
+        let b = letter_of(&ref_rows, name);
+        assert_eq!(
+            a, b,
+            "[linkage] binding of {name} differs from clang: utiny='{a}' clang='{b}'"
+        );
+    }
+
+    // Cross-TU link: a clang-compiled driver binds the externals of the
+    // entry-less object and runs (reads shared==7 and tentative==0).
+    p.write(
+        "driver.c",
+        "extern int shared;\n\
+         extern int tentative;\n\
+         int main(void) { return (shared == 7 && tentative == 0) ? 0 : 1; }\n",
+    );
+    let prog = Command::new("clang")
+        .current_dir(&p.0)
+        .args([
+            "--target=x86_64-unknown-linux-gnu",
+            "driver.c",
+            "utiny.o",
+            "-o",
+            "prog",
+        ])
+        .output()
+        .expect("spawn clang");
+    assert!(
+        prog.status.success(),
+        "[linkage] driver must link against utiny.o: {}",
+        String::from_utf8_lossy(&prog.stderr)
+    );
+    let run = Command::new(p.0.join("prog"))
+        .current_dir(&p.0)
+        .output()
+        .expect("run linked prog");
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "[linkage] linked program must read shared==7 and tentative==0 from utiny.o"
+    );
 }

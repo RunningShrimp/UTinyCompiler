@@ -183,13 +183,12 @@ pub fn compile_tu_module_with_mode_bag(
 
     let mut functions = Vec::with_capacity(definitions.len() + thunk_functions.len());
     for def in &definitions {
-        let emit_this = !bag.has_errors();
         if let Some(func) = body::lower_bag(
             def,
             &sig_logs,
             &symbols,
             &mut env,
-            emit_this,
+            !bag.has_errors(),
             facts.as_deref_mut(),
             &mut bag,
             &mut recovery_steps,
@@ -293,6 +292,7 @@ pub fn compile_tu_module_with_mode_bag(
         functions,
         init_functions,
         itables: Vec::new(),
+        data_exports: GlobalVarDecl::external_linkage_names(&all_globals),
         asm_units: Vec::new(),
     };
     module.interface_digest = module.compute_interface_digest();

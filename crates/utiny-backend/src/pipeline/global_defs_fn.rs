@@ -30,6 +30,7 @@
 
 mod c_render_fn;
 mod const_text_fn;
+mod data_exports_fn;
 mod global_const;
 mod interp_fn;
 mod interp_value_fn;
@@ -38,6 +39,7 @@ mod type_defs_fn;
 
 pub use c_render_fn::{c_pointee, is_function_pointee};
 pub use const_text_fn::{float_value, render_c_def};
+pub use data_exports_fn::apply_data_exports;
 pub use global_const::{GlobalConst, GlobalDefIR, GlobalDefs};
 pub use render_fn::render_module_data_defs;
 

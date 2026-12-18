@@ -192,6 +192,7 @@ pub fn compile_go_unit(ctx: &UnitCompileContext<'_>) -> FrontendUnitOutput {
         functions: program.functions,
         init_functions: Vec::new(),
         itables: program.itables,
+        data_exports: Vec::new(),
         asm_units: Vec::new(),
     };
     let interface_digest = module_ir.compute_interface_digest();

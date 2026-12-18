@@ -838,6 +838,7 @@ fn test_v03_m3_linker_relocation_all_types_and_instructions() {
             concrete_ty: i64_id,
             methods: vec![0],
         }],
+        data_exports: Vec::new(),
         asm_units: Vec::new(),
     };
     m.interface_digest = m.compute_interface_digest();

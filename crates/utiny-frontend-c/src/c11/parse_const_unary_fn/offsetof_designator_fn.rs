@@ -30,15 +30,12 @@ pub(in crate::c11) fn parse_offsetof_designator(
 ) -> C11Result<i128> {
     let mut cur = fold_segment(walk.env, walk.ty, first_name, walk.file, first_span)?;
     let mut designator = member_type(walk.env, walk.ty, first_name);
-    loop {
-        let Some(Token {
-            kind: step_kind,
-            span: step_span,
-            ..
-        }) = walk.tokens.get(*walk.index)
-        else {
-            break;
-        };
+    while let Some(Token {
+        kind: step_kind,
+        span: step_span,
+        ..
+    }) = walk.tokens.get(*walk.index)
+    {
         match step_kind {
             TokenKind::Symbol(s) if s == "[" => {
                 let lb_span = step_span.clone();

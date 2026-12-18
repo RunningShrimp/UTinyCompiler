@@ -57,11 +57,17 @@ pub(super) fn layout_struct_fields(
         span: fspan,
         is_flex,
         is_anon,
+        facts: ffacts,
     } in parsed_fields
     {
         if is_flex {
             active_bf = None;
             let fa = env.size_and_align(&fty).map_or(1, |(_, a)| a);
+            let fa = if ffacts.packed {
+                ffacts.aligned.unwrap_or(1)
+            } else {
+                fa
+            };
             let flex_off = align_up(offset, if packed { 1 } else { fa });
             max_align = max_align.max(fa);
             if let Some(fname) = opt_name {
@@ -155,6 +161,11 @@ pub(super) fn layout_struct_fields(
                 "struct member has incomplete or recursive type",
             )
         })?;
+        let falign = if ffacts.packed {
+            ffacts.aligned.unwrap_or(1)
+        } else {
+            falign
+        };
         offset = align_up(offset, if packed { 1 } else { falign });
         let byte_offset = offset;
         offset = offset.checked_add(fsize).ok_or_else(|| {

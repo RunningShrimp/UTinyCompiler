@@ -10,6 +10,7 @@ pub(super) struct ParsedField {
     pub(super) span: Range<usize>,
     pub(super) is_flex: bool,
     pub(super) is_anon: bool,
+    pub(super) facts: TypeAttrFacts,
 }
 
 /// Parses the member declarations up to the closing brace. Returns the members
@@ -71,7 +72,7 @@ pub(super) fn parse_struct_fields(
         let shared_base = (fbase.clone(), fquals);
         // GNU attributes may sit between a member's type and its name
         // (`int __attribute__((aligned(4))) counter;`, linux/types.h
-        // atomic_t); their aligned fact wraps this member's type at push.
+        // atomic_t); aligned wraps the type at push, packed rides along.
         let mut ffacts = capture_field_align(tokens, index, file, source_len, env)?;
         // ISO C11 §6.7.2.1p13: anonymous struct/union member `struct { ... };` / `union { ... };`
         // GNU attributes may trail the anonymous body
@@ -91,11 +92,18 @@ pub(super) fn parse_struct_fields(
                 span: field_start_span,
                 is_flex: false,
                 is_anon: true,
+                facts: ffacts,
             });
             continue;
         }
         if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ":")
         {
+            if ffacts.packed {
+                return Err(member_packed_bitfield_error(
+                    tokens[*index].span.clone(),
+                    file,
+                ));
+            }
             let colon_span = tokens[*index].span.clone();
             parse_anon_bitfield(
                 tokens,
@@ -141,6 +149,7 @@ pub(super) fn parse_struct_fields(
                 span: fspan,
                 is_flex: false,
                 is_anon: false,
+                facts: ffacts,
             });
             continue;
         }
@@ -214,11 +223,15 @@ pub(super) fn parse_struct_fields(
                 span: fspan,
                 is_flex: true,
                 is_anon: false,
+                facts: ffacts,
             });
             continue;
         }
         if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ":")
         {
+            if ffacts.packed {
+                return Err(member_packed_bitfield_error(fspan.clone(), file));
+            }
             parse_named_bitfield(
                 tokens,
                 index,
@@ -269,6 +282,7 @@ pub(super) fn parse_struct_fields(
             span: fspan,
             is_flex: false,
             is_anon: false,
+            facts: ffacts,
         });
         // C11 6.7.2.1p1: a `,` instead of `;` continues the declaration with
         // further declarators sharing this base type ("uint64_t v0, v1;").

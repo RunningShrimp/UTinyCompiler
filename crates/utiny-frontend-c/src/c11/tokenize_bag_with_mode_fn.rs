@@ -90,6 +90,7 @@ pub(super) fn tokenize_bag_with_mode(
             let start = i;
             i += 1;
             let mut decoded = Vec::new();
+            let mut bad = false;
             let mut closed = false;
             while i < bytes.len() {
                 if bytes[i] == b'"' {
@@ -101,41 +102,21 @@ pub(super) fn tokenize_bag_with_mode(
                     break;
                 }
                 if bytes[i] == b'\\' {
-                    i += 1;
-                    if i >= bytes.len() {
-                        break;
+                    match decode_escape_at(bytes, i) {
+                        Ok((val, next)) => {
+                            decoded.push(val);
+                            i = next;
+                        }
+                        Err(msg) => {
+                            bag.push_boxed(c11_error(file, start..i, "E-C11-SYNTAX", "parse", msg));
+                            if *recovery_steps == 0 {
+                                break;
+                            }
+                            *recovery_steps -= 1;
+                            bad = true;
+                            i += 1;
+                        }
                     }
-                    let esc = match bytes[i] {
-                        b'n' => {
-                            i += 1;
-                            b'\n'
-                        }
-                        b'r' => {
-                            i += 1;
-                            b'\r'
-                        }
-                        b't' => {
-                            i += 1;
-                            b'\t'
-                        }
-                        b'\\' => {
-                            i += 1;
-                            b'\\'
-                        }
-                        b'"' => {
-                            i += 1;
-                            b'"'
-                        }
-                        b'\'' => {
-                            i += 1;
-                            b'\''
-                        }
-                        other => {
-                            i += 1;
-                            other
-                        }
-                    };
-                    decoded.push(esc);
                     continue;
                 }
                 decoded.push(bytes[i]);
@@ -153,6 +134,9 @@ pub(super) fn tokenize_bag_with_mode(
                     break;
                 }
                 *recovery_steps -= 1;
+                continue;
+            }
+            if bad {
                 continue;
             }
             tokens.push(Token {

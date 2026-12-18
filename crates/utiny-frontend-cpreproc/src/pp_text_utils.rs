@@ -25,8 +25,7 @@ pub(crate) fn replace_counter_words(text: &str, counter: &mut u32) -> String {
             }
             continue;
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        i += push_utf8_at(&mut out, text, i);
     }
     out
 }
@@ -132,8 +131,7 @@ pub(crate) fn resolve_defined_ops(raw: &str, macros: &BTreeMap<String, MacroDef>
             }
             out.push_str(word);
         } else {
-            out.push(bytes[i] as char);
-            i += 1;
+            i += push_utf8_at(&mut out, raw, i);
         }
     }
     out
@@ -194,8 +192,7 @@ pub(crate) fn strip_comments_and_splice(src: &str) -> String {
             i += 2;
             continue;
         }
-        spliced.push(bytes[i] as char);
-        i += 1;
+        i += push_utf8_at(&mut spliced, src, i);
     }
 
     // 2. Strip // and /* */ comments preserving newlines outside string/char literals
@@ -210,13 +207,11 @@ pub(crate) fn strip_comments_and_splice(src: &str) -> String {
             while j < b.len() {
                 if b[j] == b'\\' && j + 1 < b.len() {
                     out.push('\\');
-                    out.push(b[j + 1] as char);
-                    j += 2;
+                    j += 1 + push_utf8_at(&mut out, &spliced, j + 1);
                     continue;
                 }
-                out.push(b[j] as char);
                 let c = b[j];
-                j += 1;
+                j += push_utf8_at(&mut out, &spliced, j);
                 if c == q {
                     break;
                 }
@@ -263,8 +258,7 @@ pub(crate) fn strip_comments_and_splice(src: &str) -> String {
             }
             continue;
         }
-        out.push(b[j] as char);
-        j += 1;
+        j += push_utf8_at(&mut out, &spliced, j);
     }
     out
 }

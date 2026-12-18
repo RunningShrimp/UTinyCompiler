@@ -210,7 +210,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 loop {
                     match root {
                         Expr::Index(base, idx, _) => {
-                            idx.const_int_value(self.env)?;
+                            self.const_int_value_with_sizeof(idx)?;
                             root = base;
                         }
                         Expr::Field(base, _, _) | Expr::Arrow(base, _, _) => root = base,
@@ -235,19 +235,19 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     // `static struct mode_info *mode_lists[]`).
                     Some(())
                 } else {
-                    e.const_int_value(self.env).map(|_| ())
+                    self.const_int_value_with_sizeof(e).map(|_| ())
                 }
             }
             Expr::CompoundLiteral(_, item, _) => {
                 self.is_const_static_initializer(item).then_some(())
             }
             Expr::Ternary(c, t, f, _) => {
-                c.const_int_value(self.env)?;
+                self.const_int_value_with_sizeof(c)?;
                 self.const_expr_kind(t)?;
                 self.const_expr_kind(f)
             }
             Expr::CondOmitted(a, b, _) => {
-                a.const_int_value(self.env)?;
+                self.const_int_value_with_sizeof(a)?;
                 self.const_expr_kind(b)
             }
             _ => None,

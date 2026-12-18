@@ -6,6 +6,7 @@ mod declare_auto_type;
 mod declare_cell;
 mod declare_cell_static_init_fn;
 mod declare_plain;
+mod static_init_sizeof_const_fn;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn parse_local_decl_with_attrs(

@@ -1,0 +1,12 @@
+e6ec754 | fix(frontend-c): freestanding stdio names keep TU declaratio | parent=448fb33 |c_freestanding_libcalls | rc=101 RED-ASSERT | results=1 passed=1 failed=6 ignored=0 could-not-compile=0 | failing: -
+38eac4f | fix(c11): treat break/continue as path terminators in defini | parent=e6ec754 |c_definite_assignment_break | rc=101 RED-ASSERT | results=1 passed=3 failed=3 ignored=0 could-not-compile=0 | failing: -
+31474cf | fix(c11): loop-exit definite-assignment merges only reachabl | parent=38eac4f |c_definite_assignment_break | rc=101 RED-ASSERT | results=1 passed=9 failed=3 ignored=0 could-not-compile=0 | failing: -
+71e0e90 | fix(c11): treat bare aligned attribute as maximum useful ali | parent=31474cf |c_bare_aligned | rc=101 RED-ASSERT | results=1 passed=1 failed=9 ignored=0 could-not-compile=0 | failing: -
+1a4fd73 | fix(c11): derive unsized char array length from the whole st | parent=71e0e90 |c_string_concat_array_len | rc=101 RED-ASSERT | results=1 passed=1 failed=4 ignored=0 could-not-compile=0 | failing: -
+9a260b3 | fix(c11): typeof 内建调用按结果类型合成（W5-L2） | parent=1a4fd73 |c_typeof_builtin_call | rc=101 RED-ASSERT | results=1 passed=0 failed=9 ignored=0 could-not-compile=0 | failing: -
+4dfe812 | fix(c11): W5-T — switch 内的 continue 跳到最内层循环的继续点 | parent=9a260b3 |c_continue_in_switch | rc=101 RED-ASSERT | results=1 passed=3 failed=4 ignored=0 could-not-compile=0 | failing: -
+e5c0fc2 | fix(c11): W5-T2 — continue 只认最内层真循环，修复前置错误/不可达代码下的误报 | parent=4dfe812 |c_continue_in_switch | rc=101 RED-ASSERT | results=1 passed=9 failed=2 ignored=0 could-not-compile=0 | failing: -
+c38a184 | docs(specs): AC-STD-NATIVE-25 更正基线表述与证据指针，补 do-while 和三层嵌套的实 | NO-TEST-FILES
+727c0b6 | fix(lir): consume the MarkReadonly operand in the Instructio | parent=c38a184 |c_native_string_data | rc=101 RED-ASSERT | results=1 passed=0 failed=13 ignored=0 could-not-compile=0 | failing: -
+48587a7 | fix(cache): bind compiler build identity into every incremen | parent=727c0b6 |cache_compiler_identity | rc=101 RED-ASSERT | results=1 passed=0 failed=4 ignored=0 could-not-compile=0 | failing: -
+2cd3f65 | fix(cache): 编译器身份改为一次 stat，不再对可执行文件做整文件摘要（W5-U2） | parent=48587a7 |cache_compiler_identity | rc=101 INVALID | results=0 passed=0 failed=0 ignored=0 could-not-compile=1 | failing: -

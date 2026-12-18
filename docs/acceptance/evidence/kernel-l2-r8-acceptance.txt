@@ -1,0 +1,156 @@
+wsl: Failed to translate 'E:\scrcpy-win64-v3.3.4'
+=== now ===
+2026-12-19 02:26:27
+some avg10=4.38 avg60=2.84 avg300=10.80 total=1042643382
+r8 debug sha16=6af2372b4e764ef0 mtime=2026-12-19 02:14:56 | r8 release sha16=c0a99f530c65e43d size=24502912 mtime=2026-12-19 02:19:31
+worktree: integrate/l2-fixes-r8 @ 2cd3f65 status=[]
+2cd3f65 fix(cache): 编译器身份改为一次 stat，不再对可执行文件做整文件摘要（W5-U2）
+48587a7 fix(cache): bind compiler build identity into every incremental cache key
+727c0b6 fix(lir): consume the MarkReadonly operand in the InstructionV2->LIR lift
+c38a184 docs(specs): AC-STD-NATIVE-25 更正基线表述与证据指针，补 do-while 和三层嵌套的实测
+e5c0fc2 fix(c11): W5-T2 — continue 只认最内层真循环，修复前置错误/不可达代码下的误报
+4dfe812 fix(c11): W5-T — switch 内的 continue 跳到最内层循环的继续点
+9a260b3 fix(c11): typeof 内建调用按结果类型合成（W5-L2）
+1a4fd73 fix(c11): derive unsized char array length from the whole string-literal run
+71e0e90 fix(c11): treat bare aligned attribute as maximum useful alignment
+31474cf fix(c11): loop-exit definite-assignment merges only reachable exits (W5-P2)
+38eac4f fix(c11): treat break/continue as path terminators in definite-assignment analysis (W5-P)
+e6ec754 fix(frontend-c): freestanding stdio names keep TU declarations; mem builtins lower to same-named calls
+448fb33 fix(c11): r7 clippy conformance — drop the unused Diagnostic import in c_builtin_bitops_runtime
+d04589b fix(c11,cpreproc): W5-M byte-exact string literal escape decoding + byte-faithful pp text
+72d22d2 fix(c11): W5-K1 — nested function-pointer parameters and GNU attributes before `*` in declarators
+221d338 feat(c11): K-11 — runtime lowering of the GNU bit-count builtins in function bodies
+--- spec sanity (section 2.6 entries 20..26: count of lines mentioning each id)
+AC-STD-NATIVE-19=1 AC-STD-NATIVE-20=1 AC-STD-NATIVE-21=1 AC-STD-NATIVE-22=1 AC-STD-NATIVE-23=1 AC-STD-NATIVE-24=1 AC-STD-NATIVE-25=1 AC-STD-NATIVE-26=1 AC-STD-NATIVE-27=0 
+AC-INC-05 stat identity=1 old SHA-256 definition left=0 corrected sentences present: w5q-stdlib=1 w5r-cache-note=1 w5p-known-gaps=1 ac25-baseline=1 conflict-markers=0
+--- entry order at the end of section 2.6
+94:- **AC-STD-NATIVE-07（GNU case 范围标签;100:- **AC-STD-NATIVE-21（相邻字符串字面量初始化的不定长 char 数组长度;101:- **AC-STD-NATIVE-26（原生通道的指针指向字符串字面量;103:- **AC-STD-NATIVE-24（定值分析中的 break/continue;105:- **AC-STD-NATIVE-22（裸 aligned 属性＝最大有用对齐;106:- **AC-STD-NATIVE-23（typeof 中的内建调用;107:- **AC-STD-NATIVE-25（switch 内的 continue;142:- **AC-STD-NATIVE-02（GNU 属性布局语义：packed/aligned 保真;143:- **AC-STD-NATIVE-08（transparent_union 形参调用兼容性;
+
+--- snippet matrix (r7 release control, r8 release, r8 debug)
+utiny-r7 sha16=e7eabf48ede67b0a: 98 / 98 as expected; mismatches: none
+utiny-r8 sha16=c0a99f530c65e43d: 98 / 98 as expected; mismatches: none
+utiny sha16=6af2372b4e764ef0: 98 / 98 as expected; mismatches: none
+--- 18-TU regression set
+some avg10=0.91 avg60=7.18 avg300=11.83 total=1062365102
+bin /home/admi/utiny-work/bin/utiny-r7 sha256=e7eabf48ede67b0a size=24484744
+bin /home/admi/utiny-work/bin/utiny-r8 sha256=c0a99f530c65e43d size=24502912
+bin /home/admi/utiny-work/target-i04/debug/utiny sha256=6af2372b4e764ef0 size=52567184
+boot_a20                           | rc=0 | rc=0 | rc=0
+boot_cmdline                       | rc=0 | rc=0 | rc=0
+boot_cpuflags                      | rc=0 | rc=0 | rc=0
+boot_early_serial_console          | rc=0 | rc=0 | rc=0
+boot_edd                           | rc=0 | rc=0 | rc=0
+boot_memory                        | rc=0 | rc=0 | rc=0
+boot_tty                           | rc=0 | rc=0 | rc=0
+boot_version                       | rc=0 | rc=0 | rc=0
+boot_video-bios                    | rc=0 | rc=0 | rc=0
+boot_video-mode                    | rc=0 | rc=0 | rc=0
+boot_compressed_cpuflags           | rc=0 | rc=0 | rc=0
+kernel_cpu_capflags                | rc=0 | rc=0 | rc=0
+lib_misc                           | rc=0 | rc=0 | rc=0
+drivers_tty_vt_consolemap_deftbl   | rc=0 | rc=0 | rc=0
+lib_ctype                          | rc=0 | rc=0 | rc=0
+scripts_mod_empty                  | rc=0 | rc=0 | rc=0
+tools_objtool_libsubcmd_subcmd-config | rc=0 | rc=0 | rc=0
+--- kernel/user (rc=1 allowed; 101/panic is a failure)
+utiny-r7 rc=1 errors=201 panic=0 first=E-C11-ASM-GOTO x86/include/asm/cpufeature.h:99 `asm goto` transfers control out of the asm statement, which
+utiny-r8 rc=1 errors=201 panic=0 first=E-C11-ASM-GOTO x86/include/asm/cpufeature.h:99 `asm goto` transfers control out of the asm statement, which
+utiny rc=1 errors=201 panic=0 first=E-C11-ASM-GOTO x86/include/asm/cpufeature.h:99 `asm goto` transfers control out of the asm statement, which
+utiny-r7 pass=17 fail=0
+utiny-r8 pass=17 fail=0
+utiny pass=17 fail=0
+--- wave-8 values on r8 release vs clang (fresh caches; format: name | clang | utiny rc VM | native)
+ww45 | clang rc=7 | utiny rc=0 VM value=7 | native rc=7
+wp02 | clang rc=1 | utiny rc=0 VM value=1 | native rc=1
+wp19 | clang rc=1 | utiny rc=0 VM value=1 | native rc=1
+wp03 | clang rc=0 | utiny rc=0 VM value=0 | native rc=0
+wp06 | clang rc=0 | utiny rc=1 VM - | native - | n=1 E-CHECK-UNINIT-READ snip/wp06.c:1 variable `v` may be uninitialized when used here
+wp08 | clang rc=1 | utiny rc=1 VM - | native - | n=2 E-CHECK-UNINIT-READ snip/wp08.c:1 variable `v` may be uninitialized when used here
+wp14 | clang rc=3 | utiny rc=0 VM value=3 | native rc=3
+wp15 | clang rc=1 | utiny rc=0 VM value=1 | native rc=1
+wp16 | clang rc=1 | utiny rc=0 VM value=1 | native rc=1
+wq01 | clang rc=30 | utiny rc=0 VM value=30 | native rc=30
+wq02 | clang rc=30 | utiny rc=0 VM value=30 | native rc=30
+wq03 | clang REJ:'continue' statement not in loop statement | utiny rc=1 VM - | native - | n=1 E-C11-LOOP-CONTROL snip/wq03.c:1 continue requires an enclosing loop
+wq04 | clang rc=5 | utiny rc=0 VM value=5 | native rc=5
+wq05 | clang rc=1 | utiny rc=0 VM value=1 | native rc=1
+t2a | clang rc=68 | utiny rc=0 VM value=40004 | native rc=68
+t2b | clang rc=247 | utiny rc=0 VM value=45815 | native rc=247
+t2c | clang rc=4 | utiny rc=0 VM value=36868 | native rc=4
+t2d | clang rc=77 | utiny rc=0 VM value=333 | native rc=77
+t2e | clang rc=121 | utiny rc=0 VM value=121 | native rc=121
+t2f | clang rc=253 | utiny rc=0 VM value=509 | native rc=253
+t2g | clang REJ:'continue' statement not in loop statement | utiny rc=1 VM - | native - | n=1 E-C11-LOOP-CONTROL snip/t2g.c:1 continue requires an enclosing loop
+wp07 | clang rc=1 | utiny rc=0 VM value=1 | native rc=1
+ww20 | clang rc=0 | utiny rc=1 VM - | native - | n=1 E-ABI-VARARGS-UNSUPPORTED snip/ww20.c:3 variadic function: IR v2 cannot express varargs (ABI-CC-07);
+ww21 | clang rc=0 | utiny rc=0 VM build-failed:error[E-LINK-UNRESOLVED-SYMBOL]: unresolved external symbol  | native rc=0
+fq01 | clang rc=14 | utiny rc=0 VM value=14 | native rc=14
+fq02 | clang rc=122 | utiny rc=0 VM value=122 | native rc=122
+fq04 | clang rc=2 | utiny rc=1 VM - | native - | n=1 E-ABI-VARARGS-UNSUPPORTED snip/fq04.c:2 variadic function: IR v2 cannot express varargs (ABI-CC-07);
+ww40 | clang rc=16 | utiny rc=0 VM value=16 | native rc=16
+ww41 | clang rc=16 | utiny rc=0 VM value=16 | native rc=16
+ww44 | clang rc=15 | utiny rc=0 VM value=15 | native rc=15
+ao01 | clang rc=0 | utiny rc=0 VM value=0 | native rc=0
+ao03 | clang rc=1 | utiny rc=0 VM value=1 | native rc=1
+ao04 | clang rc=0 | utiny rc=0 VM value=0 | native rc=0
+ao05 | clang rc=16 | utiny rc=0 VM value=16 | native rc=16
+ao06 | clang rc=0 | utiny rc=0 VM value=0 | native rc=0
+ao09 | clang rc=0 | utiny rc=0 VM value=0 | native rc=0
+cc1 | clang rc=6 | utiny rc=0 VM value=6 | native rc=6
+cc2 | clang rc=101 | utiny rc=0 VM value=101 | native rc=101
+cc3 | clang rc=0 | utiny rc=0 VM value=0 | native rc=0
+cc4 | clang rc=16 | utiny rc=0 VM value=16 | native rc=16
+cc5 | clang rc=101 | utiny rc=0 VM value=101 | native rc=101
+cc7a | clang rc=6 | utiny rc=0 VM value=6 | native rc=6
+s6 | clang rc=4 | utiny rc=0 VM value=4 | native rc=4
+tl01 | clang rc=18 | utiny rc=0 VM value=18 | native rc=18
+tl02 | clang rc=14 | utiny rc=0 VM value=14 | native rc=14
+tl03 | clang rc=5 | utiny rc=0 VM value=5 | native rc=5
+tl05 | clang rc=17 | utiny rc=0 VM value=17 | native rc=17
+tl07 | clang REJ:no member named 'nosuch' in 'slab' | utiny rc=1 VM - | native - | n=2 E-TYPE-STRUCT-FIELD snip/tl07.c:2 struct has no member for __builtin_offsetof
+tl08 | clang rc=12 | utiny rc=0 VM value=12 | native rc=12
+--- compiler identity in cache keys, by value: entries written by r7 must not be reused (debug, then release)
+r8 debug sha16=6af2372b4e764ef0 | pre-fix r8 sha16=26537520605448ae | r7 sha16=e7eabf48ede67b0a
+d1 <- wq03: {"language_profile": "c11-native/0.5", "target": "utiny-vm64-v2", "files": ["wq03.c"], "include_dirs": [], "defines": {}, "forced_includes":
+d2 <- wp15: {"language_profile": "c11-native/0.5", "target": "utiny-vm64-v2", "files": ["wp15.c"], "include_dirs": [], "defines": {}, "forced_includes":
+d3 <- cc1: {"language_profile": "c11-native/0.5", "target": "utiny-vm64-v2", "files": ["cc1.c"], "include_dirs": [], "defines": {}, "forced_includes": 
+--- 1. check, default cache (wq03): r7 populates, pre-fix r8 binary reads (control), final r8 reads
+r7         | rc=0 errors=0 cache files: 2
+r8 pre-fix | rc=0 errors=0 cache files: 2
+r8 final   | rc=1 errors=1       1 E-C11-LOOP-CONTROL cache files: 2
+   expected: r7 rc=0 (wrong, silent); pre-fix r8 rc=0 (stale clean entry); final r8 rc=1 E-C11-LOOP-CONTROL; clang: 1 error
+--- 2. build (VM lane), default cache (wp15): r7 populates, final r8 must not reuse the stale artifact
+r7         | value=9 cache files: 2
+r8 final   | value=1 cache files: 4
+r8 final   | value=1 cache files: 4
+   expected: r7 value 9 (wrong); final r8 value 1 = clang, twice
+--- 3. native lane, shared explicit cache dir (cc1): r7 populates, final r8 must return clang's value
+clang value=6
+r7         | value=3 cache files: 2
+r8 final   | value=6 cache files: 4
+r8 final   | value=6 cache files: 4
+   expected: r7 value 3 (wrong); final r8 value 6 = clang, twice
+r8 debug sha16=c0a99f530c65e43d | pre-fix r8 sha16=26537520605448ae | r7 sha16=e7eabf48ede67b0a
+d1 <- wq03: {"language_profile": "c11-native/0.5", "target": "utiny-vm64-v2", "files": ["wq03.c"], "include_dirs": [], "defines": {}, "forced_includes":
+d2 <- wp15: {"language_profile": "c11-native/0.5", "target": "utiny-vm64-v2", "files": ["wp15.c"], "include_dirs": [], "defines": {}, "forced_includes":
+d3 <- cc1: {"language_profile": "c11-native/0.5", "target": "utiny-vm64-v2", "files": ["cc1.c"], "include_dirs": [], "defines": {}, "forced_includes": 
+--- 1. check, default cache (wq03): r7 populates, pre-fix r8 binary reads (control), final r8 reads
+r7         | rc=0 errors=0 cache files: 2
+r8 pre-fix | rc=0 errors=0 cache files: 2
+r8 final   | rc=1 errors=1       1 E-C11-LOOP-CONTROL cache files: 2
+   expected: r7 rc=0 (wrong, silent); pre-fix r8 rc=0 (stale clean entry); final r8 rc=1 E-C11-LOOP-CONTROL; clang: 1 error
+--- 2. build (VM lane), default cache (wp15): r7 populates, final r8 must not reuse the stale artifact
+r7         | value=9 cache files: 2
+r8 final   | value=1 cache files: 4
+r8 final   | value=1 cache files: 4
+   expected: r7 value 9 (wrong); final r8 value 1 = clang, twice
+--- 3. native lane, shared explicit cache dir (cc1): r7 populates, final r8 must return clang's value
+clang value=6
+r7         | value=3 cache files: 2
+r8 final   | value=6 cache files: 4
+r8 final   | value=6 cache files: 4
+   expected: r7 value 3 (wrong); final r8 value 6 = clang, twice
+=== now ===
+2026-12-19 02:30:28
+some avg10=3.03 avg60=4.34 avg300=9.65 total=1068955857
+=== EXIT=0 ===

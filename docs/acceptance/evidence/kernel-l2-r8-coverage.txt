@@ -1,0 +1,20 @@
+wsl: Failed to translate 'E:\scrcpy-win64-v3.3.4'
+=== now ===
+2026-12-19 03:43:36
+job cov2: 1 EXIT line(s), last: === EXIT=0 === | alive=no
+=== now ===
+2026-12-19 03:38:19
+=== now ===
+2026-12-19 03:38:19
+worktree: integrate/l2-fixes-r8 @ 2cd3f65 status=[] | io: some avg10=8.95 avg60=3.79 avg300=5.75 total=1219485057
+target dir removed; starting the canonical coverage command
+coverage rc=0 (64 = lock wait timed out) after 292 s
+under instrumentation: targets=243 passed=1675 failed=0 ignored=4 could-not-compile=0  (non-instrumented gate on the same head: 243 / 1675 / 0 / 4)
+FAILED tests (0): 
+test test_abi_ver_matrix_11_sret_threshold_change_is_a_layout_mismatch ... ok
+lcov-r8.info: lines hit 129490 of 157577 = 82.18% | functions hit 6317 of 7336 = 86.11%
+profraw files: 967 | log lines: 3233
+=== now ===
+2026-12-19 03:43:25
+=== EXIT=0 ===
+=== EXIT=0 ===

@@ -1,0 +1,114 @@
+2cd3f65 fix(cache): 编译器身份改为一次 stat，不再对可执行文件做整文件摘要（W5-U2）
+48587a7 fix(cache): bind compiler build identity into every incremental cache key
+727c0b6 fix(lir): consume the MarkReadonly operand in the InstructionV2->LIR lift
+c38a184 docs(specs): AC-STD-NATIVE-25 更正基线表述与证据指针，补 do-while 和三层嵌套的实测
+e5c0fc2 fix(c11): W5-T2 — continue 只认最内层真循环，修复前置错误/不可达代码下的误报
+4dfe812 fix(c11): W5-T — switch 内的 continue 跳到最内层循环的继续点
+9a260b3 fix(c11): typeof 内建调用按结果类型合成（W5-L2）
+1a4fd73 fix(c11): derive unsized char array length from the whole string-literal run
+71e0e90 fix(c11): treat bare aligned attribute as maximum useful alignment
+31474cf fix(c11): loop-exit definite-assignment merges only reachable exits (W5-P2)
+38eac4f fix(c11): treat break/continue as path terminators in definite-assignment analysis (W5-P)
+e6ec754 fix(frontend-c): freestanding stdio names keep TU declarations; mem builtins lower to same-named calls
+448fb33 fix(c11): r7 clippy conformance — drop the unused Diagnostic import in c_builtin_bitops_runtime
+d04589b fix(c11,cpreproc): W5-M byte-exact string literal escape decoding + byte-faithful pp text
+72d22d2 fix(c11): W5-K1 — nested function-pointer parameters and GNU attributes before `*` in declarators
+221d338 feat(c11): K-11 — runtime lowering of the GNU bit-count builtins in function bodies
+c5b1321 W5-J: fold __builtin_strlen(<string literal>) to character count (const contexts + body channel)
+03098e9 W5-H2: hard-reject sizeof over undefined extern unsized arrays in const and body contexts
+0e9c651 fix(c11): fold sizeof(<string literal>) and file-scope array vars in constant contexts (W5-H)
+40eef1d fix(c11): W5-G — cv qualifiers compose with GNU __auto_type (block & file scope)
+e15325b fix(c11): r5 clippy conformance — int_plus_one in c_builtin_bitops_const range filters
+1eb8c68 fix(c11): r5 merge-resolution follow-up — GNU omitted-middle a ?: b inside typeof(...) operands folded to usual_arith_conv in typeof_expr_forms (G4 typeof-channel form re-applied onto the G6 unifier per conflict rule 3.1)
+cd56f05 test(frontend-c): W5-C 的 typeof 操作数任意表达式验收——tests/c_gnu_typeof_expression.rs 14 例（Ubuntu clang 21.1.8 -std=gnu11 x86_64 裁判值：ALIGN=4096、struct_size=40、container_of->unit=7、无求值 0/0、指针/数组形态 22、空指针成员 8/8、调用 sizeof 4/8/16/8、非求值上下文 4）与 SPEC-STD-001 的 AC-STD-NATIVE-12；红/绿证据 fix/w5c/red.txt、fix/w5c/green.txt
+10470fb fix(frontend-c): W5-C 的 typeof 操作数任意表达式——skip_balanced 起始深度修复 usize 下溢 panic（k27/k74），赋值表达式统一合成器补函数调用/三元/赋值与未声明报错（e2 不再静默按 int），柔性数组成员经 flex_member 零长数组回查（k72b struct_size 链），GNU void* 字节步长算术经 byte 视图 PtrAddAt 下降（c11-native/0.5，保留 VM 对象生命周期元数据），typeof 入口保留真实记号诊断
+a9bace2 fix(c11): r5 merge-resolution follow-up — fold GNU omitted-middle a ?: b into the lazy parse_const_ternary_fn structure (G4 form merged per conflict rule 2; k83 aligned(...) channel)
+ed40448 fix(c11): clz/ctz/ffs/popcount/parity/clrsb/abs 内建在整型常量上下文折叠（W5-F）
+e64e1d9 test(c11): c_gnu_cond_omitted 8 用例——k84 数组长度 256、k83/cache.h:130-134 两种宏展开布局 64/64 与 16/16、非零常量取自身、运行期单次求值计数、类型规则（sizeof/typeof/指针退化/NPC）、常量上下文折叠、文件作用域 obj 数据字节对 clang 逐字节一致、错误形态与 clang 一致；SPEC-STD-001 新增 AC-STD-NATIVE-10；红态 8 failed(rc=101)/绿态 8 passed(rc=0)，clang 21.1.8 gnu11 -O0 裁判 2026-12-18；W5-A
+81007c0 fix(c11): GNU 省略中段条件表达式 a ?: b——常量通道按 a!=0?a:b 折叠（数组长度/aligned/case/枚举/位域/static_assert/静态与全局初始化），函数体 a 恰好求值一次且 b 惰性，typeof 通道识别 GNU 形态，?: 两支空指针常量经 ConstNull 落栈（C11 6.5.15）；skip_balanced 起点改为 depth=1（调用方均已消费 open），修 typeof(sizeof(...)) 整数下溢 panic；typeof_expr_paren 移入 helpers 保文件 ≤300 行；W5-A
+e0a9231 fix(tests): c_builtin_offsetof_anonymous.rs 修正文件模式为 644（随 100755 提交）
+544c683 fix(c11): W5-D offsetof 与成员访问穿过匿名 struct/union 成员
+27f3af0 fix(frontend-c): W5-B 的 typedef T name[]——不完整数组 typedef 全语义（C11 6.7.7p17）
+387d286 refactor(frontend-c): W5-E 的 __auto_type 局部声明分支拆出 parse_local_decl_with_attrs/declare_auto_type.rs——TEST-LAYOUT-05 300 行上限（主文件 312→291），行为不变，c_gnu_auto_type 11 例保持绿
+2169a77 feat(frontend-c): W5-E 的 GNU __auto_type 块/文件作用域推导——clang gnu11 实测语义（decay+丢顶层限定、每声明符独立推导且须带初始化器、组合说明符/返回/形参位置拒绝；数组名退化 T*），static __auto_type 按 decision 27 维持拒绝待用户裁决；顺修 typeof_helpers skip_balanced 游离 close 无符号下溢 panic（30eebdb 基线 rp5 TU rc=101 零诊断）；SPEC-STD-001 新增 AC-STD-NATIVE-14；tests/c_gnu_auto_type.rs 11 例红→绿（fix/w5e/red.txt、green.txt）
+3af0325 docs(spec): pre-integrate AC-STD-NATIVE-10..15 (W5-A..W5-F) into section 2.6 after AC-STD-NATIVE-09 — conflict pre-resolution for integrate/l2-fixes-r5 cherry-picks
+30eebdb fix(clippy): W4-E 的 offsetof_designator_fn.rs while_let_loop——loop+let-else 改写为等价 while let（token 用尽自然结束，match _ => break 保留）；G10 门禁 rc_clippy=101 根因，摘要截断曾致漏判
+6a8318b fix(n04b): constant interpreter accepts MarkReadonly on a string-literal buffer
+ece4f8a fix(c11): offsetof 成员路径设计符贯穿常量上下文与函数体（W4-E）
+dcf98b9 fix(c11): G8 解冲突取 theirs 时补回被 N-04 抽取丢失的 fn_ptr_global 注册——env.global_var_types.insert(fp_name, fp_ty)（typeof(*name) 解析依赖，c_typeof_chain::typeof_of_deref_fnptr_declares_function_type 红态证据）
+788cbb6 fix(clippy): G8/G9 测试与 backend 代码过 clippy -D warnings——needless_borrow（&src→src 机械替换，语义不变）、c_render_fn.rs:102、native_obj_global_defs trim_split_whitespace、unused_mut；W4 系列分支未跑过全量 clippy，系列门禁首次抓出
+16b8d18 fix(c11): W4-D 的 parse_union_specifier_fn.rs:148 unused_mut（mut ffacts 从未可变使用）——clippy -D warnings 必红，去除 mut
+6e7efc4 fix(n04): carry file-scope storage class through the IR to the entry-less object
+3aae3fd style: cargo fmt after N-03c edits
+ac8442d fix(native): union designated-member initializers keep the active member (N-03c)
+7c192e1 fix(native): enum globals pass through WrapNamed in constant interp (N-03c)
+da3e2ed fix(native): entry-less obj defines function-pointer globals (N-03c)
+abfb496 fix(native): entry-less obj retains unreferenced static data defs (N-03c)
+64e76d5 fix(native): entry-less --emit obj defines file-scope data (N-03)
+ae9f982 fix(c11): member-level packed layout semantics (W4-D)
+91ca76b test(c11): r2 基线上移——可变静态局部变量带常量初始化器由 E-UNSUPPORTED-FEATURE 改为必须通过 check（W4-B 实现 C11 6.2.4p4，clang 同行为）；非常量初始化器仍由 E-C11-STATIC-INIT 拒绝并在 c_static_local_init 锁定
+908a10a fix(c11): W4-C case 范围元组类型提为 type CaseRangeInfo 消除 clippy::type_complexity——clippy -D warnings 下 switch.rs:78 必红，提 alias 为最小修复
+52c3be4 chore(diagnostics): 补登记 E-C11-STATIC-INIT 到 --explain（W4-B2 B1 漏登记）
+45d5db5 chore(diagnostics): --explain 注册 E-C11-DUP-CASE 与 W-C11-EMPTY-CASE-RANGE（W4-C）
+591af67 feat(c11): GNU case 范围 case LOW ... HIGH:（c11-native/0.5，W4-C）
+28e1cb5 style: cargo fmt --all（W4-B2 B1 收尾格式化）
+18e273a feat(c11): 可变静态局部变量带常量初始化器（C11 6.2.4p4）——共享 GlobalCell 加一次性守卫序列，非常量初始化器报 E-C11-STATIC-INIT（W4-B2 B1）
+c3acb27 style(c11): I-04 G6 集成 fmt 修正——解冲突时 body/mod.rs 的 mod 声明行序与 rustfmt 字母序不符，交换 lower_transparent_union_fn 与 lowerer_struct
+1f8c477 docs(spec): W4-A transparent_union 条目改号 AC-STD-NATIVE-05→08——05 与 K-15 __int128 重号（K-15 的 05 保留），08 分配给 transparent_union，06/07 预留给 W4-B 静态局部与 GNU case 范围
+41ff9b9 docs(spec): AC-STD-NATIVE-05 transparent_union 形参调用兼容性 (W4-A)
+53cc554 feat(c11-attr): GNU transparent_union - union 登记与调用处成员实参 (W4-A)
+01edd27 fix(c11): composite array length for initializer-less redeclarations (N-01f)
+962e123 fix(c11): same-name redeclaration after a definition keeps the definition (N-01f)
+36c1d5e test(c11): K-14 基线边界随 N-01d cell model 上移——文件作用域 extern-only 在 c11-emit 由必须失败(E-LIR-UNSUPPORTED-INST)改为必须成功，U 符号语义由 N01D-04 锁定；块作用域分支断言不变
+fd2a863 fix(native): extern-only globals stay external references (cell model)
+91a29a2 fix(lir): materialise Ptr<->Int casts so SSA def-site types match uses
+84dacfd refactor(backend,lir): split oversize files under the 300-line ratchet
+d0ec20e fix(backend): keep interpreting the globals init program after a literal-buffer store
+1afe10b feat(lir),feat(backend): mutable file-scope globals for entry-less modules
+c12a0a7 docs(specs): AC-NATIVE-12 module-level construct surface (N-01b)
+a6a5d27 feat(lir),feat(backend): mutable file-scope globals for entry-less modules
+29ca375 docs(specs): AC-NATIVE-12/13 and linking-scope clarification for N-01
+78640ad fix(driver),feat(backend): emit obj|llvm-ir|c11 without an entry symbol
+f748079 refactor(c11): I-04 集成棘轮拆分——c11_type_env.rs 合并 G1 属性保真与 G3 块作用域声明后 301 行超 300，display_name 移入 c11_type_env_display_fn.rs（纯移动，调用路径不变）
+3350421 test(c11): block-scope extern/typedef red-green suites (K-14)
+4b7c4a0 fix(c11): block-scope extern/typedef/attribute declarations (K-14)
+ce8a601 refactor(c11): I-04 集成棘轮拆分——c11_type.rs 合并 G1 属性保真与 G2 __int128 后 313 行超 300，编译入口函数移入 c11_type_entry_fn.rs，外部路径经 mod.rs re-export 保持不变
+f68ed4c feat(c11): gate 128-bit compute with E-ABI-INT128-UNSUPPORTED (strict in check and build)
+7931c7b fix(c11): harden usual_arith_conv against carrier-less integer widths
+045fc72 fix(c11): accept GNU __int128 as an integer type in every declaration position
+3b160ca test(c-syntax): struct-trailing attribute sample must be clang-valid C
+9b195b1 test(k31): clang-legal mode(DI) typedef form + kernel __s128 regression
+8690565 fix(k31): gap-ident skip requires a pointer star after attribute groups
+925f725 fix(k31): attr_facts_from_span keeps argument-group parens in the segment
+e66c131 fix(k31): GNU 属性捕获与布局语义（部分绿）——packed/union/枚举/typedef 解析与 packed 布局按 clang 折叠；aligned 族仍有 6 例红，诊断码 E-C11-ATTR-UNSUPPORTED 已登记，规格 AC-STD-NATIVE-02 已登记
+8583dd4 test(k31): GNU 属性布局保真红态用例（clang 当裁判，运行期实测期望值）
+12f211a fix(cpreproc): stop doubling backslashes in asm-cpp macro bodies
+3b0c4b4 fix(cpreproc): search the including file's directory first for quoted includes
+4e8020e fix(cpreproc): pass unrecognized '#' lines through in asm-cpp mode
+d177a53 test(tests): drop a needless borrow flagged by clippy
+621730b refactor(c11-native): collapse the nested empty-union guard
+137a3a0 test(tests): lock zero-length array through typedef aliases
+39b7327 refactor(frontend-c): move parse_array_suffixes to its own file
+8a40627 docs(specs): bind kernel C syntax wave 1 to SPEC-STD-001
+f8e737c fix(cpreproc): resolve quoted includes of sibling source files
+e229a90 fix(c11-native): accept empty anonymous unions in the GNU dialect
+8ec8ee9 fix(c11-native): accept zero-length array declarators
+919228c fix(c11-native): accept GNU attributes at any declarator position
+d21c82d style(c11-native): apply rustfmt to the typeof chain changes
+6d1c986 fix(c11-native): allow typeof expressions that name a function type
+d6704d0 fix(c11-native): resolve typeof(expr) through function parameters
+d14bd5e fix(c): adjust array parameters to pointers in definitions and prototypes
+a298b4e fix(tests,frontend-c): gate-sync the asm-cpp registry snapshots and 300-line edges
+ba23a5c fix(tests): add asm_units to the two remaining IR fixtures
+a027157 docs(specs): specify the asm-cpp pipeline and record the user ruling
+d0d705d feat(backend,cli): assemble asm-cpp modules through the toolchain driver
+bab650c feat(core,ir,frontends): register the preprocess-only asm-cpp profile
+ba5bffb refactor(c11-native): split lower_overflow_fn under the file-size ratchet
+9b0417f fix(c): accept the no-tail __attribute GNU spelling
+ede3c52 fix(c): decay sized array parameters to pointers in param lists
+1630c96 fix(c11-native): lower __builtin_{add,sub,mul}_overflow for kernel overflow.h
+b59bcae fix(c11-native): fold GNU builtin constant-expression family
+6819df9 fix(c): promote narrow integer constants and rank the common type per C11
+88f3629 fix(c): fold C constant expressions with C11 width and signedness
+c6a6648 fix(c): fold offsetof member designators through the shared anonymous-promotion fold
+9edc509 fix(c): accept unnamed bit-field members in union bodies

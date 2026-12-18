@@ -1,0 +1,64 @@
+=== now ===
+2026-12-19 03:19:36
+listed: 810 | probed: 810 | binaries: {'utiny': 810}
+RP10 (r8, stdlib=false): pass=21 fail=789 panic/crash=0 timeout=0
+passing TUs: arch/x86/boot/a20.o arch/x86/boot/cmdline.o arch/x86/boot/compressed/cpuflags.o arch/x86/boot/cpucheck.o arch/x86/boot/cpuflags.o arch/x86/boot/early_serial_console.o arch/x86/boot/edd.o arch/x86/boot/memory.o arch/x86/boot/regs.o arch/x86/boot/string.o arch/x86/boot/tty.o arch/x86/boot/version.o arch/x86/boot/video-bios.o arch/x86/boot/video-mode.o arch/x86/boot/video-vesa.o arch/x86/kernel/cpu/capflags.o arch/x86/lib/misc.o drivers/tty/vt/consolemap_deftbl.o lib/ctype.o scripts/mod/empty.o tools/objtool/libsubcmd/subcmd-config.o
+vs RP7 on the 810 probed TUs also in RP7: pass r5=17 -> r8=21
+newly passing vs RP7: arch/x86/boot/cpucheck.o arch/x86/boot/regs.o arch/x86/boot/string.o arch/x86/boot/video-vesa.o
+REGRESSED (passing in RP7, failing now): (none)
+panics: (none) | timeouts: (none)
+vs RP9 on the 167 probed TUs also in RP9: pass r7=0 -> r8=4
+--- RP10 first blockers: by diagnostic code (all failing TUs)
+ 655 E-C11-ASM-GOTO
+  48 E-C11-SYNTAX
+  41 E-PP-INCLUDE-NOT-FOUND
+  20 E-ABI-VARARGS-UNSUPPORTED
+   8 E-TYPE-INCOMPLETE
+   5 E-C11-DECLARATION
+   3 E-TYPE-ASSIGN
+   2 E-UNSUPPORTED-FEATURE
+   1 E-IR-PTR-ARITH
+   1 E-C11-STATIC-INIT
+   1 E-LOCAL-SLOT-LIMIT
+   1 E-TYPE-ARRAY-LENGTH
+   1 E-C11-LVALUE
+   1 E-TYPE-STRUCT-INIT
+   1 E-CHECK-UNINIT-READ
+--- RP10 first blockers: exact location (top 34)
+ 655 E-C11-ASM-GOTO | arch/x86/include/asm/cpufeature.h:99:40 | `asm goto` transfers control out of the asm statement, which the porta
+  18 E-ABI-VARARGS-UNSUPPORTED | arch/x86/include/asm/alternative.h:114:1 | variadic function '_printk' cannot cross the C ABI boundary: IR v2 can
+   6 E-C11-SYNTAX | arch/x86/events/perf_event.h:1304:6 | expected expression
+   6 E-PP-INCLUDE-NOT-FOUND | tools/include/linux/types.h:5:1 | header not found: stdbool.h
+   4 E-C11-SYNTAX | arch/x86/events/perf_event.h:1304:6 | unknown member in typeof(...) expression
+   4 E-C11-SYNTAX | include/linux/filter.h:1846:24 | expected symbol ,
+   3 E-PP-INCLUDE-NOT-FOUND | arch/x86/tools/relocs.h:5:1 | header not found: stdio.h
+   2 E-C11-SYNTAX | include/uapi/linux/hdreg.h:58:3 | expected C11 type specifier
+   2 E-C11-SYNTAX | include/net/ipv6.h:1030:20 | expected symbol ,
+   2 E-C11-SYNTAX | include/linux/find.h:67:1 | expected expression
+   2 E-C11-SYNTAX | arch/x86/include/asm/nospec-branch.h:671:33 | expected expression
+   1 E-IR-PTR-ARITH | None:None:None | ordering comparison is disallowed on non-arithmetic pointers
+   1 E-ABI-VARARGS-UNSUPPORTED | arch/x86/boot/cpu.c:28:3 | variadic function: IR v2 cannot express varargs (ABI-CC-07); a freesta
+   1 E-C11-DECLARATION | arch/x86/boot/main.c:22:14 | unknown identifier _end
+   1 E-TYPE-ASSIGN | arch/x86/boot/pm.c:69:19 | scalar initializer list must contain a single expression
+   1 E-C11-SYNTAX | arch/x86/boot/printf.c:162:25 | expected expression
+   1 E-C11-STATIC-INIT | arch/x86/boot/video-vga.c:241:13 | initializer of static local 'mode_count' is not a compile-time constan
+   1 E-ABI-VARARGS-UNSUPPORTED | arch/x86/boot/video.c:173:5 | variadic function: IR v2 cannot express varargs (ABI-CC-07); a freesta
+   1 E-PP-INCLUDE-NOT-FOUND | arch/x86/entry/vdso/common/vclock_gettime.c:16:1 | header not found: lib/vdso/gettimeofday.c
+   1 E-PP-INCLUDE-NOT-FOUND | arch/x86/entry/vdso/vdso64/vgetrandom.c:7:1 | header not found: lib/vdso/getrandom.c
+   1 E-C11-SYNTAX | arch/x86/entry/vsyscall/vsyscall_64.c:146:1 | expected symbol ;
+   1 E-C11-SYNTAX | arch/x86/events/amd/core.c:542:1 | expected symbol )
+   1 E-C11-SYNTAX | arch/x86/events/amd/ibs.c:1101:2 | expected expression
+   1 E-C11-SYNTAX | arch/x86/events/core.c:173:1 | expected expression
+   1 E-C11-SYNTAX | arch/x86/events/intel/bts.c:628:1 | expected expression in typeof(...)
+   1 E-C11-SYNTAX | arch/x86/events/intel/core.c:2789:11 | expected expression
+   1 E-C11-SYNTAX | arch/x86/events/intel/ds.c:342:2 | expected expression
+   1 E-C11-SYNTAX | arch/x86/events/intel/lbr.c:252:21 | expected expression
+   1 E-C11-SYNTAX | arch/x86/events/intel/pt.c:249:59 | expected ',' or ')' in typeof(...) call arguments
+   1 E-C11-SYNTAX | arch/x86/events/intel/uncore.c:130:1 | expected ',' or ')' in typeof(...) call arguments
+   1 E-C11-SYNTAX | arch/x86/events/intel/uncore_discovery.c:69:3 | expected ',' or ')' in typeof(...) call arguments
+   1 E-C11-SYNTAX | arch/x86/events/intel/uncore_snbep.c:3725:35 | expected ',' or ')' in typeof(...) call arguments
+   1 E-C11-DECLARATION | arch/x86/kernel/apic/init.c:31:25 | unknown identifier __SCT__apic_call_send_IPI_mask
+   1 E-C11-SYNTAX | arch/x86/kernel/cet.c:20:27 | expected symbol ;
+first error is asm goto: 655 | any asm-goto error in the first 100: 678 | first error is variadic (E-ABI-VARARGS-UNSUPPORTED): 20
+TUs with neither asm-goto nor variadic first error: 91
+=== EXIT=0 ===

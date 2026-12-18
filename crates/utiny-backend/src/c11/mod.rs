@@ -3,7 +3,7 @@
 //! AC-NATIVE-01): it consumes what `utiny-lir` produces where `llvm-ir`
 //! consumes verified IR v2.
 
-mod emit;
+pub(crate) mod emit;
 
 use utiny_core::diagnostic::DiagnosticResult;
 use utiny_ir::v2::{VerifiedIrV2, VerifiedModuleIrV2};

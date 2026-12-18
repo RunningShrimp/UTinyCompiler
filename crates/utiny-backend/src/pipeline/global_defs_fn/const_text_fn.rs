@@ -1,0 +1,141 @@
+//! C text rendering of the module-level definition lines (N-01b,
+//! AC-NATIVE-12): storage class, declarator and constant initializer.
+//! N-03 split (2026-12-18): `c_render_fn` keeps the declarator/type-text
+//! half, this file the definition-line/initializer half — both under the
+//! 300-line layout ratchet.
+
+use std::collections::BTreeMap;
+
+use utiny_core::diagnostic::DiagnosticResult;
+use utiny_ir::v2::types::{FloatWidth, IntWidth, TypeId, TypeKind, TypeTable};
+
+use super::c_render_fn::c_decl;
+use super::global_const::{GlobalConst, GlobalDefIR};
+
+/// N-03 render context: the content types of the emitted objects (decides
+/// `&cell` vs `&cell[off]`) and the emitted C name of every module function
+/// (positional for module-internal helpers).
+pub(super) struct RenderCtx<'a> {
+    pub(super) cell_tys: &'a BTreeMap<String, TypeId>,
+    pub(super) fn_names: &'a BTreeMap<String, String>,
+}
+
+/// The C definition text of one module-level object, storage class included:
+/// `int32_t arr[4] = {1, 2, 3, 0};` / `static int32_t hidden;` /
+/// `int32_t *alias = &arr[1];` (compat entry, legacy `&cell[off]` forms).
+pub fn render_c_def(table: &TypeTable, def: &GlobalDefIR) -> DiagnosticResult<String> {
+    let cells = BTreeMap::new();
+    let fns = BTreeMap::new();
+    render_c_def_ctx(
+        table,
+        def,
+        &RenderCtx {
+            cell_tys: &cells,
+            fn_names: &fns,
+        },
+    )
+}
+
+pub(super) fn render_c_def_ctx(
+    table: &TypeTable,
+    def: &GlobalDefIR,
+    ctx: &RenderCtx,
+) -> DiagnosticResult<String> {
+    let storage = if def.is_public { "" } else { "static " };
+    let mut prefix = String::new();
+    if def.is_const {
+        prefix.push_str("const ");
+    }
+    if def.is_volatile {
+        prefix.push_str("volatile ");
+    }
+    let init = match &def.init {
+        None => String::new(),
+        Some(k) => format!(" = {}", c_const(table, k, ctx)),
+    };
+    let decl = c_decl(table, def.content_ty, &def.name)?;
+    Ok(format!("{storage}{prefix}{decl}{init};"))
+}
+
+fn c_const(table: &TypeTable, k: &GlobalConst, ctx: &RenderCtx) -> String {
+    match k {
+        GlobalConst::Scalar { ty, bits } => {
+            let resolved = table.unwrap_named(*ty);
+            match table.get(resolved) {
+                Some(TypeKind::Float { .. }) => format!("{:e}", float_value(table, *ty, *bits)),
+                Some(TypeKind::Bool) => format!("{bits}"),
+                Some(TypeKind::Int { width, signed }) => {
+                    let text = match width {
+                        IntWidth::I64 if !*signed && *bits == u64::MAX => {
+                            "18446744073709551615".to_owned()
+                        }
+                        IntWidth::I64 if *signed => format!("{} as i64", *bits as i64 as i128),
+                        _ => format!("{bits}"),
+                    };
+                    if *signed && *width == IntWidth::I64 {
+                        format!("({text})")
+                    } else {
+                        text
+                    }
+                }
+                _ => format!("{bits}"),
+            }
+        }
+        GlobalConst::Float { ty, bits } => format!("{:e}", float_value(table, *ty, *bits)),
+        GlobalConst::Null => "0".to_owned(),
+        GlobalConst::Str(b) => {
+            let mut out = String::from("\"");
+            for &byte in b {
+                match byte {
+                    b'"' => out.push_str("\\\""),
+                    b'\\' => out.push_str("\\\\"),
+                    b'\n' => out.push_str("\\n"),
+                    b'\t' => out.push_str("\\t"),
+                    0x20..=0x7e => out.push(byte as char),
+                    other => out.push_str(&format!("\\{:03o}", other)),
+                }
+            }
+            out.push('"');
+            out
+        }
+        GlobalConst::Agg(items) => {
+            let inner = items
+                .iter()
+                .map(|item| c_const(table, item, ctx))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{{ {inner} }}")
+        }
+        GlobalConst::PtrCell { base, elem_offset } => {
+            // A scalar base cannot be indexed (`&g`, never `&g[0]`); an array
+            // base keeps the element form, which also fixes the pointer type.
+            let is_array = matches!(
+                ctx.cell_tys
+                    .get(base)
+                    .copied()
+                    .map(|t| table.get(table.unwrap_named(t)).cloned()),
+                Some(Some(TypeKind::Array { .. }))
+            );
+            if is_array || *elem_offset != 0 {
+                format!("&{base}[{elem_offset}]")
+            } else {
+                format!("&{base}")
+            }
+        }
+        GlobalConst::FnAddr { name } => {
+            let cname = ctx.fn_names.get(name).unwrap_or(name).clone();
+            format!("&{cname}")
+        }
+    }
+}
+
+pub fn float_value(table: &TypeTable, ty: TypeId, bits: u64) -> f64 {
+    let resolved = table.unwrap_named(ty);
+    match table.get(resolved) {
+        Some(TypeKind::Float { width }) => match width {
+            FloatWidth::F32 => f32::from_bits(bits as u32) as f64,
+            FloatWidth::F64 => f64::from_bits(bits),
+        },
+        _ => f64::from_bits(bits),
+    }
+}

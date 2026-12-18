@@ -1,24 +1,13 @@
-//! C text rendering of the module-level global definitions (N-01b,
-//! AC-NATIVE-12): storage class, declarator and constant initializer.
+//! C declarator/type-text rendering for the module-level global definitions
+//! (N-01b, AC-NATIVE-12). N-03 (2026-12-18): function-pointer declarators,
+//! unions, deterministic tags for anonymous aggregates and const/volatile
+//! qualification of the declarator side; the definition-line and initializer
+//! half lives in `const_text_fn`.
 
 use utiny_core::diagnostic::DiagnosticResult;
 use utiny_ir::v2::types::{FloatWidth, IntWidth, TypeId, TypeKind, TypeTable};
 
 use super::dynamic_init;
-use super::global_const::{GlobalConst, GlobalDefIR};
-
-/// The C definition text of one module-level object, storage class included:
-/// `int32_t arr[4] = {1, 2, 3, 0};` / `static int32_t hidden;` /
-/// `int32_t *alias = &arr[1];`.
-pub fn render_c_def(table: &TypeTable, def: &GlobalDefIR) -> DiagnosticResult<String> {
-    let storage = if def.is_public { "" } else { "static " };
-    let (base, suffix) = c_type_target(table, def.content_ty)?;
-    let init = match &def.init {
-        None => String::new(),
-        Some(k) => format!(" = {}", c_const(table, k)),
-    };
-    Ok(format!("{storage}{base} {}{suffix}{init};", def.name))
-}
 
 pub fn c_pointee(table: &TypeTable, ptr_ty: TypeId) -> DiagnosticResult<(String, String)> {
     let resolved = table.unwrap_named(ptr_ty);
@@ -30,10 +19,163 @@ pub fn c_pointee(table: &TypeTable, ptr_ty: TypeId) -> DiagnosticResult<(String,
     }
 }
 
-/// `(base, suffix)` of the C declarator for one cell-content type: an array
-/// contributes `[len]`, a pointer contributes `*`, so `int32_t *p` and
-/// `int32_t arr[4]` both come out of the same walk.
-fn c_type_target(table: &TypeTable, ty: TypeId) -> DiagnosticResult<(String, String)> {
+/// N-03: whether `ptr_ty` points at a function — such `GlobalCell`s are
+/// function-address references, not data objects: the emitters must not
+/// define them or declare them `extern`.
+pub fn is_function_pointee(table: &TypeTable, ptr_ty: TypeId) -> bool {
+    let resolved = table.unwrap_named(ptr_ty);
+    if let Some(TypeKind::Pointer { target, .. }) = table.get(resolved) {
+        let t = table.unwrap_named(*target);
+        return matches!(table.get(t), Some(TypeKind::Func { .. }));
+    }
+    false
+}
+
+/// The tag of the struct/union/enum definition `ty` renders against: the
+/// nominal name, or a deterministic generated tag for anonymous aggregates.
+pub(super) fn tag_name(table: &TypeTable, ty: TypeId) -> DiagnosticResult<String> {
+    let resolved = table.unwrap_named(ty);
+    let Some(kind) = table.get(resolved) else {
+        return Err(dynamic_init("an out-of-bounds type id"));
+    };
+    let name = match kind {
+        TypeKind::Struct { nominal_id, .. }
+        | TypeKind::Union { nominal_id, .. }
+        | TypeKind::Enum { nominal_id, .. }
+        | TypeKind::Named { nominal_id, .. } => &nominal_id.name,
+        _ => {
+            return Err(dynamic_init("a tag name over a non-nominal type"));
+        }
+    };
+    let mut sanitized: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if sanitized.is_empty() {
+        let digest: String = nominal_digest(kind)
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(12)
+            .collect();
+        sanitized = format!("utiny_ty_{digest}");
+    }
+    Ok(sanitized)
+}
+
+fn nominal_digest(kind: &TypeKind) -> String {
+    match kind {
+        TypeKind::Struct { nominal_id, .. }
+        | TypeKind::Union { nominal_id, .. }
+        | TypeKind::Enum { nominal_id, .. }
+        | TypeKind::Named { nominal_id, .. } => nominal_id.def_digest.clone(),
+        _ => String::new(),
+    }
+}
+
+/// The C keyword + tag for a nominal type: `struct Outer`, `union U`,
+/// `enum Color`; typedefs unwrap to their underlying nominal.
+pub(super) fn tag_base(table: &TypeTable, ty: TypeId) -> DiagnosticResult<String> {
+    let resolved = table.unwrap_named(ty);
+    match table.get(resolved) {
+        Some(TypeKind::Struct { .. }) => Ok(format!("struct {}", tag_name(table, ty)?)),
+        Some(TypeKind::Union { .. }) => Ok(format!("union {}", tag_name(table, ty)?)),
+        Some(TypeKind::Enum { .. }) => Ok(format!("enum {}", tag_name(table, ty)?)),
+        Some(TypeKind::Named { underlying, .. }) => tag_base(table, *underlying),
+        _ => Err(dynamic_init("a tag base over a non-nominal type")),
+    }
+}
+
+/// The full C declarator of `ty` named `name`:
+/// `int32_t arr[4]`, `int32_t (*op)(int32_t)`, `struct Outer o`.
+pub(super) fn c_decl(table: &TypeTable, ty: TypeId, name: &str) -> DiagnosticResult<String> {
+    let resolved = table.unwrap_named(ty);
+    let Some(kind) = table.get(resolved) else {
+        return Err(dynamic_init("an out-of-bounds type id"));
+    };
+    match kind {
+        TypeKind::Int { width, signed } => Ok(trim_name(&int_c_name(*width, *signed), name)),
+        TypeKind::Bool => Ok(trim_name("bool", name)),
+        TypeKind::Float { width } => Ok(trim_name(
+            match width {
+                FloatWidth::F32 => "float",
+                FloatWidth::F64 => "double",
+            },
+            name,
+        )),
+        TypeKind::Struct { .. } | TypeKind::Union { .. } | TypeKind::Enum { .. } => {
+            Ok(format!("{} {name}", tag_base(table, ty)?))
+        }
+        TypeKind::Named { underlying, .. } => c_decl(table, *underlying, name),
+        TypeKind::Array { elem, len } => c_decl(table, *elem, &format!("{name}[{len}]")),
+        TypeKind::Pointer {
+            target, qualifiers, ..
+        } => {
+            let t_resolved = table.unwrap_named(*target);
+            match table.get(t_resolved) {
+                Some(TypeKind::Func {
+                    params, results, ..
+                }) => {
+                    let q = if qualifiers.is_const { "const " } else { "" };
+                    fn_ptr_decl(table, params, results, &format!("{q}{name}"))
+                }
+                Some(TypeKind::Array { .. }) => {
+                    let inner = if name.is_empty() {
+                        "(*)".to_owned()
+                    } else {
+                        format!("(*{name})")
+                    };
+                    c_decl(table, *target, &inner)
+                }
+                _ => c_decl(table, *target, &format!("*{name}")),
+            }
+        }
+        other => Err(dynamic_init(format!(
+            "a file-scope global of an unsupported type ({:?})",
+            std::mem::discriminant(other)
+        ))),
+    }
+}
+
+/// The function-pointer declarator `ret (*inner)(params)`: shared by the
+/// pointer-to-function arm (the declared type is the pointer) and the
+/// function-typed object arm (the declared type is the function itself).
+fn fn_ptr_decl(
+    table: &TypeTable,
+    params: &[TypeId],
+    results: &[TypeId],
+    inner: &str,
+) -> DiagnosticResult<String> {
+    let ret = match results.first() {
+        Some(r) => c_decl(table, *r, "")?,
+        None => "void".to_owned(),
+    };
+    let p_list = if params.is_empty() {
+        "void".to_owned()
+    } else {
+        let rendered = params
+            .iter()
+            .map(|p| c_decl(table, *p, ""))
+            .collect::<DiagnosticResult<Vec<_>>>()?;
+        rendered.join(", ")
+    };
+    Ok(format!("{ret} (*{inner})({p_list})"))
+}
+
+fn trim_name(base: &str, name: &str) -> String {
+    if name.is_empty() {
+        base.to_owned()
+    } else {
+        format!("{base} {name}")
+    }
+}
+
+pub(super) fn c_type_target(table: &TypeTable, ty: TypeId) -> DiagnosticResult<(String, String)> {
     let resolved = table.unwrap_named(ty);
     let Some(kind) = table.get(resolved) else {
         return Err(dynamic_init("an out-of-bounds type id"));
@@ -60,15 +202,13 @@ fn c_type_target(table: &TypeTable, ty: TypeId) -> DiagnosticResult<(String, Str
             suffix.push_str(&format!("[{len}]"));
             Ok((base, suffix))
         }
-        TypeKind::Struct { nominal_id, .. } | TypeKind::Named { nominal_id, .. } => {
-            Ok((format!("struct {}", nominal_id.name), String::new()))
+        TypeKind::Struct { .. } | TypeKind::Union { .. } | TypeKind::Enum { .. } => {
+            Ok((tag_base(table, ty)?, String::new()))
         }
-        TypeKind::Enum { nominal_id, .. } => {
-            Ok((format!("enum {}", nominal_id.name), String::new()))
-        }
-        _ => Err(dynamic_init(format!(
+        TypeKind::Named { underlying, .. } => c_type_target(table, *underlying),
+        other => Err(dynamic_init(format!(
             "a file-scope global of an unsupported type ({:?})",
-            std::mem::discriminant(kind)
+            std::mem::discriminant(other)
         ))),
     }
 }
@@ -83,69 +223,5 @@ fn int_c_name(width: IntWidth, signed: bool) -> &'static str {
         (IntWidth::I16, false) => "uint16_t",
         (IntWidth::I32, false) => "uint32_t",
         (IntWidth::I64, false) => "uint64_t",
-    }
-}
-
-fn c_const(table: &TypeTable, k: &GlobalConst) -> String {
-    match k {
-        GlobalConst::Scalar { ty, bits } => {
-            let resolved = table.unwrap_named(*ty);
-            match table.get(resolved) {
-                Some(TypeKind::Float { .. }) => format!("{:e}", float_value(table, *ty, *bits)),
-                Some(TypeKind::Bool) => format!("{bits}"),
-                Some(TypeKind::Int { width, signed }) => {
-                    let text = match width {
-                        IntWidth::I64 if !*signed && *bits == u64::MAX => {
-                            "18446744073709551615".to_owned()
-                        }
-                        IntWidth::I64 if *signed => format!("{} as i64", *bits as i64 as i128),
-                        _ => format!("{bits}"),
-                    };
-                    if *signed && *width == IntWidth::I64 {
-                        format!("({text})")
-                    } else {
-                        text
-                    }
-                }
-                _ => format!("{bits}"),
-            }
-        }
-        GlobalConst::Float { ty, bits } => format!("{:e}", float_value(table, *ty, *bits)),
-        GlobalConst::Null => "0".to_owned(),
-        GlobalConst::Str(b) => {
-            let mut out = String::from("\"");
-            for &byte in b {
-                match byte {
-                    b'"' => out.push_str("\\\""),
-                    b'\\' => out.push_str("\\\\"),
-                    b'\n' => out.push_str("\\n"),
-                    b'\t' => out.push_str("\\t"),
-                    0x20..=0x7e => out.push(byte as char),
-                    other => out.push_str(&format!("\\{:03o}", other)),
-                }
-            }
-            out.push('"');
-            out
-        }
-        GlobalConst::Agg(items) => {
-            let inner = items
-                .iter()
-                .map(|item| c_const(table, item))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("{{ {inner} }}")
-        }
-        GlobalConst::PtrCell { base, elem_offset } => format!("&{base}[{elem_offset}]"),
-    }
-}
-
-pub fn float_value(table: &TypeTable, ty: TypeId, bits: u64) -> f64 {
-    let resolved = table.unwrap_named(ty);
-    match table.get(resolved) {
-        Some(TypeKind::Float { width }) => match width {
-            FloatWidth::F32 => f32::from_bits(bits as u32) as f64,
-            FloatWidth::F64 => f64::from_bits(bits),
-        },
-        _ => f64::from_bits(bits),
     }
 }

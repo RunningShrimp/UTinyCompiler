@@ -1,8 +1,10 @@
 //! Constant-expression interpreter over the `__utiny_globals_init*` program
 //! (N-01b, AC-NATIVE-12): walks the init segment instruction by instruction
-//! and records which cells receive which static initializers.
+//! and records which cells receive which static initializers. N-03
+//! (2026-12-18): `ConstFunc` (function addresses), `MakeUnion` and the
+//! const/volatile qualifiers of the initialized cells.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use utiny_core::diagnostic::DiagnosticResult;
 use utiny_ir::v2::inst::InstructionV2;
@@ -22,6 +24,10 @@ pub(super) struct Interp {
     pub(super) cell_tys: BTreeMap<String, TypeId>,
     /// String-literal backing buffers, in allocation order.
     pub(super) heaps: Vec<HeapBuf>,
+    /// N-03: cells whose init segment ends in `MarkReadonly` (`const`).
+    pub(super) readonly: BTreeSet<String>,
+    /// N-03: cells stored through a volatile-qualified store.
+    pub(super) volatile: BTreeSet<String>,
 }
 
 impl Interp {
@@ -29,6 +35,7 @@ impl Interp {
         &mut self,
         insts: &[InstructionV2],
         table: &TypeTable,
+        fn_names: &[String],
     ) -> DiagnosticResult<()> {
         for inst in insts {
             match inst {
@@ -83,6 +90,12 @@ impl Interp {
                     }
                     self.stack.push(Value::Agg(vals));
                 }
+                InstructionV2::MakeUnion { ty, field_idx, .. } => {
+                    self.make_union(table, *ty, *field_idx)?;
+                }
+                InstructionV2::ConstFunc { function, .. } => {
+                    self.const_func(*function, fn_names)?;
+                }
                 InstructionV2::ConstUnit => {
                     self.stack.push(Value::Null);
                 }
@@ -101,7 +114,9 @@ impl Interp {
                 InstructionV2::ConstString(bytes) => {
                     self.stack.push(Value::Str(bytes.clone()));
                 }
-                InstructionV2::MarkReadonly { .. } => {}
+                InstructionV2::MarkReadonly { .. } => {
+                    self.mark_readonly_cell()?;
+                }
                 InstructionV2::HeapAllocAt { ptr_ty, .. } => {
                     // A string-literal backing buffer: one private static
                     // object per allocation (N-01b, AC-NATIVE-12).
@@ -113,7 +128,9 @@ impl Interp {
                     });
                     self.stack.push(Value::HeapRef(id));
                 }
-                InstructionV2::StorePtrAt { ptr_ty, .. } => {
+                InstructionV2::StorePtrAt {
+                    ptr_ty, volatile, ..
+                } => {
                     let value = self
                         .stack
                         .pop()
@@ -157,6 +174,9 @@ impl Interp {
                             ));
                         }
                     };
+                    if *volatile {
+                        self.volatile.insert(name.clone());
+                    }
                     let hint = pointee_of(table, *ptr_ty)?;
                     // A string-literal buffer stored into the cell: an array
                     // cell takes the bytes as its initializer, a pointer cell

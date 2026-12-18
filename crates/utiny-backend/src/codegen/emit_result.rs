@@ -245,6 +245,13 @@ fn render_llvm_init(
                 )),
             }
         }
+        GlobalConst::FnAddr { name } => {
+            // N-03 (2026-12-18): the address of a module function in
+            // an initializer constant tree; the llvm-ir unlinked route
+            // emits functions under their LIR names.
+            let sym = format!("@{name}");
+            Ok(if typed { format!("ptr {sym}") } else { sym })
+        }
         GlobalConst::PtrCell { base, elem_offset } => {
             // The referenced cell's own content type decides the step type:
             // an array cell steps by its element, a scalar cell by itself.

@@ -170,7 +170,9 @@ pub fn c_decl_qualified(
     let (mut add_const, mut add_volatile) = (is_const, is_volatile);
     let fn_object = match table.get(resolved) {
         Some(TypeKind::Func { .. }) => true,
-        Some(TypeKind::Pointer { target, qualifiers, .. }) => {
+        Some(TypeKind::Pointer {
+            target, qualifiers, ..
+        }) => {
             // Qualifiers the pointer type already carries are placed inside
             // the declarator by `c_decl`; only add what is missing.
             add_const &= !qualifiers.is_const;
@@ -199,15 +201,15 @@ pub fn c_decl_qualified(
     }
     inner.push_str(name);
     match table.get(resolved) {
-        Some(TypeKind::Func { params, results, .. }) => {
-            fn_ptr_decl(table, params, results, &inner)
-        }
+        Some(TypeKind::Func {
+            params, results, ..
+        }) => fn_ptr_decl(table, params, results, &inner),
         Some(TypeKind::Pointer { target, .. }) => {
             let t = table.unwrap_named(*target);
             match table.get(t) {
-                Some(TypeKind::Func { params, results, .. }) => {
-                    fn_ptr_decl(table, params, results, &inner)
-                }
+                Some(TypeKind::Func {
+                    params, results, ..
+                }) => fn_ptr_decl(table, params, results, &inner),
                 _ => c_decl(table, ty, &inner),
             }
         }

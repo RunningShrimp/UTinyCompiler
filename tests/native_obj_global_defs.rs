@@ -724,10 +724,8 @@ fn n03_shared_cache_dir_two_tus_stay_distinct() {
                int read_all(void) { return msg[0] + cmsg[1] + sbuf[0]; }\n";
     let p1 = TempProject::new("cachep1", tu1);
     let p2 = TempProject::new("cachep2", tu2);
-    let shared = std::env::temp_dir().join(format!(
-        "utiny-n03-shared-cache-{}",
-        std::process::id()
-    ));
+    let shared =
+        std::env::temp_dir().join(format!("utiny-n03-shared-cache-{}", std::process::id()));
     let _ = fs::remove_dir_all(&shared);
     let cache = shared.to_str().expect("utf8 shared cache dir").to_owned();
     let build = |p: &TempProject, out: &str, full: bool| {

@@ -354,8 +354,9 @@ fn asm_goto_parallel_parity_bytes() {
     );
 }
 
-/// Plain asm (empty `goto_labels`) keeps the pre-goto IR text: the new field
-/// must not appear in the serialized IR, so existing artifacts stay stable.
+/// Plain asm (no `AsmGoto` terminator) keeps the pre-goto IR text: labeled
+/// asm must not add anything to the plain `AsmAt` instruction in the
+/// serialized IR, so existing artifacts stay stable.
 #[test]
 fn plain_asm_ir_text_stays_byte_compatible() {
     let src = "int main(void) {\n\tasm(\"nop\\n\");\n\tunsigned long v = 3;\n\tasm volatile(\"popcnt %0, %0\" : \"+r\"(v) : \"r\"(v) : \"memory\");\n\treturn 7;\n}\n";

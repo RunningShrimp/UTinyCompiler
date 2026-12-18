@@ -19,6 +19,11 @@ pub(super) fn add_ir_verify_rules(reg: &mut ExplainRegistry) {
                 "by-value structs, unions, and fixed arrays in IR v2 must not exceed 16777216 bytes (16 MiB)",
             ),
             (
+                "E-IR-ASM-GOTO",
+                "asm goto terminator is not paired with its asm instruction",
+                "an `AsmGoto` terminator must directly follow an `AsmAt` instruction in the same block and carry exactly one unique target per source label",
+            ),
+            (
                 "E-IR-BITFIELD",
                 "invalid bitfield layout metadata in IR v2",
                 "IR bitfield widths and offsets must fit inside their backing integer storage unit",

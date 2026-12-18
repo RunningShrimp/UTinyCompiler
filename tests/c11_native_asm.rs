@@ -132,9 +132,9 @@ fn c11_v3_profile_still_rejects_asm() {
 }
 
 /// `asm goto` parses and builds since AG-2 (the label table lives in the IR:
-/// `AsmAt.goto_labels` plus an `AsmGoto` terminator); the native LIR channel
-/// still refuses to lower it with a structured diagnostic instead of
-/// silently dropping the labels.
+/// an `AsmGoto` terminator that follows the `AsmAt` instruction); the native
+/// LIR channel still refuses to lower it with a structured diagnostic instead
+/// of silently dropping the labels.
 #[test]
 fn asm_goto_reports_structured_gap() {
     let p = TempProject::new("goto");

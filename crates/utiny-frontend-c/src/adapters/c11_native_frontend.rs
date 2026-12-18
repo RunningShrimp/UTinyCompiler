@@ -94,7 +94,7 @@ impl LanguageFrontend for C11NativeFrontend {
                 category: "user_source".to_owned(),
                 stage: "lower".to_owned(),
                 summary: "`asm goto` is accepted by the frontend; the native channel does not lower labeled inline assembly yet".to_owned(),
-                rule: "the frontend carries the `asm goto` label table in the IR (`AsmAt.goto_labels` plus the `AsmGoto` terminator), but the native lowering and the c11-emit rendering behind it have no representation for labeled inline assembly yet".to_owned(),
+                rule: "the frontend carries the `asm goto` label table in the IR (the `AsmGoto` terminator that follows the `AsmAt` instruction), but the native lowering and the c11-emit rendering behind it have no representation for labeled inline assembly yet".to_owned(),
                 applicable_profiles: vec![C11_NATIVE_V5_PROFILE.to_owned()],
                 examples: vec![ExplainExample {
                     bad: "int main(void) {\n\tasm volatile goto(\"jmp %l0\" : : : : out);\n\treturn 7;\nout:\n\treturn 8;\n}".to_owned(),
@@ -110,7 +110,11 @@ impl LanguageFrontend for C11NativeFrontend {
                 summary: "`asm goto` label is not defined in this function".to_owned(),
                 rule: "every identifier in an `asm goto` label table must be bound by a labeled statement in the same function".to_owned(),
                 applicable_profiles: vec![C11_NATIVE_V5_PROFILE.to_owned()],
-                examples: Vec::new(),
+                examples: vec![ExplainExample {
+                    bad: "int f(void) {\n\tasm goto(\"jmp %l[ghost];\" : : : : ghost);\n\treturn 0;\n}".to_owned(),
+                    good: "int f(void) {\n\tasm goto(\"jmp %l[out];\" : : : : out);\n\treturn 0;\nout:\n\treturn 1;\n}".to_owned(),
+                    note: None,
+                }],
             },
             ExplainRule {
                 explain_id: "E-PP-INCLUDE-NOT-FOUND".to_owned(),

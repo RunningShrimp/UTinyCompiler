@@ -81,33 +81,36 @@ pub(super) fn decode_char_literal(text: &str) -> Option<i32> {
 /// `unsigned long v[] = { offsetof(struct S1, b) }` folds sizeof(v) == 8,
 /// one item).
 pub(super) fn count_brace_init_items(tokens: &[Token]) -> usize {
-    if let [
-        Token {
-            kind: TokenKind::StringLit(bytes),
-            ..
-        },
-    ] = tokens
-    {
-        return bytes.len() + 1;
-    }
-    if let [
-        Token {
-            kind: TokenKind::Symbol(l),
-            ..
-        },
-        Token {
-            kind: TokenKind::StringLit(bytes),
-            ..
-        },
-        Token {
-            kind: TokenKind::Symbol(r),
-            ..
-        },
-    ] = tokens
-    {
-        if l == "{" && r == "}" {
-            return bytes.len() + 1;
-        }
+    // W5-R (C11 6.4.5p4 + 6.7.9p15): a bare string-literal RUN (optionally
+    // brace-wrapped, no non-string token inside) fills a `char` array of
+    // merged decoded bytes + NUL; r6 took the first literal only (3, or 1
+    // at file scope).
+    let body = match (tokens.first(), tokens.last()) {
+        (
+            Some(Token {
+                kind: TokenKind::Symbol(a),
+                ..
+            }),
+            Some(Token {
+                kind: TokenKind::Symbol(b),
+                ..
+            }),
+        ) if a == "{" && b == "}" && tokens.len() >= 2 => &tokens[1..tokens.len() - 1],
+        _ => tokens,
+    };
+    let run_only = !body.is_empty()
+        && body
+            .iter()
+            .all(|t| matches!(t.kind, TokenKind::StringLit(_)));
+    if run_only {
+        let total: usize = body
+            .iter()
+            .map(|t| match &t.kind {
+                TokenKind::StringLit(b) => b.len(),
+                _ => 0,
+            })
+            .sum();
+        return total + 1;
     }
     if !matches!(tokens.first(), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "{") {
         return 1;

@@ -30,6 +30,7 @@ mod c11_result;
 mod c11_type;
 mod c11_type_entry_fn;
 mod c11_type_env;
+mod c11_type_env_display_fn;
 mod compile_single_tu_module_bag_fn;
 mod compile_tu_module_with_mode_bag_fn;
 mod compile_with_cache_bag_fn;

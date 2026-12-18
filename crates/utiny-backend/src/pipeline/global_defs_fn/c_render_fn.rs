@@ -135,10 +135,83 @@ pub(super) fn c_decl(table: &TypeTable, ty: TypeId, name: &str) -> DiagnosticRes
                 _ => c_decl(table, *target, &format!("*{name}")),
             }
         }
+        TypeKind::Func {
+            params, results, ..
+        } => {
+            // A function-typed OBJECT: the frontend materializes a function
+            // pointer global (`int (*op)(int,int) = add2;`) as a GlobalCell
+            // whose content type is the function itself. The C object is
+            // the pointer, so the declarator is the function-pointer form.
+            fn_ptr_decl(table, params, results, name)
+        }
         other => Err(dynamic_init(format!(
             "a file-scope global of an unsupported type ({:?})",
             std::mem::discriminant(other)
         ))),
+    }
+}
+
+/// The declarator for a data object with cell-level qualifiers placed
+/// correctly: `const`/`volatile` qualify the OBJECT, so a function-pointer
+/// object must read `int32_t (*const cop)(...)` — a text prefix would bind
+/// them to the return type (`const int32_t (*cop)(...)`, a different type).
+/// Non-function objects keep the prefixed form.
+pub fn c_decl_qualified(
+    table: &TypeTable,
+    ty: TypeId,
+    name: &str,
+    is_const: bool,
+    is_volatile: bool,
+) -> DiagnosticResult<String> {
+    if !is_const && !is_volatile {
+        return c_decl(table, ty, name);
+    }
+    let resolved = table.unwrap_named(ty);
+    let (mut add_const, mut add_volatile) = (is_const, is_volatile);
+    let fn_object = match table.get(resolved) {
+        Some(TypeKind::Func { .. }) => true,
+        Some(TypeKind::Pointer { target, qualifiers, .. }) => {
+            // Qualifiers the pointer type already carries are placed inside
+            // the declarator by `c_decl`; only add what is missing.
+            add_const &= !qualifiers.is_const;
+            add_volatile &= !qualifiers.is_volatile;
+            let t = table.unwrap_named(*target);
+            matches!(table.get(t), Some(TypeKind::Func { .. }))
+        }
+        _ => false,
+    };
+    if !fn_object {
+        let mut prefix = String::new();
+        if add_const {
+            prefix.push_str("const ");
+        }
+        if add_volatile {
+            prefix.push_str("volatile ");
+        }
+        return Ok(format!("{prefix}{}", c_decl(table, ty, name)?));
+    }
+    let mut inner = String::new();
+    if add_const {
+        inner.push_str("const ");
+    }
+    if add_volatile {
+        inner.push_str("volatile ");
+    }
+    inner.push_str(name);
+    match table.get(resolved) {
+        Some(TypeKind::Func { params, results, .. }) => {
+            fn_ptr_decl(table, params, results, &inner)
+        }
+        Some(TypeKind::Pointer { target, .. }) => {
+            let t = table.unwrap_named(*target);
+            match table.get(t) {
+                Some(TypeKind::Func { params, results, .. }) => {
+                    fn_ptr_decl(table, params, results, &inner)
+                }
+                _ => c_decl(table, ty, &inner),
+            }
+        }
+        _ => c_decl(table, ty, &inner),
     }
 }
 

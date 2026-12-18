@@ -21,7 +21,7 @@ mod instgen;
 mod memory_inst;
 mod prelude;
 mod shift;
-mod types;
+pub(crate) mod types;
 mod writer;
 
 use analysis::{ModuleInfo, analyze_module};
@@ -108,13 +108,20 @@ fn emit_lir_text(
     absorbed_inits: &std::collections::BTreeSet<String>,
     tail: impl Fn(&mut Writer, &analysis::ModuleInfo, &[LirFunction]) -> DiagnosticResult<()>,
 ) -> DiagnosticResult<String> {
-    let info = analyze_module(functions, opts.safety_checks)?;
     let lines: std::collections::BTreeMap<String, LineIndex> = opts
         .sources
         .iter()
         .map(|(k, v)| (k.clone(), LineIndex::from_str(v)))
         .collect();
     let mut anchor: Option<(String, usize)> = None;
+    let mut info = analyze_module(functions, opts.safety_checks)?;
+    // N-03c: callees whose emitted C name is not the positional one (exported
+    // functions keep their LIR name) must be CALLED by that name — drop them
+    // from the positional index so `callee_symbol` falls back to the name.
+    // Whole-program routes name everything positionally, so this is a no-op
+    // there.
+    info.index
+        .retain(|_, idx| names[*idx] == fn_name(*idx));
     let mut w = Writer::new();
     write_file_header(&mut w);
     for inc in INCLUDES {
@@ -124,6 +131,11 @@ fn emit_lir_text(
     prelude::write_prelude(&mut w, &info.needs);
     write_struct_typedefs(&mut w, &info, functions);
     write_extern_prototypes(&mut w, &info);
+    // N-03c (2026-12-18): forward-declare the module functions BEFORE the
+    // data definitions — an address-constant initializer (`&add2` behind a
+    // function-pointer global) references the function by name, and the
+    // function definitions come last.
+    write_forward_decls(&mut w, functions, names, &exported_of, absorbed_inits);
     // N-01b (AC-NATIVE-12): the mutable file-scope globals with their static
     // initializers land right after the runtime prelude.
     for g in global_defs {
@@ -132,7 +144,6 @@ fn emit_lir_text(
     if !global_defs.is_empty() {
         w.raw("");
     }
-    write_forward_decls(&mut w, functions, names, &exported_of, absorbed_inits);
     for idx in 0..functions.len() {
         if absorbed_inits.contains(&functions[idx].name) {
             continue;

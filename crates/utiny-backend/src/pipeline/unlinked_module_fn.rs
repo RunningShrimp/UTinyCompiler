@@ -169,27 +169,73 @@ fn module_c_text(
         .map(|e| e.symbol.clone())
         .collect();
     let gdefs = crate::pipeline::global_defs_fn::resolve_global_defs(module)?;
+    // N-03c: extern-address thunks (`__utiny_thunk_<extern>`) give the VM a
+    // unique local address for an extern function. The entry-less object must
+    // reference the extern symbol directly — clang emits no trampoline — so
+    // the emission drops the thunks, renders their addresses as the extern's
+    // own name and declares the extern from the thunk's own signature. The
+    // VM and the linked whole-program routes keep the thunks.
+    let thunk_targets: Vec<(String, String)> = functions
+        .iter()
+        .filter(|f| f.name.starts_with("__utiny_thunk_"))
+        .map(|f| {
+            (
+                f.name.clone(),
+                f.name
+                    .trim_start_matches("__utiny_thunk_")
+                    .to_owned(),
+            )
+        })
+        .collect();
     // N-03: the emitted C name of every module function — exported functions
     // keep their LIR name, module-internal helpers stay positional. Global
     // definitions that store a function address must use the same mapping as
     // the emitted function definitions.
-    let fn_names: std::collections::BTreeMap<String, String> = functions
+    let mut fn_names: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut positional = 0usize;
+    for f in functions.iter() {
+        if f.name.starts_with("__utiny_thunk_") {
+            continue;
+        }
+        let cname = if exported.contains(&f.name) {
+            f.name.clone()
+        } else {
+            crate::c11::emit::fn_name(positional)
+        };
+        positional += 1;
+        fn_names.insert(f.name.clone(), cname);
+    }
+    for (thunk, ext) in &thunk_targets {
+        fn_names.insert(thunk.clone(), ext.clone());
+    }
+    // The extern declarations precede the data definitions so the address
+    // initializers (`&extern_fn`) see a declared name.
+    let mut global_defs: Vec<String> = thunk_targets
         .iter()
-        .enumerate()
-        .map(|(idx, f)| {
-            let cname = if exported.contains(&f.name) {
-                f.name.clone()
+        .filter_map(|(thunk, ext)| {
+            let tf = functions.iter().find(|f| &f.name == thunk)?;
+            let params = if tf.params.is_empty() {
+                "void".to_owned()
             } else {
-                crate::c11::emit::fn_name(idx)
+                tf.params
+                    .iter()
+                    .map(|t| crate::c11::emit::types::c_type(*t))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             };
-            (f.name.clone(), cname)
+            let ret = tf
+                .results
+                .first()
+                .map(|t| crate::c11::emit::types::c_type(*t))
+                .unwrap_or_else(|| "void");
+            Some(format!("extern {ret} {ext}({params});"))
         })
         .collect();
-    let mut global_defs = crate::pipeline::global_defs_fn::render_module_data_defs(
+    global_defs.extend(crate::pipeline::global_defs_fn::render_module_data_defs(
         &m.local_type_table,
         &gdefs,
         &fn_names,
-    )?;
+    )?);
     // N-01d: names referenced by module code but absent from the init
     // segments are extern-only declarations (C11 6.9.2) — the emitted C must
     // declare them `extern` so the object carries an undefined reference
@@ -227,8 +273,12 @@ fn module_c_text(
             }
         }
     }
+    let emitted: Vec<_> = functions
+        .into_iter()
+        .filter(|f| !f.name.starts_with("__utiny_thunk_"))
+        .collect();
     crate::c11::emit_lir_module_to_c11_unlinked(
-        &functions,
+        &emitted,
         cg_opts,
         &exported,
         &global_defs,

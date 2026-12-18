@@ -217,11 +217,27 @@ pub(super) fn count_initializer_elements(tokens: &[Token], start_idx: usize) -> 
         return 0;
     }
     i += 1;
-    match tokens.get(i) {
-        Some(Token {
-            kind: TokenKind::StringLit(bytes),
+    // W5-R (C11 6.4.5p4 + 6.7.9p15): a bare string-literal RUN initializes
+    // a `char` array of the merged decoded bytes + NUL; the r6 arm took
+    // the first literal only (`char s[] = "ab" "cde"` got length 3).
+    if let Some(Token {
+        kind: TokenKind::StringLit(first),
+        ..
+    }) = tokens.get(i)
+    {
+        let mut total = first.len();
+        i += 1;
+        while let Some(Token {
+            kind: TokenKind::StringLit(more),
             ..
-        }) => (bytes.len() + 1) as u64,
+        }) = tokens.get(i)
+        {
+            total += more.len();
+            i += 1;
+        }
+        return (total + 1) as u64;
+    }
+    match tokens.get(i) {
         Some(Token {
             kind: TokenKind::Symbol(s),
             ..

@@ -13,6 +13,7 @@ impl DeclParser {
         base_ret: C11Type,
         is_constexpr: bool,
         is_extern: bool,
+        is_static: bool,
         sig_log: &mut Vec<(String, Signature)>,
         env: &mut C11TypeEnv,
     ) -> C11Result<Option<FunctionDecl>> {
@@ -240,6 +241,10 @@ impl DeclParser {
                         // emitters render an `extern` declaration instead of
                         // a definition the next TU owns.
                         is_extern_interface: is_extern_interface_decl,
+                        // N-04 (2026-12-18): the source storage class —
+                        // `static` keeps the definition local; non-static
+                        // (tentative included) is external linkage.
+                        is_static,
                         span: cur_span,
                     });
                     env.global_var_types

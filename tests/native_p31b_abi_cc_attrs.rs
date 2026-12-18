@@ -216,6 +216,7 @@ fn test_p31b_03_module_import_declare_carries_extension_attributes() {
         }],
         init_functions: vec![],
         itables: vec![],
+        data_exports: Vec::new(),
         asm_units: Vec::new(),
     };
     m.interface_digest = m.compute_interface_digest();

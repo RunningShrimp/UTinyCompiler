@@ -12,7 +12,28 @@ pub(crate) struct GlobalVarDecl {
     /// keeps it out of the init-segment run, so emitters render an
     /// `extern` declaration instead of a definition the next TU owns.
     pub(crate) is_extern_interface: bool,
+    /// N-04 (2026-12-18): the source storage class of the file-scope
+    /// declaration — `true` = `static` (internal linkage), `false` =
+    /// external linkage (tentative definitions included, C11 6.2.2/6.9.2).
+    pub(crate) is_static: bool,
     pub(crate) span: Range<usize>,
+}
+
+impl GlobalVarDecl {
+    /// N-04 (2026-12-18): the names of the file-scope variables this TU
+    /// defines with EXTERNAL linkage — not `static`, and not an
+    /// `extern`-only interface declaration (C11 6.9.2). Deduped and sorted;
+    /// the module IR carries them as `data_exports` because the
+    /// function-only `exports` surface cannot.
+    pub(crate) fn external_linkage_names(globals: &[GlobalVarDecl]) -> Vec<String> {
+        globals
+            .iter()
+            .filter(|gv| !gv.is_extern_interface && !gv.is_static)
+            .map(|gv| gv.name.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
 }
 
 pub(super) struct DeclParser {

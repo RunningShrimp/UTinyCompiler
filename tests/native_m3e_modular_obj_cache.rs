@@ -131,6 +131,7 @@ fn helper_module(body_const: u64) -> VerifiedModuleIrV2 {
         functions: vec![add_fn],
         init_functions: vec![],
         itables: vec![],
+        data_exports: Vec::new(),
         asm_units: Vec::new(),
     };
     m.interface_digest = m.compute_interface_digest();
@@ -183,6 +184,7 @@ fn main_module() -> VerifiedModuleIrV2 {
         functions: vec![main_fn],
         init_functions: vec![],
         itables: vec![],
+        data_exports: Vec::new(),
         asm_units: Vec::new(),
     };
     m.interface_digest = m.compute_interface_digest();

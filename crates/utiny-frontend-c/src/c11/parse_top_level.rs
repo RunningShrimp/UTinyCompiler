@@ -1,5 +1,6 @@
 use super::*;
 
+mod fn_ptr_global_fn;
 mod params;
 mod variable_decl;
 
@@ -143,7 +144,9 @@ impl DeclParser {
         if self.consume_sym(";") {
             return Ok(None);
         }
-        // Support file-scope function pointer variable declarations: `static void *(*__malloc)(size_t) = NULL;`
+        // Support file-scope function pointer variable declarations:
+        // `static void *(*__malloc)(size_t) = NULL;` (N-04 split: the parse
+        // lives in `fn_ptr_global_fn`, the storage class flows through).
         if matches!(
             (self.tokens.get(self.index), self.tokens.get(self.index + 1)),
             (
@@ -151,51 +154,7 @@ impl DeclParser {
                 Some(Token { kind: TokenKind::Symbol(b), .. })
             ) if a == "(" && b == "*"
         ) {
-            let (fp_name, fp_ty, fp_quals, fp_span) = parse_declarator(
-                return_type,
-                base_quals,
-                &self.tokens,
-                &mut self.index,
-                &self.file,
-                self.source_len,
-                env,
-            )?;
-            // GNU attributes may trail the declarator before `=`/`;`.
-            while is_declaration_attribute_start(&self.tokens, self.index) {
-                consume_declaration_attribute(
-                    &self.tokens,
-                    &mut self.index,
-                    &self.file,
-                    self.source_len,
-                )?;
-            }
-            let init_tokens = if self.consume_sym("=") {
-                let start = self.index;
-                let mut depth = 0usize;
-                while let Some(t) = self.tokens.get(self.index) {
-                    match &t.kind {
-                        TokenKind::Symbol(s) if matches!(s.as_str(), "{" | "(" | "[") => depth += 1,
-                        TokenKind::Symbol(s) if matches!(s.as_str(), "}" | ")" | "]") => {
-                            depth = depth.saturating_sub(1)
-                        }
-                        TokenKind::Symbol(s) if depth == 0 && s == ";" => break,
-                        _ => {}
-                    }
-                    self.index += 1;
-                }
-                Some(self.tokens[start..self.index].to_vec())
-            } else {
-                None
-            };
-            self.expect_sym(";")?;
-            self.globals.push(GlobalVarDecl {
-                name: fp_name,
-                ty: fp_ty,
-                quals: fp_quals,
-                init_tokens,
-                is_extern_interface: false,
-                span: fp_span,
-            });
+            self.parse_fn_ptr_global(return_type, base_quals, is_static, env)?;
             return Ok(None);
         }
         let (name, name_span) = self.expect_ident()?;
@@ -209,6 +168,7 @@ impl DeclParser {
                 base_ret,
                 is_constexpr,
                 is_extern,
+                is_static,
                 sig_log,
                 env,
             );

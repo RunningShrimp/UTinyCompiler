@@ -79,6 +79,7 @@ fn const_main_module() -> ModuleIrV2 {
         }],
         init_functions: vec![],
         itables: vec![],
+        data_exports: Vec::new(),
         asm_units: Vec::new(),
     }
 }

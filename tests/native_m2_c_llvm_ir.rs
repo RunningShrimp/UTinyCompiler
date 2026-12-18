@@ -968,6 +968,7 @@ fn test_native_m2_18_module_imports_and_type_lowering() {
         }],
         init_functions: vec![],
         itables: vec![],
+        data_exports: Vec::new(),
         asm_units: Vec::new(),
     };
     m.interface_digest = m.compute_interface_digest();
@@ -1885,6 +1886,7 @@ fn test_native_m2_26_toolchain_driver_error_paths() {
             }],
             init_functions: vec![],
             itables: vec![],
+            data_exports: Vec::new(),
             asm_units: Vec::new(),
         };
         m.interface_digest = m.compute_interface_digest();

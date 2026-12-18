@@ -94,6 +94,7 @@ fn build_module_raw(
         functions: vec![func],
         init_functions: vec![],
         itables: vec![],
+        data_exports: Vec::new(),
         asm_units: Vec::new(),
     };
     module.interface_digest = module.compute_interface_digest();
@@ -485,6 +486,7 @@ fn build_module_functions(
         functions,
         init_functions: vec![],
         itables: vec![],
+        data_exports: Vec::new(),
         asm_units: Vec::new(),
     };
     module.interface_digest = module.compute_interface_digest();

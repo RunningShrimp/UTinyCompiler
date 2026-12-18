@@ -129,6 +129,29 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 else {
                     unreachable!()
                 };
+                // C11 6.3.2.1p3: `e->arr` with an array member is an array
+                // lvalue; whenever its value is needed (anything except
+                // sizeof/_Alignof/unary `&`) it decays to a pointer to its
+                // first element. This is the runtime source of truth for
+                // every base shape; the `expr_static_ty` fast paths only
+                // cover bases they can resolve syntactically (`(&obj)->cap`
+                // from the boot_cpu_has macro chain, `(call())->cap`,
+                // `(p + 0)->cap` reach this value path).
+                if let C11Type::Array(elem, _) = &**target {
+                    let fptr_ir = self.env.intern_ir(&fptr_ty);
+                    let elem_ptr_ty = C11Type::Pointer {
+                        target: elem.clone(),
+                        quals,
+                    };
+                    let elem_ptr_ir = self.env.intern_ir(&elem_ptr_ty);
+                    self.emit(InstructionV2::CastAt {
+                        from: fptr_ir,
+                        to: elem_ptr_ir,
+                        mode: CastMode::PtrToPtr,
+                        source: self.span(span),
+                    });
+                    return Ok(elem_ptr_ty);
+                }
                 let fptr_ir = self.env.intern_ir(&fptr_ty);
                 self.emit(InstructionV2::LoadPtrAt {
                     ptr_ty: fptr_ir,

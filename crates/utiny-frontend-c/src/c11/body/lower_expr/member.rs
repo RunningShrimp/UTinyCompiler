@@ -165,6 +165,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 match base_ty {
                     C11Type::Struct(sid) => {
                         let sname = self.env.structs[sid].name.clone();
+                        if self.env.member_ambiguous(&base_ty, fname) {
+                            return Err(c11_error(
+                                self.file,
+                                span.clone(),
+                                "E-TYPE-UNKNOWN-FIELD",
+                                "type_check",
+                                format!(
+                                    "struct {sname} has ambiguous field {fname}: redeclared through anonymous struct/union members"
+                                ),
+                            ));
+                        }
                         let Some(path) = self.env.resolve_member_path(false, sid, fname) else {
                             return Err(c11_error(
                                 self.file,
@@ -196,6 +207,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                     C11Type::Union(uid) => {
                         let uname = self.env.unions[uid].name.clone();
+                        if self.env.member_ambiguous(&base_ty, fname) {
+                            return Err(c11_error(
+                                self.file,
+                                span.clone(),
+                                "E-TYPE-UNKNOWN-FIELD",
+                                "type_check",
+                                format!(
+                                    "union {uname} has ambiguous field {fname}: redeclared through anonymous struct/union members"
+                                ),
+                            ));
+                        }
                         let Some(path) = self.env.resolve_member_path(true, uid, fname) else {
                             return Err(c11_error(
                                 self.file,

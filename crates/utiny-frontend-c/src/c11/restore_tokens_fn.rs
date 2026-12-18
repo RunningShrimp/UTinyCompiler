@@ -75,6 +75,11 @@ pub(super) fn decode_char_literal(text: &str) -> Option<i32> {
     }
 }
 
+/// Counts the top-level brace-initializer items. Commas inside parentheses
+/// or brackets (`offsetof(struct S1, b)`, subscripts, compound literals)
+/// are not item separators (clang 21.1.8 `-std=gnu11` x86_64 2026-12-18:
+/// `unsigned long v[] = { offsetof(struct S1, b) }` folds sizeof(v) == 8,
+/// one item).
 pub(super) fn count_brace_init_items(tokens: &[Token]) -> usize {
     if let [
         Token {
@@ -108,6 +113,7 @@ pub(super) fn count_brace_init_items(tokens: &[Token]) -> usize {
         return 1;
     }
     let mut depth = 0usize;
+    let mut paren_depth = 0usize;
     let mut items = 0usize;
     let mut saw_token = false;
     for tok in tokens {
@@ -118,6 +124,10 @@ pub(super) fn count_brace_init_items(tokens: &[Token]) -> usize {
                     saw_token = true;
                 }
             }
+            TokenKind::Symbol(s) if s == "(" || s == "[" => paren_depth += 1,
+            TokenKind::Symbol(s) if s == ")" || s == "]" => {
+                paren_depth = paren_depth.saturating_sub(1);
+            }
             TokenKind::Symbol(s) if s == "}" => {
                 if depth == 1 && saw_token {
                     items += 1;
@@ -125,7 +135,7 @@ pub(super) fn count_brace_init_items(tokens: &[Token]) -> usize {
                 }
                 depth = depth.saturating_sub(1);
             }
-            TokenKind::Symbol(s) if s == "," && depth == 1 => {
+            TokenKind::Symbol(s) if s == "," && depth == 1 && paren_depth == 0 => {
                 if saw_token {
                     items += 1;
                     saw_token = false;

@@ -77,6 +77,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 ));
             }
         };
+        if self.env.member_ambiguous(target, fname) {
+            return Err(c11_error(
+                self.file,
+                span.clone(),
+                "E-TYPE-UNKNOWN-FIELD",
+                "type_check",
+                format!(
+                    "{agg_desc} has ambiguous field {fname}: redeclared through anonymous struct/union members"
+                ),
+            ));
+        }
         let Some(path) = self.env.resolve_member_path(is_union, agg_id, fname) else {
             return Err(c11_error(
                 self.file,

@@ -43,65 +43,21 @@ impl C11TypeEnv {
     }
 
     /// Resolves a direct or anonymous-member-promoted field path starting from a `struct` or `union`.
-    /// Each step is `(is_union, aggregate_id, field_idx, field_ty)`.
+    /// Each step is `(is_union, aggregate_id, field_idx, field_ty)`. When a
+    /// name resolves through more than one path (the C11 6.7.2.1p17
+    /// duplicate-injected-name violation) the first path in declaration
+    /// order is returned; offsetof and member access consult
+    /// `member_ambiguous` and report the violation instead of silently
+    /// picking this first match.
     pub(crate) fn resolve_member_path(
         &self,
         is_union: bool,
         agg_id: usize,
         field_name: &str,
     ) -> Option<Vec<(bool, usize, usize, C11Type)>> {
-        if !is_union {
-            let def = &self.structs[agg_id];
-            if let Some((idx, f)) = def
-                .fields
-                .iter()
-                .enumerate()
-                .find(|(_, f)| !f.is_anonymous && f.name == field_name)
-            {
-                return Some(vec![(false, agg_id, idx, f.ty.clone())]);
-            }
-            for (idx, f) in def.fields.iter().enumerate() {
-                if !f.is_anonymous {
-                    continue;
-                }
-                let sub = match f.ty {
-                    C11Type::Struct(sub_id) => self.resolve_member_path(false, sub_id, field_name),
-                    C11Type::Union(sub_id) => self.resolve_member_path(true, sub_id, field_name),
-                    _ => None,
-                };
-                if let Some(mut rest) = sub {
-                    let mut path = Vec::with_capacity(1 + rest.len());
-                    path.push((false, agg_id, idx, f.ty.clone()));
-                    path.append(&mut rest);
-                    return Some(path);
-                }
-            }
-            None
-        } else {
-            let def = &self.unions[agg_id];
-            if let Some((idx, (_, ty))) = def.fields.iter().enumerate().find(|(idx, (n, _))| {
-                !def.anon_flags.get(*idx).copied().unwrap_or(false) && n == field_name
-            }) {
-                return Some(vec![(true, agg_id, idx, ty.clone())]);
-            }
-            for (idx, (_, ty)) in def.fields.iter().enumerate() {
-                if !def.anon_flags.get(idx).copied().unwrap_or(false) {
-                    continue;
-                }
-                let sub = match ty {
-                    C11Type::Struct(sub_id) => self.resolve_member_path(false, *sub_id, field_name),
-                    C11Type::Union(sub_id) => self.resolve_member_path(true, *sub_id, field_name),
-                    _ => None,
-                };
-                if let Some(mut rest) = sub {
-                    let mut path = Vec::with_capacity(1 + rest.len());
-                    path.push((true, agg_id, idx, ty.clone()));
-                    path.append(&mut rest);
-                    return Some(path);
-                }
-            }
-            None
-        }
+        let mut paths = Vec::new();
+        self.collect_member_paths(is_union, agg_id, field_name, &mut paths);
+        paths.into_iter().next()
     }
 
     pub(crate) fn intern_ir(&mut self, ty: &C11Type) -> TypeId {

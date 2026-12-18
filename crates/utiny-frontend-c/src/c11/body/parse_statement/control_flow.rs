@@ -88,7 +88,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn parse_continue_statement(&mut self) -> C11Result<bool> {
         let span = self.tokens[self.index - 1].span.clone();
         self.expect_sym(";")?;
-        let Some(ctx) = self.loops.last() else {
+        // `continue` targets the innermost *loop*, not the innermost
+        // breakable construct: `switch` also pushes a `LoopCtx` (for `break`
+        // bookkeeping) whose `continue_block` is `None`, so it must be
+        // skipped here (W5-T, 2026-12-19).
+        let target = self.loops.iter().rev().find_map(|ctx| ctx.continue_block);
+        let Some(target) = target else {
             return Err(c11_error(
                 self.file,
                 span,
@@ -97,8 +102,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 "continue requires an enclosing loop",
             ));
         };
-        let target = ctx.continue_block;
-        self.jump(target);
+        self.jump(Some(target));
         self.last_terminator_span = Some(span);
         Ok(true)
     }

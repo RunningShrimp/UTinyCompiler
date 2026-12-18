@@ -107,23 +107,24 @@ pub(super) fn cast_is_valid(
         CastMode::PtrToPtr => {
             matches!(to, TypeKind::Pointer { .. })
                 && matches!(from, TypeKind::Pointer { .. } | TypeKind::Array { .. })
-                // C11 6.3.2.1p3 function-designator decay: a function
-                // reference (Func) retypes to a pointer to that function.
-                || match (from, to) {
-                    (
-                        TypeKind::Func { .. },
-                        TypeKind::Pointer {
-                            target: func_target, ..
-                        },
-                    ) => matches!(table.get(*func_target), Some(TypeKind::Func { .. })),
-                    _ => false,
-                }
+                // C11 6.3.2.1p3 function-designator decay (W9-B): a function
+                // reference (Func) retypes to any pointer view — the decayed
+                // `F *` carrier, or an object-pointer view of the same
+                // address (implementation-defined; clang gnu11 accepts with
+                // a warning only).
+                || matches!(from, TypeKind::Func { .. }) && matches!(to, TypeKind::Pointer { .. })
         }
         CastMode::PtrToInt => {
-            matches!(from, TypeKind::Pointer { .. }) && matches!(to, TypeKind::Int { .. })
+            // W9-B (C11 6.3.2.3): function pointers cast to integers under
+            // the same implementation-defined rule as object pointers.
+            matches!(from, TypeKind::Pointer { .. } | TypeKind::Func { .. })
+                && matches!(to, TypeKind::Int { .. })
         }
         CastMode::IntToPtr => {
-            matches!(from, TypeKind::Int { .. }) && matches!(to, TypeKind::Pointer { .. })
+            // W9-B (C11 6.3.2.3): integers cast to function pointers under
+            // the same rule as object pointers.
+            matches!(from, TypeKind::Int { .. })
+                && matches!(to, TypeKind::Pointer { .. } | TypeKind::Func { .. })
         }
         CastMode::BytesToString => {
             matches!(from, TypeKind::Slice { elem } if matches!(table.get(*elem), Some(TypeKind::Int { width: IntWidth::I8, signed: false })))

@@ -114,6 +114,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         "cannot convert void expression to scalar type",
                     ));
                 }
+                if self.emit_func_ptr_explicit_cast(&src_ty, target, span)? {
+                    return Ok(target.clone());
+                }
                 self.emit_explicit_cast(&src_ty, target, span)?;
                 Ok(target.clone())
             }

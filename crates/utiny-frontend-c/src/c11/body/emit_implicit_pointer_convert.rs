@@ -53,7 +53,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         // C11 6.3.2.1p3: a function designator (function name) decays to a
         // pointer to the function in every context except sizeof and &.
-        // Assignments to `F *` fields/variables expect the decayed pointer.
+        // W9-B: the pointer target side splits by what the slot wants:
+        //   - a compatible `F *` slot takes the decayed view (the stack
+        //     value is a `Func`-shaped reference; retype cast);
+        //   - an object-pointer slot is implementation-defined — clang
+        //     gnu11 accepts with -Wincompatible-pointer-types (warning),
+        //     so utiny accepts with the same retype;
+        //   - an incompatible `F *` slot keeps the E-TYPE-ASSIGN error
+        //     (clang: incompatible-function-pointer-types, error).
         if let (
             C11Type::FuncPtr {
                 params: p1,
@@ -62,24 +69,23 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             C11Type::Pointer { target: t2, .. },
         ) = (from, to)
         {
-            if let C11Type::FuncPtr {
-                params: p2,
-                return_type: r2,
-            } = &**t2
-            {
-                if c11_types_compatible(r1, r2, self.env)
-                    && p1.len() == p2.len()
-                    && p1
-                        .iter()
-                        .zip(p2.iter())
-                        .all(|(x, y)| c11_types_compatible(x, y, self.env))
-                {
-                    // The stack value is a `Func`-shaped reference (ConstFunc
-                    // requires a Func TypeId); the target slot wants the
-                    // decayed `F *` view, so emit the retype cast.
-                    self.emit_pointer_cast(from, to, span);
-                    return Ok(true);
+            let compatible_sig = match &**t2 {
+                C11Type::FuncPtr {
+                    params: p2,
+                    return_type: r2,
+                } => {
+                    c11_types_compatible(r1, r2, self.env)
+                        && p1.len() == p2.len()
+                        && p1
+                            .iter()
+                            .zip(p2.iter())
+                            .all(|(x, y)| c11_types_compatible(x, y, self.env))
                 }
+                _ => true,
+            };
+            if compatible_sig {
+                self.emit_pointer_cast(from, to, span);
+                return Ok(true);
             }
         }
         if let (

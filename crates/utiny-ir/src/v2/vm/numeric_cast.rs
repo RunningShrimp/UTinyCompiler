@@ -60,10 +60,37 @@ pub(super) fn eval_cast(
                 bits: eval_int_cast(64, false, width.bits(), encode_ptr_to_int_flat(handle)),
             })
         }
+        // W9-B: a function pointer casts to an integer like an object
+        // pointer (C11 6.3.2.3). The VM encodes the function index + 1 so
+        // that null == 0 and distinct functions keep distinct values.
+        (CastMode::PtrToInt, VmValue::FuncPtr { function }, TypeKind::Int { width, signed }) => {
+            let flat = function.map(|idx| idx as u64 + 1).unwrap_or(0);
+            Ok(VmValue::Int {
+                width: *width,
+                signed: *signed,
+                bits: eval_int_cast(64, false, width.bits(), flat),
+            })
+        }
         (CastMode::IntToPtr, VmValue::Int { bits, .. }, TypeKind::Pointer { .. }) => {
             Ok(VmValue::Pointer {
                 handle: decode_int_to_ptr(bits),
             })
+        }
+        // W9-B: zero is the null function pointer; any other integer cannot
+        // materialize a named function in the VM (function values carry the
+        // function index only) — refuse cleanly instead of panicking. The
+        // native channel carries the full clang-parity value semantics.
+        (CastMode::IntToPtr, VmValue::Int { bits, .. }, TypeKind::Func { .. }) => {
+            if bits == 0 {
+                Ok(VmValue::FuncPtr { function: None })
+            } else {
+                Err(Diagnostic::runtime_fault(
+                    "E-VM-FUNC-PTR-CAST",
+                    "integer-to-function-pointer cast cannot materialize an unnamed function in the VM",
+                    "run the native channel for integer-to-function-pointer value semantics",
+                    Some(source),
+                ))
+            }
         }
         (CastMode::BytesToString, VmValue::Slice { data, len, .. }, TypeKind::String) => {
             if len == 0 || data.is_null() {

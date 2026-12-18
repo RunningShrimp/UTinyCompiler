@@ -42,6 +42,7 @@ pub fn emit_inst(
     fn_name: &str,
     ctx: &FuncCtx,
     index: &BTreeMap<&str, usize>,
+    names: &[String],
     safety: bool,
     inst: &LirInst,
 ) -> Result<(), Box<Diagnostic>> {
@@ -101,11 +102,12 @@ pub fn emit_inst(
                 "a dynamic-value constant (ConstDyn); dynamic values are outside the c11-emit subset",
             ));
         }
-        LirInst::ConstFunc { .. } => {
-            return Err(unsupported(
-                fn_name,
-                "a function pointer constant (ConstFunc); function values are outside the c11-emit subset",
-            ));
+        // W9-B (C11 6.3.2.1p4): the address of a module-defined function is
+        // its emitted C symbol; the register is a `void *` and the function
+        // designator decays, so this is one pointer retype. Extern thunks
+        // (an index outside the module slice) were refused by the pre-scan.
+        LirInst::ConstFunc { dst, function } => {
+            w.line(&format!("v{} = (void *){};", dst.0, names[*function]));
         }
         LirInst::MakeClosure { .. } | LirInst::CallIndirect { .. } => {
             return Err(unsupported(

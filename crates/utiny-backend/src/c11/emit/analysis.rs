@@ -163,11 +163,14 @@ fn scan_inst(
                 "a dynamic-value constant (ConstDyn); dynamic values are outside the c11-emit subset",
             ));
         }
-        LirInst::ConstFunc { .. } => {
-            return Err(unsupported(
-                &f.name,
-                "a function pointer constant (ConstFunc); function values are outside the c11-emit subset",
-            ));
+        // W9-B: only module-defined function addresses render (extern thunks stay refused).
+        LirInst::ConstFunc { function, .. } => {
+            if *function >= state.functions.len() {
+                return Err(unsupported(
+                    &f.name,
+                    "a function pointer constant referring outside the module (an extern thunk)",
+                ));
+            }
         }
         LirInst::MakeClosure { .. } | LirInst::CallIndirect { .. } => {
             return Err(unsupported(

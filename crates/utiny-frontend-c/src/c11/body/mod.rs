@@ -16,10 +16,12 @@ use utiny_ir::v2::inst::{
 };
 use utiny_ir::v2::types::Qualifiers;
 
+mod addr_of_function_fn;
 mod block_extern_fn;
 mod block_typedef_fn;
 mod check_null_pointer_deref;
 mod check_unused_scope;
+mod emit_func_ptr_int_cast_fn;
 mod emit_implicit_arithmetic_convert;
 mod emit_implicit_convert;
 mod emit_implicit_pointer_convert;

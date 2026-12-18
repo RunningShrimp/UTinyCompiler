@@ -15,7 +15,7 @@
 - AC-INC-02：WHEN 文件字节、profile、目标、声明环境或依赖失效，THEN 系统 SHALL 失效受影响阶段并报告原因。
 - AC-INC-03：WHEN 执行增量检查，THEN 规范化诊断、事实、IR、运行值和证据 SHALL 与强制全量结果逐步等价。
 - AC-INC-04：WHEN 缓存条目损坏、并发不可读或版本不符，THEN 系统 SHALL 按 miss 回退且不得发布未完成条目。
-- AC-INC-05（W5-U，2026-12-19）：WHEN 缓存条目由不同编译器构建产出，THEN 系统 SHALL 不得命中该条目并按 miss 重算。编译器构建身份 = 当前可执行文件内容的 SHA-256（进程内 OnceLock 惰性计算一次，仅 Default 缓存模式访问），SHALL 混入 lex 键、声明环境、v3 mod/iface/body 全部磁盘缓存键以及原生模块化管线的键控模块对象缓存键（`cached_module_object`：module_ir_digest|backend|triple|opt|debug|safety|toolchain|身份）。按输出字节内容寻址的产物（`stage_object`/`link` 暂存 `.o`：相同字节即相同产物）不在此约束内。残余风险：可执行文件不可读的病态场景身份退化为空字节串摘要（此时跨构建命中在理论上仍可能）。
+- AC-INC-05（W5-U，2026-12-19）：WHEN 缓存条目由不同编译器构建产出，THEN 系统 SHALL 不得命中该条目并按 miss 重算。编译器构建身份 = 当前可执行文件的字节长度与修改时间（一次 stat，不读取文件内容；进程内 OnceLock 计算一次，仅 Default 缓存模式访问；与 ccache 默认的 compiler_check = mtime 同一折中。不采用整文件内容摘要：2026-12-19 编排者实测 debug 构建（52 MB）每次进程启动多约 750 毫秒——同一微小 TU 的热缓存 check 从 3 毫秒涨到 757 毫秒，拉起 utiny 的测试目标 frontend_spi_contract 从 1 秒内涨到 5 秒——且随二进制体积线性增长；W5-U 首版即如此，W5-U2 更正），SHALL 混入 lex 键、声明环境、v3 mod/iface/body 全部磁盘缓存键以及原生模块化管线的键控模块对象缓存键（`cached_module_object`：module_ir_digest|backend|triple|opt|debug|safety|toolchain|身份）。按输出字节内容寻址的产物（`stage_object`/`link` 暂存 `.o`：相同字节即相同产物）不在此约束内。残余风险：内容不同但字节长度与修改时间都相同的两个可执行文件会被当作同一构建（需要人为伪造时间戳才会出现）；可执行文件无法 stat 的病态场景下身份对单个进程唯一（进程号加首次调用时刻），即一律不命中。v4/rt 运行时对象缓存不在此约束内：其键 runtime_cache_key 已含内嵌运行时 C 源的 SHA-256（src_digest），按内容寻址（2026-12-19 编排者审计）。
 
 ## Given-When-Then
 
@@ -37,7 +37,7 @@
 - Given 同一工程先后由两个内容不同的编译器可执行文件构建或检查（复制二进制并末尾追加 1 字节构造内容不同、行为等价的第二编译器；默认缓存目录不变），或同一模块 IR 由两个编译器身份经模块化原生管线构建
 - When 第二个编译器执行增量 `build` 或 `check`，或模块化管线构建相同模块 IR
 - Then 不命中第一个编译器的缓存条目（`.utiny` 缓存条目集合与 `v4/obj/mod_*.o` 键集合出现新条目），产物与第一个编译器全量产物字节一致；同一二进制重复构建仍命中
-- 验证：TEST-C-CACHE-ID-01/02/03/04（`tests/cache_compiler_identity.rs`；01/03 红 2 失败/1 通过 → 绿；04 在 backend 键未含身份时按机制必败（同键同名 `mod_*.o`、集合不变，W5-S2 实测同型）→ 修复后绿 4 通过；2026-12-19，`/home/admi/utiny-work/fix/w5u/red.txt`、`green.txt`）；来源：2026-12-19 编排者复现——旧编译器构建后的 `.utiny` 缓存被新编译器增量命中并回发陈旧模块 IR（`v3/mod/<hex>.utmod` 键不含编译器身份），`check` 诊断同样被旧条目命中，W5-S2 卡实测 `--emit obj` 命中旧 `.o`
+- 验证：TEST-C-CACHE-ID-01/02/03/04/05/06（`tests/cache_compiler_identity.rs`；05/06（W5-U2）针对 `executable_identity(path)`：内容相同、修改时间更晚的副本必须得到不同身份，整文件摘要实现在此失败；对 64 MiB 稀疏文件取身份必须在 250 毫秒内返回，整文件摘要实现在 debug 构建超时（红态 `fix/w5u2/red.txt`，绿态 `fix/w5u2/green.txt`）；01/03 红 2 失败/1 通过 → 绿；04 在 backend 键未含身份时按机制必败（同键同名 `mod_*.o`、集合不变，W5-S2 实测同型）→ 修复后绿 4 通过；2026-12-19，`/home/admi/utiny-work/fix/w5u/red.txt`、`green.txt`）；来源：2026-12-19 编排者复现——旧编译器构建后的 `.utiny` 缓存被新编译器增量命中并回发陈旧模块 IR（`v3/mod/<hex>.utmod` 键不含编译器身份），`check` 诊断同样被旧条目命中，W5-S2 卡实测 `--emit obj` 命中旧 `.o`
 
 ## 五层规格
 

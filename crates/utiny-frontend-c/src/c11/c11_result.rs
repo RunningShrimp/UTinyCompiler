@@ -29,6 +29,12 @@ pub(crate) enum C11Type {
     DoubleComplex,
     LongDoubleComplex,
     Array(Box<C11Type>, u64),
+    /// C11 6.7.7p17: array of unknown size (incomplete) — `typedef T
+    /// name[];` (W5-B, include/linux/parser.h match_table_t). Complete as a
+    /// function parameter (adjusts to a pointer to the element, qualifiers
+    /// apply to the element) and in definitions with an initializer; every
+    /// other use keeps the type incomplete.
+    IncompleteArray(Box<C11Type>),
     Struct(usize),
     Union(usize),
     Enum(usize),

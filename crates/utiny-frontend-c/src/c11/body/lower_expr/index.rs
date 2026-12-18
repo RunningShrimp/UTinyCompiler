@@ -103,6 +103,53 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         });
                         Ok(*elem_ty)
                     }
+                    C11Type::IncompleteArray(elem_ty) => {
+                        // W5-B (C11 6.5.2.1/6.7.7p17): the deref of a
+                        // pointer-to-incomplete-array keeps the address on
+                        // the stack (access.rs), so indexing strides by the
+                        // element size with no bound to check — (*pp)[i] is
+                        // pp[i].
+                        let elem_out = (*elem_ty).clone();
+                        let elem_ptr_ty = C11Type::Pointer {
+                            target: elem_ty,
+                            quals: Qualifiers::default(),
+                        };
+                        let ptr_ir = self.env.intern_ir(&elem_ptr_ty);
+                        let spilled_ptr = if self.current.is_some() && idx_expr.can_branch() {
+                            let s = self.alloc_slot(&elem_ptr_ty, base.span())?;
+                            self.emit(InstructionV2::StoreLocal(s));
+                            Some(s)
+                        } else {
+                            None
+                        };
+                        let idx_ty = self.lower_expr(idx_expr)?;
+                        if !idx_ty.is_integer() {
+                            return Err(c11_error(
+                                self.file,
+                                idx_expr.span(),
+                                "E-TYPE-INDEX",
+                                "type_check",
+                                "pointer subscript index must be integer",
+                            ));
+                        }
+                        if let Some(pslot) = spilled_ptr {
+                            let islot = self.alloc_slot(&idx_ty, idx_expr.span())?;
+                            self.emit(InstructionV2::StoreLocal(islot));
+                            self.emit(InstructionV2::LoadLocal(pslot));
+                            self.emit(InstructionV2::LoadLocal(islot));
+                        }
+                        self.emit(InstructionV2::PtrAddAt {
+                            ptr_ty: ptr_ir,
+                            source: self.span(&idx_expr.span()),
+                        });
+                        self.emit(InstructionV2::LoadPtrAt {
+                            ptr_ty: ptr_ir,
+                            volatile: false,
+                            atomic: false,
+                            source: self.span(span),
+                        });
+                        Ok(elem_out)
+                    }
                     C11Type::Pointer { target, quals } => {
                         if *target == C11Type::Void {
                             return Err(c11_error(

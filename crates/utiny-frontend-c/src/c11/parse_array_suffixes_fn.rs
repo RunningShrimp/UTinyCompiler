@@ -33,7 +33,16 @@ pub(crate) fn parse_array_suffixes(
             }
             *index += 1;
         }
-        let len = parse_const_u64(tokens, index, file, source_len, env)?;
+        // W5-B (C11 6.7.7p17): `[]` with no length declares an incomplete
+        // array type (`typedef T name[]`, include/linux/parser.h:19).
+        let len = if matches!(
+            tokens.get(*index),
+            Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "]"
+        ) {
+            None
+        } else {
+            Some(parse_const_u64(tokens, index, file, source_len, env)?)
+        };
         if !matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "]")
         {
             return Err(c11_error(
@@ -58,6 +67,23 @@ pub(crate) fn parse_array_suffixes(
                 "cannot form an array of structs containing a flexible array member",
             ));
         }
+        let Some(len) = len else {
+            // W5-B (C11 6.7.7p17): unknown size keeps the array type
+            // incomplete. The element type itself must already be complete
+            // (clang: "array has incomplete element type"); the resulting
+            // incompleteness is legal, so nothing is interned here.
+            if env.size_and_align(&ty).is_none() {
+                return Err(c11_error(
+                    file,
+                    span,
+                    "E-TYPE-INCOMPLETE",
+                    "type_check",
+                    "array element must be a complete type",
+                ));
+            }
+            ty = C11Type::IncompleteArray(Box::new(ty));
+            continue;
+        };
         if len == 0 && env.mode != CStandardMode::C11Native {
             return Err(c11_error(
                 file,

@@ -1,5 +1,7 @@
 use super::*;
 
+mod consume_asm_label_fn;
+mod finish_incomplete_array_fn;
 mod fn_ptr_global_fn;
 mod merge_global_redecl_fn;
 mod params;
@@ -172,6 +174,16 @@ impl DeclParser {
         self.expect_sym("(")?;
         let (params, is_variadic) = self.parse_param_list(env)?;
 
+        // W5-B (C11 6.7.6.3): a function cannot return an incomplete array
+        // type (clang: "function cannot return array type").
+        if matches!(return_type, C11Type::IncompleteArray(_)) {
+            return Err(self.error_at(
+                name_span.clone(),
+                "E-TYPE-INCOMPLETE",
+                "function cannot return an incomplete array type",
+                "type_check",
+            ));
+        }
         let signature = Signature {
             name: name.clone(),
             params: params.iter().map(|p| p.ty.clone()).collect(),

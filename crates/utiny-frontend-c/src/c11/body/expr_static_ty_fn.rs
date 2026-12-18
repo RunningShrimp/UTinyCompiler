@@ -44,7 +44,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 _ => None,
             },
             Expr::Index(base, _, _) => match self.expr_static_ty(base)? {
-                C11Type::Array(elem, _) | C11Type::Pointer { target: elem, .. } => Some(*elem),
+                C11Type::Array(elem, _)
+                | C11Type::IncompleteArray(elem)
+                | C11Type::Pointer { target: elem, .. } => Some(*elem),
                 _ => None,
             },
             _ => None,

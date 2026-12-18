@@ -66,6 +66,30 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 | C11Type::Pointer { target: elem, .. } => Some(*elem),
                 _ => None,
             },
+            // An explicit cast has a known result type without lowering the
+            // operand (`((struct C *)p)->cap`, kernel typeof chains).
+            Expr::Cast(ty, _, _) => Some(ty.clone()),
+            // `&lvalue` yields a pointer to the statically known object type
+            // (`(&boot_cpu_data)->x86_capability`, the boot_cpu_has macro
+            // expansion), so `sizeof`/lvalue classification see the same
+            // member-array type the value path decays from.
+            Expr::AddrOf(inner, _) => {
+                let ty = self.expr_static_ty(inner)?;
+                Some(C11Type::Pointer {
+                    target: Box::new(ty),
+                    quals: Qualifiers::default(),
+                })
+            }
+            // A call's result type is the callee's declared return type
+            // (`(getp())->cap`); the typeof(expr) path already resolves
+            // function types through `fn_signatures`.
+            Expr::Call(callee, _, _) => match callee.as_ref() {
+                Expr::Var(name, _) => match self.env.fn_signatures.get(name)? {
+                    C11Type::FuncPtr { return_type, .. } => Some((**return_type).clone()),
+                    _ => None,
+                },
+                _ => None,
+            },
             _ => None,
         }
     }

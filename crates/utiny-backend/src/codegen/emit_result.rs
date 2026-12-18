@@ -245,6 +245,17 @@ fn render_llvm_init(
                 )),
             }
         }
+        GlobalConst::UnionInit { .. } => {
+            // N-03c: the llvm-ir route has no union aggregate lowering (the
+            // c11-emit renderer owns designated union initializers). Keep the
+            // documented refusal instead of silently initializing the first
+            // member.
+            Err(native_codegen_error(
+                "E-NATIVE-UNSUPPORTED-INST",
+                "a designated union member initializer",
+                "use the c11-emit backend for entry-less objects with union initializers",
+            ))
+        }
         GlobalConst::FnAddr { name } => {
             // N-03 (2026-12-18): the address of a module function in
             // an initializer constant tree; the llvm-ir unlinked route

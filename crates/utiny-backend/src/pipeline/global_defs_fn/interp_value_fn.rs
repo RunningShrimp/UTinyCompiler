@@ -19,6 +19,9 @@ pub(super) enum Value {
     #[default]
     Null,
     Agg(Vec<GlobalConst>),
+    /// N-03c: a finished constant that already carries its shape (a
+    /// designated union initializer); rendered as-is.
+    Konst(GlobalConst),
     CellPtr {
         name: String,
         elem_offset: i64,
@@ -50,6 +53,7 @@ impl Interp {
             Value::Str(b) => Ok(GlobalConst::Str(b)),
             Value::Null => Ok(GlobalConst::Null),
             Value::Agg(items) => Ok(GlobalConst::Agg(items)),
+            Value::Konst(k) => Ok(k),
             Value::CellPtr { name, elem_offset } => Ok(GlobalConst::PtrCell {
                 base: name,
                 elem_offset,
@@ -127,10 +131,13 @@ impl Interp {
         Ok(())
     }
 
-    /// N-03: a `MakeUnion` in the init program — one designated (or first)
-    /// member value. Every union member lives at offset 0, so the C
-    /// initializer `{ value }` reproduces the same bytes regardless of which
-    /// member was designated.
+    /// N-03 (updated N-03c): a `MakeUnion` in the init program — one
+    /// designated (or first) member value. The ACTIVE member must travel with
+    /// the value as a C designator: a positional union initializer list
+    /// initializes the FIRST member, which is the wrong member whenever a
+    /// non-first member was designated (and even for the first member when it
+    /// is a scalar, where `{ x }` would re-wrap the list). Rendering the
+    /// designator reproduces the designated member's bytes exactly.
     pub(super) fn make_union(
         &mut self,
         table: &TypeTable,
@@ -138,8 +145,10 @@ impl Interp {
         field_idx: usize,
     ) -> DiagnosticResult<()> {
         let resolved = table.unwrap_named(ty);
-        let field_ty = match table.get(resolved) {
-            Some(TypeKind::Union { fields, .. }) => fields.get(field_idx).map(|f| f.ty),
+        let (field_name, field_ty) = match table.get(resolved) {
+            Some(TypeKind::Union { fields, .. }) => fields
+                .get(field_idx)
+                .map(|f| (f.name.clone(), f.ty)),
             _ => None,
         }
         .ok_or_else(|| dynamic_init("a MakeUnion over a non-union type or field"))?;
@@ -148,7 +157,10 @@ impl Interp {
             .pop()
             .ok_or_else(|| dynamic_init("empty stack"))?;
         let konst = self.const_of(v, field_ty)?;
-        self.stack.push(Value::Agg(vec![konst]));
+        self.stack.push(Value::Konst(GlobalConst::UnionInit {
+            field: field_name,
+            value: Box::new(konst),
+        }));
         Ok(())
     }
 

@@ -160,6 +160,22 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// constant, `None` otherwise.
     fn const_expr_kind(&self, e: &Expr) -> Option<()> {
         match e {
+            // K-11-F (2026-12-18): a GNU bit-count builtin with a single
+            // literal operand is an arithmetic constant expression here
+            // too: the shared W5-F table folds it and the body lowering
+            // emits the folded `int`. `clz(0)`/`ctz(0)` (undefined in C)
+            // stay rejected in constant contexts, like clang.
+            Expr::Call(callee, args, _) => match callee.as_ref() {
+                Expr::Var(name, _) if args.len() == 1 => match args.first() {
+                    Some(Expr::IntLit(_, value, _)) => {
+                        crate::c11::parse_const_unary_fn::fold_literal_bitop(name, *value)
+                            .is_some()
+                            .then_some(())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            },
             Expr::IntLit(..)
             | Expr::FloatLit(..)
             | Expr::BoolLit(..)

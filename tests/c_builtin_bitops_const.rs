@@ -4,8 +4,8 @@
 //! `DECLARE_BITMAP` array lengths and first broke the TU at
 //! `mm/vmalloc.c:2624` with `E-TYPE-ARRAY-LENGTH ... found __builtin_clzll`.
 //! Reference values are pinned against `clang -std=gnu11 -O0` host runs
-//! (2026-12-18; the clang differential program also lives in the fix log).
-//! Strict TDD (R2): every C11Native case below failed on baseline.
+//! (2026-12-18; expectations for the K-11-F rewritten tests live in
+//! `fix/k11/clang-expected.txt`).
 //!
 //! TEST-C-BUILTIN-BITOPS-01 — k70: `__builtin_clzll` in a file-scope array
 //! length (run: 61 * 8 = 488 bytes).
@@ -15,12 +15,15 @@
 //! lengths and as in-body `_Static_assert`s; values equal clang host runs.
 //! TEST-C-BUILTIN-BITOPS-04 — per-builtin numeric table in `_Static_assert`.
 //! TEST-C-BUILTIN-BITOPS-05 — file-scope array lengths (+1 form); the
-//! block-scope array-size channel boundary (runtime path) is pinned by 05b.
-//! TEST-C-BUILTIN-BITOPS-06 — the static-initializer channel boundary (the
-//! synthetic init function is the K-11 runtime path).
+//! block-scope array-size channel lowers the builtin at runtime and is
+//! value-pinned by 05b (行为变更：K-11（2026-12-18）).
+//! TEST-C-BUILTIN-BITOPS-06 — static initializers: a literal operand folds
+//! through the shared W5-F constant table, so file- and block-scope statics
+//! take clang's compile-time values (行为变更：K-11（2026-12-18）).
 //! TEST-C-BUILTIN-BITOPS-07 — enum values.
-//! TEST-C-BUILTIN-BITOPS-08 — the case-label channel boundary (labels parse
-//! through the body expression parser, not the const folder).
+//! TEST-C-BUILTIN-BITOPS-08 — the case-label channel: labels parse through
+//! the body expression parser and match at runtime (行为变更：K-11
+//! （2026-12-18）); clang pins the same value by folding the label.
 //! TEST-C-BUILTIN-BITOPS-09 — bit-field widths (width+1 <= 31 keeps the
 //! neighbour bit-field in the same unit; a width of 32 would spill to 8).
 //! TEST-C-BUILTIN-BITOPS-10 — width/conversion pins from the kernel shapes
@@ -298,11 +301,9 @@ fn builtin_values_match_clang_in_static_asserts() {
 }
 
 /// TEST-C-BUILTIN-BITOPS-05 — file-scope array lengths for every builtin
-/// whose `value + 1` stays a sane array size. Block-scope array sizes are
-/// evaluated through the runtime declaration path in this baseline (the
-/// const folder is not consulted there), which is the K-11 runtime-builtin
-/// branch's scope; that channel boundary is pinned by
-/// `block_array_size_channel_is_runtime`.
+/// whose `value + 1` stays a sane array size. Block-scope array sizes lower
+/// through the runtime body channel since K-11 (行为变更：K-11（2026-12-18）);
+/// that channel is value-pinned by `block_array_size_lowers_the_builtin_at_runtime`.
 #[test]
 fn builtin_values_in_file_scope_array_lengths() {
     for (i, (call, expect)) in CASES
@@ -323,48 +324,45 @@ fn builtin_values_in_file_scope_array_lengths() {
     }
 }
 
-/// TEST-C-BUILTIN-BITOPS-05b — the block-scope array-size channel: sizes of
-/// function-body arrays are runtime-evaluated declarations in this baseline,
-/// so a GNU builtin call there reports the undeclared-function diagnostic
-/// (probed 2026-12-18; the same call folds in file-scope array lengths).
+/// TEST-C-BUILTIN-BITOPS-05b — the block-scope array-size channel: the size
+/// expression parses through the body expression parser, so the builtin is
+/// computed at runtime and `a` is a runtime-length array (here
+/// `__builtin_clz(16u) + 1` == 28 elements, clang-pinned). 行为变更：K-11
+/// （2026-12-18） — the baseline rejected the call with `E-C11-DECLARATION`;
+/// now it lowers. `sizeof` on such a runtime-length array is a recorded
+/// known gap, so the value comes from element access instead.
 #[test]
-fn block_array_size_channel_is_runtime() {
+fn block_array_size_lowers_the_builtin_at_runtime() {
     let p = TempProject::new("arr-block-channel");
-    let diags = check_error_diagnostics(
-        &p,
-        "c11-native/0.5",
-        "int main(void) { unsigned long a[__builtin_clz(16u) + 1]; return 0; }\n",
-    );
-    assert!(
-        diags
-            .iter()
-            .any(|d| d.code == "E-C11-DECLARATION" && d.message.contains("__builtin_clz")),
-        "block array size must go through the runtime channel: {diags:?}"
-    );
+    let src = "int main(void) { unsigned long a[__builtin_clz(16u) + 1]; \
+               a[0] = 7; a[27] = 42; return (int)(a[0] + a[27] - 42); }\n";
+    assert_eq!(run_main(&p, "c11-native/0.5", src), 7);
 }
 
-/// TEST-C-BUILTIN-BITOPS-06 — the static-initializer channel: file-scope
-/// globals initialize through the synthetic init function (body-expression
-/// lowering, global_var_decl.rs N-01d), which in this baseline has no GNU
-/// builtins — the const folder is not consulted there, so a builtin call
-/// reports the undeclared-function diagnostic. Constant-init folding for
-/// globals lands with the K-11 runtime-builtin branch (out of this card's
-/// scope by contract); the in-body `_Static_assert` context covers the same
-/// fold values on the const path.
+/// TEST-C-BUILTIN-BITOPS-06 — the static-initializer channel: a literal
+/// operand folds through the shared W5-F constant table
+/// (`parse_const_unary_fn::fold_literal_bitop`), so file-scope and
+/// block-scope `static` definitions — including aggregate element lists —
+/// initialize to clang's compile-time constants. 行为变更：K-11
+/// （2026-12-18） — the baseline rejected the block-scope shapes with
+/// `E-C11-STATIC-INIT` and the file-scope shape went through the synthetic
+/// runtime init function; clang values 4 / 4 / 14
+/// (fix/k11/clang-expected.txt).
 #[test]
-fn static_initializer_channel_is_the_runtime_init_function() {
-    let p = TempProject::new("init-channel");
-    let diags = check_error_diagnostics(
-        &p,
-        "c11-native/0.5",
-        "static int gv = __builtin_ffs(8);\nint main(void) { return gv; }\n",
-    );
-    assert!(
-        diags
-            .iter()
-            .any(|d| d.code == "E-C11-DECLARATION" && d.message.contains("__builtin_ffs")),
-        "static init must go through the runtime init function: {diags:?}"
-    );
+fn static_initializers_fold_literal_builtin_operands() {
+    let p = TempProject::new("init-local");
+    let local = "int main(void) { static int gv = __builtin_ffs(8); return gv; }\n";
+    assert_eq!(run_main(&p, "c11-native/0.5", local), 4);
+
+    let p = TempProject::new("init-file");
+    let file = "static int gv = __builtin_ffs(8);\nint main(void) { return gv; }\n";
+    assert_eq!(run_main(&p, "c11-native/0.5", file), 4);
+
+    let p = TempProject::new("init-array");
+    let array = "int main(void) { static int a[3] = \
+                 { __builtin_popcount(7), __builtin_ffs(8), __builtin_abs(7) }; \
+                 return a[0] + a[1] + a[2]; }\n";
+    assert_eq!(run_main(&p, "c11-native/0.5", array), 14);
 }
 
 /// TEST-C-BUILTIN-BITOPS-07 — enum members in int range, value-pinned through
@@ -384,25 +382,20 @@ fn builtin_values_in_enum_members() {
 
 /// TEST-C-BUILTIN-BITOPS-08 — the case-label channel: labels parse through
 /// the body expression parser (`body/parse_statement/switch.rs` calls
-/// `parse_expr`, then extracts via `const_int_value`), which in this baseline
-/// has no GNU builtins — the shared const folder is not consulted, so a
-/// builtin label is rejected at parse (probed 2026-12-18, with and without
-/// parentheses). Constant builtin labels land with the K-11 runtime-builtin
-/// branch; the enum context pins the same values on the const path.
+/// `parse_expr`), so a builtin label lowers to runtime code and the arm
+/// matches at runtime. 行为变更：K-11（2026-12-18） — the baseline rejected
+/// the label at parse with `E-C11-SYNTAX`; clang accepts the same program by
+/// folding the label to `case 27:` and also returns 1
+/// (fix/k11/clang-expected.txt). Known difference (pre-existing, r6
+/// measurement): non-constant labels like `case f(2):` stay accepted here
+/// while clang rejects them.
 #[test]
-fn case_label_channel_is_the_body_expression_parser() {
+fn case_label_builtin_matches_at_runtime() {
     let p = TempProject::new("case-channel");
-    let diags = check_error_diagnostics(
-        &p,
-        "c11-native/0.5",
-        "int pick(void) { switch (27) { case __builtin_clz(16u): return 1; \
-         default: return 0; } }\n\
-         int main(void) { return pick(); }\n",
-    );
-    assert!(
-        diags.iter().any(|d| d.code == "E-C11-SYNTAX"),
-        "builtin case label must be rejected on the baseline body channel: {diags:?}"
-    );
+    let src = "int pick(void) { switch (27) { case __builtin_clz(16u): return 1; \
+               default: return 0; } }\n\
+               int main(void) { return pick(); }\n";
+    assert_eq!(run_main(&p, "c11-native/0.5", src), 1);
 }
 
 /// TEST-C-BUILTIN-BITOPS-09 — bit-field widths: `width+1 <= 31` keeps the

@@ -7,6 +7,7 @@ mod parse_const_u64_fn;
 mod parse_offsetof_fn;
 mod parse_types_compatible_fn;
 pub(super) use offsetof_designator_fn::{OffsetofWalk, parse_offsetof_designator};
+use parse_const_builtins_fn::bitops_const_fn::{fold_bitop, lookup_const_bitop, width_mask};
 pub(crate) use parse_const_builtins_fn::choose_expr_arg_range;
 use parse_const_builtins_fn::try_parse_const_gnu_builtin;
 use parse_const_sizeof_deref_fn::parse_const_sizeof_deref;
@@ -248,4 +249,21 @@ pub(super) fn parse_const_unary(
             "expected integer constant expression",
         )),
     }
+}
+
+/// K-11-F (2026-12-18): folds a body-channel literal operand through the
+/// shared bitops table (the same `(name -> parameter type -> fold)` rows the
+/// constant contexts use). `value` is the literal's bit pattern; `None`
+/// keeps the caller on the runtime SWAR path (`clz(0)`/`ctz(0)` are
+/// undefined in C, and utiny lowers them to the width there).
+pub(super) fn fold_literal_bitop(name: &str, value: u64) -> Option<u64> {
+    let spec = lookup_const_bitop(name)?;
+    let converted = if spec.arg.unsigned() {
+        i128::from(value & width_mask(spec.arg.width()))
+    } else if spec.arg.width() == 32 {
+        i128::from(value as i32)
+    } else {
+        i128::from(value as i64)
+    };
+    fold_bitop(spec.fold, spec.arg, converted).and_then(|out| u64::try_from(out).ok())
 }

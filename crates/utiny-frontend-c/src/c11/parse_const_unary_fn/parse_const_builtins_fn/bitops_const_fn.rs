@@ -17,14 +17,14 @@ use super::*;
 /// One table row payload: the builtin parameter type and the fold
 /// applied to the converted operand.
 #[derive(Clone, Copy)]
-pub(super) struct BitopSpec {
-    pub(super) arg: ArgTy,
-    pub(super) fold: BitopFold,
+pub(in crate::c11) struct BitopSpec {
+    pub(in crate::c11) arg: ArgTy,
+    pub(in crate::c11) fold: BitopFold,
 }
 
 /// The builtin parameter type the argument is converted to.
 #[derive(Clone, Copy)]
-pub(super) enum ArgTy {
+pub(in crate::c11) enum ArgTy {
     U32,
     U64,
     I32,
@@ -32,21 +32,21 @@ pub(super) enum ArgTy {
 }
 
 impl ArgTy {
-    fn width(self) -> u32 {
+    pub(in crate::c11) fn width(self) -> u32 {
         match self {
             ArgTy::U32 | ArgTy::I32 => 32,
             ArgTy::U64 | ArgTy::I64 => 64,
         }
     }
 
-    fn unsigned(self) -> bool {
+    pub(in crate::c11) fn unsigned(self) -> bool {
         matches!(self, ArgTy::U32 | ArgTy::U64)
     }
 }
 
 /// The fold applied to the converted operand.
 #[derive(Clone, Copy)]
-pub(super) enum BitopFold {
+pub(in crate::c11) enum BitopFold {
     Clz,
     Ctz,
     Ffs,
@@ -197,7 +197,7 @@ const BITOPS: &[(&str, BitopSpec)] = &[
 
 /// Table lookup for the constant-context dispatch; `None` keeps the caller on
 /// the pre-existing "expected integer constant" diagnostic.
-pub(super) fn lookup_const_bitop(name: &str) -> Option<BitopSpec> {
+pub(in crate::c11) fn lookup_const_bitop(name: &str) -> Option<BitopSpec> {
     BITOPS
         .iter()
         .find(|(n, _)| *n == name)
@@ -249,7 +249,7 @@ pub(super) fn parse_const_bitop(
 
 /// Applies the fold to the operand's converted bit pattern; `None` marks the
 /// value domains where the builtin is undefined (`clz`/`ctz` of 0).
-fn fold_bitop(fold: BitopFold, arg: ArgTy, bits: i128) -> Option<i128> {
+pub(in crate::c11) fn fold_bitop(fold: BitopFold, arg: ArgTy, bits: i128) -> Option<i128> {
     let w = arg.width();
     let u: u64 = (bits as u64) & width_mask(w);
     match fold {
@@ -294,6 +294,6 @@ fn fold_bitop(fold: BitopFold, arg: ArgTy, bits: i128) -> Option<i128> {
 }
 
 /// A `w`-bit mask (w is 16/32/64 at this target).
-fn width_mask(w: u32) -> u64 {
+pub(in crate::c11) fn width_mask(w: u32) -> u64 {
     if w >= 64 { u64::MAX } else { (1u64 << w) - 1 }
 }

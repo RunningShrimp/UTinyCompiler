@@ -10,7 +10,7 @@
 
 use super::*;
 
-mod bitops_const_fn;
+pub(in crate::c11) mod bitops_const_fn;
 use bitops_const_fn::{lookup_const_bitop, parse_const_bitop};
 
 /// Scans one balanced `__builtin_choose_expr` argument, returning the token

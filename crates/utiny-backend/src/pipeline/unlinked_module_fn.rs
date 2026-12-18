@@ -181,9 +181,7 @@ fn module_c_text(
         .map(|f| {
             (
                 f.name.clone(),
-                f.name
-                    .trim_start_matches("__utiny_thunk_")
-                    .to_owned(),
+                f.name.trim_start_matches("__utiny_thunk_").to_owned(),
             )
         })
         .collect();
@@ -191,7 +189,8 @@ fn module_c_text(
     // keep their LIR name, module-internal helpers stay positional. Global
     // definitions that store a function address must use the same mapping as
     // the emitted function definitions.
-    let mut fn_names: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut fn_names: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
     let mut positional = 0usize;
     for f in functions.iter() {
         if f.name.starts_with("__utiny_thunk_") {

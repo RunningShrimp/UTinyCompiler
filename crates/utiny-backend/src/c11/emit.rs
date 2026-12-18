@@ -120,8 +120,7 @@ fn emit_lir_text(
     // from the positional index so `callee_symbol` falls back to the name.
     // Whole-program routes name everything positionally, so this is a no-op
     // there.
-    info.index
-        .retain(|_, idx| names[*idx] == fn_name(*idx));
+    info.index.retain(|_, idx| names[*idx] == fn_name(*idx));
     let mut w = Writer::new();
     write_file_header(&mut w);
     for inc in INCLUDES {

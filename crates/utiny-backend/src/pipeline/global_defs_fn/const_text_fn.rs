@@ -61,7 +61,13 @@ pub(super) fn render_c_def_ctx(
     // N-03c: `const`/`volatile` qualify the object, so a function-pointer
     // object must carry them inside the declarator (`ret (*const name)(...)`);
     // other objects keep the prefixed form.
-    let decl = c_decl_qualified(table, def.content_ty, &def.name, def.is_const, def.is_volatile)?;
+    let decl = c_decl_qualified(
+        table,
+        def.content_ty,
+        &def.name,
+        def.is_const,
+        def.is_volatile,
+    )?;
     Ok(format!("{storage}{decl}{init};"))
 }
 

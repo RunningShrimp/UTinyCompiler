@@ -146,9 +146,9 @@ impl Interp {
     ) -> DiagnosticResult<()> {
         let resolved = table.unwrap_named(ty);
         let (field_name, field_ty) = match table.get(resolved) {
-            Some(TypeKind::Union { fields, .. }) => fields
-                .get(field_idx)
-                .map(|f| (f.name.clone(), f.ty)),
+            Some(TypeKind::Union { fields, .. }) => {
+                fields.get(field_idx).map(|f| (f.name.clone(), f.ty))
+            }
             _ => None,
         }
         .ok_or_else(|| dynamic_init("a MakeUnion over a non-union type or field"))?;

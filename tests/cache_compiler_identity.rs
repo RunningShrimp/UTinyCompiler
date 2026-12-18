@@ -10,6 +10,8 @@
 //!   不会跨构建误用），键控缓存只能经模块化管线触达，故本用例在库级调用
 //!   `build_native_modular`，并以“测试二进制 +1 字节”的副本经子进程提供第
 //!   二个编译器身份。
+//! TEST-C-CACHE-ID-05 — 编译器身份的规则是“可执行文件的字节长度 + 修改时间”，不是内容摘要。
+//! TEST-C-CACHE-ID-06 — 取身份不读取文件内容（对 64 MiB 文件的时限）。
 //!
 //! 观测方式：复制可执行文件并在末尾追加 1 字节，得到“内容不同但行为等价”
 //! 的第二个编译器；比较两次构建后缓存目录的条目集合（相对路径+字节）。行为
@@ -427,4 +429,76 @@ fn test_cache_id_04_native_object_cache_keyed_by_compiler_identity() {
          the cached per-module objects"
     );
     let _ = fs::remove_dir_all(&cache);
+}
+
+/// TEST-C-CACHE-ID-05 — 编译器身份的规则是“可执行文件的字节长度 + 修改时间”，不是文件内容摘要。
+///
+/// 对测试程序自身的副本验证（`executable_identity` 接受路径，不必改动正在运行的程序）：
+/// (a) 同一文件两次取身份相同；(b) 内容相同、修改时间更晚的副本得到不同身份，对应“重建或替换后的
+/// 可执行文件必然有新的身份”——整文件摘要实现在这里失败；(c) 长度不同的副本得到不同身份。
+#[test]
+fn test_cache_id_05_identity_follows_length_and_mtime_not_content() {
+    let exe = std::env::current_exe().expect("test harness path");
+    let dir = std::env::temp_dir().join(format!("utiny-w5u2-05-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let first = dir.join("exe-a");
+    fs::copy(&exe, &first).expect("copy the harness");
+    let later = dir.join("exe-b");
+    fs::copy(&exe, &later).expect("copy the harness again");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&later)
+        .expect("open the copy for writing")
+        .set_modified(
+            std::time::SystemTime::now()
+                .checked_add(std::time::Duration::from_secs(2))
+                .expect("system clock far from the end of time"),
+        )
+        .expect("set a later modification time");
+    let longer = dir.join("exe-c");
+    let mut bytes = fs::read(&exe).expect("read the harness");
+    bytes.push(b'\n');
+    fs::write(&longer, bytes).expect("write a longer copy");
+
+    let a = utiny_core::source::executable_identity(&first).expect("identity of the first copy");
+    assert_eq!(
+        a,
+        utiny_core::source::executable_identity(&first).expect("identity again"),
+        "the identity of an unchanged file is stable"
+    );
+    assert_ne!(
+        a,
+        utiny_core::source::executable_identity(&later).expect("identity of the later copy"),
+        "same content with a later modification time is a new compiler build"
+    );
+    assert_ne!(
+        a,
+        utiny_core::source::executable_identity(&longer).expect("identity of the longer copy"),
+        "a different length is a new compiler build"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// TEST-C-CACHE-ID-06 — 取身份不读取文件内容：对 64 MiB 的文件也必须在 250 毫秒内返回。
+///
+/// 整文件摘要实现在 debug 构建里约 0.9 秒（52 MB 的 utiny 实测 750 毫秒，2026-12-19），在这里
+/// 失败；一次 stat 在微秒量级，余量三个数量级以上。文件是稀疏文件，不占磁盘。时限只在 debug
+/// 测试 profile 下有约束力（发布构建里整文件摘要约 30 毫秒，同样在时限内）。
+#[test]
+fn test_cache_id_06_identity_does_not_read_the_file() {
+    let dir = std::env::temp_dir().join(format!("utiny-w5u2-06-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let big = dir.join("big");
+    fs::File::create(&big)
+        .expect("create the big file")
+        .set_len(64 << 20)
+        .expect("size the big file");
+    let started = std::time::Instant::now();
+    let identity = utiny_core::source::executable_identity(&big).expect("identity of the big file");
+    let elapsed = started.elapsed();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        elapsed < std::time::Duration::from_millis(250),
+        "the identity must not read the file: took {elapsed:?} ({identity})"
+    );
 }

@@ -43,6 +43,27 @@ pub(crate) fn parse_type_specifier_with_quals(
                 "inline" | "static" | "register" | "auto" | "_Thread_local" | "thread_local" => {
                     *index += 1;
                 }
+                "auto_type" => {
+                    // GNU `__auto_type` is a deduced *object* type:
+                    // clang gnu11 rejects it combined with other
+                    // declaration specifiers and in function return /
+                    // parameter position (measured 2026-12-18,
+                    // AC-STD-NATIVE-14). Block-scope and file-scope
+                    // declarations are intercepted before this parser
+                    // (parse_local_decl_with_attrs / parse_top_level);
+                    // anything that still lands here is rejected.
+                    let sp = tokens
+                        .get(*index)
+                        .map(|t| t.span.clone())
+                        .unwrap_or(source_len..source_len);
+                    return Err(c11_error(
+                        file,
+                        sp,
+                        "E-C11-SYNTAX",
+                        "parse",
+                        "'__auto_type' cannot be combined with other declaration specifiers and is not allowed in function return or parameter types",
+                    ));
+                }
                 "_Alignas" | "alignas" => {
                     *index += 1;
                     expect_slice_sym(tokens, index, "(", file, source_len)?;
@@ -164,5 +185,28 @@ pub(crate) fn parse_type_specifier_with_quals(
     }
 
     let ty = parse_primitive_type_specifier(tokens, index, file, source_len, env, &mut quals)?;
+    if matches!(
+        tokens.get(*index),
+        Some(Token {
+            kind: TokenKind::Keyword(k),
+            ..
+        }) if k == "auto_type"
+    ) {
+        // `int __auto_type x = 1;`: the primitive parser consumed the base
+        // type and the stray `auto_type` lands right behind it. clang gnu11
+        // rejects the combination (rc=1, measured 2026-12-18,
+        // AC-STD-NATIVE-14); the diagnostic points at the `auto_type` token.
+        let sp = tokens
+            .get(*index)
+            .map(|t| t.span.clone())
+            .unwrap_or(source_len..source_len);
+        return Err(c11_error(
+            file,
+            sp,
+            "E-C11-SYNTAX",
+            "parse",
+            "'__auto_type' cannot be combined with other declaration specifiers and is not allowed in function return or parameter types",
+        ));
+    }
     Ok((ty, quals))
 }

@@ -3,8 +3,8 @@ use super::*;
 mod auto_inference;
 mod base_type;
 mod declare_cell;
-mod declare_plain;
 mod declare_cell_static_init_fn;
+mod declare_plain;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn parse_local_decl_with_attrs(

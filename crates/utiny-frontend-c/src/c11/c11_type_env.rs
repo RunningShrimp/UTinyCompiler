@@ -32,6 +32,7 @@ impl C11TypeEnv {
             parsing_local_decl: false,
             constexpr_vals: BTreeMap::new(),
             global_var_types: BTreeMap::new(),
+            global_unsized_externs: std::collections::BTreeSet::new(),
             fn_signatures: BTreeMap::new(),
             fn_attrs: BTreeMap::new(),
             typedefs,

@@ -126,15 +126,30 @@ pub(in crate::c11) fn parse_const_sizeof_expr_operand(
         // W5-H: file-scope definitions register their (complete) type in
         // `global_var_types`; a file-scope constant context folds
         // `sizeof(s)` over `static const char s[] = "abc";` through it (u4).
-        None => env.global_var_types.get(&name).cloned().ok_or_else(|| {
-            c11_error(
-                file,
-                span,
-                "E-C11-DECLARATION",
-                "type_check",
-                format!("unknown identifier {name} in {label}"),
-            )
-        })?,
+        None => {
+            // W5-H2 (AC-STD-NATIVE-16, C11 6.9.2): `extern T name[];` with
+            // no completed definition has no known length — reject like
+            // clang's invalid application of sizeof to an incomplete type
+            // instead of folding the length-1 placeholder (decision 27).
+            if env.global_unsized_externs.contains(&name) {
+                return Err(c11_error(
+                    file,
+                    span.clone(),
+                    "E-TYPE-INCOMPLETE",
+                    "type_check",
+                    format!("cannot apply {label} to incomplete type"),
+                ));
+            }
+            env.global_var_types.get(&name).cloned().ok_or_else(|| {
+                c11_error(
+                    file,
+                    span,
+                    "E-C11-DECLARATION",
+                    "type_check",
+                    format!("unknown identifier {name} in {label}"),
+                )
+            })?
+        }
     };
     let (sz, al) = env.size_and_align(&ty).ok_or_else(|| {
         c11_error(

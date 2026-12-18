@@ -150,6 +150,13 @@ pub(crate) struct C11TypeEnv {
     /// global-variable parser so `typeof(IDENT)` (GNU, __same_type chains)
     /// resolves the object's declared type instead of falling back to `int`.
     pub(crate) global_var_types: BTreeMap<String, C11Type>,
+    /// W5-H2: names of file-scope `extern T name[];` interface declarations
+    /// (C11 6.9.2) with no completed definition in this TU. The registry
+    /// above keeps the length-1 placeholder the body lowering relies on;
+    /// this set marks the unknown length so file-scope constant contexts
+    /// reject `sizeof(name)` (AC-STD-NATIVE-16). A later bounded or
+    /// initialized definition removes the name (C11 6.2.7).
+    pub(crate) global_unsized_externs: std::collections::BTreeSet<String>,
     /// File-scope function types for `typeof(fn)` synthesis (kernel
     /// EXPORT_SYMBOL idiom re-declares functions this way).
     pub(crate) fn_signatures: BTreeMap<String, C11Type>,

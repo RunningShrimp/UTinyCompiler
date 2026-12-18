@@ -11,6 +11,20 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             },
             Expr::Var(name, _) => {
                 if let Some(l) = self.find_local(name) {
+                    // W5-H2 (decision 27): a surfaced `extern T arr[];` with
+                    // no completed definition carries the length-1
+                    // placeholder (C11 6.9.2): reject like clang.
+                    if matches!(l.ty, C11Type::Array(_, 1))
+                        && self.env.global_unsized_externs.contains(name)
+                    {
+                        return Err(c11_error(
+                            self.file,
+                            span.clone(),
+                            "E-TYPE-INCOMPLETE",
+                            "type_check",
+                            "cannot apply sizeof to incomplete type",
+                        ));
+                    }
                     l.ty
                 } else if let Some((et, _)) = self.env.enum_consts.get(name) {
                     et.clone()

@@ -300,6 +300,126 @@ int main(void) { return 0; }
     );
 }
 
+/// TEST-C-SIZEOF-STRLIT-10 (W5-H round 2): `extern int ext[];` keeps the
+/// array type incomplete in the file-scope registry (C11 6.9.2), so
+/// `sizeof(ext)` in a constant context is rejected like clang ("invalid
+/// application of 'sizeof' to an incomplete type 'int[]'", rc=1, probe
+/// 2026-12-18) instead of folding to the tentative length-1 placeholder
+/// (4). The diagnostic must mention incompleteness — a static-assert value
+/// failure would not distinguish a wrong fold from a real rejection.
+#[test]
+fn extern_incomplete_array_sizeof_rejected() {
+    let p = TempProject::new("ext-inc");
+    let src = r#"extern int ext[];
+_Static_assert(sizeof(ext) == 4, "x");
+int main(void) { return 0; }
+"#;
+    let err = build(&p, src).expect_err("sizeof over an extern-incomplete array must be rejected");
+    assert!(
+        err.contains("incomplete"),
+        "expected an incomplete-type diagnostic (not a static-assert value failure), got: {err}"
+    );
+}
+
+/// TEST-C-SIZEOF-STRLIT-11: the trailing complete definition merges per
+/// C11 6.2.7, restoring the known length (clang: sizeof == 40).
+#[test]
+fn extern_array_then_definition_folds() {
+    let p = TempProject::new("ext-def");
+    let src = r#"extern int ext[];
+int ext[10];
+_Static_assert(sizeof(ext) == 40, "");
+int main(void) { return 0; }
+"#;
+    build(&p, src).unwrap_or_else(|e| panic!("extern+definition TU must build: {e}"));
+}
+
+/// TEST-C-SIZEOF-STRLIT-12: complete extern pointer types keep folding
+/// (clang: sizeof(char*) == 8).
+#[test]
+fn extern_pointer_sizeof_unchanged() {
+    let p = TempProject::new("ext-ptr");
+    let src = r#"extern char *p;
+_Static_assert(sizeof(p) == 8, "");
+int main(void) { return 0; }
+"#;
+    build(&p, src).unwrap_or_else(|e| panic!("extern pointer TU must build: {e}"));
+}
+
+/// TEST-C-SIZEOF-STRLIT-13: extern incomplete arrays stay usable through
+/// array-to-pointer decay and subscripting (clang rc=0 on both shapes).
+#[test]
+fn extern_incomplete_array_decay_and_index() {
+    let p = TempProject::new("ext-use");
+    let src = r#"extern char buf[];
+extern int arr[];
+int f(int i) { return arr[i]; }
+int main(void) { char *q = buf; return f(1); }
+"#;
+    build(&p, src).unwrap_or_else(|e| panic!("decay/subscript TU must build: {e}"));
+}
+
+/// TEST-C-SIZEOF-STRLIT-14 (W5-H2 round 2): `sizeof` over the incomplete
+/// extern array inside a function body is rejected like clang (rc=1, same
+/// incomplete-type error; decision 27) — the body sizeof path consults the
+/// same unsized-extern name list as the file-scope constant context.
+#[test]
+fn body_sizeof_extern_incomplete_rejected() {
+    let p = TempProject::new("ext-body");
+    let src = r#"extern int arr[];
+int g(void) { return sizeof(arr); }
+int main(void) { return 0; }
+"#;
+    let err = build(&p, src)
+        .expect_err("body sizeof(arr) over an incomplete extern array must be rejected");
+    assert!(
+        err.contains("incomplete"),
+        "expected an incomplete-type diagnostic (not a value failure), got: {err}"
+    );
+}
+
+/// TEST-C-SIZEOF-STRLIT-15: after the definition, the body sees the
+/// completed length (clang host run: 40).
+#[test]
+fn body_sizeof_after_definition() {
+    let p = TempProject::new("ext-body-def");
+    let src = r#"#include <stdio.h>
+extern int arr[];
+int arr[10];
+int h(void) { return (int)sizeof(arr); }
+int main(void) { printf("%d\n", h()); return 0; }
+"#;
+    run_expect_stdout(&p, src, "40\n");
+}
+
+/// TEST-C-SIZEOF-STRLIT-16 (W5-H2): after the trailing definition merges
+/// (C11 6.2.7), subscript access through the completed type still lowers
+/// and runs (clang -O0 host run 2026-12-18: ext[1] is the second element).
+#[test]
+fn body_index_after_definition_runs() {
+    let p = TempProject::new("ext-idx");
+    let src = r#"#include <stdio.h>
+extern int ext[];
+int ext[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 0};
+int main(void) { printf("%d\n", ext[1]); return 0; }
+"#;
+    run_expect_stdout(&p, src, "2\n");
+}
+
+/// TEST-C-SIZEOF-STRLIT-17 (W5-H2): definition first, trailing extern
+/// interface keeps the known length (C11 6.2.7; clang rc=0, sizeof == 40);
+/// the unsized extern must not mark the completed name.
+#[test]
+fn definition_before_extern_keeps_length() {
+    let p = TempProject::new("ext-order");
+    let src = r#"int ext[10];
+extern int ext[];
+_Static_assert(sizeof(ext) == 40, "");
+int main(void) { return 0; }
+"#;
+    build(&p, src).unwrap_or_else(|e| panic!("definition-first TU must build: {e}"));
+}
+
 /// TEST-C-SIZEOF-STRLIT-09: `aligned(sizeof("ab"))` (=3) is not a power of
 /// two, so clang rejects it ("requested alignment is not a power of 2",
 /// rc=1, probe 2026-12-18); utiny must keep rejecting it too (existing

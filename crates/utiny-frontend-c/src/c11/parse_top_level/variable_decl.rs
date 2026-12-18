@@ -85,6 +85,11 @@ impl DeclParser {
                     .max(1);
                 cur_ty = C11Type::Array(Box::new(elem_ty), count as u64);
                 env.intern_ir(&cur_ty);
+                // W5-H2 (C11 6.9.2): unsized `extern` without an
+                // initializer is tracked for constant `sizeof` rejection.
+                if init_tokens.is_none() && is_extern {
+                    env.global_unsized_externs.insert(cur_name.clone());
+                }
             }
             // W5-B (C11 6.7.7p17): a `typedef T name[]` definition with an
             // initializer completes with its own length; without one the
@@ -224,6 +229,7 @@ impl DeclParser {
                     // definition (kernel EXPORT_SYMBOL idiom) and cannot
                     // demote the storage the definition owns; see
                     // `merge_global_redecl_fn` for the per-rule C11 anchors.
+                    let unmark = init_tokens.is_some();
                     let ty = super::merge_global_redecl_fn::merge_global_redecl(
                         &mut self.globals,
                         GlobalVarDecl {
@@ -242,7 +248,11 @@ impl DeclParser {
                             span: cur_span,
                         },
                     );
-                    env.global_var_types.insert(cur_name.clone(), ty);
+                    env.global_var_types.insert(cur_name.clone(), ty.clone());
+                    // W5-H2 (C11 6.2.7): a later definition restores a length.
+                    if unmark || matches!(&ty, C11Type::Array(_, l) if *l > 1) {
+                        env.global_unsized_externs.remove(&cur_name);
+                    }
                 }
             }
             // GNU attributes may trail each declarator

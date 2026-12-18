@@ -1,7 +1,9 @@
 use super::*;
 
+mod typeof_builtin_call_fn;
 mod typeof_expr_forms_fn;
 mod typeof_helpers;
+use typeof_builtin_call_fn::typeof_builtin_call;
 use typeof_expr_forms_fn::{typeof_expr_call, typeof_expr_forms, typeof_expr_generic};
 use typeof_helpers::{
     assignment_sym, binary_sym, combine_binary, ident_expr_type, member_field_type, skip_balanced,
@@ -185,6 +187,9 @@ fn typeof_expr_primary(
             )?)
         }
         TokenKind::Ident(name) => {
+            if let Some(res) = typeof_builtin_call(tokens, index, file, source_len, env, name) {
+                return res;
+            }
             *index += 1;
             ident_expr_type(env, name).ok_or_else(|| {
                 c11_error(

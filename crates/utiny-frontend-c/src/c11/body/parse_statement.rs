@@ -1,5 +1,6 @@
 use super::*;
 
+mod case_range_fn;
 mod control_flow;
 mod expr_stmt;
 mod if_stmt;

@@ -44,6 +44,7 @@ mod lower_field_ptr_from_ptr;
 mod lower_impl_fn;
 mod lower_initializer;
 mod lower_logical;
+mod lower_mem_call_fn;
 mod lower_overflow_detect_fn;
 mod lower_overflow_fn;
 mod lower_stdio_call_fn;

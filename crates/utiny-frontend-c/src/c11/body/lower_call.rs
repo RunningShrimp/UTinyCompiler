@@ -93,6 +93,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                             {
                                 return self.lower_bitops_builtin(name, args, span);
                             }
+                            if self.env.mode == CStandardMode::C11Native
+                                && matches!(
+                                    name.as_str(),
+                                    "__builtin_memset"
+                                        | "__builtin_memcpy"
+                                        | "__builtin_memmove"
+                                        | "__builtin_memcmp"
+                                )
+                            {
+                                return self.lower_mem_builtin(name, args, span);
+                            }
                             return Err(c11_error(
                                 self.file,
                                 nspan.clone(),
@@ -106,7 +117,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 if sig.is_variadic
                     && matches!(name.as_str(), "printf" | "sprintf" | "sscanf" | "fprintf")
                 {
-                    return self.lower_variadic_stdio_call(name, args, span);
+                    if self.env.stdlib {
+                        return self.lower_variadic_stdio_call(name, args, span);
+                    }
+                    // W5-Q (AC-STD-NATIVE-20): freestanding (`stdlib=false`) has no
+                    // virtual stdio surface — the name is an ordinary TU-declared
+                    // function and keeps its own declaration.
+                    let params = sig.params.clone();
+                    let ret = sig.return_type.clone();
+                    return self.lower_freestanding_variadic_call(name, &params, ret, args, span);
                 }
                 if sig.is_variadic {
                     return Err(c11_error(

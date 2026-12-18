@@ -14,6 +14,7 @@ pub fn compile_single_tu_module_bag(
         snapshot_id,
         None,
         limits,
+        false,
     )
 }
 
@@ -24,6 +25,7 @@ pub fn compile_tu_module_with_facts_bag(
     snapshot_id: &str,
     facts: Option<&mut AnalysisFacts>,
     limits: DiagnosticLimits,
+    stdlib: bool,
 ) -> (Option<ModuleIrV2>, DiagnosticBag) {
     compile_tu_module_with_mode_bag(
         module_id,
@@ -34,5 +36,6 @@ pub fn compile_tu_module_with_facts_bag(
         limits,
         CStandardMode::C11,
         C11_V3_PROFILE,
+        stdlib,
     )
 }

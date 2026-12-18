@@ -2,10 +2,10 @@ use super::*;
 
 impl C11TypeEnv {
     pub(crate) fn new() -> Self {
-        Self::new_with_mode(CStandardMode::C11)
+        Self::new_with_mode(CStandardMode::C11, false)
     }
 
-    pub(crate) fn new_with_mode(mode: CStandardMode) -> Self {
+    pub(crate) fn new_with_mode(mode: CStandardMode, stdlib: bool) -> Self {
         let mut typedefs = BTreeMap::new();
         if mode == CStandardMode::C11Native {
             // linux/stdarg.h: `typedef __builtin_va_list va_list;` — the GNU
@@ -40,6 +40,7 @@ impl C11TypeEnv {
             local_type_scopes: vec![BTreeMap::new()],
             local_typedef_scopes: vec![BTreeMap::new()],
             block_extern_fns: BTreeMap::new(),
+            stdlib,
         }
     }
 

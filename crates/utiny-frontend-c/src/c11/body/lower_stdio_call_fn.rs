@@ -137,3 +137,65 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         Ok(target_sig.return_type)
     }
 }
+
+impl<'a> BodyLowerer<'a, '_, '_> {
+    /// W5-Q (AC-STD-NATIVE-20, 2026-12-18): a variadic stdio-shim name in a
+    /// freestanding (`stdlib=false`) TU is an ordinary declared function: the
+    /// declared fixed parameters type the leading arguments, a variadic tail
+    /// keeps the natural argument types, and the call binds like any external
+    /// function (TU definition first, file-scope prototype import otherwise).
+    pub(super) fn lower_freestanding_variadic_call(
+        &mut self,
+        name: &str,
+        params: &[C11Type],
+        return_type: C11Type,
+        args: &[Expr],
+        span: &Range<usize>,
+    ) -> C11Result<C11Type> {
+        if args.len() < params.len() {
+            let mut err = c11_error(
+                self.file,
+                span.clone(),
+                "E-C11-CALL-TYPE",
+                "type_check",
+                "argument count does not match function declaration",
+            );
+            err.expected = Some(Box::new(params.len().into()));
+            err.actual = Some(Box::new(args.len().into()));
+            return Err(err);
+        }
+        if args.len() > params.len() {
+            // W5-Q (AC-STD-NATIVE-20): IR v2 cannot carry arguments past the
+            // declared fixed parameters (ABI-CC-07). Reject BEFORE lowering
+            // any argument: a mid-statement error would otherwise leave
+            // half-emitted operands on the live stack and recovery would
+            // keep verifier-rejected IR (observed as E-IR-TYPE on ww20).
+            return Err(c11_error(
+                self.file,
+                span.clone(),
+                "E-ABI-VARARGS-UNSUPPORTED",
+                "link",
+                "variadic function: IR v2 cannot express varargs (ABI-CC-07); a freestanding call must match the declared fixed parameters",
+            ));
+        }
+        let fixed = &args[..params.len()];
+        self.lower_call_args(fixed, params)?;
+        if let Some(facts) = self.facts.as_deref_mut() {
+            facts.call(self.file, span, self.function, name);
+        }
+        if let Some(&fidx) = self.symbols.indices.get(name) {
+            self.emit(InstructionV2::CallDirect { function: fidx });
+        } else if let Some(&import_idx) = self.symbols.extern_imports.and_then(|m| m.get(name)) {
+            self.emit(InstructionV2::CallExtern { import_idx });
+        } else {
+            return Err(c11_error(
+                self.file,
+                span.clone(),
+                "E-C11-UNDEFINED-FUNCTION",
+                "type_check",
+                format!("function {name} has no definition"),
+            ));
+        }
+        Ok(return_type)
+    }
+}

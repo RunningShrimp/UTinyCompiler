@@ -183,6 +183,9 @@ pub(crate) struct C11TypeEnv {
     /// no TU definition; the usize is the declaration-order slot that call
     /// sites bake into their `CallExtern` placeholder import index.
     pub(crate) block_extern_fns: BTreeMap<String, (usize, BlockExternFn)>,
+    /// W5-Q (AC-STD-NATIVE-20): manifest `stdlib` surface flag; the VM
+    /// stdio shims only exist on the hosted surface.
+    pub(crate) stdlib: bool,
 }
 
 /// Declared shape of a block-scope `extern` function the TU does not define;

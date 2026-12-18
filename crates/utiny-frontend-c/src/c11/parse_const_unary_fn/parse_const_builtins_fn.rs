@@ -1,12 +1,17 @@
 //! Constant-context GNU builtins for the `c11-native/0.5` profile:
-//! `__builtin_choose_expr`, `__builtin_constant_p`, `__builtin_expect` and
-//! `__builtin_bswap{16,32,64}`. Values are typed `ConstVal`s pinned against
+//! `__builtin_choose_expr`, `__builtin_constant_p`, `__builtin_expect`,
+//! `__builtin_bswap{16,32,64}` and the bit-count family (`clz`/`ctz`/`ffs`/
+//! `popcount`/`parity`/`clrsb`/`abs` with `_l`/`_ll`, table in
+//! `bitops_const_fn`). Values are typed `ConstVal`s pinned against
 //! `clang -std=gnu11` (K-11 differential run, 2026-12-17). Strict profiles
 //! keep their baseline rejection: the dispatch is
 //! `CStandardMode::C11Native`-gated and falls through to the pre-existing
 //! "expected integer constant" diagnostic.
 
 use super::*;
+
+mod bitops_const_fn;
+use bitops_const_fn::{lookup_const_bitop, parse_const_bitop};
 
 /// Scans one balanced `__builtin_choose_expr` argument, returning the token
 /// range before the top-level `,` or closing `)` (shared with the `typeof`
@@ -179,7 +184,12 @@ pub(super) fn try_parse_const_gnu_builtin(
         "__builtin_bswap16" | "__builtin_bswap32" | "__builtin_bswap64" => {
             parse_const_bswap(name, tokens, index, file, source_len, env)
         }
-        _ => return None,
+        _ => match lookup_const_bitop(name) {
+            Some((arg, fold)) => {
+                parse_const_bitop(name, arg, fold, tokens, index, file, source_len, env)
+            }
+            None => return None,
+        },
     };
     Some(res)
 }

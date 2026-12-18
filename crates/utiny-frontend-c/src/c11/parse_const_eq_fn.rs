@@ -16,27 +16,6 @@ pub(crate) fn parse_const_i128(
     Ok(parse_const_ternary(tokens, index, file, source_len, env)?.bits)
 }
 
-pub(super) fn parse_const_ternary(
-    tokens: &[Token],
-    index: &mut usize,
-    file: &str,
-    source_len: usize,
-    env: &mut C11TypeEnv,
-) -> C11Result<ConstVal> {
-    let cond = parse_const_logor(tokens, index, file, source_len, env)?;
-    if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "?") {
-        *index += 1;
-        let t = parse_const_ternary(tokens, index, file, source_len, env)?;
-        expect_slice_sym(tokens, index, ":", file, source_len)?;
-        let f = parse_const_ternary(tokens, index, file, source_len, env)?;
-        // C11 6.5.15: both ?: result operands take the usual arithmetic
-        // conversions, e.g. `(1 ? -1 : 1U) > 0` holds.
-        let (tc, fc) = ConstVal::conditional(t, f);
-        return Ok(if cond.bits != 0 { tc } else { fc });
-    }
-    Ok(cond)
-}
-
 pub(super) fn parse_const_logor(
     tokens: &[Token],
     index: &mut usize,

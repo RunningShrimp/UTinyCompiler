@@ -97,6 +97,16 @@ pub(super) fn add_type_rules_1(reg: &mut ExplainRegistry) {
                 "statement",
             ),
             (
+                "E-C11-STATIC-INIT",
+                "user_source",
+                "type_check",
+                "non-constant initializer on a mutable static local",
+                "a mutable block-scope `static` has static storage duration, so its initializer must be a constant expression applied exactly once (C11 6.2.4p4); non-constant initializers are rejected (clang parity: initializer element is not a compile-time constant)",
+                &["c11/0.2", "c11/0.3", "c23/0.4", "c11-native/0.5"],
+                "inspect",
+                "declaration",
+            ),
+            (
                 "E-TYPE-BITFIELD",
                 "user_source",
                 "type_check",

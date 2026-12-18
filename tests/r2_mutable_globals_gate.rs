@@ -146,15 +146,19 @@ fn c_mutable_global_is_accepted() {
 
 #[test]
 fn c_mutable_static_local_is_rejected() {
+    // R2 baseline moved by W4-B2 B1 (commit 70fc322): a mutable static local
+    // with a constant initializer is C11 6.2.4p4 storage and must pass check
+    // (host clang accepts the same fragment). The rejection path stays for
+    // non-constant initializers (E-C11-STATIC-INIT), locked by
+    // tests/c_static_local_init.rs.
     let dir = c_project(
         "c-mut-sl",
         "int bump(void) { static int c = 0; c++; return c; }\nint main(void) { bump(); bump(); return bump(); }\n",
     );
     let (code, text) = check_project(&dir.0);
-    assert_ne!(code, 0, "mutable static local must fail check: {text}");
-    assert!(
-        text.contains("E-UNSUPPORTED-FEATURE"),
-        "expected E-UNSUPPORTED-FEATURE, got: {text}"
+    assert_eq!(
+        code, 0,
+        "mutable static local with a constant initializer is C11 6.2.4p4 and must pass check: {text}"
     );
 }
 

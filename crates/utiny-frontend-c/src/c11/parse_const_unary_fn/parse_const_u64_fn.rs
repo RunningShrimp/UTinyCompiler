@@ -76,6 +76,35 @@ pub(in crate::c11) fn parse_const_sizeof_expr_operand(
     label: &str,
     want_align: bool,
 ) -> C11Result<ConstVal> {
+    // C11 6.5.3.4 + 6.3.2.3p7: `sizeof(<string literal>)` is `sizeof` of
+    // the string's `char[N]` array type (N chars + the terminating NUL);
+    // adjacent literals concatenate first (C11 6.4.5p4), so `sizeof("" PFX)`
+    // with `PFX` = "block." folds to 7. Kernel blockers: module_param_cb's
+    // `sizeof("" prefix) - 1 <= __MODULE_NAME_LEN`
+    // (include/linux/moduleparam.h:300) and the MODULE_DESCRIPTION /
+    // MODULE_LICENSE chain (include/linux/module.h:238). The TokenKind
+    // carries the decoded bytes WITHOUT the NUL (the char-array initializer
+    // path counts `bytes.len() + 1`).
+    let mut lit_bytes: Vec<u8> = Vec::new();
+    while let Some(Token {
+        kind: TokenKind::StringLit(bytes),
+        ..
+    }) = tokens.get(*index)
+    {
+        lit_bytes.extend_from_slice(bytes);
+        *index += 1;
+    }
+    if !lit_bytes.is_empty() {
+        expect_slice_sym(tokens, index, ")", file, source_len)?;
+        // `_Alignof(<string literal>)` sees the char array's alignment (1);
+        // `sizeof` sees its byte count including the NUL.
+        let v: u64 = if want_align {
+            1
+        } else {
+            lit_bytes.len() as u64 + 1
+        };
+        return Ok(ConstVal::new(i128::from(v), 64, true));
+    }
     let (name, span) = match tokens.get(*index) {
         Some(Token {
             kind: TokenKind::Ident(name),
@@ -92,15 +121,21 @@ pub(in crate::c11) fn parse_const_sizeof_expr_operand(
         }
     };
     *index += 1;
-    let ty = env.local_type(&name).ok_or_else(|| {
-        c11_error(
-            file,
-            span,
-            "E-C11-DECLARATION",
-            "type_check",
-            format!("unknown identifier {name} in {label}"),
-        )
-    })?;
+    let ty = match env.local_type(&name) {
+        Some(ty) => ty,
+        // W5-H: file-scope definitions register their (complete) type in
+        // `global_var_types`; a file-scope constant context folds
+        // `sizeof(s)` over `static const char s[] = "abc";` through it (u4).
+        None => env.global_var_types.get(&name).cloned().ok_or_else(|| {
+            c11_error(
+                file,
+                span,
+                "E-C11-DECLARATION",
+                "type_check",
+                format!("unknown identifier {name} in {label}"),
+            )
+        })?,
+    };
     let (sz, al) = env.size_and_align(&ty).ok_or_else(|| {
         c11_error(
             file,

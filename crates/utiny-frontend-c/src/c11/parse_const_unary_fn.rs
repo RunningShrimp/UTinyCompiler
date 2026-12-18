@@ -1,10 +1,12 @@
 use super::*;
 
+mod offsetof_designator_fn;
 mod parse_const_builtins_fn;
 mod parse_const_sizeof_deref_fn;
 mod parse_const_u64_fn;
 mod parse_offsetof_fn;
 mod parse_types_compatible_fn;
+pub(super) use offsetof_designator_fn::{OffsetofWalk, parse_offsetof_designator};
 pub(crate) use parse_const_builtins_fn::choose_expr_arg_range;
 use parse_const_builtins_fn::try_parse_const_gnu_builtin;
 use parse_const_sizeof_deref_fn::parse_const_sizeof_deref;

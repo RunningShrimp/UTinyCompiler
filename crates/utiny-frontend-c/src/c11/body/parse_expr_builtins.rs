@@ -61,31 +61,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }) = self.peek()
         {
             if name == "__builtin_offsetof" {
-                self.index += 1;
-                self.expect_sym("(")?;
-                let (ty, q) = parse_type_specifier_with_quals(
-                    self.tokens,
-                    &mut self.index,
-                    self.file,
-                    self.source_len,
-                    self.env,
-                )?;
-                let (ty, _) =
-                    parse_pointer_stars(ty, q, self.tokens, &mut self.index, self.file, self.env)?;
-                self.expect_sym(",")?;
-                let (member, member_span) = self.expect_ident()?;
-                let end = self.expect_sym(")")?.end;
-                let Some(offset) = self.env.offsetof_fold(&ty, &member) else {
-                    let desc = self.env.display_name(&ty);
-                    return Err(c11_error(
-                        self.file,
-                        member_span,
-                        "E-TYPE-UNKNOWN-FIELD",
-                        "type_check",
-                        format!("offsetof: {desc} has no field {member}"),
-                    ));
-                };
-                return Ok(Some(Expr::IntLit(C11Type::ULong, offset, span.start..end)));
+                return Ok(Some(self.parse_offsetof_body(span)?));
             }
             // GNU constant-expression builtins (c11-native/0.5): the
             // condition folds at parse time, so the unselected

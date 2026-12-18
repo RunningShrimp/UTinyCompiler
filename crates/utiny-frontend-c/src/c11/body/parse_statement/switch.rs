@@ -21,6 +21,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let mut default_blk: Option<usize> = None;
         let mut has_default = false;
         let mut case_values: BTreeSet<i128> = BTreeSet::new();
+        let mut case_ranges: Vec<(i128, i128)> = Vec::new();
         let mut case_blocks: Vec<usize> = Vec::new();
         self.loops.push(LoopCtx {
             continue_block: None,
@@ -67,7 +68,29 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                 }
                 let cexpr = self.parse_expr()?;
-                if let Some(cv) = cexpr.const_int_value(self.env) {
+                // GNU case range `case LOW ... HIGH:` (W4-C, c11-native/0.5
+                // only; kernel: include/linux/printk.h:25): parse and validate
+                // the tail, then record the interval for duplicate detection.
+                // ISO profiles never enter this branch, so their `expected
+                // symbol :` behavior is untouched; single values keep the
+                // exact pre-existing path (plus the clang-parity duplicate
+                // check).
+                let mut range_info: Option<(Expr, Expr, (i128, i128), Range<usize>)> = None;
+                if self.is_gnu_dialect() && self.peek_sym("...") {
+                    let (hi_expr, bounds, rng_span) = self.parse_case_range_tail(&cexpr)?;
+                    self.check_case_range_overlap(
+                        &case_values,
+                        &case_ranges,
+                        bounds.0,
+                        bounds.1,
+                        rng_span.clone(),
+                    )?;
+                    if bounds.0 <= bounds.1 {
+                        case_ranges.push(bounds);
+                    }
+                    range_info = Some((cexpr.clone(), hi_expr, bounds, rng_span));
+                } else if let Some(cv) = cexpr.const_int_value(self.env) {
+                    self.check_single_case_dup(&case_values, &case_ranges, cv, cexpr.span())?;
                     case_values.insert(cv);
                 }
                 self.expect_sym(":")?;
@@ -78,18 +101,24 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
                 let next_test = self.new_block();
                 if let Some(tb) = next_test_blk {
-                    self.current = Some(tb);
-                    self.emit(InstructionV2::LoadLocal(scrut_slot));
-                    self.lower_expr_converted(&cexpr, &scrut_ty)?;
-                    self.emit(InstructionV2::CompareAt {
-                        ty: scrut_ir,
-                        op: CompareOpV2::Eq,
-                        source: self.span(&cexpr.span()),
-                    });
-                    self.end(TerminatorV2::Branch {
-                        if_true: body_blk,
-                        if_false: next_test,
-                    });
+                    if let Some(range_info) = &range_info {
+                        self.emit_case_range_test(
+                            tb, next_test, body_blk, scrut_slot, &scrut_ty, range_info,
+                        )?;
+                    } else {
+                        self.current = Some(tb);
+                        self.emit(InstructionV2::LoadLocal(scrut_slot));
+                        self.lower_expr_converted(&cexpr, &scrut_ty)?;
+                        self.emit(InstructionV2::CompareAt {
+                            ty: scrut_ir,
+                            op: CompareOpV2::Eq,
+                            source: self.span(&cexpr.span()),
+                        });
+                        self.end(TerminatorV2::Branch {
+                            if_true: body_blk,
+                            if_false: next_test,
+                        });
+                    }
                 }
                 next_test_blk = Some(next_test);
                 self.current = Some(body_blk);
@@ -177,7 +206,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             let exhaustive_enum = if let C11Type::Enum(eid) = scrut_ty {
                 self.env.enums.get(eid).is_some_and(|ed| {
                     !ed.variants.is_empty()
-                        && ed.variants.iter().all(|(_, v)| case_values.contains(v))
+                        && ed.variants.iter().all(|(_, v)| {
+                            case_values.contains(v)
+                                || case_ranges.iter().any(|(a, b)| a <= v && v <= b)
+                        })
                 })
             } else {
                 false

@@ -64,6 +64,7 @@ mod parse_local_decl_with_attrs;
 mod parse_offsetof_path_fn;
 mod parse_postfix;
 mod parse_statement;
+mod parse_types_compatible_p_fn;
 mod register_local;
 
 use emit_unary_arith::{binary_op, count_initializer_elements, int_width_bounds};

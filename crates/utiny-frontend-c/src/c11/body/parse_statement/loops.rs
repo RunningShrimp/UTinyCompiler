@@ -59,6 +59,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let cond_blk = self.new_reachable_block();
         self.jump(body_blk);
         self.loops.push(LoopCtx {
+            is_switch: false,
             continue_block: cond_blk,
             breaks: Vec::new(),
             break_inits: Vec::new(),
@@ -120,6 +121,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.lower_condition(&cond)?;
         let (body_blk, mut exit) = self.branch();
         self.loops.push(LoopCtx {
+            is_switch: false,
             continue_block: head,
             breaks: Vec::new(),
             break_inits: Vec::new(),
@@ -201,6 +203,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             head
         };
         self.loops.push(LoopCtx {
+            is_switch: false,
             continue_block: cont,
             breaks: Vec::new(),
             break_inits: Vec::new(),

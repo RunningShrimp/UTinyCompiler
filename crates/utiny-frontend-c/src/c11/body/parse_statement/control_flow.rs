@@ -90,10 +90,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.expect_sym(";")?;
         // `continue` targets the innermost *loop*, not the innermost
         // breakable construct: `switch` also pushes a `LoopCtx` (for `break`
-        // bookkeeping) whose `continue_block` is `None`, so it must be
-        // skipped here (W5-T, 2026-12-19).
-        let target = self.loops.iter().rev().find_map(|ctx| ctx.continue_block);
-        let Some(target) = target else {
+        // bookkeeping) flagged `is_switch`, so it must be skipped here
+        // (W5-T, 2026-12-19). A real loop whose `continue_block` is `None`
+        // is legal — unreachable code, or a body lowered without IR after an
+        // earlier error in the TU (`new_reachable_block()` yields `None`):
+        // `jump(None)` emits nothing, exactly as before W5-T (W5-T2).
+        let Some(ctx) = self.loops.iter().rev().find(|ctx| !ctx.is_switch) else {
             return Err(c11_error(
                 self.file,
                 span,
@@ -102,7 +104,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 "continue requires an enclosing loop",
             ));
         };
-        self.jump(Some(target));
+        self.jump(ctx.continue_block);
         self.last_terminator_span = Some(span);
         Ok(true)
     }

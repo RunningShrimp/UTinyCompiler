@@ -186,3 +186,89 @@ fn test_plain_continue_outside_loop_keeps_code() {
         "expected E-C11-LOOP-CONTROL, got {diags:?}"
     );
 }
+
+/// TEST-C-CTRL-SWITCH-08 (W5-T2 regression, 2026-12-19): when an earlier
+/// function in the TU already has an error, later function bodies are lowered
+/// without IR (`new_reachable_block()` yields `None`), so every real loop's
+/// `continue_block` is `None` too. W5-T mistook that for "no enclosing loop"
+/// and misreported `E-C11-LOOP-CONTROL` on all of them (expat known-red
+/// fixture grew 5 -> 7 errors in the 2026-12-19 r8 full run). The diagnostic
+/// set must contain only the pre-existing error.
+#[test]
+fn test_continue_after_prior_error_not_misreported() {
+    let p = TempProject::new("08");
+    let diags = match build_any(
+        &p,
+        r#"int bad(void) { int x = "s"; return x; }
+int later(int c) { int n = 0; for (;;) { if (c) continue; break; } n++; while (c) { c--; continue; } do { continue; } while (0); return n; }
+int main(void) { return later(1); }
+"#,
+    ) {
+        Ok(_) => panic!("TU with a pre-existing type error must not compile"),
+        Err(d) => d,
+    };
+    assert!(
+        diags.iter().all(|d| d.code != "E-C11-LOOP-CONTROL"),
+        "continue after an unrelated earlier error must not be misreported: {diags:?}"
+    );
+    assert_eq!(
+        diags.iter().filter(|d| d.code == "E-TYPE-ASSIGN").count(),
+        1,
+        "exactly the pre-existing E-TYPE-ASSIGN must remain: {diags:?}"
+    );
+}
+
+/// TEST-C-CTRL-SWITCH-09 (W5-T2): `continue` in unreachable code (after
+/// `return`) must be accepted; clang -std=gnu11 -O0 accepts it (rc=0,
+/// 2026-12-19). The loop starts unreachable, so its `continue_block` is
+/// `None`, and W5-T misreported `E-C11-LOOP-CONTROL` for it.
+#[test]
+fn test_unreachable_code_continue_is_accepted() {
+    let p = TempProject::new("09");
+    let outcome = build_any(
+        &p,
+        "int f(int c) { return 1; for (;;) { int i; if (c) continue; break; } }\nint main(void) { return f(0); }\n",
+    )
+    .unwrap_or_else(|d| panic!("unreachable continue must be accepted (clang does), got {d:?}"));
+    assert!(
+        matches!(outcome.program, CompiledProgram::V2(_)),
+        "expected a V2 program"
+    );
+}
+
+/// TEST-C-CTRL-SWITCH-10 (negative anchor): `continue` wrapped only by a
+/// switch (with `case` labels, no enclosing loop) must still be rejected with
+/// the existing `E-C11-LOOP-CONTROL` code. clang -std=gnu11 -O0: "'continue'
+/// statement not in loop statement", rc=1 (2026-12-19).
+#[test]
+fn test_switch_only_continue_case_labels_still_rejected() {
+    let p = TempProject::new("10");
+    let diags = match build_any(
+        &p,
+        "int f(int c) { switch (c) { case 0: continue; default: break; } return 0; }\n",
+    ) {
+        Ok(_) => panic!("continue in a bare switch must not compile"),
+        Err(d) => d,
+    };
+    assert!(
+        diags.iter().any(|d| d.code == "E-C11-LOOP-CONTROL"),
+        "expected E-C11-LOOP-CONTROL, got {diags:?}"
+    );
+}
+
+/// TEST-C-CTRL-SWITCH-11 (wp15 shape, W5-T anchor): the original W5-T fix
+/// must keep working — `continue` in a switch inside `while (1)` jumps to the
+/// loop's continue point, so the `case 1` round exits with v = 1.
+/// clang -std=gnu11 -O0 rc: 1 (2026-12-19).
+#[test]
+fn test_wp15_switch_continue_still_targets_loop() {
+    let p = TempProject::new("11");
+    assert_run(
+        &p,
+        r#"#include <stdio.h>
+int f(int c) { unsigned v = 9; while (1) { switch (c) { case 1: v = 1; break; default: c = 1; continue; } break; } return v; }
+int main(void) { printf("%d\n", f(1)); return 0; }
+"#,
+        "1\n",
+    );
+}

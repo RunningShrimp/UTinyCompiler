@@ -167,12 +167,21 @@ impl Interp {
     /// N-03: the `MarkReadonly` trailer of a const cell. The frontend pushes
     /// the cell pointer right before it; pop it (the old no-op handling left
     /// it on the stack) and record the object as `const`.
+    ///
+    /// N-04b (2026-12-18): a string literal INSIDE an initializer also ends
+    /// in `MarkReadonly` (`lower_expr/literal.rs` marks the backing buffer
+    /// readonly right after storing the bytes, mirroring the VM's own
+    /// handling). There the stack holds the private literal buffer
+    /// (`Value::HeapRef`), not a global cell — pop and consume it like the
+    /// VM does: the buffer's readonly-ness is inherent (C11 6.4.5) and the
+    /// renderer already emits every literal object as `static const`.
     pub(super) fn mark_readonly_cell(&mut self) -> DiagnosticResult<()> {
         match self.stack.pop() {
             Some(Value::CellPtr { name, .. }) => {
                 self.readonly.insert(name);
                 Ok(())
             }
+            Some(Value::HeapRef(_)) => Ok(()),
             Some(_) | None => Err(dynamic_init(
                 "a MarkReadonly not applied to a global cell pointer",
             )),

@@ -25,29 +25,7 @@ impl<'u> Lowerer<'u> {
         self.emit_itables();
         // 6. Entry init for static vars
         let init_functions = Vec::new();
-        let interface_digest = {
-            let m = ModuleIrV2 {
-                module_id: self.module_id.clone(),
-                language_profile: self.profile.clone(),
-                target: self.target.clone(),
-                snapshot_id: self.snapshot_id.clone(),
-                data_model_version: utiny_core::numerics::DATA_MODEL_VERSION.to_owned(),
-                type_rules_version: utiny_core::numerics::TYPE_RULES_VERSION.to_owned(),
-                numeric_semantics_version: utiny_core::numerics::NUMERIC_SEMANTICS_VERSION
-                    .to_owned(),
-                interface_digest: String::new(),
-                local_type_table: self.table.clone(),
-                exports: self.exports.clone(),
-                imports: self.imports.clone(),
-                functions: self.functions.clone(),
-                init_functions: init_functions.clone(),
-                itables: self.itables.clone(),
-                data_exports: Vec::new(),
-                asm_units: Vec::new(),
-            };
-            m.compute_interface_digest()
-        };
-        let module = ModuleIrV2 {
+        let mut module = ModuleIrV2 {
             module_id: self.module_id.clone(),
             language_profile: self.profile.clone(),
             target: self.target.clone(),
@@ -55,7 +33,7 @@ impl<'u> Lowerer<'u> {
             data_model_version: utiny_core::numerics::DATA_MODEL_VERSION.to_owned(),
             type_rules_version: utiny_core::numerics::TYPE_RULES_VERSION.to_owned(),
             numeric_semantics_version: utiny_core::numerics::NUMERIC_SEMANTICS_VERSION.to_owned(),
-            interface_digest,
+            interface_digest: String::new(),
             local_type_table: self.table.clone(),
             exports: self.exports.clone(),
             imports: self.imports.clone(),
@@ -65,6 +43,7 @@ impl<'u> Lowerer<'u> {
             data_exports: Vec::new(),
             asm_units: Vec::new(),
         };
+        module.interface_digest = module.compute_interface_digest();
         if std::env::var("CPP20_DUMP_IR").is_ok() {
             eprintln!("{:#?}", module);
         }

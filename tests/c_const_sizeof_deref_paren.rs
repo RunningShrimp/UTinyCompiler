@@ -139,6 +139,34 @@ fn array_length_types_the_deref_operand() {
     assert_eq!(code, 0, "8 longs in buf");
 }
 
+/// A static local initializer is a constant context too: `sizeof(expr)`
+/// operands take part in arithmetic there (arch/x86/boot/video-vga.c:241).
+#[test]
+fn static_local_initializer_arithmetics_over_sizeof_operands() {
+    let code = vm_run(
+        "h2_sl",
+        "static int gmode[7];\n\
+        static int f(void) {\n\
+        \tstatic int mode_count[] = { sizeof(gmode) / sizeof(*(gmode)) };\n\
+        \tstatic int bytes = 2 * sizeof(*(gmode)) - sizeof(char);\n\
+        \treturn mode_count[0] + bytes;\n\
+        }\n\
+        int main(void) { return f() - 14; }\n",
+    );
+    assert_eq!(code, 0, "7 elements, 2 * 4 - 1 = 7 bytes");
+    check_rejected(
+        "h2_sl0",
+        "static int gmode[7];\n\
+        int f(void) {\n\
+        \tstatic int bad = sizeof(gmode) / 0;\n\
+        \treturn bad;\n\
+        }\n\
+        int main(void) { return 0; }\n",
+        "E-C11-STATIC-INIT",
+        "not a compile-time constant",
+    );
+}
+
 /// The kernel get_user size chain: each class picks by the operand's type
 /// (`double` is 8 bytes, so it lands in the `long` class as well).
 #[test]

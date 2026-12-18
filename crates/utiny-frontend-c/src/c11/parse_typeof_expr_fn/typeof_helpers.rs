@@ -3,28 +3,40 @@
 
 use super::*;
 use crate::c11::choose_expr_arg_range;
-pub(super) fn ident_expr_type(env: &C11TypeEnv, name: &str) -> C11Type {
+/// Resolves the declared type of an identifier operand, or `None` when the
+/// name is undeclared: the caller reports `E-C11-DECLARATION` at the token
+/// instead of the former silent `int` fallback (W5-C).
+pub(super) fn ident_expr_type(env: &C11TypeEnv, name: &str) -> Option<C11Type> {
     for scope in env.local_type_scopes.iter().rev() {
         if let Some(ty) = scope.get(name) {
-            return ty.clone();
+            return Some(ty.clone());
         }
     }
     if let Some((ty, _)) = env.constexpr_vals.get(name) {
-        return ty.clone();
+        return Some(ty.clone());
     }
     if let Some((ty, _)) = env.enum_consts.get(name) {
-        return ty.clone();
+        return Some(ty.clone());
     }
     if let Some(ty) = env.global_var_types.get(name) {
-        return ty.clone();
+        return Some(ty.clone());
     }
     if let Some(ty) = env.fn_signatures.get(name) {
-        return ty.clone();
+        return Some(ty.clone());
     }
     if let Some(ty) = env.typedefs.get(name) {
-        return ty.clone();
+        return Some(ty.clone());
     }
-    C11Type::Int
+    None
+}
+
+pub(super) fn assignment_sym(tokens: &[Token], index: usize) -> Option<&str> {
+    sym_at(tokens, index).filter(|s| {
+        matches!(
+            *s,
+            "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "<<=" | ">>=" | "&=" | "|=" | "^="
+        )
+    })
 }
 
 pub(super) fn subscript_element_type(ty: &C11Type) -> C11Result<C11Type> {
@@ -63,7 +75,8 @@ pub(super) fn member_field_type(
             .fields
             .iter()
             .find(|field| field.name == name)
-            .map(|field| field.ty.clone()),
+            .map(|field| field.ty.clone())
+            .or_else(|| flex_member_array_ty(env, *idx, name)),
         C11Type::Union(idx) => env
             .unions
             .get(*idx)?
@@ -73,6 +86,21 @@ pub(super) fn member_field_type(
             .map(|(_, ty)| ty.clone()),
         _ => None,
     }
+}
+
+/// Flexible array members are registered in `flex_member` instead of the
+/// field list; their declared shape is the zero-length array type (C11
+/// 6.7.2.1p18), which `typeof(p->member)` / `typeof(&p->member[0])` must
+/// still see (W5-C: the kernel struct_size/__must_be_array chains).
+pub(super) fn flex_member_array_ty(env: &C11TypeEnv, sid: usize, name: &str) -> Option<C11Type> {
+    let (flex_name, fty, _) = env.structs[sid].flex_member.as_ref()?;
+    if flex_name != name {
+        return None;
+    }
+    Some(match fty {
+        C11Type::Array(..) => fty.clone(),
+        other => C11Type::Array(Box::new(other.clone()), 0),
+    })
 }
 
 pub(super) fn combine_binary(left: C11Type, right: C11Type) -> C11Type {
@@ -144,26 +172,16 @@ pub(super) fn starts_expr(token: Option<&Token>) -> bool {
     }
 }
 
-/// Skips a balanced `open ... close` group. Both call sites consume the
-/// opening token before calling, so the scan starts one token past `open`
-/// with depth 1; a stray `close` at the start would otherwise underflow.
 pub(super) fn skip_balanced(tokens: &[Token], index: &mut usize, open: &str, close: &str) {
+    // The opening bracket is already consumed by the caller: the scan starts
+    // one level deep, so the matching close ends the skip and a stray close
+    // can never underflow the usize depth (W5-C: `typeof(&arr[0])` panicked).
     let mut depth = 1usize;
     while *index < tokens.len() {
         let sym = sym_at(tokens, *index);
         if sym == Some(open) {
             depth += 1;
         } else if sym == Some(close) {
-            if depth == 0 {
-                // A close without a matching open (malformed input
-                // reaching the typeof synthesizer; the real-kernel TU
-                // probe rp5-arch_x86_events_amd_lbr.o.json panicked on
-                // the 30eebdb baseline here: `attempt to subtract with
-                // overflow` at this line): stop at the stray close
-                // instead of underflowing, so the caller reports a
-                // clean diagnostic instead of crashing.
-                return;
-            }
             depth -= 1;
             if depth == 0 {
                 *index += 1;
@@ -207,41 +225,4 @@ pub(super) fn typeof_expr_choose_expr(
     let ty = super::typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
     *index = resume;
     Ok(ty)
-}
-
-pub(super) fn typeof_expr_paren(
-    tokens: &[Token],
-    index: &mut usize,
-    file: &str,
-    source_len: usize,
-    env: &mut C11TypeEnv,
-    depth: usize,
-) -> C11Result<C11Type> {
-    *index += 1; // opening paren
-    let save = *index;
-    if is_type_specifier_start(tokens.get(*index), env) {
-        let parsed = parse_type_specifier_with_quals(tokens, index, file, source_len, env)
-            .ok()
-            .and_then(|(base, quals)| {
-                parse_pointer_stars(base, quals, tokens, index, file, env).ok()
-            })
-            .and_then(|(ty, _)| {
-                parse_array_suffixes(ty, tokens, index, file, source_len, env).ok()
-            });
-        match parsed {
-            Some(ty) if sym_at(tokens, *index) == Some(")") => {
-                *index += 1; // cast close paren
-                if starts_expr(tokens.get(*index)) {
-                    let _ = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
-                }
-                return Ok(ty);
-            }
-            _ => *index = save, // not a cast after all: rewind and parse as expression
-        }
-    }
-    let inner = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
-    if sym_at(tokens, *index) == Some(")") {
-        *index += 1;
-    }
-    Ok(inner)
 }

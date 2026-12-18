@@ -137,18 +137,13 @@ pub(crate) fn parse_type_specifier_with_quals(
                         *index = save;
                         match typeof_expr_type(tokens, index, file, source_len, env, 0) {
                             Ok(t) => (t, Qualifiers::default()),
-                            Err(_) => {
+                            Err(inner) => {
+                                // Keep the inner diagnostic: its span anchors
+                                // at the real offending token inside the
+                                // operand (W5-C) instead of a rewritten
+                                // message at a recovery position.
                                 *index = save;
-                                return Err(c11_error(
-                                    file,
-                                    tokens
-                                        .get(*index)
-                                        .map(|t| t.span.clone())
-                                        .unwrap_or(source_len..source_len),
-                                    "E-C11-SYNTAX",
-                                    "parse",
-                                    "expected type or expression inside typeof(...)",
-                                ));
+                                return Err(inner);
                             }
                         }
                     }

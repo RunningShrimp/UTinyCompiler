@@ -34,6 +34,17 @@ pub(super) fn step_terminator(
             };
             frame.jump(if value { *if_true } else { *if_false });
         }
+        TerminatorV2::AsmGoto { .. } => {
+            // Verified IR places AsmGoto only right after a labeled `AsmAt`,
+            // which already refuses execution above; keep this arm explicit
+            // instead of an `unreachable!()` (AG-2).
+            return Err(Diagnostic::runtime_fault(
+                "E-VM-ASM",
+                "inline assembly cannot execute on the portable VM",
+                "emit to a native backend instead; the VM stays a pure-software oracle",
+                None,
+            ));
+        }
         TerminatorV2::Return { count } => {
             // Drain remaining scope RAII cleanups in strict LIFO order before popping frame!
             if !frame.cleanups.is_empty() {

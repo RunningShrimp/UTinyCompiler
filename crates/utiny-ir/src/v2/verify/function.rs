@@ -174,7 +174,10 @@ pub(super) fn verify_initialization(
                     } => Some(rb),
                     _ => None,
                 });
-        for target in successors(func.blocks[block].terminator).chain(recover_targets) {
+        for target in successors(&func.blocks[block].terminator)
+            .into_iter()
+            .chain(recover_targets)
+        {
             if catch_reachable[block] && !catch_reachable[target] {
                 catch_reachable[target] = true;
                 work.push_back(target);

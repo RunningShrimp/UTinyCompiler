@@ -152,7 +152,10 @@ pub fn verify_ir_v2(
             }
             if func.blocks.len() != 1
                 || !func.blocks[0].instructions.is_empty()
-                || !matches!(func.blocks[0].terminator, TerminatorV2::Return { count: 0 })
+                || !matches!(
+                    &func.blocks[0].terminator,
+                    TerminatorV2::Return { count: 0 }
+                )
             {
                 return Err(invalid(
                     "E-IR-LAZY-STUB",

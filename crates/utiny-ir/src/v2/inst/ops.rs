@@ -5,12 +5,27 @@ use serde::{Deserialize, Serialize};
 
 use super::program::ProgramIrV2;
 use crate::v2::types::TypeId;
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TerminatorV2 {
-    Return { count: usize },
-    Jump { target: usize },
-    Branch { if_true: usize, if_false: usize },
+    Return {
+        count: usize,
+    },
+    Jump {
+        target: usize,
+    },
+    Branch {
+        if_true: usize,
+        if_false: usize,
+    },
+    /// `asm goto` (AG-2): control may leave for ANY of the listed blocks or
+    /// fall through to the next block in order. `targets[i]` is the block
+    /// bound to the source label `labels[i]`, kept verbatim for the c11-emit
+    /// rendering (AG-3 prints source-name alias labels) and for the IR digest.
+    AsmGoto {
+        targets: Vec<usize>,
+        labels: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

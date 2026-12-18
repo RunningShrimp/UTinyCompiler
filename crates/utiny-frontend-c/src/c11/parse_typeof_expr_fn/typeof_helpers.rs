@@ -151,6 +151,16 @@ pub(super) fn skip_balanced(tokens: &[Token], index: &mut usize, open: &str, clo
         if sym == Some(open) {
             depth += 1;
         } else if sym == Some(close) {
+            if depth == 0 {
+                // A close without a matching open (malformed input
+                // reaching the typeof synthesizer; the real-kernel TU
+                // probe rp5-arch_x86_events_amd_lbr.o.json panicked on
+                // the 30eebdb baseline here: `attempt to subtract with
+                // overflow` at this line): stop at the stray close
+                // instead of underflowing, so the caller reports a
+                // clean diagnostic instead of crashing.
+                return;
+            }
             depth -= 1;
             if depth == 0 {
                 *index += 1;

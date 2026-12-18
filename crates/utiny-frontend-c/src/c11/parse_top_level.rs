@@ -1,5 +1,6 @@
 use super::*;
 
+mod auto_type_fn;
 mod fn_ptr_global_fn;
 mod merge_global_redecl_fn;
 mod params;
@@ -93,6 +94,38 @@ impl DeclParser {
                 }
                 _ => break,
             }
+        }
+        // GNU `__auto_type name = expr;` at file scope
+        // (AC-STD-NATIVE-14): clang gnu11 accepts deduced file-scope
+        // objects (measured 2026-12-18) and R2-01's mutable-file-scope
+        // gate was reworked to shared GlobalCell storage (N-04), so
+        // deduction composes with the ordinary globals path. Only the
+        // `__auto_type ident =` variable shape takes this branch;
+        // `__auto_type f(...)` return types fall through to the
+        // specifier parser, which rejects them.
+        let auto_type_var_decl = matches!(
+            (
+                self.tokens.get(self.index),
+                self.tokens.get(self.index + 1),
+                self.tokens.get(self.index + 2)
+            ),
+            (
+                Some(Token {
+                    kind: TokenKind::Keyword(k),
+                    ..
+                }),
+                Some(Token {
+                    kind: TokenKind::Ident(_),
+                    ..
+                }),
+                Some(Token {
+                    kind: TokenKind::Symbol(s),
+                    ..
+                })
+            ) if k == "auto_type" && s == "="
+        );
+        if auto_type_var_decl {
+            return self.parse_file_scope_auto_type(is_static, env);
         }
         let (base_ret, mut base_quals) = parse_type_specifier_with_quals(
             &self.tokens,

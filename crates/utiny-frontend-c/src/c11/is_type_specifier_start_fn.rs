@@ -41,6 +41,7 @@ pub(crate) fn is_type_specifier_start(tok: Option<&Token>, env: &C11TypeEnv) -> 
                 | "typedef"
                 | "register"
                 | "auto"
+                | "auto_type"
                 | "struct"
                 | "union"
                 | "enum"

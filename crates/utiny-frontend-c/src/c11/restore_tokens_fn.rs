@@ -172,6 +172,10 @@ pub(super) fn canonical_keyword(word: &str) -> Option<&'static str> {
         // GNU `__typeof_unqual__` (kernel rwonce.h READ_ONCE family expands
         // to it through __unqual_scalar_typeof under CC_HAS_TYPEOF_UNQUAL).
         "__typeof_unqual__" | "__typeof_unqual" => Some("typeof_unqual"),
+        // GNU `__auto_type` (include/linux/compiler_types.h:30 `# define
+        // auto __auto_type`; minmax.h:92/132): canonical spelling
+        // `auto_type` (AC-STD-NATIVE-14).
+        "__auto_type" => Some("auto_type"),
         _ => None,
     }
 }
@@ -245,6 +249,10 @@ pub(super) fn is_keyword_for_mode(word: &str, mode: CStandardMode) -> bool {
                 // __same_type and friends regardless of the C dialect.
                 | "typeof"
                 | "typeof_unqual"
+                // GNU `__auto_type` canonical form; the
+                // double-underscore spelling is also mapped for
+                // every profile via `canonical_keyword`.
+                | "auto_type"
         );
     }
     mode.is_c23()

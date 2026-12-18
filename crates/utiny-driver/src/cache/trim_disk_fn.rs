@@ -46,6 +46,8 @@ impl Cache {
             "utiny.mod.v3",
             env!("CARGO_PKG_VERSION"),
             BUILD_ID,
+            // W5-U (AC-INC-05): bind the compiler build identity.
+            CacheAccess::compiler_identity(),
             DATA_MODEL_VERSION,
             TYPE_RULES_VERSION,
             NUMERIC_SEMANTICS_VERSION,
@@ -139,6 +141,8 @@ impl Cache {
             "utiny.iface.v3",
             env!("CARGO_PKG_VERSION"),
             BUILD_ID,
+            // W5-U (AC-INC-05): bind the compiler build identity.
+            CacheAccess::compiler_identity(),
             DATA_MODEL_VERSION,
             TYPE_RULES_VERSION,
             NUMERIC_SEMANTICS_VERSION,
@@ -211,6 +215,8 @@ impl Cache {
             "utiny.body.v3",
             env!("CARGO_PKG_VERSION"),
             BUILD_ID,
+            // W5-U (AC-INC-05): bind the compiler build identity.
+            CacheAccess::compiler_identity(),
             DATA_MODEL_VERSION,
             TYPE_RULES_VERSION,
             NUMERIC_SEMANTICS_VERSION,

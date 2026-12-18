@@ -3,7 +3,12 @@ use super::*;
 impl BodyCache for BodyAccess<'_> {
     fn prepare(&mut self, declaration_environment: &[u8]) {
         if self.mode == CacheMode::Default {
-            self.environment = digest_bytes(declaration_environment);
+            // W5-U: the declaration environment binds the compiler build
+            // identity, so body cache entries from different compiler builds
+            // can never collide (SPEC-INC-001 AC-INC-05).
+            let mut key_material = CacheAccess::compiler_identity().into_bytes();
+            key_material.extend_from_slice(declaration_environment);
+            self.environment = digest_bytes(&key_material);
         }
     }
 
@@ -122,7 +127,12 @@ impl BodyAccessV2<'_> {
 impl BodyCacheV2 for BodyAccessV2<'_> {
     fn prepare(&mut self, declaration_environment: &[u8]) {
         if self.mode == CacheMode::Default {
-            self.environment = digest_bytes(declaration_environment);
+            // W5-U: the declaration environment binds the compiler build
+            // identity, so body cache entries from different compiler builds
+            // can never collide (SPEC-INC-001 AC-INC-05).
+            let mut key_material = CacheAccess::compiler_identity().into_bytes();
+            key_material.extend_from_slice(declaration_environment);
+            self.environment = digest_bytes(&key_material);
         }
     }
 

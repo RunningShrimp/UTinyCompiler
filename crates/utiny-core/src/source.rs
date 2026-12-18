@@ -69,3 +69,21 @@ fn encode(hasher: &mut Sha256, value: &str) {
     hasher.update((bytes.len() as u64).to_be_bytes());
     hasher.update(bytes);
 }
+
+/// SHA-256 content digest of the running compiler executable. Every cache key
+/// MUST mix this in (W5-U, SPEC-INC-001 AC-INC-05) so that entries produced by
+/// different compiler builds never hit each other. Computed at most once per
+/// process; if the executable cannot be read, the identity degenerates to the
+/// digest of an empty byte string.
+pub fn compiler_identity() -> String {
+    static IDENTITY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    IDENTITY
+        .get_or_init(|| {
+            let bytes = std::env::current_exe()
+                .ok()
+                .and_then(|path| std::fs::read(path).ok())
+                .unwrap_or_default();
+            digest_bytes(&bytes)
+        })
+        .clone()
+}

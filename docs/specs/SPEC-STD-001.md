@@ -77,6 +77,8 @@
 - **AC-STD-NATIVE-04（引号包含兄弟源文件）**：WHEN `#include "x.c"` 的目标是包含者目录（或 `-I` 目录）下的常规文件，THEN 预处理器 SHALL 按 GCC 引号包含规则解析（先包含者目录、后 `-I` 目录），被包含文件的宏与定义对包含者可见（mm/percpu.c:1576 `#include "percpu-km.c"` 形态）；捕获按闭包最小化，仅实际被包含的文件进入 headers 表；`<x.c>` 尖角形式语义不变，不在任何 `-I` 目录时仍报 `E-PP-INCLUDE-NOT-FOUND`。
 - **AC-STD-NATIVE-05（GNU `__int128` 类型完整性，K-15）**：WHEN `c11-native/0.5` 在任何声明位置（块作用域、for 初始化、形参、强转、sizeof/_Alignof、复合字面量、指针、数组、typedef 链）使用 `__int128` / `unsigned __int128` / `__uint128`，THEN SHALL 按整数类型说明符处理：size 16、align 16（宿主 clang `-std=gnu11` x86_64 2026-12-18 实测）、整数排名高于 `long long`、有符号/无符号、整数提升、通常算术转换与全部整数运算符/复合赋值/比较/逻辑非/条件运算符的类型规则与 clang 一致、与各整数类型双向转换（截断、符号/零扩展）类型检查通过；函数体进入模块 IR 下降时，128 位算术 SHALL 报一条结构化 `E-ABI-INT128-UNSUPPORTED`（IR v2 标量整数上限 64 位；每函数首条，绝不 panic），而仅声明、初始化、窄化转换与 union 半区拷贝等载体精确路径不受影响；`check` 与 `build` 对带体函数同样执行该门控（严格行为，不做可达性过滤；K-15b 编排者裁定 2026-12-18，仅 analyze（facts）路径不触发）。来源：K-15 修复卡 2026-12-18，orch-probe 片段 n7/r3/r4/G05（clang 全部 rc=0）。
 
+- **AC-STD-NATIVE-06（可变静态局部变量带常量初始化器，W4-B2 B1）**：WHEN 任何 C profile 的块作用域声明呈 `static T name = 常量初始化器;`（可变静态局部，含数组/列表初始化；内核实源 `arch/x86/boot/video-vga.c:233` 的 `card_name`/`mode_lists`/`mode_count` 与 `arch/x86/include/asm/apic.h:398` 的 static_call 地址常量初始化），THEN SHALL 按 C11 6.2.4p4 语义下降：对象获得程序级唯一存储（`__utiny_sl_<函数>_<名>` GlobalCell），初始化器在首次执行到该声明的调用中恰好应用一次（零填充守卫单元 `__utiny_sl_init_<函数>_<名>` 保证不重放），跨调用保值、`&name` 稳定、经指针写回可见，同名静态局部在不同函数是不同对象；初始化器必须是常量表达式（算术/sizeof/字符串字面量/枚举常量/文件作用域对象的地址常量及其常量偏移运算、以及全部元素合格的列表初始化器），非常量初始化器报 `E-C11-STATIC-INIT`（clang 21.1.8 `-std=gnu11 -O0` x86_64 2026-12-18 实测裁判：`static long cache = 7; cache++` 三次调用 `7 8 19`；非常量初始化器报 "initializer element is not a compile-time constant"，rc=1）。`static const` 的值语义路径维持既有行为不变。UNKNOWN（2026-12-18）：同一函数内 `static T *p = &前一个静态局部;`（clang 接受的地址常量边角）与浮点/复数初始化器的完整常量性未逐一核对。来源：W4-B2 任务卡 2026-12-18，红/绿证据 `tests/c_static_local_init.rs`。
+
 ## 3. 新增诊断码与 `--explain` 注册
 
 | 诊断码 | 级别 | 语言/Profile | 触发条件 |
@@ -93,6 +95,7 @@
 | `E-ASM-EXTENSION` | `error` | `asm-cpp/0.1` | 工作区包含非 `.S` 源（如小写 `.s`）：`.s` 不经预处理、不在本管线范围 |
 | `E-IR-ASM-UNIT` | `error` | `asm-cpp/0.1` | asm-cpp 程序携带函数或不含任何预处理汇编单元（`verify_ir_v2` 形状校验） |
 | `E-ABI-INT128-UNSUPPORTED` | `error` | `c11-native/0.5` | `__int128`/`unsigned __int128` 的算术/移位/比较/一元整数运算进入模块 IR 下降（IR v2 标量整数上限 64 位；每函数一条，绝不 panic） |
+| `E-C11-STATIC-INIT` | `error` | 全部 C profile | 可变静态局部变量的初始化器不是常量表达式（C11 6.2.4p4）；一次性初始化见 AC-STD-NATIVE-06 |
 
 所有新增诊断码 MUST 100% 注册于 `ExplainRegistry`（`utiny --explain CODE`）。
 

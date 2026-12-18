@@ -4,6 +4,7 @@ mod auto_inference;
 mod base_type;
 mod declare_cell;
 mod declare_plain;
+mod declare_cell_static_init_fn;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn parse_local_decl_with_attrs(
@@ -233,24 +234,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 ));
             }
             // Review r2 stopgaps R2-01/R2-02 (decision 27, reworked
-            // 2026-12-13): a mutable `static` local WITH an initializer would
-            // replay it at every call entry, so mutations are lost across
-            // calls — still rejected. An UNINITIALIZED mutable `static` local
-            // now lowers to real program-lifetime storage (a unique
-            // GlobalCell, zero-filled per C11 6.7.10; see declare_cell_local
-            // and declare_plain_local), which is what cJSON's
-            // `static char version[15]` needs.
-            if is_static_local && !quals.is_const && self.peek_sym("=") {
-                self.push_diag(utiny_frontend_spi::unsupported_feature(
-                    self.file,
-                    span.clone(),
-                    "mutable.static.local.init",
-                    &format!(
-                        "static local '{name}' is mutable and initialized; uninitialized mutable static locals are supported"
-                    ),
-                    "drop the initializer, add `const`, or use an automatic (non-static) variable instead",
-                ));
-            }
+            // 2026-12-13): an UNINITIALIZED mutable `static` local lowers to
+            // real program-lifetime storage (a unique GlobalCell, zero-filled
+            // per C11 6.7.10; see declare_cell_local and
+            // declare_plain_local), which is what cJSON's
+            // `static char version[15]` needs. W4-B2 B1 (ISO C11 6.2.4p4): a
+            // mutable `static` local WITH a constant initializer now lowers
+            // through the same cell plus a one-shot guarded store
+            // (declare_static_local_with_init) instead of being rejected;
+            // non-constant initializers get E-C11-STATIC-INIT there.
             if let Some(prev) = self.scopes.last().and_then(|s| s.get(&name)) {
                 let mut err = c11_error(
                     self.file,

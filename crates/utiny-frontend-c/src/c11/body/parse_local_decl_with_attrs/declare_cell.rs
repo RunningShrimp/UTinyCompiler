@@ -26,13 +26,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 source: self.span(&span),
             });
         } else if is_static_local {
-            // R2-02 rework: an uninitialized mutable static local gets
-            // unique program-lifetime storage. GlobalCell is zero-filled on
+            // R2-02 rework: a mutable static local gets unique
+            // program-lifetime storage. GlobalCell is zero-filled on
             // first reference and shared across calls, so the variable keeps
             // its value between invocations (cJSON `static char
             // version[15]`). The name embeds the enclosing function to avoid
             // collisions between static locals of different functions.
-            // Initializers on mutable static locals are rejected upstream.
+            // Initializers on mutable static locals are handled below by
+            // declare_static_local_with_init (W4-B2 B1): the store becomes a
+            // one-shot guarded sequence instead of a per-call replay.
             let unique_name = format!("__utiny_sl_{}_{}", self.function, name);
             self.emit(InstructionV2::GlobalCell {
                 name: unique_name,
@@ -63,38 +65,56 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     null_sp = Some(e.span());
                 }
             }
-            self.emit(InstructionV2::LoadLocal(slot));
-            match self.lower_initializer(&init, &ty, &span) {
-                Ok(()) => {
-                    if let Some(root) = self.last_poison_root.clone() {
-                        self.poison_local_symbol(&name, &root);
-                        poisoned_fp = Some(Some(root));
-                    } else {
-                        self.emit(InstructionV2::StorePtrAt {
-                            ptr_ty: cell_ptr_ir,
-                            volatile: quals.is_volatile,
-                            atomic: quals.is_atomic,
-                            source: self.span(&span),
-                        });
+            if is_static_local && !quals.is_const {
+                // W4-B2 B1 (ISO C11 6.2.4p4): the initializer of a mutable
+                // static local must run exactly once — a per-call replay
+                // would discard mutations made by earlier calls. The shared
+                // GlobalCell above gives program-lifetime storage;
+                // declare_static_local_with_init wraps the store in a
+                // one-shot guard sequence and validates the constant
+                // expression.
+                poisoned_fp = self.declare_static_local_with_init(
+                    name.clone(),
+                    &init,
+                    &ty,
+                    quals,
+                    span.clone(),
+                    slot,
+                )?;
+            } else {
+                self.emit(InstructionV2::LoadLocal(slot));
+                match self.lower_initializer(&init, &ty, &span) {
+                    Ok(()) => {
+                        if let Some(root) = self.last_poison_root.clone() {
+                            self.poison_local_symbol(&name, &root);
+                            poisoned_fp = Some(Some(root));
+                        } else {
+                            self.emit(InstructionV2::StorePtrAt {
+                                ptr_ty: cell_ptr_ir,
+                                volatile: quals.is_volatile,
+                                atomic: quals.is_atomic,
+                                source: self.span(&span),
+                            });
+                        }
                     }
-                }
-                Err(mut err) if self.in_recovery_mode() => {
-                    if err.anchor.is_none() {
-                        err.anchor = Some(format!("fn:{}/var:{name}", self.function));
+                    Err(mut err) if self.in_recovery_mode() => {
+                        if err.anchor.is_none() {
+                            err.anchor = Some(format!("fn:{}/var:{name}", self.function));
+                        }
+                        err.related.push(
+                            RelatedSpan::new(self.file, span.start, span.end, "variable declared here")
+                                .with_kind("declaration"),
+                        );
+                        let fp = self.push_diag(err);
+                        self.poison_local_symbol(&name, &fp);
+                        poisoned_fp = Some(Some(fp));
                     }
-                    err.related.push(
-                        RelatedSpan::new(self.file, span.start, span.end, "variable declared here")
-                            .with_kind("declaration"),
-                    );
-                    let fp = self.push_diag(err);
-                    self.poison_local_symbol(&name, &fp);
-                    poisoned_fp = Some(Some(fp));
-                }
-                Err(mut err) => {
-                    if err.anchor.is_none() {
-                        err.anchor = Some(format!("fn:{}/var:{name}", self.function));
+                    Err(mut err) => {
+                        if err.anchor.is_none() {
+                            err.anchor = Some(format!("fn:{}/var:{name}", self.function));
+                        }
+                        return Err(err);
                     }
-                    return Err(err);
                 }
             }
         }

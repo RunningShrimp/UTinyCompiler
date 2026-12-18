@@ -232,6 +232,17 @@ impl Interp {
                         _ => return Err(dynamic_init("pointer arithmetic on a non-cell value")),
                     }
                 }
+                InstructionV2::WrapNamed { .. } | InstructionV2::UnwrapNamed { .. } => {
+                    // N-03c: named/enum wrappers are value-transparent — the
+                    // VM treats them as no-ops (step_values) and the LIR
+                    // lowerer pops and re-pushes the value retyped. A constant
+                    // initializer (`enum E e = E_A;`) passes through as-is.
+                    let v = self
+                        .stack
+                        .pop()
+                        .ok_or_else(|| dynamic_init("empty stack"))?;
+                    self.stack.push(v);
+                }
                 InstructionV2::FieldPtr { field_idx, .. } => {
                     let _ = field_idx;
                     let _ = self.stack.pop();

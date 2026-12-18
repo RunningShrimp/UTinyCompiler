@@ -524,6 +524,91 @@ fn n03_zero_init_bss() {
     compare_with_clang(&p, "zeroinit");
 }
 
+// N-03c (2026-12-18): function-pointer global DEFINITIONS. The frontend
+// materializes `int (*op)(int,int) = add2;` as a GlobalCell whose content
+// type is the function itself; the renderer must spell the function-pointer
+// declarator and keep the `&name` initializer (a relocation: the parity
+// assertion is the data-symbol (name, class, size) set, the undefined set
+// and the relocation-target symbol set, not raw bytes). The referenced
+// functions stay externally linked so both sides keep their C names. The
+// TUs are data-only: calling through a function pointer is a separate
+// documented gap pinned right below.
+/// Relocation-target symbol names (section-symbol rows filtered: local
+/// static targets differ in shape between the compilers by construction,
+/// which the recorded data-symbol set already covers). For address-constant
+/// and function-pointer initializers the relocations ARE the content, so
+/// the target-name set must match clang. Only called for TUs whose
+/// relocation targets are all externally linked names.
+fn assert_relocation_targets(tag: &str, utiny_obj: &Path, ref_obj: &Path) {
+    let targets = |obj: &Path| -> Vec<String> {
+        let out = Command::new("readelf")
+            .arg("-r")
+            .arg(obj)
+            .output()
+            .expect("spawn readelf");
+        assert!(
+            out.status.success(),
+            "[{tag}] readelf -r failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut names: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split_whitespace().collect();
+                match f.as_slice() {
+                    [.., ty, _, name] if ty.starts_with("R_X86") && !name.starts_with('.') => {
+                        Some((*name).to_string())
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(
+        targets(utiny_obj),
+        targets(ref_obj),
+        "[{tag}] relocation target names must match clang"
+    );
+}
+
+#[test]
+fn n03_function_pointer_init() {
+    let tu = "int add2(int a, int b) { return a + b; }\n\
+              int add3(int v) { return add2(v, v); }\n\
+              int (*op)(int, int) = add2;\n\
+              int (*const cop)(int, int) = add2;\n";
+    let p = TempProject::new("fnptr", tu);
+    compare_with_clang(&p, "fnptr");
+    assert_relocation_targets("fnptr", &p.0.join("utiny.o"), &p.0.join("ref.o"));
+}
+
+#[test]
+fn n03_function_pointer_table() {
+    let tu = "int add2(int a, int b) { return a + b; }\n\
+              int sub2(int a, int b) { return a - b; }\n\
+              extern int faraway(int a, int b);\n\
+              int (*ops[2])(int, int) = {add2, sub2};\n\
+              int (*ep)(int, int) = faraway;\n";
+    let p = TempProject::new("fntab", tu);
+    compare_with_clang(&p, "fntab");
+    assert_relocation_targets("fntab", &p.0.join("utiny.o"), &p.0.join("ref.o"));
+}
+
+/// N-03c documented-gap pin: an INDIRECT call through a function pointer is
+/// outside the c11-emit LIR subset (separate from the data-definition path
+/// above, which is at parity). This pin keeps that gap explicit; it must
+/// become a parity case once indirect calls are lowerable.
+#[test]
+fn n03_function_pointer_indirect_call_gap() {
+    let tu = "int add2(int a, int b) { return a + b; }\n\
+              static int (*op)(int, int) = add2;\n\
+              int call_op(void) { return op(20, 22); }\n";
+    let p = TempProject::new("fncall", tu);
+    assert_documented_gap(&p, "fncall", "closure or indirect call");
+}
+
 #[test]
 fn n03_enum_and_typedef_types() {
     let tu = "enum Color { RED, GREEN = 4, BLUE };\n\
@@ -534,7 +619,11 @@ fn n03_enum_and_typedef_types() {
               u64t big = 0xdeadbeefUL;\n\
               int read_all(void) { return (int)fav + origin.y + (int)(big & 0xff) + RED + BLUE; }\n";
     let p = TempProject::new("enumty", tu);
-    assert_documented_gap(&p, "enumty", "a constant initializer cannot contain");
+    // N-03c (2026-12-18): the enum global initializer is at parity — the
+    // WrapNamed wrapper (int -> enum) is value-transparent in the constant
+    // interpreter, so this was promoted from a documented-gap pin to a full
+    // comparison.
+    compare_with_clang(&p, "enumty");
 }
 
 #[test]

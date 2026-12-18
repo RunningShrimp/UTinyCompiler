@@ -92,12 +92,19 @@ impl<'a> CacheAccess<'a> {
         result
     }
 
+    /// Compiler build identity for cache keys; delegates to the shared
+    /// `utiny_core::source::compiler_identity` (W5-U, SPEC-INC-001 AC-INC-05).
+    pub(super) fn compiler_identity() -> String {
+        utiny_core::source::compiler_identity()
+    }
+
     pub(super) fn key(&self, file: &CapturedFile) -> String {
         let bytes = if is_v2_profile(&self.input.manifest.language_profile) {
             serde_json::to_vec(&(
                 "utiny.lex.v2",
                 env!("CARGO_PKG_VERSION"),
                 BUILD_ID,
+                Self::compiler_identity(),
                 DATA_MODEL_VERSION,
                 TYPE_RULES_VERSION,
                 NUMERIC_SEMANTICS_VERSION,
@@ -112,6 +119,7 @@ impl<'a> CacheAccess<'a> {
                 "utiny.lex.v1",
                 env!("CARGO_PKG_VERSION"),
                 BUILD_ID,
+                Self::compiler_identity(),
                 &self.input.manifest.language_profile,
                 &self.input.manifest.target,
                 &file.logical_path,

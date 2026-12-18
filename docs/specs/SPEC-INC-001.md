@@ -15,6 +15,7 @@
 - AC-INC-02：WHEN 文件字节、profile、目标、声明环境或依赖失效，THEN 系统 SHALL 失效受影响阶段并报告原因。
 - AC-INC-03：WHEN 执行增量检查，THEN 规范化诊断、事实、IR、运行值和证据 SHALL 与强制全量结果逐步等价。
 - AC-INC-04：WHEN 缓存条目损坏、并发不可读或版本不符，THEN 系统 SHALL 按 miss 回退且不得发布未完成条目。
+- AC-INC-05（W5-U，2026-12-19）：WHEN 缓存条目由不同编译器构建产出，THEN 系统 SHALL 不得命中该条目并按 miss 重算。编译器构建身份 = 当前可执行文件内容的 SHA-256（进程内 OnceLock 惰性计算一次，仅 Default 缓存模式访问），SHALL 混入 lex 键、声明环境、v3 mod/iface/body 全部磁盘缓存键以及原生模块化管线的键控模块对象缓存键（`cached_module_object`：module_ir_digest|backend|triple|opt|debug|safety|toolchain|身份）。按输出字节内容寻址的产物（`stage_object`/`link` 暂存 `.o`：相同字节即相同产物）不在此约束内。残余风险：可执行文件不可读的病态场景身份退化为空字节串摘要（此时跨构建命中在理论上仍可能）。
 
 ## Given-When-Then
 
@@ -30,6 +31,13 @@
 - Given 一个截断缓存条目
 - When 再次执行检查
 - Then 回退到全量并产生新有效条目
+
+### INC-05 编译器身份隔离（W5-U，2026-12-19）
+
+- Given 同一工程先后由两个内容不同的编译器可执行文件构建或检查（复制二进制并末尾追加 1 字节构造内容不同、行为等价的第二编译器；默认缓存目录不变），或同一模块 IR 由两个编译器身份经模块化原生管线构建
+- When 第二个编译器执行增量 `build` 或 `check`，或模块化管线构建相同模块 IR
+- Then 不命中第一个编译器的缓存条目（`.utiny` 缓存条目集合与 `v4/obj/mod_*.o` 键集合出现新条目），产物与第一个编译器全量产物字节一致；同一二进制重复构建仍命中
+- 验证：TEST-C-CACHE-ID-01/02/03/04（`tests/cache_compiler_identity.rs`；01/03 红 2 失败/1 通过 → 绿；04 在 backend 键未含身份时按机制必败（同键同名 `mod_*.o`、集合不变，W5-S2 实测同型）→ 修复后绿 4 通过；2026-12-19，`/home/admi/utiny-work/fix/w5u/red.txt`、`green.txt`）；来源：2026-12-19 编排者复现——旧编译器构建后的 `.utiny` 缓存被新编译器增量命中并回发陈旧模块 IR（`v3/mod/<hex>.utmod` 键不含编译器身份），`check` 诊断同样被旧条目命中，W5-S2 卡实测 `--emit obj` 命中旧 `.o`
 
 ## 五层规格
 

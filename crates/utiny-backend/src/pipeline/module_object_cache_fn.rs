@@ -30,12 +30,15 @@ pub(super) fn cached_module_object(
     let module_bytes = serde_json::to_vec(m).expect("ModuleIrV2 serializable for digest");
     let module_digest = format!("{:x}", Sha256::digest(&module_bytes));
     let key_material = format!(
-        "{module_digest}|{backend_id}|{}|{}|{}|{}|{}",
+        "{module_digest}|{backend_id}|{}|{}|{}|{}|{}|{}",
         driver.target_triple(),
         opts.opt_level,
         opts.debug,
         opts.safety_checks,
-        driver.fingerprint()
+        driver.fingerprint(),
+        // W5-U (AC-INC-05): a different compiler build must not reuse cached
+        // objects, even when the module IR bytes are unchanged.
+        utiny_core::source::compiler_identity()
     );
     let key = format!("{:x}", Sha256::digest(key_material.as_bytes()));
     let obj_path = obj_dir.join(format!("mod_{key}.o"));

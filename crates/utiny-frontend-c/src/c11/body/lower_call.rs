@@ -61,6 +61,38 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                             &block_sig
                         }
                         None => {
+                            // K-11 (2026-12-18): the GNU bit-count family
+                            // (`clz/ctz/ffs/popcount/parity/clrsb{,_l,_ll}`,
+                            // `abs`) with a non-constant operand lowers to
+                            // branchless SWAR integer arithmetic in the live
+                            // flow — exactly what clang accepts and computes
+                            // (see `lower_bitops_fn.rs`).
+                            if self.env.mode == CStandardMode::C11Native
+                                && matches!(
+                                    name.as_str(),
+                                    "__builtin_clz"
+                                        | "__builtin_clzl"
+                                        | "__builtin_clzll"
+                                        | "__builtin_ctz"
+                                        | "__builtin_ctzl"
+                                        | "__builtin_ctzll"
+                                        | "__builtin_ffs"
+                                        | "__builtin_ffsl"
+                                        | "__builtin_ffsll"
+                                        | "__builtin_popcount"
+                                        | "__builtin_popcountl"
+                                        | "__builtin_popcountll"
+                                        | "__builtin_parity"
+                                        | "__builtin_parityl"
+                                        | "__builtin_parityll"
+                                        | "__builtin_clrsb"
+                                        | "__builtin_clrsbl"
+                                        | "__builtin_clrsbll"
+                                        | "__builtin_abs"
+                                )
+                            {
+                                return self.lower_bitops_builtin(name, args, span);
+                            }
                             return Err(c11_error(
                                 self.file,
                                 nspan.clone(),

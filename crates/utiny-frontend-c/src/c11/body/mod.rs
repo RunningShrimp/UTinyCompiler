@@ -33,6 +33,8 @@ mod local;
 mod lower_addr_of;
 mod lower_assignment;
 mod lower_binary;
+mod lower_bitops_fn;
+mod lower_bitops_swar_fn;
 mod lower_branch_hint_fn;
 mod lower_bswap_fn;
 mod lower_call;

@@ -1,5 +1,6 @@
 use super::*;
 
+mod merge_global_redecl_fn;
 mod params;
 mod variable_decl;
 

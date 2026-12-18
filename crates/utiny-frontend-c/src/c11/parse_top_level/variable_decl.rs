@@ -227,23 +227,24 @@ impl DeclParser {
                     env.global_var_types
                         .insert(cur_name.clone(), cur_ty.clone());
                 } else {
-                    self.globals.push(GlobalVarDecl {
-                        name: cur_name.clone(),
-                        ty: cur_ty.clone(),
-                        quals: cur_quals,
-                        init_tokens,
-                        // N-01d (2026-12-18): an `extern` declaration without
-                        // an initializer is an interface (C11 6.9.2), not
-                        // storage: the name stays resolvable (every function
-                        // binds the cell) but `build_global_init_function`
-                        // keeps it out of the init-segment run, so the
-                        // emitters render an `extern` declaration instead of
-                        // a definition the next TU owns.
-                        is_extern_interface: is_extern_interface_decl,
-                        span: cur_span,
-                    });
-                    env.global_var_types
-                        .insert(cur_name.clone(), cur_ty.clone());
+                    // N-01f (2026-12-18): a same-name redeclaration denotes
+                    // the SAME object (C11 6.2.7): merge into one entry so a
+                    // trailing `extern` interface cannot shadow the
+                    // definition (kernel EXPORT_SYMBOL idiom) and cannot
+                    // demote the storage the definition owns; see
+                    // `merge_global_redecl_fn` for the per-rule C11 anchors.
+                    let ty = super::merge_global_redecl_fn::merge_global_redecl(
+                        &mut self.globals,
+                        GlobalVarDecl {
+                            name: cur_name.clone(),
+                            ty: cur_ty.clone(),
+                            quals: cur_quals,
+                            init_tokens,
+                            is_extern_interface: is_extern_interface_decl,
+                            span: cur_span,
+                        },
+                    );
+                    env.global_var_types.insert(cur_name.clone(), ty);
                 }
             }
             // GNU attributes may trail each declarator

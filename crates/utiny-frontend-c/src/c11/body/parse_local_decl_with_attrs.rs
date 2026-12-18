@@ -2,6 +2,7 @@ use super::*;
 
 mod auto_inference;
 mod base_type;
+mod declare_auto_type;
 mod declare_cell;
 mod declare_cell_static_init_fn;
 mod declare_plain;
@@ -61,24 +62,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
             return Ok(());
         }
-        // GNU `__auto_type name = expr;` (c11-native/0.5, minmax.h:92
-        // behind compiler_types.h:30): block-scope deduction with
-        // automatic storage, clang gnu11 measured semantics
-        // (AC-STD-NATIVE-14). `static __auto_type` never reaches this
-        // branch: it falls through to the specifier parser, which
-        // rejects the combination (decision 27 keeps initialized
-        // mutable static locals hard-rejected; KNOWN DIFFERENCE vs
-        // clang pending user decision).
-        if self.peek_kw("auto_type") {
-            let maybe_unused = attrs.maybe_unused;
-            let declared = self.lower_auto_type_locals()?;
-            if maybe_unused {
-                for dname in declared {
-                    if let Some(loc) = self.find_local_mut(&dname) {
-                        loc.suppressed_unused = true;
-                    }
-                }
-            }
+        // GNU `__auto_type name = expr;`: see declare_auto_type.rs.
+        if self.parse_auto_type_decl_maybe(&attrs)? {
             return Ok(());
         }
         let is_static_local = self.peek_kw("static");

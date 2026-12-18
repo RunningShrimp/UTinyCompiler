@@ -41,7 +41,19 @@ pub(super) fn render_c_def_ctx(
     def: &GlobalDefIR,
     ctx: &RenderCtx,
 ) -> DiagnosticResult<String> {
-    let storage = if def.is_public { "" } else { "static " };
+    // N-03c (2026-12-18): clang drops unreferenced static definitions even at
+    // -O0 (nm proves it for `static const int x = 1;` and non-const alike),
+    // and the const cells' bodies read private prologue copies, so nothing in
+    // the text references them by name. The entry-less object is the module's
+    // data ABI surface — every non-public definition must be retained, so the
+    // renderer pins it with `used` (emission intent, not a semantic change:
+    // check / VM / LIR are untouched). Public definitions have external
+    // linkage and are always emitted; they need no attribute.
+    let storage = if def.is_public {
+        ""
+    } else {
+        "static __attribute__((used)) "
+    };
     let mut prefix = String::new();
     if def.is_const {
         prefix.push_str("const ");

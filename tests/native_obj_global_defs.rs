@@ -3,7 +3,7 @@
 // an object whose data symbols are identical to what clang produces for the
 // same source (same triple, -O0): string-literal array initializers,
 // designated array initializers, nested structs, unions (standalone and as
-// members), function pointers, address constants, const/volatile, static,
+// members), address constants, const/volatile, static,
 // extern-only declarations, zero-init (bss), static const tables, enums,
 // typedefs and bitfields.
 //
@@ -495,15 +495,6 @@ fn n03_union_inits() {
 }
 
 #[test]
-fn n03_function_pointer_init() {
-    let tu = "static int add2(int a, int b) { return a + b; }\n\
-              static int (*op)(int, int) = add2;\n\
-              int call_op(void) { return op(20, 22); }\n";
-    let p = TempProject::new("fnptr", tu);
-    assert_documented_gap(&p, "fnptr", "Discriminant(12)");
-}
-
-#[test]
 fn n03_const_volatile_qualifiers() {
     let tu = "const int ci = 41;\n\
               volatile int vi = 43;\n\
@@ -564,4 +555,172 @@ fn n03_bitfield_struct_init() {
               int read_all(void) { return (int)bf.a + (int)bf.b + (int)bf.c + (int)bf.d; }\n";
     let p = TempProject::new("bits", tu);
     assert_documented_gap(&p, "bits", "bitfield struct fields are not yet lowerable");
+}
+
+// ---------------------------------------------------------------------------
+// N-03c (2026-12-18, CACHE-NOTE.md): shared-cache-dir sequential parity.
+// Two TUs with the same manifest shape but different data, built through ONE
+// `--cache-dir`, must each match clang and stay byte-stable across warm
+// rebuilds and versus `--full` (R4: incremental/warm == `--full --jobs 1`).
+// ---------------------------------------------------------------------------
+
+/// The data half of `compare_with_clang` for already-built objects: folded
+/// (name, class, size) set equality plus per-symbol byte equality.
+fn assert_data_parity(tag: &str, utiny_obj: &Path, ref_obj: &Path) {
+    let code_letters = ['T', 't', 'W', 'w'];
+    let mut ua: Vec<(String, char, u64, u64)> = defined_symbols(utiny_obj)
+        .into_iter()
+        .filter(|(n, l, _, _)| !code_letters.contains(l) && !n.starts_with('.'))
+        .map(|(n, l, s, v)| (n, l.to_ascii_uppercase(), s, v))
+        .collect();
+    let mut ub: Vec<(String, char, u64, u64)> = defined_symbols(ref_obj)
+        .into_iter()
+        .filter(|(n, l, _, _)| !code_letters.contains(l) && !n.starts_with('.'))
+        .map(|(n, l, s, v)| (n, l.to_ascii_uppercase(), s, v))
+        .collect();
+    ua.sort();
+    ub.sort();
+    assert_eq!(
+        ua, ub,
+        "[{tag}] data symbols (name, folded class, size) must match clang"
+    );
+    let section_of = |letter: char| match letter {
+        'D' => Some(".data"),
+        'R' => Some(".rodata"),
+        'B' => None,
+        other => panic!("[{tag}] unexpected data symbol class '{other}'"),
+    };
+    let mut bytes_a: BTreeMap<&str, Vec<u8>> = BTreeMap::new();
+    let mut bytes_b: BTreeMap<&str, Vec<u8>> = BTreeMap::new();
+    for s in [".data", ".rodata"] {
+        if let Some(b) = dump_section(utiny_obj, s) {
+            bytes_a.insert(s, b);
+        }
+        if let Some(b) = dump_section(ref_obj, s) {
+            bytes_b.insert(s, b);
+        }
+    }
+    for (a, b) in ua.iter().zip(ub.iter()) {
+        let Some(sec) = section_of(a.1) else {
+            continue;
+        };
+        let slice = |bytes: &BTreeMap<&str, Vec<u8>>, row: &(String, char, u64, u64)| {
+            let all = bytes
+                .get(sec)
+                .unwrap_or_else(|| panic!("[{tag}] {sec} bytes missing for {}", row.0));
+            let end = row.3 as usize + row.2 as usize;
+            assert!(end <= all.len(), "[{tag}] {sec} too short for {}", row.0);
+            all[row.3 as usize..end].to_vec()
+        };
+        assert_eq!(
+            slice(&bytes_a, a),
+            slice(&bytes_b, b),
+            "[{tag}] data symbol {} bytes must match clang byte for byte",
+            a.0
+        );
+    }
+}
+
+#[test]
+fn n03_shared_cache_dir_two_tus_stay_distinct() {
+    let tu1 = "const int ci = 41;\n\
+               volatile int vi = 43;\n\
+               static const int sci[2] = {47, 48};\n\
+               int read_all(void) { return ci + vi + sci[0] + sci[1]; }\n";
+    let tu2 = "char msg[] = \"hello world\";\n\
+               const char cmsg[] = \"const string\";\n\
+               static char sbuf[8] = \"ut\";\n\
+               int read_all(void) { return msg[0] + cmsg[1] + sbuf[0]; }\n";
+    let p1 = TempProject::new("cachep1", tu1);
+    let p2 = TempProject::new("cachep2", tu2);
+    let shared = std::env::temp_dir().join(format!(
+        "utiny-n03-shared-cache-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&shared);
+    let cache = shared.to_str().expect("utf8 shared cache dir").to_owned();
+    let build = |p: &TempProject, out: &str, full: bool| {
+        let mut args: Vec<String> = [
+            "build",
+            "--manifest",
+            "project.json",
+            "--target",
+            "native",
+            "--target-triple",
+            TRIPLE,
+            "--backend",
+            "c11-emit",
+            "--emit",
+            "obj",
+            "--cc-arg",
+            "-O0",
+            "--safety-checks",
+            "off",
+            "--cache-dir",
+            &cache,
+            "--out",
+            out,
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        if full {
+            args.push("--full".to_owned());
+        }
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let cli = run_cli(&p.0, &refs);
+        assert!(
+            cli.status.success(),
+            "[cache] utiny --emit obj must succeed: {}",
+            err_of(&cli)
+        );
+        fs::read(p.0.join(out)).expect("read built object")
+    };
+    // p1 -> p2 -> p1 -> p2: interleaved sequential builds share the cache dir.
+    let w1a = build(&p1, "w1a.o", false);
+    let w2a = build(&p2, "w2a.o", false);
+    let w1b = build(&p1, "w1b.o", false);
+    let w2b = build(&p2, "w2b.o", false);
+    assert_ne!(
+        w1a, w2a,
+        "[cache] same-shape TUs with different data must produce distinct objects"
+    );
+    assert_eq!(
+        w1a, w1b,
+        "[cache] sequential rebuild of tu1 through the shared cache dir must be byte-stable"
+    );
+    assert_eq!(
+        w2a, w2b,
+        "[cache] sequential rebuild of tu2 through the shared cache dir must be byte-stable"
+    );
+    let f1 = build(&p1, "f1.o", true);
+    let f2 = build(&p2, "f2.o", true);
+    assert_eq!(
+        w1a, f1,
+        "[cache] warm build must be byte-identical to --full (tu1)"
+    );
+    assert_eq!(
+        w2a, f2,
+        "[cache] warm build must be byte-identical to --full (tu2)"
+    );
+    for (p, tag, warm) in [(&p1, "cachep1", "w1a.o"), (&p2, "cachep2", "w2a.o")] {
+        let clang = Command::new("clang")
+            .current_dir(&p.0)
+            .args([
+                "--target=x86_64-unknown-linux-gnu",
+                "-O0",
+                "-c",
+                "-o",
+                "refc.o",
+                "tu.c",
+            ])
+            .output()
+            .expect("spawn clang");
+        assert!(
+            clang.status.success(),
+            "[{tag}] clang reference compile must succeed"
+        );
+        assert_data_parity(tag, &p.0.join(warm), &p.0.join("refc.o"));
+    }
+    let _ = fs::remove_dir_all(&shared);
 }

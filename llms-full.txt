@@ -32,10 +32,9 @@ Type-check a project; read-only, never writes artifacts.
 
 ```
 utiny check (--manifest PATH | --root DIR | --compile-commands PATH)
-            [--profile PROFILE] [--target native] [--target-triple TRIPLE]
-            [--error-format short|human|json|json-compact] [--max-errors N]
-            [--deny-warnings] [--full] [--jobs N] [--cache-dir PATH]
-            [--cache-max-bytes N] [--miri]
+            [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
+            [--error-format short|human|json|json-compact] [--max-errors N] [--deny-warnings]
+            [--miri]
 ```
 
 ### utiny build

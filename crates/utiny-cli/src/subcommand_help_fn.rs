@@ -2,7 +2,7 @@
 pub(crate) fn subcommand_help(name: &str) -> &'static str {
     match name {
         "check" => {
-            "utiny check — type-check a UTiny project (read-only)\n\nUsage:\n  utiny check (--manifest PATH | --root DIR | --compile-commands PATH)\n              [--profile PROFILE] [--target native] [--target-triple TRIPLE]\n              [--error-format short|human|json|json-compact] [--max-errors N]\n              [--deny-warnings] [--full] [--jobs N] [--cache-dir PATH]\n              [--cache-max-bytes N] [--miri]\n\nRun `utiny --help` for the full command surface.\n"
+            "utiny check — type-check a UTiny project (read-only)\n\nUsage:\n  utiny check (--manifest PATH | --root DIR | --compile-commands PATH)\n              [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]\n              [--error-format short|human|json|json-compact] [--max-errors N] [--deny-warnings]\n              [--miri]\n\nRun `utiny --help` for the full command surface.\n"
         }
         "build" => {
             "utiny build — compile a UTiny project to an artifact\n\nUsage:\n  utiny build (--manifest PATH | --root DIR | --compile-commands PATH) --out PATH\n              [--target native] [--target-triple TRIPLE]\n              [--backend llvm-ir|c11-emit] [--emit exe|obj|staticlib|cdylib|llvm-ir|c11|utir]\n              [--opt-level 0|1|2|3] [--debug|-g] [--safety-checks on|off]\n              [--cc PATH] [--linker PATH] [-L DIR]... [-l LIB]...\n              [--cc-arg FLAG]...\n              [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]\n              [--error-format short|human|json|json-compact] [--max-errors N] [--deny-warnings]\n\nRun `utiny --help` for the full command surface.\n"

@@ -71,10 +71,29 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// (AC-STD-NATIVE-14, 2026-12-18): the declarator type is the
     /// *decayed* initializer expression type with top-level
     /// qualifiers dropped; every declarator deduces independently and
-    /// requires an initializer. Storage is always automatic.
-    pub(super) fn lower_auto_type_locals(&mut self) -> C11Result<Vec<String>> {
+    /// requires an initializer. Storage is always automatic. Leading
+    /// cv qualifiers (W5-G 2026-12-18, asm/string_64.h:34/47) and
+    /// trailing ones apply to the deduced type's TOP level.
+    pub(super) fn lower_auto_type_locals(
+        &mut self,
+        mut quals: Qualifiers,
+    ) -> C11Result<Vec<String>> {
         let mut declared: Vec<String> = Vec::new();
         self.index += 1; // consume `auto_type`
+        loop {
+            if self.peek_kw("const") {
+                quals.is_const = true;
+                self.index += 1;
+            } else if self.peek_kw("volatile") {
+                quals.is_volatile = true;
+                self.index += 1;
+            } else if self.peek_kw("restrict") {
+                quals.is_restrict = true;
+                self.index += 1;
+            } else {
+                break;
+            }
+        }
         loop {
             let (name, span) = self.expect_ident()?;
             if !self.consume_sym("=") {
@@ -92,6 +111,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             // One lowering pass yields BOTH the deduced type and the
             // initializer value on the stack: exactly one evaluation.
             let init_ty = self.lower_expr_decayed(&init_expr)?;
+            // W5-G (clang gnu11 measured 2026-12-18; parallel to the plain
+            // `unsigned short * const p = s;` spelling, see
+            // lower_assignment): the declaration qualifiers live in the
+            // LOCAL qualifier slot and the deduced type stays the
+            // initializer's type verbatim — no qualifier is merged into
+            // the type. A write through the deduced pointer (`*s0 = 7;`)
+            // stays legal exactly like the plain spelling, while assigning
+            // to the variable itself (`s0 = 0;`) is rejected.
             if let Some(prev) = self.scopes.last().and_then(|s| s.get(&name)) {
                 let mut err = c11_error(
                     self.file,
@@ -137,7 +164,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     name.clone(),
                     slot,
                     init_ty,
-                    Qualifiers::default(),
+                    quals,
                     true,
                     false,
                     InitState::Initialized,
@@ -152,7 +179,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     name.clone(),
                     slot,
                     init_ty,
-                    Qualifiers::default(),
+                    quals,
                     false,
                     false,
                     InitState::Initialized,

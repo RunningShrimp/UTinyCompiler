@@ -156,6 +156,7 @@ fn emit_lir_text(
             &lines,
             &opts.sources,
             &mut anchor,
+            names,
             &names[idx],
             exported_of(&functions[idx]),
         )?;
@@ -182,6 +183,7 @@ fn emit_one_function(
     lines: &std::collections::BTreeMap<String, LineIndex>,
     sources: &std::collections::BTreeMap<String, String>,
     anchor: &mut Option<(String, usize)>,
+    names: &[String],
     cname: &str,
     visible: bool,
 ) -> DiagnosticResult<()> {
@@ -194,6 +196,7 @@ fn emit_one_function(
         idx,
         ctx,
         &info.index,
+        names,
         safety,
         &ret,
         lines,

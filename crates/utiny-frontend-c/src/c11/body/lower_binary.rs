@@ -35,9 +35,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             None
         };
 
-        if let Some(ty) =
-            self.lower_func_ptr_compare(op, &lty, &rty, spilled_left, spilled_right, span)?
-        {
+        if let Some(ty) = self.lower_func_ptr_compare(
+            op,
+            left,
+            &lty,
+            right,
+            &rty,
+            spilled_left,
+            spilled_right,
+            span,
+        )? {
             return Ok(ty);
         }
         if let Some(ty) = self.lower_pointer_binary(

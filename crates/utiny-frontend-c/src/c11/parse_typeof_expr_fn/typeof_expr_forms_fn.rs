@@ -70,7 +70,10 @@ pub(super) fn typeof_expr_call(
 
 /// GNU assignment-expression forms of the operand: a ternary keeps the
 /// then-branch type (both branches are parsed unevaluated, the else
-/// branch discarded); an assignment keeps the left operand's type.
+/// branch discarded); an assignment keeps the left operand's type. The
+/// GNU omitted-middle `a ?: b` has the type of the equivalent `a ? a : b`
+/// (usual arithmetic conversion of the two arms; clang probe p2
+/// 2026-12-18: `typeof(long ?: int)` is long).
 pub(super) fn typeof_expr_forms(
     combined: C11Type,
     tokens: &[Token],
@@ -81,15 +84,26 @@ pub(super) fn typeof_expr_forms(
     depth: usize,
 ) -> C11Result<C11Type> {
     let mut combined = combined;
-    // GNU assignment-expression forms of the operand: a ternary keeps the
-    // then-branch type (both branches are parsed unevaluated, the else
-    // branch discarded); an assignment keeps the left operand's type.
     if sym_at(tokens, *index) == Some("?") {
         *index += 1;
-        let then_ty = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
-        expect_slice_sym(tokens, index, ":", file, source_len)?;
-        let _ = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
-        combined = then_ty;
+        if sym_at(tokens, *index) == Some(":") {
+            // GNU omitted-middle `a ?: b` inside typeof(...): the type is
+            // the usual arithmetic conversion of `a` and `b` (equivalent
+            // to `a ? a : b`). The ISO `c ? t : f` spelling is handled in
+            // the else arm below, unchanged.
+            *index += 1;
+            let right = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
+            combined = if combined.is_arithmetic() && right.is_arithmetic() {
+                C11Type::usual_arith_conv(&combined, &right, env)
+            } else {
+                combined
+            };
+        } else {
+            let then_ty = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
+            expect_slice_sym(tokens, index, ":", file, source_len)?;
+            let _ = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
+            combined = then_ty;
+        }
     }
     if assignment_sym(tokens, *index).is_some() {
         *index += 1;

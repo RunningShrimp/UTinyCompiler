@@ -145,7 +145,7 @@ pub(super) fn parse_union_specifier(
             expect_slice_sym(tokens, index, ";", file, source_len)?;
             continue;
         }
-        let (fname, fty, fspan, is_anon, mut ffacts) = if matches!(
+        let (fname, fty, fspan, is_anon, ffacts) = if matches!(
             fbase,
             C11Type::Struct(_) | C11Type::Union(_)
         ) && matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ";")

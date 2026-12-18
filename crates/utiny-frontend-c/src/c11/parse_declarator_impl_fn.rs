@@ -20,14 +20,13 @@ pub(super) fn parse_declarator_impl(
         parse_pointer_stars_with_attrs(base_ty, base_quals, tokens, index, file, source_len, env)?;
 
     // Check function pointer declarator: `(*[const] name[[N]...])(param_types)`
-    // and ISO C11 §6.7.6.3p8 function-parameter decay: `(name)(param_types)`
-    let is_paren_fp = matches!(
-        (tokens.get(*index), tokens.get(*index + 1)),
-        (
-            Some(Token { kind: TokenKind::Symbol(a), .. }),
-            Some(Token { kind: TokenKind::Symbol(b), .. })
-        ) if a == "(" && b == "*"
-    );
+    // and ISO C11 §6.7.6.3p8 function-parameter decay: `(name)(param_types)`.
+    // W5-K1 (B, AC-STD-NATIVE-18): GNU attribute groups may sit between the
+    // declarator `(` and the pointer star (`efi_status_t (__efiapi
+    // *handler_addr)(u64, void *)`, include/linux/efi.h:1210), so the
+    // lookahead also accepts `(` + attribute groups leading to a `*`.
+    let is_paren_fp =
+        super::parse_declaration_attribute_fn::paren_declarator_starts_fn_ptr(tokens, *index);
     // `(name)(param_types)` is the parenthesized function declarator
     // (ISO C11 §6.7.6 direct-declarator); utiny models function typedefs
     // (`typedef int (F)(int);`) as function pointers for its call sites.
@@ -47,7 +46,15 @@ pub(super) fn parse_declarator_impl(
             ) if a == "(" && b == ")" && c == "("
         );
     if is_paren_fp || is_param_fn_decay {
-        *index += if is_paren_fp { 2 } else { 1 }; // consume `(` `*` or `(`
+        *index += 1; // consume `(`
+        if is_paren_fp {
+            // W5-K1 (B): attribute groups before `*` are plain-skipped like
+            // the post-`*` position (declarator attrs carry no layout facts).
+            while is_declaration_attribute_start(tokens, *index) {
+                consume_declaration_attribute(tokens, index, file, source_len)?;
+            }
+            *index += 1; // consume `*`
+        }
         let mut fp_quals = final_quals;
         while let Some(Token {
             kind: TokenKind::Keyword(k),

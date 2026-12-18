@@ -159,12 +159,10 @@ impl DeclParser {
         // Support file-scope function pointer variable declarations:
         // `static void *(*__malloc)(size_t) = NULL;` (N-04 split: the parse
         // lives in `fn_ptr_global_fn`, the storage class flows through).
-        if matches!(
-            (self.tokens.get(self.index), self.tokens.get(self.index + 1)),
-            (
-                Some(Token { kind: TokenKind::Symbol(a), .. }),
-                Some(Token { kind: TokenKind::Symbol(b), .. })
-            ) if a == "(" && b == "*"
+        // W5-K1 (B): `(` may carry GNU attrs before `*` (efi.h:1210 file-scope).
+        if super::parse_declaration_attribute_fn::paren_declarator_starts_fn_ptr(
+            &self.tokens,
+            self.index,
         ) {
             self.parse_fn_ptr_global(return_type, base_quals, is_static, env)?;
             return Ok(None);

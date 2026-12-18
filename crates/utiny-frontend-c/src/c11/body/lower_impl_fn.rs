@@ -15,7 +15,6 @@ pub(super) fn fold_visible<'a>(
     }
     map
 }
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lower_impl(
     def: &FunctionDecl,
@@ -92,6 +91,7 @@ pub(super) fn lower_impl(
         stmt_expr_depth: usize::MAX,
         stmt_expr_result_ty: None,
         int128_reported: false,
+        dead_arm_depth: 0,
         block_fn_scopes: vec![BTreeMap::new()],
     };
     if emit_ir {

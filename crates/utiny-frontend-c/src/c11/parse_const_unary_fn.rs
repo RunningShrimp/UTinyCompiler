@@ -8,6 +8,8 @@ mod parse_offsetof_fn;
 mod parse_types_compatible_fn;
 pub(super) use offsetof_designator_fn::{OffsetofWalk, parse_offsetof_designator};
 pub(crate) use parse_const_builtins_fn::choose_expr_arg_range;
+pub(in crate::c11) use parse_const_builtins_fn::is_const_bitop;
+pub(in crate::c11) use parse_const_builtins_fn::try_fold_const_bitop_tokens;
 use parse_const_builtins_fn::try_parse_const_gnu_builtin;
 use parse_const_sizeof_deref_fn::parse_const_sizeof_deref;
 use parse_const_u64_fn::parse_const_sizeof_expr_operand;

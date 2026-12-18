@@ -54,6 +54,7 @@ mod order_globals_fn;
 mod parse_asm_statement;
 mod parse_block;
 mod parse_expr;
+mod parse_expr_bitops_const_fn;
 mod parse_expr_builtins;
 mod parse_local_decl_with_attrs;
 mod parse_offsetof_path_fn;

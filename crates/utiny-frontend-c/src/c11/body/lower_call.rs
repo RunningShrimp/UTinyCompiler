@@ -1,5 +1,6 @@
 use super::*;
 use crate::c11::CStandardMode;
+use crate::c11::parse_const_unary_fn::is_const_bitop;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// c11-native/0.5 kernel builtins (include/linux/compiler.h):
@@ -61,6 +62,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                             &block_sig
                         }
                         None => {
+                            // W5-I: inside a dead arm (constant-condition
+                            // branch selection, the kernel
+                            // `if (__builtin_constant_p(word))` shape) a
+                            // known bit-count builtin never executes and the
+                            // runtime-builtin branch is K-11's scope, so the
+                            // call stays silent and types as `int` — exactly
+                            // its clang type. The diagnostic still fires on
+                            // the live flow.
+                            if self.dead_arm_depth > 0 && is_const_bitop(name) {
+                                return Ok(C11Type::Int);
+                            }
                             return Err(c11_error(
                                 self.file,
                                 nspan.clone(),

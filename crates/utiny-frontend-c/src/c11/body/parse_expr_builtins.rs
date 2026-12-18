@@ -75,7 +75,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     "__builtin_constant_p" => {
                         return Ok(Some(self.parse_constant_p_body(span)?));
                     }
-                    _ => {}
+                    // Bit-count family (W5-I): a constant argument folds to
+                    // an `int` literal via the shared W5-F table; anything
+                    // else keeps the ordinary path below.
+                    other => {
+                        if let Some(folded) = self.parse_bitops_const_body(other)? {
+                            return Ok(Some(folded));
+                        }
+                    }
                 }
             }
         }

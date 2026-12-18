@@ -11,7 +11,8 @@
 use super::*;
 
 mod bitops_const_fn;
-use bitops_const_fn::{lookup_const_bitop, parse_const_bitop};
+use bitops_const_fn::lookup_const_bitop;
+use bitops_const_fn::parse_const_bitop;
 
 /// Scans one balanced `__builtin_choose_expr` argument, returning the token
 /// range before the top-level `,` or closing `)` (shared with the `typeof`
@@ -190,6 +191,34 @@ pub(super) fn try_parse_const_gnu_builtin(
         }
     };
     Some(res)
+}
+
+/// Body-channel entry (W5-I): folds a bit-count builtin whose argument
+/// parses as an integer constant expression, reusing the shared
+/// `(name -> parameter type -> fold)` table in `bitops_const_fn` so the
+/// top-level constant parser and the body channel cannot drift apart.
+/// `None` marks a non-bitop name; the inner `Err` (non-constant argument,
+/// `clz(0)`/`ctz(0)` domains) keeps the caller on its pre-existing
+/// diagnostic path.
+/// Body-channel name check (W5-I):  when  is a bit-count
+/// builtin row of the shared table. Returns true when so, so no private
+/// type leaks through the signature.
+pub(in crate::c11) fn is_const_bitop(name: &str) -> bool {
+    lookup_const_bitop(name).is_some()
+}
+
+pub(in crate::c11) fn try_fold_const_bitop_tokens(
+    name: &str,
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+) -> Option<C11Result<ConstVal>> {
+    let spec = lookup_const_bitop(name)?;
+    Some(parse_const_bitop(
+        name, spec, tokens, index, file, source_len, env,
+    ))
 }
 
 pub(in crate::c11) fn span_at(tokens: &[Token], index: usize, source_len: usize) -> Range<usize> {

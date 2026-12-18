@@ -40,4 +40,7 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     pub(super) stmt_expr_depth: usize,
     pub(super) stmt_expr_result_ty: Option<C11Type>,
     pub(super) int128_reported: bool, // K-15 gate: one E-ABI-INT128 diag per function body
+    /// >0 while parsing a constant-condition dead arm (W5-I): known
+    /// bit-count builtins with non-constant args stay silent there.
+    pub(super) dead_arm_depth: usize,
 }

@@ -25,6 +25,22 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.push_warning(w);
             }
         }
+        // GNU `if (__builtin_constant_p(x))` idiom (kernel:
+        // arch/x86/include/asm/bitops.h:287): a constant condition picks its
+        // branch at parse time — the same contract as the body-channel
+        // `__builtin_choose_expr`, whose unselected branch parses for
+        // validity but is never lowered (clang parity). A folded condition
+        // cannot carry side effects: `const_int_value` only leaves constant
+        // leaves, so skipping its emission drops no observable evaluation.
+        match cond.const_int_value(self.env) {
+            None => self.parse_if_two_arm(cond, if_span),
+            Some(0) => self.parse_if_constant_false(),
+            Some(_) => self.parse_if_constant_true(),
+        }
+    }
+
+    /// The original two-arm lowering: both branches lower and merge.
+    fn parse_if_two_arm(&mut self, cond: Expr, if_span: Range<usize>) -> C11Result<bool> {
         self.lower_condition(&cond)?;
         let (yes, no) = self.branch();
         let pre_inits = self.snapshot_inits();
@@ -51,5 +67,61 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             (y, n) => y.or(n),
         };
         Ok(then_term && else_term)
+    }
+
+    /// Parses one arm into an isolated no-emit block: the tokens parse for
+    /// validity (syntax and type diagnostics stay), but nothing reaches the
+    /// IR. Initializers recorded inside the dead arm are discarded by the
+    /// caller via `restore_inits`.
+    fn parse_dead_arm(&mut self) -> C11Result<bool> {
+        let saved_emit = self.emit_ir;
+        let dead = self.new_block();
+        self.current = Some(dead);
+        self.emit_ir = false;
+        self.dead_arm_depth += 1;
+        let parsed = self.parse_statement();
+        // Restored even on the error path so the live flow keeps emitting.
+        self.dead_arm_depth -= 1;
+        self.emit_ir = saved_emit;
+        // The arm never executes, but its blocks still go through the IR
+        // shape check: no-emit mode skipped the value instructions while
+        // statement terminators (a return with an operand count) still
+        // expect them, so every dead block ends in a stack-neutral
+        // self-jump instead of inheriting the skipped shape.
+        for b in dead..self.blocks.len() {
+            self.blocks[b].terminator = TerminatorV2::Jump { target: b };
+        }
+        self.current = None;
+        parsed
+    }
+
+    /// Constant-false `if` (the kernel `__builtin_constant_p(word)` shape):
+    /// the then-arm is dead; the else-arm, if any, is the only live
+    /// continuation and lowers on the pre-if block. No test is emitted: the
+    /// folded condition has no side effects.
+    fn parse_if_constant_false(&mut self) -> C11Result<bool> {
+        let pre_inits = self.snapshot_inits();
+        let live = self.current;
+        self.parse_dead_arm()?;
+        self.restore_inits(&pre_inits);
+        self.current = live;
+        if self.consume_kw("else") {
+            return self.parse_statement();
+        }
+        Ok(false)
+    }
+
+    /// Constant-true `if`: the then-arm is the only live continuation (no
+    /// test is emitted); the else-arm, if any, is dead.
+    fn parse_if_constant_true(&mut self) -> C11Result<bool> {
+        let then_term = self.parse_statement()?;
+        let then_exit = self.current;
+        let then_inits = self.snapshot_inits();
+        if self.consume_kw("else") {
+            self.parse_dead_arm()?;
+            self.restore_inits(&then_inits);
+        }
+        self.current = then_exit;
+        Ok(then_term)
     }
 }

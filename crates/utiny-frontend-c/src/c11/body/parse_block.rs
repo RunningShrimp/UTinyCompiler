@@ -187,6 +187,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.check_unused_scope(&popped);
             }
         }
+        // AG-2: the function-body block (`block_depth == 1`; labels are
+        // function-scoped in C) finalizes the `asm goto` label table. The
+        // body is lowered with `push_scope == false` (the parameter scope is
+        // pre-pushed by the caller), so this sits outside the scope cleanup.
+        if self.block_depth == 1 {
+            self.finish_asm_goto_labels()?;
+        }
         self.block_depth -= 1;
         if self.stmt_expr_depth != usize::MAX {
             self.stmt_expr_depth -= 1;

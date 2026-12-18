@@ -131,8 +131,9 @@ fn c11_v3_profile_still_rejects_asm() {
     assert!(err.contains("E-C11-DECLARATION"), "{}", err);
 }
 
-/// `asm goto` changes control flow and needs terminator plumbing that is
-/// explicitly out of scope: refuse it with a structured diagnostic instead of
+/// `asm goto` parses and builds since AG-2 (the label table lives in the IR:
+/// `AsmAt.goto_labels` plus an `AsmGoto` terminator); the native LIR channel
+/// still refuses to lower it with a structured diagnostic instead of
 /// silently dropping the labels.
 #[test]
 fn asm_goto_reports_structured_gap() {
@@ -146,8 +147,17 @@ fn asm_goto_reports_structured_gap() {
         "}",
     ]
     .join("\n");
-    let err = build(&p, "c11-native/0.5", &src).expect_err("asm goto must be refused");
-    assert!(err.contains("E-C11-ASM-GOTO"), "{}", err);
+    let outcome = build(&p, "c11-native/0.5", &src).expect("asm goto must parse and build");
+    let verified = match &outcome.program {
+        CompiledProgram::V2(v) => v,
+        _ => panic!("expected a V2 program"),
+    };
+    let err = utiny_compiler::driver::lower_to_lir(verified)
+        .expect_err("labeled asm must refuse to lower");
+    assert!(
+        err.diagnostics.iter().any(|d| d.code == "E-C11-ASM-GOTO"),
+        "{err:?}"
+    );
 }
 
 /// File-scope basic asm (`asm(".text\n");` — kernel init.h

@@ -92,6 +92,7 @@ pub(super) fn lower_impl(
         stmt_expr_depth: usize::MAX,
         stmt_expr_result_ty: None,
         int128_reported: false,
+        asm_goto: AsmGotoCtx::default(),
         block_fn_scopes: vec![BTreeMap::new()],
     };
     if emit_ir {
@@ -244,7 +245,6 @@ pub(super) fn lower_impl(
     } else if lowerer.current.is_some() {
         lowerer.end(TerminatorV2::Return { count: 0 });
     }
-
     let rem = lowerer.recovery_steps;
     let should_emit = lowerer.emit_ir && !had_fn_errors;
     let blocks = lowerer.blocks;

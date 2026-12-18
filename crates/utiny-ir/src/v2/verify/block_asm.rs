@@ -41,3 +41,35 @@ pub(super) fn verify_asm(
     }
     Ok(true)
 }
+
+/// AG-2 block-level `asm goto` pairing: an `AsmGoto` terminator must follow
+/// an `AsmAt` instruction in the same block (the asm statement itself), carry
+/// exactly one target per source label, and the source labels must be unique
+/// within it. Plain asm (any other terminator) is unconstrained here.
+pub(super) fn verify_asm_goto_pairing(block: &BlockIrV2) -> DiagnosticResult<()> {
+    let TerminatorV2::AsmGoto { targets, labels } = &block.terminator else {
+        return Ok(());
+    };
+    if targets.len() != labels.len() {
+        return Err(invalid(
+            "E-IR-ASM-GOTO",
+            "the asm_goto terminator must carry exactly one target per source label",
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for label in labels {
+        if !seen.insert(label.as_str()) {
+            return Err(invalid(
+                "E-IR-ASM-GOTO",
+                "asm_goto source labels must be unique within one terminator",
+            ));
+        }
+    }
+    match block.instructions.last() {
+        Some(InstructionV2::AsmAt { .. }) => Ok(()),
+        _ => Err(invalid(
+            "E-IR-ASM-GOTO",
+            "an asm_goto terminator must directly follow an asm instruction in the same block",
+        )),
+    }
+}

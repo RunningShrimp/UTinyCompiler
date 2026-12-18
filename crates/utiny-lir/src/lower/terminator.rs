@@ -27,6 +27,14 @@ impl Lowerer<'_> {
                     if_false: *if_false,
                 }
             }
+            TerminatorV2::AsmGoto { .. } => {
+                return Err(Diagnostic::ir_invalid(
+                    "E-C11-ASM-GOTO",
+                    "lower",
+                    "`asm goto` control flow reached the native lowering: the frontend accepts it, this channel does not lower labeled inline assembly yet",
+                    "the labeled asm instruction in this block is refused the same way",
+                ));
+            }
         })
     }
 }

@@ -95,11 +95,15 @@ fn verify_block_inner(
         }
     }
 
-    verify_terminator(block.terminator, &mut stack, func, table)?;
+    verify_terminator(&block.terminator, &mut stack, func, table)?;
+    super::block_asm::verify_asm_goto_pairing(block)?;
     if !stack.is_empty() {
         return Err(stack_err());
     }
-    if successors(block.terminator).any(|t| t >= func.blocks.len()) {
+    if successors(&block.terminator)
+        .iter()
+        .any(|t| *t >= func.blocks.len())
+    {
         return Err(invalid(
             "E-IR-JUMP",
             "jump target does not refer to a block",
@@ -170,14 +174,14 @@ fn verify_instruction(
 }
 
 fn verify_terminator(
-    term: TerminatorV2,
+    term: &TerminatorV2,
     stack: &mut Vec<TypeId>,
     func: &FunctionIrV2,
     table: &TypeTable,
 ) -> DiagnosticResult<()> {
     match term {
         TerminatorV2::Return { count } => {
-            if count != func.results.len() {
+            if *count != func.results.len() {
                 return Err(invalid(
                     "E-IR-SHAPE",
                     "return value count does not match function signature",
@@ -189,6 +193,7 @@ fn verify_terminator(
         }
         TerminatorV2::Branch { .. } => pop_expect(stack, table.bool_id())?,
         TerminatorV2::Jump { .. } => {}
+        TerminatorV2::AsmGoto { .. } => {}
     }
     Ok(())
 }

@@ -181,6 +181,13 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                     "br i1 {cond}, label %bb{if_true}, label %bb{if_false}"
                 ));
             }
+            TerminatorV2::AsmGoto { .. } => {
+                return Err(native_codegen_error(
+                    "E-NATIVE-ASM",
+                    "`asm goto` control flow is not representable in the llvm-ir backend",
+                    "emit through c11-emit (c11-native profile) instead; the labeled asm instruction of this block is refused the same way",
+                ));
+            }
         }
         Ok(())
     }

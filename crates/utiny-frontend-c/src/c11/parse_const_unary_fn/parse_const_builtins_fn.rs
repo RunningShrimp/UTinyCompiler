@@ -184,6 +184,7 @@ pub(super) fn try_parse_const_gnu_builtin(
         "__builtin_bswap16" | "__builtin_bswap32" | "__builtin_bswap64" => {
             parse_const_bswap(name, tokens, index, file, source_len, env)
         }
+        "__builtin_strlen" => parse_const_strlen(tokens, index, file, source_len),
         _ => {
             let spec = lookup_const_bitop(name)?;
             parse_const_bitop(name, spec, tokens, index, file, source_len, env)
@@ -197,4 +198,40 @@ pub(in crate::c11) fn span_at(tokens: &[Token], index: usize, source_len: usize)
         .get(index)
         .map(|t| t.span.clone())
         .unwrap_or(source_len..source_len)
+}
+
+/// `__builtin_strlen(<string literal>)` as a constant expression: the
+/// character count of the concatenated literal WITHOUT the terminating NUL
+/// (clang -std=gnu11: strlen("abc") == 3, strlen("") == 0, W5-J). The bytes
+/// come from the same decoded token payload as W5-H's `sizeof(<string
+/// literal>)` (which counts N + 1), so the two agree by construction;
+/// kernel blocker: MODULE_INFO's
+/// `sizeof(info) - 1 == __builtin_strlen(info)` at
+/// include/linux/moduleparam.h:29-35. A non-literal argument keeps the
+/// pre-existing "expected integer constant" diagnostic (clang: not an
+/// integer constant expression). The result is size_t (unsigned 64-bit).
+pub(super) fn parse_const_strlen(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+) -> C11Result<ConstVal> {
+    let sp = span_at(tokens, *index, source_len);
+    *index += 1;
+    expect_slice_sym(tokens, index, "(", file, source_len)?;
+    let bytes = take_string_literal_bytes(tokens, index).ok_or_else(|| {
+        c11_error(
+            file,
+            sp,
+            "E-TYPE-ARRAY-LENGTH",
+            "type_check",
+            "expected integer constant, found __builtin_strlen",
+        )
+    })?;
+    let n = match bytes.iter().position(|&b| b == 0) {
+        Some(stop) => stop,
+        None => bytes.len(),
+    };
+    expect_slice_sym(tokens, index, ")", file, source_len)?;
+    Ok(ConstVal::new(i128::from(n as u64), 64, true))
 }

@@ -9,12 +9,15 @@ impl Lowerer<'_> {
         stack: &mut Vec<TypedReg>,
     ) -> DiagnosticResult<()> {
         match inst {
-            InstructionV2::MarkReadonly { ptr_ty } => {
-                let p = self.pop(stack, "MarkReadonly")?;
-                stack.push(TypedReg {
-                    reg: p.reg,
-                    ty: *ptr_ty,
-                });
+            InstructionV2::MarkReadonly { .. } => {
+                // The VM consumes the operand (`step_ptr.rs` pops the pointer
+                // without pushing it back); read-only tracking is a
+                // VM-memory-model concern with no lowered form. Pushing the
+                // popped value back here used to leave a phantom operand that
+                // shifted every later multi-pop binding by one slot, e.g. the
+                // final `StorePtrAt` of a global string-literal init stored
+                // the literal buffer into itself instead of into its cell.
+                self.pop(stack, "MarkReadonly")?;
             }
             InstructionV2::LoadPtrAt { ptr_ty, .. } => {
                 let target = self.pointee(*ptr_ty)?;

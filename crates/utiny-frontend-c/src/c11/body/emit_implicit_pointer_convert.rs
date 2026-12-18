@@ -91,11 +91,28 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         ) = (from, to)
         {
             // C11 6.3.2.1: array lvalue decays to a pointer to its first
-            // element, then converts to the target pointer type.
-            if **t2 == C11Type::Void || c11_types_compatible(elem, t2, self.env) {
+            // element, then converts to the target pointer type. A target
+            // of incomplete-array type (W5-B: `int arr[3]; a2 *p = arr;`)
+            // accepts the same element type.
+            if **t2 == C11Type::Void
+                || c11_types_compatible(elem, t2, self.env)
+                || matches!(&**t2, C11Type::IncompleteArray(t2e)
+                    if c11_types_compatible(elem, t2e, self.env))
+            {
                 self.emit_pointer_cast(from, to, span);
                 return Ok(true);
             }
+        }
+        if let (C11Type::IncompleteArray(elem), C11Type::Pointer { .. }) = (from, to) {
+            // W5-B (C11 6.3.2.1): an incomplete-array lvalue (the deref of a
+            // pointer to it) decays to a pointer just like a sized array;
+            // the stack already holds the element-address carrier.
+            let elem_ptr = C11Type::Pointer {
+                target: elem.clone(),
+                quals: Qualifiers::default(),
+            };
+            self.emit_pointer_cast(&elem_ptr, to, span);
+            return Ok(true);
         }
         if let (
             C11Type::Vla(elem),

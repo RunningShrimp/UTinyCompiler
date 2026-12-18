@@ -141,6 +141,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                                 "cannot dereference void*",
                             ));
                         }
+                        if matches!(**target, C11Type::IncompleteArray(_)) {
+                            // W5-B (C11 6.5.2.1: (*pp)[i] is pp[i]): the deref
+                            // of a pointer-to-incomplete-array stays an
+                            // address — keep the pointer value on the stack
+                            // instead of loading an unsized aggregate; the
+                            // Index lowering consumes it (lower_expr/index.rs).
+                            return Ok((**target).clone());
+                        }
                         let ptr_ir = self.env.intern_ir(&pty);
                         self.emit(InstructionV2::LoadPtrAt {
                             ptr_ty: ptr_ir,

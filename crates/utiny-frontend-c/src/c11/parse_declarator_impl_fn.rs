@@ -131,6 +131,7 @@ pub(super) fn parse_declarator_impl(
             params,
             return_type: Box::new(ty_after_stars),
         };
+        reject_array_return(file, &span, &fptr)?;
         for &dim in array_dims.iter().rev() {
             fptr = C11Type::Array(Box::new(fptr), dim);
         }
@@ -197,6 +198,7 @@ pub(super) fn parse_declarator_impl(
             params,
             return_type: Box::new(ty_after_stars),
         };
+        reject_array_return(file, &span, &fptr)?;
         env.intern_ir(&fptr);
         return Ok((name, fptr, final_quals, span));
     }
@@ -228,5 +230,35 @@ pub(super) fn parse_declarator_impl(
             "'_Atomic' qualifier cannot be applied to an array type",
         ));
     }
+    // C11 6.7.6.3p7: a parameter declared with an array type adjusts to a
+    // pointer to the element type — including types that arrive incomplete
+    // through a typedef-name (`const match_table_t t`, parser.h:30); the
+    // qualifiers apply to the element (W5-B).
+    if let (true, C11Type::IncompleteArray(elem)) = (decay_unsized_array, &final_ty) {
+        let ptr = C11Type::Pointer {
+            target: elem.clone(),
+            quals: final_quals,
+        };
+        env.intern_ir(&ptr);
+        return Ok((name, ptr, final_quals, span));
+    }
     Ok((name, final_ty, final_quals, span))
+}
+
+/// W5-B (C11 6.7.6.3): a function cannot return an incomplete array type
+/// (clang -std=gnu11: "function cannot return array type"); the
+/// `typedef T name[]` typedef-name stays incomplete in return position.
+fn reject_array_return(file: &str, span: &Range<usize>, ty: &C11Type) -> C11Result<()> {
+    if let C11Type::FuncPtr { return_type, .. } = ty {
+        if matches!(**return_type, C11Type::IncompleteArray(_)) {
+            return Err(c11_error(
+                file,
+                span.clone(),
+                "E-TYPE-INCOMPLETE",
+                "type_check",
+                "function cannot return an incomplete array type",
+            ));
+        }
+    }
+    Ok(())
 }

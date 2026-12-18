@@ -145,7 +145,13 @@ impl C11TypeEnv {
             C11Type::Union(id) => self.unions[*id].ir_id,
             C11Type::Enum(id) => self.enums[*id].ir_id,
             C11Type::Pointer { target, quals } => {
-                let target_id = self.intern_ir(target);
+                // W5-B: a typedef-pointer to an incomplete array is a
+                // pointer to the ELEMENT; the element carrier must not be
+                // wrapped in a second pointer level.
+                let target_id = match &**target {
+                    C11Type::IncompleteArray(elem) => self.intern_ir(elem),
+                    t => self.intern_ir(t),
+                };
                 let allow_arith = !matches!(**target, C11Type::Void);
                 self.table.intern(TypeKind::Pointer {
                     target: target_id,
@@ -177,6 +183,17 @@ impl C11TypeEnv {
                     is_closure: false,
                 })
             }
+            // W5-B: an incomplete array rides the pointer-to-element IR
+            // carrier (same precedent as ) so pointer arithmetic, loads
+            // and verifies through it see one consistent operand type.
+            C11Type::IncompleteArray(elem) => {
+                let elem_id = self.intern_ir(elem);
+                self.table.intern(TypeKind::Pointer {
+                    target: elem_id,
+                    qualifiers: Qualifiers::default(),
+                    allow_arithmetic: true,
+                })
+            }
             C11Type::Aligned(inner, _) => self.intern_ir(inner),
             C11Type::Error => self.table.unit_id(),
         }
@@ -192,7 +209,7 @@ impl C11TypeEnv {
 
     pub(crate) fn size_and_align(&self, ty: &C11Type) -> Option<(u64, u64)> {
         Some(match ty {
-            C11Type::Void | C11Type::Vla(_) => return None,
+            C11Type::Void | C11Type::Vla(_) | C11Type::IncompleteArray(_) => return None,
             C11Type::Bool | C11Type::Char | C11Type::SChar | C11Type::UChar => (1, 1),
             C11Type::Short | C11Type::UShort => (2, 2),
             C11Type::Int | C11Type::UInt | C11Type::Float => (4, 4),

@@ -22,33 +22,9 @@ impl DeclParser {
         let mut cur_ty = return_type;
         let mut cur_quals = base_quals;
         loop {
-            // GNU asm label after the declarator name
-            // (`register unsigned long sp asm("rsp");`): decorative for the
-            // VM target. The asm keywords only become Keyword tokens in the
-            // native profile, so this branch is inert for strict C11.
-            if matches!(
-                self.tokens.get(self.index).map(|t| &t.kind),
-                Some(TokenKind::Keyword(k))
-                    if matches!(k.as_str(), "asm" | "__asm__" | "asm_inline")
-            ) {
-                self.index += 1;
-                self.expect_sym("(")?;
-                let mut depth = 0usize;
-                while let Some(t) = self.tokens.get(self.index) {
-                    match &t.kind {
-                        TokenKind::Symbol(s) if s == "(" => depth += 1,
-                        TokenKind::Symbol(s) if s == ")" => {
-                            if depth == 0 {
-                                break;
-                            }
-                            depth -= 1;
-                        }
-                        _ => {}
-                    }
-                    self.index += 1;
-                }
-                self.expect_sym(")")?;
-            }
+            // GNU asm label after the declarator name (`register unsigned
+            // long sp asm("rsp");`): see consume_asm_label_fn.
+            self.consume_asm_label()?;
             // Support unsized `arr[] = { ... }` as well as `[N]` / `[M][N]`
             let unsized_elem = if matches!(
                 (self.tokens.get(self.index), self.tokens.get(self.index + 1)),
@@ -109,6 +85,20 @@ impl DeclParser {
                     .max(1);
                 cur_ty = C11Type::Array(Box::new(elem_ty), count as u64);
                 env.intern_ir(&cur_ty);
+            }
+            // W5-B (C11 6.7.7p17): a `typedef T name[]` definition with an
+            // initializer completes with its own length; without one the
+            // object stays incomplete unless `extern` (C11 6.9.2).
+            if let C11Type::IncompleteArray(elem) = cur_ty.clone() {
+                cur_ty = super::finish_incomplete_array_fn::finish_incomplete_array_def(
+                    elem,
+                    init_tokens.as_deref(),
+                    is_extern,
+                    &cur_name,
+                    cur_span.clone(),
+                    &self.file,
+                    env,
+                )?;
             }
             if is_constexpr {
                 let Some(ref itoks) = init_tokens else {

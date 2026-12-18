@@ -31,6 +31,7 @@ impl C11TypeEnv {
             C11Type::LongDoubleComplex => "long double _Complex".to_owned(),
             C11Type::Array(elem, len) => format!("{}[{len}]", self.display_name(elem)),
             C11Type::Vla(elem) => format!("{}[*]", self.display_name(elem)),
+            C11Type::IncompleteArray(elem) => format!("{}[]", self.display_name(elem)),
             C11Type::Struct(id) => format!("struct {}", self.structs[*id].name),
             C11Type::Union(id) => format!("union {}", self.unions[*id].name),
             C11Type::Enum(id) => format!("enum {}", self.enums[*id].name),

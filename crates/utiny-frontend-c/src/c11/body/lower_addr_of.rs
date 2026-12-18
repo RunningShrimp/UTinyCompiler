@@ -163,6 +163,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         let bty = self.lower_expr(base)?;
                         match bty {
                             C11Type::Pointer { target, quals } => {
+                                // W5-B (C11 6.7.7p17): a subscript of a
+                                // pointer-to-incomplete-array is the element
+                                // itself (pp[i] has the element type, one
+                                // stride, no bounds).
+                                let target = match *target {
+                                    C11Type::IncompleteArray(elem) => elem,
+                                    other => Box::new(other),
+                                };
                                 let pty = C11Type::Pointer { target, quals };
                                 let pir = self.env.intern_ir(&pty);
                                 (pty, pir)

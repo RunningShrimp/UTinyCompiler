@@ -1,4 +1,7 @@
+mod compat_types_fn;
+
 use super::*;
+pub(crate) use compat_types_fn::c11_types_compatible;
 
 pub(super) fn sync_c11_top_level(
     parser: &mut DeclParser,
@@ -124,66 +127,6 @@ pub(super) fn signatures_compatible(a: &Signature, b: &Signature, env: &C11TypeE
             .iter()
             .zip(&b.params)
             .all(|(x, y)| c11_types_compatible(x, y, env))
-}
-
-pub(crate) fn c11_types_compatible(a: &C11Type, b: &C11Type, env: &C11TypeEnv) -> bool {
-    if a == b || a.is_poisoned() || b.is_poisoned() {
-        return true;
-    }
-    match (a, b) {
-        (C11Type::Struct(id1), C11Type::Struct(id2)) => {
-            let s1 = &env.structs[*id1];
-            let s2 = &env.structs[*id2];
-            s1.name == s2.name && s1.def_digest == s2.def_digest
-        }
-        (C11Type::Union(id1), C11Type::Union(id2)) => {
-            let u1 = &env.unions[*id1];
-            let u2 = &env.unions[*id2];
-            u1.name == u2.name && u1.def_digest == u2.def_digest
-        }
-        (C11Type::Enum(id1), C11Type::Enum(id2)) => {
-            let e1 = &env.enums[*id1];
-            let e2 = &env.enums[*id2];
-            e1.name == e2.name && e1.variants == e2.variants
-        }
-        (C11Type::Array(e1, l1), C11Type::Array(e2, l2)) => {
-            l1 == l2 && c11_types_compatible(e1, e2, env)
-        }
-        (
-            C11Type::Pointer {
-                target: t1,
-                quals: q1,
-            },
-            C11Type::Pointer {
-                target: t2,
-                quals: q2,
-            },
-        ) => {
-            q1.is_const == q2.is_const
-                && q1.is_volatile == q2.is_volatile
-                && q1.is_restrict == q2.is_restrict
-                && q1.is_atomic == q2.is_atomic
-                && c11_types_compatible(t1, t2, env)
-        }
-        (
-            C11Type::FuncPtr {
-                params: p1,
-                return_type: r1,
-            },
-            C11Type::FuncPtr {
-                params: p2,
-                return_type: r2,
-            },
-        ) => {
-            c11_types_compatible(r1, r2, env)
-                && p1.len() == p2.len()
-                && p1
-                    .iter()
-                    .zip(p2)
-                    .all(|(x, y)| c11_types_compatible(x, y, env))
-        }
-        _ => false,
-    }
 }
 
 pub(super) fn declaration_environment(

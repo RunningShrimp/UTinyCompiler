@@ -18,7 +18,32 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.record_suppressed_once();
             return Ok(());
         }
-        if c11_types_compatible(from, to, self.env) {
+        let frontend_compatible = c11_types_compatible(from, to, self.env);
+        // W5-B: the incomplete-array composite rule (C11 6.2.7) makes the C
+        // types compatible while their IR carriers still differ
+        // (Pointer{Array{len}} vs the element carrier), so a PtrToPtr cast
+        // must be emitted instead of skipping the conversion. The check is
+        // the interned carrier pair itself, scoped to types that involve an
+        // incomplete array anywhere inside.
+        fn touches_incomplete_array(t: &C11Type) -> bool {
+            match t {
+                C11Type::IncompleteArray(_) => true,
+                C11Type::Pointer { target, .. }
+                | C11Type::Array(target, _)
+                | C11Type::Aligned(target, _)
+                | C11Type::Vla(target) => touches_incomplete_array(target),
+                _ => false,
+            }
+        }
+        let ir_carriers_differ = frontend_compatible
+            && from != to
+            && (touches_incomplete_array(from) || touches_incomplete_array(to))
+            && {
+                let fir = self.env.intern_ir(from);
+                let tir = self.env.intern_ir(to);
+                fir != tir
+            };
+        if frontend_compatible && !ir_carriers_differ {
             return Ok(());
         }
         if self.emit_implicit_pointer_convert(from, to, span)? {

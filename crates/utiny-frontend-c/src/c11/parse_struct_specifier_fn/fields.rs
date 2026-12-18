@@ -1,3 +1,5 @@
+mod check_member_ty_fn;
+
 use super::*;
 
 use super::fields_bitfield::{parse_anon_bitfield, parse_named_bitfield};
@@ -255,32 +257,15 @@ pub(super) fn parse_struct_fields(
         // separated by commas ("unsigned char buf[8], *p;"). Each subsequent
         // declarator restarts at the top of the loop, where its own pointer
         // stars are parsed against the shared base type.
-        // ISO C11 6.7.2.1p18 gives a flexible array member an incomplete type,
-        // so a strictly conforming program cannot nest such a struct by value.
-        // GNU C (gcc and clang) accepts the nesting and treats the member as
-        // if the flexible array were a zero-length array: its size ends at the
-        // first byte after the last non-flexible member and the alignment is
-        // unchanged. linux-7.3.8 relies on this extension
-        // (arch/x86/include/asm/setup_data.h `struct pci_setup_rom { struct
-        // setup_data data; ... }`), so the GNU dialect accepts it while the
-        // strict ISO profiles keep rejecting.
-        if matches!(fty, C11Type::Struct(id) if env.structs[id].has_flex_array)
-            && env.mode != CStandardMode::C11Native
-        {
-            return Err(c11_error(
-                file,
-                fspan,
-                "E-TYPE-FLEX-ARRAY",
-                "type_check",
-                "struct with flexible array member cannot be nested by value",
-            ));
-        }
+        let (fty, member_is_flex) =
+            check_member_ty_fn::check_member_ty(fty, &parsed_fields, &fspan, file, env)?;
+        saw_flex |= member_is_flex;
         parsed_fields.push(ParsedField {
             name: Some(fname),
             ty: wrap_field_aligned(fty, &ffacts),
             bf_width: None,
             span: fspan,
-            is_flex: false,
+            is_flex: member_is_flex,
             is_anon: false,
             facts: ffacts,
         });

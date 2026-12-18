@@ -43,9 +43,26 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     /// Lowers `break;`. The dispatch consumed the `break`.
+    ///
+    /// W5-P: `break` terminates the current path, so it returns `true` like
+    /// `goto`/`return`. Branch merges in `parse_if_statement` then fold only
+    /// the fall-through branches and no longer carry the unassigned state of
+    /// a break path into the statements after the `if`. The init state at the
+    /// break point is snapshotted (real loops only) so the enclosing loop in
+    /// `parse_statement/loops.rs` can merge break-path states into its exit
+    /// state; reads after the loop keep reporting when a break path leaves
+    /// the variable unassigned.
     pub(super) fn parse_break_statement(&mut self) -> C11Result<bool> {
         let span = self.tokens[self.index - 1].span.clone();
         self.expect_sym(";")?;
+        // Snapshot before taking `current`; switches (`continue_block == None`)
+        // keep their existing behavior and are out of W5-P scope.
+        let snapshot = match self.loops.last() {
+            Some(ctx) if ctx.continue_block.is_some() && self.current.is_some() => {
+                Some(self.snapshot_inits())
+            }
+            _ => None,
+        };
         let Some(ctx) = self.loops.last_mut() else {
             return Err(c11_error(
                 self.file,
@@ -57,11 +74,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         };
         ctx.has_break = true;
         ctx.breaks.extend(self.current.take());
+        if let Some(inits) = snapshot {
+            ctx.break_inits.push(inits);
+        }
         self.last_terminator_span = Some(span);
-        Ok(false)
+        Ok(true)
     }
 
     /// Lowers `continue;`. The dispatch consumed the `continue`.
+    ///
+    /// W5-P: like `break`, `continue` ends the current path and returns
+    /// `true`, so branch merges do not fold its state into later statements.
     pub(super) fn parse_continue_statement(&mut self) -> C11Result<bool> {
         let span = self.tokens[self.index - 1].span.clone();
         self.expect_sym(";")?;
@@ -77,6 +100,6 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let target = ctx.continue_block;
         self.jump(target);
         self.last_terminator_span = Some(span);
-        Ok(false)
+        Ok(true)
     }
 }

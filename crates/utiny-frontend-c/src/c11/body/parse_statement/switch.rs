@@ -30,6 +30,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.loops.push(LoopCtx {
             continue_block: None,
             breaks: Vec::new(),
+            break_inits: Vec::new(),
             has_break: false,
         });
         while !self.consume_sym("}") {

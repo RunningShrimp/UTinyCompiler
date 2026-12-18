@@ -1,14 +1,57 @@
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
+    /// W5-P: merge the init states captured at each `break;` of the loop that
+    /// just ended into the current (loop-exit) state. A variable stays
+    /// definitely initialized only if it is initialized on the linear
+    /// fall-through state AND on every break path; otherwise it becomes
+    /// `MaybeInit`, preserving the "may be uninitialized" semantics of
+    /// `E-CHECK-UNINIT-READ` for reads after the loop. Locals declared inside
+    /// the loop body are out of scope at the exit and are skipped naturally.
+    fn merge_break_inits(
+        &mut self,
+        snaps: &[Vec<BTreeMap<String, (InitState, bool)>>],
+        branch_span: &Range<usize>,
+    ) {
+        if snaps.is_empty() {
+            return;
+        }
+        for (idx, sc) in self.scopes.iter_mut().enumerate() {
+            for (k, loc) in sc.iter_mut() {
+                let mut states: Vec<(InitState, bool)> = Vec::with_capacity(snaps.len() + 1);
+                states.push((loc.init, loc.definitely_null));
+                for snap in snaps {
+                    if let Some(sc_snap) = snap.get(idx) {
+                        if let Some(&(init, dnull)) = sc_snap.get(k) {
+                            states.push((init, dnull));
+                        }
+                    }
+                }
+                let all_init = states.iter().all(|&(s, _)| s == InitState::Initialized);
+                let all_uninit = states.iter().all(|&(s, _)| s == InitState::Uninitialized);
+                loc.init = if all_init {
+                    InitState::Initialized
+                } else if all_uninit {
+                    InitState::Uninitialized
+                } else {
+                    loc.uninit_branch_span = Some(branch_span.clone());
+                    InitState::MaybeInit
+                };
+                loc.definitely_null = states.iter().all(|&(_, dnull)| dnull);
+            }
+        }
+    }
+
     /// Lowers `do { ... } while (cond);`. The dispatch consumed the `do`.
     pub(super) fn parse_do_while_statement(&mut self) -> C11Result<bool> {
+        let loop_span = self.tokens[self.index - 1].span.clone();
         let body_blk = self.new_reachable_block();
         let cond_blk = self.new_reachable_block();
         self.jump(body_blk);
         self.loops.push(LoopCtx {
             continue_block: cond_blk,
             breaks: Vec::new(),
+            break_inits: Vec::new(),
             has_break: false,
         });
         self.current = body_blk;
@@ -32,12 +75,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.blocks[b].terminator = TerminatorV2::Jump { target };
             }
         }
+        self.merge_break_inits(&ctx.break_inits, &loop_span);
         self.current = exit;
         Ok(false)
     }
 
     /// Lowers `while (cond) body`. The dispatch consumed the `while`.
     pub(super) fn parse_while_statement(&mut self) -> C11Result<bool> {
+        let loop_span = self.tokens[self.index - 1].span.clone();
         self.expect_sym("(")?;
         let cond = self.parse_expr()?;
         self.expect_sym(")")?;
@@ -66,6 +111,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.loops.push(LoopCtx {
             continue_block: head,
             breaks: Vec::new(),
+            break_inits: Vec::new(),
             has_break: false,
         });
         self.current = body_blk;
@@ -78,6 +124,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.blocks[b].terminator = TerminatorV2::Jump { target };
             }
         }
+        self.merge_break_inits(&ctx.break_inits, &loop_span);
         if always_true && !ctx.has_break {
             self.current = None;
             return Ok(true);
@@ -88,6 +135,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     /// Lowers `for (init; cond; post) body`. The dispatch consumed the `for`.
     pub(super) fn parse_for_statement(&mut self) -> C11Result<bool> {
+        let loop_span = self.tokens[self.index - 1].span.clone();
         self.scopes.push(BTreeMap::new());
         self.emit(InstructionV2::ScopeEnter);
         self.expect_sym("(")?;
@@ -139,6 +187,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.loops.push(LoopCtx {
             continue_block: cont,
             breaks: Vec::new(),
+            break_inits: Vec::new(),
             has_break: false,
         });
         self.current = body_blk;
@@ -151,6 +200,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.blocks[b].terminator = TerminatorV2::Jump { target };
             }
         }
+        self.merge_break_inits(&ctx.break_inits, &loop_span);
         self.current = exit;
         self.emit(InstructionV2::ScopeExit);
         if let Some(popped) = self.scopes.pop() {

@@ -36,6 +36,10 @@ impl Local {
 pub(super) struct LoopCtx {
     pub(super) continue_block: Option<usize>,
     pub(super) breaks: Vec<usize>,
+    /// W5-P: init-state snapshot taken at each `break;` of this loop; merged
+    /// into the loop-exit state so "may be uninitialized" semantics survive
+    /// break paths reaching code after the loop.
+    pub(super) break_inits: Vec<Vec<BTreeMap<String, (InitState, bool)>>>,
     pub(super) has_break: bool,
 }
 

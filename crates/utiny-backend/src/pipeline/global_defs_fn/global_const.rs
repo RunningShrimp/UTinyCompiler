@@ -24,6 +24,14 @@ pub enum GlobalConst {
     Null,
     Str(Vec<u8>),
     Agg(Vec<GlobalConst>),
+    /// N-03c: a designated union member initializer (`{ .c = { 1, 2 } }`).
+    /// A union initializer list without a designator initializes the FIRST
+    /// member, so the active member must travel with the value — positional
+    /// braces silently initialize the wrong member (UNION-BUG.md).
+    UnionInit {
+        field: String,
+        value: Box<GlobalConst>,
+    },
     /// `&base[elem_offset]` — the address of another cell's element.
     PtrCell {
         base: String,

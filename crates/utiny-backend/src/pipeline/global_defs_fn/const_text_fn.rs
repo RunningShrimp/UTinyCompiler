@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use utiny_core::diagnostic::DiagnosticResult;
 use utiny_ir::v2::types::{FloatWidth, IntWidth, TypeId, TypeKind, TypeTable};
 
-use super::c_render_fn::c_decl;
+use super::c_render_fn::c_decl_qualified;
 use super::global_const::{GlobalConst, GlobalDefIR};
 
 /// N-03 render context: the content types of the emitted objects (decides
@@ -54,19 +54,15 @@ pub(super) fn render_c_def_ctx(
     } else {
         "static __attribute__((used)) "
     };
-    let mut prefix = String::new();
-    if def.is_const {
-        prefix.push_str("const ");
-    }
-    if def.is_volatile {
-        prefix.push_str("volatile ");
-    }
     let init = match &def.init {
         None => String::new(),
         Some(k) => format!(" = {}", c_const(table, k, ctx)),
     };
-    let decl = c_decl(table, def.content_ty, &def.name)?;
-    Ok(format!("{storage}{prefix}{decl}{init};"))
+    // N-03c: `const`/`volatile` qualify the object, so a function-pointer
+    // object must carry them inside the declarator (`ret (*const name)(...)`);
+    // other objects keep the prefixed form.
+    let decl = c_decl_qualified(table, def.content_ty, &def.name, def.is_const, def.is_volatile)?;
+    Ok(format!("{storage}{decl}{init};"))
 }
 
 fn c_const(table: &TypeTable, k: &GlobalConst, ctx: &RenderCtx) -> String {
@@ -117,6 +113,9 @@ fn c_const(table: &TypeTable, k: &GlobalConst, ctx: &RenderCtx) -> String {
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("{{ {inner} }}")
+        }
+        GlobalConst::UnionInit { field, value } => {
+            format!("{{ .{field} = {} }}", c_const(table, value, ctx))
         }
         GlobalConst::PtrCell { base, elem_offset } => {
             // A scalar base cannot be indexed (`&g`, never `&g[0]`); an array

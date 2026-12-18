@@ -489,7 +489,9 @@ fn n03_union_inits() {
               union U u1 = {.i = 0x41424344};\n\
               struct WU { int t; union U u; };\n\
               struct WU w = {.t = 1, .u = {.i = 5}};\n\
-              int read_all(void) { return u1.i + w.t + w.u.i; }\n";
+              union UV { int i; struct { char a; char b; } c; };\n\
+              union UV u2 = {.c = {1, 2}};\n\
+              int read_all(void) { return u1.i + w.t + w.u.i + u2.c.a + 10 * u2.c.b; }\n";
     let p = TempProject::new("union", tu);
     compare_with_clang(&p, "union");
 }

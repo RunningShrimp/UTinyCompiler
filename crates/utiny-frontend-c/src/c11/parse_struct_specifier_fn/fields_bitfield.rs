@@ -45,6 +45,7 @@ pub(super) fn parse_anon_bitfield(
         span: colon_span,
         is_flex: false,
         is_anon: false,
+        facts: TypeAttrFacts::none(),
     });
     if !continues_list {
         expect_slice_sym(tokens, index, ";", file, source_len)?;
@@ -94,6 +95,7 @@ pub(super) fn parse_named_bitfield(
         span,
         is_flex: false,
         is_anon: false,
+        facts: TypeAttrFacts::none(),
     });
     if !continues_list {
         expect_slice_sym(tokens, index, ";", file, source_len)?;

@@ -91,11 +91,10 @@ pub(super) fn parse_union_specifier(
         let fstart = tokens[*index].span.clone();
         let (fbase, fquals) =
             parse_type_specifier_with_quals(tokens, index, file, source_len, env)?;
-        // GNU attributes may trail an anonymous nested body
-        // (asm/text-patching.h `struct { ... } __attribute__((packed));`).
-        while is_declaration_attribute_start(tokens, *index) {
-            consume_declaration_attribute(tokens, index, file, source_len)?;
-        }
+        // Member-position GNU attributes feed this member's placement facts
+        // (`int x __attribute__((packed));`); nested-record trailing
+        // attributes are consumed by the nested specifier itself.
+        let mut ffacts = capture_field_align(tokens, index, file, source_len, env)?;
         // ISO C11 §6.7.2.1: an unnamed bit-field as a direct union member
         // (`__u64 :64;` in `__bpf_md_ptr`, include/uapi/linux/bpf.h:6419).
         // It is padding only: gcc/clang keep union size/align driven by the
@@ -146,7 +145,7 @@ pub(super) fn parse_union_specifier(
             expect_slice_sym(tokens, index, ";", file, source_len)?;
             continue;
         }
-        let (fname, fty, fspan, is_anon) = if matches!(
+        let (fname, fty, fspan, is_anon, mut ffacts) = if matches!(
             fbase,
             C11Type::Struct(_) | C11Type::Union(_)
         ) && matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ";")
@@ -157,6 +156,7 @@ pub(super) fn parse_union_specifier(
                 fbase,
                 fstart,
                 true,
+                ffacts,
             )
         } else {
             let (fname, fty, _, fspan) =
@@ -173,6 +173,7 @@ pub(super) fn parse_union_specifier(
                     "named bit-field as a direct union member is not supported",
                 ));
             }
+            ffacts.merge(capture_field_align(tokens, index, file, source_len, env)?);
             expect_slice_sym(tokens, index, ";", file, source_len)?;
             if !seen.insert(fname.clone()) {
                 return Err(c11_error(
@@ -183,7 +184,7 @@ pub(super) fn parse_union_specifier(
                     format!("duplicate union member {fname}"),
                 ));
             }
-            (fname, fty, fspan, false)
+            (fname, fty, fspan, false, ffacts)
         };
         let (fsz, fal) = env.size_and_align(&fty).ok_or_else(|| {
             c11_error(
@@ -194,6 +195,11 @@ pub(super) fn parse_union_specifier(
                 "union member has incomplete type",
             )
         })?;
+        let fal = if ffacts.packed {
+            ffacts.aligned.unwrap_or(1)
+        } else {
+            fal
+        };
         max_size = max_size.max(fsz);
         max_align = max_align.max(fal);
         let fir = env.intern_ir(&fty);

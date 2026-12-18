@@ -71,7 +71,7 @@ pub(super) fn add_type_rules_1(reg: &mut ExplainRegistry) {
                 "user_source",
                 "type_check",
                 "unsupported GNU type attribute",
-                "type-affecting attributes utiny does not implement (mode, address_space, transparent_union, copy, force) and member-level packed are diagnosed instead of silently dropped; packed/aligned are honored in layout",
+                "type-affecting attributes utiny does not implement (mode, address_space, transparent_union, copy, force) and member-level packed on bit-field members are diagnosed instead of silently dropped; member-level packed on ordinary members and packed/aligned are honored in layout",
                 C11_PROFILES,
                 "inspect",
                 "type",

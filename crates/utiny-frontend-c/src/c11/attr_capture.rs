@@ -69,10 +69,10 @@ pub(crate) fn capture_type_attr_facts(
 }
 
 /// Captures member-position attributes (`int __attribute__((aligned(8))) b;`
-/// and `int b __attribute__((aligned(8)));`). Callers wrap the member type
-/// with `wrap_field_aligned`. Member-level `packed` is diagnosed: its
-/// placement rule needs placement-side support the normalized type wrapping
-/// cannot express.
+/// and `int b __attribute__((packed));`). Callers wrap the member type with
+/// `wrap_field_aligned` and carry `facts.packed` into the record layout pass:
+/// member-level `packed` lowers only this member's placement alignment to 1
+/// (clang-measured), which the normalized type wrapping cannot express.
 pub(crate) fn capture_field_align(
     tokens: &[Token],
     index: &mut usize,
@@ -80,24 +80,20 @@ pub(crate) fn capture_field_align(
     source_len: usize,
     env: &mut C11TypeEnv,
 ) -> C11Result<TypeAttrFacts> {
-    let mut facts = TypeAttrFacts::none();
-    while is_declaration_attribute_start(tokens, *index) {
-        let start = *index;
-        let attr_span = tokens[start].span.clone();
-        consume_declaration_attribute(tokens, index, file, source_len)?;
-        let f = attr_facts_from_span(&tokens[start..*index], file, env)?;
-        if f.packed {
-            return Err(c11_error(
-                file,
-                attr_span,
-                "E-C11-ATTR-UNSUPPORTED",
-                "type_check",
-                "member-level __attribute__((packed)) is not supported; pack the record instead",
-            ));
-        }
-        facts.merge(f);
-    }
-    Ok(facts)
+    capture_type_attr_facts(tokens, index, file, source_len, env)
+}
+
+/// Member-level `packed` on a bit-field member stays refused: packed bit-field
+/// placement is not implemented, and an explicit diagnostic beats silently
+/// dropping the attribute (W4-D keeps the refusal for this one shape).
+pub(crate) fn member_packed_bitfield_error(span: Range<usize>, file: &str) -> Box<Diagnostic> {
+    c11_error(
+        file,
+        span,
+        "E-C11-ATTR-UNSUPPORTED",
+        "type_check",
+        "member-level __attribute__((packed)) on a bit-field member is not supported; pack the record instead",
+    )
 }
 
 /// Wraps a member or typedef'd type so `size_and_align` honors

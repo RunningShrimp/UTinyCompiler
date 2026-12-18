@@ -76,16 +76,42 @@ pub(super) fn member_field_type(
             .iter()
             .find(|field| field.name == name)
             .map(|field| field.ty.clone())
-            .or_else(|| flex_member_array_ty(env, *idx, name)),
+            .or_else(|| flex_member_array_ty(env, *idx, name))
+            .or_else(|| promoted_member_ty(env, false, *idx, name)),
         C11Type::Union(idx) => env
             .unions
             .get(*idx)?
             .fields
             .iter()
             .find(|(field, _)| field == name)
-            .map(|(_, ty)| ty.clone()),
+            .map(|(_, ty)| ty.clone())
+            .or_else(|| promoted_member_ty(env, true, *idx, name)),
         _ => None,
     }
+}
+
+/// Member type injected by anonymous struct/union members (C11
+/// 6.7.2.1p13-15): reuses the shared `collect_member_paths` recursion — the
+/// same promoted lookup as ordinary member access, `offsetof` (K-62) and
+/// `_Generic` — so `typeof(p->q)` names the type the expression `p->q`
+/// already has. An ambiguous injected name (C11 6.7.2.1p17) resolves to
+/// `None`, keeping the caller's unknown-member diagnostic instead of
+/// silently folding the first match (the same rule `offsetof_segment`
+/// applies; ambiguity is rejected at the aggregate definition).
+fn promoted_member_ty(
+    env: &C11TypeEnv,
+    is_union: bool,
+    agg_id: usize,
+    name: &str,
+) -> Option<C11Type> {
+    let mut paths = Vec::new();
+    env.collect_member_paths(is_union, agg_id, name, &mut paths);
+    if paths.len() != 1 {
+        return None;
+    }
+    paths
+        .pop()
+        .and_then(|path| path.last().map(|step| step.3.clone()))
 }
 
 /// Flexible array members are registered in `flex_member` instead of the

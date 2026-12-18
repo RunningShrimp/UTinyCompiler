@@ -74,7 +74,7 @@ int main(void) {
     return 0;
 }
 ";
-    run_expect_stdout(&p, "c11-native/0.5", &src, "7\n8\n19\n");
+    run_expect_stdout(&p, "c11-native/0.5", src, "7\n8\n19\n");
 }
 
 /// Same-name static locals in two functions are distinct objects (clang:
@@ -95,7 +95,7 @@ int main(void) {
     return 0;
 }
 ";
-    run_expect_stdout(&p, "c11-native/0.5", &src, "101\n-4\n102\n-3\n103\n");
+    run_expect_stdout(&p, "c11-native/0.5", src, "101\n-4\n102\n-3\n103\n");
 }
 
 /// `&cache` is stable across calls and a store through the pointer is visible
@@ -119,7 +119,7 @@ int main(void) {
     return 0;
 }
 ";
-    run_expect_stdout(&p, "c11-native/0.5", &src, "1\n42\n77\n");
+    run_expect_stdout(&p, "c11-native/0.5", src, "1\n42\n77\n");
 }
 
 /// Static arrays with initializers, the exact video-vga.c shapes: an array
@@ -146,7 +146,7 @@ int main(void) {
     return 0;
 }
 ";
-    run_expect_stdout(&p, "c11-native/0.5", &src, "65\n66\n8\n9\n10\n15\n25\n");
+    run_expect_stdout(&p, "c11-native/0.5", src, "65\n66\n8\n9\n10\n15\n25\n");
 }
 
 /// Status-quo guard: `static const int k = 5;` already lowers (value
@@ -162,7 +162,7 @@ int main(void) {
     return 0;
 }
 ";
-    run_expect_stdout(&p, "c11-native/0.5", &src, "6\n");
+    run_expect_stdout(&p, "c11-native/0.5", src, "6\n");
 }
 
 /// A non-constant initializer is rejected with a clear diagnostic, like
@@ -175,7 +175,7 @@ long gv = 3;
 long f(long x) { static long cache = gv; return x + cache; }
 int main(void) { return (int)f(1); }
 ";
-    let err = build(&p, "c11-native/0.5", &src)
+    let err = build(&p, "c11-native/0.5", src)
         .expect_err("non-constant static initializer must be rejected");
     assert!(
         err.contains("compile-time constant"),
@@ -198,5 +198,5 @@ int main(void) {
     return 0;
 }
 ";
-    run_expect_stdout(&p, "c11/0.3", &src, "7\n8\n19\n");
+    run_expect_stdout(&p, "c11/0.3", src, "7\n8\n19\n");
 }

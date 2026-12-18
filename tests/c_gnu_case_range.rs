@@ -110,7 +110,7 @@ int main(void) {
     run_expect_stdout(
         &p,
         "c11-native/0.5",
-        &src,
+        src,
         "1\n1\n1\n0\n99\n10\n10\n20\n99\n30\n40\n40\n99\n1\n2\n1\n2\n3\n3\n",
     );
 }
@@ -130,7 +130,7 @@ int main(void) {
     return 0;
 }
 ";
-    run_expect_stdout(&p, "c11-native/0.5", &src, "51\n99\n0\n");
+    run_expect_stdout(&p, "c11-native/0.5", src, "51\n99\n0\n");
 }
 
 /// LOW > HIGH: clang only warns ("empty case range specified", build rc=0)
@@ -147,7 +147,7 @@ int main(void) {
     return 0;
 }
 ";
-    let outcome = build(&p, "c11-native/0.5", &src)
+    let outcome = build(&p, "c11-native/0.5", src)
         .unwrap_or_else(|e| panic!("empty case range must build like clang (warning only): {e}"));
     assert!(
         outcome
@@ -179,7 +179,7 @@ fn duplicate_single_case_is_rejected() {
 int f(int v) { switch (v) { case 1: return 1; case 1: return 2; } return 0; }
 int main(void) { return f(0); }
 ";
-    let err = build(&p, "c11-native/0.5", &src).expect_err("duplicate case must be rejected");
+    let err = build(&p, "c11-native/0.5", src).expect_err("duplicate case must be rejected");
     assert!(err.contains("duplicate case"), "got: {err}");
 }
 
@@ -192,7 +192,7 @@ fn range_overlapping_earlier_single_is_rejected() {
 int f(int v) { switch (v) { case 3: return 2; case 1 ... 5: return 1; } return 0; }
 int main(void) { return f(0); }
 ";
-    let err = build(&p, "c11-native/0.5", &src)
+    let err = build(&p, "c11-native/0.5", src)
         .expect_err("range overlapping a single case must be rejected");
     assert!(err.contains("duplicate case"), "got: {err}");
 }
@@ -206,7 +206,7 @@ fn overlapping_ranges_are_rejected() {
 int f(int v) { switch (v) { case 1 ... 5: return 1; case 4 ... 9: return 2; } return 0; }
 int main(void) { return f(0); }
 ";
-    let err = build(&p, "c11-native/0.5", &src).expect_err("overlapping ranges must be rejected");
+    let err = build(&p, "c11-native/0.5", src).expect_err("overlapping ranges must be rejected");
     assert!(err.contains("duplicate case"), "got: {err}");
 }
 
@@ -220,7 +220,7 @@ int f(int v) { switch (v) { case 1 ... 5: return 1; case 3: return 2; } return 0
 int main(void) { return f(0); }
 ";
     let err =
-        build(&p, "c11-native/0.5", &src).expect_err("single case inside a range must be rejected");
+        build(&p, "c11-native/0.5", src).expect_err("single case inside a range must be rejected");
     assert!(err.contains("duplicate case"), "got: {err}");
 }
 
@@ -233,7 +233,7 @@ fn non_constant_endpoint_is_rejected() {
 int f(int v, int a) { switch (v) { case a ... 5: return 1; } return 0; }
 int main(void) { return f(0, 1); }
 ";
-    let err = build(&p, "c11-native/0.5", &src)
+    let err = build(&p, "c11-native/0.5", src)
         .expect_err("non-constant case-range endpoint must be rejected");
     assert!(err.contains("constant"), "got: {err}");
 }
@@ -248,6 +248,6 @@ int f(char c) { switch (c) { case '0' ... '7': return 1; } return 0; }
 int main(void) { return f('3'); }
 ";
     let err =
-        build(&p, "c11/0.3", &src).expect_err("ISO profile must keep rejecting case-range syntax");
+        build(&p, "c11/0.3", src).expect_err("ISO profile must keep rejecting case-range syntax");
     assert!(err.contains("expected symbol"), "got: {err}");
 }

@@ -55,6 +55,7 @@ mod lower_unary;
 mod lower_var_read;
 mod lower_virtual_call;
 mod lowerer;
+mod lowerer_state_types;
 mod map_zip_helper;
 mod stl_dtor_thunk;
 mod vtable_thunk;

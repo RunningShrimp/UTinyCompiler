@@ -99,7 +99,7 @@ pub(super) fn c_decl(table: &TypeTable, ty: TypeId, name: &str) -> DiagnosticRes
         return Err(dynamic_init("an out-of-bounds type id"));
     };
     match kind {
-        TypeKind::Int { width, signed } => Ok(trim_name(&int_c_name(*width, *signed), name)),
+        TypeKind::Int { width, signed } => Ok(trim_name(int_c_name(*width, *signed), name)),
         TypeKind::Bool => Ok(trim_name("bool", name)),
         TypeKind::Float { width } => Ok(trim_name(
             match width {
@@ -289,14 +289,5 @@ pub(super) fn c_type_target(table: &TypeTable, ty: TypeId) -> DiagnosticResult<(
 }
 
 fn int_c_name(width: IntWidth, signed: bool) -> &'static str {
-    match (width, signed) {
-        (IntWidth::I8, true) => "int8_t",
-        (IntWidth::I16, true) => "int16_t",
-        (IntWidth::I32, true) => "int32_t",
-        (IntWidth::I64, true) => "int64_t",
-        (IntWidth::I8, false) => "uint8_t",
-        (IntWidth::I16, false) => "uint16_t",
-        (IntWidth::I32, false) => "uint32_t",
-        (IntWidth::I64, false) => "uint64_t",
-    }
+    super::int_c_name_fn::int_c_name(width, signed)
 }

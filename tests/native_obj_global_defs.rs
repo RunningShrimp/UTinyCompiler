@@ -394,7 +394,7 @@ fn undefined_symbols(obj: &Path) -> Vec<String> {
     );
     let mut rows: Vec<String> = String::from_utf8_lossy(&out.stdout)
         .lines()
-        .map(|l| l.trim().split_whitespace().last().unwrap_or("").to_owned())
+        .map(|l| l.split_whitespace().last().unwrap_or("").to_owned())
         .filter(|l| !l.is_empty())
         .collect();
     rows.sort();

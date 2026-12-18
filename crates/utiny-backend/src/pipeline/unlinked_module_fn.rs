@@ -6,7 +6,6 @@
 //! symbols for the downstream linker. Several modules cannot share one `--out`
 //! path: deterministic usage error (`E-NATIVE-OBJ-MULTI-MODULE`).
 
-use std::fs;
 use std::path::Path;
 
 use utiny_core::diagnostic::DiagnosticResult;
@@ -21,6 +20,7 @@ use super::module_object_cache_fn::cached_module_object;
 use super::native_build_options::{
     NativeBuildInfo, NativeBuildOptions, discover_driver, verify_lir_module,
 };
+use super::object_cache_dir_fn::object_cache_dir;
 use super::offline_info_fn::offline_info;
 use super::toolchain_forms_fn::write_artifact;
 
@@ -288,19 +288,4 @@ fn module_c_text(
         &global_defs,
         &gdefs.absorbed,
     )
-}
-
-fn object_cache_dir(opts: &NativeBuildOptions) -> DiagnosticResult<std::path::PathBuf> {
-    let obj_dir = opts.cache_dir.join("v4").join("obj");
-    fs::create_dir_all(&obj_dir).map_err(|e| {
-        crate::spi::native_config_error(
-            "E-NATIVE-TOOLCHAIN-NOT-FOUND",
-            format!(
-                "failed to create object cache dir `{}`: {e}",
-                obj_dir.display()
-            ),
-            "check cache directory permissions",
-        )
-    })?;
-    Ok(obj_dir)
 }

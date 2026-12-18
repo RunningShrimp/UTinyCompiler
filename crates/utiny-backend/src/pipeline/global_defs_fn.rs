@@ -32,6 +32,7 @@ mod c_render_fn;
 mod const_text_fn;
 mod data_exports_fn;
 mod global_const;
+mod int_c_name_fn;
 mod interp_fn;
 mod interp_value_fn;
 mod render_fn;

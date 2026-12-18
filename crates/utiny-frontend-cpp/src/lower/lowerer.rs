@@ -284,18 +284,8 @@ impl<'u> Lowerer<'u> {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(super) enum CallTarget {
-    Direct(usize),
-    Extern(usize),
-}
-
 // ============================================================================
 // Function body lowering
 // ============================================================================
 
-pub(super) struct LoopCtx {
-    pub(super) break_target: usize,
-    pub(super) continue_target: usize,
-    pub(super) scope_base: usize,
-}
+pub(super) use super::lowerer_state_types::{CallTarget, LoopCtx};

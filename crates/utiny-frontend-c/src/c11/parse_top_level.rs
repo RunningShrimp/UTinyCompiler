@@ -1,7 +1,7 @@
 use super::*;
 
-mod merge_global_redecl_fn;
 mod fn_ptr_global_fn;
+mod merge_global_redecl_fn;
 mod params;
 mod variable_decl;
 

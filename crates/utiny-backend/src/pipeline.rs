@@ -21,6 +21,7 @@ use utiny_lir::{LirFunction, verify_lir_ssa};
 pub mod global_defs_fn;
 mod module_object_cache_fn;
 mod native_build_options;
+mod object_cache_dir_fn;
 mod offline_info_fn;
 mod toolchain_forms_fn;
 mod unlinked_module_fn;

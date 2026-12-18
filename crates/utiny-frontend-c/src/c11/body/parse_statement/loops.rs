@@ -1,31 +1,41 @@
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
-    /// W5-P: merge the init states captured at each `break;` of the loop that
-    /// just ended into the current (loop-exit) state. A variable stays
-    /// definitely initialized only if it is initialized on the linear
-    /// fall-through state AND on every break path; otherwise it becomes
+    /// W5-P2: merge the init states of the paths that can actually reach the
+    /// loop exit. The exit state is the merge of the snapshots captured at
+    /// each `break;`; the linear fall-through state (loop condition turned
+    /// false after the body) is merged in only when the sequential exit is
+    /// reachable — `include_fall_through` is false for compile-time constant
+    /// true conditions (`while (1)` / `for (;;)` / `do { ... } while (1)`
+    /// never fall through). A variable stays definitely initialized only if
+    /// it is initialized on every merged path; otherwise it becomes
     /// `MaybeInit`, preserving the "may be uninitialized" semantics of
     /// `E-CHECK-UNINIT-READ` for reads after the loop. Locals declared inside
     /// the loop body are out of scope at the exit and are skipped naturally.
     fn merge_break_inits(
         &mut self,
         snaps: &[Vec<BTreeMap<String, (InitState, bool)>>],
+        include_fall_through: bool,
         branch_span: &Range<usize>,
     ) {
-        if snaps.is_empty() {
+        if snaps.is_empty() && include_fall_through {
             return;
         }
         for (idx, sc) in self.scopes.iter_mut().enumerate() {
             for (k, loc) in sc.iter_mut() {
                 let mut states: Vec<(InitState, bool)> = Vec::with_capacity(snaps.len() + 1);
-                states.push((loc.init, loc.definitely_null));
+                if include_fall_through {
+                    states.push((loc.init, loc.definitely_null));
+                }
                 for snap in snaps {
                     if let Some(sc_snap) = snap.get(idx) {
                         if let Some(&(init, dnull)) = sc_snap.get(k) {
                             states.push((init, dnull));
                         }
                     }
+                }
+                if states.is_empty() {
+                    continue;
                 }
                 let all_init = states.iter().all(|&(s, _)| s == InitState::Initialized);
                 let all_uninit = states.iter().all(|&(s, _)| s == InitState::Uninitialized);
@@ -63,6 +73,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let cond = self.parse_expr()?;
         self.expect_sym(")")?;
         self.expect_sym(";")?;
+        let always_true = cond.const_int_value(self.env).is_some_and(|v| v != 0);
         self.lower_condition(&cond)?;
         let (yes, mut exit) = self.branch();
         if let (Some(y), Some(b)) = (yes, body_blk) {
@@ -75,7 +86,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.blocks[b].terminator = TerminatorV2::Jump { target };
             }
         }
-        self.merge_break_inits(&ctx.break_inits, &loop_span);
+        self.merge_break_inits(&ctx.break_inits, !always_true, &loop_span);
         self.current = exit;
         Ok(false)
     }
@@ -124,7 +135,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.blocks[b].terminator = TerminatorV2::Jump { target };
             }
         }
-        self.merge_break_inits(&ctx.break_inits, &loop_span);
+        self.merge_break_inits(&ctx.break_inits, !always_true, &loop_span);
         if always_true && !ctx.has_break {
             self.current = None;
             return Ok(true);
@@ -160,6 +171,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Some(self.parse_expr()?)
         };
         self.expect_sym(";")?;
+        // An absent condition is an unconditional sequential-fall-through
+        // blocker: `for (;;)` never exits linearly (W5-P2).
+        let always_true = cond
+            .as_ref()
+            .is_none_or(|c| c.const_int_value(self.env).is_some_and(|v| v != 0));
         let (body_blk, mut exit) = if let Some(ref c) = cond {
             self.lower_condition(c)?;
             self.branch()
@@ -200,7 +216,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.blocks[b].terminator = TerminatorV2::Jump { target };
             }
         }
-        self.merge_break_inits(&ctx.break_inits, &loop_span);
+        self.merge_break_inits(&ctx.break_inits, !always_true, &loop_span);
         self.current = exit;
         self.emit(InstructionV2::ScopeExit);
         if let Some(popped) = self.scopes.pop() {

@@ -35,6 +35,9 @@ impl Local {
 
 pub(super) struct LoopCtx {
     pub(super) continue_block: Option<usize>,
+    /// True only for the `switch` pseudo-context (it exists for `break`
+    /// bookkeeping and must be skipped by `continue` resolution, W5-T2).
+    pub(super) is_switch: bool,
     pub(super) breaks: Vec<usize>,
     pub(super) has_break: bool,
 }

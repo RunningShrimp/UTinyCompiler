@@ -29,6 +29,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let mut case_blocks: Vec<usize> = Vec::new();
         self.loops.push(LoopCtx {
             continue_block: None,
+            is_switch: true,
             breaks: Vec::new(),
             has_break: false,
         });

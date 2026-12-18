@@ -12,6 +12,8 @@ use super::*;
 /// a branch that fails to fold only has to balance-scan when the other one is
 /// selected. When both fold, the result operands take the usual arithmetic
 /// conversions (C11 6.5.15) as before, e.g. `(1 ? -1 : 1U) > 0` holds.
+/// GNU omitted-middle `a ?: b` folds to `a != 0 ? a : b`: the taken branch is
+/// the condition's own value, and `b` stays lazy (AC-STD-NATIVE-10).
 pub(super) fn parse_const_ternary(
     tokens: &[Token],
     index: &mut usize,
@@ -32,7 +34,19 @@ pub(super) fn parse_const_ternary(
     *index += 1;
     let take_true = cond.bits != 0;
     let true_start = *index;
-    let true_res = parse_const_ternary(tokens, index, file, source_len, env);
+    let true_res = if matches!(
+        tokens.get(*index),
+        Some(Token {
+            kind: TokenKind::Symbol(s),
+            ..
+        }) if s == ":"
+    ) {
+        // GNU `a ?: b` (omitted middle operand): the true branch is the
+        // condition value itself; `b` is only folded when `cond == 0`.
+        Ok(cond)
+    } else {
+        parse_const_ternary(tokens, index, file, source_len, env)
+    };
     if true_res.is_err() {
         *index = true_start;
         skip_cond_branch(tokens, index, file, source_len, true)?;

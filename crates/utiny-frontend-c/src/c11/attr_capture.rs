@@ -217,6 +217,17 @@ fn attr_facts_from_seg(
             }
             _ => Vec::new(),
         };
+        if arg.is_empty() {
+            // GNU C aligned 属性省略实参（裸 `aligned` 与空括号形态
+            // `aligned()`）表示目标机最大有用对齐（GNU C 手册 aligned 属性；
+            // x86_64 System V 为 16 字节），不是错误。
+            const MAX_USEFUL_ALIGNMENT: u64 = 16;
+            return Ok(TypeAttrFacts {
+                packed: false,
+                aligned: Some(MAX_USEFUL_ALIGNMENT),
+                transparent_union: false,
+            });
+        }
         let mut i = 0usize;
         let n = parse_const_u64(&arg, &mut i, file, usize::MAX, env).map_err(|_| {
             attr_unsupported_error(

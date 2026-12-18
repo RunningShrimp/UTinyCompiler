@@ -1,5 +1,12 @@
 use super::*;
 
+/// One forward jump edge's init-state snapshot: one scope-layer map each,
+/// mirroring `snapshot_inits`' shape.
+pub(super) type EdgeInits = Vec<BTreeMap<String, (InitState, bool)>>;
+
+/// All recorded edges of one label, in `asm goto` statement order.
+pub(super) type EdgeSnapshots = Vec<EdgeInits>;
+
 /// AG-2 `asm goto` bookkeeping, kept in one default-able struct so the
 /// `BodyLowerer` construction sites only gain a single field line.
 #[derive(Default)]
@@ -12,6 +19,10 @@ pub(super) struct AsmGotoCtx {
     /// function-scoped in C); references to these are backward jumps and are
     /// never reported as undefined.
     pub(super) defined: BTreeSet<String>,
+    /// AG-2 commit 2: init-state snapshots per forward jump edge, keyed by
+    /// the (still unbound) label name; merged into the sequential state when
+    /// the labeled statement binds.
+    pub(super) edges: BTreeMap<String, EdgeSnapshots>,
 }
 
 impl<'a> BodyLowerer<'a, '_, '_> {
@@ -33,6 +44,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 .label_refs
                 .entry(name.clone())
                 .or_insert_with(|| span.clone());
+            // AG-2 commit 2: every forward jump edge carries the current init
+            // state, exactly like a regular goto's merge (the fall-through
+            // path keeps flowing on its own).
+            let snap = self.snapshot_inits();
+            self.asm_goto
+                .edges
+                .entry(name.clone())
+                .or_default()
+                .push(snap);
         }
         let fallthrough = self.new_reachable_block();
         if self.current.is_some() && !labels.is_empty() {
@@ -54,10 +74,19 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.current = fallthrough;
     }
 
-    /// A labeled statement binds one `asm goto` label target.
-    pub(super) fn asm_goto_bind_label(&mut self, name: &str) {
+    /// A labeled statement binds one `asm goto` label target and merges every
+    /// recorded forward jump edge's init state into the sequential state
+    /// ("all initialized / all uninitialized / else MaybeInit", fall-through
+    /// included) — the reads after the label see the merged state.
+    /// Backward edges (label already bound) never record snapshots, so no
+    /// fixpoint iteration is needed.
+    pub(super) fn asm_goto_bind_label(&mut self, name: &str, span: &Range<usize>) {
         self.asm_goto.defined.insert(name.to_owned());
         self.asm_goto.label_refs.remove(name);
+        let edges = self.asm_goto.edges.remove(name);
+        if let Some(snaps) = edges {
+            self.merge_break_inits(&snaps, true, span);
+        }
     }
 
     /// End-of-function check: every label referenced by an `asm goto` table

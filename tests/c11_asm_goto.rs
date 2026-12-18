@@ -467,3 +467,35 @@ fn asm_goto_backward_label_no_misreport() {
     );
     assert_eq!(check.error_count, 0, "ag_09 must not error, got {codes:?}");
 }
+
+/// AG-2 commit 2: the asm goto jump edge makes the target label merge the
+/// pre-jump init state, so a variable assigned only on the fall-through path
+/// reads as "may be uninitialized" after the label.
+#[test]
+fn asm_goto_jump_edge_makes_label_maybe_uninit() {
+    let src = "int main(void) {\n\tint x;\n\tasm goto(\"jmp %l[l1];\" : : : : l1);\n\tx = 1;\nl1:\n\treturn x;\n}\n";
+    let p = TempProject::new("edge-uninit");
+    let input = project(&p, src);
+    let check = Session::new().check(&input);
+    let codes: Vec<_> = check.diagnostics.iter().map(|d| d.code.clone()).collect();
+    assert!(
+        codes.contains(&"E-CHECK-UNINIT-READ".to_owned()),
+        "reading x after the label must report a possible uninitialized read via the asm goto edge, got {codes:?}"
+    );
+}
+
+/// The merge keeps definite initialization definite: when the variable is
+/// initialized before the asm goto, the label read must not be reported.
+#[test]
+fn asm_goto_no_false_uninit_when_initialized() {
+    let src = "int main(void) {\n\tint x = 0;\n\tasm goto(\"jmp %l[l1];\" : : : : l1);\n\tx = 2;\nl1:\n\treturn x;\n}\n";
+    let p = TempProject::new("edge-init");
+    let input = project(&p, src);
+    let check = Session::new().check(&input);
+    let codes: Vec<_> = check.diagnostics.iter().map(|d| d.code.clone()).collect();
+    assert!(
+        !codes.contains(&"E-CHECK-UNINIT-READ".to_owned()),
+        "initialized variable must not be flagged after the label, got {codes:?}"
+    );
+    assert_eq!(check.error_count, 0, "must stay error-free, got {codes:?}");
+}

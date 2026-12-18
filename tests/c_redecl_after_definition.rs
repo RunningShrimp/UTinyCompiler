@@ -233,3 +233,55 @@ int main(void) { printf("%d\n", s.a); return 0; }
     );
     assert_eq!(vm_stdout(&outcome), "5\n");
 }
+
+// N01F-REDECL-04 (defect B, clang judge: tbl[2]==3, sizeof==3): an unsized
+// `extern` redeclaration after the definition must NOT shrink the known
+// length to the unsized-fallback placeholder (1). Baseline:
+// E-CHECK-ARRAY-BOUNDS "constant index 2 out of bounds for array length 1".
+#[test]
+fn unsized_extern_redecl_after_definition_keeps_length() {
+    let p = TempProject::new("redecl04");
+    let outcome = build_outcome(
+        &p,
+        r#"#include <stdio.h>
+const unsigned char tbl[] = {1, 2, 3};
+extern const unsigned char tbl[];
+int main(void) { printf("%d\n", tbl[2]); printf("%d\n", (int)sizeof(tbl)); return 0; }
+"#,
+    );
+    assert_eq!(vm_stdout(&outcome), "3\n3\n");
+}
+
+// N01F-REDECL-05 (declaration-before-definition order; clang judge:
+// tbl[1]==20, sizeof==6): `extern T x[];` first, sized definition after.
+#[test]
+fn unsized_extern_decl_before_sized_definition() {
+    let p = TempProject::new("redecl05");
+    let outcome = build_outcome(
+        &p,
+        r#"#include <stdio.h>
+extern const unsigned short tbl[];
+const unsigned short tbl[] = {10, 20, 30};
+int main(void) { printf("%d\n", tbl[1]); printf("%d\n", (int)sizeof(tbl)); return 0; }
+"#,
+    );
+    assert_eq!(vm_stdout(&outcome), "20\n6\n");
+}
+
+// N01F-REDECL-08 (defect B composite; clang judge: sizeof==20, tbl[4]==0):
+// a sized extern declaration followed by an unsized tentative definition —
+// the composite type keeps the known length (C11 6.2.7). Baseline degraded
+// to the length-1 placeholder.
+#[test]
+fn sized_extern_then_unsized_tentative_keeps_length() {
+    let p = TempProject::new("redecl08");
+    let outcome = build_outcome(
+        &p,
+        r#"#include <stdio.h>
+extern const int tbl[5];
+const int tbl[];
+int main(void) { printf("%d\n", (int)sizeof(tbl)); printf("%d\n", tbl[4]); return 0; }
+"#,
+    );
+    assert_eq!(vm_stdout(&outcome), "20\n0\n");
+}

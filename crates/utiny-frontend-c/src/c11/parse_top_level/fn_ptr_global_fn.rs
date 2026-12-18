@@ -53,6 +53,11 @@ impl DeclParser {
             None
         };
         self.expect_sym(";")?;
+        // Registered so `typeof(*name)` (static_call) resolves, not `int`.
+        // (I-04 G8 conflict resolution: the N-04 extraction dropped this
+        // registration that the pre-existing inline path carried; restoring
+        // it keeps `typeof(*fnptr)` resolvable — c_typeof_chain red.)
+        env.global_var_types.insert(fp_name.clone(), fp_ty.clone());
         self.globals.push(GlobalVarDecl {
             name: fp_name,
             ty: fp_ty,

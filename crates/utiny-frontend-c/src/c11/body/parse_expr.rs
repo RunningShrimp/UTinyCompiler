@@ -65,6 +65,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     fn parse_ternary(&mut self) -> C11Result<Expr> {
         let cond = self.parse_binary(1)?;
         if self.consume_sym("?") {
+            // GNU `a ?: b`: the middle operand is omitted and `a` itself
+            // is the taken branch (evaluated exactly once).
+            if self.peek_sym(":") {
+                self.index += 1;
+                let no = self.parse_ternary()?;
+                let span = cond.span().start..no.span().end;
+                return Ok(Expr::CondOmitted(Box::new(cond), Box::new(no), span));
+            }
             let yes = self.parse_expr()?;
             self.expect_sym(":")?;
             let no = self.parse_ternary()?;

@@ -26,6 +26,15 @@ pub(super) fn parse_const_ternary(
     let cond = parse_const_logor(tokens, index, file, source_len, env)?;
     if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "?") {
         *index += 1;
+        // GNU `a ?: b`: the condition value itself is the taken branch
+        // (its own value when non-zero), typed via the same UAC as `a ? a : b`.
+        if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ":")
+        {
+            *index += 1;
+            let f = parse_const_ternary(tokens, index, file, source_len, env)?;
+            let (ac, fc) = ConstVal::conditional(cond, f);
+            return Ok(if cond.bits != 0 { ac } else { fc });
+        }
         let t = parse_const_ternary(tokens, index, file, source_len, env)?;
         expect_slice_sym(tokens, index, ":", file, source_len)?;
         let f = parse_const_ternary(tokens, index, file, source_len, env)?;

@@ -3,7 +3,7 @@ use super::*;
 mod typeof_helpers;
 use typeof_helpers::{
     binary_sym, combine_binary, ident_expr_type, member_field_type, skip_balanced, span_at,
-    starts_expr, subscript_element_type, sym_at, typeof_expr_choose_expr,
+    subscript_element_type, sym_at, typeof_expr_choose_expr, typeof_expr_paren,
 };
 
 /// Depth cap for `typeof(expr)` type synthesis (GNU expression form).
@@ -31,6 +31,19 @@ pub(crate) fn typeof_expr_type(
     }
     let left = typeof_expr_unary(tokens, index, file, source_len, env, depth)?;
     let mut combined = left;
+    // GNU omitted-middle conditional inside typeof(...): `a ?: b` has the
+    // type of the equivalent `a ? a : b` (clang probe p2, 2026-12-18:
+    // typeof(long ?: int) is long). The ISO `c ? t : f` spelling stays
+    // unsupported here exactly as before.
+    if sym_at(tokens, *index) == Some("?") && sym_at(tokens, *index + 1) == Some(":") {
+        *index += 2;
+        let right = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
+        combined = if combined.is_arithmetic() && right.is_arithmetic() {
+            C11Type::usual_arith_conv(&combined, &right, env)
+        } else {
+            combined
+        };
+    }
     while binary_sym(tokens, *index).is_some() {
         *index += 1;
         let right = typeof_expr_unary(tokens, index, file, source_len, env, depth + 1)?;
@@ -211,43 +224,6 @@ fn typeof_expr_primary(
             "expected expression in typeof(...)",
         )),
     }
-}
-
-fn typeof_expr_paren(
-    tokens: &[Token],
-    index: &mut usize,
-    file: &str,
-    source_len: usize,
-    env: &mut C11TypeEnv,
-    depth: usize,
-) -> C11Result<C11Type> {
-    *index += 1; // opening paren
-    let save = *index;
-    if is_type_specifier_start(tokens.get(*index), env) {
-        let parsed = parse_type_specifier_with_quals(tokens, index, file, source_len, env)
-            .ok()
-            .and_then(|(base, quals)| {
-                parse_pointer_stars(base, quals, tokens, index, file, env).ok()
-            })
-            .and_then(|(ty, _)| {
-                parse_array_suffixes(ty, tokens, index, file, source_len, env).ok()
-            });
-        match parsed {
-            Some(ty) if sym_at(tokens, *index) == Some(")") => {
-                *index += 1; // cast close paren
-                if starts_expr(tokens.get(*index)) {
-                    let _ = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
-                }
-                return Ok(ty);
-            }
-            _ => *index = save, // not a cast after all: rewind and parse as expression
-        }
-    }
-    let inner = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
-    if sym_at(tokens, *index) == Some(")") {
-        *index += 1;
-    }
-    Ok(inner)
 }
 
 /// `_Generic(ctrl, type: expr, ..., default: expr)` in `typeof(...)`: synthesize the

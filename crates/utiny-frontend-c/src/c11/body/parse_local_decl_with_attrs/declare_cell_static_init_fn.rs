@@ -230,6 +230,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.const_expr_kind(t)?;
                 self.const_expr_kind(f)
             }
+            Expr::CondOmitted(a, b, _) => {
+                a.const_int_value(self.env)?;
+                self.const_expr_kind(b)
+            }
             _ => None,
         }
     }

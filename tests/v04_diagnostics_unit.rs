@@ -437,6 +437,7 @@ fn test_fb_explain_all_01_full_registry_coverage_and_spi_extension() {
         "E-VM-DOUBLE-FREE",
         "E-VM-FLOAT-TO-INT",
         "E-VM-FRAME-BUDGET",
+        "E-VM-FUNC-PTR-CAST",
         "E-VM-FUNCTION",
         "E-VM-GOROUTINE-BUDGET",
         "E-VM-MEMORY-BUDGET",

@@ -62,7 +62,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     null_sp = Some(e.span());
                 }
             }
-            match self.lower_initializer(&init, &ty, &span) {
+            let mirrored = self.mirror_pending_type(&name, &ty);
+            let lowered = self.lower_initializer(&init, &ty, &span);
+            self.restore_pending_type(&name, mirrored);
+            match lowered {
                 Ok(()) => {
                     if let Some(root) = self.last_poison_root.clone() {
                         self.poison_local_symbol(&name, &root);

@@ -88,7 +88,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         });
         self.current = Some(init_blk);
         self.emit(InstructionV2::LoadLocal(cell_slot));
-        match self.lower_initializer(init, ty, &span) {
+        let mirrored = self.mirror_pending_type(&name, ty);
+        let lowered = self.lower_initializer(init, ty, &span);
+        self.restore_pending_type(&name, mirrored);
+        match lowered {
             Ok(()) => {
                 self.emit(InstructionV2::StorePtrAt {
                     ptr_ty: cell_ptr_ir,

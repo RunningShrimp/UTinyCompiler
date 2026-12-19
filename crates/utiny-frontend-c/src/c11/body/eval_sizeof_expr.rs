@@ -1,69 +1,12 @@
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
+    /// `sizeof(expr)`: the size of the operand's static type (C11 6.5.3.4p2:
+    /// the operand is not evaluated). W9-H3: every shape is typed by
+    /// `expr_static_ty`; a shape or name whose type is not known is an error,
+    /// never a guessed `int` (which silently made `sizeof(1.0 + 1)` 4).
     pub(super) fn eval_sizeof_expr(&self, expr: &Expr, span: &Range<usize>) -> C11Result<u64> {
-        let ty = match expr {
-            Expr::StringLit(bytes, _) => return Ok((bytes.len() + 1) as u64),
-            Expr::IntLit(t, _, _) | Expr::FloatLit(t, _, _, _) | Expr::Cast(t, _, _) => t.clone(),
-            Expr::Null(_) => C11Type::Pointer {
-                target: Box::new(C11Type::Void),
-                quals: Qualifiers::default(),
-            },
-            Expr::Var(name, _) => {
-                if let Some(l) = self.find_local(name) {
-                    // W5-H2 (decision 27): a surfaced `extern T arr[];` with
-                    // no completed definition carries the length-1
-                    // placeholder (C11 6.9.2): reject like clang.
-                    if matches!(l.ty, C11Type::Array(_, 1))
-                        && self.env.global_unsized_externs.contains(name)
-                    {
-                        return Err(c11_error(
-                            self.file,
-                            span.clone(),
-                            "E-TYPE-INCOMPLETE",
-                            "type_check",
-                            "cannot apply sizeof to incomplete type",
-                        ));
-                    }
-                    l.ty
-                } else if let Some((et, _)) = self.env.enum_consts.get(name) {
-                    et.clone()
-                } else {
-                    C11Type::Int
-                }
-            }
-            Expr::Deref(inner, _) => match self.expr_static_ty(inner) {
-                Some(C11Type::Pointer { target, .. }) | Some(C11Type::Array(target, _)) => *target,
-                _ => C11Type::Int,
-            },
-            Expr::Index(base, _, _) => match self.expr_static_ty(base) {
-                Some(C11Type::Array(elem, _)) | Some(C11Type::Pointer { target: elem, .. }) => {
-                    *elem
-                }
-                _ => C11Type::Int,
-            },
-            Expr::AddrOf(..) => C11Type::Pointer {
-                target: Box::new(C11Type::Void),
-                quals: Qualifiers::default(),
-            },
-            Expr::Field(..) | Expr::Arrow(..) => match self.expr_static_ty(expr) {
-                Some(t) => t,
-                _ => C11Type::Int,
-            },
-            Expr::CondOmitted(a, b, _) => {
-                // sizeof never evaluates: unify the two static operand
-                // types exactly like the equivalent `c ? a : b`.
-                match (self.expr_static_ty(a), self.expr_static_ty(b)) {
-                    (Some(x), Some(y)) if x.is_arithmetic() && y.is_arithmetic() => {
-                        C11Type::usual_arith_conv(&x, &y, self.env)
-                    }
-                    (Some(x), _) => x,
-                    (None, Some(y)) => y,
-                    (None, None) => C11Type::Int,
-                }
-            }
-            _ => C11Type::Int,
-        };
+        let ty = self.sizeof_operand_ty(expr, span)?;
         let Some((sz, _)) = self.env.size_and_align(&ty) else {
             return Err(c11_error(
                 self.file,
@@ -76,8 +19,51 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         Ok(sz)
     }
 
+    /// Type of a `sizeof(expr)` operand. W5-H2 (decision 27): a surfaced
+    /// `extern T arr[];` with no completed definition carries the length-1
+    /// placeholder (C11 6.9.2): reject like clang.
+    fn sizeof_operand_ty(&self, expr: &Expr, span: &Range<usize>) -> C11Result<C11Type> {
+        if let Expr::Var(name, _) = expr {
+            if self.find_local(name).is_some()
+                && self.env.global_unsized_externs.contains(name)
+                && matches!(self.expr_static_ty(expr), Some(C11Type::Array(_, 1)))
+            {
+                return Err(c11_error(
+                    self.file,
+                    span.clone(),
+                    "E-TYPE-INCOMPLETE",
+                    "type_check",
+                    "cannot apply sizeof to incomplete type",
+                ));
+            }
+        }
+        self.expr_static_ty(expr).ok_or_else(|| match expr {
+            Expr::Var(name, _) => c11_error(
+                self.file,
+                span.clone(),
+                "E-C11-DECLARATION",
+                "type_check",
+                format!("unknown identifier {name} in sizeof"),
+            ),
+            _ => c11_error(
+                self.file,
+                span.clone(),
+                "E-C11-SYNTAX",
+                "parse",
+                "unsupported sizeof(expression) operand: its type is not known without evaluating it",
+            ),
+        })
+    }
+
+    /// A memory-backed array lvalue: a name, member, element or deref whose
+    /// static type is an array, i.e. a shape `lower_addr_of` can address.
+    /// String and compound literals type as arrays too (W9-H3), but their
+    /// decay is the plain lowering's job.
     pub(super) fn expr_is_array_lvalue(&self, expr: &Expr) -> bool {
-        matches!(self.expr_static_ty(expr), Some(C11Type::Array(..)))
+        matches!(
+            expr,
+            Expr::Var(..) | Expr::Field(..) | Expr::Arrow(..) | Expr::Index(..) | Expr::Deref(..)
+        ) && matches!(self.expr_static_ty(expr), Some(C11Type::Array(..)))
     }
 
     pub(super) fn lower_expr_converted(

@@ -12,10 +12,11 @@ use super::super::c11_result::BlockExternFn;
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
-    /// `__builtin_{memset,memcpy,memmove,memcmp}` to a call of the
+    /// `__builtin_{memset,memcpy,memmove,memcmp,strlen}` to a call of the
     /// same-named C function. Dispatched from `lower_call` when the builtin
     /// name itself is not declared (a TU-declared `__builtin_memset` keeps
-    /// the ordinary call path).
+    /// the ordinary call path). `__builtin_strlen` reaches here only with a
+    /// non-literal argument (W12-C1); a string-literal one folds earlier.
     pub(super) fn lower_mem_builtin(
         &mut self,
         name: &str,
@@ -23,7 +24,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         span: &Range<usize>,
     ) -> C11Result<C11Type> {
         let Some(c_name) = name.strip_prefix("__builtin_") else {
-            unreachable!("lower_call dispatches only __builtin_mem* names");
+            unreachable!("lower_call dispatches only __builtin_mem* and __builtin_strlen names");
         };
         let (params, return_type) = match self.visible.get(c_name) {
             Some(sig) => (sig.params.clone(), sig.return_type.clone()),
@@ -92,16 +93,24 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
 /// Builtin prototype per the C standard signatures on LP64 (`size_t` =
 /// `unsigned long`): `memset`/`memcpy`/`memmove` return `void *`, `memcmp`
-/// returns `int`.
+/// returns `int`, `strlen` takes `const char *` and returns `unsigned long`.
 pub(super) fn mem_builtin_prototype(c_name: &str) -> (Vec<C11Type>, C11Type) {
     let void_ptr = || C11Type::Pointer {
         target: Box::new(C11Type::Void),
         quals: Qualifiers::default(),
     };
+    let const_char_ptr = || C11Type::Pointer {
+        target: Box::new(C11Type::Char),
+        quals: Qualifiers {
+            is_const: true,
+            ..Qualifiers::default()
+        },
+    };
     match c_name {
         "memset" => (vec![void_ptr(), C11Type::Int, C11Type::ULong], void_ptr()),
         "memcpy" | "memmove" => (vec![void_ptr(), void_ptr(), C11Type::ULong], void_ptr()),
         "memcmp" => (vec![void_ptr(), void_ptr(), C11Type::ULong], C11Type::Int),
+        "strlen" => (vec![const_char_ptr()], C11Type::ULong),
         _ => unreachable!("guarded by lower_call dispatch"),
     }
 }

@@ -100,6 +100,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                                         | "__builtin_memcpy"
                                         | "__builtin_memmove"
                                         | "__builtin_memcmp"
+                                        | "__builtin_strlen"
                                 )
                             {
                                 return self.lower_mem_builtin(name, args, span);

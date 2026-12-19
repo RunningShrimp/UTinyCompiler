@@ -98,7 +98,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                     return Ok(target.clone());
                 }
-                let src_ty = self.lower_expr(inner)?;
+                // C11 6.5.4p5 + 6.3.2.1p3: an array operand decays to a pointer
+                // to its first element before the conversion, so
+                // `(unsigned long)_sdata` is pointer→integer (W9M-2, kernel
+                // sections.h). `lower_expr` alone would load the aggregate.
+                let src_ty = if self.expr_is_array_lvalue(inner) {
+                    self.lower_expr_decayed(inner)?
+                } else {
+                    self.lower_expr(inner)?
+                };
                 if *target == C11Type::Void {
                     if src_ty != C11Type::Void {
                         self.emit(InstructionV2::Drop);

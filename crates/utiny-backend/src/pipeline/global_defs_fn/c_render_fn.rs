@@ -101,6 +101,8 @@ pub(super) fn c_decl(table: &TypeTable, ty: TypeId, name: &str) -> DiagnosticRes
     match kind {
         TypeKind::Int { width, signed } => Ok(trim_name(int_c_name(*width, *signed), name)),
         TypeKind::Bool => Ok(trim_name("bool", name)),
+        // W9M-3: the pointee of a `void *` — the pointer arm recurses here.
+        TypeKind::Unit => Ok(trim_name("void", name)),
         TypeKind::Float { width } => Ok(trim_name(
             match width {
                 FloatWidth::F32 => "float",
@@ -281,6 +283,9 @@ pub(super) fn c_type_target(table: &TypeTable, ty: TypeId) -> DiagnosticResult<(
             Ok((tag_base(table, ty)?, String::new()))
         }
         TypeKind::Named { underlying, .. } => c_type_target(table, *underlying),
+        // W9M-3: `void *` in data and in interface declarations (`extern
+        // void *evp;`, kernel `static void *x = &key;`).
+        TypeKind::Unit => Ok(("void".to_owned(), String::new())),
         other => Err(dynamic_init(format!(
             "a file-scope global of an unsupported type ({:?})",
             std::mem::discriminant(other)

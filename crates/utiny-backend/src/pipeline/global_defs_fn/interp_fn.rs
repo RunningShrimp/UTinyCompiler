@@ -22,6 +22,9 @@ pub(super) struct Interp {
     /// Cell name → whole-block initializer or element writes.
     pub(super) writes: BTreeMap<String, Option<GlobalConst>>,
     pub(super) cell_tys: BTreeMap<String, TypeId>,
+    /// W9M-3: cells the init program only references — another TU owns them
+    /// (name → pointer type). Declared `extern`, never defined, here.
+    pub(super) extern_refs: BTreeMap<String, TypeId>,
     /// String-literal backing buffers, in allocation order.
     pub(super) heaps: Vec<HeapBuf>,
     /// N-03: cells whose init segment ends in `MarkReadonly` (`const`).
@@ -37,7 +40,7 @@ impl Interp {
         table: &TypeTable,
         fn_names: &[String],
     ) -> DiagnosticResult<()> {
-        for inst in insts {
+        for (i, inst) in insts.iter().enumerate() {
             match inst {
                 InstructionV2::Local(slot, _ty) => {
                     self.slots.insert(*slot, Value::Zero);
@@ -56,7 +59,20 @@ impl Interp {
                     self.slots.insert(*slot, v);
                 }
                 InstructionV2::GlobalCell { name, ptr_ty, .. } => {
-                    self.cell_tys.insert(name.clone(), *ptr_ty);
+                    // W9M-3: a module owns a cell through one shape only —
+                    // `Local(slot)`, `GlobalCell`, `StoreLocal(slot)` with one
+                    // and the same slot (`global_init_fn`). Any other
+                    // `GlobalCell` in an init program references a cell
+                    // another TU owns: declared there, never defined here.
+                    let owned = matches!(
+                        (insts.get(i.saturating_sub(1)), insts.get(i + 1)),
+                        (Some(InstructionV2::Local(slot, _)), Some(InstructionV2::StoreLocal(store))) if slot == store
+                    );
+                    if owned {
+                        self.cell_tys.insert(name.clone(), *ptr_ty);
+                    } else {
+                        self.extern_refs.insert(name.clone(), *ptr_ty);
+                    }
                     self.stack.push(Value::CellPtr {
                         name: name.clone(),
                         elem_offset: 0,

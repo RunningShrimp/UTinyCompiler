@@ -30,6 +30,7 @@ mod emit_unary_arith;
 mod eval_sizeof_expr;
 mod expr_static_ty_fn;
 mod global_init_fn;
+mod global_init_refs_fn;
 mod infer_generic_ctrl_fn;
 mod int128_guard_fn;
 mod local;

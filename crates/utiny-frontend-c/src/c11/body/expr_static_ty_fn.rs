@@ -3,6 +3,8 @@
 
 use super::*;
 
+mod builtin_call_ty;
+
 /// Flexible array members live in `flex_member` instead of the field list;
 /// their declared shape is the zero-length array type (C11 6.7.2.1p18), which
 /// `sizeof(*(p)->member)` / `typeof(p->member)` must still see (W5-C: the
@@ -125,27 +127,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     quals: Qualifiers::default(),
                 })
             }
-            // A call's result type is the callee's declared return type
-            // (`(getp())->cap`; the typeof(expr) path already resolves
-            // function types through `fn_signatures`). A callee nothing
-            // declares has no static type: it keeps the `int` every operand
-            // had before W9-H3, so an unevaluated operand does not change
-            // acceptance here, although evaluating the same call reports
-            // `E-C11-DECLARATION` (W9-H6 tracks reporting it in `sizeof`).
-            Expr::Call(callee, _, _) => match callee.as_ref() {
-                Expr::Var(name, _) => match self.find_local(name) {
-                    Some(l) => Some(l.ty),
-                    None => self.env.fn_signatures.get(name).cloned(),
-                },
-                // `(*fp)(...)`: the function designator keeps the pointer type.
-                Expr::Deref(inner, _) => self.expr_static_ty(inner),
-                other => self.expr_static_ty(other),
-            }
-            .map(|ty| match ty {
-                C11Type::FuncPtr { return_type, .. } => Some(*return_type),
-                _ => None,
-            })
-            .unwrap_or(Some(C11Type::Int)),
+            // A call's result type is the callee's return type; an undeclared
+            // callee has none instead of the historic `int` (W9-J7).
+            Expr::Call(callee, args, _) => self.call_static_ty(callee, args),
             // Literals carry their type; `nullptr` has pointer size.
             Expr::IntLit(ty, _, _) | Expr::FloatLit(ty, _, _, _) => Some(ty.clone()),
             Expr::BoolLit(..) => Some(C11Type::Bool),

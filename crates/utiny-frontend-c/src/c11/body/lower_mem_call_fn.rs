@@ -92,7 +92,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 /// Builtin prototype per the C standard signatures on LP64 (`size_t` =
 /// `unsigned long`): `memset`/`memcpy`/`memmove` return `void *`, `memcmp`
 /// returns `int`.
-fn mem_builtin_prototype(c_name: &str) -> (Vec<C11Type>, C11Type) {
+pub(super) fn mem_builtin_prototype(c_name: &str) -> (Vec<C11Type>, C11Type) {
     let void_ptr = || C11Type::Pointer {
         target: Box::new(C11Type::Void),
         quals: Qualifiers::default(),

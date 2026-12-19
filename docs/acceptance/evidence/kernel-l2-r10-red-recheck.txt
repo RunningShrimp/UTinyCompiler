@@ -1,0 +1,7 @@
+# per-fix red re-check, r9..r10: each commit's new/changed test files on the commit's PARENT (source at the parent)
+8c2bde0 | fix(c11): 块作用域 register 变量的 asm 寄存器子句（W9-J1） | parent=39e44f0 |c_gnu_register_asm_local | rc=101 RED-ASSERT | results=1 passed=1 failed=4 ignored=0 could-not-compile=0 | failing: -
+7782705 | fix(c11): 字符常量的 GNU \e 转义（W9-J3） | parent=8c2bde0 |c_gnu_char_escape_e | rc=101 RED-ASSERT | results=1 passed=1 failed=2 ignored=0 could-not-compile=0 | failing: -
+fd14482 | fix(c11): GNU __restrict__/__restrict 按 restrict 关键字处理（W9-J2 | parent=7782705 |c_gnu_restrict_spellings | rc=101 RED-ASSERT | results=1 passed=0 failed=4 ignored=0 could-not-compile=0 | failing: -
+763ac4e | fix(c11): 文件作用域 t[][N] 的不定长外层数组（W9-J4） | parent=fd14482 |c_array_unsized_outer_dim | rc=101 RED-ASSERT | results=1 passed=0 failed=3 ignored=0 could-not-compile=0 | failing: -
+045b4d5 | fix(c11): 不定长数组的长度随指定初始化式取位（W9-J5） | parent=763ac4e |c_array_unsized_designators | rc=101 RED-ASSERT | results=1 passed=1 failed=3 ignored=0 could-not-compile=0 | failing: -
+3a57d52 | fix(c11): sizeof 里对未声明函数的调用报错，无签名内建按返回类型定型（W9-J7） | parent=045b4d5 |c_gnu_builtins_constexpr c_sizeof_undeclared_call | rc=101 RED-ASSERT | results=2 passed=10 failed=4 ignored=0 could-not-compile=0 | failing: -

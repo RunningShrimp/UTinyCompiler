@@ -1,0 +1,15 @@
+# r9 -> r10: 39e44f0..integrate/l2-fixes-r10 (6 commits); collected 2026-12-19 14:05:16
+# integration = the fix card's own branch head (fix/w9j-small-walls-register-asm-restrict-esc-array, linear on r9; no cherry-picks)
+3a57d52 2026-12-19 12:21 fix(c11): sizeof 里对未声明函数的调用报错，无签名内建按返回类型定型（W9-J7）
+ 7 files changed, 355 insertions(+), 40 deletions(-)
+045b4d5 2026-12-19 11:03 fix(c11): 不定长数组的长度随指定初始化式取位（W9-J5）
+ 6 files changed, 288 insertions(+), 104 deletions(-)
+763ac4e 2026-12-19 10:57 fix(c11): 文件作用域 t[][N] 的不定长外层数组（W9-J4）
+ 7 files changed, 287 insertions(+), 94 deletions(-)
+fd14482 2026-12-19 10:43 fix(c11): GNU __restrict__/__restrict 按 restrict 关键字处理（W9-J2）
+ 4 files changed, 188 insertions(+), 27 deletions(-)
+7782705 2026-12-19 10:41 fix(c11): 字符常量的 GNU \e 转义（W9-J3）
+ 2 files changed, 129 insertions(+)
+8c2bde0 2026-12-19 10:39 fix(c11): 块作用域 register 变量的 asm 寄存器子句（W9-J1）
+ 5 files changed, 243 insertions(+), 40 deletions(-)
+# Cargo.toml / Cargo.lock diff 39e44f0..integrate/l2-fixes-r10: 0 lines

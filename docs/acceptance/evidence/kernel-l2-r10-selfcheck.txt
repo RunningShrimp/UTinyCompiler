@@ -1,0 +1,28 @@
+# V-08 r10 evidence (collected 2026-12-19 13:40:19)
+integration: integrate/l2-fixes-r10 @ 3a57d52565f229c2cedc3772adf5427b8919c820
+commits since r9 (39e44f0): 6
+3a57d52 fix(c11): sizeof 里对未声明函数的调用报错，无签名内建按返回类型定型（W9-J7）
+045b4d5 fix(c11): 不定长数组的长度随指定初始化式取位（W9-J5）
+763ac4e fix(c11): 文件作用域 t[][N] 的不定长外层数组（W9-J4）
+fd14482 fix(c11): GNU __restrict__/__restrict 按 restrict 关键字处理（W9-J2）
+7782705 fix(c11): 字符常量的 GNU \e 转义（W9-J3）
+8c2bde0 fix(c11): 块作用域 register 变量的 asm 寄存器子句（W9-J1）
+debug: dc3d914a3c0d2b375f16d8dfff57db22b5db5e346a0064b20f01132850d44290 size=52909152 /home/admi/utiny-work/bin/utiny-r10-dbg
+release: b13c36985356df59cc3b98229f1af2e07b24efd699e987500f643a106c087681 size=24653760 /home/admi/utiny-work/bin/utiny-r10
+Cargo diff lines since r9: 0
+self-check rc=0 (1 PASS line)
+compiler_oracle                  test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured;
+rustc_diagnostics_parity         test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 
+frontend_spi_contract            test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 
+incremental_parity               test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 
+v03_m5_parallel_incremental      test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 
+compiler_cli                     test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured;
+pure_compiler_cli_contract       test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 
+ir_vm                            test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured;
+fixture_known_red_ratchet        test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 
+schema_self_check                test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 
+llms_txt_sync                    test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 
+# --- self-check tail (fix/v08/selfcheck-r10.log)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.67s
+PASS: self-check

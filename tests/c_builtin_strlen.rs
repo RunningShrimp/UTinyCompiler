@@ -29,6 +29,7 @@ use utiny_compiler::{CompiledProgram, Diagnostic, ProjectInput, Session};
 
 use common::lir_testkit::TempProject;
 use common::native_testkit::{C11_BACKEND, expect_run, native_for};
+use std::process::Command;
 
 const NATIVE: &str = "c11-native/0.5";
 const STRICT: &str = "c11/0.3";
@@ -67,7 +68,10 @@ int main(void)
 "#;
 
 /// include/linux/seq_file.h:126-130 (seq_puts), the RP15 first-error shape
-/// (`memcpy` declared as <linux/string.h> declares it).
+/// (`memcpy` declared as <linux/string.h> declares it). `seq_puts` is not
+/// `static` (as in fs/seq_file.c): a static-only module emits an empty
+/// object through c11-emit, and the exported function is what carries the
+/// `strlen` reference into it.
 const KERNEL_SEQ_FILE: &str = r#"void *memcpy(void *d, const void *s, unsigned long n);
 struct seq_file { char *buf; unsigned int size; unsigned int count; };
 static int seq_write(struct seq_file *m, const char *s, unsigned long len)
@@ -79,7 +83,7 @@ static int seq_write(struct seq_file *m, const char *s, unsigned long len)
     }
     return -1;
 }
-static void seq_puts(struct seq_file *m, const char *s)
+void seq_puts(struct seq_file *m, const char *s)
 {
     if (s[0] && !s[1])
         m->count++;
@@ -216,4 +220,72 @@ fn wrong_argument_count_is_still_an_error() {
             "{tag}: {diags:?}"
         );
     }
+}
+
+/// The `utiny` binary under test (the workspace build provides it).
+fn utiny_bin() -> std::path::PathBuf {
+    option_env!("CARGO_BIN_EXE_utiny")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            let exe = std::env::current_exe().expect("current_exe");
+            let profile_dir = exe
+                .parent()
+                .and_then(std::path::Path::parent)
+                .expect("profile dir");
+            profile_dir.join("utiny")
+        })
+}
+
+/// The kernel lane itself: the freestanding shape must come out as an
+/// object through `c11-emit`. The emitted C always includes `<string.h>`,
+/// so the backend must leave `strlen` to the header instead of writing a
+/// prototype of its own (`uint64_t strlen(void *)` conflicted with it).
+#[test]
+fn kernel_seq_puts_shape_emits_an_object() {
+    let p = TempProject::new("w12c1_obj");
+    p.write("main.c", KERNEL_SEQ_FILE);
+    p.write(
+        "project.json",
+        &format!(
+            "{{\"language_profile\":\"{NATIVE}\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"],\"stdlib\":false}}"
+        ),
+    );
+    let result = Command::new(utiny_bin())
+        .current_dir(p.path())
+        .args([
+            "build",
+            "--manifest",
+            "project.json",
+            "--out",
+            "seq.o",
+            "--cache-dir",
+            "cache",
+            "--target",
+            "native",
+            "--backend",
+            "c11-emit",
+            "--emit",
+            "obj",
+            "--safety-checks",
+            "off",
+        ])
+        .output()
+        .expect("spawn utiny");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        result.status.success(),
+        "native --emit obj must succeed: {stderr}"
+    );
+    let object = p.path().join("seq.o");
+    assert!(object.is_file(), "the object must exist");
+    let nm = Command::new("nm")
+        .args(["-u"])
+        .arg(&object)
+        .output()
+        .expect("run nm");
+    let undefined = String::from_utf8_lossy(&nm.stdout);
+    assert!(
+        undefined.contains("strlen"),
+        "the object must reference strlen:\n{undefined}"
+    );
 }

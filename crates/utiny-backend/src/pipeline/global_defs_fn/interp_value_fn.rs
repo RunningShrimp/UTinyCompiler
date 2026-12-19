@@ -193,6 +193,9 @@ pub(super) fn inst_opcode(inst: &InstructionV2) -> &'static str {
     match inst {
         InstructionV2::CallDirect { .. } => "CallDirect",
         InstructionV2::CallExtern { .. } => "CallExtern",
+        InstructionV2::CallDirectVariadic { .. } => "CallDirectVariadic",
+        InstructionV2::CallExternVariadic { .. } => "CallExternVariadic",
+        InstructionV2::CallIndirectVariadic { .. } => "CallIndirectVariadic",
         InstructionV2::IntOpAt { .. } => "IntOpAt",
         InstructionV2::FloatOpAt { .. } => "FloatOpAt",
         InstructionV2::CompareAt { .. } => "CompareAt",

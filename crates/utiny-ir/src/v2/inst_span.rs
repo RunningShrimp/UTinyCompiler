@@ -32,6 +32,7 @@ pub fn instruction_span(inst: &InstructionV2) -> Option<&utiny_core::diagnostic:
         | InstructionV2::CompareAt { source, .. }
         | InstructionV2::CastAt { source, .. }
         | InstructionV2::CallIndirectAt { source, .. }
+        | InstructionV2::CallIndirectVariadic { source, .. }
         | InstructionV2::BuiltinAt { source, .. } => Some(source),
         _ => None,
     }

@@ -82,12 +82,13 @@ impl Lowerer<'_> {
                 self.lower_inst_cmp(inst, stack)?
             }
             InstructionV2::CastAt { .. } => self.lower_inst_cast(inst, stack)?,
-            InstructionV2::CallDirect { .. } | InstructionV2::CallExtern { .. } => {
-                self.lower_inst_call(inst, stack)?
-            }
-            InstructionV2::MakeClosure { .. } | InstructionV2::CallIndirectAt { .. } => {
-                self.lower_inst_closure(inst, stack)?
-            }
+            InstructionV2::CallDirect { .. }
+            | InstructionV2::CallExtern { .. }
+            | InstructionV2::CallDirectVariadic { .. }
+            | InstructionV2::CallExternVariadic { .. } => self.lower_inst_call(inst, stack)?,
+            InstructionV2::MakeClosure { .. }
+            | InstructionV2::CallIndirectAt { .. }
+            | InstructionV2::CallIndirectVariadic { .. } => self.lower_inst_closure(inst, stack)?,
             InstructionV2::MakeInterface { .. }
             | InstructionV2::WidenInterface { .. }
             | InstructionV2::CallInterfaceAt { .. }

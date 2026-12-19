@@ -174,23 +174,32 @@ pub(super) fn apply_instruction(
             let base = pop(stack);
             stack.push(base);
         }
-        InstructionV2::CallDirect { function } => {
-            let Some(callee) = module.functions.get(*function) else {
+        cur @ (InstructionV2::CallDirect { .. } | InstructionV2::CallDirectVariadic { .. }) => {
+            let (InstructionV2::CallDirect { function }
+            | InstructionV2::CallDirectVariadic { function, .. }) = *cur
+            else {
                 return Ok(());
             };
-            let mut args = Vec::with_capacity(callee.params.len());
-            for _ in 0..callee.params.len() {
+            let tail = match cur {
+                InstructionV2::CallDirectVariadic { tail, .. } => *tail as usize,
+                _ => 0,
+            };
+            let Some(callee) = module.functions.get(function) else {
+                return Ok(());
+            };
+            let mut args = Vec::with_capacity(callee.params.len() + tail);
+            for _ in 0..callee.params.len() + tail {
                 args.push(pop(stack));
             }
             for arg in args.iter().flatten() {
                 state.escaped.insert(*arg);
             }
-            call_transport::transport(func, *function, &args, summaries, state, report)?;
+            call_transport::transport(func, function, &args, summaries, state, report)?;
             // A single-result callee hands provenance back when every path
             // returns it: the proven-null constant (T28) or a definitely
             // freed origin (T30) poisons the caller's result stack slot, so
             // any later dereference reports against the caller.
-            let produced = match summaries.get(*function) {
+            let produced = match summaries.get(function) {
                 Some(s) if callee.results.len() == 1 && s.returns_null => Some(NULL_ORIGIN),
                 Some(s) if callee.results.len() == 1 && s.returns_freed => {
                     Some(FREED_RETURN_ORIGIN)
@@ -210,17 +219,26 @@ pub(super) fn apply_instruction(
             let value = pop(stack);
             stack.push(value);
         }
-        InstructionV2::CallExtern { import_idx } => {
-            let Some((params, results)) = import_sigs.get(*import_idx) else {
+        cur @ (InstructionV2::CallExtern { .. } | InstructionV2::CallExternVariadic { .. }) => {
+            let (InstructionV2::CallExtern { import_idx }
+            | InstructionV2::CallExternVariadic { import_idx, .. }) = *cur
+            else {
+                return Ok(());
+            };
+            let tail = match cur {
+                InstructionV2::CallExternVariadic { tail, .. } => *tail as usize,
+                _ => 0,
+            };
+            let Some((params, results)) = import_sigs.get(import_idx) else {
                 return Ok(());
             };
             let symbol = module
                 .imports
-                .get(*import_idx)
+                .get(import_idx)
                 .map(|i| i.symbol.as_str())
                 .unwrap_or("");
-            let mut args = Vec::with_capacity(params.len());
-            for _ in 0..params.len() {
+            let mut args = Vec::with_capacity(params.len() + tail);
+            for _ in 0..params.len() + tail {
                 args.push(pop(stack));
             }
             if symbol == "free" {
@@ -241,12 +259,17 @@ pub(super) fn apply_instruction(
                 stack.push(produced);
             }
         }
-        InstructionV2::CallIndirectAt { func_ty, .. } => {
+        cur @ (InstructionV2::CallIndirectAt { func_ty, .. }
+        | InstructionV2::CallIndirectVariadic { func_ty, .. }) => {
+            let tail = match cur {
+                InstructionV2::CallIndirectVariadic { tail, .. } => *tail as usize,
+                _ => 0,
+            };
             if let Some(TypeKind::Func {
                 params, results, ..
             }) = module.local_type_table.get(*func_ty)
             {
-                for _ in 0..params.len() + 1 {
+                for _ in 0..params.len() + 1 + tail {
                     // The call target is unknown, so every popped origin may
                     // be stored or returned by it.
                     if let Some(known) = pop(stack) {

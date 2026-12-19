@@ -218,6 +218,23 @@ pub enum InstructionV2 {
         func_ty: TypeId,
         source: SourceSpan,
     },
+    // W12-A (ABI-CC-07, user ruling 2026-12-19): variadic CALLS. The fixed
+    // parameters sit on the operand stack exactly as for the non-variadic
+    // call; `tail` operands follow them, the last one on top, each one a
+    // scalar or a pointer (the default argument promotions already applied).
+    CallDirectVariadic {
+        function: usize,
+        tail: u32,
+    },
+    CallExternVariadic {
+        import_idx: usize,
+        tail: u32,
+    },
+    CallIndirectVariadic {
+        func_ty: TypeId,
+        tail: u32,
+        source: SourceSpan,
+    },
     // M4: Maps, Closures & Interface Dynamic Dispatch
     MapMake {
         map_ty: TypeId,

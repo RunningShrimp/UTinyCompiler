@@ -3,12 +3,14 @@ use super::*;
 mod typeof_builtin_call_fn;
 mod typeof_expr_forms_fn;
 mod typeof_helpers;
+mod typeof_stmt_expr_fn;
 use typeof_builtin_call_fn::typeof_builtin_call;
 use typeof_expr_forms_fn::{typeof_expr_call, typeof_expr_forms, typeof_expr_generic};
 use typeof_helpers::{
     assignment_sym, binary_sym, combine_binary, ident_expr_type, member_field_type, skip_balanced,
     span_at, starts_expr, subscript_element_type, sym_at, typeof_expr_choose_expr,
 };
+use typeof_stmt_expr_fn::typeof_stmt_expr;
 
 /// Depth cap for `typeof(expr)` type synthesis (GNU expression form).
 const MAX_TYPEOF_EXPR_DEPTH: usize = 16;
@@ -243,6 +245,15 @@ fn typeof_expr_paren(
     depth: usize,
 ) -> C11Result<C11Type> {
     *index += 1; // opening paren
+    if sym_at(tokens, *index) == Some("{") {
+        // GNU statement expression `({ ... })` (W9L-A2): typed from its last
+        // expression statement, the block itself is not lowered.
+        let ty = typeof_stmt_expr(tokens, index, file, source_len, env, depth)?;
+        if sym_at(tokens, *index) == Some(")") {
+            *index += 1;
+        }
+        return Ok(ty);
+    }
     let save = *index;
     if is_type_specifier_start(tokens.get(*index), env) {
         let parsed = parse_type_specifier_with_quals(tokens, index, file, source_len, env)

@@ -92,9 +92,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 let res_ty = self.lower_binary(op, lhs, rhs, span)?;
                 self.emit_implicit_convert(&res_ty, &leaf_ty, span)?;
             } else {
-                let rty = self.lower_expr(rhs)?;
-                self.check_implicit_narrowing(rhs, &rty, &leaf_ty, None);
-                self.emit_implicit_convert(&rty, &leaf_ty, span)?;
+                // The value path's conversion machinery (W9M-1): a null
+                // pointer constant (`s.ext = 0`) converts here as it does for
+                // a plain local, with the same narrowing check.
+                self.lower_expr_converted(rhs, &leaf_ty)?;
             }
             if let Expr::Var(vname, _) = lhs {
                 let rhs_is_null = matches!(leaf_ty, C11Type::Pointer { .. })

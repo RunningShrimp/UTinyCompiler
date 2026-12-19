@@ -589,3 +589,72 @@ int main(void) {{ return sum(1, 7); }}
         "the emitted C casts the storage to __builtin_va_list:\n{text}"
     );
 }
+
+/// RP17 regression (kernel dev_set_name/logfc/add_uevent_var shape): an
+/// earlier parameter whose address is taken (`&s->x`, `&dev->kobj`) is
+/// spilled to a stack cell with a slot above every parameter slot; that must
+/// not make `va_start(ap, n)` look like a non-last parameter. The check names
+/// the last declared parameter, not the highest slot.
+#[test]
+fn va_start_accepts_the_last_named_parameter_when_an_earlier_one_is_addressed() {
+    let src = format!(
+        "{STDARG}\
+struct S {{ int x; }};
+int f(struct S *s, int n, ...) {{
+    va_list ap;
+    int *q = &s->x;
+    va_start(ap, n);
+    int v = va_arg(ap, int);
+    va_end(ap);
+    return v + (q != 0) + n;
+}}
+int main(void) {{
+    struct S s = {{ 1 }};
+    return f(&s, 10, 7) - 18;
+}}
+"
+    );
+    let out = check_deny_warnings("va-earlier-addressed", &src);
+    assert!(
+        out.ok,
+        "an addressed earlier parameter must not reject va_start: {:?}",
+        out.diagnostics
+            .iter()
+            .map(|d| format!("[{}] {}", d.code, d.message))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(native_exit("va-earlier-addressed", &src), 0);
+}
+
+/// RP17 regression: the last named parameter itself may have its address
+/// taken (`int *pn = &n;`). `va_start(ap, n)` still names parameter index 0,
+/// not the stack-cell slot the spill gives it (that slot would be out of
+/// bounds for the IR verifier and the wrong register for c11-emit).
+#[test]
+fn va_start_accepts_an_addressed_last_parameter() {
+    let src = format!(
+        "{STDARG}\
+int f(int n, ...) {{
+    va_list ap;
+    int *pn = &n;
+    va_start(ap, n);
+    int v = va_arg(ap, int);
+    va_end(ap);
+    return v + *pn;
+}}
+int main(void) {{
+    return f(10, 7) - 17;
+}}
+"
+    );
+    let out = check_deny_warnings("va-last-addressed", &src);
+    assert!(
+        out.ok,
+        "an addressed last named parameter must keep va_start valid: {:?}",
+        out.diagnostics
+            .iter()
+            .map(|d| format!("[{}] {}", d.code, d.message))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(native_exit("va-last-addressed", &src), 0);
+}

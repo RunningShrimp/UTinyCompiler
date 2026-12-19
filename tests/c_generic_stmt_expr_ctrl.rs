@@ -29,15 +29,29 @@ typedef struct { int acquired; } local_trylock_t;
 extern int externally_defined(void);
 typedef int (*fn_t)(void);
 
-/* include/asm/percpu.h arch_raw_cpu_ptr, with the asm folded away: the value
- * is a cast to `typeof(*ptr) *`, so the pointer type survives. */
-#define arch_raw_cpu_ptr(ptr) \
+/* arch/x86/include/asm/percpu.h:62 arch_raw_cpu_ptr in its own spelling (the
+ * two sparse attributes emptied, the per-cpu offset a constant), through
+ * percpu-defs.h raw_cpu_ptr / this_cpu_ptr and local_lock_internal.h:338
+ * __this_cpu_local_lock: the value is a cast to `TYPEOF_UNQUAL(*ptr) *`, so
+ * the pointer type survives. */
+#define TYPEOF_UNQUAL(x) __typeof_unqual__(x)
+#define __force
+#define __kernel
+#define raw_cpu_read_long(p) (0UL)
+#define arch_raw_cpu_ptr(_ptr) \
 	({ \
-		unsigned long tcp_ptr__ = (unsigned long)(ptr); \
-		(typeof(*(ptr)) *)tcp_ptr__; \
+		unsigned long tcp_ptr__ = raw_cpu_read_long(this_cpu_off); \
+		tcp_ptr__ += (__force unsigned long)(_ptr); \
+		(TYPEOF_UNQUAL(*(_ptr)) __force __kernel *)tcp_ptr__; \
 	})
-#define raw_cpu_ptr(ptr) ({ (void)(ptr); arch_raw_cpu_ptr(ptr); })
+#define __verify_pcpu_ptr(ptr) do { (void)(ptr); } while (0)
+#define raw_cpu_ptr(ptr) \
+	({ \
+		__verify_pcpu_ptr(ptr); \
+		arch_raw_cpu_ptr(ptr); \
+	})
 #define this_cpu_ptr(ptr) raw_cpu_ptr(ptr)
+#define __this_cpu_local_lock(base) this_cpu_ptr(base)
 
 #define lockdep_assert(x) ((void)(x))
 #define WRITE_ONCE(x, val) (*(volatile typeof(x) *)&(x) = (val))
@@ -63,7 +77,9 @@ int select_decl_last(local_lock_t *lock) { return _Generic(({ local_lock_t *q = 
 int select_trailing_semi(void) { int r = 0; return _Generic(({ r = 1; }), void: 1, int: 2, default: 3); }
 int select_fn(void) { return _Generic(externally_defined, fn_t: 1, default: 2); }
 int select_array(void) { int a[4] = { 1, 2, 3, 4 }; return _Generic(a, int *: 1, default: 2); }
-void acquire(local_lock_t *lock) { __local_lock_acquire(this_cpu_ptr(lock)); }
+struct guarded { int pad; local_lock_t lock; };
+void acquire(local_lock_t *lock) { __local_lock_acquire(__this_cpu_local_lock(lock)); }
+void acquire_member(struct guarded *g) { __local_lock_acquire(__this_cpu_local_lock(&g->lock)); }
 void acquire_try(local_trylock_t *tl) { __local_lock_acquire(tl); }
 int externally_defined(void) { return 7; }
 
@@ -80,8 +96,11 @@ int main(void)
 	r += select_trailing_semi() != 2;
 	r += select_fn() != 1;
 	r += select_array() != 1;
+	struct guarded gd = { 1, { 0, 0 } };
 	acquire(&lk);
 	r += lk.acquired != 0;
+	acquire_member(&gd);
+	r += gd.lock.acquired != 0 || gd.pad != 1;
 	acquire_try(&tl);
 	r += tl.acquired != 1;
 	return r;

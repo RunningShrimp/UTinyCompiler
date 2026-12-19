@@ -8,7 +8,13 @@ use super::*;
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// Registers one declarator of a block-scope `typedef` in the innermost
     /// type-name scope. Initializers are rejected (C11 6.7p1 grammar).
-    pub(super) fn declare_block_typedef(&mut self, name: String, ty: C11Type) -> C11Result<()> {
+    /// `fn_type` is whether the declarator declared a function type (W9M-4b).
+    pub(super) fn declare_block_typedef(
+        &mut self,
+        name: String,
+        ty: C11Type,
+        fn_type: bool,
+    ) -> C11Result<()> {
         if self.peek_sym("=") {
             return Err(c11_error(
                 self.file,
@@ -19,7 +25,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             ));
         }
         if let Some(scope) = self.env.local_typedef_scopes.last_mut() {
-            scope.insert(name, ty);
+            scope.insert(name, TypedefBinding { ty, fn_type });
         }
         Ok(())
     }

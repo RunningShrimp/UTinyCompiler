@@ -96,6 +96,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         let fptr = C11Type::FuncPtr {
                             params: sig.params.clone(),
                             return_type: Box::new(sig.return_type.clone()),
+                            is_variadic: sig.is_variadic,
                         };
                         let ir_ty = self.env.intern_ir(&fptr);
                         self.emit(InstructionV2::ConstFunc {
@@ -148,6 +149,23 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                             // instead of loading an unsized aggregate; the
                             // Index lowering consumes it (lower_expr/index.rs).
                             return Ok((**target).clone());
+                        }
+                        // W9M-3: the value of `*p` needs the record body
+                        // (C11 6.5.3.2p4); while the record is incomplete only
+                        // its address is knowable (`&*p` takes the other path).
+                        let incomplete_record = match **target {
+                            C11Type::Struct(idx) => self.env.structs[idx].fields.is_empty(),
+                            C11Type::Union(idx) => self.env.unions[idx].fields.is_empty(),
+                            _ => false,
+                        };
+                        if incomplete_record {
+                            return Err(c11_error(
+                                self.file,
+                                span.clone(),
+                                "E-TYPE-INCOMPLETE",
+                                "type_check",
+                                "cannot read through a pointer to an incomplete record",
+                            ));
                         }
                         let ptr_ir = self.env.intern_ir(&pty);
                         self.emit(InstructionV2::LoadPtrAt {

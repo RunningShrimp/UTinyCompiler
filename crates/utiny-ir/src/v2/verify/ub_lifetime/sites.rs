@@ -23,13 +23,16 @@ pub(super) fn allocation_sites(
             // calloc zero-fills, so its sites start out initialized.
             let produces = match inst {
                 InstructionV2::HeapAllocAt { .. } => true,
-                InstructionV2::CallExtern { import_idx } => extern_of(*import_idx)
+                InstructionV2::CallExtern { import_idx }
+                | InstructionV2::CallExternVariadic { import_idx, .. } => extern_of(*import_idx)
                     .map(|i| allocation_site(&i.symbol))
                     .unwrap_or(false),
                 _ => false,
             };
             if produces {
-                if let InstructionV2::CallExtern { import_idx } = inst {
+                if let InstructionV2::CallExtern { import_idx }
+                | InstructionV2::CallExternVariadic { import_idx, .. } = inst
+                {
                     if extern_of(*import_idx)
                         .map(|i| i.symbol == "calloc")
                         .unwrap_or(false)

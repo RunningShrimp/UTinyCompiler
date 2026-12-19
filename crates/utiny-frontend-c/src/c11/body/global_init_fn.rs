@@ -35,6 +35,8 @@ pub(in crate::c11) fn build_global_init_function(
     // init-segment run and make the emitters treat a cell the next TU owns
     // as TU-defined. Keep them out (order_all_globals dedups by name
     // last-wins, so this preserves the pre-existing tentative-decl order).
+    // W9M-3: an initializer may still reference such an object
+    // (`global_init_refs_fn`); the reference never makes it TU-defined.
     let ordered = super::order_globals_fn::order_all_globals(symbols.globals)
         .into_iter()
         .filter(|gv| !gv.is_extern_interface)
@@ -83,6 +85,13 @@ pub(in crate::c11) fn build_global_init_function(
         block_fn_scopes: vec![BTreeMap::new()],
     };
     lowerer.current = Some(lowerer.new_block());
+    // W9M-3: the interface objects the initializers name get their slots
+    // first, so the initializer lowering sees them; the reads turn back into
+    // cell references once the body is lowered.
+    let interface_cells = super::global_init_refs_fn::bind_interface_refs(
+        &mut lowerer,
+        &super::global_init_refs_fn::referenced_interfaces(&ordered, symbols.globals),
+    )?;
     // Bind every global to its program-level cell, then run initializers in
     // dependency order (order_all_globals), mirroring the per-function
     // prologue in `lower_impl_fn`.
@@ -145,7 +154,13 @@ pub(in crate::c11) fn build_global_init_function(
     }
     lowerer.end(TerminatorV2::Return { count: 0 });
     let rem = lowerer.recovery_steps;
-    let blocks = lowerer.blocks;
+    let mut blocks = lowerer.blocks;
+    if let Some(entry) = blocks.first_mut() {
+        entry.instructions = super::global_init_refs_fn::rewrite_interface_refs(
+            std::mem::take(&mut entry.instructions),
+            &interface_cells,
+        );
+    }
     Ok((
         Some(FunctionIrV2 {
             name: GLOBALS_INIT_FN_NAME.to_owned(),

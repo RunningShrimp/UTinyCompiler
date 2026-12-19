@@ -72,8 +72,22 @@ fn is_pointer(ty: &C11Type) -> bool {
     matches!(ty, C11Type::Pointer { .. })
 }
 
-fn pointee_is_void(ty: &C11Type) -> bool {
-    matches!(ty, C11Type::Pointer { target, .. } if **target == C11Type::Void)
+/// C11 6.5.15p6: `void *` wins over an object pointer; the result is an "appropriately qualified
+/// version of void" — the union of both pointees' qualifiers (clang: `1 ? (const int *)p : (void *)4`
+/// is `const void *`; the kernel to_cpumask shape). Any other mix is no result.
+pub(super) fn ternary_pointer_result_ty(yes: &C11Type, no: &C11Type) -> Option<C11Type> {
+    let parts = |ty: &C11Type| match ty {
+        C11Type::Pointer { target, quals } => Some((**target == C11Type::Void, *quals)),
+        _ => None,
+    };
+    let ((yv, yq), (nv, nq)) = (parts(yes)?, parts(no)?);
+    if !yv && !nv {
+        return None;
+    }
+    Some(C11Type::Pointer {
+        target: Box::new(C11Type::Void),
+        quals: crate::c11::c11_type::union_qualifiers(yq, nq),
+    })
 }
 
 impl<'a> BodyLowerer<'a, '_, '_> {
@@ -220,9 +234,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     /// C11 6.5.15p5-p8 in the order `lower_ternary_branches` applies it, the
     /// cases that decide a size: arithmetic operands take the usual
-    /// arithmetic conversions; two pointers take the object-pointer type
-    /// over `void *` and the pointer type over a null pointer constant;
-    /// any other mix is not typed.
+    /// arithmetic conversions; equal types are kept; a null pointer constant
+    /// takes the other operand's pointer type; of two other pointers `void *`
+    /// wins over an object pointer type; any other mix is not typed.
     fn static_ternary_ty(&self, then_e: &Expr, else_e: &Expr) -> Option<C11Type> {
         let t = decayed(self.expr_static_ty(then_e)?);
         let f = decayed(self.expr_static_ty(else_e)?);
@@ -232,19 +246,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if t == f {
             return Some(t);
         }
-        if is_pointer(&t) && pointee_is_void(&f) {
-            return Some(t);
-        }
-        if is_pointer(&f) && pointee_is_void(&t) {
-            return Some(f);
-        }
         if is_pointer(&t) && self.is_null_ptr_const(else_e) {
             return Some(t);
         }
         if is_pointer(&f) && self.is_null_ptr_const(then_e) {
             return Some(f);
         }
-        None
+        ternary_pointer_result_ty(&t, &f)
     }
 
     /// `a ?: b` has the type of the equivalent `a ? a : b` (clang probe p2
@@ -262,8 +270,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     /// C11 6.3.2.3p3: the integer constant 0, `(void *)0`-style casts of it,
-    /// and `nullptr`.
-    fn is_null_ptr_const(&self, e: &Expr) -> bool {
+    /// and `nullptr`. `(void *)(c * 0)` with a non-constant `c` is none of
+    /// them: `const_int_value` needs every operand constant.
+    pub(in crate::c11::body) fn is_null_ptr_const(&self, e: &Expr) -> bool {
         match e {
             Expr::Null(..) | Expr::Nullptr(..) => true,
             Expr::Cast(ty, inner, _) => {

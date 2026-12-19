@@ -1,5 +1,6 @@
 use super::*;
 
+mod decay_array_operand_fn;
 mod sizeof_operand_error_fn;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
@@ -9,6 +10,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// never a guessed `int` (which silently made `sizeof(1.0 + 1)` 4).
     pub(super) fn eval_sizeof_expr(&self, expr: &Expr, span: &Range<usize>) -> C11Result<u64> {
         let ty = self.sizeof_operand_ty(expr, span)?;
+        // GNU extension (clang 21.1.8 `-std=gnu11`: `sizeof(*(void *)p)` is 1;
+        // `-std=c11 -pedantic` warns `-Wpointer-arith`): a `void`-typed operand
+        // has size 1. The kernel's `__is_constexpr` (include/linux/const.h)
+        // tells a null pointer constant from `void *` by exactly this size
+        // (C11 6.5.15p6), so the strict profile keeps the error below.
+        if matches!(ty.strip_aligned(), C11Type::Void) && self.is_gnu_dialect() {
+            return Ok(1);
+        }
         let Some((sz, _)) = self.env.size_and_align(&ty) else {
             return Err(c11_error(
                 self.file,
@@ -186,6 +195,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     pub(super) fn lower_condition(&mut self, expr: &Expr) -> C11Result<()> {
         let ty = self.lower_expr(expr)?;
+        // C11 6.3.2.1p3: an array operand decays to a pointer before the
+        // scalar test (W9M-1).
+        let ty = self.decay_array_operand(ty, &expr.span())?;
         self.emit_scalar_to_bool(&ty, &expr.span())
     }
 
@@ -256,7 +268,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
             return Ok(());
         }
-        if matches!(from, C11Type::Pointer { .. }) && to.is_integer() {
+        // A `_Bool` target is the `!= 0` conversion of any pointer (C11
+        // 6.3.1.2p1), which `emit_implicit_convert` emits below; a `PtrToInt`
+        // cast into the bool carrier is not a valid IR combination (W9M-2:
+        // `(_Bool)arr`).
+        if matches!(from, C11Type::Pointer { .. }) && to.is_integer() && *to != C11Type::Bool {
             self.emit_ptr_int_cast(from, to, CastMode::PtrToInt, span);
             return Ok(());
         }

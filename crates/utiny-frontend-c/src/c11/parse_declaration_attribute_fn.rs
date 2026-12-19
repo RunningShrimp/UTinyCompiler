@@ -215,11 +215,17 @@ pub(super) fn parse_pointer_stars_with_attrs(
     file: &str,
     source_len: usize,
     env: &mut C11TypeEnv,
-) -> C11Result<(C11Type, Qualifiers)> {
+) -> C11Result<(C11Type, Qualifiers, bool)> {
+    // The third value: at least one `*` was consumed (W9M-4b, so
+    // `parse_declarator_impl` can tell a bare function-type alias from a
+    // pointer declarator).
+    let mut had_stars = false;
     loop {
         let before = *index;
         while skip_reserved_gap_ident(tokens, index) {}
+        let stars_at = *index;
         let (next_ty, next_quals) = parse_pointer_stars(ty, quals, tokens, index, file, env)?;
+        had_stars |= *index != stars_at;
         ty = next_ty;
         quals = next_quals;
         let mut progressed = *index != before;
@@ -228,7 +234,7 @@ pub(super) fn parse_pointer_stars_with_attrs(
             progressed = true;
         }
         if !progressed {
-            return Ok((ty, quals));
+            return Ok((ty, quals, had_stars));
         }
     }
 }

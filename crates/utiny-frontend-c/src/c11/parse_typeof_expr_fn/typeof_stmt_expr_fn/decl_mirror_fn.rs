@@ -25,20 +25,22 @@ pub(super) fn register_declaration(
     else {
         return;
     };
+    let base_fn_type = env.specifier_is_fn_type;
     loop {
         let before = *index;
+        env.specifier_is_fn_type = base_fn_type;
         let Ok((name, ty, _, _)) =
             parse_declarator(base.clone(), quals, tokens, index, file, source_len, env)
         else {
             *index = before;
             return;
         };
-        let scope = if is_typedef {
-            env.local_typedef_scopes.last_mut()
-        } else {
-            env.local_type_scopes.last_mut()
-        };
-        if let Some(scope) = scope {
+        let fn_type = env.declarator_fn_type;
+        if is_typedef {
+            if let Some(scope) = env.local_typedef_scopes.last_mut() {
+                scope.insert(name, TypedefBinding { ty, fn_type });
+            }
+        } else if let Some(scope) = env.local_type_scopes.last_mut() {
             scope.insert(name, ty);
         }
         if sym_at(tokens, *index) == Some("=") {

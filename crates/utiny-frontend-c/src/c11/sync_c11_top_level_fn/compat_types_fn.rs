@@ -56,13 +56,16 @@ pub(crate) fn c11_types_compatible(a: &C11Type, b: &C11Type, env: &C11TypeEnv) -
             C11Type::FuncPtr {
                 params: p1,
                 return_type: r1,
+                is_variadic: v1,
             },
             C11Type::FuncPtr {
                 params: p2,
                 return_type: r2,
+                is_variadic: v2,
             },
         ) => {
-            c11_types_compatible(r1, r2, env)
+            v1 == v2
+                && c11_types_compatible(r1, r2, env)
                 && p1.len() == p2.len()
                 && p1
                     .iter()

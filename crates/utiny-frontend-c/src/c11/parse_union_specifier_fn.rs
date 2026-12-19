@@ -34,12 +34,10 @@ pub(super) fn parse_union_specifier(
                     ..
                 })
             );
-            // Pointer (`union Tag *p`), extern interface and declarator
-            // positions all reference the union before its body; the
-            // declaration site decides storage vs interface (mirrors the
-            // struct tag rule).
-            // `)` covers the typeof operand position, mirroring the struct
-            // tag rule (hrtimer.h:172 DECLARE_PER_CPU family).
+            // Pointer (`union Tag *p`), extern interface, declarator and typeof
+            // `)` positions all reference the union before its body; the
+            // declaration site decides storage vs interface (hrtimer.h:172
+            // DECLARE_PER_CPU family; mirrors the struct tag rule).
             let next_is_ref = matches!(
                 tokens.get(*index),
                 Some(Token { kind: TokenKind::Symbol(s), .. })
@@ -48,7 +46,7 @@ pub(super) fn parse_union_specifier(
             if next_is_ref {
                 // C11 6.7.2.3: `typedef union Tag Alias;` forwards the union
                 // tag so the alias resolves before the definition appears.
-                let placeholder_ir = env.table.push_raw(TypeKind::Unit);
+                let placeholder_ir = incomplete_record_ir_fn::opaque_union(&tag_name, file, env);
                 let id = env.unions.len();
                 env.unions.push(C11UnionDef {
                     name: tag_name.clone(),
@@ -91,6 +89,7 @@ pub(super) fn parse_union_specifier(
         let fstart = tokens[*index].span.clone();
         let (fbase, fquals) =
             parse_type_specifier_with_quals(tokens, index, file, source_len, env)?;
+        let base_fn_type = env.specifier_is_fn_type; // W9M-4b, restored at the declarator
         // Member-position GNU attributes feed this member's placement facts
         // (`int x __attribute__((packed));`); nested-record trailing
         // attributes are consumed by the nested specifier itself.
@@ -159,6 +158,7 @@ pub(super) fn parse_union_specifier(
                 ffacts,
             )
         } else {
+            env.specifier_is_fn_type = base_fn_type;
             let (fname, fty, _, fspan) =
                 parse_declarator(fbase, fquals, tokens, index, file, source_len, env)?;
             if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ":")

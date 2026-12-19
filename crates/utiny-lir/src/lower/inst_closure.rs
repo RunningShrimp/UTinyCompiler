@@ -29,7 +29,12 @@ impl Lowerer<'_> {
                     ty: *func_ty,
                 });
             }
-            InstructionV2::CallIndirectAt { func_ty, .. } => {
+            cur @ (InstructionV2::CallIndirectAt { func_ty, .. }
+            | InstructionV2::CallIndirectVariadic { func_ty, .. }) => {
+                let tail = match cur {
+                    InstructionV2::CallIndirectVariadic { tail, .. } => *tail as usize,
+                    _ => 0,
+                };
                 let (params, results, is_closure) = match self.kind(*func_ty)? {
                     TypeKind::Func {
                         params,
@@ -51,8 +56,8 @@ impl Lowerer<'_> {
                 }
                 // The callee was pushed before its arguments, so the arguments
                 // pop first.
-                let mut args = Vec::with_capacity(params.len());
-                for _ in 0..params.len() {
+                let mut args = Vec::with_capacity(params.len() + tail);
+                for _ in 0..params.len() + tail {
                     args.push(self.pop(stack, "call argument")?.reg);
                 }
                 args.reverse();

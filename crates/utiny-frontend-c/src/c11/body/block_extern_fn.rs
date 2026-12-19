@@ -34,13 +34,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let C11Type::FuncPtr {
             params,
             return_type: boxed_ret,
+            is_variadic,
         } = ty
         else {
             unreachable!("a block function declaration must carry a function type");
         };
         let return_type = *boxed_ret;
         if let Some(sig) = self.visible.get(name.as_str()) {
-            if sig.params != params || sig.return_type != return_type {
+            if sig.params != params
+                || sig.return_type != return_type
+                || sig.is_variadic != is_variadic
+            {
                 let mut err = c11_error(
                     self.file,
                     span,
@@ -68,7 +72,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             .env
             .block_extern_fns
             .get(&name)
-            .is_some_and(|(_, prev)| prev.params != params || prev.return_type != return_type);
+            .is_some_and(|(_, prev)| {
+                prev.params != params
+                    || prev.return_type != return_type
+                    || prev.is_variadic != is_variadic
+            });
         if conflicting_prev {
             let mut err = c11_error(
                 self.file,
@@ -87,6 +95,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             BlockExternFn {
                 params: params.clone(),
                 return_type: return_type.clone(),
+                is_variadic,
                 source,
             },
         ));
@@ -94,7 +103,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             name: name.clone(),
             params,
             return_type,
-            is_variadic: false,
+            is_variadic,
         };
         if let Some(scope) = self.block_fn_scopes.last_mut() {
             scope.insert(name, declared_sig);

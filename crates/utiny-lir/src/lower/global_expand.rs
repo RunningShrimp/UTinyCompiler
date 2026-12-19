@@ -43,6 +43,20 @@ pub(super) fn expand_module_globals(
         .map(|(i, _)| i)
         .collect();
     if init_indices.is_empty() {
+        // W9M-3: a module that owns no cell has no init function, but its
+        // functions may still reference interface objects: every one of them
+        // is `CellAddr` in Module mode (nothing here owns a run of them).
+        if mode == GlobalMode::Module {
+            for f in &functions {
+                for blk in &f.blocks {
+                    for inst in &blk.instructions {
+                        if let InstructionV2::GlobalCell { name, .. } = inst {
+                            mutable_cells.insert(name.clone());
+                        }
+                    }
+                }
+            }
+        }
         return Ok(functions);
     }
 
@@ -50,6 +64,12 @@ pub(super) fn expand_module_globals(
     // const when it contains the MarkReadonly trailer emitted for const
     // globals; mutable runs would need true cross-function sharing.
     let mut segments: Vec<(bool, Vec<InstructionV2>)> = Vec::new();
+    // N-01d: every name that owns an init-segment run (a `GlobalCell` that
+    // starts one — a reference inside another run does not count, W9M-3).
+    // Names referenced by module code but absent here are extern-only
+    // declarations — they lower to `CellAddr` in Module mode too, but no
+    // emitter may define them.
+    let mut segment_names: BTreeSet<String> = BTreeSet::new();
     for &idx in &init_indices {
         let f = &functions[idx];
         let Some(entry) = f.blocks.first() else {
@@ -59,7 +79,7 @@ pub(super) fn expand_module_globals(
         let mut current_const = false;
         for inst in &entry.instructions {
             match inst {
-                InstructionV2::GlobalCell { .. } => {
+                InstructionV2::GlobalCell { name, .. } => {
                     // The per-cell run carries its own slot declaration: the
                     // frontend emits Local(slot, ty) immediately before
                     // GlobalCell. Keep the declaration inside the run, or the
@@ -70,6 +90,15 @@ pub(super) fn expand_module_globals(
                     } else {
                         None
                     };
+                    if pending_decl.is_none() {
+                        // W9M-3: a reference to a cell another TU owns is
+                        // bound where it is used, with no slot declaration of
+                        // its own. It belongs to the run in progress: a split
+                        // here would detach a const trailer from its run.
+                        current.push(inst.clone());
+                        continue;
+                    }
+                    segment_names.insert(name.clone());
                     if !current.is_empty() {
                         segments.push((current_const, std::mem::take(&mut current)));
                         current_const = false;
@@ -93,17 +122,6 @@ pub(super) fn expand_module_globals(
 
     let mut const_segments: Vec<Vec<InstructionV2>> = Vec::new();
     let mut mutable_names: BTreeSet<String> = BTreeSet::new();
-    // N-01d: every name that owns an init-segment run. Names referenced by
-    // module code but absent here are extern-only declarations — they lower
-    // to `CellAddr` in Module mode too, but no emitter may define them.
-    let segment_names: BTreeSet<String> = segments
-        .iter()
-        .flat_map(|(_, seg)| seg.iter())
-        .filter_map(|inst| match inst {
-            InstructionV2::GlobalCell { name, .. } => Some(name.clone()),
-            _ => None,
-        })
-        .collect();
     for (is_const, seg) in segments {
         if is_const {
             const_segments.push(seg);
@@ -115,7 +133,10 @@ pub(super) fn expand_module_globals(
             }
         }
     }
-    if !mutable_names.is_empty() {
+    // W9M-3: a module may own no mutable cell and still reference interface
+    // objects; without the Module scan below such a reference lowered to a
+    // function-private object, so the emitted object lost the reference.
+    if !mutable_names.is_empty() || mode == GlobalMode::Module {
         match mode {
             // N-01b (2026-12-18, AC-NATIVE-12): a module-level entry-less
             // emission lowers every mutable GlobalCell reference to `CellAddr`;

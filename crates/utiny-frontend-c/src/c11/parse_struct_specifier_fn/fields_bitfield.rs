@@ -1,7 +1,7 @@
 //! Bit-field struct members (C11 6.7.2.1p1): anonymous and named, plus
 //! the GNU/C11 comma list that shares one base type across declarators.
 
-use super::fields::ParsedField;
+use super::fields::{ParsedField, SharedBase};
 use super::*;
 
 /// Parses `: width` after the base type for an anonymous bit-field. Returns
@@ -14,8 +14,8 @@ pub(super) fn parse_anon_bitfield(
     source_len: usize,
     env: &mut C11TypeEnv,
     fields: &mut Vec<ParsedField>,
-    extra_declarator: &mut Option<(C11Type, Qualifiers)>,
-    shared_base: (C11Type, Qualifiers),
+    extra_declarator: &mut Option<SharedBase>,
+    shared_base: SharedBase,
     ty: C11Type,
     colon_span: Range<usize>,
 ) -> C11Result<bool> {
@@ -63,8 +63,8 @@ pub(super) fn parse_named_bitfield(
     source_len: usize,
     env: &mut C11TypeEnv,
     fields: &mut Vec<ParsedField>,
-    extra_declarator: &mut Option<(C11Type, Qualifiers)>,
-    shared_base: (C11Type, Qualifiers),
+    extra_declarator: &mut Option<SharedBase>,
+    shared_base: SharedBase,
     ty: C11Type,
     name: String,
     span: Range<usize>,

@@ -47,7 +47,7 @@ pub(super) fn typeof_stmt_expr(
     source_len: usize,
     env: &mut C11TypeEnv,
     depth: usize,
-) -> C11Result<C11Type> {
+) -> C11Result<SynthTy> {
     *index += 1; // opening `{`
     env.local_type_scopes.push(BTreeMap::new());
     env.local_typedef_scopes.push(BTreeMap::new());
@@ -64,8 +64,8 @@ fn stmt_expr_result(
     source_len: usize,
     env: &mut C11TypeEnv,
     depth: usize,
-) -> C11Result<C11Type> {
-    let mut result = C11Type::Void;
+) -> C11Result<SynthTy> {
+    let mut result = SynthTy::object(C11Type::Void);
     loop {
         if closes_block(tokens, *index) {
             *index += 1;
@@ -113,12 +113,12 @@ fn last_expression_type(
     source_len: usize,
     env: &mut C11TypeEnv,
     depth: usize,
-) -> C11Result<C11Type> {
+) -> C11Result<SynthTy> {
     let mut index = stmt.start;
-    let mut ty = typeof_expr_type(tokens, &mut index, file, source_len, env, depth + 1)?;
+    let mut ty = typeof_expr_typed(tokens, &mut index, file, source_len, env, depth + 1)?;
     while sym_at(tokens, index) == Some(",") {
         index += 1;
-        ty = typeof_expr_type(tokens, &mut index, file, source_len, env, depth + 1)?;
+        ty = typeof_expr_typed(tokens, &mut index, file, source_len, env, depth + 1)?;
     }
     if index != stmt.end {
         return Err(c11_error(

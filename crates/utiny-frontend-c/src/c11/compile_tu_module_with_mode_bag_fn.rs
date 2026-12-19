@@ -6,6 +6,7 @@ mod extern_thunks;
 
 use extern_imports::append_block_extern_imports;
 use extern_imports::collect_extern_imports;
+use extern_imports::compact_used_imports;
 use extern_thunks::build_extern_thunks;
 
 #[allow(clippy::too_many_arguments)]
@@ -232,32 +233,7 @@ pub fn compile_tu_module_with_mode_bag(
             return (None, bag);
         }
     }
-    let mut used_imp_indices = BTreeSet::new();
-    for f in &functions {
-        for b in &f.blocks {
-            for inst in &b.instructions {
-                if let InstructionV2::CallExtern { import_idx } = *inst {
-                    used_imp_indices.insert(import_idx);
-                }
-            }
-        }
-    }
-    let mut imp_remap: BTreeMap<usize, usize> = BTreeMap::new();
-    let mut imports = Vec::new();
-    for old_idx in used_imp_indices {
-        let new_idx = imports.len();
-        imp_remap.insert(old_idx, new_idx);
-        imports.push(candidate_imports[old_idx].clone());
-    }
-    for f in &mut functions {
-        for b in &mut f.blocks {
-            for inst in &mut b.instructions {
-                if let InstructionV2::CallExtern { import_idx } = inst {
-                    *import_idx = imp_remap[import_idx];
-                }
-            }
-        }
-    }
+    let imports = compact_used_imports(&mut functions, &candidate_imports);
 
     let mut exports = Vec::with_capacity(definitions.len());
     for (idx, def) in definitions.iter().enumerate() {

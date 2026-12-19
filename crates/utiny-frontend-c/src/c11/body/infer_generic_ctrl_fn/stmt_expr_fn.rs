@@ -171,7 +171,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.env,
         )
         .ok()?;
+        // W9M-4b: restored before each declarator that reuses this base.
+        let base_fn_type = self.env.specifier_is_fn_type;
         loop {
+            self.env.specifier_is_fn_type = base_fn_type;
             let (elem, elem_quals) = parse_pointer_stars(
                 base_ty.clone(),
                 quals,

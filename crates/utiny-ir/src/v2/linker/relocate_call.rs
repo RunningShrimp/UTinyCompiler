@@ -20,6 +20,27 @@ pub(super) fn relocate_call(
             func_ty: rt(func_ty),
             source,
         },
+        // W12-A: a variadic call relocates like its fixed-arity twin; the
+        // tail count travels with it.
+        InstructionV2::CallDirectVariadic { function, tail } => InstructionV2::CallDirectVariadic {
+            function: fremap[function],
+            tail,
+        },
+        InstructionV2::CallExternVariadic { import_idx, tail } => {
+            InstructionV2::CallDirectVariadic {
+                function: imp_res[import_idx].global_fn_idx,
+                tail,
+            }
+        }
+        InstructionV2::CallIndirectVariadic {
+            func_ty,
+            tail,
+            source,
+        } => InstructionV2::CallIndirectVariadic {
+            func_ty: rt(func_ty),
+            tail,
+            source,
+        },
         InstructionV2::MakeClosure {
             func_ty,
             function,

@@ -1,5 +1,17 @@
 use super::*;
 
+/// The union of two pointer-pointee qualifier sets (C11 6.5.15p6 "an
+/// appropriately qualified version", 6.5.16.1p1): a qualifier present on
+/// either side survives.
+pub(crate) fn union_qualifiers(a: Qualifiers, b: Qualifiers) -> Qualifiers {
+    Qualifiers {
+        is_const: a.is_const || b.is_const,
+        is_volatile: a.is_volatile || b.is_volatile,
+        is_restrict: a.is_restrict || b.is_restrict,
+        is_atomic: a.is_atomic || b.is_atomic,
+    }
+}
+
 impl C11Type {
     /// Peels `Aligned` wrappers so every semantic predicate sees the base
     /// type (K-31a: `typedef T __attribute__((aligned(N)))` behaves like `T`

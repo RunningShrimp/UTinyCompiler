@@ -7,6 +7,7 @@ mod block_arith;
 mod block_asm;
 mod block_builtin;
 mod block_calls;
+mod block_calls_tail;
 mod block_chan;
 mod block_constants;
 mod block_enum_dyn;

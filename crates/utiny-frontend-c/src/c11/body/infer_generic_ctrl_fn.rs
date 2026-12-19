@@ -25,6 +25,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.visible.get(name.as_str()).map(|sig| C11Type::FuncPtr {
                     params: sig.params.clone(),
                     return_type: Box::new(sig.return_type.clone()),
+                    is_variadic: sig.is_variadic,
                 })
             }),
             other => self.expr_static_ty(other),

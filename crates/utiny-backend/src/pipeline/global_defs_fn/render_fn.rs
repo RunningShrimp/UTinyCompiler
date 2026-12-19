@@ -20,12 +20,17 @@ pub fn render_module_data_defs(
     gdefs: &GlobalDefs,
     fn_names: &BTreeMap<String, String>,
 ) -> DiagnosticResult<Vec<String>> {
-    let cell_tys: BTreeMap<String, TypeId> = gdefs
+    let mut cell_tys: BTreeMap<String, TypeId> = gdefs
         .defs
         .iter()
         .chain(gdefs.lits.iter())
         .map(|d| (d.name.clone(), d.content_ty))
         .collect();
+    // W9M-3: an interface array an initializer addresses keeps the element
+    // form (`&ext_arr[0]`), so its cell type must be known here as well.
+    for (name, ptr_ty) in &gdefs.extern_refs {
+        cell_tys.insert(name.clone(), super::pointee_of(table, *ptr_ty)?);
+    }
     let ctx = RenderCtx {
         cell_tys: &cell_tys,
         fn_names,

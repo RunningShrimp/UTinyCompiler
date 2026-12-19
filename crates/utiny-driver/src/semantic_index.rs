@@ -205,7 +205,10 @@ fn collect_v2_calls(
     for block in &function.blocks {
         for instruction in &block.instructions {
             match instruction {
-                InstructionV2::CallDirect { function: target } => {
+                InstructionV2::CallDirect { function: target }
+                | InstructionV2::CallDirectVariadic {
+                    function: target, ..
+                } => {
                     if let Some(callee) = ir.functions.get(*target) {
                         if let (Some(caller), Some(callee)) =
                             (semantic_name(caller), semantic_name(&callee.name))
@@ -218,7 +221,8 @@ fn collect_v2_calls(
                         }
                     }
                 }
-                InstructionV2::CallExtern { import_idx } => {
+                InstructionV2::CallExtern { import_idx }
+                | InstructionV2::CallExternVariadic { import_idx, .. } => {
                     if let Some(import) = ir.extern_imports.get(*import_idx) {
                         calls.push(CallEdge {
                             caller: caller.to_owned(),

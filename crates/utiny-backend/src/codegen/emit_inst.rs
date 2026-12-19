@@ -96,6 +96,9 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
             InstructionV2::CallDirect { .. }
             | InstructionV2::CallIndirectAt { .. }
             | InstructionV2::CallExtern { .. }
+            | InstructionV2::CallDirectVariadic { .. }
+            | InstructionV2::CallExternVariadic { .. }
+            | InstructionV2::CallIndirectVariadic { .. }
             | InstructionV2::MakeClosure { .. }
             | InstructionV2::BuiltinAt { .. }
             | InstructionV2::SpawnGoroutineDirect { .. }

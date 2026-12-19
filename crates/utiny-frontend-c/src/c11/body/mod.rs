@@ -1,9 +1,10 @@
 use super::{
     C11Result, C11Type, C11TypeEnv, FunctionDecl, GlobalVarDecl, Signature, Token, TokenKind,
-    c11_error, c11_types_compatible, consume_declaration_attribute, is_declaration_attribute_start,
-    is_type_specifier_start, parse_array_suffixes, parse_c11_float_literal, parse_c11_int_literal,
-    parse_c23_attributes, parse_const_i128, parse_declarator, parse_pointer_stars,
-    parse_static_assert_decl, parse_type_specifier_with_quals,
+    TypedefBinding, c11_error, c11_types_compatible, consume_declaration_attribute,
+    is_declaration_attribute_start, is_type_specifier_start, parse_array_suffixes,
+    parse_c11_float_literal, parse_c11_int_literal, parse_c23_attributes, parse_const_i128,
+    parse_declarator, parse_pointer_stars, parse_static_assert_decl,
+    parse_type_specifier_with_quals,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -30,6 +31,7 @@ mod emit_unary_arith;
 mod eval_sizeof_expr;
 mod expr_static_ty_fn;
 mod global_init_fn;
+mod global_init_refs_fn;
 mod infer_generic_ctrl_fn;
 mod int128_guard_fn;
 mod local;
@@ -53,6 +55,7 @@ mod lower_overflow_fn;
 mod lower_stdio_call_fn;
 mod lower_stmt_expr_fn;
 mod lower_transparent_union_fn;
+mod lower_varargs_call_fn;
 mod lowerer_struct;
 mod lvalue_root_uses_memory;
 mod max_parse_depth;
@@ -63,6 +66,7 @@ mod parse_block;
 mod parse_expr;
 mod parse_expr_builtins;
 mod parse_local_decl_with_attrs;
+mod parse_object_size_fn;
 mod parse_offsetof_path_fn;
 mod parse_postfix;
 mod parse_statement;

@@ -4,6 +4,10 @@ use super::*;
 
 use super::fields_bitfield::{parse_anon_bitfield, parse_named_bitfield};
 
+/// A base type shared by a comma-separated member list: the type, its
+/// qualifiers and the specifier's function-type bit (W9M-4b).
+pub(super) type SharedBase = (C11Type, Qualifiers, bool);
+
 /// One member as written, before layout assigns its byte offset.
 pub(super) struct ParsedField {
     pub(super) name: Option<String>,
@@ -30,7 +34,7 @@ pub(super) fn parse_struct_fields(
     let mut saw_flex = false;
     // C11 6.7.2.1p1: after a `,` the next declarator shares the previous base
     // type instead of introducing a new one ("unsigned char buf[8], *p;").
-    let mut extra_declarator: Option<(C11Type, Qualifiers)> = None;
+    let mut extra_declarator: Option<SharedBase> = None;
     while !matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "}")
     {
         if *index >= tokens.len() {
@@ -66,12 +70,16 @@ pub(super) fn parse_struct_fields(
             continue;
         }
         let field_start_span = tokens[*index].span.clone();
-        let (fbase, fquals) = match extra_declarator.take() {
-            Some((base, quals)) => (base, quals),
-            None => parse_type_specifier_with_quals(tokens, index, file, source_len, env)?,
+        let (fbase, fquals, base_fn_type) = match extra_declarator.take() {
+            Some((base, quals, fn_type)) => (base, quals, fn_type),
+            None => {
+                let (base, quals) =
+                    parse_type_specifier_with_quals(tokens, index, file, source_len, env)?;
+                (base, quals, env.specifier_is_fn_type)
+            }
         };
         // Kept alive for a following `, declarator;` which shares this base type.
-        let shared_base = (fbase.clone(), fquals);
+        let shared_base = (fbase.clone(), fquals, base_fn_type);
         // GNU attributes may sit between a member's type and its name
         // (`int __attribute__((aligned(4))) counter;`, linux/types.h
         // atomic_t); aligned wraps the type at push, packed rides along.
@@ -123,7 +131,8 @@ pub(super) fn parse_struct_fields(
         }
         // GNU attributes and reserved gap idents may interleave with the
         // pointer stars of a member declarator (fs/mount.h:71).
-        let (fbase_ptr, fptr_quals) =
+        env.specifier_is_fn_type = base_fn_type;
+        let (fbase_ptr, fptr_quals, _) =
             parse_pointer_stars_with_attrs(fbase, fquals, tokens, index, file, source_len, env)?;
         if matches!(
             (tokens.get(*index), tokens.get(*index + 1)),

@@ -100,6 +100,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                                         | "__builtin_memcpy"
                                         | "__builtin_memmove"
                                         | "__builtin_memcmp"
+                                        | "__builtin_strlen"
                                 )
                             {
                                 return self.lower_mem_builtin(name, args, span);
@@ -122,22 +123,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                     // W5-Q (AC-STD-NATIVE-20): freestanding (`stdlib=false`) has no
                     // virtual stdio surface — the name is an ordinary TU-declared
-                    // function and keeps its own declaration.
-                    let params = sig.params.clone();
-                    let ret = sig.return_type.clone();
-                    return self.lower_freestanding_variadic_call(name, &params, ret, args, span);
+                    // function and keeps its own declaration. W12-A: a tail is a
+                    // variadic tail like any other variadic call; a call with no
+                    // tail is an ordinary fixed-arity call and falls through.
+                    if args.len() > sig.params.len() {
+                        return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
+                    }
                 }
-                if sig.is_variadic {
-                    return Err(c11_error(
-                        self.file,
-                        nspan.clone(),
-                        "E-ABI-VARARGS-UNSUPPORTED",
-                        "link",
-                        format!(
-                            "variadic function '{name}' cannot cross the C ABI boundary: \
-                             IR v2 cannot express varargs (ABI-CC-07); call a fixed-arity shim instead"
-                        ),
-                    ));
+                if sig.is_variadic && args.len() > sig.params.len() {
+                    return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
                 }
                 if sig.params.len() != args.len() {
                     let mut err = c11_error(
@@ -231,10 +225,21 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let C11Type::FuncPtr {
             params,
             return_type,
+            is_variadic,
         } = fptr_ty.clone()
         else {
             unreachable!("callee normalized to FuncPtr above");
         };
+        if is_variadic && args.len() > params.len() {
+            return self.lower_variadic_indirect_call(
+                callee,
+                &fptr_ty,
+                &params,
+                &return_type,
+                args,
+                span,
+            );
+        }
         if params.len() != args.len() {
             return Err(c11_error(
                 self.file,

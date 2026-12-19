@@ -13,11 +13,16 @@ pub(super) fn parse_declarator_impl(
     env: &mut C11TypeEnv,
     decay_unsized_array: bool,
 ) -> C11Result<(String, C11Type, Qualifiers, Range<usize>)> {
+    // W9M-4b: the specifier's function-type bit and whether a `*` collapsed
+    // a function-type base (`F *fn` of a function-type typedef is the
+    // function pointer; `typedef F *P` is a pointer typedef).
+    let base_fn_type = env.specifier_is_fn_type;
     // GNU attributes and reserved gap idents may interleave with the
     // pointer stars (`struct s * __attribute__((aligned(1))) *p;`,
     // fs/mount.h:71); one loop covers every interleaving.
-    let (ty_after_stars, final_quals) =
+    let (ty_after_stars, final_quals, had_stars) =
         parse_pointer_stars_with_attrs(base_ty, base_quals, tokens, index, file, source_len, env)?;
+    let stars_shape = ty_after_stars.clone();
 
     // Check function pointer declarator: `(*[const] name[[N]...])(param_types)`
     // and ISO C11 §6.7.6.3p8 function-parameter decay: `(name)(param_types)`.
@@ -130,19 +135,24 @@ pub(super) fn parse_declarator_impl(
                 ty = C11Type::Array(Box::new(ty), dim);
             }
             env.intern_ir(&ty);
+            env.declarator_fn_type = false;
             return Ok((name, ty, fp_quals, span));
         }
         expect_slice_sym(tokens, index, "(", file, source_len)?;
-        let params = parse_fn_param_list(tokens, index, file, source_len, env)?;
+        let (params, is_variadic) = parse_fn_param_list(tokens, index, file, source_len, env)?;
         let mut fptr = C11Type::FuncPtr {
             params,
             return_type: Box::new(ty_after_stars),
+            is_variadic,
         };
         reject_array_return(file, &span, &fptr)?;
         for &dim in array_dims.iter().rev() {
             fptr = C11Type::Array(Box::new(fptr), dim);
         }
         env.intern_ir(&fptr);
+        // `(name)(params)` is a parenthesized function-type declarator;
+        // `(*name)(params)` is a pointer-to-function object.
+        env.declarator_fn_type = is_param_fn_decay;
         return Ok((name, fptr, fp_quals, span));
     }
 
@@ -200,13 +210,15 @@ pub(super) fn parse_declarator_impl(
         )
     {
         *index += 1;
-        let params = parse_fn_param_list(tokens, index, file, source_len, env)?;
+        let (params, is_variadic) = parse_fn_param_list(tokens, index, file, source_len, env)?;
         let fptr = C11Type::FuncPtr {
             params,
             return_type: Box::new(ty_after_stars),
+            is_variadic,
         };
         reject_array_return(file, &span, &fptr)?;
         env.intern_ir(&fptr);
+        env.declarator_fn_type = true;
         return Ok((name, fptr, final_quals, span));
     }
     let final_ty = if decay_unsized_array
@@ -253,8 +265,12 @@ pub(super) fn parse_declarator_impl(
             quals: final_quals,
         };
         env.intern_ir(&ptr);
+        env.declarator_fn_type = false;
         return Ok((name, ptr, final_quals, span));
     }
+    // A bare alias of a function-type typedef keeps the function type; a
+    // pointer star or an array suffix makes it an object type (W9M-4b).
+    env.declarator_fn_type = base_fn_type && !had_stars && final_ty == stars_shape;
     Ok((name, final_ty, final_quals, span))
 }
 

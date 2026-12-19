@@ -68,6 +68,7 @@ pub fn resolve_global_defs(module: &VerifiedModuleIrV2) -> DiagnosticResult<Glob
     let mut defs: Vec<GlobalDefIR> = Vec::new();
     let mut lits: Vec<GlobalDefIR> = Vec::new();
     let mut absorbed = BTreeSet::new();
+    let mut extern_refs: Vec<(String, TypeId)> = Vec::new();
     for f in &m.functions {
         if !f.name.starts_with("__utiny_globals_init") {
             continue;
@@ -97,6 +98,13 @@ pub fn resolve_global_defs(module: &VerifiedModuleIrV2) -> DiagnosticResult<Glob
                 is_volatile: interp.volatile.contains(name),
             });
         }
+        // W9M-3: the cells the program only references belong to another TU.
+        extern_refs.extend(
+            interp
+                .extern_refs
+                .iter()
+                .map(|(name, ptr_ty)| (name.clone(), *ptr_ty)),
+        );
         absorbed.insert(f.name.clone());
         // String literals allocate their backing storage on the VM heap; for
         // the entry-less emission they become private read-only objects.
@@ -115,6 +123,7 @@ pub fn resolve_global_defs(module: &VerifiedModuleIrV2) -> DiagnosticResult<Glob
         defs,
         lits,
         absorbed,
+        extern_refs,
     })
 }
 

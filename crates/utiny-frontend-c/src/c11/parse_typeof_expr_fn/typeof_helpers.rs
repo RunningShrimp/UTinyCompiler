@@ -24,10 +24,25 @@ pub(super) fn ident_expr_type(env: &C11TypeEnv, name: &str) -> Option<C11Type> {
     if let Some(ty) = env.fn_signatures.get(name) {
         return Some(ty.clone());
     }
-    if let Some(ty) = env.typedefs.get(name) {
-        return Some(ty.clone());
+    if let Some(binding) = env.typedefs.get(name) {
+        return Some(binding.ty.clone());
     }
     None
+}
+
+/// True when `ident_expr_type` resolves the name through `fn_signatures`
+/// (a function designator, i.e. a function type) rather than an object: the
+/// same precedence order as `ident_expr_type` (W9M-4b).
+pub(super) fn ident_is_function(env: &C11TypeEnv, name: &str) -> bool {
+    let object = env
+        .local_type_scopes
+        .iter()
+        .rev()
+        .any(|scope| scope.contains_key(name))
+        || env.constexpr_vals.contains_key(name)
+        || env.enum_consts.contains_key(name)
+        || env.global_var_types.contains_key(name);
+    !object && env.fn_signatures.contains_key(name)
 }
 
 pub(super) fn assignment_sym(tokens: &[Token], index: usize) -> Option<&str> {
@@ -235,7 +250,7 @@ pub(super) fn typeof_expr_choose_expr(
     source_len: usize,
     env: &mut C11TypeEnv,
     depth: usize,
-) -> C11Result<C11Type> {
+) -> C11Result<SynthTy> {
     expect_slice_sym(tokens, index, "(", file, source_len)?;
     let cond = parse_const_i128(tokens, index, file, source_len, env)?;
     expect_slice_sym(tokens, index, ",", file, source_len)?;
@@ -248,7 +263,7 @@ pub(super) fn typeof_expr_choose_expr(
     // from its own range, then resume right after the whole call.
     let resume = *index;
     *index = start;
-    let ty = super::typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
+    let ty = super::typeof_expr_typed(tokens, index, file, source_len, env, depth + 1)?;
     *index = resume;
     Ok(ty)
 }

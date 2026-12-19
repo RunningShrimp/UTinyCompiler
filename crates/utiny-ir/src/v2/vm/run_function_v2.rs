@@ -169,7 +169,10 @@ pub(super) fn run_function_v2_with_oracle(
                 }
                 InstructionV2::CallDirect { .. }
                 | InstructionV2::CallExtern { .. }
-                | InstructionV2::CallIndirectAt { .. } => {
+                | InstructionV2::CallIndirectAt { .. }
+                | InstructionV2::CallDirectVariadic { .. }
+                | InstructionV2::CallExternVariadic { .. }
+                | InstructionV2::CallIndirectVariadic { .. } => {
                     step_call(verified, &mut st, inst)?;
                 }
                 InstructionV2::MapMake { .. }

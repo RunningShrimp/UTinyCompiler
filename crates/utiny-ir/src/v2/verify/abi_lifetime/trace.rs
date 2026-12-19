@@ -78,9 +78,18 @@ pub(super) fn apply_instruction(
             let base = pop_origin(stack);
             stack.push(base);
         }
-        InstructionV2::CallDirect { function } => {
-            if let Some(callee) = module.functions.get(*function) {
-                for _ in 0..callee.params.len() {
+        cur @ (InstructionV2::CallDirect { .. } | InstructionV2::CallDirectVariadic { .. }) => {
+            let (InstructionV2::CallDirect { function }
+            | InstructionV2::CallDirectVariadic { function, .. }) = *cur
+            else {
+                return Ok(());
+            };
+            let tail = match cur {
+                InstructionV2::CallDirectVariadic { tail, .. } => *tail as usize,
+                _ => 0,
+            };
+            if let Some(callee) = module.functions.get(function) {
+                for _ in 0..callee.params.len() + tail {
                     pop_origin(stack);
                 }
                 for _ in 0..callee.results.len() {
@@ -88,17 +97,26 @@ pub(super) fn apply_instruction(
                 }
             }
         }
-        InstructionV2::CallExtern { import_idx } => {
-            let Some((params, results)) = import_sigs.get(*import_idx) else {
+        cur @ (InstructionV2::CallExtern { .. } | InstructionV2::CallExternVariadic { .. }) => {
+            let (InstructionV2::CallExtern { import_idx }
+            | InstructionV2::CallExternVariadic { import_idx, .. }) = *cur
+            else {
+                return Ok(());
+            };
+            let tail = match cur {
+                InstructionV2::CallExternVariadic { tail, .. } => *tail as usize,
+                _ => 0,
+            };
+            let Some((params, results)) = import_sigs.get(import_idx) else {
                 return Ok(());
             };
             let symbol = module
                 .imports
-                .get(*import_idx)
+                .get(import_idx)
                 .map(|i| i.symbol.as_str())
                 .unwrap_or("");
-            let mut args = Vec::with_capacity(params.len());
-            for _ in 0..params.len() {
+            let mut args = Vec::with_capacity(params.len() + tail);
+            for _ in 0..params.len() + tail {
                 args.push(pop_origin(stack));
             }
             if symbol == "free" && args.contains(&Some(Origin::UtinyHeap)) {
@@ -109,12 +127,17 @@ pub(super) fn apply_instruction(
                 stack.push(produced);
             }
         }
-        InstructionV2::CallIndirectAt { func_ty, .. } => {
+        cur @ (InstructionV2::CallIndirectAt { func_ty, .. }
+        | InstructionV2::CallIndirectVariadic { func_ty, .. }) => {
+            let tail = match cur {
+                InstructionV2::CallIndirectVariadic { tail, .. } => *tail as usize,
+                _ => 0,
+            };
             if let Some(TypeKind::Func {
                 params, results, ..
             }) = module.local_type_table.get(*func_ty)
             {
-                for _ in 0..params.len() + 1 {
+                for _ in 0..params.len() + 1 + tail {
                     pop_origin(stack);
                 }
                 for _ in 0..results.len() {

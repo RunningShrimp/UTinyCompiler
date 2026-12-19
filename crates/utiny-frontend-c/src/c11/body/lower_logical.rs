@@ -1,3 +1,4 @@
+use super::expr_static_ty_fn::ternary_pointer_result_ty;
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
@@ -142,25 +143,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             C11Type::Void
         } else if y_ty.is_arithmetic() && n_ty.is_arithmetic() {
             C11Type::usual_arith_conv(&y_ty, &n_ty, self.env)
-        } else if c11_types_compatible(&y_ty, &n_ty, self.env)
-            || (matches!(&y_ty, C11Type::Pointer { .. })
-                && matches!(&n_ty, C11Type::Pointer { target, .. } if **target == C11Type::Void))
-        {
+        } else if c11_types_compatible(&y_ty, &n_ty, self.env) {
             y_ty.clone()
-        } else if matches!(&n_ty, C11Type::Pointer { .. })
-            && matches!(&y_ty, C11Type::Pointer { target, .. } if **target == C11Type::Void)
-        {
-            n_ty.clone()
-        } else if matches!(&y_ty, C11Type::Pointer { .. })
-            && (matches!(no_expr, Expr::Null(_)) || no_expr.const_int_value(self.env) == Some(0))
-        {
+        } else if matches!(&y_ty, C11Type::Pointer { .. }) && self.is_null_ptr_const(no_expr) {
             // C11 6.5.15: a null pointer constant unifies with a pointer branch.
             y_ty.clone()
-        } else if matches!(&n_ty, C11Type::Pointer { .. })
-            && (matches!(yes_for_rules, Expr::Null(_))
-                || yes_for_rules.const_int_value(self.env) == Some(0))
+        } else if matches!(&n_ty, C11Type::Pointer { .. }) && self.is_null_ptr_const(yes_for_rules)
         {
             n_ty.clone()
+        } else if let Some(ptr_ty) = ternary_pointer_result_ty(&y_ty, &n_ty) {
+            ptr_ty
         } else if let (C11Type::Array(y_elem, _), C11Type::Array(n_elem, _)) = (&y_ty, &n_ty) {
             // C11 6.5.15: two compatible-element arrays decay to a pointer to
             // their first element (qualified with the union of both quals).

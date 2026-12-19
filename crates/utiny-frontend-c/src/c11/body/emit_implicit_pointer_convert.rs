@@ -65,6 +65,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             C11Type::FuncPtr {
                 params: p1,
                 return_type: r1,
+                is_variadic: v1,
             },
             C11Type::Pointer { target: t2, .. },
         ) = (from, to)
@@ -73,8 +74,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 C11Type::FuncPtr {
                     params: p2,
                     return_type: r2,
+                    is_variadic: v2,
                 } => {
-                    c11_types_compatible(r1, r2, self.env)
+                    v1 == v2
+                        && c11_types_compatible(r1, r2, self.env)
                         && p1.len() == p2.len()
                         && p1
                             .iter()

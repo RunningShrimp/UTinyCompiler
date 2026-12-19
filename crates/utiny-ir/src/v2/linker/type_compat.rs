@@ -32,7 +32,9 @@ pub(super) fn pointer_qualifier_compat(table: &TypeTable, a: TypeId, b: TypeId) 
 }
 
 /// Checks ISO C11 §6.2.7p1 cross-TU pointer compatibility:
-/// 1. Opaque forward-declared struct/union pointer (`Pointer { target: Unit }`) matches
+/// 1. Opaque forward-declared struct/union pointer (`Pointer { target: Unit }`
+///    before W9M-3, or the empty nominal record placeholder W9M-3 interns for
+///    a tag the TU declares but does not define: no field, size 0) matches a
 ///    concrete `Pointer { target: Struct | Union }`.
 /// 2. Anonymous `typedef struct { ... }` / `typedef union { ... }` (`__anon_struct_*` /
 ///    `__anon_union_*`) with identical member names, offsets, size, align, and compatible field types.
@@ -55,17 +57,29 @@ pub(super) fn opaque_link_type_compat(table: &TypeTable, a: TypeId, b: TypeId) -
         ) if q1.is_const == q2.is_const => {
             let k1 = table.get(*t1);
             let k2 = table.get(*t2);
-            if (matches!(k1, Some(TypeKind::Unit))
-                && matches!(k2, Some(TypeKind::Struct { .. } | TypeKind::Union { .. })))
-                || (matches!(k2, Some(TypeKind::Unit))
-                    && matches!(k1, Some(TypeKind::Struct { .. } | TypeKind::Union { .. })))
-            {
+            if (is_opaque_target(k1) && is_record(k2)) || (is_opaque_target(k2) && is_record(k1)) {
                 return true;
             }
             anon_aggregate_layout_compat(table, *t1, *t2)
         }
         _ => false,
     }
+}
+
+/// The opaque pointer targets: `Unit`, or the empty nominal record
+/// placeholder of a tag this TU does not define (no field, size 0; the
+/// frontend lays out no field-less record, so the mark is unambiguous).
+fn is_opaque_target(k: Option<&TypeKind>) -> bool {
+    match k {
+        Some(TypeKind::Unit) => true,
+        Some(TypeKind::Struct { fields, size, .. }) => fields.is_empty() && *size == 0,
+        Some(TypeKind::Union { fields, size, .. }) => fields.is_empty() && *size == 0,
+        _ => false,
+    }
+}
+
+fn is_record(k: Option<&TypeKind>) -> bool {
+    matches!(k, Some(TypeKind::Struct { .. } | TypeKind::Union { .. }))
 }
 
 /// ABI-VER-03: a candidate struct entry only unifies when every field keeps

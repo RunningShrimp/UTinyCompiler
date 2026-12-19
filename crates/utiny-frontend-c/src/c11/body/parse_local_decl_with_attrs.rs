@@ -189,17 +189,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 )?
             };
             let direct_fn = self.is_direct_fn_declarator(saved, &name);
-            // GNU/C23 attributes may trail each declarator, exactly like
-            // the file-scope loop (kernel BUILD_BUG_ON emits __error__
-            // after the parameter list).
-            while is_declaration_attribute_start(self.tokens, self.index) {
-                consume_declaration_attribute(
-                    self.tokens,
-                    &mut self.index,
-                    self.file,
-                    self.source_len,
-                )?;
-            }
+            // GNU attributes and the asm register clause of a local register
+            // variable may trail each declarator (base_type.rs).
+            self.consume_declarator_tail()?;
             if is_typedef_local {
                 self.declare_block_typedef(name, ty)?;
                 if !self.consume_sym(",") {

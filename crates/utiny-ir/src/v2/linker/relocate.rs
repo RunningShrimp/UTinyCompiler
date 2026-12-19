@@ -103,6 +103,32 @@ fn relocate_function(
         .map(|b| {
             let mut out_insts = Vec::with_capacity(b.instructions.len());
             for inst in &b.instructions {
+                if let InstructionV2::CallExternVariadic { import_idx, tail } = *inst {
+                    let target = &imp_res[import_idx];
+                    if target.global_fn_idx > usize::MAX - extern_imports_len {
+                        // Native-external sentinel: the call stays external
+                        // with its whole-program import index (AC-NATIVE-07).
+                        let ext_idx = usize::MAX - target.global_fn_idx;
+                        out_insts.push(InstructionV2::CallExternVariadic {
+                            import_idx: ext_idx,
+                            tail,
+                        });
+                        continue;
+                    }
+                    if !target.needs_cast {
+                        out_insts.push(InstructionV2::CallDirectVariadic {
+                            function: target.global_fn_idx,
+                            tail,
+                        });
+                        continue;
+                    }
+                    // A cast-bearing import keeps the generic relocation
+                    // below: no cast is inserted for a variadic call (the
+                    // tail operand types are not known here), so a fixed
+                    // parameter type that differs from the export fails
+                    // whole-program verify (E-IR-TYPE) instead of being
+                    // adapted.
+                }
                 if let InstructionV2::CallExtern { import_idx } = *inst {
                     let target = &imp_res[import_idx];
                     // Native-external sentinel (usize::MAX - ext_idx): keep the

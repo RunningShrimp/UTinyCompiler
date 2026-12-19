@@ -1,5 +1,6 @@
 use super::frame::FrameV2;
 use super::state::VmState;
+use super::varargs::variadic_call_unsupported;
 use super::*;
 
 pub(super) fn step_call(
@@ -32,6 +33,14 @@ pub(super) fn step_call(
             called.is_defer_frame = frames.last().is_some_and(|f| f.is_defer_wrapper);
             called.stack_base = stack.len();
             frames.push(called);
+        }
+        // W12-A: the VM does not execute a variadic call (ABI-CC-07); the
+        // entry checks in `entry.rs` report it before execution and this arm
+        // keeps a hand-driven step from panicking.
+        InstructionV2::CallDirectVariadic { .. }
+        | InstructionV2::CallExternVariadic { .. }
+        | InstructionV2::CallIndirectVariadic { .. } => {
+            return Err(variadic_call_unsupported());
         }
         InstructionV2::CallExtern { .. } => {
             unreachable!("unlinked CallExtern is rejected by verify_ir_v2")

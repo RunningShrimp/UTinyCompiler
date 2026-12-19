@@ -6,6 +6,17 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
             InstructionV2::CallDirect { function } => {
                 self.emit_call_direct(*function)?;
             }
+            // W12-A: the LLVM text route carries no variadic call yet; the C
+            // route does (`--backend c11-emit`). A diagnostic, never a panic.
+            InstructionV2::CallDirectVariadic { .. }
+            | InstructionV2::CallExternVariadic { .. }
+            | InstructionV2::CallIndirectVariadic { .. } => {
+                return Err(native_codegen_error(
+                    "E-NATIVE-UNSUPPORTED-INST",
+                    "variadic calls are not lowered by the llvm-ir backend".to_owned(),
+                    "build with --backend c11-emit: its C text keeps the variadic tail (ABI-CC-07)",
+                ));
+            }
             InstructionV2::CallIndirectAt { func_ty, source } => {
                 self.emit_call_indirect(*func_ty, source)?;
             }

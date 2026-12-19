@@ -64,6 +64,7 @@ mod unwind;
 mod value;
 mod value_eq;
 mod value_ops;
+mod varargs;
 
 pub use entry::{
     VmExecResult, execute_v2, execute_v2_function, execute_v2_function_with_output,

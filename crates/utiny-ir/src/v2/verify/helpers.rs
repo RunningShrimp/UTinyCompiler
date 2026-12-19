@@ -107,23 +107,24 @@ pub(super) fn cast_is_valid(
         CastMode::PtrToPtr => {
             matches!(to, TypeKind::Pointer { .. })
                 && matches!(from, TypeKind::Pointer { .. } | TypeKind::Array { .. })
-                // C11 6.3.2.1p3 function-designator decay: a function
-                // reference (Func) retypes to a pointer to that function.
-                || match (from, to) {
-                    (
-                        TypeKind::Func { .. },
-                        TypeKind::Pointer {
-                            target: func_target, ..
-                        },
-                    ) => matches!(table.get(*func_target), Some(TypeKind::Func { .. })),
-                    _ => false,
-                }
+                // C11 6.3.2.1p3 function-designator decay (W9-B): a function
+                // reference (Func) retypes to any pointer view — the decayed
+                // `F *` carrier, or an object-pointer view of the same
+                // address (implementation-defined; clang gnu11 accepts with
+                // a warning only).
+                || matches!(from, TypeKind::Func { .. }) && matches!(to, TypeKind::Pointer { .. })
         }
         CastMode::PtrToInt => {
-            matches!(from, TypeKind::Pointer { .. }) && matches!(to, TypeKind::Int { .. })
+            // W9-B (C11 6.3.2.3): function pointers cast to integers under
+            // the same implementation-defined rule as object pointers.
+            matches!(from, TypeKind::Pointer { .. } | TypeKind::Func { .. })
+                && matches!(to, TypeKind::Int { .. })
         }
         CastMode::IntToPtr => {
-            matches!(from, TypeKind::Int { .. }) && matches!(to, TypeKind::Pointer { .. })
+            // W9-B (C11 6.3.2.3): integers cast to function pointers under
+            // the same rule as object pointers.
+            matches!(from, TypeKind::Int { .. })
+                && matches!(to, TypeKind::Pointer { .. } | TypeKind::Func { .. })
         }
         CastMode::BytesToString => {
             matches!(from, TypeKind::Slice { elem } if matches!(table.get(*elem), Some(TypeKind::Int { width: IntWidth::I8, signed: false })))
@@ -201,11 +202,11 @@ pub(super) fn invalid(code: &str, message: &str) -> Box<Diagnostic> {
     )
 }
 
-pub(super) fn successors(term: TerminatorV2) -> impl Iterator<Item = usize> {
-    let targets = match term {
-        TerminatorV2::Return { .. } => [None, None],
-        TerminatorV2::Jump { target } => [Some(target), None],
-        TerminatorV2::Branch { if_true, if_false } => [Some(if_true), Some(if_false)],
-    };
-    targets.into_iter().flatten()
+pub(super) fn successors(term: &TerminatorV2) -> Vec<usize> {
+    match term {
+        TerminatorV2::Return { .. } => Vec::new(),
+        TerminatorV2::Jump { target } => vec![*target],
+        TerminatorV2::Branch { if_true, if_false } => vec![*if_true, *if_false],
+        TerminatorV2::AsmGoto { targets, .. } => targets.clone(),
+    }
 }

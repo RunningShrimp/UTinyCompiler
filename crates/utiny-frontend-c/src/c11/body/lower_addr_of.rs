@@ -8,6 +8,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     ) -> C11Result<C11Type> {
         match target_expr {
             Expr::Var(name, vspan) => {
+                if self.find_local(name).is_none() {
+                    // W9-B (C11 6.3.2.1p4): `&f` on a function designator
+                    // yields the function's address (`FuncPtr`). Locals
+                    // shadow file-scope functions.
+                    if let Some(fptr) = self.try_lower_function_value(name)? {
+                        return Ok(fptr);
+                    }
+                }
                 let loc = self.lookup_local(name, vspan)?;
                 if let Some(lm) = self.find_local_mut(name) {
                     // Taking address of local (e.g. out-param `&x`) initializes & uses it

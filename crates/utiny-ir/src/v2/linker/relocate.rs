@@ -172,7 +172,7 @@ fn relocate_function(
             }
             BlockIrV2 {
                 instructions: out_insts,
-                terminator: b.terminator,
+                terminator: b.terminator.clone(),
             }
         })
         .collect();

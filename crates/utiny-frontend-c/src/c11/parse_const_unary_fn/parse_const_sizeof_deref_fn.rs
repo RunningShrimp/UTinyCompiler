@@ -3,17 +3,21 @@
 //! file adds, for `c11-native/0.5`, the `sizeof(*E)` pointee inference
 //! needed by the kernel `__is_constexpr` idiom (`sizeof(int) ==
 //! sizeof(*(8 ? ((void*)((long)(x) * 0l)) : (int*)8))`). The operand is
-//! never evaluated; only cast shapes, parens and ternaries are recognized,
+//! never evaluated. Casts, parentheses and ternaries are recognized here,
 //! with the C11 6.5.15 null-pointer-constant rule deciding between ternary
-//! branches.
+//! branches; every other operand is typed by the shared unevaluated
+//! expression typer (`sizeof_deref_expr_type_fn.rs`, W9-H2).
 
 use super::parse_const_builtins_fn::span_at;
 use super::*;
 
 /// `sizeof(*E)` for the native profile: infers E's pointee type without
 /// evaluating it and returns the byte size (K-14 typed convention:
-/// `sizeof` yields unsigned 64-bit). A declared pointer variable resolves
-/// directly; unknown shapes keep a syntax diagnostic.
+/// `sizeof` yields unsigned 64-bit). A shape this grammar does not
+/// recognize goes to the shared expression typer, unless a ternary is
+/// involved: that typer takes the then-branch type, which is not the
+/// C11 6.5.15 result type as soon as one branch is a null pointer constant,
+/// so an unfinished ternary keeps a syntax diagnostic.
 pub(super) fn parse_const_sizeof_deref(
     tokens: &[Token],
     index: &mut usize,
@@ -23,38 +27,51 @@ pub(super) fn parse_const_sizeof_deref(
     sp: &Range<usize>,
 ) -> C11Result<ConstVal> {
     *index += 1; // '*'
-    if let Some(Token {
-        kind: TokenKind::Ident(name),
-        ..
-    }) = tokens.get(*index)
-    {
-        let name = name.clone();
-        let ty = env
-            .local_type(&name)
-            .or_else(|| env.global_var_types.get(&name).cloned());
-        if let Some(C11Type::Pointer { target, .. }) = ty {
-            *index += 1;
-            expect_slice_sym(tokens, index, ")", file, source_len)?;
-            let (sz, _) = env
-                .size_and_align(&target)
-                .ok_or_else(|| incomplete_err(file, sp))?;
-            return Ok(ConstVal::new(i128::from(sz), 64, true));
+    let operand_at = *index;
+    let shape = parse_ptr_shape(tokens, index, file, source_len, env, 0)?;
+    let target = match shape.target {
+        Some(target) => target,
+        None if shape.saw_ternary => return Err(unsupported_operand(file, sp)),
+        None => {
+            *index = operand_at;
+            return sizeof_deref_by_expr_type(tokens, index, file, source_len, env, sp);
         }
-    }
-    let Some(target) = parse_deref_target(tokens, index, file, source_len, env, 0)? else {
-        return Err(c11_error(
-            file,
-            sp.clone(),
-            "E-C11-SYNTAX",
-            "parse",
-            "unsupported sizeof(*expression) operand in constant expression",
-        ));
     };
     expect_slice_sym(tokens, index, ")", file, source_len)?;
-    let (sz, _) = env
-        .size_and_align(&target)
-        .ok_or_else(|| incomplete_err(file, sp))?;
+    pointee_size(file, sp, env, &target)
+}
+
+/// Byte size of a `sizeof(*E)` pointee. GNU `sizeof(void) == 1`: the
+/// non-constant `__is_constexpr` arm reaches this with a void pointee —
+/// `*(8 ? (void *)(expr) : (int *)8)` where `expr` folds to neither
+/// null-pointer-constant nor ICE — and the kernel idiom needs the fold to
+/// yield 1 instead of an incomplete-type error (clang 21.1.8 measures
+/// `sizeof(*(void *)) == 1` under `-std=gnu11` and `-std=c11` alike,
+/// 2026-12-19, W9-E).
+pub(super) fn pointee_size(
+    file: &str,
+    sp: &Range<usize>,
+    env: &C11TypeEnv,
+    target: &C11Type,
+) -> C11Result<ConstVal> {
+    let sz = if matches!(target, C11Type::Void) {
+        1
+    } else {
+        env.size_and_align(target)
+            .map(|(sz, _)| sz)
+            .ok_or_else(|| incomplete_err(file, sp))?
+    };
     Ok(ConstVal::new(i128::from(sz), 64, true))
+}
+
+pub(super) fn unsupported_operand(file: &str, sp: &Range<usize>) -> Box<Diagnostic> {
+    c11_error(
+        file,
+        sp.clone(),
+        "E-C11-SYNTAX",
+        "parse",
+        "unsupported sizeof(*expression) operand in constant expression",
+    )
 }
 
 fn incomplete_err(file: &str, sp: &Range<usize>) -> Box<Diagnostic> {
@@ -70,10 +87,12 @@ fn incomplete_err(file: &str, sp: &Range<usize>) -> Box<Diagnostic> {
 /// Inferred pointee shape of `*E`: `target` when a concrete pointee type is
 /// known, plus whether E folds to a null pointer constant (the C11 6.5.15
 /// ternary tie-breaker; `(T*)0` and constant-zero casts are NPCs).
+/// `saw_ternary` marks a shape a ternary contributed to without a result.
 #[derive(Debug, Clone)]
 struct PtrShape {
     target: Option<C11Type>,
     is_null_const: bool,
+    saw_ternary: bool,
 }
 
 const MAX_DEREF_SHAPE_DEPTH: usize = 8;
@@ -82,22 +101,8 @@ fn unknown_shape() -> PtrShape {
     PtrShape {
         target: None,
         is_null_const: false,
+        saw_ternary: false,
     }
-}
-
-fn parse_deref_target(
-    tokens: &[Token],
-    index: &mut usize,
-    file: &str,
-    source_len: usize,
-    env: &mut C11TypeEnv,
-    depth: usize,
-) -> C11Result<Option<C11Type>> {
-    if depth > MAX_DEREF_SHAPE_DEPTH {
-        return Ok(None);
-    }
-    let shape = parse_ptr_shape(tokens, index, file, source_len, env, depth)?;
-    Ok(shape.target)
 }
 
 fn parse_ptr_shape(
@@ -120,7 +125,9 @@ fn parse_ptr_shape(
 }
 
 /// Ternary `c ? A : B`: balance-scans the condition (never evaluated), then
-/// merges the two branch shapes. Any other token shape is unknown.
+/// merges the two branch shapes. Any other token shape is unknown; a branch
+/// this grammar does not recognize leaves the whole ternary unfinished
+/// (`saw_ternary`, no target) for the caller to reject.
 fn parse_ternary_shape(
     tokens: &[Token],
     index: &mut usize,
@@ -134,9 +141,22 @@ fn parse_ternary_shape(
     };
     *index = qmark + 1;
     let a = parse_ptr_shape(tokens, index, file, source_len, env, depth + 1)?;
+    if a.target.is_none() {
+        return Ok(unfinished_ternary());
+    }
     expect_slice_sym(tokens, index, ":", file, source_len)?;
     let b = parse_ptr_shape(tokens, index, file, source_len, env, depth + 1)?;
+    if b.target.is_none() {
+        return Ok(unfinished_ternary());
+    }
     Ok(merge_branches(a, b))
+}
+
+fn unfinished_ternary() -> PtrShape {
+    PtrShape {
+        saw_ternary: true,
+        ..unknown_shape()
+    }
 }
 
 /// `(T *)operand` cast (the only cast shape with a known pointee) or a
@@ -180,9 +200,15 @@ fn parse_paren_or_cast_shape(
         return Ok(PtrShape {
             target: Some(pointee),
             is_null_const: is_npc,
+            saw_ternary: false,
         });
     }
     let inner = parse_ptr_shape(tokens, index, file, source_len, env, depth + 1)?;
+    if inner.target.is_none() {
+        // Not this grammar's shape (the caller rewinds and types it as an
+        // ordinary expression), or an unfinished ternary inside the parens.
+        return Ok(inner);
+    }
     expect_slice_sym(tokens, index, ")", file, source_len)?;
     Ok(inner)
 }
@@ -192,24 +218,30 @@ fn parse_paren_or_cast_shape(
 /// void (sizeof 1 — the non-constant `__is_constexpr` arm).
 fn merge_branches(a: PtrShape, b: PtrShape) -> PtrShape {
     if a.is_null_const != b.is_null_const {
-        return if a.is_null_const { b } else { a };
+        return PtrShape {
+            saw_ternary: true,
+            ..if a.is_null_const { b } else { a }
+        };
     }
     if a.is_null_const {
         return PtrShape {
             target: a.target.or(b.target),
             is_null_const: true,
+            saw_ternary: true,
         };
     }
     match (a.target, b.target) {
         (Some(x), Some(y)) if x == y => PtrShape {
             target: Some(x),
             is_null_const: false,
+            saw_ternary: true,
         },
         (Some(C11Type::Void), _) | (_, Some(C11Type::Void)) => PtrShape {
             target: Some(C11Type::Void),
             is_null_const: false,
+            saw_ternary: true,
         },
-        _ => unknown_shape(),
+        _ => unfinished_ternary(),
     }
 }
 

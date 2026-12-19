@@ -12,7 +12,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// `MaybeInit`, preserving the "may be uninitialized" semantics of
     /// `E-CHECK-UNINIT-READ` for reads after the loop. Locals declared inside
     /// the loop body are out of scope at the exit and are skipped naturally.
-    fn merge_break_inits(
+    pub(in crate::c11::body) fn merge_break_inits(
         &mut self,
         snaps: &[Vec<BTreeMap<String, (InitState, bool)>>],
         include_fall_through: bool,

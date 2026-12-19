@@ -42,6 +42,33 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         Ok(())
     }
 
+    /// C11 6.2.1p7: a declarator is in scope from the end of its own
+    /// declarator, so an initializer may name the object it initializes in
+    /// an unevaluated operand (`sizeof(*p)` in `p`'s own initializer,
+    /// lz4hc.c). The local is registered only after its initializer has
+    /// lowered; meanwhile its type is mirrored in the current type scope,
+    /// where `expr_static_ty` lets it shadow enclosing declarations
+    /// (it is registered in the local scope only afterwards). Returns
+    /// false (and changes nothing) when the scope already mirrors the name.
+    pub(super) fn mirror_pending_type(&mut self, name: &str, ty: &C11Type) -> bool {
+        match self.env.local_type_scopes.last_mut() {
+            Some(scope) if !scope.contains_key(name) => {
+                scope.insert(name.to_string(), ty.clone());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Undoes `mirror_pending_type` once the initializer has lowered.
+    pub(super) fn restore_pending_type(&mut self, name: &str, mirrored: bool) {
+        if mirrored {
+            if let Some(scope) = self.env.local_type_scopes.last_mut() {
+                scope.remove(name);
+            }
+        }
+    }
+
     pub(super) fn parse_initializer(&mut self) -> C11Result<InitItem> {
         if self.peek_sym("{") {
             let start = self.expect_sym("{")?.start;

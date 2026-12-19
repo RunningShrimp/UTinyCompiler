@@ -32,10 +32,9 @@ Type-check a project; read-only, never writes artifacts.
 
 ```
 utiny check (--manifest PATH | --root DIR | --compile-commands PATH)
-            [--profile PROFILE] [--target native] [--target-triple TRIPLE]
-            [--error-format short|human|json|json-compact] [--max-errors N]
-            [--deny-warnings] [--full] [--jobs N] [--cache-dir PATH]
-            [--cache-max-bytes N] [--miri]
+            [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
+            [--error-format short|human|json|json-compact] [--max-errors N] [--deny-warnings]
+            [--miri]
 ```
 
 ### utiny build
@@ -177,7 +176,8 @@ inline assembly: `asm`/`__asm__`/`__asm`/`asm_inline` statements, optionally
 `__volatile__`. Every asm block stays an opaque IR leaf: the deterministic VM
 refuses to execute it (`E-VM-ASM`), the `llvm-ir` backend refuses to lower it
 (`E-NATIVE-ASM`), and `c11-emit` prints it verbatim for the downstream native
-compiler. `asm goto` is refused with `E-C11-ASM-GOTO`.
+compiler. `asm goto` is carried in the IR; the native channel still refuses
+to lower it with `E-C11-ASM-GOTO`.
 
 `asm-cpp/0.1` (FEAT-F-04, user ruling 2026-12-16) preprocesses GNU-style `.S`
 sources with utiny's C preprocessor (`#include`, `#define`, conditional

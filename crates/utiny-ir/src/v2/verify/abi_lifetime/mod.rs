@@ -118,15 +118,15 @@ fn check_export_function(
                 func,
             )?;
         }
-        if let TerminatorV2::Return { count } = block.terminator {
-            let base = stack.len().saturating_sub(count);
+        if let TerminatorV2::Return { count } = &block.terminator {
+            let base = stack.len().saturating_sub(*count);
             for (offset, origin) in stack[base..].iter().enumerate() {
                 if *origin == Some(Origin::Stack) {
                     return Err(lifetime_error(exp, func, offset));
                 }
             }
         }
-        for succ in successors(block.terminator) {
+        for succ in successors(&block.terminator) {
             if succ >= states.len() {
                 continue;
             }

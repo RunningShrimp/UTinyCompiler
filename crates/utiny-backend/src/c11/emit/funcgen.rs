@@ -96,6 +96,7 @@ pub fn emit_function_body(
     idx: usize,
     ctx: &FuncCtx,
     index: &BTreeMap<&str, usize>,
+    names: &[String],
     safety: bool,
     ret_ty: &ReturnType,
     lines: &BTreeMap<String, utiny_core::diagnostic::LineIndex>,
@@ -134,7 +135,7 @@ pub fn emit_function_body(
             if matches!(inst, LirInst::Phi { .. }) {
                 continue;
             }
-            emit_inst(w, &f.name, ctx, index, safety, inst)?;
+            emit_inst(w, &f.name, ctx, index, names, safety, inst)?;
         }
         emit_terminator(w, ctx, ret_ty, f, block)?;
     }

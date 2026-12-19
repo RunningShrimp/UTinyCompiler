@@ -79,6 +79,7 @@ pub(in crate::c11) fn build_global_init_function(
         stmt_expr_depth: usize::MAX,
         stmt_expr_result_ty: None,
         int128_reported: false,
+        asm_goto: AsmGotoCtx::default(),
         block_fn_scopes: vec![BTreeMap::new()],
     };
     lowerer.current = Some(lowerer.new_block());

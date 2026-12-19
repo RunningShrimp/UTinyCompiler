@@ -1,4 +1,4 @@
-//! Static type inference for `sizeof(...)` operands and lvalue classification,
+//! Static type inference for `sizeof(...)` operands, `typeof(expr)` paths and lvalue classification,
 //! split out of `eval_sizeof_expr.rs` to keep that dispatcher within budget.
 
 use super::*;
@@ -18,46 +18,91 @@ fn flex_field_array_ty(env: &C11TypeEnv, sid: usize, name: &str) -> Option<C11Ty
     })
 }
 
+/// Type of member `fname` in a `struct`/`union`: a direct member (for a
+/// `struct`, also its flexible array member), else a name injected by
+/// anonymous struct/union members (C11 6.7.2.1p15; `sizeof(m.q)` with the
+/// kernel's `struct msr`). A name promoted through more than one path
+/// (the 6.7.2.1p17 violation, reported where the member is accessed) has
+/// no single type.
+fn member_static_ty(
+    env: &C11TypeEnv,
+    is_union: bool,
+    agg_id: usize,
+    fname: &str,
+) -> Option<C11Type> {
+    let direct = if is_union {
+        env.unions[agg_id]
+            .fields
+            .iter()
+            .find(|(n, _)| n.as_str() == fname)
+            .map(|(_, t)| t.clone())
+    } else {
+        env.structs[agg_id]
+            .fields
+            .iter()
+            .find(|f| f.name == fname)
+            .map(|f| f.ty.clone())
+            .or_else(|| flex_field_array_ty(env, agg_id, fname))
+    };
+    direct.or_else(|| {
+        let mut paths = Vec::new();
+        env.collect_member_paths(is_union, agg_id, fname, &mut paths);
+        match paths.as_slice() {
+            [path] => path.last().map(|(_, _, _, t)| t.clone()),
+            _ => None,
+        }
+    })
+}
+
+/// The type of an expression value after the lvalue conversion (C11 6.3.2.1p2-p3):
+/// an array decays to a pointer to its element; every other type is unchanged.
+fn decayed(ty: C11Type) -> C11Type {
+    match ty {
+        C11Type::Array(elem, _) | C11Type::IncompleteArray(elem) => C11Type::Pointer {
+            target: elem,
+            quals: Qualifiers::default(),
+        },
+        other => other,
+    }
+}
+
+fn is_pointer(ty: &C11Type) -> bool {
+    matches!(ty, C11Type::Pointer { .. })
+}
+
+fn pointee_is_void(ty: &C11Type) -> bool {
+    matches!(ty, C11Type::Pointer { target, .. } if **target == C11Type::Void)
+}
+
 impl<'a> BodyLowerer<'a, '_, '_> {
-    /// Best-effort compile-time type of an expression without lowering it.
+    /// Compile-time type of an expression without lowering it.
     /// Locals (including file-scope names surfaced as function locals) are
-    /// resolved through `find_local`; compound forms recurse structurally.
+    /// resolved through `find_local`; compound forms recurse structurally,
+    /// with the result-type rules the lowering applies (integer promotions,
+    /// usual arithmetic conversions, pointer arithmetic, C11 6.5.15). `None`
+    /// for shapes whose type is not in the AST (statement expressions) or
+    /// that name something unknown; W9-H3: `sizeof` reports those instead of
+    /// guessing `int`.
     pub(super) fn expr_static_ty(&self, e: &Expr) -> Option<C11Type> {
         match e {
-            Expr::Var(name, _) => self.find_local(name).map(|l| l.ty),
+            Expr::Var(name, _) => self.name_static_ty(name),
             Expr::Field(obj, fname, _) => match self.expr_static_ty(obj)? {
-                C11Type::Struct(sid) => self.env.structs[sid]
-                    .fields
-                    .iter()
-                    .find(|f| f.name == *fname)
-                    .map(|f| f.ty.clone())
-                    .or_else(|| flex_field_array_ty(self.env, sid, fname)),
-                C11Type::Union(uid) => self.env.unions[uid]
-                    .fields
-                    .iter()
-                    .find(|(n, _)| n == fname)
-                    .map(|(_, t)| t.clone()),
+                C11Type::Struct(sid) => member_static_ty(self.env, false, sid, fname),
+                C11Type::Union(uid) => member_static_ty(self.env, true, uid, fname),
                 _ => None,
             },
             Expr::Arrow(ptr, fname, _) => match self.expr_static_ty(ptr)? {
                 C11Type::Pointer { target, .. } => match *target {
-                    C11Type::Struct(sid) => self.env.structs[sid]
-                        .fields
-                        .iter()
-                        .find(|f| f.name == *fname)
-                        .map(|f| f.ty.clone())
-                        .or_else(|| flex_field_array_ty(self.env, sid, fname)),
-                    C11Type::Union(uid) => self.env.unions[uid]
-                        .fields
-                        .iter()
-                        .find(|(n, _)| n == fname)
-                        .map(|(_, t)| t.clone()),
+                    C11Type::Struct(sid) => member_static_ty(self.env, false, sid, fname),
+                    C11Type::Union(uid) => member_static_ty(self.env, true, uid, fname),
                     _ => None,
                 },
                 _ => None,
             },
             Expr::Deref(ptr, _) => match self.expr_static_ty(ptr)? {
                 C11Type::Pointer { target, .. } => Some(*target),
+                // `*arr`: the array decays first (W9-H3; `sizeof(*(items))`).
+                C11Type::Array(elem, _) | C11Type::IncompleteArray(elem) => Some(*elem),
                 _ => None,
             },
             Expr::Index(base, _, _) => match self.expr_static_ty(base)? {
@@ -66,7 +111,181 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 | C11Type::Pointer { target: elem, .. } => Some(*elem),
                 _ => None,
             },
+            // An explicit cast has a known result type without lowering the
+            // operand (`((struct C *)p)->cap`, kernel typeof chains).
+            Expr::Cast(ty, _, _) => Some(ty.clone()),
+            // `&lvalue` yields a pointer to the statically known object type
+            // (`(&boot_cpu_data)->x86_capability`, the boot_cpu_has macro
+            // expansion), so `sizeof`/lvalue classification see the same
+            // member-array type the value path decays from.
+            Expr::AddrOf(inner, _) => {
+                let ty = self.expr_static_ty(inner)?;
+                Some(C11Type::Pointer {
+                    target: Box::new(ty),
+                    quals: Qualifiers::default(),
+                })
+            }
+            // A call's result type is the callee's declared return type
+            // (`(getp())->cap`; the typeof(expr) path already resolves
+            // function types through `fn_signatures`). A callee nothing
+            // declares has no static type: it keeps the `int` every operand
+            // had before W9-H3, so an unevaluated operand does not change
+            // acceptance here, although evaluating the same call reports
+            // `E-C11-DECLARATION` (W9-H6 tracks reporting it in `sizeof`).
+            Expr::Call(callee, _, _) => match callee.as_ref() {
+                Expr::Var(name, _) => match self.find_local(name) {
+                    Some(l) => Some(l.ty),
+                    None => self.env.fn_signatures.get(name).cloned(),
+                },
+                // `(*fp)(...)`: the function designator keeps the pointer type.
+                Expr::Deref(inner, _) => self.expr_static_ty(inner),
+                other => self.expr_static_ty(other),
+            }
+            .map(|ty| match ty {
+                C11Type::FuncPtr { return_type, .. } => Some(*return_type),
+                _ => None,
+            })
+            .unwrap_or(Some(C11Type::Int)),
+            // Literals carry their type; `nullptr` has pointer size.
+            Expr::IntLit(ty, _, _) | Expr::FloatLit(ty, _, _, _) => Some(ty.clone()),
+            Expr::BoolLit(..) => Some(C11Type::Bool),
+            Expr::StringLit(bytes, _) => Some(C11Type::Array(
+                Box::new(C11Type::Char),
+                bytes.len() as u64 + 1,
+            )),
+            Expr::Null(..) | Expr::Nullptr(..) => Some(C11Type::Pointer {
+                target: Box::new(C11Type::Void),
+                quals: Qualifiers::default(),
+            }),
+            Expr::SizeofType(..) | Expr::AlignofType(..) | Expr::SizeofValue(..) => {
+                Some(C11Type::ULong)
+            }
+            Expr::CompoundLiteral(ty, _, _) => Some(ty.clone()),
+            Expr::Unary(op, inner, _) => self.static_unary_ty(*op, inner),
+            Expr::Binary(op, l, r, _) => self.static_binary_ty(*op, l, r),
+            Expr::Ternary(_, then_e, else_e, _) => self.static_ternary_ty(then_e, else_e),
+            Expr::CondOmitted(a, b, _) => self.static_cond_omitted_ty(a, b),
+            Expr::Comma(_, r, _) => self.expr_static_ty(r),
+            Expr::PostIncDec(inner, _, _) | Expr::Assign(inner, _, _, _) => {
+                self.expr_static_ty(inner)
+            }
             _ => None,
+        }
+    }
+
+    /// Declared type of a name. A declarator inside its own initializer
+    /// (C11 6.2.1p7) and a block-scope `extern` are mirrored in the current
+    /// type scope before any local of that name is registered there, so for
+    /// them the mirror shadows enclosing declarations; then the registered
+    /// local; then a name only an enclosing type scope mirrors; then the
+    /// constants.
+    fn name_static_ty(&self, name: &str) -> Option<C11Type> {
+        let mirrored = match (self.scopes.last(), self.env.local_type_scopes.last()) {
+            (Some(locals), Some(types)) if !locals.contains_key(name) => types.get(name).cloned(),
+            _ => None,
+        };
+        mirrored
+            .or_else(|| self.find_local(name).map(|l| l.ty))
+            .or_else(|| self.env.local_type(name))
+            .or_else(|| {
+                self.env
+                    .enum_consts
+                    .get(name)
+                    .or_else(|| self.env.constexpr_vals.get(name))
+                    .map(|(ty, _)| ty.clone())
+            })
+    }
+
+    /// Unary operators: `!` yields `int`; `+`/`-`/`~` yield the promoted
+    /// operand (C11 6.5.3.3); `__real__`/`__imag__` the complex component.
+    fn static_unary_ty(&self, op: UnaryOp, inner: &Expr) -> Option<C11Type> {
+        let ty = self.expr_static_ty(inner)?;
+        match op {
+            UnaryOp::Not => Some(C11Type::Int),
+            UnaryOp::Real | UnaryOp::Imag => ty.complex_real_type(),
+            UnaryOp::Plus | UnaryOp::Neg | UnaryOp::BitNot => {
+                Some(decayed(ty).integer_promotion(self.env))
+            }
+        }
+    }
+
+    /// Binary operators, with the result types `lower_binary` produces:
+    /// pointer ± integer is the pointer, pointer − pointer is `ptrdiff_t`,
+    /// comparisons and the logical operators are `int`, shifts take the
+    /// promoted left operand, the rest the usual arithmetic conversions.
+    fn static_binary_ty(&self, op: BinOp, l: &Expr, r: &Expr) -> Option<C11Type> {
+        let lt = decayed(self.expr_static_ty(l)?);
+        let rt = decayed(self.expr_static_ty(r)?);
+        match op {
+            BinOp::Add if is_pointer(&lt) && rt.is_integer() => Some(lt),
+            BinOp::Add if is_pointer(&rt) && lt.is_integer() => Some(rt),
+            BinOp::Sub if is_pointer(&lt) && rt.is_integer() => Some(lt),
+            BinOp::Sub if is_pointer(&lt) && is_pointer(&rt) => Some(C11Type::Long),
+            BinOp::Eq
+            | BinOp::Ne
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge
+            | BinOp::And
+            | BinOp::Or => Some(C11Type::Int),
+            BinOp::Shl | BinOp::Shr => Some(lt.integer_promotion(self.env)),
+            _ => Some(C11Type::usual_arith_conv(&lt, &rt, self.env)),
+        }
+    }
+
+    /// C11 6.5.15p5-p8 in the order `lower_ternary_branches` applies it, the
+    /// cases that decide a size: arithmetic operands take the usual
+    /// arithmetic conversions; two pointers take the object-pointer type
+    /// over `void *` and the pointer type over a null pointer constant;
+    /// any other mix is not typed.
+    fn static_ternary_ty(&self, then_e: &Expr, else_e: &Expr) -> Option<C11Type> {
+        let t = decayed(self.expr_static_ty(then_e)?);
+        let f = decayed(self.expr_static_ty(else_e)?);
+        if t.is_arithmetic() && f.is_arithmetic() {
+            return Some(C11Type::usual_arith_conv(&t, &f, self.env));
+        }
+        if t == f {
+            return Some(t);
+        }
+        if is_pointer(&t) && pointee_is_void(&f) {
+            return Some(t);
+        }
+        if is_pointer(&f) && pointee_is_void(&t) {
+            return Some(f);
+        }
+        if is_pointer(&t) && self.is_null_ptr_const(else_e) {
+            return Some(t);
+        }
+        if is_pointer(&f) && self.is_null_ptr_const(then_e) {
+            return Some(f);
+        }
+        None
+    }
+
+    /// `a ?: b` has the type of the equivalent `a ? a : b` (clang probe p2
+    /// 2026-12-18: `typeof(long ?: int)` is long); a pointer operand keeps
+    /// its own type.
+    fn static_cond_omitted_ty(&self, a: &Expr, b: &Expr) -> Option<C11Type> {
+        match (self.expr_static_ty(a), self.expr_static_ty(b)) {
+            (Some(x), Some(y)) if x.is_arithmetic() && y.is_arithmetic() => {
+                Some(C11Type::usual_arith_conv(&x, &y, self.env))
+            }
+            (Some(x), _) => Some(x),
+            (None, Some(y)) => Some(y),
+            (None, None) => None,
+        }
+    }
+
+    /// C11 6.3.2.3p3: the integer constant 0, `(void *)0`-style casts of it,
+    /// and `nullptr`.
+    fn is_null_ptr_const(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Null(..) | Expr::Nullptr(..) => true,
+            Expr::Cast(ty, inner, _) => {
+                matches!(ty, C11Type::Pointer { .. }) && inner.const_int_value(self.env) == Some(0)
+            }
+            other => other.const_int_value(self.env) == Some(0),
         }
     }
 }

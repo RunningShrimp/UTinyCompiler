@@ -25,6 +25,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             };
             return self.lower_expr(first);
         }
-        Ok(C11Type::Int)
+        // `__builtin_unreachable()` is `void` (clang: it may only appear as a
+        // statement). Reporting the historic fake `Int` here promised a stack
+        // value the lowering never pushed, which tripped E-IR-SHAPE
+        // ("operand stack does not match...") on the kernel nospec-branch.h
+        // shape `if (!compatible) __builtin_unreachable();` as soon as the
+        // surrounding `__builtin_types_compatible_p` stopped failing at parse
+        // time (W9-D baseline, probes B/C/B4: non-constant conditions failed
+        // identically, so this never depended on constant folding).
+        Ok(C11Type::Void)
     }
 }

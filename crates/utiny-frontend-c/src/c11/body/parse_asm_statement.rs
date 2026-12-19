@@ -3,8 +3,9 @@ use super::*;
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// Parses and lowers a GNU extended inline assembly statement:
     ///
-    /// `asm [volatile] [inline|__inline] ( template
-    ///     [ : output-operands [ : input-operands [ : clobbers ] ] ] ) ;`
+    /// `asm [volatile] [inline|__inline] [goto] ( template
+    ///     [ : output-operands [ : input-operands [ : clobbers
+    ///         [ : goto-labels ] ] ] ] ) ;`
     ///
     /// The asm spellings (`asm`, `__asm`, `__asm__`, `asm_inline`) are only
     /// keywords under the `c11-native` profile; other profiles never reach
@@ -15,8 +16,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// accepts the template wrapped in redundant parentheses. Each output
     /// operand lowers to the address of its lvalue (the C emitter prints the
     /// pointer dereferenced through the operand's pointee type); each input
-    /// operand lowers to its value. `asm goto` is rejected: the portable VM
-    /// cannot model control transfers out of an opaque asm statement.
+    /// operand lowers to its value.
+    ///
+    /// AG-2: `asm goto` is accepted. Qualifiers and `goto` may appear in any
+    /// order (clang 21 accepts `asm goto volatile` and friends). The fourth
+    /// colon section is the comma-separated label table; the statement's
+    /// control flow is built by `asm_goto_flow::asm_goto_terminate`, whose
+    /// `AsmGoto` terminator carries the verbatim label names next to their
+    /// bound target blocks (may jump to any label or fall through). Label
+    /// names are never interpreted.
     pub(super) fn parse_asm_statement(&mut self) -> C11Result<bool> {
         let start = self.current_span();
         if !(self.consume_kw("asm")
@@ -33,6 +41,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             ));
         }
         let mut volatile = false;
+        let mut is_goto = false;
         loop {
             if self.consume_kw("volatile") || self.consume_kw("__volatile__") {
                 volatile = true;
@@ -43,31 +52,38 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 // `asm __inline` — the kernel's `asm_inline` compatibility
                 // macro expands to this single-underscore spelling, which
                 // stays an identifier token (only `__inline__` canonicalizes).
+            } else if self.consume_kw("goto") {
+                // `asm goto` (GNU): the statement may transfer control to any
+                // of its labels; the qualifier order is free.
+                is_goto = true;
             } else {
                 break;
             }
-        }
-        if self.consume_kw("goto") {
-            return Err(c11_error(
-                self.file,
-                self.current_span(),
-                "E-C11-ASM-GOTO",
-                "parse",
-                "`asm goto` transfers control out of the asm statement, which the portable VM cannot model",
-            ));
         }
         self.expect_sym("(")?;
         let template = self.parse_asm_template()?;
         let mut operands = Vec::new();
         let mut clobbers: Vec<String> = Vec::new();
+        let mut labels: Vec<(String, Range<usize>)> = Vec::new();
         let mut section = 0usize;
         while self.consume_sym(":") {
             section += 1;
             match section {
                 1 => self.parse_asm_operands(true, &mut operands)?,
                 2 => self.parse_asm_operands(false, &mut operands)?,
-                _ => self.parse_asm_clobbers(&mut clobbers)?,
+                3 => self.parse_asm_clobbers(&mut clobbers)?,
+                _ => self.parse_asm_goto_labels(&mut labels)?,
             }
+        }
+        if !is_goto && !labels.is_empty() {
+            let span = labels[0].1.clone();
+            return Err(c11_error(
+                self.file,
+                span,
+                "E-C11-SYNTAX",
+                "parse",
+                "the fourth asm section (goto labels) requires `asm goto`",
+            ));
         }
         let close = self.expect_sym(")")?;
         self.expect_sym(";")?;
@@ -79,6 +95,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             clobbers,
             source: self.span(&source),
         });
+        if is_goto {
+            self.asm_goto_terminate(&labels);
+        }
         Ok(false)
     }
 
@@ -102,7 +121,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// One or more adjacent string literals, merged into one constant (C
     /// adjacent string literal concatenation; GCC lets a macro split a
     /// template, constraint or clobber across literals).
-    fn parse_asm_string_const(&mut self) -> C11Result<String> {
+    pub(super) fn parse_asm_string_const(&mut self) -> C11Result<String> {
         let mut merged = String::new();
         let mut literals = 0usize;
         while let Some(Token {
@@ -153,124 +172,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         Ok(template)
     }
 
-    /// Parses one operand list. Output operands lower to the address of the
-    /// parenthesized lvalue; input operands lower to their value. The operand
-    /// type follows the emitter contract: outputs carry the pointee type the
-    /// asm writes through, inputs carry the value type.
-    fn parse_asm_operands(
-        &mut self,
-        is_output: bool,
-        operands: &mut Vec<AsmOperandV2>,
-    ) -> C11Result<()> {
+    /// The `asm goto` label table: a comma-separated identifier list after the
+    /// fourth colon section (adjacent empty sections such as `::` yield no
+    /// labels). The identifiers are carried verbatim; only the labeled
+    /// statement binds them to blocks.
+    fn parse_asm_goto_labels(&mut self, labels: &mut Vec<(String, Range<usize>)>) -> C11Result<()> {
         if self.peek_sym(":") || self.peek_sym(")") {
             return Ok(());
         }
         loop {
-            let mut name = None;
-            if self.consume_sym("[") {
-                name = Some(match self.peek() {
-                    Some(Token {
-                        kind: TokenKind::Ident(text),
-                        ..
-                    }) => {
-                        let taken = text.clone();
-                        self.index += 1;
-                        taken
-                    }
-                    _ => {
-                        return Err(c11_error(
-                            self.file,
-                            self.current_span(),
-                            "E-C11-SYNTAX",
-                            "parse",
-                            "expected asm operand name after `[`",
-                        ));
-                    }
-                });
-                self.expect_sym("]")?;
-            }
-            let constraint = match self.parse_asm_string_const() {
-                Ok(constraint) => constraint,
-                Err(_) => {
-                    return Err(c11_error(
-                        self.file,
-                        self.current_span(),
-                        "E-C11-SYNTAX",
-                        "parse",
-                        "expected asm operand constraint string",
-                    ));
-                }
-            };
-            // `+` marks a read-write output: the emitter prints the same
-            // dereferenced pointer form and the downstream compiler reads the
-            // initial value through it.
-            let head = constraint.trim_start().as_bytes().first().copied();
-            let starts_output = head == Some(b'=') || head == Some(b'+');
-            if is_output != starts_output {
-                return Err(c11_error(
-                    self.file,
-                    self.current_span(),
-                    "E-C11-SYNTAX",
-                    "parse",
-                    if is_output {
-                        "asm output operand constraint must start with `=`"
-                    } else {
-                        "asm input operand constraint must not start with `=`"
-                    },
-                ));
-            }
-            self.expect_sym("(")?;
-            let expr = self.parse_expr()?;
-            let ty = if is_output {
-                let ptr_ty = self.lower_addr_of(&expr, &expr.span())?;
-                let C11Type::Pointer { ref target, .. } = ptr_ty else {
-                    return Err(c11_error(
-                        self.file,
-                        expr.span(),
-                        "E-C11-LVALUE",
-                        "type_check",
-                        "asm output operand must be a modifiable lvalue",
-                    ));
-                };
-                self.env.intern_ir(target)
-            } else {
-                let val_ty = self.lower_expr_decayed(&expr)?;
-                self.env.intern_ir(&val_ty)
-            };
-            self.expect_sym(")")?;
-            operands.push(AsmOperandV2 {
-                name,
-                constraint,
-                ty,
-                is_output,
-            });
-            if !self.consume_sym(",") {
-                break;
-            }
-        }
-        Ok(())
-    }
-
-    /// A comma-separated clobber list; each clobber may be a run of adjacent
-    /// string literals, merged into one constant.
-    fn parse_asm_clobbers(&mut self, clobbers: &mut Vec<String>) -> C11Result<()> {
-        if self.peek_sym(":") || self.peek_sym(")") {
-            return Ok(());
-        }
-        loop {
-            let clobber = match self.parse_asm_string_const() {
-                Ok(clobber) => clobber,
-                Err(_) => {
-                    return Err(c11_error(
-                        self.file,
-                        self.current_span(),
-                        "E-C11-SYNTAX",
-                        "parse",
-                        "expected asm clobber string",
-                    ));
-                }
-            };
-            clobbers.push(clobber);
+            let (name, span) = self.expect_ident()?;
+            labels.push((name, span));
             if !self.consume_sym(",") {
                 break;
             }

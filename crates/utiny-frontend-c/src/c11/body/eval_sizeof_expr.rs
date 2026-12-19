@@ -1,5 +1,6 @@
 use super::*;
 
+mod decay_array_operand_fn;
 mod sizeof_operand_error_fn;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
@@ -186,6 +187,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     pub(super) fn lower_condition(&mut self, expr: &Expr) -> C11Result<()> {
         let ty = self.lower_expr(expr)?;
+        // C11 6.3.2.1p3: an array operand decays to a pointer before the
+        // scalar test (W9M-1).
+        let ty = self.decay_array_operand(ty, &expr.span())?;
         self.emit_scalar_to_bool(&ty, &expr.span())
     }
 

@@ -12,33 +12,36 @@
 //! wrong-sized object.
 use super::*;
 
-pub(super) fn finish_incomplete_array_def(
-    elem: Box<C11Type>,
-    init_tokens: Option<&[Token]>,
-    is_extern: bool,
-    name: &str,
-    span: Range<usize>,
-    file: &str,
-    env: &mut C11TypeEnv,
-) -> C11Result<C11Type> {
-    let Some(tokens) = init_tokens else {
-        if is_extern {
-            // Interface declaration (C11 6.9.2): the incomplete type stays as
-            // declared; a later complete definition owns the object.
-            return Ok(C11Type::IncompleteArray(elem));
-        }
-        return Err(c11_error(
-            file,
-            span,
-            "E-TYPE-INCOMPLETE",
-            "type_check",
-            format!(
-                "`{name}` has an incomplete array type; a `typedef T name[]` object needs an initializer to complete the definition"
-            ),
-        ));
-    };
-    let count = count_brace_init_items(tokens).max(1);
-    let ty = C11Type::Array(elem, count as u64);
-    env.intern_ir(&ty);
-    Ok(ty)
+impl DeclParser {
+    pub(super) fn finish_incomplete_array_def(
+        &self,
+        elem: Box<C11Type>,
+        init_tokens: Option<&[Token]>,
+        is_extern: bool,
+        name: &str,
+        span: Range<usize>,
+        env: &mut C11TypeEnv,
+    ) -> C11Result<C11Type> {
+        let Some(tokens) = init_tokens else {
+            if is_extern {
+                // Interface declaration (C11 6.9.2): the incomplete type stays as
+                // declared; a later complete definition owns the object.
+                return Ok(C11Type::IncompleteArray(elem));
+            }
+            return Err(c11_error(
+                &self.file,
+                span,
+                "E-TYPE-INCOMPLETE",
+                "type_check",
+                format!(
+                    "`{name}` has an incomplete array type; a `typedef T name[]` object needs an initializer to complete the definition"
+                ),
+            ));
+        };
+        let count =
+            count_unsized_array_items(&elem, tokens, &self.file, self.source_len, env).max(1);
+        let ty = C11Type::Array(elem, count as u64);
+        env.intern_ir(&ty);
+        Ok(ty)
+    }
 }

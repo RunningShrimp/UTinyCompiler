@@ -79,7 +79,7 @@ pub use compile_single_tu_module_bag_fn::{
 };
 pub use compile_tu_module_with_mode_bag_fn::compile_tu_module_with_mode_bag;
 pub use compile_with_cache_bag_fn::compile_with_cache_bag;
-use count_init_items_fn::{count_brace_init_items, count_unsized_array_items};
+use count_init_items_fn::count_unsized_array_items;
 use global_var_decl::DeclParser;
 pub(crate) use global_var_decl::GlobalVarDecl;
 use incomplete_record_guard_fn::DeferredIncompleteRecord;

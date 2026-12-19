@@ -99,13 +99,12 @@ impl DeclParser {
             // initializer completes with its own length; without one the
             // object stays incomplete unless `extern` (C11 6.9.2).
             if let C11Type::IncompleteArray(elem) = cur_ty.clone() {
-                cur_ty = super::finish_incomplete_array_fn::finish_incomplete_array_def(
+                cur_ty = self.finish_incomplete_array_def(
                     elem,
                     init_tokens.as_deref(),
                     is_extern,
                     &cur_name,
                     cur_span.clone(),
-                    &self.file,
                     env,
                 )?;
             }

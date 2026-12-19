@@ -5,8 +5,8 @@ use super::*;
 
 impl DeclParser {
     /// `T name[] = { ... }` takes one element per top-level initializer
-    /// item and at least one; `extern T name[];` keeps a one-element
-    /// placeholder instead.
+    /// item — positioned by designators — and at least one; `extern T
+    /// name[];` keeps a one-element placeholder instead.
     pub(super) fn complete_unsized_array(
         &self,
         name: &str,
@@ -16,7 +16,9 @@ impl DeclParser {
         env: &mut C11TypeEnv,
     ) -> C11Result<C11Type> {
         let count = init_tokens
-            .map(|itoks| count_unsized_array_items(&elem_ty, itoks))
+            .map(|itoks| {
+                count_unsized_array_items(&elem_ty, itoks, &self.file, self.source_len, env)
+            })
             .unwrap_or(1)
             .max(1);
         let ty = C11Type::Array(Box::new(elem_ty), count as u64);

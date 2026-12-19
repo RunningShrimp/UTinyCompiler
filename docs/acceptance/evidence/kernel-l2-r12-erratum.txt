@@ -1,0 +1,12 @@
+# erratum to kernel-l2-real-scale-2026-12-19-r11.md section 3 item 14 (and section 8.2):
+# the r11 report said 38 TUs had only asm goto OR varargs errors. Measured on rp15/res (by_code):
+RP15 TUs with n_other == 0: 38
+error-code combinations (by_code keys) over those TUs:
+   38  E-ABI-VARARGS-UNSUPPORTED
+has E-C11-ASM-GOTO in by_code: 0 | has E-ABI-VARARGS-UNSUPPORTED: 38
+RP16 outcome of those TUs: {'RP16 rc=0': 3, 'RP16 rc=1': 35}
+now passing in RP16 (3): arch/x86/boot/cpu.o arch/x86/boot/video.o kernel/sys_ni.o
+RP16 error-code combinations of the still-failing ones:
+   24  E-IR-SHAPE
+   10  E-ABI-INT128-UNSUPPORTED
+    1  E-C11-SYNTAX

@@ -1,0 +1,37 @@
+# V-08 r12 evidence (collected 2026-12-20 02:30:27)
+integration: integrate/l2-fixes-r12 @ 2ac78932e6c38b396669d99cc1860022f73a03a4
+commits since r11 (a1f4ab8): 17
+2ac7893 fix(c11): 条件运算符 void * 胜出时合并两支指针的限定符（W9M-4a 回归修正）
+a9e8c22 fix(ir): 链接器把不完整记录占位类型视为不透明指针目标（W9M-3 回归修正）
+63a59e0 fix(c11-emit): strlen 交给无条件包含的 <string.h>，不再自写冲突的原型（W12-C3）
+ba91122 fix(c11): 文件作用域初始化器里的 __func__ 保持拒绝（W12-C2 修正）
+0b4491b fix(c11): 函数体里的预定义标识符 __func__ 与 GNU __FUNCTION__（W12-C2）
+ca155bb fix(c11): 函数体里非字面量实参的 __builtin_strlen 下降成对 strlen 的调用（W12-C1）
+726e708 fix(c11): 函数体内支持 __builtin_object_size 的保守对象大小折叠（W12-B）
+157338c docs(specs): 同步 ABI-CC-07 变参调用支持（W12-A，用户裁决 2026-12-19）
+3e2d89d feat(c11): 变参调用下降、缺省实参提升与变参函数指针（W12-A2，ABI-CC-07）
+c070743 feat(ir): add variadic call instructions to IR v2 (W12-A slice A, ABI-CC-07)
+3d0d1c7 fix(c11): `*` 只对函数类型基类型折叠；typeof 区分函数类型与函数指针对象（W9M-4b，R6）
+4fd8a56 fix(c11): 条件运算符两个指针分支的结果类型按 clang 定型（W9M-4a，修 W9L-E2 引入的回归）
+4977b8a fix(c11,backend): 文件作用域初始化式可引用 extern 接口对象（W9M-3）
+924d39b fix(c11): 不完整记录体的 extern 对象可取地址，对象产物只留引用（W9M-3）
+f38d1a9 fix(c11): 数组操作数的显式转换先退化成指针（W9M-2）
+f725e96 fix(c11): 条件位置上的数组先退化为指针（W9M-1）
+96c7278 fix(c11): 内存路径上的简单赋值按值路径做转换（W9M-1）
+debug: ae0300c9fa2da45a6efdb4467d0a864a36edce2d1dc3028acdbc5f4b2a7511b0 size=53390104 /home/admi/utiny-work/bin/utiny-r12-dbg
+release: 63b668571153ae70c7c0943400fe0800ae3414e74a3094bcbd2b89889ac3bb0b size=24880248 /home/admi/utiny-work/bin/utiny-r12
+Cargo diff lines since r11: 0
+self-check rc=0 (1 PASS line)
+compiler_oracle                  test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured;
+rustc_diagnostics_parity         test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 
+frontend_spi_contract            test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 
+incremental_parity               test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 
+v03_m5_parallel_incremental      test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 
+compiler_cli                     test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured;
+pure_compiler_cli_contract       test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 
+ir_vm                            test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured;
+fixture_known_red_ratchet        test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 
+# --- self-check tail (fix/v08/selfcheck-r12.log)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+PASS: self-check

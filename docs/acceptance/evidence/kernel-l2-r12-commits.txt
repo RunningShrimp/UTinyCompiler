@@ -1,0 +1,37 @@
+# r11 -> r12: a1f4ab8..integrate/l2-fixes-r12 (17 commits); collected 2026-12-20 02:39:31
+# integration = 15 cherry-picks (-x) of the cards w9m4 / w12b / w12c / w12a, then 2 orchestrator regression fixes; no merge commit.
+2ac7893 2026-12-19 23:48 fix(c11): 条件运算符 void * 胜出时合并两支指针的限定符（W9M-4a 回归修正）
+ 3 files changed, 40 insertions(+), 21 deletions(-)
+a9e8c22 2026-12-19 21:09 fix(ir): 链接器把不完整记录占位类型视为不透明指针目标（W9M-3 回归修正）
+ 1 file changed, 20 insertions(+), 6 deletions(-)
+63a59e0 2026-12-19 20:43 fix(c11-emit): strlen 交给无条件包含的 <string.h>，不再自写冲突的原型（W12-C3）
+ 2 files changed, 75 insertions(+), 2 deletions(-)
+ba91122 2026-12-19 18:14 fix(c11): 文件作用域初始化器里的 __func__ 保持拒绝（W12-C2 修正）
+ 2 files changed, 38 insertions(+), 4 deletions(-)
+0b4491b 2026-12-19 18:10 fix(c11): 函数体里的预定义标识符 __func__ 与 GNU __FUNCTION__（W12-C2）
+ 3 files changed, 259 insertions(+)
+ca155bb 2026-12-19 17:53 fix(c11): 函数体里非字面量实参的 __builtin_strlen 下降成对 strlen 的调用（W12-C1）
+ 4 files changed, 240 insertions(+), 11 deletions(-)
+726e708 2026-12-19 20:38 fix(c11): 函数体内支持 __builtin_object_size 的保守对象大小折叠（W12-B）
+ 8 files changed, 1024 insertions(+)
+157338c 2026-12-19 21:00 docs(specs): 同步 ABI-CC-07 变参调用支持（W12-A，用户裁决 2026-12-19）
+ 2 files changed, 6 insertions(+), 5 deletions(-)
+3e2d89d 2026-12-19 20:57 feat(c11): 变参调用下降、缺省实参提升与变参函数指针（W12-A2，ABI-CC-07）
+ 23 files changed, 799 insertions(+), 151 deletions(-)
+c070743 2026-12-19 18:10 feat(ir): add variadic call instructions to IR v2 (W12-A slice A, ABI-CC-07)
+ 23 files changed, 739 insertions(+), 44 deletions(-)
+3d0d1c7 2026-12-19 20:22 fix(c11): `*` 只对函数类型基类型折叠；typeof 区分函数类型与函数指针对象（W9M-4b，R6）
+ 25 files changed, 615 insertions(+), 192 deletions(-)
+4fd8a56 2026-12-19 19:56 fix(c11): 条件运算符两个指针分支的结果类型按 clang 定型（W9M-4a，修 W9L-E2 引入的回归）
+ 6 files changed, 303 insertions(+), 28 deletions(-)
+4977b8a 2026-12-19 16:43 fix(c11,backend): 文件作用域初始化式可引用 extern 接口对象（W9M-3）
+ 11 files changed, 535 insertions(+), 17 deletions(-)
+924d39b 2026-12-19 16:36 fix(c11): 不完整记录体的 extern 对象可取地址，对象产物只留引用（W9M-3）
+ 9 files changed, 500 insertions(+), 46 deletions(-)
+f38d1a9 2026-12-19 16:26 fix(c11): 数组操作数的显式转换先退化成指针（W9M-2）
+ 4 files changed, 251 insertions(+), 3 deletions(-)
+f725e96 2026-12-19 16:36 fix(c11): 条件位置上的数组先退化为指针（W9M-1）
+ 4 files changed, 268 insertions(+)
+96c7278 2026-12-19 16:26 fix(c11): 内存路径上的简单赋值按值路径做转换（W9M-1）
+ 2 files changed, 219 insertions(+), 3 deletions(-)
+# Cargo.toml / Cargo.lock diff a1f4ab8..integrate/l2-fixes-r12: 0 lines

@@ -1,0 +1,56 @@
+# per-fix red re-check, r11..r12: each commit's new/changed test files on the commit's PARENT (source at the parent)
+96c7278 | fix(c11): 内存路径上的简单赋值按值路径做转换（W9M-1） | parent=a1f4ab8 |c_mem_store_conversions | rc=101 RED-ASSERT | results=1 passed=1 failed=4 ignored=0 could-not-compile=0 | failing: -
+f725e96 | fix(c11): 条件位置上的数组先退化为指针（W9M-1） | parent=96c7278 |c_array_condition_decay | rc=101 RED-ASSERT | results=1 passed=1 failed=3 ignored=0 could-not-compile=0 | failing: -
+f38d1a9 | fix(c11): 数组操作数的显式转换先退化成指针（W9M-2） | parent=f725e96 |c_array_explicit_cast | rc=101 RED-ASSERT | results=1 passed=0 failed=5 ignored=0 could-not-compile=0 | failing: -
+924d39b | fix(c11): 不完整记录体的 extern 对象可取地址，对象产物只留引用（W9M-3） | parent=f38d1a9 |c_opaque_extern_address | rc=101 RED-ASSERT | results=1 passed=3 failed=6 ignored=0 could-not-compile=0 | failing: -
+4977b8a | fix(c11,backend): 文件作用域初始化式可引用 extern 接口对象（W9M-3） | parent=924d39b |c_static_init_extern_ref | rc=101 RED-ASSERT | results=1 passed=1 failed=6 ignored=0 could-not-compile=0 | failing: -
+4fd8a56 | fix(c11): 条件运算符两个指针分支的结果类型按 clang 定型（W9M-4a，修 W9L-E2 引入的回归） | parent=4977b8a |c_ternary_pointer_result_type | rc=101 RED-ASSERT | results=1 passed=1 failed=4 ignored=0 could-not-compile=0 | failing: -
+3d0d1c7 | fix(c11): `*` 只对函数类型基类型折叠；typeof 区分函数类型与函数指针对象（W9M-4b，R6） | parent=4fd8a56 |c_pointer_to_function_pointer | rc=101 RED-ASSERT | results=1 passed=0 failed=3 ignored=0 could-not-compile=0 | failing: -
+c070743 | feat(ir): add variadic call instructions to IR v2 (W12-A sli | parent=3d0d1c7 |ir_varargs_signature | rc=101 RED-ASSERT | results=1 passed=0 failed=7 ignored=0 could-not-compile=0 | failing: -
+3e2d89d | feat(c11): 变参调用下降、缺省实参提升与变参函数指针（W12-A2，ABI-CC-07） | parent=c070743 |abi_cc07_varargs c_freestanding_libcalls c_varargs_calls | rc=101 RED-ASSERT | results=3 passed=10 failed=10 ignored=0 could-not-compile=0 | failing: -
+157338c | docs(specs): 同步 ABI-CC-07 变参调用支持（W12-A，用户裁决 2026-12-19） | NO-TEST-FILES
+726e708 | fix(c11): 函数体内支持 __builtin_object_size 的保守对象大小折叠（W12-B） | parent=157338c |c_builtin_object_size | rc=101 RED-ASSERT | results=1 passed=1 failed=8 ignored=0 could-not-compile=0 | failing: -
+ca155bb | fix(c11): 函数体里非字面量实参的 __builtin_strlen 下降成对 strlen 的调用（W12-C | parent=726e708 |c_builtin_strlen | rc=101 RED-ASSERT | results=1 passed=1 failed=4 ignored=0 could-not-compile=0 | failing: -
+0b4491b | fix(c11): 函数体里的预定义标识符 __func__ 与 GNU __FUNCTION__（W12-C2） | parent=ca155bb |c_predefined_func_name | rc=101 RED-ASSERT | results=1 passed=1 failed=4 ignored=0 could-not-compile=0 | failing: -
+ba91122 | fix(c11): 文件作用域初始化器里的 __func__ 保持拒绝（W12-C2 修正） | parent=0b4491b |c_predefined_func_name | rc=101 RED-ASSERT | results=1 passed=5 failed=1 ignored=0 could-not-compile=0 | failing: -
+63a59e0 | fix(c11-emit): strlen 交给无条件包含的 <string.h>，不再自写冲突的原型（W12-C3） | parent=ba91122 |c_builtin_strlen | rc=101 RED-ASSERT | results=1 passed=5 failed=1 ignored=0 could-not-compile=0 | failing: -
+a9e8c22 | fix(ir): 链接器把不完整记录占位类型视为不透明指针目标（W9M-3 回归修正） | NO-TEST-FILES
+2ac7893 | fix(c11): 条件运算符 void * 胜出时合并两支指针的限定符（W9M-4a 回归修正） | parent=a9e8c22 |c_ternary_pointer_result_type | rc=101 RED-ASSERT | results=1 passed=3 failed=2 ignored=0 could-not-compile=0 | failing: -
+# --- a9e8c22 carries no test file: its regression is caught by the existing test v06_c11_c23_standards::test_oss_c11_real_world_regressions
+# a9e8c22 red/green (linker: incomplete-record placeholder as opaque pointer target), 2026-12-20 02:38:26
+head: 2ac7893 | file: crates/utiny-ir/src/v2/linker/type_compat.rs
+## RED: crates/utiny-ir/src/v2/linker/type_compat.rs from a9e8c22^ (63a59e0) on the current tree
+test test_oss_diagnostic_bag_errors_not_starved_by_warnings ... ok
+test test_std_c23_attributes_and_warning_integration ... ok
+test test_std_c23_literals_empty_init_unnamed_params_and_bitint ... ok
+test test_oss_c11_real_world_regressions ... FAILED
+test test_std_c23_constexpr_typeof_auto_and_typed_enum ... ok
+test test_std_c11_static_assert_and_alignas ... ok
+test test_std_c11_compound_literals_and_array_designators ... ok
+test test_std_c11_generic_selection ... ok
+test test_std_c23_native_keywords_nullptr_and_c11_isolation ... ok
+test test_std_c11_pointer_cast_lvalue_and_array_decay ... ok
+test test_std_c11_anonymous_struct_and_union_members ... ok
+test test_std_c23_preproc_and_stdbit_stdckdint_headers ... ok
+test test_std_explain_deny_warnings_and_parallel_parity ... ok
+test result: FAILED. 12 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+error: test failed, to rerun pass `-p utiny-compiler --test v06_c11_c23_standards`
+error: 1 target failed:
+red rc=101
+## GREEN: HEAD (2ac7893) as is
+test test_oss_diagnostic_bag_errors_not_starved_by_warnings ... ok
+test test_std_c23_attributes_and_warning_integration ... ok
+test test_std_c23_literals_empty_init_unnamed_params_and_bitint ... ok
+test test_std_c23_constexpr_typeof_auto_and_typed_enum ... ok
+test test_std_c11_static_assert_and_alignas ... ok
+test test_std_c11_generic_selection ... ok
+test test_std_c11_compound_literals_and_array_designators ... ok
+test test_std_c11_pointer_cast_lvalue_and_array_decay ... ok
+test test_std_c23_native_keywords_nullptr_and_c11_isolation ... ok
+test test_std_c11_anonymous_struct_and_union_members ... ok
+test test_std_c23_preproc_and_stdbit_stdckdint_headers ... ok
+test test_oss_c11_real_world_regressions ... ok
+test test_std_explain_deny_warnings_and_parallel_parity ... ok
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+green rc=0
+tree after: []

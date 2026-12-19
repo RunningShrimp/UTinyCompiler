@@ -1,0 +1,94 @@
+# r12 acceptance, orchestrator run (output of r12-accept.sh, 2026-12-20 01:39)
+2026-12-20 01:29:42
+2026-12-20 01:29:42
+some avg10=18.00 avg60=18.02 avg300=18.40 total=1686892289
+r12 debug sha16=ae0300c9fa2da45a mtime=2026-12-20 01:21:45 | r12 release sha16=63b668571153ae70 size=24880248 mtime=2026-12-20 01:22:58
+worktree: integrate/l2-fixes-r12 @ 2ac7893 status=[]
+Cargo diff lines since r11: 0
+--- 98-snippet expected-rc matrix (r11 release control, r12 release, r12 debug)
+utiny-r11 sha16=157bf836679e65eb: 98 / 98 as expected; mismatches: none
+utiny-r12 sha16=63b668571153ae70: 98 / 98 as expected; mismatches: none
+utiny-r12-dbg sha16=ae0300c9fa2da45a: 98 / 98 as expected; mismatches: none
+--- 18-TU regression set (r11 vs r12 release)
+some avg10=0.00 avg60=5.08 avg300=14.46 total=1695568499
+bin utiny-r11 sha256=157bf836679e65eb size=24686400
+bin utiny-r12 sha256=63b668571153ae70 size=24880248
+boot_a20                             | rc=0 | rc=0
+boot_cmdline                         | rc=0 | rc=0
+boot_cpuflags                        | rc=0 | rc=0
+boot_early_serial_console            | rc=0 | rc=0
+boot_edd                             | rc=0 | rc=0
+boot_memory                          | rc=0 | rc=0
+boot_tty                             | rc=0 | rc=0
+boot_version                         | rc=0 | rc=0
+boot_video-bios                      | rc=0 | rc=0
+boot_video-mode                      | rc=0 | rc=0
+boot_compressed_cpuflags             | rc=0 | rc=0
+kernel_cpu_capflags                  | rc=0 | rc=0
+lib_misc                             | rc=0 | rc=0
+drivers_tty_vt_consolemap_deftbl     | rc=0 | rc=0
+lib_ctype                            | rc=0 | rc=0
+scripts_mod_empty                    | rc=0 | rc=0
+tools_objtool_libsubcmd_subcmd-config | rc=0 | rc=0
+--- kernel/user (rc=1 allowed; 101/panic is a failure)
+utiny-r11 rc=1 errors=201 panic=0 first=E-TYPE-ASSIGN clude/asm-generic/sections.h:159 incompatible types: cannot convert char[1] to unsigned long
+utiny-r12 rc=1 errors=201 panic=0 first=E-C11-DECLARATION include/linux/fs.h:2414 function __builtin_va_start is not declared at this point
+utiny-r11 pass=17 fail=0
+utiny-r12 pass=17 fail=0
+--- full snippet matrix, r11 release -> r12 release (rows whose rc differs)
+before=/home/admi/utiny-work/bin/utiny-r11 sha16=157bf836679e65eb
+after =/home/admi/utiny-work/bin/utiny-r12 sha16=63b668571153ae70 mtime=2026-12-20 01:22:58
+FIXED  c10 (1 -> 0)
+FIXED  c8 (1 -> 0)
+FIXED  fq04 (1 -> 0)
+FIXED  h2h (1 -> 0)
+FIXED  j10 (1 -> 0)
+FIXED  js29 (1 -> 0)
+FIXED  r6 (1 -> 0)
+FIXED  va_01 (1 -> 0)
+FIXED  va_02 (1 -> 0)
+FIXED  va_02c (1 -> 0)
+FIXED  va_05 (1 -> 0)
+FIXED  w9e_e1 (1 -> 0)
+BROKE  w9e_e2 (0 -> 1): snip/w9e_e2.c:4:1: error[E-C11-STATIC-ASSERT]: static assertion failed: non-const!
+FIXED  w9q_03 (1 -> 0)
+FIXED  w9s_20 (1 -> 0)
+FIXED  ww20 (1 -> 0)
+--- total=780  pass->pass=583  fail->fail=181  FIXED=15  BROKE=1  other-changes=0
+2026-12-20 01:39:37
+some avg10=0.41 avg60=2.10 avg300=4.91 total=1712656789
+# --- summary with the w9e_e2 adjudication (r12-accept-evidence.sh)
+# r12 acceptance summary (collected 2026-12-20 01:39:46)
+## from r12accept4.out (final binaries: r11 release control / r12 release / r12 debug)
+r12 debug sha16=ae0300c9fa2da45a mtime=2026-12-20 01:21:45 | r12 release sha16=63b668571153ae70 size=24880248 mtime=2026-12-20 01:22:58
+worktree: integrate/l2-fixes-r12 @ 2ac7893 status=[]
+Cargo diff lines since r11: 0
+utiny-r11 sha16=157bf836679e65eb: 98 / 98 as expected; mismatches: none
+utiny-r12 sha16=63b668571153ae70: 98 / 98 as expected; mismatches: none
+utiny-r12-dbg sha16=ae0300c9fa2da45a: 98 / 98 as expected; mismatches: none
+utiny-r11 rc=1 errors=201 panic=0 first=E-TYPE-ASSIGN clude/asm-generic/sections.h:159 incompatible types: cannot convert char[1] to unsigned long
+utiny-r12 rc=1 errors=201 panic=0 first=E-C11-DECLARATION include/linux/fs.h:2414 function __builtin_va_start is not declared at this point
+utiny-r11 pass=17 fail=0
+utiny-r12 pass=17 fail=0
+FIXED  c10 (1 -> 0)
+FIXED  c8 (1 -> 0)
+FIXED  fq04 (1 -> 0)
+FIXED  h2h (1 -> 0)
+FIXED  j10 (1 -> 0)
+FIXED  js29 (1 -> 0)
+FIXED  r6 (1 -> 0)
+FIXED  va_01 (1 -> 0)
+FIXED  va_02 (1 -> 0)
+FIXED  va_02c (1 -> 0)
+FIXED  va_05 (1 -> 0)
+FIXED  w9e_e1 (1 -> 0)
+BROKE  w9e_e2 (0 -> 1): snip/w9e_e2.c:4:1: error[E-C11-STATIC-ASSERT]: static assertion failed: non-const!
+FIXED  w9q_03 (1 -> 0)
+FIXED  w9s_20 (1 -> 0)
+FIXED  ww20 (1 -> 0)
+--- total=780  pass->pass=583  fail->fail=181  FIXED=15  BROKE=1  other-changes=0
+## w9e_e2 adjudication (rc: clang, utiny-r11 release, utiny-r12 release, r12 debug)
+clang rc=1 | snip/w9e_e2.c:4:38: error: static assertion failed due to requirement 'sizeof(int) == sizeof (*(8 ? ((void *)((long)((l)
+utiny-r11 rc=0 | 
+utiny-r12 rc=1 | snip/w9e_e2.c:4:1: error[E-C11-STATIC-ASSERT]: static assertion failed: non-const!
+utiny-r12-dbg rc=1 | snip/w9e_e2.c:4:1: error[E-C11-STATIC-ASSERT]: static assertion failed: non-const!

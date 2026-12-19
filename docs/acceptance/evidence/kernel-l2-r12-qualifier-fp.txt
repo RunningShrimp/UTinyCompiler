@@ -1,0 +1,77 @@
+# E-TYPE-QUALIFIER-DISCARD after 2ac7893: the cpumask.h:1200 shape of RP16 run 1 is gone (0 hits), but
+# 'implicit conversion discards const qualifier from pointer target' on 'p->field = <array of const T *>'
+# (array-decay type model bug, pre-existing; W9M-1's memory-path assignment conversion check exposes it in
+# 22 more TUs; 5 TUs have it as first error in RP16; 1 in RP15). Counts from rp15/diag and rp16/diag:
+RP15 TUs with E-TYPE-QUALIFIER-DISCARD: 4 ['arch/x86/events/rapl.o', 'drivers/base/cacheinfo.o', 'drivers/base/cpu.o', 'kernel/workqueue.o'] (cpumask.h:1200 hits: 0)
+RP16 TUs with E-TYPE-QUALIFIER-DISCARD: 26 (cpumask.h:1200 hits: 0)
+new in RP16 (22):
+   arch/x86/events/amd/core.o                           core.c:1523 implicit conversion discards 'const' qualifier fro
+   arch/x86/events/amd/ibs.o                            ibs.c:1799 implicit conversion discards 'const' qualifier fro; ibs.c:1800 implicit conversion discards 'const' qualifier fro
+   arch/x86/events/intel/pt.o                           pt.c:1906 implicit conversion discards 'const' qualifier fro
+   drivers/base/core.o                                  netdevice.h:5737 implicit conversion discards 'const' qualifier fro
+   drivers/hid/hid-core.o                               hid-core.c:2987 implicit conversion discards 'const' qualifier fro; hid-core.c:2990 implicit conversion discards 'const' qualifier fro
+   drivers/input/serio/serio.o                          serio.c:483 implicit conversion discards 'const' qualifier fro; serio.c:887 implicit conversion discards 'const' qualifier fro
+   drivers/misc/mei/bus.o                               bus.c:1294 implicit conversion discards 'const' qualifier fro; bus.c:1298 implicit conversion discards 'const' qualifier fro
+   drivers/pci/pci-sysfs.o                              pci-sysfs.c:115 implicit conversion discards 'const' qualifier fro; pci-sysfs.c:139 implicit conversion discards 'const' qualifier fro
+   drivers/tty/tty/io.o                                 tty_io.c:3658 implicit conversion discards 'const' qualifier fro
+   drivers/tty/vt/vt.o                                  vt.c:3963 implicit conversion discards 'const' qualifier fro; vt.c:4484 implicit conversion discards 'const' qualifier fro
+   drivers/video/fbdev/core/fbcon.o                     fbcon.c:3456 implicit conversion discards 'const' qualifier fro
+   drivers/video/fbdev/core/fbsysfs.o                   fbsysfs.c:499 implicit conversion discards 'const' qualifier fro
+   fs/file.o                                            netdevice.h:5737 implicit conversion discards 'const' qualifier fro
+   fs/proc/proc/sysctl.o                                netdevice.h:5737 implicit conversion discards 'const' qualifier fro
+   init/main.o                                          main.c:1007 implicit conversion discards 'const' qualifier fro
+   kernel/pid.o                                         netdevice.h:5737 implicit conversion discards 'const' qualifier fro
+   kernel/sched/build/utility.o                         topology.c:3226 implicit conversion discards 'const' qualifier fro
+   kernel/sched/core.o                                  core.c:3326 implicit conversion discards 'const' qualifier fro
+   lib/kobject/uevent.o                                 netdevice.h:5737 implicit conversion discards 'const' qualifier fro
+   mm/debug.o                                           debug.c:115 implicit conversion discards 'const' qualifier fro
+   mm/percpu.o                                          percpu.c:2593 implicit conversion discards 'const' qualifier fro; percpu.c:2601 implicit conversion discards 'const' qualifier fro
+   mm/swapfile.o                                        swapfile.c:1907 implicit conversion discards 'const' qualifier fro; swapfile.c:1911 implicit conversion discards 'const' qualifier fro
+# --- rp16-walls.txt (contains-TU counts from the full diagnostics):
+# a TU "contains" a signature if any non-ignored error matches; by_code counts all diagnostics incl. ignored)
+signature                              RP15 contain     RP16 contain    
+__builtin_object_size                  562              0               
+__builtin_strlen                       354              0               
+__func__                               66               0               
+__builtin_va_start                     525              525             
+__builtin_va_end                       525              525             
+uninitialized args (fs.h va_list)      522              522             
+__builtin_frame_address                126              126             
+__builtin_return_address               204              207             
+__builtin_prefetch                     36               36              
+runqueues                              664              0               
+nop_mnt_idmap                          519              0               
+init_pid_ns                            318              0               
+init_user_ns                           274              0               
+fs_bio_set                             52               0               
+sections.h                             416              0               
+rcupdate.h                             660              0               
+__init_begin                           367              367             
+mm.h LVALUE (cannot take address)      462              462             
+u_flags                                212              212             
+ubuf                                   130              130             
+bpfptr.h:18                            177              177             
+128-bit integer                        0                185             
+E-IR-SHAPE                             0                24              
+apic.h:253                             40               40              
+pci.h:625                              24               24              
+efi.h:1127                             8                8               
+__SCT__                                43               43              
+E-TYPE-QUALIFIER-DISCARD               4                26              
+E-C11-STATIC-ASSERT                    0                0               
+E-C11-GENERIC-NO-MATCH                 0                0               
+RP16 TUs with non-ignored code (by_code): {'E-C11-DECLARATION': 551, 'E-CHECK-UNINIT-READ': 535, 'E-C11-LVALUE': 473, 'E-TYPE-UNKNOWN-FIELD': 329, 'E-ABI-INT128
+# --- minimal repro (clang 21.1.8, utiny-r11-dbg, utiny-r12-dbg):
+# E-TYPE-QUALIFIER-DISCARD repro (r12 debug ae0300c9fa2da45a): array of 'const T *' converted to 'const T **'
+== q1: static const struct attribute_group *groups[] = { 0 };
+   clang rc=0 
+   utiny-r11-dbg rc=0 
+   utiny-r12-dbg rc=1 q1.c:4:41: error[E-TYPE-QUALIFIER-DISCARD]: implicit conversion discards 'const' qualifier from poin
+== q2: int g(const struct attribute_group **g2) { return g2 != 0; }
+   clang rc=0 
+   utiny-r11-dbg rc=1 q2.c:4:24: error[E-TYPE-QUALIFIER-DISCARD]: implicit conversion discards 'const' qualifier from poin
+   utiny-r12-dbg rc=1 q2.c:4:24: error[E-TYPE-QUALIFIER-DISCARD]: implicit conversion discards 'const' qualifier from poin
+== q3: int f(void) { const struct attribute_group **p = groups; return p != 0; }
+   clang rc=0 
+   utiny-r11-dbg rc=1 q3.c:3:50: error[E-TYPE-QUALIFIER-DISCARD]: implicit conversion discards 'const' qualifier from poin
+   utiny-r12-dbg rc=1 q3.c:3:50: error[E-TYPE-QUALIFIER-DISCARD]: implicit conversion discards 'const' qualifier from poin

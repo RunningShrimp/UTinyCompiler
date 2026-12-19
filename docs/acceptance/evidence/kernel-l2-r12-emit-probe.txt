@@ -1,0 +1,43 @@
+# EP2: object lane on the r12 release binary — `utiny build --emit obj` (c11-emit, x86_64-unknown-linux-gnu,
+# --safety-checks off) for every TU that passes check in RP16; output of r11-emit-probe.sh rp16 r12.
+=== now ===
+2026-12-20 02:31:14
+# passing 28
+binary: utiny-r12 sha16=63b668571153ae70 | TUs passing check in rp16: 28
+objects produced: 5 / 28 TUs that pass check
+   16  E-NATIVE-UNSUPPORTED-INST: backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in
+    1  E-NATIVE-TOOLCHAIN-FAILED: native toolchain '/usr/bin/clang' failed with exit status exit status: 1: arch/x86/boot/compressed/cpuflags.c:
+    1  E-NATIVE-TOOLCHAIN-FAILED: native toolchain '/usr/bin/clang' failed with exit status exit status: 1: arch/x86/boot/cpuflags.c:2266:43: er
+    1  E-NATIVE-TOOLCHAIN-FAILED: native toolchain '/usr/bin/clang' failed with exit status exit status: 1: <stdin>:61:9: error: conflicting typ
+    1  E-NATIVE-UNSUPPORTED-INST: backend `c11-emit` cannot lower a function pointer constant referring outside the module (an extern thunk) in 
+    1  E-NATIVE-TOOLCHAIN-FAILED: native toolchain '/usr/bin/clang' failed with exit status exit status: 1: lib/bcd.c:489:13: warning: missing t
+    1  E-LIR-UNSUPPORTED-INST: a dynamic file-scope global initializer (an instruction (IntOpAt) that a constant initializer cannot contain);
+    1  E-NATIVE-TOOLCHAIN-FAILED: native toolchain '/usr/bin/clang' failed with exit status exit status: 1: lib/math/int_pow.c:290:13: warning: 
+sizes (bytes) of produced objects: capflags.o=34464 misc.o=6800 deftbl.o=1680 empty.o=664 subcmd-config.o=1440
+--- non-passing rows
+{"obj": "arch_x86_boot_a20.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `empty_8042`"}
+{"obj": "arch_x86_boot_cmdline.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `io_delay`
+{"obj": "arch_x86_boot_cpu.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `io_delay`"}
+{"obj": "arch_x86_boot_compressed_cpuflags.o", "rc": 1, "size": 0, "code": "E-NATIVE-TOOLCHAIN-FAILED", "msg": "native toolchain '/usr/bin/clang' failed with exit status exit status: 1: arch/x86/boot/compressed/cpuflags.c:2298:43:
+{"obj": "arch_x86_boot_early_serial_console.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in functi
+{"obj": "arch_x86_boot_cpucheck.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `io_delay
+{"obj": "arch_x86_boot_cpuflags.o", "rc": 1, "size": 0, "code": "E-NATIVE-TOOLCHAIN-FAILED", "msg": "native toolchain '/usr/bin/clang' failed with exit status exit status: 1: arch/x86/boot/cpuflags.c:2266:43: error: invalid output
+{"obj": "arch_x86_boot_edd.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `io_delay`"}
+{"obj": "arch_x86_boot_regs.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `io_delay`"}
+{"obj": "arch_x86_boot_memory.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `io_delay`"
+{"obj": "arch_x86_boot_string.o", "rc": 1, "size": 0, "code": "E-NATIVE-TOOLCHAIN-FAILED", "msg": "native toolchain '/usr/bin/clang' failed with exit status exit status: 1: <stdin>:61:9: error: conflicting types for 'memcmp'\n   6
+{"obj": "arch_x86_boot_tty.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `io_delay`"}
+{"obj": "arch_x86_boot_video-bios.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `in_idx
+{"obj": "arch_x86_boot_video-mode.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `in_idx
+{"obj": "arch_x86_boot_version.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `io_delay`
+{"obj": "arch_x86_boot_video-vesa.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `in_idx
+{"obj": "arch_x86_boot_video-vga.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `in_idx`
+{"obj": "arch_x86_boot_video.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `in_idx`"}
+{"obj": "kernel_sys_ni.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a function pointer constant referring outside the module (an extern thunk) in function `ip_within_syscall_
+{"obj": "kernel_time_timecounter.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `timecou
+{"obj": "lib_bcd.o", "rc": 1, "size": 0, "code": "E-NATIVE-TOOLCHAIN-FAILED", "msg": "native toolchain '/usr/bin/clang' failed with exit status exit status: 1: lib/bcd.c:489:13: warning: missing terminating '\"' character [-Win"}
+{"obj": "lib_ctype.o", "rc": 1, "size": 0, "code": "E-LIR-UNSUPPORTED-INST", "msg": "a dynamic file-scope global initializer (an instruction (IntOpAt) that a constant initializer cannot contain); the entry-less emission needs"}
+{"obj": "lib_math_int_pow.o", "rc": 1, "size": 0, "code": "E-NATIVE-TOOLCHAIN-FAILED", "msg": "native toolchain '/usr/bin/clang' failed with exit status exit status: 1: lib/math/int_pow.c:290:13: warning: missing terminating '\"' 
+=== now ===
+2026-12-20 02:31:21
+=== EXIT=0 ===

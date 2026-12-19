@@ -1,0 +1,28 @@
+# open clang-vs-utiny disagreements re-measured on the r12 debug binary (ae0300c9fa2da45a), clang 21.1.8:
+== z01
+   src: struct callback_head { struct callback_head *next; void (*func)(struct callback_head *); };
+   src: typedef void (*rcu_callback_t)(struct callback_head *);
+   src: void designator(struct callback_head *h) { (void)h; }
+   src: int case_fn(void) { rcu_callback_t **bad = designator; return bad != 0; }
+   clang -Wall -Werror rc=1 | z01.c:4:38: error: incompatible pointer types initializing 'rcu_callback_t **' (aka 'void (***)(struct callback_head *)'
+   utiny rc=0 | 
+== mul
+   src: int f(void *p) { void *q = p * 2; return q != 0; }
+   clang -Wall -Werror rc=1 | mul.c:1:30: error: invalid operands to binary expression ('void *' and 'int')
+   utiny rc=1 | mul.c:1:28: error[E-TYPE-PTR-ARITH]: invalid binary operator on pointer operands 
+== sa
+   src: int f(void) { _Static_assert(sizeof(g()) == 1, "x"); return 0; }
+   clang -Wall -Werror rc=1 | sa.c:1:37: error: call to undeclared function 'g'; ISO C99 and later do not support implicit function declarations [-Wim
+   utiny rc=1 | sa.c:1:37: error[E-C11-DECLARATION]: unknown identifier g in sizeof 
+== m01 | clang rc=1 [m01.c:1:28: error: invalid operands to binary expression ('int' and 'void *')] | utiny rc=1 [m01.c:1:26: error[E-TYPE-PTR-ARITH]: invalid binary operator on pointer operands]
+== m02 | clang rc=1 [m02.c:1:37: error: invalid operands to binary expression ('void *' and 'void *')] | utiny rc=1 [m02.c:1:35: error[E-TYPE-PTR-ARITH]: invalid binary operator on pointer operands]
+== m03 | clang rc=1 [m03.c:1:20: error: invalid operands to binary expression ('void *' and 'int')] | utiny rc=1 [m03.c:1:18: error[E-TYPE-PTR-ARITH]: invalid binary operator on pointer operands]
+== m04 | clang rc=1 [m04.c:1:26: error: invalid operands to binary expression ('void *' and 'int')] | utiny rc=0 []
+== m05 | clang rc=1 [m05.c:1:17: error: invalid operands to binary expression ('void *' and 'int')] | utiny rc=0 []
+== m06 | clang rc=1 [m06.c:1:49: error: invalid operands to binary expression ('void *' and 'int')] | utiny rc=0 []
+== m07 | clang rc=1 [m07.c:1:36: error: invalid operands to binary expression ('void *' and 'int')] | utiny rc=1 [m07.c:1:26: error[E-TYPE-PTR-ARITH]: invalid binary operator on pointer operands]
+== m08 | clang rc=1 [m08.c:1:28: error: invalid operands to binary expression ('void *' and 'int')] | utiny rc=1 [m08.c:1:26: error[E-TYPE-PTR-ARITH]: invalid binary operator on pointer operands]
+== s01 | clang rc=1 [s01.c:1:30: error: call to undeclared function 'g'; ISO C99 and later do not support impli] | utiny rc=1 [s01.c:1:30: error[E-TYPE-ARRAY-LENGTH]: expected integer constant, found g]
+== s02 | clang rc=1 [s02.c:1:37: error: call to undeclared function 'g'; ISO C99 and later do not support impli] | utiny rc=1 [s02.c:1:37: error[E-C11-DECLARATION]: unknown identifier g in sizeof]
+== s03 | clang rc=1 [s03.c:1:23: error: call to undeclared function 'g'; ISO C99 and later do not support impli] | utiny rc=1 [s03.c:1:23: error[E-C11-DECLARATION]: unknown identifier g in sizeof]
+== s04 | clang rc=1 [s04.c:1:37: error: call to undeclared function 'g'; ISO C99 and later do not support impli] | utiny rc=1 [s04.c:1:37: error[E-C11-DECLARATION]: unknown identifier g in sizeof]

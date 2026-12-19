@@ -1,0 +1,153 @@
+# RP16: full re-probe of the 810 config-l3 kernel C TUs (freestanding manifests, json, max 1024 errors) on the r12 debug binary
+rp16 list: 810 TUs | binary: ae0300c9fa2da45a mtime=2026-12-20 01:21:45 | cargo/rustc now: 0/0
+RP16 results: 810 / 810
+# cluster below is rp-cluster.sh rp16 rp15 (fix/v08/rp16-cluster.txt)
+rp16 results: 810 / list 810 | {'rc=1': 782, 'rc=0': 28} | panics: 0 [] | timeouts: 0 []
+PASSING (rc=0): 28 | by bucket: {'boot': 18, 'image': 8, 'host': 2}
+   arch/x86/boot/a20.o arch/x86/boot/cmdline.o arch/x86/boot/compressed/cpuflags.o arch/x86/boot/cpu.o arch/x86/boot/cpucheck.o arch/x86/boot/cpuflags.o arch/x86/boot/early_serial_console.o arch/x86/boot/edd.o arch/x86/boot/memory.o arch/x86/boot/regs.o arch/x86/boot/string.o arch/x86/boot/tty.o arc
+A. only asm-goto/varargs errors: 0 | by bucket: {}
+B. TUs with other errors: 782 | by bucket: {'image': 722, 'host': 41, 'boot': 13, 'vdso': 6}
+   first other error by code (all, 782 TUs): [('E-C11-DECLARATION', 295), ('E-C11-SYNTAX', 128), ('E-ABI-INT128-UNSUPPORTED', 98), ('E-TYPE-UNKNOWN-FIELD', 47), ('E-TYPE-ASSIGN', 46), ('E-PP-INCLUDE-NOT-FOUND', 41), ('E-CHECK-MISSING-RETURN', 29), ('E-IR-SHAPE', 24), ('E-CHECK-UNINIT-READ', 20), ('E
+   first other error by code (image+boot, 735 TUs): [('E-C11-DECLARATION', 293), ('E-C11-SYNTAX', 128), ('E-ABI-INT128-UNSUPPORTED', 97), ('E-TYPE-UNKNOWN-FIELD', 47), ('E-TYPE-ASSIGN', 46), ('E-CHECK-MISSING-RETURN', 29), ('E-IR-SHAPE', 23), ('E-CHECK-UNINIT-READ', 20), ('E-TYPE-ARRAY-INIT', 18), (
+C. clusters of the FIRST other error (image+boot)
+185  E-C11-DECLARATION            fs.h:2414:37                     function __builtin_va_start is not declared at this point | e.g. arch/x86/kernel/bootflag.o
+ 97  E-ABI-INT128-UNSUPPORTED     math64.h:52:17                   128-bit integer arithmetic cannot be lowered: IR v2 scalar i | e.g. arch/x86/boot/compressed/cmdline.o
+ 75  E-C11-DECLARATION            stacktrace.h:96:10               function __builtin_frame_address is not declared at this poi | e.g. arch/x86/entry/common.o
+ 28  E-CHECK-MISSING-RETURN       apic.h:253:51                    not all control paths return a value of type `unsigned int` | e.g. arch/x86/kernel/apic/apic_common.o
+ 23  E-IR-SHAPE                   None:None:None                   operand stack does not match the instructions or terminator | e.g. arch/x86/lib/cmdline.o
+ 18  E-TYPE-ARRAY-INIT            pci.h:625:43                     array designator index 20 out of bounds for length 6 | e.g. drivers/pci/bus.o
+ 14  E-C11-DECLARATION            blk-mq.h:801:5                   function __builtin_prefetch is not declared at this point | e.g. block/blk-flush.o
+ 14  E-TYPE-UNKNOWN-FIELD         irq_work.h:32:68                 struct __call_single_node has no field u_flags | e.g. arch/x86/kernel/hpet.o
+  8  E-TYPE-UNKNOWN-FIELD         bpfptr.h:18:20                   struct __anon_struct_909 has no field kernel | e.g. fs/failfs.o
+  7  E-C11-SYNTAX                 efi.h:1127:13                    expected symbol , | e.g. arch/x86/kernel/cpu/common.o
+  5  E-TYPE-ASSIGN                node.h:53:28                     incompatible types: cannot convert int* to unsigned int* | e.g. arch/x86/kernel/amd_nb.o
+  4  E-C11-SYNTAX                 filter.h:1846:24                 expected symbol , | e.g. arch/x86/kernel/cpu/bugs.o
+  4  E-CHECK-UNINIT-READ          dmaengine.h:1125:39              variable `spinlock_flags` may be uninitialized when used her | e.g. drivers/tty/serial/8250/8250_lpss.o
+  3  E-C11-SYNTAX                 memory-tiers.h:111:1             expected symbol ] | e.g. kernel/sched/fair.o
+  2  E-C11-SYNTAX                 :1:1                             array/pointer access on wrong type in typeof(...) | e.g. kernel/ptrace.o
+  2  E-C11-SYNTAX                 hdreg.h:58:3                     expected C11 type specifier | e.g. block/ioctl.o
+  2  E-C11-SYNTAX                 ipv6.h:1030:20                   expected symbol , | e.g. init/do_mounts.o
+  2  E-C11-SYNTAX                 sha3.h:119:7                     expected symbol = | e.g. arch/x86/kernel/setup.o
+  2  E-TYPE-ASSIGN                realmode.h:86:1                  incompatible types: cannot convert unsigned long to unsigned | e.g. arch/x86/kernel/head64.o
+  2  E-TYPE-UNKNOWN-FIELD         bpfptr.h:18:20                   struct __anon_struct_967 has no field kernel | e.g. fs/devpts/inode.o
+  1  E-C11-DECLARATION            8250_platform.c:55:2             unknown local serial8250_isa_config | e.g. drivers/tty/serial/8250/8250_platform.o
+  1  E-C11-DECLARATION            blk-mq-sched.c:61:1              unknown local hctx_list | e.g. block/blk-mq-sched.o
+  1  E-C11-DECLARATION            blk-mq-tag.c:150:1               unknown local wait | e.g. block/blk-mq-tag.o
+  1  E-C11-DECLARATION            blk-settings.c:121:1             unknown identifier __UNIQUE_ID_x__448 | e.g. block/blk-settings.o
+  1  E-C11-DECLARATION            bus.c:1150:46                    unknown local sorted_devices | e.g. drivers/base/bus.o
+  1  E-C11-DECLARATION            common.c:462:1                   unknown local resources | e.g. arch/x86/pci/common.o
+  1  E-C11-DECLARATION            core.c:1268:12                   unknown local sync_list | e.g. drivers/base/core.o
+  1  E-C11-DECLARATION            devres.c:141:1                   unknown local _res | e.g. drivers/base/devres.o
+  1  E-C11-DECLARATION            fbsysfs.c:127:1                  unknown local old_list | e.g. drivers/video/fbdev/core/fbsysfs.o
+  1  E-C11-DECLARATION            i8042.c:202:4                    unknown identifier i8042_platform_filter | e.g. drivers/input/serio/i8042.o
+  1  E-C11-DECLARATION            init.c:31:25                     unknown identifier __SCT__apic_call_send_IPI_mask | e.g. arch/x86/kernel/apic/init.o
+  1  E-C11-DECLARATION            inode.c:230:1                    unknown local c | e.g. fs/proc/inode.o
+  1  E-C11-DECLARATION            irq.c:48:1                       function __builtin_va_start is not declared at this point | e.g. drivers/pci/irq.o
+  1  E-C11-DECLARATION            iter.c:119:1                     function __builtin_return_address is not declared at this po | e.g. fs/iomap/iter.o
+  1  E-C11-DECLARATION            kobject.c:313:1                  function __builtin_va_start is not declared at this point | e.g. lib/kobject.o
+  1  E-C11-DECLARATION            page_64.h:25:16                  duplicate declaration of y | e.g. arch/x86/kernel/fpu/bugs.o
+  1  E-C11-DECLARATION            root.c:63:1                      unknown identifier fs_param_is_u32 | e.g. fs/proc/root.o
+  1  E-C11-DECLARATION            seq_file.c:406:1                 function __builtin_va_start is not declared at this point | e.g. fs/seq_file.o
+  1  E-C11-DECLARATION            tty_port.c:533:1                 unknown local wait | e.g. drivers/tty/tty_port.o
+  1  E-C11-LVALUE                 core.c:541:1                     cannot take address of non-addressable local __quirk | e.g. arch/x86/events/zhaoxin/core.o
+D. clusters over ALL other errors (image+boot, first 60 per TU)
+513  E-C11-DECLARATION            fs.h:2414:37                     function __builtin_va_start is not declared at this point | e.g. arch/x86/entry/common.o
+513  E-C11-DECLARATION            fs.h:2418:14                     function __builtin_va_end is not declared at this point | e.g. arch/x86/entry/common.o
+513  E-CHECK-UNINIT-READ          fs.h:2418:7                      use of uninitialized local variable `args` | e.g. arch/x86/entry/common.o
+454  E-C11-LVALUE                 mm.h:1126:24                     cannot take address of non-addressable local dst | e.g. arch/x86/entry/common.o
+454  E-C11-LVALUE                 mm.h:1130:32                     cannot take address of non-addressable local to_and | e.g. arch/x86/entry/common.o
+454  E-C11-LVALUE                 mm.h:1151:31                     cannot take address of non-addressable local to_test | e.g. arch/x86/entry/common.o
+454  E-C11-LVALUE                 mm.h:1169:29                     cannot take address of non-addressable local to_test | e.g. arch/x86/entry/common.o
+454  E-C11-LVALUE                 mm.h:1207:20                     cannot take address of non-addressable local to_set | e.g. arch/x86/entry/common.o
+453  E-C11-LVALUE                 mm.h:1249:16                     cannot take address of non-addressable local to_clear | e.g. arch/x86/entry/common.o
+453  E-C11-LVALUE                 mm.h:1272:9                      cannot take address of non-addressable local dst | e.g. arch/x86/entry/common.o
+358  E-C11-DECLARATION            mm.h:4169:10                     conflicting types for '__init_begin' | e.g. arch/x86/entry/common.o
+207  E-TYPE-UNKNOWN-FIELD         irq_work.h:32:68                 struct __call_single_node has no field u_flags | e.g. arch/x86/entry/common.o
+191  E-C11-DECLARATION            ftrace.h:1177:43                 function __builtin_return_address is not declared at this po | e.g. arch/x86/entry/common.o
+183  E-ABI-INT128-UNSUPPORTED     math64.h:52:17                   128-bit integer arithmetic cannot be lowered: IR v2 scalar i | e.g. arch/x86/boot/compressed/cmdline.o
+160  E-C11-DECLARATION            sockptr.h:122:1                  function __builtin_return_address is not declared at this po | e.g. arch/x86/entry/common.o
+156  E-C11-DECLARATION            sockptr.h:136:1                  function __builtin_return_address is not declared at this po | e.g. arch/x86/entry/common.o
+122  E-C11-DECLARATION            stacktrace.h:96:10               function __builtin_frame_address is not declared at this poi | e.g. arch/x86/entry/common.o
+115  E-TYPE-UNKNOWN-FIELD         uio.h:376:25                     struct iov_iter has no field ubuf | e.g. arch/x86/kernel/cpu/microcode/intel.o
+113  E-C11-DECLARATION            perf_event.h:1602:45             function __builtin_frame_address is not declared at this poi | e.g. arch/x86/entry/common.o
+112  E-C11-DECLARATION            perf_event.h:1602:45             function __builtin_return_address is not declared at this po | e.g. arch/x86/entry/common.o
+ 50  E-CHECK-MISSING-RETURN       rmap.h:295:1                     not all control paths return a value of type `int` | e.g. fs/exec.o
+ 50  E-CHECK-MISSING-RETURN       rmap.h:307:1                     not all control paths return a value of type `int` | e.g. fs/exec.o
+ 50  E-CHECK-MISSING-RETURN       swapops.h:346:11                 not all control paths return a value of type `int` | e.g. arch/x86/mm/init.o
+ 43  E-TYPE-ASSIGN                fs_context.h:142:1               incompatible types: cannot convert const char* to const unsi | e.g. block/bdev.o
+ 39  E-C11-DECLARATION            apic.h:398:23                    unknown local __SCT__apic_call_read | e.g. arch/x86/events/amd/ibs.o
+ 39  E-C11-DECLARATION            apic.h:403:34                    unknown local __SCT__apic_call_write | e.g. arch/x86/events/amd/ibs.o
+ 39  E-C11-DECLARATION            apic.h:408:20                    unknown local __SCT__apic_call_eoi | e.g. arch/x86/events/amd/ibs.o
+ 39  E-C11-DECLARATION            apic.h:413:27                    unknown local __SCT__apic_call_native_eoi | e.g. arch/x86/events/amd/ibs.o
+ 39  E-C11-DECLARATION            apic.h:418:24                    unknown local __SCT__apic_call_icr_read | e.g. arch/x86/events/amd/ibs.o
+ 39  E-C11-DECLARATION            apic.h:423:39                    unknown local __SCT__apic_call_icr_write | e.g. arch/x86/events/amd/ibs.o
+ 39  E-C11-DECLARATION            apic.h:428:42                    unknown local __SCT__apic_call_send_IPI | e.g. arch/x86/events/amd/ibs.o
+ 39  E-C11-DECLARATION            apic.h:433:66                    unknown local __SCT__apic_call_send_IPI_mask | e.g. arch/x86/events/amd/ibs.o
+ 39  E-C11-DECLARATION            apic.h:438:77                    unknown local __SCT__apic_call_send_IPI_mask_allbutself | e.g. arch/x86/events/amd/ibs.o
+ 39  E-C11-TYPE                   apic.h:398:23                    called object is not a function or function pointer | e.g. arch/x86/events/amd/ibs.o
+ 39  E-C11-TYPE                   apic.h:403:34                    called object is not a function or function pointer | e.g. arch/x86/events/amd/ibs.o
+ 39  E-C11-TYPE                   apic.h:408:20                    called object is not a function or function pointer | e.g. arch/x86/events/amd/ibs.o
+ 39  E-C11-TYPE                   apic.h:413:27                    called object is not a function or function pointer | e.g. arch/x86/events/amd/ibs.o
+ 39  E-C11-TYPE                   apic.h:418:24                    called object is not a function or function pointer | e.g. arch/x86/events/amd/ibs.o
+ 39  E-C11-TYPE                   apic.h:423:39                    called object is not a function or function pointer | e.g. arch/x86/events/amd/ibs.o
+ 39  E-C11-TYPE                   apic.h:428:42                    called object is not a function or function pointer | e.g. arch/x86/events/amd/ibs.o
+ 39  E-C11-TYPE                   apic.h:433:66                    called object is not a function or function pointer | e.g. arch/x86/events/amd/ibs.o
+ 39  E-C11-TYPE                   apic.h:438:77                    called object is not a function or function pointer | e.g. arch/x86/events/amd/ibs.o
+ 39  E-CHECK-MISSING-RETURN       apic.h:253:51                    not all control paths return a value of type `unsigned int` | e.g. arch/x86/events/amd/ibs.o
+ 38  E-C11-DECLARATION            apic.h:443:44                    unknown local __SCT__apic_call_send_IPI_allbutself | e.g. arch/x86/events/intel/p4.o
+ 38  E-C11-DECLARATION            apic.h:448:37                    unknown local __SCT__apic_call_send_IPI_all | e.g. arch/x86/events/intel/p4.o
+F. host: 41 TUs with other errors -> [('E-PP-INCLUDE-NOT-FOUND', 39), ('E-UNSUPPORTED-FEATURE', 2)]
+F. vdso: 6 TUs with other errors -> [('E-PP-INCLUDE-NOT-FOUND', 2), ('E-C11-DECLARATION', 2), ('E-ABI-INT128-UNSUPPORTED', 1), ('E-IR-SHAPE', 1)]
+G. secs (image+boot, other errors): n=735 median=23.8 p90=38.7 max=60.1
+E. movement rp15 -> rp16 over 810 common TUs
+   {'fail->fail fewer other': 672, 'fail->fail same count': 74, 'fail->fail MORE other': 36, 'pass->pass': 25, 'fail->PASS': 3}
+   newly passing (3): arch/x86/boot/cpu.o arch/x86/boot/video.o kernel/sys_ni.o
+   regressed / more errors (36): arch/x86/entry/vdso/vdso64/vgetcpu.o arch/x86/kernel/cpu/cpuid_parser.o arch/x86/kernel/cpu/powerflags.o arch/x86/kernel/resource.o arch/x86/lib/cmdline.o arch/x86/lib/insn.o arch/x86/lib/pc-conf-reg.o arch/x86/virt/svm/cmdline.o drivers/tty/vt/defkeymap.o drivers/vi
+   missing in rp16: 
+   missing in rp15: 
+# --- per-TU movement (rp-diff.sh), wall clock, timings, passing TUs (fix/v08/rp16-facts.txt)
+--- rp16 cluster file: 103 lines
+--- per-TU movement vs RP15 (rp-diff.sh)
+new=810 old=810 common=810 | pass->pass=25 pass->fail=0 fail->pass=3 fail->fail=782
+new pass total=28 old pass total=25
+  FAIL->PASS arch/x86/boot/cpu.o | old first: ['E-ABI-VARARGS-UNSUPPORTED', 'arch/x86/boot/cpu.c:28:3', 'variadic function: IR v2 cannot express varargs (ABI-CC-07); a freestanding call must match
+  FAIL->PASS arch/x86/boot/video.o | old first: ['E-ABI-VARARGS-UNSUPPORTED', 'arch/x86/boot/video.c:173:5', 'variadic function: IR v2 cannot express varargs (ABI-CC-07); a freestanding call must ma
+  FAIL->PASS kernel/sys_ni.o | old first: ['E-ABI-VARARGS-UNSUPPORTED', 'arch/x86/include/asm/alternative.h:114:1', "variadic function '_printk' cannot cross the C ABI boundary: IR v2 cannot e
+E-C11-STATIC-ASSERT: new-in-r11=0 (of which first error: 0) | gone-in-r11=0 | in both=0 | TUs with it in new=0 old=0
+=== EXIT=0 ===
+--- RP16 wall clock (first -> last result file mtime)
+TUs=810 sum=17687s mean=21.84s median=22.40s p90=38.40s p99=50.70s max=60.1s | panic=0 timeout=0 rc>1=0
+  slowest    60.1s nerr=78 kernel/sched/core.o
+  slowest    60.0s nerr=72 kernel/fork.o
+  slowest    56.6s nerr=77 init/main.o
+  slowest    54.2s nerr=85 kernel/sched/build_utility.o
+  slowest    52.9s nerr=87 kernel/sched/fair.o
+passing TUs:
+   arch/x86/boot/a20.o
+   arch/x86/boot/cmdline.o
+   arch/x86/boot/compressed/cpuflags.o
+   arch/x86/boot/cpu.o
+   arch/x86/boot/cpucheck.o
+   arch/x86/boot/cpuflags.o
+   arch/x86/boot/early_serial_console.o
+   arch/x86/boot/edd.o
+   arch/x86/boot/memory.o
+   arch/x86/boot/regs.o
+   arch/x86/boot/string.o
+   arch/x86/boot/tty.o
+   arch/x86/boot/version.o
+   arch/x86/boot/video-bios.o
+   arch/x86/boot/video-mode.o
+   arch/x86/boot/video-vesa.o
+   arch/x86/boot/video-vga.o
+   arch/x86/boot/video.o
+   arch/x86/kernel/cpu/capflags.o
+   arch/x86/lib/misc.o
+   drivers/tty/vt/consolemap_deftbl.o
+   kernel/sys_ni.o
+   kernel/time/timecounter.o
+   lib/bcd.o
+   lib/ctype.o
+   lib/math/int_pow.o
+   scripts/mod/empty.o
+   tools/objtool/libsubcmd/subcmd-config.o

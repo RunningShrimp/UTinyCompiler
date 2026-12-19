@@ -1,0 +1,30 @@
+# r12 coverage gate: the AGENTS.md command, ONE invocation on integrate/l2-fixes-r12 @ 2ac7893 (target-cov12, removed first)
+target dir removed; starting the canonical coverage command
+coverage rc=0 (64 = lock wait timed out) after 385 s
+under instrumentation: targets=280 passed=1905 failed=0 ignored=4 could-not-compile=0  (must equal the plain gate summary above)
+FAILED tests (0): 
+lcov-r12.info: lines hit 131788 of 159900 = 82.42% | functions hit 6471 of 7487 = 86.43%
+profraw files: 1058 | log lines: 3699
+=== now ===
+2026-12-20 01:29:34
+=== EXIT=0 ===
+I12 coverage rc=0
+# per crate (lines hit / lines found, from fix/i12/lcov-r12.info)
+utiny-frontend-minilang       2920 /    4029 = 72.47%
+utiny-frontend-rust          18686 /   24497 = 76.28%
+utiny-frontend-cpp           18266 /   23653 = 77.22%
+utiny-backend                 9008 /   11056 = 81.48%
+utiny-frontend-go            15698 /   19080 = 82.27%
+utiny-ir                     13022 /   15748 = 82.69%
+utiny-core                    3686 /    4409 = 83.60%
+utiny-lir                     5671 /    6770 = 83.77%
+utiny-frontend-spi             193 /     227 = 85.02%
+utiny-frontend-c             18299 /   21215 = 86.26%
+utiny-frontend-cpreproc       1775 /    2051 = 86.54%
+utiny-cli                     1522 /    1736 = 87.67%
+utiny-frontends                 76 /      86 = 88.37%
+utiny-frontend-python        13726 /   15517 = 88.46%
+utiny-driver                  6084 /    6560 = 92.74%
+utiny-stdlib                  2891 /    2993 = 96.59%
+utiny-frontends-common         145 /     150 = 96.67%
+utiny-query                    120 /     123 = 97.56%

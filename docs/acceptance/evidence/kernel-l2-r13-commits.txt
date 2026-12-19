@@ -1,0 +1,9 @@
+# r12 -> r13: 2ac7893..integrate/l2-fixes-r13 (3 commits); collected 2026-12-20 07:03:50
+# integration = 3 cherry-picks (-x) of card va1d (11e3b0a feature, 5cb1ac2 specs, 51ed9b4 the RP17 va_start fix); no merge commit.
+f2a7420 2026-12-20 05:32 fix(c11): identify va_start's last named parameter by signature index (W13-A, RP17)
+ 5 files changed, 103 insertions(+), 25 deletions(-)
+3040f4a 2026-12-20 03:46 docs(specs): sync ABI-CC-07 and AC-STD-NATIVE-21 for variadic definitions (W13-A)
+ 2 files changed, 13 insertions(+), 11 deletions(-)
+d908b81 2026-12-20 03:43 feat(c11,ir,lir,backend): variadic function definitions — va_list and the C11 7.16 builtins (W13-A, ABI-CC-07)
+ 59 files changed, 2113 insertions(+), 186 deletions(-)
+# Cargo.toml / Cargo.lock diff 2ac7893..integrate/l2-fixes-r13: 0 lines

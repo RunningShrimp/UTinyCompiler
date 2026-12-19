@@ -1,0 +1,120 @@
+# card va1d (fix/va1d-variadic-defs @ 11e3b0a feature + 5cb1ac2 specs + 51ed9b4 va_start fix; integrated as
+# d908b81 + 3040f4a + f2a7420 on 2ac7893)
+## commit messages
+### 11e3b0a
+feat(c11,ir,lir,backend): variadic function definitions — va_list and the C11 7.16 builtins (W13-A, ABI-CC-07)
+
+- C frontend: `__builtin_va_list` becomes the x86-64 SysV
+  `struct __va_list_tag[1]` (24 bytes, 8-aligned; c11_va_list_type.rs) in
+  every C mode, so array decay, `&ap`, `va_list *` members and the
+  `va_list` parameter adjustment follow the ordinary array rules;
+  `__builtin_va_start/va_end/va_copy` lower in every mode and
+  `__builtin_va_arg(ap, type-name)` parses through a dedicated Expr::VaArg
+  (lower_va_builtin_fn.rs); the token-level variadic guard
+  (variadic_guard_fn.rs) is retired.
+- IR v2: MarkVariadic marker + VaStart/VaEnd/VaCopy/VaArg, verified by
+  block_va.rs (ptr_ty must be a pointer; VaArg result scalar/pointer;
+  VaStart last_param in bounds); the VM reports E-UNSUPPORTED-FEATURE for
+  the builtins and ignores the marker; llvm-ir refuses variadic
+  definitions explicitly.
+- LIR: MarkVariadic, VaStart, VaEnd, VaCopy, VaArg; Call carries
+  variadic_tail for extern prototypes; inline never clones a variadic
+  definition; passes keep the va_list builtins un-folded and un-CSE'd.
+- c11-emit: declarations, forward declarations and definitions of
+  variadic functions end in `, ...`; extern prototypes built from a
+  variadic call name only the fixed parameters and end in `, ...`; the
+  builtins render as clang's `__builtin_va_start/va_end/va_copy/va_arg`
+  on `*(__builtin_va_list *)vN`.
+- tests: new tests/c_variadic_defs.rs (12 tests incl. native clang-run
+  value checks for va_arg int/double/long/pointer, va_copy position,
+  forwarded va_list + `&ap` + struct va_format, VM/llvm rejection, layout
+  24/8 and emitted C text) and tests/ir_va_builtins.rs (10 IR tests);
+  abi_cc07_varargs.rs 03/05 and c_variadic_prototypes.rs flipped to the
+  supported behavior.
+### 5cb1ac2
+docs(specs): sync ABI-CC-07 and AC-STD-NATIVE-21 for variadic definitions (W13-A)
+
+- SPEC-ABI-001: ABI-CC-07 now records the supported variadic
+  definitions — `__builtin_va_list` as x86-64 SysV
+  `struct __va_list_tag[1]` (24 bytes, 8-aligned), the four
+  `__builtin_va_start/va_end/va_copy/va_arg` builtins lowered to
+  `MarkVariadic` + `VaStart`/`VaEnd`/`VaCopy`/`VaArg`, the scalar/pointer
+  result rule, VM/llvm-ir rejection, c11-emit `, ...` signatures and
+  clang builtin rendering; section 2.1 table rows, the §9
+  `E-ABI-VARARGS-UNSUPPORTED` row, the §10 validation matrix, the §12
+  exclusion bullet, the §15.4 U-ABI-04 row and the draft.30 changelog
+  entry are updated.
+- SPEC-STD-001: new AC-STD-NATIVE-21 (variadic definitions and the C11
+  7.16 va_list builtins) and the AC-STD-NATIVE-20 known-differences
+  sentence.
+### 51ed9b4
+fix(c11): identify va_start's last named parameter by signature index (W13-A, RP17)
+
+- The `__builtin_va_start(ap, last)` check compared `last`'s slot with the
+  highest slot among parameters. Spilling an addressed parameter to a stack
+  cell moves its slot above every parameter slot, so valid kernel code got a
+  false `E-C11-TYPE` (`fmt` is not the last named parameter) in three RP17
+  TUs (dev_set_name in drivers/base/core.o, logfc in fs/fs_context.o,
+  add_uevent_var in lib/kobject_uevent.o; clang 21.1.8 accepts all three),
+  and an addressed last named parameter produced an out-of-bounds `VaStart`
+  last_param (`E-IR-SHAPE`) and the wrong register in c11-emit.
+- BodyLowerer now records (name, 0-based signature index) of the last named
+  parameter (lowerer_struct.rs, lower_impl_fn.rs, global_init_fn.rs) and
+  lower_va_start checks the name against it and emits the signature index.
+- tests/c_variadic_defs.rs: two new native-run tests (an earlier addressed
+  parameter, the kernel shape; and the addressed last named parameter). Red:
+  12 passed / 2 failed; green: 14 passed / 0 failed; full suite 282 targets /
+  1929 passed / 0 failed / 4 ignored.
+## red state of the W13-A feature tests (fix/va1d/red-1.log; fail to compile is red too)
+     Running tests/abi_cc07_varargs.rs (/home/admi/utiny-work/target-k17/debug/deps/abi_cc07_varargs-ab9d3aeea5023bec)
+test result: FAILED. 3 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_variadic_defs.rs (/home/admi/utiny-work/target-k17/debug/deps/c_variadic_defs-8951af2dfed16263)
+test result: FAILED. 1 passed; 11 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/c_variadic_prototypes.rs (/home/admi/utiny-work/target-k17/debug/deps/c_variadic_prototypes-75eb3877bb46ea8e)
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+     Running tests/ir_va_builtins.rs (/home/admi/utiny-work/target-k17/debug/deps/ir_va_builtins-58e7ca59ffcb0f75)
+test result: FAILED. 0 passed; 10 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+error: 4 targets failed:
+## pre-gate full suite on the card worktree (fix/va1d/full-pre.log)
+targets=282 passed=1927 failed=0 ignored=4
+## card gate outputs (fix/va1d/commit-{fmt,build,tests,clippy}.log)
+fmt: 0 diff hunks; build: 0 error lines
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.61s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+clippy error lines: 0
+## va_start last-parameter fix (RP17): red (fix/va1d2/red.txt), green (fix/va1d2/green.txt), full suite (fix/va1d2/full.txt)
+test va_start_accepts_an_addressed_last_parameter ... FAILED
+test va_start_accepts_the_last_named_parameter_when_an_earlier_one_is_addressed ... FAILED
+test result: FAILED. 12 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.82s
+error: test failed, to rerun pass `-p utiny-compiler --test c_variadic_defs`
+error: 1 target failed:
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+fulltest rc=0 (64 = lock wait timed out, 124 = timeout)
+targets=282 passed=1929 failed=0 ignored=4
+## card gate for 51ed9b4 (fix/va1d2/gate.out)
+fmt check rc=0
+build rc=0
+tests rc=0
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.44s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=51ed9b4 binary_sha16=a7bb93fd875a5a0b status=[]
+## RP17 repros and kernel TUs before (r13 -dbg d3e53192, head1) and after the fix (wt/k17 a7bb93fd, fix/va1d2/probe.txt)
+before: pva1 clang rc=0 utiny rc=1 E-C11-TYPE `n` is not the last named parameter of this variadic function
+before: pva2 clang rc=0 utiny rc=1 E-IR-SHAPE VaStart last_param is out of bounds for the function signature
+kernel TUs (RP17 diag of head1): drivers/base/core.o 1x, fs/fs_context.o 1x, lib/kobject_uevent.o 1x `last named parameter`
+=== now ===
+2026-12-20 05:25:14
+binary sha16=a7bb93fd875a5a0b mtime=2026-12-20 05:25:15
+repro pva1: clang rc=0 utiny rc=0 | snapshot_id: sha256:89c14320995533e1cb01c44f0866cbbcaf7e6b84598f40556d4725e65aa1a0a2
+repro pva2: clang rc=0 utiny rc=0 | snapshot_id: sha256:a881b0c9996b7ca85e1add4c321a02577b037179f5e1209d55651dc21f0a42b2
+drivers_base_core.o        rc=1 nonign=69 last_named=0 first=('E-C11-DECLARATION', 'core.c:1268', 'unknown local sync_list')
+fs_fs_context.o            rc=1 nonign=57 last_named=0 first=('E-TYPE-ASSIGN', 'fs_context.c:167', 'incompatible types: cannot convert const unsigned char* to c')
+lib_kobject_uevent.o       rc=1 nonign=65 last_named=0 first=('E-TYPE-UNKNOWN-FIELD', 'bpfptr.h:18', 'struct __anon_struct_1237 has no field kernel')
+=== EXIT=0 ===

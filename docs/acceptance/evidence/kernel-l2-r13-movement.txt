@@ -1,0 +1,49 @@
+# RP16 -> RP17 movement details (fix/v08/rp17-movement.txt, r13-movement.sh):
+#  1. the 189 TUs whose RP16 first other error was the va_list family and their RP17 first other error
+#  2. error (code,message) kinds present in RP17 but not in the same TU in RP16 (anonymous-struct ids shift
+#     because the synthetic __va_list_tag struct is now in the type table; the bpfptr.h family is unchanged)
+#  3. first-error code distribution for failing TUs (all buckets)
+# 1. TUs whose RP16 FIRST other error was the va_list family: 189
+   123  E-C11-LVALUE | include/linux/mm.h:1126:24 | cannot take address of non-addressable local dst  | e.g. arch/x86/entry/vdso/vma.o
+    33  E-ABI-INT128-UNSUPPORTED | include/vdso/math64.h:52:17 | 128-bit integer arithmetic cannot be lowered: IR v2 scalar integers ca  | e.g. arch/x86/kernel/bootflag.o
+    14  E-TYPE-UNKNOWN-FIELD | include/linux/irq_work.h:32:68 | struct __call_single_node has no field u_flags  | e.g. arch/x86/kernel/probe_roms.o
+    12  E-C11-DECLARATION | include/linux/ftrace.h:1177:43 | function __builtin_return_address is not declared at this point  | e.g. fs/fs_struct.o
+     4  E-TYPE-UNKNOWN-FIELD | include/linux/uio.h:376:25 | struct iov_iter has no field ubuf  | e.g. arch/x86/kernel/fpu/regset.o
+     1  E-TYPE-ARRAY-INIT | drivers/pci/pci.h:625:43 | array designator index 20 out of bounds for length 6  | e.g. drivers/pci/irq.o
+     1  E-CHECK-UNINIT-READ | lib/kobject.c:357:1 | use of uninitialized local variable `err_str`  | e.g. lib/kobject.o
+     1  E-TYPE-ASSIGN | lib/seq_buf.c:420:8 | incompatible types: cannot convert unsigned char* to char*  | e.g. lib/seq_buf.o
+
+# 2. error (code,message) kinds present in RP17 but not in the same TU in RP16:
+    16  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1162 has no field kernel | e.g. arch/x86/events/amd/core.o
+    16  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1162 has no field user | e.g. arch/x86/events/amd/core.o
+    13  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_910 has no field user | e.g. arch/x86/kernel/ioport.o
+    13  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_910 has no field kernel | e.g. arch/x86/kernel/ioport.o
+    12  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1230 has no field kernel | e.g. arch/x86/entry/syscall_64.o
+    12  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1230 has no field user | e.g. arch/x86/entry/syscall_64.o
+     5  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1204 has no field user | e.g. arch/x86/events/intel/uncore_discovery.o
+     5  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1204 has no field kernel | e.g. arch/x86/events/intel/uncore_discovery.o
+     4  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1271 has no field user | e.g. arch/x86/entry/vdso/extable.o
+     4  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1271 has no field kernel | e.g. arch/x86/entry/vdso/extable.o
+     4  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1205 has no field user | e.g. arch/x86/events/intel/uncore.o
+     4  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1205 has no field kernel | e.g. arch/x86/events/intel/uncore.o
+     4  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1261 has no field kernel | e.g. arch/x86/kernel/signal.o
+     4  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1261 has no field user | e.g. arch/x86/kernel/signal.o
+     3  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_968 has no field kernel | e.g. fs/devpts/inode.o
+     3  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_968 has no field user | e.g. fs/devpts/inode.o
+     3  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1121 has no field kernel | e.g. fs/inode.o
+     3  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1121 has no field user | e.g. fs/inode.o
+     3  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1262 has no field kernel | e.g. mm/mseal.o
+     3  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1262 has no field user | e.g. mm/mseal.o
+     2  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1260 has no field user | e.g. arch/x86/entry/common.o
+     2  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1260 has no field kernel | e.g. arch/x86/entry/common.o
+     2  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1167 has no field kernel | e.g. arch/x86/events/intel/bts.o
+     2  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_1167 has no field user | e.g. arch/x86/events/intel/bts.o
+     2  E-TYPE-UNKNOWN-FIELD | struct __anon_struct_971 has no field kernel | e.g. arch/x86/kernel/ptrace.o
+# RP17 diagnostics with code E-ABI-VARARGS-UNSUPPORTED or message mentioning va_list/__builtin_va:
+  none
+
+# 3. first-error code distribution (non-ignored) for failing TUs
+  RP16 failing all (782): {'E-C11-DECLARATION': 295, 'E-C11-SYNTAX': 128, 'E-ABI-INT128-UNSUPPORTED': 98, 'E-TYPE-UNKNOWN-FIELD': 47, 'E-TYPE-ASSIGN': 46, 'E-PP-INCLUDE-NOT-FOUND': 41, 'E-CHECK-MISSING-RETURN': 29, 'E-IR-SHAPE': 24, 'E-CHECK-UNINIT-READ': 20, 'E-TYPE-ARRAY-INIT': 18, 'E-TYPE-INCOMPLETE': 9, 'E-TYPE-QUALIFIER-DISCARD': 5, 'E-TYPE-CONST-WRITE': 5, 'E-C11-LVALUE': 3, 'E-TYPE-BITFIELD': 2, 'E-TYPE-ARRAY-
+  RP16 failing image+boot (737): {'E-C11-DECLARATION': 293, 'E-C11-SYNTAX': 127, 'E-ABI-INT128-UNSUPPORTED': 97, 'E-TYPE-UNKNOWN-FIELD': 47, 'E-TYPE-ASSIGN': 46, 'E-CHECK-MISSING-RETURN': 29, 'E-IR-SHAPE': 23, 'E-CHECK-UNINIT-READ': 20, 'E-TYPE-ARRAY-INIT': 18, 'E-TYPE-INCOMPLETE': 9, 'E-TYPE-QUALIFIER-DISCARD': 5, 'E-TYPE-CONST-WRITE': 5, 'E-C11-LVALUE': 3, 'E-PP-INCLUDE-NOT-FOUND': 3, 'E-TYPE-BITFIELD': 2, 'E-TYPE-
+  RP17 failing all (781): {'E-ABI-INT128-UNSUPPORTED': 131, 'E-C11-LVALUE': 126, 'E-C11-SYNTAX': 126, 'E-C11-DECLARATION': 119, 'E-TYPE-UNKNOWN-FIELD': 65, 'E-TYPE-ASSIGN': 47, 'E-PP-INCLUDE-NOT-FOUND': 41, 'E-CHECK-MISSING-RETURN': 29, 'E-IR-SHAPE': 24, 'E-CHECK-UNINIT-READ': 21, 'E-TYPE-ARRAY-INIT': 19, 'E-TYPE-INCOMPLETE': 9, 'E-TYPE-QUALIFIER-DISCARD': 5, 'E-TYPE-CONST-WRITE': 5, 'E-TYPE-BITFIELD': 2, 'E-TYPE-ARR
+  RP17 failing image+boot (736): {'E-ABI-INT128-UNSUPPORTED': 130, 'E-C11-SYNTAX': 125, 'E-C11-LVALUE': 125, 'E-C11-DECLARATION': 118, 'E-TYPE-UNKNOWN-FIELD': 65, 'E-TYPE-ASSIGN': 47, 'E-CHECK-MISSING-RETURN': 29, 'E-IR-SHAPE': 23, 'E-CHECK-UNINIT-READ': 21, 'E-TYPE-ARRAY-INIT': 19, 'E-TYPE-INCOMPLETE': 9, 'E-TYPE-QUALIFIER-DISCARD': 5, 'E-TYPE-CONST-WRITE': 5, 'E-PP-INCLUDE-NOT-FOUND': 3, 'E-TYPE-BITFIELD': 2, 'E-TY

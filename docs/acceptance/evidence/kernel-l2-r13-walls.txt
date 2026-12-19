@@ -1,0 +1,42 @@
+# containing-TU counts from the FULL per-TU diagnostics (rp16/diag and rp17/diag, --max-errors 1024),
+# excluding E-C11-ASM-GOTO and E-ABI-VARARGS-UNSUPPORTED; source fix/v08/rp17-walls.txt (r13-walls.sh)
+# containing-TU counts from the FULL diagnostics (diag/*.out of rp16 and rp17; max 1024 errors per TU)
+signature                              RP16 contain     RP17 contain    
+__builtin_object_size                  0                0               
+__builtin_strlen                       0                0               
+__func__                               0                0               
+__builtin_va_start                     527              0               
+__builtin_va_end                       527              0               
+__builtin_va_arg                       0                0               
+__builtin_va_copy                      3                0               
+uninitialized args (fs.h va_list)      524              0               
+E-ABI-VARARGS-UNSUPPORTED              0                0               
+__builtin_frame_address                128              128             
+__builtin_return_address               209              209             
+__builtin_prefetch                     36               36              
+runqueues                              0                0               
+nop_mnt_idmap                          0                0               
+init_pid_ns                            0                0               
+init_user_ns                           0                0               
+fs_bio_set                             0                0               
+sections.h                             0                0               
+rcupdate.h                             0                0               
+__init_begin                           369              369             
+mm.h E-C11-LVALUE                      464              464             
+u_flags                                215              215             
+ubuf                                   130              130             
+bpfptr.h:18                            179              179             
+128-bit integer                        185              185             
+E-IR-SHAPE                             24               24              
+apic.h:253                             42               42              
+pci.h:625                              24               24              
+efi.h:1127                             8                8               
+__SCT__                                45               45              
+E-TYPE-QUALIFIER-DISCARD               26               26              
+E-C11-STATIC-ASSERT                    0                0               
+E-C11-GENERIC-NO-MATCH                 0                0               
+E-C11-LVALUE (any)                     475              475             
+E-CHECK-MISSING-RETURN                 116              116             
+E-CHECK-UNINIT-READ                    537              111             
+RP16 TUs with non-ignored code (by_code): {'E-C11-DECLARATION': 554, 'E-CHECK-UNINIT-READ': 537, 'E-C11-LVALUE': 475, 'E-TYPE-UNKNOWN-FIELD': 332, 'E-ABI-INT128-UNSUPPORTED': 185, 'E-TYPE-ASSIGN': 169
+RP17 TUs with non-ignored code (by_code): {'E-C11-LVALUE': 475, 'E-C11-DECLARATION': 425, 'E-TYPE-UNKNOWN-FIELD': 332, 'E-ABI-INT128-UNSUPPORTED': 185, 'E-TYPE-ASSIGN': 169, 'E-C11-SYNTAX': 126, 'E-CH

@@ -1,0 +1,30 @@
+# per-fix red re-check, r12..r13: each commit's new/changed test files on the commit's PARENT (source at the parent)
+d908b81 | feat(c11,ir,lir,backend): variadic function definitions — va | parent=2ac7893 |abi_cc07_varargs backend_c11_emit c_variadic_defs c_variadic_prototypes ir_va_builtins lir_p2_3_passes_c_core | rc=101 INVALID | results=0 passed=0 failed=0 ignored=0 could-not-compile=1 | failing: -
+3040f4a | docs(specs): sync ABI-CC-07 and AC-STD-NATIVE-21 for variadi | NO-TEST-FILES
+f2a7420 | fix(c11): identify va_start's last named parameter by signat | parent=3040f4a |c_variadic_defs | rc=101 RED-ASSERT | results=1 passed=12 failed=2 ignored=0 could-not-compile=0 | failing: -
+# --- d908b81 also adapts tests/backend_c11_emit.rs and tests/lir_p2_3_passes_c_core.rs to the new LIR field
+# Call.variadic_tail; those two files cannot compile on the parent, so verify-red marks the commit INVALID.
+# Independent red check on the 4 behavioural test targets (r13-red-independent.sh):
+=== now ===
+2026-12-20 07:00:31
+# independent red check for d908b81 (W13-A) on parent 2ac7893 source: the 4 behavioural test targets only
+parent=2ac7893 commit=d908b81 source=2ac7893 tests-from=d908b81
+cargo rc=101
+     Running tests/abi_cc07_varargs.rs (/home/admi/utiny-work/target-red/debug/deps/abi_cc07_varargs-ab9d3aeea5023bec)
+test result: FAILED. 3 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+error: test failed, to rerun pass `-p utiny-compiler --test abi_cc07_varargs`
+     Running tests/c_variadic_defs.rs (/home/admi/utiny-work/target-red/debug/deps/c_variadic_defs-8951af2dfed16263)
+test result: FAILED. 1 passed; 11 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+error: test failed, to rerun pass `-p utiny-compiler --test c_variadic_defs`
+     Running tests/c_variadic_prototypes.rs (/home/admi/utiny-work/target-red/debug/deps/c_variadic_prototypes-75eb3877bb46ea8e)
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+error: test failed, to rerun pass `-p utiny-compiler --test c_variadic_prototypes`
+     Running tests/ir_va_builtins.rs (/home/admi/utiny-work/target-red/debug/deps/ir_va_builtins-58e7ca59ffcb0f75)
+test result: FAILED. 0 passed; 10 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+error: test failed, to rerun pass `-p utiny-compiler --test ir_va_builtins`
+error: 4 targets failed:
+results=4 passed=7 failed=24 ignored=0 could-not-compile=0
+scratch worktree and target dir removed
+=== now ===
+2026-12-20 07:00:58
+=== EXIT=0 ===

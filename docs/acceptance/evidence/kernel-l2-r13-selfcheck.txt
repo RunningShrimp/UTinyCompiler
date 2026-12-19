@@ -1,0 +1,23 @@
+# V-08 r13 evidence (collected 2026-12-20 06:59:19)
+integration: integrate/l2-fixes-r13 @ f2a74202d723c5693a10a6f4b3f8da16e8defcef
+commits since r12 (2ac7893): 3
+f2a7420 fix(c11): identify va_start's last named parameter by signature index (W13-A, RP17)
+3040f4a docs(specs): sync ABI-CC-07 and AC-STD-NATIVE-21 for variadic definitions (W13-A)
+d908b81 feat(c11,ir,lir,backend): variadic function definitions — va_list and the C11 7.16 builtins (W13-A, ABI-CC-07)
+debug: a7bb93fd875a5a0b53c9b03a380833f7b7a885756c559774464473225dd23e37 size=53638184 /home/admi/utiny-work/bin/utiny-r13-dbg
+release: 7fa114fd8a74227b1f5e040e7126d50af5f4f4a1d7a1ab695283cdaa670d5bb6 size=25037744 /home/admi/utiny-work/bin/utiny-r13
+Cargo diff lines since r12: 0
+self-check rc=0 (1 PASS line)
+compiler_oracle                  test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured;
+rustc_diagnostics_parity         test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 
+frontend_spi_contract            test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 
+incremental_parity               test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 
+v03_m5_parallel_incremental      test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 
+compiler_cli                     test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured;
+pure_compiler_cli_contract       test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 
+ir_vm                            test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured;
+fixture_known_red_ratchet        test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 
+# --- self-check tail (fix/v08/selfcheck-r13.log)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.87s
+PASS: self-check

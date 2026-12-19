@@ -1,5 +1,7 @@
 use super::*;
 
+mod sizeof_operand_error_fn;
+
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// `sizeof(expr)`: the size of the operand's static type (C11 6.5.3.4p2:
     /// the operand is not evaluated). W9-H3: every shape is typed by
@@ -37,22 +39,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 ));
             }
         }
-        self.expr_static_ty(expr).ok_or_else(|| match expr {
-            Expr::Var(name, _) => c11_error(
-                self.file,
-                span.clone(),
-                "E-C11-DECLARATION",
-                "type_check",
-                format!("unknown identifier {name} in sizeof"),
-            ),
-            _ => c11_error(
-                self.file,
-                span.clone(),
-                "E-C11-SYNTAX",
-                "parse",
-                "unsupported sizeof(expression) operand: its type is not known without evaluating it",
-            ),
-        })
+        self.expr_static_ty(expr)
+            .ok_or_else(|| self.sizeof_operand_error(expr, span))
     }
 
     /// A memory-backed array lvalue: a name, member, element or deref whose

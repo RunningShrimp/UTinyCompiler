@@ -259,7 +259,9 @@ fn strict_c11_profile_still_rejects_new_gnu_builtin_shapes() {
 
 /// TEST-C-BUILTIN-09: previously accepted strict-profile shapes stay green
 /// (no narrowing): `types_compatible_p` in a static assert and
-/// `choose_expr` inside `typeof` (existing c11/0.3 baseline behavior).
+/// `choose_expr` inside `__typeof__`. Bare `typeof` is not a keyword in
+/// c11/0.3 — `sizeof(typeof(x))` only looked accepted there because `sizeof`
+/// of an undeclared call silently was 4 (an error since W9-J7).
 #[test]
 fn strict_c11_profile_keeps_previously_accepted_shapes() {
     let p = TempProject::new("strict-keep");
@@ -267,11 +269,25 @@ fn strict_c11_profile_keeps_previously_accepted_shapes() {
         "_Static_assert(__builtin_types_compatible_p(int, int) == 1, \"tcp\");",
         "int main(void) {",
         "    int v = 0;",
-        "    (void)sizeof(typeof(__builtin_choose_expr(1, v, 0)));",
+        "    (void)sizeof(__typeof__(__builtin_choose_expr(1, v, 0)));",
         "    return 0;",
         "}",
     ]
     .join("\n");
     build(&p, "c11/0.3", &src)
         .unwrap_or_else(|e| panic!("existing strict-profile acceptance must not regress: {e}"));
+}
+
+/// W9-J7 (ruling W9-H6, 2026-12-19): `sizeof` of a call to an undeclared
+/// function is an error in the strict profile too — bare `typeof` is an
+/// undeclared call there, exactly as clang reports it under `-std=c11`.
+#[test]
+fn strict_c11_profile_rejects_sizeof_of_an_undeclared_call() {
+    let p = TempProject::new("strict-undeclared");
+    let src = "int main(void) { int v = 0; return (int)sizeof(typeof(v)); }";
+    let diags = check_error_diagnostics(&p, "c11/0.3", src);
+    assert!(
+        diags.iter().any(|d| d.code == "E-C11-DECLARATION"),
+        "sizeof of an undeclared call must be rejected: {diags:?}"
+    );
 }

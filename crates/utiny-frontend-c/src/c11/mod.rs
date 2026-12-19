@@ -31,9 +31,11 @@ mod c11_type;
 mod c11_type_entry_fn;
 mod c11_type_env;
 mod c11_type_env_display_fn;
+mod canonical_keyword_fn;
 mod compile_single_tu_module_bag_fn;
 mod compile_tu_module_with_mode_bag_fn;
 mod compile_with_cache_bag_fn;
+mod count_init_items_fn;
 mod global_var_decl;
 mod incomplete_record_guard_fn;
 mod is_type_specifier_start_fn;
@@ -71,11 +73,13 @@ pub(crate) use c11_result::{
 pub use c11_type_entry_fn::{
     analyze_project, compile_project, compile_single_tu_module, compile_with_cache,
 };
+use canonical_keyword_fn::canonical_keyword;
 pub use compile_single_tu_module_bag_fn::{
     compile_single_tu_module_bag, compile_tu_module_with_facts_bag,
 };
 pub use compile_tu_module_with_mode_bag_fn::compile_tu_module_with_mode_bag;
 pub use compile_with_cache_bag_fn::compile_with_cache_bag;
+use count_init_items_fn::count_unsized_array_items;
 use global_var_decl::DeclParser;
 pub(crate) use global_var_decl::GlobalVarDecl;
 use incomplete_record_guard_fn::DeferredIncompleteRecord;
@@ -102,8 +106,7 @@ pub(crate) use parse_type_specifier_with_quals_fn::parse_type_specifier_with_qua
 pub(crate) use parse_typeof_expr_fn::typeof_expr_type;
 use parse_union_specifier_fn::parse_union_specifier;
 use restore_tokens_fn::{
-    canonical_keyword, count_brace_init_items, decode_char_literal, is_float_text,
-    is_keyword_for_mode, restore_tokens, tokenize, tokenize_bag,
+    decode_char_literal, is_float_text, is_keyword_for_mode, restore_tokens, tokenize, tokenize_bag,
 };
 pub(crate) use sync_c11_top_level_fn::{
     FunctionDecl, Parameter, Signature, Token, TokenKind, c11_types_compatible,

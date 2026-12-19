@@ -1,3 +1,4 @@
+use super::super::super::parse_top_level::consume_asm_label_fn::consume_asm_label;
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
@@ -80,5 +81,23 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             )?
         };
         Ok((base_ty, base_quals))
+    }
+
+    /// What may trail a local declarator before its initializer or the end
+    /// of the declaration: the asm register clause of a local register
+    /// variable (`register T v asm("reg");`, kernel uaccess.h get_user),
+    /// then GNU declaration attributes — the file-scope order. Both are
+    /// decorative here; no codegen honors the register pin.
+    pub(super) fn consume_declarator_tail(&mut self) -> C11Result<()> {
+        consume_asm_label(self.tokens, &mut self.index, self.file, self.source_len)?;
+        while is_declaration_attribute_start(self.tokens, self.index) {
+            consume_declaration_attribute(
+                self.tokens,
+                &mut self.index,
+                self.file,
+                self.source_len,
+            )?;
+        }
+        Ok(())
     }
 }

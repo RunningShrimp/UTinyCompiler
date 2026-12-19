@@ -68,7 +68,7 @@ pub(crate) use attr_capture::{
 };
 pub use c11_result::C11Result;
 pub(crate) use c11_result::{
-    C11EnumDef, C11Field, C11StructDef, C11Type, C11TypeEnv, C11UnionDef, C23Attrs,
+    C11EnumDef, C11Field, C11StructDef, C11Type, C11TypeEnv, C11UnionDef, C23Attrs, TypedefBinding,
 };
 pub use c11_type_entry_fn::{
     analyze_project, compile_project, compile_single_tu_module, compile_with_cache,
@@ -103,7 +103,7 @@ use parse_declarator_impl_fn::parse_declarator_impl;
 use parse_enum_specifier_fn::{align_up, expect_slice_sym, parse_enum_specifier};
 use parse_struct_specifier_fn::parse_struct_specifier;
 pub(crate) use parse_type_specifier_with_quals_fn::parse_type_specifier_with_quals;
-pub(crate) use parse_typeof_expr_fn::typeof_expr_type;
+pub(crate) use parse_typeof_expr_fn::{typeof_expr_type, typeof_expr_typed};
 use parse_union_specifier_fn::parse_union_specifier;
 use restore_tokens_fn::{
     decode_char_literal, is_float_text, is_keyword_for_mode, restore_tokens, tokenize, tokenize_bag,

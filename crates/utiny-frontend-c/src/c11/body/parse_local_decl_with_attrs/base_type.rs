@@ -30,6 +30,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                             } else {
                                 loc.quals
                             };
+                            // A local is an object, never a function type (W9M-4b).
+                            self.env.specifier_is_fn_type = false;
                             (loc.ty, q)
                         } else {
                             self.index = save;

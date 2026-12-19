@@ -118,6 +118,10 @@ impl DeclParser {
             self.source_len,
             env,
         )?;
+        // W9M-4b: restored before the stars parse and before each declarator
+        // that reuses this specifier (declaration attributes may parse a
+        // constant expression in between).
+        let base_fn_type = env.specifier_is_fn_type;
         if is_constexpr {
             base_quals.is_const = true;
         }
@@ -141,7 +145,8 @@ impl DeclParser {
         // stars (`struct s * __attribute__((aligned(1))) *p;`,
         // fs/mount.h:71) or ahead of them (`note_buf_t __percpu
         // *crash_notes`, mm/percpu.c); one loop covers every interleaving.
-        let (return_type, _ptr_quals) = parse_pointer_stars_with_attrs(
+        env.specifier_is_fn_type = base_fn_type;
+        let (return_type, _ptr_quals, _had_stars) = parse_pointer_stars_with_attrs(
             base_ret.clone(),
             base_quals,
             &self.tokens,
@@ -171,6 +176,7 @@ impl DeclParser {
         let (name, name_span) = self.expect_ident()?;
         // If not followed by `(`, parse one or more file-scope variable declarations!
         if !self.peek_sym("(") {
+            env.specifier_is_fn_type = base_fn_type;
             return self.parse_file_scope_variables(
                 name,
                 name_span,

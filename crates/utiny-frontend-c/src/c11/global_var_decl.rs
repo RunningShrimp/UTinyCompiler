@@ -151,6 +151,9 @@ impl DeclParser {
                 self.source_len,
                 env,
             )?;
+            // W9M-4b: restored before the alias declarator (the attribute
+            // capture in between may parse a constant expression).
+            let base_fn_type = env.specifier_is_fn_type;
             // Typedef attributes appear between the specifier and the alias
             // name (`typedef struct {...} __attribute__((packed)) T;`);
             // capture their facts before declarator parsing.
@@ -161,6 +164,7 @@ impl DeclParser {
                 self.source_len,
                 env,
             )?;
+            env.specifier_is_fn_type = base_fn_type;
             let (alias_name, mut final_ty, _, _) = parse_declarator(
                 base_ty,
                 base_quals,
@@ -196,7 +200,13 @@ impl DeclParser {
             if let Some(n) = aligned {
                 final_ty = C11Type::Aligned(Box::new(final_ty), n);
             }
-            env.typedefs.insert(alias_name, final_ty);
+            env.typedefs.insert(
+                alias_name,
+                TypedefBinding {
+                    ty: final_ty,
+                    fn_type: env.declarator_fn_type,
+                },
+            );
             Ok(())
         })();
         env.parsing_typedef = false;

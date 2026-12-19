@@ -13,9 +13,12 @@ impl C11TypeEnv {
             // spells `void *`.
             typedefs.insert(
                 "__builtin_va_list".to_owned(),
-                C11Type::Pointer {
-                    target: Box::new(C11Type::Void),
-                    quals: Qualifiers::default(),
+                TypedefBinding {
+                    ty: C11Type::Pointer {
+                        target: Box::new(C11Type::Void),
+                        quals: Qualifiers::default(),
+                    },
+                    fn_type: false,
                 },
             );
         }
@@ -36,6 +39,8 @@ impl C11TypeEnv {
             fn_signatures: BTreeMap::new(),
             fn_attrs: BTreeMap::new(),
             typedefs,
+            specifier_is_fn_type: false,
+            declarator_fn_type: false,
             parsing_typedef: false,
             local_type_scopes: vec![BTreeMap::new()],
             local_typedef_scopes: vec![BTreeMap::new()],

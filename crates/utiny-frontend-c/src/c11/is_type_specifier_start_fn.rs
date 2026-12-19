@@ -69,6 +69,12 @@ pub(crate) fn parse_pointer_stars(
     file: &str,
     env: &mut C11TypeEnv,
 ) -> C11Result<(C11Type, Qualifiers)> {
+    // W9M-4b: whether the specifier this declarator builds on names a
+    // function type (a function-type typedef or `typeof` of a function
+    // designator). A pointer-to-function object (`rcu_callback_t`,
+    // `typeof(h.func)`, an array element, `&fp`) is an object type: `*`
+    // over it is a real pointer to that object.
+    let base_fn_type = env.specifier_is_fn_type;
     let mut stars = 0usize;
     while matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "*") {
         stars += 1;
@@ -95,11 +101,14 @@ pub(crate) fn parse_pointer_stars(
         env.intern_ir(&ty);
         target_quals = ptr_quals;
     }
-    // Function typedefs model the function type as a function pointer; a
-    // `*` over one (`callback_fn *fn`) denotes the function pointer itself
-    // in kernel usage, so the extra indirection collapses in the native
-    // profile instead of yielding pointer-to-function-pointer.
-    if stars > 0 && env.mode == CStandardMode::C11Native {
+    // Function types model the function type as a function pointer; a `*`
+    // over one (`callback_fn *fn` with `typedef int callback_fn(int);`)
+    // denotes the function pointer itself in kernel usage, so the one
+    // indirection collapses in the native profile instead of yielding
+    // pointer-to-function-pointer. Only a function-type base collapses: a
+    // pointer-to-function object keeps `Pointer{FuncPtr}` (W9M-4b, kernel
+    // `__READ_ONCE(rhp->func)` -> `typeof(rhp->func) *`).
+    if stars > 0 && base_fn_type && env.mode == CStandardMode::C11Native {
         if let C11Type::Pointer { target, .. } = &ty {
             if matches!(**target, C11Type::FuncPtr { .. }) {
                 ty = (**target).clone();

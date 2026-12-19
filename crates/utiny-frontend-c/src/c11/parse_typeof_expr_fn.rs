@@ -256,6 +256,16 @@ fn typeof_expr_paren(
         match parsed {
             Some(ty) if sym_at(tokens, *index) == Some(")") => {
                 *index += 1; // cast close paren
+                if sym_at(tokens, *index) == Some("{") {
+                    // Compound literal `( type-name ){ ... }` (C11 6.5.2.5;
+                    // kernel kzalloc(): `((kmalloc_token_t){})`, W9L-A1): the
+                    // operand is that object, so its type is the type name.
+                    // The initializer is skipped balanced; a length completed
+                    // from it (`(int[]){1, 2}`) is not synthesized here.
+                    *index += 1;
+                    skip_balanced(tokens, index, "{", "}");
+                    return Ok(ty);
+                }
                 if starts_expr(tokens.get(*index)) {
                     let _ = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
                 }

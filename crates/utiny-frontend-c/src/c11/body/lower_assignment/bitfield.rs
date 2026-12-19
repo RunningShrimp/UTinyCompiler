@@ -1,8 +1,11 @@
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
-    /// Lower `ptr->bitfield = value` / `ptr->bitfield op= value`; returns
-    /// `None` when the left-hand side is not a bit-field arrow access.
+    /// Lower a store into a bit-field reached through a pointer —
+    /// `ptr->bitfield`, `base->mid.bitfield`, `(*p).mid.bitfield`,
+    /// `arr[i].bits.p` — as a read-modify-write of the aggregate that
+    /// holds it; returns `None` when the left-hand side is not such a
+    /// store.
     pub(super) fn lower_bitfield_arrow_assignment(
         &mut self,
         lhs: &Expr,
@@ -10,33 +13,37 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         rhs: &Expr,
         span: &Range<usize>,
     ) -> C11Result<Option<C11Type>> {
-        let Expr::Arrow(base, fname, aspan) = lhs else {
-            return Ok(None);
+        // The aggregate that directly holds the bit-field leaf. `ptr->leaf`
+        // yields the pointer value of `ptr`; when the leaf sits behind a `.`
+        // on a memory-rooted container (`dev->kobj.uevent_suppress = val`,
+        // `gate->bits.p = 1`, `arr[i].bits.p ^= 1`, W9L-C1) it is the address
+        // of that container. A container on the value path (a plain local)
+        // keeps the value lowering of lower_assignment.
+        let (base, fname, leaf_span, via_addr) = match lhs {
+            Expr::Arrow(base, fname, aspan) => (base, fname, aspan, false),
+            Expr::Field(base, fname, fspan) if self.lvalue_root_uses_memory(base) => {
+                (base, fname, fspan, true)
+            }
+            _ => return Ok(None),
         };
         let bf_info = match self.infer_generic_ctrl_type(base) {
-            Ok(C11Type::Pointer { target, .. }) => match *target {
-                C11Type::Struct(sid) => {
-                    self.env
-                        .resolve_member_path(false, sid, fname)
-                        .and_then(|path| {
-                            if path.len() == 1 {
-                                let (u, aid, fi, ref fty) = path[0];
-                                if !u && self.env.structs[aid].fields[fi].bitfield.is_some() {
-                                    return Some((aid, fi, fty.clone()));
-                                }
-                            }
-                            None
-                        })
-                }
-                _ => None,
-            },
+            Ok(C11Type::Pointer { target, .. }) => {
+                direct_bitfield_member(&target, fname, &*self.env)
+            }
+            Ok(ty @ C11Type::Struct(_)) if via_addr => {
+                direct_bitfield_member(&ty, fname, &*self.env)
+            }
             _ => None,
         };
         let Some((sid, fidx, fty)) = bf_info else {
             return Ok(None);
         };
-        self.check_null_pointer_deref(base, aspan)?;
-        let pty = self.lower_expr_decayed(base)?;
+        let pty = if via_addr {
+            self.lower_addr_of(base, leaf_span)?
+        } else {
+            self.check_null_pointer_deref(base, leaf_span)?;
+            self.lower_expr_decayed(base)?
+        };
         let C11Type::Pointer { quals, .. } = pty else {
             unreachable!()
         };
@@ -62,7 +69,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 ptr_ty: ptr_ir,
                 volatile: quals.is_volatile,
                 atomic: quals.is_atomic,
-                source: self.span(aspan),
+                source: self.span(leaf_span),
             });
             self.emit(InstructionV2::ProjectField {
                 ty: struct_ir,
@@ -109,7 +116,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             ptr_ty: ptr_ir,
             volatile: quals.is_volatile,
             atomic: quals.is_atomic,
-            source: self.span(aspan),
+            source: self.span(leaf_span),
         });
         self.emit(InstructionV2::LoadLocal(val_slot));
         self.emit(InstructionV2::SetField {
@@ -125,4 +132,25 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.emit(InstructionV2::LoadLocal(val_slot));
         Ok(Some(fty))
     }
+}
+
+/// `(struct id, field index, field type)` when `name` is a direct
+/// bit-field member of the struct type `ty`.
+fn direct_bitfield_member(
+    ty: &C11Type,
+    name: &str,
+    env: &C11TypeEnv,
+) -> Option<(usize, usize, C11Type)> {
+    let C11Type::Struct(sid) = ty else {
+        return None;
+    };
+    let path = env.resolve_member_path(false, *sid, name)?;
+    if path.len() != 1 {
+        return None;
+    }
+    let (is_union, agg_id, fidx, fty) = &path[0];
+    if *is_union || env.structs[*agg_id].fields[*fidx].bitfield.is_none() {
+        return None;
+    }
+    Some((*agg_id, *fidx, fty.clone()))
 }

@@ -48,7 +48,7 @@ pub(super) fn parse_union_specifier(
             if next_is_ref {
                 // C11 6.7.2.3: `typedef union Tag Alias;` forwards the union
                 // tag so the alias resolves before the definition appears.
-                let placeholder_ir = env.table.push_raw(TypeKind::Unit);
+                let placeholder_ir = incomplete_record_ir_fn::opaque_union(&tag_name, file, env);
                 let id = env.unions.len();
                 env.unions.push(C11UnionDef {
                     name: tag_name.clone(),

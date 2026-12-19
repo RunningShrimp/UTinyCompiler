@@ -42,9 +42,15 @@ impl C11TypeEnv {
             C11Type::FuncPtr {
                 params,
                 return_type,
+                is_variadic,
             } => {
                 let ps: Vec<String> = params.iter().map(|p| self.display_name(p)).collect();
-                format!("{} (*)({})", self.display_name(return_type), ps.join(", "))
+                let tail = if *is_variadic { ", ..." } else { "" };
+                format!(
+                    "{} (*)({}{tail})",
+                    self.display_name(return_type),
+                    ps.join(", ")
+                )
             }
             C11Type::Nullptr => "nullptr_t".to_owned(),
             C11Type::BitInt { bits, signed } => {

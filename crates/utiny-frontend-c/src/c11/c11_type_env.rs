@@ -128,6 +128,7 @@ impl C11TypeEnv {
             C11Type::FuncPtr {
                 params,
                 return_type,
+                ..
             } => {
                 let p_ids = params.iter().map(|p| self.intern_ir(p)).collect();
                 let r_ids = if **return_type == C11Type::Void {

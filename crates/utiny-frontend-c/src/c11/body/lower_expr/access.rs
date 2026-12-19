@@ -96,6 +96,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         let fptr = C11Type::FuncPtr {
                             params: sig.params.clone(),
                             return_type: Box::new(sig.return_type.clone()),
+                            is_variadic: sig.is_variadic,
                         };
                         let ir_ty = self.env.intern_ir(&fptr);
                         self.emit(InstructionV2::ConstFunc {

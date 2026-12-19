@@ -160,6 +160,7 @@ impl DeclParser {
                 if let C11Type::FuncPtr {
                     params,
                     return_type: ret,
+                    is_variadic,
                 } = &cur_ty
                 {
                     sig_log.push((
@@ -168,7 +169,7 @@ impl DeclParser {
                             name: cur_name.clone(),
                             params: params.clone(),
                             return_type: (**ret).clone(),
-                            is_variadic: false,
+                            is_variadic: *is_variadic,
                         },
                     ));
                 }

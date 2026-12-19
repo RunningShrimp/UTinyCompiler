@@ -438,12 +438,11 @@ int main(void) {
 
 /// TEST-C-FREESTANDING-01b: a freestanding variadic call with arguments
 /// past the declared fixed parameters (`sprintf(buf, "i%d86", level)`, the
-/// ww20 shape) is rejected with the existing variadic diagnostic: IR v2
-/// cannot carry varargs (ABI-CC-07), and the lowering must not emit IR
-/// that fails our own verifier (clang 21.1.8 accepts the shape: known
-/// difference recorded in AC-STD-NATIVE-20).
+/// ww20 shape) checks cleanly since W12-A (ABI-CC-07, user ruling
+/// 2026-12-19): the arguments are a variadic tail and the lowering emits no
+/// IR that fails our own verifier (clang 21.1.8 accepts the shape).
 #[test]
-fn freestanding_variadic_tail_rejected_soundly() {
+fn freestanding_variadic_tail_checks() {
     let p = TempProject::new("sprintf-tail");
     p.write(
         "main.c",
@@ -469,12 +468,12 @@ int main(void) {
     );
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(
-        !out.status.success(),
-        "a variadic tail cannot lower to IR v2: {stderr}"
+        out.status.success(),
+        "a variadic tail is a supported call since W12-A: {stderr}"
     );
     assert!(
-        stderr.contains("E-ABI-VARARGS-UNSUPPORTED"),
-        "expected the existing variadic diagnostic, got: {stderr}"
+        !stderr.contains("E-ABI-VARARGS-UNSUPPORTED"),
+        "the variadic call is no longer rejected: {stderr}"
     );
     assert!(
         !stderr.contains("E-IR-TYPE"),

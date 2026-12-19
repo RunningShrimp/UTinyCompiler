@@ -238,10 +238,16 @@ pub(super) fn parse_declarator_impl(
         ));
     }
     // C11 6.7.6.3p7: a parameter declared with an array type adjusts to a
-    // pointer to the element type — including types that arrive incomplete
-    // through a typedef-name (`const match_table_t t`, parser.h:30); the
-    // qualifiers apply to the element (W5-B).
-    if let (true, C11Type::IncompleteArray(elem)) = (decay_unsized_array, &final_ty) {
+    // pointer to the element type — including types that arrive through a
+    // typedef-name: the incomplete array (`const match_table_t t`,
+    // parser.h:30, W5-B) and the sized array (`cpumask_var_t mask`,
+    // cpumask.h:1117 with `typedef struct cpumask cpumask_var_t[1]`,
+    // W9L-C2). The qualifiers apply to the element (W5-B). A declarator
+    // suffix (`T name[N]`) was already adjusted above, so a sized array
+    // here can only come from the type specifier.
+    if let (true, C11Type::Array(elem, _) | C11Type::IncompleteArray(elem)) =
+        (decay_unsized_array, &final_ty)
+    {
         let ptr = C11Type::Pointer {
             target: elem.clone(),
             quals: final_quals,

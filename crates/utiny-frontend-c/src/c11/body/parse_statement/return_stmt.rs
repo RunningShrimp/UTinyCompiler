@@ -22,6 +22,18 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let expr = self.parse_expr()?;
         self.expect_sym(";")?;
         self.last_terminator_span = Some(span);
+        // GNU extension (clang and gcc compile it, `-pedantic` warns): `return
+        // <void expression>;` in a `void` function evaluates the expression for
+        // its side effects (W9L-B2: `return f(args);`). C11 6.8.6.4p1 does not
+        // allow it, so the strict profile keeps the error below.
+        if self.return_type == C11Type::Void
+            && self.is_gnu_dialect()
+            && self.expr_static_ty(&expr) == Some(C11Type::Void)
+        {
+            self.lower_expr(&expr)?;
+            self.end(TerminatorV2::Return { count: 0 });
+            return Ok(true);
+        }
         if self.return_type == C11Type::Void {
             let mut err = c11_error(
                 self.file,

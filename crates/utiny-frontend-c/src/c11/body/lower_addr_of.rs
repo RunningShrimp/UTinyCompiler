@@ -233,6 +233,48 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 Ok(elem_ptr_ty)
             }
             Expr::Deref(inner, _) => self.lower_expr(inner),
+            // C11 6.5.2.5p5: a compound literal is an lvalue, so `&` yields a
+            // pointer to the literal itself (W9L-B3: `&(struct path){…}` as a
+            // call argument). Its value goes into a cell of its own, so writes
+            // through the pointer reach it. An array literal already owns
+            // storage (its value is the element pointer) and only needs the
+            // pointer-to-array type.
+            Expr::CompoundLiteral(ty, _, cspan) => {
+                let ptr_ty = C11Type::Pointer {
+                    target: Box::new(ty.clone()),
+                    quals: Qualifiers::default(),
+                };
+                let ptr_ir = self.env.intern_ir(&ptr_ty);
+                if matches!(ty, C11Type::Array(..)) {
+                    let elem_ptr_ty = self.lower_expr(target_expr)?;
+                    let elem_ptr_ir = self.env.intern_ir(&elem_ptr_ty);
+                    self.emit(InstructionV2::CastAt {
+                        from: elem_ptr_ir,
+                        to: ptr_ir,
+                        mode: CastMode::PtrToPtr,
+                        source: self.span(cspan),
+                    });
+                    return Ok(ptr_ty);
+                }
+                let cell_slot = self.alloc_slot(&ptr_ty, cspan.clone())?;
+                self.emit(InstructionV2::StackAllocAt {
+                    ptr_ty: ptr_ir,
+                    count_on_stack: false,
+                    readonly: false,
+                    source: self.span(cspan),
+                });
+                self.emit(InstructionV2::StoreLocal(cell_slot));
+                self.emit(InstructionV2::LoadLocal(cell_slot));
+                self.lower_expr(target_expr)?;
+                self.emit(InstructionV2::StorePtrAt {
+                    ptr_ty: ptr_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: self.span(cspan),
+                });
+                self.emit(InstructionV2::LoadLocal(cell_slot));
+                Ok(ptr_ty)
+            }
             _ => Err(c11_error(
                 self.file,
                 span.clone(),

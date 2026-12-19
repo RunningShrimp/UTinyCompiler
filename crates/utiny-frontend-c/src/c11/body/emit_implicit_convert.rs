@@ -49,6 +49,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if self.emit_implicit_pointer_convert(from, to, span)? {
             return Ok(());
         }
+        // C11 6.3.1.2p1: any pointer converts to `_Bool`, the conversion a
+        // condition applies (W9L-B1: `return res->parent;`,
+        // `bool has_mmap = file->f_op->mmap;`).
+        if *to == C11Type::Bool && !from.is_arithmetic() && from.is_scalar() {
+            return self.emit_scalar_to_bool(from, span);
+        }
         if !from.is_arithmetic() || !to.is_arithmetic() {
             let exp_s = self.env.display_name(to);
             let act_s = self.env.display_name(from);

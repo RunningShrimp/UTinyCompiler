@@ -139,10 +139,11 @@ pub(super) fn parse_declarator_impl(
             return Ok((name, ty, fp_quals, span));
         }
         expect_slice_sym(tokens, index, "(", file, source_len)?;
-        let params = parse_fn_param_list(tokens, index, file, source_len, env)?;
+        let (params, is_variadic) = parse_fn_param_list(tokens, index, file, source_len, env)?;
         let mut fptr = C11Type::FuncPtr {
             params,
             return_type: Box::new(ty_after_stars),
+            is_variadic,
         };
         reject_array_return(file, &span, &fptr)?;
         for &dim in array_dims.iter().rev() {
@@ -209,10 +210,11 @@ pub(super) fn parse_declarator_impl(
         )
     {
         *index += 1;
-        let params = parse_fn_param_list(tokens, index, file, source_len, env)?;
+        let (params, is_variadic) = parse_fn_param_list(tokens, index, file, source_len, env)?;
         let fptr = C11Type::FuncPtr {
             params,
             return_type: Box::new(ty_after_stars),
+            is_variadic,
         };
         reject_array_return(file, &span, &fptr)?;
         env.intern_ir(&fptr);

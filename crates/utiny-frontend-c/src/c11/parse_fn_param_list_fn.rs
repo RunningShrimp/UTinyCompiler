@@ -1,8 +1,10 @@
 use super::*;
 
 /// Parameter type list shared by `(*name)(...)` and the direct function
-/// declarator `name(...)`: `(void)` / empty / typed parameters, with the
-/// ISO C11 §6.7.6.3p7 unsized-array parameter decay `T name[] -> T *`.
+/// declarator `name(...)`: `(void)` / empty / typed parameters / a trailing
+/// `...`, with the ISO C11 §6.7.6.3p7 unsized-array parameter decay
+/// `T name[] -> T *`. Returns the parameter types and whether the list ends
+/// with `...` (W12-A: variadic function pointers).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn parse_fn_param_list(
     tokens: &[Token],
@@ -10,7 +12,7 @@ pub(super) fn parse_fn_param_list(
     file: &str,
     source_len: usize,
     env: &mut C11TypeEnv,
-) -> C11Result<Vec<C11Type>> {
+) -> C11Result<(Vec<C11Type>, bool)> {
     let mut params = Vec::new();
     if matches!(
         (tokens.get(*index), tokens.get(*index + 1)),
@@ -26,7 +28,7 @@ pub(super) fn parse_fn_param_list(
         ) if k == "void" && s == ")"
     ) {
         *index += 2;
-        return Ok(params);
+        return Ok((params, false));
     }
     if matches!(
         tokens.get(*index),
@@ -36,9 +38,20 @@ pub(super) fn parse_fn_param_list(
         }) if s == ")"
     ) {
         *index += 1;
-        return Ok(params);
+        return Ok((params, false));
     }
     loop {
+        if matches!(
+            tokens.get(*index),
+            Some(Token {
+                kind: TokenKind::Symbol(s),
+                ..
+            }) if s == "..."
+        ) {
+            *index += 1;
+            expect_slice_sym(tokens, index, ")", file, source_len)?;
+            return Ok((params, true));
+        }
         let (pt, pq) = parse_type_specifier_with_quals(tokens, index, file, source_len, env)?;
         // W5-K1 (A, AC-STD-NATIVE-18): each parameter goes through the full
         // recursive declarator parser, so a parameter may itself be a
@@ -63,7 +76,7 @@ pub(super) fn parse_fn_param_list(
         }
         expect_slice_sym(tokens, index, ",", file, source_len)?;
     }
-    Ok(params)
+    Ok((params, false))
 }
 
 /// Consumes one balanced `[...]` bracket group with the cursor on the

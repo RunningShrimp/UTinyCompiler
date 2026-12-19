@@ -65,3 +65,46 @@ pub(super) fn append_block_extern_imports(
         });
     }
 }
+
+/// Compacts the candidate imports to the ones actually called and remaps
+/// every call site (W12-A: a variadic call reads its import too, so both
+/// `CallExtern` and `CallExternVariadic` participate).
+pub(super) fn compact_used_imports(
+    functions: &mut [FunctionIrV2],
+    candidate_imports: &[ImportFunc],
+) -> Vec<ImportFunc> {
+    let mut used = BTreeSet::new();
+    for f in functions.iter() {
+        for b in &f.blocks {
+            for inst in &b.instructions {
+                match inst {
+                    InstructionV2::CallExtern { import_idx }
+                    | InstructionV2::CallExternVariadic { import_idx, .. } => {
+                        used.insert(*import_idx);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut remap: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut imports = Vec::new();
+    for old_idx in used {
+        remap.insert(old_idx, imports.len());
+        imports.push(candidate_imports[old_idx].clone());
+    }
+    for f in functions.iter_mut() {
+        for b in &mut f.blocks {
+            for inst in &mut b.instructions {
+                match inst {
+                    InstructionV2::CallExtern { import_idx }
+                    | InstructionV2::CallExternVariadic { import_idx, .. } => {
+                        *import_idx = remap[import_idx];
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    imports
+}

@@ -55,6 +55,7 @@ mod lower_overflow_fn;
 mod lower_stdio_call_fn;
 mod lower_stmt_expr_fn;
 mod lower_transparent_union_fn;
+mod lower_varargs_call_fn;
 mod lowerer_struct;
 mod lvalue_root_uses_memory;
 mod max_parse_depth;

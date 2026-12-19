@@ -71,6 +71,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 BlockExternFn {
                     params: params.clone(),
                     return_type: return_type.clone(),
+                    is_variadic: false,
                     source,
                 },
             ));

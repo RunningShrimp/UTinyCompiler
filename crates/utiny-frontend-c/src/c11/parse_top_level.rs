@@ -217,6 +217,7 @@ impl DeclParser {
             C11Type::FuncPtr {
                 params: signature.params.clone(),
                 return_type: Box::new(signature.return_type.clone()),
+                is_variadic: signature.is_variadic,
             },
         );
         env.fn_attrs

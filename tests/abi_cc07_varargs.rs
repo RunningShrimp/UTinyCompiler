@@ -1,10 +1,13 @@
-//! ABI-CC-07: C variadic functions cannot cross the utiny.abi.v1 boundary.
+//! ABI-CC-07: variadic calls are supported, a variadic definition that
+//! consumes the tail is not (user ruling 2026-12-19, W12-A).
 //!
-//! IR v2 has no variadic signature, so the C frontend rejects a variadic
-//! definition that consumes the variable tail (va_start/va_arg/va_copy)
-//! instead of silently lowering it as a fixed-arity function. A definition
-//! that never touches the tail is semantically fixed-arity and stays legal
-//! (kernel fallback stubs, e.g. linux/printk.h).
+//! IR v2 has no variadic signature, so a call carries its tail as promoted
+//! operands behind the fixed parameters (`tests/c_varargs_calls.rs`), while
+//! the C frontend still rejects a variadic definition that consumes the
+//! variable tail (va_start/va_arg/va_copy) instead of silently lowering it
+//! as a fixed-arity function. A definition that never touches the tail is
+//! semantically fixed-arity and stays legal (kernel fallback stubs, e.g.
+//! linux/printk.h).
 
 use std::fs;
 use std::path::PathBuf;
@@ -64,42 +67,41 @@ fn require<'a>(outcome: &'a CheckOutcome, code: &str) -> &'a Diagnostic {
     })
 }
 
+/// W12-A (ABI-CC-07, user ruling 2026-12-19): the call side is supported.
+/// The modular profile is the one with an import table; the whole-program
+/// `c11/0.2` route reports every undefined extern as
+/// `E-C11-UNDEFINED-FUNCTION`, variadic or not.
 #[test]
-fn test_abi_cc07_01_variadic_import_call_is_rejected() {
+fn test_abi_cc07_01_variadic_import_call_is_accepted() {
     let p = TempProject::new(
-        "c11/0.2",
+        "c11/0.3",
         "01",
         "extern int abi_var_import(int a, ...);\nint main(void) { return abi_var_import(1); }\n",
     );
     let out = p.check();
-    assert!(!out.ok, "a variadic boundary call must not check cleanly");
-    let d = require(&out, "E-ABI-VARARGS-UNSUPPORTED");
     assert!(
-        d.message.contains("abi_var_import"),
-        "message: {}",
-        d.message
+        out.ok,
+        "a variadic boundary call must check: {:#?}",
+        out.diagnostics
     );
-    assert!(d.message.contains("ABI-CC-07"), "message: {}", d.message);
+    assert!(find(&out, "E-ABI-VARARGS-UNSUPPORTED").is_none());
 }
 
+/// W12-A: extra arguments are the variadic tail, neither an ABI nor an
+/// arity error.
 #[test]
-fn test_abi_cc07_02_extra_arguments_report_the_abi_code_first() {
+fn test_abi_cc07_02_extra_arguments_check_cleanly() {
     let p = TempProject::new(
-        "c11/0.2",
+        "c11/0.3",
         "02",
         "extern int abi_var_import(int a, ...);\n\
          int use_ext(void) { return abi_var_import(1, 2); }\n\
          int main(void) { return use_ext(); }\n",
     );
     let out = p.check();
-    assert!(!out.ok);
-    let d = require(&out, "E-ABI-VARARGS-UNSUPPORTED");
-    assert!(d.message.contains("ABI-CC-07"), "message: {}", d.message);
-    assert!(
-        find(&out, "E-C11-CALL-TYPE").is_none(),
-        "the boundary rule must win over the arity diagnostic: {:#?}",
-        out.diagnostics
-    );
+    assert!(out.ok, "a variadic tail must check: {:#?}", out.diagnostics);
+    assert!(find(&out, "E-ABI-VARARGS-UNSUPPORTED").is_none());
+    assert!(find(&out, "E-C11-CALL-TYPE").is_none());
 }
 
 #[test]

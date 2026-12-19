@@ -45,6 +45,8 @@ pub(crate) enum C11Type {
     FuncPtr {
         params: Vec<C11Type>,
         return_type: Box<C11Type>,
+        /// W12-A (ABI-CC-07): the parameter list ends with `...`.
+        is_variadic: bool,
     },
     Vla(Box<C11Type>),
     /// C23 `nullptr_t` (`SPEC-STD-001`, ISO/IEC 9899:2024 §6.2.5).
@@ -219,6 +221,8 @@ pub(crate) struct C11TypeEnv {
 pub(crate) struct BlockExternFn {
     pub(crate) params: Vec<C11Type>,
     pub(crate) return_type: C11Type,
+    /// W12-A: the declaration's parameter list ends with `...`.
+    pub(crate) is_variadic: bool,
     /// Span of the block declaration, reported by the link stage when the
     /// symbol stays unresolved.
     pub(crate) source: SourceSpan,

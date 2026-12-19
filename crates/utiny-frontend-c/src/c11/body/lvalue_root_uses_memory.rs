@@ -200,6 +200,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 Ok(promoted)
             }
             UnaryOp::Not => {
+                // C11 6.5.3.3p1 wants a scalar operand: an array decays to
+                // a pointer first (W9M-1).
+                let src_ty = self.decay_array_operand(src_ty, span)?;
                 self.emit_scalar_to_bool(&src_ty, span)?;
                 self.emit(InstructionV2::Not);
                 let bool_id = self.env.table.bool_id();

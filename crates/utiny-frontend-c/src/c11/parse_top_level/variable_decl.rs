@@ -21,6 +21,9 @@ impl DeclParser {
         let mut cur_span = name_span;
         let mut cur_ty = return_type;
         let mut cur_quals = base_quals;
+        // W9M-4b: the specifier's function-type bit, restored before every
+        // declarator that reuses the shared base type.
+        let base_fn_type = env.specifier_is_fn_type;
         loop {
             // GNU asm label after the declarator name (`register unsigned
             // long sp asm("rsp");`): see consume_asm_label_fn.
@@ -267,7 +270,8 @@ impl DeclParser {
             if !self.consume_sym(",") {
                 break;
             }
-            let (nt, nq) = parse_pointer_stars_with_attrs(
+            env.specifier_is_fn_type = base_fn_type;
+            let (nt, nq, _) = parse_pointer_stars_with_attrs(
                 base_ret.clone(),
                 base_quals,
                 &self.tokens,

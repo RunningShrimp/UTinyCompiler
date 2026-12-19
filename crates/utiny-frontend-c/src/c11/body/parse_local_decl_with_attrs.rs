@@ -73,6 +73,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let outer_local_flag = std::mem::replace(&mut self.env.parsing_local_decl, true);
         let (base_ty, mut base_quals) = self.parse_local_decl_base_type()?;
         self.env.parsing_local_decl = outer_local_flag;
+        // W9M-4b: the specifier's function-type bit, restored before each
+        // declarator of the list that reuses this base type.
+        let base_fn_type = self.env.specifier_is_fn_type;
         if is_constexpr_local {
             base_quals.is_const = true;
         }
@@ -89,6 +92,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let mut declared_names: Vec<String> = Vec::new();
         loop {
             let saved = self.index;
+            self.env.specifier_is_fn_type = base_fn_type;
             let (ty_stars, star_quals) = parse_pointer_stars(
                 base_ty.clone(),
                 base_quals,
@@ -175,10 +179,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.index = saved;
             }
 
-            let (name, ty, quals, span) = if let Some(inferred) = unsized_array_decl {
-                inferred
+            let (name, ty, quals, span, decl_fn_type) = if let Some(inferred) = unsized_array_decl {
+                let (n, t, q, s) = inferred;
+                (n, t, q, s, false)
             } else {
-                parse_declarator(
+                self.env.specifier_is_fn_type = base_fn_type;
+                let (n, t, q, s) = parse_declarator(
                     base_ty.clone(),
                     base_quals,
                     self.tokens,
@@ -186,14 +192,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.file,
                     self.source_len,
                     self.env,
-                )?
+                )?;
+                (n, t, q, s, self.env.declarator_fn_type)
             };
             let direct_fn = self.is_direct_fn_declarator(saved, &name);
             // GNU attributes and the asm register clause of a local register
             // variable may trail each declarator (base_type.rs).
             self.consume_declarator_tail()?;
             if is_typedef_local {
-                self.declare_block_typedef(name, ty)?;
+                self.declare_block_typedef(name, ty, decl_fn_type)?;
                 if !self.consume_sym(",") {
                     break;
                 }

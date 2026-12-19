@@ -1,9 +1,10 @@
 use super::{
     C11Result, C11Type, C11TypeEnv, FunctionDecl, GlobalVarDecl, Signature, Token, TokenKind,
-    c11_error, c11_types_compatible, consume_declaration_attribute, is_declaration_attribute_start,
-    is_type_specifier_start, parse_array_suffixes, parse_c11_float_literal, parse_c11_int_literal,
-    parse_c23_attributes, parse_const_i128, parse_declarator, parse_pointer_stars,
-    parse_static_assert_decl, parse_type_specifier_with_quals,
+    TypedefBinding, c11_error, c11_types_compatible, consume_declaration_attribute,
+    is_declaration_attribute_start, is_type_specifier_start, parse_array_suffixes,
+    parse_c11_float_literal, parse_c11_int_literal, parse_c23_attributes, parse_const_i128,
+    parse_declarator, parse_pointer_stars, parse_static_assert_decl,
+    parse_type_specifier_with_quals,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;

@@ -11,6 +11,21 @@ pub(crate) fn parse_type_specifier_with_quals(
     source_len: usize,
     env: &mut C11TypeEnv,
 ) -> C11Result<(C11Type, Qualifiers)> {
+    let (ty, quals, fn_type) = parse_type_specifier_full(tokens, index, file, source_len, env)?;
+    env.specifier_is_fn_type = fn_type;
+    Ok((ty, quals))
+}
+
+/// One declaration-specifier parse: the type, its qualifiers, and whether
+/// the specifier names a function type (W9M-4b; a function-type typedef or
+/// `typeof` of a function designator) rather than an object type.
+fn parse_type_specifier_full(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+) -> C11Result<(C11Type, Qualifiers, bool)> {
     let mut quals = Qualifiers::default();
     loop {
         let _ = parse_c23_attributes(tokens, index, file, source_len)?;
@@ -71,8 +86,9 @@ pub(crate) fn parse_type_specifier_with_quals(
                     let save = *index;
                     if parse_const_i128(tokens, index, file, source_len, env).is_err() {
                         *index = save;
-                        let (base, q) =
-                            parse_type_specifier_with_quals(tokens, index, file, source_len, env)?;
+                        let (base, q, fn_type) =
+                            parse_type_specifier_full(tokens, index, file, source_len, env)?;
+                        env.specifier_is_fn_type = fn_type;
                         let _ = parse_pointer_stars(base, q, tokens, index, file, env)?;
                     }
                     expect_slice_sym(tokens, index, ")", file, source_len)?;
@@ -103,40 +119,44 @@ pub(crate) fn parse_type_specifier_with_quals(
         if k == "struct" {
             let t = parse_struct_specifier(tokens, index, file, source_len, env)?;
             consume_trailing_quals(tokens, index, &mut quals);
-            return Ok((t, quals));
+            return Ok((t, quals, false));
         }
         if k == "union" {
             let t = parse_union_specifier(tokens, index, file, source_len, env)?;
             consume_trailing_quals(tokens, index, &mut quals);
-            return Ok((t, quals));
+            return Ok((t, quals, false));
         }
         if k == "enum" {
             let t = parse_enum_specifier(tokens, index, file, source_len, env)?;
             consume_trailing_quals(tokens, index, &mut quals);
-            return Ok((t, quals));
+            return Ok((t, quals, false));
         }
         if k == "typeof" || k == "typeof_unqual" {
             let strip_quals = k == "typeof_unqual";
             *index += 1;
             expect_slice_sym(tokens, index, "(", file, source_len)?;
-            let (ty, inner_quals) = if matches!(
+            let (ty, inner_quals, fn_type) = if matches!(
                 tokens.get(*index),
                 Some(Token { kind: TokenKind::Keyword(kw), .. }) if kw == "nullptr"
             ) {
                 *index += 1;
-                (C11Type::Nullptr, Qualifiers::default())
+                (C11Type::Nullptr, Qualifiers::default(), false)
             } else {
                 let save = *index;
-                match parse_type_specifier_with_quals(tokens, index, file, source_len, env) {
-                    Ok((base, q)) => {
+                match parse_type_specifier_full(tokens, index, file, source_len, env) {
+                    Ok((base, q, base_fn)) => {
+                        env.specifier_is_fn_type = base_fn;
+                        let before = *index;
                         let (t, pq) = parse_pointer_stars(base, q, tokens, index, file, env)?;
                         let t = parse_array_suffixes(t, tokens, index, file, source_len, env)?;
-                        (t, pq)
+                        // A function type only while no `*` or array suffix
+                        // turned the type-name into an object type.
+                        (t, pq, base_fn && *index == before)
                     }
                     Err(_) => {
                         *index = save;
-                        match typeof_expr_type(tokens, index, file, source_len, env, 0) {
-                            Ok(t) => (t, Qualifiers::default()),
+                        match typeof_expr_typed(tokens, index, file, source_len, env, 0) {
+                            Ok(s) => (s.ty, Qualifiers::default(), s.fn_type),
                             Err(inner) => {
                                 // Keep the inner diagnostic: its span anchors
                                 // at the real offending token inside the
@@ -158,7 +178,7 @@ pub(crate) fn parse_type_specifier_with_quals(
             out_q.is_const |= quals.is_const;
             out_q.is_volatile |= quals.is_volatile;
             consume_trailing_quals(tokens, index, &mut out_q);
-            return Ok((ty, out_q));
+            return Ok((ty, out_q, fn_type));
         }
     }
 
@@ -167,7 +187,7 @@ pub(crate) fn parse_type_specifier_with_quals(
         ..
     }) = tokens.get(*index)
     {
-        if let Some(resolved) = env.typedefs.get(name).cloned().or_else(|| {
+        if let Some(binding) = env.typedefs.get(name).cloned().or_else(|| {
             env.local_typedef_scopes
                 .iter()
                 .rev()
@@ -175,7 +195,7 @@ pub(crate) fn parse_type_specifier_with_quals(
         }) {
             *index += 1;
             consume_trailing_quals(tokens, index, &mut quals);
-            return Ok((resolved, quals));
+            return Ok((binding.ty, quals, binding.fn_type));
         }
     }
 
@@ -203,5 +223,5 @@ pub(crate) fn parse_type_specifier_with_quals(
             "'__auto_type' cannot be combined with other declaration specifiers and is not allowed in function return or parameter types",
         ));
     }
-    Ok((ty, quals))
+    Ok((ty, quals, false))
 }

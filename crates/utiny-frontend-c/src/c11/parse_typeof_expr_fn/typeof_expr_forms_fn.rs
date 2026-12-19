@@ -47,7 +47,7 @@ pub(super) fn typeof_expr_call(
                 "unterminated typeof(...) call argument list",
             ));
         }
-        let _ = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
+        let _ = typeof_expr_typed(tokens, index, file, source_len, env, depth + 1)?;
         match sym_at(tokens, *index) {
             Some(",") => *index += 1,
             Some(")") => {
@@ -75,14 +75,14 @@ pub(super) fn typeof_expr_call(
 /// (usual arithmetic conversion of the two arms; clang probe p2
 /// 2026-12-18: `typeof(long ?: int)` is long).
 pub(super) fn typeof_expr_forms(
-    combined: C11Type,
+    combined: SynthTy,
     tokens: &[Token],
     index: &mut usize,
     file: &str,
     source_len: usize,
     env: &mut C11TypeEnv,
     depth: usize,
-) -> C11Result<C11Type> {
+) -> C11Result<SynthTy> {
     let mut combined = combined;
     if sym_at(tokens, *index) == Some("?") {
         *index += 1;
@@ -92,22 +92,20 @@ pub(super) fn typeof_expr_forms(
             // to `a ? a : b`). The ISO `c ? t : f` spelling is handled in
             // the else arm below, unchanged.
             *index += 1;
-            let right = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
-            combined = if combined.is_arithmetic() && right.is_arithmetic() {
-                C11Type::usual_arith_conv(&combined, &right, env)
-            } else {
-                combined
-            };
+            let right = typeof_expr_typed(tokens, index, file, source_len, env, depth + 1)?;
+            if combined.ty.is_arithmetic() && right.ty.is_arithmetic() {
+                combined = SynthTy::object(C11Type::usual_arith_conv(&combined.ty, &right.ty, env));
+            }
         } else {
-            let then_ty = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
+            let then_ty = typeof_expr_typed(tokens, index, file, source_len, env, depth + 1)?;
             expect_slice_sym(tokens, index, ":", file, source_len)?;
-            let _ = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
+            let _ = typeof_expr_typed(tokens, index, file, source_len, env, depth + 1)?;
             combined = then_ty;
         }
     }
     if assignment_sym(tokens, *index).is_some() {
         *index += 1;
-        let _ = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
+        let _ = typeof_expr_typed(tokens, index, file, source_len, env, depth + 1)?;
     }
     Ok(combined)
 }
@@ -122,11 +120,11 @@ pub(super) fn typeof_expr_generic(
     source_len: usize,
     env: &mut C11TypeEnv,
     depth: usize,
-) -> C11Result<C11Type> {
+) -> C11Result<SynthTy> {
     expect_slice_sym(tokens, index, "(", file, source_len)?;
-    let ctrl = typeof_expr_type(tokens, index, file, source_len, env, depth + 1)?;
-    let mut matched = None;
-    let mut default_ty = None;
+    let ctrl = typeof_expr_typed(tokens, index, file, source_len, env, depth + 1)?;
+    let mut matched: Option<SynthTy> = None;
+    let mut default_ty: Option<SynthTy> = None;
     while sym_at(tokens, *index) == Some(",") {
         *index += 1;
         if matches!(
@@ -152,11 +150,13 @@ pub(super) fn typeof_expr_generic(
             let (ty, _) = parse_pointer_stars(ty, quals, tokens, index, file, env)?;
             expect_slice_sym(tokens, index, ":", file, source_len)?;
             let arm_ty = typeof_expr_unary(tokens, index, file, source_len, env, depth + 1)?;
-            if matched.is_none() && c11_types_compatible(&ctrl, &ty, env) {
+            if matched.is_none() && c11_types_compatible(&ctrl.ty, &ty, env) {
                 matched = Some(arm_ty);
             }
         }
     }
     expect_slice_sym(tokens, index, ")", file, source_len)?;
-    Ok(matched.or(default_ty).unwrap_or(ctrl))
+    Ok(matched
+        .or(default_ty)
+        .unwrap_or_else(|| SynthTy::object(ctrl.ty)))
 }

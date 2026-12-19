@@ -130,6 +130,18 @@ pub(crate) struct C11EnumDef {
     pub(crate) ir_id: TypeId,
 }
 
+/// One typedef name's binding (W9M-4b): the resolved type and whether the
+/// typedef denotes a function type (`typedef int F(int);`) rather than an
+/// object type. `C11Type::FuncPtr` models both a function type and a
+/// pointer-to-function object, so this bit is what lets `parse_pointer_stars`
+/// tell `F *fn` (a function pointer: the `*` collapses) from
+/// `rcu_callback_t *p` (a pointer to a function-pointer object: no collapse).
+#[derive(Debug, Clone)]
+pub(crate) struct TypedefBinding {
+    pub(crate) ty: C11Type,
+    pub(crate) fn_type: bool,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct C11TypeEnv {
     pub(crate) mode: CStandardMode,
@@ -161,7 +173,19 @@ pub(crate) struct C11TypeEnv {
     /// EXPORT_SYMBOL idiom re-declares functions this way).
     pub(crate) fn_signatures: BTreeMap<String, C11Type>,
     pub(crate) fn_attrs: BTreeMap<String, C23Attrs>,
-    pub(crate) typedefs: BTreeMap<String, C11Type>,
+    pub(crate) typedefs: BTreeMap<String, TypedefBinding>,
+    /// W9M-4b: whether the type just produced by a declaration-specifier
+    /// parse is a function type (a function-type typedef or `typeof` of a
+    /// function designator) rather than an object type. Written by
+    /// `parse_type_specifier_with_quals` and read by `parse_pointer_stars`
+    /// at entry and by `parse_declarator_impl`. A caller that reuses one
+    /// parsed specifier across several declarators saves the value after
+    /// the specifier parse and restores it before each later declarator.
+    pub(crate) specifier_is_fn_type: bool,
+    /// W9M-4b: whether the declarator parsed last by
+    /// `parse_declarator_impl` declared a function type (read by the
+    /// typedef registration sites).
+    pub(crate) declarator_fn_type: bool,
     /// True while a top-level `typedef` declaration is being parsed, so the
     /// `struct Tag Alias;` forward form registers an incomplete record
     /// (C11 6.7.2.3 allows typedefs of incomplete types).
@@ -178,7 +202,7 @@ pub(crate) struct C11TypeEnv {
     pub(crate) local_type_scopes: Vec<BTreeMap<String, C11Type>>,
     /// K-14: block-scope `typedef` names, one layer per block (C11 6.2.1);
     /// resolution falls back here after the file-scope `typedefs` table.
-    pub(crate) local_typedef_scopes: Vec<BTreeMap<String, C11Type>>,
+    pub(crate) local_typedef_scopes: Vec<BTreeMap<String, TypedefBinding>>,
     /// K-14: block-scope `extern` function declarations (C11 6.2.2p5) with
     /// no TU definition; the usize is the declaration-order slot that call
     /// sites bake into their `CallExtern` placeholder import index.

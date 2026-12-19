@@ -235,6 +235,11 @@ fn module_c_text(
             Some(format!("extern {ret} {ext}({params});"))
         })
         .collect();
+    for (name, ptr_ty) in &gdefs.extern_refs {
+        let (base, suffix) =
+            crate::pipeline::global_defs_fn::c_pointee(&m.local_type_table, *ptr_ty)?;
+        global_defs.push(format!("extern {base} {name}{suffix};"));
+    }
     global_defs.extend(crate::pipeline::global_defs_fn::render_module_data_defs(
         &m.local_type_table,
         &gdefs,
@@ -253,7 +258,11 @@ fn module_c_text(
         .chain(gdefs.lits.iter())
         .map(|d| d.name.clone())
         .collect();
-    let mut seen_extern = std::collections::BTreeSet::new();
+    let mut seen_extern: std::collections::BTreeSet<String> = gdefs
+        .extern_refs
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
     for f in &m.functions {
         if f.name.starts_with("__utiny_globals_init") {
             continue;

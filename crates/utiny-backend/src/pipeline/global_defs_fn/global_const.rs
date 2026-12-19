@@ -71,4 +71,8 @@ pub struct GlobalDefs {
     /// Init functions whose bodies were fully translated into the static
     /// initializers above; the emitters skip them.
     pub absorbed: BTreeSet<String>,
+    /// W9M-3: cells the init program only references — another TU owns them
+    /// (name, pointer type). The emitted C declares them `extern` before the
+    /// definitions that address them and never defines them.
+    pub extern_refs: Vec<(String, TypeId)>,
 }

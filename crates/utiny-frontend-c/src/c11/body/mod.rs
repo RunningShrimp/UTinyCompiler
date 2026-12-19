@@ -66,6 +66,7 @@ mod parse_block;
 mod parse_expr;
 mod parse_expr_builtins;
 mod parse_local_decl_with_attrs;
+mod parse_object_size_fn;
 mod parse_offsetof_path_fn;
 mod parse_postfix;
 mod parse_statement;

@@ -7,7 +7,10 @@ mod parse_const_u64_fn;
 mod parse_offsetof_fn;
 mod parse_types_compatible_fn;
 mod sizeof_deref_expr_type_fn;
-pub(super) use offsetof_designator_fn::{OffsetofWalk, parse_offsetof_designator};
+pub(super) use offsetof_designator_fn::{
+    OffsetofStep, OffsetofWalk, const_subscript_index, fold_offsetof_segment,
+    parse_offsetof_designator,
+};
 use parse_const_builtins_fn::bitops_const_fn::{fold_bitop, lookup_const_bitop, width_mask};
 pub(crate) use parse_const_builtins_fn::choose_expr_arg_range;
 use parse_const_builtins_fn::try_parse_const_gnu_builtin;

@@ -53,6 +53,7 @@ pub(super) fn decode_char_literal(text: &str) -> Option<i32> {
             "b" => 0x08,
             "f" => 0x0c,
             "v" => 0x0b,
+            "e" => 0x1b,
             "0" => 0,
             "\\" => b'\\' as i32,
             "'" => b'\'' as i32,

@@ -48,6 +48,11 @@ pub(super) fn render_type_defs(
     for (&id, kind) in &wanted {
         if matches!(kind, TypeKind::Struct { .. } | TypeKind::Union { .. }) {
             lines.push(format!("{} {};", keyword(kind), tag_name(table, id)?));
+            // W9M-3: an incomplete record has no definition to render — its
+            // forward declaration above is all the C text needs.
+            if is_incomplete(kind) {
+                defined.insert(id);
+            }
         } else {
             defined.insert(id);
         }
@@ -91,6 +96,17 @@ fn keyword(kind: &TypeKind) -> &'static str {
     match kind {
         TypeKind::Union { .. } => "union",
         _ => "struct",
+    }
+}
+
+/// An incomplete record (W9M-3): the frontend's placeholder carries no field
+/// and no size (`incomplete_record_ir_fn`). The mark survives the linker's
+/// digest normalization, which rewrites `def_digest` only.
+fn is_incomplete(kind: &TypeKind) -> bool {
+    match kind {
+        TypeKind::Struct { fields, size, .. } => fields.is_empty() && *size == 0,
+        TypeKind::Union { fields, size, .. } => fields.is_empty() && *size == 0,
+        _ => false,
     }
 }
 

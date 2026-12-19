@@ -173,11 +173,6 @@ impl DeclParser {
                     ));
                 }
             }
-            // An `extern` declaration of a record that is still incomplete
-            // in this TU (only forward-declared, C11 6.7.2.3) is an
-            // interface declaration, not storage: register the type for
-            // later lookups but materialize no globals slot (linux/init.h:
-            // `extern struct file_system_type rootfs_fs_type;`).
             let record_is_incomplete = match &cur_ty {
                 C11Type::Struct(idx) => env.structs[*idx].fields.is_empty(),
                 C11Type::Union(idx) => env.unions[*idx].fields.is_empty(),
@@ -218,44 +213,44 @@ impl DeclParser {
                 }
             }
             if !is_function_tentative_decl {
-                if is_extern_interface_decl && record_is_incomplete {
-                    // Interface declaration of a record this TU never saw
-                    // (C11 6.7.2.3): keep the pre-existing contract — no
-                    // globals slot at all (linux/init.h: `extern struct
-                    // file_system_type rootfs_fs_type;`).
-                    env.global_var_types
-                        .insert(cur_name.clone(), cur_ty.clone());
-                } else {
-                    // N-01f (2026-12-18): a same-name redeclaration denotes
-                    // the SAME object (C11 6.2.7): merge into one entry so a
-                    // trailing `extern` interface cannot shadow the
-                    // definition (kernel EXPORT_SYMBOL idiom) and cannot
-                    // demote the storage the definition owns; see
-                    // `merge_global_redecl_fn` for the per-rule C11 anchors.
-                    let unmark = init_tokens.is_some();
-                    let ty = super::merge_global_redecl_fn::merge_global_redecl(
-                        &mut self.globals,
-                        GlobalVarDecl {
-                            name: cur_name.clone(),
-                            ty: cur_ty.clone(),
-                            quals: cur_quals,
-                            init_tokens,
-                            // N-01d (2026-12-18): an `extern` declaration
-                            // without an initializer is an interface
-                            // (C11 6.9.2), not storage.
-                            is_extern_interface: is_extern_interface_decl,
-                            // N-04 (2026-12-18): the source storage class —
-                            // `static` keeps the definition local; non-static
-                            // (tentative included) is external linkage.
-                            is_static,
-                            span: cur_span,
-                        },
-                    );
-                    env.global_var_types.insert(cur_name.clone(), ty.clone());
-                    // W5-H2 (C11 6.2.7): a later definition restores a length.
-                    if unmark || matches!(&ty, C11Type::Array(_, l) if *l > 1) {
-                        env.global_unsized_externs.remove(&cur_name);
-                    }
+                // N-01f (2026-12-18): a same-name redeclaration denotes the
+                // SAME object (C11 6.2.7): merge into one entry so a
+                // trailing `extern` interface cannot shadow the definition
+                // (kernel EXPORT_SYMBOL idiom) and cannot demote the storage
+                // the definition owns; see `merge_global_redecl_fn` for the
+                // per-rule C11 anchors.
+                // W9M-3 (2026-12-19): an `extern` declaration of a record
+                // that is still incomplete here (C11 6.7.2.3) is an
+                // interface like any other — it used to get no globals slot
+                // at all, so no function could bind the cell and
+                // `&nop_mnt_idmap` reported `unknown local` (RP14:
+                // fs.h:2485 in 490 TUs). The entry binds an address-only
+                // global: referenced, never defined in this TU, while
+                // `sizeof` and member access keep their incomplete-type
+                // diagnostics.
+                let unmark = init_tokens.is_some();
+                let ty = super::merge_global_redecl_fn::merge_global_redecl(
+                    &mut self.globals,
+                    GlobalVarDecl {
+                        name: cur_name.clone(),
+                        ty: cur_ty.clone(),
+                        quals: cur_quals,
+                        init_tokens,
+                        // N-01d (2026-12-18): an `extern` declaration
+                        // without an initializer is an interface
+                        // (C11 6.9.2), not storage.
+                        is_extern_interface: is_extern_interface_decl,
+                        // N-04 (2026-12-18): the source storage class —
+                        // `static` keeps the definition local; non-static
+                        // (tentative included) is external linkage.
+                        is_static,
+                        span: cur_span,
+                    },
+                );
+                env.global_var_types.insert(cur_name.clone(), ty.clone());
+                // W5-H2 (C11 6.2.7): a later definition restores a length.
+                if unmark || matches!(&ty, C11Type::Array(_, l) if *l > 1) {
+                    env.global_unsized_externs.remove(&cur_name);
                 }
             }
             // GNU attributes may trail each declarator

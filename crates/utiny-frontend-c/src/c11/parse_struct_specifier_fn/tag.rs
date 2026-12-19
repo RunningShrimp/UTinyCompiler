@@ -105,7 +105,7 @@ fn push_incomplete_struct(
     file: &str,
     env: &mut C11TypeEnv,
 ) -> (usize, TypeId) {
-    let placeholder_ir = env.table.push_raw(TypeKind::Unit);
+    let placeholder_ir = incomplete_record_ir_fn::opaque_struct(tag_name, file, env);
     let id = env.structs.len();
     env.structs.push(C11StructDef {
         name: tag_name.to_owned(),

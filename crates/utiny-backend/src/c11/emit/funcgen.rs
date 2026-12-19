@@ -74,8 +74,17 @@ pub fn return_type(idx: usize, results: &[LirType]) -> ReturnType {
 }
 
 fn params_text(f: &LirFunction) -> String {
+    let tail = if super::types::is_variadic_fn(f) {
+        ", ..."
+    } else {
+        ""
+    };
     if f.params.is_empty() {
-        return "void".to_owned();
+        return if tail.is_empty() {
+            "void".to_owned()
+        } else {
+            "...".to_owned()
+        };
     }
     f.params
         .iter()
@@ -83,6 +92,7 @@ fn params_text(f: &LirFunction) -> String {
         .map(|(i, t)| format!("{} v{i}", c_type(*t)))
         .collect::<Vec<_>>()
         .join(", ")
+        + tail
 }
 
 /// The full emission of one function definition. `cname` is the emitted C

@@ -31,18 +31,33 @@ pub fn callee_symbol(callee: &str, index: &BTreeMap<&str, usize>) -> String {
     .to_owned()
 }
 
+/// One call instruction as the pre-scan sees it.
+pub(super) struct CallSite<'a> {
+    pub f: &'a LirFunction,
+    pub has_dst: bool,
+    pub ty: Option<LirType>,
+    pub callee: &'a str,
+    pub args: &'a [Reg],
+    /// W13-A: trailing arguments that are a variadic call's tail (0 = none).
+    pub variadic_tail: u32,
+}
+
 /// The pre-scan of a call.
 pub(super) fn scan_call(
-    f: &LirFunction,
     ctx: &FuncCtx,
-    has_dst: bool,
-    ty: Option<LirType>,
-    callee: &str,
-    args: &[Reg],
+    site: CallSite<'_>,
     state: &mut ScanState,
 ) -> Result<(), Box<Diagnostic>> {
+    let CallSite {
+        f,
+        has_dst,
+        ty,
+        callee,
+        args,
+        variadic_tail,
+    } = site;
     if let Some(&idx) = state.index.get(callee) {
-        return check_internal_call(f, &state.functions[idx], has_dst, args);
+        return check_internal_call(f, &state.functions[idx], has_dst, args, variadic_tail);
     }
     if !is_c_identifier(callee) {
         return Err(unsupported(
@@ -63,7 +78,11 @@ pub(super) fn scan_call(
     if is_known_external(callee) || state.seen.iter().any(|s| s == callee) {
         return Ok(());
     }
-    let params: Vec<LirType> = args
+    // A variadic tail follows the fixed parameters: the prototype names only
+    // the fixed parameter types and ends in `, ...` (C keeps the default
+    // argument promotions on the caller side).
+    let fixed = args.len().saturating_sub(variadic_tail as usize);
+    let params: Vec<LirType> = args[..fixed]
         .iter()
         .map(|r| {
             ctx.reg_ty.get(&r.0).copied().ok_or_else(|| {
@@ -79,6 +98,7 @@ pub(super) fn scan_call(
         name: callee.to_owned(),
         ret: ty.unwrap_or(LirType::I32),
         params,
+        is_variadic: variadic_tail > 0,
     });
     Ok(())
 }
@@ -92,10 +112,19 @@ fn check_internal_call(
     callee: &LirFunction,
     has_dst: bool,
     args: &[Reg],
+    variadic_tail: u32,
 ) -> Result<(), Box<Diagnostic>> {
     let takes_result = usize::from(has_dst);
-    let agrees =
-        args.len() == callee.params.len() && (takes_result == 0 || callee.results.len() == 1);
+    // W13-A: a call to a variadic definition may pass the fixed parameters
+    // plus the tail; the marker must agree with the tail count.
+    let variadic = super::types::is_variadic_fn(callee);
+    let arity = if variadic {
+        variadic_tail as usize == args.len().saturating_sub(callee.params.len())
+            && args.len() >= callee.params.len()
+    } else {
+        variadic_tail == 0 && args.len() == callee.params.len()
+    };
+    let agrees = arity && (takes_result == 0 || callee.results.len() == 1);
     if agrees {
         return Ok(());
     }

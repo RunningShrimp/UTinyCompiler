@@ -39,9 +39,8 @@ pub(super) struct LoopCtx {
     /// bookkeeping and must be skipped by `continue` resolution, W5-T2).
     pub(super) is_switch: bool,
     pub(super) breaks: Vec<usize>,
-    /// W5-P: init-state snapshot taken at each `break;` of this loop; merged
-    /// into the loop-exit state so "may be uninitialized" semantics survive
-    /// break paths reaching code after the loop.
+    /// W5-P: init-state snapshot taken at each `break;`, merged into the
+    /// loop-exit state so "may be uninitialized" semantics survive breaks.
     pub(super) break_inits: Vec<Vec<BTreeMap<String, (InitState, bool)>>>,
     pub(super) has_break: bool,
 }
@@ -93,6 +92,8 @@ pub(super) enum Expr {
     CondOmitted(Box<Expr>, Box<Expr>, Range<usize>),
     Assign(Box<Expr>, Option<BinOp>, Box<Expr>, Range<usize>),
     Call(Box<Expr>, Vec<Expr>, Range<usize>),
+    /// W13-A: `__builtin_va_arg(ap, type-name)`: operand, read type, span.
+    VaArg(Box<Expr>, C11Type, Range<usize>),
     StatementExpression {
         body: Range<usize>,
         span: Range<usize>,
@@ -160,6 +161,7 @@ impl Expr {
             | Self::CondOmitted(_, _, s)
             | Self::Assign(_, _, _, s)
             | Self::Call(_, _, s)
+            | Self::VaArg(_, _, s)
             | Self::StatementExpression { span: s, .. } => s.clone(),
         }
     }
@@ -181,6 +183,7 @@ impl Expr {
             | Self::Binary(_, l, r, _)
             | Self::Comma(l, r, _) => l.can_branch() || r.can_branch(),
             Self::Call(callee, args, _) => callee.can_branch() || args.iter().any(Expr::can_branch),
+            Self::VaArg(ap, _, _) => ap.can_branch(),
             Self::Generic { assocs, .. } => assocs.iter().any(|(_, e)| e.can_branch()),
             _ => false,
         }

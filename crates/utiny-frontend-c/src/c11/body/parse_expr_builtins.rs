@@ -63,6 +63,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             if name == "__builtin_offsetof" {
                 return Ok(Some(self.parse_offsetof_body(span)?));
             }
+            // W13-A: `__builtin_va_arg(ap, type-name)` — the second argument
+            // is a type, so it is parsed here and not as an expression.
+            if name == "__builtin_va_arg" {
+                return Ok(Some(self.parse_va_arg_body(span)?));
+            }
             // GNU constant-expression builtins (c11-native/0.5): the
             // condition folds at parse time, so the unselected
             // `__builtin_choose_expr` branch never reaches the lowering and
@@ -91,6 +96,26 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
         }
         Ok(None)
+    }
+
+    /// `__builtin_va_arg(ap, type-name)`: parses the operand expression and
+    /// the type name and yields the `Expr::VaArg` the lowering handles.
+    fn parse_va_arg_body(&mut self, span: Range<usize>) -> C11Result<Expr> {
+        self.index += 1;
+        self.expect_sym("(")?;
+        let ap = self.parse_expr_no_comma()?;
+        self.expect_sym(",")?;
+        let (base, q) = parse_type_specifier_with_quals(
+            self.tokens,
+            &mut self.index,
+            self.file,
+            self.source_len,
+            self.env,
+        )?;
+        let (ty, _) =
+            parse_pointer_stars(base, q, self.tokens, &mut self.index, self.file, self.env)?;
+        let end = self.expect_sym(")")?.end;
+        Ok(Expr::VaArg(Box::new(ap), ty, span.start..end))
     }
 
     /// `__builtin_choose_expr(c, a, b)`: folds the constant condition and

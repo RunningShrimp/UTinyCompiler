@@ -71,7 +71,7 @@ impl Lowerer<'_> {
             args.push(self.pop(stack, "call argument")?.reg);
         }
         args.reverse();
-        self.emit_lir_call(name, results, args, stack)
+        self.emit_lir_call(name, results, args, 0, stack)
     }
 
     /// A variadic call: the `tail` promoted operands precede the fixed
@@ -96,7 +96,7 @@ impl Lowerer<'_> {
         }
         args.reverse();
         args.extend(tail_args);
-        self.emit_lir_call(name, results, args, stack)
+        self.emit_lir_call(name, results, args, tail, stack)
     }
 
     fn emit_lir_call(
@@ -104,6 +104,7 @@ impl Lowerer<'_> {
         name: &str,
         results: &[TypeId],
         args: Vec<Reg>,
+        variadic_tail: u32,
         stack: &mut Vec<TypedReg>,
     ) -> DiagnosticResult<()> {
         if results.len() > 1 {
@@ -126,6 +127,7 @@ impl Lowerer<'_> {
                     ty: Some(lty),
                     callee: name.to_owned(),
                     args,
+                    variadic_tail,
                 });
                 stack.push(TypedReg { reg: dst, ty: rty });
             }
@@ -134,6 +136,7 @@ impl Lowerer<'_> {
                 ty: None,
                 callee: name.to_owned(),
                 args,
+                variadic_tail,
             }),
         }
         Ok(())

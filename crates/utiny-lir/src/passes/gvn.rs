@@ -175,6 +175,11 @@ fn value_key(inst: &LirInst) -> Option<Key> {
         | LirInst::Select { .. }
         | LirInst::DeferPush { .. }
         | LirInst::DeferRun
+        | LirInst::MarkVariadic
+        | LirInst::VaStart { .. }
+        | LirInst::VaEnd { .. }
+        | LirInst::VaCopy { .. }
+        | LirInst::VaArg { .. }
         | LirInst::Exception { .. } => return None,
     };
     if cfg::may_trap(inst) { None } else { Some(key) }

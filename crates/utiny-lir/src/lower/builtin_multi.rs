@@ -75,6 +75,8 @@ impl Lowerer<'_> {
             ty: None,
             callee: callee.to_owned(),
             args: call_args,
+
+            variadic_tail: 0,
         });
         let mut regs = Vec::with_capacity(results.len());
         for (offset, ty) in results {

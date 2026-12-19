@@ -153,7 +153,8 @@ pub fn inst_def(inst: &LirInst) -> Option<Reg> {
         | LirInst::DynUnbox { dst, .. }
         | LirInst::DynUnary { dst, .. }
         | LirInst::DynBinary { dst, .. }
-        | LirInst::Select { dst, .. } => Some(*dst),
+        | LirInst::Select { dst, .. }
+        | LirInst::VaArg { dst, .. } => Some(*dst),
         LirInst::Call { dst, .. } | LirInst::CallIndirect { dst, .. } => *dst,
         LirInst::DynContainer { dst, .. }
         | LirInst::Slice { dst, .. }
@@ -166,8 +167,21 @@ pub fn inst_def(inst: &LirInst) -> Option<Reg> {
         | LirInst::Asm { .. }
         | LirInst::Spawn { .. }
         | LirInst::DeferPush { .. }
-        | LirInst::DeferRun => None,
+        | LirInst::DeferRun
+        | LirInst::MarkVariadic
+        | LirInst::VaStart { .. }
+        | LirInst::VaEnd { .. }
+        | LirInst::VaCopy { .. } => None,
     }
+}
+
+/// W13-A: whether the function carries the variadic definition marker, so the
+/// emitted declaration, prototype and definition end in `, ...`.
+pub fn is_variadic_fn(f: &utiny_lir::LirFunction) -> bool {
+    f.blocks
+        .iter()
+        .flat_map(|b| b.insts.iter())
+        .any(|i| matches!(i, LirInst::MarkVariadic))
 }
 
 /// The declared scalar type of the value an instruction defines. `None` means
@@ -202,10 +216,15 @@ pub fn inst_def_ty(inst: &LirInst) -> Option<LirType> {
         LirInst::Select { .. } => Some(LirType::I64),
         LirInst::Call { ty, .. } | LirInst::CallIndirect { ty, .. } => *ty,
         LirInst::Phi { ty, .. } => Some(*ty),
+        LirInst::VaArg { ty, .. } => Some(*ty),
         LirInst::Store { .. }
         | LirInst::Asm { .. }
         | LirInst::Spawn { .. }
         | LirInst::DeferPush { .. }
-        | LirInst::DeferRun => None,
+        | LirInst::DeferRun
+        | LirInst::MarkVariadic
+        | LirInst::VaStart { .. }
+        | LirInst::VaEnd { .. }
+        | LirInst::VaCopy { .. } => None,
     }
 }

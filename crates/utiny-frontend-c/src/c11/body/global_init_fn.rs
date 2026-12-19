@@ -58,6 +58,8 @@ pub(in crate::c11) fn build_global_init_function(
         file,
         function: GLOBALS_INIT_FN_NAME,
         return_type: C11Type::Void,
+        function_is_variadic: false,
+        variadic_last_param: None,
         visible: &visible_view,
         symbols,
         env,

@@ -1,29 +1,19 @@
-//! Module-level pre-scan for the `c11-emit` backend.
-//!
-//! One deterministic pass over the LIR slice collects everything the writer
-//! needs up front: the positional C name of every internal function, the
-//! scalar type of every register, prototypes for external callees the included
-//! headers do not declare, and the set of runtime helpers. Anything the
-//! backend cannot lower is refused here as `E-NATIVE-UNSUPPORTED-INST`,
-//! naming the function and instruction, before any text is produced. The
-//! call half of the scan lives in `call.rs`.
+//! Module-level pre-scan for the `c11-emit` backend: one deterministic pass
+//! over the LIR slice collects the positional names, register types, external
+//! prototypes and runtime helpers, and refuses anything the backend cannot
+//! lower as `E-NATIVE-UNSUPPORTED-INST` before any text is produced.
 
 use std::collections::BTreeMap;
 
 use utiny_lir::{BinOpKind, CastKind, LirFunction, LirInst, LirTerminator, LirType, Reg, UnOpKind};
 
-use super::call::scan_call;
+use super::call::{CallSite, scan_call};
 use super::fnctx::{AllocaKind, FuncCtx};
 use super::prelude::Needs;
 use crate::spi::native_codegen_error;
 use utiny_core::diagnostic::Diagnostic;
 
-/// A prototype generated for an external callee no included header declares.
-pub struct ExternProto {
-    pub name: String,
-    pub ret: LirType,
-    pub params: Vec<LirType>,
-}
+pub use super::fnctx::ExternProto;
 
 /// Everything the emitter pre-computed about one module.
 pub struct ModuleInfo<'a> {
@@ -127,8 +117,17 @@ fn scan_inst(
             ty,
             callee,
             args,
+            variadic_tail,
         } => {
-            scan_call(f, ctx, dst.is_some(), *ty, callee, args, state)?;
+            let site = CallSite {
+                f,
+                has_dst: dst.is_some(),
+                ty: *ty,
+                callee,
+                args,
+                variadic_tail: *variadic_tail,
+            };
+            scan_call(ctx, site, state)?;
         }
         LirInst::BinOp {
             op, ty, checked, ..

@@ -160,6 +160,10 @@ pub enum LirInst {
         ty: Option<LirType>,
         callee: String,
         args: Vec<Reg>,
+        /// W13-A: the trailing arguments that are a variadic call's tail (0
+        /// for an ordinary fixed-arity call); c11-emit writes `, ...` into
+        /// the prototype of a variadic external callee.
+        variadic_tail: u32,
     },
     /// Build a closure value: function `function` plus the captured
     /// environment pointer `env`; `dst` is an opaque closure handle (`Ptr`).
@@ -234,6 +238,29 @@ pub enum LirInst {
         ty: LirType,
         /// `(predecessor_block_id, incoming_reg)` pairs.
         incomings: Vec<(usize, Reg)>,
+    },
+    /// W13-A (VA-1 D): a variadic definition's signature marker. It has no
+    /// effect and every pass keeps it in place so the c11-emit signature
+    /// writer still sees the `...`.
+    MarkVariadic,
+    /// W13-A: the C11 7.16 va_list builtins. `ap` / `dst` / `src` are pointers
+    /// to the va_list storage; c11-emit renders the storage as
+    /// `*(__builtin_va_list *)vN`.
+    VaStart {
+        ap: Reg,
+        last_param: u32,
+    },
+    VaEnd {
+        ap: Reg,
+    },
+    VaCopy {
+        dst: Reg,
+        src: Reg,
+    },
+    VaArg {
+        dst: Reg,
+        ty: LirType,
+        ap: Reg,
     },
     /// GNU extended inline assembly block, lowered from `InstructionV2::AsmAt`.
     /// The block is an opaque scheduling barrier: the mid-end must never fold,

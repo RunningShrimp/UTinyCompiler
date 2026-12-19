@@ -25,7 +25,8 @@ impl LirInst {
             | LirInst::DynBinary { dst, .. }
             | LirInst::Str { dst, .. }
             | LirInst::Select { dst, .. }
-            | LirInst::Phi { dst, .. } => Some(*dst),
+            | LirInst::Phi { dst, .. }
+            | LirInst::VaArg { dst, .. } => Some(*dst),
             LirInst::DynContainer { dst, .. }
             | LirInst::Slice { dst, .. }
             | LirInst::Map { dst, .. }
@@ -37,7 +38,11 @@ impl LirInst {
             | LirInst::Asm { .. }
             | LirInst::Spawn { .. }
             | LirInst::DeferPush { .. }
-            | LirInst::DeferRun => None,
+            | LirInst::DeferRun
+            | LirInst::MarkVariadic
+            | LirInst::VaStart { .. }
+            | LirInst::VaEnd { .. }
+            | LirInst::VaCopy { .. } => None,
         }
     }
 
@@ -101,6 +106,10 @@ impl LirInst {
             }
             LirInst::DeferPush { thunk, .. } => vec![*thunk],
             LirInst::DeferRun => Vec::new(),
+            LirInst::MarkVariadic => Vec::new(),
+            LirInst::VaStart { ap, .. } | LirInst::VaEnd { ap } => vec![*ap],
+            LirInst::VaCopy { dst, src } => vec![*dst, *src],
+            LirInst::VaArg { ap, .. } => vec![*ap],
             LirInst::Phi { incomings, .. } => incomings.iter().map(|(_, r)| *r).collect(),
         }
     }
@@ -135,11 +144,16 @@ impl LirInst {
             LirInst::Exception { op, .. } => op.result_ty(),
             LirInst::Select { .. } => Some(LirType::I64),
             LirInst::Phi { ty, .. } => Some(*ty),
+            LirInst::VaArg { ty, .. } => Some(*ty),
             LirInst::Store { .. }
             | LirInst::Asm { .. }
             | LirInst::Spawn { .. }
             | LirInst::DeferPush { .. }
-            | LirInst::DeferRun => None,
+            | LirInst::DeferRun
+            | LirInst::MarkVariadic
+            | LirInst::VaStart { .. }
+            | LirInst::VaEnd { .. }
+            | LirInst::VaCopy { .. } => None,
         }
     }
 }

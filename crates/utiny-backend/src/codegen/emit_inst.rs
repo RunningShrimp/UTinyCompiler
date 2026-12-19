@@ -148,6 +148,17 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
             | InstructionV2::MakeTaggedEnum { .. }
             | InstructionV2::TaggedEnumTag { .. }
             | InstructionV2::TaggedEnumPayloadAt { .. } => self.emit_misc_family(inst),
+            // W13-A (VA-1 D): the LLVM text route does not lower variadic
+            // definitions or the va_list builtins; the C route does.
+            InstructionV2::MarkVariadic
+            | InstructionV2::VaStart { .. }
+            | InstructionV2::VaEnd { .. }
+            | InstructionV2::VaCopy { .. }
+            | InstructionV2::VaArg { .. } => Err(native_codegen_error(
+                "E-NATIVE-UNSUPPORTED-INST",
+                "variadic function definitions are not lowered by the llvm-ir backend".to_owned(),
+                "build with --backend c11-emit: its C text keeps the va_list builtins (ABI-CC-07)",
+            )),
             InstructionV2::AsmAt { .. } => Err(native_codegen_error(
                 "E-NATIVE-ASM",
                 "inline assembly is not representable in the llvm-ir backend",

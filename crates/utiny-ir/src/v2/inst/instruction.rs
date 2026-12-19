@@ -235,6 +235,30 @@ pub enum InstructionV2 {
         tail: u32,
         source: SourceSpan,
     },
+    // W13-A (VA-1 D, ABI-CC-07): variadic function DEFINITIONS. `MarkVariadic`
+    // is a no-stack-effect marker on a variadic definition (LIR turns it into
+    // the `is_variadic` signature flag c11-emit writes as `...`). The four
+    // va_list builtins (C11 7.16) consume pointers to the va_list storage;
+    // `VaCopy` pops dst then src and `VaArg` pushes a value of `ty`.
+    MarkVariadic,
+    VaStart {
+        ptr_ty: TypeId,
+        last_param: u32,
+        source: SourceSpan,
+    },
+    VaEnd {
+        ptr_ty: TypeId,
+        source: SourceSpan,
+    },
+    VaCopy {
+        ptr_ty: TypeId,
+        source: SourceSpan,
+    },
+    VaArg {
+        ptr_ty: TypeId,
+        ty: TypeId,
+        source: SourceSpan,
+    },
     // M4: Maps, Closures & Interface Dynamic Dispatch
     MapMake {
         map_ty: TypeId,

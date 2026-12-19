@@ -1,6 +1,6 @@
-//! Variadic function prototypes (no body) are ordinary C11 declarations:
-//! only definitions with `...` violate ABI-CC-07 (linux/printk.h declares
-//! `_printk(const char *, ...)` and friends in every kernel TU).
+//! Variadic function prototypes (no body) are ordinary C11 declarations;
+//! definitions with `...` are supported since W12-A/W13-A (linux/printk.h
+//! declares `_printk(const char *, ...)` and friends in every kernel TU).
 
 use std::fs;
 use std::path::PathBuf;
@@ -59,7 +59,7 @@ fn variadic_prototype_is_acceptable() {
 }
 
 /// A variadic definition that never touches the variable tail lowers
-/// soundly as a fixed-arity function — accepted even in strict c11/0.3.
+/// soundly as a fixed-arity body — accepted even in strict c11/0.3.
 #[test]
 fn variadic_definition_without_va_start_is_accepted() {
     let p = TempProject::new("defn");
@@ -84,15 +84,26 @@ fn static_inline_variadic_empty_stub_is_accepted() {
     );
 }
 
-/// A variadic definition that actually consumes the variable tail via
-/// va_start remains unrepresentable in IR v2 (ABI-CC-07).
+/// W13-A (user ruling 2026-12-19: variadic definitions supported): a
+/// variadic definition that consumes the variable tail through the va_list
+/// builtins builds cleanly.
 #[test]
-fn variadic_definition_with_va_start_still_rejected() {
+fn variadic_definition_consuming_the_tail_is_accepted() {
     let p = TempProject::new("vastart");
-    let src = "int f(int a, ...) { va_start(a); return 0; }\nint main(void) { return 0; }\n";
-    let err = build(&p, "c11-native/0.5", src).expect_err("va_start variadic must be rejected");
-    assert!(
-        err.contains("E-ABI-VARARGS-UNSUPPORTED"),
-        "unexpected error: {err}"
+    let src = [
+        "typedef __builtin_va_list va_list;",
+        "int f(int a, ...) {",
+        "    va_list ap;",
+        "    __builtin_va_start(ap, a);",
+        "    int b = __builtin_va_arg(ap, int);",
+        "    __builtin_va_end(ap);",
+        "    return b;",
+        "}",
+        "int main(void) { return 0; }",
+    ]
+    .join("\n");
+    assert_eq!(
+        build(&p, "c11-native/0.5", &src).expect("va_list definition must build"),
+        "built"
     );
 }

@@ -179,7 +179,8 @@ pub fn dst_of(inst: &LirInst) -> Option<u32> {
         | LirInst::DynUnary { dst, .. }
         | LirInst::DynBinary { dst, .. }
         | LirInst::Select { dst, .. }
-        | LirInst::Str { dst, .. } => Some(dst.0),
+        | LirInst::Str { dst, .. }
+        | LirInst::VaArg { dst, .. } => Some(dst.0),
         LirInst::Call { dst, .. }
         | LirInst::CallIndirect { dst, .. }
         | LirInst::DynContainer { dst, .. }
@@ -192,7 +193,11 @@ pub fn dst_of(inst: &LirInst) -> Option<u32> {
         | LirInst::Asm { .. }
         | LirInst::Spawn { .. }
         | LirInst::DeferPush { .. }
-        | LirInst::DeferRun => None,
+        | LirInst::DeferRun
+        | LirInst::MarkVariadic
+        | LirInst::VaStart { .. }
+        | LirInst::VaEnd { .. }
+        | LirInst::VaCopy { .. } => None,
     }
 }
 

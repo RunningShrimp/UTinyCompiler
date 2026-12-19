@@ -144,6 +144,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             // A call's result type is the callee's return type; an undeclared
             // callee has none instead of the historic `int` (W9-J7).
             Expr::Call(callee, args, _) => self.call_static_ty(callee, args),
+            Expr::VaArg(_, ty, _) => Some(ty.clone()),
             // Literals carry their type; `nullptr` has pointer size.
             Expr::IntLit(ty, _, _) | Expr::FloatLit(ty, _, _, _) => Some(ty.clone()),
             Expr::BoolLit(..) => Some(C11Type::Bool),

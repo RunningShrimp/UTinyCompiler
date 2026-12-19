@@ -6,6 +6,7 @@ mod finish_incomplete_array_fn;
 mod fn_ptr_global_fn;
 mod merge_global_redecl_fn;
 mod params;
+mod unsized_array_fn;
 mod variable_decl;
 
 impl DeclParser {

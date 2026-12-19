@@ -34,7 +34,16 @@ impl DeclParser {
                 ) if a == "[" && b == "]"
             ) {
                 self.index += 2;
-                Some(cur_ty.clone())
+                // `T name[][N]`: the inner dimensions belong to the element
+                // type (W9-J4).
+                Some(parse_array_suffixes(
+                    cur_ty.clone(),
+                    &self.tokens,
+                    &mut self.index,
+                    &self.file,
+                    self.source_len,
+                    env,
+                )?)
             } else {
                 cur_ty = parse_array_suffixes(
                     cur_ty,
@@ -78,18 +87,13 @@ impl DeclParser {
                 None
             };
             if let Some(elem_ty) = unsized_elem {
-                let count = init_tokens
-                    .as_deref()
-                    .map(count_brace_init_items)
-                    .unwrap_or(1)
-                    .max(1);
-                cur_ty = C11Type::Array(Box::new(elem_ty), count as u64);
-                env.intern_ir(&cur_ty);
-                // W5-H2 (C11 6.9.2): unsized `extern` without an
-                // initializer is tracked for constant `sizeof` rejection.
-                if init_tokens.is_none() && is_extern {
-                    env.global_unsized_externs.insert(cur_name.clone());
-                }
+                cur_ty = self.complete_unsized_array(
+                    &cur_name,
+                    elem_ty,
+                    init_tokens.as_deref(),
+                    is_extern,
+                    env,
+                )?;
             }
             // W5-B (C11 6.7.7p17): a `typedef T name[]` definition with an
             // initializer completes with its own length; without one the

@@ -1,5 +1,7 @@
 use super::*;
 
+mod predefined_func_name_fn;
+
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn parse_postfix(&mut self) -> C11Result<Expr> {
         let mut expr = self.parse_primary()?;
@@ -156,6 +158,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             TokenKind::Ident(name) if name == "NULL" => {
                 self.index += 1;
                 Ok(Expr::Null(span))
+            }
+            // `__func__` (and the GNU `__FUNCTION__`) is the string literal
+            // of the enclosing function's name (C11 6.4.2.2), so it decays,
+            // sizes and initializes like one.
+            TokenKind::Ident(name) if self.is_predefined_func_name(name) => {
+                self.index += 1;
+                Ok(Expr::StringLit(self.function.as_bytes().to_vec(), span))
             }
             TokenKind::Ident(name) => {
                 let name = name.clone();

@@ -78,6 +78,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     "__builtin_types_compatible_p" => {
                         return Ok(Some(self.parse_types_compatible_p_body(span)?));
                     }
+                    "__builtin_object_size" => {
+                        return Ok(Some(self.parse_object_size_body(span)?));
+                    }
                     "__builtin_strlen" => {
                         if let Some(expr) = self.parse_strlen_body(span)? {
                             return Ok(Some(expr));

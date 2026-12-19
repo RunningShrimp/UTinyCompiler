@@ -1,13 +1,19 @@
-//! W9L-E2: a block-scope `_Static_assert` condition may hold `sizeof` of an
-//! expression (C11 6.5.3.4: the operand is not evaluated, only its static
-//! type counts): `sizeof(p->next)`, `sizeof(((struct cb *)0)->func)`,
-//! `sizeof(x)` for a local declared inside the same statement expression.
+//! W9L-E2 (optional add-on, not a kernel wall): a block-scope
+//! `_Static_assert` condition may hold `sizeof` of an expression (C11
+//! 6.5.3.4: the operand is not evaluated, only its static type counts):
+//! `sizeof(p->next)`, `sizeof(((struct cb *)0)->func)`, `sizeof(x)` for a
+//! local declared inside the same statement expression.
 //! Root cause: the two function-body sites handed the whole statement to the
 //! declaration channel's `parse_static_assert_decl`, whose constant parser
 //! folds only `sizeof(IDENT)` (through the local-type mirror) and
 //! `sizeof(*E)`; a member access reported `E-C11-SYNTAX: expected symbol )`.
-//! The kernel's `READ_ONCE(x)` carries such an assert
-//! (`_Static_assert(__native_word(x) || sizeof(x) == sizeof(long long, ...)`).
+//!
+//! Kernel impact is zero (RP14, 2026-12-19): the kernel's
+//! `compiletime_assert` is a `do { ... } while (0)` around a `__noreturn`
+//! external call, not a `_Static_assert` (compiler_types.h:673-701), and
+//! none of the 24 RP14 TUs with `expected symbol )` mentions `READ_ONCE`.
+//! The assert-before-read macro below is a synthetic shape, not the kernel's
+//! `READ_ONCE`.
 //!
 //! Reference: clang 21.1.8 `-std=gnu11 -Wall -Wextra` x86_64 (probe
 //! 2026-12-19): the program below exits 0, and both negative asserts are
@@ -26,17 +32,15 @@ const NATIVE: &str = "c11-native/0.5";
 const PROGRAM: &str = r#"struct s { struct s *next; int v; };
 struct callback_head { struct callback_head *next; void (*func)(struct callback_head *); };
 
-/* include/linux/compiler.h __native_word + compiletime_assert_rwonce_type */
+/* A synthetic assert-before-read shape: an assert macro built on _Static_assert (the kernel's
+ * compiletime_assert is not one, see the module doc), applied to the operand of a volatile read. */
 #define __native_word(t) (sizeof(t) == sizeof(char) || sizeof(t) == sizeof(short) || \
 			 sizeof(t) == sizeof(int) || sizeof(t) == sizeof(long))
-#define compiletime_assert(condition, msg) _Static_assert(condition, msg)
-#define compiletime_assert_rwonce_type(t) \
-	compiletime_assert(__native_word(t) || sizeof(t) == sizeof(long long), \
-		"Unsupported access size for {READ,WRITE}_ONCE().")
-/* include/linux/compiler.h READ_ONCE, with __unqual_scalar_typeof reduced to typeof */
-#define READ_ONCE(x) \
+#define assert_word_sized(t) \
+	_Static_assert(__native_word(t) || sizeof(t) == sizeof(long long), "unsupported access size")
+#define read_checked(x) \
 	({ \
-		compiletime_assert_rwonce_type(x); \
+		assert_word_sized(x); \
 		*(const volatile typeof(x) *)&(x); \
 	})
 
@@ -61,7 +65,7 @@ int g_assert_fnptr_member(void)
 	_Static_assert(sizeof(((struct cb *)0)->func) == sizeof(void *), "m");
 	return 3;
 }
-struct callback_head *k_read_once(struct callback_head *rhp) { return READ_ONCE(rhp->next); }
+struct callback_head *k_read_checked(struct callback_head *rhp) { return read_checked(rhp->next); }
 
 int main(void)
 {
@@ -73,7 +77,7 @@ int main(void)
 	r += d_in_stmt_expr_member(&s) != 1;
 	r += f_stmt_expr_with_decl(&s) != 2;
 	r += g_assert_fnptr_member() != 3;
-	r += k_read_once(&c) != 0;
+	r += k_read_checked(&c) != 0;
 	return r;
 }
 "#;
@@ -128,7 +132,7 @@ fn vm_run_in(tag: &str, profile: &str, src: &str) -> i32 {
 
 /// `sizeof` of a member access, of a member inside a statement expression,
 /// of a local declared in that statement expression, of a function-pointer
-/// member reached through a cast, and the kernel's `READ_ONCE` assert: all
+/// member reached through a cast, and the assert-before-read macro: all
 /// pass check and the functions still run.
 #[test]
 fn block_scope_asserts_on_sizeof_expressions_pass() {

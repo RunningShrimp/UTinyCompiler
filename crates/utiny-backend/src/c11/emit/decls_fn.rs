@@ -23,13 +23,23 @@ pub(super) fn write_extern_prototypes(w: &mut Writer, info: &ModuleInfo) {
     w.raw("/* External callees the included headers do not declare. */");
     for p in &info.extern_protos {
         let params = if p.params.is_empty() {
-            "void".to_owned()
+            if p.is_variadic {
+                "...".to_owned()
+            } else {
+                "void".to_owned()
+            }
         } else {
-            p.params
+            let list = p
+                .params
                 .iter()
                 .map(|t| types::c_type(*t))
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(", ");
+            if p.is_variadic {
+                format!("{list}, ...")
+            } else {
+                list
+            }
         };
         let ret = types::c_type(p.ret);
         w.raw(&format!("{ret} {}({params});", p.name));
@@ -62,8 +72,17 @@ pub(super) fn write_forward_decls(
 
 /// The parameter list of a declaration: `T v0, T v1, ...` or `void`.
 pub(super) fn params_decl(f: &LirFunction) -> String {
+    let tail = if types::is_variadic_fn(f) {
+        ", ..."
+    } else {
+        ""
+    };
     if f.params.is_empty() {
-        return "void".to_owned();
+        return if tail.is_empty() {
+            "void".to_owned()
+        } else {
+            "...".to_owned()
+        };
     }
     f.params
         .iter()
@@ -71,4 +90,5 @@ pub(super) fn params_decl(f: &LirFunction) -> String {
         .map(|(i, t)| format!("{} v{i}", types::c_type(*t)))
         .collect::<Vec<_>>()
         .join(", ")
+        + tail
 }

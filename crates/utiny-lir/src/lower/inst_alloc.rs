@@ -57,6 +57,8 @@ impl Lowerer<'_> {
                     ty: Some(LirType::Ptr),
                     callee: "malloc".to_owned(),
                     args: vec![total],
+
+                    variadic_tail: 0,
                 });
                 stack.push(TypedReg {
                     reg: dst,
@@ -104,6 +106,8 @@ impl Lowerer<'_> {
                     ty: None,
                     callee: "free".to_owned(),
                     args: vec![p.reg],
+
+                    variadic_tail: 0,
                 });
             }
             _ => unreachable!("lower_inst_alloc handles only allocation instructions"),

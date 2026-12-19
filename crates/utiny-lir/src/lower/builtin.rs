@@ -35,6 +35,8 @@ impl Lowerer<'_> {
                     ty: Some(LirType::I32),
                     callee: "putchar".to_owned(),
                     args: vec![v.reg],
+
+                    variadic_tail: 0,
                 });
                 stack.push(TypedReg {
                     reg: dst,
@@ -50,6 +52,8 @@ impl Lowerer<'_> {
                     ty: Some(LirType::Ptr),
                     callee: "malloc".to_owned(),
                     args: vec![n64],
+
+                    variadic_tail: 0,
                 });
                 stack.push(TypedReg {
                     reg: dst,
@@ -66,6 +70,8 @@ impl Lowerer<'_> {
                     ty: Some(LirType::Ptr),
                     callee: "realloc".to_owned(),
                     args: vec![p.reg, n64],
+
+                    variadic_tail: 0,
                 });
                 stack.push(TypedReg {
                     reg: dst,
@@ -79,6 +85,8 @@ impl Lowerer<'_> {
                     ty: None,
                     callee: "free".to_owned(),
                     args: vec![p.reg],
+
+                    variadic_tail: 0,
                 });
             }
             StdlibBuiltinOp::MemCopy => {
@@ -92,6 +100,8 @@ impl Lowerer<'_> {
                     ty: Some(LirType::Ptr),
                     callee: "memcpy".to_owned(),
                     args: vec![dst_ptr.reg, src.reg, n64],
+
+                    variadic_tail: 0,
                 });
                 stack.push(TypedReg {
                     reg: dst,
@@ -114,6 +124,8 @@ impl Lowerer<'_> {
                     ty: Some(LirType::I64),
                     callee: callee.to_owned(),
                     args: vec![v.reg],
+
+                    variadic_tail: 0,
                 });
                 stack.push(TypedReg {
                     reg: dst,
@@ -148,6 +160,8 @@ impl Lowerer<'_> {
                     ty: Some(LirType::I64),
                     callee: "utiny_utf8_len".to_owned(),
                     args: vec![v.reg],
+
+                    variadic_tail: 0,
                 });
                 stack.push(TypedReg {
                     reg: dst,
@@ -214,6 +228,8 @@ impl Lowerer<'_> {
                     ty: Some(LirType::F64),
                     callee: name.to_owned(),
                     args,
+
+                    variadic_tail: 0,
                 });
                 stack.push(TypedReg {
                     reg: dst,
@@ -233,6 +249,8 @@ impl Lowerer<'_> {
             ty: Some(LirType::Dyn),
             callee: callee.to_owned(),
             args,
+
+            variadic_tail: 0,
         });
         stack.push(TypedReg {
             reg: dst,

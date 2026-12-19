@@ -95,6 +95,35 @@ pub fn emit_inst(
         } => emit_call(w, fn_name, ctx, index, dst.as_ref(), callee, args)?,
         // Phi resolution happens at the block head; the phi itself is a no-op.
         LirInst::Phi { .. } => {}
+        // W13-A (VA-1 D): the variadic definition marker emits nothing; the
+        // va_list builtins are the clang builtins on the storage pointer.
+        LirInst::MarkVariadic => {}
+        LirInst::VaStart { ap, last_param } => {
+            w.line(&format!(
+                "__builtin_va_start(*(__builtin_va_list *)v{}, v{});",
+                ap.0, last_param
+            ));
+        }
+        LirInst::VaEnd { ap } => {
+            w.line(&format!(
+                "__builtin_va_end(*(__builtin_va_list *)v{});",
+                ap.0
+            ));
+        }
+        LirInst::VaCopy { dst, src } => {
+            w.line(&format!(
+                "__builtin_va_copy(*(__builtin_va_list *)v{}, *(__builtin_va_list *)v{});",
+                dst.0, src.0
+            ));
+        }
+        LirInst::VaArg { dst, ty, ap } => {
+            w.line(&format!(
+                "v{} = __builtin_va_arg(*(__builtin_va_list *)v{}, {});",
+                dst.0,
+                ap.0,
+                c_type(*ty)
+            ));
+        }
         // The pre-scan refuses dynamic values; do not silently skip one here.
         LirInst::ConstDyn { .. } => {
             return Err(unsupported(

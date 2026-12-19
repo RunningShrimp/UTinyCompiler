@@ -62,6 +62,7 @@ mod inst_select;
 mod inst_slice;
 mod inst_spawn;
 mod inst_str;
+mod inst_va;
 mod memory;
 mod program;
 mod support;

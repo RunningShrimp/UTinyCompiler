@@ -26,7 +26,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let Some(c_name) = name.strip_prefix("__builtin_") else {
             unreachable!("lower_call dispatches only __builtin_mem* and __builtin_strlen names");
         };
-        let (params, return_type) = match self.visible.get(c_name) {
+        let (params, return_type) = match self.symbols.signatures.get(c_name) {
             Some(sig) => (sig.params.clone(), sig.return_type.clone()),
             None => mem_builtin_prototype(c_name),
         };

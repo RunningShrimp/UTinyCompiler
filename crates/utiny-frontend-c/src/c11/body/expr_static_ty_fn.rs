@@ -72,29 +72,22 @@ fn is_pointer(ty: &C11Type) -> bool {
     matches!(ty, C11Type::Pointer { .. })
 }
 
-fn pointee_is_void(ty: &C11Type) -> bool {
-    matches!(ty, C11Type::Pointer { target, .. } if **target == C11Type::Void)
-}
-
-/// C11 6.5.15p6 for two pointer operands that are not null pointer
-/// constants: the `void *` operand's type wins over an object pointer type
-/// (clang 21.1.8, measured 2026-12-19: `typeof(c ? p : (int *)q)` is
-/// `void *`); any other mix is no pointer result. The ternary lowering and
-/// the static typer share it, after each has applied the null pointer
-/// constant rule.
+/// C11 6.5.15p6: `void *` wins over an object pointer; the result is an "appropriately qualified
+/// version of void" — the union of both pointees' qualifiers (clang: `1 ? (const int *)p : (void *)4`
+/// is `const void *`; the kernel to_cpumask shape). Any other mix is no result.
 pub(super) fn ternary_pointer_result_ty(yes: &C11Type, no: &C11Type) -> Option<C11Type> {
-    match (yes, no) {
-        (C11Type::Pointer { .. }, C11Type::Pointer { .. }) => {
-            if pointee_is_void(yes) {
-                Some(yes.clone())
-            } else if pointee_is_void(no) {
-                Some(no.clone())
-            } else {
-                None
-            }
-        }
+    let parts = |ty: &C11Type| match ty {
+        C11Type::Pointer { target, quals } => Some((**target == C11Type::Void, *quals)),
         _ => None,
+    };
+    let ((yv, yq), (nv, nq)) = (parts(yes)?, parts(no)?);
+    if !yv && !nv {
+        return None;
     }
+    Some(C11Type::Pointer {
+        target: Box::new(C11Type::Void),
+        quals: crate::c11::c11_type::union_qualifiers(yq, nq),
+    })
 }
 
 impl<'a> BodyLowerer<'a, '_, '_> {

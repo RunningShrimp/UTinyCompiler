@@ -77,6 +77,19 @@ int e_cast_of_a_constant(void)
 	return (i != 44) + (u != 255) + (p != 0)
 	     + (sizeof(*(8 ? (void *)((long)(1 + 2) * 0l) : (int *)8)) != 4);
 }
+int f_qualifier_union(const int *cp, int c)
+{
+	/* C11 6.5.15p6: a void * branch wins with the union of both pointees'
+	 * qualifiers: `1 ? cp : (void *)4` is `const void *` (clang 21.1.8),
+	 * so the kernel's to_cpumask macro (const unsigned long * against
+	 * (void *)sizeof(...) inside an explicit cast) is valid C. */
+	const void *cv = 1 ? cp : (void *)4;
+	int r = (cv != 0) ? 0 : 1;
+	r += 10 * (_Generic(c ? cp : (void *)4, const void *: 1, void *: 2, default: 0) == 1 ? 0 : 1);
+	r += 100 * (_Generic(c ? (void *)4 : cp, const void *: 1, void *: 2, default: 0) == 1 ? 0 : 1);
+	r += 1000 * (_Generic(c ? cp : (void *)0, const int *: 1, void *: 2, default: 0) == 1 ? 0 : 1);
+	return r;
+}
 int main(void)
 {
 	int v = 3;
@@ -84,7 +97,8 @@ int main(void)
 	    || b_const_operand_is_constexpr(5) != 7
 	    || c_pointer_result_types(0, &v, &v) != 121
 	    || d_sizeof_void_operand(0, &v, &v) != 4
-	    || e_cast_of_a_constant() != 0;
+	    || e_cast_of_a_constant() != 0
+	    || f_qualifier_union(&v, 0) != 0;
 }
 "#;
 

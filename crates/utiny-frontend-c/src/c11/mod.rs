@@ -31,6 +31,7 @@ mod c11_type;
 mod c11_type_entry_fn;
 mod c11_type_env;
 mod c11_type_env_display_fn;
+mod c11_va_list_type;
 mod canonical_keyword_fn;
 mod compile_single_tu_module_bag_fn;
 mod compile_tu_module_with_mode_bag_fn;
@@ -61,7 +62,6 @@ mod string_escape_decode_fn;
 mod sync_c11_top_level_fn;
 use string_escape_decode_fn::decode_escape_at;
 mod tokenize_bag_with_mode_fn;
-mod variadic_guard_fn;
 
 pub(crate) use attr_capture::{
     TypeAttrFacts, capture_field_align, capture_type_attr_facts, member_packed_bitfield_error,

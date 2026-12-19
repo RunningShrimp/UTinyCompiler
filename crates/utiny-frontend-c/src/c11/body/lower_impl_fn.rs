@@ -69,6 +69,7 @@ pub(super) fn lower_impl(
         file: &def.file,
         function: &def.signature.name,
         return_type: def.signature.return_type.clone(),
+        function_is_variadic: def.signature.is_variadic,
         visible: &visible_map,
         symbols,
         env,
@@ -97,37 +98,14 @@ pub(super) fn lower_impl(
     };
     if emit_ir {
         lowerer.current = Some(lowerer.new_block());
-    }
-    // Spill any function parameter whose address is taken (`&param`) into a stack cell
-    for (slot, param) in def.params.iter().enumerate() {
-        if lowerer.addressed.contains(&param.name) {
-            let cell_ptr_ty = C11Type::Pointer {
-                target: Box::new(param.ty.clone()),
-                quals: Qualifiers::default(),
-            };
-            let cell_ptr_ir = lowerer.env.intern_ir(&cell_ptr_ty);
-            let cell_slot = lowerer.alloc_slot(&cell_ptr_ty, param.span.clone())?;
-            lowerer.emit(InstructionV2::StackAllocAt {
-                ptr_ty: cell_ptr_ir,
-                count_on_stack: false,
-                readonly: false,
-                source: lowerer.span(&param.span),
-            });
-            lowerer.emit(InstructionV2::StoreLocal(cell_slot));
-            lowerer.emit(InstructionV2::LoadLocal(cell_slot));
-            lowerer.emit(InstructionV2::LoadLocal(slot));
-            lowerer.emit(InstructionV2::StorePtrAt {
-                ptr_ty: cell_ptr_ir,
-                volatile: param.quals.is_volatile,
-                atomic: param.quals.is_atomic,
-                source: lowerer.span(&param.span),
-            });
-            if let Some(loc) = lowerer.scopes[0].get_mut(&param.name) {
-                loc.slot = cell_slot;
-                loc.is_stack_cell = true;
-            }
+        // W13-A: a variadic definition's entry block starts with the marker
+        // the LIR/c11-emit signature writers turn into `...`.
+        if def.signature.is_variadic {
+            lowerer.emit(InstructionV2::MarkVariadic);
         }
     }
+    // Spill any function parameter whose address is taken (`&param`) into a stack cell
+    lowerer.spill_addressed_params(def)?;
     // Shared global cells (R2-01 rework, 2026-12-13): every function binds
     // each referenced file-scope variable to program-level storage via
     // GlobalCell plus a local pointer slot, so all frames observe the same

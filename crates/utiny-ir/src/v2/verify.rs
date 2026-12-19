@@ -17,6 +17,7 @@ mod block_map;
 mod block_pointer;
 mod block_rc;
 mod block_slice_string;
+mod block_va;
 mod function;
 mod helpers;
 mod ir;

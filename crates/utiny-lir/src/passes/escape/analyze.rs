@@ -29,6 +29,7 @@ pub(super) fn convertible_site(f: &LirFunction) -> Option<Site> {
                 ty,
                 callee,
                 args,
+                ..
             } = inst
             else {
                 continue;
@@ -187,6 +188,7 @@ fn uses_escape(f: &LirFunction, set: &BTreeSet<Reg>) -> bool {
                     ty,
                     callee,
                     args,
+                    ..
                 } => {
                     if call_use_escapes(dst, ty, callee, args, set) {
                         return true;

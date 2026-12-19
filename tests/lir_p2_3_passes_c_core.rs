@@ -148,6 +148,7 @@ fn call(dst: Option<u32>, ty: Option<LirType>, callee: &str, args: &[u32]) -> Li
         ty,
         callee: callee.to_owned(),
         args: args.iter().map(|r| Reg(*r)).collect(),
+        variadic_tail: 0,
     }
 }
 

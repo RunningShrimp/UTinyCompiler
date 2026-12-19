@@ -62,6 +62,8 @@ impl Lowerer<'_> {
             ty: None,
             callee: "memcpy".to_owned(),
             args: vec![dst, src, n],
+
+            variadic_tail: 0,
         });
     }
 
@@ -73,6 +75,8 @@ impl Lowerer<'_> {
             ty: None,
             callee: "memset".to_owned(),
             args: vec![dst, fill, n],
+
+            variadic_tail: 0,
         });
     }
 

@@ -58,6 +58,9 @@ impl Inline {
         let LirInst::Call { dst, ty, args, .. } = inst else {
             return false;
         };
+        if contains_va_ops(callee) {
+            return false;
+        }
         let callee_size = cfg::count_instructions(callee);
         if callee_size > MAX_INLINE_INSTRUCTIONS || args.len() != callee.params.len() {
             return false;
@@ -78,6 +81,21 @@ impl Inline {
             _ => false,
         }
     }
+}
+
+/// W13-A: a variadic definition is never inlined: its `MarkVariadic` marker
+/// and `VaStart`'s last-parameter index belong to the callee's own frame.
+fn contains_va_ops(callee: &LirFunction) -> bool {
+    callee.blocks.iter().flat_map(|b| b.insts.iter()).any(|i| {
+        matches!(
+            i,
+            LirInst::MarkVariadic
+                | LirInst::VaStart { .. }
+                | LirInst::VaEnd { .. }
+                | LirInst::VaCopy { .. }
+                | LirInst::VaArg { .. }
+        )
+    })
 }
 
 /// Whether `callee` has at least one return and every return carries exactly

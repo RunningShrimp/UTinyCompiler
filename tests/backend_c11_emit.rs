@@ -54,6 +54,7 @@ fn call(dst: Option<u32>, callee: &str, args: &[u32]) -> LirInst {
         ty: dst.map(|_| LirType::I32),
         callee: callee.to_owned(),
         args: args.iter().map(|r| Reg(*r)).collect(),
+        variadic_tail: 0,
     }
 }
 

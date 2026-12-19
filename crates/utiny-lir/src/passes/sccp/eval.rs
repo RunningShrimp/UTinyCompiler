@@ -89,6 +89,12 @@ pub(super) fn inst_value(analysis: &Analysis, inst: &LirInst) -> Lat {
         | LirInst::Select { .. }
         | LirInst::DeferPush { .. }
         | LirInst::DeferRun
+        // W13-A: the va_list builtins mutate the varargs cursor; never fold them.
+        | LirInst::MarkVariadic
+        | LirInst::VaStart { .. }
+        | LirInst::VaEnd { .. }
+        | LirInst::VaCopy { .. }
+        | LirInst::VaArg { .. }
         // Inline assembly is an opaque hardware effect; never fold it.
         | LirInst::Asm { .. }
         | LirInst::Exception { .. } => Lat::Over,

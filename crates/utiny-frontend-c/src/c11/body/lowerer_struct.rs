@@ -11,6 +11,8 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     pub(super) file: &'a str,
     pub(super) function: &'a str,
     pub(super) return_type: C11Type,
+    /// W13-A: the function being lowered is a variadic definition (`...`).
+    pub(super) function_is_variadic: bool,
     pub(super) visible: &'a BTreeMap<&'a str, &'a Signature>,
     pub(super) symbols: &'a Symbols<'a>,
     pub(super) env: &'a mut C11TypeEnv,

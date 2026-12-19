@@ -158,7 +158,8 @@ fn def_slot(inst: &mut LirInst) -> Option<&mut Reg> {
         | LirInst::DynUnary { dst, .. }
         | LirInst::DynBinary { dst, .. }
         | LirInst::Select { dst, .. }
-        | LirInst::Str { dst, .. } => Some(dst),
+        | LirInst::Str { dst, .. }
+        | LirInst::VaArg { dst, .. } => Some(dst),
         LirInst::Call { dst, .. }
         | LirInst::CallIndirect { dst, .. }
         | LirInst::DynContainer { dst, .. }
@@ -171,7 +172,11 @@ fn def_slot(inst: &mut LirInst) -> Option<&mut Reg> {
         | LirInst::Asm { .. }
         | LirInst::Spawn { .. }
         | LirInst::DeferPush { .. }
-        | LirInst::DeferRun => None,
+        | LirInst::DeferRun
+        | LirInst::MarkVariadic
+        | LirInst::VaStart { .. }
+        | LirInst::VaEnd { .. }
+        | LirInst::VaCopy { .. } => None,
     }
 }
 
@@ -277,6 +282,13 @@ fn map_operands(
                 *a = rn(regs, *a);
             }
         }
+        LirInst::MarkVariadic => {}
+        LirInst::VaStart { ap, .. } | LirInst::VaEnd { ap } => *ap = rn(regs, *ap),
+        LirInst::VaCopy { dst, src } => {
+            *dst = rn(regs, *dst);
+            *src = rn(regs, *src);
+        }
+        LirInst::VaArg { ap, .. } => *ap = rn(regs, *ap),
         LirInst::ConstInt { .. }
         | LirInst::ConstBool { .. }
         | LirInst::ConstFloat { .. }

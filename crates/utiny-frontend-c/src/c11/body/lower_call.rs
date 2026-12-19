@@ -11,6 +11,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     ) -> C11Result<C11Type> {
         if let Expr::Var(name, nspan) = callee {
             if self.find_local(name).is_none() {
+                // W13-A (VA-1 D): `__builtin_va_start` / `__builtin_va_end` /
+                // `__builtin_va_copy` in every C mode.
+                if matches!(
+                    name.as_str(),
+                    "__builtin_va_start" | "__builtin_va_end" | "__builtin_va_copy"
+                ) {
+                    return self.lower_va_builtin(name, args, span);
+                }
                 if self.in_recovery_mode()
                     && self.env.fn_attrs.get(name).is_some_and(|a| a.deprecated)
                 {

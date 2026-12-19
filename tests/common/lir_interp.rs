@@ -577,6 +577,7 @@ impl LirInterp {
                 ty,
                 callee,
                 args,
+                ..
             } => {
                 let mut av = Vec::with_capacity(args.len());
                 for r in args {
@@ -640,6 +641,17 @@ impl LirInterp {
                         },
                     );
                 }
+            }
+            // W13-A (VA-1 D): the test LIR interpreter is a fixed-arity oracle;
+            // va_list builtins belong to the native C route.
+            LirInst::MarkVariadic
+            | LirInst::VaStart { .. }
+            | LirInst::VaEnd { .. }
+            | LirInst::VaCopy { .. }
+            | LirInst::VaArg { .. } => {
+                return Err(InterpError::Other(
+                    "va_list builtins are not supported by the test LIR interpreter".to_owned(),
+                ));
             }
         }
         Ok(())

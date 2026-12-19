@@ -77,6 +77,7 @@ fn is_free_of(inst: &LirInst, set: &BTreeSet<Reg>) -> bool {
             ty: None,
             callee,
             args,
+            ..
         } => FREES.contains(&callee.as_str()) && args.len() == 1 && set.contains(&args[0]),
         _ => false,
     }

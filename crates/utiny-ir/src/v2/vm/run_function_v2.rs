@@ -257,6 +257,14 @@ pub(super) fn run_function_v2_with_oracle(
                         Some(source),
                     ));
                 }
+                // W13-A (VA-1 D): the marker is signature metadata only.
+                InstructionV2::MarkVariadic => {}
+                InstructionV2::VaStart { .. }
+                | InstructionV2::VaEnd { .. }
+                | InstructionV2::VaCopy { .. }
+                | InstructionV2::VaArg { .. } => {
+                    return Err(super::varargs::variadic_definition_unsupported());
+                }
             }
             continue;
         }

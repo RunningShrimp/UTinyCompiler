@@ -107,6 +107,13 @@ fn replace_inst_uses(inst: &mut LirInst, from: Reg, to: Reg, replaced: &mut bool
                 }
             }
         }
+        LirInst::MarkVariadic => {}
+        LirInst::VaStart { ap, .. } | LirInst::VaEnd { ap } => swap(ap),
+        LirInst::VaCopy { dst, src } => {
+            swap(dst);
+            swap(src);
+        }
+        LirInst::VaArg { ap, .. } => swap(ap),
         LirInst::DeferPush { thunk, .. } => swap(thunk),
         LirInst::Phi { incomings, .. } => {
             for (_, r) in incomings {
@@ -198,7 +205,12 @@ pub fn may_trap(inst: &LirInst) -> bool {
         | LirInst::Cmp { .. }
         | LirInst::Gep { .. }
         | LirInst::PtrDiff { .. }
-        | LirInst::Phi { .. } => false,
+        | LirInst::Phi { .. }
+        | LirInst::MarkVariadic
+        | LirInst::VaStart { .. }
+        | LirInst::VaEnd { .. }
+        | LirInst::VaCopy { .. }
+        | LirInst::VaArg { .. } => false,
     }
 }
 

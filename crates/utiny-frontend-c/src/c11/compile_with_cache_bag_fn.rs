@@ -1,4 +1,3 @@
-use super::variadic_guard_fn::reject_variadic_definitions;
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
@@ -175,7 +174,6 @@ pub fn compile_with_cache_bag(
         (a.signature.name != "main", a.signature.name.as_str())
             .cmp(&(b.signature.name != "main", b.signature.name.as_str()))
     });
-    reject_variadic_definitions(&definitions, &mut bag);
     if bag.has_errors() {
         return (None, bag);
     }

@@ -6,23 +6,8 @@ impl C11TypeEnv {
     }
 
     pub(crate) fn new_with_mode(mode: CStandardMode, stdlib: bool) -> Self {
-        let mut typedefs = BTreeMap::new();
-        if mode == CStandardMode::C11Native {
-            // linux/stdarg.h: `typedef __builtin_va_list va_list;` — the GNU
-            // builtin names the same pointer type the virtual stdarg.h
-            // spells `void *`.
-            typedefs.insert(
-                "__builtin_va_list".to_owned(),
-                TypedefBinding {
-                    ty: C11Type::Pointer {
-                        target: Box::new(C11Type::Void),
-                        quals: Qualifiers::default(),
-                    },
-                    fn_type: false,
-                },
-            );
-        }
-        Self {
+        let typedefs = BTreeMap::new();
+        let mut env = Self {
             mode,
             table: TypeTable::new_v2(),
             structs: Vec::new(),
@@ -46,7 +31,11 @@ impl C11TypeEnv {
             local_typedef_scopes: vec![BTreeMap::new()],
             block_extern_fns: BTreeMap::new(),
             stdlib,
-        }
+        };
+        // W13-A: `__builtin_va_list` is the x86-64 SysV `struct __va_list_tag[1]`
+        // (24 bytes, 8-aligned) in every C mode, as clang exposes it.
+        crate::c11::c11_va_list_type::install(&mut env);
+        env
     }
 
     /// Resolves a direct or anonymous-member-promoted field path starting from a `struct` or `union`.

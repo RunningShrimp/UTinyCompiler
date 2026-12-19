@@ -17,6 +17,16 @@ use utiny_lir::{LirFunction, LirInst, LirType, Reg};
 
 use super::types::{inst_def, inst_def_ty, is_signed, mask_bits, sext_bits};
 
+/// A prototype generated for an external callee no included header declares.
+pub struct ExternProto {
+    pub name: String,
+    pub ret: LirType,
+    pub params: Vec<LirType>,
+    /// W13-A: the callee was called with a variadic tail, so the prototype
+    /// ends in `, ...` (the fixed parameters are the ones before the tail).
+    pub is_variadic: bool,
+}
+
 /// What an alloca lowers to. One classification serves the declarations, the
 /// pre-scan and the instruction, so they always agree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

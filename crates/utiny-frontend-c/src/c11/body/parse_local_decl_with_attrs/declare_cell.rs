@@ -82,7 +82,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     slot,
                 )?;
             } else {
-                self.emit(InstructionV2::LoadLocal(slot));
+                let init_slot = self.alloc_slot(&ty, span.clone())?;
                 let mirrored = self.mirror_pending_type(&name, &ty);
                 let lowered = self.lower_initializer(&init, &ty, &span);
                 self.restore_pending_type(&name, mirrored);
@@ -92,6 +92,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                             self.poison_local_symbol(&name, &root);
                             poisoned_fp = Some(Some(root));
                         } else {
+                            // r14 card 1: lower the initializer into a temp
+                            // first. A branchy initializer (ternary, logical,
+                            // statement expression) ends the block, which would
+                            // strand a cell pointer pushed before it on the
+                            // block's operand stack (E-IR-SHAPE).
+                            self.emit(InstructionV2::StoreLocal(init_slot));
+                            self.emit(InstructionV2::LoadLocal(slot));
+                            self.emit(InstructionV2::LoadLocal(init_slot));
                             self.emit(InstructionV2::StorePtrAt {
                                 ptr_ty: cell_ptr_ir,
                                 volatile: quals.is_volatile,

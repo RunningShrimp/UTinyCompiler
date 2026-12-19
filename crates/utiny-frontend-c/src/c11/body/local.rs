@@ -166,29 +166,6 @@ impl Expr {
         }
     }
 
-    pub(super) fn can_branch(&self) -> bool {
-        match self {
-            Self::Binary(BinOp::And | BinOp::Or, _, _, _)
-            | Self::Ternary(..)
-            | Self::CondOmitted(..) => true,
-            Self::Unary(_, e, _)
-            | Self::PostIncDec(e, _, _)
-            | Self::Cast(_, e, _)
-            | Self::Field(e, _, _)
-            | Self::Arrow(e, _, _)
-            | Self::AddrOf(e, _)
-            | Self::Deref(e, _) => e.can_branch(),
-            Self::Assign(l, _, r, _)
-            | Self::Index(l, r, _)
-            | Self::Binary(_, l, r, _)
-            | Self::Comma(l, r, _) => l.can_branch() || r.can_branch(),
-            Self::Call(callee, args, _) => callee.can_branch() || args.iter().any(Expr::can_branch),
-            Self::VaArg(ap, _, _) => ap.can_branch(),
-            Self::Generic { assocs, .. } => assocs.iter().any(|(_, e)| e.can_branch()),
-            _ => false,
-        }
-    }
-
     pub(super) fn const_int_value(&self, env: &C11TypeEnv) -> Option<i128> {
         match self {
             Self::IntLit(ty, bits, _) => {

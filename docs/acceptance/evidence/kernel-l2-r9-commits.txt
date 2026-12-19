@@ -1,0 +1,43 @@
+# r8 -> r9: 2cd3f65..integrate/l2-fixes-r9 (13 commits); collected 2026-12-19 10:52:22
+39e44f0 2026-12-19 09:18 fix(c11): 函数体 sizeof(expr) 按操作数静态类型取值（W9-H3）
+ 7 files changed, 692 insertions(+), 98 deletions(-)
+02a2d30 2026-12-19 07:02 fix(c11): 静态局部量初始化式的常量判定折叠 sizeof(expr)（W9-H2）
+ 4 files changed, 68 insertions(+), 4 deletions(-)
+00f98f8 2026-12-19 06:56 fix(c11): 常量语境的 sizeof(*E) 操作数改由共享定型器回退（W9-H2）
+ 4 files changed, 333 insertions(+), 58 deletions(-)
+013f768 2026-12-19 06:31 fix(c11): -> 数组成员在显式转换与值语境按 C11 6.3.2.1p3 退化（W9-F）
+ 3 files changed, 521 insertions(+)
+ca32269 2026-12-19 06:24 fix(driver,frontend): 补齐 asm goto 诊断解释并同步过时文本（AG-2）
+ 6 files changed, 20 insertions(+), 8 deletions(-)
+2824d91 2026-12-19 05:35 feat(c11): merge asm goto jump-edge init states into label states（AG-2）
+ 4 files changed, 66 insertions(+), 5 deletions(-)
+c71f2f0 2026-12-19 05:33 feat(c11): accept asm goto with labels, IR terminator and structured channel refusals（AG-2）
+ 27 files changed, 889 insertions(+), 166 deletions(-)
+de8cdd7 2026-12-19 05:49 fix(c11): 结构体内 _Static_assert 链经 BUILD_BUG_ON_ZERO 被拒——常量 sizeof(*E) 的 void 指涉按 GNU 折叠为 1（W9-E）
+ 2 files changed, 419 insertions(+), 3 deletions(-)
+4ffa0a5 2026-12-19 05:48 feat(c11): 函数体下降通道支持 __builtin_types_compatible_p（W9-D）
+ 5 files changed, 421 insertions(+), 1 deletion(-)
+cc5eb6c 2026-12-19 05:47 fix(c11): typeof 操作数经匿名联合/匿名结构成员的查找走共享提升路径（W9-C）
+ 2 files changed, 487 insertions(+), 2 deletions(-)
+31d25f6 2026-12-19 05:47 fix(driver): 登记 VM 诊断码 E-VM-FUNC-PTR-CAST（W9-B2）
+ 2 files changed, 6 insertions(+)
+143aa43 2026-12-19 05:27 fix(c11): 函数指针取值族——&func、函数指针↔整数、与空指针常量比较（W9-B）
+ 15 files changed, 712 insertions(+), 48 deletions(-)
+84e7a48 2026-12-19 05:16 fix(cli): check --help 删去解析器不接受的 --profile/--target/--target-triple（W9-A）
+ 3 files changed, 186 insertions(+), 5 deletions(-)
+# card commits (fix cards) -> integrated commits: /mnt/d/Temp/utiny-orch/i09-commits.txt
+# I-09 commit list (KEY=hash). Picked by i09-c.sh in argument order; a stacked commit must come after the one it sits on
+W9A=a24bf0d
+W9B=2f6df24
+W9B2=34291cb
+W9C=21b27c4
+W9D=f9837cf
+W9E=7d663fa
+AG21=3b900da
+AG22=61f6965
+AG23=06035d7
+W9F=22e14ef
+W9H2A=97667ff
+W9H2B=523acc0
+W9H3=c6e9c1fb5ebea2c1ca2eca0c79f863407f7bede0
+# Cargo.toml / Cargo.lock diff 2cd3f65..integrate/l2-fixes-r9: 0 lines

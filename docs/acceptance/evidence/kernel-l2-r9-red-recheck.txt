@@ -1,0 +1,14 @@
+# per-fix red re-check, r8..r9: each commit's new/changed test files on the commit's PARENT (source at the parent)
+84e7a48 | fix(cli): check --help 删去解析器不接受的 --profile/--target/--target | NO-TEST-FILES
+143aa43 | fix(c11): 函数指针取值族——&func、函数指针↔整数、与空指针常量比较（W9-B） | parent=84e7a48 |c_function_pointer_values | rc=101 RED-ASSERT | results=1 passed=0 failed=8 ignored=0 could-not-compile=0 | failing: -
+31d25f6 | fix(driver): 登记 VM 诊断码 E-VM-FUNC-PTR-CAST（W9-B2） | parent=143aa43 |v04_diagnostics_unit | rc=101 RED-ASSERT | results=1 passed=4 failed=1 ignored=0 could-not-compile=0 | failing: -
+cc5eb6c | fix(c11): typeof 操作数经匿名联合/匿名结构成员的查找走共享提升路径（W9-C） | parent=31d25f6 |c_typeof_anonymous_member | rc=101 RED-ASSERT | results=1 passed=4 failed=17 ignored=0 could-not-compile=0 | failing: -
+4ffa0a5 | feat(c11): 函数体下降通道支持 __builtin_types_compatible_p（W9-D） | parent=cc5eb6c |c_builtin_types_compatible_p | rc=101 RED-ASSERT | results=1 passed=3 failed=6 ignored=0 could-not-compile=0 | failing: -
+de8cdd7 | fix(c11): 结构体内 _Static_assert 链经 BUILD_BUG_ON_ZERO 被拒——常量 si | parent=4ffa0a5 |c_static_assert_in_struct | rc=101 RED-ASSERT | results=1 passed=3 failed=5 ignored=0 could-not-compile=0 | failing: -
+c71f2f0 | feat(c11): accept asm goto with labels, IR terminator and st | parent=de8cdd7 |c11_asm_goto c11_native_asm | rc=101 RED-ASSERT | results=2 passed=7 failed=13 ignored=0 could-not-compile=0 | failing: -
+2824d91 | feat(c11): merge asm goto jump-edge init states into label s | parent=c71f2f0 |c11_asm_goto | rc=101 RED-ASSERT | results=1 passed=14 failed=1 ignored=0 could-not-compile=0 | failing: -
+ca32269 | fix(driver,frontend): 补齐 asm goto 诊断解释并同步过时文本（AG-2） | parent=2824d91 |c11_asm_goto c11_native_asm v04_diagnostics_unit | rc=101 RED-ASSERT | results=3 passed=26 failed=1 ignored=0 could-not-compile=0 | failing: -
+013f768 | fix(c11): -> 数组成员在显式转换与值语境按 C11 6.3.2.1p3 退化（W9-F） | parent=ca32269 |c_array_member_decay | rc=101 RED-ASSERT | results=1 passed=0 failed=7 ignored=0 could-not-compile=0 | failing: -
+00f98f8 | fix(c11): 常量语境的 sizeof(*E) 操作数改由共享定型器回退（W9-H2） | parent=013f768 |c_const_sizeof_deref_paren | rc=101 RED-ASSERT | results=1 passed=0 failed=6 ignored=0 could-not-compile=0 | failing: -
+02a2d30 | fix(c11): 静态局部量初始化式的常量判定折叠 sizeof(expr)（W9-H2） | parent=00f98f8 |c_const_sizeof_deref_paren | rc=101 RED-ASSERT | results=1 passed=6 failed=1 ignored=0 could-not-compile=0 | failing: -
+39e44f0 | fix(c11): 函数体 sizeof(expr) 按操作数静态类型取值（W9-H3） | parent=02a2d30 |c_sizeof_expr_static_type | rc=101 RED-ASSERT | results=1 passed=2 failed=6 ignored=0 could-not-compile=0 | failing: -

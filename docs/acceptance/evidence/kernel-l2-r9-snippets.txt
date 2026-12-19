@@ -1,0 +1,187 @@
+# clang-clean probe snippets still rejected by r9 (debug 6d057b2b963bd857 / release 4684ad43a6d06399): source + first errors
+2026-12-19 10:14:27
+binary sha16=6d057b2b963bd857
+=== w9t_01 (utiny rc=1, errors=1)
+typedef unsigned long long u64;
+struct list_head { struct list_head *prev, *next; };
+struct page { int x; };
+struct folio {
+	struct page page;
+	union {
+		struct { struct list_head lru; };
+		struct { u64 v; };
+	};
+};
+static struct list_head *w9_lru_to_folio(struct list_head *head)
+{
+	return ({ _Static_assert(__builtin_types_compatible_p(typeof(*((head)->prev)), typeof(typeof(((struct folio*)0)->lru))) || __builtin_types_compatible_p(typeof(*((head)->prev)), typeof(void)), "pointer type mis
+}
+   -> 13:9: error[E-TYPE-ASSIGN]: incompatible types: cannot convert struct folio* to struct list_head*
+=== w9t_03 (utiny rc=1, errors=1)
+typedef unsigned long long u64;
+typedef unsigned int u32;
+typedef unsigned char u8;
+typedef _Bool bool;
+#define NULL ((void*)0)
+struct cpumask { int d; };
+struct msr { union { struct { unsigned int l, h; }; unsigned long long q; }; };
+struct list_head { struct list_head *prev, *next; };
+struct folio { struct list_head lru; };
+struct signal_struct { struct list_head thread_head; };
+struct task_struct { struct signal_struct *signal; struct list_head thread_node; };
+struct static_key { int enabled; };
+struct static_key_false { struct static_key key; };
+struct static_key_true { struct static_key key; };
+   -> 18:720: error[E-C11-SYNTAX]: expected expression in typeof(...)
+=== w9t_05 (utiny rc=1, errors=1)
+typedef unsigned long long u64;
+typedef unsigned int u32;
+typedef unsigned char u8;
+typedef _Bool bool;
+#define NULL ((void*)0)
+#define false 0
+#define true 1
+static void might_fault(void) { }
+static unsigned long current_stack_pointer;
+static void kmsan_unpoison_memory(void *p, unsigned long n) { (void)p; (void)n; }
+struct cpumask { int d; };
+struct msr { union { struct { unsigned int l, h; }; unsigned long long q; }; };
+struct list_head { struct list_head *prev, *next; };
+struct folio { struct list_head lru; };
+   -> 31:377: error[E-C11-SYNTAX]: expected symbol ;
+=== w9t_07 (utiny rc=1, errors=1)
+typedef unsigned long long u64;
+static unsigned long w9_csp;
+static int w9_probe2(char *p)
+{
+	register __typeof__(u64) __val_gu asm("%""rdx");
+	asm volatile("call __" "get_user" "_%c[size]" : "=r" (__val_gu), "+r" (w9_csp) : "0" (p), [size] "i" (sizeof(*(p))));
+	return (int)__val_gu;
+}
+   -> 5:36: error[E-C11-SYNTAX]: expected symbol ;
+=== w9t_12 (utiny rc=1, errors=4)
+static int w9c(int *p)
+{
+	__typeof__(({ p; })) q = p;
+	__typeof__(*(({ p; }))) v = *p;
+	return (int)v + (q != 0);
+}
+   -> 3:14: error[E-C11-SYNTAX]: expected expression in typeof(...)
+   -> 4:16: error[E-C11-SYNTAX]: expected expression in typeof(...)
+=== w9t_13 (utiny rc=1, errors=3)
+static unsigned long w9_csp;
+static int w9d(char *p)
+{
+	register long v1 asm("rdx");
+	register long v2 asm("%rdx");
+	register long v3 asm("%""rdx");
+	asm volatile("call w9x" : "=r"(v1) : "a"(p));
+	v2 = v1;
+	v3 = v2;
+	w9_csp = (unsigned long)v3;
+	return (int)v1;
+}
+   -> 4:19: error[E-C11-SYNTAX]: expected symbol ;
+   -> 5:19: error[E-C11-SYNTAX]: expected symbol ;
+=== w9t_14 (utiny rc=1, errors=2)
+struct w9apic_ops { void (*send_mask)(unsigned long, unsigned int); };
+static const struct w9apic_ops *w9apic;
+extern __typeof__(*w9apic->send_mask) w9_SCT_mask;
+static void w9f(int x);
+extern __typeof__(w9f) w9t2_alias;
+static void w9e(unsigned long m, unsigned int v)
+{
+	(&w9_SCT_mask)(m, v);
+	w9t2_alias(1);
+}
+static void w9f(int x) { (void)x; }
+   -> 8:4: error[E-C11-DECLARATION]: unknown local w9_SCT_mask
+   -> 9:2: error[E-C11-UNDEFINED-FUNCTION]: function w9t2_alias has no definition
+=== w9t_20 (utiny rc=1, errors=1)
+static void w9ff(int x) { (void)x; }
+extern __typeof__(w9ff) w9al;
+static int w9use(void) { w9al(1); return 0; }
+   -> 3:26: error[E-C11-UNDEFINED-FUNCTION]: function w9al has no definition
+=== w9s_03 (utiny rc=1, errors=1)
+static const char cp_err[][10] = { [0] = "unknown", [1] = "near ret", [2] = "far/iret" };
+int main(void) { return cp_err[0][0] + cp_err[2][0]; }
+   -> 1:27: error[E-C11-SYNTAX]: expected symbol ;
+=== w9s_04 (utiny rc=1, errors=1)
+enum { LAT, GRAF };
+static unsigned short translations[][4] = { [LAT] = { 1, 2 }, [GRAF] = { 3, 4 } };
+int main(void) { return (int)translations[1][1]; }
+   -> 2:37: error[E-C11-SYNTAX]: expected symbol ;
+=== w9s_06 (utiny rc=1, errors=2)
+char *mycpy(char *__restrict__ d, const char *__restrict__ s);
+char *mycpy(char *__restrict__ d, const char *__restrict__ s) { while ((*d++ = *s++) != 0) {} return d; }
+int main(void) { char b[8]; return mycpy(b, "xy") != b; }
+   -> 1:32: error[E-C11-SYNTAX]: expected symbol ,
+   -> 2:32: error[E-C11-SYNTAX]: expected symbol ,
+=== w9s_07 (utiny rc=1, errors=1)
+static char bbuf[64];
+int g(const char *p) { return *(const char *)(const char (*)[32])p; }
+int main(void) { return g(bbuf); }
+   -> 2:58: error[E-C11-SYNTAX]: expected symbol )
+=== w9s_08 (utiny rc=1, errors=1)
+static char bbuf[64];
+long f(const char *buff) { long r = 0; __asm__("addq 0*8(%[src]),%[res]" : [res] "+r"(r) : [src] "r"(buff), "m"(*(const char(*)[32])buff)); return r; }
+int main(void) { return (int)f(bbuf); }
+   -> 2:125: error[E-C11-SYNTAX]: expected symbol )
+=== w9s_15 (utiny rc=1, errors=2)
+typedef __builtin_va_list va_list;
+int f(va_list a) { int v = __builtin_va_arg(a, int); return v; }
+int main(void) { return 0; }
+   -> 2:48: error[E-C11-SYNTAX]: expected expression
+   -> 2:61: error[E-C11-DECLARATION]: unknown identifier v
+=== w9s_17 (utiny rc=1, errors=1)
+char c = '\e';
+int main(void) { return c == 27; }
+   -> 1:10: error[E-C11-SYNTAX]: invalid character literal
+=== w9s_18 (utiny rc=1, errors=1)
+struct C { char name[18]; };
+int consume(char *p);
+int f(void) { struct C cd; return consume(cd.name); }
+int g(void) { struct C cd; char *q = &cd.name[0]; return q != 0; }
+int h(void) { struct C cd; struct C *p = &cd; return p != 0; }
+int main(void) { return f() + g() + h(); }
+   -> 3:43: error[E-C11-LVALUE]: cannot take address of non-addressable local cd
+=== w9s_20 (utiny rc=1, errors=2)
+extern char _end[];
+char *HEAP = _end;
+char *heap_end = _end;
+int main(void) { return HEAP != heap_end; }
+   -> 2:14: error[E-C11-DECLARATION]: unknown identifier _end
+   -> 3:18: error[E-C11-DECLARATION]: unknown identifier _end
+=== w9s_21 (utiny rc=1, errors=1)
+typedef union {
+    struct { unsigned int b0:1, b1:1; };
+    unsigned int all;
+} RV;
+static RV x;
+int main(void) { return (int)x.all + x.b0; }
+   -> 6:38: error[E-TYPE-BITFIELD]: cannot take address of a bit-field
+=== w9s_27 (utiny rc=1, errors=1)
+static const char t[][10] = { "ab", "cd" };
+int main(void) { return t[1][0]; }
+   -> 1:22: error[E-C11-SYNTAX]: expected symbol ;
+=== w9m_11 (utiny rc=1, errors=1)
+struct msr { union { unsigned int l, h; unsigned long long q; }; };
+int f(struct msr *p) { typeof(p->q) r = p->q; return (int)r; }
+   -> 1:36: error[E-C11-SYNTAX]: expected symbol ;
+=== w9_39 (utiny rc=1, errors=64)
+void bigf(void) {
+int v1 = 1;
+int v2 = 2;
+int v3 = 3;
+int v4 = 4;
+int v5 = 5;
+int v6 = 6;
+int v7 = 7;
+int v8 = 8;
+int v9 = 9;
+int v10 = 10;
+int v11 = 11;
+int v12 = 12;
+int v13 = 13;
+   -> 1026:5: error[E-LOCAL-SLOT-LIMIT]: function exceeds the target limit of 1024 local slots
+   -> 1027:5: error[E-LOCAL-SLOT-LIMIT]: function exceeds the target limit of 1024 local slots

@@ -19,7 +19,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         to: &C11Type,
         span: &Range<usize>,
     ) -> C11Result<bool> {
-        if matches!(from, C11Type::FuncPtr { .. }) && to.is_integer() {
+        // A `_Bool` target is the `!= 0` conversion (C11 6.3.1.2p1) that
+        // `emit_implicit_convert` emits; `PtrToInt` into the bool carrier is
+        // not a valid IR combination (W9M-2: `(_Bool)func`).
+        if matches!(from, C11Type::FuncPtr { .. }) && to.is_integer() && *to != C11Type::Bool {
             self.emit_ptr_int_cast(from, to, CastMode::PtrToInt, span);
             return Ok(true);
         }

@@ -260,7 +260,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
             return Ok(());
         }
-        if matches!(from, C11Type::Pointer { .. }) && to.is_integer() {
+        // A `_Bool` target is the `!= 0` conversion of any pointer (C11
+        // 6.3.1.2p1), which `emit_implicit_convert` emits below; a `PtrToInt`
+        // cast into the bool carrier is not a valid IR combination (W9M-2:
+        // `(_Bool)arr`).
+        if matches!(from, C11Type::Pointer { .. }) && to.is_integer() && *to != C11Type::Bool {
             self.emit_ptr_int_cast(from, to, CastMode::PtrToInt, span);
             return Ok(());
         }

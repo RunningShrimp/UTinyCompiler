@@ -226,3 +226,30 @@ fn func_name_does_not_concatenate_with_a_string_literal() {
         "{diags:?}"
     );
 }
+
+/// A file-scope initializer is lowered by the synthetic module initializer,
+/// which has no enclosing function: `__func__` there stays the unknown
+/// identifier it was (clang only warns, `-Wpredefined-identifier-outside-
+/// function`).
+#[test]
+fn file_scope_initializer_keeps_rejecting_the_name() {
+    for (tag, src) in [
+        (
+            "w12c2_file_ptr",
+            "const char *g = __func__;\nint main(void) { return g[0] != 0; }\n",
+        ),
+        (
+            "w12c2_file_array",
+            "static const char g[] = __func__;\nint main(void) { return g[0]; }\n",
+        ),
+    ] {
+        let (ok, diags) = check_in(tag, NATIVE, false, src);
+        assert!(!ok, "{tag}: check must fail, got {diags:?}");
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.starts_with("[E-C11-DECLARATION]") && d.contains("__func__")),
+            "{tag}: {diags:?}"
+        );
+    }
+}

@@ -147,12 +147,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         Ok(Expr::IntLit(C11Type::Int, value, span.start..end))
     }
 
-    /// `__builtin_strlen(<string literal>)` in the body channel: folds to an
-    /// int constant from the same decoded bytes the const folder uses (N,
-    /// without the NUL — W5-J). A non-literal argument restores the index
-    /// and yields `None`, so the pre-existing undeclared-function
-    /// diagnostic (the runtime-call channel's current contract, out of this
-    /// card's scope) stays byte-identical.
+    /// `__builtin_strlen(<string literal>)` in the body channel: folds to a
+    /// `size_t` constant from the same decoded bytes the const folder uses
+    /// (N, without the NUL — W5-J). A non-literal argument restores the
+    /// index and yields `None`: the call then reaches the ordinary call
+    /// path, where `lower_call` lowers it to the C library `strlen`
+    /// (W12-C1).
     fn parse_strlen_body(&mut self, span: Range<usize>) -> C11Result<Option<Expr>> {
         let entry = self.index;
         self.index += 1;
@@ -172,7 +172,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Some(stop) => stop,
             None => bytes.len(),
         };
-        Ok(Some(Expr::IntLit(C11Type::Int, n as _, span.start..end)))
+        Ok(Some(Expr::IntLit(C11Type::ULong, n as _, span.start..end)))
     }
 
     /// C11 6.3.2.3: explicit pointer↔integer casts are well-defined

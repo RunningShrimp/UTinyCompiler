@@ -6,6 +6,7 @@ mod expr_stmt;
 mod if_stmt;
 mod loops;
 mod return_stmt;
+mod static_assert_fn;
 mod switch;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
@@ -14,13 +15,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn parse_statement(&mut self) -> C11Result<bool> {
         self.last_stmt_had_fallthrough_attr = false;
         if self.peek_kw("_Static_assert") || self.peek_kw("static_assert") {
-            parse_static_assert_decl(
-                self.tokens,
-                &mut self.index,
-                self.file,
-                self.source_len,
-                self.env,
-            )?;
+            self.parse_body_static_assert()?;
             return Ok(false);
         }
         if matches!(

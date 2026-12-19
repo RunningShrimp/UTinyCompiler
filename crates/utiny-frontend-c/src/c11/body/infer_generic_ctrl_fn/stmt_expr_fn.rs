@@ -239,14 +239,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     /// The spelling of the symbol / keyword token at `at`.
-    fn sym_at(&self, at: usize) -> Option<&str> {
+    pub(in crate::c11::body) fn sym_at(&self, at: usize) -> Option<&str> {
         match self.tokens.get(at).map(|t| &t.kind) {
             Some(TokenKind::Symbol(s)) => Some(s.as_str()),
             _ => None,
         }
     }
 
-    fn kw_at(&self, at: usize) -> Option<&str> {
+    pub(in crate::c11::body) fn kw_at(&self, at: usize) -> Option<&str> {
         match self.tokens.get(at).map(|t| &t.kind) {
             Some(TokenKind::Keyword(k)) => Some(k.as_str()),
             _ => None,

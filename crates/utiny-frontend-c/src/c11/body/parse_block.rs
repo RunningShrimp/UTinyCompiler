@@ -101,14 +101,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             let prev_idx = self.index;
             let stmt_is_loop_jump = self.peek_kw("break") || self.peek_kw("continue");
             let res = if self.peek_kw("_Static_assert") || self.peek_kw("static_assert") {
-                parse_static_assert_decl(
-                    self.tokens,
-                    &mut self.index,
-                    self.file,
-                    self.source_len,
-                    self.env,
-                )
-                .map(|()| false)
+                self.parse_body_static_assert().map(|()| false)
             } else if matches!(
                 (self.tokens.get(self.index), self.tokens.get(self.index + 1)),
                 (

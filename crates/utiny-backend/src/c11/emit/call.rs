@@ -132,6 +132,7 @@ fn is_known_external(name: &str) -> bool {
             | "memcpy"
             | "memmove"
             | "memset"
+            | "strlen"
             | "putchar"
             | "puts"
             | "printf"

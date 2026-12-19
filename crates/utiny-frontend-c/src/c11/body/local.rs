@@ -234,6 +234,21 @@ impl Expr {
                 let bv = b.const_int_value(env)?;
                 Some(if av != 0 { av } else { bv })
             }
+            // C11 6.6p6: an integer cast of an integer constant is an integer
+            // constant (W9M-4a: `(long)(1 + 2) * 0l` is 0, so the `(void *)`
+            // cast of it is a null pointer constant). The value wraps into
+            // the target width; pointer and floating targets stay unknown.
+            Self::Cast(to, inner, _) if to.is_integer() => {
+                let v = inner.const_int_value(env)?;
+                let (w, signed) = to.int_info(env)?;
+                let width = w.bits();
+                let raw = (v as u64) & (u64::MAX >> (64 - width.min(64)));
+                Some(if signed {
+                    i128::from(utiny_core::numerics::sign_extend(raw, width))
+                } else {
+                    i128::from(raw)
+                })
+            }
             Self::Var(name, _) => env
                 .enum_consts
                 .get(name)

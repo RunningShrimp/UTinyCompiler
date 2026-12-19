@@ -70,6 +70,13 @@ pub(super) fn lower_impl(
         function: &def.signature.name,
         return_type: def.signature.return_type.clone(),
         function_is_variadic: def.signature.is_variadic,
+        variadic_last_param: if def.signature.is_variadic {
+            def.params
+                .last()
+                .map(|p| (p.name.clone(), (def.params.len() - 1) as u32))
+        } else {
+            None
+        },
         visible: &visible_map,
         symbols,
         env,

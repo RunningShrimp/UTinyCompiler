@@ -1,13 +1,10 @@
 //! W13-A (VA-1 D, ABI-CC-07): the C11 7.16 `va_list` builtins of variadic
-//! function definitions.
-//!
-//! `__builtin_va_list` is an array of one synthetic `struct __va_list_tag`
-//! (`c11_va_list_type.rs`), so the storage argument of a builtin is either
-//! the decayed array (a `struct __va_list_tag *`) or `&ap` / a `va_list *`
-//! (a pointer to the array); both lower to the canonical storage pointer the
-//! `VaStart`/`VaEnd`/`VaCopy`/`VaArg` instructions carry. Arguments are
-//! statically checked before anything is lowered so a failing builtin call
-//! cannot strand an operand on the IR stack.
+//! function definitions. `__builtin_va_list` is an array of one synthetic
+//! `struct __va_list_tag` (`c11_va_list_type.rs`), so a builtin's storage
+//! argument is the decayed array or `&ap` / a `va_list *`; both lower to the
+//! canonical storage pointer of `VaStart`/`VaEnd`/`VaCopy`/`VaArg`.
+//! Arguments are checked before anything is lowered so a failing call cannot
+//! strand an operand on the IR stack.
 
 use super::*;
 use utiny_ir::v2::types::TypeId;
@@ -179,7 +176,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 "the second argument of `__builtin_va_start` must be the last named parameter",
             ));
         };
-        let Some(loc) = self.find_local(param_name).filter(|l| l.is_param) else {
+        if self.find_local(param_name).is_none_or(|l| !l.is_param) {
             return Err(c11_error(
                 self.file,
                 pspan.clone(),
@@ -190,26 +187,27 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                      `__builtin_va_start` must name the last named parameter)"
                 ),
             ));
-        };
-        let last_slot = self.scopes[0]
-            .values()
-            .filter(|l| l.is_param)
-            .map(|l| l.slot)
-            .max();
-        if last_slot != Some(loc.slot) {
-            return Err(c11_error(
-                self.file,
-                pspan.clone(),
-                "E-C11-TYPE",
-                "type_check",
-                format!("`{param_name}` is not the last named parameter of this variadic function"),
-            ));
         }
+        // W13-A fix (RP17): the last named parameter is identified by its
+        // signature index, not its slot (spilling an addressed parameter to a
+        // stack cell moves its slot above every parameter slot).
+        let last_param = match &self.variadic_last_param {
+            Some((name, index)) if name == param_name => *index,
+            _ => {
+                return Err(c11_error(
+                    self.file,
+                    pspan.clone(),
+                    "E-C11-TYPE",
+                    "type_check",
+                    format!("`{param_name}` is not the last named parameter of the function"),
+                ));
+            }
+        };
         self.precheck_va_list_arg("__builtin_va_start", &args[0], tag, span)?;
         let ptr_ty = self.lower_va_list_ptr("__builtin_va_start", &args[0], tag, span)?;
         self.emit(InstructionV2::VaStart {
             ptr_ty,
-            last_param: loc.slot as u32,
+            last_param,
             source: self.span(span),
         });
         Ok(C11Type::Void)

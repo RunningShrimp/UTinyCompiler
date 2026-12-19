@@ -6,8 +6,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// `c11-native/0.5`, matching the other GNU-dialect acceptances
     /// (`__int128`, zero-length arrays, statement expressions). ISO profiles
     /// never take the range path, so their `expected symbol :` behavior on
-    /// `case X ... Y:` is untouched.
-    pub(super) fn is_gnu_dialect(&self) -> bool {
+    /// `case X ... Y:` is untouched. The same gate serves the other GNU
+    /// acceptances of the body channel (`return <void expression>;`, the
+    /// size 1 of a `void`-typed `sizeof` operand).
+    pub(in crate::c11::body) fn is_gnu_dialect(&self) -> bool {
         self.env.mode == CStandardMode::C11Native
     }
 

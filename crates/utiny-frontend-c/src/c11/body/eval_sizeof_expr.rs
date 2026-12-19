@@ -9,6 +9,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// never a guessed `int` (which silently made `sizeof(1.0 + 1)` 4).
     pub(super) fn eval_sizeof_expr(&self, expr: &Expr, span: &Range<usize>) -> C11Result<u64> {
         let ty = self.sizeof_operand_ty(expr, span)?;
+        // GNU extension (clang 21.1.8 `-std=gnu11`: `sizeof(*(void *)p)` is 1;
+        // `-std=c11 -pedantic` warns `-Wpointer-arith`): a `void`-typed operand
+        // has size 1. The kernel's `__is_constexpr` (include/linux/const.h)
+        // tells a null pointer constant from `void *` by exactly this size
+        // (C11 6.5.15p6), so the strict profile keeps the error below.
+        if matches!(ty.strip_aligned(), C11Type::Void) && self.is_gnu_dialect() {
+            return Ok(1);
+        }
         let Some((sz, _)) = self.env.size_and_align(&ty) else {
             return Err(c11_error(
                 self.file,

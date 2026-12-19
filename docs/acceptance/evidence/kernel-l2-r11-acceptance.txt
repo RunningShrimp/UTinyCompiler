@@ -1,0 +1,46 @@
+# r11 acceptance, orchestrator run (output of r11-accept.sh, 2026-12-19 15:33)
+2026-12-19 15:23:33
+some avg10=7.18 avg60=9.97 avg300=15.82 total=958046688
+r11 debug sha16=f313d88e6e34f030 mtime=2026-12-19 15:11:07 | r11 release sha16=157bf836679e65eb size=24686400 mtime=2026-12-19 15:16:21
+worktree: integrate/l2-fixes-r11 @ a1f4ab8 status=[]
+Cargo diff lines since r10: 0
+--- 98-snippet expected-rc matrix (r10 release control, r11 release, r11 debug)
+utiny-r10 sha16=b13c36985356df59: 98 / 98 as expected; mismatches: none
+utiny-r11 sha16=157bf836679e65eb: 98 / 98 as expected; mismatches: none
+utiny-r11-dbg sha16=f313d88e6e34f030: 98 / 98 as expected; mismatches: none
+--- 18-TU regression set (r10 vs r11 release)
+some avg10=3.63 avg60=6.16 avg300=13.87 total=973093712
+bin utiny-r10 sha256=b13c36985356df59 size=24653760
+bin utiny-r11 sha256=157bf836679e65eb size=24686400
+boot_a20                             | rc=0 | rc=0
+boot_cmdline                         | rc=0 | rc=0
+boot_cpuflags                        | rc=0 | rc=0
+boot_early_serial_console            | rc=0 | rc=0
+boot_edd                             | rc=0 | rc=0
+boot_memory                          | rc=0 | rc=0
+boot_tty                             | rc=0 | rc=0
+boot_version                         | rc=0 | rc=0
+boot_video-bios                      | rc=0 | rc=0
+boot_video-mode                      | rc=0 | rc=0
+boot_compressed_cpuflags             | rc=0 | rc=0
+kernel_cpu_capflags                  | rc=0 | rc=0
+lib_misc                             | rc=0 | rc=0
+drivers_tty_vt_consolemap_deftbl     | rc=0 | rc=0
+lib_ctype                            | rc=0 | rc=0
+scripts_mod_empty                    | rc=0 | rc=0
+tools_objtool_libsubcmd_subcmd-config | rc=0 | rc=0
+--- kernel/user (rc=1 allowed; 101/panic is a failure)
+utiny-r10 rc=1 errors=201 panic=0 first=E-C11-SYNTAX include/linux/sched/signal.h:739 expected expression in typeof(...)
+utiny-r11 rc=1 errors=201 panic=0 first=E-TYPE-ASSIGN clude/asm-generic/sections.h:159 incompatible types: cannot convert char[1] to unsigned long
+utiny-r10 pass=17 fail=0
+utiny-r11 pass=17 fail=0
+--- full snippet matrix, r10 release -> r11 release (rows whose rc differs)
+before=/home/admi/utiny-work/bin/utiny-r10 sha16=b13c36985356df59
+after =/home/admi/utiny-work/bin/utiny-r11 sha16=157bf836679e65eb mtime=2026-12-19 15:16:21
+BROKE  w9e_e1 (0 -> 1): snip/w9e_e1.c:4:38: error[E-C11-STATIC-ASSERT]: static assertion failed: const!
+FIXED  w9e_e2 (1 -> 0)
+FIXED  w9t_12 (1 -> 0)
+FIXED  ww30 (1 -> 0)
+--- total=780  pass->pass=581  fail->fail=195  FIXED=3  BROKE=1  other-changes=0
+2026-12-19 15:33:40
+some avg10=0.13 avg60=2.09 avg300=5.37 total=992310489

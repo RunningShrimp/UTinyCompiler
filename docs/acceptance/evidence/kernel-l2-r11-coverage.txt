@@ -1,0 +1,30 @@
+# r11 coverage gate: the AGENTS.md command, ONE invocation on integrate/l2-fixes-r11 @ a1f4ab8 (target-cov11, removed first)
+target dir removed; starting the canonical coverage command
+coverage rc=0 (64 = lock wait timed out) after 391 s
+under instrumentation: targets=268 passed=1831 failed=0 ignored=4 could-not-compile=0  (must equal the plain gate summary above)
+FAILED tests (0): 
+lcov-r11.info: lines hit 130869 of 158840 = 82.39% | functions hit 6402 of 7408 = 86.42%
+profraw files: 1037 | log lines: 3544
+=== now ===
+2026-12-19 15:23:00
+=== EXIT=0 ===
+I11 coverage rc=0
+# per crate (lines hit / lines found, from fix/i11/lcov-r11.info)
+utiny-frontend-minilang       2920 /    4029 = 72.47%
+utiny-frontend-rust          18686 /   24497 = 76.28%
+utiny-frontend-cpp           18266 /   23653 = 77.22%
+utiny-backend                 8959 /   11011 = 81.36%
+utiny-frontend-go            15698 /   19080 = 82.27%
+utiny-ir                     12914 /   15604 = 82.76%
+utiny-core                    3685 /    4409 = 83.58%
+utiny-lir                     5653 /    6709 = 84.26%
+utiny-frontend-spi             193 /     227 = 85.02%
+utiny-frontend-c             17556 /   20407 = 86.03%
+utiny-frontend-cpreproc       1775 /    2051 = 86.54%
+utiny-cli                     1522 /    1736 = 87.67%
+utiny-frontends                 76 /      86 = 88.37%
+utiny-frontend-python        13726 /   15517 = 88.46%
+utiny-driver                  6084 /    6558 = 92.77%
+utiny-stdlib                  2891 /    2993 = 96.59%
+utiny-frontends-common         145 /     150 = 96.67%
+utiny-query                    120 /     123 = 97.56%

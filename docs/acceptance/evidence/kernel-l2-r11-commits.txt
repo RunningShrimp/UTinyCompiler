@@ -1,0 +1,28 @@
+# r10 -> r11: 3a57d52..integrate/l2-fixes-r11 (12 commits); collected 2026-12-19 16:43:06
+# integration = the 3 linear commits of the orchestrator's card w9lbd (fix/w9lbd-conversions-addr-of-family), then
+# 9 cherry-picks (-x) of cards w9la / w9lc / w9le; no merge commit.
+a1f4ab8 2026-12-19 14:40 test(c11): _Generic 语句表达式用例改用 x86 arch_raw_cpu_ptr 的原样拼写（W9L-E1）
+ 1 file changed, 26 insertions(+), 7 deletions(-)
+368c334 2026-12-19 14:37 test(c11): 更正 W9L-E2 的定位——函数体 _Static_assert 里的 sizeof(表达式) 不是内核缺口
+ 1 file changed, 21 insertions(+), 17 deletions(-)
+c9433ce 2026-12-19 14:26 fix(c11): 函数体 _Static_assert 条件里的 sizeof(表达式) 按静态类型折叠（W9L-E2）
+ 5 files changed, 319 insertions(+), 17 deletions(-)
+aa6f0c7 2026-12-19 14:24 fix(c11): 语句表达式按末句定型，_Generic 控制表达式委托共享静态定型器（W9L-E1）
+ 4 files changed, 514 insertions(+), 159 deletions(-)
+23140ee 2026-12-19 14:24 fix(c11): 函数体里带运行期下标的 __builtin_offsetof（W9L-C3）
+ 4 files changed, 455 insertions(+), 60 deletions(-)
+9302ce8 2026-12-19 14:18 fix(c11): typedef 数组类型的形参按 C11 6.7.6.3p7 调整为指针（W9L-C2）
+ 2 files changed, 234 insertions(+), 4 deletions(-)
+4231938 2026-12-19 14:11 fix(c11): 经 `->` 再经 `.` 给位域成员赋值按读—改—写下降（W9L-C1）
+ 2 files changed, 333 insertions(+), 24 deletions(-)
+5662176 2026-12-19 14:43 fix(c11): typeof 的语句表达式操作数未定型（W9L-A2）
+ 5 files changed, 632 insertions(+)
+a4c5b85 2026-12-19 14:25 fix(c11): typeof 里复合字面量实参被当作强制转换截断（W9L-A1）
+ 2 files changed, 199 insertions(+)
+c5ada1d 2026-12-19 14:50 fix(c11): 取复合字面量的地址（W9L-B3）
+ 2 files changed, 170 insertions(+)
+4086745 2026-12-19 14:36 fix(c11): void 函数里 `return <void 表达式>;` 按副作用求值（W9L-B2）
+ 2 files changed, 181 insertions(+)
+680fb2e 2026-12-19 14:19 fix(c11): 指针与函数指针隐式转换为 _Bool（W9L-B1）
+ 2 files changed, 168 insertions(+)
+# Cargo.toml / Cargo.lock diff 3a57d52..integrate/l2-fixes-r11: 0 lines

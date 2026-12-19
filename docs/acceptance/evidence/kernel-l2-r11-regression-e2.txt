@@ -1,0 +1,101 @@
+# r11 regression: W9L-E2 (c9433ce) folds sizeof(<expression>) of a function-body _Static_assert with the body's
+# static typer, whose conditional-operator rule for two pointers was 'object pointer over void *' ahead of the
+# null pointer constant rule; the kernel's __is_constexpr therefore reads a non-constant operand as constant.
+# __is_constexpr variants on three binaries (v01 must pass, v02 must be rejected, v03 must pass), then clang.
+=== e1 probe 2026-12-19 16:25:21 ===
+--- binaries: r10 release (control) | r11 debug | card w9le binary (r10 + W9L-E commits only, built 14:26:04)
+2026-12-19 16:25:21
+===== bin=/home/admi/utiny-work/bin/utiny-r10 sha16=b13c36985356df59
+== v01_orig | clang rc=0 | utiny rc=0
+== v02_must_fire | clang rc=1 | utiny rc=1
+     clang: v02_must_fire.c:2:38: error: static assertion failed due to requirement 'sizeof(int) == sizeof (*(8 ? ((void *)((long)((l) > (h)) * 0L)) : (int *)8))': fires
+     clang: 1 error generated.
+     utiny: v02_must_fire.c:2:1: error[E-C11-STATIC-ASSERT]: static assertion failed: fires
+== v03_const_ok | clang rc=0 | utiny rc=0
+== v04_filescope | clang rc=0 | utiny rc=0
+== v05_enum_local | clang rc=0 | utiny rc=0
+== v06_enum_file | clang rc=0 | utiny rc=0
+== v07_sa_plain | clang rc=1 | utiny rc=1
+     clang: v07_sa_plain.c:1:79: error: static assertion expression is not an integral constant expression
+     clang: 1 error generated.
+     utiny: v07_sa_plain.c:1:79: error[E-TYPE-ARRAY-LENGTH]: expected integer constant, found l
+== v08_sa_nonconst | clang rc=1 | utiny rc=1
+     clang: v08_sa_nonconst.c:1:38: error: static assertion expression is not an integral constant expression
+     clang: 1 error generated.
+     utiny: v08_sa_nonconst.c:1:38: error[E-TYPE-ARRAY-LENGTH]: expected integer constant, found l
+===== bin=/home/admi/utiny-work/bin/utiny-r11-dbg sha16=f313d88e6e34f030
+== v01_orig | clang rc=0 | utiny rc=1
+     utiny: v01_orig.c:2:38: error[E-C11-STATIC-ASSERT]: static assertion failed: const!
+== v02_must_fire | clang rc=1 | utiny rc=0
+     clang: v02_must_fire.c:2:38: error: static assertion failed due to requirement 'sizeof(int) == sizeof (*(8 ? ((void *)((long)((l) > (h)) * 0L)) : (int *)8))': fires
+     clang: 1 error generated.
+== v03_const_ok | clang rc=0 | utiny rc=1
+     utiny: v03_const_ok.c:2:136: error[E-C11-STATIC-ASSERT]: static assertion failed: const!
+== v04_filescope | clang rc=0 | utiny rc=0
+== v05_enum_local | clang rc=0 | utiny rc=0
+== v06_enum_file | clang rc=0 | utiny rc=0
+== v07_sa_plain | clang rc=1 | utiny rc=1
+     clang: v07_sa_plain.c:1:79: error: static assertion expression is not an integral constant expression
+     clang: 1 error generated.
+     utiny: v07_sa_plain.c:1:79: error[E-TYPE-ARRAY-LENGTH]: expected integer constant, found l
+== v08_sa_nonconst | clang rc=1 | utiny rc=1
+     clang: v08_sa_nonconst.c:1:38: error: static assertion expression is not an integral constant expression
+     clang: 1 error generated.
+     utiny: v08_sa_nonconst.c:1:38: error[E-TYPE-ARRAY-LENGTH]: expected integer constant, found l
+===== bin=/home/admi/utiny-work/target-w9le/debug/utiny sha16=bf41305b7e271d6c
+== v01_orig | clang rc=0 | utiny rc=1
+     utiny: v01_orig.c:2:38: error[E-C11-STATIC-ASSERT]: static assertion failed: const!
+== v02_must_fire | clang rc=1 | utiny rc=0
+     clang: v02_must_fire.c:2:38: error: static assertion failed due to requirement 'sizeof(int) == sizeof (*(8 ? ((void *)((long)((l) > (h)) * 0L)) : (int *)8))': fires
+     clang: 1 error generated.
+== v03_const_ok | clang rc=0 | utiny rc=1
+     utiny: v03_const_ok.c:2:136: error[E-C11-STATIC-ASSERT]: static assertion failed: const!
+== v04_filescope | clang rc=0 | utiny rc=0
+== v05_enum_local | clang rc=0 | utiny rc=0
+== v06_enum_file | clang rc=0 | utiny rc=0
+== v07_sa_plain | clang rc=1 | utiny rc=1
+     clang: v07_sa_plain.c:1:79: error: static assertion expression is not an integral constant expression
+     clang: 1 error generated.
+     utiny: v07_sa_plain.c:1:79: error[E-TYPE-ARRAY-LENGTH]: expected integer constant, found l
+== v08_sa_nonconst | clang rc=1 | utiny rc=1
+     clang: v08_sa_nonconst.c:1:38: error: static assertion expression is not an integral constant expression
+     clang: 1 error generated.
+     utiny: v08_sa_nonconst.c:1:38: error[E-TYPE-ARRAY-LENGTH]: expected integer constant, found l
+--- clang ground truth (e1clang.sh)
+2026-12-19 16:25:21
+Ubuntu clang version 21.1.8 (6ubuntu1)
+== g01_void_vs_obj [gnu11] rc=0
+     ./lib.c:4:46: warning: cast to 'void *' from smaller integer type 'int' [-Wint-to-void-pointer-cast]
+     1 warning generated.
+== g01_void_vs_obj [c11] rc=0
+     ./lib.c:4:46: warning: cast to 'void *' from smaller integer type 'int' [-Wint-to-void-pointer-cast]
+     g01_void_vs_obj.c:2:22: warning: invalid application of 'sizeof' to a void type [-Wpointer-arith]
+     2 warnings generated.
+== g02_true_npc [gnu11] rc=0
+     ./lib.c:4:46: warning: cast to 'void *' from smaller integer type 'int' [-Wint-to-void-pointer-cast]
+     1 warning generated.
+== g02_true_npc [c11] rc=0
+     ./lib.c:4:46: warning: cast to 'void *' from smaller integer type 'int' [-Wint-to-void-pointer-cast]
+     1 warning generated.
+== g03_spurious_npc [gnu11] rc=0
+     ./lib.c:4:46: warning: cast to 'void *' from smaller integer type 'int' [-Wint-to-void-pointer-cast]
+     g03_spurious_npc.c:2:29: warning: cast to 'void *' from smaller integer type 'int' [-Wint-to-void-pointer-cast]
+     2 warnings generated.
+== g03_spurious_npc [c11] rc=0
+     ./lib.c:4:46: warning: cast to 'void *' from smaller integer type 'int' [-Wint-to-void-pointer-cast]
+     g03_spurious_npc.c:2:29: warning: cast to 'void *' from smaller integer type 'int' [-Wint-to-void-pointer-cast]
+     g03_spurious_npc.c:2:22: warning: invalid application of 'sizeof' to a void type [-Wpointer-arith]
+== g04_const_zero [gnu11] rc=0
+== g04_const_zero [c11] rc=0
+== g05_compat [gnu11] rc=0
+     ./lib.c:4:46: warning: cast to 'void *' from smaller integer type 'int' [-Wint-to-void-pointer-cast]
+     1 warning generated.
+== g05_compat [c11] rc=0
+     ./lib.c:4:46: warning: cast to 'void *' from smaller integer type 'int' [-Wint-to-void-pointer-cast]
+     1 warning generated.
+lib.c:4:46: warning: cast to 'void *' from smaller integer type 'int' [-Wint-to-void-pointer-cast]
+    4 | int sel_spurious(void) { return _Generic(c ? (void *)(c * 0) : (int *)q, void *: 1, int *: 2, default: 0); }
+      |                                              ^~~~~~~~~~~~~~~
+1 warning generated.
+void_vs_obj=1 true_npc=2 spurious=1 (1=void*, 2=int*)
+run rc=0

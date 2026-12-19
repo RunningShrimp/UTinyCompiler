@@ -1,0 +1,13 @@
+# per-fix red re-check, r10..r11: each commit's new/changed test files on the commit's PARENT (source at the parent)
+680fb2e | fix(c11): 指针与函数指针隐式转换为 _Bool（W9L-B1） | parent=3a57d52 |c_ptr_to_bool | rc=101 RED-ASSERT | results=1 passed=1 failed=3 ignored=0 could-not-compile=0 | failing: -
+4086745 | fix(c11): void 函数里 `return <void 表达式>;` 按副作用求值（W9L-B2） | parent=680fb2e |c_return_void_expr | rc=101 RED-ASSERT | results=1 passed=3 failed=3 ignored=0 could-not-compile=0 | failing: -
+c5ada1d | fix(c11): 取复合字面量的地址（W9L-B3） | parent=4086745 |c_addr_of_compound_literal | rc=101 RED-ASSERT | results=1 passed=1 failed=3 ignored=0 could-not-compile=0 | failing: -
+a4c5b85 | fix(c11): typeof 里复合字面量实参被当作强制转换截断（W9L-A1） | parent=c5ada1d |c_typeof_compound_literal_arg | rc=101 RED-ASSERT | results=1 passed=1 failed=3 ignored=0 could-not-compile=0 | failing: -
+5662176 | fix(c11): typeof 的语句表达式操作数未定型（W9L-A2） | parent=a4c5b85 |c_typeof_stmt_expr | rc=101 RED-ASSERT | results=1 passed=1 failed=5 ignored=0 could-not-compile=0 | failing: -
+4231938 | fix(c11): 经 `->` 再经 `.` 给位域成员赋值按读—改—写下降（W9L-C1） | parent=5662176 |c_bitfield_store_through_pointer | rc=101 RED-ASSERT | results=1 passed=1 failed=4 ignored=0 could-not-compile=0 | failing: -
+9302ce8 | fix(c11): typedef 数组类型的形参按 C11 6.7.6.3p7 调整为指针（W9L-C2） | parent=4231938 |c_array_typedef_param | rc=101 RED-ASSERT | results=1 passed=1 failed=4 ignored=0 could-not-compile=0 | failing: -
+23140ee | fix(c11): 函数体里带运行期下标的 __builtin_offsetof（W9L-C3） | parent=9302ce8 |c_offsetof_runtime_index | rc=101 RED-ASSERT | results=1 passed=1 failed=4 ignored=0 could-not-compile=0 | failing: -
+aa6f0c7 | fix(c11): 语句表达式按末句定型，_Generic 控制表达式委托共享静态定型器（W9L-E1） | parent=23140ee |c_generic_stmt_expr_ctrl | rc=101 RED-ASSERT | results=1 passed=0 failed=4 ignored=0 could-not-compile=0 | failing: -
+c9433ce | fix(c11): 函数体 _Static_assert 条件里的 sizeof(表达式) 按静态类型折叠（W9L-E2 | parent=aa6f0c7 |c_static_assert_sizeof_expr | rc=101 RED-ASSERT | results=1 passed=0 failed=4 ignored=0 could-not-compile=0 | failing: -
+368c334 | test(c11): 更正 W9L-E2 的定位——函数体 _Static_assert 里的 sizeof(表达式)  | parent=c9433ce |c_static_assert_sizeof_expr | rc=0 NOT-RED | results=1 passed=4 failed=0 ignored=0 could-not-compile=0 | failing: -
+a1f4ab8 | test(c11): _Generic 语句表达式用例改用 x86 arch_raw_cpu_ptr 的原样拼写（W9L | parent=368c334 |c_generic_stmt_expr_ctrl | rc=0 NOT-RED | results=1 passed=4 failed=0 ignored=0 could-not-compile=0 | failing: -

@@ -226,3 +226,35 @@ fn kernel_shape_emits_merged_template_and_constraints() {
         _ => panic!("TEST-C11-ASM-MACRO-04: expected a V2 program"),
     }
 }
+
+/// r16 card 24: input-only and clobber-only GNU extended asm need the empty
+/// output section (`: :`), or clang reads the input constraints as outputs
+/// and fails with "invalid output constraint 'a'" (boot outb/outl/outw).
+#[test]
+fn input_only_and_clobber_only_asm_keep_empty_output_colon() {
+    let p = TempProject::new("input-only");
+    let src = [
+        "int main(void) {",
+        "\tunsigned short port = 0x80;",
+        "\t__asm__ __volatile__(\"outb %b0, %w1\" : : \"a\"(0), \"Nd\"(port));",
+        "\t__asm__ __volatile__(\"\" : : : \"memory\");",
+        "\treturn 0;",
+        "}",
+    ]
+    .join("\n");
+    let outcome = build(&p, &src).expect("input-only asm must build");
+    let text = emit_c_text(&outcome);
+    let outb = text
+        .lines()
+        .find(|l| l.contains("outb %b0"))
+        .expect("outb asm line");
+    assert!(
+        outb.contains("\" :  : \"a\""),
+        "input-only colon shape: {outb}"
+    );
+    let mem = text
+        .lines()
+        .find(|l| l.contains("\"\" :  :  : \"memory\""))
+        .expect("clobber-only colon shape");
+    assert!(mem.contains(":  :  : "), "clobber-only colon shape: {mem}");
+}

@@ -114,7 +114,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.expect_sym("[")?;
                 if self.consume_sym("]") {
                     // ISO C11 §6.7.9p22: unsized local array `T arr[] = { ... };`
-                    let inferred_len = count_initializer_elements(self.tokens, self.index);
+                    let inferred_len = self.local_unsized_initializer_len(&ty_stars);
                     if inferred_len > 0 {
                         let arr_ty = C11Type::Array(Box::new(ty_stars.clone()), inferred_len);
                         self.env.intern_ir(&arr_ty);

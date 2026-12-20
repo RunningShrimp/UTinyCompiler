@@ -1,10 +1,10 @@
 use super::{
     C11Result, C11Type, C11TypeEnv, FunctionDecl, GlobalVarDecl, Signature, Token, TokenKind,
     TypedefBinding, c11_error, c11_types_compatible, consume_declaration_attribute,
-    consume_declaration_attribute_attrs, is_declaration_attribute_start, is_type_specifier_start,
-    parse_array_suffixes, parse_c11_float_literal, parse_c11_int_literal, parse_c23_attributes,
-    parse_const_i128, parse_declarator, parse_pointer_stars, parse_static_assert_decl,
-    parse_type_specifier_with_quals,
+    consume_declaration_attribute_attrs, count_unsized_array_items, is_declaration_attribute_start,
+    is_type_specifier_start, parse_array_suffixes, parse_c11_float_literal, parse_c11_int_literal,
+    parse_c23_attributes, parse_const_i128, parse_declarator, parse_pointer_stars,
+    parse_static_assert_decl, parse_type_specifier_with_quals,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -86,7 +86,7 @@ mod register_local;
 mod ternary_const_fn;
 
 use asm_goto_flow::AsmGotoCtx;
-use emit_unary_arith::{binary_op, count_initializer_elements, int_width_bounds};
+use emit_unary_arith::{binary_op, int_width_bounds};
 pub(super) use global_init_fn::build_global_init_function;
 use local::{BinOp, Expr, InitDesig, InitDesigStep, InitItem, LoopCtx, LvalueStep, UnaryOp};
 use lower_impl_fn::{InitState, Local, lower_impl};

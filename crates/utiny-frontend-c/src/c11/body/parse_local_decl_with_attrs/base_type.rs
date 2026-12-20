@@ -103,4 +103,23 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         Ok(attrs)
     }
+
+    /// Length of a block-scope unsized array initializer: C11 6.7.9p22
+    /// takes the highest designated index into account.
+    pub(super) fn local_unsized_initializer_len(&mut self, elem: &C11Type) -> u64 {
+        let eq = matches!(
+            self.tokens.get(self.index),
+            Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "="
+        );
+        if !eq {
+            return 0;
+        }
+        super::super::count_unsized_array_items(
+            elem,
+            &self.tokens[self.index + 1..],
+            self.file,
+            self.source_len,
+            self.env,
+        ) as u64
+    }
 }

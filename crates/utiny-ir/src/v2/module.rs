@@ -9,6 +9,8 @@ use utiny_core::project::{IrVersion, TARGET_VM64_V2, lookup_profile};
 use utiny_core::source::digest_bytes;
 
 mod canonical_type;
+#[cfg(test)]
+mod canonical_type_budget_test;
 mod library_artifact;
 mod module_artifact;
 mod module_format_v1;

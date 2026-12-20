@@ -166,11 +166,11 @@ fn load_v1(root: PathBuf, raw: RawWorkspaceManifest) -> DiagnosticResult<Project
                     all_files.push(f.clone());
                 }
                 for inc in &m.include_dirs {
-                    validate_logical_path(inc)?;
+                    validate_include_dir_path(inc)?;
                 }
             }
             for inc in &raw.include_dirs {
-                validate_logical_path(inc)?;
+                validate_include_dir_path(inc)?;
             }
             for inc in &raw.forced_includes {
                 validate_logical_path(inc)?;

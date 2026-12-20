@@ -1,0 +1,26 @@
+# per-fix red re-check, r15..r16: each commit's new/changed test files on the commit's PARENT
+c8fa4c5 | fix(c11): store overflow builtin out-pointer before lowering | parent=70c28fb |c_gnu_builtins_overflow | rc=101 RED-ASSERT | results=1 passed=6 failed=1 ignored=0 could-not-compile=0 | failing: -
+4bfae04 | fix(c11): spill array compound literal destination across br | parent=c8fa4c5 |c_ir_shape_stmt_expr_spill | rc=101 RED-ASSERT | results=1 passed=5 failed=1 ignored=0 could-not-compile=0 | failing: -
+d35e9e0 | fix(c11): decay aligned array members through strip_aligned  | parent=4bfae04 |c_aligned_type_compat | rc=101 RED-ASSERT | results=1 passed=2 failed=1 ignored=0 could-not-compile=0 | failing: -
+d53a73c | fix(c11): parse abstract function-pointer types in types_com | parent=d35e9e0 |c_builtin_types_compatible_p | rc=101 RED-ASSERT | results=1 passed=9 failed=1 ignored=0 could-not-compile=0 | failing: -
+e65b111 | fix(c11): parse parenthesized comma expressions in typeof op | parent=d53a73c |c_typeof_compound_literal_arg | rc=101 RED-ASSERT | results=1 passed=3 failed=1 ignored=0 could-not-compile=0 | failing: -
+3ef02c3 | fix(c11): parse full abstract type names in sizeof and _Alig | parent=e65b111 |c_sizeof_type_name_abstract | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+bd09963 | fix(c11): accept postfix ++/-- in typeof operands (r16 card  | parent=3ef02c3 |c_typeof_builtin_call_args | rc=101 RED-ASSERT | results=1 passed=1 failed=1 ignored=0 could-not-compile=0 | failing: -
+552719d | fix(c11): adjust function-type parameters to function pointe | parent=bd09963 |c_declarator_fnptr_forms | rc=101 RED-ASSERT | results=1 passed=18 failed=1 ignored=0 could-not-compile=0 | failing: -
+03535a0 | fix(c11): infer _Generic expression types for sizeof operand | parent=552719d |c_sizeof_expr_static_type | rc=101 RED-ASSERT | results=1 passed=6 failed=2 ignored=0 could-not-compile=0 | failing: -
+c0c679a | fix(c11): type statement expressions statically for sizeof ( | parent=03535a0 |c_sizeof_expr_static_type | rc=101 RED-ASSERT | results=1 passed=6 failed=2 ignored=0 could-not-compile=0 | failing: -
+b67e48f | fix(c11): parse function-pointer casts via abstract type nam | parent=c0c679a |c_declarator_fnptr_forms | rc=101 RED-ASSERT | results=1 passed=19 failed=1 ignored=0 could-not-compile=0 | failing: -
+7114942 | fix(c11): fold sizeof(expr) in local array length probes (r1 | parent=b67e48f |c_aligned_type_compat | rc=101 RED-ASSERT | results=1 passed=3 failed=1 ignored=0 could-not-compile=0 | failing: -
+60bb222 | fix(c11): allow a plain label directly before a case label ( | parent=7114942 |c_goto_init | rc=101 RED-ASSERT | results=1 passed=2 failed=1 ignored=0 could-not-compile=0 | failing: -
+b630dbc | fix(c11): strip Aligned when typeof subscripts an array (r16 | parent=60bb222 |c_aligned_type_compat | rc=101 RED-ASSERT | results=1 passed=4 failed=1 ignored=0 could-not-compile=0 | failing: -
+086e18e | fix(c11): type general sizeof expressions in constant contex | parent=b630dbc |c_sizeof_type_name_abstract | rc=101 RED-ASSERT | results=1 passed=1 failed=1 ignored=0 could-not-compile=0 | failing: -
+046fa45 | fix(c11): raise the typeof expression depth cap for nested m | parent=086e18e |c_typeof_builtin_call_args | rc=101 RED-ASSERT | results=1 passed=2 failed=1 ignored=0 could-not-compile=0 | failing: -
+01132b4 | fix(c11): mirror __auto_type locals in typeof statement expr | parent=046fa45 |c_typeof_stmt_expr | rc=101 RED-ASSERT | results=1 passed=6 failed=1 ignored=0 could-not-compile=0 | failing: -
+4913050 | fix(c11): expose every function declarator in a typedef list | parent=01132b4 |c_function_typedef_list | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+0442dc1 | fix(cpreproc): expand a function-like macro whose ( is on a  | parent=4913050 |c_macro_multiline_cond | rc=101 RED-ASSERT | results=1 passed=5 failed=1 ignored=0 could-not-compile=0 | failing: -
+b08bb23 | fix(c11): allow a local variable to shadow a file-scope glob | parent=0442dc1 |c_local_shadow_global | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+cae6136 | fix(c11): keep function-pointer typedef objects as globals ( | parent=b08bb23 |c_fnptr_typedef_global | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+5b207ca | fix(c11): declare temp slots allocated in unreachable code ( | parent=cae6136 |c_ir_shape_stmt_expr_spill | rc=101 RED-ASSERT | results=1 passed=6 failed=1 ignored=0 could-not-compile=0 | failing: -
+dce2fd2 | feat(backend): lower indirect calls in c11-emit (r16 card 23 | parent=5b207ca |native_obj_global_defs | rc=101 RED-ASSERT | results=1 passed=15 failed=1 ignored=0 could-not-compile=0 | failing: -
+d412576 | fix(backend): emit empty output section for input/clobber-on | parent=dce2fd2 |c11_native_asm_macro_operands | rc=101 RED-ASSERT | results=1 passed=4 failed=1 ignored=0 could-not-compile=0 | failing: -
+cd309e8 | chore(cpreproc): keep process_file within the 300-line ratch | NO-TEST-FILES

@@ -1,0 +1,98 @@
+# containing-TU counts from the FULL per-TU diagnostics (rp19/diag and rp20/diag, --max-errors 1024);
+# RP20 diagnostics use the same __OPTIMIZE__=1 manifests as RP19. Source fix/v08/rp20-walls.txt (r16-walls.sh)
+# containing-TU counts from the FULL diagnostics (diag/*.out of rp19 and rp20; max 1024 errors per TU)
+# key mapping from rp20/list.txt (underscores preserved; no truncation)
+error code (containing TUs)          RP19           RP20          
+E-C11-DECLARATION                    34             13            
+E-C11-LVALUE                         15             15            
+E-C11-STATIC-ASSERT                  0              1             
+E-C11-STATIC-INIT                    10             11            
+E-C11-SYNTAX                         68             20            
+E-C11-TYPE                           1              1             
+E-C11-UNDEFINED-FUNCTION             1              0             
+E-CHECK-ARRAY-BOUNDS                 1              1             
+E-CHECK-MISSING-RETURN               4              4             
+E-CHECK-NULL-DEREF                   4              4             
+E-CHECK-UNINIT-READ                  62             62            
+E-IR-CAST                            1              1             
+E-IR-ENTRY                           1              1             
+E-IR-LOCAL                           2              0             
+E-IR-SHAPE                           5              0             
+E-IR-TYPE                            2              2             
+E-LOCAL-SLOT-LIMIT                   3              3             
+E-PP-INCLUDE-NOT-FOUND               41             41            
+E-TYPE-ARRAY-LENGTH                  3              3             
+E-TYPE-ASSIGN                        19             12            
+E-TYPE-BITFIELD                      10             10            
+E-TYPE-FLEX-ARRAY                    0              1             
+E-TYPE-INCOMPLETE                    6              1             
+E-TYPE-INDEX                         3              1             
+E-TYPE-OPERATOR                      11             8             
+E-TYPE-QUALIFIER-DISCARD             1              1             
+E-TYPE-STRUCT-FIELD                  0              1             
+E-TYPE-STRUCT-INIT                   2              2             
+E-TYPE-UNION-INIT                    1              1             
+E-TYPE-UNKNOWN-FIELD                 11             14            
+E-UNSUPPORTED-FEATURE                2              2             
+
+signature (containing TUs)             RP19           RP20          
+E-C11-SYNTAX                           68             20            
+E-CHECK-UNINIT-READ                    62             62            
+E-PP-INCLUDE-NOT-FOUND                 41             41            
+E-C11-DECLARATION                      34             13            
+E-IR-TYPE                              2              2             
+E-TYPE-ASSIGN                          19             12            
+E-TYPE-QUALIFIER-DISCARD               1              1             
+E-TYPE-INCOMPLETE                      6              1             
+E-TYPE-CONST-WRITE                     0              0             
+E-LOCAL-SLOT-LIMIT                     3              3             
+E-CHECK-ARRAY-BOUNDS                   1              1             
+E-TYPE-BITFIELD                        10             10            
+E-TYPE-OPERATOR                        11             8             
+E-C11-LVALUE                           15             15            
+E-CHECK-MISSING-RETURN                 4              4             
+E-CHECK-DIV-ZERO                       0              0             
+E-IR-SHAPE                             5              0             
+E-TYPE-ARRAY-INIT                      0              0             
+E-TYPE-UNKNOWN-FIELD                   11             14            
+E-C11-GENERIC-NO-MATCH                 0              0             
+E-C11-STATIC-ASSERT                    0              1             
+E-TYPE-UNION-INIT                      1              1             
+E-IR-LOCAL                             2              0             
+E-IR-CAST                              1              1             
+E-IR-ENTRY                             1              1             
+unknown local _res                     8              0             
+dmaengine.h:1125                       12             12            
+hdreg.h:38                             2              2             
+kernel/user.c:40                       1              1             
+
+# first-error distribution from res/*.json (all failures; first non-ignored error)
+first-error code (TU count)          RP19       RP20      
+E-CHECK-UNINIT-READ                  34         43        
+E-PP-INCLUDE-NOT-FOUND               41         41        
+E-C11-SYNTAX                         68         20        
+E-TYPE-ASSIGN                        6          6         
+E-TYPE-OPERATOR                      4          6         
+E-C11-STATIC-INIT                    3          5         
+E-TYPE-UNKNOWN-FIELD                 3          5         
+E-TYPE-BITFIELD                      3          4         
+E-CHECK-MISSING-RETURN               4          4         
+E-CHECK-NULL-DEREF                   3          3         
+E-C11-LVALUE                         3          3         
+E-TYPE-ARRAY-LENGTH                  2          2         
+E-TYPE-STRUCT-INIT                   2          2         
+E-LOCAL-SLOT-LIMIT                   2          2         
+E-IR-TYPE                            2          2         
+E-C11-DECLARATION                    12         2         
+E-UNSUPPORTED-FEATURE                2          2         
+E-IR-CAST                            1          1         
+E-TYPE-INDEX                         1          1         
+E-IR-ENTRY                           1          1         
+E-TYPE-UNION-INIT                    1          1         
+E-TYPE-QUALIFIER-DISCARD             1          1         
+E-IR-LOCAL                           2          0         
+E-IR-SHAPE                           5          0         
+E-TYPE-INCOMPLETE                    2          0         
+E-C11-UNDEFINED-FUNCTION             1          0         
+
+# totals: {'pass': 601, 'fail': 209} -> {'pass': 653, 'fail': 157}

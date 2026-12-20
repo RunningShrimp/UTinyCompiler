@@ -1,0 +1,480 @@
+# r16 cards: 25 commits on integrate/l2-fixes-r16 (70c28fb..cd309e8); card red/green summaries under fix/r16c*/ and fix/r16/c*/
+## commit subjects
+c8fa4c5 fix(c11): store overflow builtin out-pointer before lowering operands (r16 card 1)
+4bfae04 fix(c11): spill array compound literal destination across branches (r16 card 2)
+d35e9e0 fix(c11): decay aligned array members through strip_aligned once (r16 card 3)
+d53a73c fix(c11): parse abstract function-pointer types in types_compatible_p (r16 card 4)
+e65b111 fix(c11): parse parenthesized comma expressions in typeof operands (r16 card 5)
+3ef02c3 fix(c11): parse full abstract type names in sizeof and _Alignof (r16 card 6)
+bd09963 fix(c11): accept postfix ++/-- in typeof operands (r16 card 7)
+552719d fix(c11): adjust function-type parameters to function pointers (r16 card 8)
+03535a0 fix(c11): infer _Generic expression types for sizeof operands (r16 card 9)
+c0c679a fix(c11): type statement expressions statically for sizeof (r16 card 10)
+b67e48f fix(c11): parse function-pointer casts via abstract type names (r16 card 11)
+7114942 fix(c11): fold sizeof(expr) in local array length probes (r16 card 12)
+60bb222 fix(c11): allow a plain label directly before a case label (r16 card 13)
+b630dbc fix(c11): strip Aligned when typeof subscripts an array (r16 card 14)
+086e18e fix(c11): type general sizeof expressions in constant contexts (r16 card 15)
+046fa45 fix(c11): raise the typeof expression depth cap for nested masks (r16 card 16)
+01132b4 fix(c11): mirror __auto_type locals in typeof statement expressions (r16 card 17)
+4913050 fix(c11): expose every function declarator in a typedef list (r16 card 18)
+0442dc1 fix(cpreproc): expand a function-like macro whose ( is on a later line (r16 card 19)
+b08bb23 fix(c11): allow a local variable to shadow a file-scope global (r16 card 20)
+cae6136 fix(c11): keep function-pointer typedef objects as globals (r16 card 21)
+5b207ca fix(c11): declare temp slots allocated in unreachable code (r16 card 22)
+dce2fd2 feat(backend): lower indirect calls in c11-emit (r16 card 23)
+d412576 fix(backend): emit empty output section for input/clobber-only asm (r16 card 24)
+cd309e8 chore(cpreproc): keep process_file within the 300-line ratchet (r16 card 25)
+## card red/green evidence summaries
+### /home/admi/utiny-work/fix/r16c1/red-1.txt
+test overflow_builtin_operand_statement_expr_keeps_operand_stack_clean ... FAILED
+thread 'overflow_builtin_operand_statement_expr_keeps_operand_stack_clean' (3133) panicked at tests/c_gnu_builtins_overflow.rs:299:29:
+test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.67s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_gnu_builtins_overflow) | full log: /home/admi/utiny-work/fix/r16c1/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c1/green-1.txt
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.67s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_gnu_builtins_overflow) | full log: /home/admi/utiny-work/fix/r16c1/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c2/red-1.txt
+test array_compound_literal_branchy_element_keeps_stack_clean ... FAILED
+thread 'array_compound_literal_branchy_element_keeps_stack_clean' (14604) panicked at tests/c_ir_shape_stmt_expr_spill.rs:55:5:
+test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.92s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_ir_shape_stmt_expr_spill) | full log: /home/admi/utiny-work/fix/r16c2/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c2/green-1.txt
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_ir_shape_stmt_expr_spill) | full log: /home/admi/utiny-work/fix/r16c2/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c3/red-1.txt
+test aligned_array_member_pointer_arithmetic_decays_once ... FAILED
+thread 'aligned_array_member_pointer_arithmetic_decays_once' (4502) panicked at tests/c_aligned_type_compat.rs:37:5:
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_aligned_type_compat) | full log: /home/admi/utiny-work/fix/r16c3/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c3/green-1.txt
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_aligned_type_compat) | full log: /home/admi/utiny-work/fix/r16c3/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c4/red-1.txt
+test abstract_function_pointer_type_arguments ... FAILED
+thread 'abstract_function_pointer_type_arguments' (6626) panicked at tests/c_builtin_types_compatible_p.rs:48:55:
+test result: FAILED. 9 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.74s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_builtin_types_compatible_p) | full log: /home/admi/utiny-work/fix/r16c4/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c4/green-1.txt
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_builtin_types_compatible_p) | full log: /home/admi/utiny-work/fix/r16c4/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c5/red-1.txt
+test compound_literal_arguments_pass_check ... FAILED
+thread 'compound_literal_arguments_pass_check' (1347) panicked at tests/c_typeof_compound_literal_arg.rs:142:5:
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.06s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_typeof_compound_literal_arg) | full log: /home/admi/utiny-work/fix/r16c5/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c5/green-1.txt
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_typeof_compound_literal_arg) | full log: /home/admi/utiny-work/fix/r16c5/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c6/red-1.txt
+test sizeof_and_alignof_abstract_type_names ... FAILED
+thread 'sizeof_and_alignof_abstract_type_names' (5734) panicked at tests/c_sizeof_type_name_abstract.rs:24:29:
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_sizeof_type_name_abstract) | full log: /home/admi/utiny-work/fix/r16c6/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c6/green-1.txt
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_sizeof_type_name_abstract) | full log: /home/admi/utiny-work/fix/r16c6/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c7/red-1.txt
+test typeof_operand_accepts_postfix_increment ... FAILED
+thread 'typeof_operand_accepts_postfix_increment' (9173) panicked at tests/c_typeof_builtin_call_args.rs:35:5:
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_typeof_builtin_call_args) | full log: /home/admi/utiny-work/fix/r16c7/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c7/green-1.txt
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_typeof_builtin_call_args) | full log: /home/admi/utiny-work/fix/r16c7/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c8/red-1.txt
+test function_type_parameter_adjusts_to_function_pointer ... FAILED
+thread 'function_type_parameter_adjusts_to_function_pointer' (1399) panicked at tests/c_declarator_fnptr_forms.rs:58:52:
+test result: FAILED. 18 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.83s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_declarator_fnptr_forms) | full log: /home/admi/utiny-work/fix/r16c8/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c8/green-1.txt
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_declarator_fnptr_forms) | full log: /home/admi/utiny-work/fix/r16c8/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c9/red-1.txt
+test sizeof_expression_matrix_matches_clang_native ... FAILED
+test sizeof_expression_matrix_matches_clang ... FAILED
+thread 'sizeof_expression_matrix_matches_clang_native' (4458) panicked at tests/c_sizeof_expr_static_type.rs:179:29:
+thread 'sizeof_expression_matrix_matches_clang' (4457) panicked at tests/c_sizeof_expr_static_type.rs:142:13:
+test result: FAILED. 6 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_sizeof_expr_static_type) | full log: /home/admi/utiny-work/fix/r16c9/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c9/green-1.txt
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_sizeof_expr_static_type) | full log: /home/admi/utiny-work/fix/r16c9/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c10/red-1.txt
+test sizeof_expression_matrix_matches_clang ... FAILED
+test sizeof_expression_matrix_matches_clang_native ... FAILED
+thread 'sizeof_expression_matrix_matches_clang' (1640) panicked at tests/c_sizeof_expr_static_type.rs:143:13:
+thread 'sizeof_expression_matrix_matches_clang_native' (1641) panicked at tests/c_sizeof_expr_static_type.rs:180:29:
+test result: FAILED. 6 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.78s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_sizeof_expr_static_type) | full log: /home/admi/utiny-work/fix/r16c10/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c10/red-2.txt
+test sizeof_expression_matrix_matches_clang ... FAILED
+test sizeof_expression_matrix_matches_clang_native ... FAILED
+thread 'sizeof_expression_matrix_matches_clang' (1482) panicked at tests/c_sizeof_expr_static_type.rs:143:13:
+thread 'sizeof_expression_matrix_matches_clang_native' (1483) panicked at tests/c_sizeof_expr_static_type.rs:180:29:
+test result: FAILED. 6 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.64s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_sizeof_expr_static_type) | full log: /home/admi/utiny-work/fix/r16c10/red-2.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c10/green-1.txt
+test sizeof_of_an_untyped_shape_is_an_error ... FAILED
+test sizeof_expression_matrix_matches_clang_native ... FAILED
+test sizeof_expression_matrix_matches_clang ... FAILED
+thread 'sizeof_of_an_untyped_shape_is_an_error' (2401) panicked at tests/c_sizeof_expr_static_type.rs:121:5:
+thread 'sizeof_expression_matrix_matches_clang_native' (2400) panicked at tests/c_sizeof_expr_static_type.rs:180:29:
+thread 'sizeof_expression_matrix_matches_clang' (2399) panicked at tests/c_sizeof_expr_static_type.rs:143:13:
+test result: FAILED. 5 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_sizeof_expr_static_type) | full log: /home/admi/utiny-work/fix/r16c10/green-1.log
+green rc=101
+### /home/admi/utiny-work/fix/r16c10/green-2.txt
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_sizeof_expr_static_type) | full log: /home/admi/utiny-work/fix/r16c10/green-2.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c11/red-1.txt
+test cast_to_function_pointer_type ... FAILED
+thread 'cast_to_function_pointer_type' (2320) panicked at tests/c_declarator_fnptr_forms.rs:58:52:
+test result: FAILED. 19 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_declarator_fnptr_forms) | full log: /home/admi/utiny-work/fix/r16c11/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c11/green-1.txt
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_declarator_fnptr_forms) | full log: /home/admi/utiny-work/fix/r16c11/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c12/red-1.txt
+test local_sizeof_array_with_trailing_aligned_attribute ... FAILED
+thread 'local_sizeof_array_with_trailing_aligned_attribute' (6009) panicked at tests/c_aligned_type_compat.rs:37:5:
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_aligned_type_compat) | full log: /home/admi/utiny-work/fix/r16c12/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c12/green-1.txt
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_aligned_type_compat) | full log: /home/admi/utiny-work/fix/r16c12/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c13/red-1.txt
+test label_directly_before_case_is_accepted ... FAILED
+thread 'label_directly_before_case_is_accepted' (8797) panicked at tests/c_goto_init.rs:57:5:
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_goto_init) | full log: /home/admi/utiny-work/fix/r16c13/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c13/green-1.txt
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_goto_init) | full log: /home/admi/utiny-work/fix/r16c13/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c14/red-1.txt
+test typeof_subscript_of_aligned_array_member ... FAILED
+thread 'typeof_subscript_of_aligned_array_member' (11418) panicked at tests/c_aligned_type_compat.rs:37:5:
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_aligned_type_compat) | full log: /home/admi/utiny-work/fix/r16c14/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c14/green-1.txt
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_aligned_type_compat) | full log: /home/admi/utiny-work/fix/r16c14/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c15/red-1.txt
+test sizeof_member_expression_local_array_length ... FAILED
+thread 'sizeof_member_expression_local_array_length' (14183) panicked at tests/c_sizeof_type_name_abstract.rs:24:29:
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_sizeof_type_name_abstract) | full log: /home/admi/utiny-work/fix/r16c15/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c15/green-1.txt
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_sizeof_type_name_abstract) | full log: /home/admi/utiny-work/fix/r16c15/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c16/red-1.txt
+test typeof_nested_generic_mask_expression ... FAILED
+thread 'typeof_nested_generic_mask_expression' (1341) panicked at tests/c_typeof_builtin_call_args.rs:35:5:
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_typeof_builtin_call_args) | full log: /home/admi/utiny-work/fix/r16c16/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c16/green-1.txt
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_typeof_builtin_call_args) | full log: /home/admi/utiny-work/fix/r16c16/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c17/red-1.txt
+test typeof_statement_expr_auto_type_declarations ... FAILED
+thread 'typeof_statement_expr_auto_type_declarations' (4513) panicked at tests/c_typeof_stmt_expr.rs:237:5:
+test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.09s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_typeof_stmt_expr) | full log: /home/admi/utiny-work/fix/r16c17/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c17/green-1.txt
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_typeof_stmt_expr) | full log: /home/admi/utiny-work/fix/r16c17/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c18/red-1.txt
+test function_typedef_multi_declarators_register_all_names ... FAILED
+thread 'function_typedef_multi_declarators_register_all_names' (1363) panicked at tests/c_function_typedef_list.rs:46:5:
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_function_typedef_list) | full log: /home/admi/utiny-work/fix/r16c18/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c18/green-1.txt
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_function_typedef_list) | full log: /home/admi/utiny-work/fix/r16c18/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c19/red-1.txt
+test invocation_open_paren_on_next_line ... FAILED
+thread 'invocation_open_paren_on_next_line' (6911) panicked at tests/c_macro_multiline_cond.rs:226:39:
+test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_macro_multiline_cond) | full log: /home/admi/utiny-work/fix/r16c19/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c19/green-1.txt
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_macro_multiline_cond) | full log: /home/admi/utiny-work/fix/r16c19/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c20/red-1.txt
+test local_variable_may_shadow_file_scope_global ... FAILED
+thread 'local_variable_may_shadow_file_scope_global' (11091) panicked at tests/c_local_shadow_global.rs:37:29:
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_local_shadow_global) | full log: /home/admi/utiny-work/fix/r16c20/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c20/green-1.txt
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_local_shadow_global) | full log: /home/admi/utiny-work/fix/r16c20/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c21/red-1.txt
+test function_pointer_typedef_object_is_a_global_variable ... FAILED
+thread 'function_pointer_typedef_object_is_a_global_variable' (1337) panicked at tests/c_fnptr_typedef_global.rs:37:29:
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_fnptr_typedef_global) | full log: /home/admi/utiny-work/fix/r16c21/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c21/green-1.txt
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_fnptr_typedef_global) | full log: /home/admi/utiny-work/fix/r16c21/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c22/red-1.txt
+test unreachable_switch_keeps_scrutinee_slot_declared ... FAILED
+thread 'unreachable_switch_keeps_scrutinee_slot_declared' (3584) panicked at tests/c_ir_shape_stmt_expr_spill.rs:55:5:
+test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.86s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_ir_shape_stmt_expr_spill) | full log: /home/admi/utiny-work/fix/r16c22/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c22/green-1.txt
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_ir_shape_stmt_expr_spill) | full log: /home/admi/utiny-work/fix/r16c22/green-1.log
+green rc=0
+### /home/admi/utiny-work/fix/r16c23/red-1.build.txt
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: build --locked -p utiny-cli --bin utiny) | full log: /home/admi/utiny-work/fix/r16c23/red-1.build.log
+### /home/admi/utiny-work/fix/r16c23/red-1.txt
+test n03_function_pointer_indirect_call ... FAILED
+thread 'n03_function_pointer_indirect_call' (7299) panicked at tests/native_obj_global_defs.rs:161:5:
+test result: FAILED. 15 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.20s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test native_obj_global_defs) | full log: /home/admi/utiny-work/fix/r16c23/red-1.log
+red rc=101
+build rc=0 sha16=0d62de959ec3e2a0
+test rc=101
+test n03_function_pointer_indirect_call ... FAILED
+thread 'n03_function_pointer_indirect_call' (1493) panicked at tests/native_obj_global_defs.rs:161:5:
+test result: FAILED. 15 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.28s
+### /home/admi/utiny-work/fix/r16c23/green-1.build.txt
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: build --locked -p utiny-cli --bin utiny) | full log: /home/admi/utiny-work/fix/r16c23/green-1.build.log
+### /home/admi/utiny-work/fix/r16c23/green-1.txt
+test n03_function_pointer_indirect_call ... FAILED
+thread 'n03_function_pointer_indirect_call' (8224) panicked at tests/native_obj_global_defs.rs:161:5:
+test result: FAILED. 15 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test native_obj_global_defs) | full log: /home/admi/utiny-work/fix/r16c23/green-1.log
+green rc=101
+build rc=0 sha16=b2b1752efd704c22
+test rc=0
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.69s
+### /home/admi/utiny-work/fix/r16c24/red-1.txt
+test input_only_and_clobber_only_asm_keep_empty_output_colon ... FAILED
+thread 'input_only_and_clobber_only_asm_keep_empty_output_colon' (1276) panicked at tests/c11_native_asm_macro_operands.rs:251:5:
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c11_native_asm_macro_operands) | full log: /home/admi/utiny-work/fix/r16c24/red-1.log
+red rc=101
+### /home/admi/utiny-work/fix/r16c24/green-1.txt
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c11_native_asm_macro_operands) | full log: /home/admi/utiny-work/fix/r16c24/green-1.log
+green rc=0
+## card gate results (fix/r16/c*/gate.out)
+### /home/admi/utiny-work/fix/r16/c1/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=c8fa4c5 binary_sha16=9656e91a4d8e9ead status=[]
+### /home/admi/utiny-work/fix/r16/c2/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=4bfae04 binary_sha16=819da3fd9428385b status=[]
+### /home/admi/utiny-work/fix/r16/c3/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=d35e9e0 binary_sha16=ea4b98ce00d8399c status=[]
+### /home/admi/utiny-work/fix/r16/c4/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=d53a73c binary_sha16=0ce95c102dc0eaca status=[]
+### /home/admi/utiny-work/fix/r16/c5/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=e65b111 binary_sha16=94ff0d15be329705 status=[]
+### /home/admi/utiny-work/fix/r16/c6/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=3ef02c3 binary_sha16=ef49c3fc93081078 status=[]
+### /home/admi/utiny-work/fix/r16/c7/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=bd09963 binary_sha16=b0dde5a0992569af status=[]
+### /home/admi/utiny-work/fix/r16/c8/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=552719d binary_sha16=202795459673940b status=[]
+### /home/admi/utiny-work/fix/r16/c9/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=03535a0 binary_sha16=03718919e8f66a8a status=[]
+### /home/admi/utiny-work/fix/r16/c10/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=c0c679a binary_sha16=41551defd5ceaf99 status=[]
+### /home/admi/utiny-work/fix/r16/c11/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=b67e48f binary_sha16=344a13729918f97b status=[]
+### /home/admi/utiny-work/fix/r16/c12/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=7114942 binary_sha16=8642a439de5e9432 status=[]
+### /home/admi/utiny-work/fix/r16/c13/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=60bb222 binary_sha16=0913b0ec8bd20eb8 status=[]
+### /home/admi/utiny-work/fix/r16/c14/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=b630dbc binary_sha16=efc34bb5765716ad status=[]
+### /home/admi/utiny-work/fix/r16/c15/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=086e18e binary_sha16=7a59880d7521c7e4 status=[]
+### /home/admi/utiny-work/fix/r16/c16/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=046fa45 binary_sha16=34a5c0aeaa19c688 status=[]
+### /home/admi/utiny-work/fix/r16/c17/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=01132b4 binary_sha16=b6584b1a2288dbeb status=[]
+### /home/admi/utiny-work/fix/r16/c18/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=4913050 binary_sha16=16f3d51a1ad89e3b status=[]
+### /home/admi/utiny-work/fix/r16/c19/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=0442dc1 binary_sha16=2df2da1702ec9556 status=[]
+### /home/admi/utiny-work/fix/r16/c20/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=b08bb23 binary_sha16=1fbb473be4e998cd status=[]
+### /home/admi/utiny-work/fix/r16/c21/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=cae6136 binary_sha16=8cdb81b196d6e3e5 status=[]
+### /home/admi/utiny-work/fix/r16/c22/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=5b207ca binary_sha16=0d62de959ec3e2a0 status=[]
+### /home/admi/utiny-work/fix/r16/c23/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=dce2fd2 binary_sha16=444c821e5e5dc820 status=[]
+### /home/admi/utiny-work/fix/r16/c24/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=d412576 binary_sha16=28c1aa571d3e21b0 status=[]
+### /home/admi/utiny-work/fix/r16/c25/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=cd309e8 binary_sha16=fae2916db309c704 status=[]

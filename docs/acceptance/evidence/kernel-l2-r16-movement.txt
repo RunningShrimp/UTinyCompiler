@@ -1,0 +1,125 @@
+# RP19 -> RP20 movement details (fix/v08/rp20-movement.txt, r16-movement.sh):
+# TUs covered: rp19=810 rp20=810
+RP19 pass -> RP20 pass : 601
+RP19 pass -> RP20 fail : 0
+RP19 fail -> RP20 PASS : 52
+  FIXED arch/x86/boot/compressed/misc.o
+  FIXED arch/x86/events/amd/core.o
+  FIXED arch/x86/events/intel/p4.o
+  FIXED arch/x86/kernel/apic/apic.o
+  FIXED arch/x86/kernel/cpu/topology_common.o
+  FIXED arch/x86/kernel/dumpstack_64.o
+  FIXED arch/x86/kernel/fpu/bugs.o
+  FIXED arch/x86/kernel/fpu/signal.o
+  FIXED arch/x86/kernel/head64.o
+  FIXED arch/x86/kernel/irq.o
+  FIXED arch/x86/kernel/irq_work.o
+  FIXED arch/x86/kernel/ptrace.o
+  FIXED arch/x86/kernel/signal_64.o
+  FIXED arch/x86/kernel/traps.o
+  FIXED arch/x86/mm/tlb.o
+  FIXED arch/x86/realmode/init.o
+  FIXED block/blk-settings.o
+  FIXED block/disk-events.o
+  FIXED drivers/input/mouse/alps.o
+  FIXED drivers/input/serio/serport.o
+  FIXED drivers/misc/mei/bus.o
+  FIXED drivers/misc/mei/hw-me.o
+  FIXED drivers/misc/mei/main.o
+  FIXED drivers/pci/setup-bus.o
+  FIXED drivers/tty/pty.o
+  FIXED drivers/tty/tty_io.o
+  FIXED drivers/tty/tty_ioctl.o
+  FIXED drivers/tty/vt/consolemap.o
+  FIXED drivers/tty/vt/ucs.o
+  FIXED drivers/tty/vt/vt_ioctl.o
+  FIXED drivers/video/fbdev/core/fb_chrdev.o
+  FIXED fs/devpts/inode.o
+  FIXED fs/exec.o
+  FIXED fs/file.o
+  FIXED fs/nsfs.o
+  FIXED fs/pidfs.o
+  FIXED fs/proc/proc_sysctl.o
+  FIXED fs/proc/root.o
+  FIXED fs/ramfs/inode.o
+  FIXED init/do_mounts.o
+  FIXED kernel/events/callchain.o
+  FIXED kernel/ptrace.o
+  FIXED kernel/rcu/srcutiny.o
+  FIXED kernel/sched/build_utility.o
+  FIXED kernel/smpboot.o
+  FIXED kernel/sys.o
+  FIXED lib/kobject_uevent.o
+  FIXED lib/objpool.o
+  FIXED mm/mempool.o
+  FIXED mm/page-writeback.o
+  FIXED mm/vma.o
+  FIXED mm/vma_exec.o
+RP19 fail -> RP20 fail : 157
+among fail->fail by n_other: fewer=20 same=132 more=5
+
+# RP19 first other error -> RP20 first other error (fail->fail groups, top 40)
+     6  E-PP-INCLUDE-NOT-FOUND | tools/include/linux/types.h:5:1  ==>  E-PP-INCLUDE-NOT-FOUND | tools/include/linux/types.h:5:1  | e.g. tools/objtool/librbtree.o
+     6  E-CHECK-UNINIT-READ | include/linux/dmaengine.h:1125:39  ==>  E-CHECK-UNINIT-READ | include/linux/dmaengine.h:1125:39  | e.g. drivers/tty/serial/8250/8250_mid.o
+     3  E-PP-INCLUDE-NOT-FOUND | arch/x86/tools/relocs.h:5:1  ==>  E-PP-INCLUDE-NOT-FOUND | arch/x86/tools/relocs.h:5:1  | e.g. arch/x86/tools/relocs_64.o
+     2  E-C11-SYNTAX | include/linux/filter.h:1846:24  ==>  E-TYPE-UNKNOWN-FIELD | include/linux/filter.h:747:52  | e.g. arch/x86/kernel/cpu/bugs.o
+     2  E-C11-SYNTAX | include/uapi/linux/hdreg.h:58:3  ==>  E-C11-SYNTAX | include/uapi/linux/hdreg.h:58:3  | e.g. drivers/block/virtio_blk.o
+     2  E-IR-TYPE | None:None:None  ==>  E-IR-TYPE | None:None:None  | e.g. kernel/ksysfs.o
+     1  E-CHECK-UNINIT-READ | fs/iomap/buffered-io.c:542:26  ==>  E-CHECK-UNINIT-READ | fs/iomap/buffered-io.c:542:26  | e.g. fs/iomap/buffered-io.o
+     1  E-TYPE-ASSIGN | arch/x86/boot/pm.c:69:19  ==>  E-TYPE-ASSIGN | arch/x86/boot/pm.c:69:19  | e.g. arch/x86/boot/pm.o
+     1  E-TYPE-QUALIFIER-DISCARD | mm/debug.c:115:1  ==>  E-TYPE-QUALIFIER-DISCARD | mm/debug.c:115:1  | e.g. mm/debug.o
+     1  E-CHECK-UNINIT-READ | mm/vmstat.c:1562:18  ==>  E-CHECK-UNINIT-READ | mm/vmstat.c:1562:18  | e.g. mm/vmstat.o
+     1  E-C11-STATIC-INIT | fs/kernfs/file.c:987:1  ==>  E-C11-STATIC-INIT | fs/kernfs/file.c:987:1  | e.g. fs/kernfs/file.o
+     1  E-CHECK-UNINIT-READ | lib/scatterlist.c:347:18  ==>  E-CHECK-UNINIT-READ | lib/scatterlist.c:347:18  | e.g. lib/scatterlist.o
+     1  E-PP-INCLUDE-NOT-FOUND | scripts/kconfig/conf.c:6:1  ==>  E-PP-INCLUDE-NOT-FOUND | scripts/kconfig/conf.c:6:1  | e.g. scripts/kconfig/conf.o
+     1  E-C11-SYNTAX | arch/x86/kernel/cpu/cacheinfo.c:190:2  ==>  E-C11-SYNTAX | arch/x86/kernel/cpu/cacheinfo.c:190:2  | e.g. arch/x86/kernel/cpu/cacheinfo.o
+     1  E-C11-SYNTAX | include/linux/filter.h:1846:24  ==>  E-C11-SYNTAX | kernel/events/core.c:10551:10  | e.g. kernel/events/core.o
+     1  E-C11-SYNTAX | arch/x86/mm/pat/memtype.c:372:13  ==>  E-C11-SYNTAX | arch/x86/mm/pat/memtype.c:372:13  | e.g. arch/x86/mm/pat/memtype.o
+     1  E-C11-SYNTAX | kernel/sched/deadline.c:2652:13  ==>  E-C11-SYNTAX | kernel/sched/deadline.c:2652:13  | e.g. kernel/sched/build_policy.o
+     1  E-PP-INCLUDE-NOT-FOUND | scripts/kconfig/menu.c:6:1  ==>  E-PP-INCLUDE-NOT-FOUND | scripts/kconfig/menu.c:6:1  | e.g. scripts/kconfig/menu.o
+     1  E-CHECK-UNINIT-READ | mm/vmscan.c:737:52  ==>  E-CHECK-UNINIT-READ | mm/vmscan.c:737:52  | e.g. mm/vmscan.o
+     1  E-CHECK-MISSING-RETURN | fs/open.c:196:1  ==>  E-CHECK-MISSING-RETURN | fs/open.c:196:1  | e.g. fs/open.o
+     1  E-C11-SYNTAX | drivers/tty/serial/8250/8250_mxpcie.c:163:1  ==>  E-CHECK-UNINIT-READ | include/linux/dmaengine.h:1125:39  | e.g. drivers/tty/serial/8250/8250_mxpcie.o
+     1  E-C11-LVALUE | arch/x86/events/zhaoxin/core.c:541:1  ==>  E-C11-LVALUE | arch/x86/events/zhaoxin/core.c:541:1  | e.g. arch/x86/events/zhaoxin/core.o
+     1  E-PP-INCLUDE-NOT-FOUND | scripts/kconfig/expr.c:6:1  ==>  E-PP-INCLUDE-NOT-FOUND | scripts/kconfig/expr.c:6:1  | e.g. scripts/kconfig/expr.o
+     1  E-CHECK-UNINIT-READ | mm/swapfile.c:3851:29  ==>  E-CHECK-UNINIT-READ | mm/swapfile.c:3851:29  | e.g. mm/swapfile.o
+     1  E-PP-INCLUDE-NOT-FOUND | tools/lib/subcmd/help.c:2:1  ==>  E-PP-INCLUDE-NOT-FOUND | tools/lib/subcmd/help.c:2:1  | e.g. tools/objtool/libsubcmd/help.o
+     1  E-CHECK-UNINIT-READ | mm/mprotect.c:387:7  ==>  E-CHECK-UNINIT-READ | mm/mprotect.c:387:7  | e.g. mm/mprotect.o
+     1  E-CHECK-MISSING-RETURN | drivers/tty/tty_ldsem.c:117:1  ==>  E-CHECK-MISSING-RETURN | drivers/tty/tty_ldsem.c:117:1  | e.g. drivers/tty/tty_ldsem.o
+     1  E-PP-INCLUDE-NOT-FOUND | scripts/sorttable.c:23:1  ==>  E-PP-INCLUDE-NOT-FOUND | scripts/sorttable.c:23:1  | e.g. scripts/sorttable.o
+     1  E-PP-INCLUDE-NOT-FOUND | arch/x86/entry/vdso/common/vclock_gettime.c:16:1  ==>  E-PP-INCLUDE-NOT-FOUND | arch/x86/entry/vdso/common/vclock_gettime.c:16:1  | e.g. arch/x86/entry/vdso/vdso64/vclock_gettime.o
+     1  E-CHECK-UNINIT-READ | kernel/exit.c:224:16  ==>  E-CHECK-UNINIT-READ | kernel/exit.c:224:16  | e.g. kernel/exit.o
+     1  E-IR-CAST | None:None:None  ==>  E-IR-CAST | None:None:None  | e.g. mm/rmap.o
+     1  E-TYPE-ASSIGN | arch/x86/pci/irq.c:966:57  ==>  E-TYPE-ASSIGN | arch/x86/pci/irq.c:966:57  | e.g. arch/x86/pci/irq.o
+     1  E-CHECK-UNINIT-READ | kernel/printk/nbcon.c:1532:1  ==>  E-CHECK-UNINIT-READ | kernel/printk/nbcon.c:1532:1  | e.g. kernel/printk/nbcon.o
+     1  E-TYPE-OPERATOR | drivers/tty/serial/serial_port.c:116:1  ==>  E-TYPE-OPERATOR | drivers/tty/serial/serial_port.c:116:1  | e.g. drivers/tty/serial/serial_port.o
+     1  E-PP-INCLUDE-NOT-FOUND | scripts/kconfig/util.c:7:1  ==>  E-PP-INCLUDE-NOT-FOUND | scripts/kconfig/util.c:7:1  | e.g. scripts/kconfig/util.o
+     1  E-PP-INCLUDE-NOT-FOUND | scripts/elf-parse.c:1:1  ==>  E-PP-INCLUDE-NOT-FOUND | scripts/elf-parse.c:1:1  | e.g. scripts/elf-parse.o
+     1  E-PP-INCLUDE-NOT-FOUND | scripts/include/xalloc.h:6:1  ==>  E-PP-INCLUDE-NOT-FOUND | scripts/include/xalloc.h:6:1  | e.g. scripts/mod/symsearch.o
+     1  E-CHECK-UNINIT-READ | mm/slub.c:5819:18  ==>  E-CHECK-UNINIT-READ | mm/slub.c:5819:18  | e.g. mm/slub.o
+     1  E-C11-SYNTAX | kernel/time/clocksource.c:369:1  ==>  E-C11-SYNTAX | kernel/time/clocksource.c:369:1  | e.g. kernel/time/clocksource.o
+     1  E-C11-SYNTAX | fs/readdir.c:207:12  ==>  E-C11-SYNTAX | fs/readdir.c:207:12  | e.g. fs/readdir.o
+
+# RP20 first-error distribution (all failures vs image+boot)
+  E-CHECK-UNINIT-READ                  all=43   img+boot=43
+  E-PP-INCLUDE-NOT-FOUND               all=41   img+boot=5
+  E-C11-SYNTAX                         all=20   img+boot=20
+  E-TYPE-ASSIGN                        all=6    img+boot=6
+  E-TYPE-OPERATOR                      all=6    img+boot=6
+  E-TYPE-UNKNOWN-FIELD                 all=5    img+boot=5
+  E-C11-STATIC-INIT                    all=5    img+boot=5
+  E-TYPE-BITFIELD                      all=4    img+boot=4
+  E-CHECK-MISSING-RETURN               all=4    img+boot=4
+  E-CHECK-NULL-DEREF                   all=3    img+boot=3
+  E-C11-LVALUE                         all=3    img+boot=3
+  E-C11-DECLARATION                    all=2    img+boot=2
+  E-TYPE-STRUCT-INIT                   all=2    img+boot=2
+  E-UNSUPPORTED-FEATURE                all=2    img+boot=0
+  E-TYPE-ARRAY-LENGTH                  all=2    img+boot=2
+  E-LOCAL-SLOT-LIMIT                   all=2    img+boot=2
+  E-IR-TYPE                            all=2    img+boot=2
+  E-TYPE-QUALIFIER-DISCARD             all=1    img+boot=1
+  E-TYPE-INDEX                         all=1    img+boot=1
+  E-IR-CAST                            all=1    img+boot=1
+  E-IR-ENTRY                           all=1    img+boot=1
+  E-TYPE-UNION-INIT                    all=1    img+boot=1

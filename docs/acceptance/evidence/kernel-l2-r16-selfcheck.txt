@@ -1,0 +1,45 @@
+# V-08 r16 evidence (collected 2026-12-21 00:41:42)
+integration: integrate/l2-fixes-r16 @ cd309e8b186a1a5b82fdac39751f9981f327f312
+commits since r15 (70c28fb): 25
+cd309e8 chore(cpreproc): keep process_file within the 300-line ratchet (r16 card 25)
+d412576 fix(backend): emit empty output section for input/clobber-only asm (r16 card 24)
+dce2fd2 feat(backend): lower indirect calls in c11-emit (r16 card 23)
+5b207ca fix(c11): declare temp slots allocated in unreachable code (r16 card 22)
+cae6136 fix(c11): keep function-pointer typedef objects as globals (r16 card 21)
+b08bb23 fix(c11): allow a local variable to shadow a file-scope global (r16 card 20)
+0442dc1 fix(cpreproc): expand a function-like macro whose ( is on a later line (r16 card 19)
+4913050 fix(c11): expose every function declarator in a typedef list (r16 card 18)
+01132b4 fix(c11): mirror __auto_type locals in typeof statement expressions (r16 card 17)
+046fa45 fix(c11): raise the typeof expression depth cap for nested masks (r16 card 16)
+086e18e fix(c11): type general sizeof expressions in constant contexts (r16 card 15)
+b630dbc fix(c11): strip Aligned when typeof subscripts an array (r16 card 14)
+60bb222 fix(c11): allow a plain label directly before a case label (r16 card 13)
+7114942 fix(c11): fold sizeof(expr) in local array length probes (r16 card 12)
+b67e48f fix(c11): parse function-pointer casts via abstract type names (r16 card 11)
+c0c679a fix(c11): type statement expressions statically for sizeof (r16 card 10)
+03535a0 fix(c11): infer _Generic expression types for sizeof operands (r16 card 9)
+552719d fix(c11): adjust function-type parameters to function pointers (r16 card 8)
+bd09963 fix(c11): accept postfix ++/-- in typeof operands (r16 card 7)
+3ef02c3 fix(c11): parse full abstract type names in sizeof and _Alignof (r16 card 6)
+e65b111 fix(c11): parse parenthesized comma expressions in typeof operands (r16 card 5)
+d53a73c fix(c11): parse abstract function-pointer types in types_compatible_p (r16 card 4)
+d35e9e0 fix(c11): decay aligned array members through strip_aligned once (r16 card 3)
+4bfae04 fix(c11): spill array compound literal destination across branches (r16 card 2)
+c8fa4c5 fix(c11): store overflow builtin out-pointer before lowering operands (r16 card 1)
+debug: fae2916db309c70431ca1f61381dd114c19eef8bb077b5dcb22f0384231c90a4 size=54232272 /home/admi/utiny-work/bin/utiny-r16-dbg
+release: 650bf2fed821fea99c1d2ad68f7885c093e354c39d3f1230d06e67b1912807c7 size=25329744 /home/admi/utiny-work/bin/utiny-r16
+Cargo diff lines since r15: 0
+self-check rc=0 (1 PASS line)
+compiler_oracle                  test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured;
+rustc_diagnostics_parity         test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 
+frontend_spi_contract            test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 
+incremental_parity               test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 
+v03_m5_parallel_incremental      test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 
+compiler_cli                     test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured;
+pure_compiler_cli_contract       test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 
+ir_vm                            test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured;
+fixture_known_red_ratchet        test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 
+# --- self-check tail (fix/v08/selfcheck-r16.log)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.77s
+PASS: self-check

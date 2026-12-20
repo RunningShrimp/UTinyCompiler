@@ -1,0 +1,30 @@
+# r16 coverage gate: the AGENTS.md command, ONE invocation on integrate/l2-fixes-r16 @ cd309e8 (fresh target-cov16)
+target dir removed; starting the canonical coverage command
+coverage rc=0 (64 = lock wait timed out) after 576 s
+under instrumentation: targets=327 passed=2029 failed=0 ignored=4 could-not-compile=0  (must equal the plain gate summary above)
+FAILED tests (0): 
+lcov-r16.info: lines hit 134558 of 163104 = 82.50% | functions hit 6623 of 7651 = 86.56%
+profraw files: 1105 | log lines: 4111
+=== now ===
+2026-12-21 00:31:22
+=== EXIT=0 ===
+R16 coverage rc=0
+# per crate (lines hit / lines found, from fix/i16/lcov-r16.info)
+utiny-frontend-minilang       2920 /    4029 = 72.47%
+utiny-frontend-rust          18686 /   24497 = 76.28%
+utiny-frontend-cpp           18266 /   23653 = 77.22%
+utiny-backend                 9139 /   11233 = 81.36%
+utiny-frontend-go            15698 /   19080 = 82.27%
+utiny-ir                     13182 /   15935 = 82.72%
+utiny-core                    3686 /    4409 = 83.60%
+utiny-lir                     5818 /    6898 = 84.34%
+utiny-frontend-spi             193 /     227 = 85.02%
+utiny-frontend-c             20574 /   23883 = 86.14%
+utiny-frontend-cpreproc       1819 /    2095 = 86.83%
+utiny-cli                     1522 /    1736 = 87.67%
+utiny-frontends                 76 /      86 = 88.37%
+utiny-frontend-python        13726 /   15517 = 88.46%
+utiny-driver                  6097 /    6560 = 92.94%
+utiny-stdlib                  2891 /    2993 = 96.59%
+utiny-frontends-common         145 /     150 = 96.67%
+utiny-query                    120 /     123 = 97.56%

@@ -1,0 +1,850 @@
+# RP20: full re-probe of the 810 config-l3 kernel C TUs on the r16 debug binary (cd309e8 / fae2916db309c704)
+# Same freestanding manifests with __OPTIMIZE__=1 as RP19; no manifest input change this round.
+rp20 binary=fae2916db309c704 mtime=2026-12-21 00:20:27 list=810
+RP20 results: 810 / 810
+# cluster below is rp-cluster.sh rp20 rp19 (fix/v08/rp20-cluster.txt)
+rp20 results: 810 / list 810 | {'rc=0': 653, 'rc=1': 157} | panics: 0 [] | timeouts: 0 []
+PASSING (rc=0): 653 | by bucket: {'boot': 29, 'image': 618, 'vdso': 4, 'host': 2}
+   arch/x86/boot/a20.o arch/x86/boot/cmdline.o arch/x86/boot/compressed/cmdline.o arch/x86/boot/compressed/cpuflags.o arch/x86/boot/compressed/error.o arch/x86/boot/compressed/ident_map_64.o arch/x86/boot/compressed/idt_64.o arch/x86/boot/c
+A. only asm-goto/varargs errors: 0 | by bucket: {}
+B. TUs with other errors: 157 | by bucket: {'image': 112, 'host': 41, 'boot': 2, 'vdso': 2}
+   first other error by code (all, 157 TUs): [('E-CHECK-UNINIT-READ', 43), ('E-PP-INCLUDE-NOT-FOUND', 41), ('E-C11-SYNTAX', 20), ('E-TYPE-ASSIGN', 6), ('E-TYPE-OPERATOR', 6), ('E-TYPE-UNKNOWN-FIELD', 5), ('E-C11-STATIC-INIT', 5), ('E-TYPE-B
+   first other error by code (image+boot, 114 TUs): [('E-CHECK-UNINIT-READ', 43), ('E-C11-SYNTAX', 20), ('E-TYPE-ASSIGN', 6), ('E-TYPE-OPERATOR', 6), ('E-TYPE-UNKNOWN-FIELD', 5), ('E-C11-STATIC-INIT', 5), ('E-TYPE-BITFIELD', 4), ('E-CHECK-M
+C. clusters of the FIRST other error (image+boot)
+ 10  E-CHECK-UNINIT-READ          dmaengine.h:1125:39              variable `spinlock_flags` may be uninitialized when used her | e.g. drivers/tty/serial/8250/8250_core.o
+  2  E-C11-SYNTAX                 hdreg.h:58:3                     expected C11 type specifier | e.g. block/ioctl.o
+  2  E-TYPE-UNKNOWN-FIELD         filter.h:747:52                  struct bpf_prog has no field insnsi | e.g. arch/x86/kernel/cpu/bugs.o
+  1  E-C11-DECLARATION            fair.c:544:13                    function __builtin_strcmp is not declared at this point | e.g. kernel/sched/fair.o
+  1  E-C11-DECLARATION            init_task.c:24:1                 unknown local init_task | e.g. init/init_task.o
+  1  E-C11-LVALUE                 core.c:541:1                     cannot take address of non-addressable local __quirk | e.g. arch/x86/events/zhaoxin/core.o
+  1  E-C11-LVALUE                 hw_nmi.c:56:1                    cannot take address of non-addressable local nmi_cpu_backtra | e.g. arch/x86/kernel/apic/hw_nmi.o
+  1  E-C11-LVALUE                 p6.c:255:1                       cannot take address of non-addressable local __quirk | e.g. arch/x86/events/intel/p6.o
+  1  E-C11-STATIC-INIT            alternative.c:2201:15            initializer of static local 'int3_exception_nb' is not a com | e.g. arch/x86/kernel/alternative.o
+  1  E-C11-STATIC-INIT            file.c:987:1                     initializer of static local 'kernfs_notify_work' is not a co | e.g. fs/kernfs/file.o
+  1  E-C11-STATIC-INIT            random.c:245:1                   initializer of static local 'next_reseed' is not a compile-t | e.g. drivers/char/random.o
+  1  E-C11-STATIC-INIT            reboot.c:840:1                   initializer of static local 'cad_work' is not a compile-time | e.g. kernel/reboot.o
+  1  E-C11-STATIC-INIT            vsprintf.c:773:19                initializer of static local 'fill_ptr_key_nb' is not a compi | e.g. lib/vsprintf.o
+  1  E-C11-SYNTAX                 cacheinfo.c:190:2                expected expression | e.g. arch/x86/kernel/cpu/cacheinfo.o
+  1  E-C11-SYNTAX                 clocksource.c:369:1              unknown member in typeof(...) expression | e.g. kernel/time/clocksource.o
+  1  E-C11-SYNTAX                 core.c:10551:10                  expected symbol ) | e.g. kernel/events/core.o
+  1  E-C11-SYNTAX                 core.c:8604:1                    expected expression | e.g. arch/x86/events/intel/core.o
+  1  E-C11-SYNTAX                 csum-partial_64.c:82:45          expected symbol ( | e.g. arch/x86/lib/csum-partial_64.o
+  1  E-C11-SYNTAX                 datastore.c:85:3                 expected expression | e.g. lib/vdso/datastore.o
+  1  E-C11-SYNTAX                 deadline.c:2652:13               expected symbol , | e.g. kernel/sched/build_policy.o
+  1  E-C11-SYNTAX                 ds.c:342:2                       expected expression | e.g. arch/x86/events/intel/ds.o
+  1  E-C11-SYNTAX                 eventpoll.h:97:1                 expected symbol ; | e.g. fs/file_table.o
+  1  E-C11-SYNTAX                 ibs.c:1101:2                     expected expression | e.g. arch/x86/events/amd/ibs.o
+  1  E-C11-SYNTAX                 ioctl.c:533:2                    expected expression | e.g. fs/ioctl.o
+  1  E-C11-SYNTAX                 keyboard.c:2113:29               expected expression | e.g. drivers/tty/vt/keyboard.o
+  1  E-C11-SYNTAX                 memtype.c:372:13                 expected declarator identifier | e.g. arch/x86/mm/pat/memtype.o
+  1  E-C11-SYNTAX                 namei.c:2629:17                  expected expression | e.g. fs/namei.o
+  1  E-C11-SYNTAX                 percpu.c:2488:19                 unsupported sizeof(expression) operand: its type is not know | e.g. mm/percpu.o
+  1  E-C11-SYNTAX                 readdir.c:207:12                 expected symbol ; | e.g. fs/readdir.o
+  1  E-C11-SYNTAX                 select.c:789:8                   expected symbol ; | e.g. fs/select.o
+  1  E-C11-SYNTAX                 virtio_ring.c:281:50             unknown member in typeof(...) expression | e.g. drivers/virtio/virtio_ring.o
+  1  E-CHECK-MISSING-RETURN       mount.c:291:1                    not all control paths return a value of type `struct dentry* | e.g. fs/kernfs/mount.o
+  1  E-CHECK-MISSING-RETURN       open.c:196:1                     not all control paths return a value of type `int` | e.g. fs/open.o
+  1  E-CHECK-MISSING-RETURN       tty_ldsem.c:117:1                not all control paths return a value of type `int` | e.g. drivers/tty/tty_ldsem.o
+  1  E-CHECK-MISSING-RETURN       vmalloc.c:178:1                  not all control paths return a value of type `int` | e.g. mm/vmalloc.o
+  1  E-CHECK-NULL-DEREF           gup.c:1393:24                    dereference of null pointer | e.g. mm/gup.o
+  1  E-CHECK-NULL-DEREF           page_alloc.c:3415:50             dereference of null pointer | e.g. mm/page_alloc.o
+  1  E-CHECK-NULL-DEREF           super.c:851:1                    dereference of null pointer | e.g. fs/super.o
+  1  E-CHECK-UNINIT-READ          array.c:599:30                   variable `min_flt` may be uninitialized when used here | e.g. fs/proc/array.o
+  1  E-CHECK-UNINIT-READ          bio.c:581:34                     variable `p` may be uninitialized when used here | e.g. block/bio.o
+D. clusters over ALL other errors (image+boot, first 60 per TU)
+ 12  E-CHECK-UNINIT-READ          dmaengine.h:1125:39              variable `spinlock_flags` may be uninitialized when used her | e.g. drivers/tty/serial/8250/8250_core.o
+  4  E-CHECK-UNINIT-READ          filter.h:760:2                   use of uninitialized local variable `ret` | e.g. arch/x86/kernel/cpu/bugs.o
+  4  E-CHECK-UNINIT-READ          flow_offload.h:380:32            use of uninitialized local variable `last_hw_stats` | e.g. arch/x86/kernel/cpu/bugs.o
+  4  E-TYPE-UNKNOWN-FIELD         filter.h:747:52                  struct bpf_prog has no field insnsi | e.g. arch/x86/kernel/cpu/bugs.o
+  4  E-TYPE-UNKNOWN-FIELD         filter.h:757:18                  struct bpf_prog has no field insnsi | e.g. arch/x86/kernel/cpu/bugs.o
+  2  E-C11-SYNTAX                 hdreg.h:58:3                     expected C11 type specifier | e.g. block/ioctl.o
+  2  E-C11-SYNTAX                 hdreg.h:63:2                     expected C11 type specifier | e.g. block/ioctl.o
+  2  E-C11-SYNTAX                 hdreg.h:69:3                     expected C11 type specifier | e.g. block/ioctl.o
+  2  E-C11-SYNTAX                 hdreg.h:72:2                     expected C11 type specifier | e.g. block/ioctl.o
+  2  E-C11-SYNTAX                 hdreg.h:75:3                     expected C11 type specifier | e.g. block/ioctl.o
+  2  E-TYPE-BITFIELD              hdreg.h:38:11                    named bit-field as a direct union member is not supported | e.g. block/ioctl.o
+  1  E-C11-DECLARATION            core.c:10702:18                  unknown local rec | e.g. kernel/events/core.o
+  1  E-C11-DECLARATION            core.c:10703:3                   unknown local rec | e.g. kernel/events/core.o
+  1  E-C11-DECLARATION            core.c:10706:14                  unknown local rec | e.g. kernel/events/core.o
+  1  E-C11-DECLARATION            core.c:10707:37                  unknown identifier rec in sizeof | e.g. kernel/events/core.o
+  1  E-C11-DECLARATION            core.c:10710:21                  unknown identifier rec | e.g. kernel/events/core.o
+  1  E-C11-DECLARATION            core.c:10711:3                   unknown identifier rec in sizeof | e.g. kernel/events/core.o
+  1  E-C11-DECLARATION            core.c:10711:3                   unknown local rec | e.g. kernel/events/core.o
+  1  E-C11-DECLARATION            core.c:10728:25                  unknown local rec | e.g. kernel/events/core.o
+  1  E-C11-DECLARATION            core.c:10731:4                   unknown local rec | e.g. kernel/events/core.o
+  1  E-C11-DECLARATION            core.c:10737:1                   unknown identifier rec in sizeof | e.g. kernel/events/core.o
+  1  E-C11-DECLARATION            core.c:10738:25                  unknown identifier rec | e.g. kernel/events/core.o
+  1  E-C11-DECLARATION            core.c:10739:16                  unknown identifier rec in sizeof | e.g. kernel/events/core.o
+  1  E-C11-DECLARATION            core.c:10739:16                  unknown local rec | e.g. kernel/events/core.o
+  1  E-C11-DECLARATION            core.c:8598:13                   unknown identifier __F | e.g. arch/x86/events/intel/core.o
+  1  E-C11-DECLARATION            core.c:8600:27                   unknown identifier __F | e.g. arch/x86/events/intel/core.o
+  1  E-C11-DECLARATION            core.c:8773:26                   unknown identifier __Fp | e.g. arch/x86/events/intel/core.o
+  1  E-C11-DECLARATION            core.c:8773:26                   unknown local __Fp | e.g. arch/x86/events/intel/core.o
+  1  E-C11-DECLARATION            core.c:8829:26                   unknown identifier __Fp | e.g. arch/x86/events/intel/core.o
+  1  E-C11-DECLARATION            core.c:8829:26                   unknown local __Fp | e.g. arch/x86/events/intel/core.o
+  1  E-C11-DECLARATION            datastore.c:88:3                 unknown local addr | e.g. lib/vdso/datastore.o
+  1  E-C11-DECLARATION            datastore.c:89:30                unknown identifier addr | e.g. lib/vdso/datastore.o
+  1  E-C11-DECLARATION            eventpoll.h:97:1                 declaration of variable 'uevent' with deduced type '__auto_t | e.g. fs/file_table.o
+  1  E-C11-DECLARATION            fair.c:1009:83                   function __builtin_strcmp is not declared at this point | e.g. kernel/sched/fair.o
+  1  E-C11-DECLARATION            fair.c:1156:71                   function __builtin_strcmp is not declared at this point | e.g. kernel/sched/fair.o
+  1  E-C11-DECLARATION            fair.c:1291:7                    function __builtin_strcmp is not declared at this point | e.g. kernel/sched/fair.o
+  1  E-C11-DECLARATION            fair.c:544:13                    function __builtin_strcmp is not declared at this point | e.g. kernel/sched/fair.o
+  1  E-C11-DECLARATION            fair.c:552:13                    function __builtin_strcmp is not declared at this point | e.g. kernel/sched/fair.o
+  1  E-C11-DECLARATION            fair.c:564:13                    function __builtin_strcmp is not declared at this point | e.g. kernel/sched/fair.o
+  1  E-C11-DECLARATION            fair.c:585:12                    function __builtin_strcmp is not declared at this point | e.g. kernel/sched/fair.o
+  1  E-C11-DECLARATION            fair.c:931:73                    function __builtin_strcmp is not declared at this point | e.g. kernel/sched/fair.o
+  1  E-C11-DECLARATION            hid-core.c:1297:7                unknown identifier dispatch_type | e.g. drivers/hid/hid-core.o
+  1  E-C11-DECLARATION            hid-core.c:969:3                 unknown identifier dispatch_type | e.g. drivers/hid/hid-core.o
+  1  E-C11-DECLARATION            init_task.c:24:1                 unknown local init_task | e.g. init/init_task.o
+  1  E-C11-DECLARATION            keyboard.c:2117:21               unknown identifier kbs | e.g. drivers/tty/vt/keyboard.o
+F. host: 41 TUs with other errors -> [('E-PP-INCLUDE-NOT-FOUND', 39), ('E-UNSUPPORTED-FEATURE', 2)]
+F. vdso: 2 TUs with other errors -> [('E-PP-INCLUDE-NOT-FOUND', 2)]
+G. secs (image+boot, other errors): n=114 median=32.6 p90=47.5 max=62.5
+E. movement rp19 -> rp20 over 810 common TUs
+   {'pass->pass': 601, 'fail->fail same count': 132, 'fail->fail fewer other': 20, 'fail->PASS': 52, 'fail->fail MORE other': 5}
+   newly passing (52): arch/x86/boot/compressed/misc.o arch/x86/events/amd/core.o arch/x86/events/intel/p4.o arch/x86/kernel/apic/apic.o arch/x86/kernel/cpu/topology_common.o arch/x86/kernel/dumpstack_64.o arch/x86/kernel/fpu/bugs.o arch/x8
+   regressed / more errors (5): arch/x86/kernel/cpu/bugs.o fs/select.o kernel/events/core.o kernel/extable.o lib/vsprintf.o
+   missing in rp20: 
+   missing in rp19: 
+=== EXIT=0 ===
+tin_strcmp is not declared at this point | e.g. kernel/sched/fair.o
+  1  E-C11-DECLARATION            fair.c:564:13                    function __builtin_strcmp is not declared at this point | e.g. kernel/sched/fair.o
+  1  E-C11-DECLARATION            fair.c:585:12                    function __builtin_strcmp is not declared at this point | e.g. kernel/sched/fair.o
+  1  E-C11-DECLARATION            fair.c:931:73                    function __builtin_strcmp is not declared at this point | e.g. kernel/sched/fair.o
+  1  E-C11-DECLARATION            hid-core.c:1297:7                unknown identifier dispatch_type | e.g. drivers/hid/hid-core.o
+  1  E-C11-DECLARATION            hid-core.c:969:3                 unknown identifier dispatch_type | e.g. drivers/hid/hid-core.o
+  1  E-C11-DECLARATION            init_task.c:24:1                 unknown local init_task | e.g. init/init_task.o
+  1  E-C11-DECLARATION            keyboard.c:2117:21               unknown identifier kbs | e.g. drivers/tty/vt/keyboard.o
+F. host: 41 TUs with other errors -> [('E-PP-INCLUDE-NOT-FOUND', 39), ('E-UNSUPPORTED-FEATURE', 2)]
+F. vdso: 2 TUs with other errors -> [('E-PP-INCLUDE-NOT-FOUND', 2)]
+G. secs (image+boot, other errors): n=114 median=32.6 p90=47.5 max=62.5
+E. movement rp19 -> rp20 over 810 common TUs
+   {'pass->pass': 601, 'fail->fail same count': 132, 'fail->fail fewer other': 20, 'fail->PASS': 52, 'fail->fail MORE other': 5}
+   newly passing (52): arch/x86/boot/compressed/misc.o arch/x86/events/amd/core.o arch/x86/events/intel/p4.o arch/x86/kernel/apic/apic.o arch/x86/kernel/cpu/topology_common.o arch/x86/kernel/dumpstack_64.o arch/x86/kernel/fpu/bugs.o arch/x86/kernel/fpu/signal.o arch/x86/kernel/head64.o arch/x86/kern
+   regressed / more errors (5): arch/x86/kernel/cpu/bugs.o fs/select.o kernel/events/core.o kernel/extable.o lib/vsprintf.o
+   missing in rp20: 
+   missing in rp19: 
+# --- per-TU movement (rp-diff.sh), wall clock, timings, passing TUs (fix/v08/rp20-facts.txt)
+--- rp20 cluster file: 121 lines
+--- per-TU movement vs RP19 (rp-diff.sh)
+new=810 old=810 common=810 | pass->pass=601 pass->fail=0 fail->pass=52 fail->fail=157
+new pass total=653 old pass total=601
+  FAIL->PASS arch/x86/boot/compressed/misc.o | old first: ['E-TYPE-INCOMPLETE', 'arch/x86/boot/compressed/misc.c:173:12', 'cannot apply sizeof to incomplete type']
+  FAIL->PASS arch/x86/events/amd/core.o | old first: ['E-C11-SYNTAX', 'arch/x86/events/amd/core.c:542:1', 'expected symbol )']
+  FAIL->PASS arch/x86/events/intel/p4.o | old first: ['E-TYPE-ASSIGN', 'arch/x86/events/intel/p4.c:992:12', 'incompatible types: cannot convert unsigned long[1] to unsigned long']
+  FAIL->PASS arch/x86/kernel/apic/apic.o | old first: ['E-C11-SYNTAX', 'arch/x86/kernel/apic/apic.c:1062:1', 'expected symbol )']
+  FAIL->PASS arch/x86/kernel/cpu/topology_common.o | old first: ['E-IR-LOCAL', 'None:None:None', 'instruction refers to an undeclared local slot']
+  FAIL->PASS arch/x86/kernel/dumpstack_64.o | old first: ['E-C11-SYNTAX', 'arch/x86/kernel/dumpstack_64.c:85:68', 'expected type name or declared identifier after sizeof(']
+  FAIL->PASS arch/x86/kernel/fpu/bugs.o | old first: ['E-C11-DECLARATION', 'arch/x86/include/asm/page_64.h:25:16', 'duplicate declaration of y']
+  FAIL->PASS arch/x86/kernel/fpu/signal.o | old first: ['E-C11-UNDEFINED-FUNCTION', 'arch/x86/kernel/fpu/signal.c:193:1', 'function fpregs_soft_get has no definition']
+  FAIL->PASS arch/x86/kernel/head64.o | old first: ['E-IR-LOCAL', 'None:None:None', 'instruction refers to an undeclared local slot']
+  FAIL->PASS arch/x86/kernel/irq.o | old first: ['E-C11-SYNTAX', 'arch/x86/kernel/irq.c:272:1', 'expected symbol )']
+  FAIL->PASS arch/x86/kernel/irq_work.o | old first: ['E-C11-SYNTAX', 'arch/x86/kernel/irq_work.c:17:1', 'expected symbol )']
+  FAIL->PASS arch/x86/kernel/ptrace.o | old first: ['E-C11-SYNTAX', 'arch/x86/kernel/ptrace.c:458:38', 'expected symbol )']
+  FAIL->PASS arch/x86/kernel/signal_64.o | old first: ['E-C11-SYNTAX', 'arch/x86/kernel/signal_64.c:463:5', 'expected type name or declared identifier after sizeof(']
+  FAIL->PASS arch/x86/kernel/traps.o | old first: ['E-C11-SYNTAX', 'arch/x86/kernel/traps.c:916:72', 'expected symbol ;']
+  FAIL->PASS arch/x86/mm/tlb.o | old first: ['E-C11-SYNTAX', 'arch/x86/mm/tlb.c:484:1', 'unsupported sizeof(expression) operand: its type is not known without evaluating it']
+  FAIL->PASS arch/x86/realmode/init.o | old first: ['E-C11-DECLARATION', 'arch/x86/realmode/init.c:97:16', 'duplicate declaration of phys_base']
+  FAIL->PASS block/blk-settings.o | old first: ['E-C11-DECLARATION', 'block/blk-settings.c:121:1', 'unknown identifier __UNIQUE_ID_x__448']
+  FAIL->PASS block/disk-events.o | old first: ['E-C11-SYNTAX', 'block/disk-events.c:173:49', 'expected symbol ;']
+  FAIL->PASS drivers/input/mouse/alps.o | old first: ['E-TYPE-INCOMPLETE', 'drivers/input/mouse/alps.c:2017:31', 'cannot apply sizeof to incomplete type']
+  FAIL->PASS drivers/input/serio/serport.o | old first: ['E-C11-SYNTAX', 'drivers/input/serio/serport.c:205:1', 'expected symbol )']
+  FAIL->PASS drivers/misc/mei/bus.o | old first: ['E-C11-DECLARATION', 'drivers/misc/mei/bus.c:196:11', 'function wait_event_interruptible_timeout is not declared at this point']
+  FAIL->PASS drivers/misc/mei/hw-me.o | old first: ['E-C11-SYNTAX', 'drivers/misc/mei/hw-me.c:1631:62', 'typeof(...) expression nesting is too deep']
+  FAIL->PASS drivers/misc/mei/main.o | old first: ['E-C11-SYNTAX', 'drivers/misc/mei/main.c:1176:1', 'expected C11 type specifier']
+  FAIL->PASS drivers/pci/setup-bus.o | old first: ['E-C11-DECLARATION', 'drivers/pci/setup-bus.c:1015:46', 'unknown identifier __UNIQUE_ID_x__344']
+  FAIL->PASS drivers/tty/pty.o | old first: ['E-C11-SYNTAX', 'drivers/tty/pty.c:453:1', 'expected symbol )']
+  FAIL->PASS drivers/tty/tty_io.o | old first: ['E-C11-SYNTAX', 'drivers/tty/tty_io.c:2709:1', 'expected symbol )']
+  FAIL->PASS drivers/tty/tty_ioctl.o | old first: ['E-C11-SYNTAX', 'drivers/tty/tty_ioctl.c:816:1', 'expected symbol )']
+  FAIL->PASS drivers/tty/vt/consolemap.o | old first: ['E-C11-SYNTAX', 'drivers/tty/vt/consolemap.c:280:43', 'typeof(...) expression nesting is too deep']
+  FAIL->PASS drivers/tty/vt/ucs.o | old first: ['E-C11-SYNTAX', 'drivers/tty/vt/ucs.c:64:56', 'expected type name or declared identifier after sizeof(']
+  FAIL->PASS drivers/tty/vt/vt_ioctl.o | old first: ['E-C11-SYNTAX', 'drivers/tty/vt/vt_ioctl.c:945:1', 'expected symbol )']
+  FAIL->PASS drivers/video/fbdev/core/fb_chrdev.o | old first: ['E-C11-SYNTAX', 'drivers/video/fbdev/core/fb_chrdev.c:127:1', 'expected symbol )']
+  FAIL->PASS fs/devpts/inode.o | old first: ['E-C11-DECLARATION', 'fs/devpts/inode.c:92:1', 'unknown identifier fs_param_is_gid']
+  FAIL->PASS fs/exec.o | old first: ['E-IR-SHAPE', 'None:None:None', 'operand stack does not match the instructions or terminator']
+  FAIL->PASS fs/file.o | old first: ['E-C11-SYNTAX', 'fs/file.c:456:1', 'expected symbol )']
+  FAIL->PASS fs/nsfs.o | old first: ['E-C11-SYNTAX', 'fs/nsfs.c:180:1', 'expected symbol )']
+  FAIL->PASS fs/pidfs.o | old first: ['E-C11-SYNTAX', 'fs/pidfs.c:535:3', 'expected symbol )']
+  FAIL->PASS fs/proc/proc_sysctl.o | old first: ['E-IR-SHAPE', 'None:None:None', 'operand stack does not match the instructions or terminator']
+  FAIL->PASS fs/proc/root.o | old first: ['E-C11-DECLARATION', 'fs/proc/root.c:63:1', 'unknown identifier fs_param_is_u32']
+  FAIL->PASS fs/ramfs/inode.o | old first: ['E-C11-DECLARATION', 'fs/ramfs/inode.c:225:1', 'unknown identifier fs_param_is_u32']
+  FAIL->PASS init/do_mounts.o | old first: ['E-C11-SYNTAX', 'include/net/ipv6.h:1030:20', 'expected symbol ,']
+  FAIL->PASS kernel/events/callchain.o | old first: ['E-C11-SYNTAX', 'kernel/events/callchain.c:92:1', 'expected symbol )']
+  FAIL->PASS kernel/ptrace.o | old first: ['E-C11-SYNTAX', ':1:1', 'array/pointer access on wrong type in typeof(...)']
+  FAIL->PASS kernel/rcu/srcutiny.o | old first: ['E-C11-SYNTAX', 'kernel/rcu/rcu_segcblist.h:105:1', 'unsupported sizeof(expression) operand: its type is not known without evaluating it']
+  FAIL->PASS kernel/sched/build_utility.o | old first: ['E-C11-SYNTAX', 'kernel/sched/debug.c:865:39', 'unsupported sizeof(expression) operand: its type is not known without evaluating it']
+  FAIL->PASS kernel/smpboot.o | old first: ['E-C11-SYNTAX', 'kernel/smpboot.c:174:1', 'expected symbol )']
+  FAIL->PASS kernel/sys.o | old first: ['E-C11-SYNTAX', ':1:1', 'array/pointer access on wrong type in typeof(...)']
+  FAIL->PASS lib/kobject_uevent.o | old first: ['E-IR-SHAPE', 'None:None:None', 'operand stack does not match the instructions or terminator']
+  FAIL->PASS lib/objpool.o | old first: ['E-C11-SYNTAX', 'lib/objpool.c:84:1', 'expected symbol )']
+  FAIL->PASS mm/mempool.o | old first: ['E-C11-DECLARATION', 'mm/mempool.c:260:1', 'unknown identifier __UNIQUE_ID_x__405']
+  FAIL->PASS mm/page-writeback.o | old first: ['E-C11-SYNTAX', 'mm/page-writeback.c:1580:18', 'unsupported sizeof(expression) operand: its type is not known without evaluating it']
+  FAIL->PASS mm/vma.o | old first: ['E-IR-SHAPE', 'None:None:None', 'operand stack does not match the instructions or terminator']
+  FAIL->PASS mm/vma_exec.o | old first: ['E-IR-SHAPE', 'None:None:None', 'operand stack does not match the instructions or terminator']
+E-C11-STATIC-ASSERT: new-in-r11=1 (of which first error: 0) | gone-in-r11=0 | in both=0 | TUs with it in new=1 old=0
+     1   must be array"]
+=== EXIT=0 ===
+--- RP20 wall clock (first -> last result file mtime)
+TUs=810 sum=19673s mean=24.29s median=25.30s p90=41.20s p99=56.30s max=63.9s | panic=0 timeout=0 rc>1=0
+  slowest    63.9s nerr=0 kernel/fork.o
+  slowest    63.6s nerr=0 init/do_mounts.o
+  slowest    62.5s nerr=24 kernel/events/core.o
+  slowest    61.3s nerr=3 kernel/sched/core.o
+  slowest    61.0s nerr=4 lib/vsprintf.o
+  slowest    61.0s nerr=8 fs/select.o
+  slowest    59.4s nerr=0 init/main.o
+  slowest    58.5s nerr=0 kernel/sched/build_utility.o
+passing TUs:
+   arch/x86/boot/a20.o
+   arch/x86/boot/cmdline.o
+   arch/x86/boot/compressed/cmdline.o
+   arch/x86/boot/compressed/cpuflags.o
+   arch/x86/boot/compressed/error.o
+   arch/x86/boot/compressed/ident_map_64.o
+   arch/x86/boot/compressed/idt_64.o
+   arch/x86/boot/compressed/misc.o
+   arch/x86/boot/compressed/pgtable_64.o
+   arch/x86/boot/compressed/string.o
+   arch/x86/boot/cpu.o
+   arch/x86/boot/cpucheck.o
+   arch/x86/boot/cpuflags.o
+   arch/x86/boot/early_serial_console.o
+   arch/x86/boot/edd.o
+   arch/x86/boot/memory.o
+   arch/x86/boot/printf.o
+   arch/x86/boot/regs.o
+   arch/x86/boot/startup/gdt_idt.o
+   arch/x86/boot/startup/map_kernel.o
+   arch/x86/boot/string.o
+   arch/x86/boot/tty.o
+   arch/x86/boot/version.o
+   arch/x86/boot/video-bios.o
+   arch/x86/boot/video-mode.o
+   arch/x86/boot/video-vesa.o
+   arch/x86/boot/video-vga.o
+   arch/x86/boot/video.o
+   arch/x86/entry/common.o
+   arch/x86/entry/syscall_64.o
+   arch/x86/entry/vdso/extable.o
+   arch/x86/entry/vdso/vdso64/vdso64-image.o
+   arch/x86/entry/vdso/vdso64/vgetcpu.o
+   arch/x86/entry/vdso/vma.o
+   arch/x86/entry/vsyscall/vsyscall_64.o
+   arch/x86/events/amd/core.o
+   arch/x86/events/amd/lbr.o
+   arch/x86/events/intel/bts.o
+   arch/x86/events/intel/cstate.o
+   arch/x86/events/intel/knc.o
+   arch/x86/events/intel/p4.o
+   arch/x86/events/intel/pt.o
+   arch/x86/events/intel/uncore.o
+   arch/x86/events/intel/uncore_discovery.o
+   arch/x86/events/intel/uncore_nhmex.o
+   arch/x86/events/intel/uncore_snb.o
+   arch/x86/events/msr.o
+   arch/x86/events/probe.o
+   arch/x86/events/rapl.o
+   arch/x86/events/utils.o
+   arch/x86/kernel/amd_nb.o
+   arch/x86/kernel/amd_node.o
+   arch/x86/kernel/apic/apic.o
+   arch/x86/kernel/apic/apic_common.o
+   arch/x86/kernel/apic/apic_flat_64.o
+   arch/x86/kernel/apic/apic_noop.o
+   arch/x86/kernel/apic/init.o
+   arch/x86/kernel/apic/ipi.o
+   arch/x86/kernel/apic/probe_64.o
+   arch/x86/kernel/apic/vector.o
+   arch/x86/kernel/bootflag.o
+   arch/x86/kernel/cet.o
+   arch/x86/kernel/cpu/amd.o
+   arch/x86/kernel/cpu/amd_cache_disable.o
+   arch/x86/kernel/cpu/aperfmperf.o
+   arch/x86/kernel/cpu/capflags.o
+   arch/x86/kernel/cpu/centaur.o
+   arch/x86/kernel/cpu/cpuid-deps.o
+   arch/x86/kernel/cpu/cpuid_0x2_table.o
+   arch/x86/kernel/cpu/cpuid_parser.o
+   arch/x86/kernel/cpu/feat_ctl.o
+   arch/x86/kernel/cpu/hygon.o
+   arch/x86/kernel/cpu/intel.o
+   arch/x86/kernel/cpu/match.o
+   arch/x86/kernel/cpu/microcode/core.o
+   arch/x86/kernel/cpu/microcode/intel.o
+   arch/x86/kernel/cpu/perfctr-watchdog.o
+   arch/x86/kernel/cpu/powerflags.o
+   arch/x86/kernel/cpu/proc.o
+   arch/x86/kernel/cpu/scattered.o
+   arch/x86/kernel/cpu/topology.o
+   arch/x86/kernel/cpu/topology_common.o
+   arch/x86/kernel/cpu/topology_ext.o
+   arch/x86/kernel/cpu/tsx.o
+   arch/x86/kernel/cpu/umwait.o
+   arch/x86/kernel/cpu/zhaoxin.o
+   arch/x86/kernel/dumpstack.o
+   arch/x86/kernel/dumpstack_64.o
+   arch/x86/kernel/e820.o
+   arch/x86/kernel/early-quirks.o
+   arch/x86/kernel/ebda.o
+   arch/x86/kernel/fpu/bugs.o
+   arch/x86/kernel/fpu/core.o
+   arch/x86/kernel/fpu/init.o
+   arch/x86/kernel/fpu/regset.o
+   arch/x86/kernel/fpu/signal.o
+   arch/x86/kernel/fpu/xstate.o
+   arch/x86/kernel/head64.o
+   arch/x86/kernel/hpet.o
+   arch/x86/kernel/hw_breakpoint.o
+   arch/x86/kernel/i8237.o
+   arch/x86/kernel/i8253.o
+   arch/x86/kernel/i8259.o
+   arch/x86/kernel/idt.o
+   arch/x86/kernel/io_delay.o
+   arch/x86/kernel/ioport.o
+   arch/x86/kernel/irq.o
+   arch/x86/kernel/irq_64.o
+   arch/x86/kernel/irq_work.o
+   arch/x86/kernel/irqinit.o
+   arch/x86/kernel/kdebugfs.o
+   arch/x86/kernel/ksysfs.o
+   arch/x86/kernel/mpparse.o
+   arch/x86/kernel/nmi.o
+   arch/x86/kernel/pci-dma.o
+   arch/x86/kernel/perf_regs.o
+   arch/x86/kernel/platform-quirks.o
+   arch/x86/kernel/probe_roms.o
+   arch/x86/kernel/process.o
+   arch/x86/kernel/process_64.o
+   arch/x86/kernel/ptrace.o
+   arch/x86/kernel/quirks.o
+   arch/x86/kernel/reboot.o
+   arch/x86/kernel/resource.o
+   arch/x86/kernel/rtc.o
+   arch/x86/kernel/setup.o
+   arch/x86/kernel/signal.o
+   arch/x86/kernel/signal_64.o
+   arch/x86/kernel/stacktrace.o
+   arch/x86/kernel/static_call.o
+   arch/x86/kernel/step.o
+   arch/x86/kernel/sys_x86_64.o
+   arch/x86/kernel/time.o
+   arch/x86/kernel/trace_clock.o
+   arch/x86/kernel/traps.o
+   arch/x86/kernel/tsc.o
+   arch/x86/kernel/tsc_msr.o
+   arch/x86/kernel/tsc_sync.o
+   arch/x86/kernel/unwind_guess.o
+   arch/x86/kernel/vsmp_64.o
+   arch/x86/kernel/x86_init.o
+   arch/x86/lib/cmdline.o
+   arch/x86/lib/copy_mc.o
+   arch/x86/lib/cpu.o
+   arch/x86/lib/csum-wrappers_64.o
+   arch/x86/lib/delay.o
+   arch/x86/lib/inat.o
+   arch/x86/lib/insn.o
+   arch/x86/lib/iomem.o
+   arch/x86/lib/misc.o
+   arch/x86/lib/msr-reg-export.o
+   arch/x86/lib/msr.o
+   arch/x86/lib/pc-conf-reg.o
+   arch/x86/lib/usercopy.o
+   arch/x86/lib/usercopy_64.o
+   arch/x86/mm/cpu_entry_area.o
+   arch/x86/mm/extable.o
+   arch/x86/mm/fault.o
+   arch/x86/mm/init.o
+   arch/x86/mm/init_64.o
+   arch/x86/mm/ioremap.o
+   arch/x86/mm/maccess.o
+   arch/x86/mm/mmap.o
+   arch/x86/mm/pgprot.o
+   arch/x86/mm/physaddr.o
+   arch/x86/mm/pkeys.o
+   arch/x86/mm/tlb.o
+   arch/x86/pci/amd_bus.o
+   arch/x86/pci/bus_numa.o
+   arch/x86/pci/common.o
+   arch/x86/pci/direct.o
+   arch/x86/pci/early.o
+   arch/x86/pci/fixup.o
+   arch/x86/pci/i386.o
+   arch/x86/pci/init.o
+   arch/x86/pci/legacy.o
+   arch/x86/realmode/init.o
+   arch/x86/video/video-common.o
+   arch/x86/virt/svm/cmdline.o
+   block/badblocks.o
+   block/bdev.o
+   block/blk-core.o
+   block/blk-flush.o
+   block/blk-ia-ranges.o
+   block/blk-ioc.o
+   block/blk-lib.o
+   block/blk-map.o
+   block/blk-merge.o
+   block/blk-mq-cpumap.o
+   block/blk-mq-dma.o
+   block/blk-mq-sched.o
+   block/blk-mq-sysfs.o
+   block/blk-mq-tag.o
+   block/blk-rq-qos.o
+   block/blk-settings.o
+   block/blk-stat.o
+   block/blk-sysfs.o
+   block/blk-timeout.o
+   block/disk-events.o
+   block/early-lookup.o
+   block/elevator.o
+   block/fops.o
+   block/genhd.o
+   block/ioprio.o
+   block/kyber-iosched.o
+   block/mq-deadline.o
+   block/partitions/efi.o
+   block/partitions/msdos.o
+   drivers/base/attribute_container.o
+   drivers/base/bus.o
+   drivers/base/cacheinfo.o
+   drivers/base/class.o
+   drivers/base/component.o
+   drivers/base/container.o
+   drivers/base/core.o
+   drivers/base/cpu.o
+   drivers/base/dd.o
+   drivers/base/devres.o
+   drivers/base/driver.o
+   drivers/base/faux.o
+   drivers/base/firmware.o
+   drivers/base/firmware_loader/builtin/main.o
+   drivers/base/init.o
+   drivers/base/map.o
+   drivers/base/platform.o
+   drivers/base/property.o
+   drivers/base/swnode.o
+   drivers/base/syscore.o
+   drivers/base/topology.o
+   drivers/base/transport_class.o
+   drivers/char/mem.o
+   drivers/char/misc.o
+   drivers/clocksource/i8253.o
+   drivers/firmware/efi/sysfb_efi.o
+   drivers/firmware/sysfb.o
+   drivers/firmware/sysfb_simplefb.o
+   drivers/hid/hid-generic.o
+   drivers/hid/hid-input.o
+   drivers/hid/hid-quirks.o
+   drivers/input/ff-core.o
+   drivers/input/input-compat.o
+   drivers/input/input-mt.o
+   drivers/input/input-poller.o
+   drivers/input/input.o
+   drivers/input/keyboard/atkbd.o
+   drivers/input/mouse/alps.o
+   drivers/input/mouse/byd.o
+   drivers/input/mouse/cypress_ps2.o
+   drivers/input/mouse/focaltech.o
+   drivers/input/mouse/logips2pp.o
+   drivers/input/mouse/psmouse-base.o
+   drivers/input/mouse/synaptics.o
+   drivers/input/mouse/trackpoint.o
+   drivers/input/serio/libps2.o
+   drivers/input/serio/serio.o
+   drivers/input/serio/serport.o
+   drivers/input/touch-overlay.o
+   drivers/input/touchscreen.o
+   drivers/input/vivaldi-fmap.o
+   drivers/misc/eeprom/eeprom_93cx6.o
+   drivers/misc/mei/bus.o
+   drivers/misc/mei/client.o
+   drivers/misc/mei/dma-ring.o
+   drivers/misc/mei/hbm.o
+   drivers/misc/mei/hw-me.o
+   drivers/misc/mei/init.o
+   drivers/misc/mei/interrupt.o
+   drivers/misc/mei/main.o
+   drivers/misc/mei/pci-me.o
+   drivers/pci/access.o
+   drivers/pci/bus.o
+   drivers/pci/devres.o
+   drivers/pci/host-bridge.o
+   drivers/pci/iomap.o
+   drivers/pci/irq.o
+   drivers/pci/mmap.o
+   drivers/pci/msi/pcidev_msi.o
+   drivers/pci/pci-driver.o
+   drivers/pci/pci-sysfs.o
+   drivers/pci/pcie/aspm.o
+   drivers/pci/probe.o
+   drivers/pci/proc.o
+   drivers/pci/quirks.o
+   drivers/pci/rebar.o
+   drivers/pci/remove.o
+   drivers/pci/rom.o
+   drivers/pci/search.o
+   drivers/pci/setup-bus.o
+   drivers/pci/setup-res.o
+   drivers/pci/slot.o
+   drivers/pci/vc.o
+   drivers/pci/vgaarb.o
+   drivers/pci/vpd.o
+   drivers/rtc/lib.o
+   drivers/rtc/rtc-mc146818-lib.o
+   drivers/tty/n_null.o
+   drivers/tty/n_tty.o
+   drivers/tty/pty.o
+   drivers/tty/serial/8250/8250_early.o
+   drivers/tty/serial/earlycon.o
+   drivers/tty/serial/serial_base_bus.o
+   drivers/tty/serial/serial_ctrl.o
+   drivers/tty/tty_baudrate.o
+   drivers/tty/tty_buffer.o
+   drivers/tty/tty_io.o
+   drivers/tty/tty_ioctl.o
+   drivers/tty/tty_jobctrl.o
+   drivers/tty/tty_ldisc.o
+   drivers/tty/tty_mutex.o
+   drivers/tty/tty_port.o
+   drivers/tty/vt/consolemap.o
+   drivers/tty/vt/consolemap_deftbl.o
+   drivers/tty/vt/defkeymap.o
+   drivers/tty/vt/selection.o
+   drivers/tty/vt/ucs.o
+   drivers/tty/vt/vc_screen.o
+   drivers/tty/vt/vt.o
+   drivers/tty/vt/vt_ioctl.o
+   drivers/video/aperture.o
+   drivers/video/cmdline.o
+   drivers/video/console/dummycon.o
+   drivers/video/console/vgacon.o
+   drivers/video/fbdev/core/bitblit.o
+   drivers/video/fbdev/core/cfbcopyarea.o
+   drivers/video/fbdev/core/cfbfillrect.o
+   drivers/video/fbdev/core/cfbimgblt.o
+   drivers/video/fbdev/core/fb_backlight.o
+   drivers/video/fbdev/core/fb_chrdev.o
+   drivers/video/fbdev/core/fb_cmdline.o
+   drivers/video/fbdev/core/fb_info.o
+   drivers/video/fbdev/core/fb_io_fops.o
+   drivers/video/fbdev/core/fb_notify.o
+   drivers/video/fbdev/core/fb_procfs.o
+   drivers/video/fbdev/core/fbcmap.o
+   drivers/video/fbdev/core/fbcon.o
+   drivers/video/fbdev/core/fbcvt.o
+   drivers/video/fbdev/core/fbmem.o
+   drivers/video/fbdev/core/fbmon.o
+   drivers/video/fbdev/core/fbsysfs.o
+   drivers/video/fbdev/core/modedb.o
+   drivers/video/fbdev/core/softcursor.o
+   drivers/video/fbdev/simplefb.o
+   drivers/video/nomodeset.o
+   drivers/video/screen_info_generic.o
+   drivers/video/screen_info_pci.o
+   drivers/virtio/virtio.o
+   drivers/virtio/virtio_anchor.o
+   drivers/virtio/virtio_pci_admin_legacy_io.o
+   drivers/virtio/virtio_pci_common.o
+   drivers/virtio/virtio_pci_legacy.o
+   drivers/virtio/virtio_pci_legacy_dev.o
+   drivers/virtio/virtio_pci_modern.o
+   drivers/virtio/virtio_pci_modern_dev.o
+   fs/anon_inodes.o
+   fs/attr.o
+   fs/bad_inode.o
+   fs/char_dev.o
+   fs/d_path.o
+   fs/devpts/inode.o
+   fs/drop_caches.o
+   fs/exec.o
+   fs/failfs.o
+   fs/fcntl.o
+   fs/file.o
+   fs/file_attr.o
+   fs/filesystems.o
+   fs/fs-writeback.o
+   fs/fs_context.o
+   fs/fs_dirent.o
+   fs/fs_parser.o
+   fs/fs_pin.o
+   fs/fs_struct.o
+   fs/fserror.o
+   fs/fsopen.o
+   fs/init.o
+   fs/inode.o
+   fs/iomap/bio.o
+   fs/iomap/direct-io.o
+   fs/iomap/fiemap.o
+   fs/iomap/ioend.o
+   fs/iomap/iter.o
+   fs/iomap/seek.o
+   fs/iomap/swapfile.o
+   fs/iomap/trace.o
+   fs/kernfs/dir.o
+   fs/kernfs/inode.o
+   fs/kernfs/symlink.o
+   fs/libfs.o
+   fs/mnt_idmapping.o
+   fs/namespace.o
+   fs/nsfs.o
+   fs/nullfs.o
+   fs/pidfs.o
+   fs/pipe.o
+   fs/proc/base.o
+   fs/proc/cmdline.o
+   fs/proc/consoles.o
+   fs/proc/cpuinfo.o
+   fs/proc/devices.o
+   fs/proc/fd.o
+   fs/proc/generic.o
+   fs/proc/inode.o
+   fs/proc/kmsg.o
+   fs/proc/loadavg.o
+   fs/proc/meminfo.o
+   fs/proc/namespaces.o
+   fs/proc/page.o
+   fs/proc/proc_sysctl.o
+   fs/proc/proc_tty.o
+   fs/proc/root.o
+   fs/proc/self.o
+   fs/proc/softirqs.o
+   fs/proc/stat.o
+   fs/proc/thread_self.o
+   fs/proc/uptime.o
+   fs/proc/util.o
+   fs/proc/version.o
+   fs/proc_namespace.o
+   fs/ramfs/file-mmu.o
+   fs/ramfs/inode.o
+   fs/read_write.o
+   fs/remap_range.o
+   fs/seq_file.o
+   fs/splice.o
+   fs/stack.o
+   fs/stat.o
+   fs/statfs.o
+   fs/sync.o
+   fs/sysctls.o
+   fs/sysfs/dir.o
+   fs/sysfs/file.o
+   fs/sysfs/mount.o
+   fs/sysfs/symlink.o
+   fs/utimes.o
+   fs/xattr.o
+   init/calibrate.o
+   init/do_mounts.o
+   init/main.o
+   init/noinitramfs.o
+   init/version-timestamp.o
+   kernel/async.o
+   kernel/capability.o
+   kernel/cpu.o
+   kernel/cred.o
+   kernel/dma.o
+   kernel/dma/direct.o
+   kernel/dma/remap.o
+   kernel/dma/swiotlb.o
+   kernel/entry/common.o
+   kernel/entry/syscall-common.o
+   kernel/events/callchain.o
+   kernel/events/hw_breakpoint.o
+   kernel/events/ring_buffer.o
+   kernel/exec_domain.o
+   kernel/exec_state.o
+   kernel/fork.o
+   kernel/iomem.o
+   kernel/irq/autoprobe.o
+   kernel/irq/chip.o
+   kernel/irq/devres.o
+   kernel/irq/dummychip.o
+   kernel/irq/handle.o
+   kernel/irq/irqdesc.o
+   kernel/irq/irqdomain.o
+   kernel/irq/kexec.o
+   kernel/irq/manage.o
+   kernel/irq/matrix.o
+   kernel/irq/proc.o
+   kernel/irq/resend.o
+   kernel/irq/spurious.o
+   kernel/irq_work.o
+   kernel/ksyms_common.o
+   kernel/kthread.o
+   kernel/locking/mutex.o
+   kernel/locking/percpu-rwsem.o
+   kernel/locking/rwsem.o
+   kernel/locking/semaphore.o
+   kernel/notifier.o
+   kernel/nscommon.o
+   kernel/nsproxy.o
+   kernel/nstree.o
+   kernel/panic.o
+   kernel/params.o
+   kernel/power/qos.o
+   kernel/printk/printk_ringbuffer.o
+   kernel/printk/printk_safe.o
+   kernel/printk/sysctl.o
+   kernel/ptrace.o
+   kernel/range.o
+   kernel/rcu/srcutiny.o
+   kernel/rcu/sync.o
+   kernel/rcu/tiny.o
+   kernel/rcu/update.o
+   kernel/regset.o
+   kernel/resource.o
+   kernel/sched/build_utility.o
+   kernel/signal.o
+   kernel/smpboot.o
+   kernel/softirq.o
+   kernel/static_call.o
+   kernel/static_call_inline.o
+   kernel/sys.o
+   kernel/sys_ni.o
+   kernel/sysctl.o
+   kernel/task_work.o
+   kernel/time/alarmtimer.o
+   kernel/time/clockevents.o
+   kernel/time/hrtimer.o
+   kernel/time/jiffies.o
+   kernel/time/ntp.o
+   kernel/time/posix-stubs.o
+   kernel/time/sleep_timeout.o
+   kernel/time/tick-broadcast.o
+   kernel/time/tick-common.o
+   kernel/time/time.o
+   kernel/time/timeconv.o
+   kernel/time/timecounter.o
+   kernel/time/timer.o
+   kernel/time/timer_list.o
+   kernel/time/vsyscall.o
+   kernel/umh.o
+   kernel/unwind/deferred.o
+   kernel/unwind/user.o
+   kernel/up.o
+   kernel/utsname_sysctl.o
+   lib/argv_split.o
+   lib/base64.o
+   lib/bcd.o
+   lib/bitmap-str.o
+   lib/bitmap.o
+   lib/bitrev.o
+   lib/bsearch.o
+   lib/bucket_locks.o
+   lib/buildid.o
+   lib/bust_spinlocks.o
+   lib/clz_ctz.o
+   lib/cmdline.o
+   lib/crc/crc32-main.o
+   lib/crypto/blake2s.o
+   lib/crypto/chacha-block-generic.o
+   lib/ctype.o
+   lib/debug_locks.o
+   lib/dec_and_lock.o
+   lib/decompress.o
+   lib/devres.o
+   lib/earlycpio.o
+   lib/errseq.o
+   lib/extable.o
+   lib/find_bit.o
+   lib/flex_proportions.o
+   lib/fonts/fonts.o
+   lib/generic-radix-tree.o
+   lib/group_cpus.o
+   lib/hexdump.o
+   lib/idr.o
+   lib/iomap.o
+   lib/iomap_copy.o
+   lib/iomem_copy.o
+   lib/iov_iter.o
+   lib/irq_regs.o
+   lib/is_single_threaded.o
+   lib/kasprintf.o
+   lib/kfifo.o
+   lib/klist.o
+   lib/kobject.o
+   lib/kobject_uevent.o
+   lib/kstrtox.o
+   lib/list_sort.o
+   lib/llist.o
+   lib/lockref.o
+   lib/logic_pio.o
+   lib/lwq.o
+   lib/maple_tree.o
+   lib/math/div64.o
+   lib/math/gcd.o
+   lib/math/int_log.o
+   lib/math/int_pow.o
+   lib/math/int_sqrt.o
+   lib/math/lcm.o
+   lib/math/rational.o
+   lib/math/reciprocal_div.o
+   lib/memcat_p.o
+   lib/memweight.o
+   lib/nmi_backtrace.o
+   lib/objpool.o
+   lib/once.o
+   lib/parser.o
+   lib/percpu-refcount.o
+   lib/plist.o
+   lib/radix-tree.o
+   lib/random32.o
+   lib/ratelimit.o
+   lib/rbtree.o
+   lib/rcuref.o
+   lib/refcount.o
+   lib/rhashtable.o
+   lib/sbitmap.o
+   lib/seq_buf.o
+   lib/sg_pool.o
+   lib/siphash.o
+   lib/sort.o
+   lib/string.o
+   lib/string_helpers.o
+   lib/strncpy_from_user.o
+   lib/strnlen_user.o
+   lib/sys_info.o
+   lib/syscall.o
+   lib/timerqueue.o
+   lib/usercopy.o
+   lib/uuid.o
+   lib/win_minmax.o
+   lib/xarray.o
+   mm/backing-dev.o
+   mm/compaction.o
+   mm/dmapool.o
+   mm/early_ioremap.o
+   mm/fadvise.o
+   mm/folio-compat.o
+   mm/highmem.o
+   mm/interval_tree.o
+   mm/list_lru.o
+   mm/maccess.o
+   mm/mempool.o
+   mm/mlock.o
+   mm/mmap.o
+   mm/mmap_lock.o
+   mm/mmu_gather.o
+   mm/mmzone.o
+   mm/mseal.o
+   mm/msync.o
+   mm/oom_kill.o
+   mm/page-writeback.o
+   mm/page_frag_cache.o
+   mm/page_io.o
+   mm/page_vma_mapped.o
+   mm/pagewalk.o
+   mm/readahead.o
+   mm/shmem.o
+   mm/show_mem.o
+   mm/shrinker.o
+   mm/slab_common.o
+   mm/sparse.o
+   mm/swap_state.o
+   mm/truncate.o
+   mm/util.o
+   mm/vma.o
+   mm/vma_exec.o
+   mm/vma_init.o
+   mm/workingset.o
+   scripts/mod/empty.o
+   security/commoncap.o
+   security/min_addr.o
+   tools/objtool/libsubcmd/subcmd-config.o

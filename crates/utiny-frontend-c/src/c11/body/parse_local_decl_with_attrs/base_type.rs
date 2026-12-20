@@ -114,9 +114,23 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if !eq {
             return 0;
         }
+        let start = self.index + 1;
+        let mut end = start;
+        let mut depth = 0usize;
+        while let Some(tok) = self.tokens.get(end) {
+            if let TokenKind::Symbol(s) = &tok.kind {
+                match s.as_str() {
+                    "{" | "(" | "[" => depth += 1,
+                    "}" | ")" | "]" => depth = depth.saturating_sub(1),
+                    ";" | "," if depth == 0 => break,
+                    _ => {}
+                }
+            }
+            end += 1;
+        }
         super::super::count_unsized_array_items(
             elem,
-            &self.tokens[self.index + 1..],
+            &self.tokens[start..end],
             self.file,
             self.source_len,
             self.env,

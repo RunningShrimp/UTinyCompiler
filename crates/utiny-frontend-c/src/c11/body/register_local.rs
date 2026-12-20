@@ -75,32 +75,85 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             let mut items = Vec::new();
             while !self.peek_sym("}") {
                 let mut steps = Vec::new();
+                let mut range: Option<(i128, i128)> = None;
                 loop {
                     if self.consume_sym(".") {
                         let (fname, _) = self.expect_ident()?;
                         steps.push(InitDesigStep::Field(fname));
                     } else if self.consume_sym("[") {
-                        let idx_val = parse_const_i128(
+                        let lo = parse_const_i128(
                             self.tokens,
                             &mut self.index,
                             self.file,
                             self.source_len,
                             self.env,
                         )?;
+                        if self.consume_sym("...") {
+                            if !steps.is_empty() {
+                                return Err(c11_error(
+                                    self.file,
+                                    self.current_span(),
+                                    "E-C11-SYNTAX",
+                                    "parse",
+                                    "range designator must be the only designator",
+                                ));
+                            }
+                            let hi = parse_const_i128(
+                                self.tokens,
+                                &mut self.index,
+                                self.file,
+                                self.source_len,
+                                self.env,
+                            )?;
+                            self.expect_sym("]")?;
+                            range = Some((lo, hi));
+                            break;
+                        }
                         self.expect_sym("]")?;
-                        steps.push(InitDesigStep::Index(idx_val));
+                        steps.push(InitDesigStep::Index(lo));
                     } else {
                         break;
                     }
                 }
-                let designator = if steps.is_empty() {
-                    None
-                } else {
+                if let Some((lo, hi)) = range {
                     self.expect_sym("=")?;
-                    Some(InitDesig { steps })
-                };
-                let val = self.parse_initializer()?;
-                items.push((designator, val));
+                    let val = self.parse_initializer()?;
+                    if hi < lo {
+                        return Err(c11_error(
+                            self.file,
+                            self.current_span(),
+                            "E-C11-SYNTAX",
+                            "parse",
+                            "range designator upper bound precedes lower bound",
+                        ));
+                    }
+                    if hi - lo > 1_000_000 {
+                        return Err(c11_error(
+                            self.file,
+                            self.current_span(),
+                            "E-C11-SYNTAX",
+                            "parse",
+                            "range designator is too large",
+                        ));
+                    }
+                    for idx in lo..=hi {
+                        items.push((
+                            Some(InitDesig {
+                                steps: vec![InitDesigStep::Index(idx)],
+                            }),
+                            val.clone(),
+                        ));
+                    }
+                } else {
+                    let designator = if steps.is_empty() {
+                        None
+                    } else {
+                        self.expect_sym("=")?;
+                        Some(InitDesig { steps })
+                    };
+                    let val = self.parse_initializer()?;
+                    items.push((designator, val));
+                }
                 if !self.consume_sym(",") {
                     break;
                 }

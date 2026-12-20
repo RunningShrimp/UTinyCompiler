@@ -64,13 +64,20 @@ pub(super) fn count_unsized_array_items(
         if item.is_empty() {
             continue;
         }
-        if let Some(index) = designator_index(item, file, source_len, env) {
-            position = index;
+        match designator_span(item, file, source_len, env) {
+            Some(DesignatorSpan::Index(index)) => position = index,
+            Some(DesignatorSpan::Range(high)) => position = high,
+            None => {}
         }
         len = len.max(position + 1);
         position += 1;
     }
     len
+}
+
+enum DesignatorSpan {
+    Index(usize),
+    Range(usize),
 }
 
 /// The elements of the brace list `tokens` (`{` first), split at the commas
@@ -107,26 +114,51 @@ fn top_level_items(tokens: &[Token]) -> Vec<&[Token]> {
     items
 }
 
-/// The index of the array designator `[n] =` that opens `item`, when `n` is
-/// a constant expression the frontend can evaluate. `None` leaves the
-/// running position untouched, so the initializer lowering — which positions
-/// items itself — reports an out-of-bounds designator instead of the array
-/// silently ending up short.
-fn designator_index(
+/// The index or inclusive range of the array designator `[n] =` / `[lo ... hi] =`
+/// that opens `item`, when the bounds are constant expressions the frontend can
+/// evaluate. `None` leaves the running position untouched, so the initializer
+/// lowering — which positions items itself — reports an out-of-bounds
+/// designator instead of the array silently ending up short.
+fn designator_span(
     item: &[Token],
     file: &str,
     source_len: usize,
     env: &mut C11TypeEnv,
-) -> Option<usize> {
-    let close =
-        (1..item.len()).find(|&i| matches!(&item[i].kind, TokenKind::Symbol(s) if s == "]"))?;
+) -> Option<DesignatorSpan> {
+    let mut depth = 0usize;
+    let mut close = None;
+    for (i, tok) in item.iter().enumerate().skip(1) {
+        if let TokenKind::Symbol(s) = &tok.kind {
+            match s.as_str() {
+                "[" => depth += 1,
+                "]" if depth == 0 => {
+                    close = Some(i);
+                    break;
+                }
+                "]" => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+    let close = close?;
     if !matches!(
         item.get(close + 1),
         Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "="
     ) {
         return None;
     }
+    let inner = &item[1..close];
     let mut index = 0usize;
-    let value = parse_const_i128(&item[1..close], &mut index, file, source_len, env).ok()?;
-    (index == close - 1 && value >= 0).then_some(value as usize)
+    let low = parse_const_i128(inner, &mut index, file, source_len, env).ok()?;
+    if matches!(
+        inner.get(index),
+        Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "..."
+    ) {
+        index += 1;
+        let high = parse_const_i128(inner, &mut index, file, source_len, env).ok()?;
+        (index == inner.len() && low >= 0 && high >= low)
+            .then_some(DesignatorSpan::Range(high as usize))
+    } else {
+        (index == inner.len() && low >= 0).then_some(DesignatorSpan::Index(low as usize))
+    }
 }

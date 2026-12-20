@@ -1,4 +1,5 @@
 use super::*;
+use crate::c11::parse_abstract_type_name_fn::parse_abstract_type_name;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn parse_expr(&mut self) -> C11Result<Expr> {
@@ -143,8 +144,31 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.source_len,
                 self.env,
             )?;
-            let (mut ty, _) =
-                parse_pointer_stars(ty, q, self.tokens, &mut self.index, self.file, self.env)?;
+            let mut ty =
+                if crate::c11::parse_declaration_attribute_fn::paren_declarator_starts_fn_ptr(
+                    self.tokens,
+                    self.index,
+                ) {
+                    parse_abstract_type_name(
+                        ty,
+                        q,
+                        self.tokens,
+                        &mut self.index,
+                        self.file,
+                        self.source_len,
+                        self.env,
+                    )?
+                } else {
+                    let (ty, _) = parse_pointer_stars(
+                        ty,
+                        q,
+                        self.tokens,
+                        &mut self.index,
+                        self.file,
+                        self.env,
+                    )?;
+                    ty
+                };
             // GNU cast attribute: `( __force unsigned long )x` consumes
             // declaration attributes between '(' and the type as well.
             while is_declaration_attribute_start(self.tokens, self.index) {

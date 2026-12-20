@@ -392,6 +392,28 @@ int main(void) { printf("%d\n", call_fn(add_impl, 5)); return 0; }
     run_expect_stdout(&p, src, "6\n");
 }
 
+// r16 card 11: a cast to an abstract function-pointer type
+// `(void (*)(struct rq *))p` — kernel do_balance_callbacks — must parse the
+// target type through the abstract declarator, not stop after `void`.
+#[test]
+fn cast_to_function_pointer_type() {
+    let p = TempProject::new("r16-fnptr-cast");
+    let src = r#"#include <stdio.h>
+struct rq { int x; };
+struct balance_callback { void (*func)(struct rq *rq); struct balance_callback *next; };
+static void push(struct rq *rq) { rq->x += 3; }
+int main(void) {
+    struct rq r = { 0 };
+    struct balance_callback h = { push, 0 };
+    void (*func)(struct rq *) = (void (*)(struct rq *))h.func;
+    func(&r);
+    printf("%d\n", r.x);
+    return 0;
+}
+"#;
+    run_expect_stdout(&p, src, "3\n");
+}
+
 // Keep the native-track CLI surface exercised for one W5-K1 shape so the
 // object backend path also sees the new declarator form.
 #[test]

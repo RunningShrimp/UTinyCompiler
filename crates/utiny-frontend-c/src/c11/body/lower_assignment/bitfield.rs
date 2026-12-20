@@ -22,7 +22,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         };
         let bf_path = match self.infer_generic_ctrl_type(base) {
             Ok(C11Type::Pointer { target, .. }) => bitfield_member_path(&target, fname, &*self.env),
-            Ok(ty @ C11Type::Struct(_)) if via_addr => bitfield_member_path(&ty, fname, &*self.env),
+            Ok(ty) if via_addr && matches!(ty, C11Type::Struct(_) | C11Type::Union(_)) => {
+                bitfield_member_path(&ty, fname, &*self.env)
+            }
             _ => None,
         };
         let Some((root_ty, path)) = bf_path else {

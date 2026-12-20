@@ -157,23 +157,40 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 Ok((**target).clone())
             }
             Expr::Field(base, fname, span) => {
-                if let Expr::Var(vname, _) = base.as_ref() {
-                    if let Some(loc) = self.find_local(vname) {
-                        if loc.is_stack_cell && matches!(loc.ty, C11Type::Union(_)) {
-                            let fptr_ty = self.lower_addr_of(expr, span)?;
-                            let C11Type::Pointer { ref target, .. } = fptr_ty else {
-                                unreachable!()
-                            };
-                            let fptr_ir = self.env.intern_ir(&fptr_ty);
-                            self.emit(InstructionV2::LoadPtrAt {
-                                ptr_ty: fptr_ir,
-                                volatile: false,
-                                atomic: false,
-                                source: self.span(span),
-                            });
-                            return Ok((**target).clone());
-                        }
-                    }
+                let union_cell = matches!(
+                    base.as_ref(),
+                    Expr::Var(vname, _)
+                        if self.find_local(vname).is_some_and(|l| {
+                            l.is_stack_cell && matches!(l.ty, C11Type::Union(_))
+                        })
+                );
+                let bf_leaf = matches!(
+                    base.as_ref(),
+                    Expr::Var(vname, _)
+                        if self.find_local(vname).is_some_and(|l| match &l.ty {
+                            C11Type::Union(uid) => self
+                                .env
+                                .resolve_member_path(true, *uid, fname)
+                                .and_then(|p| p.last().cloned())
+                                .is_some_and(|(u, aid, fi, _)| {
+                                    !u && self.env.structs[aid].fields[fi].bitfield.is_some()
+                                }),
+                            _ => false,
+                        })
+                );
+                if union_cell && !bf_leaf {
+                    let fptr_ty = self.lower_addr_of(expr, span)?;
+                    let C11Type::Pointer { ref target, .. } = fptr_ty else {
+                        unreachable!()
+                    };
+                    let fptr_ir = self.env.intern_ir(&fptr_ty);
+                    self.emit(InstructionV2::LoadPtrAt {
+                        ptr_ty: fptr_ir,
+                        volatile: false,
+                        atomic: false,
+                        source: self.span(span),
+                    });
+                    return Ok((**target).clone());
                 }
                 let base_ty = self.lower_expr(base)?;
                 if base_ty.is_poisoned() {

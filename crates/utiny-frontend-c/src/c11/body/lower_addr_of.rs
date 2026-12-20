@@ -64,15 +64,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 let (elem_ptr_ty, elem_ptr_ir) = match base.as_ref() {
                     Expr::Var(name, vspan)
                         if self.find_local(name).is_some_and(|l| {
-                            matches!(l.ty, C11Type::Array(..)) && l.is_stack_cell
+                            matches!(l.ty.strip_aligned(), C11Type::Array(..)) && l.is_stack_cell
                         }) =>
                     {
                         let loc = self.find_local(name).unwrap();
-                        let C11Type::Array(ref elem, len) = loc.ty else {
+                        let C11Type::Array(elem, len) = loc.ty.strip_aligned() else {
                             unreachable!()
                         };
                         if let Some(cidx) = idx_expr.const_int_value(self.env) {
-                            if cidx < 0 || (cidx as u128) > u128::from(len) {
+                            if cidx < 0 || (cidx as u128) > u128::from(*len) {
                                 let mut err = c11_error(
                                     self.file,
                                     idx_expr.span(),

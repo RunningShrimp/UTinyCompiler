@@ -102,15 +102,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn expr_static_ty(&self, e: &Expr) -> Option<C11Type> {
         match e {
             Expr::Var(name, _) => self.name_static_ty(name),
-            Expr::Field(obj, fname, _) => match self.expr_static_ty(obj)? {
-                C11Type::Struct(sid) => member_static_ty(self.env, false, sid, fname),
-                C11Type::Union(uid) => member_static_ty(self.env, true, uid, fname),
+            Expr::Field(obj, fname, _) => match self.expr_static_ty(obj)?.strip_aligned() {
+                C11Type::Struct(sid) => member_static_ty(self.env, false, *sid, fname),
+                C11Type::Union(uid) => member_static_ty(self.env, true, *uid, fname),
                 _ => None,
             },
             Expr::Arrow(ptr, fname, _) => match self.expr_static_ty(ptr)? {
-                C11Type::Pointer { target, .. } => match *target {
-                    C11Type::Struct(sid) => member_static_ty(self.env, false, sid, fname),
-                    C11Type::Union(uid) => member_static_ty(self.env, true, uid, fname),
+                C11Type::Pointer { target, .. } => match target.strip_aligned() {
+                    C11Type::Struct(sid) => member_static_ty(self.env, false, *sid, fname),
+                    C11Type::Union(uid) => member_static_ty(self.env, true, *uid, fname),
                     _ => None,
                 },
                 _ => None,

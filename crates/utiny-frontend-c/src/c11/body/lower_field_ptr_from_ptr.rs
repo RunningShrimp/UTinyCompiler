@@ -16,7 +16,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 "arrow operator '->' requires pointer to struct or union",
             ));
         };
-        let (is_union, agg_id, agg_desc) = match target.as_ref() {
+        let stripped_target = target.strip_aligned();
+        let (is_union, agg_id, agg_desc) = match stripped_target {
             C11Type::Struct(sid) => {
                 if let Some((_, elem_ty, flex_off)) = self.env.structs[*sid]
                     .flex_member
@@ -77,7 +78,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 ));
             }
         };
-        if self.env.member_ambiguous(target, fname) {
+        if self.env.member_ambiguous(stripped_target, fname) {
             return Err(c11_error(
                 self.file,
                 span.clone(),

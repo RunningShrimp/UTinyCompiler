@@ -39,7 +39,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
             }
         }
-        if matches!(from, C11Type::Pointer { target, .. } if **target == C11Type::Void) {
+        if matches!(from, C11Type::Pointer { target, .. } if target.strip_aligned() == &C11Type::Void)
+        {
             if matches!(to, C11Type::Pointer { .. }) {
                 self.emit_pointer_cast(from, to, span);
                 return Ok(true);
@@ -97,23 +98,25 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 target: t2,
                 quals: _,
             },
-        ) = (from, to)
+        ) = (from.strip_aligned(), to)
         {
             // C11 6.3.2.1: array lvalue decays to a pointer to its first
             // element, then converts to the target pointer type. A target
             // of incomplete-array type (W5-B: `int arr[3]; a2 *p = arr;`)
             // accepts the same element type.
-            if **t2 == C11Type::Void
+            if t2.strip_aligned() == &C11Type::Void
                 || c11_types_compatible(elem, t2, self.env)
                 || self.pointer_sign_only_compatible(elem, t2)
-                || matches!(&**t2, C11Type::IncompleteArray(t2e)
+                || matches!(t2.strip_aligned(), C11Type::IncompleteArray(t2e)
                     if c11_types_compatible(elem, t2e, self.env))
             {
                 self.emit_pointer_cast(from, to, span);
                 return Ok(true);
             }
         }
-        if let (C11Type::IncompleteArray(elem), C11Type::Pointer { .. }) = (from, to) {
+        if let (C11Type::IncompleteArray(elem), C11Type::Pointer { .. }) =
+            (from.strip_aligned(), to)
+        {
             // W5-B (C11 6.3.2.1): an incomplete-array lvalue (the deref of a
             // pointer to it) decays to a pointer just like a sized array;
             // the stack already holds the element-address carrier.
@@ -130,7 +133,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 target: t2,
                 quals: _,
             },
-        ) = (from, to)
+        ) = (from.strip_aligned(), to)
         {
             if **t2 == C11Type::Void
                 || c11_types_compatible(elem, t2, self.env)
@@ -153,7 +156,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 target: t2,
                 quals: q2,
             },
-        ) = (from, to)
+        ) = (from.strip_aligned(), to.strip_aligned())
         {
             if q1.is_const && !q2.is_const {
                 return Err(c11_error(

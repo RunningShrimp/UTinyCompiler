@@ -7,8 +7,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.check_null_pointer_deref(base, span)?;
                 // ISO C11 §6.7.2.1p18: flexible array member `ptr->flex` decays to `elem_ty *` at `(uint8_t*)ptr + flex_off`
                 let flex_info = match self.infer_generic_ctrl_type(base) {
-                    Ok(C11Type::Pointer { target, .. }) => match *target {
-                        C11Type::Struct(sid) => self.env.structs[sid]
+                    Ok(C11Type::Pointer { target, .. }) => match target.strip_aligned() {
+                        C11Type::Struct(sid) => self.env.structs[*sid]
                             .flex_member
                             .as_ref()
                             .filter(|(n, _, _)| n == fname)
@@ -60,10 +60,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
                 // Check if target field is a bitfield (cannot take FieldPtr; load struct + ProjectField instead!)
                 let is_bf = match self.infer_generic_ctrl_type(base) {
-                    Ok(C11Type::Pointer { target, .. }) => match *target {
+                    Ok(C11Type::Pointer { target, .. }) => match target.strip_aligned() {
                         C11Type::Struct(sid) => self
                             .env
-                            .resolve_member_path(false, sid, fname)
+                            .resolve_member_path(false, *sid, fname)
                             .and_then(|p| {
                                 p.last().map(|(u, aid, fi, _)| {
                                     !*u && self.env.structs[*aid].fields[*fi].bitfield.is_some()
@@ -88,9 +88,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                             "arrow operator '->' requires pointer to struct or union",
                         ));
                     };
-                    let C11Type::Struct(sid) = **target else {
+                    let C11Type::Struct(sid) = target.strip_aligned() else {
                         unreachable!()
                     };
+                    let sid = *sid;
+                    let target_ty = target.strip_aligned().clone();
                     let ptr_ir = self.env.intern_ir(&pty);
                     self.emit(InstructionV2::LoadPtrAt {
                         ptr_ty: ptr_ir,
@@ -102,7 +104,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         .env
                         .resolve_member_path(false, sid, fname)
                         .expect("bitfield path");
-                    let mut cur_ty = (**target).clone();
+                    let mut cur_ty = target_ty;
                     for (step_u, step_aid, fidx, fty) in path {
                         if !step_u {
                             let ir_ty = self.env.structs[step_aid].ir_id;
@@ -137,7 +139,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 // cover bases they can resolve syntactically (`(&obj)->cap`
                 // from the boot_cpu_has macro chain, `(call())->cap`,
                 // `(p + 0)->cap` reach this value path).
-                if let C11Type::Array(elem, _) = &**target {
+                if let C11Type::Array(elem, _) = target.strip_aligned() {
                     let fptr_ir = self.env.intern_ir(&fptr_ty);
                     let elem_ptr_ty = C11Type::Pointer {
                         target: elem.clone(),
@@ -185,6 +187,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.record_suppressed_once();
                     return Ok(C11Type::Error);
                 }
+                let base_ty = base_ty.strip_aligned().clone();
                 match base_ty {
                     C11Type::Struct(sid) => {
                         let sname = self.env.structs[sid].name.clone();

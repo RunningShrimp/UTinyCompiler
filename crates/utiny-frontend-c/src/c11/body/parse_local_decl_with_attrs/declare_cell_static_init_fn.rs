@@ -205,7 +205,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 // function designator. A scalar global read is NOT a
                 // constant expression (C11 6.6) — `static long c = gv;`
                 // must stay rejected.
-                self.is_static_aggregate_global(vname).then_some(())
+                (self.is_static_aggregate_global(vname)
+                    || self.visible.contains_key(vname.as_str())
+                    || self.symbols.indices.contains_key(vname.as_str()))
+                .then_some(())
             }
             Expr::AddrOf(inner, _) => {
                 // `&lvalue` rooted at a file-scope object: `&global`,
@@ -220,7 +223,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         Expr::Field(base, _, _) | Expr::Arrow(base, _, _) => root = base,
                         Expr::Var(vname, _) => {
                             break (self.is_static_aggregate_global(vname)
-                                || self.is_scalar_global(vname))
+                                || self.is_scalar_global(vname)
+                                || self
+                                    .find_local(vname)
+                                    .is_some_and(|l| l.is_static_or_global))
                             .then_some(());
                         }
                         _ => break None,

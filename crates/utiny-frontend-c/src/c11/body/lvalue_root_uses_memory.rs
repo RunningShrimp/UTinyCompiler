@@ -118,13 +118,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         "array index must be integer",
                     ));
                 }
-                let stored_idx_ty = if matches!(idx_ty, C11Type::Enum(_)) {
-                    let under = self.env.unwrap_enum(&idx_ty).clone();
-                    self.emit_unwrap_enum(&idx_ty, &under);
-                    under
-                } else {
-                    idx_ty
-                };
+                let stored_idx_ty = self.normalize_index_type(&idx_ty, &idx_expr.span())?;
                 let idx_slot = self.alloc_slot(&stored_idx_ty, idx_expr.span())?;
                 self.emit(InstructionV2::StoreLocal(idx_slot));
                 steps.push(LvalueStep::Index(base_ty, idx_slot, idx_expr.span()));

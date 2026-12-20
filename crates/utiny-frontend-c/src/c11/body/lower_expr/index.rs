@@ -91,17 +91,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                                 "array index must have integer type",
                             ));
                         }
-                        if matches!(idx_ty, C11Type::Enum(_)) {
-                            let under = self.env.unwrap_enum(&idx_ty).clone();
-                            self.emit_unwrap_enum(&idx_ty, &under);
-                        }
+                        let idx_ty = self.normalize_index_type(&idx_ty, &idx_expr.span())?;
                         if let Some(aslot) = spilled_arr {
-                            let eff_idx_ty = if matches!(idx_ty, C11Type::Enum(_)) {
-                                self.env.unwrap_enum(&idx_ty).clone()
-                            } else {
-                                idx_ty
-                            };
-                            let islot = self.alloc_slot(&eff_idx_ty, idx_expr.span())?;
+                            let islot = self.alloc_slot(&idx_ty, idx_expr.span())?;
                             self.emit(InstructionV2::StoreLocal(islot));
                             self.emit(InstructionV2::LoadLocal(aslot));
                             self.emit(InstructionV2::LoadLocal(islot));
@@ -142,7 +134,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                                 "pointer subscript index must be integer",
                             ));
                         }
-                        let idx_ty = self.unwrap_index_enum(&idx_ty);
+                        let idx_ty = self.normalize_index_type(&idx_ty, &idx_expr.span())?;
                         if let Some(pslot) = spilled_ptr {
                             let islot = self.alloc_slot(&idx_ty, idx_expr.span())?;
                             self.emit(InstructionV2::StoreLocal(islot));
@@ -189,7 +181,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                                 "pointer subscript index must be integer",
                             ));
                         }
-                        let idx_ty = self.unwrap_index_enum(&idx_ty);
+                        let idx_ty = self.normalize_index_type(&idx_ty, &idx_expr.span())?;
                         if let Some(pslot) = spilled_ptr {
                             let islot = self.alloc_slot(&idx_ty, idx_expr.span())?;
                             self.emit(InstructionV2::StoreLocal(islot));

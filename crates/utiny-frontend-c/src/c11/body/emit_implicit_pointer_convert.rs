@@ -105,6 +105,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             // accepts the same element type.
             if **t2 == C11Type::Void
                 || c11_types_compatible(elem, t2, self.env)
+                || self.pointer_sign_only_compatible(elem, t2)
                 || matches!(&**t2, C11Type::IncompleteArray(t2e)
                     if c11_types_compatible(elem, t2e, self.env))
             {
@@ -131,7 +132,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             },
         ) = (from, to)
         {
-            if **t2 == C11Type::Void || c11_types_compatible(elem, t2, self.env) {
+            if **t2 == C11Type::Void
+                || c11_types_compatible(elem, t2, self.env)
+                || self.pointer_sign_only_compatible(elem, t2)
+            {
                 let elem_ptr = C11Type::Pointer {
                     target: elem.clone(),
                     quals: Qualifiers::default(),
@@ -170,12 +174,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             if **t2 == C11Type::Void
                 || **t1 == C11Type::Void
                 || c11_types_compatible(t1, t2, self.env)
+                || self.pointer_sign_only_compatible(t1, t2)
                 || (qualifier_add && {
                     let mut t2_unqualified = (**t2).clone();
                     if let C11Type::Pointer { quals, .. } = &mut t2_unqualified {
                         *quals = Qualifiers::default();
                     }
                     c11_types_compatible(t1, &t2_unqualified, self.env)
+                        || self.pointer_sign_only_compatible(t1, &t2_unqualified)
                 })
             {
                 self.emit_pointer_cast(from, to, span);
@@ -183,6 +189,24 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
         }
         Ok(false)
+    }
+
+    /// `-Wno-pointer-sign` compatibility: integer pointers of the same rank
+    /// whose pointed-to types differ only in signedness convert implicitly
+    /// (kernel builds with -Wno-pointer-sign). Different-width integer pointers
+    /// and aggregate/non-integer differences stay incompatible.
+    fn pointer_sign_only_compatible(&self, a: &C11Type, b: &C11Type) -> bool {
+        use C11Type::*;
+        let (a, b) = (a.strip_aligned(), b.strip_aligned());
+        match (a, b) {
+            (Char | SChar | UChar, Char | SChar | UChar) => a != b,
+            (Short, UShort) | (UShort, Short) => true,
+            (Int, UInt) | (UInt, Int) => true,
+            (Long, ULong) | (ULong, Long) => true,
+            (LongLong, ULongLong) | (ULongLong, LongLong) => true,
+            (Int128, UInt128) | (UInt128, Int128) => true,
+            _ => false,
+        }
     }
 
     /// Emits a `PtrToPtr` cast when the two interned pointer types differ.

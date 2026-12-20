@@ -120,3 +120,36 @@ pub(crate) fn parse_array_suffixes(
     }
     Ok(ty)
 }
+
+/// Consumes one declarator array suffix `[N]` / `[]` (the `[` is already
+/// checked); `None` is an incomplete outer dimension for the caller to
+/// complete from an initializer.
+pub(crate) fn parse_bracket_dim(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+) -> C11Result<Option<u64>> {
+    *index += 1; // consume '['
+    let empty = matches!(
+        tokens.get(*index),
+        Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "]"
+    );
+    let len = if empty {
+        None
+    } else {
+        Some(parse_const_u64(tokens, index, file, source_len, env)?)
+    };
+    expect_slice_sym(tokens, index, "]", file, source_len)?;
+    Ok(len)
+}
+
+/// Wraps `ty` in an outer array dimension, complete when `len` is known and
+/// incomplete otherwise (completed later from an initializer).
+pub(crate) fn wrap_dim(ty: C11Type, len: Option<u64>) -> C11Type {
+    match len {
+        Some(n) => C11Type::Array(Box::new(ty), n),
+        None => C11Type::IncompleteArray(Box::new(ty)),
+    }
+}

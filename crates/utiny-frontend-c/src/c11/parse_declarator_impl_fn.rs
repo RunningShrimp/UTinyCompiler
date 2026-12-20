@@ -1,4 +1,4 @@
-use super::parse_array_suffixes_fn::parse_array_suffixes;
+use super::parse_array_suffixes_fn::{parse_array_suffixes, parse_bracket_dim, wrap_dim};
 use super::parse_fn_param_list_fn::parse_fn_param_list;
 use super::*;
 
@@ -107,13 +107,10 @@ pub(super) fn parse_declarator_impl(
                 ));
             }
         };
-        let mut array_dims: Vec<u64> = Vec::new();
+        let mut array_dims: Vec<Option<u64>> = Vec::new();
         while matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "[")
         {
-            *index += 1;
-            let len = parse_const_u64(tokens, index, file, source_len, env)?;
-            expect_slice_sym(tokens, index, "]", file, source_len)?;
-            array_dims.push(len);
+            array_dims.push(parse_bracket_dim(tokens, index, file, source_len, env)?);
         }
         expect_slice_sym(tokens, index, ")", file, source_len)?;
         if !matches!(
@@ -132,7 +129,7 @@ pub(super) fn parse_declarator_impl(
                 quals: fp_quals,
             };
             for &dim in array_dims.iter().rev() {
-                ty = C11Type::Array(Box::new(ty), dim);
+                ty = wrap_dim(ty, dim);
             }
             env.intern_ir(&ty);
             env.declarator_fn_type = false;
@@ -147,7 +144,7 @@ pub(super) fn parse_declarator_impl(
         };
         reject_array_return(file, &span, &fptr)?;
         for &dim in array_dims.iter().rev() {
-            fptr = C11Type::Array(Box::new(fptr), dim);
+            fptr = wrap_dim(fptr, dim);
         }
         env.intern_ir(&fptr);
         // `(name)(params)` is a parenthesized function-type declarator;

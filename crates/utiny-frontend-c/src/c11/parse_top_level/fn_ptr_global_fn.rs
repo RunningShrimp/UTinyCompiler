@@ -53,6 +53,16 @@ impl DeclParser {
             None
         };
         self.expect_sym(";")?;
+        let fp_ty = match (fp_ty, init_tokens.as_ref()) {
+            (C11Type::IncompleteArray(elem), Some(toks)) => {
+                let count = count_unsized_array_items(&elem, toks, &self.file, self.source_len, env)
+                    .max(1) as u64;
+                let ty = C11Type::Array(elem, count);
+                env.intern_ir(&ty);
+                ty
+            }
+            (ty, _) => ty,
+        };
         // Registered so `typeof(*name)` (static_call) resolves, not `int`.
         // (I-04 G8 conflict resolution: the N-04 extraction dropped this
         // registration that the pre-existing inline path carried; restoring

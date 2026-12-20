@@ -37,8 +37,10 @@ pub(super) fn typeof_builtin_call(
 ) -> Option<C11Result<C11Type>> {
     if name == "__builtin_offsetof" {
         return Some(
-            crate::c11::parse_const_unary_fn::parse_const_u64(tokens, index, file, source_len, env)
-                .map(|_| C11Type::ULong),
+            crate::c11::parse_const_unary_fn::parse_offsetof_call(
+                tokens, index, file, source_len, env,
+            )
+            .map(|_| C11Type::ULong),
         );
     }
     if env.mode != CStandardMode::C11Native {

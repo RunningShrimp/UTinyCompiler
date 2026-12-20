@@ -256,6 +256,20 @@ pub(super) fn parse_const_unary(
     }
 }
 
+/// Parses one `__builtin_offsetof(TYPE, member)` call and consumes only that
+/// call. `typeof(...)` uses this to type the operand without treating a
+/// trailing binary expression (`offsetof(s, m) + n`) as part of the constant
+/// expression.
+pub(crate) fn parse_offsetof_call(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+) -> C11Result<i128> {
+    parse_builtin_offsetof(tokens, index, file, source_len, env)
+}
+
 /// K-11-F (2026-12-18): folds a body-channel literal operand through the
 /// shared bitops table (the same `(name -> parameter type -> fold)` rows the
 /// constant contexts use). `value` is the literal's bit pattern; `None`

@@ -147,3 +147,26 @@ int main(void) { return f(1) - 7 + f(0) - 8; }
     assert_clean("sp10", src);
     assert_eq!(native_exit("sp10", src), 0);
 }
+
+/// r16 card 22: a switch in unreachable code still emits case-test blocks
+/// that read the scrutinee slot; alloc_slot must declare the slot somewhere
+/// even when current is None (blk-settings / topology_common E-IR-LOCAL).
+#[test]
+fn unreachable_switch_keeps_scrutinee_slot_declared() {
+    let src = "\
+int f(int x) {
+    return 1;
+    switch (x) {
+    case 1:
+        return 2;
+    case 2:
+        return 3;
+    default:
+        return 4;
+    }
+}
+int main(void) { return f(1) - 1; }
+";
+    assert_clean("sp11", src);
+    assert_eq!(native_exit("sp11", src), 0);
+}

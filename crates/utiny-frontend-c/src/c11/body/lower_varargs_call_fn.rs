@@ -100,7 +100,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// promoted type of the operand that now sits on the operand stack).
     fn lower_tail_arg(&mut self, name: &str, arg: &Expr, position: usize) -> C11Result<C11Type> {
         if let Some(ty) = self.expr_static_ty(arg) {
-            if !ty.is_poisoned() {
+            // Array lvalues (e.g. `d->name` through a const pointer) carry
+            // qualifiers in the decayed pointer, which the static Array type
+            // cannot represent; lower the expression to get the qualified
+            // pointer before promotion (r14 card 14).
+            let decays = matches!(
+                ty.strip_aligned(),
+                C11Type::Array(..) | C11Type::IncompleteArray(..) | C11Type::Vla(..)
+            );
+            if !ty.is_poisoned() && !decays {
                 let delivered = tail_operand_ty(&ty, self.env);
                 self.lower_expr_converted(arg, &delivered)?;
                 return Ok(delivered);

@@ -75,10 +75,10 @@ pub(crate) fn typeof_expr_typed(
         ));
     }
     let mut cur = typeof_expr_unary(tokens, index, file, source_len, env, depth)?;
-    while binary_sym(tokens, *index).is_some() {
+    while let Some(op) = binary_sym(tokens, *index) {
         *index += 1;
         let right = typeof_expr_unary(tokens, index, file, source_len, env, depth + 1)?;
-        cur = SynthTy::object(combine_binary(cur.ty, right.ty));
+        cur = SynthTy::object(combine_binary(op, cur.ty, right.ty));
     }
     typeof_expr_forms(cur, tokens, index, file, source_len, env, depth)
 }

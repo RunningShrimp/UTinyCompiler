@@ -221,3 +221,18 @@ fn names_declared_inside_do_not_leak() {
         );
     }
 }
+
+/// r16 card 17: GNU `__auto_type` declarations inside a typeof statement
+/// expression (kernel min/max __careful_cmp inside typeof) must be mirrored
+/// with the initializer's static type.
+#[test]
+fn typeof_statement_expr_auto_type_declarations() {
+    let src = "\
+#define U(x) typeof(({ __auto_type __u_x = (x); __auto_type __u_y = (x); \
+__u_x < __u_y ? __u_x : __u_y; }))
+int f(int x) { U(x) y = 0; return y; }
+int main(void) { return f(3); }
+";
+    let (ok, diags) = check_in("stmt-expr-auto-type", src);
+    assert!(ok, "auto_type in typeof must pass: {diags:?}");
+}

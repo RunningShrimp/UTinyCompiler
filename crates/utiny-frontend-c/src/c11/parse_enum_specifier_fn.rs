@@ -191,7 +191,7 @@ pub(super) fn parse_enum_specifier(
     }
     let underlying_ir = env.intern_ir(&underlying);
     let def_digest = digest_bytes(format!("c11.enum:{tag_name}:{variants:?}").as_bytes());
-    let ir_id = env.table.intern(TypeKind::Enum {
+    let enum_kind = TypeKind::Enum {
         nominal_id: NominalId {
             profile: C11_PROFILE.to_owned(),
             file: file.to_owned(),
@@ -200,13 +200,20 @@ pub(super) fn parse_enum_specifier(
         },
         underlying: underlying_ir,
         variants: variants.clone(),
-    });
+    };
     let placeholder = env
         .enum_by_name
         .get(&tag_name)
         .copied()
         .filter(|&id| env.enums[id].variants.is_empty());
-    let id = placeholder.unwrap_or(env.enums.len());
+    let (id, ir_id) = match placeholder {
+        Some(id) => {
+            let ir_id = env.enums[id].ir_id;
+            env.table.set_entry(ir_id, enum_kind);
+            (id, ir_id)
+        }
+        None => (env.enums.len(), env.table.intern(enum_kind)),
+    };
     let def = C11EnumDef {
         name: tag_name.clone(),
         underlying,

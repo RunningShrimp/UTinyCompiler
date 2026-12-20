@@ -28,6 +28,7 @@ mod emit_implicit_arithmetic_convert;
 mod emit_implicit_convert;
 mod emit_implicit_pointer_convert;
 mod emit_unary_arith;
+mod eval_alignof_expr;
 mod eval_sizeof_expr;
 mod expr_branch_fn;
 mod expr_static_ty_fn;

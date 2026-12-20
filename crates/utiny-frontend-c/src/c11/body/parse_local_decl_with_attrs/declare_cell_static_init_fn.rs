@@ -190,6 +190,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             // operand whose type and length are fully static (ARRAY_SIZE
             // macro in video-vga.c's `static int mode_count[]`).
             Expr::SizeofValue(inner, sp) => self.eval_sizeof_expr(inner, sp).ok().map(|_| ()),
+            Expr::AlignofValue(inner, sp) => self.eval_alignof_expr(inner, sp).ok().map(|_| ()),
             // Enum constants are integer constant expressions (C11 6.6p8).
             Expr::Var(vname, _) => {
                 if self

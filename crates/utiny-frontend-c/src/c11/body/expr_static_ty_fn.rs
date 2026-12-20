@@ -156,9 +156,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 target: Box::new(C11Type::Void),
                 quals: Qualifiers::default(),
             }),
-            Expr::SizeofType(..) | Expr::AlignofType(..) | Expr::SizeofValue(..) => {
-                Some(C11Type::ULong)
-            }
+            Expr::SizeofType(..)
+            | Expr::AlignofType(..)
+            | Expr::SizeofValue(..)
+            | Expr::AlignofValue(..) => Some(C11Type::ULong),
             Expr::CompoundLiteral(ty, _, _) => Some(ty.clone()),
             Expr::Unary(op, inner, _) => self.static_unary_ty(*op, inner),
             Expr::Binary(op, l, r, _) => self.static_binary_ty(*op, l, r),

@@ -6,7 +6,9 @@ mod typeof_helpers;
 mod typeof_paren_fn;
 mod typeof_stmt_expr_fn;
 use typeof_builtin_call_fn::typeof_builtin_call;
-use typeof_expr_forms_fn::{typeof_expr_call, typeof_expr_forms, typeof_expr_generic};
+use typeof_expr_forms_fn::{
+    typeof_alignof_operand, typeof_expr_call, typeof_expr_forms, typeof_expr_generic,
+};
 use typeof_helpers::{
     assignment_sym, binary_sym, combine_binary, ident_expr_type, ident_is_function,
     member_field_type, skip_balanced, span_at, starts_expr, subscript_element_type, sym_at,
@@ -268,6 +270,9 @@ fn typeof_expr_primary(
                 let _ = typeof_expr_unary(tokens, index, file, source_len, env, depth + 1)?;
             }
             Ok(SynthTy::object(C11Type::ULong))
+        }
+        TokenKind::Keyword(k) if k == "_Alignof" || k == "alignof" => {
+            typeof_alignof_operand(tokens, index, file, source_len, env, depth)
         }
         TokenKind::Symbol(s) if s == "(" => {
             typeof_expr_paren(tokens, index, file, source_len, env, depth)

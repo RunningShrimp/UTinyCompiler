@@ -81,6 +81,7 @@ pub(super) enum Expr {
     SizeofType(C11Type, Range<usize>),
     SizeofValue(Box<Expr>, Range<usize>),
     AlignofType(C11Type, Range<usize>),
+    AlignofValue(Box<Expr>, Range<usize>),
     Cast(C11Type, Box<Expr>, Range<usize>),
     CompoundLiteral(C11Type, Box<InitItem>, Range<usize>),
     Generic {
@@ -157,6 +158,7 @@ impl Expr {
             | Self::SizeofType(_, s)
             | Self::SizeofValue(_, s)
             | Self::AlignofType(_, s)
+            | Self::AlignofValue(_, s)
             | Self::Cast(_, _, s)
             | Self::CompoundLiteral(_, _, s)
             | Self::Generic { span: s, .. }

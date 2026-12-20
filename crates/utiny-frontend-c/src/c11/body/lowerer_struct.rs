@@ -45,6 +45,10 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     pub(super) stmt_expr_depth: usize,
     pub(super) stmt_expr_result_ty: Option<C11Type>,
     pub(super) int128_reported: bool, // K-15 gate: one E-ABI-INT128 diag per function body
+    /// r14 card 10: nesting depth of constant-unselected branches; strict
+    /// runtime checks (constant division by zero, signed overflow) are not
+    /// diagnosed in code that is provably never evaluated.
+    pub(super) const_dead: u32,
     /// AG-2 `asm goto` label bookkeeping (`asm_goto_flow.rs`).
     pub(super) asm_goto: AsmGotoCtx,
 }

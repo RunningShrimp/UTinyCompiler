@@ -83,6 +83,7 @@ mod parse_postfix;
 mod parse_statement;
 mod parse_types_compatible_p_fn;
 mod register_local;
+mod ternary_const_fn;
 
 use asm_goto_flow::AsmGotoCtx;
 use emit_unary_arith::{binary_op, count_initializer_elements, int_width_bounds};

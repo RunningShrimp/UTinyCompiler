@@ -98,6 +98,27 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                     return Ok(target.clone());
                 }
+                // r14 card 4: a 128-bit rvalue tree cast to a narrower type
+                // is evaluated as 64-bit (lo, hi) pairs; the loaded low half
+                // is the carrier value the cast below then converts.
+                if let Some(src_static) = self.expr_static_ty(inner) {
+                    if Self::is_i128_type(&src_static)
+                        && !Self::is_i128_type(target)
+                        && self.i128_pair_supported(inner)
+                    {
+                        let (lo, _hi) = self.lower_i128_pair(inner)?;
+                        self.emit(InstructionV2::LoadLocal(lo));
+                        if matches!(src_static.strip_aligned(), C11Type::Int128) {
+                            self.u64_to_i64(span);
+                        }
+                        if *target == C11Type::Void {
+                            self.emit(InstructionV2::Drop);
+                            return Ok(C11Type::Void);
+                        }
+                        self.emit_explicit_cast(&src_static, target, span)?;
+                        return Ok(target.clone());
+                    }
+                }
                 // C11 6.5.4p5 + 6.3.2.1p3: an array operand decays to a pointer
                 // to its first element before the conversion, so
                 // `(unsigned long)_sdata` is pointer→integer (W9M-2, kernel

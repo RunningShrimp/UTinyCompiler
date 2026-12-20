@@ -45,7 +45,18 @@ pub(super) fn typeof_builtin_call(
         return None;
     }
     let ty = match name {
-        "__builtin_strlen" => C11Type::ULong,
+        "__builtin_strlen" | "__builtin_object_size" => C11Type::ULong,
+        "__builtin_return_address" | "__builtin_frame_address" => C11Type::Pointer {
+            target: Box::new(C11Type::Void),
+            quals: Qualifiers::default(),
+        },
+        "__builtin_memcpy" | "__builtin_memset" | "__builtin_memmove" => C11Type::Pointer {
+            target: Box::new(C11Type::Void),
+            quals: Qualifiers::default(),
+        },
+        "__builtin_expect" => C11Type::Long,
+        "__builtin_types_compatible_p" => C11Type::Int,
+        "__builtin_unreachable" => C11Type::Void,
         "__builtin_constant_p" => C11Type::Int,
         "__builtin_clz"
         | "__builtin_clzl"

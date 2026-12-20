@@ -38,7 +38,9 @@ typedef struct { int x; } token_t;\n\
 static struct pair f(struct pair p);\n\
 static int take(struct pair p) { return p.a + p.b; }\n\
 static long two(struct pair a, struct pair b) { return a.a + b.b; }\n\
-static void *al(unsigned long n, unsigned int flags, token_t t);\n";
+static void *al(unsigned long n, unsigned int flags, token_t t);\n\
+static void *al4(unsigned long n, unsigned int flags, int node, token_t t);\n\
+static int dummy;\n";
 
 /// The static shapes: the type is the call's return type, for one and two
 /// arguments, the parenthesized `((token_t){})` spelling of the kernel, a
@@ -51,7 +53,8 @@ _Static_assert(sizeof(typeof(take((struct pair){1, 2}))) == sizeof(int), \"k1c\"
 _Static_assert(sizeof(typeof(two((struct pair){1, 2}, (struct pair){3, 4}))) == sizeof(long), \"k1d\");\n\
 _Static_assert(sizeof(typeof(al(1, 2, ((token_t){})))) == sizeof(void *), \"k1f\");\n\
 _Static_assert(sizeof(typeof(take(f((struct pair){1, 2})))) == sizeof(int), \"k1h\");\n\
-_Static_assert(sizeof(typeof(al(1, 2, (token_t){ .x = 7 }))) == sizeof(void *), \"k1i\");\n";
+_Static_assert(sizeof(typeof(al(1, 2, (token_t){ .x = 7 }))) == sizeof(void *), \"k1i\");\n\
+_Static_assert(sizeof(typeof(al4(1, 2, ((void)(dummy), 0), ((token_t){})))) == sizeof(void *), \"k1j\");\n";
 
 /// The evaluated shapes; bit `n` of the exit status marks a wrong check `n`.
 const PROGRAM: &str = "int main(void) {\n\

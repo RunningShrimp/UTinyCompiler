@@ -1,0 +1,64 @@
+# EP5: object lane on the r15 release binary — `utiny build --emit obj` (c11-emit, x86_64-unknown-linux-gnu,
+# --safety-checks off) for every TU that passes check in RP19; output of r11-emit-probe.sh rp19 r15.
+=== now ===
+2026-12-20 20:30:47
+# passing 601
+binary: utiny-r15 sha16=a520fde69d5fc3b5 | TUs passing check in rp19: 601
+objects produced: 5 / 601 TUs that pass check
+  234  E-LIR-UNSUPPORTED-TYPE: call to i_uid_into_vfsuid returns an aggregate value
+  159  E-LIR-UNSUPPORTED-TYPE: function BORROWED_FD returns an aggregate value, which would point into the callee frame
+  139  E-LIR-UNSUPPORTED-TYPE: bitfield struct fields are not yet lowerable to LIR
+   18  E-NATIVE-UNSUPPORTED-INST: backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in
+   15  E-LIR-UNSUPPORTED-TYPE: function class_jump_label_lock_constructor returns an aggregate value, which would point into the callee frame
+    2  E-IR-LOCAL: local slot 8 is not declared
+    2  E-LIR-UNSUPPORTED-TYPE: function class_irq_constructor returns an aggregate value, which would point into the callee frame
+    1  E-NATIVE-TOOLCHAIN-FAILED: native toolchain '/usr/bin/clang' failed with exit status exit status: 1: arch/x86/boot/compressed/cpuflags.c:
+    1  E-NATIVE-TOOLCHAIN-FAILED: native toolchain '/usr/bin/clang' failed with exit status exit status: 1: <stdin>:138:9: error: conflicting ty
+    1  E-NATIVE-TOOLCHAIN-FAILED: native toolchain '/usr/bin/clang' failed with exit status exit status: 1: arch/x86/boot/cpuflags.c:2311:43: er
+    1  E-NATIVE-TOOLCHAIN-FAILED: native toolchain '/usr/bin/clang' failed with exit status exit status: 1: <stdin>:61:9: error: conflicting typ
+    1  E-IR-LOCAL: local slot 54 is not declared
+sizes (bytes) of produced objects: capflags.o=34464 misc.o=6800 deftbl.o=1680 empty.o=664 subcmd-config.o=1440
+--- non-passing rows
+{"obj": "arch_x86_boot_compressed_cpuflags.o", "rc": 1, "size": 0, "code": "E-NATIVE-TOOLCHAIN-FAILED", "msg": "native toolchain '/usr/bin/clang' failed with exit status exit status: 1: arch/x86/boot/compressed/cpuflags.c:2260:43:
+{"obj": "arch_x86_boot_cmdline.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `io_delay`
+{"obj": "arch_x86_boot_a20.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `empty_8042`"}
+{"obj": "arch_x86_boot_compressed_cmdline.o", "rc": 1, "size": 0, "code": "E-LIR-UNSUPPORTED-TYPE", "msg": "bitfield struct fields are not yet lowerable to LIR"}
+{"obj": "arch_x86_boot_compressed_error.o", "rc": 1, "size": 0, "code": "E-LIR-UNSUPPORTED-TYPE", "msg": "bitfield struct fields are not yet lowerable to LIR"}
+{"obj": "arch_x86_boot_compressed_idt_64.o", "rc": 1, "size": 0, "code": "E-LIR-UNSUPPORTED-TYPE", "msg": "bitfield struct fields are not yet lowerable to LIR"}
+{"obj": "arch_x86_boot_compressed_ident_map_64.o", "rc": 1, "size": 0, "code": "E-LIR-UNSUPPORTED-TYPE", "msg": "bitfield struct fields are not yet lowerable to LIR"}
+{"obj": "arch_x86_boot_compressed_string.o", "rc": 1, "size": 0, "code": "E-NATIVE-TOOLCHAIN-FAILED", "msg": "native toolchain '/usr/bin/clang' failed with exit status exit status: 1: <stdin>:138:9: error: conflicting types for 'm
+{"obj": "arch_x86_boot_cpu.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `io_delay`"}
+{"obj": "arch_x86_boot_cpucheck.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `io_delay
+{"obj": "arch_x86_boot_compressed_pgtable_64.o", "rc": 1, "size": 0, "code": "E-LIR-UNSUPPORTED-TYPE", "msg": "bitfield struct fields are not yet lowerable to LIR"}
+{"obj": "arch_x86_boot_cpuflags.o", "rc": 1, "size": 0, "code": "E-NATIVE-TOOLCHAIN-FAILED", "msg": "native toolchain '/usr/bin/clang' failed with exit status exit status: 1: arch/x86/boot/cpuflags.c:2311:43: error: invalid output
+{"obj": "arch_x86_boot_early_serial_console.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in functi
+{"obj": "arch_x86_boot_edd.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `io_delay`"}
+{"obj": "arch_x86_boot_memory.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `io_delay`"
+{"obj": "arch_x86_boot_printf.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `io_delay`"
+{"obj": "arch_x86_boot_regs.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `io_delay`"}
+{"obj": "arch_x86_boot_string.o", "rc": 1, "size": 0, "code": "E-NATIVE-TOOLCHAIN-FAILED", "msg": "native toolchain '/usr/bin/clang' failed with exit status exit status: 1: <stdin>:61:9: error: conflicting types for 'memcmp'\n   6
+{"obj": "arch_x86_boot_tty.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `io_delay`"}
+{"obj": "arch_x86_boot_version.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `io_delay`
+{"obj": "arch_x86_boot_video-bios.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `in_idx
+{"obj": "arch_x86_boot_video-mode.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `in_idx
+{"obj": "arch_x86_boot_startup_gdt_idt.o", "rc": 1, "size": 0, "code": "E-LIR-UNSUPPORTED-TYPE", "msg": "bitfield struct fields are not yet lowerable to LIR"}
+{"obj": "arch_x86_boot_video-vesa.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `in_idx
+{"obj": "arch_x86_boot_startup_map_kernel.o", "rc": 1, "size": 0, "code": "E-LIR-UNSUPPORTED-TYPE", "msg": "bitfield struct fields are not yet lowerable to LIR"}
+{"obj": "arch_x86_boot_video-vga.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `in_idx`
+{"obj": "arch_x86_boot_video.o", "rc": 1, "size": 0, "code": "E-NATIVE-UNSUPPORTED-INST", "msg": "backend `c11-emit` cannot lower a closure or indirect call; function values are outside the c11-emit subset in function `in_idx`"}
+{"obj": "arch_x86_entry_vdso_vdso64_vdso64-image.o", "rc": 1, "size": 0, "code": "E-IR-LOCAL", "msg": "local slot 54 is not declared"}
+{"obj": "arch_x86_entry_vdso_vdso64_vgetcpu.o", "rc": 1, "size": 0, "code": "E-NATIVE-TOOLCHAIN-FAILED", "msg": "native toolchain '/usr/bin/clang' failed with exit status exit status: 1: arch/x86/entry/vdso/vdso64/vgetcpu.c:472:13
+{"obj": "arch_x86_entry_common.o", "rc": 1, "size": 0, "code": "E-LIR-UNSUPPORTED-TYPE", "msg": "function BORROWED_FD returns an aggregate value, which would point into the callee frame"}
+{"obj": "arch_x86_entry_vdso_extable.o", "rc": 1, "size": 0, "code": "E-LIR-UNSUPPORTED-TYPE", "msg": "function BORROWED_FD returns an aggregate value, which would point into the callee frame"}
+{"obj": "arch_x86_entry_syscall_64.o", "rc": 1, "size": 0, "code": "E-LIR-UNSUPPORTED-TYPE", "msg": "function BORROWED_FD returns an aggregate value, which would point into the callee frame"}
+{"obj": "arch_x86_entry_vdso_vma.o", "rc": 1, "size": 0, "code": "E-LIR-UNSUPPORTED-TYPE", "msg": "call to i_uid_into_vfsuid returns an aggregate value"}
+{"obj": "arch_x86_events_amd_lbr.o", "rc": 1, "size": 0, "code": "E-LIR-UNSUPPORTED-TYPE", "msg": "function BORROWED_FD returns an aggregate value, which would point into the callee frame"}
+{"obj": "arch_x86_events_intel_bts.o", "rc": 1, "size": 0, "code": "E-LIR-UNSUPPORTED-TYPE", "msg": "function BORROWED_FD returns an aggregate value, which would point into the callee frame"}
+{"obj": "arch_x86_entry_vsyscall_vsyscall_64.o", "rc": 1, "size": 0, "code": "E-LIR-UNSUPPORTED-TYPE", "msg": "function BORROWED_FD returns an aggregate value, which would point into the callee frame"}
+{"obj": "arch_x86_events_intel_cstate.o", "rc": 1, "size": 0, "code": "E-LIR-UNSUPPORTED-TYPE", "msg": "function BORROWED_FD returns an aggregate value, which would point into the callee frame"}
+{"obj": "arch_x86_events_intel_knc.o", "rc": 1, "size": 0, "code": "E-LIR-UNSUPPORTED-TYPE", "msg": "function BORROWED_FD returns an aggregate value, which would point into the callee frame"}
+{"obj": "arch_x86_events_intel_pt.o", "rc": 1, "size": 0, "code": "E-LIR-UNSUPPORTED-TYPE", "msg": "function BORROWED_FD returns an aggregate value, which would point into the callee frame"}
+{"obj": "arch_x86_events_intel_uncore.o", "rc": 1, "size": 0, "code": "E-LIR-UNSUPPORTED-TYPE", "msg": "function BORROWED_FD returns an aggregate value, which would point into the callee frame"}
+=== now ===
+2026-12-20 20:45:33
+=== EXIT=0 ===

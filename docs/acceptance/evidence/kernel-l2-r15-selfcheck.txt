@@ -1,0 +1,43 @@
+# V-08 r15 evidence (collected 2026-12-20 19:35:54)
+integration: integrate/l2-fixes-r15 @ 70c28fbc001e5016f6ed4c14ec60947c5eaa4990
+commits since r14 (62685c7): 23
+70c28fb fix(c11): keep short-circuit null guards truthy for deref checks (r15 card 23)
+d7be141 fix(c11): keep guarded and address-taken locals initialized across label merges (r15 card 22)
+04d4225 fix(c11): fold constant integer global initializers (r15 card 21)
+8223dca fix(c11,ir): complete self-referential unions in place and remap them in the linker (r15 card 20)
+4bbbd45 fix(c11): complete forward enums in place in the IR type table (r15 card 19)
+57531fa fix(c11): consume only the offsetof call in typeof operands (r15 card 18)
+0517994 fix(c11): keep array local qualifiers in _Generic decay (r15 card 17)
+324b72a fix(c11): decode and lower L"" wide string literals (r15 card 16)
+e154f7d fix(c11): ignore init/break snapshots from constant-false if arms (r15 card 15)
+6af3d4e fix(c11): give GNU builtins result types in typeof call operands (r15 card 14)
+0a6ede6 fix(c11): type typeof binary expressions with array decay and operator results (r15 card 13)
+3791827 fix(c11): keep pointer-target const out of file-scope variable quals (r15 card 12)
+7aa7cba fix(c11): lower GNU void* pointer difference through PtrToInt (r15 card 11)
+0760de3 fix(c11): promote _Bool indices to int in subscripts/pointer arithmetic (r15 card 10)
+5a23dcc fix(c11): support GNU array range designators (r15 card 9)
+8295b31 fix(c11): support GNU __alignof__(expr) and typeof _Alignof operands (r15 card 8)
+d9f5009 fix(c11): skip array bounds check on unsized extern arrays (r15 card 7)
+1444d24 fix(c11): ignore GNU aligned wrappers in type compatibility and decay (r15 card 6)
+f4190c3 fix(c11): track record completeness instead of empty fields (r15 card 5)
+f304924 fix(c11): merge forward goto init state at labels (r15 card 4)
+f16f444 fix(c11): parse GNU __label__ local labels with block scoping (r15 card 3)
+a3c0e7f fix(c11): lower for-loop post expressions after the body (r15 card 2)
+d4b50e7 fix(c11): bind file-scope globals before lowering initializers (r15 card 1)
+debug: 700d140fbaf25e9acb3d6d53bfe5d0364f63906e989a676b30f0169918a78f84 size=54188864 /home/admi/utiny-work/bin/utiny-r15-dbg
+release: a520fde69d5fc3b5476caf58eece5891ce95772357b5f23f4b6e01ee7dd5d7b4 size=25288648 /home/admi/utiny-work/bin/utiny-r15
+Cargo diff lines since r14: 0
+self-check rc=0 (1 PASS line)
+compiler_oracle                  test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured;
+rustc_diagnostics_parity         test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 
+frontend_spi_contract            test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 
+incremental_parity               test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 
+v03_m5_parallel_incremental      test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 
+compiler_cli                     test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured;
+pure_compiler_cli_contract       test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 
+ir_vm                            test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured;
+fixture_known_red_ratchet        test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 
+# --- self-check tail (fix/v08/selfcheck-r15.log)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.42s
+PASS: self-check

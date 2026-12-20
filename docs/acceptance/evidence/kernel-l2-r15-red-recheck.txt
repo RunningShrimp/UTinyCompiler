@@ -1,0 +1,24 @@
+# per-fix red re-check, r14..r15: each commit's new/changed test files on the commit's PARENT
+d4b50e7 | fix(c11): bind file-scope globals before lowering initialize | parent=62685c7 |c_global_self_init | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+a3c0e7f | fix(c11): lower for-loop post expressions after the body (r1 | parent=d4b50e7 |c_uninit_for_post | rc=101 RED-ASSERT | results=1 passed=1 failed=1 ignored=0 could-not-compile=0 | failing: -
+f16f444 | fix(c11): parse GNU __label__ local labels with block scopin | parent=a3c0e7f |c_gnu_local_label | rc=101 RED-ASSERT | results=1 passed=0 failed=3 ignored=0 could-not-compile=0 | failing: -
+f304924 | fix(c11): merge forward goto init state at labels (r15 card  | parent=f16f444 |c_goto_init | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+f4190c3 | fix(c11): track record completeness instead of empty fields  | parent=f304924 |c_incomplete_record | rc=101 RED-ASSERT | results=1 passed=2 failed=1 ignored=0 could-not-compile=0 | failing: -
+1444d24 | fix(c11): ignore GNU aligned wrappers in type compatibility  | parent=f4190c3 |c_aligned_type_compat | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+d9f5009 | fix(c11): skip array bounds check on unsized extern arrays ( | parent=1444d24 |c_unsized_extern_bounds | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+8295b31 | fix(c11): support GNU __alignof__(expr) and typeof _Alignof  | parent=d9f5009 |c_alignof_expr | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+5a23dcc | fix(c11): support GNU array range designators (r15 card 9) | parent=8295b31 |c_range_designator | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+0760de3 | fix(c11): promote _Bool indices to int in subscripts/pointer | parent=5a23dcc |c_bool_index | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+7aa7cba | fix(c11): lower GNU void* pointer difference through PtrToIn | parent=0760de3 |c_void_ptr_diff | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+3791827 | fix(c11): keep pointer-target const out of file-scope variab | parent=7aa7cba |c_pointer_target_quals | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+0a6ede6 | fix(c11): type typeof binary expressions with array decay an | parent=3791827 |c_typeof_binary_arrays | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+6af3d4e | fix(c11): give GNU builtins result types in typeof call oper | parent=0a6ede6 |c_typeof_builtin_call_args | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+e154f7d | fix(c11): ignore init/break snapshots from constant-false if | parent=6af3d4e |c_const_if_dead_branch | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+324b72a | fix(c11): decode and lower L"" wide string literals (r15 car | parent=e154f7d |c_wide_string_literal | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+0517994 | fix(c11): keep array local qualifiers in _Generic decay (r15 | parent=324b72a |c_generic_array_quals | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+57531fa | fix(c11): consume only the offsetof call in typeof operands  | parent=0517994 |c_typeof_offsetof_expr | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+4bbbd45 | fix(c11): complete forward enums in place in the IR type tab | parent=57531fa |c_enum_forward_funcptr | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+8223dca | fix(c11,ir): complete self-referential unions in place and r | parent=4bbbd45 |c_union_forward_fieldptr | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+04d4225 | fix(c11): fold constant integer global initializers (r15 car | parent=8223dca |c_global_init_const_slots | rc=101 RED-ASSERT | results=1 passed=1 failed=1 ignored=0 could-not-compile=0 | failing: -
+d7be141 | fix(c11): keep guarded and address-taken locals initialized  | parent=04d4225 |c_uninit_label_guards | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+70c28fb | fix(c11): keep short-circuit null guards truthy for deref ch | parent=d7be141 |c_null_guard_short_circuit | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -

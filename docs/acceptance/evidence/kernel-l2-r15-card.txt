@@ -1,0 +1,429 @@
+# r15 cards: 23 commits on integrate/l2-fixes-r15 (62685c7..70c28fb); card red/green summaries under fix/r15/
+## commit subjects
+d4b50e7 fix(c11): bind file-scope globals before lowering initializers (r15 card 1)
+a3c0e7f fix(c11): lower for-loop post expressions after the body (r15 card 2)
+f16f444 fix(c11): parse GNU __label__ local labels with block scoping (r15 card 3)
+f304924 fix(c11): merge forward goto init state at labels (r15 card 4)
+f4190c3 fix(c11): track record completeness instead of empty fields (r15 card 5)
+1444d24 fix(c11): ignore GNU aligned wrappers in type compatibility and decay (r15 card 6)
+d9f5009 fix(c11): skip array bounds check on unsized extern arrays (r15 card 7)
+8295b31 fix(c11): support GNU __alignof__(expr) and typeof _Alignof operands (r15 card 8)
+5a23dcc fix(c11): support GNU array range designators (r15 card 9)
+0760de3 fix(c11): promote _Bool indices to int in subscripts/pointer arithmetic (r15 card 10)
+7aa7cba fix(c11): lower GNU void* pointer difference through PtrToInt (r15 card 11)
+3791827 fix(c11): keep pointer-target const out of file-scope variable quals (r15 card 12)
+0a6ede6 fix(c11): type typeof binary expressions with array decay and operator results (r15 card 13)
+6af3d4e fix(c11): give GNU builtins result types in typeof call operands (r15 card 14)
+e154f7d fix(c11): ignore init/break snapshots from constant-false if arms (r15 card 15)
+324b72a fix(c11): decode and lower L"" wide string literals (r15 card 16)
+0517994 fix(c11): keep array local qualifiers in _Generic decay (r15 card 17)
+57531fa fix(c11): consume only the offsetof call in typeof operands (r15 card 18)
+4bbbd45 fix(c11): complete forward enums in place in the IR type table (r15 card 19)
+8223dca fix(c11,ir): complete self-referential unions in place and remap them in the linker (r15 card 20)
+04d4225 fix(c11): fold constant integer global initializers (r15 card 21)
+d7be141 fix(c11): keep guarded and address-taken locals initialized across label merges (r15 card 22)
+70c28fb fix(c11): keep short-circuit null guards truthy for deref checks (r15 card 23)
+## card red/green evidence summaries (fix/r15/c*/red.txt, green*.txt)
+### /home/admi/utiny-work/fix/r15/c1/red.txt
+clang-control rc=0
+red cargo rc=101
+test file_scope_designated_self_pointer_initializer ... FAILED
+test file_scope_list_head_self_referential_initializer ... FAILED
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r15/c1/green.txt
+targeted cargo rc=0
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=fa88c745921d1a41
+fs_exec.o                                        rc=1 fs/exec.c:2106:1: error[E-CHECK-ARRAY-BOUNDS]: constant index 2 out of bounds for array length 1
+init_init_task.o                                 rc=1 init/init_task.c:24:1: error[E-C11-DECLARATION]: unknown local init_task
+lib_kasprintf.o                                  rc=1 lib/kasprintf.c:25:1: error[E-C11-DECLARATION]: unknown local _res
+fs_filesystems.o                                 rc=1 fs/filesystems.c:276:1: error[E-C11-DECLARATION]: unknown local _res
+drivers_tty_serial_8250_8250_platform.o          rc=1 drivers/tty/serial/8250/8250_platform.c:55:2: error[E-C11-DECLARATION]: unknown local serial8250_isa_config
+### /home/admi/utiny-work/fix/r15/c2/red.txt
+red cargo rc=101
+test for_post_expression_reads_body_initialized_variable ... FAILED
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r15/c2/green.txt
+targeted cargo rc=0
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=38063bfd2f8c9f30
+fs_proc_proc_sysctl.o                            rc=1 include/net/neighbour.h:603:11: error[E-TYPE-ASSIGN]: incompatible types: cannot convert unsigned char[32] to const void
+mm_sparse-vmemmap.o                              rc=1 mm/sparse-vmemmap.c:472:1: error[E-TYPE-UNKNOWN-FIELD]: struct dev_pagemap has no field ranges
+mm_mremap.o                                      rc=1 mm/mremap.c:1257:7: error[E-CHECK-UNINIT-READ]: variable `vm_start` may be uninitialized when used here
+kernel_ucount.o                                  rc=1 kernel/ucount.c:21:5: error[E-C11-SYNTAX]: expected symbol ]
+### /home/admi/utiny-work/fix/r15/c3/red.txt
+red cargo rc=101
+test asm_goto_with_declared_local_label ... FAILED
+test local_labels_are_scoped_to_their_block ... FAILED
+test statement_expression_with_local_label_and_goto ... FAILED
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r15/c3/green.txt
+targeted cargo rc=0
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=8929cbbfe77db8f3
+block_blk-core.o                             rc=1 error[E-IR-TYPE]: operand must have an integer TypeId
+block_blk-mq.o                               rc=1 block/blk-mq.c:4398:1: error[E-C11-SYNTAX]: expected expression in typeof(...)
+drivers_base_dd.o                            rc=1 drivers/base/dd.c:426:8: error[E-CHECK-UNINIT-READ]: variable `old` may be uninitialized when used here
+fs_inode.o                                   rc=1 include/linux/crypto.h:484:17: error[E-C11-SYNTAX]: expected C11 type specifier
+fs_super.o                                   rc=1 fs/super.c:880:15: error[E-CHECK-UNINIT-READ]: variable `old` may be uninitialized when used here
+mm_gup.o                                     rc=1 mm/gup.c:3190:1: error[E-CHECK-UNINIT-READ]: variable `seq` may be uninitialized when used here
+fs_file.o                                    rc=1 fs/file.c:456:1: error[E-C11-SYNTAX]: expected symbol )
+### /home/admi/utiny-work/fix/r15/c4/red.txt
+red cargo rc=101
+test goto_path_initialization_reaches_error_label ... FAILED
+test goto_path_with_uninitialized_variable_still_reports ... FAILED
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r15/c4/green.txt
+targeted cargo rc=0
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=8fe729b81bcb6ea3
+kernel_cred.o                                rc=1 error[E-IR-TYPE]: operand has the wrong type: expected TypeId(8) actual TypeId(145)
+kernel_nsproxy.o                             rc=1 error[E-IR-TYPE]: operand has the wrong type: expected TypeId(8) actual TypeId(137)
+lib_kobject.o                                rc=1 lib/kobject.c:357:1: error[E-CHECK-UNINIT-READ]: use of uninitialized local variable `err_str`
+drivers_tty_tty_jobctrl.o                    rc=1 drivers/tty/tty_jobctrl.c:554:1: error[E-CHECK-UNINIT-READ]: variable `sid` may be uninitialized when used here
+drivers_virtio_virtio_pci_legacy.o           rc=1 include/uapi/linux/virtio_ring.h:201:14: error[E-TYPE-ASSIGN]: incompatible types: cannot convert struct vring_avail* to stru
+### /home/admi/utiny-work/fix/r15/c5/red.txt
+red cargo rc=101
+test empty_struct_definition_has_storage ... FAILED
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r15/c5/green.txt
+targeted cargo rc=0
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=4351a339689c536d
+kernel_irq_irqdesc.o                         rc=1 kernel/irq/irqdesc.c:213:1: error[E-C11-SYNTAX]: expected expression in typeof(...)
+mm_mempool.o                                 rc=1 mm/mempool.c:260:1: error[E-C11-DECLARATION]: unknown identifier __UNIQUE_ID_x__405
+drivers_tty_serial_serial_core.o             rc=1 drivers/tty/serial/serial_core.c:1627:8: error[E-C11-SYNTAX]: expected symbol )
+kernel_printk_printk.o                       rc=1 :1:1: error[E-C11-SYNTAX]: array/pointer access on wrong type in typeof(...)
+mm_page_alloc.o                              rc=1 mm/page_alloc.c:6411:7: error[E-C11-SYNTAX]: expected expression in typeof(...)
+mm_slub.o                                    rc=1 mm/slub.c:8854:47: error[E-C11-SYNTAX]: expected expression in typeof(...)
+mm_workingset.o                              rc=1 error[E-IR-TYPE]: operand must have an integer TypeId
+### /home/admi/utiny-work/fix/r15/c6/red.txt
+red cargo rc=101
+test aligned_aggregate_and_array_member_types_compatible ... FAILED
+test aligned_and_plain_struct_pointers_are_compatible ... FAILED
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r15/c6/green.txt
+targeted cargo rc=0
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=9c8818ce66f31786
+kernel_pid.o                                     rc=1 kernel/pid.c:50:1: error[E-TYPE-UNKNOWN-FIELD]: struct pid has no field numbers
+lib_kobject_uevent.o                             rc=1 error[E-IR-TYPE]: operand has the wrong type: expected TypeId(8) actual TypeId(131)
+drivers_misc_mei_bus-fixup.o                     rc=1 drivers/misc/mei/bus-fixup.c:198:11: error[E-TYPE-ASSIGN]: incompatible types: cannot convert int to struct mkhi_msg_hdr
+arch_x86_events_intel_p4.o                       rc=1 arch/x86/events/intel/p4.c:992:12: error[E-TYPE-ASSIGN]: incompatible types: cannot convert unsigned long[1] to unsigned long
+kernel_fork.o                                    rc=1 kernel/fork.c:296:1: error[E-TYPE-ASSIGN]: incompatible types: cannot convert void* to struct vm_struct*[2]
+### /home/admi/utiny-work/fix/r15/c7/red.txt
+red cargo rc=101
+test extern_unsized_array_constant_index_is_not_out_of_bounds ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r15/c7/green.txt
+targeted cargo rc=0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=c74901963c868262
+### /home/admi/utiny-work/fix/r15/c8/red.txt
+red cargo rc=101
+test alignof_expression_and_type_forms ... FAILED
+test alignof_inside_typeof_call_operand ... FAILED
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r15/c8/green.txt
+targeted cargo rc=0
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=d7da4e12fa45eb77
+arch_x86_kernel_setup.o                      rc=1 include/linux/efi.h:1127:13: error[E-C11-SYNTAX]: expected symbol ,
+block_blk-stat.o                             rc=1 error[E-IR-TYPE]: operand must have an integer TypeId
+### /home/admi/utiny-work/fix/r15/c9/red.txt
+red cargo rc=101
+test range_designators_in_aggregate_initializers ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r15/c9/green.txt
+targeted cargo rc=0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+binary sha16=8ce5bb766232d884
+kernel_sched_fair.o                          rc=1 kernel/sched/fair.c:8781:9: error[E-C11-SYNTAX]: unsupported sizeof(expression) operand: its type is not known without evalua
+mm_init-mm.o                                 rc=1 mm/init-mm.c:33:1: error[E-TYPE-UNKNOWN-FIELD]: struct mm_struct has no field flexible_array
+### /home/admi/utiny-work/fix/r15/c10/red.txt
+red cargo rc=101
+test bool_promotes_in_array_and_pointer_subscripts ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r15/c10/green.txt
+targeted cargo rc=0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=4fa4b03bc4612fff
+### /home/admi/utiny-work/fix/r15/c11/red.txt
+red cargo rc=101
+test void_pointer_difference_lowers_through_integer_carrier ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r15/c11/green.txt
+targeted cargo rc=0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=ea50b06b61b4c950
+### /home/admi/utiny-work/fix/r15/c12/red.txt
+red cargo rc=101
+test const_in_pointer_declarations_qualifies_the_pointee ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r15/c12/green.txt
+targeted cargo rc=0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=750e5e7b825efe6a
+### /home/admi/utiny-work/fix/r15/c13/red.txt
+red cargo rc=101
+test typeof_binary_decays_arrays_and_types_results ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r15/c13/green.txt
+targeted cargo rc=0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=7154b8baca075f33
+arch_x86_kernel_head64.o                     rc=1 error[E-IR-LOCAL]: instruction refers to an undeclared local slot
+### /home/admi/utiny-work/fix/r15/c14/red.txt
+red cargo rc=101
+test typeof_call_accepts_builtin_call_arguments ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r15/c14/green.txt
+targeted cargo rc=0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=724b44c01842db25
+fs_filesystems.o                             rc=1 fs/filesystems.c:276:1: error[E-C11-DECLARATION]: unknown local _res
+### /home/admi/utiny-work/fix/r15/c15/red.txt
+red cargo rc=101
+test scoped_guard_constant_false_break_does_not_pollute_init_state ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r15/c15/green.txt
+targeted cargo rc=0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=cc59f415fcbf09b5
+drivers_base_core.o                          rc=1 drivers/base/core.c:576:7: error[E-C11-GENERIC-NO-MATCH]: controlling expression type `const struct attribute**` has no match
+fs_kernel_read_file.o                        rc=1 fs/kernel_read_file.c:123:20: error[E-CHECK-UNINIT-READ]: variable `copied` may be uninitialized when used here
+### /home/admi/utiny-work/fix/r15/c16/red.txt
+red cargo rc=101
+test wide_string_literals_parse_as_wchar_arrays ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r15/c16/green.txt
+targeted cargo rc=0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=01f689f6fcfd2cd5
+arch_x86_kernel_cpu_common.o                 rc=1 arch/x86/kernel/cpu/common.c:1294:58: error[E-LOCAL-SLOT-LIMIT]: function exceeds the target limit of 1024 local slots
+### /home/admi/utiny-work/fix/r15/c17/red.txt
+red cargo rc=101
+test generic_array_control_keeps_const_pointer_element ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r15/c17/green.txt
+targeted cargo rc=0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=b1cac6e946ec42bc
+### /home/admi/utiny-work/fix/r15/c18/red.txt
+red cargo rc=101
+test typeof_offsetof_call_stops_before_binary_expression ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+### /home/admi/utiny-work/fix/r15/c18/green.txt
+targeted cargo rc=0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=2f1dfc256689c589
+block_blk-mq.o                               rc=1 block/blk-mq.c:4617:1: error[E-CHECK-UNINIT-READ]: variable `old_node` may be uninitialized when used here
+### /home/admi/utiny-work/fix/r15/c19/red.txt
+red cargo rc=101
+test enum_completed_after_struct_keeps_funcptr_field_ir_type ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r15/c19/green.txt
+targeted cargo rc=0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=e383dd224b61d331
+lib_rhashtable.o                             rc=1 error[E-IR-TYPE]: FieldPtr output pointer target does not match field type
+### /home/admi/utiny-work/fix/r15/c20/red.txt
+red cargo rc=101
+test self_referential_union_field_access_uses_completed_type ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r15/c20/green.txt
+targeted cargo rc=0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=d3d5caf0c0c6167a
+### /home/admi/utiny-work/fix/r15/c21/red.txt
+red cargo rc=101
+test large_constant_global_initializer_does_not_exhaust_slots ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+### /home/admi/utiny-work/fix/r15/c21/green.txt
+targeted cargo rc=0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+binary sha16=72f9bdc55d76d61a
+arch_x86_kernel_cpu_common.o                 rc=1 error[E-IR-TYPE]: operand has the wrong type: expected TypeId(65) actual TypeId(6)
+### /home/admi/utiny-work/fix/r15/c22/red.txt
+red cargo rc=101
+test label_merged_uninit_read_is_allowed_for_address_taken_local ... FAILED
+test label_merged_uninit_read_is_allowed_when_local_guard_is_truthy ... FAILED
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+### /home/admi/utiny-work/fix/r15/c22/green.txt
+targeted cargo rc=0
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=440a40586e244069
+### /home/admi/utiny-work/fix/r15/c23/red.txt
+test null_pointer_checked_in_if_is_not_dereferenced_through_null ... FAILED
+test null_pointer_checked_in_logical_and_is_not_dereferenced_through_null ... FAILED
+thread 'null_pointer_checked_in_if_is_not_dereferenced_through_null' (1330) panicked at tests/c_null_guard_short_circuit.rs:33:5:
+thread 'null_pointer_checked_in_logical_and_is_not_dereferenced_through_null' (1331) panicked at tests/c_null_guard_short_circuit.rs:33:5:
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=101 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_null_guard_short_circuit) | full log: /home/admi/utiny-work/fix/r15c23/red-23.log
+red rc=101
+### /home/admi/utiny-work/fix/r15/c23/green.txt
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo rc=0 (cwd /home/admi/utiny-work/wt/i03, args: test --locked --test c_null_guard_short_circuit) | full log: /home/admi/utiny-work/fix/r15c23/green-23.log
+green rc=0
+## card gate results (fix/r15/c*/gate.out where present)
+### /home/admi/utiny-work/fix/r15/c1/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=d4b50e7 binary_sha16=fa88c745921d1a41 status=[]
+### /home/admi/utiny-work/fix/r15/c2/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=a3c0e7f binary_sha16=fb2df4366d3ae0a3 status=[]
+### /home/admi/utiny-work/fix/r15/c3/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=f16f444 binary_sha16=8929cbbfe77db8f3 status=[]
+### /home/admi/utiny-work/fix/r15/c4/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=f304924 binary_sha16=8fe729b81bcb6ea3 status=[]
+### /home/admi/utiny-work/fix/r15/c5/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=f4190c3 binary_sha16=40f64bc6639eff88 status=[]
+### /home/admi/utiny-work/fix/r15/c6/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=1444d24 binary_sha16=9ddf738069c5c0b9 status=[]
+### /home/admi/utiny-work/fix/r15/c7/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=d9f5009 binary_sha16=d857c0e0ff5b50be status=[]
+### /home/admi/utiny-work/fix/r15/c8/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=8295b31 binary_sha16=3a218f233a4f7420 status=[]
+### /home/admi/utiny-work/fix/r15/c9/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=5a23dcc binary_sha16=f1b23b15c50f4e2c status=[]
+### /home/admi/utiny-work/fix/r15/c10/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=0760de3 binary_sha16=4fa4b03bc4612fff status=[]
+### /home/admi/utiny-work/fix/r15/c11/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=7aa7cba binary_sha16=ea50b06b61b4c950 status=[]
+### /home/admi/utiny-work/fix/r15/c12/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=3791827 binary_sha16=750e5e7b825efe6a status=[]
+### /home/admi/utiny-work/fix/r15/c13/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=0a6ede6 binary_sha16=7154b8baca075f33 status=[]
+### /home/admi/utiny-work/fix/r15/c14/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=6af3d4e binary_sha16=724b44c01842db25 status=[]
+### /home/admi/utiny-work/fix/r15/c15/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=e154f7d binary_sha16=cc59f415fcbf09b5 status=[]
+### /home/admi/utiny-work/fix/r15/c16/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=324b72a binary_sha16=01f689f6fcfd2cd5 status=[]
+### /home/admi/utiny-work/fix/r15/c17/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=0517994 binary_sha16=b1cac6e946ec42bc status=[]
+### /home/admi/utiny-work/fix/r15/c18/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=57531fa binary_sha16=2f1dfc256689c589 status=[]
+### /home/admi/utiny-work/fix/r15/c19/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=4bbbd45 binary_sha16=e383dd224b61d331 status=[]
+### /home/admi/utiny-work/fix/r15/c20/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=8223dca binary_sha16=9d59149af4f488bb status=[]
+### /home/admi/utiny-work/fix/r15/c21/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=04d4225 binary_sha16=28e42565f32f03fc status=[]
+### /home/admi/utiny-work/fix/r15/c22/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=d7be141 binary_sha16=440a40586e244069 status=[]
+### /home/admi/utiny-work/fix/r15/c23/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=70c28fb binary_sha16=700d140fbaf25e9a status=[]

@@ -1,0 +1,653 @@
+# r15 full-suite gate: integrate/l2-fixes-r15 @ 70c28fb
+# ONE `cargo test --locked --workspace --all-targets --no-fail-fast` (target-i04, 2026-12-20); source log
+# /home/admi/utiny-work/fix/i15/fulltest.log — every 'Running' and 'test result:' line verbatim.
+     Running unittests src/lib.rs (/home/admi/utiny-work/target-i04/debug/deps/utiny_backend-44c2ccc00a654ca2)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/main.rs (/home/admi/utiny-work/target-i04/debug/deps/utiny-c6c5b3b9b2025d8a)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/compiler_cli.rs (/home/admi/utiny-work/target-i04/debug/deps/compiler_cli-a53088c0a1bfea35)
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.94s
+     Running tests/compiler_oracle.rs (/home/admi/utiny-work/target-i04/debug/deps/compiler_oracle-2ffdfd8231ea0228)
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+     Running tests/m1_cli.rs (/home/admi/utiny-work/target-i04/debug/deps/m1_cli-4eacfec711538458)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/m6_cli.rs (/home/admi/utiny-work/target-i04/debug/deps/m6_cli-60b49fd6023d64f2)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+     Running tests/p51a_miri_cli.rs (/home/admi/utiny-work/target-i04/debug/deps/p51a_miri_cli-baabc2b484ec92c2)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/p51b_explore_cli.rs (/home/admi/utiny-work/target-i04/debug/deps/p51b_explore_cli-ef27440bc45e1916)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/p51d_check_miri_cli.rs (/home/admi/utiny-work/target-i04/debug/deps/p51d_check_miri_cli-04a87538a0d58abd)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/pure_compiler_cli_contract.rs (/home/admi/utiny-work/target-i04/debug/deps/pure_compiler_cli_contract-93d9659977e12c78)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/query_cli.rs (/home/admi/utiny-work/target-i04/debug/deps/query_cli-0f64f8aeb44aebf4)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+     Running tests/subcommand_help_parity.rs (/home/admi/utiny-work/target-i04/debug/deps/subcommand_help_parity-b4c9d7aa9463527a)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+     Running unittests src/lib.rs (/home/admi/utiny-work/target-i04/debug/deps/utiny_compiler-8a06e760c7dbb417)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/abi_bound_01.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_bound_01-cf88d603127a384b)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/abi_bound_neg.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_bound_neg-a7f2651bd4dad5b1)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/abi_boundary.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_boundary-d9c3c9f6c07b4900)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/abi_cc07_varargs.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_cc07_varargs-ab9d3aeea5023bec)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/abi_cc10_unwind.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_cc10_unwind-f187d848364e96f0)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/abi_cc12_parallel_determinism.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_cc12_parallel_determinism-55fc1dcb5f1d7859)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.06s
+     Running tests/abi_cc_differential.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_cc_differential-ba9e4dde6faa2ec5)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/abi_dump_cli.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_dump_cli-6c98440ba5ec862f)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+     Running tests/abi_explain_matrix.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_explain_matrix-4a64e2318b4839e3)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+     Running tests/abi_export_cc05.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_export_cc05-071a49e94648be9e)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
+     Running tests/abi_export_source_spans.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_export_source_spans-ebfa5b4a27b5e744)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/abi_export_surface.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_export_surface-7496268596df5fe2)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/abi_header.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_header-3381bba66f7fe135)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+     Running tests/abi_header_cli.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_header_cli-9931f94073afa0e0)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+     Running tests/abi_layout05_overaligned.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_layout05_overaligned-521587933aa5841f)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/abi_layout_conformance.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_layout_conformance-2c26d7fd15db29a5)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/abi_manifest.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_manifest-f18429b05015faae)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/abi_manifest_v2.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_manifest_v2-6c441f30c639a0f1)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/abi_manifest_v2_discovery.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_manifest_v2_discovery-e5a0118570ebeabf)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/abi_mixed_cpp_c.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_mixed_cpp_c-7bffe5490c8b2f14)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.44s
+     Running tests/abi_mixed_go_c.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_mixed_go_c-88731ad7e1cadba8)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.77s
+     Running tests/abi_mixed_minilang_c.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_mixed_minilang_c-ea68849038f0ea4c)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+     Running tests/abi_mixed_rust_c.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_mixed_rust_c-c949512fcb34601c)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+     Running tests/abi_sym06_codegen.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_sym06_codegen-05a8c516f131497d)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/abi_symbol_collision.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_symbol_collision-6757f009a6dc8cc0)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/abi_symbol_names.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_symbol_names-6d52288699841bcd)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/abi_symbol_visibility.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_symbol_visibility-749fed6dcfdc9aa9)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+     Running tests/abi_target_identity.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_target_identity-2da759b951ff82ac)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/abi_ver_matrix.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_ver_matrix-8a39590e9807183c)
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/abi_version_record.rs (/home/admi/utiny-work/target-i04/debug/deps/abi_version_record-a8d17119292d41fb)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/aggregate_size_limit.rs (/home/admi/utiny-work/target-i04/debug/deps/aggregate_size_limit-e60dde3f58cf197a)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/artifact.rs (/home/admi/utiny-work/target-i04/debug/deps/artifact-e33c368cd14a5ab3)
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.34s
+     Running tests/asm_cpp_hash_passthrough.rs (/home/admi/utiny-work/target-i04/debug/deps/asm_cpp_hash_passthrough-2c669e4028fa9921)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/asm_cpp_macro_string_backslash.rs (/home/admi/utiny-work/target-i04/debug/deps/asm_cpp_macro_string_backslash-1b9f2ea7db2e9e40)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.91s
+     Running tests/asm_cpp_pipeline.rs (/home/admi/utiny-work/target-i04/debug/deps/asm_cpp_pipeline-377d4723aa7be3dc)
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+     Running tests/backend_c11_emit.rs (/home/admi/utiny-work/target-i04/debug/deps/backend_c11_emit-3d7e5ea67be9eee9)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/backend_c11_line_map.rs (/home/admi/utiny-work/target-i04/debug/deps/backend_c11_line_map-c379f09a805216ed)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/backend_p2_4_c11_differential.rs (/home/admi/utiny-work/target-i04/debug/deps/backend_p2_4_c11_differential-214aec5612f3df50)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.17s
+     Running tests/backend_spi_contract.rs (/home/admi/utiny-work/target-i04/debug/deps/backend_spi_contract-0d3739fd5d809ae1)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.89s
+     Running tests/c0.rs (/home/admi/utiny-work/target-i04/debug/deps/c0-951ac3d07f6a7a85)
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c11_asm_goto.rs (/home/admi/utiny-work/target-i04/debug/deps/c11_asm_goto-33ee6cdb68fd2f55)
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c11_fn_type_typedef.rs (/home/admi/utiny-work/target-i04/debug/deps/c11_fn_type_typedef-2cd2fcd53d5c3c5d)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c11_native_asm.rs (/home/admi/utiny-work/target-i04/debug/deps/c11_native_asm-ec29d215c5084d46)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c11_native_asm_macro_operands.rs (/home/admi/utiny-work/target-i04/debug/deps/c11_native_asm_macro_operands-e00d89c386355e86)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c11_offsetof.rs (/home/admi/utiny-work/target-i04/debug/deps/c11_offsetof-26a9c4235a13fb6f)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c11_ptr_to_int.rs (/home/admi/utiny-work/target-i04/debug/deps/c11_ptr_to_int-219a71a8844c3ba2)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c11_qualifier_conversion.rs (/home/admi/utiny-work/target-i04/debug/deps/c11_qualifier_conversion-396346a04b5295eb)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+     Running tests/c11_sizeof_expr_const.rs (/home/admi/utiny-work/target-i04/debug/deps/c11_sizeof_expr_const-a74fed0c67115c86)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c11_ternary_array_decay.rs (/home/admi/utiny-work/target-i04/debug/deps/c11_ternary_array_decay-89c61332c28a6fb7)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_addr_of_compound_literal.rs (/home/admi/utiny-work/target-i04/debug/deps/c_addr_of_compound_literal-a95826cefdfa3b62)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+     Running tests/c_aligned_type_compat.rs (/home/admi/utiny-work/target-i04/debug/deps/c_aligned_type_compat-1708ac1c7945dea5)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_alignof_expr.rs (/home/admi/utiny-work/target-i04/debug/deps/c_alignof_expr-dbb5260c3baa0ab4)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_array_condition_decay.rs (/home/admi/utiny-work/target-i04/debug/deps/c_array_condition_decay-27eb337caa744681)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+     Running tests/c_array_explicit_cast.rs (/home/admi/utiny-work/target-i04/debug/deps/c_array_explicit_cast-c4594d55e17d03bf)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+     Running tests/c_array_member_decay.rs (/home/admi/utiny-work/target-i04/debug/deps/c_array_member_decay-319935be79e04e0b)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.34s
+     Running tests/c_array_typedef_param.rs (/home/admi/utiny-work/target-i04/debug/deps/c_array_typedef_param-eb6f9d2b40050f79)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+     Running tests/c_array_unsized_designators.rs (/home/admi/utiny-work/target-i04/debug/deps/c_array_unsized_designators-5979d1660e131b93)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s
+     Running tests/c_array_unsized_outer_dim.rs (/home/admi/utiny-work/target-i04/debug/deps/c_array_unsized_outer_dim-a22d4ab46b15e4b0)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+     Running tests/c_bare_aligned.rs (/home/admi/utiny-work/target-i04/debug/deps/c_bare_aligned-92caf979c73b60fe)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_bitfield_anon_assign.rs (/home/admi/utiny-work/target-i04/debug/deps/c_bitfield_anon_assign-912c2a2a60cf6913)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_bitfield_lists.rs (/home/admi/utiny-work/target-i04/debug/deps/c_bitfield_lists-f8c22d3af63921e5)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_bitfield_store_through_pointer.rs (/home/admi/utiny-work/target-i04/debug/deps/c_bitfield_store_through_pointer-2b4932600e004cc2)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_block_extern_unsized_array.rs (/home/admi/utiny-work/target-i04/debug/deps/c_block_extern_unsized_array-5653d9000307ea25)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+     Running tests/c_block_scope_extern.rs (/home/admi/utiny-work/target-i04/debug/deps/c_block_scope_extern-439ddf17b99b1165)
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.64s
+     Running tests/c_block_scope_typedef.rs (/home/admi/utiny-work/target-i04/debug/deps/c_block_scope_typedef-5d4d2df61c941cec)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_bool_index.rs (/home/admi/utiny-work/target-i04/debug/deps/c_bool_index-7bbc3ecd3915ab8f)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_bpf_parse_union_bitfield.rs (/home/admi/utiny-work/target-i04/debug/deps/c_bpf_parse_union_bitfield-ad3f3a63c0a23756)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_builtin_addr.rs (/home/admi/utiny-work/target-i04/debug/deps/c_builtin_addr-8359140b030c9aef)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+     Running tests/c_builtin_bitops_const.rs (/home/admi/utiny-work/target-i04/debug/deps/c_builtin_bitops_const-cb19ec26cdc72a8a)
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+     Running tests/c_builtin_bitops_runtime.rs (/home/admi/utiny-work/target-i04/debug/deps/c_builtin_bitops_runtime-04d33b98c7785f30)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+     Running tests/c_builtin_mem_decl_order.rs (/home/admi/utiny-work/target-i04/debug/deps/c_builtin_mem_decl_order-cffe92fc9532ab50)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_builtin_object_size.rs (/home/admi/utiny-work/target-i04/debug/deps/c_builtin_object_size-a6ad9acc9128f78a)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+     Running tests/c_builtin_offsetof_anonymous.rs (/home/admi/utiny-work/target-i04/debug/deps/c_builtin_offsetof_anonymous-eb8dcd2aa3625c4a)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+     Running tests/c_builtin_offsetof_path.rs (/home/admi/utiny-work/target-i04/debug/deps/c_builtin_offsetof_path-e401930508d99495)
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/c_builtin_strlen.rs (/home/admi/utiny-work/target-i04/debug/deps/c_builtin_strlen-e4854906a788a837)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+     Running tests/c_builtin_strlen_const.rs (/home/admi/utiny-work/target-i04/debug/deps/c_builtin_strlen_const-2dfd6a3f80f7b815)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_builtin_types_compatible_p.rs (/home/admi/utiny-work/target-i04/debug/deps/c_builtin_types_compatible_p-da98737b41751158)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+     Running tests/c_const_domain_promotions.rs (/home/admi/utiny-work/target-i04/debug/deps/c_const_domain_promotions-7d1638d80dcd550d)
+test result: ok. 4 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_const_if_dead_branch.rs (/home/admi/utiny-work/target-i04/debug/deps/c_const_if_dead_branch-8614b79ec4b61483)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_const_sizeof_deref_paren.rs (/home/admi/utiny-work/target-i04/debug/deps/c_const_sizeof_deref_paren-0dbd51d27b2f3aeb)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_const_ternary_dead_divzero.rs (/home/admi/utiny-work/target-i04/debug/deps/c_const_ternary_dead_divzero-c49deb2bf39791c3)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+     Running tests/c_continue_in_switch.rs (/home/admi/utiny-work/target-i04/debug/deps/c_continue_in_switch-1f7e90cd0c109416)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_declarator_fnptr_forms.rs (/home/admi/utiny-work/target-i04/debug/deps/c_declarator_fnptr_forms-f08ef8f8a7b0ec64)
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+     Running tests/c_definite_assignment_break.rs (/home/admi/utiny-work/target-i04/debug/deps/c_definite_assignment_break-ed06fcd0fe6db529)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_enum_forward_funcptr.rs (/home/admi/utiny-work/target-i04/debug/deps/c_enum_forward_funcptr-68c7cf0f1f104b9d)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_enum_ptr_index.rs (/home/admi/utiny-work/target-i04/debug/deps/c_enum_ptr_index-03ac2bc79174a157)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+     Running tests/c_extern_function_typeof.rs (/home/admi/utiny-work/target-i04/debug/deps/c_extern_function_typeof-1031526988152333)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_forced_includes.rs (/home/admi/utiny-work/target-i04/debug/deps/c_forced_includes-9ddc2201407a49dc)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_freestanding_libcalls.rs (/home/admi/utiny-work/target-i04/debug/deps/c_freestanding_libcalls-e7db906896e6fe2f)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_function_pointer_values.rs (/home/admi/utiny-work/target-i04/debug/deps/c_function_pointer_values-0fee991f373bfba0)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.47s
+     Running tests/c_generic_array_quals.rs (/home/admi/utiny-work/target-i04/debug/deps/c_generic_array_quals-7341ff51e0eb5733)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_generic_stmt_expr_ctrl.rs (/home/admi/utiny-work/target-i04/debug/deps/c_generic_stmt_expr_ctrl-cc53127e25913756)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+     Running tests/c_global_init_const_slots.rs (/home/admi/utiny-work/target-i04/debug/deps/c_global_init_const_slots-cd7d1de98a4aa09d)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/c_global_self_init.rs (/home/admi/utiny-work/target-i04/debug/deps/c_global_self_init-d935e0b81cc89761)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_gnu_attributes.rs (/home/admi/utiny-work/target-i04/debug/deps/c_gnu_attributes-b54e349effad3c0d)
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_gnu_auto_type.rs (/home/admi/utiny-work/target-i04/debug/deps/c_gnu_auto_type-3adf28b7fefadcfb)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+     Running tests/c_gnu_auto_type_quals.rs (/home/admi/utiny-work/target-i04/debug/deps/c_gnu_auto_type_quals-ce783cdeef9e3988)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+     Running tests/c_gnu_builtins_constexpr.rs (/home/admi/utiny-work/target-i04/debug/deps/c_gnu_builtins_constexpr-2da9e06eb239f632)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_gnu_builtins_overflow.rs (/home/admi/utiny-work/target-i04/debug/deps/c_gnu_builtins_overflow-b3315b83c22fc35f)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+     Running tests/c_gnu_case_range.rs (/home/admi/utiny-work/target-i04/debug/deps/c_gnu_case_range-c58e62219a3be40f)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_gnu_char_escape_e.rs (/home/admi/utiny-work/target-i04/debug/deps/c_gnu_char_escape_e-2d448e64377d5a09)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+     Running tests/c_gnu_cond_omitted.rs (/home/admi/utiny-work/target-i04/debug/deps/c_gnu_cond_omitted-8114cd391bdf588d)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_gnu_kernel_compat.rs (/home/admi/utiny-work/target-i04/debug/deps/c_gnu_kernel_compat-135627ec6c369c78)
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/c_gnu_local_label.rs (/home/admi/utiny-work/target-i04/debug/deps/c_gnu_local_label-c906ba80752aee02)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_gnu_member_packed.rs (/home/admi/utiny-work/target-i04/debug/deps/c_gnu_member_packed-6d0b69fa1f168ecd)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+     Running tests/c_gnu_register_asm_local.rs (/home/admi/utiny-work/target-i04/debug/deps/c_gnu_register_asm_local-62898ad45fa6eb44)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+     Running tests/c_gnu_restrict_spellings.rs (/home/admi/utiny-work/target-i04/debug/deps/c_gnu_restrict_spellings-0198daad437959b4)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+     Running tests/c_gnu_spelled_keywords.rs (/home/admi/utiny-work/target-i04/debug/deps/c_gnu_spelled_keywords-f8a329204b5cc466)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_gnu_typeof_expression.rs (/home/admi/utiny-work/target-i04/debug/deps/c_gnu_typeof_expression-efc9dfe548039116)
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/c_goto_init.rs (/home/admi/utiny-work/target-i04/debug/deps/c_goto_init-fde322241703ac7e)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_include_macro_operand.rs (/home/admi/utiny-work/target-i04/debug/deps/c_include_macro_operand-a7ff2d8e0a4bbbaa)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_incomplete_record.rs (/home/admi/utiny-work/target-i04/debug/deps/c_incomplete_record-39ff4a05d9cd7cdf)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_init_designators.rs (/home/admi/utiny-work/target-i04/debug/deps/c_init_designators-36172b1af8d27e51)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+     Running tests/c_int128_lowering.rs (/home/admi/utiny-work/target-i04/debug/deps/c_int128_lowering-07a9571c2cce73b3)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+     Running tests/c_int128_typecheck.rs (/home/admi/utiny-work/target-i04/debug/deps/c_int128_typecheck-4e7713dde41ad2a6)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_ir_shape_stmt_expr_spill.rs (/home/admi/utiny-work/target-i04/debug/deps/c_ir_shape_stmt_expr_spill-2dd122eb597f8bbe)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+     Running tests/c_llu_printf.rs (/home/admi/utiny-work/target-i04/debug/deps/c_llu_printf-f69bc0d80c568513)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_local_self_init.rs (/home/admi/utiny-work/target-i04/debug/deps/c_local_self_init-5a36559ebd5d04cd)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+     Running tests/c_local_struct_member.rs (/home/admi/utiny-work/target-i04/debug/deps/c_local_struct_member-d6113129d1ba2369)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+     Running tests/c_local_unsized_designated_array.rs (/home/admi/utiny-work/target-i04/debug/deps/c_local_unsized_designated_array-bd397599455388f2)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_macro_arg_prescan.rs (/home/admi/utiny-work/target-i04/debug/deps/c_macro_arg_prescan-52a748cab695ce0d)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_macro_comma_swallow.rs (/home/admi/utiny-work/target-i04/debug/deps/c_macro_comma_swallow-122144f853349b7a)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_macro_expanded_decls.rs (/home/admi/utiny-work/target-i04/debug/deps/c_macro_expanded_decls-cf746dfe23c68d20)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_macro_multiline_cond.rs (/home/admi/utiny-work/target-i04/debug/deps/c_macro_multiline_cond-63d3fc7981ac5adf)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_mem_store_conversions.rs (/home/admi/utiny-work/target-i04/debug/deps/c_mem_store_conversions-e7a2f1804618efaf)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+     Running tests/c_mutable_globals_semantics.rs (/home/admi/utiny-work/target-i04/debug/deps/c_mutable_globals_semantics-40ab3d855f9278f5)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/c_native_string_data.rs (/home/admi/utiny-work/target-i04/debug/deps/c_native_string_data-6541f1fb0bec3b46)
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+     Running tests/c_nested_flex_array.rs (/home/admi/utiny-work/target-i04/debug/deps/c_nested_flex_array-b1c6b218feb029df)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
+     Running tests/c_noreturn_unreachable.rs (/home/admi/utiny-work/target-i04/debug/deps/c_noreturn_unreachable-cc2f235152196c6e)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_null_guard_short_circuit.rs (/home/admi/utiny-work/target-i04/debug/deps/c_null_guard_short_circuit-c4380579df981ea0)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.03s
+     Running tests/c_offsetof_member_promotion.rs (/home/admi/utiny-work/target-i04/debug/deps/c_offsetof_member_promotion-f9881169b1b2e0a6)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_offsetof_runtime_index.rs (/home/admi/utiny-work/target-i04/debug/deps/c_offsetof_runtime_index-0a6fe0657627a492)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+     Running tests/c_opaque_extern_address.rs (/home/admi/utiny-work/target-i04/debug/deps/c_opaque_extern_address-9de8aca98a3a9c33)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+     Running tests/c_pointer_sign_compat.rs (/home/admi/utiny-work/target-i04/debug/deps/c_pointer_sign_compat-341502bfb314ab5b)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+     Running tests/c_pointer_target_quals.rs (/home/admi/utiny-work/target-i04/debug/deps/c_pointer_target_quals-57b068bf4d5be68c)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_pointer_to_function_pointer.rs (/home/admi/utiny-work/target-i04/debug/deps/c_pointer_to_function_pointer-6e0cf4739090cca8)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
+     Running tests/c_pp_expansion_budget.rs (/home/admi/utiny-work/target-i04/debug/deps/c_pp_expansion_budget-37a431b3af903652)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 24.75s
+     Running tests/c_predefined_func_name.rs (/home/admi/utiny-work/target-i04/debug/deps/c_predefined_func_name-009d3ad2157a5d83)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+     Running tests/c_ptr_to_bool.rs (/home/admi/utiny-work/target-i04/debug/deps/c_ptr_to_bool-37011733998926d8)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+     Running tests/c_range_designator.rs (/home/admi/utiny-work/target-i04/debug/deps/c_range_designator-e20620c3d7ab3ead)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_redecl_after_definition.rs (/home/admi/utiny-work/target-i04/debug/deps/c_redecl_after_definition-3f1e1aba281d54ee)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+     Running tests/c_return_void_expr.rs (/home/admi/utiny-work/target-i04/debug/deps/c_return_void_expr-40f6861f4dc5edda)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+     Running tests/c_sizeof_expr_static_type.rs (/home/admi/utiny-work/target-i04/debug/deps/c_sizeof_expr_static_type-5945f2458f95bc20)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+     Running tests/c_sizeof_string_literal_const.rs (/home/admi/utiny-work/target-i04/debug/deps/c_sizeof_string_literal_const-ab0d7aec3de20646)
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/c_sizeof_undeclared_call.rs (/home/admi/utiny-work/target-i04/debug/deps/c_sizeof_undeclared_call-98868889e476e321)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+     Running tests/c_static_assert_const_eval_unsigned.rs (/home/admi/utiny-work/target-i04/debug/deps/c_static_assert_const_eval_unsigned-f1b99fb61196a838)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_static_assert_in_struct.rs (/home/admi/utiny-work/target-i04/debug/deps/c_static_assert_in_struct-88ab022ac619a32d)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+     Running tests/c_static_assert_sizeof_expr.rs (/home/admi/utiny-work/target-i04/debug/deps/c_static_assert_sizeof_expr-95c9bee29b178beb)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+     Running tests/c_static_init_extern_ref.rs (/home/admi/utiny-work/target-i04/debug/deps/c_static_init_extern_ref-391d5802c401aabc)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+     Running tests/c_static_local_init.rs (/home/admi/utiny-work/target-i04/debug/deps/c_static_local_init-d5b6100ae5edbd97)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_stmt_expr_control_body.rs (/home/admi/utiny-work/target-i04/debug/deps/c_stmt_expr_control_body-22b37084ed2e1c94)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+     Running tests/c_string_concat_array_len.rs (/home/admi/utiny-work/target-i04/debug/deps/c_string_concat_array_len-cc5048d0c6a928c6)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_string_literal_escapes.rs (/home/admi/utiny-work/target-i04/debug/deps/c_string_literal_escapes-3c1b3a7ff1cbe023)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+     Running tests/c_syntax_cluster_attribute_spelling.rs (/home/admi/utiny-work/target-i04/debug/deps/c_syntax_cluster_attribute_spelling-2441ceb51b2ae7ca)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_syntax_cluster_fnptr_array_param.rs (/home/admi/utiny-work/target-i04/debug/deps/c_syntax_cluster_fnptr_array_param-8187b1616190fd89)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_syntax_wave1.rs (/home/admi/utiny-work/target-i04/debug/deps/c_syntax_wave1-4e3b1411ddd2455c)
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_ternary_pointer_result_type.rs (/home/admi/utiny-work/target-i04/debug/deps/c_ternary_pointer_result_type-9e2cde8559224054)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+     Running tests/c_transparent_union.rs (/home/admi/utiny-work/target-i04/debug/deps/c_transparent_union-7f342146d9fc33dc)
+test result: ok. 7 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/c_tu_signature_snapshot_cost.rs (/home/admi/utiny-work/target-i04/debug/deps/c_tu_signature_snapshot_cost-908af114b627dc81)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.85s
+     Running tests/c_typedef_incomplete_array.rs (/home/admi/utiny-work/target-i04/debug/deps/c_typedef_incomplete_array-9c1e6d80d6a2e5d3)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+     Running tests/c_typeof_anonymous_member.rs (/home/admi/utiny-work/target-i04/debug/deps/c_typeof_anonymous_member-7eb744ab7a0ce25b)
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.17s
+     Running tests/c_typeof_binary_arrays.rs (/home/admi/utiny-work/target-i04/debug/deps/c_typeof_binary_arrays-97185e8f6a80ca2d)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_typeof_builtin_call.rs (/home/admi/utiny-work/target-i04/debug/deps/c_typeof_builtin_call-2c34f41cc8ce11a5)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_typeof_builtin_call_args.rs (/home/admi/utiny-work/target-i04/debug/deps/c_typeof_builtin_call_args-fcf61a8fe23c1f96)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_typeof_chain.rs (/home/admi/utiny-work/target-i04/debug/deps/c_typeof_chain-e4811c176551a26d)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_typeof_compound_literal_arg.rs (/home/admi/utiny-work/target-i04/debug/deps/c_typeof_compound_literal_arg-6477dc26aa44d416)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+     Running tests/c_typeof_offsetof_expr.rs (/home/admi/utiny-work/target-i04/debug/deps/c_typeof_offsetof_expr-a2adab61473bc09d)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_typeof_stmt_expr.rs (/home/admi/utiny-work/target-i04/debug/deps/c_typeof_stmt_expr-4540382b9c97a7e5)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+     Running tests/c_uninit_for_post.rs (/home/admi/utiny-work/target-i04/debug/deps/c_uninit_for_post-b5cdee2f29602d4f)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_uninit_label_guards.rs (/home/admi/utiny-work/target-i04/debug/deps/c_uninit_label_guards-7a1ad76590e13506)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_union_forward_fieldptr.rs (/home/admi/utiny-work/target-i04/debug/deps/c_union_forward_fieldptr-d041e75a15ea2b46)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/c_unsized_extern_bounds.rs (/home/admi/utiny-work/target-i04/debug/deps/c_unsized_extern_bounds-1701a706bfb23590)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_varargs_calls.rs (/home/admi/utiny-work/target-i04/debug/deps/c_varargs_calls-c41f07baca1230e6)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_varargs_const_array.rs (/home/admi/utiny-work/target-i04/debug/deps/c_varargs_const_array-debfa77a0a473f44)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_variadic_defs.rs (/home/admi/utiny-work/target-i04/debug/deps/c_variadic_defs-8951af2dfed16263)
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+     Running tests/c_variadic_prototypes.rs (/home/admi/utiny-work/target-i04/debug/deps/c_variadic_prototypes-75eb3877bb46ea8e)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/c_void_ptr_compare.rs (/home/admi/utiny-work/target-i04/debug/deps/c_void_ptr_compare-093fd5e2be181a5f)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+     Running tests/c_void_ptr_diff.rs (/home/admi/utiny-work/target-i04/debug/deps/c_void_ptr_diff-709637c7d37c3b7a)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c_wide_string_literal.rs (/home/admi/utiny-work/target-i04/debug/deps/c_wide_string_literal-35353a68a4182cc8)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/cache.rs (/home/admi/utiny-work/target-i04/debug/deps/cache-a12ec21ea2904f22)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/cache_compiler_identity.rs (/home/admi/utiny-work/target-i04/debug/deps/cache_compiler_identity-66533fbde8282455)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+     Running tests/cpp20_frontend.rs (/home/admi/utiny-work/target-i04/debug/deps/cpp20_frontend-1759601387f91e18)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+     Running tests/cpp_anon_agg.rs (/home/admi/utiny-work/target-i04/debug/deps/cpp_anon_agg-d72e6a2cab7fb51e)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/cpp_friend_function.rs (/home/admi/utiny-work/target-i04/debug/deps/cpp_friend_function-f9a78394f1cddd7f)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+     Running tests/cpp_residual_parse_fixes.rs (/home/admi/utiny-work/target-i04/debug/deps/cpp_residual_parse_fixes-81d495d157f4d9f1)
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/crate_file_layout.rs (/home/admi/utiny-work/target-i04/debug/deps/crate_file_layout-83cb3a52793a8d17)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/diagnostic.rs (/home/admi/utiny-work/target-i04/debug/deps/diagnostic-041e57b2d021cf55)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/fixture_known_red_ratchet.rs (/home/admi/utiny-work/target-i04/debug/deps/fixture_known_red_ratchet-61f90abc2d38173b)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.93s
+     Running tests/frontend_crate_layout.rs (/home/admi/utiny-work/target-i04/debug/deps/frontend_crate_layout-544af849e34cb50f)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/frontend_spi_contract.rs (/home/admi/utiny-work/target-i04/debug/deps/frontend_spi_contract-45a88e7912111bbd)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/go0.rs (/home/admi/utiny-work/target-i04/debug/deps/go0-07633db88a05d6d6)
+test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/go_fmt_scalar_printing.rs (/home/admi/utiny-work/target-i04/debug/deps/go_fmt_scalar_printing-6ab0fde0efe7da7f)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/incremental_parity.rs (/home/admi/utiny-work/target-i04/debug/deps/incremental_parity-ee506f00207a1021)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+     Running tests/ir_va_builtins.rs (/home/admi/utiny-work/target-i04/debug/deps/ir_va_builtins-58e7ca59ffcb0f75)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/ir_varargs_signature.rs (/home/admi/utiny-work/target-i04/debug/deps/ir_varargs_signature-1ed4de03b2fa4790)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/ir_vm.rs (/home/admi/utiny-work/target-i04/debug/deps/ir_vm-e5322e00c2a0186a)
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/kernel_attr_layout_fidelity.rs (/home/admi/utiny-work/target-i04/debug/deps/kernel_attr_layout_fidelity-0ea8584f6da4d20d)
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+     Running tests/lift_v1_to_lir.rs (/home/admi/utiny-work/target-i04/debug/deps/lift_v1_to_lir-811a9a1034479c90)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_1_ssa_verify.rs (/home/admi/utiny-work/target-i04/debug/deps/lir_p2_1_ssa_verify-063c31a3f5bd4b74)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_1b_slice.rs (/home/admi/utiny-work/target-i04/debug/deps/lir_p2_1b_slice-2e9dc15a0f9c1395)
+test result: ok. 4 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_1c_string.rs (/home/admi/utiny-work/target-i04/debug/deps/lir_p2_1c_string-235a2a4aa007349b)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_1d_field_ptr.rs (/home/admi/utiny-work/target-i04/debug/deps/lir_p2_1d_field_ptr-a08a36660b1cfa0a)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_1e_map.rs (/home/admi/utiny-work/target-i04/debug/deps/lir_p2_1e_map-75948fd7030a3d8a)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_1f_closure.rs (/home/admi/utiny-work/target-i04/debug/deps/lir_p2_1f_closure-c9d4cb03f3be42f8)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/lir_p2_1g_tagged_enum.rs (/home/admi/utiny-work/target-i04/debug/deps/lir_p2_1g_tagged_enum-5f3e71f37a029032)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/lir_p2_1h2_empty_interface.rs (/home/admi/utiny-work/target-i04/debug/deps/lir_p2_1h2_empty_interface-362ee6ebd948907a)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_1h_interface.rs (/home/admi/utiny-work/target-i04/debug/deps/lir_p2_1h_interface-0ffee13205dc07fd)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/lir_p2_1i2_goroutine.rs (/home/admi/utiny-work/target-i04/debug/deps/lir_p2_1i2_goroutine-db568a681dde6211)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_1i3_select.rs (/home/admi/utiny-work/target-i04/debug/deps/lir_p2_1i3_select-2876d0c0ca58c94a)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_1i_chan.rs (/home/admi/utiny-work/target-i04/debug/deps/lir_p2_1i_chan-cf1e068bbb15b890)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_1j_defer.rs (/home/admi/utiny-work/target-i04/debug/deps/lir_p2_1j_defer-5d97545bb0ee8fa2)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_1k_exception.rs (/home/admi/utiny-work/target-i04/debug/deps/lir_p2_1k_exception-cead585563ba4a14)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.45s
+     Running tests/lir_p2_2_hir_lower.rs (/home/admi/utiny-work/target-i04/debug/deps/lir_p2_2_hir_lower-77afc5055e0b66f6)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_p2_2b_c_core.rs (/home/admi/utiny-work/target-i04/debug/deps/lir_p2_2b_c_core-ffcb4d0a03c32d4e)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/lir_p2_3_pass_manager.rs (/home/admi/utiny-work/target-i04/debug/deps/lir_p2_3_pass_manager-095f75f379ce56a8)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/lir_p2_3_passes_c_core.rs (/home/admi/utiny-work/target-i04/debug/deps/lir_p2_3_passes_c_core-e242e424d3ade0f8)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.67s
+     Running tests/llms_txt_sync.rs (/home/admi/utiny-work/target-i04/debug/deps/llms_txt_sync-6c9b51bcfe3e6867)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s
+     Running tests/m1_scalars.rs (/home/admi/utiny-work/target-i04/debug/deps/m1_scalars-34f4a0cdc21fd622)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/m2_aggregates.rs (/home/admi/utiny-work/target-i04/debug/deps/m2_aggregates-24901b93653b4056)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/m3_feedback_quality_audit.rs (/home/admi/utiny-work/target-i04/debug/deps/m3_feedback_quality_audit-0e167ef1d5aad5ce)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+     Running tests/m3_memory_pointers.rs (/home/admi/utiny-work/target-i04/debug/deps/m3_memory_pointers-e0a1b786a5a440b8)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/m4_maps_closures_interfaces.rs (/home/admi/utiny-work/target-i04/debug/deps/m4_maps_closures_interfaces-fe19abf85c9d96fe)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/m5_chan_generics.rs (/home/admi/utiny-work/target-i04/debug/deps/m5_chan_generics-29f5780e2975e595)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/m6_parity_compat.rs (/home/admi/utiny-work/target-i04/debug/deps/m6_parity_compat-d7cbd00d7e8af5d6)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+     Running tests/native_cc_args.rs (/home/admi/utiny-work/target-i04/debug/deps/native_cc_args-de367b59be3f6305)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.43s
+     Running tests/native_m1_spi_toolchain.rs (/home/admi/utiny-work/target-i04/debug/deps/native_m1_spi_toolchain-cc03d316c3c49cb2)
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+     Running tests/native_m2_c_llvm_ir.rs (/home/admi/utiny-work/target-i04/debug/deps/native_m2_c_llvm_ir-1e83e7a5096432e4)
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.09s
+     Running tests/native_m3_go_poly_parallel.rs (/home/admi/utiny-work/target-i04/debug/deps/native_m3_go_poly_parallel-22826fae230ff8a3)
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.09s
+     Running tests/native_m3d2_dynvalue_object_model.rs (/home/admi/utiny-work/target-i04/debug/deps/native_m3d2_dynvalue_object_model-c5ba138db70830f1)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.81s
+     Running tests/native_m3d3_sequence_repeat_budget.rs (/home/admi/utiny-work/target-i04/debug/deps/native_m3d3_sequence_repeat_budget-d3db776d5013260e)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.59s
+     Running tests/native_m3d_dynvalue_deepeq.rs (/home/admi/utiny-work/target-i04/debug/deps/native_m3d_dynvalue_deepeq-245a568617875dd6)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.83s
+     Running tests/native_m3e_emit_forms.rs (/home/admi/utiny-work/target-i04/debug/deps/native_m3e_emit_forms-a70f20afbceb54aa)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.41s
+     Running tests/native_m3e_modular_obj_cache.rs (/home/admi/utiny-work/target-i04/debug/deps/native_m3e_modular_obj_cache-753c3692c7c49d7c)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.43s
+     Running tests/native_m4_cli_target.rs (/home/admi/utiny-work/target-i04/debug/deps/native_m4_cli_target-deb24c020748a7a1)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.18s
+     Running tests/native_n01_noentry_emit.rs (/home/admi/utiny-work/target-i04/debug/deps/native_n01_noentry_emit-6ccb57c89f3bf491)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+     Running tests/native_n01_noentry_parity.rs (/home/admi/utiny-work/target-i04/debug/deps/native_n01_noentry_parity-7ee7734798301cbf)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+     Running tests/native_n01b_globals.rs (/home/admi/utiny-work/target-i04/debug/deps/native_n01b_globals-30bb8354a6cf329b)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.88s
+     Running tests/native_n01d_lir_types.rs (/home/admi/utiny-work/target-i04/debug/deps/native_n01d_lir_types-d7bbba23e8fdd637)
+test result: ok. 4 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.74s
+     Running tests/native_obj_global_defs.rs (/home/admi/utiny-work/target-i04/debug/deps/native_obj_global_defs-d70ae85a44bd1cb1)
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.73s
+     Running tests/native_p31b_abi_cc_attrs.rs (/home/admi/utiny-work/target-i04/debug/deps/native_p31b_abi_cc_attrs-43120499974ca215)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/native_p31d_target_triple.rs (/home/admi/utiny-work/target-i04/debug/deps/native_p31d_target_triple-20015e7535733a49)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+     Running tests/native_p31e_extern_aggregates.rs (/home/admi/utiny-work/target-i04/debug/deps/native_p31e_extern_aggregates-301f7d7d0188d67e)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/native_p31j_abi_coerce.rs (/home/admi/utiny-work/target-i04/debug/deps/native_p31j_abi_coerce-25e90c58cdab3401)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.73s
+     Running tests/native_p51c_wasm32.rs (/home/admi/utiny-work/target-i04/debug/deps/native_p51c_wasm32-6b9aa0cd21fec562)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.36s
+     Running tests/native_p51g_wasm_link.rs (/home/admi/utiny-work/target-i04/debug/deps/native_p51g_wasm_link-fa8df7833d351303)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/native_p51h_wasm_abi_interop.rs (/home/admi/utiny-work/target-i04/debug/deps/native_p51h_wasm_abi_interop-a504ac2eb3350f1e)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/p2_1_three_way_matrix.rs (/home/admi/utiny-work/target-i04/debug/deps/p2_1_three_way_matrix-18e6bfca4f10d2e1)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.74s
+     Running tests/p51d_ub_lifecycle.rs (/home/admi/utiny-work/target-i04/debug/deps/p51d_ub_lifecycle-cdfba17894f7b5ec)
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/p52_cfg_analysis.rs (/home/admi/utiny-work/target-i04/debug/deps/p52_cfg_analysis-bda9d5bdc6e78ab7)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/p53_py3_dce.rs (/home/admi/utiny-work/target-i04/debug/deps/p53_py3_dce-3c9be95061c327be)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+     Running tests/p54_rust_prelude.rs (/home/admi/utiny-work/target-i04/debug/deps/p54_rust_prelude-994eab5e13a693c2)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/p55_py3_semantic_narrow.rs (/home/admi/utiny-work/target-i04/debug/deps/p55_py3_semantic_narrow-f5fdbd19b53d3d11)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+     Running tests/phase2_exit_matrix.rs (/home/admi/utiny-work/target-i04/debug/deps/phase2_exit_matrix-5f1cbf86d3181180)
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.36s
+     Running tests/platform_cross_matrix.rs (/home/admi/utiny-work/target-i04/debug/deps/platform_cross_matrix-29c28f20964e65e0)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/polyglot_feature_coverage.rs (/home/admi/utiny-work/target-i04/debug/deps/polyglot_feature_coverage-aef28fc5197f7995)
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s
+     Running tests/polyglot_ir_v2.rs (/home/admi/utiny-work/target-i04/debug/deps/polyglot_ir_v2-1b7f58a8da1cfabf)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/py3_frontend.rs (/home/admi/utiny-work/target-i04/debug/deps/py3_frontend-d645db0addf785b9)
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.42s
+     Running tests/quote_include_current_dir.rs (/home/admi/utiny-work/target-i04/debug/deps/quote_include_current_dir-f34ee67915cfe7e0)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/r2_go_native_append.rs (/home/admi/utiny-work/target-i04/debug/deps/r2_go_native_append-50c7a04973407dbf)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.67s
+     Running tests/r2_mutable_globals_gate.rs (/home/admi/utiny-work/target-i04/debug/deps/r2_mutable_globals_gate-3f62b2df3ab317ce)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/r2_overload_resolution.rs (/home/admi/utiny-work/target-i04/debug/deps/r2_overload_resolution-506c1aafe72e90dd)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+     Running tests/r2_type_traits_gate.rs (/home/admi/utiny-work/target-i04/debug/deps/r2_type_traits_gate-178e93fcbe21d526)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+     Running tests/rust2024_frontend.rs (/home/admi/utiny-work/target-i04/debug/deps/rust2024_frontend-44a9f353a0b6f759)
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.78s
+     Running tests/rust_fmt_float_display.rs (/home/admi/utiny-work/target-i04/debug/deps/rust_fmt_float_display-1ca9aa0e27b2b275)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+     Running tests/rustc_diagnostics_parity.rs (/home/admi/utiny-work/target-i04/debug/deps/rustc_diagnostics_parity-f8dc9ced85e3f241)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+     Running tests/schema_self_check.rs (/home/admi/utiny-work/target-i04/debug/deps/schema_self_check-3f482a70c604e3e4)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/snapshot.rs (/home/admi/utiny-work/target-i04/debug/deps/snapshot-6a63bd1baaaa20a9)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/strict_static_checks.rs (/home/admi/utiny-work/target-i04/debug/deps/strict_static_checks-039676c933f143bb)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.14s
+     Running tests/v03_m1_discovery.rs (/home/admi/utiny-work/target-i04/debug/deps/v03_m1_discovery-3051774859767ff4)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/v03_m2_preproc_imports_graph.rs (/home/admi/utiny-work/target-i04/debug/deps/v03_m2_preproc_imports_graph-d035a1627004956b)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/v03_m3_modules_linker.rs (/home/admi/utiny-work/target-i04/debug/deps/v03_m3_modules_linker-1dde7084399e3002)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/v03_m4_virtual_stdlib.rs (/home/admi/utiny-work/target-i04/debug/deps/v03_m4_virtual_stdlib-fed137a76eaf2a26)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+     Running tests/v03_m5_parallel_incremental.rs (/home/admi/utiny-work/target-i04/debug/deps/v03_m5_parallel_incremental-c826ee63ac56802b)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/v03_m6_large_stress.rs (/home/admi/utiny-work/target-i04/debug/deps/v03_m6_large_stress-e17511ee68e3bed7)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.21s
+     Running tests/v03_m6_real_idioms.rs (/home/admi/utiny-work/target-i04/debug/deps/v03_m6_real_idioms-b0e10ac05bcd095a)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/v04_diagnostics_unit.rs (/home/admi/utiny-work/target-i04/debug/deps/v04_diagnostics_unit-d3d5b0615a6a09f0)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+     Running tests/v04_frontend_recovery.rs (/home/admi/utiny-work/target-i04/debug/deps/v04_frontend_recovery-577ecd7c14413d2d)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/v06_c11_c23_standards.rs (/home/admi/utiny-work/target-i04/debug/deps/v06_c11_c23_standards-ba3dde02755b7b6e)
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/v06_go_core_127_standards.rs (/home/admi/utiny-work/target-i04/debug/deps/v06_go_core_127_standards-26711889d26b6372)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/workspace_include_closure.rs (/home/admi/utiny-work/target-i04/debug/deps/workspace_include_closure-8aadb997f488ff60)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (/home/admi/utiny-work/target-i04/debug/deps/utiny_core-8b6f523335779bb7)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (/home/admi/utiny-work/target-i04/debug/deps/utiny_driver-777ebe21699bb20c)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/p42_query_layers.rs (/home/admi/utiny-work/target-i04/debug/deps/p42_query_layers-b0818c7443a3fa16)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/p42b_session_query_wiring.rs (/home/admi/utiny-work/target-i04/debug/deps/p42b_session_query_wiring-113c8e0baf266e8a)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/p44_phase4_exit.rs (/home/admi/utiny-work/target-i04/debug/deps/p44_phase4_exit-c149b85cc0d0d338)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.76s
+     Running tests/p51a_miri_mode.rs (/home/admi/utiny-work/target-i04/debug/deps/p51a_miri_mode-3d8c3080a0d42e49)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/p51b_explore_concurrency.rs (/home/admi/utiny-work/target-i04/debug/deps/p51b_explore_concurrency-daea5cd3597c397b)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/p51d_check_miri.rs (/home/admi/utiny-work/target-i04/debug/deps/p51d_check_miri-3c2c61d771a554de)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running unittests src/lib.rs (/home/admi/utiny-work/target-i04/debug/deps/utiny_frontend_c-a9edd20c4a3fed76)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (/home/admi/utiny-work/target-i04/debug/deps/utiny_frontend_cpp-ba2d19615cf44a23)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/stdio_header_expansion.rs (/home/admi/utiny-work/target-i04/debug/deps/stdio_header_expansion-395b99172bd222f7)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (/home/admi/utiny-work/target-i04/debug/deps/utiny_frontend_cpreproc-20f9d520192d119b)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (/home/admi/utiny-work/target-i04/debug/deps/utiny_frontend_go-0090b764a99bafea)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (/home/admi/utiny-work/target-i04/debug/deps/utiny_frontend_minilang-689b513c60032ca0)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (/home/admi/utiny-work/target-i04/debug/deps/utiny_frontend_python-fdca5db34917ca24)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (/home/admi/utiny-work/target-i04/debug/deps/utiny_frontend_rust-917c48e7cea429c3)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (/home/admi/utiny-work/target-i04/debug/deps/utiny_frontend_spi-2a03ecf47811509a)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (/home/admi/utiny-work/target-i04/debug/deps/utiny_frontends-d794c5963f557408)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (/home/admi/utiny-work/target-i04/debug/deps/utiny_frontends_common-e714fbd786f524fc)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/recovery_engine.rs (/home/admi/utiny-work/target-i04/debug/deps/recovery_engine-db3ab0dc1b4705b9)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/scope_stack.rs (/home/admi/utiny-work/target-i04/debug/deps/scope_stack-d80f33546b390af0)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (/home/admi/utiny-work/target-i04/debug/deps/utiny_ir-8bc33d320c0b773d)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/artifact_lazy_side_table.rs (/home/admi/utiny-work/target-i04/debug/deps/artifact_lazy_side_table-a7b913b6f35684d7)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/calls.rs (/home/admi/utiny-work/target-i04/debug/deps/calls-882af49dd8ca705a)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lift_v1_v2.rs (/home/admi/utiny-work/target-i04/debug/deps/lift_v1_v2-c1ab8b16a12ce38e)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (/home/admi/utiny-work/target-i04/debug/deps/utiny_lir-252ff46369bdc3e2)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lir_explain_rules.rs (/home/admi/utiny-work/target-i04/debug/deps/lir_explain_rules-3a5a593fd36264d6)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (/home/admi/utiny-work/target-i04/debug/deps/utiny_query-e294a4d25a0ed497)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/query_red_green.rs (/home/admi/utiny-work/target-i04/debug/deps/query_red_green-7add6ef60b33a9f3)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (/home/admi/utiny-work/target-i04/debug/deps/utiny_stdlib-27e506227886bc20)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+# --- totals over this single invocation (fix/v08/i15chain.out)
+fulltest rc=0  (64 = lock wait timed out, 124 = timeout)
+targets=323 passed=2009 failed=0 ignored=4
+under instrumentation: targets=323 passed=2009 failed=0 ignored=4 could-not-compile=0  (must equal the plain gate summary above)

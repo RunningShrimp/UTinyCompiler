@@ -34,6 +34,7 @@ fn extra_host_tool_declarations_check_clean() {
         r#"#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <elf.h>
@@ -53,12 +54,18 @@ int probe(const char *src, Elf *elf) {
         free(out);
     strlcpy(buf, src, sizeof(buf));
     strlcat(buf, "x", sizeof(buf));
+    char *save = 0;
+    if (strsep(&save, ":"))
+        buf[0] = 0;
+    if (strchrnul(src, 'x') && strcasestr(src, "x") && memmem(src, 1, src, 1))
+        buf[0] = 0;
     ss.ss_sp = malloc(SIGSTKSZ);
     ss.ss_flags = 0;
     ss.ss_size = SIGSTKSZ;
     if (ss.ss_sp)
         sigaltstack(&ss, 0);
     return (int)(S_IXUSR + S_IRWXU + R_386_8 + R_386_16 + R_386_PC8 + R_386_PC16 +
+                 R_ARM_ABS32 + R_ARM_CALL + R_LARCH_ALIGN + R_MIPS_LO16 + R_RISCV_SUB32 +
                  (int)sizeof(st) + (int)sizeof(Elf32_Rel)) +
            (elf32_getehdr(elf) != 0) + (elf64_getehdr(elf) != 0);
 }

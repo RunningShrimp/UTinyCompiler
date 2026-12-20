@@ -284,6 +284,25 @@ typedef struct {
 #define R_386_TLS_LE 17
 #define R_386_TLS_GD 18
 #define R_386_TLS_LDM 19
+#define R_ARM_PC24 1
+#define R_ARM_ABS32 2
+#define R_ARM_REL32 3
+#define R_ARM_THM_PC22 10
+#define R_ARM_CALL 28
+#define R_ARM_JUMP24 29
+#define R_ARM_THM_JUMP24 30
+#define R_ARM_MOVW_ABS_NC 43
+#define R_ARM_MOVT_ABS 44
+#define R_ARM_THM_MOVW_ABS_NC 47
+#define R_ARM_THM_MOVT_ABS 48
+#define R_ARM_THM_JUMP19 51
+#define R_MIPS_32 2
+#define R_MIPS_26 4
+#define R_MIPS_LO16 6
+#define R_RISCV_SUB32 39
+#define R_LARCH_SUB32 55
+#define R_LARCH_RELAX 100
+#define R_LARCH_ALIGN 102
 typedef struct {
     Elf32_Word p_type;
     Elf32_Off p_offset;

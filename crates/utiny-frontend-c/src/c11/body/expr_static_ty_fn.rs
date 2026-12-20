@@ -290,7 +290,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         match e {
             Expr::Null(..) | Expr::Nullptr(..) => true,
             Expr::Cast(ty, inner, _) => {
-                matches!(ty, C11Type::Pointer { .. }) && inner.const_int_value(self.env) == Some(0)
+                (matches!(ty, C11Type::Pointer { .. })
+                    || matches!(ty.strip_aligned(), C11Type::Bool))
+                    && inner.const_int_value(self.env) == Some(0)
             }
             other => other.const_int_value(self.env) == Some(0),
         }

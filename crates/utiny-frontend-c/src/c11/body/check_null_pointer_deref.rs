@@ -13,6 +13,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Expr::Var(name, _) => {
                 if let Some(loc) = self.find_local(name) {
                     if loc.definitely_null
+                        && loc.null_assign_span.is_some()
                         && !loc.ty.is_poisoned()
                         && !self.truthy_locals.iter().any(|g| g == name)
                     {

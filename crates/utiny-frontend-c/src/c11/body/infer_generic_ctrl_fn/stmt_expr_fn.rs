@@ -28,6 +28,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.scopes.push(BTreeMap::new());
         self.env.local_type_scopes.push(BTreeMap::new());
         for (name, ty) in declared {
+            if let Some(types) = self.env.local_type_scopes.last_mut() {
+                types.insert(name.clone(), ty.clone());
+            }
             let loc = Local::new(
                 usize::MAX,
                 ty,

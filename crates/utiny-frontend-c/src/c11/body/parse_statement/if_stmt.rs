@@ -40,6 +40,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.collect_truthy_when(&cond, true, &mut then_truthy);
         let saved_truthy = self.truthy_locals.len();
         self.truthy_locals.extend(then_truthy);
+        self.apply_flag_implications(&cond, true);
         let then_res = self.parse_substatement();
         self.truthy_locals.truncate(saved_truthy);
         if then_dead {
@@ -52,6 +53,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.current = no;
         let has_else = self.consume_kw("else");
         let else_dead = const_cond.is_some_and(|v| v != 0);
+        self.apply_flag_implications(&cond, false);
         let else_term = if has_else {
             if else_dead {
                 self.const_dead += 1;

@@ -104,6 +104,7 @@ pub(super) fn lower_impl(
         int128_reported: false,
         const_dead: 0,
         truthy_locals: Vec::new(),
+        flag_implies: BTreeMap::new(),
         asm_goto: AsmGotoCtx::default(),
         block_fn_scopes: vec![BTreeMap::new()],
     };

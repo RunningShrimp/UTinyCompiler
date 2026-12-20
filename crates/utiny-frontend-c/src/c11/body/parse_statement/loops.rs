@@ -1,17 +1,10 @@
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
-    /// W5-P2: merge the init states of the paths that can actually reach the
-    /// loop exit. The exit state is the merge of the snapshots captured at
-    /// each `break;`; the linear fall-through state (loop condition turned
-    /// false after the body) is merged in only when the sequential exit is
-    /// reachable — `include_fall_through` is false for compile-time constant
-    /// true conditions (`while (1)` / `for (;;)` / `do { ... } while (1)`
-    /// never fall through). A variable stays definitely initialized only if
-    /// it is initialized on every merged path; otherwise it becomes
-    /// `MaybeInit`, preserving the "may be uninitialized" semantics of
-    /// `E-CHECK-UNINIT-READ` for reads after the loop. Locals declared inside
-    /// the loop body are out of scope at the exit and are skipped naturally.
+    /// W5-P2: merge the init states of the paths that reach the loop exit
+    /// (`break` snapshots plus linear fall-through unless the condition is
+    /// always true). A variable stays initialized only if initialized on every
+    /// merged path, else `MaybeInit` for `E-CHECK-UNINIT-READ` after the loop.
     pub(in crate::c11::body) fn merge_break_inits(
         &mut self,
         snaps: &[Vec<BTreeMap<String, (InitState, bool)>>],
@@ -223,6 +216,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Some(self.parse_expr()?)
         };
         self.expect_sym(")")?;
+        if let Some(ref pe) = post_expr {
+            self.clear_post_null_markers(pe);
+        }
         let post_blk = post_expr
             .as_ref()
             .and_then(|_| head.map(|_| self.new_block()));

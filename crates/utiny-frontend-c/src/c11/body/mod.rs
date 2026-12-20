@@ -32,6 +32,7 @@ mod eval_alignof_expr;
 mod eval_sizeof_expr;
 mod expr_branch_fn;
 mod expr_static_ty_fn;
+mod flag_implications_fn;
 mod fold_global_init_fn;
 mod global_init_fn;
 mod global_init_refs_fn;
@@ -84,6 +85,7 @@ mod parse_offsetof_path_fn;
 mod parse_postfix;
 mod parse_statement;
 mod parse_types_compatible_p_fn;
+mod post_null_clear_fn;
 mod register_local;
 mod ternary_const_fn;
 

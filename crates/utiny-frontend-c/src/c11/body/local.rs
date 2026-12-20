@@ -234,6 +234,9 @@ impl Expr {
             // the target width; pointer and floating targets stay unknown.
             Self::Cast(to, inner, _) if to.is_integer() => {
                 let v = inner.const_int_value(env)?;
+                if *to.strip_aligned() == C11Type::Bool {
+                    return Some(i128::from(v != 0));
+                }
                 let (w, signed) = to.int_info(env)?;
                 let width = w.bits();
                 let raw = (v as u64) & (u64::MAX >> (64 - width.min(64)));

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use utiny_lir::{BinOpKind, CastKind, LirFunction, LirInst, LirTerminator, LirType, Reg, UnOpKind};
 
-use super::call::{CallSite, scan_call};
+use super::call::{CallSite, scan_call, scan_indirect_call};
 use super::fnctx::{AllocaKind, FuncCtx};
 use super::prelude::Needs;
 use crate::spi::native_codegen_error;
@@ -171,12 +171,13 @@ fn scan_inst(
                 ));
             }
         }
-        LirInst::MakeClosure { .. } | LirInst::CallIndirect { .. } => {
+        LirInst::MakeClosure { .. } => {
             return Err(unsupported(
                 &f.name,
-                "a closure or indirect call; function values are outside the c11-emit subset",
+                "a closure; closures are outside the subset",
             ));
         }
+        LirInst::CallIndirect { .. } => scan_indirect_call(f, ctx, inst)?,
         LirInst::DynBox { .. }
         | LirInst::DynUnbox { .. }
         | LirInst::DynUnary { .. }

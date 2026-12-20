@@ -598,17 +598,16 @@ fn n03_function_pointer_table() {
     assert_relocation_targets("fntab", &p.0.join("utiny.o"), &p.0.join("ref.o"));
 }
 
-/// N-03c documented-gap pin: an INDIRECT call through a function pointer is
-/// outside the c11-emit LIR subset (separate from the data-definition path
-/// above, which is at parity). This pin keeps that gap explicit; it must
-/// become a parity case once indirect calls are lowerable.
+/// r16 card 23: an INDIRECT call through a function pointer (kernel
+/// pio_ops.f_outb / outb) now lowers in c11-emit: the callee register is a
+/// void* function address, cast back to its call signature at the call site.
 #[test]
-fn n03_function_pointer_indirect_call_gap() {
+fn n03_function_pointer_indirect_call() {
     let tu = "int add2(int a, int b) { return a + b; }\n\
               static int (*op)(int, int) = add2;\n\
               int call_op(void) { return op(20, 22); }\n";
     let p = TempProject::new("fncall", tu);
-    assert_documented_gap(&p, "fncall", "closure or indirect call");
+    compare_with_clang(&p, "fncall");
 }
 
 #[test]

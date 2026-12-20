@@ -147,11 +147,65 @@ pub fn emit_inst(
         LirInst::ConstFunc { dst, function } => {
             w.line(&format!("v{} = (void *){};", dst.0, names[*function]));
         }
-        LirInst::MakeClosure { .. } | LirInst::CallIndirect { .. } => {
+        LirInst::MakeClosure { .. } => {
             return Err(unsupported(
                 fn_name,
-                "a closure or indirect call; function values are outside the c11-emit subset",
+                "a closure value; closures are outside the c11-emit subset",
             ));
+        }
+        LirInst::CallIndirect {
+            dst,
+            ty,
+            callee,
+            args,
+            is_closure,
+        } => {
+            if *is_closure {
+                return Err(unsupported(
+                    fn_name,
+                    "a closure call; closures are outside the c11-emit subset",
+                ));
+            }
+            let mut params = Vec::with_capacity(args.len());
+            for a in args {
+                let aty = ctx.reg_ty.get(&a.0).copied().ok_or_else(|| {
+                    unsupported(
+                        fn_name,
+                        &format!("an indirect call with untyped argument register %{}", a.0),
+                    )
+                })?;
+                params.push(c_type(aty));
+            }
+            let params_text = if params.is_empty() {
+                "void".to_owned()
+            } else {
+                params.join(", ")
+            };
+            let ret = ty.map(c_type).unwrap_or("void");
+            let args_text = args
+                .iter()
+                .map(|a| format!("v{}", a.0))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let call = format!(
+                "(({} (*)({}))v{})({})",
+                ret, params_text, callee.0, args_text
+            );
+            match dst {
+                Some(d) => {
+                    let dty = ctx.reg_ty.get(&d.0).copied().ok_or_else(|| {
+                        unsupported(
+                            fn_name,
+                            &format!(
+                                "an indirect call result of undeclared type (register %{})",
+                                d.0
+                            ),
+                        )
+                    })?;
+                    w.line(&format!("v{} = ({}){};", d.0, c_type(dty), call));
+                }
+                None => w.line(&format!("{call};")),
+            }
         }
         LirInst::Interface { .. }
         | LirInst::Chan { .. }

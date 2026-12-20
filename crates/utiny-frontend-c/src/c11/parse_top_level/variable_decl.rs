@@ -176,6 +176,8 @@ impl DeclParser {
                     env.fn_signatures.insert(cur_name.clone(), cur_ty.clone());
                     if pending_fn_decl.is_none() {
                         pending_fn_decl = Some(decl);
+                    } else {
+                        self.pending_decls.push(decl);
                     }
                 }
             }

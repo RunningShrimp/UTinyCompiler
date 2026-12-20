@@ -17,6 +17,9 @@ impl DeclParser {
         unit_log: usize,
         env: &mut C11TypeEnv,
     ) -> C11Result<Option<FunctionDecl>> {
+        if !self.pending_decls.is_empty() {
+            return Ok(Some(self.pending_decls.remove(0)));
+        }
         let mut decl_attrs =
             parse_c23_attributes(&self.tokens, &mut self.index, &self.file, self.source_len)?;
         if self.peek_kw("_Static_assert") || self.peek_kw("static_assert") {

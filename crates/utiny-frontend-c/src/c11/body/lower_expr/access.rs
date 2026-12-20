@@ -154,8 +154,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         // (C11 6.5.3.2p4); while the record is incomplete only
                         // its address is knowable (`&*p` takes the other path).
                         let incomplete_record = match **target {
-                            C11Type::Struct(idx) => self.env.structs[idx].fields.is_empty(),
-                            C11Type::Union(idx) => self.env.unions[idx].fields.is_empty(),
+                            C11Type::Struct(idx) => !self.env.structs[idx].complete,
+                            C11Type::Union(idx) => !self.env.unions[idx].complete,
                             _ => false,
                         };
                         if incomplete_record {

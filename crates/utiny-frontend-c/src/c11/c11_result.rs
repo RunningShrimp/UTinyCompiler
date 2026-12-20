@@ -119,6 +119,10 @@ pub(crate) struct C11UnionDef {
     pub(crate) align: u64,
     pub(crate) ir_id: TypeId,
     pub(crate) def_digest: String,
+    /// False for a forwarded placeholder (`typedef union Tag Alias;`) until
+    /// the body definition arrives; an empty defined union is complete in
+    /// c11-native.
+    pub(crate) complete: bool,
     /// GNU `transparent_union`: call arguments accept the union itself or any
     /// member type (W4-A, include/linux/mm.h:2265 release_pages_arg).
     pub(crate) transparent: bool,

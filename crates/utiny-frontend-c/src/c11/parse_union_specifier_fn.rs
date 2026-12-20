@@ -56,6 +56,7 @@ pub(super) fn parse_union_specifier(
                     align: 1,
                     ir_id: placeholder_ir,
                     def_digest: "__incomplete__".to_owned(),
+                    complete: false,
                     transparent: false,
                 });
                 env.union_by_name.insert(tag_name, id);
@@ -228,11 +229,8 @@ pub(super) fn parse_union_specifier(
         ));
     }
     // GNU extension (c11-native): an empty union is a complete record with
-    // size 0 and alignment 1 (CONFIG-off member lists, mm/slab.h
-    // slabobj_ext), mirroring the empty-struct rule in
-    // parse_struct_specifier_fn/layout.rs. The IR side represents it
-    // like an empty struct; visit_aggregate no longer demands
-    // non-empty unions.
+    // size 0 and alignment 1, mirroring parse_struct_specifier_fn/layout.rs;
+    // the IR represents it like an empty struct.
     let size = align_up(max_size, union_align);
     if size > MAX_BY_VALUE_AGGREGATE_BYTES {
         let mut diag = c11_error(
@@ -281,6 +279,7 @@ pub(super) fn parse_union_specifier(
             align: union_align,
             ir_id,
             def_digest,
+            complete: true,
             transparent: facts.transparent_union,
         });
     } else {
@@ -292,6 +291,7 @@ pub(super) fn parse_union_specifier(
             align: union_align,
             ir_id,
             def_digest,
+            complete: true,
             transparent: facts.transparent_union,
         };
     }

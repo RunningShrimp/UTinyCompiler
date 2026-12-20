@@ -179,8 +179,8 @@ impl DeclParser {
                 }
             }
             let record_is_incomplete = match &cur_ty {
-                C11Type::Struct(idx) => env.structs[*idx].fields.is_empty(),
-                C11Type::Union(idx) => env.unions[*idx].fields.is_empty(),
+                C11Type::Struct(idx) => !env.structs[*idx].complete,
+                C11Type::Union(idx) => !env.unions[*idx].complete,
                 _ => false,
             };
             // N-01d (2026-12-18): every `extern` declaration without an
@@ -203,8 +203,8 @@ impl DeclParser {
                     return Err(self.error_at(
                         cur_span,
                         "E-TYPE-INCOMPLETE",
-                        "type_check",
                         "storage size of a record is not yet known (missing struct body)",
+                        "type_check",
                     ));
                 }
                 match &cur_ty {

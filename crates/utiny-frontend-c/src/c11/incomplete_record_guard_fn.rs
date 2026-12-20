@@ -43,16 +43,16 @@ impl DeclParser {
         let mut errs = Vec::new();
         for entry in &self.deferred_incomplete {
             let still_incomplete = if entry.is_union {
-                env.unions[entry.record].fields.is_empty()
+                !env.unions[entry.record].complete
             } else {
-                env.structs[entry.record].fields.is_empty()
+                !env.structs[entry.record].complete
             };
             if still_incomplete {
                 errs.push(*self.error_at(
                     entry.span.clone(),
                     "E-TYPE-INCOMPLETE",
-                    "type_check",
                     "storage size of a record is not yet known (missing struct body)",
+                    "type_check",
                 ));
             }
         }

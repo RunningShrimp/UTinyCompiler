@@ -9,8 +9,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn lower_variadic_stdio_call(
         &mut self,
         name: &str,
-        args: &[Expr],
+        sig: &Signature,
+        nspan: &Range<usize>,
         span: &Range<usize>,
+        args: &[Expr],
+        from_block_decl: bool,
     ) -> C11Result<C11Type> {
         let target_name = if name == "sscanf" && args.len() == 3 {
             "utiny_sscanf_d"
@@ -29,13 +32,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                 }
                 _ => {
-                    return Err(c11_error(
-                        self.file,
-                        span.clone(),
-                        "E-C11-CALL-TYPE",
-                        "type_check",
-                        "unsupported variadic printf argument count",
-                    ));
+                    return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
                 }
             }
         } else if name == "fprintf" {
@@ -61,13 +58,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                 }
                 _ => {
-                    return Err(c11_error(
-                        self.file,
-                        span.clone(),
-                        "E-C11-CALL-TYPE",
-                        "type_check",
-                        "unsupported variadic fprintf argument count",
-                    ));
+                    return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
                 }
             }
         } else if name == "sprintf" {
@@ -87,23 +78,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
                 5 => "utiny_sprintf_iii",
                 _ => {
-                    return Err(c11_error(
-                        self.file,
-                        span.clone(),
-                        "E-C11-CALL-TYPE",
-                        "type_check",
-                        "unsupported variadic sprintf argument count",
-                    ));
+                    return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
                 }
             }
         } else {
-            return Err(c11_error(
-                self.file,
-                span.clone(),
-                "E-C11-CALL-TYPE",
-                "type_check",
-                format!("unsupported variadic call to {name}"),
-            ));
+            return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
         };
         let target_sig: Signature = self
             .visible

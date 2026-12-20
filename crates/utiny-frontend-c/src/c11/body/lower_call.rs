@@ -139,7 +139,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     && matches!(name.as_str(), "printf" | "sprintf" | "sscanf" | "fprintf")
                 {
                     if self.env.stdlib {
-                        return self.lower_variadic_stdio_call(name, args, span);
+                        return self.lower_variadic_stdio_call(
+                            name,
+                            sig,
+                            nspan,
+                            span,
+                            args,
+                            from_block_decl,
+                        );
                     }
                     // W5-Q (AC-STD-NATIVE-20): freestanding (`stdlib=false`) has no
                     // virtual stdio surface — the name is an ordinary TU-declared

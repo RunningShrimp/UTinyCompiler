@@ -11,6 +11,7 @@ use utiny_ir::v2::types::{Qualifiers, TypeKind, TypeTable};
 
 mod build_libc_builtins_module_fn;
 mod is_unsupported_host_c_header_fn;
+mod posix_c11_headers_fn;
 
 pub use build_libc_builtins_module_fn::build_libc_builtins_module;
 pub use is_unsupported_host_c_header_fn::{

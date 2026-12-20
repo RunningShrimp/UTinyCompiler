@@ -158,10 +158,11 @@ impl DeclParser {
             // lowered to shared GlobalCell storage instead of rejected.)
             let is_function_tentative_decl =
                 init_tokens.is_none() && matches!(cur_ty, C11Type::FuncPtr { .. });
-            if is_function_tentative_decl && pending_fn_decl.is_none() {
-                // The declaration itself declares the name for the rest of
-                // the translation unit (C11 6.9.2); returning a body-less
-                // FunctionDecl feeds extern imports/thunks too.
+            if is_function_tentative_decl {
+                // Every declarator enters the signature log and fn_signatures
+                // (a function-typedef list `static F a, b, c;` names all of
+                // them); only the first feeds the single body-less
+                // FunctionDecl returned by this call.
                 if let Some(decl) = self.build_tentative_function(
                     &cur_name,
                     &cur_ty,
@@ -172,7 +173,9 @@ impl DeclParser {
                 ) {
                     sig_log.push((cur_name.clone(), decl.signature.clone()));
                     env.fn_signatures.insert(cur_name.clone(), cur_ty.clone());
-                    pending_fn_decl = Some(decl);
+                    if pending_fn_decl.is_none() {
+                        pending_fn_decl = Some(decl);
+                    }
                 }
             }
             let record_is_incomplete = match &cur_ty {

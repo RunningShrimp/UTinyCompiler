@@ -152,6 +152,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 Box::new(C11Type::Char),
                 bytes.len() as u64 + 1,
             )),
+            Expr::WideStringLit(units, _) => Some(C11Type::Array(
+                Box::new(
+                    self.env
+                        .typedefs
+                        .get("wchar_t")
+                        .map(|b| b.ty.clone())
+                        .unwrap_or(C11Type::UShort),
+                ),
+                units.len() as u64 + 1,
+            )),
             Expr::Null(..) | Expr::Nullptr(..) => Some(C11Type::Pointer {
                 target: Box::new(C11Type::Void),
                 quals: Qualifiers::default(),

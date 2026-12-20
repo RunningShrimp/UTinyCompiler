@@ -62,6 +62,7 @@ mod string_escape_decode_fn;
 mod sync_c11_top_level_fn;
 use string_escape_decode_fn::decode_escape_at;
 mod tokenize_bag_with_mode_fn;
+mod tokenize_wide_literal_fn;
 
 pub(crate) use attr_capture::{
     TypeAttrFacts, capture_field_align, capture_type_attr_facts, member_packed_bitfield_error,

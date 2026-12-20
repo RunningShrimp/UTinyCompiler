@@ -101,6 +101,21 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
                 Ok(Expr::StringLit(combined, span.start..end))
             }
+            TokenKind::WideStringLit(units) => {
+                let mut combined = units.clone();
+                let mut end = span.end;
+                self.index += 1;
+                while let Some(Token {
+                    kind: TokenKind::WideStringLit(more),
+                    span: mspan,
+                }) = self.tokens.get(self.index)
+                {
+                    combined.extend_from_slice(more);
+                    end = mspan.end;
+                    self.index += 1;
+                }
+                Ok(Expr::WideStringLit(combined, span.start..end))
+            }
             TokenKind::Keyword(k) if k == "true" => {
                 self.index += 1;
                 Ok(Expr::BoolLit(true, span))

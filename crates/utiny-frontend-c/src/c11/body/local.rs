@@ -72,6 +72,7 @@ pub(super) enum Expr {
     FloatLit(C11Type, u64, bool, Range<usize>),
     BoolLit(bool, Range<usize>),
     StringLit(Vec<u8>, Range<usize>),
+    WideStringLit(Vec<u16>, Range<usize>),
     Null(Range<usize>),
     Nullptr(Range<usize>),
     Var(String, Range<usize>),
@@ -149,6 +150,7 @@ impl Expr {
             | Self::FloatLit(_, _, _, s)
             | Self::BoolLit(_, s)
             | Self::StringLit(_, s)
+            | Self::WideStringLit(_, s)
             | Self::Null(s)
             | Self::Nullptr(s)
             | Self::Var(_, s)

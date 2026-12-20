@@ -257,6 +257,16 @@ fn typeof_expr_primary(
             *index += 1;
             Ok(SynthTy::object(C11Type::Array(Box::new(C11Type::Char), 1)))
         }
+        TokenKind::WideStringLit(units) => {
+            let len = units.len() as u64 + 1;
+            let elem = env
+                .typedefs
+                .get("wchar_t")
+                .map(|b| b.ty.clone())
+                .unwrap_or(C11Type::UShort);
+            *index += 1;
+            Ok(SynthTy::object(C11Type::Array(Box::new(elem), len)))
+        }
         TokenKind::Keyword(k) if k == "_Generic" => {
             *index += 1;
             typeof_expr_generic(tokens, index, file, source_len, env, depth)

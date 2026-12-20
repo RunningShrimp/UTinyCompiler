@@ -222,7 +222,8 @@ pub(super) fn starts_expr(token: Option<&Token>) -> bool {
                 | TokenKind::FloatLit(_)
                 | TokenKind::CharLit(_)
                 | TokenKind::Ident(_)
-                | TokenKind::StringLit(_),
+                | TokenKind::StringLit(_)
+                | TokenKind::WideStringLit(_),
             ..
         }) => true,
         Some(Token {

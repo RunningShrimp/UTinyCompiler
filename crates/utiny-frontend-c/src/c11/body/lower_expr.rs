@@ -14,6 +14,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Expr::IntLit(..)
             | Expr::FloatLit(..)
             | Expr::StringLit(..)
+            | Expr::WideStringLit(..)
             | Expr::BoolLit(..)
             | Expr::Nullptr(..)
             | Expr::Null(..) => self.lower_literal_expr(expr),

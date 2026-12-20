@@ -1,4 +1,4 @@
-use super::type_compat::{struct_fields_unify, tagged_variants_unify};
+use super::type_compat::{remap_union_type, struct_fields_unify, tagged_variants_unify};
 use super::*;
 
 pub(super) fn merge_type_table(local: &TypeTable, global: &mut TypeTable) -> Vec<TypeId> {
@@ -136,26 +136,8 @@ pub(super) fn remap_type_id(
             );
             return gid;
         }
-        TypeKind::Union {
-            mut nominal_id,
-            fields,
-            size,
-            align,
-        } => {
-            nominal_id.file.clear();
-            let fields = fields
-                .into_iter()
-                .map(|f| UnionFieldDef {
-                    ty: remap_type_id(f.ty, local, global, memo),
-                    ..f
-                })
-                .collect();
-            TypeKind::Union {
-                nominal_id,
-                fields,
-                size,
-                align,
-            }
+        kind @ TypeKind::Union { .. } => {
+            return remap_union_type(id, kind, local, global, memo);
         }
         TypeKind::Enum {
             mut nominal_id,

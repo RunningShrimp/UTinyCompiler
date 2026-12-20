@@ -252,7 +252,7 @@ pub(super) fn parse_union_specifier(
             return Ok(C11Type::Union(existing));
         }
     }
-    let ir_id = env.table.intern(TypeKind::Union {
+    let union_kind = TypeKind::Union {
         nominal_id: NominalId {
             profile: C11_PROFILE.to_owned(),
             file: file.to_owned(),
@@ -262,38 +262,35 @@ pub(super) fn parse_union_specifier(
         fields: ir_fields,
         size,
         align: union_align,
-    });
-    let id = match env.union_by_name.get(&tag_name) {
-        // Reuse the slot of a forwarded incomplete union so earlier
-        // `typedef union Tag Alias;` aliases keep pointing at the real
-        // definition once it arrives.
-        Some(&existing) if env.unions[existing].def_digest == "__incomplete__" => existing,
-        _ => env.unions.len(),
+    };
+    let placeholder = env
+        .union_by_name
+        .get(&tag_name)
+        .copied()
+        .filter(|&id| env.unions[id].def_digest == "__incomplete__");
+    let (id, ir_id) = match placeholder {
+        Some(id) => {
+            let ir_id = env.unions[id].ir_id;
+            env.table.set_entry(ir_id, union_kind);
+            (id, ir_id)
+        }
+        None => (env.unions.len(), env.table.intern(union_kind)),
+    };
+    let def = C11UnionDef {
+        name: tag_name.clone(),
+        fields,
+        anon_flags,
+        size,
+        align: union_align,
+        ir_id,
+        def_digest,
+        complete: true,
+        transparent: facts.transparent_union,
     };
     if id == env.unions.len() {
-        env.unions.push(C11UnionDef {
-            name: tag_name.clone(),
-            fields,
-            anon_flags,
-            size,
-            align: union_align,
-            ir_id,
-            def_digest,
-            complete: true,
-            transparent: facts.transparent_union,
-        });
+        env.unions.push(def);
     } else {
-        env.unions[id] = C11UnionDef {
-            name: tag_name.clone(),
-            fields,
-            anon_flags,
-            size,
-            align: union_align,
-            ir_id,
-            def_digest,
-            complete: true,
-            transparent: facts.transparent_union,
-        };
+        env.unions[id] = def;
     }
     env.union_by_name.insert(tag_name, id);
     Ok(C11Type::Union(id))

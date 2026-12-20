@@ -110,6 +110,91 @@ pub(super) fn struct_fields_unify(
         })
 }
 
+/// Remaps a union with the same candidate-binding rule as structs: normalize
+/// the nominal digest, bind `memo` before descending so self-referential
+/// fields resolve, and unify with an identical global union when its fields
+/// keep name and type.
+pub(super) fn remap_union_type(
+    id: TypeId,
+    kind: TypeKind,
+    local: &TypeTable,
+    global: &mut TypeTable,
+    memo: &mut [Option<TypeId>],
+) -> TypeId {
+    let TypeKind::Union {
+        mut nominal_id,
+        fields,
+        size,
+        align,
+    } = kind
+    else {
+        unreachable!("remap_union_type requires a union kind")
+    };
+    nominal_id.file.clear();
+    let layout_key: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+    nominal_id.def_digest = utiny_core::source::digest_bytes(
+        format!(
+            "{}:{}:{size}:{align}:{layout_key:?}",
+            nominal_id.profile, nominal_id.name
+        )
+        .as_bytes(),
+    );
+    if let Some(existing_idx) = global.entries().iter().position(|e| {
+        matches!(
+            e,
+            TypeKind::Union { nominal_id: nid, size: s, align: a, fields: ef }
+                if *nid == nominal_id && *s == size && *a == align && ef.len() == fields.len()
+        )
+    }) {
+        let gid = TypeId(existing_idx as u32);
+        memo[id.0 as usize] = Some(gid);
+        let candidate = global.entries()[existing_idx].clone();
+        if union_fields_unify(&fields, &candidate, local, global, memo) {
+            return gid;
+        }
+        memo[id.0 as usize] = None;
+    }
+    let gid = global.push_raw(TypeKind::Unit);
+    memo[id.0 as usize] = Some(gid);
+    let fields = fields
+        .into_iter()
+        .map(|f| UnionFieldDef {
+            ty: remap_type_id(f.ty, local, global, memo),
+            ..f
+        })
+        .collect();
+    global.set_entry(
+        gid,
+        TypeKind::Union {
+            nominal_id,
+            fields,
+            size,
+            align,
+        },
+    );
+    gid
+}
+
+fn union_fields_unify(
+    fields: &[UnionFieldDef],
+    candidate: &TypeKind,
+    local: &TypeTable,
+    global: &mut TypeTable,
+    memo: &mut [Option<TypeId>],
+) -> bool {
+    let TypeKind::Union { fields: ef, .. } = candidate else {
+        return false;
+    };
+    let ef = ef.clone();
+    fields.len() == ef.len()
+        && fields.iter().zip(&ef).all(|(lf, gf)| {
+            lf.name == gf.name && {
+                let mapped = remap_type_id(lf.ty, local, global, memo);
+                mapped == gf.ty || pointer_qualifier_compat(global, mapped, gf.ty)
+            }
+        })
+}
+
 /// ABI-VER-03: same reasoning for tagged enums: every variant must keep its
 /// name, tag and payload scalar classes, or both entries stay distinct and
 /// aggregate fields referencing them compare unequal at the import check.

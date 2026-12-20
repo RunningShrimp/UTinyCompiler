@@ -220,6 +220,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         "array index must be integer",
                     ));
                 }
+                let idx_ty = self.unwrap_index_enum(&idx_ty);
                 if let Some(bs) = spilled_base {
                     let islot = self.alloc_slot(&idx_ty, idx_expr.span())?;
                     self.emit(InstructionV2::StoreLocal(islot));

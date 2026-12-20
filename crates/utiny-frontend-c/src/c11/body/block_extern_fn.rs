@@ -126,7 +126,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         span: Range<usize>,
     ) -> C11Result<()> {
         if let Some(global_ty) = self.env.global_var_types.get(&name).cloned() {
-            if global_ty != ty {
+            // C11 6.2.7: file scope keeps unsized arrays as the length-1
+            // placeholder (`extern char a[];`), while block scope parses
+            // `IncompleteArray`; both denote the same object as a completed
+            // array too, so compare by compatibility instead of equality.
+            if !c11_types_compatible(&global_ty, &ty, self.env) {
                 let mut err = c11_error(
                     self.file,
                     span,

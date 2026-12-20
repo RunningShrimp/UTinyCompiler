@@ -29,20 +29,41 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.lower_condition(&cond)?;
         let (yes, no) = self.branch();
         let pre_inits = self.snapshot_inits();
+        let then_dead = const_cond == Some(0);
+        if then_dead {
+            self.const_dead += 1;
+        }
         self.current = yes;
-        let then_term = self.parse_substatement()?;
+        let then_res = self.parse_substatement();
+        if then_dead {
+            self.const_dead -= 1;
+        }
+        let then_term = then_res?;
         let then_exit = self.current;
         let then_inits = self.snapshot_inits();
         self.restore_inits(&pre_inits);
         self.current = no;
         let has_else = self.consume_kw("else");
+        let else_dead = const_cond.is_some_and(|v| v != 0);
         let else_term = if has_else {
-            self.parse_substatement()?
+            if else_dead {
+                self.const_dead += 1;
+            }
+            let else_res = self.parse_substatement();
+            if else_dead {
+                self.const_dead -= 1;
+            }
+            else_res?
         } else {
             false
         };
         let else_inits = self.snapshot_inits();
         self.merge_branch_inits(&then_inits, &else_inits, then_term, else_term, &if_span);
+        match const_cond {
+            Some(0) => self.restore_inits(&else_inits),
+            Some(_) if has_else => self.restore_inits(&then_inits),
+            _ => {}
+        }
         self.current = match (then_exit, self.current) {
             (Some(y), Some(n)) => {
                 let join = self.new_block();

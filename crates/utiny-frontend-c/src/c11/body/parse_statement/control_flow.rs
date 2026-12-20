@@ -17,7 +17,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let goto_span = self.tokens[self.index - 1].span.clone();
         let (label, _) = self.expect_ident()?;
         self.expect_sym(";")?;
-        let snapshot = self.current.is_some().then(|| self.snapshot_inits());
+        let snapshot =
+            (self.current.is_some() && self.const_dead == 0).then(|| self.snapshot_inits());
         let target = self.get_or_create_label(&label);
         if let (Some(block), Some(snap)) = (target, snapshot) {
             self.goto_edges.entry(block).or_default().push(snap);
@@ -69,7 +70,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         // Snapshot before taking `current`; switches (`continue_block == None`)
         // keep their existing behavior and are out of W5-P scope.
         let snapshot = match self.loops.last() {
-            Some(ctx) if ctx.continue_block.is_some() && self.current.is_some() => {
+            Some(ctx)
+                if ctx.continue_block.is_some()
+                    && self.current.is_some()
+                    && self.const_dead == 0 =>
+            {
                 Some(self.snapshot_inits())
             }
             _ => None,
@@ -116,7 +121,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             ));
         };
         let target = self.loops[idx].continue_block;
-        let snapshot = self.current.is_some().then(|| self.snapshot_inits());
+        let snapshot =
+            (self.current.is_some() && self.const_dead == 0).then(|| self.snapshot_inits());
         self.jump(target);
         if let Some(snap) = snapshot {
             self.loops[idx].continue_inits.push(snap);

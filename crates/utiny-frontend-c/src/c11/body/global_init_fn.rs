@@ -99,10 +99,11 @@ pub(in crate::c11) fn build_global_init_function(
         &mut lowerer,
         &super::global_init_refs_fn::referenced_interfaces(&ordered, symbols.globals),
     )?;
-    // Bind every global to its program-level cell, then run initializers in
-    // dependency order (order_all_globals), mirroring the per-function
-    // prologue in `lower_impl_fn`.
-    for gv in ordered {
+    // Bind EVERY global to its program-level cell before lowering any
+    // initializer: cyclic initializer references (`console <-> uart_driver`,
+    // `init_signals <-> init_task`) fall back to declaration order, so an
+    // initializer may name a cell whose own initializer runs later.
+    for gv in &ordered {
         if lowerer.scopes[0].contains_key(&gv.name) {
             continue;
         }
@@ -135,6 +136,18 @@ pub(in crate::c11) fn build_global_init_function(
                 InitState::Initialized,
             ),
         );
+    }
+    // Run initializers in dependency order (order_all_globals), mirroring the
+    // per-function prologue in `lower_impl_fn`.
+    for gv in &ordered {
+        let Some(slot) = lowerer.scopes[0].get(&gv.name).map(|loc| loc.slot) else {
+            continue;
+        };
+        let cell_ptr_ty = C11Type::Pointer {
+            target: Box::new(gv.ty.clone()),
+            quals: Qualifiers::default(),
+        };
+        let cell_ptr_ir = lowerer.env.intern_ir(&cell_ptr_ty);
         if let Some(init_toks) = &gv.init_tokens {
             let saved_tokens = std::mem::replace(&mut lowerer.tokens, init_toks.as_slice());
             let saved_index = std::mem::replace(&mut lowerer.index, 0);

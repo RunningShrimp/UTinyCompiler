@@ -24,6 +24,8 @@ char *strtok(char *str, const char *delim);
 char *strtok_r(char *str, const char *delim, char **saveptr);
 char *strdup(const char *s);
 char *strndup(const char *s, size_t n);
+size_t strlcpy(char *dst, const char *src, size_t size);
+size_t strlcat(char *dst, const char *src, size_t size);
 char *stpcpy(char *dst, const char *src);
 char *strerror(int errnum);
 int strerror_r(int errnum, char *buf, size_t buflen);

@@ -9,6 +9,10 @@ int vsprintf(char *buf, const char *fmt, va_list ap);
 int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap);
 int fscanf(FILE *stream, const char *fmt, ...);
 int scanf(const char *fmt, ...);
+FILE *popen(const char *command, const char *type);
+int pclose(FILE *stream);
+int asprintf(char **strp, const char *fmt, ...);
+int vasprintf(char **strp, const char *fmt, va_list ap);
 ";
 
 fn entry(h: &mut BTreeMap<String, String>, key: &str, src: &str) {

@@ -274,6 +274,16 @@ typedef struct {
 #define R_386_RELATIVE 8
 #define R_386_GOTOFF 9
 #define R_386_GOTPC 10
+#define R_386_16 20
+#define R_386_PC16 21
+#define R_386_8 22
+#define R_386_PC8 23
+#define R_386_TLS_TPOFF 14
+#define R_386_TLS_IE 15
+#define R_386_TLS_GOTIE 16
+#define R_386_TLS_LE 17
+#define R_386_TLS_GD 18
+#define R_386_TLS_LDM 19
 typedef struct {
     Elf32_Word p_type;
     Elf32_Off p_offset;

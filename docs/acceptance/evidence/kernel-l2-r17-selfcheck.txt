@@ -1,0 +1,32 @@
+# V-08 r17 evidence (collected 2026-12-21 03:59:14)
+integration: integrate/l2-fixes-r17 @ 2ae166f4bbb463291f2dedf7ee9e2c7f073dcb49
+commits since r16 (cd309e8): 12
+2ae166f fix(c11): accept named bit-fields as direct union members (r17 card 12)
+2cae507 fix(c11): parse pointer-to-array abstract cast types (r17 card 11)
+27d1d31 fix(c11): accept declarations as unbraced statement/case bodies (r17 card 10)
+b10eef8 fix(c11): let local variables shadow typedef names in expressions (r17 card 9)
+b135e2a fix(c11): support GNU cast-to-union expressions (r17 card 8)
+22be354 fix(c11): lower union dot bit-field members (r17 card 7)
+04fd0f3 fix(c11): resolve flexible array members behind anonymous union members (r17 card 6)
+8db58ab fix(c11): support __builtin_strcmp and __builtin_extract_return_addr (r17 card 5)
+f7c4590 fix(c11): accept static-local self addresses and function designators in constant initializers (r17 card 4)
+eba7515 fix(c11): lower anonymous bit-field members through union pointers (r17 card 3)
+cb78e62 fix(c11): accept trailing declarator attributes on __auto_type locals (r17 card 2)
+b6ce766 fix(c11): guard locals initialized under a repeated if condition (r17 card 1)
+debug: 42a508472a6de0ca48c49eec8f4342746f71ef85dd385008c7013e7fac5ed4e9 size=54261456 /home/admi/utiny-work/bin/utiny-r17-dbg
+release: ba486e60949cc6d9b100510897bcb7d5bb40d63c997eba274cf03d63720253ce size=25338488 /home/admi/utiny-work/bin/utiny-r17
+Cargo diff lines since r16: 0
+self-check rc=0 (1 PASS line)
+compiler_oracle                  test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured;
+rustc_diagnostics_parity         test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 
+frontend_spi_contract            test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 
+incremental_parity               test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 
+v03_m5_parallel_incremental      test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 
+compiler_cli                     test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured;
+pure_compiler_cli_contract       test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 
+ir_vm                            test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured;
+fixture_known_red_ratchet        test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 
+# --- self-check tail (fix/v08/selfcheck-r17.log)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.53s
+PASS: self-check

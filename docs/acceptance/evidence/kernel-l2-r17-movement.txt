@@ -1,0 +1,109 @@
+# RP20 -> RP21 movement details (fix/v08/rp21-movement.txt, r17-movement.sh):
+# TUs covered: rp20=810 rp21=810
+RP20 pass -> RP21 pass : 653
+RP20 pass -> RP21 fail : 0
+RP20 fail -> RP21 PASS : 37
+  FIXED arch/x86/events/amd/ibs.o
+  FIXED arch/x86/events/core.o
+  FIXED arch/x86/events/intel/ds.o
+  FIXED arch/x86/events/intel/lbr.o
+  FIXED arch/x86/events/intel/p6.o
+  FIXED arch/x86/events/zhaoxin/core.o
+  FIXED arch/x86/kernel/alternative.o
+  FIXED arch/x86/kernel/apic/hw_nmi.o
+  FIXED arch/x86/kernel/cpu/cacheinfo.o
+  FIXED arch/x86/kernel/cpu/microcode/amd.o
+  FIXED arch/x86/kernel/cpu/topology_amd.o
+  FIXED arch/x86/lib/csum-partial_64.o
+  FIXED arch/x86/mm/pat/memtype.o
+  FIXED drivers/block/virtio_blk.o
+  FIXED drivers/tty/serial/8250/8250_dwlib.o
+  FIXED drivers/tty/serial/8250/8250_lpss.o
+  FIXED drivers/tty/serial/8250/8250_mxpcie.o
+  FIXED drivers/tty/serial/8250/8250_pcilib.o
+  FIXED drivers/tty/serial/8250/8250_pericom.o
+  FIXED drivers/tty/serial/8250/8250_platform.o
+  FIXED drivers/tty/serial/8250/8250_port.o
+  FIXED drivers/tty/serial/serial_core.o
+  FIXED drivers/tty/vt/keyboard.o
+  FIXED fs/iomap/buffered-io.o
+  FIXED fs/kernfs/file.o
+  FIXED kernel/exit.o
+  FIXED kernel/printk/nbcon.o
+  FIXED kernel/printk/printk.o
+  FIXED kernel/reboot.o
+  FIXED lib/dump_stack.o
+  FIXED lib/vdso/datastore.o
+  FIXED mm/folio.o
+  FIXED mm/memblock.o
+  FIXED mm/mincore.o
+  FIXED mm/mprotect.o
+  FIXED mm/sparse-vmemmap.o
+  FIXED mm/vmstat.o
+RP20 fail -> RP21 fail : 120
+among fail->fail by n_other: fewer=14 same=104 more=2
+
+# RP20 first other error -> RP21 first other error (fail->fail groups, top 40)
+     6  E-PP-INCLUDE-NOT-FOUND | tools/include/linux/types.h:5:1  ==>  E-PP-INCLUDE-NOT-FOUND | tools/include/linux/types.h:5:1  | e.g. tools/objtool/arch/x86/orc.o
+     3  E-PP-INCLUDE-NOT-FOUND | arch/x86/tools/relocs.h:5:1  ==>  E-PP-INCLUDE-NOT-FOUND | arch/x86/tools/relocs.h:5:1  | e.g. arch/x86/tools/relocs_common.o
+     2  E-TYPE-UNKNOWN-FIELD | include/linux/filter.h:747:52  ==>  E-CHECK-UNINIT-READ | include/net/flow_offload.h:380:32  | e.g. kernel/extable.o
+     2  E-IR-TYPE | None:None:None  ==>  E-IR-TYPE | None:None:None  | e.g. arch/x86/kernel/cpu/common.o
+     1  E-TYPE-ASSIGN | arch/x86/pci/irq.c:966:57  ==>  E-TYPE-ASSIGN | arch/x86/pci/irq.c:966:57  | e.g. arch/x86/pci/irq.o
+     1  E-PP-INCLUDE-NOT-FOUND | arch/x86/entry/vdso/common/vclock_gettime.c:16:1  ==>  E-PP-INCLUDE-NOT-FOUND | arch/x86/entry/vdso/common/vclock_gettime.c:16:1  | e.g. arch/x86/entry/vdso/vdso64/vclock_gettime.o
+     1  E-C11-SYNTAX | kernel/sched/deadline.c:2652:13  ==>  E-C11-SYNTAX | kernel/sched/deadline.c:2652:13  | e.g. kernel/sched/build_policy.o
+     1  E-TYPE-STRUCT-INIT | lib/fonts/font_8x8.c:13:1  ==>  E-TYPE-STRUCT-INIT | lib/fonts/font_8x8.c:13:1  | e.g. lib/fonts/font_8x8.o
+     1  E-PP-INCLUDE-NOT-FOUND | scripts/kconfig/lexer.lex.c:17:1  ==>  E-PP-INCLUDE-NOT-FOUND | scripts/kconfig/lexer.lex.c:17:1  | e.g. scripts/kconfig/lexer.lex.o
+     1  E-PP-INCLUDE-NOT-FOUND | tools/lib/subcmd/pager.c:2:1  ==>  E-PP-INCLUDE-NOT-FOUND | tools/lib/subcmd/pager.c:2:1  | e.g. tools/objtool/libsubcmd/pager.o
+     1  E-C11-SYNTAX | fs/readdir.c:207:12  ==>  E-C11-SYNTAX | fs/readdir.c:295:43  | e.g. fs/readdir.o
+     1  E-PP-INCLUDE-NOT-FOUND | arch/x86/entry/vdso/vdso64/vgetrandom.c:7:1  ==>  E-PP-INCLUDE-NOT-FOUND | arch/x86/entry/vdso/vdso64/vgetrandom.c:7:1  | e.g. arch/x86/entry/vdso/vdso64/vgetrandom.o
+     1  E-CHECK-MISSING-RETURN | fs/kernfs/mount.c:291:1  ==>  E-CHECK-MISSING-RETURN | fs/kernfs/mount.c:291:1  | e.g. fs/kernfs/mount.o
+     1  E-TYPE-OPERATOR | mm/pgtable-generic.c:30:1  ==>  E-TYPE-OPERATOR | mm/pgtable-generic.c:30:1  | e.g. mm/pgtable-generic.o
+     1  E-C11-STATIC-INIT | drivers/char/random.c:245:1  ==>  E-C11-LVALUE | drivers/char/random.c:1319:16  | e.g. drivers/char/random.o
+     1  E-CHECK-UNINIT-READ | arch/x86/kernel/apic/io_apic.c:990:32  ==>  E-CHECK-UNINIT-READ | arch/x86/kernel/apic/io_apic.c:990:32  | e.g. arch/x86/kernel/apic/io_apic.o
+     1  E-IR-ENTRY | None:None:None  ==>  E-IR-ENTRY | None:None:None  | e.g. arch/x86/boot/main.o
+     1  E-C11-DECLARATION | kernel/sched/fair.c:544:13  ==>  E-CHECK-UNINIT-READ | kernel/sched/fair.c:9205:13  | e.g. kernel/sched/fair.o
+     1  E-CHECK-UNINIT-READ | arch/x86/kernel/cpu/rdrand.c:39:29  ==>  E-CHECK-UNINIT-READ | arch/x86/kernel/cpu/rdrand.c:39:29  | e.g. arch/x86/kernel/cpu/rdrand.o
+     1  E-TYPE-OPERATOR | mm/memory.c:282:1  ==>  E-TYPE-OPERATOR | mm/memory.c:282:1  | e.g. mm/memory.o
+     1  E-PP-INCLUDE-NOT-FOUND | scripts/kconfig/conf.c:6:1  ==>  E-PP-INCLUDE-NOT-FOUND | scripts/kconfig/conf.c:6:1  | e.g. scripts/kconfig/conf.o
+     1  E-CHECK-UNINIT-READ | mm/filemap.c:966:20  ==>  E-CHECK-UNINIT-READ | mm/filemap.c:2727:26  | e.g. mm/filemap.o
+     1  E-CHECK-UNINIT-READ | include/linux/dmaengine.h:1125:39  ==>  E-C11-DECLARATION | drivers/tty/serial/8250/8250_core.c:531:12  | e.g. drivers/tty/serial/8250/8250_core.o
+     1  E-TYPE-ARRAY-LENGTH | block/partitions/core.c:17:31  ==>  E-TYPE-ARRAY-LENGTH | block/partitions/core.c:17:31  | e.g. block/partitions/core.o
+     1  E-C11-SYNTAX | fs/select.c:789:8  ==>  E-CHECK-UNINIT-READ | include/net/flow_offload.h:380:32  | e.g. fs/select.o
+     1  E-PP-INCLUDE-NOT-FOUND | scripts/kconfig/menu.c:6:1  ==>  E-PP-INCLUDE-NOT-FOUND | scripts/kconfig/menu.c:6:1  | e.g. scripts/kconfig/menu.o
+     1  E-CHECK-NULL-DEREF | mm/gup.c:1393:24  ==>  E-CHECK-NULL-DEREF | mm/gup.c:1393:24  | e.g. mm/gup.o
+     1  E-CHECK-UNINIT-READ | arch/x86/lib/insn-eval.c:1767:7  ==>  E-CHECK-UNINIT-READ | arch/x86/lib/insn-eval.c:1767:7  | e.g. arch/x86/lib/insn-eval.o
+     1  E-TYPE-QUALIFIER-DISCARD | mm/debug.c:115:1  ==>  E-TYPE-QUALIFIER-DISCARD | mm/debug.c:115:1  | e.g. mm/debug.o
+     1  E-CHECK-UNINIT-READ | block/bio.c:581:34  ==>  E-CHECK-UNINIT-READ | block/bio.c:581:34  | e.g. block/bio.o
+     1  E-TYPE-ASSIGN | drivers/tty/serial/8250/8250_pci.c:1148:12  ==>  E-TYPE-ASSIGN | drivers/tty/serial/8250/8250_pci.c:1148:12  | e.g. drivers/tty/serial/8250/8250_pci.o
+     1  E-TYPE-OPERATOR | drivers/tty/serial/serial_port.c:116:1  ==>  E-TYPE-OPERATOR | drivers/tty/serial/serial_port.c:116:1  | e.g. drivers/tty/serial/serial_port.o
+     1  E-IR-CAST | None:None:None  ==>  E-IR-CAST | None:None:None  | e.g. mm/rmap.o
+     1  E-TYPE-OPERATOR | drivers/input/serio/i8042.c:1331:61  ==>  E-TYPE-OPERATOR | drivers/input/serio/i8042.c:1331:61  | e.g. drivers/input/serio/i8042.o
+     1  E-CHECK-UNINIT-READ | drivers/pci/pci.c:1295:34  ==>  E-CHECK-UNINIT-READ | drivers/pci/pci.c:1295:34  | e.g. drivers/pci/pci.o
+     1  E-CHECK-UNINIT-READ | kernel/time/timekeeping.c:1663:32  ==>  E-CHECK-UNINIT-READ | kernel/time/timekeeping.c:1663:32  | e.g. kernel/time/timekeeping.o
+     1  E-PP-INCLUDE-NOT-FOUND | scripts/kconfig/parser.tab.c:72:1  ==>  E-PP-INCLUDE-NOT-FOUND | scripts/kconfig/parser.tab.c:72:1  | e.g. scripts/kconfig/parser.tab.o
+     1  E-CHECK-UNINIT-READ | kernel/sched/core.c:3289:18  ==>  E-CHECK-UNINIT-READ | kernel/sched/core.c:3289:18  | e.g. kernel/sched/core.o
+     1  E-CHECK-MISSING-RETURN | mm/vmalloc.c:178:1  ==>  E-CHECK-MISSING-RETURN | mm/vmalloc.c:178:1  | e.g. mm/vmalloc.o
+     1  E-C11-SYNTAX | arch/x86/events/intel/core.c:8604:1  ==>  E-C11-SYNTAX | arch/x86/events/intel/core.c:8558:1  | e.g. arch/x86/events/intel/core.o
+
+# RP21 first-error distribution (all failures vs image+boot)
+  E-PP-INCLUDE-NOT-FOUND               all=41   img+boot=5
+  E-CHECK-UNINIT-READ                  all=26   img+boot=26
+  E-C11-SYNTAX                         all=9    img+boot=9
+  E-TYPE-OPERATOR                      all=8    img+boot=8
+  E-TYPE-ASSIGN                        all=6    img+boot=6
+  E-CHECK-MISSING-RETURN               all=4    img+boot=4
+  E-IR-TYPE                            all=4    img+boot=4
+  E-CHECK-NULL-DEREF                   all=3    img+boot=3
+  E-TYPE-STRUCT-INIT                   all=2    img+boot=2
+  E-UNSUPPORTED-FEATURE                all=2    img+boot=0
+  E-C11-DECLARATION                    all=2    img+boot=2
+  E-TYPE-ARRAY-LENGTH                  all=2    img+boot=2
+  E-LOCAL-SLOT-LIMIT                   all=2    img+boot=2
+  E-TYPE-UNKNOWN-FIELD                 all=2    img+boot=2
+  E-TYPE-QUALIFIER-DISCARD             all=1    img+boot=1
+  E-TYPE-INCOMPLETE                    all=1    img+boot=1
+  E-TYPE-INDEX                         all=1    img+boot=1
+  E-IR-CAST                            all=1    img+boot=1
+  E-IR-ENTRY                           all=1    img+boot=1
+  E-C11-LVALUE                         all=1    img+boot=1
+  E-TYPE-UNION-INIT                    all=1    img+boot=1

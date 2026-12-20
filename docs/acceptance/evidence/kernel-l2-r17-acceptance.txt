@@ -1,0 +1,87 @@
+# r17 acceptance, orchestrator run (output of r17-accept.sh, 2026-12-21 03:59)
+2026-12-21 03:49:05
+some avg10=15.99 avg60=31.52 avg300=28.44 total=511642185
+r17 debug sha16=42a508472a6de0ca mtime=2026-12-21 03:38:39 | r17 release sha16=ba486e60949cc6d9 size=25338488 mtime=2026-12-21 03:39:30
+worktree: integrate/l2-fixes-r17 @ 2ae166f status=[]
+Cargo diff lines since r16: 0
+--- 98-snippet expected-rc matrix (r16 release control, r17 release, r17 debug)
+utiny-r16 sha16=650bf2fed821fea9: 96 / 98 as expected; mismatches: y10=0(exp 1) y13=0(exp 1)
+utiny-r17 sha16=ba486e60949cc6d9: 96 / 98 as expected; mismatches: y10=0(exp 1) y13=0(exp 1)
+utiny-r17-dbg sha16=42a508472a6de0ca: 96 / 98 as expected; mismatches: y10=0(exp 1) y13=0(exp 1)
+--- 18-TU regression set (r16 vs r17 release)
+some avg10=0.00 avg60=7.17 avg300=21.37 total=521976435
+bin utiny-r16 sha256=650bf2fed821fea9 size=25329744
+bin utiny-r17 sha256=ba486e60949cc6d9 size=25338488
+boot_a20                             | rc=0 | rc=0
+boot_cmdline                         | rc=0 | rc=0
+boot_cpuflags                        | rc=0 | rc=0
+boot_early_serial_console            | rc=0 | rc=0
+boot_edd                             | rc=0 | rc=0
+boot_memory                          | rc=0 | rc=0
+boot_tty                             | rc=0 | rc=0
+boot_version                         | rc=0 | rc=0
+boot_video-bios                      | rc=0 | rc=0
+boot_video-mode                      | rc=0 | rc=0
+boot_compressed_cpuflags             | rc=0 | rc=0
+kernel_cpu_capflags                  | rc=0 | rc=0
+lib_misc                             | rc=0 | rc=0
+drivers_tty_vt_consolemap_deftbl     | rc=0 | rc=0
+lib_ctype                            | rc=0 | rc=0
+scripts_mod_empty                    | rc=0 | rc=0
+tools_objtool_libsubcmd_subcmd-config | rc=0 | rc=0
+--- kernel/user (rc=1 allowed; 101/panic is a failure)
+utiny-r16 rc=1 errors=201 panic=0 first=E-TYPE-UNION-INIT kernel/user.c:40 union initializer may initialize only one member
+utiny-r17 rc=1 errors=201 panic=0 first=E-TYPE-UNION-INIT kernel/user.c:40 union initializer may initialize only one member
+utiny-r16 pass=17 fail=0
+utiny-r17 pass=17 fail=0
+--- full snippet matrix, r16 release -> r17 release (rows whose rc differs)
+before=/home/admi/utiny-work/bin/utiny-r16 sha16=650bf2fed821fea9
+after =/home/admi/utiny-work/bin/utiny-r17 sha16=ba486e60949cc6d9 mtime=2026-12-21 03:39:30
+FIXED  a4 (1 -> 0)
+FIXED  h11 (1 -> 0)
+FIXED  h2 (1 -> 0)
+FIXED  h4 (1 -> 0)
+FIXED  h5 (1 -> 0)
+FIXED  h6 (1 -> 0)
+FIXED  h9 (1 -> 0)
+FIXED  w9s_07 (1 -> 0)
+FIXED  w9s_08 (1 -> 0)
+FIXED  w9s_21 (1 -> 0)
+FIXED  x2 (1 -> 0)
+FIXED  x3 (1 -> 0)
+FIXED  x7 (1 -> 0)
+--- total=807  pass->pass=647  fail->fail=147  FIXED=13  BROKE=0  other-changes=0
+2026-12-21 03:59:14
+some avg10=0.00 avg60=0.12 avg300=4.83 total=531570478
+# --- summary (r17-accept-evidence.sh)
+# r17 acceptance summary, built from /home/admi/utiny-work/fix/v08/r17accept.out (2026-12-21 03:59:14)
+r17 debug sha16=42a508472a6de0ca mtime=2026-12-21 03:38:39 | r17 release sha16=ba486e60949cc6d9 size=25338488 mtime=2026-12-21 03:39:30
+worktree: integrate/l2-fixes-r17 @ 2ae166f status=[]
+Cargo diff lines since r16: 0
+# 98-snippet expected-rc matrix (r6-snips.sh list: k/p/q/w/s/u/y/g/c series, distinct from the full matrix)
+utiny-r16 sha16=650bf2fed821fea9: 96 / 98 as expected; mismatches: y10=0(exp 1) y13=0(exp 1)
+utiny-r17 sha16=ba486e60949cc6d9: 96 / 98 as expected; mismatches: y10=0(exp 1) y13=0(exp 1)
+utiny-r17-dbg sha16=42a508472a6de0ca: 96 / 98 as expected; mismatches: y10=0(exp 1) y13=0(exp 1)
+# 18-TU regression set (17 RP5 passing TUs + kernel/user), r16 vs r17 release
+utiny-r16 rc=1 errors=201 panic=0 first=E-TYPE-UNION-INIT kernel/user.c:40 union initializer may initialize only one member
+utiny-r17 rc=1 errors=201 panic=0 first=E-TYPE-UNION-INIT kernel/user.c:40 union initializer may initialize only one member
+utiny-r16 pass=17 fail=0
+utiny-r17 pass=17 fail=0
+# full snippet matrix r16 release -> r17 release
+before=/home/admi/utiny-work/bin/utiny-r16 sha16=650bf2fed821fea9
+after =/home/admi/utiny-work/bin/utiny-r17 sha16=ba486e60949cc6d9 mtime=2026-12-21 03:39:30
+FIXED  a4 (1 -> 0)
+FIXED  h11 (1 -> 0)
+FIXED  h2 (1 -> 0)
+FIXED  h4 (1 -> 0)
+FIXED  h5 (1 -> 0)
+FIXED  h6 (1 -> 0)
+FIXED  h9 (1 -> 0)
+FIXED  w9s_07 (1 -> 0)
+FIXED  w9s_08 (1 -> 0)
+FIXED  w9s_21 (1 -> 0)
+FIXED  x2 (1 -> 0)
+FIXED  x3 (1 -> 0)
+FIXED  x7 (1 -> 0)
+--- total=807  pass->pass=647  fail->fail=147  FIXED=13  BROKE=0  other-changes=0
+# BROKE rows: 0 (no clang adjudication needed when 0)

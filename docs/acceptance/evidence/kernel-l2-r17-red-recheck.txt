@@ -1,0 +1,13 @@
+# per-fix red re-check, r16..r17: each commit's new/changed test files on the commit's PARENT
+b6ce766 | fix(c11): guard locals initialized under a repeated if condi | parent=cd309e8 |c_uninit_repeated_condition | rc=101 RED-ASSERT | results=1 passed=1 failed=2 ignored=0 could-not-compile=0 | failing: -
+cb78e62 | fix(c11): accept trailing declarator attributes on __auto_ty | parent=b6ce766 |c_auto_type_cleanup_attr | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+eba7515 | fix(c11): lower anonymous bit-field members through union po | parent=cb78e62 |c_union_anon_bitfield_arrow | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+f7c4590 | fix(c11): accept static-local self addresses and function de | parent=eba7515 |c_static_local_init_addr | rc=101 RED-ASSERT | results=1 passed=0 failed=3 ignored=0 could-not-compile=0 | failing: -
+8db58ab | fix(c11): support __builtin_strcmp and __builtin_extract_ret | parent=f7c4590 |c_builtin_strcmp_extract_addr | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+04fd0f3 | fix(c11): resolve flexible array members behind anonymous un | parent=8db58ab |c_flex_anon_member | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+22be354 | fix(c11): lower union dot bit-field members (r17 card 7) | parent=04fd0f3 |c_union_dot_bitfield | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+b135e2a | fix(c11): support GNU cast-to-union expressions (r17 card 8) | parent=22be354 |c_cast_to_union | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+b10eef8 | fix(c11): let local variables shadow typedef names in expres | parent=b135e2a |c_local_shadows_typedef | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+27d1d31 | fix(c11): accept declarations as unbraced statement/case bod | parent=b10eef8 |c_case_declaration | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+2cae507 | fix(c11): parse pointer-to-array abstract cast types (r17 ca | parent=27d1d31 |c_cast_array_pointer | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+2ae166f | fix(c11): accept named bit-fields as direct union members (r | parent=2cae507 |c_bpf_parse_union_bitfield | rc=101 RED-ASSERT | results=1 passed=3 failed=1 ignored=0 could-not-compile=0 | failing: -

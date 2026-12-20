@@ -1,0 +1,92 @@
+# containing-TU counts from the FULL per-TU diagnostics (rp20/diag and rp21/diag, --max-errors 1024);
+# RP21 diagnostics use the same __OPTIMIZE__=1 manifests as RP20. Source fix/v08/rp21-walls.txt (r17-walls.sh)
+# containing-TU counts from the FULL diagnostics (diag/*.out of rp20 and rp21; max 1024 errors per TU)
+# key mapping from rp21/list.txt (underscores preserved; no truncation)
+error code (containing TUs)          RP20           RP21          
+E-C11-DECLARATION                    13             7             
+E-C11-LVALUE                         15             6             
+E-C11-STATIC-ASSERT                  1              1             
+E-C11-STATIC-INIT                    11             0             
+E-C11-SYNTAX                         20             9             
+E-C11-TYPE                           1              1             
+E-CHECK-ARRAY-BOUNDS                 1              1             
+E-CHECK-MISSING-RETURN               4              4             
+E-CHECK-NULL-DEREF                   4              4             
+E-CHECK-UNINIT-READ                  62             37            
+E-IR-CAST                            1              1             
+E-IR-ENTRY                           1              1             
+E-IR-TYPE                            2              4             
+E-LOCAL-SLOT-LIMIT                   3              3             
+E-PP-INCLUDE-NOT-FOUND               41             41            
+E-TYPE-ARRAY-LENGTH                  3              3             
+E-TYPE-ASSIGN                        12             10            
+E-TYPE-BITFIELD                      10             0             
+E-TYPE-FLEX-ARRAY                    1              2             
+E-TYPE-INCOMPLETE                    1              1             
+E-TYPE-INDEX                         1              1             
+E-TYPE-OPERATOR                      8              9             
+E-TYPE-QUALIFIER-DISCARD             1              1             
+E-TYPE-STRUCT-FIELD                  1              1             
+E-TYPE-STRUCT-INIT                   2              2             
+E-TYPE-UNION-INIT                    1              1             
+E-TYPE-UNKNOWN-FIELD                 14             5             
+E-UNSUPPORTED-FEATURE                2              2             
+
+signature (containing TUs)             RP20           RP21          
+E-C11-SYNTAX                           20             9             
+E-CHECK-UNINIT-READ                    62             37            
+E-PP-INCLUDE-NOT-FOUND                 41             41            
+E-C11-DECLARATION                      13             7             
+E-IR-TYPE                              2              4             
+E-TYPE-ASSIGN                          12             10            
+E-TYPE-QUALIFIER-DISCARD               1              1             
+E-TYPE-INCOMPLETE                      1              1             
+E-TYPE-CONST-WRITE                     0              0             
+E-LOCAL-SLOT-LIMIT                     3              3             
+E-CHECK-ARRAY-BOUNDS                   1              1             
+E-TYPE-BITFIELD                        10             0             
+E-TYPE-OPERATOR                        8              9             
+E-C11-LVALUE                           15             6             
+E-CHECK-MISSING-RETURN                 4              4             
+E-CHECK-DIV-ZERO                       0              0             
+E-IR-SHAPE                             0              0             
+E-TYPE-ARRAY-INIT                      0              0             
+E-TYPE-UNKNOWN-FIELD                   14             5             
+E-C11-GENERIC-NO-MATCH                 0              0             
+E-C11-STATIC-ASSERT                    1              1             
+E-TYPE-UNION-INIT                      1              1             
+E-IR-LOCAL                             0              0             
+E-IR-CAST                              1              1             
+E-IR-ENTRY                             1              1             
+unknown local _res                     0              0             
+dmaengine.h:1125                       12             0             
+hdreg.h:38                             2              0             
+kernel/user.c:40                       1              1             
+
+# first-error distribution from res/*.json (all failures; first non-ignored error)
+first-error code (TU count)          RP20       RP21      
+E-PP-INCLUDE-NOT-FOUND               41         41        
+E-CHECK-UNINIT-READ                  43         26        
+E-C11-SYNTAX                         20         9         
+E-TYPE-OPERATOR                      6          8         
+E-TYPE-ASSIGN                        6          6         
+E-IR-TYPE                            2          4         
+E-CHECK-MISSING-RETURN               4          4         
+E-CHECK-NULL-DEREF                   3          3         
+E-UNSUPPORTED-FEATURE                2          2         
+E-C11-DECLARATION                    2          2         
+E-TYPE-ARRAY-LENGTH                  2          2         
+E-LOCAL-SLOT-LIMIT                   2          2         
+E-TYPE-UNKNOWN-FIELD                 5          2         
+E-TYPE-STRUCT-INIT                   2          2         
+E-TYPE-QUALIFIER-DISCARD             1          1         
+E-IR-CAST                            1          1         
+E-TYPE-INCOMPLETE                    0          1         
+E-TYPE-UNION-INIT                    1          1         
+E-C11-LVALUE                         3          1         
+E-TYPE-INDEX                         1          1         
+E-IR-ENTRY                           1          1         
+E-C11-STATIC-INIT                    5          0         
+E-TYPE-BITFIELD                      4          0         
+
+# totals: {'pass': 653, 'fail': 157} -> {'pass': 690, 'fail': 120}

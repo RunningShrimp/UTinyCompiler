@@ -55,8 +55,10 @@ pub(super) fn assignment_sym(tokens: &[Token], index: usize) -> Option<&str> {
 }
 
 pub(super) fn subscript_element_type(ty: &C11Type) -> C11Result<C11Type> {
-    match ty {
-        C11Type::Array(elem, _) => Ok((**elem).clone()),
+    match ty.strip_aligned() {
+        C11Type::Array(elem, _) | C11Type::IncompleteArray(elem) | C11Type::Vla(elem) => {
+            Ok((**elem).clone())
+        }
         // `*fp` / `fp[0]` on pointer-to-function yield the function type,
         // which this model carries as `FuncPtr` (kernel static_call:
         // `extern typeof(*gp) g2;`).

@@ -74,6 +74,21 @@ int main(void) { return f(3) - 1; }
     check_clean("sizeof-array-aligned", src);
 }
 
+/// r16 card 14: typeof subscripting an aligned array member unwraps Aligned
+/// before element lookup (8250_pci / serial headers).
+#[test]
+fn typeof_subscript_of_aligned_array_member() {
+    let src = "\
+struct S { int a[4] __attribute__((aligned(8))); };
+int main(void) {
+    struct S s = {{0}};
+    typeof(s.a[0]) x = 1;
+    return x - 1;
+}
+";
+    check_clean("typeof-aligned-subscript", src);
+}
+
 #[test]
 fn aligned_and_plain_struct_pointers_are_compatible() {
     let src = "\

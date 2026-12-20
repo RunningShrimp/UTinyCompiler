@@ -275,6 +275,37 @@ fn size_mul_shape_does_not_report_uninit_read() {
     assert_eq!(stdout, "42\n");
 }
 
+/// TEST-C-BUILTIN-16: an operand containing a branchy GNU statement
+/// expression (the kernel `max()` in `bprm_stack_limits`, overflow.h) must
+/// not leave the third-argument pointer pending across the branch. r16 card 1:
+/// before the fix `__builtin_add_overflow(max(a,1), b, &r)` tripped
+/// E-IR-SHAPE in the IR verifier (bprm_stack_limits block #17, 5 kernel TUs).
+#[test]
+fn overflow_builtin_operand_statement_expr_keeps_operand_stack_clean() {
+    let p = TempProject::new("stmt-expr-arg");
+    let src = [
+        "#include <stdio.h>",
+        "int main(void) {",
+        "    int r = 0, ov;",
+        "    ov = __builtin_add_overflow(({ int a = 3; int b = 4; a > b ? a : b; }), 5, &r);",
+        "    printf(\"%d\", ov); printf(\" %d\\n\", r);",
+        "    ov = __builtin_mul_overflow(5, ({ int a = 2; int b = 4; a > b ? a : b; }), &r);",
+        "    printf(\"%d\", ov); printf(\" %d\\n\", r);",
+        "    return 0;",
+        "}",
+    ]
+    .join("\n");
+    let outcome = build_outcome(&p, "c11-native/0.5", &src)
+        .unwrap_or_else(|e| panic!("statement-expr overflow operand must build: {e}"));
+    let verified = match &outcome.program {
+        CompiledProgram::V2(v) => v,
+        _ => panic!("expected a V2 program"),
+    };
+    let exec = execute_v2_with_output(verified, RunLimitsV2::default()).expect("VM must run");
+    let stdout = String::from_utf8(exec.stdout).expect("stdout utf-8");
+    assert_eq!(stdout, "0 9\n0 20\n");
+}
+
 /// TEST-C-BUILTIN-15: strict ISO profiles keep rejecting the overflow
 /// builtins (baseline 2026-12-17: E-C11-DECLARATION on c11/0.3).
 #[test]

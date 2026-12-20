@@ -54,6 +54,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         // rule); lowering `&out` marks the out-param initialized, which also
         // clears the overflow.h `E-CHECK-UNINIT-READ` cascade.
         let dty = self.lower_expr(&args[2])?;
+        // Store the out-pointer immediately: leaving it pending while args[0]
+        // and args[1] lower would break when either contains a branchy
+        // statement expression (the kernel `max()` shape, E-IR-SHAPE).
+        let slot_d = self.alloc_slot(&dty, args[2].span())?;
+        self.emit(InstructionV2::StoreLocal(slot_d));
         let res_ty = match &dty {
             C11Type::Pointer { target, .. } => (**target).clone(),
             _ => {
@@ -102,8 +107,6 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         let slot_a = operand_slots[0];
         let slot_b = operand_slots[1];
-        let slot_d = self.alloc_slot(&dty, args[2].span())?;
-        self.emit(InstructionV2::StoreLocal(slot_d));
 
         let r = self.emit_domain_binop(op, &domain_ty, slot_a, slot_b, span)?;
         let (rt, ov) = if signed {

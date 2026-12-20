@@ -23,8 +23,19 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         source: self.span(span),
                     });
                     self.emit(InstructionV2::StoreLocal(cell_slot));
-                    self.emit(InstructionV2::LoadLocal(cell_slot));
-                    self.lower_initializer(init, ty, span)?;
+                    if init.can_branch() {
+                        // The destination pointer must not sit on the IR stack
+                        // across a branch in the initializer (the kernel
+                        // vma_flags compound literal with TASK_EXEC_BIT).
+                        let val_slot = self.alloc_slot(ty, span.clone())?;
+                        self.lower_initializer(init, ty, span)?;
+                        self.emit(InstructionV2::StoreLocal(val_slot));
+                        self.emit(InstructionV2::LoadLocal(cell_slot));
+                        self.emit(InstructionV2::LoadLocal(val_slot));
+                    } else {
+                        self.emit(InstructionV2::LoadLocal(cell_slot));
+                        self.lower_initializer(init, ty, span)?;
+                    }
                     self.emit(InstructionV2::StorePtrAt {
                         ptr_ty: arr_ptr_ir,
                         volatile: false,

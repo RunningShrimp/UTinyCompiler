@@ -131,3 +131,19 @@ int main(void) { return f(1) - 12; }
     assert_clean("sp9", src);
     assert_eq!(native_exit("sp9", src), 0);
 }
+
+/// r16 card 2: an array compound literal whose initializer has a branchy
+/// element (the kernel vma_flags_t compound literal with `TASK_EXEC_BIT`'s
+/// ternary): the destination pointer must be stored before the branch, not
+/// left pending across it.
+#[test]
+fn array_compound_literal_branchy_element_keeps_stack_clean() {
+    let src = "\
+typedef int vma_flag_t;
+static int first(const vma_flag_t *p) { return p[0] + p[1] + p[2]; }
+int f(int c) { return first((const vma_flag_t[]){ 1, c ? 2 : 3, 4 }); }
+int main(void) { return f(1) - 7 + f(0) - 8; }
+";
+    assert_clean("sp10", src);
+    assert_eq!(native_exit("sp10", src), 0);
+}

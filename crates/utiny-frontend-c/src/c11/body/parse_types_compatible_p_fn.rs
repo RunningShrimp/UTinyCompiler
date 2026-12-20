@@ -15,6 +15,7 @@
 //! `int`.
 
 use super::*;
+use crate::c11::parse_abstract_type_name_fn::parse_abstract_type_name;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// Parses the two type-name operands and folds the compatibility answer
@@ -53,16 +54,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.source_len,
             self.env,
         )?;
-        let (ty, _) = parse_pointer_stars(
+        parse_abstract_type_name(
             base,
             quals,
-            self.tokens,
-            &mut self.index,
-            self.file,
-            self.env,
-        )?;
-        parse_array_suffixes(
-            ty,
             self.tokens,
             &mut self.index,
             self.file,

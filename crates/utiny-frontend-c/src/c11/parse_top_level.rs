@@ -17,6 +17,9 @@ impl DeclParser {
         unit_log: usize,
         env: &mut C11TypeEnv,
     ) -> C11Result<Option<FunctionDecl>> {
+        if !self.pending_decls.is_empty() {
+            return Ok(Some(self.pending_decls.remove(0)));
+        }
         let mut decl_attrs =
             parse_c23_attributes(&self.tokens, &mut self.index, &self.file, self.source_len)?;
         if self.peek_kw("_Static_assert") || self.peek_kw("static_assert") {
@@ -147,7 +150,7 @@ impl DeclParser {
         // fs/mount.h:71) or ahead of them (`note_buf_t __percpu
         // *crash_notes`, mm/percpu.c); one loop covers every interleaving.
         env.specifier_is_fn_type = base_fn_type;
-        let (return_type, ptr_quals, _had_stars) = parse_pointer_stars_with_attrs(
+        let (return_type, ptr_quals, had_stars) = parse_pointer_stars_with_attrs(
             base_ret.clone(),
             base_quals,
             &self.tokens,
@@ -156,6 +159,7 @@ impl DeclParser {
             self.source_len,
             env,
         )?;
+        env.declarator_fn_type = base_fn_type && !had_stars;
         // A completed specifier plus trailing GNU attributes and no declarator
         // is a tagged struct/enum definition (text-patching.h
         // `struct patched_insn { ... } __attribute__((packed));`): consume the

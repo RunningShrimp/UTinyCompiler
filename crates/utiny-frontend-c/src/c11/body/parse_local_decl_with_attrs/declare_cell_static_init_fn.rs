@@ -150,7 +150,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// whose every element qualifies. Anything with a side effect or a
     /// runtime read (scalar global reads, function calls, `*p`, non-constant
     /// subscripts) is rejected.
-    pub(super) fn is_const_static_initializer(&self, init: &InitItem) -> bool {
+    pub(super) fn is_const_static_initializer(&mut self, init: &InitItem) -> bool {
         match init {
             InitItem::Expr(e) => self.const_expr_kind(e).is_some(),
             InitItem::List(items, _) => items
@@ -161,7 +161,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     /// `Some(())` for an arithmetic constant expression or an address
     /// constant, `None` otherwise.
-    fn const_expr_kind(&self, e: &Expr) -> Option<()> {
+    fn const_expr_kind(&mut self, e: &Expr) -> Option<()> {
         match e {
             // K-11-F (2026-12-18): a GNU bit-count builtin with a single
             // literal operand is an arithmetic constant expression here

@@ -103,6 +103,44 @@ pub(super) fn scan_call(
     Ok(())
 }
 
+/// Pre-scan of an indirect call: non-closure function-pointer calls are
+/// lowerable when the callee, arguments and result types are all known.
+pub(super) fn scan_indirect_call(
+    f: &LirFunction,
+    ctx: &FuncCtx,
+    inst: &utiny_lir::LirInst,
+) -> Result<(), Box<Diagnostic>> {
+    let utiny_lir::LirInst::CallIndirect {
+        dst,
+        ty,
+        callee,
+        args,
+        is_closure,
+    } = inst
+    else {
+        unreachable!("scan_indirect_call is called only for CallIndirect");
+    };
+    if *is_closure {
+        return Err(unsupported(
+            &f.name,
+            "a closure call; closures are outside the subset",
+        ));
+    }
+    if dst.is_some() && ty.is_none() {
+        return Err(unsupported(
+            &f.name,
+            "an indirect call using its result without a declared result type",
+        ));
+    }
+    if !ctx.reg_ty.contains_key(&callee.0) || args.iter().any(|a| !ctx.reg_ty.contains_key(&a.0)) {
+        return Err(unsupported(
+            &f.name,
+            "an indirect call with an untyped callee or argument register",
+        ));
+    }
+    Ok(())
+}
+
 /// A call to a function of the module must agree with its definition: as many
 /// arguments as parameters, and a result register only for exactly one result.
 /// The C such a disagreement would become is wrong or fails only in the host

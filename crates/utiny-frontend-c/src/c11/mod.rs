@@ -41,6 +41,7 @@ mod global_var_decl;
 mod incomplete_record_guard_fn;
 mod incomplete_record_ir_fn;
 mod is_type_specifier_start_fn;
+mod parse_abstract_type_name_fn;
 mod parse_array_suffixes_fn;
 mod parse_c11_int_literal_fn;
 mod parse_c23_attributes_fn;

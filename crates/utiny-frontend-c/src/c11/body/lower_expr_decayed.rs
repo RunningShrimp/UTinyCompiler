@@ -14,7 +14,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 quals: pq,
             } = addr_ty
             {
-                if let C11Type::Array(ref elem, _) = **target {
+                if let C11Type::Array(elem, _) = target.strip_aligned() {
                     let arr_ptr_ir = self.env.intern_ir(&addr_ty);
                     let elem_ptr_ty = C11Type::Pointer {
                         target: elem.clone(),

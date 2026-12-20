@@ -46,6 +46,9 @@ pub(super) struct DeclParser {
     /// checked at end of the file's parse loop, when the record bodies have
     /// all been seen (see `incomplete_record_guard_fn`).
     pub(super) deferred_incomplete: Vec<DeferredIncompleteRecord>,
+    /// Function-typedef multi-declarators (`F a, b, c;`): all names but the
+    /// first are returned on subsequent parse_top_level calls.
+    pub(super) pending_decls: Vec<FunctionDecl>,
 }
 
 impl DeclParser {
@@ -57,6 +60,7 @@ impl DeclParser {
             source_len,
             globals: Vec::new(),
             deferred_incomplete: Vec::new(),
+            pending_decls: Vec::new(),
         }
     }
 

@@ -32,6 +32,51 @@ pub(crate) struct JoinCtx<'a> {
 }
 
 impl<'a> Preprocessor<'a> {
+    /// A function-like macro name at the end of a physical line may have its
+    /// `(` on a later (possibly blank-separated) line; ISO C treats the
+    /// newline as whitespace. Pre-join the following lines when the next
+    /// non-blank line starts with `(`.
+    pub(crate) fn prejoin_split_fn_name(
+        &self,
+        all_lines: &[&str],
+        line_starts: &[usize],
+        line_idx: &mut usize,
+        raw_line: &str,
+        line_span: &Range<usize>,
+    ) -> (Option<String>, Range<usize>, usize) {
+        let trimmed = raw_line.trim_end();
+        let bytes = trimmed.as_bytes();
+        let mut p = bytes.len();
+        while p > 0 && (bytes[p - 1].is_ascii_alphanumeric() || bytes[p - 1] == b'_') {
+            p -= 1;
+        }
+        if p == bytes.len()
+            || !self
+                .macros
+                .get(&trimmed[p..])
+                .is_some_and(|m| m.params.is_some())
+        {
+            return (None, line_span.clone(), 0);
+        }
+        let mut k = *line_idx;
+        while k < all_lines.len() && all_lines[k].trim().is_empty() {
+            k += 1;
+        }
+        if k >= all_lines.len() || !all_lines[k].trim_start().starts_with('(') {
+            return (None, line_span.clone(), 0);
+        }
+        let mut buf = raw_line.to_owned();
+        let mut end = line_span.end;
+        for t in *line_idx..=k {
+            buf.push(' ');
+            buf.push_str(all_lines[t]);
+            end = line_starts[t] + all_lines[t].len();
+        }
+        let extra = k - *line_idx + 1;
+        *line_idx = k + 1;
+        (Some(buf), line_span.start..end, extra)
+    }
+
     /// Consume lines at `*line_idx` while collecting a multi-line macro
     /// invocation. Conditional directives update `*join_stack`; only active
     /// content lines are appended to `*buf`. Returns `Bail` when the next

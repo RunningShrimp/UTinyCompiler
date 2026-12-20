@@ -200,15 +200,13 @@ pub(super) fn parse_declarator_impl(
     // ISO C11 §6.7.6 direct function declarator `name(param_types)`: a
     // function *type*; per §6.7.6.3p7 it is adjusted to a function pointer
     // so declaration/parameter/call sites share one shape.
-    if !decay_unsized_array
-        && matches!(
-            tokens.get(*index),
-            Some(Token {
-                kind: TokenKind::Symbol(s),
-                ..
-            }) if s == "("
-        )
-    {
+    if matches!(
+        tokens.get(*index),
+        Some(Token {
+            kind: TokenKind::Symbol(s),
+            ..
+        }) if s == "("
+    ) {
         *index += 1;
         let (params, is_variadic) = parse_fn_param_list(tokens, index, file, source_len, env)?;
         let fptr = C11Type::FuncPtr {

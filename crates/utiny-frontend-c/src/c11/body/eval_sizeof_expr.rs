@@ -8,7 +8,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// the operand is not evaluated). W9-H3: every shape is typed by
     /// `expr_static_ty`; a shape or name whose type is not known is an error,
     /// never a guessed `int` (which silently made `sizeof(1.0 + 1)` 4).
-    pub(super) fn eval_sizeof_expr(&self, expr: &Expr, span: &Range<usize>) -> C11Result<u64> {
+    pub(super) fn eval_sizeof_expr(&mut self, expr: &Expr, span: &Range<usize>) -> C11Result<u64> {
         let ty = self.sizeof_operand_ty(expr, span)?;
         // GNU extension (clang 21.1.8 `-std=gnu11`: `sizeof(*(void *)p)` is 1;
         // `-std=c11 -pedantic` warns `-Wpointer-arith`): a `void`-typed operand
@@ -33,7 +33,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// Type of a `sizeof(expr)` operand. W5-H2 (decision 27): a surfaced
     /// `extern T arr[];` with no completed definition carries the length-1
     /// placeholder (C11 6.9.2): reject like clang.
-    pub(super) fn sizeof_operand_ty(&self, expr: &Expr, span: &Range<usize>) -> C11Result<C11Type> {
+    pub(super) fn sizeof_operand_ty(
+        &mut self,
+        expr: &Expr,
+        span: &Range<usize>,
+    ) -> C11Result<C11Type> {
         if let Expr::Var(name, _) = expr {
             if self.find_local(name).is_some()
                 && self.env.global_unsized_externs.contains(name)
@@ -56,7 +60,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// static type is an array, i.e. a shape `lower_addr_of` can address.
     /// String and compound literals type as arrays too (W9-H3), but their
     /// decay is the plain lowering's job.
-    pub(super) fn expr_is_array_lvalue(&self, expr: &Expr) -> bool {
+    pub(super) fn expr_is_array_lvalue(&mut self, expr: &Expr) -> bool {
         matches!(
             expr,
             Expr::Var(..) | Expr::Field(..) | Expr::Arrow(..) | Expr::Index(..) | Expr::Deref(..)

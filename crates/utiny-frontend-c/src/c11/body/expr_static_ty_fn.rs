@@ -4,6 +4,7 @@
 use super::*;
 
 mod builtin_call_ty;
+mod generic_ty_fn;
 
 /// Flexible array members live in `flex_member` instead of the field list;
 /// their declared shape is the zero-length array type (C11 6.7.2.1p18), which
@@ -99,7 +100,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// for shapes whose type is not in the AST (statement expressions) or
     /// that name something unknown; W9-H3: `sizeof` reports those instead of
     /// guessing `int`.
-    pub(super) fn expr_static_ty(&self, e: &Expr) -> Option<C11Type> {
+    pub(super) fn expr_static_ty(&mut self, e: &Expr) -> Option<C11Type> {
         match e {
             Expr::Var(name, _) => self.name_static_ty(name),
             Expr::Field(obj, fname, _) => match self.expr_static_ty(obj)?.strip_aligned() {
@@ -179,7 +180,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Expr::PostIncDec(inner, _, _) | Expr::Assign(inner, _, _, _) => {
                 self.expr_static_ty(inner)
             }
-            _ => None,
+            Expr::Generic { ctrl, assocs, .. } => self.static_generic_ty(ctrl, assocs),
+            Expr::StatementExpression { body, .. } => self.stmt_expr_static_ty(body),
         }
     }
 
@@ -208,7 +210,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     /// Unary operators: `!` yields `int`; `+`/`-`/`~` yield the promoted
     /// operand (C11 6.5.3.3); `__real__`/`__imag__` the complex component.
-    fn static_unary_ty(&self, op: UnaryOp, inner: &Expr) -> Option<C11Type> {
+    fn static_unary_ty(&mut self, op: UnaryOp, inner: &Expr) -> Option<C11Type> {
         let ty = self.expr_static_ty(inner)?;
         match op {
             UnaryOp::Not => Some(C11Type::Int),
@@ -223,7 +225,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// pointer ± integer is the pointer, pointer − pointer is `ptrdiff_t`,
     /// comparisons and the logical operators are `int`, shifts take the
     /// promoted left operand, the rest the usual arithmetic conversions.
-    fn static_binary_ty(&self, op: BinOp, l: &Expr, r: &Expr) -> Option<C11Type> {
+    fn static_binary_ty(&mut self, op: BinOp, l: &Expr, r: &Expr) -> Option<C11Type> {
         let lt = decayed(self.expr_static_ty(l)?);
         let rt = decayed(self.expr_static_ty(r)?);
         match op {
@@ -249,7 +251,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// arithmetic conversions; equal types are kept; a null pointer constant
     /// takes the other operand's pointer type; of two other pointers `void *`
     /// wins over an object pointer type; any other mix is not typed.
-    fn static_ternary_ty(&self, then_e: &Expr, else_e: &Expr) -> Option<C11Type> {
+    fn static_ternary_ty(&mut self, then_e: &Expr, else_e: &Expr) -> Option<C11Type> {
         let t = decayed(self.expr_static_ty(then_e)?);
         let f = decayed(self.expr_static_ty(else_e)?);
         if t.is_arithmetic() && f.is_arithmetic() {
@@ -270,7 +272,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// `a ?: b` has the type of the equivalent `a ? a : b` (clang probe p2
     /// 2026-12-18: `typeof(long ?: int)` is long); a pointer operand keeps
     /// its own type.
-    fn static_cond_omitted_ty(&self, a: &Expr, b: &Expr) -> Option<C11Type> {
+    fn static_cond_omitted_ty(&mut self, a: &Expr, b: &Expr) -> Option<C11Type> {
         match (self.expr_static_ty(a), self.expr_static_ty(b)) {
             (Some(x), Some(y)) if x.is_arithmetic() && y.is_arithmetic() => {
                 Some(C11Type::usual_arith_conv(&x, &y, self.env))

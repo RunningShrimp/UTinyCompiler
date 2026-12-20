@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::c11::CStandardMode;
+use crate::c11::parse_abstract_type_name_fn::parse_abstract_type_name;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// Tries the builtin unary prefixes at the current token; returns
@@ -30,8 +31,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.source_len,
                     self.env,
                 )?;
-                let (ty, _) =
-                    parse_pointer_stars(ty, q, self.tokens, &mut self.index, self.file, self.env)?;
+                let ty = parse_abstract_type_name(
+                    ty,
+                    q,
+                    self.tokens,
+                    &mut self.index,
+                    self.file,
+                    self.source_len,
+                    self.env,
+                )?;
                 let end = self.expect_sym(")")?.end;
                 return Ok(Some(Expr::SizeofType(ty, span.start..end)));
             }
@@ -56,8 +64,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.source_len,
                 self.env,
             )?;
-            let (ty, _) =
-                parse_pointer_stars(ty, q, self.tokens, &mut self.index, self.file, self.env)?;
+            let ty = parse_abstract_type_name(
+                ty,
+                q,
+                self.tokens,
+                &mut self.index,
+                self.file,
+                self.source_len,
+                self.env,
+            )?;
             let end = self.expect_sym(")")?.end;
             return Ok(Some(Expr::AlignofType(ty, span.start..end)));
         }

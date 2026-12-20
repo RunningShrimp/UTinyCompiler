@@ -125,7 +125,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 } else {
                     let len_expr = self.parse_expr()?;
                     self.expect_sym("]")?;
-                    if len_expr.const_int_value(self.env).is_some() {
+                    if self.const_int_value_with_sizeof(&len_expr).is_some() {
                         self.index = saved;
                     } else {
                         if star_quals.is_atomic {
@@ -248,7 +248,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             // through the same cell plus a one-shot guarded store
             // (declare_static_local_with_init) instead of being rejected;
             // non-constant initializers get E-C11-STATIC-INIT there.
-            if let Some(prev) = self.scopes.last().and_then(|s| s.get(&name)) {
+            if let Some(prev) = self.scopes.last().and_then(|s| s.get(&name))
+                && !prev.is_static_or_global
+            {
                 let mut err = c11_error(
                     self.file,
                     span,

@@ -35,7 +35,6 @@ impl<'a> Preprocessor<'a> {
             let line_len = raw_line.len();
             let line_span = line_starts[line_idx]..line_starts[line_idx] + line_len;
             line_idx += 1;
-
             let active = cond_stack.last().is_none_or(|c| c.this_active);
             let trimmed = raw_line.trim_start();
             if let Some(after_hash) = trimmed.strip_prefix('#') {
@@ -206,16 +205,18 @@ impl<'a> Preprocessor<'a> {
                 self.output.push('\n');
                 continue;
             }
-
             if !active {
                 self.output.push('\n');
                 continue;
             }
-
             let out_start = self.output.len();
-            let mut combined_buf: Option<String> = None;
-            let mut cur_span = line_span.clone();
-            let mut extra_newlines = 0usize;
+            let (mut combined_buf, mut cur_span, mut extra_newlines) = self.prejoin_split_fn_name(
+                &all_lines,
+                &line_starts,
+                &mut line_idx,
+                raw_line,
+                &line_span,
+            );
             let mut join_stack: Vec<CondFrame> = Vec::new();
             let expanded_line = loop {
                 let mut hide = BTreeSet::new();
@@ -286,7 +287,6 @@ impl<'a> Preprocessor<'a> {
                 ));
             }
         }
-
         if !cond_stack.is_empty() {
             return Err(pp_err(
                 file,

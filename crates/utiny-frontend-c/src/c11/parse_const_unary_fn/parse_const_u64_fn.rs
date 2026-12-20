@@ -128,21 +128,24 @@ pub(in crate::c11) fn parse_const_sizeof_expr_operand(
         };
         return Ok(ConstVal::new(i128::from(v), 64, true));
     }
-    let (name, span) = match tokens.get(*index) {
-        Some(Token {
-            kind: TokenKind::Ident(name),
-            span,
-        }) => (name.clone(), span.clone()),
-        _ => {
-            return Err(c11_error(
-                file,
-                sp.clone(),
-                "E-C11-SYNTAX",
-                "parse",
-                format!("expected type name or declared identifier after {label}("),
-            ));
+    let start = *index;
+    let Some(Token {
+        kind: TokenKind::Ident(name),
+        span,
+    }) = tokens.get(*index)
+    else {
+        if env.mode == CStandardMode::C11Native {
+            return sizeof_expr_operand(tokens, index, file, source_len, env, sp, want_align);
         }
+        return Err(c11_error(
+            file,
+            sp.clone(),
+            "E-C11-SYNTAX",
+            "parse",
+            format!("expected type name or declared identifier after {label}("),
+        ));
     };
+    let (name, span) = (name.clone(), span.clone());
     *index += 1;
     let ty = match env.local_type(&name) {
         Some(ty) => ty,
@@ -174,7 +177,52 @@ pub(in crate::c11) fn parse_const_sizeof_expr_operand(
             })?
         }
     };
+    if env.mode == CStandardMode::C11Native
+        && !matches!(
+            tokens.get(*index),
+            Some(Token {
+                kind: TokenKind::Symbol(s),
+                ..
+            }) if s == ")"
+        )
+    {
+        *index = start;
+        return sizeof_expr_operand(tokens, index, file, source_len, env, sp, want_align);
+    }
     let (sz, al) = env.size_and_align(&ty).ok_or_else(|| {
+        c11_error(
+            file,
+            sp.clone(),
+            "E-TYPE-INCOMPLETE",
+            "type_check",
+            format!("cannot apply {label} to incomplete type"),
+        )
+    })?;
+    expect_slice_sym(tokens, index, ")", file, source_len)?;
+    Ok(ConstVal::new(
+        i128::from(if want_align { al } else { sz }),
+        64,
+        true,
+    ))
+}
+
+/// Types a general `sizeof(expr)` / `alignof(expr)` operand in the native
+/// profile through the shared unevaluated-expression typer (member access,
+/// subscripts, casts), mirroring `sizeof_deref_by_expr_type`.
+fn sizeof_expr_operand(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+    sp: &Range<usize>,
+    want_align: bool,
+) -> C11Result<ConstVal> {
+    let ty = crate::c11::parse_typeof_expr_fn::typeof_expr_type(
+        tokens, index, file, source_len, env, 0,
+    )?;
+    let (sz, al) = env.size_and_align(&ty).ok_or_else(|| {
+        let label = if want_align { "alignof" } else { "sizeof" };
         c11_error(
             file,
             sp.clone(),

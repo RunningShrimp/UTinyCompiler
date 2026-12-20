@@ -56,7 +56,15 @@ pub(super) fn typeof_expr_paren(
             _ => *index = save, // not a cast after all: rewind and parse as expression
         }
     }
-    let inner = typeof_expr_typed(tokens, index, file, source_len, env, depth + 1)?;
+    let mut inner = typeof_expr_typed(tokens, index, file, source_len, env, depth + 1)?;
+    // Parenthesized C comma expressions `(a, b)`: the result type is the
+    // right operand's. Without this the call-argument loop in typeof_expr_call
+    // mistook the comma for an argument separator and ended the call at the
+    // next `)` (kernel kmalloc_node's `((void)(cpu), 0)` argument).
+    while sym_at(tokens, *index) == Some(",") {
+        *index += 1;
+        inner = typeof_expr_typed(tokens, index, file, source_len, env, depth + 1)?;
+    }
     if sym_at(tokens, *index) == Some(")") {
         *index += 1;
     }

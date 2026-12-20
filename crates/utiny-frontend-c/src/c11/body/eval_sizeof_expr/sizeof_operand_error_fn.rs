@@ -7,7 +7,11 @@ use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// W9-H3: never a guessed `int`.
-    pub(super) fn sizeof_operand_error(&self, expr: &Expr, span: &Range<usize>) -> Box<Diagnostic> {
+    pub(super) fn sizeof_operand_error(
+        &mut self,
+        expr: &Expr,
+        span: &Range<usize>,
+    ) -> Box<Diagnostic> {
         self.untyped_operand_error(expr, span, "sizeof", "sizeof(expression) operand")
     }
 
@@ -16,7 +20,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// W9-H6). `ctx` names the construct a missing name is reported in and
     /// `what` the shape that stays untyped.
     pub(in crate::c11::body) fn untyped_operand_error(
-        &self,
+        &mut self,
         expr: &Expr,
         span: &Range<usize>,
         ctx: &str,

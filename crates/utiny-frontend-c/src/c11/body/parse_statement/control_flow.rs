@@ -46,6 +46,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if self.peek_sym("}") {
             return Ok(false);
         }
+        // A plain label directly before a case/default label (kernel
+        // arch/x86/kernel/cpu/bugs.c `ibpb_on_vmexit: case ...:`) belongs to
+        // the same switch body block; let the switch loop attach it.
+        if self.peek_kw("case") || self.peek_kw("default") {
+            return Ok(false);
+        }
         if is_type_specifier_start(self.peek(), self.env) {
             self.parse_local_decl()?;
             self.expect_sym(";")?;

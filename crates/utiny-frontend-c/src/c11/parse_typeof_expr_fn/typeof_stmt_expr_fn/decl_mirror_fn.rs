@@ -16,6 +16,10 @@ pub(super) fn register_declaration(
     source_len: usize,
     env: &mut C11TypeEnv,
 ) {
+    if kw_at(tokens, *index) == Some("auto_type") {
+        register_auto_type_decl(tokens, index, file, source_len, env);
+        return;
+    }
     let mut is_typedef = false;
     while matches!(kw_at(tokens, *index), Some("typedef" | "extern")) {
         is_typedef |= kw_at(tokens, *index) == Some("typedef");
@@ -51,6 +55,46 @@ pub(super) fn register_declaration(
             return;
         }
         *index += 1;
+    }
+}
+
+/// GNU `__auto_type name = expr;` inside a statement expression: the name's
+/// type is the static type of the initializer expression (kernel min/max
+/// macros inside `typeof(({ ... }))`).
+fn register_auto_type_decl(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+) {
+    *index += 1; // `auto_type`
+    let Some(Token {
+        kind: TokenKind::Ident(name),
+        ..
+    }) = tokens.get(*index)
+    else {
+        return;
+    };
+    let name = name.clone();
+    *index += 1;
+    if sym_at(tokens, *index) != Some("=") {
+        return;
+    }
+    *index += 1;
+    let init_start = *index;
+    skip_initializer(tokens, index);
+    let init_end = *index;
+    let mut probe = init_start;
+    let Ok(ty) = crate::c11::parse_typeof_expr_fn::typeof_expr_typed(
+        tokens, &mut probe, file, source_len, env, 0,
+    ) else {
+        return;
+    };
+    if probe == init_end
+        && let Some(scope) = env.local_type_scopes.last_mut()
+    {
+        scope.insert(name, ty.ty);
     }
 }
 

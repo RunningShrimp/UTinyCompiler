@@ -38,20 +38,22 @@ pub fn emit_asm(w: &mut Writer, inst: &LirInst) {
         }
     }
     let mut parts = vec![c_quote(template)];
-    if !outputs.is_empty() {
+    // GNU extended asm keeps the output/input/clobber sections positional:
+    // an input-only asm still needs its empty output list (`: : "a"(v)`).
+    if !outputs.is_empty() || !inputs.is_empty() || !clobbers.is_empty() {
         parts.push(outputs.join(", "));
-    }
-    if !inputs.is_empty() {
-        parts.push(inputs.join(", "));
-    }
-    if !clobbers.is_empty() {
-        parts.push(
-            clobbers
-                .iter()
-                .map(|c| c_quote(c))
-                .collect::<Vec<_>>()
-                .join(", "),
-        );
+        if !inputs.is_empty() || !clobbers.is_empty() {
+            parts.push(inputs.join(", "));
+        }
+        if !clobbers.is_empty() {
+            parts.push(
+                clobbers
+                    .iter()
+                    .map(|c| c_quote(c))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
     }
     let keyword = if *volatile {
         "__asm__ __volatile__"

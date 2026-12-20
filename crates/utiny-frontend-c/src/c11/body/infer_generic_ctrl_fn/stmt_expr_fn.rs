@@ -14,7 +14,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// the value of the compound statement"); any other last statement (a
     /// declaration, a block, a control statement, none) leaves none, i.e.
     /// `void`. `None` when that expression has no static type.
-    pub(super) fn stmt_expr_static_ty(&mut self, body: &Range<usize>) -> Option<C11Type> {
+    pub(in crate::c11::body) fn stmt_expr_static_ty(
+        &mut self,
+        body: &Range<usize>,
+    ) -> Option<C11Type> {
         let (start, end) = self.last_stmt_expr_expr(body);
         if start >= end || self.leads_non_expression_statement(start) {
             return Some(C11Type::Void);

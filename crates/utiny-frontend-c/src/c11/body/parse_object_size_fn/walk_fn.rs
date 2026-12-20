@@ -15,14 +15,14 @@ fn pointee(ty: &C11Type) -> Option<&C11Type> {
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// The object pointer-valued `expr` designates (`&s.m`, `a + 3`,
     /// `(void *)&s.b`); `None` when nothing about it is statically known.
-    pub(super) fn object_path(&self, expr: &Expr) -> Option<ObjectPath> {
+    pub(super) fn object_path(&mut self, expr: &Expr) -> Option<ObjectPath> {
         let path = self.pointer_path(expr)?;
         path.is_known().then_some(path)
     }
 
     /// Static type of a sub-expression; a file-scope object that is not
     /// bound as a local yet (inside a file-scope initializer) counts too.
-    pub(super) fn operand_ty(&self, expr: &Expr) -> Option<C11Type> {
+    pub(super) fn operand_ty(&mut self, expr: &Expr) -> Option<C11Type> {
         self.expr_static_ty(expr).or_else(|| match expr {
             Expr::Var(name, _) => self.env.global_var_types.get(name).cloned(),
             _ => None,
@@ -46,7 +46,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     /// A pointer value: `&lvalue`, a pointer cast, pointer arithmetic with
     /// a constant offset, or an array designator (its first element).
-    fn pointer_path(&self, expr: &Expr) -> Option<ObjectPath> {
+    fn pointer_path(&mut self, expr: &Expr) -> Option<ObjectPath> {
         match expr {
             Expr::AddrOf(inner, _) => self.lvalue_path(inner),
             Expr::Cast(_, inner, _)
@@ -70,7 +70,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     /// `p + n`, `n + p` or `p - n` with an integer constant `n`.
-    fn pointer_sum_path(&self, expr: &Expr) -> Option<ObjectPath> {
+    fn pointer_sum_path(&mut self, expr: &Expr) -> Option<ObjectPath> {
         let Expr::Binary(op, left, right, _) = expr else {
             return None;
         };
@@ -94,13 +94,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     /// Whether the expression has pointer type, or array type (a pointer
     /// after the decay).
-    fn is_pointer_value(&self, expr: &Expr) -> bool {
+    fn is_pointer_value(&mut self, expr: &Expr) -> bool {
         self.operand_ty(expr)
             .is_some_and(|ty| matches!(ty, C11Type::Pointer { .. } | C11Type::Array(..)))
     }
 
     /// The object an lvalue designates and the member or array it lies in.
-    fn lvalue_path(&self, expr: &Expr) -> Option<ObjectPath> {
+    fn lvalue_path(&mut self, expr: &Expr) -> Option<ObjectPath> {
         match expr {
             Expr::Var(name, _) => {
                 let ty = self
@@ -120,13 +120,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 Some(ObjectPath::complete(ty))
             }
             Expr::Field(base, name, _) => {
-                let (offset, member) = self.env.offsetof_segment(&self.operand_ty(base)?, name)?;
+                let base_ty = self.operand_ty(base)?;
+                let (offset, member) = self.env.offsetof_segment(&base_ty, name)?;
                 let mut path = self.lvalue_path(base)?;
                 path.member(i128::from(offset), self.static_bytes(&member)?);
                 Some(path)
             }
             Expr::Arrow(pointer, name, _) => {
-                let target = pointee(&self.operand_ty(pointer)?)?.clone();
+                let ptr_ty = self.operand_ty(pointer)?;
+                let target = pointee(&ptr_ty)?.clone();
                 let (offset, member) = self.env.offsetof_segment(&target, name)?;
                 // Through a pointer to an unknown object (`p->b`) only the
                 // member is known.
@@ -145,7 +147,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// `base[idx]` with a constant `idx`. An array base is the array the
     /// subscript steps in; a pointer to an array (`(&a)[i]`) steps in whole
     /// arrays; any other pointer is moved to its element.
-    fn index_path(&self, base: &Expr, idx: &Expr) -> Option<ObjectPath> {
+    fn index_path(&mut self, base: &Expr, idx: &Expr) -> Option<ObjectPath> {
         let idx = idx.const_int_value(self.env)?;
         let base_ty = self.operand_ty(base)?;
         match &base_ty {

@@ -110,7 +110,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         utiny_frontend_spi::local_slot_limit(self.file, span, slot)?;
         self.next_slot += 1;
         let ir_ty = self.env.intern_ir(ty);
-        self.emit(InstructionV2::Local(slot, ir_ty));
+        if self.current.is_none() && self.emit_ir && !self.blocks.is_empty() {
+            // Unreachable code (after return / dead arm) can still create
+            // blocks later (e.g. a dead switch test reading this slot);
+            // declare the slot in the entry block so the IR stays valid.
+            self.blocks[0]
+                .instructions
+                .insert(0, InstructionV2::Local(slot, ir_ty));
+        } else {
+            self.emit(InstructionV2::Local(slot, ir_ty));
+        }
         Ok(slot)
     }
 

@@ -30,14 +30,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let (yes, no) = self.branch();
         let pre_inits = self.snapshot_inits();
         self.current = yes;
-        let then_term = self.parse_statement()?;
+        let then_term = self.parse_substatement()?;
         let then_exit = self.current;
         let then_inits = self.snapshot_inits();
         self.restore_inits(&pre_inits);
         self.current = no;
         let has_else = self.consume_kw("else");
         let else_term = if has_else {
-            self.parse_statement()?
+            self.parse_substatement()?
         } else {
             false
         };

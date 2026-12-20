@@ -66,7 +66,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             has_break: false,
         });
         self.current = body_blk;
-        let body_term = self.parse_statement()?;
+        let body_term = self.parse_substatement()?;
         self.jump(cond_blk);
         self.current = cond_blk;
         self.expect_kw("while")?;
@@ -134,7 +134,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             has_break: false,
         });
         self.current = body_blk;
-        self.parse_statement()?;
+        self.parse_substatement()?;
         self.jump(head);
         let ctx = self.loops.pop().expect("loop ctx");
         if !ctx.breaks.is_empty() {
@@ -216,7 +216,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             has_break: false,
         });
         self.current = body_blk;
-        self.parse_statement()?;
+        self.parse_substatement()?;
         self.jump(cont);
         let ctx = self.loops.pop().expect("loop ctx");
         if !ctx.breaks.is_empty() {

@@ -4,6 +4,11 @@
 //! visible only until the block ends, exactly like `scopes`.
 use super::*;
 
+/// One path's definite-assignment snapshot (one map per scope layer).
+pub(super) type InitSnap = Vec<BTreeMap<String, (InitState, bool)>>;
+/// Forward `goto` snapshots keyed by the resolved target block.
+pub(super) type GotoEdgeSnaps = BTreeMap<usize, Vec<InitSnap>>;
+
 pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     pub(super) tokens: &'a [Token],
     pub(super) index: usize,
@@ -33,6 +38,10 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     /// declared name shadows function-scope labels until its block ends; the
     /// block id is allocated lazily on first goto/definition.
     pub(super) label_scopes: Vec<BTreeMap<String, Option<usize>>>,
+    /// r15 card 4: init-state snapshots of forward `goto` edges keyed by the
+    /// resolved target block; merged into the sequential state when the
+    /// labeled statement binds (§ an asm goto edge table keyed by name).
+    pub(super) goto_edges: GotoEdgeSnaps,
     pub(super) bag: Option<&'bag mut DiagnosticBag>,
     pub(super) recovery_steps: usize,
     pub(super) last_poison_root: Option<String>,

@@ -73,6 +73,7 @@ pub(in crate::c11) fn build_global_init_function(
         current: None,
         labels: BTreeMap::new(),
         label_scopes: Vec::new(),
+        goto_edges: BTreeMap::new(),
         bag,
         recovery_steps,
         last_poison_root: None,

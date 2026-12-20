@@ -17,7 +17,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let goto_span = self.tokens[self.index - 1].span.clone();
         let (label, _) = self.expect_ident()?;
         self.expect_sym(";")?;
+        let snapshot = self.current.is_some().then(|| self.snapshot_inits());
         let target = self.get_or_create_label(&label);
+        if let (Some(block), Some(snap)) = (target, snapshot) {
+            self.goto_edges.entry(block).or_default().push(snap);
+        }
         self.jump(target);
         self.current = None;
         self.last_terminator_span = Some(goto_span);
@@ -29,8 +33,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let (label, label_span) = self.expect_ident()?;
         self.index += 1; // consume `:`
         let target = self.get_or_create_label(&label);
-        self.asm_goto_bind_label(&label, &label_span);
+        let has_fallthrough = self.current.is_some();
         self.jump(target);
+        if let Some(block) = target {
+            if let Some(snaps) = self.goto_edges.remove(&block) {
+                self.merge_break_inits(&snaps, has_fallthrough, &label_span);
+            }
+        }
+        self.asm_goto_bind_label(&label, &label_span);
         self.current = target;
         if self.peek_sym("}") {
             return Ok(false);

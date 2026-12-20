@@ -7,14 +7,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.check_null_pointer_deref(base, span)?;
                 // ISO C11 §6.7.2.1p18: flexible array member `ptr->flex` decays to `elem_ty *` at `(uint8_t*)ptr + flex_off`
                 let flex_info = match self.infer_generic_ctrl_type(base) {
-                    Ok(C11Type::Pointer { target, .. }) => match target.strip_aligned() {
-                        C11Type::Struct(sid) => self.env.structs[*sid]
-                            .flex_member
-                            .as_ref()
-                            .filter(|(n, _, _)| n == fname)
-                            .map(|(_, elem_ty, off)| (elem_ty.clone(), *off)),
-                        _ => None,
-                    },
+                    Ok(C11Type::Pointer { target, .. }) => {
+                        self.env.flex_member_info(target.strip_aligned(), fname)
+                    }
                     _ => None,
                 };
                 if let Some((elem_ty, flex_off)) = flex_info {
@@ -59,22 +54,24 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     return Ok(out_ptr_ty);
                 }
                 // Check if target field is a bitfield (cannot take FieldPtr; load struct + ProjectField instead!)
-                let is_bf = match self.infer_generic_ctrl_type(base) {
+                let bf_base = match self.infer_generic_ctrl_type(base) {
                     Ok(C11Type::Pointer { target, .. }) => match target.strip_aligned() {
-                        C11Type::Struct(sid) => self
-                            .env
-                            .resolve_member_path(false, *sid, fname)
-                            .and_then(|p| {
-                                p.last().map(|(u, aid, fi, _)| {
-                                    !*u && self.env.structs[*aid].fields[*fi].bitfield.is_some()
-                                })
-                            })
-                            .unwrap_or(false),
-                        _ => false,
+                        C11Type::Struct(sid) => Some((false, *sid)),
+                        C11Type::Union(uid) => Some((true, *uid)),
+                        _ => None,
                     },
-                    _ => false,
+                    _ => None,
                 };
+                let is_bf = bf_base.is_some_and(|(is_u, id)| {
+                    self.env
+                        .resolve_member_path(is_u, id, fname)
+                        .and_then(|p| p.last().cloned())
+                        .is_some_and(|(u, aid, fi, _)| {
+                            !u && self.env.structs[aid].fields[fi].bitfield.is_some()
+                        })
+                });
                 if is_bf {
+                    let (is_u, id) = bf_base.expect("bitfield base");
                     let pty = self.lower_expr_decayed(base)?;
                     let C11Type::Pointer {
                         ref target, quals, ..
@@ -88,10 +85,6 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                             "arrow operator '->' requires pointer to struct or union",
                         ));
                     };
-                    let C11Type::Struct(sid) = target.strip_aligned() else {
-                        unreachable!()
-                    };
-                    let sid = *sid;
                     let target_ty = target.strip_aligned().clone();
                     let ptr_ir = self.env.intern_ir(&pty);
                     self.emit(InstructionV2::LoadPtrAt {
@@ -102,7 +95,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     });
                     let path = self
                         .env
-                        .resolve_member_path(false, sid, fname)
+                        .resolve_member_path(is_u, id, fname)
                         .expect("bitfield path");
                     let mut cur_ty = target_ty;
                     for (step_u, step_aid, fidx, fty) in path {
@@ -164,23 +157,40 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 Ok((**target).clone())
             }
             Expr::Field(base, fname, span) => {
-                if let Expr::Var(vname, _) = base.as_ref() {
-                    if let Some(loc) = self.find_local(vname) {
-                        if loc.is_stack_cell && matches!(loc.ty, C11Type::Union(_)) {
-                            let fptr_ty = self.lower_addr_of(expr, span)?;
-                            let C11Type::Pointer { ref target, .. } = fptr_ty else {
-                                unreachable!()
-                            };
-                            let fptr_ir = self.env.intern_ir(&fptr_ty);
-                            self.emit(InstructionV2::LoadPtrAt {
-                                ptr_ty: fptr_ir,
-                                volatile: false,
-                                atomic: false,
-                                source: self.span(span),
-                            });
-                            return Ok((**target).clone());
-                        }
-                    }
+                let union_cell = matches!(
+                    base.as_ref(),
+                    Expr::Var(vname, _)
+                        if self.find_local(vname).is_some_and(|l| {
+                            l.is_stack_cell && matches!(l.ty, C11Type::Union(_))
+                        })
+                );
+                let bf_leaf = matches!(
+                    base.as_ref(),
+                    Expr::Var(vname, _)
+                        if self.find_local(vname).is_some_and(|l| match &l.ty {
+                            C11Type::Union(uid) => self
+                                .env
+                                .resolve_member_path(true, *uid, fname)
+                                .and_then(|p| p.last().cloned())
+                                .is_some_and(|(u, aid, fi, _)| {
+                                    !u && self.env.structs[aid].fields[fi].bitfield.is_some()
+                                }),
+                            _ => false,
+                        })
+                );
+                if union_cell && !bf_leaf {
+                    let fptr_ty = self.lower_addr_of(expr, span)?;
+                    let C11Type::Pointer { ref target, .. } = fptr_ty else {
+                        unreachable!()
+                    };
+                    let fptr_ir = self.env.intern_ir(&fptr_ty);
+                    self.emit(InstructionV2::LoadPtrAt {
+                        ptr_ty: fptr_ir,
+                        volatile: false,
+                        atomic: false,
+                        source: self.span(span),
+                    });
+                    return Ok((**target).clone());
                 }
                 let base_ty = self.lower_expr(base)?;
                 if base_ty.is_poisoned() {

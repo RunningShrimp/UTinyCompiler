@@ -5,14 +5,15 @@
 //! TUs with a bogus `E-C11-SYNTAX @ bpf.h:6459` first diagnostic.
 //!
 //! Unnamed bit-fields are ISO C11 (§6.7.2.1 struct-declarator allows an
-//! omitted declarator), so the strict profiles must accept them too; only
-//! the *named* direct-member form stays rejected (no IR semantics yet).
+//! omitted declarator), so the strict profiles must accept them too; the
+//! named direct-member form feeds uapi/linux/hdreg.h's ide_reg_valid_t and is
+//! accepted as a same-typed union member.
 
 use std::fs;
 use std::path::PathBuf;
 
 use utiny_compiler::ir::v2::vm::{RunLimitsV2, execute_v2_with_output};
-use utiny_compiler::{BuildOutcome, CompiledProgram, Diagnostic, ProjectInput, Session};
+use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -60,24 +61,6 @@ fn run_native_expect_stdout(p: &TempProject, profile: &str, src: &str, expected:
     let exec = execute_v2_with_output(verified, RunLimitsV2::default()).expect("VM must run");
     let stdout = String::from_utf8(exec.stdout).expect("stdout must be utf-8");
     assert_eq!(stdout, expected);
-}
-
-fn expect_diag(p: &TempProject, profile: &str, src: &str, code: &str) -> Diagnostic {
-    p.write("main.c", src);
-    let report = Session::new()
-        .build(&project_input(p, profile))
-        .expect_err("must fail");
-    let diags = report.diagnostics;
-    diags
-        .iter()
-        .find(|d| d.code == code)
-        .cloned()
-        .unwrap_or_else(|| {
-            panic!(
-                "expected {code}, got {:?}",
-                diags.iter().map(|d| d.code.as_str()).collect::<Vec<_>>()
-            )
-        })
 }
 
 /// TEST-C-BPF-01 — the minimal `__bpf_md_ptr` repro: macro + anonymous
@@ -165,24 +148,24 @@ int main(void) {
     );
 }
 
-/// TEST-C-BPF-04 — a *named* bit-field as a direct union member parses
-/// nowhere in the tinyconfig kernel set and has no union-IR semantics yet;
-/// it must fail with the dedicated `E-TYPE-BITFIELD` diagnostic instead of
-/// the derailing `E-C11-SYNTAX`.
+/// TEST-C-BPF-04 — a *named* bit-field as a direct union member (uapi
+/// hdreg.h `unsigned all : 16;`) is accepted with the base integer type's
+/// union layout and read/write surface.
 #[test]
-fn union_named_bitfield_direct_member_reports_bitfield_error() {
+fn union_named_bitfield_direct_member_is_accepted() {
     let p = TempProject::new("ubf-named");
-    let d = expect_diag(
+    run_native_expect_stdout(
         &p,
         "c11-native/0.5",
-        r#"union U { char c; long long q :7; };
-int main(void) { return 0; }
+        r#"#include <stdio.h>
+union U { char c; long long q :7; };
+int main(void) {
+	union U u;
+	u.q = 5;
+	printf("%d\n", (int)(sizeof(union U) + u.q));
+	return 0;
+}
 "#,
-        "E-TYPE-BITFIELD",
-    );
-    assert!(
-        d.message.to_lowercase().contains("union"),
-        "message must name the union context: {}",
-        d.message
+        "13\n",
     );
 }

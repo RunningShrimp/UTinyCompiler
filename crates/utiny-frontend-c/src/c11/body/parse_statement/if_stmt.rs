@@ -8,6 +8,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let cond = self.parse_expr()?;
         self.expect_sym(")")?;
         let const_cond = cond.const_int_value(self.env);
+        let guard_true = self.condition_tag(&cond, true);
+        let guard_false = self.condition_tag(&cond, false);
         if self.in_recovery_mode() {
             if let Some(cv) = const_cond {
                 let truth = if cv != 0 { "true" } else { "false" };
@@ -68,7 +70,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             false
         };
         let else_inits = self.snapshot_inits();
-        self.merge_branch_inits(&then_inits, &else_inits, then_term, else_term, &if_span);
+        self.merge_branch_inits(
+            &then_inits,
+            &else_inits,
+            then_term,
+            else_term,
+            &if_span,
+            (guard_true.as_deref(), guard_false.as_deref()),
+        );
         match const_cond {
             Some(0) => self.restore_inits(&else_inits),
             Some(_) if has_else => self.restore_inits(&then_inits),

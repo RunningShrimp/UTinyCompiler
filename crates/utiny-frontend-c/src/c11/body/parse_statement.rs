@@ -49,7 +49,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.last_stmt_had_fallthrough_attr = attrs.fallthrough;
                 return Ok(false);
             }
-            if is_type_specifier_start(self.peek(), self.env) {
+            if self.is_type_start_at(self.peek()) {
                 self.parse_local_decl_with_attrs(attrs)?;
                 self.expect_sym(";")?;
                 return Ok(false);
@@ -97,6 +97,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         if self.consume_kw("return") {
             return self.parse_return_statement();
+        }
+        if self.is_type_start_at(self.peek())
+            || is_declaration_attribute_start(self.tokens, self.index)
+        {
+            self.parse_local_decl()?;
+            self.expect_sym(";")?;
+            return Ok(false);
         }
         self.parse_expression_statement()
     }

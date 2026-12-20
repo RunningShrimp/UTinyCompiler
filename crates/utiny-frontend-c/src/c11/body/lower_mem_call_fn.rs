@@ -24,8 +24,30 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         span: &Range<usize>,
     ) -> C11Result<C11Type> {
         let Some(c_name) = name.strip_prefix("__builtin_") else {
-            unreachable!("lower_call dispatches only __builtin_mem* and __builtin_strlen names");
+            unreachable!("lower_call dispatches only __builtin_mem* and __builtin_str* names");
         };
+        if c_name == "strcmp"
+            && let (Some(Expr::StringLit(a, _)), Some(Expr::StringLit(b, _))) =
+                (args.first(), args.get(1))
+        {
+            let mut i = 0usize;
+            let cmp = loop {
+                let x = a.get(i).copied().unwrap_or(0);
+                let y = b.get(i).copied().unwrap_or(0);
+                if x != y {
+                    break if x < y { -1 } else { 1 };
+                }
+                if x == 0 {
+                    break 0;
+                }
+                i += 1;
+            };
+            return self.lower_expr(&Expr::IntLit(
+                C11Type::Int,
+                (cmp as i64) as u64,
+                span.clone(),
+            ));
+        }
         let (params, return_type) = match self.symbols.signatures.get(c_name) {
             Some(sig) => (sig.params.clone(), sig.return_type.clone()),
             None => mem_builtin_prototype(c_name),
@@ -111,6 +133,7 @@ pub(super) fn mem_builtin_prototype(c_name: &str) -> (Vec<C11Type>, C11Type) {
         "memcpy" | "memmove" => (vec![void_ptr(), void_ptr(), C11Type::ULong], void_ptr()),
         "memcmp" => (vec![void_ptr(), void_ptr(), C11Type::ULong], C11Type::Int),
         "strlen" => (vec![const_char_ptr()], C11Type::ULong),
+        "strcmp" => (vec![const_char_ptr(), const_char_ptr()], C11Type::Int),
         _ => unreachable!("guarded by lower_call dispatch"),
     }
 }

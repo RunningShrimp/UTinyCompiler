@@ -109,6 +109,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         then_term: bool,
         else_term: bool,
         branch_span: &Range<usize>,
+        guards: (Option<&str>, Option<&str>),
     ) {
         for (idx, sc) in self.scopes.iter_mut().enumerate() {
             let Some(ts) = then_snap.get(idx) else {
@@ -147,6 +148,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     (false, true) => tn,
                     (false, false) => tn && en,
                 };
+                if loc.init == InitState::MaybeInit && loc.init_guard.is_none() {
+                    loc.init_guard = match (ti, ei) {
+                        (InitState::Initialized, x) if x != InitState::Initialized => {
+                            guards.0.map(str::to_owned)
+                        }
+                        (x, InitState::Initialized) if x != InitState::Initialized => {
+                            guards.1.map(str::to_owned)
+                        }
+                        _ => None,
+                    };
+                }
                 if loc.init != InitState::MaybeInit {
                     loc.init_guard = None;
                 }

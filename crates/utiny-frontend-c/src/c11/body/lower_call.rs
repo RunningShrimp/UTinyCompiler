@@ -24,6 +24,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         name.as_str(),
                         "__builtin_frame_address"
                             | "__builtin_return_address"
+                            | "__builtin_extract_return_addr"
                             | "__builtin_prefetch"
                     )
                 {
@@ -119,6 +120,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                                         | "__builtin_memmove"
                                         | "__builtin_memcmp"
                                         | "__builtin_strlen"
+                                        | "__builtin_strcmp"
                                 )
                             {
                                 return self.lower_mem_builtin(name, args, span);

@@ -22,10 +22,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         };
         let bf_path = match self.infer_generic_ctrl_type(base) {
             Ok(C11Type::Pointer { target, .. }) => bitfield_member_path(&target, fname, &*self.env),
-            Ok(ty @ C11Type::Struct(_)) if via_addr => bitfield_member_path(&ty, fname, &*self.env),
+            Ok(ty) if via_addr && matches!(ty, C11Type::Struct(_) | C11Type::Union(_)) => {
+                bitfield_member_path(&ty, fname, &*self.env)
+            }
             _ => None,
         };
-        let Some(path) = bf_path else {
+        let Some((root_ty, path)) = bf_path else {
             return Ok(None);
         };
         let Some((leaf_union, leaf_agg_id, _leaf_fidx, fty)) = path.last().cloned() else {
@@ -130,7 +132,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             atomic: quals.is_atomic,
             source: self.span(leaf_span),
         });
-        let mut owner_ty = C11Type::Struct(path[0].1);
+        let mut owner_ty = root_ty;
         let mut levels: Vec<(usize, bool, usize, C11Type)> = Vec::with_capacity(path.len());
         for (i, (step_union, step_agg, step_fidx, step_fty)) in path.iter().enumerate() {
             let slot = self.alloc_slot(&owner_ty, span.clone())?;
@@ -208,20 +210,21 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 }
 
+/// Owner type and member path from `ty` to a bit-field leaf.
+type BitfieldPath = (C11Type, Vec<(bool, usize, usize, C11Type)>);
+
 /// Member path from `ty` to a bit-field leaf (may cross anonymous
 /// struct/union members; the last step must be a struct bit-field).
-fn bitfield_member_path(
-    ty: &C11Type,
-    name: &str,
-    env: &C11TypeEnv,
-) -> Option<Vec<(bool, usize, usize, C11Type)>> {
-    let C11Type::Struct(sid) = ty else {
-        return None;
+fn bitfield_member_path(ty: &C11Type, name: &str, env: &C11TypeEnv) -> Option<BitfieldPath> {
+    let (is_union, root_id) = match ty {
+        C11Type::Struct(sid) => (false, *sid),
+        C11Type::Union(uid) => (true, *uid),
+        _ => return None,
     };
-    let path = env.resolve_member_path(false, *sid, name)?;
+    let path = env.resolve_member_path(is_union, root_id, name)?;
     let (is_union, agg_id, fidx, _) = path.last()?;
     if *is_union || env.structs[*agg_id].fields[*fidx].bitfield.is_none() {
         return None;
     }
-    Some(path)
+    Some((ty.clone(), path))
 }

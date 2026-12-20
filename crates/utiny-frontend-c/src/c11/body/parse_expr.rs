@@ -133,7 +133,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             ));
         }
         let cast_entry = self.peek_sym("(")
-            && (is_type_specifier_start(self.tokens.get(self.index + 1), self.env)
+            && (self.is_type_start_at(self.tokens.get(self.index + 1))
                 || is_declaration_attribute_start(self.tokens, self.index + 1));
         if cast_entry {
             self.index += 1;

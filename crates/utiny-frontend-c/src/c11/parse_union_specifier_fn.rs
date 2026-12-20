@@ -164,18 +164,19 @@ pub(super) fn parse_union_specifier(
                 parse_declarator(fbase, fquals, tokens, index, file, source_len, env)?;
             if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ":")
             {
-                // A named bit-field as a direct union member has no union-IR
-                // semantics yet; report it instead of derailing the parse.
-                return Err(c11_error(
+                super::parse_union_bitfield_fn::finish_named_union_bitfield(
+                    tokens,
+                    index,
                     file,
-                    fspan,
-                    "E-TYPE-BITFIELD",
-                    "type_check",
-                    "named bit-field as a direct union member is not supported",
-                ));
+                    source_len,
+                    env,
+                    &fty,
+                    fspan.clone(),
+                )?;
+            } else {
+                ffacts.merge(capture_field_align(tokens, index, file, source_len, env)?);
+                expect_slice_sym(tokens, index, ";", file, source_len)?;
             }
-            ffacts.merge(capture_field_align(tokens, index, file, source_len, env)?);
-            expect_slice_sym(tokens, index, ";", file, source_len)?;
             if !seen.insert(fname.clone()) {
                 return Err(c11_error(
                     file,

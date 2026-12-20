@@ -107,6 +107,36 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                     return Ok(target.clone());
                 }
+                // GNU cast-to-union: `(union U) value` constructs the union with the
+                // member compatible with the operand's type (ibs.c 476).
+                if let C11Type::Union(uid) = target.strip_aligned() {
+                    let src_ty = if self.expr_is_array_lvalue(inner) {
+                        self.lower_expr_decayed(inner)?
+                    } else {
+                        self.lower_expr(inner)?
+                    };
+                    let fields = self.env.unions[*uid].fields.clone();
+                    let chosen = fields
+                        .iter()
+                        .enumerate()
+                        .find(|(_, (_, fty))| c11_types_compatible(&src_ty, fty, self.env));
+                    let Some((fi, (_, fty))) = chosen else {
+                        let exp_s = self.env.display_name(target);
+                        let act_s = self.env.display_name(&src_ty);
+                        return Err(c11_error(
+                            self.file,
+                            span.clone(),
+                            "E-TYPE-ASSIGN",
+                            "type_check",
+                            format!("incompatible types: cannot convert {act_s} to {exp_s}"),
+                        ));
+                    };
+                    let fty = fty.clone();
+                    self.emit_implicit_convert(&src_ty, &fty, span)?;
+                    let ty = self.env.unions[*uid].ir_id;
+                    self.emit(InstructionV2::MakeUnion { ty, field_idx: fi });
+                    return Ok(target.clone());
+                }
                 // r14 card 4: a 128-bit rvalue tree cast to a narrower type
                 // is evaluated as 64-bit (lo, hi) pairs; the loaded low half
                 // is the carrier value the cast below then converts.

@@ -96,6 +96,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         loop {
             let (name, span) = self.expect_ident()?;
+            let _ = self.consume_declarator_tail()?;
             if !self.consume_sym("=") {
                 return Err(c11_error(
                     self.file,

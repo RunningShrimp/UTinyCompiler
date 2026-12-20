@@ -48,10 +48,13 @@ pub(super) fn typeof_builtin_call(
     }
     let ty = match name {
         "__builtin_strlen" | "__builtin_object_size" => C11Type::ULong,
-        "__builtin_return_address" | "__builtin_frame_address" => C11Type::Pointer {
+        "__builtin_return_address"
+        | "__builtin_frame_address"
+        | "__builtin_extract_return_addr" => C11Type::Pointer {
             target: Box::new(C11Type::Void),
             quals: Qualifiers::default(),
         },
+        "__builtin_strcmp" => C11Type::Int,
         "__builtin_memcpy" | "__builtin_memset" | "__builtin_memmove" => C11Type::Pointer {
             target: Box::new(C11Type::Void),
             quals: Qualifiers::default(),

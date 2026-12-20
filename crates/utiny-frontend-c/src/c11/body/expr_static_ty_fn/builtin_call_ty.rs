@@ -51,7 +51,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             // `sizeof(__builtin_expect(int_var, 1))` is 8).
             "__builtin_expect" => Some(C11Type::Long),
             "__builtin_unreachable" => Some(C11Type::Void),
-            "__builtin_frame_address" | "__builtin_return_address" => Some(C11Type::Pointer {
+            "__builtin_frame_address"
+            | "__builtin_return_address"
+            | "__builtin_extract_return_addr" => Some(C11Type::Pointer {
                 target: Box::new(C11Type::Void),
                 quals: Qualifiers::default(),
             }),
@@ -83,7 +85,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             | "__builtin_abs" => Some(C11Type::Int),
             // The memory builtins call the same-named C function: its
             // declared return type, else the builtin prototype.
-            "__builtin_memset" | "__builtin_memcpy" | "__builtin_memmove" | "__builtin_memcmp" => {
+            "__builtin_memset" | "__builtin_memcpy" | "__builtin_memmove" | "__builtin_memcmp"
+            | "__builtin_strcmp" => {
                 let c_name = &name["__builtin_".len()..];
                 Some(match self.symbols.signatures.get(c_name) {
                     Some(sig) => sig.return_type.clone(),

@@ -31,6 +31,18 @@ pub(super) fn collect_addressed_names(tokens: &[Token]) -> BTreeSet<String> {
                 set.insert(name.clone());
             }
         }
+        // r14 card 5: a member access on a local struct (`s.field`,
+        // `s.arr[i]`) may need the object's address (an array member decays,
+        // bit-fields and aggregates store through the cell); mark the base
+        // identifier addressable.
+        if let TokenKind::Ident(name) = &tokens[i].kind {
+            if matches!(
+                tokens.get(i + 1),
+                Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "."
+            ) {
+                set.insert(name.clone());
+            }
+        }
         if matches!(tokens[i].kind, TokenKind::Symbol(ref s) if s == "&") {
             let mut j = i + 1;
             while matches!(tokens.get(j), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "(")

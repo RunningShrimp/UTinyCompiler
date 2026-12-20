@@ -154,7 +154,9 @@ pub fn inst_def(inst: &LirInst) -> Option<Reg> {
         | LirInst::DynUnary { dst, .. }
         | LirInst::DynBinary { dst, .. }
         | LirInst::Select { dst, .. }
-        | LirInst::VaArg { dst, .. } => Some(*dst),
+        | LirInst::VaArg { dst, .. }
+        | LirInst::FrameAddr { dst, .. }
+        | LirInst::ReturnAddr { dst, .. } => Some(*dst),
         LirInst::Call { dst, .. } | LirInst::CallIndirect { dst, .. } => *dst,
         LirInst::DynContainer { dst, .. }
         | LirInst::Slice { dst, .. }
@@ -217,6 +219,7 @@ pub fn inst_def_ty(inst: &LirInst) -> Option<LirType> {
         LirInst::Call { ty, .. } | LirInst::CallIndirect { ty, .. } => *ty,
         LirInst::Phi { ty, .. } => Some(*ty),
         LirInst::VaArg { ty, .. } => Some(*ty),
+        LirInst::FrameAddr { .. } | LirInst::ReturnAddr { .. } => Some(LirType::Ptr),
         LirInst::Store { .. }
         | LirInst::Asm { .. }
         | LirInst::Spawn { .. }

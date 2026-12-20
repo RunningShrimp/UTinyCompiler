@@ -136,7 +136,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     stmt_count += 1;
                     self.last_terminator_span = None;
                     let st_start = self.current_span();
-                    let t = self.parse_statement()?;
+                    let t = self.parse_substatement()?;
                     if self.last_stmt_had_fallthrough_attr {
                         case_had_ft_attr = true;
                     }
@@ -201,11 +201,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
                 self.current = Some(def_blk);
                 while !self.peek_sym("}") && !self.peek_kw("case") && !self.peek_kw("default") {
-                    self.parse_statement()?;
+                    self.parse_substatement()?;
                 }
                 prev_fallthrough = self.current.take();
             } else {
-                self.parse_statement()?;
+                self.parse_substatement()?;
             }
         }
         if !has_default && self.in_recovery_mode() {

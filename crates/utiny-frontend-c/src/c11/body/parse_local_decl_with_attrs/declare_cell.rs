@@ -54,6 +54,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let mut has_init = false;
         let mut init_is_null = false;
         let mut null_sp: Option<Range<usize>> = None;
+        let mut early_registered = false;
         if self.consume_sym("=") {
             has_init = true;
             let init = self.parse_initializer()?;
@@ -65,6 +66,23 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     null_sp = Some(e.span());
                 }
             }
+            // C11 6.2.1p7: the local is in scope in its own initializer
+            // (kernel `LIST_HEAD(sync_list)` takes `&sync_list`). The cell
+            // pointer slot is already initialized above; install the local
+            // now and finalize its init/null state after the store.
+            self.register_local(
+                name.clone(),
+                slot,
+                ty.clone(),
+                quals,
+                true,
+                is_static_local,
+                InitState::Uninitialized,
+                false,
+                None,
+                span.clone(),
+            )?;
+            early_registered = true;
             if is_static_local && !quals.is_const {
                 // W4-B2 B1 (ISO C11 6.2.4p4): the initializer of a mutable
                 // static local must run exactly once — a per-call replay
@@ -82,7 +100,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     slot,
                 )?;
             } else {
-                self.emit(InstructionV2::LoadLocal(slot));
+                let init_slot = self.alloc_slot(&ty, span.clone())?;
                 let mirrored = self.mirror_pending_type(&name, &ty);
                 let lowered = self.lower_initializer(&init, &ty, &span);
                 self.restore_pending_type(&name, mirrored);
@@ -92,6 +110,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                             self.poison_local_symbol(&name, &root);
                             poisoned_fp = Some(Some(root));
                         } else {
+                            // r14 card 1: lower the initializer into a temp
+                            // first. A branchy initializer (ternary, logical,
+                            // statement expression) ends the block, which would
+                            // strand a cell pointer pushed before it on the
+                            // block's operand stack (E-IR-SHAPE).
+                            self.emit(InstructionV2::StoreLocal(init_slot));
+                            self.emit(InstructionV2::LoadLocal(slot));
+                            self.emit(InstructionV2::LoadLocal(init_slot));
                             self.emit(InstructionV2::StorePtrAt {
                                 ptr_ty: cell_ptr_ir,
                                 volatile: quals.is_volatile,
@@ -145,18 +171,26 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 InitState::Uninitialized
             };
             registered = true;
-            self.register_local(
-                name,
-                slot,
-                ty,
-                quals,
-                true,
-                is_static_local,
-                init_state,
-                init_is_null,
-                null_sp,
-                span,
-            )?;
+            if early_registered {
+                if let Some(loc) = self.find_local_mut(&name) {
+                    loc.init = init_state;
+                    loc.definitely_null = init_is_null;
+                    loc.null_assign_span = null_sp;
+                }
+            } else {
+                self.register_local(
+                    name,
+                    slot,
+                    ty,
+                    quals,
+                    true,
+                    is_static_local,
+                    init_state,
+                    init_is_null,
+                    null_sp,
+                    span,
+                )?;
+            }
         }
         Ok(registered)
     }

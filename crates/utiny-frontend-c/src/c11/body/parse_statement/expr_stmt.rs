@@ -6,6 +6,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn parse_expression_statement(&mut self) -> C11Result<bool> {
         let expr = self.parse_expr()?;
         self.expect_sym(";")?;
+        let never_returns = self.expr_never_returns(&expr);
         // Standard C idiom `(void)x;` suppresses unused local/param warnings without emitting IR
         if let Expr::Cast(C11Type::Void, inner, _) = &expr {
             if let Expr::Var(vname, _) = inner.as_ref() {
@@ -39,6 +40,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         match self.lower_expr(&expr) {
             Ok(ty) => {
+                if never_returns {
+                    if ty != C11Type::Void {
+                        self.emit(InstructionV2::Drop);
+                    }
+                    self.emit_unreachable_return_terminator(&expr.span())?;
+                    return Ok(true);
+                }
                 // Inside a GNU statement expression the final expression
                 // statement's value is the whole expression's value: keep it
                 // on the IR stack instead of dropping it.

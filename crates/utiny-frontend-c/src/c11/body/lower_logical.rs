@@ -1,4 +1,3 @@
-use super::expr_static_ty_fn::ternary_pointer_result_ty;
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
@@ -9,6 +8,27 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         short_val: bool,
         span: &Range<usize>,
     ) -> C11Result<C11Type> {
+        if let Some(lv) = left.const_int_value(self.env) {
+            let short_circuit = if short_val { lv != 0 } else { lv == 0 };
+            let i32_id = self.env.table.i32_id();
+            if short_circuit {
+                self.probe_dead_condition(right)?;
+                self.emit(InstructionV2::ConstInt {
+                    ty: i32_id,
+                    bits: u64::from(short_val),
+                });
+                return Ok(C11Type::Int);
+            }
+            self.lower_condition(right)?;
+            let bool_id = self.env.table.bool_id();
+            self.emit(InstructionV2::CastAt {
+                from: bool_id,
+                to: i32_id,
+                mode: CastMode::BoolToInt,
+                source: self.span(&right.span()),
+            });
+            return Ok(C11Type::Int);
+        }
         self.lower_condition(left)?;
         if self.current.is_none() {
             let rty = self.lower_expr(right)?;
@@ -52,6 +72,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         no_expr: &Expr,
         span: &Range<usize>,
     ) -> C11Result<C11Type> {
+        if let Some(cv) = cond.const_int_value(self.env) {
+            return self.lower_ternary_const(cv != 0, yes_expr, no_expr, span);
+        }
         self.lower_condition(cond)?;
         self.lower_ternary_branches(yes_expr, no_expr, span, None)
     }
@@ -139,82 +162,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         };
         let n_end = self.current;
 
-        let res_ty = if y_ty == C11Type::Void && n_ty == C11Type::Void {
-            C11Type::Void
-        } else if y_ty.is_arithmetic() && n_ty.is_arithmetic() {
-            C11Type::usual_arith_conv(&y_ty, &n_ty, self.env)
-        } else if c11_types_compatible(&y_ty, &n_ty, self.env) {
-            y_ty.clone()
-        } else if matches!(&y_ty, C11Type::Pointer { .. }) && self.is_null_ptr_const(no_expr) {
-            // C11 6.5.15: a null pointer constant unifies with a pointer branch.
-            y_ty.clone()
-        } else if matches!(&n_ty, C11Type::Pointer { .. }) && self.is_null_ptr_const(yes_for_rules)
-        {
-            n_ty.clone()
-        } else if let Some(ptr_ty) = ternary_pointer_result_ty(&y_ty, &n_ty) {
-            ptr_ty
-        } else if let (C11Type::Array(y_elem, _), C11Type::Array(n_elem, _)) = (&y_ty, &n_ty) {
-            // C11 6.5.15: two compatible-element arrays decay to a pointer to
-            // their first element (qualified with the union of both quals).
-            let _ = (y_elem, n_elem);
-            if !c11_types_compatible(y_elem, n_elem, self.env) {
-                return Err(c11_error(
-                    self.file,
-                    span.clone(),
-                    "E-TYPE-OPERATOR",
-                    "type_check",
-                    "incompatible branches in ternary expression",
-                ));
-            }
-            C11Type::Pointer {
-                target: y_elem.clone(),
-                quals: Qualifiers::default(),
-            }
-        } else if matches!(&y_ty, C11Type::Array(..)) && matches!(&n_ty, C11Type::Pointer { .. }) {
-            // C11 6.5.15: one branch is an array (lvalue conversion decays it
-            // to a pointer to its first element), the other a pointer.
-            n_ty.clone()
-        } else if matches!(&n_ty, C11Type::Array(..)) && matches!(&y_ty, C11Type::Pointer { .. }) {
-            y_ty.clone()
-        } else if let (
-            C11Type::Pointer {
-                target: t1,
-                quals: q1,
-            },
-            C11Type::Pointer {
-                target: t2,
-                quals: q2,
-            },
-        ) = (&y_ty, &n_ty)
-        {
-            if c11_types_compatible(t1, t2, self.env) {
-                C11Type::Pointer {
-                    target: t1.clone(),
-                    quals: Qualifiers {
-                        is_const: q1.is_const || q2.is_const,
-                        is_volatile: q1.is_volatile || q2.is_volatile,
-                        is_restrict: q1.is_restrict || q2.is_restrict,
-                        is_atomic: q1.is_atomic || q2.is_atomic,
-                    },
-                }
-            } else {
-                return Err(c11_error(
-                    self.file,
-                    span.clone(),
-                    "E-TYPE-OPERATOR",
-                    "type_check",
-                    "incompatible branches in ternary expression",
-                ));
-            }
-        } else {
-            return Err(c11_error(
-                self.file,
-                span.clone(),
-                "E-TYPE-OPERATOR",
-                "type_check",
-                "incompatible branches in ternary expression",
-            ));
-        };
+        let res_ty = self.ternary_common_type(&y_ty, &n_ty, yes_for_rules, no_expr, span)?;
 
         if res_ty == C11Type::Void {
             if let Some(yb) = y_end {

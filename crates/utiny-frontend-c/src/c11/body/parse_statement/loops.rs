@@ -66,7 +66,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             has_break: false,
         });
         self.current = body_blk;
-        self.parse_statement()?;
+        let body_term = self.parse_substatement()?;
         self.jump(cond_blk);
         self.current = cond_blk;
         self.expect_kw("while")?;
@@ -81,6 +81,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.blocks[y].terminator = TerminatorV2::Jump { target: b };
         }
         let ctx = self.loops.pop().expect("loop ctx");
+        let had_break = ctx.has_break || !ctx.breaks.is_empty();
         if !ctx.breaks.is_empty() {
             let target = *exit.get_or_insert_with(|| self.new_block());
             for b in ctx.breaks {
@@ -88,6 +89,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
         }
         self.merge_break_inits(&ctx.break_inits, !always_true, &loop_span);
+        if body_term && !had_break {
+            self.current = exit;
+            self.emit_unreachable_return_terminator(&loop_span)?;
+            return Ok(true);
+        }
         self.current = exit;
         Ok(false)
     }
@@ -128,7 +134,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             has_break: false,
         });
         self.current = body_blk;
-        self.parse_statement()?;
+        self.parse_substatement()?;
         self.jump(head);
         let ctx = self.loops.pop().expect("loop ctx");
         if !ctx.breaks.is_empty() {
@@ -210,7 +216,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             has_break: false,
         });
         self.current = body_blk;
-        self.parse_statement()?;
+        self.parse_substatement()?;
         self.jump(cont);
         let ctx = self.loops.pop().expect("loop ctx");
         if !ctx.breaks.is_empty() {

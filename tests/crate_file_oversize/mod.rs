@@ -15,7 +15,7 @@
 /// (path from the workspace root, line cap, why the file is over the limit).
 pub const OVERSIZE_FILES: [(&str, usize, &str); 1] = [(
     "crates/utiny-ir/src/v2/inst/instruction.rs",
-    482,
+    494,
     "T12 split on 2026-12-13 (review r2 decision 25): the former 733-line inst.rs \
          became inst/{mod.rs 11, program.rs 205, instruction.rs 419, ops.rs 131}; \
          only `enum InstructionV2` (405 lines) cannot be cut and stays registered. \
@@ -29,5 +29,7 @@ pub const OVERSIZE_FILES: [(&str, usize, &str); 1] = [(
          `CallIndirectVariadic`, W12-A variadic calls under the ABI-CC-07 ruling), \
          458→482 on 2026-12-20 (`InstructionV2::MarkVariadic` + `VaStart` + \
          `VaEnd` + `VaCopy` + `VaArg`, W13-A variadic definitions and the C11 \
-         7.16 va_list builtins under the same ruling)",
+         7.16 va_list builtins under the same ruling), 482→494 on 2026-12-20 \
+         (`InstructionV2::FrameAddr` + `ReturnAddr`, r14 card 3 GNU address \
+         builtins of the kernel headers)",
 )];

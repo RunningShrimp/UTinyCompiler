@@ -124,6 +124,15 @@ pub fn emit_inst(
                 c_type(*ty)
             ));
         }
+        LirInst::FrameAddr { dst, level } => {
+            w.line(&format!("v{} = __builtin_frame_address({});", dst.0, level));
+        }
+        LirInst::ReturnAddr { dst, level } => {
+            w.line(&format!(
+                "v{} = __builtin_return_address({});",
+                dst.0, level
+            ));
+        }
         // The pre-scan refuses dynamic values; do not silently skip one here.
         LirInst::ConstDyn { .. } => {
             return Err(unsupported(

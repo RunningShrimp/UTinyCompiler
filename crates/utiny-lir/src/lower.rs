@@ -40,6 +40,7 @@ mod cast;
 mod coerce;
 mod global_expand;
 mod inst;
+mod inst_addr;
 mod inst_aggregate;
 mod inst_alloc;
 mod inst_arith;

@@ -262,6 +262,15 @@ pub enum LirInst {
         ty: LirType,
         ap: Reg,
     },
+    /// r14: `__builtin_frame_address(level)` / `__builtin_return_address(level)`.
+    FrameAddr {
+        dst: Reg,
+        level: u32,
+    },
+    ReturnAddr {
+        dst: Reg,
+        level: u32,
+    },
     /// GNU extended inline assembly block, lowered from `InstructionV2::AsmAt`.
     /// The block is an opaque scheduling barrier: the mid-end must never fold,
     /// duplicate, eliminate or reorder it, the VM refuses to execute it, and

@@ -90,16 +90,50 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// variable (`register T v asm("reg");`, kernel uaccess.h get_user),
     /// then GNU declaration attributes — the file-scope order. Both are
     /// decorative here; no codegen honors the register pin.
-    pub(super) fn consume_declarator_tail(&mut self) -> C11Result<()> {
+    pub(super) fn consume_declarator_tail(&mut self) -> C11Result<super::super::super::C23Attrs> {
         consume_asm_label(self.tokens, &mut self.index, self.file, self.source_len)?;
+        let mut attrs = super::super::super::C23Attrs::default();
         while is_declaration_attribute_start(self.tokens, self.index) {
-            consume_declaration_attribute(
+            attrs.merge(consume_declaration_attribute_attrs(
                 self.tokens,
                 &mut self.index,
                 self.file,
                 self.source_len,
-            )?;
+            )?);
         }
-        Ok(())
+        Ok(attrs)
+    }
+
+    /// Length of a block-scope unsized array initializer: C11 6.7.9p22
+    /// takes the highest designated index into account.
+    pub(super) fn local_unsized_initializer_len(&mut self, elem: &C11Type) -> u64 {
+        let eq = matches!(
+            self.tokens.get(self.index),
+            Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "="
+        );
+        if !eq {
+            return 0;
+        }
+        let start = self.index + 1;
+        let mut end = start;
+        let mut depth = 0usize;
+        while let Some(tok) = self.tokens.get(end) {
+            if let TokenKind::Symbol(s) = &tok.kind {
+                match s.as_str() {
+                    "{" | "(" | "[" => depth += 1,
+                    "}" | ")" | "]" => depth = depth.saturating_sub(1),
+                    ";" | "," if depth == 0 => break,
+                    _ => {}
+                }
+            }
+            end += 1;
+        }
+        super::super::count_unsized_array_items(
+            elem,
+            &self.tokens[start..end],
+            self.file,
+            self.source_len,
+            self.env,
+        ) as u64
     }
 }

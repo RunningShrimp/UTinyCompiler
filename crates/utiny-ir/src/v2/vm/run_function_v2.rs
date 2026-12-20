@@ -265,6 +265,9 @@ pub(super) fn run_function_v2_with_oracle(
                 | InstructionV2::VaArg { .. } => {
                     return Err(super::varargs::variadic_definition_unsupported());
                 }
+                InstructionV2::FrameAddr { .. } | InstructionV2::ReturnAddr { .. } => {
+                    return Err(super::varargs::address_builtin_unsupported());
+                }
             }
             continue;
         }

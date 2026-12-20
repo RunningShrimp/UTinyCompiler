@@ -1,10 +1,10 @@
 use super::{
     C11Result, C11Type, C11TypeEnv, FunctionDecl, GlobalVarDecl, Signature, Token, TokenKind,
     TypedefBinding, c11_error, c11_types_compatible, consume_declaration_attribute,
-    is_declaration_attribute_start, is_type_specifier_start, parse_array_suffixes,
-    parse_c11_float_literal, parse_c11_int_literal, parse_c23_attributes, parse_const_i128,
-    parse_declarator, parse_pointer_stars, parse_static_assert_decl,
-    parse_type_specifier_with_quals,
+    consume_declaration_attribute_attrs, count_unsized_array_items, is_declaration_attribute_start,
+    is_type_specifier_start, parse_array_suffixes, parse_c11_float_literal, parse_c11_int_literal,
+    parse_c23_attributes, parse_const_i128, parse_declarator, parse_pointer_stars,
+    parse_static_assert_decl, parse_type_specifier_with_quals,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -29,12 +29,16 @@ mod emit_implicit_convert;
 mod emit_implicit_pointer_convert;
 mod emit_unary_arith;
 mod eval_sizeof_expr;
+mod expr_branch_fn;
 mod expr_static_ty_fn;
 mod global_init_fn;
 mod global_init_refs_fn;
 mod infer_generic_ctrl_fn;
+mod init_tree_fn;
+mod init_tree_insert_fn;
 mod int128_guard_fn;
 mod local;
+mod lower_addr_builtin_fn;
 mod lower_addr_of;
 mod lower_assignment;
 mod lower_binary;
@@ -46,8 +50,13 @@ mod lower_call;
 mod lower_expr;
 mod lower_expr_decayed;
 mod lower_field_ptr_from_ptr;
+mod lower_i128_fn;
+mod lower_i128_ops_fn;
+mod lower_i128_shift_fn;
 mod lower_impl_fn;
 mod lower_initializer;
+mod lower_initializer_list_fn;
+use init_tree_fn::InitTree;
 mod lower_logical;
 mod lower_mem_call_fn;
 mod lower_overflow_detect_fn;
@@ -74,11 +83,12 @@ mod parse_postfix;
 mod parse_statement;
 mod parse_types_compatible_p_fn;
 mod register_local;
+mod ternary_const_fn;
 
 use asm_goto_flow::AsmGotoCtx;
-use emit_unary_arith::{binary_op, count_initializer_elements, int_width_bounds};
+use emit_unary_arith::{binary_op, int_width_bounds};
 pub(super) use global_init_fn::build_global_init_function;
-use local::{BinOp, Expr, InitDesig, InitItem, LoopCtx, LvalueStep, UnaryOp};
+use local::{BinOp, Expr, InitDesig, InitDesigStep, InitItem, LoopCtx, LvalueStep, UnaryOp};
 use lower_impl_fn::{InitState, Local, lower_impl};
 use lowerer_struct::BodyLowerer;
 use max_parse_depth::{MAX_PARSE_DEPTH, collect_addressed_names};

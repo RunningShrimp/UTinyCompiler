@@ -82,4 +82,19 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         self.parse_expression_statement()
     }
+
+    /// Parses a non-braced control-flow body (`if (c) stmt;`, loop bodies,
+    /// switch cases). Inside a GNU statement expression such a body is not
+    /// the statement expression's root block, so its trailing expression
+    /// statement must not keep its value on the operand stack across the
+    /// branch block's Jump (r14 card 11: pr_warn_ratelimited/printk shape).
+    pub(super) fn parse_substatement(&mut self) -> C11Result<bool> {
+        let prev = self.stmt_expr_depth;
+        if prev != usize::MAX {
+            self.stmt_expr_depth += 1;
+        }
+        let res = self.parse_statement();
+        self.stmt_expr_depth = prev;
+        res
+    }
 }

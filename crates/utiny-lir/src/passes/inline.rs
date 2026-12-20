@@ -94,6 +94,8 @@ fn contains_va_ops(callee: &LirFunction) -> bool {
                 | LirInst::VaEnd { .. }
                 | LirInst::VaCopy { .. }
                 | LirInst::VaArg { .. }
+                | LirInst::FrameAddr { .. }
+                | LirInst::ReturnAddr { .. }
         )
     })
 }

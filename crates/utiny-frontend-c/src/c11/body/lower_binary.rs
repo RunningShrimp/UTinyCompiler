@@ -98,7 +98,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let common = C11Type::usual_arith_conv(&lty, &rty, self.env);
         self.reject_int128_compute(&common, span);
         // 1. Static divide/remainder by constant zero -> E-CHECK-DIV-ZERO
-        if matches!(op, BinOp::Div | BinOp::Rem)
+        if self.const_dead == 0
+            && matches!(op, BinOp::Div | BinOp::Rem)
             && common.is_integer()
             && right.const_int_value(self.env) == Some(0)
         {
@@ -117,7 +118,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
         }
         // 2. Static signed constant integer overflow -> E-CHECK-CONST-OVERFLOW
-        if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+        if self.const_dead == 0 && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
             if let (Some((cw, true)), Some(lv), Some(rv)) = (
                 common.int_info(self.env),
                 left.const_int_value(self.env),

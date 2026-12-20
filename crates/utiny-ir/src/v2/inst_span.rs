@@ -37,6 +37,8 @@ pub fn instruction_span(inst: &InstructionV2) -> Option<&utiny_core::diagnostic:
         | InstructionV2::VaEnd { source, .. }
         | InstructionV2::VaCopy { source, .. }
         | InstructionV2::VaArg { source, .. }
+        | InstructionV2::FrameAddr { source, .. }
+        | InstructionV2::ReturnAddr { source, .. }
         | InstructionV2::BuiltinAt { source, .. } => Some(source),
         _ => None,
     }

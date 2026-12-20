@@ -4,7 +4,9 @@ use super::*;
 ///
 /// The spelling is profile-independent: the same shape produced by two
 /// frontends (for example an aggregate declared in C and in minilang) must
-/// digest identically at the ABI boundary.
+/// digest identically at the ABI boundary. `visited` keeps every aggregate
+/// already expanded for the rest of this spelling, so shared kernel type
+/// graphs are rendered once instead of re-expanded per referencing field.
 pub(crate) fn format_canonical_type(table: &TypeTable, ty: TypeId, out: &mut String, depth: usize) {
     let mut visited = BTreeSet::new();
     format_canonical_type_inner(table, ty, out, depth, &mut visited);
@@ -85,7 +87,6 @@ fn format_canonical_type_inner(
                 out.push(';');
             }
             out.push_str("})");
-            visited.remove(&ty);
         }
         TypeKind::Union {
             nominal_id,
@@ -105,7 +106,6 @@ fn format_canonical_type_inner(
                 out.push(';');
             }
             out.push_str("})");
-            visited.remove(&ty);
         }
         TypeKind::Enum {
             nominal_id,
@@ -179,7 +179,6 @@ fn format_canonical_type_inner(
             out.push_str(&format!("named({}:", nominal_id.name));
             format_canonical_type_inner(table, *underlying, out, depth + 1, visited);
             out.push(')');
-            visited.remove(&ty);
         }
         TypeKind::TaggedEnum {
             nominal_id,
@@ -200,7 +199,6 @@ fn format_canonical_type_inner(
                 out.push_str(");");
             }
             out.push_str("})");
-            visited.remove(&ty);
         }
         TypeKind::DynValue => out.push_str("dyn"),
         TypeKind::Rc { elem } => {

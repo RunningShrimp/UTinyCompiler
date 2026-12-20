@@ -159,6 +159,14 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 "variadic function definitions are not lowered by the llvm-ir backend".to_owned(),
                 "build with --backend c11-emit: its C text keeps the va_list builtins (ABI-CC-07)",
             )),
+            InstructionV2::FrameAddr { .. } | InstructionV2::ReturnAddr { .. } => {
+                Err(native_codegen_error(
+                    "E-NATIVE-UNSUPPORTED-INST",
+                    "frame/return address builtins are not lowered by the llvm-ir backend"
+                        .to_owned(),
+                    "build with --backend c11-emit: its C text keeps the clang builtins",
+                ))
+            }
             InstructionV2::AsmAt { .. } => Err(native_codegen_error(
                 "E-NATIVE-ASM",
                 "inline assembly is not representable in the llvm-ir backend",

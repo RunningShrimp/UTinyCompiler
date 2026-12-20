@@ -2,6 +2,20 @@ use super::void_ptr_step_fn::VoidStepKind;
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
+    /// r14 card 4c: an enum subscript / pointer-arithmetic index is a
+    /// wrapper type (`UnwrapNamed`); the IR integer-operand rules need the
+    /// underlying integer, so unwrap it on the stack top.
+    pub(in crate::c11::body) fn unwrap_index_enum(&mut self, ty: &C11Type) -> C11Type {
+        if let C11Type::Enum(_) = ty.strip_aligned() {
+            let enum_ty = ty.strip_aligned().clone();
+            let under = self.env.unwrap_enum(&enum_ty).clone();
+            self.emit_unwrap_enum(&enum_ty, &under);
+            under
+        } else {
+            ty.clone()
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn lower_pointer_binary(
         &mut self,
@@ -40,6 +54,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         .map(Some);
                 }
                 let pir = self.env.intern_ir(lty);
+                let idx = rty.clone();
+                self.unwrap_index_enum(&idx);
                 self.emit(InstructionV2::PtrAddAt {
                     ptr_ty: pir,
                     source: self.span(span),
@@ -62,13 +78,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         .lower_void_step(VoidStepKind::AddRev, rty, lty, left, right, span)
                         .map(Some);
                 }
-                let lslot = self.alloc_slot(lty, left.span())?;
-                self.emit(InstructionV2::StoreLocal(lslot));
+                // Stack is [left integer, right pointer]: pop the pointer
+                // first, then the integer, and reload [pointer, index].
                 let rslot = self.alloc_slot(rty, right.span())?;
                 self.emit(InstructionV2::StoreLocal(rslot));
+                let lslot = self.alloc_slot(lty, left.span())?;
+                self.emit(InstructionV2::StoreLocal(lslot));
                 self.emit(InstructionV2::LoadLocal(rslot));
                 self.emit(InstructionV2::LoadLocal(lslot));
                 let pir = self.env.intern_ir(rty);
+                let idx = lty.clone();
+                self.unwrap_index_enum(&idx);
                 self.emit(InstructionV2::PtrAddAt {
                     ptr_ty: pir,
                     source: self.span(span),
@@ -91,7 +111,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         .map(Some);
                 }
                 let pir = self.env.intern_ir(lty);
-                let r_ir = self.env.intern_ir(rty);
+                let eff_rty = self.unwrap_index_enum(&rty.clone());
+                let r_ir = self.env.intern_ir(&eff_rty);
                 let i64_id = self.env.table.i64_id();
                 if r_ir != i64_id {
                     self.emit(InstructionV2::CastAt {
@@ -148,31 +169,87 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 Ok(Some(C11Type::Long))
             }
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                let mut cmp_ir = self.env.intern_ir(lty);
+                let ordering = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+                // r14 card 4b: a `void *` IR type has allow_arithmetic = false, so
+                // an ordering comparison casts void pointers to the same-qualified
+                // `unsigned char *` comparison type (the kernel's memory_contains).
+                let arith_ptr = |ty: &C11Type| -> C11Type {
+                    match ty.strip_aligned() {
+                        C11Type::Pointer { target, quals } if matches!(**target, C11Type::Void) => {
+                            C11Type::Pointer {
+                                target: Box::new(C11Type::UChar),
+                                quals: *quals,
+                            }
+                        }
+                        other => other.clone(),
+                    }
+                };
+                let l_eff = if ordering && matches!(lty, C11Type::Pointer { .. }) {
+                    arith_ptr(lty)
+                } else {
+                    lty.clone()
+                };
+                let r_eff = if ordering && matches!(rty, C11Type::Pointer { .. }) {
+                    arith_ptr(rty)
+                } else {
+                    rty.clone()
+                };
+                let mut cmp_ir = self.env.intern_ir(&l_eff);
+                let lir = self.env.intern_ir(lty);
                 let rir = self.env.intern_ir(rty);
                 if matches!(lty, C11Type::Pointer { .. } | C11Type::Nullptr)
                     && rty.is_integer()
                     && right.const_int_value(self.env) == Some(0)
                 {
                     self.emit(InstructionV2::Drop);
+                    if cmp_ir != lir {
+                        self.emit(InstructionV2::CastAt {
+                            from: lir,
+                            to: cmp_ir,
+                            mode: CastMode::PtrToPtr,
+                            source: self.span(span),
+                        });
+                    }
                     self.emit(InstructionV2::ConstNull(cmp_ir));
                 } else if matches!(rty, C11Type::Pointer { .. } | C11Type::Nullptr)
                     && lty.is_integer()
                     && left.const_int_value(self.env) == Some(0)
                 {
+                    let target_ir = self.env.intern_ir(&r_eff);
                     let rslot = self.alloc_slot(rty, right.span())?;
                     self.emit(InstructionV2::StoreLocal(rslot));
                     self.emit(InstructionV2::Drop);
-                    self.emit(InstructionV2::ConstNull(rir));
+                    self.emit(InstructionV2::ConstNull(target_ir));
                     self.emit(InstructionV2::LoadLocal(rslot));
-                    cmp_ir = rir;
-                } else if cmp_ir != rir {
-                    self.emit(InstructionV2::CastAt {
-                        from: rir,
-                        to: cmp_ir,
-                        mode: CastMode::PtrToPtr,
-                        source: self.span(span),
-                    });
+                    if target_ir != rir {
+                        self.emit(InstructionV2::CastAt {
+                            from: rir,
+                            to: target_ir,
+                            mode: CastMode::PtrToPtr,
+                            source: self.span(span),
+                        });
+                    }
+                    cmp_ir = target_ir;
+                } else if cmp_ir != lir || cmp_ir != rir {
+                    let rslot = self.alloc_slot(rty, right.span())?;
+                    self.emit(InstructionV2::StoreLocal(rslot));
+                    if cmp_ir != lir {
+                        self.emit(InstructionV2::CastAt {
+                            from: lir,
+                            to: cmp_ir,
+                            mode: CastMode::PtrToPtr,
+                            source: self.span(span),
+                        });
+                    }
+                    self.emit(InstructionV2::LoadLocal(rslot));
+                    if cmp_ir != rir {
+                        self.emit(InstructionV2::CastAt {
+                            from: rir,
+                            to: cmp_ir,
+                            mode: CastMode::PtrToPtr,
+                            source: self.span(span),
+                        });
+                    }
                 }
                 let cmp = match op {
                     BinOp::Eq => CompareOpV2::Eq,

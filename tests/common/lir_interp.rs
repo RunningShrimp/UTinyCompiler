@@ -653,6 +653,11 @@ impl LirInterp {
                     "va_list builtins are not supported by the test LIR interpreter".to_owned(),
                 ));
             }
+            LirInst::FrameAddr { .. } | LirInst::ReturnAddr { .. } => {
+                return Err(InterpError::Other(
+                    "address builtins are not supported by the test LIR interpreter".to_owned(),
+                ));
+            }
         }
         Ok(())
     }

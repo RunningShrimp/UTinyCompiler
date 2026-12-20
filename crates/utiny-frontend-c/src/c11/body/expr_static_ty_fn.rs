@@ -70,7 +70,7 @@ fn decayed(ty: C11Type) -> C11Type {
 }
 
 fn is_pointer(ty: &C11Type) -> bool {
-    matches!(ty, C11Type::Pointer { .. })
+    matches!(ty, C11Type::Pointer { .. } | C11Type::FuncPtr { .. })
 }
 
 /// C11 6.5.15p6: `void *` wins over an object pointer; the result is an "appropriately qualified

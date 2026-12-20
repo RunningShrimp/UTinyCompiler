@@ -28,14 +28,23 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     ) -> C11Result<C11Type> {
         if *y_ty == C11Type::Void && *n_ty == C11Type::Void {
             Ok(C11Type::Void)
+        } else if self.is_gnu_dialect() && (*y_ty == C11Type::Void || *n_ty == C11Type::Void) {
+            // GNU conditional with one void arm (kernel `pgd_clear` macro
+            // `cond ? native_pgd_clear(pgd) : 0`): used as a statement.
+            Ok(C11Type::Void)
         } else if y_ty.is_arithmetic() && n_ty.is_arithmetic() {
             Ok(C11Type::usual_arith_conv(y_ty, n_ty, self.env))
         } else if c11_types_compatible(y_ty, n_ty, self.env) {
             Ok(y_ty.clone())
-        } else if matches!(y_ty, C11Type::Pointer { .. }) && self.is_null_ptr_const(no_expr) {
-            // C11 6.5.15: a null pointer constant unifies with a pointer branch.
+        } else if matches!(y_ty, C11Type::Pointer { .. } | C11Type::FuncPtr { .. })
+            && self.is_null_ptr_const(no_expr)
+        {
+            // C11 6.5.15: a null pointer constant unifies with a pointer or
+            // function-pointer branch.
             Ok(y_ty.clone())
-        } else if matches!(n_ty, C11Type::Pointer { .. }) && self.is_null_ptr_const(yes_for_rules) {
+        } else if matches!(n_ty, C11Type::Pointer { .. } | C11Type::FuncPtr { .. })
+            && self.is_null_ptr_const(yes_for_rules)
+        {
             Ok(n_ty.clone())
         } else if let Some(ptr_ty) = ternary_pointer_result_ty(y_ty, n_ty) {
             Ok(ptr_ty)
@@ -137,7 +146,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             (dead_ty, live_ty.clone())
         };
         let res_ty = self.ternary_common_type(&y_ty, &n_ty, yes_expr, no_expr, span)?;
-        if live_ty.is_poisoned() || res_ty.is_poisoned() || res_ty == C11Type::Void {
+        if live_ty.is_poisoned() || res_ty.is_poisoned() {
+            return Ok(res_ty);
+        }
+        if res_ty == C11Type::Void {
+            if live_ty != C11Type::Void {
+                self.emit(InstructionV2::Drop);
+            }
             return Ok(res_ty);
         }
         if matches!(&res_ty, C11Type::Pointer { .. } | C11Type::FuncPtr { .. })

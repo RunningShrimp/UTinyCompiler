@@ -50,22 +50,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.jump(Some(join));
 
         self.current = eval;
-        let pushed = if !short_val {
-            if let Expr::Var(name, _) = left {
-                if self.find_local(name).is_some() {
-                    self.truthy_locals.push(name.clone());
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
+        let mut pushed = Vec::new();
+        if !short_val {
+            self.collect_truthy_when(left, true, &mut pushed);
+            for name in &pushed {
+                self.truthy_locals.push(name.clone());
             }
-        } else {
-            false
-        };
+        }
         let right_res = self.lower_condition(right);
-        if pushed {
+        for _ in &pushed {
             self.truthy_locals.pop();
         }
         right_res?;
@@ -81,6 +74,24 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.current = Some(join);
         self.emit(InstructionV2::LoadLocal(slot));
         Ok(C11Type::Int)
+    }
+
+    pub(super) fn collect_truthy_when(&self, expr: &Expr, when_true: bool, out: &mut Vec<String>) {
+        match expr {
+            Expr::Var(name, _) if when_true => {
+                if self.find_local(name).is_some() && !out.contains(name) {
+                    out.push(name.clone());
+                }
+            }
+            Expr::Unary(UnaryOp::Not, inner, _) => {
+                self.collect_truthy_when(inner, !when_true, out);
+            }
+            Expr::Binary(BinOp::And, l, r, _) if when_true => {
+                self.collect_truthy_when(l, true, out);
+                self.collect_truthy_when(r, true, out);
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn lower_ternary(

@@ -34,7 +34,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.const_dead += 1;
         }
         self.current = yes;
+        let mut then_truthy = Vec::new();
+        self.collect_truthy_when(&cond, true, &mut then_truthy);
+        let saved_truthy = self.truthy_locals.len();
+        self.truthy_locals.extend(then_truthy);
         let then_res = self.parse_substatement();
+        self.truthy_locals.truncate(saved_truthy);
         if then_dead {
             self.const_dead -= 1;
         }
@@ -49,7 +54,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             if else_dead {
                 self.const_dead += 1;
             }
+            let mut else_truthy = Vec::new();
+            self.collect_truthy_when(&cond, false, &mut else_truthy);
+            let saved_else_truthy = self.truthy_locals.len();
+            self.truthy_locals.extend(else_truthy);
             let else_res = self.parse_substatement();
+            self.truthy_locals.truncate(saved_else_truthy);
             if else_dead {
                 self.const_dead -= 1;
             }

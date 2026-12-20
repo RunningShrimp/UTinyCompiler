@@ -15,12 +15,14 @@ impl DeclParser {
         is_extern: bool,
         is_static: bool,
         sig_log: &mut Vec<(String, Signature)>,
+        unit_log: usize,
         env: &mut C11TypeEnv,
     ) -> C11Result<Option<FunctionDecl>> {
         let mut cur_name = name;
         let mut cur_span = name_span;
         let mut cur_ty = return_type;
         let mut cur_quals = base_quals;
+        let mut pending_fn_decl: Option<FunctionDecl> = None;
         // W9M-4b: the specifier's function-type bit, restored before every
         // declarator that reuses the shared base type.
         let base_fn_type = env.specifier_is_fn_type;
@@ -156,25 +158,21 @@ impl DeclParser {
             // lowered to shared GlobalCell storage instead of rejected.)
             let is_function_tentative_decl =
                 init_tokens.is_none() && matches!(cur_ty, C11Type::FuncPtr { .. });
-            if is_function_tentative_decl {
-                // The declaration itself still declares the name for the
-                // rest of the translation unit (C11 6.9.2): register the
-                // signature like a prototype would, without data storage.
-                if let C11Type::FuncPtr {
-                    params,
-                    return_type: ret,
-                    is_variadic,
-                } = &cur_ty
-                {
-                    sig_log.push((
-                        cur_name.clone(),
-                        Signature {
-                            name: cur_name.clone(),
-                            params: params.clone(),
-                            return_type: (**ret).clone(),
-                            is_variadic: *is_variadic,
-                        },
-                    ));
+            if is_function_tentative_decl && pending_fn_decl.is_none() {
+                // The declaration itself declares the name for the rest of
+                // the translation unit (C11 6.9.2); returning a body-less
+                // FunctionDecl feeds extern imports/thunks too.
+                if let Some(decl) = self.build_tentative_function(
+                    &cur_name,
+                    &cur_ty,
+                    cur_span.clone(),
+                    is_static,
+                    unit_log,
+                    sig_log.len() + 1,
+                ) {
+                    sig_log.push((cur_name.clone(), decl.signature.clone()));
+                    env.fn_signatures.insert(cur_name.clone(), cur_ty.clone());
+                    pending_fn_decl = Some(decl);
                 }
             }
             let record_is_incomplete = match &cur_ty {
@@ -288,6 +286,6 @@ impl DeclParser {
             cur_span = ns;
         }
         self.expect_sym(";")?;
-        Ok(None)
+        Ok(pending_fn_decl)
     }
 }

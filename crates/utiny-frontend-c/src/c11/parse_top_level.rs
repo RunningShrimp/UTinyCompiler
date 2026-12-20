@@ -4,6 +4,7 @@ mod auto_type_fn;
 pub(super) mod consume_asm_label_fn;
 mod finish_incomplete_array_fn;
 mod fn_ptr_global_fn;
+mod function_tentative_fn;
 mod merge_global_redecl_fn;
 mod params;
 mod unsized_array_fn;
@@ -187,6 +188,7 @@ impl DeclParser {
                 is_extern,
                 is_static,
                 sig_log,
+                unit_log,
                 env,
             );
         }

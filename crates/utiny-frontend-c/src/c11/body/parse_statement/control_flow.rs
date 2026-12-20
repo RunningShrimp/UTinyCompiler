@@ -96,7 +96,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         // is legal — unreachable code, or a body lowered without IR after an
         // earlier error in the TU (`new_reachable_block()` yields `None`):
         // `jump(None)` emits nothing, exactly as before W5-T (W5-T2).
-        let Some(ctx) = self.loops.iter().rev().find(|ctx| !ctx.is_switch) else {
+        let Some(idx) = self.loops.iter().rposition(|ctx| !ctx.is_switch) else {
             return Err(c11_error(
                 self.file,
                 span,
@@ -105,7 +105,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 "continue requires an enclosing loop",
             ));
         };
-        self.jump(ctx.continue_block);
+        let target = self.loops[idx].continue_block;
+        let snapshot = self.current.is_some().then(|| self.snapshot_inits());
+        self.jump(target);
+        if let Some(snap) = snapshot {
+            self.loops[idx].continue_inits.push(snap);
+        }
         self.last_terminator_span = Some(span);
         Ok(true)
     }

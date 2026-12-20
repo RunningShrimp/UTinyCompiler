@@ -42,6 +42,10 @@ pub(super) struct LoopCtx {
     /// W5-P: init-state snapshot taken at each `break;`, merged into the
     /// loop-exit state so "may be uninitialized" semantics survive breaks.
     pub(super) break_inits: Vec<Vec<BTreeMap<String, (InitState, bool)>>>,
+    /// r15 card 2: init-state snapshot taken at each `continue;` of a `for`
+    /// loop, merged before lowering the post expression so it sees every path
+    /// that reaches it.
+    pub(super) continue_inits: Vec<Vec<BTreeMap<String, (InitState, bool)>>>,
     pub(super) has_break: bool,
 }
 

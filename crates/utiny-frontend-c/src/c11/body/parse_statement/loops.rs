@@ -63,6 +63,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             continue_block: cond_blk,
             breaks: Vec::new(),
             break_inits: Vec::new(),
+            continue_inits: Vec::new(),
             has_break: false,
         });
         self.current = body_blk;
@@ -131,6 +132,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             continue_block: head,
             breaks: Vec::new(),
             break_inits: Vec::new(),
+            continue_inits: Vec::new(),
             has_break: false,
         });
         self.current = body_blk;
@@ -196,29 +198,35 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Some(self.parse_expr()?)
         };
         self.expect_sym(")")?;
-        let cont = if let Some(ref pe) = post_expr {
-            let post_blk = head.map(|_| self.new_block());
+        let post_blk = post_expr
+            .as_ref()
+            .and_then(|_| head.map(|_| self.new_block()));
+        let cont = post_blk.or(head);
+        self.loops.push(LoopCtx {
+            is_switch: false,
+            continue_block: cont,
+            breaks: Vec::new(),
+            break_inits: Vec::new(),
+            continue_inits: Vec::new(),
+            has_break: false,
+        });
+        self.current = body_blk;
+        self.parse_substatement()?;
+        let body_fallthrough = self.current.is_some();
+        self.jump(cont);
+        let ctx = self.loops.pop().expect("loop ctx");
+        // r15 card 2: the post expression runs after the body or `continue`,
+        // never on entry. Lower it now (into the post block) under the merge
+        // of the body fall-through state and every continue-path snapshot.
+        if let Some(ref pe) = post_expr {
+            self.merge_break_inits(&ctx.continue_inits, body_fallthrough, &loop_span);
             self.current = post_blk;
             let t = self.lower_expr(pe)?;
             if t != C11Type::Void {
                 self.emit(InstructionV2::Drop);
             }
             self.jump(head);
-            post_blk
-        } else {
-            head
-        };
-        self.loops.push(LoopCtx {
-            is_switch: false,
-            continue_block: cont,
-            breaks: Vec::new(),
-            break_inits: Vec::new(),
-            has_break: false,
-        });
-        self.current = body_blk;
-        self.parse_substatement()?;
-        self.jump(cont);
-        let ctx = self.loops.pop().expect("loop ctx");
+        }
         if !ctx.breaks.is_empty() {
             let target = *exit.get_or_insert_with(|| self.new_block());
             for b in ctx.breaks {

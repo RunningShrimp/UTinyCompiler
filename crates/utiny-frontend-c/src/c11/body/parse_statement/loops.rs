@@ -186,7 +186,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.emit(InstructionV2::ScopeEnter);
         self.expect_sym("(")?;
         if !self.peek_sym(";") {
-            if is_type_specifier_start(self.peek(), self.env) {
+            if self.is_type_start_at(self.peek()) {
                 self.parse_local_decl()?;
             } else {
                 let init_expr = self.parse_expr()?;

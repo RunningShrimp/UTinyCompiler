@@ -52,7 +52,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if self.peek_kw("case") || self.peek_kw("default") {
             return Ok(false);
         }
-        if is_type_specifier_start(self.peek(), self.env) {
+        if self.is_type_start_at(self.peek()) {
             self.parse_local_decl()?;
             self.expect_sym(";")?;
             return Ok(false);

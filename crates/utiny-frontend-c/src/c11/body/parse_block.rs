@@ -117,7 +117,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         if self.consume_sym(";") {
                             self.last_stmt_had_fallthrough_attr = attrs.fallthrough;
                             Ok(false)
-                        } else if is_type_specifier_start(self.peek(), self.env) {
+                        } else if self.is_type_start_at(self.peek()) {
                             self.parse_local_decl_with_attrs(attrs)
                                 .and_then(|()| self.expect_sym(";").map(|_| false))
                         } else {
@@ -126,7 +126,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                     Err(e) => Err(e),
                 }
-            } else if is_type_specifier_start(self.peek(), self.env)
+            } else if self.is_type_start_at(self.peek())
                 || is_declaration_attribute_start(self.tokens, self.index)
             {
                 // A GNU `__attribute__((...))` may lead the declaration
@@ -200,5 +200,20 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     pub(super) fn parse_local_decl(&mut self) -> C11Result<()> {
         self.parse_local_decl_with_attrs(super::super::C23Attrs::default())
+    }
+
+    /// Declaration-vs-expression decision at a block statement: a live local
+    /// variable shadows a same-named typedef in the ordinary-identifier
+    /// namespace, so it starts an expression statement (C11 6.2.1).
+    pub(super) fn is_type_start_at(&self, tok: Option<&Token>) -> bool {
+        if let Some(Token {
+            kind: TokenKind::Ident(name),
+            ..
+        }) = tok
+            && self.find_local(name).is_some()
+        {
+            return false;
+        }
+        is_type_specifier_start(tok, self.env)
     }
 }

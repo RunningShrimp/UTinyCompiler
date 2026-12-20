@@ -3,9 +3,9 @@ use super::*;
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// Lower a store into a bit-field reached through a pointer —
     /// `ptr->bitfield`, `base->mid.bitfield`, `(*p).mid.bitfield`,
-    /// `arr[i].bits.p` — as a read-modify-write of the aggregate that
-    /// holds it; returns `None` when the left-hand side is not such a
-    /// store.
+    /// `arr[i].bits.p`, and anonymous struct/union paths
+    /// (`struct_group(priv_flags_fast, unsigned long priv_flags:32; ...)`) —
+    /// as a read-modify-write of the aggregate that holds it.
     pub(super) fn lower_bitfield_arrow_assignment(
         &mut self,
         lhs: &Expr,
@@ -13,12 +13,6 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         rhs: &Expr,
         span: &Range<usize>,
     ) -> C11Result<Option<C11Type>> {
-        // The aggregate that directly holds the bit-field leaf. `ptr->leaf`
-        // yields the pointer value of `ptr`; when the leaf sits behind a `.`
-        // on a memory-rooted container (`dev->kobj.uevent_suppress = val`,
-        // `gate->bits.p = 1`, `arr[i].bits.p ^= 1`, W9L-C1) it is the address
-        // of that container. A container on the value path (a plain local)
-        // keeps the value lowering of lower_assignment.
         let (base, fname, leaf_span, via_addr) = match lhs {
             Expr::Arrow(base, fname, aspan) => (base, fname, aspan, false),
             Expr::Field(base, fname, fspan) if self.lvalue_root_uses_memory(base) => {
@@ -26,18 +20,20 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
             _ => return Ok(None),
         };
-        let bf_info = match self.infer_generic_ctrl_type(base) {
-            Ok(C11Type::Pointer { target, .. }) => {
-                direct_bitfield_member(&target, fname, &*self.env)
-            }
-            Ok(ty @ C11Type::Struct(_)) if via_addr => {
-                direct_bitfield_member(&ty, fname, &*self.env)
-            }
+        let bf_path = match self.infer_generic_ctrl_type(base) {
+            Ok(C11Type::Pointer { target, .. }) => bitfield_member_path(&target, fname, &*self.env),
+            Ok(ty @ C11Type::Struct(_)) if via_addr => bitfield_member_path(&ty, fname, &*self.env),
             _ => None,
         };
-        let Some((sid, fidx, fty)) = bf_info else {
+        let Some(path) = bf_path else {
             return Ok(None);
         };
+        let Some((leaf_union, leaf_agg_id, _leaf_fidx, fty)) = path.last().cloned() else {
+            return Ok(None);
+        };
+        if leaf_union {
+            return Ok(None);
+        }
         let pty = if via_addr {
             self.lower_addr_of(base, leaf_span)?
         } else {
@@ -59,7 +55,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let ptr_ir = self.env.intern_ir(&pty);
         let ptr_slot = self.alloc_slot(&pty, base.span())?;
         self.emit(InstructionV2::StoreLocal(ptr_slot));
-        let struct_ir = self.env.structs[sid].ir_id;
+        let struct_ir = self.env.structs[leaf_agg_id].ir_id;
         let val_slot = self.alloc_slot(&fty, span.clone())?;
         if let Some(op) = compound {
             let old_ty = fty.clone();
@@ -71,10 +67,25 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 atomic: quals.is_atomic,
                 source: self.span(leaf_span),
             });
-            self.emit(InstructionV2::ProjectField {
-                ty: struct_ir,
-                field_idx: fidx,
-            });
+            for (step_union, step_agg, step_fidx, _) in path.iter() {
+                let agg_ir = if *step_union {
+                    self.env.unions[*step_agg].ir_id
+                } else {
+                    self.env.structs[*step_agg].ir_id
+                };
+                if *step_union {
+                    self.emit(InstructionV2::ReadUnionFieldAt {
+                        ty: agg_ir,
+                        field_idx: *step_fidx,
+                        source: self.span(leaf_span),
+                    });
+                } else {
+                    self.emit(InstructionV2::ProjectField {
+                        ty: agg_ir,
+                        field_idx: *step_fidx,
+                    });
+                }
+            }
             self.emit(InstructionV2::StoreLocal(old_slot));
             let rty = self.lower_expr_decayed(rhs)?;
             let rslot = self.alloc_slot(&rty, rhs.span())?;
@@ -110,7 +121,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.lower_expr_converted(rhs, &fty)?;
         }
         self.emit(InstructionV2::StoreLocal(val_slot));
-        self.emit(InstructionV2::LoadLocal(ptr_slot));
+        // Disassemble the outer aggregate along the member path into
+        // container slots, then rebuild it upward with the new bit-field.
         self.emit(InstructionV2::LoadLocal(ptr_slot));
         self.emit(InstructionV2::LoadPtrAt {
             ptr_ty: ptr_ir,
@@ -118,11 +130,73 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             atomic: quals.is_atomic,
             source: self.span(leaf_span),
         });
+        let mut owner_ty = C11Type::Struct(path[0].1);
+        let mut levels: Vec<(usize, bool, usize, C11Type)> = Vec::with_capacity(path.len());
+        for (i, (step_union, step_agg, step_fidx, step_fty)) in path.iter().enumerate() {
+            let slot = self.alloc_slot(&owner_ty, span.clone())?;
+            self.emit(InstructionV2::StoreLocal(slot));
+            levels.push((slot, *step_union, *step_fidx, owner_ty.clone()));
+            if i + 1 < path.len() {
+                let agg_ir = if *step_union {
+                    self.env.unions[*step_agg].ir_id
+                } else {
+                    self.env.structs[*step_agg].ir_id
+                };
+                self.emit(InstructionV2::LoadLocal(slot));
+                if *step_union {
+                    self.emit(InstructionV2::ReadUnionFieldAt {
+                        ty: agg_ir,
+                        field_idx: *step_fidx,
+                        source: self.span(leaf_span),
+                    });
+                } else {
+                    self.emit(InstructionV2::ProjectField {
+                        ty: agg_ir,
+                        field_idx: *step_fidx,
+                    });
+                }
+                owner_ty = step_fty.clone();
+            }
+        }
+        let Some((holder_slot, _holder_union, holder_fidx, holder_ty)) = levels.pop() else {
+            return Ok(None);
+        };
+        let holder_ir = if let C11Type::Struct(hsid) = holder_ty {
+            self.env.structs[hsid].ir_id
+        } else {
+            struct_ir
+        };
+        self.emit(InstructionV2::LoadLocal(holder_slot));
         self.emit(InstructionV2::LoadLocal(val_slot));
         self.emit(InstructionV2::SetField {
-            ty: struct_ir,
-            field_idx: fidx,
+            ty: holder_ir,
+            field_idx: holder_fidx,
         });
+        let updated_holder = self.alloc_slot(&holder_ty, span.clone())?;
+        self.emit(InstructionV2::StoreLocal(updated_holder));
+        let mut child_slot = updated_holder;
+        while let Some((parent_slot, step_union, step_fidx, parent_ty)) = levels.pop() {
+            let parent_ir = self.env.intern_ir(&parent_ty);
+            self.emit(InstructionV2::LoadLocal(parent_slot));
+            self.emit(InstructionV2::LoadLocal(child_slot));
+            if step_union {
+                self.emit(InstructionV2::WriteUnionFieldAt {
+                    ty: parent_ir,
+                    field_idx: step_fidx,
+                    source: self.span(leaf_span),
+                });
+            } else {
+                self.emit(InstructionV2::SetField {
+                    ty: parent_ir,
+                    field_idx: step_fidx,
+                });
+            }
+            let updated_parent = self.alloc_slot(&parent_ty, span.clone())?;
+            self.emit(InstructionV2::StoreLocal(updated_parent));
+            child_slot = updated_parent;
+        }
+        self.emit(InstructionV2::LoadLocal(ptr_slot));
+        self.emit(InstructionV2::LoadLocal(child_slot));
         self.emit(InstructionV2::StorePtrAt {
             ptr_ty: ptr_ir,
             volatile: quals.is_volatile,
@@ -134,23 +208,20 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 }
 
-/// `(struct id, field index, field type)` when `name` is a direct
-/// bit-field member of the struct type `ty`.
-fn direct_bitfield_member(
+/// Member path from `ty` to a bit-field leaf (may cross anonymous
+/// struct/union members; the last step must be a struct bit-field).
+fn bitfield_member_path(
     ty: &C11Type,
     name: &str,
     env: &C11TypeEnv,
-) -> Option<(usize, usize, C11Type)> {
+) -> Option<Vec<(bool, usize, usize, C11Type)>> {
     let C11Type::Struct(sid) = ty else {
         return None;
     };
     let path = env.resolve_member_path(false, *sid, name)?;
-    if path.len() != 1 {
-        return None;
-    }
-    let (is_union, agg_id, fidx, fty) = &path[0];
+    let (is_union, agg_id, fidx, _) = path.last()?;
     if *is_union || env.structs[*agg_id].fields[*fidx].bitfield.is_none() {
         return None;
     }
-    Some((*agg_id, *fidx, fty.clone()))
+    Some(path)
 }

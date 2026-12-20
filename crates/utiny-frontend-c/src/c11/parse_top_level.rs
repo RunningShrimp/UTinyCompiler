@@ -222,6 +222,17 @@ impl DeclParser {
                 is_variadic: signature.is_variadic,
             },
         );
+        // GNU attributes may trail the complete declarator (`void
+        // panic(const char *fmt, ...) __attribute__((noreturn));`); consume
+        // them before registering attrs/signature.
+        while is_declaration_attribute_start(&self.tokens, self.index) {
+            decl_attrs.merge(consume_declaration_attribute_attrs(
+                &self.tokens,
+                &mut self.index,
+                &self.file,
+                self.source_len,
+            )?);
+        }
         env.fn_attrs
             .entry(name.clone())
             .or_default()
@@ -230,17 +241,6 @@ impl DeclParser {
         // `visible_upto` when a body needs name resolution, so the snapshot
         // stays a two-usize record instead of a full map clone.
         sig_log.push((name, signature.clone()));
-        // GNU attributes may trail the complete declarator (`void
-        // panic(const char *fmt, ...) __attribute__((noreturn));`); skip
-        // them before the `;` or `{` that ends the declaration.
-        while is_declaration_attribute_start(&self.tokens, self.index) {
-            consume_declaration_attribute(
-                &self.tokens,
-                &mut self.index,
-                &self.file,
-                self.source_len,
-            )?;
-        }
         let visible_upto = sig_log.len();
         if self.consume_sym(";") {
             return Ok(Some(FunctionDecl {

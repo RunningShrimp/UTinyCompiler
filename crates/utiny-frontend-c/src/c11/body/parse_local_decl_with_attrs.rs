@@ -30,12 +30,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 is_typedef_local = true;
                 self.index += 1;
             } else if is_declaration_attribute_start(self.tokens, self.index) {
-                consume_declaration_attribute(
+                attrs.merge(consume_declaration_attribute_attrs(
                     self.tokens,
                     &mut self.index,
                     self.file,
                     self.source_len,
-                )?;
+                )?);
             } else {
                 break;
             }
@@ -198,7 +198,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             let direct_fn = self.is_direct_fn_declarator(saved, &name);
             // GNU attributes and the asm register clause of a local register
             // variable may trail each declarator (base_type.rs).
-            self.consume_declarator_tail()?;
+            attrs.merge(self.consume_declarator_tail()?);
             if is_typedef_local {
                 self.declare_block_typedef(name, ty, decl_fn_type)?;
                 if !self.consume_sym(",") {
@@ -210,7 +210,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 matches!(ty, C11Type::FuncPtr { .. }) && (is_extern_local || direct_fn);
             if is_extern_local || is_fn_decl {
                 if is_fn_decl {
-                    self.declare_block_extern_fn(name, ty, span)?;
+                    self.declare_block_extern_fn(name, ty, span, attrs.noreturn)?;
                 } else {
                     if self.peek_sym("=") {
                         return Err(c11_error(

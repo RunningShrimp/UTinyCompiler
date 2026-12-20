@@ -238,3 +238,25 @@ pub(super) fn parse_pointer_stars_with_attrs(
         }
     }
 }
+
+/// Consumes one declaration-attribute group and extracts the semantic bits
+/// the frontend uses (`__attribute__((noreturn))` / `__noreturn__` for the
+/// kernel's panic/BUG/BUILD_BUG declarations).
+pub(super) fn consume_declaration_attribute_attrs(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+) -> C11Result<C23Attrs> {
+    let start = *index;
+    consume_declaration_attribute(tokens, index, file, source_len)?;
+    let mut attrs = C23Attrs::default();
+    for tok in &tokens[start..*index] {
+        if let TokenKind::Ident(n) = &tok.kind {
+            if matches!(n.as_str(), "noreturn" | "__noreturn__") {
+                attrs.noreturn = true;
+            }
+        }
+    }
+    Ok(attrs)
+}

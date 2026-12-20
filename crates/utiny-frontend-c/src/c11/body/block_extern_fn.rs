@@ -30,7 +30,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         name: String,
         ty: C11Type,
         span: Range<usize>,
+        noreturn: bool,
     ) -> C11Result<()> {
+        if noreturn {
+            self.env.fn_attrs.entry(name.clone()).or_default().noreturn = true;
+        }
         let C11Type::FuncPtr {
             params,
             return_type: boxed_ret,

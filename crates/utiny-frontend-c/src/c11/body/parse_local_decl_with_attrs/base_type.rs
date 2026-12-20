@@ -90,16 +90,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// variable (`register T v asm("reg");`, kernel uaccess.h get_user),
     /// then GNU declaration attributes — the file-scope order. Both are
     /// decorative here; no codegen honors the register pin.
-    pub(super) fn consume_declarator_tail(&mut self) -> C11Result<()> {
+    pub(super) fn consume_declarator_tail(&mut self) -> C11Result<super::super::super::C23Attrs> {
         consume_asm_label(self.tokens, &mut self.index, self.file, self.source_len)?;
+        let mut attrs = super::super::super::C23Attrs::default();
         while is_declaration_attribute_start(self.tokens, self.index) {
-            consume_declaration_attribute(
+            attrs.merge(consume_declaration_attribute_attrs(
                 self.tokens,
                 &mut self.index,
                 self.file,
                 self.source_len,
-            )?;
+            )?);
         }
-        Ok(())
+        Ok(attrs)
     }
 }

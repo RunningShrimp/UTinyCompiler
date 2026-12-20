@@ -1,0 +1,513 @@
+# r14 cards: 21 commits on integrate/l2-fixes-r14 (f2a7420..62685c7); card red/green summaries under fix/r14/
+## commit subjects
+76a8267 fix(c11): spill pending operands across branchy statement expressions (r14 card 1)
+c67f268 fix(c11): type __builtin_mem* calls from the TU's final signature (r14 card 1b)
+86ae746 feat(c11): designated initializers through anonymous members and chained paths (r14 card 2)
+905f43e feat(c11,ir,lir,backend): __builtin_frame_address/__builtin_return_address/__builtin_prefetch (r14 card 3)
+cd026f0 feat(c11): lower 128-bit rvalue arithmetic to 64-bit pairs (r14 card 4)
+19d15fa fix(c11): compare void pointers as unsigned char pointers when ordering (r14 card 4b)
+c2a73d7 fix(c11): unwrap enum indices for pointer arithmetic and subscripts (r14 card 4c)
+e3a89d5 fix(c11): place local structs whose members are accessed in stack cells (r14 card 5)
+de3bd12 fix(ir): render each shared aggregate type once in interface digests (r14 card 5b)
+a2fcd35 fix(c11): bind locals before lowering their initializers (r14 card 6)
+2935b84 fix(c11): compare block extern objects with file scope by C11 compatibility (r14 card 7)
+2718144 fix(c11): feed extern typeof(func) function declarations to extern imports (r14 card 8)
+2976dda feat(c11): terminate control flow on noreturn calls and __builtin_unreachable (r14 card 9)
+101879a fix(c11): skip dead arms of constant ternaries and short-circuit operators (r14 card 10)
+5ccd905 fix(c11): keep statement-expression values out of control-flow substatements (r14 card 11)
+21ea79a feat(c11): accept same-rank pointer-sign-only conversions (r14 card 12)
+4d40edd fix(c11): store bit-fields through anonymous member paths (r14 card 13)
+d587f7b fix(c11): preserve const when decaying const array variadic tail args (r14 card 14)
+6b9c7ca fix(c11): size block-scope unsized designated arrays by max index (r14 card 15)
+bb40c01 fix(c11): bound the token slice passed to local unsized-array counting (r14 card 16)
+62685c7 fix(c11): log every declarator in a function-typedef declaration list (r14 card 17)
+## card red/green evidence summaries (fix/r14/c*/red.txt, green*.txt)
+### /home/admi/utiny-work/fix/r14/c1/red.txt
+clang-control rc=0
+cargo rc=101
+test binary_right_operand_statement_expression_with_if ... FAILED
+test two_statement_expression_operands ... FAILED
+test later_call_argument_statement_expression ... FAILED
+test cast_and_bitwise_operand_statement_expression ... FAILED
+test result: FAILED. 0 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r14/c1/green.txt
+targeted cargo rc=0
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+binary sha16=ed2cb7c8dd5516aa
+lib_crypto_chacha-block-generic.o            rc=1 error[E-IR-TYPE]: operand has the wrong type: expected TypeId(50) actual TypeId(15)
+### /home/admi/utiny-work/fix/r14/c1b/red.txt
+clang-control rc=0
+red cargo rc=101
+test builtin_memcpy_uses_the_final_tu_declaration_signature ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r14/c1b/green.txt
+targeted cargo rc=0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.01s
+binary sha16=a8db59d771cc4bf8
+### /home/admi/utiny-work/fix/r14/c2/red.txt
+red cargo rc=101
+test chained_designators_through_anonymous_union ... FAILED
+test anonymous_member_designated_initializers ... FAILED
+test nested_and_array_designator_paths ... FAILED
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r14/c2/green.txt
+clang-control rc=0
+targeted cargo rc=0
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+binary sha16=3ac3bc0b76b83ecc
+arch_x86_kernel_hpet.o             rc=1 include/vdso/math64.h:52:17: error[E-ABI-INT128-UNSUPPORTED]: 128-bit integer arithmetic cannot be lowered: IR v2 scalar
+mm_mseal.o                         rc=1 arch/x86/include/asm/stacktrace.h:96:10: error[E-C11-DECLARATION]: function __builtin_frame_address is not declared at t
+lib_kasprintf.o                    rc=1 lib/kasprintf.c:25:1: error[E-C11-DECLARATION]: unknown local _res
+arch_x86_kernel_bootflag.o         rc=1 include/vdso/math64.h:52:17: error[E-ABI-INT128-UNSUPPORTED]: 128-bit integer arithmetic cannot be lowered: IR v2 scalar
+drivers_base_core.o                rc=1 drivers/base/core.c:1268:12: error[E-C11-DECLARATION]: unknown local sync_list
+fs_fs_context.o                    rc=1 fs/fs_context.c:167:30: error[E-TYPE-ASSIGN]: incompatible types: cannot convert const unsigned char* to const char*
+kernel_workqueue.o                 rc=1 kernel/workqueue.c:1665:62: error[E-C11-SYNTAX]: expected symbol ;
+lib_seq_buf.o                      rc=1 lib/seq_buf.c:420:8: error[E-TYPE-ASSIGN]: incompatible types: cannot convert unsigned char* to char*
+### /home/admi/utiny-work/fix/r14/c3/red.txt
+red cargo rc=101
+test address_builtin_arguments_are_validated ... FAILED
+test vm_reports_the_address_builtins_instead_of_panicking ... FAILED
+test emitted_c_keeps_the_clang_address_builtins ... FAILED
+test prefetch_evaluates_arguments_and_runs_natively ... FAILED
+test frame_and_return_address_check_and_run_natively ... FAILED
+test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r14/c3/green.txt
+targeted cargo rc=0
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+binary sha16=ba866a71106ab88f
+arch_x86_entry_common.o                rc=1 include/linux/mm.h:1126:24: error[E-C11-LVALUE]: cannot take address of non-addressable local dst
+fs_fs_struct.o                         rc=1 include/linux/mm.h:1126:24: error[E-C11-LVALUE]: cannot take address of non-addressable local dst
+block_blk-flush.o                      rc=1 include/linux/mm.h:1126:24: error[E-C11-LVALUE]: cannot take address of non-addressable local dst
+arch_x86_kernel_apic_apic_common.o     rc=1 arch/x86/include/asm/apic.h:253:51: error[E-CHECK-MISSING-RETURN]: not all control paths return a value of type `unsigned int
+mm_mseal.o                             rc=1 include/linux/mm.h:1126:24: error[E-C11-LVALUE]: cannot take address of non-addressable local dst
+arch_x86_kernel_hpet.o                 rc=1 include/vdso/math64.h:52:17: error[E-ABI-INT128-UNSUPPORTED]: 128-bit integer arithmetic cannot be lowered: IR v2 scalar inte
+### /home/admi/utiny-work/fix/r14/c4/red.txt
+clang-control build rc=0
+clang-control run rc=0
+red cargo rc=101
+test pair_mul_cross_terms_and_shifts_run ... FAILED
+test kernel_mul_u64_u32_add_u64_shr_shape_runs ... FAILED
+test pair_sub_neg_bitnot_bitwise_and_signed_shifts_run ... FAILED
+test result: FAILED. 1 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r14/c4/green.txt
+targeted cargo rc=0
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+binary sha16=027de9eeaa88a4be
+arch_x86_kernel_hpet.o                 rc=1 error[E-IR-PTR-ARITH]: ordering comparison is disallowed on non-arithmetic pointers
+arch_x86_kernel_bootflag.o             rc=1 error[E-IR-PTR-ARITH]: ordering comparison is disallowed on non-arithmetic pointers
+arch_x86_boot_compressed_cmdline.o     rc=1 error[E-IR-TYPE]: operand must have an integer TypeId
+arch_x86_kernel_apic_apic_common.o     rc=1 arch/x86/include/asm/apic.h:253:51: error[E-CHECK-MISSING-RETURN]: not all control paths return a value of type `unsigned int`
+mm_mseal.o                             rc=1 include/linux/mm.h:1126:24: error[E-C11-LVALUE]: cannot take address of non-addressable local dst
+arch_x86_entry_common.o                rc=1 include/linux/mm.h:1126:24: error[E-C11-LVALUE]: cannot take address of non-addressable local dst
+drivers_base_core.o                    rc=1 drivers/base/core.c:1268:12: error[E-C11-DECLARATION]: unknown local sync_list
+### /home/admi/utiny-work/fix/r14/c4b/red.txt
+clang-control rc=0
+red cargo rc=101
+test void_pointer_relational_comparison_runs ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r14/c4b/green.txt
+targeted cargo rc=0
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+binary sha16=6fcd0af4abe4ee01
+arch_x86_kernel_hpet.o                 rc=1 error[E-IR-TYPE]: operand must have an integer TypeId
+arch_x86_kernel_bootflag.o             rc=1 error[E-IR-TYPE]: operand must have an integer TypeId
+arch_x86_boot_compressed_cmdline.o     rc=1 error[E-IR-TYPE]: operand must have an integer TypeId
+drivers_base_core.o                    rc=1 drivers/base/core.c:1268:12: error[E-C11-DECLARATION]: unknown local sync_list
+arch_x86_entry_common.o                rc=1 include/linux/mm.h:1126:24: error[E-C11-LVALUE]: cannot take address of non-addressable local dst
+### /home/admi/utiny-work/fix/r14/c4c/red.txt
+clang-control rc=0
+red cargo rc=101
+test enum_subscript_and_pointer_arithmetic_indices_run ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r14/c4c/green.txt
+targeted cargo rc=0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+binary sha16=810b29ac6c5223ec
+arch_x86_kernel_hpet.o                 rc=0 arch/x86/include/asm/bitops.h:284:79: warning[W-CONST-CONDITION]: `if` condition is always false
+arch_x86_kernel_bootflag.o             rc=0 arch/x86/include/asm/bitops.h:284:79: warning[W-CONST-CONDITION]: `if` condition is always false
+arch_x86_boot_compressed_cmdline.o     rc=0 arch/x86/include/asm/bitops.h:284:79: warning[W-CONST-CONDITION]: `if` condition is always false
+### /home/admi/utiny-work/fix/r14/c5/red.txt
+clang-control rc=0
+red cargo rc=101
+test local_struct_bitfields_and_member_reads_still_work ... FAILED
+test plain_local_struct_array_member_decays_and_stores ... FAILED
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r14/c5/green.txt
+targeted cargo rc=101
+binary sha16=dc3a31b757aad388
+drivers_base_core.o                    rc=1 drivers/base/core.c:1268:12: error[E-C11-DECLARATION]: unknown local sync_list
+arch_x86_entry_common.o                rc=1 include/linux/mm.h:4169:10: error[E-C11-DECLARATION]: conflicting types for '__init_begin'
+mm_mseal.o                             rc=1 include/linux/mm.h:4169:10: error[E-C11-DECLARATION]: conflicting types for '__init_begin'
+fs_iomap_iter.o                        rc=124 
+arch_x86_kernel_apic_apic_common.o     rc=1 arch/x86/include/asm/apic.h:253:51: error[E-CHECK-MISSING-RETURN]: not all control paths return a value of type `unsigned int`
+lib_bcd.o                              rc=0 include/linux/compiler-context-analysis.h:245:60: warning[W-UNUSED-PARAM]: unused parameter `p`
+arch_x86_kernel_hpet.o                 rc=0 arch/x86/include/asm/bitops.h:284:79: warning[W-CONST-CONDITION]: `if` condition is always false
+### /home/admi/utiny-work/fix/r14/c5/green2.txt
+regress cargo rc=101
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test local_struct_bitfields_and_member_reads_still_work ... FAILED
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+fs_iomap_iter rc=134
+### /home/admi/utiny-work/fix/r14/c5b/red.txt
+red cargo rc=101
+test v2::module::canonical_type_budget_test::repeated_nested_struct_expansion_is_bounded ... FAILED
+thread 'v2::module::canonical_type_budget_test::repeated_nested_struct_expansion_is_bounded' (108455) panicked at crates/utiny-ir/src/v2/module/canonical_type_budget_test.rs:46:5:
+canonical type spelling expanded to 589822 bytes
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+### /home/admi/utiny-work/fix/r14/c5b/green.txt
+unit rc=0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+integration rc=0
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.69s
+binary sha16=233c9183dd7ea99f
+fs_iomap_iter.o                        rc=0 snapshot_id: sha256:9755bc3addf4acc78789879932b20e554631360145dcf4a8fba71bc8e6d0b5b4
+drivers_base_core.o                    rc=1 
+arch_x86_entry_common.o                rc=1 
+mm_mseal.o                             rc=1 
+arch_x86_kernel_apic_apic_common.o     rc=1 
+lib_bcd.o                              rc=0 snapshot_id: sha256:a3072029fbfdb139d7e7f533c5557bf09a399ad748a3c267090bf0d20b83f602
+arch_x86_kernel_hpet.o                 rc=0 snapshot_id: sha256:6486ab403f459e81c5e65f3ac2dd31bb8c0cd5bb1c7a968d738f38188bd230f4
+### /home/admi/utiny-work/fix/r14/c6/red.txt
+clang-control rc=0
+red cargo rc=101
+test local_self_sizeof_and_self_pointer_initializer ... FAILED
+test local_list_head_self_referential_initializer ... FAILED
+thread 'local_self_sizeof_and_self_pointer_initializer' (124388) panicked at tests/c_local_self_init.rs:35:5:
+thread 'local_list_head_self_referential_initializer' (124387) panicked at tests/c_local_self_init.rs:35:5:
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r14/c6/green.txt
+targeted cargo rc=0
+binary sha16=63ec3a3ecff0b677
+--- drivers_base_core.o rc=1 ---
+### /home/admi/utiny-work/fix/r14/c7/red.txt
+clang-control rc=0
+red cargo rc=101
+test block_extern_incomplete_array_kernel_shape ... FAILED
+test block_extern_aliases_file_scope_array ... FAILED
+thread 'block_extern_incomplete_array_kernel_shape' (127770) panicked at tests/c_block_extern_unsized_array.rs:36:5:
+thread 'block_extern_aliases_file_scope_array' (127769) panicked at tests/c_block_extern_unsized_array.rs:36:5:
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r14/c7/green.txt
+targeted cargo rc=101
+test block_extern_aliases_file_scope_array ... FAILED
+thread 'block_extern_aliases_file_scope_array' (128696) panicked at tests/common/native_testkit.rs:99:13:
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+binary sha16=25ee4aab7cc6ead4
+--- arch_x86_entry_common.o rc=1 ---
+--- mm_mseal.o rc=1 ---
+--- drivers_base_core.o rc=1 ---
+### /home/admi/utiny-work/fix/r14/c8/red.txt
+clang-control rc=0
+red cargo rc=101
+test typeof_function_declaration_address_resolves_to_extern_thunk ... FAILED
+test kernel_declare_static_call_shape ... FAILED
+thread 'typeof_function_declaration_address_resolves_to_extern_thunk' (130916) panicked at tests/c_extern_function_typeof.rs:37:5:
+thread 'kernel_declare_static_call_shape' (130915) panicked at tests/c_extern_function_typeof.rs:37:5:
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r14/c8/green.txt
+targeted cargo rc=101
+test typeof_function_declaration_address_resolves_to_extern_thunk ... FAILED
+thread 'typeof_function_declaration_address_resolves_to_extern_thunk' (132163) panicked at tests/c_extern_function_typeof.rs:37:5:
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+binary sha16=7ced42e461f4bef5
+--- arch_x86_kernel_apic_apic_common.o rc=1 ---
+### /home/admi/utiny-work/fix/r14/c9/red.txt
+clang-control rc=0
+red cargo rc=101
+test kernel_bug_do_while_shape ... FAILED
+test builtin_unreachable_terminates_nonvoid_function ... FAILED
+test noreturn_function_call_terminates ... FAILED
+test kernel_build_bug_compiletime_assert_shape ... FAILED
+thread 'kernel_bug_do_while_shape' (138496) panicked at tests/c_noreturn_unreachable.rs:34:5:
+thread 'builtin_unreachable_terminates_nonvoid_function' (138495) panicked at tests/c_noreturn_unreachable.rs:34:5:
+thread 'noreturn_function_call_terminates' (138498) panicked at tests/c_noreturn_unreachable.rs:34:5:
+thread 'kernel_build_bug_compiletime_assert_shape' (138497) panicked at tests/c_noreturn_unreachable.rs:34:5:
+test result: FAILED. 0 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r14/c9/green.txt
+targeted cargo rc=0
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.41s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=14eb4d7f847d4bfd
+--- arch_x86_kernel_apic_apic_common.o rc=0 ---
+--- mm_mseal.o rc=1 ---
+### /home/admi/utiny-work/fix/r14/c10/red.txt
+clang-control rc=0
+red cargo rc=101
+test constant_ternary_and_short_circuit_skip_dead_arm ... FAILED
+test kernel_calc_vm_trans_dead_arm_divisor_is_not_evaluated ... FAILED
+thread 'constant_ternary_and_short_circuit_skip_dead_arm' (142420) panicked at tests/c_const_ternary_dead_divzero.rs:35:5:
+thread 'kernel_calc_vm_trans_dead_arm_divisor_is_not_evaluated' (142421) panicked at tests/c_const_ternary_dead_divzero.rs:35:5:
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+### /home/admi/utiny-work/fix/r14/c10/green.txt
+targeted cargo rc=0
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.63s
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+binary sha16=ef7b994cb5fc7757
+--- mm_mseal.o rc=1 ---
+--- arch_x86_entry_common.o rc=1 ---
+### /home/admi/utiny-work/fix/r14/c11/red.txt
+clang-control rc=0
+red cargo rc=101
+test statement_expr_nested_stmt_expr_if_body ... FAILED
+test statement_expr_if_body_expression_does_not_leak_stack_value ... FAILED
+thread 'statement_expr_nested_stmt_expr_if_body' (153045) panicked at tests/c_stmt_expr_control_body.rs:38:5:
+thread 'statement_expr_if_body_expression_does_not_leak_stack_value' (153044) panicked at tests/c_stmt_expr_control_body.rs:38:5:
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r14/c11/green.txt
+targeted cargo rc=0
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.89s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+binary sha16=567132524c1d6531
+--- opt mm_mseal.o rc=0 ---
+### /home/admi/utiny-work/fix/r14/c12/red.txt
+clang-control rc=0
+red cargo rc=101
+test pointer_sign_only_conversions_are_accepted ... FAILED
+thread 'pointer_sign_only_conversions_are_accepted' (156752) panicked at tests/c_pointer_sign_compat.rs:36:5:
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r14/c12/green.txt
+targeted cargo rc=0
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.16s
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+binary sha16=b9a6393fa5911769
+--- arch_x86_entry_common.o rc=0 ---
+--- drivers_base_core.o rc=1 ---
+### /home/admi/utiny-work/fix/r14/c13/red.txt
+clang-control rc=0
+red cargo rc=101
+test struct_group_anonymous_bitfield_stores ... FAILED
+thread 'struct_group_anonymous_bitfield_stores' (159807) panicked at tests/c_bitfield_anon_assign.rs:35:5:
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r14/c13/green.txt
+targeted cargo rc=0
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+binary sha16=234cafc235e8acf5
+--- drivers_base_core.o rc=1 ---
+### /home/admi/utiny-work/fix/r14/c14/red.txt
+clang-control rc=0
+red cargo rc=101
+test const_struct_array_member_as_variadic_tail ... FAILED
+thread 'const_struct_array_member_as_variadic_tail' (165509) panicked at tests/c_varargs_const_array.rs:36:5:
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r14/c14/green.txt
+targeted cargo rc=0
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+binary sha16=25d8741ea670fb21
+--- drivers_base_core.o rc=1 ---
+### /home/admi/utiny-work/fix/r14/c15/red.txt
+clang-control rc=0
+red cargo rc=101
+test block_scope_unsized_designated_array_length_from_max_index ... FAILED
+thread 'block_scope_unsized_designated_array_length_from_max_index' (168193) panicked at tests/c_local_unsized_designated_array.rs:35:5:
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r14/c15/green.txt
+targeted cargo rc=0
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### /home/admi/utiny-work/fix/r14/c16/green.txt
+targeted cargo rc=101
+test a02f_c11_stringize_and_literals_keep_c11_semantics ... FAILED
+thread 'a02f_c11_stringize_and_literals_keep_c11_semantics' (206179) panicked at tests/asm_cpp_macro_string_backslash.rs:257:5:
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test str01_block_const_concat_array_sizeof ... FAILED
+test str02_block_concat_array_sizeof ... FAILED
+test str03_static_local_concat_array_sizeof ... FAILED
+test str12_concat_data_last_byte ... FAILED
+thread 'str01_block_const_concat_array_sizeof' (206212) panicked at tests/c_native_string_data.rs:181:5:
+thread 'str02_block_concat_array_sizeof' (206213) panicked at tests/c_native_string_data.rs:181:5:
+### /home/admi/utiny-work/fix/r14/c16/green2.txt
+build rc=0
+targeted cargo rc=101
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.36s
+test c_expat_known_red_does_not_grow ... FAILED
+thread 'c_expat_known_red_does_not_grow' (207241) panicked at tests/fixture_known_red_ratchet.rs:87:5:
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.89s
+### /home/admi/utiny-work/fix/r14/c17/green.txt
+build rc=0
+expat check rc=1 errors=4
+targeted cargo rc=0
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.89s
+## card gate results (fix/r14/c*/gate.out where present)
+### /home/admi/utiny-work/fix/r14/c1/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=76a8267 binary_sha16=ed2cb7c8dd5516aa status=[]
+### /home/admi/utiny-work/fix/r14/c1b/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=c67f268 binary_sha16=a8db59d771cc4bf8 status=[]
+### /home/admi/utiny-work/fix/r14/c2/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=86ae746 binary_sha16=188ed7e05afe0bc5 status=[]
+### /home/admi/utiny-work/fix/r14/c3/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=905f43e binary_sha16=1d532e98a8121add status=[]
+### /home/admi/utiny-work/fix/r14/c4/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=cd026f0 binary_sha16=5325a9fb3ac0d13f status=[]
+### /home/admi/utiny-work/fix/r14/c4b/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=19d15fa binary_sha16=6fcd0af4abe4ee01 status=[]
+### /home/admi/utiny-work/fix/r14/c4c/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=c2a73d7 binary_sha16=810b29ac6c5223ec status=[]
+### /home/admi/utiny-work/fix/r14/c5/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=e3a89d5 binary_sha16=dc3a31b757aad388 status=[]
+### /home/admi/utiny-work/fix/r14/c5b/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=de3bd12 binary_sha16=233c9183dd7ea99f status=[]
+### /home/admi/utiny-work/fix/r14/c6/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=a2fcd35 binary_sha16=63ec3a3ecff0b677 status=[]
+### /home/admi/utiny-work/fix/r14/c7/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=2935b84 binary_sha16=25ee4aab7cc6ead4 status=[]
+### /home/admi/utiny-work/fix/r14/c8/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=2718144 binary_sha16=a755ff99d584c0a1 status=[]
+### /home/admi/utiny-work/fix/r14/c9/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=2976dda binary_sha16=14eb4d7f847d4bfd status=[]
+### /home/admi/utiny-work/fix/r14/c10/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=101879a binary_sha16=ef7b994cb5fc7757 status=[]
+### /home/admi/utiny-work/fix/r14/c11/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=5ccd905 binary_sha16=567132524c1d6531 status=[]
+### /home/admi/utiny-work/fix/r14/c12/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=21ea79a binary_sha16=b9a6393fa5911769 status=[]
+### /home/admi/utiny-work/fix/r14/c13/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=4d40edd binary_sha16=234cafc235e8acf5 status=[]
+### /home/admi/utiny-work/fix/r14/c14/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=d587f7b binary_sha16=25d8741ea670fb21 status=[]
+### /home/admi/utiny-work/fix/r14/c15/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=6b9c7ca binary_sha16=f3020f51408c4739 status=[]
+### /home/admi/utiny-work/fix/r14/c16/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=bb40c01 binary_sha16=54df386b3c7e7e8c status=[]
+### /home/admi/utiny-work/fix/r14/c17/gate.out
+fmt check rc=0
+build rc=0
+tests rc=0
+clippy rc=0  (64 = lock wait timed out)
+--- COMMIT-OK
+commit=62685c7 binary_sha16=ccccc09fd44c1af7 status=[]

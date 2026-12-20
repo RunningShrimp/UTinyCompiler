@@ -1,0 +1,631 @@
+# RP18: full re-probe of the 810 config-l3 kernel C TUs on the r14 debug binary (62685c7 / ccccc09fd44c1af7)
+# Probe-input correction for this round: every rp10-*.json manifest now defines __OPTIMIZE__=1 (clang -O2
+# builtin, matching the kernel Kbuild flags; the no-opt manifests are backed up in orch-probe/manifests-rp10-noopt).
+# RP17 used the no-opt manifests; RP17->RP18 movement is therefore compiler progress plus this documented correction.
+rp18 binary=ccccc09fd44c1af7 mtime=2026-12-20 10:57:31 list=810
+RP18 results: 810 / 810
+# cluster below is rp-cluster.sh rp18 rp17 (fix/v08/rp18-cluster.txt)
+rp18 results: 810 / list 810 | {rp18 results: 810 / list 810 | {'rc=1': 387, 'rc=0': 423} | panics: 0 [] | timeouts: 0 []
+PASSING (rc=0): 423 | by bucket: {'boot': 25, 'image': 392, 'vdso': 4, 'host': 2}
+   arch/x86/boot/a20.o arch/x86/boot/cmdline.o arch/x86/boot/compressed/cmdline.o arch/x86/boot/compressed/cpuflags.o arch/x86/boot/compressed/error.o arch/x86/boot/compressed/idt_64.o arch/x86/boot/compressed/pgtable_64.o arch/x86/boot/cpu
+A. only asm-goto/varargs errors: 0 | by bucket: {}
+B. TUs with other errors: 387 | by bucket: {'image': 338, 'host': 41, 'boot': 6, 'vdso': 2}
+   first other error by code (all, 387 TUs): [('E-C11-SYNTAX', 125), ('E-CHECK-UNINIT-READ', 68), ('E-PP-INCLUDE-NOT-FOUND', 41), ('E-C11-DECLARATION', 40), ('E-IR-TYPE', 30), ('E-TYPE-ASSIGN', 15), ('E-TYPE-QUALIFIER-DISCARD', 12), ('E-TYP
+   first other error by code (image+boot, 344 TUs): [('E-C11-SYNTAX', 125), ('E-CHECK-UNINIT-READ', 68), ('E-C11-DECLARATION', 40), ('E-IR-TYPE', 30), ('E-TYPE-ASSIGN', 15), ('E-TYPE-QUALIFIER-DISCARD', 12), ('E-TYPE-INCOMPLETE', 10), ('E-T
+C. clusters of the FIRST other error (image+boot)
+ 12  E-IR-TYPE                    None:None:None                   operand has the wrong type: expected TypeId(8) actual TypeId | e.g. arch/x86/boot/compressed/string.o
+ 10  E-IR-TYPE                    None:None:None                   operand must have an integer TypeId | e.g. block/blk-flush.o
+  7  E-C11-SYNTAX                 efi.h:1127:13                    expected symbol , | e.g. arch/x86/kernel/cpu/common.o
+  6  E-IR-TYPE                    None:None:None                   FieldPtr output pointer target does not match field type | e.g. drivers/misc/mei/dma-ring.o
+  4  E-C11-SYNTAX                 filter.h:1846:24                 expected symbol , | e.g. arch/x86/kernel/cpu/bugs.o
+  4  E-CHECK-UNINIT-READ          dmaengine.h:1125:39              variable `spinlock_flags` may be uninitialized when used her | e.g. drivers/tty/serial/8250/8250_lpss.o
+  3  E-C11-SYNTAX                 :1:1                             array/pointer access on wrong type in typeof(...) | e.g. drivers/tty/serial/8250/8250_pci.o
+  3  E-C11-SYNTAX                 memory-tiers.h:111:1             expected symbol ] | e.g. kernel/sched/fair.o
+  3  E-TYPE-ASSIGN                realmode.h:86:1                  incompatible types: cannot convert unsigned long to unsigned | e.g. arch/x86/kernel/head64.o
+  2  E-C11-SYNTAX                 crypto.h:484:17                  expected C11 type specifier | e.g. arch/x86/kernel/setup.o
+  2  E-C11-SYNTAX                 hdreg.h:58:3                     expected C11 type specifier | e.g. block/ioctl.o
+  2  E-C11-SYNTAX                 ipv6.h:1030:20                   expected symbol , | e.g. init/do_mounts.o
+  2  E-C11-SYNTAX                 version-timestamp.c:11:1         unsupported _Generic controlling expression: its type is not | e.g. init/version-timestamp.o
+  2  E-CHECK-UNINIT-READ          ident_map.c:99:28                use of uninitialized local variable `next` | e.g. arch/x86/boot/compressed/ident_map_64.o
+  2  E-TYPE-ASSIGN                neighbour.h:603:11               incompatible types: cannot convert unsigned char[32] to cons | e.g. kernel/pid.o
+  2  E-TYPE-ASSIGN                virtio_ring.h:201:14             incompatible types: cannot convert struct vring_avail* to st | e.g. drivers/virtio/virtio_pci_admin_legacy_io.o
+  1  E-C11-DECLARATION            8250_platform.c:55:2             unknown local serial8250_isa_config | e.g. drivers/tty/serial/8250/8250_platform.o
+  1  E-C11-DECLARATION            aperture.c:141:1                 unknown local apertures | e.g. drivers/video/aperture.o
+  1  E-C11-DECLARATION            aspm.c:252:25                    unknown local link_list | e.g. drivers/pci/pcie/aspm.o
+  1  E-C11-DECLARATION            backing-dev.c:33:1               unknown local bdi_list | e.g. mm/backing-dev.o
+  1  E-C11-DECLARATION            bio.c:48:1                       unknown local failed_read_work | e.g. fs/iomap/bio.o
+  1  E-C11-DECLARATION            blk-mq-tag.c:26:1                unknown local blk_mq_tags_srcu | e.g. block/blk-mq-tag.o
+  1  E-C11-DECLARATION            blk-settings.c:121:1             unknown identifier __UNIQUE_ID_x__448 | e.g. block/blk-settings.o
+  1  E-C11-DECLARATION            bus_numa.c:8:1                   unknown local pci_root_infos | e.g. arch/x86/pci/bus_numa.o
+  1  E-C11-DECLARATION            clockevents.c:20:1               unknown local clockevent_devices | e.g. kernel/time/clockevents.o
+  1  E-C11-DECLARATION            component.c:77:1                 unknown local aggregate_devices | e.g. drivers/base/component.o
+  1  E-C11-DECLARATION            deferred.c:45:36                 unknown local callbacks | e.g. kernel/unwind/deferred.o
+  1  E-C11-DECLARATION            devres.c:141:1                   unknown local _res | e.g. drivers/base/devres.o
+  1  E-C11-DECLARATION            elevator.c:49:1                  unknown local elv_list | e.g. block/elevator.o
+  1  E-C11-DECLARATION            exec.c:90:1                      unknown local formats | e.g. fs/exec.o
+  1  E-C11-DECLARATION            filesystems.c:276:1              unknown local _res | e.g. fs/filesystems.o
+  1  E-C11-DECLARATION            hid-quirks.c:1166:1              unknown local dquirks_list | e.g. drivers/hid/hid-quirks.o
+  1  E-C11-DECLARATION            i386.c:53:1                      unknown local pcibios_fwaddrmappings | e.g. arch/x86/pci/i386.o
+  1  E-C11-DECLARATION            i8042.c:204:1                    unknown local i8042_platform_filter | e.g. drivers/input/serio/i8042.o
+  1  E-C11-DECLARATION            init_task.c:24:1                 unknown local init_task | e.g. init/init_task.o
+  1  E-C11-DECLARATION            inode.c:225:1                    unknown identifier fs_param_is_u32 | e.g. fs/ramfs/inode.o
+  1  E-C11-DECLARATION            inode.c:92:1                     unknown identifier fs_param_is_gid | e.g. fs/devpts/inode.o
+  1  E-C11-DECLARATION            input.c:41:1                     unknown local input_dev_list | e.g. drivers/input/input.o
+  1  E-C11-DECLARATION            ioend.c:79:1                     unknown local failed_ioend_list | e.g. fs/iomap/ioend.o
+  1  E-C11-DECLARATION            kasprintf.c:25:1                 unknown local _res | e.g. lib/kasprintf.o
+D. clusters over ALL other errors (image+boot, first 60 per TU)
+ 12  E-IR-TYPE                    None:None:None                   operand has the wrong type: expected TypeId(8) actual TypeId | e.g. arch/x86/boot/compressed/string.o
+ 11  E-CHECK-UNINIT-READ          dmaengine.h:1125:39              variable `spinlock_flags` may be uninitialized when used her | e.g. drivers/tty/serial/8250/8250_core.o
+ 10  E-IR-TYPE                    None:None:None                   operand must have an integer TypeId | e.g. block/blk-flush.o
+  8  E-C11-SYNTAX                 efi.h:1127:13                    expected symbol , | e.g. arch/x86/kernel/cpu/common.o
+  8  E-C11-SYNTAX                 efi.h:1135:6                     expected symbol , | e.g. arch/x86/kernel/cpu/common.o
+  8  E-CHECK-UNINIT-READ          efi.h:1128:62                    use of uninitialized local variable `status` | e.g. arch/x86/kernel/cpu/common.o
+  8  E-CHECK-UNINIT-READ          efi.h:1136:50                    use of uninitialized local variable `secboot` | e.g. arch/x86/kernel/cpu/common.o
+  8  E-TYPE-UNKNOWN-FIELD         efi.h:710:13                     member access requires struct or union type | e.g. arch/x86/kernel/cpu/common.o
+  6  E-IR-TYPE                    None:None:None                   FieldPtr output pointer target does not match field type | e.g. drivers/misc/mei/dma-ring.o
+  6  E-TYPE-ASSIGN                realmode.h:86:1                  incompatible types: cannot convert unsigned long to unsigned | e.g. arch/x86/kernel/head64.o
+  4  E-C11-SYNTAX                 filter.h:1846:24                 expected symbol , | e.g. arch/x86/kernel/cpu/bugs.o
+  4  E-TYPE-ASSIGN                neighbour.h:603:11               incompatible types: cannot convert unsigned char[32] to cons | e.g. fs/file.o
+  4  E-TYPE-ASSIGN                virtio_ring.h:201:14             incompatible types: cannot convert struct vring_avail* to st | e.g. drivers/virtio/virtio_pci_admin_legacy_io.o
+  4  E-TYPE-OPERATOR              sock.h:2827:15                   operator requires arithmetic operands | e.g. fs/file.o
+  4  E-TYPE-UNKNOWN-FIELD         virtio_ring.h:202:39             member access requires struct or union type | e.g. drivers/virtio/virtio_pci_admin_legacy_io.o
+  3  E-C11-SYNTAX                 :1:1                             array/pointer access on wrong type in typeof(...) | e.g. drivers/tty/serial/8250/8250_pci.o
+  3  E-C11-SYNTAX                 crypto.h:484:17                  expected C11 type specifier | e.g. arch/x86/kernel/setup.o
+  3  E-C11-SYNTAX                 ipv6.h:1030:20                   expected symbol , | e.g. fs/select.o
+  3  E-C11-SYNTAX                 ipv6.h:1046:10                   expected symbol , | e.g. fs/select.o
+  3  E-C11-SYNTAX                 memory-tiers.h:111:1             expected symbol ] | e.g. kernel/sched/fair.o
+  3  E-C11-SYNTAX                 sched.h:2221:33                  unsupported sizeof(expression) operand: its type is not know | e.g. kernel/sched/build_utility.o
+  3  E-C11-SYNTAX                 sched.h:2242:19                  unsupported sizeof(expression) operand: its type is not know | e.g. kernel/sched/build_utility.o
+  2  E-C11-SYNTAX                 hdreg.h:58:3                     expected C11 type specifier | e.g. block/ioctl.o
+  2  E-C11-SYNTAX                 hdreg.h:63:2                     expected C11 type specifier | e.g. block/ioctl.o
+  2  E-C11-SYNTAX                 hdreg.h:69:3                     expected C11 type specifier | e.g. block/ioctl.o
+  2  E-C11-SYNTAX                 hdreg.h:72:2                     expected C11 type specifier | e.g. block/ioctl.o
+  2  E-C11-SYNTAX                 hdreg.h:75:3                     expected C11 type specifier | e.g. block/ioctl.o
+  2  E-C11-SYNTAX                 version-timestamp.c:11:1         unsupported _Generic controlling expression: its type is not | e.g. init/version-timestamp.o
+  2  E-CHECK-UNINIT-READ          ident_map.c:151:28               use of uninitialized local variable `next` | e.g. arch/x86/boot/compressed/ident_map_64.o
+  2  E-CHECK-UNINIT-READ          ident_map.c:193:28               use of uninitialized local variable `next` | e.g. arch/x86/boot/compressed/ident_map_64.o
+  2  E-CHECK-UNINIT-READ          ident_map.c:99:28                use of uninitialized local variable `next` | e.g. arch/x86/boot/compressed/ident_map_64.o
+  2  E-TYPE-BITFIELD              hdreg.h:38:11                    named bit-field as a direct union member is not supported | e.g. block/ioctl.o
+  1  E-C11-DECLARATION            8250_platform.c:55:2             unknown local serial8250_isa_config | e.g. drivers/tty/serial/8250/8250_platform.o
+  1  E-C11-DECLARATION            aperture.c:141:1                 unknown local apertures | e.g. drivers/video/aperture.o
+  1  E-C11-DECLARATION            aspm.c:252:25                    unknown local link_list | e.g. drivers/pci/pcie/aspm.o
+  1  E-C11-DECLARATION            backing-dev.c:33:1               unknown local bdi_list | e.g. mm/backing-dev.o
+  1  E-C11-DECLARATION            bdev.c:523:1                     unknown identifier _res | e.g. block/bdev.o
+  1  E-C11-DECLARATION            bdev.c:523:1                     unknown local _res | e.g. block/bdev.o
+  1  E-C11-DECLARATION            bio.c:2134:1                     unknown identifier _res | e.g. block/bio.o
+  1  E-C11-DECLARATION            bio.c:2134:1                     unknown local _res | e.g. block/bio.o
+  1  E-C11-DECLARATION            bio.c:48:1                       unknown local failed_read_work | e.g. fs/iomap/bio.o
+  1  E-C11-DECLARATION            blk-mq-tag.c:26:1                unknown local blk_mq_tags_srcu | e.g. block/blk-mq-tag.o
+  1  E-C11-DECLARATION            blk-mq.c:4398:1                  unknown identifier _res | e.g. block/blk-mq.o
+  1  E-C11-DECLARATION            blk-mq.c:4398:1                  unknown local _res | e.g. block/blk-mq.o
+  1  E-C11-DECLARATION            blk-settings.c:121:1             unknown identifier __UNIQUE_ID_x__448 | e.g. block/blk-settings.o
+F. host: 41 TUs with other errors -> [('E-PP-INCLUDE-NOT-FOUND', 39), ('E-UNSUPPORTED-FEATURE', 2)]
+F. vdso: 2 TUs with other errors -> [('E-PP-INCLUDE-NOT-FOUND', 2)]
+G. secs (image+boot, other errors): n=344 median=27.1 p90=40.5 max=57.2
+E. movement rp17 -> rp18 over 810 common TUs
+   {'fail->fail same count': 106, 'fail->PASS': 394, 'fail->fail fewer other': 281, 'pass->pass': 29}
+   newly passing (394): arch/x86/boot/compressed/cmdline.o arch/x86/boot/compressed/error.o arch/x86/boot/compressed/idt_64.o arch/x86/boot/compressed/pgtable_64.o arch/x86/boot/startup/gdt_idt.o arch/x86/boot/startup/map_kernel.o arch/x86/
+   regressed / more errors (0): 
+   missing in rp18: 
+   missing in rp17: 
+=== EXIT=0 ===
+            backing-dev.c:33:1               unknown local bdi_list | e.g. mm/backing-dev.o
+  1  E-C11-DECLARATION            bdev.c:523:1                     unknown identifier _res | e.g. block/bdev.o
+  1  E-C11-DECLARATION            bdev.c:523:1                     unknown local _res | e.g. block/bdev.o
+  1  E-C11-DECLARATION            bio.c:2134:1                     unknown identifier _res | e.g. block/bio.o
+  1  E-C11-DECLARATION            bio.c:2134:1                     unknown local _res | e.g. block/bio.o
+  1  E-C11-DECLARATION            bio.c:48:1                       unknown local failed_read_work | e.g. fs/iomap/bio.o
+  1  E-C11-DECLARATION            blk-mq-tag.c:26:1                unknown local blk_mq_tags_srcu | e.g. block/blk-mq-tag.o
+  1  E-C11-DECLARATION            blk-mq.c:4398:1                  unknown identifier _res | e.g. block/blk-mq.o
+  1  E-C11-DECLARATION            blk-mq.c:4398:1                  unknown local _res | e.g. block/blk-mq.o
+  1  E-C11-DECLARATION            blk-settings.c:121:1             unknown identifier __UNIQUE_ID_x__448 | e.g. block/blk-settings.o
+F. host: 41 TUs with other errors -> [('E-PP-INCLUDE-NOT-FOUND', 39), ('E-UNSUPPORTED-FEATURE', 2)]
+F. vdso: 2 TUs with other errors -> [('E-PP-INCLUDE-NOT-FOUND', 2)]
+G. secs (image+boot, other errors): n=344 median=27.1 p90=40.5 max=57.2
+E. movement rp17 -> rp18 over 810 common TUs
+   {'fail->fail same count': 106, 'fail->PASS': 394, 'fail->fail fewer other': 281, 'pass->pass': 29}
+   newly passing (394): arch/x86/boot/compressed/cmdline.o arch/x86/boot/compressed/error.o arch/x86/boot/compressed/idt_64.o arch/x86/boot/compressed/pgtable_64.o arch/x86/boot/startup/gdt_idt.o arch/x86/boot/startup/map_kernel.o arch/x86/entry/common.o arch/x86/entry/syscall_64.o arch/x86/entry/vd
+   regressed / more errors (0): 
+   missing in rp18: 
+   missing in rp17: 
+# --- per-TU movement (rp-diff.sh), wall clock, timings, passing TUs (fix/v08/rp18-facts.txt)
+--- rp18 cluster file: 123 lines
+--- per-TU movement vs RP17 (rp-diff.sh)
+new=810 old=810 common=810 | pass->pass=29 pass->fail=0 fail->pass=394 fail->fail=387
+new pass total=423 old pass total=29
+  FAIL->PASS arch/x86/boot/compressed/cmdline.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/boot/compressed/error.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/boot/compressed/idt_64.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/boot/compressed/pgtable_64.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/boot/startup/gdt_idt.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/boot/startup/map_kernel.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/entry/common.o | old first: ['E-C11-DECLARATION', 'arch/x86/include/asm/stacktrace.h:96:10', 'function __builtin_frame_address is not declared at this point']
+  FAIL->PASS arch/x86/entry/syscall_64.o | old first: ['E-C11-DECLARATION', 'arch/x86/include/asm/stacktrace.h:96:10', 'function __builtin_frame_address is not declared at this point']
+  FAIL->PASS arch/x86/entry/vdso/extable.o | old first: ['E-C11-DECLARATION', 'arch/x86/include/asm/stacktrace.h:96:10', 'function __builtin_frame_address is not declared at this point']
+  FAIL->PASS arch/x86/entry/vdso/vdso64/vdso64-image.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/entry/vdso/vdso64/vgetcpu.o | old first: ['E-IR-SHAPE', 'None:None:None', 'operand stack does not match the instructions or terminator']
+  FAIL->PASS arch/x86/entry/vdso/vma.o | old first: ['E-C11-LVALUE', 'include/linux/mm.h:1126:24', 'cannot take address of non-addressable local dst']
+  FAIL->PASS arch/x86/entry/vsyscall/vsyscall_64.o | old first: ['E-C11-DECLARATION', 'arch/x86/include/asm/stacktrace.h:96:10', 'function __builtin_frame_address is not declared at this point']
+  FAIL->PASS arch/x86/events/amd/lbr.o | old first: ['E-C11-DECLARATION', 'arch/x86/include/asm/stacktrace.h:96:10', 'function __builtin_frame_address is not declared at this point']
+  FAIL->PASS arch/x86/events/intel/uncore_discovery.o | old first: ['E-C11-DECLARATION', 'arch/x86/include/asm/stacktrace.h:96:10', 'function __builtin_frame_address is not declared at this point']
+  FAIL->PASS arch/x86/events/intel/uncore_nhmex.o | old first: ['E-C11-DECLARATION', 'arch/x86/include/asm/stacktrace.h:96:10', 'function __builtin_frame_address is not declared at this point']
+  FAIL->PASS arch/x86/events/intel/uncore_snb.o | old first: ['E-C11-DECLARATION', 'arch/x86/include/asm/stacktrace.h:96:10', 'function __builtin_frame_address is not declared at this point']
+  FAIL->PASS arch/x86/events/probe.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/events/utils.o | old first: ['E-C11-DECLARATION', 'arch/x86/include/asm/stacktrace.h:96:10', 'function __builtin_frame_address is not declared at this point']
+  FAIL->PASS arch/x86/kernel/amd_nb.o | old first: ['E-TYPE-ASSIGN', 'arch/x86/include/asm/amd/node.h:53:28', 'incompatible types: cannot convert int* to unsigned int*']
+  FAIL->PASS arch/x86/kernel/amd_node.o | old first: ['E-TYPE-ASSIGN', 'arch/x86/include/asm/amd/node.h:53:28', 'incompatible types: cannot convert int* to unsigned int*']
+  FAIL->PASS arch/x86/kernel/apic/apic_common.o | old first: ['E-CHECK-MISSING-RETURN', 'arch/x86/include/asm/apic.h:253:51', 'not all control paths return a value of type `unsigned int`']
+  FAIL->PASS arch/x86/kernel/apic/apic_flat_64.o | old first: ['E-CHECK-MISSING-RETURN', 'arch/x86/include/asm/apic.h:253:51', 'not all control paths return a value of type `unsigned int`']
+  FAIL->PASS arch/x86/kernel/apic/apic_noop.o | old first: ['E-CHECK-MISSING-RETURN', 'arch/x86/include/asm/apic.h:253:51', 'not all control paths return a value of type `unsigned int`']
+  FAIL->PASS arch/x86/kernel/apic/init.o | old first: ['E-C11-DECLARATION', 'arch/x86/kernel/apic/init.c:31:25', 'unknown identifier __SCT__apic_call_send_IPI_mask']
+  FAIL->PASS arch/x86/kernel/apic/ipi.o | old first: ['E-CHECK-MISSING-RETURN', 'arch/x86/include/asm/apic.h:253:51', 'not all control paths return a value of type `unsigned int`']
+  FAIL->PASS arch/x86/kernel/apic/probe_64.o | old first: ['E-CHECK-MISSING-RETURN', 'arch/x86/include/asm/apic.h:253:51', 'not all control paths return a value of type `unsigned int`']
+  FAIL->PASS arch/x86/kernel/apic/vector.o | old first: ['E-CHECK-MISSING-RETURN', 'arch/x86/include/asm/apic.h:253:51', 'not all control paths return a value of type `unsigned int`']
+  FAIL->PASS arch/x86/kernel/bootflag.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/kernel/cet.o | old first: ['E-C11-DECLARATION', 'arch/x86/include/asm/stacktrace.h:96:10', 'function __builtin_frame_address is not declared at this point']
+  FAIL->PASS arch/x86/kernel/cpu/amd_cache_disable.o | old first: ['E-TYPE-ASSIGN', 'arch/x86/include/asm/amd/node.h:53:28', 'incompatible types: cannot convert int* to unsigned int*']
+  FAIL->PASS arch/x86/kernel/cpu/aperfmperf.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/kernel/cpu/centaur.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/kernel/cpu/cpuid-deps.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/kernel/cpu/cpuid_0x2_table.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/kernel/cpu/cpuid_parser.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/kernel/cpu/feat_ctl.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/kernel/cpu/hygon.o | old first: ['E-CHECK-MISSING-RETURN', 'arch/x86/include/asm/apic.h:253:51', 'not all control paths return a value of type `unsigned int`']
+  FAIL->PASS arch/x86/kernel/cpu/intel.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/kernel/cpu/match.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/kernel/cpu/perfctr-watchdog.o | old first: ['E-CHECK-MISSING-RETURN', 'arch/x86/include/asm/apic.h:253:51', 'not all control paths return a value of type `unsigned int`']
+  FAIL->PASS arch/x86/kernel/cpu/powerflags.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/kernel/cpu/proc.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/kernel/cpu/scattered.o | old first: ['E-CHECK-MISSING-RETURN', 'arch/x86/include/asm/apic.h:253:51', 'not all control paths return a value of type `unsigned int`']
+  FAIL->PASS arch/x86/kernel/cpu/topology_ext.o | old first: ['E-CHECK-MISSING-RETURN', 'arch/x86/include/asm/apic.h:253:51', 'not all control paths return a value of type `unsigned int`']
+  FAIL->PASS arch/x86/kernel/cpu/tsx.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/kernel/cpu/umwait.o | old first: ['E-C11-LVALUE', 'include/linux/mm.h:1126:24', 'cannot take address of non-addressable local dst']
+  FAIL->PASS arch/x86/kernel/cpu/zhaoxin.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/kernel/e820.o | old first: ['E-C11-LVALUE', 'include/linux/mm.h:1126:24', 'cannot take address of non-addressable local dst']
+  FAIL->PASS arch/x86/kernel/early-quirks.o | old first: ['E-CHECK-MISSING-RETURN', 'arch/x86/include/asm/apic.h:253:51', 'not all control paths return a value of type `unsigned int`']
+  FAIL->PASS arch/x86/kernel/ebda.o | old first: ['E-C11-LVALUE', 'include/linux/mm.h:1126:24', 'cannot take address of non-addressable local dst']
+  FAIL->PASS arch/x86/kernel/fpu/core.o | old first: ['E-C11-DECLARATION', 'arch/x86/include/asm/stacktrace.h:96:10', 'function __builtin_frame_address is not declared at this point']
+  FAIL->PASS arch/x86/kernel/fpu/regset.o | old first: ['E-TYPE-UNKNOWN-FIELD', 'include/linux/uio.h:376:25', 'struct iov_iter has no field ubuf']
+  FAIL->PASS arch/x86/kernel/hpet.o | old first: ['E-TYPE-UNKNOWN-FIELD', 'include/linux/irq_work.h:32:68', 'struct __call_single_node has no field u_flags']
+  FAIL->PASS arch/x86/kernel/hw_breakpoint.o | old first: ['E-C11-DECLARATION', 'arch/x86/include/asm/stacktrace.h:96:10', 'function __builtin_frame_address is not declared at this point']
+  FAIL->PASS arch/x86/kernel/i8237.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+  FAIL->PASS arch/x86/kernel/i8253.o | old first: ['E-CHECK-MISSING-RETURN', 'arch/x86/include/asm/apic.h:253:51', 'not all control paths return a value of type `unsigned int`']
+  FAIL->PASS arch/x86/kernel/i8259.o | old first: ['E-CHECK-MISSING-RETURN', 'arch/x86/include/asm/apic.h:253:51', 'not all control paths return a value of type `unsigned int`']
+  FAIL->PASS arch/x86/kernel/idt.o | old first: ['E-C11-DECLARATION', 'arch/x86/include/asm/stacktrace.h:96:10', 'function __builtin_frame_address is not declared at this point']
+  FAIL->PASS arch/x86/kernel/io_delay.o | old first: ['E-ABI-INT128-UNSUPPORTED', 'include/vdso/math64.h:52:17', '128-bit integer arithmetic cannot be lowered: IR v2 scalar integers cap at 64 bits']
+E-C11-STATIC-ASSERT: new-in-r11=0 (of which first error: 0) | gone-in-r11=0 | in both=0 | TUs with it in new=0 old=0
+=== EXIT=0 ===
+--- RP18 wall clock (first -> last result file mtime)
+TUs=810 sum=17859s mean=22.05s median=22.30s p90=38.30s p99=48.20s max=57.2s | panic=0 timeout=0 rc>1=0
+  slowest    57.2s nerr=4 kernel/fork.o
+  slowest    57.0s nerr=11 kernel/sched/core.o
+  slowest    53.9s nerr=9 init/main.o
+  slowest    52.2s nerr=43 kernel/sched/build_utility.o
+  slowest    51.5s nerr=41 kernel/sched/fair.o
+  slowest    51.4s nerr=1 drivers/base/core.o
+  slowest    50.6s nerr=178 arch/x86/events/intel/core.o
+  slowest    49.6s nerr=7 arch/x86/kernel/setup.o
+passing TUs:
+   arch/x86/boot/a20.o
+   arch/x86/boot/cmdline.o
+   arch/x86/boot/compressed/cmdline.o
+   arch/x86/boot/compressed/cpuflags.o
+   arch/x86/boot/compressed/error.o
+   arch/x86/boot/compressed/idt_64.o
+   arch/x86/boot/compressed/pgtable_64.o
+   arch/x86/boot/cpu.o
+   arch/x86/boot/cpucheck.o
+   arch/x86/boot/cpuflags.o
+   arch/x86/boot/early_serial_console.o
+   arch/x86/boot/edd.o
+   arch/x86/boot/memory.o
+   arch/x86/boot/printf.o
+   arch/x86/boot/regs.o
+   arch/x86/boot/startup/gdt_idt.o
+   arch/x86/boot/startup/map_kernel.o
+   arch/x86/boot/string.o
+   arch/x86/boot/tty.o
+   arch/x86/boot/version.o
+   arch/x86/boot/video-bios.o
+   arch/x86/boot/video-mode.o
+   arch/x86/boot/video-vesa.o
+   arch/x86/boot/video-vga.o
+   arch/x86/boot/video.o
+   arch/x86/entry/common.o
+   arch/x86/entry/syscall_64.o
+   arch/x86/entry/vdso/extable.o
+   arch/x86/entry/vdso/vdso64/vdso64-image.o
+   arch/x86/entry/vdso/vdso64/vgetcpu.o
+   arch/x86/entry/vdso/vma.o
+   arch/x86/entry/vsyscall/vsyscall_64.o
+   arch/x86/events/amd/lbr.o
+   arch/x86/events/intel/uncore_discovery.o
+   arch/x86/events/intel/uncore_nhmex.o
+   arch/x86/events/intel/uncore_snb.o
+   arch/x86/events/probe.o
+   arch/x86/events/utils.o
+   arch/x86/kernel/amd_nb.o
+   arch/x86/kernel/amd_node.o
+   arch/x86/kernel/apic/apic_common.o
+   arch/x86/kernel/apic/apic_flat_64.o
+   arch/x86/kernel/apic/apic_noop.o
+   arch/x86/kernel/apic/init.o
+   arch/x86/kernel/apic/ipi.o
+   arch/x86/kernel/apic/probe_64.o
+   arch/x86/kernel/apic/vector.o
+   arch/x86/kernel/bootflag.o
+   arch/x86/kernel/cet.o
+   arch/x86/kernel/cpu/amd_cache_disable.o
+   arch/x86/kernel/cpu/aperfmperf.o
+   arch/x86/kernel/cpu/capflags.o
+   arch/x86/kernel/cpu/centaur.o
+   arch/x86/kernel/cpu/cpuid-deps.o
+   arch/x86/kernel/cpu/cpuid_0x2_table.o
+   arch/x86/kernel/cpu/cpuid_parser.o
+   arch/x86/kernel/cpu/feat_ctl.o
+   arch/x86/kernel/cpu/hygon.o
+   arch/x86/kernel/cpu/intel.o
+   arch/x86/kernel/cpu/match.o
+   arch/x86/kernel/cpu/perfctr-watchdog.o
+   arch/x86/kernel/cpu/powerflags.o
+   arch/x86/kernel/cpu/proc.o
+   arch/x86/kernel/cpu/scattered.o
+   arch/x86/kernel/cpu/topology_ext.o
+   arch/x86/kernel/cpu/tsx.o
+   arch/x86/kernel/cpu/umwait.o
+   arch/x86/kernel/cpu/zhaoxin.o
+   arch/x86/kernel/e820.o
+   arch/x86/kernel/early-quirks.o
+   arch/x86/kernel/ebda.o
+   arch/x86/kernel/fpu/core.o
+   arch/x86/kernel/fpu/regset.o
+   arch/x86/kernel/hpet.o
+   arch/x86/kernel/hw_breakpoint.o
+   arch/x86/kernel/i8237.o
+   arch/x86/kernel/i8253.o
+   arch/x86/kernel/i8259.o
+   arch/x86/kernel/idt.o
+   arch/x86/kernel/io_delay.o
+   arch/x86/kernel/ioport.o
+   arch/x86/kernel/irq_64.o
+   arch/x86/kernel/kdebugfs.o
+   arch/x86/kernel/ksysfs.o
+   arch/x86/kernel/mpparse.o
+   arch/x86/kernel/pci-dma.o
+   arch/x86/kernel/perf_regs.o
+   arch/x86/kernel/platform-quirks.o
+   arch/x86/kernel/probe_roms.o
+   arch/x86/kernel/process.o
+   arch/x86/kernel/process_64.o
+   arch/x86/kernel/quirks.o
+   arch/x86/kernel/resource.o
+   arch/x86/kernel/rtc.o
+   arch/x86/kernel/signal.o
+   arch/x86/kernel/stacktrace.o
+   arch/x86/kernel/step.o
+   arch/x86/kernel/sys_x86_64.o
+   arch/x86/kernel/time.o
+   arch/x86/kernel/trace_clock.o
+   arch/x86/kernel/tsc_msr.o
+   arch/x86/kernel/tsc_sync.o
+   arch/x86/kernel/unwind_guess.o
+   arch/x86/kernel/vsmp_64.o
+   arch/x86/lib/cmdline.o
+   arch/x86/lib/copy_mc.o
+   arch/x86/lib/cpu.o
+   arch/x86/lib/csum-wrappers_64.o
+   arch/x86/lib/delay.o
+   arch/x86/lib/insn.o
+   arch/x86/lib/iomem.o
+   arch/x86/lib/misc.o
+   arch/x86/lib/msr-reg-export.o
+   arch/x86/lib/pc-conf-reg.o
+   arch/x86/lib/usercopy.o
+   arch/x86/lib/usercopy_64.o
+   arch/x86/mm/cpu_entry_area.o
+   arch/x86/mm/extable.o
+   arch/x86/mm/init.o
+   arch/x86/mm/maccess.o
+   arch/x86/mm/mmap.o
+   arch/x86/mm/pgprot.o
+   arch/x86/mm/physaddr.o
+   arch/x86/mm/pkeys.o
+   arch/x86/pci/amd_bus.o
+   arch/x86/pci/common.o
+   arch/x86/pci/early.o
+   arch/x86/pci/fixup.o
+   arch/x86/pci/init.o
+   arch/x86/pci/legacy.o
+   arch/x86/video/video-common.o
+   arch/x86/virt/svm/cmdline.o
+   block/badblocks.o
+   block/blk-rq-qos.o
+   block/early-lookup.o
+   block/ioprio.o
+   drivers/base/bus.o
+   drivers/base/class.o
+   drivers/base/container.o
+   drivers/base/driver.o
+   drivers/base/faux.o
+   drivers/base/firmware.o
+   drivers/base/firmware_loader/builtin/main.o
+   drivers/base/init.o
+   drivers/base/map.o
+   drivers/base/platform.o
+   drivers/base/swnode.o
+   drivers/base/topology.o
+   drivers/base/transport_class.o
+   drivers/char/mem.o
+   drivers/clocksource/i8253.o
+   drivers/firmware/sysfb.o
+   drivers/firmware/sysfb_simplefb.o
+   drivers/hid/hid-generic.o
+   drivers/hid/hid-input.o
+   drivers/input/ff-core.o
+   drivers/input/input-compat.o
+   drivers/input/input-mt.o
+   drivers/input/input-poller.o
+   drivers/input/keyboard/atkbd.o
+   drivers/input/mouse/byd.o
+   drivers/input/mouse/cypress_ps2.o
+   drivers/input/mouse/focaltech.o
+   drivers/input/mouse/logips2pp.o
+   drivers/input/mouse/psmouse-base.o
+   drivers/input/mouse/synaptics.o
+   drivers/input/mouse/trackpoint.o
+   drivers/input/touch-overlay.o
+   drivers/input/touchscreen.o
+   drivers/input/vivaldi-fmap.o
+   drivers/misc/eeprom/eeprom_93cx6.o
+   drivers/pci/bus.o
+   drivers/pci/devres.o
+   drivers/pci/host-bridge.o
+   drivers/pci/iomap.o
+   drivers/pci/irq.o
+   drivers/pci/mmap.o
+   drivers/pci/msi/pcidev_msi.o
+   drivers/pci/pci-driver.o
+   drivers/pci/proc.o
+   drivers/pci/quirks.o
+   drivers/pci/rebar.o
+   drivers/pci/remove.o
+   drivers/pci/search.o
+   drivers/pci/vc.o
+   drivers/pci/vpd.o
+   drivers/rtc/rtc-mc146818-lib.o
+   drivers/tty/n_null.o
+   drivers/tty/serial/8250/8250_early.o
+   drivers/tty/serial/earlycon.o
+   drivers/tty/serial/serial_base_bus.o
+   drivers/tty/serial/serial_ctrl.o
+   drivers/tty/tty_baudrate.o
+   drivers/tty/tty_buffer.o
+   drivers/tty/tty_mutex.o
+   drivers/tty/vt/consolemap_deftbl.o
+   drivers/tty/vt/defkeymap.o
+   drivers/tty/vt/selection.o
+   drivers/video/fbdev/core/bitblit.o
+   drivers/video/fbdev/core/fb_backlight.o
+   drivers/video/fbdev/core/fb_cmdline.o
+   drivers/video/fbdev/core/fb_info.o
+   drivers/video/fbdev/core/fb_io_fops.o
+   drivers/video/fbdev/core/fb_notify.o
+   drivers/video/fbdev/core/fb_procfs.o
+   drivers/video/fbdev/core/fbcmap.o
+   drivers/video/fbdev/core/fbcvt.o
+   drivers/video/fbdev/core/fbmem.o
+   drivers/video/fbdev/core/fbmon.o
+   drivers/video/fbdev/core/modedb.o
+   drivers/video/fbdev/core/softcursor.o
+   drivers/video/fbdev/simplefb.o
+   drivers/video/nomodeset.o
+   drivers/video/screen_info_generic.o
+   drivers/video/screen_info_pci.o
+   drivers/virtio/virtio.o
+   drivers/virtio/virtio_anchor.o
+   drivers/virtio/virtio_pci_legacy_dev.o
+   drivers/virtio/virtio_pci_modern.o
+   drivers/virtio/virtio_pci_modern_dev.o
+   fs/anon_inodes.o
+   fs/attr.o
+   fs/bad_inode.o
+   fs/d_path.o
+   fs/failfs.o
+   fs/fcntl.o
+   fs/file_attr.o
+   fs/fs_dirent.o
+   fs/fs_parser.o
+   fs/fs_pin.o
+   fs/fsopen.o
+   fs/init.o
+   fs/iomap/direct-io.o
+   fs/iomap/fiemap.o
+   fs/iomap/iter.o
+   fs/iomap/seek.o
+   fs/iomap/swapfile.o
+   fs/iomap/trace.o
+   fs/kernfs/inode.o
+   fs/kernfs/symlink.o
+   fs/libfs.o
+   fs/mnt_idmapping.o
+   fs/nullfs.o
+   fs/proc/base.o
+   fs/proc/cmdline.o
+   fs/proc/consoles.o
+   fs/proc/cpuinfo.o
+   fs/proc/devices.o
+   fs/proc/fd.o
+   fs/proc/generic.o
+   fs/proc/kmsg.o
+   fs/proc/loadavg.o
+   fs/proc/meminfo.o
+   fs/proc/page.o
+   fs/proc/proc_tty.o
+   fs/proc/self.o
+   fs/proc/softirqs.o
+   fs/proc/stat.o
+   fs/proc/thread_self.o
+   fs/proc/uptime.o
+   fs/proc/util.o
+   fs/proc/version.o
+   fs/proc_namespace.o
+   fs/ramfs/file-mmu.o
+   fs/remap_range.o
+   fs/seq_file.o
+   fs/stack.o
+   fs/stat.o
+   fs/statfs.o
+   fs/sync.o
+   fs/sysfs/dir.o
+   fs/sysfs/file.o
+   fs/sysfs/symlink.o
+   fs/utimes.o
+   fs/xattr.o
+   init/calibrate.o
+   init/noinitramfs.o
+   kernel/capability.o
+   kernel/dma.o
+   kernel/dma/direct.o
+   kernel/dma/remap.o
+   kernel/dma/swiotlb.o
+   kernel/entry/common.o
+   kernel/entry/syscall-common.o
+   kernel/events/ring_buffer.o
+   kernel/exec_domain.o
+   kernel/exec_state.o
+   kernel/iomem.o
+   kernel/irq/autoprobe.o
+   kernel/irq/devres.o
+   kernel/irq/dummychip.o
+   kernel/irq/handle.o
+   kernel/irq/kexec.o
+   kernel/irq/proc.o
+   kernel/irq/resend.o
+   kernel/irq/spurious.o
+   kernel/irq_work.o
+   kernel/ksyms_common.o
+   kernel/locking/rwsem.o
+   kernel/locking/semaphore.o
+   kernel/notifier.o
+   kernel/nscommon.o
+   kernel/panic.o
+   kernel/power/qos.o
+   kernel/printk/printk_ringbuffer.o
+   kernel/printk/printk_safe.o
+   kernel/range.o
+   kernel/rcu/update.o
+   kernel/regset.o
+   kernel/signal.o
+   kernel/softirq.o
+   kernel/static_call.o
+   kernel/static_call_inline.o
+   kernel/sys_ni.o
+   kernel/sysctl.o
+   kernel/task_work.o
+   kernel/time/jiffies.o
+   kernel/time/posix-stubs.o
+   kernel/time/sleep_timeout.o
+   kernel/time/tick-common.o
+   kernel/time/time.o
+   kernel/time/timeconv.o
+   kernel/time/timecounter.o
+   kernel/time/timer_list.o
+   kernel/time/vsyscall.o
+   kernel/unwind/user.o
+   lib/argv_split.o
+   lib/bcd.o
+   lib/bitmap-str.o
+   lib/bitmap.o
+   lib/bitrev.o
+   lib/bsearch.o
+   lib/bucket_locks.o
+   lib/buildid.o
+   lib/bust_spinlocks.o
+   lib/clz_ctz.o
+   lib/cmdline.o
+   lib/crc/crc32-main.o
+   lib/crypto/blake2s.o
+   lib/crypto/chacha-block-generic.o
+   lib/ctype.o
+   lib/debug_locks.o
+   lib/dec_and_lock.o
+   lib/decompress.o
+   lib/devres.o
+   lib/earlycpio.o
+   lib/errseq.o
+   lib/find_bit.o
+   lib/flex_proportions.o
+   lib/fonts/fonts.o
+   lib/generic-radix-tree.o
+   lib/group_cpus.o
+   lib/hexdump.o
+   lib/iomap.o
+   lib/iomap_copy.o
+   lib/iomem_copy.o
+   lib/irq_regs.o
+   lib/is_single_threaded.o
+   lib/kfifo.o
+   lib/kstrtox.o
+   lib/list_sort.o
+   lib/llist.o
+   lib/lockref.o
+   lib/lwq.o
+   lib/maple_tree.o
+   lib/math/div64.o
+   lib/math/gcd.o
+   lib/math/int_log.o
+   lib/math/int_pow.o
+   lib/math/int_sqrt.o
+   lib/math/lcm.o
+   lib/math/rational.o
+   lib/math/reciprocal_div.o
+   lib/memcat_p.o
+   lib/memweight.o
+   lib/nmi_backtrace.o
+   lib/once.o
+   lib/parser.o
+   lib/plist.o
+   lib/radix-tree.o
+   lib/random32.o
+   lib/ratelimit.o
+   lib/rbtree.o
+   lib/rcuref.o
+   lib/refcount.o
+   lib/seq_buf.o
+   lib/sg_pool.o
+   lib/siphash.o
+   lib/sort.o
+   lib/string.o
+   lib/string_helpers.o
+   lib/sys_info.o
+   lib/syscall.o
+   lib/timerqueue.o
+   lib/uuid.o
+   lib/win_minmax.o
+   lib/xarray.o
+   mm/compaction.o
+   mm/dmapool.o
+   mm/early_ioremap.o
+   mm/fadvise.o
+   mm/folio-compat.o
+   mm/highmem.o
+   mm/interval_tree.o
+   mm/mlock.o
+   mm/mmap.o
+   mm/mmap_lock.o
+   mm/mmzone.o
+   mm/mseal.o
+   mm/msync.o
+   mm/page_frag_cache.o
+   mm/page_io.o
+   mm/page_vma_mapped.o
+   mm/readahead.o
+   mm/shmem.o
+   mm/show_mem.o
+   mm/sparse.o
+   mm/swap_state.o
+   mm/truncate.o
+   mm/vma_init.o
+   scripts/mod/empty.o
+   security/min_addr.o
+   tools/objtool/libsubcmd/subcmd-config.o

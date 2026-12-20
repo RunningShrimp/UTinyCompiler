@@ -1,0 +1,463 @@
+# RP17 -> RP18 movement details (fix/v08/rp18-movement.txt, r14-movement.sh):
+# TUs covered: rp17=810 rp18=810
+RP17 pass -> RP18 pass : 29
+RP17 pass -> RP18 fail : 0
+RP17 fail -> RP18 PASS : 394
+  FIXED arch/x86/boot/compressed/cmdline.o
+  FIXED arch/x86/boot/compressed/error.o
+  FIXED arch/x86/boot/compressed/idt_64.o
+  FIXED arch/x86/boot/compressed/pgtable_64.o
+  FIXED arch/x86/boot/startup/gdt_idt.o
+  FIXED arch/x86/boot/startup/map_kernel.o
+  FIXED arch/x86/entry/common.o
+  FIXED arch/x86/entry/syscall_64.o
+  FIXED arch/x86/entry/vdso/extable.o
+  FIXED arch/x86/entry/vdso/vdso64/vdso64-image.o
+  FIXED arch/x86/entry/vdso/vdso64/vgetcpu.o
+  FIXED arch/x86/entry/vdso/vma.o
+  FIXED arch/x86/entry/vsyscall/vsyscall_64.o
+  FIXED arch/x86/events/amd/lbr.o
+  FIXED arch/x86/events/intel/uncore_discovery.o
+  FIXED arch/x86/events/intel/uncore_nhmex.o
+  FIXED arch/x86/events/intel/uncore_snb.o
+  FIXED arch/x86/events/probe.o
+  FIXED arch/x86/events/utils.o
+  FIXED arch/x86/kernel/amd_nb.o
+  FIXED arch/x86/kernel/amd_node.o
+  FIXED arch/x86/kernel/apic/apic_common.o
+  FIXED arch/x86/kernel/apic/apic_flat_64.o
+  FIXED arch/x86/kernel/apic/apic_noop.o
+  FIXED arch/x86/kernel/apic/init.o
+  FIXED arch/x86/kernel/apic/ipi.o
+  FIXED arch/x86/kernel/apic/probe_64.o
+  FIXED arch/x86/kernel/apic/vector.o
+  FIXED arch/x86/kernel/bootflag.o
+  FIXED arch/x86/kernel/cet.o
+  FIXED arch/x86/kernel/cpu/amd_cache_disable.o
+  FIXED arch/x86/kernel/cpu/aperfmperf.o
+  FIXED arch/x86/kernel/cpu/centaur.o
+  FIXED arch/x86/kernel/cpu/cpuid-deps.o
+  FIXED arch/x86/kernel/cpu/cpuid_0x2_table.o
+  FIXED arch/x86/kernel/cpu/cpuid_parser.o
+  FIXED arch/x86/kernel/cpu/feat_ctl.o
+  FIXED arch/x86/kernel/cpu/hygon.o
+  FIXED arch/x86/kernel/cpu/intel.o
+  FIXED arch/x86/kernel/cpu/match.o
+  FIXED arch/x86/kernel/cpu/perfctr-watchdog.o
+  FIXED arch/x86/kernel/cpu/powerflags.o
+  FIXED arch/x86/kernel/cpu/proc.o
+  FIXED arch/x86/kernel/cpu/scattered.o
+  FIXED arch/x86/kernel/cpu/topology_ext.o
+  FIXED arch/x86/kernel/cpu/tsx.o
+  FIXED arch/x86/kernel/cpu/umwait.o
+  FIXED arch/x86/kernel/cpu/zhaoxin.o
+  FIXED arch/x86/kernel/e820.o
+  FIXED arch/x86/kernel/early-quirks.o
+  FIXED arch/x86/kernel/ebda.o
+  FIXED arch/x86/kernel/fpu/core.o
+  FIXED arch/x86/kernel/fpu/regset.o
+  FIXED arch/x86/kernel/hpet.o
+  FIXED arch/x86/kernel/hw_breakpoint.o
+  FIXED arch/x86/kernel/i8237.o
+  FIXED arch/x86/kernel/i8253.o
+  FIXED arch/x86/kernel/i8259.o
+  FIXED arch/x86/kernel/idt.o
+  FIXED arch/x86/kernel/io_delay.o
+  FIXED arch/x86/kernel/ioport.o
+  FIXED arch/x86/kernel/irq_64.o
+  FIXED arch/x86/kernel/kdebugfs.o
+  FIXED arch/x86/kernel/ksysfs.o
+  FIXED arch/x86/kernel/mpparse.o
+  FIXED arch/x86/kernel/pci-dma.o
+  FIXED arch/x86/kernel/perf_regs.o
+  FIXED arch/x86/kernel/platform-quirks.o
+  FIXED arch/x86/kernel/probe_roms.o
+  FIXED arch/x86/kernel/process.o
+  FIXED arch/x86/kernel/process_64.o
+  FIXED arch/x86/kernel/quirks.o
+  FIXED arch/x86/kernel/resource.o
+  FIXED arch/x86/kernel/rtc.o
+  FIXED arch/x86/kernel/signal.o
+  FIXED arch/x86/kernel/stacktrace.o
+  FIXED arch/x86/kernel/step.o
+  FIXED arch/x86/kernel/sys_x86_64.o
+  FIXED arch/x86/kernel/time.o
+  FIXED arch/x86/kernel/trace_clock.o
+  FIXED arch/x86/kernel/tsc_msr.o
+  FIXED arch/x86/kernel/tsc_sync.o
+  FIXED arch/x86/kernel/unwind_guess.o
+  FIXED arch/x86/kernel/vsmp_64.o
+  FIXED arch/x86/lib/cmdline.o
+  FIXED arch/x86/lib/copy_mc.o
+  FIXED arch/x86/lib/cpu.o
+  FIXED arch/x86/lib/csum-wrappers_64.o
+  FIXED arch/x86/lib/delay.o
+  FIXED arch/x86/lib/insn.o
+  FIXED arch/x86/lib/iomem.o
+  FIXED arch/x86/lib/msr-reg-export.o
+  FIXED arch/x86/lib/pc-conf-reg.o
+  FIXED arch/x86/lib/usercopy.o
+  FIXED arch/x86/lib/usercopy_64.o
+  FIXED arch/x86/mm/cpu_entry_area.o
+  FIXED arch/x86/mm/extable.o
+  FIXED arch/x86/mm/init.o
+  FIXED arch/x86/mm/maccess.o
+  FIXED arch/x86/mm/mmap.o
+  FIXED arch/x86/mm/pgprot.o
+  FIXED arch/x86/mm/physaddr.o
+  FIXED arch/x86/mm/pkeys.o
+  FIXED arch/x86/pci/amd_bus.o
+  FIXED arch/x86/pci/common.o
+  FIXED arch/x86/pci/early.o
+  FIXED arch/x86/pci/fixup.o
+  FIXED arch/x86/pci/init.o
+  FIXED arch/x86/pci/legacy.o
+  FIXED arch/x86/video/video-common.o
+  FIXED arch/x86/virt/svm/cmdline.o
+  FIXED block/badblocks.o
+  FIXED block/blk-rq-qos.o
+  FIXED block/early-lookup.o
+  FIXED block/ioprio.o
+  FIXED drivers/base/bus.o
+  FIXED drivers/base/class.o
+  FIXED drivers/base/container.o
+  FIXED drivers/base/driver.o
+  FIXED drivers/base/faux.o
+  FIXED drivers/base/firmware.o
+  FIXED drivers/base/firmware_loader/builtin/main.o
+  FIXED drivers/base/init.o
+  FIXED drivers/base/map.o
+  FIXED drivers/base/platform.o
+  FIXED drivers/base/swnode.o
+  FIXED drivers/base/topology.o
+  FIXED drivers/base/transport_class.o
+  FIXED drivers/char/mem.o
+  FIXED drivers/clocksource/i8253.o
+  FIXED drivers/firmware/sysfb.o
+  FIXED drivers/firmware/sysfb_simplefb.o
+  FIXED drivers/hid/hid-generic.o
+  FIXED drivers/hid/hid-input.o
+  FIXED drivers/input/ff-core.o
+  FIXED drivers/input/input-compat.o
+  FIXED drivers/input/input-mt.o
+  FIXED drivers/input/input-poller.o
+  FIXED drivers/input/keyboard/atkbd.o
+  FIXED drivers/input/mouse/byd.o
+  FIXED drivers/input/mouse/cypress_ps2.o
+  FIXED drivers/input/mouse/focaltech.o
+  FIXED drivers/input/mouse/logips2pp.o
+  FIXED drivers/input/mouse/psmouse-base.o
+  FIXED drivers/input/mouse/synaptics.o
+  FIXED drivers/input/mouse/trackpoint.o
+  FIXED drivers/input/touch-overlay.o
+  FIXED drivers/input/touchscreen.o
+  FIXED drivers/input/vivaldi-fmap.o
+  FIXED drivers/misc/eeprom/eeprom_93cx6.o
+  FIXED drivers/pci/bus.o
+  FIXED drivers/pci/devres.o
+  FIXED drivers/pci/host-bridge.o
+  FIXED drivers/pci/iomap.o
+  FIXED drivers/pci/irq.o
+  FIXED drivers/pci/mmap.o
+  FIXED drivers/pci/msi/pcidev_msi.o
+  FIXED drivers/pci/pci-driver.o
+  FIXED drivers/pci/proc.o
+  FIXED drivers/pci/quirks.o
+  FIXED drivers/pci/rebar.o
+  FIXED drivers/pci/remove.o
+  FIXED drivers/pci/search.o
+  FIXED drivers/pci/vc.o
+  FIXED drivers/pci/vpd.o
+  FIXED drivers/rtc/rtc-mc146818-lib.o
+  FIXED drivers/tty/n_null.o
+  FIXED drivers/tty/serial/8250/8250_early.o
+  FIXED drivers/tty/serial/earlycon.o
+  FIXED drivers/tty/serial/serial_base_bus.o
+  FIXED drivers/tty/serial/serial_ctrl.o
+  FIXED drivers/tty/tty_baudrate.o
+  FIXED drivers/tty/tty_buffer.o
+  FIXED drivers/tty/tty_mutex.o
+  FIXED drivers/tty/vt/defkeymap.o
+  FIXED drivers/tty/vt/selection.o
+  FIXED drivers/video/fbdev/core/bitblit.o
+  FIXED drivers/video/fbdev/core/fb_backlight.o
+  FIXED drivers/video/fbdev/core/fb_cmdline.o
+  FIXED drivers/video/fbdev/core/fb_info.o
+  FIXED drivers/video/fbdev/core/fb_io_fops.o
+  FIXED drivers/video/fbdev/core/fb_notify.o
+  FIXED drivers/video/fbdev/core/fb_procfs.o
+  FIXED drivers/video/fbdev/core/fbcmap.o
+  FIXED drivers/video/fbdev/core/fbcvt.o
+  FIXED drivers/video/fbdev/core/fbmem.o
+  FIXED drivers/video/fbdev/core/fbmon.o
+  FIXED drivers/video/fbdev/core/modedb.o
+  FIXED drivers/video/fbdev/core/softcursor.o
+  FIXED drivers/video/fbdev/simplefb.o
+  FIXED drivers/video/nomodeset.o
+  FIXED drivers/video/screen_info_generic.o
+  FIXED drivers/video/screen_info_pci.o
+  FIXED drivers/virtio/virtio.o
+  FIXED drivers/virtio/virtio_anchor.o
+  FIXED drivers/virtio/virtio_pci_legacy_dev.o
+  FIXED drivers/virtio/virtio_pci_modern.o
+  FIXED drivers/virtio/virtio_pci_modern_dev.o
+  FIXED fs/anon_inodes.o
+  FIXED fs/attr.o
+  FIXED fs/bad_inode.o
+  FIXED fs/d_path.o
+  FIXED fs/failfs.o
+  FIXED fs/fcntl.o
+  FIXED fs/file_attr.o
+  FIXED fs/fs_dirent.o
+  FIXED fs/fs_parser.o
+  FIXED fs/fs_pin.o
+  FIXED fs/fsopen.o
+  FIXED fs/init.o
+  FIXED fs/iomap/direct-io.o
+  FIXED fs/iomap/fiemap.o
+  FIXED fs/iomap/iter.o
+  FIXED fs/iomap/seek.o
+  FIXED fs/iomap/swapfile.o
+  FIXED fs/iomap/trace.o
+  FIXED fs/kernfs/inode.o
+  FIXED fs/kernfs/symlink.o
+  FIXED fs/libfs.o
+  FIXED fs/mnt_idmapping.o
+  FIXED fs/nullfs.o
+  FIXED fs/proc/base.o
+  FIXED fs/proc/cmdline.o
+  FIXED fs/proc/consoles.o
+  FIXED fs/proc/cpuinfo.o
+  FIXED fs/proc/devices.o
+  FIXED fs/proc/fd.o
+  FIXED fs/proc/generic.o
+  FIXED fs/proc/kmsg.o
+  FIXED fs/proc/loadavg.o
+  FIXED fs/proc/meminfo.o
+  FIXED fs/proc/page.o
+  FIXED fs/proc/proc_tty.o
+  FIXED fs/proc/self.o
+  FIXED fs/proc/softirqs.o
+  FIXED fs/proc/stat.o
+  FIXED fs/proc/thread_self.o
+  FIXED fs/proc/uptime.o
+  FIXED fs/proc/util.o
+  FIXED fs/proc/version.o
+  FIXED fs/proc_namespace.o
+  FIXED fs/ramfs/file-mmu.o
+  FIXED fs/remap_range.o
+  FIXED fs/seq_file.o
+  FIXED fs/stack.o
+  FIXED fs/stat.o
+  FIXED fs/statfs.o
+  FIXED fs/sync.o
+  FIXED fs/sysfs/dir.o
+  FIXED fs/sysfs/file.o
+  FIXED fs/sysfs/symlink.o
+  FIXED fs/utimes.o
+  FIXED fs/xattr.o
+  FIXED init/calibrate.o
+  FIXED init/noinitramfs.o
+  FIXED kernel/capability.o
+  FIXED kernel/dma.o
+  FIXED kernel/dma/direct.o
+  FIXED kernel/dma/remap.o
+  FIXED kernel/dma/swiotlb.o
+  FIXED kernel/entry/common.o
+  FIXED kernel/entry/syscall-common.o
+  FIXED kernel/events/ring_buffer.o
+  FIXED kernel/exec_domain.o
+  FIXED kernel/exec_state.o
+  FIXED kernel/iomem.o
+  FIXED kernel/irq/autoprobe.o
+  FIXED kernel/irq/devres.o
+  FIXED kernel/irq/dummychip.o
+  FIXED kernel/irq/handle.o
+  FIXED kernel/irq/kexec.o
+  FIXED kernel/irq/proc.o
+  FIXED kernel/irq/resend.o
+  FIXED kernel/irq/spurious.o
+  FIXED kernel/irq_work.o
+  FIXED kernel/ksyms_common.o
+  FIXED kernel/locking/rwsem.o
+  FIXED kernel/locking/semaphore.o
+  FIXED kernel/notifier.o
+  FIXED kernel/nscommon.o
+  FIXED kernel/panic.o
+  FIXED kernel/power/qos.o
+  FIXED kernel/printk/printk_ringbuffer.o
+  FIXED kernel/printk/printk_safe.o
+  FIXED kernel/range.o
+  FIXED kernel/rcu/update.o
+  FIXED kernel/regset.o
+  FIXED kernel/signal.o
+  FIXED kernel/softirq.o
+  FIXED kernel/static_call.o
+  FIXED kernel/static_call_inline.o
+  FIXED kernel/sysctl.o
+  FIXED kernel/task_work.o
+  FIXED kernel/time/jiffies.o
+  FIXED kernel/time/posix-stubs.o
+  FIXED kernel/time/sleep_timeout.o
+  FIXED kernel/time/tick-common.o
+  FIXED kernel/time/time.o
+  FIXED kernel/time/timeconv.o
+  FIXED kernel/time/timer_list.o
+  FIXED kernel/time/vsyscall.o
+  FIXED kernel/unwind/user.o
+  FIXED lib/argv_split.o
+  FIXED lib/bitmap-str.o
+  FIXED lib/bitmap.o
+  FIXED lib/bitrev.o
+  FIXED lib/bsearch.o
+  FIXED lib/bucket_locks.o
+  FIXED lib/buildid.o
+  FIXED lib/bust_spinlocks.o
+  FIXED lib/clz_ctz.o
+  FIXED lib/cmdline.o
+  FIXED lib/crc/crc32-main.o
+  FIXED lib/crypto/blake2s.o
+  FIXED lib/crypto/chacha-block-generic.o
+  FIXED lib/debug_locks.o
+  FIXED lib/dec_and_lock.o
+  FIXED lib/decompress.o
+  FIXED lib/devres.o
+  FIXED lib/earlycpio.o
+  FIXED lib/errseq.o
+  FIXED lib/find_bit.o
+  FIXED lib/flex_proportions.o
+  FIXED lib/fonts/fonts.o
+  FIXED lib/generic-radix-tree.o
+  FIXED lib/group_cpus.o
+  FIXED lib/hexdump.o
+  FIXED lib/iomap.o
+  FIXED lib/iomap_copy.o
+  FIXED lib/iomem_copy.o
+  FIXED lib/irq_regs.o
+  FIXED lib/is_single_threaded.o
+  FIXED lib/kfifo.o
+  FIXED lib/kstrtox.o
+  FIXED lib/list_sort.o
+  FIXED lib/llist.o
+  FIXED lib/lockref.o
+  FIXED lib/lwq.o
+  FIXED lib/maple_tree.o
+  FIXED lib/math/div64.o
+  FIXED lib/math/gcd.o
+  FIXED lib/math/int_log.o
+  FIXED lib/math/int_sqrt.o
+  FIXED lib/math/lcm.o
+  FIXED lib/math/rational.o
+  FIXED lib/math/reciprocal_div.o
+  FIXED lib/memcat_p.o
+  FIXED lib/memweight.o
+  FIXED lib/nmi_backtrace.o
+  FIXED lib/once.o
+  FIXED lib/parser.o
+  FIXED lib/plist.o
+  FIXED lib/radix-tree.o
+  FIXED lib/random32.o
+  FIXED lib/ratelimit.o
+  FIXED lib/rbtree.o
+  FIXED lib/rcuref.o
+  FIXED lib/refcount.o
+  FIXED lib/seq_buf.o
+  FIXED lib/sg_pool.o
+  FIXED lib/siphash.o
+  FIXED lib/sort.o
+  FIXED lib/string.o
+  FIXED lib/string_helpers.o
+  FIXED lib/sys_info.o
+  FIXED lib/syscall.o
+  FIXED lib/timerqueue.o
+  FIXED lib/uuid.o
+  FIXED lib/win_minmax.o
+  FIXED lib/xarray.o
+  FIXED mm/compaction.o
+  FIXED mm/dmapool.o
+  FIXED mm/early_ioremap.o
+  FIXED mm/fadvise.o
+  FIXED mm/folio-compat.o
+  FIXED mm/highmem.o
+  FIXED mm/interval_tree.o
+  FIXED mm/mlock.o
+  FIXED mm/mmap.o
+  FIXED mm/mmap_lock.o
+  FIXED mm/mmzone.o
+  FIXED mm/mseal.o
+  FIXED mm/msync.o
+  FIXED mm/page_frag_cache.o
+  FIXED mm/page_io.o
+  FIXED mm/page_vma_mapped.o
+  FIXED mm/readahead.o
+  FIXED mm/shmem.o
+  FIXED mm/show_mem.o
+  FIXED mm/sparse.o
+  FIXED mm/swap_state.o
+  FIXED mm/truncate.o
+  FIXED mm/vma_init.o
+  FIXED security/min_addr.o
+RP17 fail -> RP18 fail : 387
+among fail->fail by n_other: fewer=281 same=106 more=0
+
+# RP17 first other error -> RP18 first other error (fail->fail groups, top 30)
+     9  E-C11-DECLARATION | include/linux/blk-mq.h:801:5  ==>  E-IR-TYPE | None:None:None  | e.g. block/blk-lib.o
+     8  E-C11-LVALUE | include/linux/mm.h:1126:24  ==>  E-IR-TYPE | None:None:None  | e.g. mm/list_lru.o
+     7  E-C11-SYNTAX | include/linux/efi.h:1127:13  ==>  E-C11-SYNTAX | include/linux/efi.h:1127:13  | e.g. arch/x86/mm/ioremap.o
+     6  E-PP-INCLUDE-NOT-FOUND | tools/include/linux/types.h:5:1  ==>  E-PP-INCLUDE-NOT-FOUND | tools/include/linux/types.h:5:1  | e.g. tools/objtool/libctype.o
+     4  E-C11-SYNTAX | include/linux/filter.h:1846:24  ==>  E-C11-SYNTAX | include/linux/filter.h:1846:24  | e.g. kernel/extable.o
+     4  E-CHECK-UNINIT-READ | include/linux/dmaengine.h:1125:39  ==>  E-CHECK-UNINIT-READ | include/linux/dmaengine.h:1125:39  | e.g. drivers/tty/serial/8250/8250_lpss.o
+     4  E-ABI-INT128-UNSUPPORTED | include/vdso/math64.h:52:17  ==>  E-IR-TYPE | None:None:None  | e.g. drivers/misc/mei/init.o
+     3  E-TYPE-UNKNOWN-FIELD | include/linux/bpfptr.h:18:20  ==>  E-IR-TYPE | None:None:None  | e.g. drivers/base/property.o
+     3  E-C11-SYNTAX | include/linux/memory-tiers.h:111:1  ==>  E-C11-SYNTAX | include/linux/memory-tiers.h:111:1  | e.g. mm/memory.o
+     3  E-TYPE-UNKNOWN-FIELD | include/linux/irq_work.h:32:68  ==>  E-IR-TYPE | None:None:None  | e.g. kernel/irq/chip.o
+     3  E-PP-INCLUDE-NOT-FOUND | arch/x86/tools/relocs.h:5:1  ==>  E-PP-INCLUDE-NOT-FOUND | arch/x86/tools/relocs.h:5:1  | e.g. arch/x86/tools/relocs_64.o
+     2  E-C11-SYNTAX | include/net/ipv6.h:1030:20  ==>  E-C11-SYNTAX | include/net/ipv6.h:1030:20  | e.g. lib/vsprintf.o
+     2  E-C11-SYNTAX | include/uapi/linux/hdreg.h:58:3  ==>  E-C11-SYNTAX | include/uapi/linux/hdreg.h:58:3  | e.g. block/ioctl.o
+     2  E-C11-LVALUE | include/linux/mm.h:1126:24  ==>  E-C11-SYNTAX | init/version-timestamp.c:11:1  | e.g. init/version.o
+     2  E-TYPE-ASSIGN | arch/x86/include/asm/realmode.h:86:1  ==>  E-TYPE-ASSIGN | arch/x86/include/asm/realmode.h:86:1  | e.g. arch/x86/kernel/head64.o
+     2  E-C11-LVALUE | include/linux/mm.h:1126:24  ==>  E-TYPE-ASSIGN | include/uapi/linux/virtio_ring.h:201:14  | e.g. drivers/virtio/virtio_pci_common.o
+     2  E-C11-SYNTAX | :1:1  ==>  E-C11-SYNTAX | :1:1  | e.g. kernel/sys.o
+     2  E-C11-SYNTAX | include/crypto/sha3.h:119:7  ==>  E-C11-SYNTAX | include/linux/crypto.h:484:17  | e.g. arch/x86/kernel/setup.o
+     1  E-C11-SYNTAX | arch/x86/mm/tlb.c:484:1  ==>  E-C11-SYNTAX | arch/x86/mm/tlb.c:484:1  | e.g. arch/x86/mm/tlb.o
+     1  E-CHECK-MISSING-RETURN | arch/x86/include/asm/apic.h:253:51  ==>  E-TYPE-ASSIGN | arch/x86/include/asm/realmode.h:86:1  | e.g. arch/x86/kernel/x86_init.o
+     1  E-C11-SYNTAX | fs/namei.c:2629:17  ==>  E-C11-SYNTAX | fs/namei.c:2629:17  | e.g. fs/namei.o
+     1  E-C11-SYNTAX | fs/fserror.c:32:1  ==>  E-C11-SYNTAX | fs/fserror.c:32:1  | e.g. fs/fserror.o
+     1  E-TYPE-ASSIGN | arch/x86/boot/pm.c:69:19  ==>  E-TYPE-ASSIGN | arch/x86/boot/pm.c:69:19  | e.g. arch/x86/boot/pm.o
+     1  E-CHECK-UNINIT-READ | drivers/tty/serial/8250/8250_port.c:1276:21  ==>  E-CHECK-UNINIT-READ | drivers/tty/serial/8250/8250_port.c:1276:21  | e.g. drivers/tty/serial/8250/8250_port.o
+     1  E-C11-LVALUE | include/linux/mm.h:1126:24  ==>  E-C11-DECLARATION | fs/iomap/ioend.c:79:1  | e.g. fs/iomap/ioend.o
+     1  E-C11-DECLARATION | block/blk-mq-sched.c:61:1  ==>  E-CHECK-UNINIT-READ | block/blk-mq-sched.c:545:11  | e.g. block/blk-mq-sched.o
+     1  E-C11-SYNTAX | drivers/tty/serial/8250/8250_exar.c:782:50  ==>  E-C11-SYNTAX | drivers/tty/serial/8250/8250_exar.c:782:50  | e.g. drivers/tty/serial/8250/8250_exar.o
+     1  E-TYPE-CONST-WRITE | drivers/video/console/vgacon.c:195:3  ==>  E-TYPE-CONST-WRITE | drivers/video/console/vgacon.c:195:3  | e.g. drivers/video/console/vgacon.o
+     1  E-C11-DECLARATION | drivers/base/core.c:1268:12  ==>  E-CHECK-UNINIT-READ | drivers/base/core.c:1324:17  | e.g. drivers/base/core.o
+     1  E-CHECK-MISSING-RETURN | arch/x86/include/asm/apic.h:253:51  ==>  E-CHECK-UNINIT-READ | arch/x86/kernel/tsc.c:643:1  | e.g. arch/x86/kernel/tsc.o
+
+# RP18 first-error distribution (all failures vs image+boot)
+  E-C11-SYNTAX                         all=125  img+boot=125
+  E-CHECK-UNINIT-READ                  all=68   img+boot=68
+  E-PP-INCLUDE-NOT-FOUND               all=41   img+boot=5
+  E-C11-DECLARATION                    all=40   img+boot=40
+  E-IR-TYPE                            all=30   img+boot=30
+  E-TYPE-ASSIGN                        all=15   img+boot=15
+  E-TYPE-QUALIFIER-DISCARD             all=12   img+boot=12
+  E-TYPE-INCOMPLETE                    all=10   img+boot=10
+  E-TYPE-CONST-WRITE                   all=7    img+boot=7
+  E-LOCAL-SLOT-LIMIT                   all=5    img+boot=5
+  E-CHECK-ARRAY-BOUNDS                 all=5    img+boot=5
+  E-TYPE-BITFIELD                      all=3    img+boot=3
+  E-TYPE-OPERATOR                      all=3    img+boot=3
+  E-C11-LVALUE                         all=3    img+boot=3
+  E-TYPE-STRUCT-INIT                   all=2    img+boot=2
+  E-C11-STATIC-INIT                    all=2    img+boot=2
+  E-UNSUPPORTED-FEATURE                all=2    img+boot=0
+  E-CHECK-MISSING-RETURN               all=2    img+boot=2
+  E-TYPE-ARRAY-LENGTH                  all=2    img+boot=2
+  E-C11-GENERIC-NO-MATCH               all=2    img+boot=2
+  E-IR-LOCAL                           all=1    img+boot=1
+  E-C11-UNDEFINED-FUNCTION             all=1    img+boot=1
+  E-TYPE-INDEX                         all=1    img+boot=1
+  E-TYPE-UNKNOWN-FIELD                 all=1    img+boot=1
+  E-IR-CAST                            all=1    img+boot=1
+  E-IR-SHAPE                           all=1    img+boot=1
+  E-IR-ENTRY                           all=1    img+boot=1
+  E-TYPE-UNION-INIT                    all=1    img+boot=1

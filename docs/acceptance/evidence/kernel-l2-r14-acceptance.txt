@@ -1,0 +1,101 @@
+# r14 acceptance, orchestrator run (output of r14-accept.sh, 2026-12-20 11:32)
+2026-12-20 11:22:27
+2026-12-20 11:22:27
+some avg10=30.57 avg60=49.26 avg300=47.04 total=5060713351
+r14 debug sha16=ccccc09fd44c1af7 mtime=2026-12-20 10:57:31 | r14 release sha16=45df73f39eb02f47 size=25180704 mtime=2026-12-20 10:58:36
+worktree: integrate/l2-fixes-r14 @ 62685c7 status=[]
+Cargo diff lines since r13: 0
+--- 98-snippet expected-rc matrix (r13 release control, r14 release, r14 debug)
+utiny-r13 sha16=7fa114fd8a74227b: 98 / 98 as expected; mismatches: none
+utiny-r14 sha16=45df73f39eb02f47: 98 / 98 as expected; mismatches: none
+utiny-r14-dbg sha16=ccccc09fd44c1af7: 98 / 98 as expected; mismatches: none
+--- 18-TU regression set (r13 vs r14 release)
+some avg10=0.00 avg60=10.08 avg300=33.79 total=5074649065
+bin utiny-r13 sha256=7fa114fd8a74227b size=25037744
+bin utiny-r14 sha256=45df73f39eb02f47 size=25180704
+boot_a20                             | rc=0 | rc=0
+boot_cmdline                         | rc=0 | rc=0
+boot_cpuflags                        | rc=0 | rc=0
+boot_early_serial_console            | rc=0 | rc=0
+boot_edd                             | rc=0 | rc=0
+boot_memory                          | rc=0 | rc=0
+boot_tty                             | rc=0 | rc=0
+boot_version                         | rc=0 | rc=0
+boot_video-bios                      | rc=0 | rc=0
+boot_video-mode                      | rc=0 | rc=0
+boot_compressed_cpuflags             | rc=0 | rc=0
+kernel_cpu_capflags                  | rc=0 | rc=0
+lib_misc                             | rc=0 | rc=0
+drivers_tty_vt_consolemap_deftbl     | rc=0 | rc=0
+lib_ctype                            | rc=0 | rc=0
+scripts_mod_empty                    | rc=0 | rc=0
+tools_objtool_libsubcmd_subcmd-config | rc=0 | rc=0
+--- kernel/user (rc=1 allowed; 101/panic is a failure)
+utiny-r13 rc=1 errors=201 panic=0 first=E-C11-LVALUE include/linux/mm.h:1126 cannot take address of non-addressable local dst
+utiny-r14 rc=1 errors=201 panic=0 first=E-TYPE-UNION-INIT kernel/user.c:40 union initializer may initialize only one member
+utiny-r13 pass=17 fail=0
+utiny-r14 pass=17 fail=0
+--- full snippet matrix, r13 release -> r14 release (rows whose rc differs)
+before=/home/admi/utiny-work/bin/utiny-r13 sha16=7fa114fd8a74227b
+after =/home/admi/utiny-work/bin/utiny-r14 sha16=45df73f39eb02f47 mtime=2026-12-20 10:58:36
+FIXED  an1 (1 -> 0)
+FIXED  an2 (1 -> 0)
+FIXED  an3 (1 -> 0)
+FIXED  an4 (1 -> 0)
+FIXED  i128dbg (1 -> 0)
+FIXED  i128dbg2 (1 -> 0)
+FIXED  s8b (1 -> 0)
+FIXED  s8d (1 -> 0)
+FIXED  s8e (1 -> 0)
+FIXED  sp1 (1 -> 0)
+FIXED  sp2 (1 -> 0)
+FIXED  sp7 (1 -> 0)
+FIXED  sp9 (1 -> 0)
+FIXED  vl1 (1 -> 0)
+FIXED  w9s_18 (1 -> 0)
+FIXED  w9t_03 (1 -> 0)
+FIXED  w9t_14 (1 -> 0)
+FIXED  w9t_20 (1 -> 0)
+FIXED  ww50 (1 -> 0)
+FIXED  ww51 (1 -> 0)
+--- total=807  pass->pass=618  fail->fail=169  FIXED=20  BROKE=0  other-changes=0
+2026-12-20 11:32:40
+some avg10=0.06 avg60=0.32 avg300=7.66 total=5088949525
+# --- summary (r14-accept-evidence.sh)
+# r14 acceptance summary, built from /home/admi/utiny-work/fix/v08/r14accept.out (2026-12-20 11:32:40)
+r14 debug sha16=ccccc09fd44c1af7 mtime=2026-12-20 10:57:31 | r14 release sha16=45df73f39eb02f47 size=25180704 mtime=2026-12-20 10:58:36
+worktree: integrate/l2-fixes-r14 @ 62685c7 status=[]
+Cargo diff lines since r13: 0
+# 98-snippet expected-rc matrix (r6-snips.sh list: k/p/q/w/s/u/y/g/c series, distinct from the full matrix)
+utiny-r13 sha16=7fa114fd8a74227b: 98 / 98 as expected; mismatches: none
+utiny-r14 sha16=45df73f39eb02f47: 98 / 98 as expected; mismatches: none
+utiny-r14-dbg sha16=ccccc09fd44c1af7: 98 / 98 as expected; mismatches: none
+# 18-TU regression set (17 RP5 passing TUs + kernel/user), r13 release vs r14 release
+utiny-r13 rc=1 errors=201 panic=0 first=E-C11-LVALUE include/linux/mm.h:1126 cannot take address of non-addressable local dst
+utiny-r14 rc=1 errors=201 panic=0 first=E-TYPE-UNION-INIT kernel/user.c:40 union initializer may initialize only one member
+utiny-r13 pass=17 fail=0
+utiny-r14 pass=17 fail=0
+# full snippet matrix r13 release -> r14 release
+after =/home/admi/utiny-work/bin/utiny-r14 sha16=45df73f39eb02f47 mtime=2026-12-20 10:58:36
+FIXED  an1 (1 -> 0)
+FIXED  an2 (1 -> 0)
+FIXED  an3 (1 -> 0)
+FIXED  an4 (1 -> 0)
+FIXED  i128dbg (1 -> 0)
+FIXED  i128dbg2 (1 -> 0)
+FIXED  s8b (1 -> 0)
+FIXED  s8d (1 -> 0)
+FIXED  s8e (1 -> 0)
+FIXED  sp1 (1 -> 0)
+FIXED  sp2 (1 -> 0)
+FIXED  sp7 (1 -> 0)
+FIXED  sp9 (1 -> 0)
+FIXED  vl1 (1 -> 0)
+FIXED  w9s_18 (1 -> 0)
+FIXED  w9t_03 (1 -> 0)
+FIXED  w9t_14 (1 -> 0)
+FIXED  w9t_20 (1 -> 0)
+FIXED  ww50 (1 -> 0)
+FIXED  ww51 (1 -> 0)
+--- total=807  pass->pass=618  fail->fail=169  FIXED=20  BROKE=0  other-changes=0
+# BROKE rows: 0 (no clang adjudication needed when 0)

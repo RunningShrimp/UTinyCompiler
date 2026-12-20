@@ -1,0 +1,35 @@
+# per-fix red re-check, r13..r14: each commit's new/changed test files on the commit's PARENT
+76a8267 | fix(c11): spill pending operands across branchy statement ex | parent=f2a7420 |c_ir_shape_stmt_expr_spill | rc=101 RED-ASSERT | results=1 passed=0 failed=5 ignored=0 could-not-compile=0 | failing: -
+c67f268 | fix(c11): type __builtin_mem* calls from the TU's final sign | parent=76a8267 |c_builtin_mem_decl_order | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+86ae746 | feat(c11): designated initializers through anonymous members | parent=c67f268 |c_init_designators | rc=101 RED-ASSERT | results=1 passed=0 failed=3 ignored=0 could-not-compile=0 | failing: -
+905f43e | feat(c11,ir,lir,backend): __builtin_frame_address/__builtin_ | parent=86ae746 |c_builtin_addr | rc=101 RED-ASSERT | results=1 passed=0 failed=5 ignored=0 could-not-compile=0 | failing: -
+cd026f0 | feat(c11): lower 128-bit rvalue arithmetic to 64-bit pairs ( | parent=905f43e |c_int128_lowering | rc=101 RED-ASSERT | results=1 passed=1 failed=3 ignored=0 could-not-compile=0 | failing: -
+19d15fa | fix(c11): compare void pointers as unsigned char pointers wh | parent=cd026f0 |c_void_ptr_compare | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+c2a73d7 | fix(c11): unwrap enum indices for pointer arithmetic and sub | parent=19d15fa |c_enum_ptr_index | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+e3a89d5 | fix(c11): place local structs whose members are accessed in  | parent=c2a73d7 |c_local_struct_member | rc=101 RED-ASSERT | results=1 passed=0 failed=3 ignored=0 could-not-compile=0 | failing: -
+de3bd12 | fix(ir): render each shared aggregate type once in interface | NO-TEST-FILES
+a2fcd35 | fix(c11): bind locals before lowering their initializers (r1 | parent=de3bd12 |c_local_self_init | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+2935b84 | fix(c11): compare block extern objects with file scope by C1 | parent=a2fcd35 |c_block_extern_unsized_array | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+2718144 | fix(c11): feed extern typeof(func) function declarations to  | parent=2935b84 |c_extern_function_typeof | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+2976dda | feat(c11): terminate control flow on noreturn calls and __bu | parent=2718144 |c_noreturn_unreachable | rc=101 RED-ASSERT | results=1 passed=0 failed=4 ignored=0 could-not-compile=0 | failing: -
+101879a | fix(c11): skip dead arms of constant ternaries and short-cir | parent=2976dda |c_const_ternary_dead_divzero | rc=101 RED-ASSERT | results=1 passed=1 failed=2 ignored=0 could-not-compile=0 | failing: -
+5ccd905 | fix(c11): keep statement-expression values out of control-fl | parent=101879a |c_stmt_expr_control_body | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+21ea79a | feat(c11): accept same-rank pointer-sign-only conversions (r | parent=5ccd905 |c_pointer_sign_compat | rc=101 RED-ASSERT | results=1 passed=1 failed=1 ignored=0 could-not-compile=0 | failing: -
+4d40edd | fix(c11): store bit-fields through anonymous member paths (r | parent=21ea79a |c_bitfield_anon_assign | rc=101 RED-ASSERT | results=1 passed=1 failed=1 ignored=0 could-not-compile=0 | failing: -
+d587f7b | fix(c11): preserve const when decaying const array variadic  | parent=4d40edd |c_varargs_const_array | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+6b9c7ca | fix(c11): size block-scope unsized designated arrays by max  | parent=d587f7b |c_local_unsized_designated_array | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+bb40c01 | fix(c11): bound the token slice passed to local unsized-arra | NO-TEST-FILES
+62685c7 | fix(c11): log every declarator in a function-typedef declara | NO-TEST-FILES
+# --- de3bd12 (card 5b) has only a crate unit test (v2::module::canonical_type_budget_test), so verify-red
+# reports NO-TEST-FILES (it only inspects tests/**/*.rs and crates/*/tests/*.rs); the unit red/green is:
+/home/admi/utiny-work/fix/r14/c5b/red.txt:test v2::module::canonical_type_budget_test::repeated_nested_struct_expansion_is_bounded ... FAILED
+/home/admi/utiny-work/fix/r14/c5b/red.txt:canonical type spelling expanded to 589822 bytes
+/home/admi/utiny-work/fix/r14/c5b/red.txt:test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+/home/admi/utiny-work/fix/r14/c5b/green-unit.log:test v2::module::canonical_type_budget_test::repeated_nested_struct_expansion_is_bounded ... ok
+/home/admi/utiny-work/fix/r14/c5b/green-unit.log:test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+# --- bb40c01 (card 16) and 62685c7 (card 17) are regression fixes without new test files; their red state was
+# the failed r14 full-suite gate run on 6b9c7ca (22 target failures including the string-literal/char-array targets
+# and fixture_known_red_ratchet c-expat 85 errors > baseline 5); chain-1 gate summary:
+fulltest rc=101  (64 = lock wait timed out, 124 = timeout)
+targets=300 passed=1952 failed=22 ignored=4
+FAILED tests (22): a02f_c11_stringize_and_literals_keep_c11_semantics char_constant_e_is_esc_natively char_constant_e_is_esc str03_static_local_concat_array_sizeof str01_block_const_concat_array_sizeof str02_block_concat_array_sizeof str12_

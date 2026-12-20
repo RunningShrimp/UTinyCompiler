@@ -1,0 +1,41 @@
+# V-08 r14 evidence (collected 2026-12-20 11:33:33)
+integration: integrate/l2-fixes-r14 @ 62685c7da61522f685e5e4717aff586e14c4f6bf
+commits since r13 (f2a7420): 21
+62685c7 fix(c11): log every declarator in a function-typedef declaration list (r14 card 17)
+bb40c01 fix(c11): bound the token slice passed to local unsized-array counting (r14 card 16)
+6b9c7ca fix(c11): size block-scope unsized designated arrays by max index (r14 card 15)
+d587f7b fix(c11): preserve const when decaying const array variadic tail args (r14 card 14)
+4d40edd fix(c11): store bit-fields through anonymous member paths (r14 card 13)
+21ea79a feat(c11): accept same-rank pointer-sign-only conversions (r14 card 12)
+5ccd905 fix(c11): keep statement-expression values out of control-flow substatements (r14 card 11)
+101879a fix(c11): skip dead arms of constant ternaries and short-circuit operators (r14 card 10)
+2976dda feat(c11): terminate control flow on noreturn calls and __builtin_unreachable (r14 card 9)
+2718144 fix(c11): feed extern typeof(func) function declarations to extern imports (r14 card 8)
+2935b84 fix(c11): compare block extern objects with file scope by C11 compatibility (r14 card 7)
+a2fcd35 fix(c11): bind locals before lowering their initializers (r14 card 6)
+de3bd12 fix(ir): render each shared aggregate type once in interface digests (r14 card 5b)
+e3a89d5 fix(c11): place local structs whose members are accessed in stack cells (r14 card 5)
+c2a73d7 fix(c11): unwrap enum indices for pointer arithmetic and subscripts (r14 card 4c)
+19d15fa fix(c11): compare void pointers as unsigned char pointers when ordering (r14 card 4b)
+cd026f0 feat(c11): lower 128-bit rvalue arithmetic to 64-bit pairs (r14 card 4)
+905f43e feat(c11,ir,lir,backend): __builtin_frame_address/__builtin_return_address/__builtin_prefetch (r14 card 3)
+86ae746 feat(c11): designated initializers through anonymous members and chained paths (r14 card 2)
+c67f268 fix(c11): type __builtin_mem* calls from the TU's final signature (r14 card 1b)
+76a8267 fix(c11): spill pending operands across branchy statement expressions (r14 card 1)
+debug: ccccc09fd44c1af765f7d806d738874d197202e78f044d7b5c538bb4e7b2d40c size=53894464 /home/admi/utiny-work/bin/utiny-r14-dbg
+release: 45df73f39eb02f47c42be33d89429e2ec5ecac9026bdfabbc64e7e7d4e0575fc size=25180704 /home/admi/utiny-work/bin/utiny-r14
+Cargo diff lines since r13: 0
+self-check rc=0 (1 PASS line)
+compiler_oracle                  test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured;
+rustc_diagnostics_parity         test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 
+frontend_spi_contract            test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 
+incremental_parity               test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 
+v03_m5_parallel_incremental      test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 
+compiler_cli                     test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured;
+pure_compiler_cli_contract       test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 
+ir_vm                            test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured;
+fixture_known_red_ratchet        test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 
+# --- self-check tail (fix/v08/selfcheck-r14.log)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.86s
+PASS: self-check

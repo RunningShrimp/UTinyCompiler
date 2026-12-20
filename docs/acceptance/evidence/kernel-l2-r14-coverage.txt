@@ -1,0 +1,30 @@
+# r14 coverage gate: the AGENTS.md command, ONE invocation on integrate/l2-fixes-r14 @ 62685c7 (fresh target-cov14)
+target dir removed; starting the canonical coverage command
+coverage rc=0 (64 = lock wait timed out) after 1416 s
+under instrumentation: targets=300 passed=1974 failed=0 ignored=4 could-not-compile=0  (must equal the plain gate summary above)
+FAILED tests (0): 
+lcov-r14.info: lines hit 133548 of 161893 = 82.49% | functions hit 6573 of 7595 = 86.54%
+profraw files: 1078 | log lines: 3900
+=== now ===
+2026-12-20 11:22:19
+=== EXIT=0 ===
+I14 coverage rc=0
+# per crate (lines hit / lines found, from fix/i14/lcov-r14.info)
+utiny-frontend-minilang       2920 /    4029 = 72.47%
+utiny-frontend-rust          18686 /   24497 = 76.28%
+utiny-frontend-cpp           18266 /   23653 = 77.22%
+utiny-backend                 9095 /   11153 = 81.55%
+utiny-frontend-go            15698 /   19080 = 82.27%
+utiny-ir                     13150 /   15877 = 82.82%
+utiny-core                    3686 /    4409 = 83.60%
+utiny-lir                     5810 /    6898 = 84.23%
+utiny-frontend-spi             193 /     227 = 85.02%
+utiny-frontend-c             19691 /   22854 = 86.16%
+utiny-frontend-cpreproc       1776 /    2051 = 86.59%
+utiny-cli                     1522 /    1736 = 87.67%
+utiny-frontends                 76 /      86 = 88.37%
+utiny-frontend-python        13726 /   15517 = 88.46%
+utiny-driver                  6097 /    6560 = 92.94%
+utiny-stdlib                  2891 /    2993 = 96.59%
+utiny-frontends-common         145 /     150 = 96.67%
+utiny-query                    120 /     123 = 97.56%

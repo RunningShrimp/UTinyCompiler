@@ -68,30 +68,34 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         }) =>
                     {
                         let loc = self.find_local(name).unwrap();
+                        let unsized_extern = loc.is_static_or_global
+                            && self.env.global_unsized_externs.contains(name);
                         let C11Type::Array(elem, len) = loc.ty.strip_aligned() else {
                             unreachable!()
                         };
-                        if let Some(cidx) = idx_expr.const_int_value(self.env) {
-                            if cidx < 0 || (cidx as u128) > u128::from(*len) {
-                                let mut err = c11_error(
-                                    self.file,
-                                    idx_expr.span(),
-                                    "E-CHECK-ARRAY-BOUNDS",
-                                    "type_check",
-                                    format!(
-                                        "constant index {cidx} out of bounds for array length {len}"
-                                    ),
-                                );
-                                err.related.push(
-                                    RelatedSpan::new(
+                        if !unsized_extern {
+                            if let Some(cidx) = idx_expr.const_int_value(self.env) {
+                                if cidx < 0 || (cidx as u128) > u128::from(*len) {
+                                    let mut err = c11_error(
                                         self.file,
-                                        loc.declaration.start,
-                                        loc.declaration.end,
-                                        format!("array `{name}` of length {len} declared here"),
-                                    )
-                                    .with_kind("declaration"),
-                                );
-                                return Err(err);
+                                        idx_expr.span(),
+                                        "E-CHECK-ARRAY-BOUNDS",
+                                        "type_check",
+                                        format!(
+                                            "constant index {cidx} out of bounds for array length {len}"
+                                        ),
+                                    );
+                                    err.related.push(
+                                        RelatedSpan::new(
+                                            self.file,
+                                            loc.declaration.start,
+                                            loc.declaration.end,
+                                            format!("array `{name}` of length {len} declared here"),
+                                        )
+                                        .with_kind("declaration"),
+                                    );
+                                    return Err(err);
+                                }
                             }
                         }
                         self.emit(InstructionV2::LoadLocal(loc.slot));

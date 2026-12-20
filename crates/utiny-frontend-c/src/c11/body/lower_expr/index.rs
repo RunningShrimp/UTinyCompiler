@@ -33,35 +33,45 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.record_suppressed_once();
                     return Ok(C11Type::Error);
                 }
+                let unsized_extern = match base.as_ref() {
+                    Expr::Var(aname, _) => {
+                        self.find_local(aname)
+                            .is_some_and(|l| l.is_static_or_global)
+                            && self.env.global_unsized_externs.contains(aname)
+                    }
+                    _ => false,
+                };
                 match base_ty.clone() {
                     C11Type::Array(elem_ty, len) => {
-                        if let Some(cidx) = idx_expr.const_int_value(self.env) {
-                            if cidx < 0 || (cidx as u128) >= u128::from(len) {
-                                let mut err = c11_error(
-                                    self.file,
-                                    idx_expr.span(),
-                                    "E-CHECK-ARRAY-BOUNDS",
-                                    "type_check",
-                                    format!(
-                                        "constant index {cidx} out of bounds for array length {len}"
-                                    ),
-                                );
-                                if let Expr::Var(aname, _) = base.as_ref() {
-                                    if let Some(aloc) = self.find_local(aname) {
-                                        err.related.push(
-                                            RelatedSpan::new(
-                                                self.file,
-                                                aloc.declaration.start,
-                                                aloc.declaration.end,
-                                                format!(
-                                                    "array `{aname}` of length {len} declared here"
-                                                ),
-                                            )
-                                            .with_kind("declaration"),
-                                        );
+                        if !unsized_extern {
+                            if let Some(cidx) = idx_expr.const_int_value(self.env) {
+                                if cidx < 0 || (cidx as u128) >= u128::from(len) {
+                                    let mut err = c11_error(
+                                        self.file,
+                                        idx_expr.span(),
+                                        "E-CHECK-ARRAY-BOUNDS",
+                                        "type_check",
+                                        format!(
+                                            "constant index {cidx} out of bounds for array length {len}"
+                                        ),
+                                    );
+                                    if let Expr::Var(aname, _) = base.as_ref() {
+                                        if let Some(aloc) = self.find_local(aname) {
+                                            err.related.push(
+                                                RelatedSpan::new(
+                                                    self.file,
+                                                    aloc.declaration.start,
+                                                    aloc.declaration.end,
+                                                    format!(
+                                                        "array `{aname}` of length {len} declared here"
+                                                    ),
+                                                )
+                                                .with_kind("declaration"),
+                                            );
+                                        }
                                     }
+                                    return Err(err);
                                 }
-                                return Err(err);
                             }
                         }
                         let spilled_arr = if self.current.is_some() && idx_expr.can_branch() {

@@ -29,7 +29,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let mut early_registered = false;
         if self.consume_sym("=") {
             has_init = true;
-            let init = self.parse_initializer()?;
+            // C11 6.2.1p7: the declarator is in scope at the end of its own
+            // declarator, so `typeof(self)` in the initializer sees this local
+            // (modpost `__get_unaligned_t`: `(typeof(__pptr))(ptr)`).
+            let mirrored_parse = self.mirror_pending_type(&name, &ty);
+            let init = self.parse_initializer();
+            self.restore_pending_type(&name, mirrored_parse);
+            let init = init?;
             if is_constexpr_local {
                 let is_const_ok = match &init {
                     InitItem::Expr(e) => {

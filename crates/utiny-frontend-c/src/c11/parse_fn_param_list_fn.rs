@@ -63,6 +63,9 @@ pub(super) fn parse_fn_param_list(
         // only — and the C11 §6.7.6.3p7 array decay stays inside
         // parse_declarator_impl, driven by parse_param_declarator below.
         let (_, pty, _, _) = parse_param_declarator(pt, pq, tokens, index, file, source_len, env)?;
+        while is_declaration_attribute_start(tokens, *index) {
+            consume_declaration_attribute(tokens, index, file, source_len)?;
+        }
         params.push(pty);
         if matches!(
             tokens.get(*index),

@@ -237,7 +237,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 });
                 Ok(elem_ptr_ty)
             }
-            Expr::Deref(inner, _) => self.lower_expr(inner),
+            Expr::Deref(inner, _) => self.lower_expr_decayed(inner),
             // C11 6.5.2.5p5: a compound literal is an lvalue, so `&` yields a
             // pointer to the literal itself (W9L-B3: `&(struct path){…}` as a
             // call argument). Its value goes into a cell of its own, so writes

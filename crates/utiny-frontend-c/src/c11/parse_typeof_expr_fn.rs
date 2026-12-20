@@ -17,7 +17,9 @@ use typeof_postfix_fn::typeof_postfix;
 use typeof_stmt_expr_fn::typeof_stmt_expr;
 
 /// Depth cap for `typeof(expr)` type synthesis (GNU expression form).
-const MAX_TYPEOF_EXPR_DEPTH: usize = 64;
+/// `ilog2()` in tools/include/linux/log2.h expands to a 64-arm constant
+/// ternary chain, and each nested ternary adds two synthesis frames.
+const MAX_TYPEOF_EXPR_DEPTH: usize = 512;
 
 /// A `typeof(...)` operand type: the synthesized type and whether it is a
 /// function type (a function designator) rather than an object type.

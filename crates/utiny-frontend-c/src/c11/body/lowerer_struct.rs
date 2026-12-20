@@ -29,6 +29,10 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     pub(super) blocks: Vec<BlockIrV2>,
     pub(super) current: Option<usize>,
     pub(super) labels: BTreeMap<String, usize>,
+    /// r15 card 3: GNU `__label__` local label scopes, innermost last. A
+    /// declared name shadows function-scope labels until its block ends; the
+    /// block id is allocated lazily on first goto/definition.
+    pub(super) label_scopes: Vec<BTreeMap<String, Option<usize>>>,
     pub(super) bag: Option<&'bag mut DiagnosticBag>,
     pub(super) recovery_steps: usize,
     pub(super) last_poison_root: Option<String>,

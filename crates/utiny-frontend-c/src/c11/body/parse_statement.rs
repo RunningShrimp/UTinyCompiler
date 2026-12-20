@@ -19,6 +19,24 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             return Ok(false);
         }
         if matches!(
+            self.peek(),
+            Some(Token {
+                kind: TokenKind::Ident(name),
+                ..
+            }) if name == "__label__"
+        ) {
+            self.index += 1;
+            loop {
+                let (name, _) = self.expect_ident()?;
+                self.declare_local_label(&name);
+                if !self.consume_sym(",") {
+                    break;
+                }
+            }
+            self.expect_sym(";")?;
+            return Ok(false);
+        }
+        if matches!(
             (self.tokens.get(self.index), self.tokens.get(self.index + 1)),
             (
                 Some(Token { kind: TokenKind::Symbol(a), .. }),

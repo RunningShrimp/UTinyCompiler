@@ -89,6 +89,7 @@ pub(super) fn lower_impl(
         blocks: Vec::new(),
         current: None,
         labels: BTreeMap::new(),
+        label_scopes: Vec::new(),
         bag,
         recovery_steps,
         last_poison_root: None,

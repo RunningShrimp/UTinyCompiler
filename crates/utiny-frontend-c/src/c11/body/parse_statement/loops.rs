@@ -108,7 +108,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
         }
         self.merge_break_inits(&ctx.break_inits, !always_true, &loop_span, false);
-        if body_term && !had_break {
+        if (always_true || body_term) && !had_break {
             self.current = exit;
             self.emit_unreachable_return_terminator(&loop_span)?;
             return Ok(true);

@@ -147,7 +147,7 @@ impl DeclParser {
         // fs/mount.h:71) or ahead of them (`note_buf_t __percpu
         // *crash_notes`, mm/percpu.c); one loop covers every interleaving.
         env.specifier_is_fn_type = base_fn_type;
-        let (return_type, _ptr_quals, _had_stars) = parse_pointer_stars_with_attrs(
+        let (return_type, ptr_quals, _had_stars) = parse_pointer_stars_with_attrs(
             base_ret.clone(),
             base_quals,
             &self.tokens,
@@ -183,6 +183,7 @@ impl DeclParser {
                 name_span,
                 return_type,
                 base_quals,
+                ptr_quals,
                 base_ret,
                 is_constexpr,
                 is_extern,

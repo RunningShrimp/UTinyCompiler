@@ -10,6 +10,7 @@ impl DeclParser {
         name_span: Range<usize>,
         return_type: C11Type,
         base_quals: Qualifiers,
+        initial_quals: Qualifiers,
         base_ret: C11Type,
         is_constexpr: bool,
         is_extern: bool,
@@ -21,7 +22,7 @@ impl DeclParser {
         let mut cur_name = name;
         let mut cur_span = name_span;
         let mut cur_ty = return_type;
-        let mut cur_quals = base_quals;
+        let mut cur_quals = initial_quals;
         let mut pending_fn_decl: Option<FunctionDecl> = None;
         // W9M-4b: the specifier's function-type bit, restored before every
         // declarator that reuses the shared base type.

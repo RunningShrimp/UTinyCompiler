@@ -62,6 +62,9 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     /// runtime checks (constant division by zero, signed overflow) are not
     /// diagnosed in code that is provably never evaluated.
     pub(super) const_dead: u32,
+    /// r15 card 22: local variables known truthy while lowering the RHS of
+    /// `&&` (their non-null state may discharge a label-merged init guard).
+    pub(super) truthy_locals: Vec<String>,
     /// AG-2 `asm goto` label bookkeeping (`asm_goto_flow.rs`).
     pub(super) asm_goto: AsmGotoCtx,
 }

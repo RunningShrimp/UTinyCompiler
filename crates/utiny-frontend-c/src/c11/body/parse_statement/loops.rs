@@ -17,25 +17,45 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         snaps: &[Vec<BTreeMap<String, (InitState, bool)>>],
         include_fall_through: bool,
         branch_span: &Range<usize>,
+        label_merge: bool,
     ) {
         if snaps.is_empty() && include_fall_through {
             return;
         }
         for (idx, sc) in self.scopes.iter_mut().enumerate() {
-            for (k, loc) in sc.iter_mut() {
-                let mut states: Vec<(InitState, bool)> = Vec::with_capacity(snaps.len() + 1);
-                if include_fall_through {
-                    states.push((loc.init, loc.definitely_null));
+            let mut paths: Vec<BTreeMap<String, (InitState, bool)>> = Vec::new();
+            if include_fall_through {
+                paths.push(
+                    sc.iter()
+                        .map(|(k, v)| (k.clone(), (v.init, v.definitely_null)))
+                        .collect(),
+                );
+            }
+            for snap in snaps {
+                if let Some(sc_snap) = snap.get(idx) {
+                    paths.push(sc_snap.clone());
                 }
-                for snap in snaps {
-                    if let Some(sc_snap) = snap.get(idx) {
-                        if let Some(&(init, dnull)) = sc_snap.get(k) {
-                            states.push((init, dnull));
-                        }
+            }
+            if paths.is_empty() {
+                continue;
+            }
+            let names: Vec<String> = sc.keys().cloned().collect();
+            for k in &names {
+                let loc = sc.get_mut(k).expect("scope key");
+                let mut states: Vec<(InitState, bool)> = Vec::with_capacity(paths.len());
+                for p in &paths {
+                    if let Some(&(si, dn)) = p.get(k) {
+                        states.push((si, dn));
                     }
                 }
                 if states.is_empty() {
                     continue;
+                }
+                if label_merge
+                    && self.addressed.contains(k)
+                    && states.iter().any(|&(s, _)| s != InitState::Uninitialized)
+                {
+                    states.retain(|&(s, _)| s != InitState::Uninitialized);
                 }
                 let all_init = states.iter().all(|&(s, _)| s == InitState::Initialized);
                 let all_uninit = states.iter().all(|&(s, _)| s == InitState::Uninitialized);
@@ -48,6 +68,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     InitState::MaybeInit
                 };
                 loc.definitely_null = states.iter().all(|&(_, dnull)| dnull);
+                loc.init_guard = if loc.init == InitState::MaybeInit && label_merge {
+                    guard_name(&paths, &names, k)
+                } else {
+                    None
+                };
             }
         }
     }
@@ -89,7 +114,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.blocks[b].terminator = TerminatorV2::Jump { target };
             }
         }
-        self.merge_break_inits(&ctx.break_inits, !always_true, &loop_span);
+        self.merge_break_inits(&ctx.break_inits, !always_true, &loop_span, false);
         if body_term && !had_break {
             self.current = exit;
             self.emit_unreachable_return_terminator(&loop_span)?;
@@ -145,7 +170,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.blocks[b].terminator = TerminatorV2::Jump { target };
             }
         }
-        self.merge_break_inits(&ctx.break_inits, !always_true, &loop_span);
+        self.merge_break_inits(&ctx.break_inits, !always_true, &loop_span, false);
         if always_true && !ctx.has_break {
             self.current = None;
             return Ok(true);
@@ -219,7 +244,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         // never on entry. Lower it now (into the post block) under the merge
         // of the body fall-through state and every continue-path snapshot.
         if let Some(ref pe) = post_expr {
-            self.merge_break_inits(&ctx.continue_inits, body_fallthrough, &loop_span);
+            self.merge_break_inits(&ctx.continue_inits, body_fallthrough, &loop_span, false);
             self.current = post_blk;
             let t = self.lower_expr(pe)?;
             if t != C11Type::Void {
@@ -233,7 +258,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.blocks[b].terminator = TerminatorV2::Jump { target };
             }
         }
-        self.merge_break_inits(&ctx.break_inits, !always_true, &loop_span);
+        self.merge_break_inits(&ctx.break_inits, !always_true, &loop_span, false);
         self.current = exit;
         self.emit(InstructionV2::ScopeExit);
         if let Some(popped) = self.scopes.pop() {
@@ -241,4 +266,35 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         Ok(cond.is_none() && !ctx.has_break)
     }
+}
+
+/// Picks a local whose definitely-null state explains every non-initialized
+/// path of `var`: if the guard is truthy, those paths are impossible.
+fn guard_name(
+    paths: &[BTreeMap<String, (InitState, bool)>],
+    names: &[String],
+    var: &str,
+) -> Option<String> {
+    for cand in names {
+        if cand == var {
+            continue;
+        }
+        let mut any_uninit = false;
+        let mut guarded = true;
+        for p in paths {
+            if let Some(&(st, _)) = p.get(var)
+                && st != InitState::Initialized
+            {
+                any_uninit = true;
+                if !p.get(cand).is_some_and(|&(_, dnull)| dnull) {
+                    guarded = false;
+                    break;
+                }
+            }
+        }
+        if any_uninit && guarded {
+            return Some(cand.clone());
+        }
+    }
+    None
 }

@@ -38,7 +38,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.jump(target);
         if let Some(block) = target {
             if let Some(snaps) = self.goto_edges.remove(&block) {
-                self.merge_break_inits(&snaps, has_fallthrough, &label_span);
+                self.merge_break_inits(&snaps, has_fallthrough, &label_span, true);
             }
         }
         self.asm_goto_bind_label(&label, &label_span);

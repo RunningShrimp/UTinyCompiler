@@ -50,7 +50,25 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.jump(Some(join));
 
         self.current = eval;
-        self.lower_condition(right)?;
+        let pushed = if !short_val {
+            if let Expr::Var(name, _) = left {
+                if self.find_local(name).is_some() {
+                    self.truthy_locals.push(name.clone());
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let right_res = self.lower_condition(right);
+        if pushed {
+            self.truthy_locals.pop();
+        }
+        right_res?;
         self.emit(InstructionV2::CastAt {
             from: bool_id,
             to: i32_id,

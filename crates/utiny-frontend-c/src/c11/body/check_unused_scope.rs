@@ -70,6 +70,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.scopes.iter_mut().rev().find_map(|s| s.get_mut(name))
     }
 
+    pub(super) fn clear_guard_refs(&mut self, name: &str) {
+        for sc in &mut self.scopes {
+            for loc in sc.values_mut() {
+                if loc.init_guard.as_deref() == Some(name) {
+                    loc.init_guard = None;
+                }
+            }
+        }
+    }
+
     pub(super) fn snapshot_inits(&self) -> Vec<BTreeMap<String, (InitState, bool)>> {
         self.scopes
             .iter()
@@ -137,6 +147,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     (false, true) => tn,
                     (false, false) => tn && en,
                 };
+                if loc.init != InitState::MaybeInit {
+                    loc.init_guard = None;
+                }
             }
         }
     }

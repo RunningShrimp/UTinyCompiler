@@ -98,15 +98,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.lower_expr_converted(rhs, &leaf_ty)?;
             }
             if let Expr::Var(vname, _) = lhs {
-                let rhs_is_null = matches!(leaf_ty, C11Type::Pointer { .. })
-                    && (matches!(rhs, Expr::Null(_)) || rhs.const_int_value(self.env) == Some(0));
+                let rhs_is_null =
+                    matches!(leaf_ty, C11Type::Pointer { .. }) && self.is_null_ptr_const(rhs);
                 if let Some(lm) = self.find_local_mut(vname) {
                     lm.init = InitState::Initialized;
+                    lm.init_guard = None;
                     lm.write_count += 1;
                     lm.last_write_span = Some(span.clone());
                     lm.definitely_null = rhs_is_null;
                     lm.null_assign_span = if rhs_is_null { Some(rhs.span()) } else { None };
                 }
+                self.clear_guard_refs(vname);
             }
             let val_slot = self.alloc_slot(&leaf_ty, span.clone())?;
             self.emit(InstructionV2::StoreLocal(val_slot));
@@ -149,15 +151,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.lower_expr_converted(rhs, &leaf_ty)?;
         }
         if let Expr::Var(vname, _) = lhs {
-            let rhs_is_null = matches!(leaf_ty, C11Type::Pointer { .. })
-                && (matches!(rhs, Expr::Null(_)) || rhs.const_int_value(self.env) == Some(0));
+            let rhs_is_null =
+                matches!(leaf_ty, C11Type::Pointer { .. }) && self.is_null_ptr_const(rhs);
             if let Some(lm) = self.find_local_mut(vname) {
                 lm.init = InitState::Initialized;
+                lm.init_guard = None;
                 lm.write_count += 1;
                 lm.last_write_span = Some(span.clone());
                 lm.definitely_null = rhs_is_null;
                 lm.null_assign_span = if rhs_is_null { Some(rhs.span()) } else { None };
             }
+            self.clear_guard_refs(vname);
         }
         let val_slot = self.alloc_slot(&leaf_ty, span.clone())?;
         self.emit(InstructionV2::StoreLocal(val_slot));

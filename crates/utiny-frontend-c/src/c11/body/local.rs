@@ -28,6 +28,7 @@ impl Local {
             last_write_span: None,
             suppressed_unused: false,
             definitely_null: false,
+            init_guard: None,
             null_assign_span: None,
         }
     }

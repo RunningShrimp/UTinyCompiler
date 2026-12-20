@@ -7,14 +7,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.check_null_pointer_deref(base, span)?;
                 // ISO C11 §6.7.2.1p18: flexible array member `ptr->flex` decays to `elem_ty *` at `(uint8_t*)ptr + flex_off`
                 let flex_info = match self.infer_generic_ctrl_type(base) {
-                    Ok(C11Type::Pointer { target, .. }) => match target.strip_aligned() {
-                        C11Type::Struct(sid) => self.env.structs[*sid]
-                            .flex_member
-                            .as_ref()
-                            .filter(|(n, _, _)| n == fname)
-                            .map(|(_, elem_ty, off)| (elem_ty.clone(), *off)),
-                        _ => None,
-                    },
+                    Ok(C11Type::Pointer { target, .. }) => {
+                        self.env.flex_member_info(target.strip_aligned(), fname)
+                    }
                     _ => None,
                 };
                 if let Some((elem_ty, flex_off)) = flex_info {

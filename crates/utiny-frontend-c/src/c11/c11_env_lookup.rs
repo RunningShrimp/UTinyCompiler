@@ -159,6 +159,29 @@ impl C11TypeEnv {
         self.flex_in_anon_chain(is_union, agg_id, name, 0)
     }
 
+    /// Resolves a flexible array member (direct or promoted through
+    /// anonymous struct/union members) to its element type and byte offset.
+    pub(crate) fn flex_member_info(&self, ty: &C11Type, name: &str) -> Option<(C11Type, u64)> {
+        let (is_union, agg_id) = match ty {
+            C11Type::Struct(sid) => (false, *sid),
+            C11Type::Union(uid) => (true, *uid),
+            _ => return None,
+        };
+        if !is_union
+            && let Some((flex_name, flex_ty, flex_off)) =
+                self.structs.get(agg_id)?.flex_member.as_ref()
+            && flex_name == name
+        {
+            return Some((flex_ty.clone(), *flex_off));
+        }
+        let (off, member_ty) = self.flex_in_anon_chain(is_union, agg_id, name, 0)?;
+        let elem = match member_ty {
+            C11Type::Vla(inner) => *inner,
+            other => other,
+        };
+        Some((elem, off))
+    }
+
     /// Depth-first search for a flexible array member named `name` behind
     /// anonymous struct/union members only (C11 6.7.2.1p15 keeps promoted
     /// names unqualified); `base` is the byte offset accumulated for the

@@ -125,7 +125,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 } else {
                     let len_expr = self.parse_expr()?;
                     self.expect_sym("]")?;
-                    if len_expr.const_int_value(self.env).is_some() {
+                    if self.const_int_value_with_sizeof(&len_expr).is_some() {
                         self.index = saved;
                     } else {
                         if star_quals.is_atomic {

@@ -57,6 +57,23 @@ int main(void) { return 0; }
     check_clean("aligned-array-arith", src);
 }
 
+/// r16 card 12: a local fixed array whose length is `sizeof(expr) * N` and
+/// carries a trailing aligned attribute (lib/vsprintf.c num_to_str:
+/// `char tmp[sizeof(num) * 3] __aligned(2);`) is not a VLA: the VLA probe
+/// must fold sizeof(expr) so the declarator-tail attribute is consumed.
+#[test]
+fn local_sizeof_array_with_trailing_aligned_attribute() {
+    let src = "\
+int f(int n) {
+    int tmp[sizeof(n) * 3] __attribute__((aligned(2)));
+    tmp[0] = 1;
+    return tmp[0];
+}
+int main(void) { return f(3) - 1; }
+";
+    check_clean("sizeof-array-aligned", src);
+}
+
 #[test]
 fn aligned_and_plain_struct_pointers_are_compatible() {
     let src = "\

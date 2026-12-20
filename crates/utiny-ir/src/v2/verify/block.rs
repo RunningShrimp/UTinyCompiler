@@ -146,6 +146,9 @@ fn verify_instruction(
     if super::block_va::verify_va(inst, stack, cx.table, cx.func)? {
         return Ok(());
     }
+    if super::block_addr::verify_addr_builtin(inst, stack, cx.table)? {
+        return Ok(());
+    }
     if super::block_map::verify_maps(inst, stack, cx.table)? {
         return Ok(());
     }

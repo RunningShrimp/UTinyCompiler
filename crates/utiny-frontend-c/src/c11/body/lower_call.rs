@@ -19,6 +19,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 ) {
                     return self.lower_va_builtin(name, args, span);
                 }
+                if self.env.mode == CStandardMode::C11Native
+                    && matches!(
+                        name.as_str(),
+                        "__builtin_frame_address"
+                            | "__builtin_return_address"
+                            | "__builtin_prefetch"
+                    )
+                {
+                    return self.lower_addr_builtin(name, args, span);
+                }
                 if self.in_recovery_mode()
                     && self.env.fn_attrs.get(name).is_some_and(|a| a.deprecated)
                 {

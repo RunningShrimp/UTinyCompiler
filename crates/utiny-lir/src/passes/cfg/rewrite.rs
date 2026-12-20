@@ -107,7 +107,7 @@ fn replace_inst_uses(inst: &mut LirInst, from: Reg, to: Reg, replaced: &mut bool
                 }
             }
         }
-        LirInst::MarkVariadic => {}
+        LirInst::MarkVariadic | LirInst::FrameAddr { .. } | LirInst::ReturnAddr { .. } => {}
         LirInst::VaStart { ap, .. } | LirInst::VaEnd { ap } => swap(ap),
         LirInst::VaCopy { dst, src } => {
             swap(dst);
@@ -210,7 +210,9 @@ pub fn may_trap(inst: &LirInst) -> bool {
         | LirInst::VaStart { .. }
         | LirInst::VaEnd { .. }
         | LirInst::VaCopy { .. }
-        | LirInst::VaArg { .. } => false,
+        | LirInst::VaArg { .. }
+        | LirInst::FrameAddr { .. }
+        | LirInst::ReturnAddr { .. } => false,
     }
 }
 

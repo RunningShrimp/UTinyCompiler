@@ -23,3 +23,13 @@ pub(super) fn variadic_definition_unsupported() -> Box<Diagnostic> {
         "build with --backend c11-emit, whose C text keeps the variadic definition",
     )
 }
+
+/// r14: the VM has no stack frames to inspect; the native C route renders
+/// the clang builtins.
+pub(super) fn address_builtin_unsupported() -> Box<Diagnostic> {
+    Diagnostic::project_config(
+        "E-UNSUPPORTED-FEATURE",
+        "the utiny VM does not execute __builtin_frame_address/__builtin_return_address",
+        "build with --backend c11-emit, whose C text keeps the clang builtins",
+    )
+}

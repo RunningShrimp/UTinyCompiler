@@ -26,7 +26,9 @@ impl LirInst {
             | LirInst::Str { dst, .. }
             | LirInst::Select { dst, .. }
             | LirInst::Phi { dst, .. }
-            | LirInst::VaArg { dst, .. } => Some(*dst),
+            | LirInst::VaArg { dst, .. }
+            | LirInst::FrameAddr { dst, .. }
+            | LirInst::ReturnAddr { dst, .. } => Some(*dst),
             LirInst::DynContainer { dst, .. }
             | LirInst::Slice { dst, .. }
             | LirInst::Map { dst, .. }
@@ -106,7 +108,9 @@ impl LirInst {
             }
             LirInst::DeferPush { thunk, .. } => vec![*thunk],
             LirInst::DeferRun => Vec::new(),
-            LirInst::MarkVariadic => Vec::new(),
+            LirInst::MarkVariadic | LirInst::FrameAddr { .. } | LirInst::ReturnAddr { .. } => {
+                Vec::new()
+            }
             LirInst::VaStart { ap, .. } | LirInst::VaEnd { ap } => vec![*ap],
             LirInst::VaCopy { dst, src } => vec![*dst, *src],
             LirInst::VaArg { ap, .. } => vec![*ap],
@@ -120,7 +124,10 @@ impl LirInst {
             LirInst::ConstInt { ty, .. } | LirInst::ConstFloat { ty, .. } => Some(*ty),
             LirInst::ConstBool { .. } => Some(LirType::Bool),
             LirInst::ConstDyn { .. } => Some(LirType::Dyn),
-            LirInst::ConstFunc { .. } | LirInst::MakeClosure { .. } => Some(LirType::Ptr),
+            LirInst::ConstFunc { .. }
+            | LirInst::MakeClosure { .. }
+            | LirInst::FrameAddr { .. }
+            | LirInst::ReturnAddr { .. } => Some(LirType::Ptr),
             LirInst::Alloca { .. } | LirInst::Gep { .. } | LirInst::CellAddr { .. } => {
                 Some(LirType::Ptr)
             }

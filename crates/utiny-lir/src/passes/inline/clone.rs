@@ -41,8 +41,7 @@ fn fresh_block_map(f: &LirFunction, g: &LirFunction) -> Option<(usize, BTreeMap<
     Some((cont, map))
 }
 
-/// Fresh ids for every callee register: parameters read the call arguments,
-/// everything else lands above every register the caller uses.
+/// Fresh ids for every callee register (parameters read the call arguments).
 fn rename_table(g: &LirFunction, args: &[Reg], base: u32) -> BTreeMap<Reg, Reg> {
     let mut table: BTreeMap<Reg, Reg> = g
         .params
@@ -58,8 +57,7 @@ fn rename_table(g: &LirFunction, args: &[Reg], base: u32) -> BTreeMap<Reg, Reg> 
     table
 }
 
-/// Every register the callee mentions: definitions, uses and terminator
-/// operands. Parameters included even when unused.
+/// Every register the callee mentions: definitions, uses and terminators.
 fn all_regs(g: &LirFunction) -> BTreeSet<Reg> {
     let mut regs: BTreeSet<Reg> = (0..g.params.len() as u32).map(Reg).collect();
     for b in &g.blocks {
@@ -159,7 +157,9 @@ fn def_slot(inst: &mut LirInst) -> Option<&mut Reg> {
         | LirInst::DynBinary { dst, .. }
         | LirInst::Select { dst, .. }
         | LirInst::Str { dst, .. }
-        | LirInst::VaArg { dst, .. } => Some(dst),
+        | LirInst::VaArg { dst, .. }
+        | LirInst::FrameAddr { dst, .. }
+        | LirInst::ReturnAddr { dst, .. } => Some(dst),
         LirInst::Call { dst, .. }
         | LirInst::CallIndirect { dst, .. }
         | LirInst::DynContainer { dst, .. }
@@ -282,7 +282,7 @@ fn map_operands(
                 *a = rn(regs, *a);
             }
         }
-        LirInst::MarkVariadic => {}
+        LirInst::MarkVariadic | LirInst::FrameAddr { .. } | LirInst::ReturnAddr { .. } => {}
         LirInst::VaStart { ap, .. } | LirInst::VaEnd { ap } => *ap = rn(regs, *ap),
         LirInst::VaCopy { dst, src } => {
             *dst = rn(regs, *dst);

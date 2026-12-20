@@ -180,6 +180,8 @@ fn value_key(inst: &LirInst) -> Option<Key> {
         | LirInst::VaEnd { .. }
         | LirInst::VaCopy { .. }
         | LirInst::VaArg { .. }
+        | LirInst::FrameAddr { .. }
+        | LirInst::ReturnAddr { .. }
         | LirInst::Exception { .. } => return None,
     };
     if cfg::may_trap(inst) { None } else { Some(key) }

@@ -2,6 +2,7 @@
 
 mod abi_lifetime;
 mod block;
+mod block_addr;
 mod block_aggregate;
 mod block_arith;
 mod block_asm;

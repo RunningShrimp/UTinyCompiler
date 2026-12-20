@@ -180,7 +180,9 @@ pub fn dst_of(inst: &LirInst) -> Option<u32> {
         | LirInst::DynBinary { dst, .. }
         | LirInst::Select { dst, .. }
         | LirInst::Str { dst, .. }
-        | LirInst::VaArg { dst, .. } => Some(dst.0),
+        | LirInst::VaArg { dst, .. }
+        | LirInst::FrameAddr { dst, .. }
+        | LirInst::ReturnAddr { dst, .. } => Some(dst.0),
         LirInst::Call { dst, .. }
         | LirInst::CallIndirect { dst, .. }
         | LirInst::DynContainer { dst, .. }

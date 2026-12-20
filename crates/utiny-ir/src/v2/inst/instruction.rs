@@ -259,6 +259,18 @@ pub enum InstructionV2 {
         ty: TypeId,
         source: SourceSpan,
     },
+    // r14 card 3: GNU address builtins (`__builtin_frame_address(level)`,
+    // `__builtin_return_address(level)`); both push a `void *`.
+    FrameAddr {
+        ptr_ty: TypeId,
+        level: u32,
+        source: SourceSpan,
+    },
+    ReturnAddr {
+        ptr_ty: TypeId,
+        level: u32,
+        source: SourceSpan,
+    },
     // M4: Maps, Closures & Interface Dynamic Dispatch
     MapMake {
         map_ty: TypeId,

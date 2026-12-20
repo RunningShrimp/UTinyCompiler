@@ -95,6 +95,8 @@ pub(super) fn inst_value(analysis: &Analysis, inst: &LirInst) -> Lat {
         | LirInst::VaEnd { .. }
         | LirInst::VaCopy { .. }
         | LirInst::VaArg { .. }
+        | LirInst::FrameAddr { .. }
+        | LirInst::ReturnAddr { .. }
         // Inline assembly is an opaque hardware effect; never fold it.
         | LirInst::Asm { .. }
         | LirInst::Exception { .. } => Lat::Over,

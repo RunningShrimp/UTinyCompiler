@@ -38,6 +38,7 @@ mod init_tree_fn;
 mod init_tree_insert_fn;
 mod int128_guard_fn;
 mod local;
+mod lower_addr_builtin_fn;
 mod lower_addr_of;
 mod lower_assignment;
 mod lower_binary;

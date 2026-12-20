@@ -76,6 +76,7 @@ int main(void) {\n\
 \tr += (sizeof(1, 1.0) != 8);\n\
 \tr += (sizeof(c = 1) != 1);\n\
 \tr += (sizeof(c++) != 1);\n\
+\tr += (sizeof(_Generic(ps, struct S *: (struct S *)0, default: (struct S *)0)->m) != 24);\n\
 \t(void)sh; (void)u; (void)ul; (void)db; (void)d; (void)pd; (void)s; (void)ps;\n\
 \treturn r;\n\
 }\n";

@@ -4,6 +4,7 @@
 use super::*;
 
 mod builtin_call_ty;
+mod generic_ty_fn;
 
 /// Flexible array members live in `flex_member` instead of the field list;
 /// their declared shape is the zero-length array type (C11 6.7.2.1p18), which
@@ -179,6 +180,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Expr::PostIncDec(inner, _, _) | Expr::Assign(inner, _, _, _) => {
                 self.expr_static_ty(inner)
             }
+            Expr::Generic { ctrl, assocs, .. } => self.static_generic_ty(ctrl, assocs),
             _ => None,
         }
     }

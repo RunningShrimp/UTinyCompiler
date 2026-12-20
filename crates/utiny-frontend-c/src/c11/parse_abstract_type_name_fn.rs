@@ -26,13 +26,17 @@ pub(crate) fn parse_abstract_type_name(
         consume_declaration_attribute(tokens, index, file, source_len)?;
     }
     expect_slice_sym(tokens, index, "*", file, source_len)?;
+    let mut ptr_quals = Qualifiers::default();
     while let Some(Token {
         kind: TokenKind::Keyword(k),
         ..
     }) = tokens.get(*index)
     {
-        if !matches!(k.as_str(), "const" | "volatile" | "restrict") {
-            break;
+        match k.as_str() {
+            "const" => ptr_quals.is_const = true,
+            "volatile" => ptr_quals.is_volatile = true,
+            "restrict" => ptr_quals.is_restrict = true,
+            _ => break,
         }
         *index += 1;
     }
@@ -40,6 +44,18 @@ pub(crate) fn parse_abstract_type_name(
         consume_declaration_attribute(tokens, index, file, source_len)?;
     }
     expect_slice_sym(tokens, index, ")", file, source_len)?;
+    if matches!(
+        tokens.get(*index),
+        Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "["
+    ) {
+        let arr = parse_array_suffixes(ty, tokens, index, file, source_len, env)?;
+        let ptr = C11Type::Pointer {
+            target: Box::new(arr),
+            quals: ptr_quals,
+        };
+        env.intern_ir(&ptr);
+        return Ok(ptr);
+    }
     expect_slice_sym(tokens, index, "(", file, source_len)?;
     let (params, is_variadic) = parse_fn_param_list(tokens, index, file, source_len, env)?;
     let fptr = C11Type::FuncPtr {

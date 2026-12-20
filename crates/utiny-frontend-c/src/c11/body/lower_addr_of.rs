@@ -118,48 +118,50 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         let bptr = self.lower_addr_of(base, &bspan)?;
                         let bptr_ir = self.env.intern_ir(&bptr);
                         match bptr {
-                            C11Type::Pointer { target, quals: pq } => match *target {
-                                C11Type::Array(elem, _) => {
-                                    let elem_ptr_ty = C11Type::Pointer {
-                                        target: elem,
-                                        quals: pq,
-                                    };
-                                    let elem_ptr_ir = self.env.intern_ir(&elem_ptr_ty);
-                                    self.emit(InstructionV2::CastAt {
-                                        from: bptr_ir,
-                                        to: elem_ptr_ir,
-                                        mode: CastMode::PtrToPtr,
-                                        source: self.span(&bspan),
-                                    });
-                                    (elem_ptr_ty, elem_ptr_ir)
-                                }
-                                C11Type::Pointer {
-                                    target: inner,
-                                    quals: iq,
-                                } => {
-                                    self.emit(InstructionV2::LoadPtrAt {
-                                        ptr_ty: bptr_ir,
-                                        volatile: pq.is_volatile,
-                                        atomic: pq.is_atomic,
-                                        source: self.span(&bspan),
-                                    });
-                                    let pty = C11Type::Pointer {
+                            C11Type::Pointer { target, quals: pq } => {
+                                match target.strip_aligned() {
+                                    C11Type::Array(elem, _) => {
+                                        let elem_ptr_ty = C11Type::Pointer {
+                                            target: elem.clone(),
+                                            quals: pq,
+                                        };
+                                        let elem_ptr_ir = self.env.intern_ir(&elem_ptr_ty);
+                                        self.emit(InstructionV2::CastAt {
+                                            from: bptr_ir,
+                                            to: elem_ptr_ir,
+                                            mode: CastMode::PtrToPtr,
+                                            source: self.span(&bspan),
+                                        });
+                                        (elem_ptr_ty, elem_ptr_ir)
+                                    }
+                                    C11Type::Pointer {
                                         target: inner,
                                         quals: iq,
-                                    };
-                                    let ir = self.env.intern_ir(&pty);
-                                    (pty, ir)
+                                    } => {
+                                        self.emit(InstructionV2::LoadPtrAt {
+                                            ptr_ty: bptr_ir,
+                                            volatile: pq.is_volatile,
+                                            atomic: pq.is_atomic,
+                                            source: self.span(&bspan),
+                                        });
+                                        let pty = C11Type::Pointer {
+                                            target: inner.clone(),
+                                            quals: *iq,
+                                        };
+                                        let ir = self.env.intern_ir(&pty);
+                                        (pty, ir)
+                                    }
+                                    _ => {
+                                        return Err(c11_error(
+                                            self.file,
+                                            ispan.clone(),
+                                            "E-TYPE-INDEX",
+                                            "type_check",
+                                            "cannot take address of non-addressable subscript",
+                                        ));
+                                    }
                                 }
-                                _ => {
-                                    return Err(c11_error(
-                                        self.file,
-                                        ispan.clone(),
-                                        "E-TYPE-INDEX",
-                                        "type_check",
-                                        "cannot take address of non-addressable subscript",
-                                    ));
-                                }
-                            },
+                            }
                             _ => {
                                 return Err(c11_error(
                                     self.file,

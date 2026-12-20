@@ -201,3 +201,28 @@ fn plain_multiline_invocation_keeps_working() {
     let outcome = build_c11(&p, &src).expect("build must succeed");
     assert_eq!(vm_stdout(&outcome), "6\n");
 }
+
+/// r16 card 19: the newline between a function-like macro name and its `(`
+/// is whitespace (kernel wait_event_interruptible_timeout breaks the line
+/// before the argument list). The macro must still expand.
+#[test]
+fn invocation_open_paren_on_next_line() {
+    let p = TempProject::new("split-name");
+    let src = [
+        "#include <stdio.h>",
+        "#define F(x) ((x) + 1)",
+        "#define G(x) ((x) + 2)",
+        "int main(void) {",
+        "\tint a = F",
+        "\t(2);",
+        "\tint b = G",
+        "",
+        "\t(3);",
+        "\tprintf(\"%d\", a); printf(\" %d\\n\", b);",
+        "\treturn 0;",
+        "}",
+    ]
+    .join("\n");
+    let outcome = build_c11(&p, &src).expect("build must succeed");
+    assert_eq!(vm_stdout(&outcome), "3 5\n");
+}

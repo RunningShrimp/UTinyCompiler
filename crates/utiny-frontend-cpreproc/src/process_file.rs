@@ -213,9 +213,13 @@ impl<'a> Preprocessor<'a> {
             }
 
             let out_start = self.output.len();
-            let mut combined_buf: Option<String> = None;
-            let mut cur_span = line_span.clone();
-            let mut extra_newlines = 0usize;
+            let (mut combined_buf, mut cur_span, mut extra_newlines) = self.prejoin_split_fn_name(
+                &all_lines,
+                &line_starts,
+                &mut line_idx,
+                raw_line,
+                &line_span,
+            );
             let mut join_stack: Vec<CondFrame> = Vec::new();
             let expanded_line = loop {
                 let mut hide = BTreeSet::new();

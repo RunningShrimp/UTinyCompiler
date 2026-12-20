@@ -22,6 +22,28 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             "__builtin_frame_address" | "__builtin_return_address" => {
                 self.lower_address_builtin(name, args, span)
             }
+            "__builtin_extract_return_addr" => {
+                if args.len() != 1 {
+                    return Err(c11_error(
+                        self.file,
+                        span.clone(),
+                        "E-C11-CALL-TYPE",
+                        "type_check",
+                        "`__builtin_extract_return_addr` takes exactly one argument",
+                    ));
+                }
+                let ty = self.lower_expr_decayed(&args[0])?;
+                if !ty.is_poisoned() && !matches!(ty, C11Type::Pointer { .. }) {
+                    return Err(c11_error(
+                        self.file,
+                        args[0].span(),
+                        "E-C11-TYPE",
+                        "type_check",
+                        "`__builtin_extract_return_addr` argument must be a pointer",
+                    ));
+                }
+                Ok(ty)
+            }
             _ => unreachable!("lower_call dispatches only the address builtins"),
         }
     }

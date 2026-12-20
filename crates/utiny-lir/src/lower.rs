@@ -33,6 +33,7 @@ use crate::{
 };
 
 mod asm;
+mod bitfield;
 mod builtin;
 mod builtin_multi;
 mod call;

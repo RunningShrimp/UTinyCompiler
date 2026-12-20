@@ -59,22 +59,24 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     return Ok(out_ptr_ty);
                 }
                 // Check if target field is a bitfield (cannot take FieldPtr; load struct + ProjectField instead!)
-                let is_bf = match self.infer_generic_ctrl_type(base) {
+                let bf_base = match self.infer_generic_ctrl_type(base) {
                     Ok(C11Type::Pointer { target, .. }) => match target.strip_aligned() {
-                        C11Type::Struct(sid) => self
-                            .env
-                            .resolve_member_path(false, *sid, fname)
-                            .and_then(|p| {
-                                p.last().map(|(u, aid, fi, _)| {
-                                    !*u && self.env.structs[*aid].fields[*fi].bitfield.is_some()
-                                })
-                            })
-                            .unwrap_or(false),
-                        _ => false,
+                        C11Type::Struct(sid) => Some((false, *sid)),
+                        C11Type::Union(uid) => Some((true, *uid)),
+                        _ => None,
                     },
-                    _ => false,
+                    _ => None,
                 };
+                let is_bf = bf_base.is_some_and(|(is_u, id)| {
+                    self.env
+                        .resolve_member_path(is_u, id, fname)
+                        .and_then(|p| p.last().cloned())
+                        .is_some_and(|(u, aid, fi, _)| {
+                            !u && self.env.structs[aid].fields[fi].bitfield.is_some()
+                        })
+                });
                 if is_bf {
+                    let (is_u, id) = bf_base.expect("bitfield base");
                     let pty = self.lower_expr_decayed(base)?;
                     let C11Type::Pointer {
                         ref target, quals, ..
@@ -88,10 +90,6 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                             "arrow operator '->' requires pointer to struct or union",
                         ));
                     };
-                    let C11Type::Struct(sid) = target.strip_aligned() else {
-                        unreachable!()
-                    };
-                    let sid = *sid;
                     let target_ty = target.strip_aligned().clone();
                     let ptr_ir = self.env.intern_ir(&pty);
                     self.emit(InstructionV2::LoadPtrAt {
@@ -102,7 +100,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     });
                     let path = self
                         .env
-                        .resolve_member_path(false, sid, fname)
+                        .resolve_member_path(is_u, id, fname)
                         .expect("bitfield path");
                     let mut cur_ty = target_ty;
                     for (step_u, step_aid, fidx, fty) in path {

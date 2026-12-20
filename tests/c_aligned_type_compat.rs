@@ -37,6 +37,26 @@ fn check_clean(tag: &str, src: &str) {
     assert!(out.ok, "{tag}: check must accept the TU, got: {msgs:?}");
 }
 
+/// r16 card 3: pointer arithmetic on an aligned array member must decay
+/// through the Aligned wrapper once. Before the fix `lower_expr_decayed`
+/// missed `strip_aligned`, fell through to `lower_expr` and evaluated the
+/// member twice, leaving the first pointer on the IR stack (E-IR-SHAPE in
+/// sock_skb_set_dropcount via SOCK_SKB_CB(skb)->dropcount with
+/// `char cb[48] __aligned(8)`).
+#[test]
+fn aligned_array_member_pointer_arithmetic_decays_once() {
+    let src = "\
+struct packet { unsigned char bytes[8] __attribute__((aligned(8))); };
+int sums(const unsigned char *p, unsigned long n);
+int shifted(struct packet *p) {
+    const unsigned char *q = p->bytes + 4;
+    return sums(q, 4);
+}
+int main(void) { return 0; }
+";
+    check_clean("aligned-array-arith", src);
+}
+
 #[test]
 fn aligned_and_plain_struct_pointers_are_compatible() {
     let src = "\

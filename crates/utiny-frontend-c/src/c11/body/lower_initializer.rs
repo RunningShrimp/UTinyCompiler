@@ -48,7 +48,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
         }
         match init {
-            InitItem::Expr(expr) => self.lower_expr_converted(expr, expected),
+            InitItem::Expr(expr) => {
+                if self.try_fold_global_init_const(expr, expected).is_some() {
+                    return Ok(());
+                }
+                self.lower_expr_converted(expr, expected)
+            }
             InitItem::List(..) => self.lower_initializer_list(init, expected, span),
         }
     }

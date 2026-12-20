@@ -32,6 +32,7 @@ mod eval_alignof_expr;
 mod eval_sizeof_expr;
 mod expr_branch_fn;
 mod expr_static_ty_fn;
+mod fold_global_init_fn;
 mod global_init_fn;
 mod global_init_refs_fn;
 mod infer_generic_ctrl_fn;

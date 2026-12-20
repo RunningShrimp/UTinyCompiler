@@ -150,7 +150,7 @@ impl DeclParser {
         // fs/mount.h:71) or ahead of them (`note_buf_t __percpu
         // *crash_notes`, mm/percpu.c); one loop covers every interleaving.
         env.specifier_is_fn_type = base_fn_type;
-        let (return_type, ptr_quals, _had_stars) = parse_pointer_stars_with_attrs(
+        let (return_type, ptr_quals, had_stars) = parse_pointer_stars_with_attrs(
             base_ret.clone(),
             base_quals,
             &self.tokens,
@@ -159,6 +159,7 @@ impl DeclParser {
             self.source_len,
             env,
         )?;
+        env.declarator_fn_type = base_fn_type && !had_stars;
         // A completed specifier plus trailing GNU attributes and no declarator
         // is a tagged struct/enum definition (text-patching.h
         // `struct patched_insn { ... } __attribute__((packed));`): consume the

@@ -27,6 +27,7 @@ impl DeclParser {
         // W9M-4b: the specifier's function-type bit, restored before every
         // declarator that reuses the shared base type.
         let base_fn_type = env.specifier_is_fn_type;
+        let mut is_fn_type_decl = env.declarator_fn_type;
         loop {
             // GNU asm label after the declarator name (`register unsigned
             // long sp asm("rsp");`): see consume_asm_label_fn.
@@ -157,8 +158,9 @@ impl DeclParser {
             // the later definition goes through the ordinary function path.
             // (R2-01 rework, 2026-12-13: mutable file-scope variables are
             // lowered to shared GlobalCell storage instead of rejected.)
-            let is_function_tentative_decl =
-                init_tokens.is_none() && matches!(cur_ty, C11Type::FuncPtr { .. });
+            let is_function_tentative_decl = is_fn_type_decl
+                && init_tokens.is_none()
+                && matches!(cur_ty, C11Type::FuncPtr { .. });
             if is_function_tentative_decl {
                 // Every declarator enters the signature log and fn_signatures
                 // (a function-typedef list `static F a, b, c;` names all of
@@ -276,7 +278,7 @@ impl DeclParser {
                 break;
             }
             env.specifier_is_fn_type = base_fn_type;
-            let (nt, nq, _) = parse_pointer_stars_with_attrs(
+            let (nt, nq, had_stars) = parse_pointer_stars_with_attrs(
                 base_ret.clone(),
                 base_quals,
                 &self.tokens,
@@ -285,6 +287,7 @@ impl DeclParser {
                 self.source_len,
                 env,
             )?;
+            is_fn_type_decl = base_fn_type && !had_stars;
             let (nn, ns) = self.expect_ident()?;
             cur_ty = nt;
             cur_quals = nq;

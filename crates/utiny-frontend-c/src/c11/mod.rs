@@ -57,6 +57,7 @@ mod parse_struct_specifier_fn;
 mod parse_top_level;
 mod parse_type_specifier_with_quals_fn;
 mod parse_typeof_expr_fn;
+mod parse_union_bitfield_fn;
 mod parse_union_specifier_fn;
 mod restore_tokens_fn;
 mod string_escape_decode_fn;

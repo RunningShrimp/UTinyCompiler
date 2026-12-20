@@ -53,10 +53,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let kind = self.object_size_kind(&type_span)?;
         let end = self.expect_sym(")")?.end;
         self.check_object_size_operand(&operand)?;
-        let env: &C11TypeEnv = self.env;
-        let known = self
-            .object_path(&operand)
-            .map(|path| object_size(&path, env, kind));
+        let path = self.object_path(&operand);
+        let known = path.map(|path| object_size(&path, self.env, kind));
         let value = known.unwrap_or_else(|| unknown_object_size(kind));
         Ok(Expr::IntLit(C11Type::ULong, value, span.start..end))
     }

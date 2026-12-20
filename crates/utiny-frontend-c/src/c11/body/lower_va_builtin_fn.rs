@@ -53,7 +53,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// Rejects a non-va_list argument from its static type before any IR is
     /// emitted for the call.
     fn precheck_va_list_arg(
-        &self,
+        &mut self,
         name: &str,
         ap: &Expr,
         tag: usize,

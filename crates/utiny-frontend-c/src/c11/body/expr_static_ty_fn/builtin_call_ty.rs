@@ -10,7 +10,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// Result type of a call; `None` when the callee has no type, which for
     /// a name means it is undeclared (W9-J7 — before, every untyped callee
     /// silently made `sizeof(f())` 4).
-    pub(super) fn call_static_ty(&self, callee: &Expr, args: &[Expr]) -> Option<C11Type> {
+    pub(super) fn call_static_ty(&mut self, callee: &Expr, args: &[Expr]) -> Option<C11Type> {
         let callee_ty = match callee {
             Expr::Var(name, _) => match self.find_local(name) {
                 Some(l) => Some(l.ty),

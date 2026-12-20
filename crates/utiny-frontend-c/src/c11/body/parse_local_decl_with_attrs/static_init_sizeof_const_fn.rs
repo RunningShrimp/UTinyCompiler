@@ -5,13 +5,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// operand is replaced by its size literal (video-vga.c:
     /// `sizeof(gmode)/sizeof(*(gmode))`): the plain evaluator folds
     /// `sizeof(T)` but cannot type an expression operand.
-    pub(super) fn const_int_value_with_sizeof(&self, expr: &Expr) -> Option<i128> {
+    pub(super) fn const_int_value_with_sizeof(&mut self, expr: &Expr) -> Option<i128> {
         self.with_sizeof_literals(expr)?.const_int_value(self.env)
     }
 
     /// Copy of `expr` with each `sizeof(expr)` node turned into its integer
     /// literal (type `size_t`); `None` when an operand has no static size.
-    fn with_sizeof_literals(&self, expr: &Expr) -> Option<Expr> {
+    fn with_sizeof_literals(&mut self, expr: &Expr) -> Option<Expr> {
         match expr {
             Expr::SizeofValue(inner, span) => Some(Expr::IntLit(
                 C11Type::ULong,

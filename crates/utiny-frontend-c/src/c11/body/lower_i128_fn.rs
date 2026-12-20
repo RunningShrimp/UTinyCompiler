@@ -24,7 +24,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     /// Whether `e` is a 128-bit rvalue tree the pair lowering accepts.
-    pub(super) fn i128_pair_supported(&self, e: &Expr) -> bool {
+    pub(super) fn i128_pair_supported(&mut self, e: &Expr) -> bool {
         self.pair_supported(e)
     }
 
@@ -32,14 +32,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         !Self::is_i128(ty) && ty.is_integer()
     }
 
-    fn static_is_signed_i128(&self, e: &Expr) -> bool {
+    fn static_is_signed_i128(&mut self, e: &Expr) -> bool {
         match self.expr_static_ty(e) {
             Some(ty) => matches!(ty.strip_aligned(), C11Type::Int128),
             None => false,
         }
     }
 
-    fn operand_supported(&self, e: &Expr) -> bool {
+    fn operand_supported(&mut self, e: &Expr) -> bool {
         match self.expr_static_ty(e) {
             Some(ty) if Self::is_i128(&ty) => self.pair_supported(e),
             Some(ty) => self.narrow_ok(&ty),
@@ -47,7 +47,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
     }
 
-    fn pair_supported(&self, e: &Expr) -> bool {
+    fn pair_supported(&mut self, e: &Expr) -> bool {
         let Some(ty) = self.expr_static_ty(e) else {
             return false;
         };

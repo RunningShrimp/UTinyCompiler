@@ -7,7 +7,7 @@ use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn static_generic_ty(
-        &self,
+        &mut self,
         ctrl: &Expr,
         assocs: &[(Option<C11Type>, Expr)],
     ) -> Option<C11Type> {

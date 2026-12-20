@@ -59,3 +59,21 @@ int main(void) {
 ";
     assert_eq!(vm_run_in("sizeof-abstract", src), 0);
 }
+
+/// r16 card 15: a local fixed array sized by `sizeof(member)` expression
+/// (`unsigned char comm[sizeof(me->comm)]`, kernel/sys.c prctl; also
+/// ARRAY_SIZE) must fold the constant sizeof operand through the expression
+/// typer, not fail in the identifier-only const branch.
+#[test]
+fn sizeof_member_expression_local_array_length() {
+    let src = "\
+struct task_struct { char comm[16]; };
+int f(struct task_struct *me) {
+    unsigned char comm[sizeof(me->comm)];
+    comm[0] = me->comm[0];
+    return sizeof(comm);
+}
+int main(void) { struct task_struct t = {{0}}; return f(&t) == 16 ? 0 : 1; }
+";
+    assert_eq!(vm_run_in("sizeof-member-array", src), 0);
+}

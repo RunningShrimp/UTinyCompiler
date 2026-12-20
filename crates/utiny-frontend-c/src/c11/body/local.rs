@@ -46,9 +46,14 @@ pub(super) struct LoopCtx {
 }
 
 #[derive(Debug, Clone)]
-pub(super) enum InitDesig {
+pub(super) enum InitDesigStep {
     Field(String),
     Index(i128),
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct InitDesig {
+    pub(super) steps: Vec<InitDesigStep>,
 }
 
 #[derive(Debug, Clone)]

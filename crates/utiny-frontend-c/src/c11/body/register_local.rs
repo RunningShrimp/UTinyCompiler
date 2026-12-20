@@ -74,23 +74,30 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             let start = self.expect_sym("{")?.start;
             let mut items = Vec::new();
             while !self.peek_sym("}") {
-                let designator = if self.consume_sym(".") {
-                    let (fname, _) = self.expect_ident()?;
-                    self.expect_sym("=")?;
-                    Some(InitDesig::Field(fname))
-                } else if self.consume_sym("[") {
-                    let idx_val = parse_const_i128(
-                        self.tokens,
-                        &mut self.index,
-                        self.file,
-                        self.source_len,
-                        self.env,
-                    )?;
-                    self.expect_sym("]")?;
-                    self.expect_sym("=")?;
-                    Some(InitDesig::Index(idx_val))
-                } else {
+                let mut steps = Vec::new();
+                loop {
+                    if self.consume_sym(".") {
+                        let (fname, _) = self.expect_ident()?;
+                        steps.push(InitDesigStep::Field(fname));
+                    } else if self.consume_sym("[") {
+                        let idx_val = parse_const_i128(
+                            self.tokens,
+                            &mut self.index,
+                            self.file,
+                            self.source_len,
+                            self.env,
+                        )?;
+                        self.expect_sym("]")?;
+                        steps.push(InitDesigStep::Index(idx_val));
+                    } else {
+                        break;
+                    }
+                }
+                let designator = if steps.is_empty() {
                     None
+                } else {
+                    self.expect_sym("=")?;
+                    Some(InitDesig { steps })
                 };
                 let val = self.parse_initializer()?;
                 items.push((designator, val));

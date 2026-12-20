@@ -53,18 +53,6 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
     }
 
-    pub(super) fn init_item_to_slot(
-        &mut self,
-        item: &InitItem,
-        ty: &C11Type,
-        span: &Range<usize>,
-    ) -> C11Result<usize> {
-        let slot = self.alloc_slot(ty, span.clone())?;
-        self.lower_initializer(item, ty, span)?;
-        self.emit(InstructionV2::StoreLocal(slot));
-        Ok(slot)
-    }
-
     pub(super) fn get_or_create_label(&mut self, name: &str) -> Option<usize> {
         if !self.emit_ir {
             return None;

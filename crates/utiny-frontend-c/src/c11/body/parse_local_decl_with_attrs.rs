@@ -248,7 +248,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             // through the same cell plus a one-shot guarded store
             // (declare_static_local_with_init) instead of being rejected;
             // non-constant initializers get E-C11-STATIC-INIT there.
-            if let Some(prev) = self.scopes.last().and_then(|s| s.get(&name)) {
+            if let Some(prev) = self.scopes.last().and_then(|s| s.get(&name))
+                && !prev.is_static_or_global
+            {
                 let mut err = c11_error(
                     self.file,
                     span,

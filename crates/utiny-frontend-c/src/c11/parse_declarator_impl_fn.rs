@@ -219,6 +219,7 @@ pub(super) fn parse_declarator_impl(
         env.declarator_fn_type = true;
         return Ok((name, fptr, final_quals, span));
     }
+    let mut suffix_param_decay = false;
     let final_ty = if decay_unsized_array
         && matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "[")
     {
@@ -231,6 +232,7 @@ pub(super) fn parse_declarator_impl(
             quals: final_quals,
         };
         env.intern_ir(&ptr_ty);
+        suffix_param_decay = true;
         ptr_ty
     } else {
         parse_array_suffixes(ty_after_stars, tokens, index, file, source_len, env)?
@@ -264,12 +266,19 @@ pub(super) fn parse_declarator_impl(
         };
         env.intern_ir(&ptr);
         env.declarator_fn_type = false;
-        return Ok((name, ptr, final_quals, span));
+        // The adjusted parameter is a pointer, never const-qualified itself
+        // (`const char *const a[]` decays to `const char *const *`).
+        return Ok((name, ptr, Qualifiers::default(), span));
     }
     // A bare alias of a function-type typedef keeps the function type; a
     // pointer star or an array suffix makes it an object type (W9M-4b).
     env.declarator_fn_type = base_fn_type && !had_stars && final_ty == stars_shape;
-    Ok((name, final_ty, final_quals, span))
+    let out_quals = if suffix_param_decay {
+        Qualifiers::default()
+    } else {
+        final_quals
+    };
+    Ok((name, final_ty, out_quals, span))
 }
 
 /// W5-B (C11 6.7.6.3): a function cannot return an incomplete array type

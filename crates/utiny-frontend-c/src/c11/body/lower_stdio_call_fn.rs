@@ -16,6 +16,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         from_block_decl: bool,
     ) -> C11Result<C11Type> {
         let target_name = if name == "sscanf" && args.len() == 3 {
+            let double_ptr = self.expr_static_ty(&args[2]).is_some_and(|t| {
+                matches!(
+                    t.strip_aligned(),
+                    C11Type::Pointer { target, .. }
+                        if matches!(target.strip_aligned(), C11Type::Double)
+                )
+            });
+            if !double_ptr {
+                return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
+            }
             "utiny_sscanf_d"
         } else if name == "printf" {
             match args.len() {
@@ -26,9 +36,20 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         Expr::StringLit(bytes, _) if bytes.windows(2).any(|w| w == b"%s")
                     );
                     if is_str_fmt {
+                        if !self.stdio_arg_is_string(&args[1]) {
+                            return self.lower_variadic_call(
+                                sig,
+                                nspan,
+                                span,
+                                args,
+                                from_block_decl,
+                            );
+                        }
                         "utiny_printf_s"
-                    } else {
+                    } else if self.stdio_arg_is_integer(&args[1]) {
                         "utiny_printf_i"
+                    } else {
+                        return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
                     }
                 }
                 _ => {
@@ -52,9 +73,20 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         Expr::StringLit(bytes, _) if bytes.windows(2).any(|w| w == b"%s")
                     );
                     if is_str_fmt {
+                        if !self.stdio_arg_is_string(&rest[1]) {
+                            return self.lower_variadic_call(
+                                sig,
+                                nspan,
+                                span,
+                                args,
+                                from_block_decl,
+                            );
+                        }
                         "utiny_printf_s"
-                    } else {
+                    } else if self.stdio_arg_is_integer(&rest[1]) {
                         "utiny_printf_i"
+                    } else {
+                        return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
                     }
                 }
                 _ => {
@@ -70,13 +102,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         &args[1],
                         Expr::StringLit(bytes, _) if bytes.iter().any(|b| matches!(b, b'f' | b'g' | b'e' | b'G' | b'F' | b'E'))
                     );
-                    if is_float_fmt {
+                    if is_float_fmt && self.stdio_arg_is_arith(&args[2]) {
                         "utiny_sprintf_d"
-                    } else {
+                    } else if !is_float_fmt && self.stdio_arg_is_integer(&args[2]) {
                         "utiny_sprintf_i"
+                    } else {
+                        return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
                     }
                 }
-                5 => "utiny_sprintf_iii",
+                5 if args[2..5].iter().all(|a| self.stdio_arg_is_integer(a)) => "utiny_sprintf_iii",
                 _ => {
                     return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
                 }
@@ -114,5 +148,22 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             });
         }
         Ok(target_sig.return_type)
+    }
+
+    fn stdio_arg_is_integer(&mut self, arg: &Expr) -> bool {
+        self.expr_static_ty(arg).is_some_and(|t| t.is_integer())
+    }
+
+    fn stdio_arg_is_arith(&mut self, arg: &Expr) -> bool {
+        self.expr_static_ty(arg).is_some_and(|t| t.is_arithmetic())
+    }
+
+    fn stdio_arg_is_string(&mut self, arg: &Expr) -> bool {
+        self.expr_static_ty(arg).is_some_and(|t| {
+            matches!(
+                t.strip_aligned(),
+                C11Type::Pointer { .. } | C11Type::Array(..)
+            )
+        })
     }
 }

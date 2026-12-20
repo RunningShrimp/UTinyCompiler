@@ -102,7 +102,7 @@ use parse_const_unary_fn::{consume_trailing_quals, parse_const_u64, parse_const_
 use parse_const_val::ConstVal;
 use parse_declaration_attribute_fn::{
     consume_declaration_attribute, consume_declaration_attribute_attrs,
-    is_declaration_attribute_start,
+    is_declaration_attribute_start, parse_leading_attrs,
 };
 use parse_declarator_impl_fn::parse_declarator_impl;
 use parse_enum_specifier_fn::{align_up, expect_slice_sym, parse_enum_specifier};

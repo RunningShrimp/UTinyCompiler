@@ -45,6 +45,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         span: &Range<usize>,
     ) -> C11Result<()> {
         match (node, expected.strip_aligned()) {
+            (
+                InitTree::Leaf(InitItem::Expr(expr)),
+                C11Type::Array(..) | C11Type::Struct(_) | C11Type::Union(_),
+            ) => {
+                // C11 6.7.9p17 brace elision: a scalar initializer for an
+                // aggregate starts initializing its first member (`{0}`).
+                let single =
+                    InitItem::List(vec![(None, InitItem::Expr(expr.clone()))], span.clone());
+                self.lower_initializer_list(&single, expected, span)
+            }
             (InitTree::Leaf(item), _) => self.lower_initializer(item, expected, span),
             (InitTree::Array(slots), C11Type::Array(elem_ty, len)) => {
                 let arr_ir = self.env.intern_ir(expected);

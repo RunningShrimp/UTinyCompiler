@@ -260,3 +260,26 @@ pub(super) fn consume_declaration_attribute_attrs(
     }
     Ok(attrs)
 }
+
+/// Consumes any leading mix of GNU `__attribute__((...))` groups and C23
+/// `[[...]]` attributes and returns their semantic bits.
+pub(crate) fn parse_leading_attrs(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+) -> C11Result<C23Attrs> {
+    let mut attrs = C23Attrs::default();
+    loop {
+        let before = *index;
+        if is_declaration_attribute_start(tokens, *index) {
+            attrs.merge(consume_declaration_attribute_attrs(
+                tokens, index, file, source_len,
+            )?);
+        }
+        attrs.merge(parse_c23_attributes(tokens, index, file, source_len)?);
+        if *index == before {
+            return Ok(attrs);
+        }
+    }
+}

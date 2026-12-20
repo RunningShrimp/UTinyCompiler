@@ -21,7 +21,7 @@ impl DeclParser {
             return Ok(Some(self.pending_decls.remove(0)));
         }
         let mut decl_attrs =
-            parse_c23_attributes(&self.tokens, &mut self.index, &self.file, self.source_len)?;
+            parse_leading_attrs(&self.tokens, &mut self.index, &self.file, self.source_len)?;
         if self.peek_kw("_Static_assert") || self.peek_kw("static_assert") {
             parse_static_assert_decl(
                 &self.tokens,
@@ -71,7 +71,7 @@ impl DeclParser {
         let mut is_extern = false;
         while self.tokens.get(self.index).is_some() {
             let a =
-                parse_c23_attributes(&self.tokens, &mut self.index, &self.file, self.source_len)?;
+                parse_leading_attrs(&self.tokens, &mut self.index, &self.file, self.source_len)?;
             decl_attrs.merge(a);
             let Some(tok) = self.tokens.get(self.index) else {
                 break;
@@ -134,12 +134,12 @@ impl DeclParser {
         // complete struct body (`} __attribute__((packed));`); the specifier
         // loop only covers the pre-type position, so consume the rest here.
         while is_declaration_attribute_start(&self.tokens, self.index) {
-            consume_declaration_attribute(
+            decl_attrs.merge(consume_declaration_attribute_attrs(
                 &self.tokens,
                 &mut self.index,
                 &self.file,
                 self.source_len,
-            )?;
+            )?);
         }
         if self.consume_sym(";") {
             return Ok(None);

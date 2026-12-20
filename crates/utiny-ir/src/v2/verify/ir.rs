@@ -60,7 +60,11 @@ pub fn verify_ir_v2(
     if entry_fn.name != "main" {
         return Err(invalid("E-IR-ENTRY", "entry function must be named main"));
     }
-    if !entry_fn.params.is_empty() {
+    // Hosted C programs (`c11-native/0.5`: Linux build tools, userland)
+    // may declare the standard `main(int argc, char **argv[, ...])`.
+    let hosted_c_args =
+        language_profile == "c11-native/0.5" && matches!(entry_fn.params.len(), 2 | 3);
+    if !entry_fn.params.is_empty() && !hosted_c_args {
         return Err(invalid(
             "E-IR-ENTRY-SIGNATURE",
             "main cannot have parameters",

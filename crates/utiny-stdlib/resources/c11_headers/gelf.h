@@ -14,6 +14,13 @@ typedef Elf64_Rel GElf_Rel;
 typedef Elf64_Rela GElf_Rela;
 typedef Elf64_Phdr GElf_Phdr;
 typedef Elf64_Dyn GElf_Dyn;
+#define GELF_R_SYM(i) ELF64_R_SYM(i)
+#define GELF_R_TYPE(i) ELF64_R_TYPE(i)
+#define GELF_R_INFO(s, t) ELF64_R_INFO(s, t)
+#define GELF_ST_BIND(v) ELF64_ST_BIND(v)
+#define GELF_ST_TYPE(v) ELF64_ST_TYPE(v)
+#define GELF_ST_INFO(b, t) ELF64_ST_INFO(b, t)
+#define GELF_ST_VISIBILITY(o) ELF64_ST_VISIBILITY(o)
 GElf_Ehdr *gelf_getehdr(Elf *elf, GElf_Ehdr *dest);
 int gelf_update_ehdr(Elf *elf, GElf_Ehdr *src);
 void *gelf_newehdr(Elf *elf, int klass);

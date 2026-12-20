@@ -56,6 +56,7 @@ pub(super) fn parse_union_specifier(
                     align: 1,
                     ir_id: placeholder_ir,
                     def_digest: "__incomplete__".to_owned(),
+                    complete: false,
                     transparent: false,
                 });
                 env.union_by_name.insert(tag_name, id);
@@ -228,11 +229,8 @@ pub(super) fn parse_union_specifier(
         ));
     }
     // GNU extension (c11-native): an empty union is a complete record with
-    // size 0 and alignment 1 (CONFIG-off member lists, mm/slab.h
-    // slabobj_ext), mirroring the empty-struct rule in
-    // parse_struct_specifier_fn/layout.rs. The IR side represents it
-    // like an empty struct; visit_aggregate no longer demands
-    // non-empty unions.
+    // size 0 and alignment 1, mirroring parse_struct_specifier_fn/layout.rs;
+    // the IR represents it like an empty struct.
     let size = align_up(max_size, union_align);
     if size > MAX_BY_VALUE_AGGREGATE_BYTES {
         let mut diag = c11_error(
@@ -254,7 +252,7 @@ pub(super) fn parse_union_specifier(
             return Ok(C11Type::Union(existing));
         }
     }
-    let ir_id = env.table.intern(TypeKind::Union {
+    let union_kind = TypeKind::Union {
         nominal_id: NominalId {
             profile: C11_PROFILE.to_owned(),
             file: file.to_owned(),
@@ -264,36 +262,35 @@ pub(super) fn parse_union_specifier(
         fields: ir_fields,
         size,
         align: union_align,
-    });
-    let id = match env.union_by_name.get(&tag_name) {
-        // Reuse the slot of a forwarded incomplete union so earlier
-        // `typedef union Tag Alias;` aliases keep pointing at the real
-        // definition once it arrives.
-        Some(&existing) if env.unions[existing].def_digest == "__incomplete__" => existing,
-        _ => env.unions.len(),
+    };
+    let placeholder = env
+        .union_by_name
+        .get(&tag_name)
+        .copied()
+        .filter(|&id| env.unions[id].def_digest == "__incomplete__");
+    let (id, ir_id) = match placeholder {
+        Some(id) => {
+            let ir_id = env.unions[id].ir_id;
+            env.table.set_entry(ir_id, union_kind);
+            (id, ir_id)
+        }
+        None => (env.unions.len(), env.table.intern(union_kind)),
+    };
+    let def = C11UnionDef {
+        name: tag_name.clone(),
+        fields,
+        anon_flags,
+        size,
+        align: union_align,
+        ir_id,
+        def_digest,
+        complete: true,
+        transparent: facts.transparent_union,
     };
     if id == env.unions.len() {
-        env.unions.push(C11UnionDef {
-            name: tag_name.clone(),
-            fields,
-            anon_flags,
-            size,
-            align: union_align,
-            ir_id,
-            def_digest,
-            transparent: facts.transparent_union,
-        });
+        env.unions.push(def);
     } else {
-        env.unions[id] = C11UnionDef {
-            name: tag_name.clone(),
-            fields,
-            anon_flags,
-            size,
-            align: union_align,
-            ir_id,
-            def_digest,
-            transparent: facts.transparent_union,
-        };
+        env.unions[id] = def;
     }
     env.union_by_name.insert(tag_name, id);
     Ok(C11Type::Union(id))

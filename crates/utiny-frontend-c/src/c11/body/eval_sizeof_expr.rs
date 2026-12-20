@@ -33,7 +33,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// Type of a `sizeof(expr)` operand. W5-H2 (decision 27): a surfaced
     /// `extern T arr[];` with no completed definition carries the length-1
     /// placeholder (C11 6.9.2): reject like clang.
-    fn sizeof_operand_ty(&self, expr: &Expr, span: &Range<usize>) -> C11Result<C11Type> {
+    pub(super) fn sizeof_operand_ty(&self, expr: &Expr, span: &Range<usize>) -> C11Result<C11Type> {
         if let Expr::Var(name, _) = expr {
             if self.find_local(name).is_some()
                 && self.env.global_unsized_externs.contains(name)
@@ -60,7 +60,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         matches!(
             expr,
             Expr::Var(..) | Expr::Field(..) | Expr::Arrow(..) | Expr::Index(..) | Expr::Deref(..)
-        ) && matches!(self.expr_static_ty(expr), Some(C11Type::Array(..)))
+        ) && matches!(
+            self.expr_static_ty(expr),
+            Some(ref ty) if matches!(ty.strip_aligned(), C11Type::Array(..))
+        )
     }
 
     pub(super) fn lower_expr_converted(
@@ -85,13 +88,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if matches!(expected, C11Type::Pointer { .. }) {
             if let Expr::Var(name, vspan) = expr {
                 if let Some(loc) = self.find_local(name) {
-                    if let C11Type::Array(ref elem, _) = loc.ty {
+                    if let C11Type::Array(elem, _) = loc.ty.strip_aligned() {
                         if loc.is_stack_cell {
                             if let Some(facts) = self.facts.as_deref_mut() {
                                 facts.local(self.file, vspan, &loc.declaration);
                             }
                             self.emit(InstructionV2::LoadLocal(loc.slot));
-                            let arr_ptr_ir = self.env.ptr_ir_for(&loc.ty, Qualifiers::default());
+                            let array_ty = loc.ty.strip_aligned().clone();
+                            let arr_ptr_ir = self.env.ptr_ir_for(&array_ty, Qualifiers::default());
                             let elem_ptr_ty = C11Type::Pointer {
                                 target: elem.clone(),
                                 quals: loc.quals,
@@ -119,7 +123,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     quals: pq,
                 } = addr_ty
                 {
-                    if let C11Type::Array(ref elem, _) = **target {
+                    if let C11Type::Array(elem, _) = target.strip_aligned() {
                         let arr_ptr_ir = self.env.intern_ir(&addr_ty);
                         let elem_ptr_ty = C11Type::Pointer {
                             target: elem.clone(),

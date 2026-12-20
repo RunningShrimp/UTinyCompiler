@@ -65,6 +65,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 Ok((root, steps, cur_ty))
             }
             Expr::Index(base, idx_expr, span) => {
+                let base_name = match base.as_ref() {
+                    Expr::Var(name, _) => Some(name.clone()),
+                    _ => None,
+                };
                 let (root, mut steps, base_ty) = self.decompose_value_lvalue(base)?;
                 let C11Type::Array(elem_ty, len) = base_ty.clone() else {
                     return Err(c11_error(
@@ -75,25 +79,33 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         "cannot index non-array lvalue",
                     ));
                 };
-                if let Some(cidx) = idx_expr.const_int_value(self.env) {
-                    if cidx < 0 || (cidx as u128) >= u128::from(len) {
-                        let mut err = c11_error(
-                            self.file,
-                            idx_expr.span(),
-                            "E-CHECK-ARRAY-BOUNDS",
-                            "type_check",
-                            format!("constant index {cidx} out of bounds for array length {len}"),
-                        );
-                        err.related.push(
-                            RelatedSpan::new(
+                let unsized_extern = root.is_static_or_global
+                    && base_name
+                        .as_deref()
+                        .is_some_and(|n| self.env.global_unsized_externs.contains(n));
+                if !unsized_extern {
+                    if let Some(cidx) = idx_expr.const_int_value(self.env) {
+                        if cidx < 0 || (cidx as u128) >= u128::from(len) {
+                            let mut err = c11_error(
                                 self.file,
-                                root.declaration.start,
-                                root.declaration.end,
-                                format!("array of length {len} declared here"),
-                            )
-                            .with_kind("declaration"),
-                        );
-                        return Err(err);
+                                idx_expr.span(),
+                                "E-CHECK-ARRAY-BOUNDS",
+                                "type_check",
+                                format!(
+                                    "constant index {cidx} out of bounds for array length {len}"
+                                ),
+                            );
+                            err.related.push(
+                                RelatedSpan::new(
+                                    self.file,
+                                    root.declaration.start,
+                                    root.declaration.end,
+                                    format!("array of length {len} declared here"),
+                                )
+                                .with_kind("declaration"),
+                            );
+                            return Err(err);
+                        }
                     }
                 }
                 let idx_ty = self.lower_expr(idx_expr)?;
@@ -106,13 +118,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         "array index must be integer",
                     ));
                 }
-                let stored_idx_ty = if matches!(idx_ty, C11Type::Enum(_)) {
-                    let under = self.env.unwrap_enum(&idx_ty).clone();
-                    self.emit_unwrap_enum(&idx_ty, &under);
-                    under
-                } else {
-                    idx_ty
-                };
+                let stored_idx_ty = self.normalize_index_type(&idx_ty, &idx_expr.span())?;
                 let idx_slot = self.alloc_slot(&stored_idx_ty, idx_expr.span())?;
                 self.emit(InstructionV2::StoreLocal(idx_slot));
                 steps.push(LvalueStep::Index(base_ty, idx_slot, idx_expr.span()));

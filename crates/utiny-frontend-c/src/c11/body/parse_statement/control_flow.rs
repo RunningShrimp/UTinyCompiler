@@ -17,7 +17,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let goto_span = self.tokens[self.index - 1].span.clone();
         let (label, _) = self.expect_ident()?;
         self.expect_sym(";")?;
+        let snapshot =
+            (self.current.is_some() && self.const_dead == 0).then(|| self.snapshot_inits());
         let target = self.get_or_create_label(&label);
+        if let (Some(block), Some(snap)) = (target, snapshot) {
+            self.goto_edges.entry(block).or_default().push(snap);
+        }
         self.jump(target);
         self.current = None;
         self.last_terminator_span = Some(goto_span);
@@ -29,8 +34,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let (label, label_span) = self.expect_ident()?;
         self.index += 1; // consume `:`
         let target = self.get_or_create_label(&label);
-        self.asm_goto_bind_label(&label, &label_span);
+        let has_fallthrough = self.current.is_some();
         self.jump(target);
+        if let Some(block) = target {
+            if let Some(snaps) = self.goto_edges.remove(&block) {
+                self.merge_break_inits(&snaps, has_fallthrough, &label_span, true);
+            }
+        }
+        self.asm_goto_bind_label(&label, &label_span);
         self.current = target;
         if self.peek_sym("}") {
             return Ok(false);
@@ -59,7 +70,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         // Snapshot before taking `current`; switches (`continue_block == None`)
         // keep their existing behavior and are out of W5-P scope.
         let snapshot = match self.loops.last() {
-            Some(ctx) if ctx.continue_block.is_some() && self.current.is_some() => {
+            Some(ctx)
+                if ctx.continue_block.is_some()
+                    && self.current.is_some()
+                    && self.const_dead == 0 =>
+            {
                 Some(self.snapshot_inits())
             }
             _ => None,
@@ -96,7 +111,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         // is legal — unreachable code, or a body lowered without IR after an
         // earlier error in the TU (`new_reachable_block()` yields `None`):
         // `jump(None)` emits nothing, exactly as before W5-T (W5-T2).
-        let Some(ctx) = self.loops.iter().rev().find(|ctx| !ctx.is_switch) else {
+        let Some(idx) = self.loops.iter().rposition(|ctx| !ctx.is_switch) else {
             return Err(c11_error(
                 self.file,
                 span,
@@ -105,7 +120,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 "continue requires an enclosing loop",
             ));
         };
-        self.jump(ctx.continue_block);
+        let target = self.loops[idx].continue_block;
+        let snapshot =
+            (self.current.is_some() && self.const_dead == 0).then(|| self.snapshot_inits());
+        self.jump(target);
+        if let Some(snap) = snapshot {
+            self.loops[idx].continue_inits.push(snap);
+        }
         self.last_terminator_span = Some(span);
         Ok(true)
     }

@@ -160,3 +160,38 @@ pub(super) fn typeof_expr_generic(
         .or(default_ty)
         .unwrap_or_else(|| SynthTy::object(ctrl.ty)))
 }
+
+/// `__alignof__(type-or-expr)` as a `typeof(...)` call argument: the result
+/// is `size_t` (`unsigned long`) on LP64; the operand is skipped without
+/// evaluation.
+pub(super) fn typeof_alignof_operand(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+    depth: usize,
+) -> C11Result<SynthTy> {
+    *index += 1;
+    if sym_at(tokens, *index) == Some("(") {
+        *index += 1;
+        let save = *index;
+        let parsed_type = if is_type_specifier_start(tokens.get(*index), env) {
+            parse_type_specifier_with_quals(tokens, index, file, source_len, env)
+                .ok()
+                .and_then(|(base, quals)| {
+                    parse_pointer_stars(base, quals, tokens, index, file, env).ok()
+                })
+        } else {
+            None
+        };
+        if parsed_type.is_none() {
+            *index = save;
+            let _ = typeof_expr_typed(tokens, index, file, source_len, env, depth + 1)?;
+        }
+        expect_slice_sym(tokens, index, ")", file, source_len)?;
+    } else {
+        let _ = typeof_expr_unary(tokens, index, file, source_len, env, depth + 1)?;
+    }
+    Ok(SynthTy::object(C11Type::ULong))
+}

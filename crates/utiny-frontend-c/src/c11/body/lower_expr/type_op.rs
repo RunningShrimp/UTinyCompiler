@@ -75,6 +75,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 });
                 Ok(C11Type::ULong)
             }
+            Expr::AlignofValue(inner, span) => {
+                let al = self.eval_alignof_expr(inner, span)?;
+                let u64_id = self.env.table.u64_id();
+                self.emit(InstructionV2::ConstInt {
+                    ty: u64_id,
+                    bits: al,
+                });
+                Ok(C11Type::ULong)
+            }
             Expr::Cast(target, inner, span) => {
                 if matches!(target, C11Type::Pointer { .. } | C11Type::FuncPtr { .. })
                     && inner.const_int_value(self.env) == Some(0)

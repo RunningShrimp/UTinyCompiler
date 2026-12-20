@@ -102,15 +102,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn expr_static_ty(&self, e: &Expr) -> Option<C11Type> {
         match e {
             Expr::Var(name, _) => self.name_static_ty(name),
-            Expr::Field(obj, fname, _) => match self.expr_static_ty(obj)? {
-                C11Type::Struct(sid) => member_static_ty(self.env, false, sid, fname),
-                C11Type::Union(uid) => member_static_ty(self.env, true, uid, fname),
+            Expr::Field(obj, fname, _) => match self.expr_static_ty(obj)?.strip_aligned() {
+                C11Type::Struct(sid) => member_static_ty(self.env, false, *sid, fname),
+                C11Type::Union(uid) => member_static_ty(self.env, true, *uid, fname),
                 _ => None,
             },
             Expr::Arrow(ptr, fname, _) => match self.expr_static_ty(ptr)? {
-                C11Type::Pointer { target, .. } => match *target {
-                    C11Type::Struct(sid) => member_static_ty(self.env, false, sid, fname),
-                    C11Type::Union(uid) => member_static_ty(self.env, true, uid, fname),
+                C11Type::Pointer { target, .. } => match target.strip_aligned() {
+                    C11Type::Struct(sid) => member_static_ty(self.env, false, *sid, fname),
+                    C11Type::Union(uid) => member_static_ty(self.env, true, *uid, fname),
                     _ => None,
                 },
                 _ => None,
@@ -152,13 +152,24 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 Box::new(C11Type::Char),
                 bytes.len() as u64 + 1,
             )),
+            Expr::WideStringLit(units, _) => Some(C11Type::Array(
+                Box::new(
+                    self.env
+                        .typedefs
+                        .get("wchar_t")
+                        .map(|b| b.ty.clone())
+                        .unwrap_or(C11Type::UShort),
+                ),
+                units.len() as u64 + 1,
+            )),
             Expr::Null(..) | Expr::Nullptr(..) => Some(C11Type::Pointer {
                 target: Box::new(C11Type::Void),
                 quals: Qualifiers::default(),
             }),
-            Expr::SizeofType(..) | Expr::AlignofType(..) | Expr::SizeofValue(..) => {
-                Some(C11Type::ULong)
-            }
+            Expr::SizeofType(..)
+            | Expr::AlignofType(..)
+            | Expr::SizeofValue(..)
+            | Expr::AlignofValue(..) => Some(C11Type::ULong),
             Expr::CompoundLiteral(ty, _, _) => Some(ty.clone()),
             Expr::Unary(op, inner, _) => self.static_unary_ty(*op, inner),
             Expr::Binary(op, l, r, _) => self.static_binary_ty(*op, l, r),

@@ -12,7 +12,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Expr::Cast(_, inner, _) if inner.const_int_value(self.env) == Some(0) => true,
             Expr::Var(name, _) => {
                 if let Some(loc) = self.find_local(name) {
-                    if loc.definitely_null && !loc.ty.is_poisoned() {
+                    if loc.definitely_null
+                        && !loc.ty.is_poisoned()
+                        && !self.truthy_locals.iter().any(|g| g == name)
+                    {
                         null_decl = loc
                             .null_assign_span
                             .clone()

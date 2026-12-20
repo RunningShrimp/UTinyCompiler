@@ -32,6 +32,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             is_switch: true,
             breaks: Vec::new(),
             break_inits: Vec::new(),
+            continue_inits: Vec::new(),
             has_break: false,
         });
         while !self.consume_sym("}") {

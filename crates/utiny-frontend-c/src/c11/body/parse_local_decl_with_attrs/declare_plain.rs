@@ -55,10 +55,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
             }
             if let InitItem::Expr(ref e) = init {
-                if matches!(ty, C11Type::Pointer { .. })
-                    && (matches!(e, Expr::Null(_) | Expr::Nullptr(_))
-                        || e.const_int_value(self.env) == Some(0))
-                {
+                if matches!(ty, C11Type::Pointer { .. }) && self.is_null_ptr_const(e) {
                     init_is_null = true;
                     null_sp = Some(e.span());
                 }

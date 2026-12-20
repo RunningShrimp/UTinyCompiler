@@ -89,6 +89,8 @@ pub(super) fn lower_impl(
         blocks: Vec::new(),
         current: None,
         labels: BTreeMap::new(),
+        label_scopes: Vec::new(),
+        goto_edges: BTreeMap::new(),
         bag,
         recovery_steps,
         last_poison_root: None,
@@ -101,6 +103,7 @@ pub(super) fn lower_impl(
         stmt_expr_result_ty: None,
         int128_reported: false,
         const_dead: 0,
+        truthy_locals: Vec::new(),
         asm_goto: AsmGotoCtx::default(),
         block_fn_scopes: vec![BTreeMap::new()],
     };
@@ -282,5 +285,6 @@ pub(super) struct Local {
     pub(super) last_write_span: Option<Range<usize>>,
     pub(super) suppressed_unused: bool,
     pub(super) definitely_null: bool,
+    pub(super) init_guard: Option<String>,
     pub(super) null_assign_span: Option<Range<usize>>,
 }

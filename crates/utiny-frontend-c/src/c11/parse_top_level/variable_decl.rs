@@ -10,6 +10,7 @@ impl DeclParser {
         name_span: Range<usize>,
         return_type: C11Type,
         base_quals: Qualifiers,
+        initial_quals: Qualifiers,
         base_ret: C11Type,
         is_constexpr: bool,
         is_extern: bool,
@@ -21,7 +22,7 @@ impl DeclParser {
         let mut cur_name = name;
         let mut cur_span = name_span;
         let mut cur_ty = return_type;
-        let mut cur_quals = base_quals;
+        let mut cur_quals = initial_quals;
         let mut pending_fn_decl: Option<FunctionDecl> = None;
         // W9M-4b: the specifier's function-type bit, restored before every
         // declarator that reuses the shared base type.
@@ -179,8 +180,8 @@ impl DeclParser {
                 }
             }
             let record_is_incomplete = match &cur_ty {
-                C11Type::Struct(idx) => env.structs[*idx].fields.is_empty(),
-                C11Type::Union(idx) => env.unions[*idx].fields.is_empty(),
+                C11Type::Struct(idx) => !env.structs[*idx].complete,
+                C11Type::Union(idx) => !env.unions[*idx].complete,
                 _ => false,
             };
             // N-01d (2026-12-18): every `extern` declaration without an
@@ -203,8 +204,8 @@ impl DeclParser {
                     return Err(self.error_at(
                         cur_span,
                         "E-TYPE-INCOMPLETE",
-                        "type_check",
                         "storage size of a record is not yet known (missing struct body)",
+                        "type_check",
                     ));
                 }
                 match &cur_ty {

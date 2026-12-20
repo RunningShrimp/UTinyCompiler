@@ -51,6 +51,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             | Expr::AddrOf(a, _)
             | Expr::Deref(a, _)
             | Expr::SizeofValue(a, _)
+            | Expr::AlignofValue(a, _)
             | Expr::PostIncDec(a, _, _)
             | Expr::Field(a, _, _)
             | Expr::Arrow(a, _, _) => vec![a.as_ref()],

@@ -14,6 +14,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Expr::IntLit(..)
             | Expr::FloatLit(..)
             | Expr::StringLit(..)
+            | Expr::WideStringLit(..)
             | Expr::BoolLit(..)
             | Expr::Nullptr(..)
             | Expr::Null(..) => self.lower_literal_expr(expr),
@@ -22,6 +23,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             | Expr::SizeofType(..)
             | Expr::SizeofValue(..)
             | Expr::AlignofType(..)
+            | Expr::AlignofValue(..)
             | Expr::Cast(..) => self.lower_type_op_expr(expr),
             Expr::Var(..) | Expr::AddrOf(..) | Expr::Deref(..) => self.lower_access_expr(expr),
             Expr::Arrow(..) | Expr::Field(..) => self.lower_member_expr(expr),

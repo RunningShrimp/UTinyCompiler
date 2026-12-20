@@ -85,7 +85,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.asm_goto.label_refs.remove(name);
         let edges = self.asm_goto.edges.remove(name);
         if let Some(snaps) = edges {
-            self.merge_break_inits(&snaps, true, span);
+            self.merge_break_inits(&snaps, true, span, true);
         }
     }
 

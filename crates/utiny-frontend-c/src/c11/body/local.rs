@@ -28,6 +28,7 @@ impl Local {
             last_write_span: None,
             suppressed_unused: false,
             definitely_null: false,
+            init_guard: None,
             null_assign_span: None,
         }
     }
@@ -42,6 +43,10 @@ pub(super) struct LoopCtx {
     /// W5-P: init-state snapshot taken at each `break;`, merged into the
     /// loop-exit state so "may be uninitialized" semantics survive breaks.
     pub(super) break_inits: Vec<Vec<BTreeMap<String, (InitState, bool)>>>,
+    /// r15 card 2: init-state snapshot taken at each `continue;` of a `for`
+    /// loop, merged before lowering the post expression so it sees every path
+    /// that reaches it.
+    pub(super) continue_inits: Vec<Vec<BTreeMap<String, (InitState, bool)>>>,
     pub(super) has_break: bool,
 }
 
@@ -68,6 +73,7 @@ pub(super) enum Expr {
     FloatLit(C11Type, u64, bool, Range<usize>),
     BoolLit(bool, Range<usize>),
     StringLit(Vec<u8>, Range<usize>),
+    WideStringLit(Vec<u16>, Range<usize>),
     Null(Range<usize>),
     Nullptr(Range<usize>),
     Var(String, Range<usize>),
@@ -77,6 +83,7 @@ pub(super) enum Expr {
     SizeofType(C11Type, Range<usize>),
     SizeofValue(Box<Expr>, Range<usize>),
     AlignofType(C11Type, Range<usize>),
+    AlignofValue(Box<Expr>, Range<usize>),
     Cast(C11Type, Box<Expr>, Range<usize>),
     CompoundLiteral(C11Type, Box<InitItem>, Range<usize>),
     Generic {
@@ -144,6 +151,7 @@ impl Expr {
             | Self::FloatLit(_, _, _, s)
             | Self::BoolLit(_, s)
             | Self::StringLit(_, s)
+            | Self::WideStringLit(_, s)
             | Self::Null(s)
             | Self::Nullptr(s)
             | Self::Var(_, s)
@@ -153,6 +161,7 @@ impl Expr {
             | Self::SizeofType(_, s)
             | Self::SizeofValue(_, s)
             | Self::AlignofType(_, s)
+            | Self::AlignofValue(_, s)
             | Self::Cast(_, _, s)
             | Self::CompoundLiteral(_, _, s)
             | Self::Generic { span: s, .. }

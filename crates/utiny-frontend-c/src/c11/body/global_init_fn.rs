@@ -72,6 +72,8 @@ pub(in crate::c11) fn build_global_init_function(
         blocks: Vec::new(),
         current: None,
         labels: BTreeMap::new(),
+        label_scopes: Vec::new(),
+        goto_edges: BTreeMap::new(),
         bag,
         recovery_steps,
         last_poison_root: None,
@@ -84,6 +86,7 @@ pub(in crate::c11) fn build_global_init_function(
         stmt_expr_result_ty: None,
         int128_reported: false,
         const_dead: 0,
+        truthy_locals: Vec::new(),
         asm_goto: AsmGotoCtx::default(),
         block_fn_scopes: vec![BTreeMap::new()],
     };
@@ -114,6 +117,23 @@ pub(in crate::c11) fn build_global_init_function(
             source: lowerer.span(&gv.span),
         });
         lowerer.emit(InstructionV2::StoreLocal(slot));
+        // C11 6.2.1p7: a file-scope declarator is in scope from the end of
+        // its own declarator, so a self-referential initializer
+        // (`LIST_HEAD(name)`, `DECLARE_WORK`, `DEFINE_SRCU`, ...) must bind
+        // the global cell before the initializer is lowered.
+        lowerer.scopes[0].insert(
+            gv.name.clone(),
+            Local::new(
+                slot,
+                gv.ty.clone(),
+                gv.quals,
+                true,
+                false,
+                true,
+                gv.span.clone(),
+                InitState::Initialized,
+            ),
+        );
         if let Some(init_toks) = &gv.init_tokens {
             let saved_tokens = std::mem::replace(&mut lowerer.tokens, init_toks.as_slice());
             let saved_index = std::mem::replace(&mut lowerer.index, 0);
@@ -141,19 +161,6 @@ pub(in crate::c11) fn build_global_init_function(
                 ptr_ty: cell_ptr_ir,
             });
         }
-        lowerer.scopes[0].insert(
-            gv.name.clone(),
-            Local::new(
-                slot,
-                gv.ty.clone(),
-                gv.quals,
-                true,
-                false,
-                true,
-                gv.span.clone(),
-                InitState::Initialized,
-            ),
-        );
     }
     lowerer.end(TerminatorV2::Return { count: 0 });
     let rem = lowerer.recovery_steps;

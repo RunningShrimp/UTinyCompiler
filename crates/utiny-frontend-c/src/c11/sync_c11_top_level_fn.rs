@@ -232,6 +232,8 @@ pub(crate) enum TokenKind {
     FloatLit(String),
     CharLit(i32),
     StringLit(Vec<u8>),
+    /// GNU/C11 wide string literal `L"..."`, decoded to UTF-16 code units.
+    WideStringLit(Vec<u16>),
     Symbol(String),
 }
 

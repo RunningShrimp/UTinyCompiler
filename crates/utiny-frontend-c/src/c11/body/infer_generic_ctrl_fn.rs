@@ -38,12 +38,20 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 "_Generic controlling expression",
             ));
         };
-        // C11 6.5.1.1p2: array-to-pointer conversion
+        // C11 6.5.1.1p2: array-to-pointer conversion. A decayed array local
+        // carries its declarator qualifiers (ATTRIBUTE_GROUPS' `*const`)
+        // exactly as lower_expr_decayed's decay does.
+        let quals = match expr {
+            Expr::Var(name, _) => self
+                .find_local(name)
+                .map_or(Qualifiers::default(), |l| l.quals),
+            _ => Qualifiers::default(),
+        };
         Ok(match raw {
             C11Type::Array(elem, _) | C11Type::IncompleteArray(elem) | C11Type::Vla(elem) => {
                 C11Type::Pointer {
                     target: elem,
-                    quals: Qualifiers::default(),
+                    quals,
                 }
             }
             other => other,

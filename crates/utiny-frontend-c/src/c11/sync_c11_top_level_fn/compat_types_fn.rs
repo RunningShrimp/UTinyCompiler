@@ -6,6 +6,8 @@
 use super::*;
 
 pub(crate) fn c11_types_compatible(a: &C11Type, b: &C11Type, env: &C11TypeEnv) -> bool {
+    let a = a.strip_aligned();
+    let b = b.strip_aligned();
     if a == b || a.is_poisoned() || b.is_poisoned() {
         return true;
     }

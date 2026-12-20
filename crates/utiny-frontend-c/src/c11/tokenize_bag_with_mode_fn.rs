@@ -86,6 +86,23 @@ pub(super) fn tokenize_bag_with_mode(
             }
             continue;
         }
+        if rest.starts_with("L\"") {
+            match tokenize_wide_literal_fn::scan_wide_string_literal(bytes, i) {
+                Ok((token, next)) => {
+                    tokens.push(token);
+                    i = next;
+                }
+                Err((span, msg)) => {
+                    bag.push_boxed(c11_error(file, span, "E-C11-SYNTAX", "parse", msg));
+                    if *recovery_steps == 0 {
+                        break;
+                    }
+                    *recovery_steps -= 1;
+                    i = (i + 2).min(bytes.len());
+                }
+            }
+            continue;
+        }
         if b == b'"' {
             let start = i;
             i += 1;

@@ -40,6 +40,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             return Ok(Some(Expr::SizeofValue(Box::new(operand), span.start..end)));
         }
         if self.consume_kw("_Alignof") || self.consume_kw("alignof") {
+            if self.peek_sym("(")
+                && !is_type_specifier_start(self.tokens.get(self.index + 1), self.env)
+            {
+                self.index += 1;
+                let operand = self.parse_expr()?;
+                let end = self.expect_sym(")")?.end;
+                return Ok(Some(Expr::AlignofValue(Box::new(operand), span.start..end)));
+            }
             self.expect_sym("(")?;
             let (ty, q) = parse_type_specifier_with_quals(
                 self.tokens,

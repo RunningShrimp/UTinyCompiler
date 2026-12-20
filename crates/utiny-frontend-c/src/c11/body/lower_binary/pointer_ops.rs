@@ -5,14 +5,27 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// r14 card 4c: an enum subscript / pointer-arithmetic index is a
     /// wrapper type (`UnwrapNamed`); the IR integer-operand rules need the
     /// underlying integer, so unwrap it on the stack top.
-    pub(in crate::c11::body) fn unwrap_index_enum(&mut self, ty: &C11Type) -> C11Type {
-        if let C11Type::Enum(_) = ty.strip_aligned() {
-            let enum_ty = ty.strip_aligned().clone();
+    pub(in crate::c11::body) fn normalize_index_type(
+        &mut self,
+        ty: &C11Type,
+        span: &Range<usize>,
+    ) -> C11Result<C11Type> {
+        let stripped = ty.strip_aligned();
+        if let C11Type::Enum(_) = stripped {
+            let enum_ty = stripped.clone();
             let under = self.env.unwrap_enum(&enum_ty).clone();
             self.emit_unwrap_enum(&enum_ty, &under);
-            under
+            if under.strip_aligned() == &C11Type::Bool {
+                self.emit_implicit_arithmetic_convert(&under, &C11Type::Int, span)?;
+                Ok(C11Type::Int)
+            } else {
+                Ok(under)
+            }
+        } else if stripped == &C11Type::Bool {
+            self.emit_implicit_arithmetic_convert(stripped, &C11Type::Int, span)?;
+            Ok(C11Type::Int)
         } else {
-            ty.clone()
+            Ok(ty.clone())
         }
     }
 
@@ -54,8 +67,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         .map(Some);
                 }
                 let pir = self.env.intern_ir(lty);
-                let idx = rty.clone();
-                self.unwrap_index_enum(&idx);
+                let _ = self.normalize_index_type(rty, &right.span())?;
                 self.emit(InstructionV2::PtrAddAt {
                     ptr_ty: pir,
                     source: self.span(span),
@@ -87,8 +99,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.emit(InstructionV2::LoadLocal(rslot));
                 self.emit(InstructionV2::LoadLocal(lslot));
                 let pir = self.env.intern_ir(rty);
-                let idx = lty.clone();
-                self.unwrap_index_enum(&idx);
+                let _ = self.normalize_index_type(lty, &left.span())?;
                 self.emit(InstructionV2::PtrAddAt {
                     ptr_ty: pir,
                     source: self.span(span),
@@ -111,7 +122,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         .map(Some);
                 }
                 let pir = self.env.intern_ir(lty);
-                let eff_rty = self.unwrap_index_enum(&rty.clone());
+                let eff_rty = self.normalize_index_type(rty, &right.span())?;
                 let r_ir = self.env.intern_ir(&eff_rty);
                 let i64_id = self.env.table.i64_id();
                 if r_ir != i64_id {

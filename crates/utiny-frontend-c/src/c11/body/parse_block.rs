@@ -13,6 +13,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         self.expect_sym("{")?;
         self.block_depth += 1;
+        self.label_scopes.push(BTreeMap::new());
         if self.stmt_expr_depth != usize::MAX {
             self.stmt_expr_depth += 1;
         }
@@ -40,6 +41,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     break;
                 }
                 self.block_depth -= 1;
+                self.label_scopes.pop();
                 if push_scope {
                     self.scopes.pop();
                     self.block_fn_scopes.pop();
@@ -158,6 +160,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
                 Err(err) => {
                     self.block_depth -= 1;
+                    self.label_scopes.pop();
                     if self.stmt_expr_depth != usize::MAX {
                         self.stmt_expr_depth -= 1;
                     }
@@ -187,6 +190,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if self.block_depth == 1 {
             self.finish_asm_goto_labels()?;
         }
+        self.label_scopes.pop();
         self.block_depth -= 1;
         if self.stmt_expr_depth != usize::MAX {
             self.stmt_expr_depth -= 1;

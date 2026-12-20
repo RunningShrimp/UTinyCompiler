@@ -134,28 +134,23 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.emit(InstructionV2::StoreLocal(top_slot));
         let bot_slot = self.alloc_slot(lty, left.span())?;
         self.emit(InstructionV2::StoreLocal(bot_slot));
-        let stepped_ty = C11Type::Pointer {
-            target: Box::new(C11Type::UChar),
-            quals: Qualifiers::default(),
-        };
-        let stepped_ir = self.env.intern_ir(&stepped_ty);
+        let i64_ir = self.env.intern_ir(&C11Type::Long);
         let l_ir = self.env.intern_ir(lty);
         let r_ir = self.env.intern_ir(rty);
         self.emit(InstructionV2::LoadLocal(bot_slot));
         self.emit(InstructionV2::CastAt {
             from: l_ir,
-            to: stepped_ir,
-            mode: CastMode::PtrToPtr,
+            to: i64_ir,
+            mode: CastMode::PtrToInt,
             source: self.span(&left.span()),
         });
         self.emit(InstructionV2::LoadLocal(top_slot));
         self.emit(InstructionV2::CastAt {
             from: r_ir,
-            to: stepped_ir,
-            mode: CastMode::PtrToPtr,
+            to: i64_ir,
+            mode: CastMode::PtrToInt,
             source: self.span(&right.span()),
         });
-        let i64_ir = self.env.intern_ir(&C11Type::Long);
         self.emit(InstructionV2::IntOpAt {
             ty: i64_ir,
             op: IntOp::Sub,

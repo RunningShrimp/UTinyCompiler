@@ -64,34 +64,38 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 let (elem_ptr_ty, elem_ptr_ir) = match base.as_ref() {
                     Expr::Var(name, vspan)
                         if self.find_local(name).is_some_and(|l| {
-                            matches!(l.ty, C11Type::Array(..)) && l.is_stack_cell
+                            matches!(l.ty.strip_aligned(), C11Type::Array(..)) && l.is_stack_cell
                         }) =>
                     {
                         let loc = self.find_local(name).unwrap();
-                        let C11Type::Array(ref elem, len) = loc.ty else {
+                        let unsized_extern = loc.is_static_or_global
+                            && self.env.global_unsized_externs.contains(name);
+                        let C11Type::Array(elem, len) = loc.ty.strip_aligned() else {
                             unreachable!()
                         };
-                        if let Some(cidx) = idx_expr.const_int_value(self.env) {
-                            if cidx < 0 || (cidx as u128) > u128::from(len) {
-                                let mut err = c11_error(
-                                    self.file,
-                                    idx_expr.span(),
-                                    "E-CHECK-ARRAY-BOUNDS",
-                                    "type_check",
-                                    format!(
-                                        "constant index {cidx} out of bounds for array length {len}"
-                                    ),
-                                );
-                                err.related.push(
-                                    RelatedSpan::new(
+                        if !unsized_extern {
+                            if let Some(cidx) = idx_expr.const_int_value(self.env) {
+                                if cidx < 0 || (cidx as u128) > u128::from(*len) {
+                                    let mut err = c11_error(
                                         self.file,
-                                        loc.declaration.start,
-                                        loc.declaration.end,
-                                        format!("array `{name}` of length {len} declared here"),
-                                    )
-                                    .with_kind("declaration"),
-                                );
-                                return Err(err);
+                                        idx_expr.span(),
+                                        "E-CHECK-ARRAY-BOUNDS",
+                                        "type_check",
+                                        format!(
+                                            "constant index {cidx} out of bounds for array length {len}"
+                                        ),
+                                    );
+                                    err.related.push(
+                                        RelatedSpan::new(
+                                            self.file,
+                                            loc.declaration.start,
+                                            loc.declaration.end,
+                                            format!("array `{name}` of length {len} declared here"),
+                                        )
+                                        .with_kind("declaration"),
+                                    );
+                                    return Err(err);
+                                }
                             }
                         }
                         self.emit(InstructionV2::LoadLocal(loc.slot));
@@ -220,7 +224,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         "array index must be integer",
                     ));
                 }
-                let idx_ty = self.unwrap_index_enum(&idx_ty);
+                let idx_ty = self.normalize_index_type(&idx_ty, &idx_expr.span())?;
                 if let Some(bs) = spilled_base {
                     let islot = self.alloc_slot(&idx_ty, idx_expr.span())?;
                     self.emit(InstructionV2::StoreLocal(islot));

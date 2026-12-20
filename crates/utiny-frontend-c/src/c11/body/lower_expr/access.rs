@@ -15,7 +15,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     if let Some(lm) = self.find_local_mut(name) {
                         lm.read_count += 1;
                     }
-                    if local.init != InitState::Initialized && !local.is_static_or_global {
+                    let guarded = local.init == InitState::MaybeInit
+                        && (self.addressed.contains(name)
+                            || local
+                                .init_guard
+                                .as_ref()
+                                .is_some_and(|g| self.truthy_locals.contains(g)));
+                    if !guarded
+                        && local.init != InitState::Initialized
+                        && !local.is_static_or_global
+                    {
                         let msg = if local.init == InitState::MaybeInit {
                             format!("variable `{name}` may be uninitialized when used here")
                         } else {
@@ -154,8 +163,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         // (C11 6.5.3.2p4); while the record is incomplete only
                         // its address is knowable (`&*p` takes the other path).
                         let incomplete_record = match **target {
-                            C11Type::Struct(idx) => self.env.structs[idx].fields.is_empty(),
-                            C11Type::Union(idx) => self.env.unions[idx].fields.is_empty(),
+                            C11Type::Struct(idx) => !self.env.structs[idx].complete,
+                            C11Type::Union(idx) => !self.env.unions[idx].complete,
                             _ => false,
                         };
                         if incomplete_record {

@@ -82,6 +82,62 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 });
                 Ok(char_ptr)
             }
+            Expr::WideStringLit(units, span) => {
+                let elem_ty = self
+                    .env
+                    .typedefs
+                    .get("wchar_t")
+                    .map(|b| b.ty.clone())
+                    .unwrap_or(C11Type::UShort);
+                let total_len = units.len() + 1;
+                let arr_ty = C11Type::Array(Box::new(elem_ty.clone()), total_len as u64);
+                let arr_ir = self.env.intern_ir(&arr_ty);
+                let arr_ptr_ty = C11Type::Pointer {
+                    target: Box::new(arr_ty),
+                    quals: Qualifiers::default(),
+                };
+                let arr_ptr_ir = self.env.intern_ir(&arr_ptr_ty);
+                let elem_ptr = C11Type::Pointer {
+                    target: Box::new(elem_ty.clone()),
+                    quals: Qualifiers::default(),
+                };
+                let elem_ptr_ir = self.env.intern_ir(&elem_ptr);
+                let elem_ir = self.env.intern_ir(&elem_ty);
+                let cell_slot = self.alloc_slot(&arr_ptr_ty, span.clone())?;
+                self.emit(InstructionV2::HeapAllocAt {
+                    ptr_ty: arr_ptr_ir,
+                    count_on_stack: false,
+                    source: self.span(span),
+                });
+                self.emit(InstructionV2::StoreLocal(cell_slot));
+                self.emit(InstructionV2::LoadLocal(cell_slot));
+                for &u in units.iter().chain(std::iter::once(&0u16)) {
+                    self.emit(InstructionV2::ConstInt {
+                        ty: elem_ir,
+                        bits: u64::from(u),
+                    });
+                }
+                self.emit(InstructionV2::MakeArray {
+                    ty: arr_ir,
+                    len: total_len as u64,
+                });
+                self.emit(InstructionV2::StorePtrAt {
+                    ptr_ty: arr_ptr_ir,
+                    volatile: false,
+                    atomic: false,
+                    source: self.span(span),
+                });
+                self.emit(InstructionV2::LoadLocal(cell_slot));
+                self.emit(InstructionV2::MarkReadonly { ptr_ty: arr_ptr_ir });
+                self.emit(InstructionV2::LoadLocal(cell_slot));
+                self.emit(InstructionV2::CastAt {
+                    from: arr_ptr_ir,
+                    to: elem_ptr_ir,
+                    mode: CastMode::PtrToPtr,
+                    source: self.span(span),
+                });
+                Ok(elem_ptr)
+            }
             Expr::BoolLit(b, _) => {
                 self.emit(InstructionV2::ConstBool(*b));
                 Ok(C11Type::Bool)

@@ -6,7 +6,9 @@ mod typeof_helpers;
 mod typeof_paren_fn;
 mod typeof_stmt_expr_fn;
 use typeof_builtin_call_fn::typeof_builtin_call;
-use typeof_expr_forms_fn::{typeof_expr_call, typeof_expr_forms, typeof_expr_generic};
+use typeof_expr_forms_fn::{
+    typeof_alignof_operand, typeof_expr_call, typeof_expr_forms, typeof_expr_generic,
+};
 use typeof_helpers::{
     assignment_sym, binary_sym, combine_binary, ident_expr_type, ident_is_function,
     member_field_type, skip_balanced, span_at, starts_expr, subscript_element_type, sym_at,
@@ -73,10 +75,10 @@ pub(crate) fn typeof_expr_typed(
         ));
     }
     let mut cur = typeof_expr_unary(tokens, index, file, source_len, env, depth)?;
-    while binary_sym(tokens, *index).is_some() {
+    while let Some(op) = binary_sym(tokens, *index) {
         *index += 1;
         let right = typeof_expr_unary(tokens, index, file, source_len, env, depth + 1)?;
-        cur = SynthTy::object(combine_binary(cur.ty, right.ty));
+        cur = SynthTy::object(combine_binary(op, cur.ty, right.ty));
     }
     typeof_expr_forms(cur, tokens, index, file, source_len, env, depth)
 }
@@ -255,6 +257,16 @@ fn typeof_expr_primary(
             *index += 1;
             Ok(SynthTy::object(C11Type::Array(Box::new(C11Type::Char), 1)))
         }
+        TokenKind::WideStringLit(units) => {
+            let len = units.len() as u64 + 1;
+            let elem = env
+                .typedefs
+                .get("wchar_t")
+                .map(|b| b.ty.clone())
+                .unwrap_or(C11Type::UShort);
+            *index += 1;
+            Ok(SynthTy::object(C11Type::Array(Box::new(elem), len)))
+        }
         TokenKind::Keyword(k) if k == "_Generic" => {
             *index += 1;
             typeof_expr_generic(tokens, index, file, source_len, env, depth)
@@ -268,6 +280,9 @@ fn typeof_expr_primary(
                 let _ = typeof_expr_unary(tokens, index, file, source_len, env, depth + 1)?;
             }
             Ok(SynthTy::object(C11Type::ULong))
+        }
+        TokenKind::Keyword(k) if k == "_Alignof" || k == "alignof" => {
+            typeof_alignof_operand(tokens, index, file, source_len, env, depth)
         }
         TokenKind::Symbol(s) if s == "(" => {
             typeof_expr_paren(tokens, index, file, source_len, env, depth)

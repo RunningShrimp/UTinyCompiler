@@ -17,7 +17,7 @@ use typeof_postfix_fn::typeof_postfix;
 use typeof_stmt_expr_fn::typeof_stmt_expr;
 
 /// Depth cap for `typeof(expr)` type synthesis (GNU expression form).
-const MAX_TYPEOF_EXPR_DEPTH: usize = 16;
+const MAX_TYPEOF_EXPR_DEPTH: usize = 64;
 
 /// A `typeof(...)` operand type: the synthesized type and whether it is a
 /// function type (a function designator) rather than an object type.

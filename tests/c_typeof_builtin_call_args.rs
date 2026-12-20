@@ -91,3 +91,19 @@ int main(void) { return 0; }
 ";
     check_clean("typeof-postfix-inc", src);
 }
+
+/// r16 card 16: kernel FIELD_PREP's __unsigned_scalar_typeof expands to a
+/// typeof(_Generic(...)) whose default arm repeats a nested mask expression;
+/// 19 nested parentheses exceeded the old depth cap of 16.
+#[test]
+fn typeof_nested_generic_mask_expression() {
+    let src = "\
+#define U(x) typeof(_Generic((x), char: (unsigned char)0, default: (x)))
+int main(void) {
+    unsigned long m = 1;
+    U(((((((((((((((((((m))))))))))))))))))) v = 0;
+    return v == 0 ? 0 : 1;
+}
+";
+    check_clean("typeof-deep-parens", src);
+}

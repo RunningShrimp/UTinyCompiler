@@ -333,3 +333,25 @@ fn strict_c11_profile_body_still_rejects() {
         "strict profile rejection must stay a clear diagnostic: {diags:?}"
     );
 }
+
+/// r16 card 4: an abstract function-pointer type argument
+/// (`void (*)(struct pt_regs *)`) in `__builtin_types_compatible_p` parsed as
+/// bare `void` because only pointer stars and array suffixes were parsed; the
+/// kernel's DEFINE_IDTENTRY_SYSVEC static asserts then failed with
+/// "expected symbol )" in every x86 IDTENTRY TU.
+#[test]
+fn abstract_function_pointer_type_arguments() {
+    let p = project("fnptr-types");
+    let src = [
+        "struct pt_regs { int x; };",
+        "static void handler(struct pt_regs *regs) { (void)regs; }",
+        "_Static_assert(__builtin_types_compatible_p(typeof(&handler), void (*)(struct pt_regs *)), \"fp1\");",
+        "_Static_assert(__builtin_types_compatible_p(typeof(&handler), void (*)(int)) == 0, \"fp2\");",
+        "int main(void) {",
+        "    _Static_assert(__builtin_types_compatible_p(typeof(&handler), void (*)(struct pt_regs *)), \"fp3\");",
+        "    return __builtin_types_compatible_p(typeof(&handler), void (*)(struct pt_regs *)) ? 0 : 1;",
+        "}",
+    ]
+    .join("\n");
+    assert_eq!(vm_rc(&p, &src, "tcp-fnptr"), 0);
+}

@@ -4,17 +4,16 @@ mod typeof_builtin_call_fn;
 mod typeof_expr_forms_fn;
 mod typeof_helpers;
 mod typeof_paren_fn;
+mod typeof_postfix_fn;
 mod typeof_stmt_expr_fn;
 use typeof_builtin_call_fn::typeof_builtin_call;
-use typeof_expr_forms_fn::{
-    typeof_alignof_operand, typeof_expr_call, typeof_expr_forms, typeof_expr_generic,
-};
+use typeof_expr_forms_fn::{typeof_alignof_operand, typeof_expr_forms, typeof_expr_generic};
 use typeof_helpers::{
-    assignment_sym, binary_sym, combine_binary, ident_expr_type, ident_is_function,
-    member_field_type, skip_balanced, span_at, starts_expr, subscript_element_type, sym_at,
-    typeof_expr_choose_expr,
+    assignment_sym, binary_sym, combine_binary, ident_expr_type, ident_is_function, skip_balanced,
+    span_at, starts_expr, subscript_element_type, sym_at, typeof_expr_choose_expr,
 };
 use typeof_paren_fn::typeof_expr_paren;
+use typeof_postfix_fn::typeof_postfix;
 use typeof_stmt_expr_fn::typeof_stmt_expr;
 
 /// Depth cap for `typeof(expr)` type synthesis (GNU expression form).
@@ -91,7 +90,7 @@ pub(super) fn typeof_expr_unary(
     env: &mut C11TypeEnv,
     depth: usize,
 ) -> C11Result<SynthTy> {
-    let mut cur = match tokens.get(*index) {
+    let cur = match tokens.get(*index) {
         Some(Token {
             kind: TokenKind::Symbol(s),
             ..
@@ -127,7 +126,7 @@ pub(super) fn typeof_expr_unary(
         Some(Token {
             kind: TokenKind::Symbol(s),
             ..
-        }) if s == "+" || s == "-" || s == "~" => {
+        }) if s == "+" || s == "-" || s == "~" || s == "++" || s == "--" => {
             *index += 1;
             typeof_expr_unary(tokens, index, file, source_len, env, depth + 1)?
         } // + - ~ keep operand type
@@ -141,64 +140,7 @@ pub(super) fn typeof_expr_unary(
         }
         _ => typeof_expr_primary(tokens, index, file, source_len, env, depth)?,
     };
-    loop {
-        match tokens.get(*index) {
-            Some(Token {
-                kind: TokenKind::Symbol(s),
-                ..
-            }) if s == "[" => {
-                *index += 1;
-                skip_balanced(tokens, index, "[", "]");
-                // `fp[0]` on a pointer-to-function is a function designator;
-                // an array element (`tab[0]`) is an object.
-                let fn_type = matches!(cur.ty, C11Type::FuncPtr { .. });
-                cur = SynthTy::typed(subscript_element_type(&cur.ty)?, fn_type);
-            }
-            Some(Token {
-                kind: TokenKind::Symbol(s),
-                ..
-            }) if s == "(" => {
-                cur = SynthTy::object(typeof_expr_call(
-                    tokens, index, file, source_len, env, cur.ty, depth,
-                )?);
-            }
-            Some(Token {
-                kind: TokenKind::Symbol(s),
-                ..
-            }) if s == "." || s == "->" => {
-                let arrow = s == "->";
-                *index += 1;
-                let member = match tokens.get(*index) {
-                    Some(Token {
-                        kind: TokenKind::Ident(name),
-                        ..
-                    }) => name.clone(),
-                    _ => {
-                        return Err(c11_error(
-                            file,
-                            span_at(tokens, *index, source_len),
-                            "E-C11-SYNTAX",
-                            "parse",
-                            "expected member name after access operator",
-                        ));
-                    }
-                };
-                *index += 1;
-                let ty = member_field_type(env, &cur.ty, arrow, &member).ok_or_else(|| {
-                    c11_error(
-                        file,
-                        span_at(tokens, *index, source_len),
-                        "E-C11-SYNTAX",
-                        "parse",
-                        "unknown member in typeof(...) expression",
-                    )
-                })?;
-                cur = SynthTy::object(ty);
-            }
-            _ => break,
-        }
-    }
-    Ok(cur)
+    typeof_postfix(tokens, index, file, source_len, env, cur, depth)
 }
 
 fn typeof_expr_primary(

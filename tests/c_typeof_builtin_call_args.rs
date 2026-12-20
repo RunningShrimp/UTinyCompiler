@@ -77,3 +77,17 @@ int main(void) { return run(4) != 0; }
 ";
     check_clean("typeof-builtin-call-args", src);
 }
+
+#[test]
+fn typeof_operand_accepts_postfix_increment() {
+    let src = "\
+struct file { int x; };
+struct file *next_file(struct file **fds)
+{
+    struct file *f = ({ typeof(*fds++) tmp = 0; tmp; });
+    return f;
+}
+int main(void) { return 0; }
+";
+    check_clean("typeof-postfix-inc", src);
+}

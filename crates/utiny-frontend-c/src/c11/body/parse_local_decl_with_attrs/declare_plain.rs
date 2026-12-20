@@ -26,6 +26,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let mut has_init = false;
         let mut init_is_null = false;
         let mut null_sp: Option<Range<usize>> = None;
+        let mut early_registered = false;
         if self.consume_sym("=") {
             has_init = true;
             let init = self.parse_initializer()?;
@@ -62,6 +63,24 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     null_sp = Some(e.span());
                 }
             }
+            // C11 6.2.1p7: the declarator is in scope from the end of its
+            // declarator, so an initializer may take the address of the
+            // object being declared (`LIST_HEAD(sync_list)` expands to
+            // `{ &(sync_list), &(sync_list) }`). Bind it before lowering the
+            // initializer; the final init/null state is installed below.
+            self.register_local(
+                name.clone(),
+                slot,
+                ty.clone(),
+                quals,
+                false,
+                is_static_local,
+                InitState::Uninitialized,
+                false,
+                None,
+                span.clone(),
+            )?;
+            early_registered = true;
             let mirrored = self.mirror_pending_type(&name, &ty);
             let lowered = self.lower_initializer(&init, &ty, &span);
             self.restore_pending_type(&name, mirrored);
@@ -118,18 +137,26 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 InitState::Uninitialized
             };
             registered = true;
-            self.register_local(
-                name,
-                slot,
-                ty,
-                quals,
-                false,
-                is_static_local,
-                init_state,
-                init_is_null,
-                null_sp,
-                span,
-            )?;
+            if early_registered {
+                if let Some(loc) = self.find_local_mut(&name) {
+                    loc.init = init_state;
+                    loc.definitely_null = init_is_null;
+                    loc.null_assign_span = null_sp;
+                }
+            } else {
+                self.register_local(
+                    name,
+                    slot,
+                    ty,
+                    quals,
+                    false,
+                    is_static_local,
+                    init_state,
+                    init_is_null,
+                    null_sp,
+                    span,
+                )?;
+            }
         }
         Ok(registered)
     }

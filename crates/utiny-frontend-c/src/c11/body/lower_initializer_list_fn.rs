@@ -48,9 +48,18 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             (
                 InitTree::Leaf(InitItem::Expr(expr)),
                 C11Type::Array(..) | C11Type::Struct(_) | C11Type::Union(_),
-            ) => {
+            ) if matches!(
+                self.expr_static_ty(expr),
+                Some(t) if !matches!(
+                    t.strip_aligned(),
+                    C11Type::Array(..) | C11Type::Struct(_) | C11Type::Union(_)
+                )
+            ) =>
+            {
                 // C11 6.7.9p17 brace elision: a scalar initializer for an
                 // aggregate starts initializing its first member (`{0}`).
+                // An aggregate-typed expression (compound literal or struct
+                // value) initializes the whole object instead.
                 let single =
                     InitItem::List(vec![(None, InitItem::Expr(expr.clone()))], span.clone());
                 self.lower_initializer_list(&single, expected, span)

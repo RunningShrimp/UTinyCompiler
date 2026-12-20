@@ -34,6 +34,9 @@ pub(super) struct Lowerer<'a> {
     /// `CellAddr` (one module-level shared object per name) instead of a
     /// per-function alloca copy.
     pub(super) mutable_cells: BTreeSet<String>,
+    /// Aggregate function result carried through a hidden sret pointer in
+    /// LIR register 0 (the function's LIR result list is empty).
+    pub(super) sret: Option<TypeId>,
 }
 
 impl Lowerer<'_> {

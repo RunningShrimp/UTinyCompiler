@@ -1,4 +1,4 @@
-use super::support::{TypedReg, invalid, unsupported_inst, unsupported_type};
+use super::support::{TypedReg, invalid, unsupported_inst};
 
 use super::*;
 
@@ -114,12 +114,21 @@ impl Lowerer<'_> {
             )));
         }
         match results.first() {
+            Some(&rty) if self.is_aggregate(rty) => {
+                let tmp = self.alloca_value(rty)?;
+                let mut call_args = Vec::with_capacity(args.len() + 1);
+                call_args.push(tmp);
+                call_args.extend(args);
+                self.emit(LirInst::Call {
+                    dst: None,
+                    ty: None,
+                    callee: name.to_owned(),
+                    args: call_args,
+                    variadic_tail,
+                });
+                stack.push(TypedReg { reg: tmp, ty: rty });
+            }
             Some(&rty) => {
-                if self.is_aggregate(rty) {
-                    return Err(unsupported_type(format!(
-                        "call to {name} returns an aggregate value"
-                    )));
-                }
                 let lty = self.lir_ty(rty)?;
                 let dst = self.fresh();
                 self.emit(LirInst::Call {

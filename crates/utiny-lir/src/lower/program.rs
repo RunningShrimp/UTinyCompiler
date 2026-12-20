@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::global_expand::{GlobalMode, expand_module_globals};
-use super::support::{Lowerer, Slot, TypedReg, unsupported_type};
+use super::support::{Lowerer, Slot, TypedReg};
 
 use super::*;
 
@@ -79,7 +79,7 @@ pub fn lower_function_to_lir(
         functions,
         imports,
         itables,
-        next_reg: f.params.len() as u32,
+        next_reg: 0,
         next_block: f.blocks.len(),
         cur_span: None,
         blocks: Vec::new(),
@@ -89,31 +89,39 @@ pub fn lower_function_to_lir(
         traps: BTreeMap::new(),
         cells: BTreeMap::new(),
         mutable_cells: mutable_cells.clone(),
+        sret: None,
     };
-    let params: Vec<LirType> = f
-        .params
-        .iter()
-        .map(|&t| lw.lir_ty(t))
-        .collect::<DiagnosticResult<Vec<_>>>()?;
-    let results: Vec<LirType> = f
-        .results
-        .iter()
-        .map(|&t| lw.lir_ty(t))
-        .collect::<DiagnosticResult<Vec<_>>>()?;
-    for &r in &f.results {
-        if lw.is_aggregate(r) {
-            return Err(unsupported_type(format!(
-                "function {} returns an aggregate value, which would point into the callee frame",
-                f.name
-            )));
-        }
+    // Aggregate-returning functions take a hidden out-pointer in register 0
+    // and copy their returned aggregate into it on every return.
+    let sret = match f.results.as_slice() {
+        [r] if lw.is_aggregate(*r) => Some(*r),
+        _ => None,
+    };
+    lw.sret = sret;
+    let mut params = Vec::with_capacity(f.params.len() + usize::from(sret.is_some()));
+    if sret.is_some() {
+        params.push(LirType::Ptr);
     }
+    for &t in &f.params {
+        params.push(lw.lir_ty(t)?);
+    }
+    let results: Vec<LirType> = if sret.is_some() {
+        Vec::new()
+    } else {
+        f.results
+            .iter()
+            .map(|&t| lw.lir_ty(t))
+            .collect::<DiagnosticResult<Vec<_>>>()?
+    };
+    lw.next_reg = params.len() as u32;
 
-    // Entry prologue: one alloca per slot, parameter slots filled from Reg(0..n).
+    // Entry prologue: one alloca per slot, parameter slots filled from their
+    // LIR argument registers (shifted by the hidden sret pointer).
+    let input_base = usize::from(sret.is_some());
     for (i, &pty) in f.params.iter().enumerate() {
         let addr = lw.alloca_value(pty)?;
         lw.slots.insert(i, Slot { addr, ty: pty });
-        lw.store_value(pty, addr, Reg(i as u32))?;
+        lw.store_value(pty, addr, Reg((i + input_base) as u32))?;
     }
     for inst in f.blocks.iter().flat_map(|b| &b.instructions) {
         if let InstructionV2::Local(slot, ty) = *inst {

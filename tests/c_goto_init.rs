@@ -35,6 +35,28 @@ fn check_diags(tag: &str, src: &str) -> (bool, Vec<(String, String)>) {
     )
 }
 
+/// r16 card 13: a plain label directly before a `case` label inside a switch
+/// (arch/x86/kernel/cpu/bugs.c ibpb_on_vmexit:) targets the case body.
+#[test]
+fn label_directly_before_case_is_accepted() {
+    let src = "\
+int pick(int x) {
+    switch (x) {
+    case 1:
+        goto fallback;
+fallback:
+    case 2:
+        return 2;
+    default:
+        return 0;
+    }
+}
+int main(void) { return pick(2) - 2; }
+";
+    let (ok, diags) = check_diags("label-before-case", src);
+    assert!(ok, "label before case label must be accepted: {diags:?}");
+}
+
 #[test]
 fn goto_path_initialization_reaches_error_label() {
     let src = "\

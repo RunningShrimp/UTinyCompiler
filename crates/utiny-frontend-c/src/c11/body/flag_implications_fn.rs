@@ -8,6 +8,7 @@
 //! sensitive: `Zero` records a known-zero assignment, and branch snapshots
 //! merge by keeping an implication only when every still-active path agrees.
 
+use super::condition_mutation_fn::mutated_or_escaped_locals;
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
@@ -159,21 +160,36 @@ fn merge_flag_maps(
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn collect_truthy_when(&self, expr: &Expr, when_true: bool, out: &mut Vec<String>) {
+        let unstable = mutated_or_escaped_locals(expr, self.tokens);
+        self.collect_truthy_when_stable(expr, when_true, &unstable, out);
+    }
+
+    /// Truthiness facts may only mention locals whose value cannot change
+    /// while `expr` is evaluated. A write or address escape anywhere in the
+    /// expression invalidates facts derived from another operand (`!p || (p = 0)`).
+    fn collect_truthy_when_stable(
+        &self,
+        expr: &Expr,
+        when_true: bool,
+        unstable: &BTreeSet<String>,
+        out: &mut Vec<String>,
+    ) {
         match expr {
             Expr::Unary(UnaryOp::Not, inner, _) => {
-                self.collect_truthy_when(inner, !when_true, out);
+                self.collect_truthy_when_stable(inner, !when_true, unstable, out);
             }
             Expr::Binary(BinOp::And, l, r, _) if when_true => {
-                self.collect_truthy_when(l, true, out);
-                self.collect_truthy_when(r, true, out);
+                self.collect_truthy_when_stable(l, true, unstable, out);
+                self.collect_truthy_when_stable(r, true, unstable, out);
             }
             Expr::Binary(BinOp::Or, l, r, _) if !when_true => {
-                self.collect_truthy_when(l, false, out);
-                self.collect_truthy_when(r, false, out);
+                self.collect_truthy_when_stable(l, false, unstable, out);
+                self.collect_truthy_when_stable(r, false, unstable, out);
             }
             _ => {
                 if let Expr::Var(name, _) = expr
                     && when_true
+                    && !unstable.contains(name)
                     && self.find_local(name).is_some()
                     && !out.contains(name)
                 {

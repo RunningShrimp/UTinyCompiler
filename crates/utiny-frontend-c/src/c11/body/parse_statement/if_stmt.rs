@@ -1,3 +1,4 @@
+use super::super::condition_mutation_fn::mutated_or_escaped_locals;
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
@@ -120,7 +121,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             });
             self.merge_branch_flags(&then_flags, &else_flags, then_term, else_term);
             if then_term && !has_else {
-                self.clear_null_facts_on_else_continuation(&else_truthy);
+                self.clear_null_facts_on_else_continuation(&cond, &else_truthy);
             }
         }
         self.current = match (then_exit, self.current) {
@@ -149,8 +150,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// reaching the continuation satisfies the condition's false polarity.
     /// Plain locals proven truthy there are non-null, so a prior null
     /// assignment cannot be reported as dereferenced (mm/page_alloc.c).
-    fn clear_null_facts_on_else_continuation(&mut self, else_truthy: &[String]) {
+    /// Locals written or address-escaped while the condition is evaluated
+    /// are excluded: their false-polarity truthiness is stale, and a null
+    /// assignment inside the condition must survive into the continuation.
+    fn clear_null_facts_on_else_continuation(&mut self, cond: &Expr, else_truthy: &[String]) {
+        let unstable = mutated_or_escaped_locals(cond, self.tokens);
         for name in else_truthy {
+            if unstable.contains(name) {
+                continue;
+            }
             if let Some(loc) = self.find_local_mut(name) {
                 loc.definitely_null = false;
             }

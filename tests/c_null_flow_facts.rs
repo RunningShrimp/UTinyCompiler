@@ -236,3 +236,228 @@ int main(void) { return f(); }
 ";
     check_null_deref("plain-null-flow-deref", bad);
 }
+
+#[test]
+fn condition_null_assignment_is_not_cleared_on_continuation() {
+    let simple = "\
+struct S { int x; };
+int f(struct S *p)
+{
+    if (!p || (p = 0))
+        return 0;
+    return p->x;
+}
+int main(void) { return 0; }
+";
+    check_null_deref("cond-assign-null-simple", simple);
+    let comma = "\
+struct S { int x; };
+int f(struct S *p)
+{
+    if (!p || (p = 0, 0))
+        return 0;
+    return p->x;
+}
+int main(void) { return 0; }
+";
+    check_null_deref("cond-assign-null-comma", comma);
+    let cast = "\
+struct S { int x; };
+int f(struct S *p)
+{
+    if (!p || (p = (struct S *)0))
+        return 0;
+    return p->x;
+}
+int main(void) { return 0; }
+";
+    check_null_deref("cond-assign-null-cast", cast);
+    let macro_null = "\
+#define NULL ((void *)0)
+struct S { int x; };
+int f(struct S *p)
+{
+    if (!p || (p = NULL))
+        return 0;
+    return p->x;
+}
+int main(void) { return 0; }
+";
+    check_null_deref("cond-assign-null-macro", macro_null);
+}
+
+#[test]
+fn condition_null_assignment_with_else_arm_reports() {
+    let else_deref = "\
+struct S { int x; };
+int f(struct S *p)
+{
+    if (!p || (p = 0))
+        return 0;
+    else
+        return p->x;
+}
+int main(void) { return 0; }
+";
+    check_null_deref("cond-assign-null-else-deref", else_deref);
+    let no_deref = "\
+struct S { int x; };
+int f(struct S *p)
+{
+    if (!p || (p = 0))
+        return 0;
+    return 0;
+}
+int main(void) { return 0; }
+";
+    check_clean("cond-assign-null-no-deref", no_deref);
+}
+
+#[test]
+fn non_terminating_condition_assignment_reports_null_deref() {
+    let src = "\
+struct S { int x; };
+int f(struct S *p)
+{
+    if (!p || (p = 0)) {
+    }
+    return p->x;
+}
+int main(void) { return 0; }
+";
+    check_null_deref("cond-assign-null-empty-then", src);
+}
+
+#[test]
+fn condition_writes_other_locals_keep_unrelated_clear() {
+    let other = "\
+struct S { int x; };
+int f(void)
+{
+    struct S *p = 0;
+    int q = 0;
+    if (!p || (q = 0))
+        return 0;
+    return p->x;
+}
+int main(void) { return f(); }
+";
+    check_clean("cond-write-other-local", other);
+    let field = "\
+struct S { int x; };
+int f(void)
+{
+    struct S *p = 0;
+    if (!p || p->x++)
+        return 0;
+    return p->x;
+}
+int main(void) { return f(); }
+";
+    check_clean("cond-field-inc-not-pointer-write", field);
+    let inc = "\
+struct S { int x; };
+int f(void)
+{
+    struct S *p = 0;
+    if (!p || p++)
+        return 0;
+    return p->x;
+}
+int main(void) { return f(); }
+";
+    check_clean("cond-pointer-inc", inc);
+}
+
+#[test]
+fn condition_compound_and_escape_writes_preserve_null_fact() {
+    let compound = "\
+struct S { int x; };
+int f(void)
+{
+    struct S *p = 0;
+    if (!p || (p += 0))
+        return 0;
+    return p->x;
+}
+int main(void) { return f(); }
+";
+    check_null_deref("cond-compound-null", compound);
+    let escape_then_assign = "\
+struct S { int x; };
+int f(struct S *p)
+{
+    if (!p || (&p, p = 0))
+        return 0;
+    return p->x;
+}
+int main(void) { return 0; }
+";
+    check_null_deref("cond-addr-then-null", escape_then_assign);
+    let call_escape_then_assign = "\
+struct S { int x; };
+int reset(struct S **pp) { *pp = 0; return 0; }
+int f(struct S *p)
+{
+    if (!p || (reset(&p), p = 0))
+        return 0;
+    return p->x;
+}
+int main(void) { return 0; }
+";
+    check_null_deref("cond-call-escape-then-null", call_escape_then_assign);
+}
+
+#[test]
+fn early_null_guard_regressions_and_goto_merge() {
+    let clean_guard = "\
+struct S { int x; };
+int f(void)
+{
+    struct S *p = 0;
+    if (!p)
+        return 0;
+    return p->x;
+}
+int main(void) { return f(); }
+";
+    check_clean("cond-plain-guard-clean", clean_guard);
+    let reassigned = "\
+struct S { int x; };
+int f(void)
+{
+    struct S *p = 0;
+    if (!p)
+        return 0;
+    p = 0;
+    return p->x;
+}
+int main(void) { return f(); }
+";
+    check_null_deref("cond-reassigned-after-guard", reassigned);
+    let truthy_guard = "\
+struct S { int x; };
+int f(void)
+{
+    struct S *p = 0;
+    if (p)
+        return 0;
+    return p->x;
+}
+int main(void) { return f(); }
+";
+    check_null_deref("cond-truthy-guard", truthy_guard);
+    let goto_merge = "\
+struct S { int x; };
+int f(void)
+{
+    struct S *p = 0;
+    if (!p)
+        goto L;
+    return 0;
+L:  return p->x;
+}
+int main(void) { return f(); }
+";
+    check_null_deref("cond-goto-merge-null", goto_merge);
+}

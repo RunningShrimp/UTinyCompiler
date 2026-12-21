@@ -42,6 +42,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         c11_error(self.file, span.clone(), "E-TYPE-ASSIGN", "type_check", msg)
     }
 
+    pub(super) fn union_init_error(&self, lspan: &Range<usize>) -> Box<Diagnostic> {
+        c11_error(
+            self.file,
+            lspan.clone(),
+            "E-TYPE-UNION-INIT",
+            "type_check",
+            "union initializer may initialize only one member",
+        )
+    }
+
     pub(super) fn field_missing_error(
         &self,
         ty: &C11Type,
@@ -130,14 +140,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let mut tree = self
             .empty_tree(expected)
             .ok_or_else(|| self.value_error(lspan, "brace initializer list for a scalar type"))?;
-        if matches!(expected.strip_aligned(), C11Type::Union(_)) && items.len() > 1 {
-            return Err(c11_error(
-                self.file,
-                lspan.clone(),
-                "E-TYPE-UNION-INIT",
-                "type_check",
-                "union initializer may initialize only one member",
-            ));
+        // A union brace list may repeat designators that descend into fields
+        // of the same anonymous struct member (kernel `struct uid_gid_map`),
+        // but positional over-initialization and conflicting union members
+        // stay rejected (`insert_field_path` checks the latter per item).
+        if matches!(expected.strip_aligned(), C11Type::Union(_))
+            && items.len() > 1
+            && items.iter().any(|(desig, _)| desig.is_none())
+        {
+            return Err(self.union_init_error(lspan));
         }
         let limit = match expected.strip_aligned() {
             C11Type::Array(_, len) => *len as usize,

@@ -156,7 +156,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             (C11Type::Union(uid), InitTree::Union(chosen)) => {
                 let fty = self.env.unions[*uid].fields[idx].1.clone();
                 if chosen.as_ref().is_some_and(|(ci, _)| *ci != idx) {
-                    *chosen = None;
+                    return Err(self.union_init_error(lspan));
                 }
                 if !deeper {
                     *chosen = Some((idx, Box::new(InitTree::Leaf(item))));

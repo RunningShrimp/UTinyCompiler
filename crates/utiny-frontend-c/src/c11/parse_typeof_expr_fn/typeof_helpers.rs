@@ -80,8 +80,11 @@ pub(super) fn member_field_type(
     arrow: bool,
     name: &str,
 ) -> Option<C11Type> {
-    let record = match base {
-        C11Type::Pointer { target, .. } if arrow => Some(target.as_ref()),
+    // `__aligned` typedefs and aligned members wrap the aggregate in
+    // `C11Type::Aligned`; member lookup is layout-transparent (r18-c18:
+    // `vring_used_t`, `call_single_data_t` kernel chains).
+    let record = match base.strip_aligned() {
+        C11Type::Pointer { target, .. } if arrow => Some(target.strip_aligned()),
         t if !arrow => Some(t),
         _ => None,
     }?;
@@ -146,41 +149,6 @@ pub(super) fn flex_member_array_ty(env: &C11TypeEnv, sid: usize, name: &str) -> 
     })
 }
 
-pub(super) fn combine_binary(op: &str, left: C11Type, right: C11Type) -> C11Type {
-    let decay = |ty: &C11Type| -> C11Type {
-        match ty.strip_aligned() {
-            C11Type::Array(elem, _) | C11Type::IncompleteArray(elem) | C11Type::Vla(elem) => {
-                C11Type::Pointer {
-                    target: elem.clone(),
-                    quals: Qualifiers::default(),
-                }
-            }
-            _ => ty.clone(),
-        }
-    };
-    let is_ptr = |ty: &C11Type| {
-        matches!(
-            ty.strip_aligned(),
-            C11Type::Pointer { .. }
-                | C11Type::Array(..)
-                | C11Type::IncompleteArray(_)
-                | C11Type::Vla(_)
-                | C11Type::FuncPtr { .. }
-        )
-    };
-    match op {
-        "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" => C11Type::Int,
-        "-" if is_ptr(&left) && is_ptr(&right) => C11Type::Long,
-        "+" if is_ptr(&left) && right.is_integer() => decay(&left),
-        "+" if is_ptr(&right) && left.is_integer() => decay(&right),
-        "-" if is_ptr(&left) && right.is_integer() => decay(&left),
-        _ if left == right => left,
-        _ if is_ptr(&left) => decay(&left),
-        _ if is_ptr(&right) => decay(&right),
-        _ => C11Type::Int,
-    }
-}
-
 pub(super) fn sym_at(tokens: &[Token], index: usize) -> Option<&str> {
     match tokens.get(index) {
         Some(Token {
@@ -231,7 +199,11 @@ pub(super) fn starts_expr(token: Option<&Token>) -> bool {
         Some(Token {
             kind: TokenKind::Symbol(s),
             ..
-        }) => s == "(",
+        }) => {
+            // Unary operators start a cast-expression operand too
+            // (kernel `U16_MAX` = `((u16)~0U)` in `round_down`).
+            s == "(" || matches!(s.as_str(), "+" | "-" | "!" | "~" | "*" | "&" | "++" | "--")
+        }
         Some(Token {
             kind: TokenKind::Keyword(k),
             ..

@@ -148,14 +148,18 @@ pub(super) fn expand_module_globals(
             // emitted object *defines* the symbol stays an emission-boundary
             // decision driven by the init segments.
             GlobalMode::Module => {
-                mutable_cells.extend(mutable_names);
+                // r18-c52: entry-less C carries a module-level definition for
+                // every owned cell (const included), so every GlobalCell
+                // reference lowers to `CellAddr` directly. Replaying const
+                // init segments into functions is unnecessary here and its
+                // per-cell segmentation cannot represent the chunked init
+                // body (all bindings precede all initializers).
+                mutable_cells.extend(segment_names.iter().cloned());
                 for f in functions.iter().filter(|f| !f.name.contains(INIT_MARKER)) {
                     for blk in &f.blocks {
                         for inst in &blk.instructions {
                             if let InstructionV2::GlobalCell { name, .. } = inst {
-                                if !segment_names.contains(name) {
-                                    mutable_cells.insert(name.clone());
-                                }
+                                mutable_cells.insert(name.clone());
                             }
                         }
                     }
@@ -212,7 +216,7 @@ pub(super) fn expand_module_globals(
                 .iter()
                 .any(|inst| matches!(inst, InstructionV2::GlobalCell { .. }))
         });
-        if references_global && !const_segments.is_empty() {
+        if mode == GlobalMode::WholeProgram && references_global && !const_segments.is_empty() {
             // The replayed segments carry the init function's local slot
             // numbering; shift them above this function's own slots so the
             // lowerer's slot map cannot collide.

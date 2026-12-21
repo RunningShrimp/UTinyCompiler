@@ -11,6 +11,7 @@ use utiny_ir::v2::types::{FloatWidth, IntWidth, TypeId, TypeKind, TypeTable};
 
 use super::c_render_fn::c_decl_qualified;
 use super::global_const::{GlobalConst, GlobalDefIR};
+use crate::spi::native_codegen_error;
 
 /// N-03 render context: the content types of the emitted objects (decides
 /// `&cell` vs `&cell[off]`) and the emitted C name of every module function
@@ -56,7 +57,7 @@ pub(super) fn render_c_def_ctx(
     };
     let init = match &def.init {
         None => String::new(),
-        Some(k) => format!(" = {}", c_const(table, k, ctx)),
+        Some(k) => format!(" = {}", c_const(table, k, ctx)?),
     };
     // N-03c: `const`/`volatile` qualify the object, so a function-pointer
     // object must carry them inside the declarator (`ret (*const name)(...)`);
@@ -71,11 +72,11 @@ pub(super) fn render_c_def_ctx(
     Ok(format!("{storage}{decl}{init};"))
 }
 
-fn c_const(table: &TypeTable, k: &GlobalConst, ctx: &RenderCtx) -> String {
+fn c_const(table: &TypeTable, k: &GlobalConst, ctx: &RenderCtx) -> DiagnosticResult<String> {
     match k {
         GlobalConst::Scalar { ty, bits } => {
             let resolved = table.unwrap_named(*ty);
-            match table.get(resolved) {
+            Ok(match table.get(resolved) {
                 Some(TypeKind::Float { .. }) => format!("{:e}", float_value(table, *ty, *bits)),
                 Some(TypeKind::Bool) => format!("{bits}"),
                 Some(TypeKind::Int { width, signed }) => {
@@ -93,10 +94,10 @@ fn c_const(table: &TypeTable, k: &GlobalConst, ctx: &RenderCtx) -> String {
                     }
                 }
                 _ => format!("{bits}"),
-            }
+            })
         }
-        GlobalConst::Float { ty, bits } => format!("{:e}", float_value(table, *ty, *bits)),
-        GlobalConst::Null => "0".to_owned(),
+        GlobalConst::Float { ty, bits } => Ok(format!("{:e}", float_value(table, *ty, *bits))),
+        GlobalConst::Null => Ok("0".to_owned()),
         GlobalConst::Str(b) => {
             let mut out = String::from("\"");
             for &byte in b {
@@ -110,20 +111,60 @@ fn c_const(table: &TypeTable, k: &GlobalConst, ctx: &RenderCtx) -> String {
                 }
             }
             out.push('"');
-            out
+            Ok(out)
         }
         GlobalConst::Agg(items) => {
             let inner = items
                 .iter()
                 .map(|item| c_const(table, item, ctx))
-                .collect::<Vec<_>>()
+                .collect::<DiagnosticResult<Vec<_>>>()?
                 .join(", ");
-            format!("{{ {inner} }}")
+            Ok(format!("{{ {inner} }}"))
         }
         GlobalConst::UnionInit { field, value } => {
-            format!("{{ .{field} = {} }}", c_const(table, value, ctx))
+            Ok(format!("{{ .{field} = {} }}", c_const(table, value, ctx)?))
+        }
+        GlobalConst::FlexAgg { field, fixed, tail } => {
+            let tail_text = match tail.as_ref() {
+                GlobalConst::Null => "{ 0 }".to_owned(),
+                other => c_const(table, other, ctx)?,
+            };
+            let mut parts = fixed
+                .iter()
+                .map(|item| c_const(table, item, ctx))
+                .collect::<DiagnosticResult<Vec<_>>>()?;
+            parts.push(format!(".{field} = {tail_text}"));
+            Ok(format!("{{ {} }}", parts.join(", ")))
         }
         GlobalConst::PtrCell { base, elem_offset } => {
+            if let Some(&base_ty) = ctx.cell_tys.get(base) {
+                let resolved = table.unwrap_named(base_ty);
+                if let Some(TypeKind::Struct { flex_member, .. }) = table.get(resolved) {
+                    if let Some(flex) = flex_member
+                        && *elem_offset == flex.byte_offset as i64
+                    {
+                        return Ok(format!("&{base}.{}[0]", flex.name));
+                    }
+                    if *elem_offset != 0 {
+                        let detail = flex_member
+                            .as_ref()
+                            .map(|flex| {
+                                format!(
+                                    "its flexible array member `{}` is at byte offset {}",
+                                    flex.name, flex.byte_offset
+                                )
+                            })
+                            .unwrap_or_else(|| "it has no flexible array member".to_owned());
+                        return Err(native_codegen_error(
+                            "E-NATIVE-UNSUPPORTED-INST",
+                            format!(
+                                "a pointer into struct cell `{base}` at byte offset {elem_offset} cannot be rendered as a C static initializer: {detail}"
+                            ),
+                            "take the flexible array member address at its declared offset (the struct member form), not a scaled struct index",
+                        ));
+                    }
+                }
+            }
             // A scalar base cannot be indexed (`&g`, never `&g[0]`); an array
             // base keeps the element form, which also fixes the pointer type.
             let is_array = matches!(
@@ -134,14 +175,14 @@ fn c_const(table: &TypeTable, k: &GlobalConst, ctx: &RenderCtx) -> String {
                 Some(Some(TypeKind::Array { .. }))
             );
             if is_array || *elem_offset != 0 {
-                format!("&{base}[{elem_offset}]")
+                Ok(format!("&{base}[{elem_offset}]"))
             } else {
-                format!("&{base}")
+                Ok(format!("&{base}"))
             }
         }
         GlobalConst::FnAddr { name } => {
             let cname = ctx.fn_names.get(name).unwrap_or(name).clone();
-            format!("&{cname}")
+            Ok(format!("&{cname}"))
         }
     }
 }

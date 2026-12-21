@@ -47,6 +47,7 @@ mod func_codegen;
 mod gen_eq;
 mod go_int_min_const_fn;
 mod int_bits;
+mod llvm_flex_guard_fn;
 mod load_struct_field_bytes;
 mod rt_str_fn;
 mod string_globals;

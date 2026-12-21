@@ -12,7 +12,7 @@ use utiny_ir::v2::types::{TypeId, TypeKind, TypeTable};
 
 use super::dynamic_init;
 use super::global_const::GlobalConst;
-use super::interp_value_fn::{HeapBuf, Value, inst_opcode};
+use super::interp_value_fn::{HeapBuf, Value, inst_opcode, zero_element};
 use super::{elem_of, pointee_of, struct_field_tys};
 
 #[derive(Default)]
@@ -90,6 +90,7 @@ impl Interp {
                     let elems = self.stack.split_off(self.stack.len() - n);
                     let mut vals = Vec::with_capacity(n);
                     for v in elems {
+                        let v = zero_element(table, elem_ty, v);
                         vals.push(self.const_of(v, elem_ty)?);
                     }
                     self.stack.push(Value::Agg(vals));
@@ -102,6 +103,7 @@ impl Interp {
                     let elems = self.stack.split_off(self.stack.len() - field_tys.len());
                     let mut vals = Vec::with_capacity(field_tys.len());
                     for (v, fty) in elems.into_iter().zip(field_tys.iter()) {
+                        let v = zero_element(table, *fty, v);
                         vals.push(self.const_of(v, *fty)?);
                     }
                     self.stack.push(Value::Agg(vals));
@@ -213,7 +215,7 @@ impl Interp {
                         }
                         v => self.const_of(v, hint)?,
                     };
-                    self.record_write(name, offset, konst)?;
+                    self.record_write(table, name, offset, hint, konst)?;
                 }
                 InstructionV2::CastAt { .. } => {
                     // A cast in the cell-address arithmetic (the frontend

@@ -31,12 +31,15 @@
 mod c_render_fn;
 mod const_text_fn;
 mod data_exports_fn;
+mod def_order_fn;
+mod flex_merge_fn;
 mod global_const;
 mod int_c_name_fn;
 mod interp_fn;
 mod interp_value_fn;
 mod render_fn;
 mod type_defs_fn;
+mod type_flex_fn;
 
 pub use c_render_fn::{c_pointee, is_function_pointee};
 pub use const_text_fn::{float_value, render_c_def};

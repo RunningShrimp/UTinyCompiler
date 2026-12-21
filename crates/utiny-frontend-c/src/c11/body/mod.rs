@@ -72,6 +72,7 @@ mod lower_field_ptr_from_ptr;
 mod lower_i128_fn;
 mod lower_i128_load_fn;
 mod lower_i128_ops_fn;
+mod lower_i128_ptr_fn;
 mod lower_i128_shift_fn;
 mod lower_impl_fn;
 mod lower_initializer;

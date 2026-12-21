@@ -43,6 +43,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 };
                 match base_ty.clone() {
                     C11Type::Array(elem_ty, len) => {
+                        self.reject_i128_elem_ptr(elem_ty.as_ref(), &idx_expr.span())?;
                         if !unsized_extern && self.const_dead == 0 {
                             if let Some(cidx) = idx_expr.const_int_value(self.env) {
                                 if cidx < 0 || (cidx as u128) >= u128::from(len) {
@@ -106,6 +107,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         Ok(*elem_ty)
                     }
                     C11Type::IncompleteArray(elem_ty) => {
+                        self.reject_i128_elem_ptr(elem_ty.as_ref(), &idx_expr.span())?;
                         // W5-B (C11 6.5.2.1/6.7.7p17): the deref of a
                         // pointer-to-incomplete-array keeps the address on
                         // the stack (access.rs), so indexing strides by the
@@ -154,6 +156,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         Ok(elem_out)
                     }
                     C11Type::Pointer { target, quals } => {
+                        self.reject_i128_elem_ptr(target.as_ref(), &idx_expr.span())?;
                         if *target == C11Type::Void {
                             return Err(c11_error(
                                 self.file,

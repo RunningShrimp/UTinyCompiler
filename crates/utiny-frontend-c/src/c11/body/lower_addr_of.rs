@@ -234,6 +234,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.emit(InstructionV2::LoadLocal(bs));
                     self.emit(InstructionV2::LoadLocal(islot));
                 }
+                self.reject_i128_elem_ptr(&elem_ptr_ty, &idx_expr.span())?;
                 self.emit(InstructionV2::PtrAddAt {
                     ptr_ty: elem_ptr_ir,
                     source: self.span(&idx_expr.span()),

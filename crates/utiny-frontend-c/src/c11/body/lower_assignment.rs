@@ -1,7 +1,6 @@
 use super::*;
 
 mod bitfield;
-
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn lower_assignment(
         &mut self,
@@ -41,7 +40,6 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
             _ => false,
         };
-
         if use_mem_store {
             let ptr_ty = self.lower_addr_of(lhs, span)?;
             if ptr_ty.is_poisoned() {
@@ -88,6 +86,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.emit(InstructionV2::StoreLocal(ptr_slot));
 
             let leaf_ty = (**target).clone();
+            if self.i128_mem_store(lhs, compound, rhs, &ptr_ty, ptr_slot, span)? {
+                return Ok(leaf_ty);
+            }
             if let Some(op) = compound {
                 let res_ty = self.lower_binary(op, lhs, rhs, span)?;
                 self.emit_implicit_convert(&res_ty, &leaf_ty, span)?;

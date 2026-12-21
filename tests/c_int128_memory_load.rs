@@ -180,3 +180,204 @@ fn int128_objects_and_unsupported_memory_ops_keep_the_gate() {
     assert_gate("i128-mem-param-member", PARAM_AND_MEMBER);
     assert_gate("i128-mem-div", UNSUPPORTED_DIV);
 }
+
+fn assert_check_rejects_i128(tag: &str, src: &str) {
+    let p = TempProject::new(tag);
+    p.write("main.c", src);
+    let out = Session::new().check(&manifest_in(&p, false));
+    assert!(
+        !out.ok,
+        "{tag}: check must reject the 128-bit pointer/memory operation"
+    );
+    let codes: Vec<String> = out.diagnostics.iter().map(|d| d.code.clone()).collect();
+    assert!(
+        codes.iter().any(|c| c == "E-ABI-INT128-UNSUPPORTED"),
+        "{tag}: expected E-ABI-INT128-UNSUPPORTED, got {codes:?}"
+    );
+}
+
+const PTR_ADD_DEREF: &str = "\
+typedef unsigned __int128 u128;
+unsigned long long load_plus1(const void *entry) {
+    const u128 *p = (const u128 *)entry;
+    return (unsigned long long)*(p + 1);
+}
+int main(void) { return 0; }
+";
+
+const PTR_INDEX_READ: &str = "\
+typedef unsigned __int128 u128;
+unsigned long long load_index1(const void *entry) {
+    const u128 *p = (const u128 *)entry;
+    return (unsigned long long)p[1];
+}
+unsigned long long load_cast_index1(const void *entry) {
+    return (unsigned long long)(((const u128 *)entry)[1]);
+}
+int main(void) { return 0; }
+";
+
+const PTR_ADDR_INDEX: &str = "\
+typedef unsigned __int128 u128;
+unsigned long long addr_index1(const void *entry) {
+    const u128 *p = (const u128 *)entry;
+    const u128 *q = &p[1];
+    return (unsigned long long)(q == p);
+}
+int main(void) { return 0; }
+";
+
+const PTR_SUB_DIFF: &str = "\
+typedef unsigned __int128 u128;
+long ptr_diff(const void *a, const void *b) {
+    const u128 *p = (const u128 *)a;
+    const u128 *q = (const u128 *)b;
+    return (long)(q - p);
+}
+int main(void) { return 0; }
+";
+
+const PTR_POSTINC: &str = "\
+typedef unsigned __int128 u128;
+const u128 *step_ptr(const void *entry) {
+    const u128 *p = (const u128 *)entry;
+    p++;
+    return p;
+}
+int main(void) { return 0; }
+";
+
+const U128_PTR_COMPOUND_WRITE: &str = "\
+typedef unsigned __int128 u128;
+void bump(void *entry) {
+    *(u128 *)entry += 1;
+}
+void bump_inc(void *entry) {
+    u128 *p = (u128 *)entry;
+    (*p)++;
+}
+int main(void) { return 0; }
+";
+
+const U128_PTR_UNSUPPORTED_RHS: &str = "\
+typedef unsigned __int128 u128;
+long store_var(const void *entry) {
+    u128 x = 1;
+    *(u128 *)entry = x;
+    return 0;
+}
+int main(void) { return 0; }
+";
+
+const MEMORY_WRITE_MATRIX: &str = "\
+typedef unsigned __int128 u128;
+typedef __int128 s128;
+unsigned long long lo_of(const void *p) {
+    return (unsigned long long)*(const u128 *)p;
+}
+unsigned long long hi_of(const void *p) {
+    return (unsigned long long)(*(const u128 *)p >> 64);
+}
+int main(void) {
+    unsigned long long buf[4] = {
+        0xdeadbeefdeadbeefULL, 0xdeadbeefdeadbeefULL,
+        0xdeadbeefdeadbeefULL, 0xdeadbeefdeadbeefULL
+    };
+    void *p = (void *)buf;
+    *(u128 *)p = (u128)0;
+    if (lo_of(p) != 0ULL) return 1;
+    if (hi_of(p) != 0ULL) return 2;
+    *(u128 *)p = 1;
+    if (lo_of(p) != 1ULL) return 3;
+    if (hi_of(p) != 0ULL) return 4;
+    *(u128 *)p = ((u128)0x123456789abcdef0ULL << 64) | 0xfedcba9876543210ULL;
+    if (lo_of(p) != 0xfedcba9876543210ULL) return 5;
+    if (hi_of(p) != 0x123456789abcdef0ULL) return 6;
+    *(u128 *)p = -1;
+    if (lo_of(p) != 0xffffffffffffffffULL) return 7;
+    if (hi_of(p) != 0xffffffffffffffffULL) return 8;
+    *(s128 *)p = ((s128)1 << 64) | 5;
+    if (lo_of(p) != 5ULL) return 9;
+    if (hi_of(p) != 1ULL) return 10;
+    if (buf[2] != 0xdeadbeefdeadbeefULL) return 11;
+    return 0;
+}
+";
+
+const LOCAL_CARRIER_ASSIGN: &str = "\
+typedef unsigned __int128 u128;
+long carrier_assign(void) {
+    u128 x;
+    x = 1;
+    return (long)x;
+}
+int main(void) { return (int)carrier_assign(); }
+";
+
+const NULL_U128_READ: &str = "\
+typedef unsigned __int128 u128;
+unsigned long long f(void) {
+    return (unsigned long long)*(const u128 *)0;
+}
+int main(void) { return 0; }
+";
+
+const NULL_U128_WRITE: &str = "\
+typedef unsigned __int128 u128;
+void f(void) {
+    *(u128 *)0 = 1;
+}
+int main(void) { return 0; }
+";
+
+#[test]
+fn i128_pointer_arithmetic_and_indexing_report_the_gate() {
+    assert_check_rejects_i128("i128-ptr-add", PTR_ADD_DEREF);
+    assert_check_rejects_i128("i128-ptr-index", PTR_INDEX_READ);
+    assert_check_rejects_i128("i128-ptr-addr-index", PTR_ADDR_INDEX);
+    assert_check_rejects_i128("i128-ptr-sub", PTR_SUB_DIFF);
+    assert_check_rejects_i128("i128-ptr-postinc", PTR_POSTINC);
+}
+
+#[test]
+fn i128_memory_store_writes_both_halves_on_vm_and_native() {
+    assert_eq!(
+        vm_exit("i128-store-vm", MEMORY_WRITE_MATRIX),
+        0,
+        "VM: 128-bit memory store must write both 64-bit halves"
+    );
+    assert_eq!(
+        native_exit("i128-store-native", MEMORY_WRITE_MATRIX),
+        0,
+        "c11-emit: 128-bit memory store must write both 64-bit halves"
+    );
+}
+
+#[test]
+fn i128_memory_store_rejects_unsupported_forms() {
+    assert_check_rejects_i128("i128-ptr-compound", U128_PTR_COMPOUND_WRITE);
+    assert_check_rejects_i128("i128-ptr-rhs-var", U128_PTR_UNSUPPORTED_RHS);
+}
+
+#[test]
+fn local_i128_carrier_assignment_stays_accepted() {
+    let codes = check_codes("i128-local-carrier-assign", LOCAL_CARRIER_ASSIGN);
+    assert!(
+        codes.is_empty(),
+        "local carrier assignment must stay accepted: {codes:?}"
+    );
+}
+
+#[test]
+fn null_i128_deref_is_still_diagnosed() {
+    for (tag, src) in [
+        ("i128-null-read", NULL_U128_READ),
+        ("i128-null-write", NULL_U128_WRITE),
+    ] {
+        let codes = check_codes(tag, src);
+        assert!(
+            !codes.is_empty(),
+            "{tag}: null 128-bit dereference must be diagnosed"
+        );
+    }
+}

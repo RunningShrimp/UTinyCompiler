@@ -72,6 +72,29 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         }
                     }
                     if local.is_stack_cell {
+                        // r18-c25: a block-scope `extern T arr[]` binds an
+                        // incomplete-array cell whose slot carries the
+                        // element-address carrier (W5-B `intern_ir` collapse).
+                        // Its value context decays to `T *` (C11 6.3.2.1p3):
+                        // expose the slot address, don't load an element/aggregate.
+                        if let C11Type::IncompleteArray(elem) = local.ty.strip_aligned() {
+                            self.emit(InstructionV2::LoadLocal(local.slot));
+                            let cell_ir = self.env.ptr_ir_for(&local.ty, Qualifiers::default());
+                            let elem_ptr_ty = C11Type::Pointer {
+                                target: elem.clone(),
+                                quals: local.quals,
+                            };
+                            let elem_ptr_ir = self.env.intern_ir(&elem_ptr_ty);
+                            if cell_ir != elem_ptr_ir {
+                                self.emit(InstructionV2::CastAt {
+                                    from: cell_ir,
+                                    to: elem_ptr_ir,
+                                    mode: CastMode::PtrToPtr,
+                                    source: self.span(span),
+                                });
+                            }
+                            return Ok(elem_ptr_ty);
+                        }
                         self.emit(InstructionV2::LoadLocal(local.slot));
                         let ptr_ir = self.env.ptr_ir_for(&local.ty, Qualifiers::default());
                         self.emit(InstructionV2::LoadPtrAt {

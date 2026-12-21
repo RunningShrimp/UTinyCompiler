@@ -128,7 +128,7 @@ pub(super) fn parse_declarator_impl(
                 target: Box::new(target),
                 quals: fp_quals,
             };
-            let mut ty = collapse_fn_ptr_base(ptr, base_fn_type, env);
+            let mut ty = collapse_fn_ptr_base(ptr, base_fn_type && !had_stars, env);
             for &dim in array_dims.iter().rev() {
                 ty = wrap_dim(ty, dim);
             }

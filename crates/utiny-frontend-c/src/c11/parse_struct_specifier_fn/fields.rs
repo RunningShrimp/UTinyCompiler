@@ -132,7 +132,7 @@ pub(super) fn parse_struct_fields(
         // GNU attributes and reserved gap idents may interleave with the
         // pointer stars of a member declarator (fs/mount.h:71).
         env.specifier_is_fn_type = base_fn_type;
-        let (fbase_ptr, fptr_quals, _) =
+        let (fbase_ptr, fptr_quals, ptr_had_stars) =
             parse_pointer_stars_with_attrs(fbase, fquals, tokens, index, file, source_len, env)?;
         if matches!(
             (tokens.get(*index), tokens.get(*index + 1)),
@@ -141,6 +141,9 @@ pub(super) fn parse_struct_fields(
                 Some(Token { kind: TokenKind::Symbol(b), .. })
             ) if a == "(" && b == "*"
         ) {
+            // r18-c60: only the first pointer layer over a function-type
+            // base collapses; a leading star already consumed that collapse.
+            env.specifier_is_fn_type = base_fn_type && !ptr_had_stars;
             let (fname, fty, _, fspan) =
                 parse_declarator(fbase_ptr, fptr_quals, tokens, index, file, source_len, env)?;
             if !seen_names.insert(fname.clone()) {

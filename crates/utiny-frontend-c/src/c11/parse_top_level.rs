@@ -175,6 +175,9 @@ impl DeclParser {
             &self.tokens,
             self.index,
         ) {
+            // r18-c60: a leading `*` already collapsed the function-type
+            // base; keep the parenthesized `*` as its own pointer layer.
+            env.specifier_is_fn_type = base_fn_type && !had_stars;
             self.parse_fn_ptr_global(return_type, base_quals, is_static, env)?;
             return Ok(None);
         }

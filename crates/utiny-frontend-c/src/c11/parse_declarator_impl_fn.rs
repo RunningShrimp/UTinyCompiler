@@ -124,10 +124,11 @@ pub(super) fn parse_declarator_impl(
             // lengths through parse_array_suffixes.
             let target =
                 parse_array_suffixes(ty_after_stars, tokens, index, file, source_len, env)?;
-            let mut ty = C11Type::Pointer {
+            let ptr = C11Type::Pointer {
                 target: Box::new(target),
                 quals: fp_quals,
             };
+            let mut ty = collapse_fn_ptr_base(ptr, base_fn_type, env);
             for &dim in array_dims.iter().rev() {
                 ty = wrap_dim(ty, dim);
             }

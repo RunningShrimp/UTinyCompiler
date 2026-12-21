@@ -101,19 +101,8 @@ pub(crate) fn parse_pointer_stars(
         env.intern_ir(&ty);
         target_quals = ptr_quals;
     }
-    // Function types model the function type as a function pointer; a `*`
-    // over one (`callback_fn *fn` with `typedef int callback_fn(int);`)
-    // denotes the function pointer itself in kernel usage, so the one
-    // indirection collapses in the native profile instead of yielding
-    // pointer-to-function-pointer. Only a function-type base collapses: a
-    // pointer-to-function object keeps `Pointer{FuncPtr}` (W9M-4b, kernel
-    // `__READ_ONCE(rhp->func)` -> `typeof(rhp->func) *`).
-    if stars > 0 && base_fn_type && env.mode == CStandardMode::C11Native {
-        if let C11Type::Pointer { target, .. } = &ty {
-            if matches!(**target, C11Type::FuncPtr { .. }) {
-                ty = (**target).clone();
-            }
-        }
+    if stars > 0 {
+        ty = collapse_fn_ptr_base(ty, base_fn_type, env);
     }
     if target_quals.is_restrict && !matches!(ty, C11Type::Pointer { .. }) {
         let sp = tokens
@@ -158,4 +147,22 @@ pub(super) fn parse_param_declarator(
     parse_declarator_impl(
         base_ty, base_quals, tokens, index, file, source_len, env, true,
     )
+}
+
+/// Function types model the function type as a function pointer; a `*`
+/// over one (`callback_fn *fn` with `typedef int callback_fn(int);`)
+/// denotes the function pointer itself in kernel usage, so the one
+/// indirection collapses in the native profile instead of yielding
+/// pointer-to-function-pointer. Only a function-type base collapses: a
+/// pointer-to-function object keeps `Pointer{FuncPtr}` (W9M-4b, kernel
+/// `__READ_ONCE(rhp->func)` -> `typeof(rhp->func) *`).
+pub(crate) fn collapse_fn_ptr_base(ty: C11Type, base_fn_type: bool, env: &C11TypeEnv) -> C11Type {
+    if base_fn_type && env.mode == CStandardMode::C11Native {
+        if let C11Type::Pointer { target, .. } = &ty {
+            if matches!(**target, C11Type::FuncPtr { .. }) {
+                return (**target).clone();
+            }
+        }
+    }
+    ty
 }

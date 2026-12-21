@@ -91,7 +91,7 @@ pub(crate) use global_var_decl::GlobalVarDecl;
 use incomplete_record_guard_fn::DeferredIncompleteRecord;
 use is_type_specifier_start_fn::parse_param_declarator;
 pub(crate) use is_type_specifier_start_fn::{
-    is_type_specifier_start, parse_declarator, parse_pointer_stars,
+    collapse_fn_ptr_base, is_type_specifier_start, parse_declarator, parse_pointer_stars,
 };
 pub(crate) use parse_array_suffixes_fn::parse_array_suffixes;
 use parse_c11_int_literal_fn::cached_tokens;

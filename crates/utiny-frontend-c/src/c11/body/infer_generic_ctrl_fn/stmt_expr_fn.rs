@@ -6,6 +6,8 @@
 
 use super::*;
 
+mod auto_decl_fn;
+
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// `body` is the `{ ... }` token range, braces included. The value of a
     /// statement expression is that of its last expression statement (GCC:
@@ -154,6 +156,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         stop: usize,
         declared: &mut Vec<(String, C11Type)>,
     ) -> Option<()> {
+        if let Some(auto_at) = self.stmt_expr_auto_type_at(start) {
+            return self.mirror_stmt_expr_auto_decls(auto_at, stop, declared);
+        }
         let mut i = start;
         loop {
             match self.kw_at(i) {

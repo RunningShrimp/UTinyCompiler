@@ -1,3 +1,4 @@
+use super::switch_flow::SwitchRegionFlow;
 use super::*;
 
 /// GNU case range metadata (W4-C): low expr, high expr, inclusive
@@ -36,44 +37,23 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             has_break: false,
             carry: LoopCarry::default(),
         });
+        let entry_baseline = self.const_dead;
+        let entry_live = entry_baseline == 0 && (self.current.is_some() || !self.emit_ir);
+        let mut carry_live = false;
+        let mut carry_restored = false;
+        let mut last_live = false;
+        let mut last_restored = false;
         while !self.consume_sym("}") {
             if self.consume_kw("case") {
                 let case_kw_span = self.tokens[self.index - 1].span.clone();
                 let had_attr = std::mem::take(&mut prev_case_had_ft_attr);
                 if let Some(prev_end_span) = prev_case_fell_through_stmt.take() {
-                    let has_ft_comment = had_attr
-                        || self
-                            .symbols
-                            .sources
-                            .get(self.file)
-                            .and_then(|src| src.get(prev_end_span.end..case_kw_span.start))
-                            .is_some_and(|gap| {
-                                let lo = gap.to_ascii_lowercase();
-                                lo.contains("fallthrough") || lo.contains("falls through")
-                            });
-                    if !has_ft_comment && self.in_recovery_mode() {
-                        let mut w = Diagnostic::warning_with_span(
-                            "W-C11-SWITCH-FALLTHROUGH",
-                            "type_check",
-                            "implicit fallthrough into next `case` label",
-                            self.span(&case_kw_span),
-                            "add `break;` or mark intentional fallthrough with `/* fallthrough */`",
-                        );
-                        w.anchor = Some(format!(
-                            "fn:{}/fallthrough:{}",
-                            self.function, case_kw_span.start
-                        ));
-                        w.related.push(
-                            RelatedSpan::new(
-                                self.file,
-                                prev_end_span.start,
-                                prev_end_span.end,
-                                "previous non-empty case ends here without terminating",
-                            )
-                            .with_kind("fallthrough_source"),
-                        );
-                        self.push_warning(w);
-                    }
+                    self.warn_switch_fallthrough(
+                        &case_kw_span,
+                        prev_end_span,
+                        had_attr,
+                        "implicit fallthrough into next `case` label",
+                    );
                 }
                 let cexpr = self.parse_expr()?;
                 // GNU case range `case LOW ... HIGH:` (W4-C, c11-native/0.5
@@ -130,6 +110,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
                 next_test_blk = Some(next_test);
                 self.current = Some(body_blk);
+                let mut flow = SwitchRegionFlow {
+                    live: entry_live || carry_live,
+                    restored: carry_restored,
+                };
                 let mut stmt_count = 0usize;
                 let mut case_terminated = false;
                 let mut case_had_ft_attr = false;
@@ -138,7 +122,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     stmt_count += 1;
                     self.last_terminator_span = None;
                     let st_start = self.current_span();
-                    let t = self.parse_substatement()?;
+                    let t = self.parse_switch_region_stmt(entry_baseline, &mut flow)?;
                     if self.last_stmt_had_fallthrough_attr {
                         case_had_ft_attr = true;
                     }
@@ -152,6 +136,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                 }
                 prev_fallthrough = self.current.take();
+                self.const_dead = entry_baseline;
+                carry_live = flow.live;
+                carry_restored = flow.restored && flow.live;
+                last_live = flow.live;
+                last_restored = carry_restored;
                 if stmt_count > 0 && !case_terminated {
                     prev_case_fell_through_stmt = last_span;
                     prev_case_had_ft_attr = case_had_ft_attr;
@@ -160,39 +149,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 let def_kw_span = self.tokens[self.index - 1].span.clone();
                 let had_attr = std::mem::take(&mut prev_case_had_ft_attr);
                 if let Some(prev_end_span) = prev_case_fell_through_stmt.take() {
-                    let has_ft_comment = had_attr
-                        || self
-                            .symbols
-                            .sources
-                            .get(self.file)
-                            .and_then(|src| src.get(prev_end_span.end..def_kw_span.start))
-                            .is_some_and(|gap| {
-                                let lo = gap.to_ascii_lowercase();
-                                lo.contains("fallthrough") || lo.contains("falls through")
-                            });
-                    if !has_ft_comment && self.in_recovery_mode() {
-                        let mut w = Diagnostic::warning_with_span(
-                            "W-C11-SWITCH-FALLTHROUGH",
-                            "type_check",
-                            "implicit fallthrough into `default` label",
-                            self.span(&def_kw_span),
-                            "add `break;` or mark intentional fallthrough with `/* fallthrough */`",
-                        );
-                        w.anchor = Some(format!(
-                            "fn:{}/fallthrough:{}",
-                            self.function, def_kw_span.start
-                        ));
-                        w.related.push(
-                            RelatedSpan::new(
-                                self.file,
-                                prev_end_span.start,
-                                prev_end_span.end,
-                                "previous non-empty case ends here without terminating",
-                            )
-                            .with_kind("fallthrough_source"),
-                        );
-                        self.push_warning(w);
-                    }
+                    self.warn_switch_fallthrough(
+                        &def_kw_span,
+                        prev_end_span,
+                        had_attr,
+                        "implicit fallthrough into `default` label",
+                    );
                 }
                 self.expect_sym(":")?;
                 has_default = true;
@@ -202,12 +164,30 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.blocks[ft].terminator = TerminatorV2::Jump { target: def_blk };
                 }
                 self.current = Some(def_blk);
+                let mut flow = SwitchRegionFlow {
+                    live: entry_live || carry_live,
+                    restored: carry_restored,
+                };
                 while !self.peek_sym("}") && !self.peek_kw("case") && !self.peek_kw("default") {
-                    self.parse_substatement()?;
+                    self.parse_switch_region_stmt(entry_baseline, &mut flow)?;
                 }
                 prev_fallthrough = self.current.take();
+                self.const_dead = entry_baseline;
+                carry_live = flow.live;
+                carry_restored = flow.restored && flow.live;
+                last_live = flow.live;
+                last_restored = carry_restored;
             } else {
-                self.parse_substatement()?;
+                let mut flow = SwitchRegionFlow {
+                    live: carry_live,
+                    restored: carry_restored,
+                };
+                self.parse_switch_region_stmt(entry_baseline, &mut flow)?;
+                self.const_dead = entry_baseline;
+                carry_live = flow.live;
+                carry_restored = flow.restored && flow.live;
+                last_live = flow.live;
+                last_restored = carry_restored;
             }
         }
         if !has_default && self.in_recovery_mode() {
@@ -238,13 +218,22 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
         }
         let ctx = self.loops.pop().expect("switch ctx");
+        let reachable_break = ctx.has_break;
         breaks.extend(ctx.breaks);
+        let restored_exit =
+            (last_live && last_restored) || (!entry_live && entry_baseline > 0 && reachable_break);
         if let Some(def_b) = default_blk {
-            if prev_fallthrough.is_none() && breaks.is_empty() {
+            if prev_fallthrough.is_none()
+                && !last_live
+                && breaks.is_empty()
+                && !reachable_break
+                && !restored_exit
+            {
                 if let Some(tb) = next_test_blk {
                     self.blocks[tb].terminator = TerminatorV2::Jump { target: def_b };
                 }
                 self.current = None;
+                self.const_dead = entry_baseline;
                 self.flow_restored_fallthrough = false;
                 return Ok(true);
             }
@@ -261,7 +250,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.blocks[b].terminator = TerminatorV2::Jump { target: exit };
         }
         self.current = Some(exit);
-        self.flow_restored_fallthrough = false;
+        self.const_dead = entry_baseline;
+        self.flow_restored_fallthrough = restored_exit;
         Ok(false)
     }
 }

@@ -9,6 +9,7 @@ mod loops;
 mod return_stmt;
 mod static_assert_fn;
 mod switch;
+mod switch_flow;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// Parses and lowers one statement, dispatching by leading keyword or

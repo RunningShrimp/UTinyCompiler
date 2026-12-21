@@ -332,3 +332,193 @@ int main(void) { return f(); }
 "#;
     check_uninit("nested-const-dead-label-fallthrough", src, "x");
 }
+
+fn check_uninit_only(tag: &str, src: &str, var: &str) {
+    let p = TempProject::new(tag);
+    p.write("main.c", src);
+    let out = Session::new().check(&manifest_in(&p));
+    let diags = diags_of(&out);
+    let errors: Vec<String> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.starts_with("E-"))
+        .map(|d| format!("[{}] {}", d.code, d.message))
+        .collect();
+    assert!(
+        !out.ok
+            && out
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E-CHECK-UNINIT-READ" && d.message.contains(var)),
+        "{tag}: check must reject the TU with E-CHECK-UNINIT-READ for `{var}`, got {diags:?}"
+    );
+    assert!(
+        errors
+            .iter()
+            .all(|e| e.contains("E-CHECK-UNINIT-READ") && e.contains(var)),
+        "{tag}: unexpected non-uninit or unrelated errors: {errors:?}"
+    );
+}
+
+#[test]
+fn switch_live_label_fallthrough_reports_uninit_read() {
+    let src = r#"
+int switch_flowout(int k) {
+    int y;
+    goto L2;
+    switch (k) {
+    default:
+    L2:
+        ;
+    }
+    return y;
+}
+int main(void) { return switch_flowout(0); }
+"#;
+    check_uninit_only("switch-live-label-fallthrough", src, "y");
+}
+
+#[test]
+fn switch_case_label_fallthrough_reports_uninit_read() {
+    let src = r#"
+int f(int k) {
+    int y;
+    goto L;
+    switch (k) {
+    case 1:
+    L:
+        ;
+    case 2:
+    default:
+        ;
+    }
+    return y;
+}
+int main(void) { return f(0); }
+"#;
+    check_uninit("switch-case-label-fallthrough", src, "y");
+}
+
+#[test]
+fn switch_nested_block_label_flowout_reports_uninit_read() {
+    let src = r#"
+int f(int k) {
+    int y;
+    goto L;
+    switch (k) {
+    default:
+        {
+        L:
+            ;
+        }
+    }
+    return y;
+}
+int main(void) { return f(0); }
+"#;
+    check_uninit("switch-nested-block-label-flowout", src, "y");
+}
+
+#[test]
+fn switch_nested_block_label_return_keeps_after_dead() {
+    let src = r#"
+int f(int k) {
+    int y;
+    goto L;
+    switch (k) {
+    default:
+        {
+        L:
+            return 0;
+        }
+    }
+    return y;
+}
+int main(void) { return f(0); }
+"#;
+    check_clean("switch-nested-block-label-return-dead-after", src);
+}
+
+#[test]
+fn switch_label_break_exits_to_live_after_code() {
+    let src = r#"
+int f(int k) {
+    int y;
+    goto L;
+    switch (k) {
+    default:
+    L:
+        break;
+    }
+    int z;
+    return z;
+}
+int main(void) { return f(0); }
+"#;
+    check_uninit("switch-label-break-live-after", src, "z");
+}
+
+#[test]
+fn switch_dead_and_break_restoration_semantics() {
+    let dead = r#"
+int f(int k) {
+    if (0) {
+        switch (k) {
+        default: {
+            int z;
+            return z;
+        }
+        }
+    }
+    return 0;
+}
+int main(void) { return f(0); }
+"#;
+    check_clean("switch-dead-uninit-suppressed", dead);
+
+    let assigned_break = r#"
+int f(int k) {
+    int y;
+    goto L;
+    switch (k) {
+    default:
+    L:
+        y = 1;
+        break;
+    }
+    return y;
+}
+int main(void) { return f(0); }
+"#;
+    check_clean("switch-label-assign-break-clean", assigned_break);
+
+    let unassigned_break = r#"
+int f(int k) {
+    int y;
+    goto L;
+    switch (k) {
+    default:
+    L:
+        break;
+    }
+    return y;
+}
+int main(void) { return f(0); }
+"#;
+    check_uninit("switch-label-break-uninit-read", unassigned_break, "y");
+
+    let direct_return = r#"
+int f(int k) {
+    int y;
+    goto L;
+    switch (k) {
+    default:
+    L:
+        return 0;
+    }
+    return y;
+}
+int main(void) { return f(0); }
+"#;
+    check_clean("switch-label-direct-return-dead-after", direct_return);
+}

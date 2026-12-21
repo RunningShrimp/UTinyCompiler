@@ -97,7 +97,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         // Snapshot before taking `current`; switches (`continue_block == None`)
         // keep their existing behavior and are out of W5-P scope.
         let current = self.current;
-        let reachable = current.is_some() && self.const_dead == 0;
+        let reachable = (current.is_some() || !self.emit_ir) && self.const_dead == 0;
         let snapshot = match self.loops.last() {
             Some(ctx) if ctx.continue_block.is_some() && reachable => Some(self.snapshot_inits()),
             _ => None,

@@ -203,9 +203,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.expect_sym(";")?;
         // An absent condition is an unconditional sequential-fall-through
         // blocker: `for (;;)` never exits linearly (W5-P2).
-        let always_true = cond
-            .as_ref()
-            .is_none_or(|c| c.const_int_value(self.env).is_some_and(|v| v != 0));
+        let always_true = match cond.as_ref() {
+            None => true,
+            Some(c) => self.loop_condition_always_true(c),
+        };
         let (body_blk, mut exit) = if let Some(ref c) = cond {
             self.lower_loop_control(|this| this.lower_condition(c))?;
             self.branch()
@@ -242,18 +243,35 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         // r15 card 2: the post expression runs after the body or `continue`,
         // never on entry. Lower it now (into the post block) under the merge
         // of the body fall-through state and every continue-path snapshot.
+        // When neither a body fall-through nor a reachable `continue` edge
+        // reaches the post block, type-check the post without CFG edges so
+        // its `goto` cannot make an unreachable label block look reachable.
         if let Some(ref pe) = post_expr {
-            self.merge_break_inits(&ctx.continue_inits, body_fallthrough, &loop_span, false);
-            self.current = post_blk;
-            self.lower_loop_control(|this| {
-                let t = this.lower_expr(pe)?;
-                if t != C11Type::Void {
-                    this.emit(InstructionV2::Drop);
-                }
-                Ok(())
-            })?;
-            self.jump(head);
+            let post_reachable =
+                post_blk.is_some_and(|pb| self.blocks_reachable_from(head).contains(&pb));
+            if post_reachable {
+                self.merge_break_inits(&ctx.continue_inits, body_fallthrough, &loop_span, false);
+                self.current = post_blk;
+                self.lower_loop_control(|this| {
+                    let t = this.lower_expr(pe)?;
+                    if t != C11Type::Void {
+                        this.emit(InstructionV2::Drop);
+                    }
+                    Ok(())
+                })?;
+                self.jump(head);
+            } else {
+                self.current = None;
+                self.lower_loop_control(|this| {
+                    let t = this.lower_expr(pe)?;
+                    if t != C11Type::Void {
+                        this.emit(InstructionV2::Drop);
+                    }
+                    Ok(())
+                })?;
+            }
         }
+        let has_reachable_break = self.loop_has_reachable_break(head, &ctx.breaks);
         if !ctx.breaks.is_empty() {
             let target = *exit.get_or_insert_with(|| self.new_block());
             for b in ctx.breaks {
@@ -266,6 +284,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if let Some(popped) = self.scopes.pop() {
             self.check_unused_scope(&popped);
         }
-        Ok(cond.is_none() && !ctx.has_break)
+        let terminates = always_true && !has_reachable_break;
+        if terminates {
+            self.emit_unreachable_return_terminator(&loop_span)?;
+        }
+        Ok(terminates)
     }
 }

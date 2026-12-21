@@ -23,7 +23,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if let (Some(block), Some(snap)) = (target, snapshot) {
             self.goto_edges.entry(block).or_default().push(snap);
         }
-        self.jump(target);
+        if self.const_dead == 0 {
+            self.jump(target);
+        }
         self.current = None;
         self.last_terminator_span = Some(goto_span);
         Ok(true)
@@ -34,8 +36,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let (label, label_span) = self.expect_ident()?;
         self.index += 1; // consume `:`
         let target = self.get_or_create_label(&label);
-        let has_fallthrough = self.current.is_some();
-        self.jump(target);
+        let has_fallthrough = self.current.is_some() && self.const_dead == 0;
+        if self.const_dead == 0 {
+            self.jump(target);
+        }
         if let Some(block) = target {
             if let Some(snaps) = self.goto_edges.remove(&block) {
                 self.merge_break_inits(&snaps, has_fallthrough, &label_span, true);
@@ -75,14 +79,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.expect_sym(";")?;
         // Snapshot before taking `current`; switches (`continue_block == None`)
         // keep their existing behavior and are out of W5-P scope.
+        let current = self.current;
+        let reachable = current.is_some() && self.const_dead == 0;
         let snapshot = match self.loops.last() {
-            Some(ctx)
-                if ctx.continue_block.is_some()
-                    && self.current.is_some()
-                    && self.const_dead == 0 =>
-            {
-                Some(self.snapshot_inits())
-            }
+            Some(ctx) if ctx.continue_block.is_some() && reachable => Some(self.snapshot_inits()),
             _ => None,
         };
         let Some(ctx) = self.loops.last_mut() else {
@@ -94,8 +94,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 "break requires an enclosing loop",
             ));
         };
-        ctx.has_break = true;
-        ctx.breaks.extend(self.current.take());
+        if reachable {
+            ctx.has_break = true;
+        }
+        if let Some(block) = current {
+            ctx.breaks.push(block);
+        }
+        self.current = None;
         if let Some(inits) = snapshot {
             ctx.break_inits.push(inits);
         }

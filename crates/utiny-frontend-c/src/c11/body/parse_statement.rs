@@ -4,6 +4,7 @@ mod case_range_fn;
 mod control_flow;
 mod expr_stmt;
 mod if_stmt;
+mod loop_termination_fn;
 mod loops;
 mod return_stmt;
 mod static_assert_fn;

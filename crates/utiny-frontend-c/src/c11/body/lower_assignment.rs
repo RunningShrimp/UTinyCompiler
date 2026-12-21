@@ -100,12 +100,18 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             if let Expr::Var(vname, _) = lhs {
                 let rhs_is_null =
                     matches!(leaf_ty, C11Type::Pointer { .. }) && self.is_null_ptr_const(rhs);
+                let value_fact = if compound.is_none() {
+                    self.assigned_value_fact(vname, rhs, &leaf_ty)
+                } else {
+                    ValueFact::Unknown
+                };
                 if let Some(lm) = self.find_local_mut(vname) {
                     lm.init = InitState::Initialized;
                     lm.init_guard.clear();
                     lm.write_count += 1;
                     lm.last_write_span = Some(span.clone());
                     lm.definitely_null = rhs_is_null;
+                    lm.value_fact = value_fact;
                     lm.null_assign_span = if rhs_is_null { Some(rhs.span()) } else { None };
                 }
                 self.clear_guard_refs(vname);
@@ -158,12 +164,18 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if let Expr::Var(vname, _) = lhs {
             let rhs_is_null =
                 matches!(leaf_ty, C11Type::Pointer { .. }) && self.is_null_ptr_const(rhs);
+            let value_fact = if compound.is_none() {
+                self.assigned_value_fact(vname, rhs, &leaf_ty)
+            } else {
+                ValueFact::Unknown
+            };
             if let Some(lm) = self.find_local_mut(vname) {
                 lm.init = InitState::Initialized;
                 lm.init_guard.clear();
                 lm.write_count += 1;
                 lm.last_write_span = Some(span.clone());
                 lm.definitely_null = rhs_is_null;
+                lm.value_fact = value_fact;
                 lm.null_assign_span = if rhs_is_null { Some(rhs.span()) } else { None };
             }
             self.clear_guard_refs(vname);

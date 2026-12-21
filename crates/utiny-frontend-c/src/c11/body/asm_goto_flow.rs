@@ -2,7 +2,7 @@ use super::*;
 
 /// One forward jump edge's init-state snapshot: one scope-layer map each,
 /// mirroring `snapshot_inits`' shape.
-pub(super) type EdgeInits = Vec<BTreeMap<String, (InitState, bool)>>;
+pub(super) type EdgeInits = InitSnap;
 
 /// All recorded edges of one label, in `asm goto` statement order.
 pub(super) type EdgeSnapshots = Vec<EdgeInits>;

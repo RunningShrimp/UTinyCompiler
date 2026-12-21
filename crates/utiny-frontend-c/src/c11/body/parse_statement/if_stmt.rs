@@ -40,6 +40,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.const_dead += 1;
         }
         self.current = yes;
+        self.refine_value_facts_for_condition(&cond, true);
         let mut then_truthy = Vec::new();
         self.collect_truthy_when(&cond, true, &mut then_truthy);
         let saved_truthy = self.truthy_locals.len();
@@ -63,6 +64,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.restore_flags(&pre_flags);
         let pre_else_writes = self.snapshot_writes();
         self.current = no;
+        self.refine_value_facts_for_condition(&cond, false);
         let has_else = self.consume_kw("else");
         let else_dead = const_cond.is_some_and(|v| v != 0);
         let mut else_truthy = Vec::new();

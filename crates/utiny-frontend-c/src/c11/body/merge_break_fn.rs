@@ -1,0 +1,212 @@
+//! Loop/switch/goto-label init-state merges and label-merge guards,
+//! including value-fact comparison guards (r18 card 56).
+
+use super::condition_key_fn::comparison_tag_from_base;
+use super::*;
+
+impl<'a> BodyLowerer<'a, '_, '_> {
+    /// W5-P2: merge the init and value-fact states of the paths reaching a
+    /// loop exit or a forward-goto label. A variable stays initialized only if
+    /// initialized on every merged path, else `MaybeInit`; at label merges a
+    /// comparison guard can be derived from scalar value facts on the
+    /// uninitialized paths.
+    pub(in crate::c11::body) fn merge_break_inits(
+        &mut self,
+        snaps: &[InitSnap],
+        include_fall_through: bool,
+        branch_span: &Range<usize>,
+        label_merge: bool,
+    ) {
+        if snaps.is_empty() && include_fall_through {
+            return;
+        }
+        let escaped = label_merge.then(|| self.escaped_names());
+        for (idx, sc) in self.scopes.iter_mut().enumerate() {
+            let mut paths: Vec<BTreeMap<String, InitSnapEntry>> = Vec::new();
+            if include_fall_through {
+                paths.push(
+                    sc.iter()
+                        .map(|(k, v)| (k.clone(), (v.init, v.definitely_null, v.value_fact)))
+                        .collect(),
+                );
+            }
+            for snap in snaps {
+                if let Some(sc_snap) = snap.get(idx) {
+                    paths.push(sc_snap.clone());
+                }
+            }
+            if paths.is_empty() {
+                continue;
+            }
+            let names: Vec<String> = sc.keys().cloned().collect();
+            let candidates: Vec<String> = if label_merge {
+                candidate_names(sc, &names, escaped.as_ref(), &self.addressed)
+            } else {
+                Vec::new()
+            };
+            for k in &names {
+                let loc = sc.get_mut(k).expect("scope key");
+                let mut states: Vec<InitSnapEntry> = Vec::with_capacity(paths.len());
+                for p in &paths {
+                    if let Some(&st) = p.get(k) {
+                        states.push(st);
+                    }
+                }
+                if states.is_empty() {
+                    continue;
+                }
+                if label_merge
+                    && self.addressed.contains(k)
+                    && states
+                        .iter()
+                        .any(|&(s, _, _)| s != InitState::Uninitialized)
+                {
+                    states.retain(|&(s, _, _)| s != InitState::Uninitialized);
+                }
+                let all_init = states.iter().all(|&(s, _, _)| s == InitState::Initialized);
+                let all_uninit = states
+                    .iter()
+                    .all(|&(s, _, _)| s == InitState::Uninitialized);
+                loc.init = if all_init {
+                    InitState::Initialized
+                } else if all_uninit {
+                    InitState::Uninitialized
+                } else {
+                    loc.uninit_branch_span = Some(branch_span.clone());
+                    InitState::MaybeInit
+                };
+                loc.definitely_null = states.iter().all(|&(_, dnull, _)| dnull);
+                loc.value_fact = if loc.init == InitState::Initialized {
+                    merge_path_facts(&states)
+                } else {
+                    ValueFact::Unknown
+                };
+                loc.init_guard = if loc.init == InitState::MaybeInit && label_merge {
+                    let escaped = escaped.as_ref().expect("label merge escapes");
+                    label_merge_guards(&paths, &names, k, &candidates, escaped)
+                } else {
+                    Vec::new()
+                };
+            }
+        }
+    }
+}
+
+fn candidate_names(
+    sc: &BTreeMap<String, Local>,
+    names: &[String],
+    escaped: Option<&GuardEscapes>,
+    addressed: &BTreeSet<String>,
+) -> Vec<String> {
+    names
+        .iter()
+        .filter(|name| {
+            let Some(loc) = sc.get(*name) else {
+                return false;
+            };
+            !loc.is_static_or_global
+                && !loc.quals.is_volatile
+                && !loc.quals.is_atomic
+                && ValueFact::trackable(&loc.ty)
+                && !addressed.contains(*name)
+                && !escaped.is_some_and(|e| e.contains_name(name))
+        })
+        .cloned()
+        .collect()
+}
+
+fn merge_path_facts(states: &[InitSnapEntry]) -> ValueFact {
+    let mut facts = states
+        .iter()
+        .filter(|&&(s, _, _)| s == InitState::Initialized)
+        .map(|&(_, _, f)| f);
+    match facts.next() {
+        Some(first) => facts.fold(first, |acc, f| acc.join(f)),
+        None => ValueFact::Unknown,
+    }
+}
+
+fn label_merge_guards(
+    paths: &[BTreeMap<String, InitSnapEntry>],
+    names: &[String],
+    var: &str,
+    candidates: &[String],
+    escaped: &GuardEscapes,
+) -> Vec<String> {
+    let mut guards = Vec::new();
+    // Preserve the pre-existing definitely-null bare-name guard.
+    for cand in names {
+        if cand == var {
+            continue;
+        }
+        let mut any_uninit = false;
+        let mut guarded = true;
+        for p in paths {
+            if let Some(&(st, _, _)) = p.get(var)
+                && st != InitState::Initialized
+            {
+                any_uninit = true;
+                if !p.get(cand).is_some_and(|&(_, dnull, _)| dnull) {
+                    guarded = false;
+                    break;
+                }
+            }
+        }
+        if any_uninit && guarded {
+            push_guard(&mut guards, cand);
+            break;
+        }
+    }
+    for cand in candidates {
+        if cand == var || escaped.contains_name(cand) {
+            continue;
+        }
+        let mut any_uninit = false;
+        let mut facts: Vec<ValueFact> = Vec::new();
+        let mut usable = true;
+        for p in paths {
+            let Some(&(st, _, _)) = p.get(var) else {
+                continue;
+            };
+            if st == InitState::Initialized {
+                continue;
+            }
+            any_uninit = true;
+            match p.get(cand) {
+                Some(&(cst, _, cf)) if cst == InitState::Initialized && cf.is_known() => {
+                    facts.push(cf);
+                }
+                _ => {
+                    usable = false;
+                    break;
+                }
+            }
+        }
+        if !any_uninit || !usable {
+            continue;
+        }
+        let base = format!("v:{cand}");
+        if let Some(v) = facts.first().and_then(|f| f.exact_value())
+            && facts.iter().all(|f| f.exact_value() == Some(v))
+            && let Some(tag) = comparison_tag_from_base(&base, BinOp::Ne, v)
+        {
+            push_guard(&mut guards, &tag);
+        }
+        if facts.iter().all(|f| f.is_zero()) {
+            if let Some(tag) = comparison_tag_from_base(&base, BinOp::Ne, 0) {
+                push_guard(&mut guards, &tag);
+            }
+        } else if facts.iter().all(|f| f.is_nonzero()) {
+            if let Some(tag) = comparison_tag_from_base(&base, BinOp::Eq, 0) {
+                push_guard(&mut guards, &tag);
+            }
+        }
+    }
+    guards
+}
+
+fn push_guard(guards: &mut Vec<String>, guard: &str) {
+    if !guards.iter().any(|g| g == guard) {
+        guards.push(guard.to_owned());
+    }
+}

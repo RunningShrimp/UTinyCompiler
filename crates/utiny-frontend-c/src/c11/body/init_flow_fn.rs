@@ -5,8 +5,8 @@ use super::*;
 /// is known, so a guard that matches the branch's truthy set promotes a
 /// `MaybeInit` local on that path before the paths are merged.
 pub(super) struct BranchMerge<'a> {
-    pub(super) then_snap: &'a [BTreeMap<String, (InitState, bool)>],
-    pub(super) else_snap: &'a [BTreeMap<String, (InitState, bool)>],
+    pub(super) then_snap: &'a [BTreeMap<String, InitSnapEntry>],
+    pub(super) else_snap: &'a [BTreeMap<String, InitSnapEntry>],
     pub(super) then_guards: &'a [BTreeMap<String, Vec<String>>],
     pub(super) else_guards: &'a [BTreeMap<String, Vec<String>>],
     pub(super) then_truthy: &'a [String],
@@ -54,23 +54,24 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         guard_escapes(self.tokens)
     }
 
-    pub(super) fn snapshot_inits(&self) -> Vec<BTreeMap<String, (InitState, bool)>> {
+    pub(super) fn snapshot_inits(&self) -> Vec<BTreeMap<String, InitSnapEntry>> {
         self.scopes
             .iter()
             .map(|sc| {
                 sc.iter()
-                    .map(|(k, v)| (k.clone(), (v.init, v.definitely_null)))
+                    .map(|(k, v)| (k.clone(), (v.init, v.definitely_null, v.value_fact)))
                     .collect()
             })
             .collect()
     }
 
-    pub(super) fn restore_inits(&mut self, snap: &[BTreeMap<String, (InitState, bool)>]) {
+    pub(super) fn restore_inits(&mut self, snap: &[BTreeMap<String, InitSnapEntry>]) {
         for (sc, saved) in self.scopes.iter_mut().zip(snap.iter()) {
-            for (k, (init, dnull)) in saved {
+            for (k, (init, dnull, fact)) in saved {
                 if let Some(loc) = sc.get_mut(k) {
                     loc.init = *init;
                     loc.definitely_null = *dnull;
+                    loc.value_fact = *fact;
                 }
             }
         }
@@ -113,28 +114,28 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 .map(|cand| {
                     (
                         cand.clone(),
-                        ts.get(cand).map(|&(_, dnull)| dnull),
-                        es.get(cand).map(|&(_, dnull)| dnull),
+                        ts.get(cand).map(|&(_, dnull, _)| dnull),
+                        es.get(cand).map(|&(_, dnull, _)| dnull),
                     )
                 })
                 .collect();
             for (k, loc) in sc.iter_mut() {
-                let (raw_ti, tn) = ts
-                    .get(k)
-                    .copied()
-                    .unwrap_or((loc.init, loc.definitely_null));
-                let (raw_ei, en) = es
-                    .get(k)
-                    .copied()
-                    .unwrap_or((loc.init, loc.definitely_null));
+                let (raw_ti, tn, tv) =
+                    ts.get(k)
+                        .copied()
+                        .unwrap_or((loc.init, loc.definitely_null, loc.value_fact));
+                let (raw_ei, en, ev) =
+                    es.get(k)
+                        .copied()
+                        .unwrap_or((loc.init, loc.definitely_null, loc.value_fact));
                 let tg = b.then_guards.get(idx).and_then(|m| m.get(k));
                 let eg = b.else_guards.get(idx).and_then(|m| m.get(k));
                 let ti = refine_state(raw_ti, tg, b.then_truthy, &then_blocked);
                 let ei = refine_state(raw_ei, eg, b.else_truthy, &else_blocked);
-                let (init, dnull) = match (b.then_term, b.else_term) {
-                    (true, true) => (InitState::Initialized, false),
-                    (true, false) => (ei, en),
-                    (false, true) => (ti, tn),
+                let (init, dnull, fact) = match (b.then_term, b.else_term) {
+                    (true, true) => (InitState::Initialized, false, ValueFact::Unknown),
+                    (true, false) => (ei, en, ev),
+                    (false, true) => (ti, tn, tv),
                     (false, false) => {
                         let init = match (ti, ei) {
                             (InitState::Initialized, InitState::Initialized) => {
@@ -148,11 +149,21 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                                 InitState::MaybeInit
                             }
                         };
-                        (init, tn && en)
+                        let fact = if init == InitState::Initialized {
+                            tv.join(ev)
+                        } else {
+                            ValueFact::Unknown
+                        };
+                        (init, tn && en, fact)
                     }
                 };
                 loc.init = init;
                 loc.definitely_null = dnull;
+                loc.value_fact = if init == InitState::Initialized {
+                    fact
+                } else {
+                    ValueFact::Unknown
+                };
                 if loc.init != InitState::MaybeInit {
                     loc.init_guard.clear();
                     continue;

@@ -1,5 +1,34 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum InitState {
+    Uninitialized,
+    MaybeInit,
+    Initialized,
+}
+
+#[derive(Clone)]
+pub(super) struct Local {
+    pub(super) slot: usize,
+    pub(super) ty: C11Type,
+    pub(super) quals: Qualifiers,
+    pub(super) is_stack_cell: bool,
+    pub(super) is_param: bool,
+    pub(super) is_static_or_global: bool,
+    pub(super) declaration: Range<usize>,
+    pub(super) poison_root: Option<String>,
+    pub(super) init: InitState,
+    pub(super) uninit_branch_span: Option<Range<usize>>,
+    pub(super) read_count: usize,
+    pub(super) write_count: usize,
+    pub(super) last_write_span: Option<Range<usize>>,
+    pub(super) suppressed_unused: bool,
+    pub(super) definitely_null: bool,
+    pub(super) value_fact: ValueFact,
+    pub(super) init_guard: Vec<String>,
+    pub(super) null_assign_span: Option<Range<usize>>,
+}
+
 impl Local {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
@@ -28,6 +57,7 @@ impl Local {
             last_write_span: None,
             suppressed_unused: false,
             definitely_null: false,
+            value_fact: ValueFact::Unknown,
             init_guard: Vec::new(),
             null_assign_span: None,
         }
@@ -42,11 +72,11 @@ pub(super) struct LoopCtx {
     pub(super) breaks: Vec<usize>,
     /// W5-P: init-state snapshot taken at each `break;`, merged into the
     /// loop-exit state so "may be uninitialized" semantics survive breaks.
-    pub(super) break_inits: Vec<Vec<BTreeMap<String, (InitState, bool)>>>,
+    pub(super) break_inits: Vec<InitSnap>,
     /// r15 card 2: init-state snapshot taken at each `continue;` of a `for`
     /// loop, merged before lowering the post expression so it sees every path
     /// that reaches it.
-    pub(super) continue_inits: Vec<Vec<BTreeMap<String, (InitState, bool)>>>,
+    pub(super) continue_inits: Vec<InitSnap>,
     pub(super) has_break: bool,
     pub(super) carry: LoopCarry,
 }

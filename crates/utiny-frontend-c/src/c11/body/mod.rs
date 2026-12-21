@@ -75,6 +75,7 @@ mod lower_i128_shift_fn;
 mod lower_impl_fn;
 mod lower_initializer;
 mod lower_initializer_list_fn;
+mod merge_break_fn;
 use init_tree_fn::InitTree;
 mod lower_logical;
 mod lower_mem_call_fn;
@@ -104,15 +105,20 @@ mod parse_types_compatible_p_fn;
 mod post_null_clear_fn;
 mod register_local;
 mod ternary_const_fn;
+mod value_fact_fn;
+mod value_refine_fn;
 
 use asm_goto_flow::AsmGotoCtx;
 use emit_unary_arith::{binary_op, int_width_bounds};
 pub(super) use global_init_fn::build_global_init_function;
 use guard_match_fn::{GuardEscapes, guard_escapes, guard_mentions};
 use init_flow_fn::BranchMerge;
-use local::{BinOp, Expr, InitDesig, InitDesigStep, InitItem, LoopCtx, LvalueStep, UnaryOp};
-use loop_init_fn::{LoopBodySummary, LoopCarry, guard_name};
-use lower_impl_fn::{InitState, Local, lower_impl};
-use lowerer_struct::{BodyLowerer, FlagState};
+use local::{
+    BinOp, Expr, InitDesig, InitDesigStep, InitItem, InitState, Local, LoopCtx, LvalueStep, UnaryOp,
+};
+use loop_init_fn::{LoopBodySummary, LoopCarry};
+use lower_impl_fn::lower_impl;
+use lowerer_struct::{BodyLowerer, FlagState, InitSnap, InitSnapEntry};
 use max_parse_depth::{MAX_PARSE_DEPTH, collect_addressed_names};
 pub(super) use max_parse_depth::{Symbols, lower_bag};
+use value_fact_fn::ValueFact;

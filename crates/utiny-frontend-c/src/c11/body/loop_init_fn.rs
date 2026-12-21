@@ -35,37 +35,6 @@ pub(super) struct LoopCarry {
     pub(super) summary: Option<LoopBodySummary>,
 }
 
-/// Picks a local whose definitely-null state explains every non-initialized
-/// path of `var`: if the guard is truthy, those paths are impossible.
-pub(super) fn guard_name(
-    paths: &[BTreeMap<String, (InitState, bool)>],
-    names: &[String],
-    var: &str,
-) -> Option<String> {
-    for cand in names {
-        if cand == var {
-            continue;
-        }
-        let mut any_uninit = false;
-        let mut guarded = true;
-        for p in paths {
-            if let Some(&(st, _)) = p.get(var)
-                && st != InitState::Initialized
-            {
-                any_uninit = true;
-                if !p.get(cand).is_some_and(|&(_, dnull)| dnull) {
-                    guarded = false;
-                    break;
-                }
-            }
-        }
-        if any_uninit && guarded {
-            return Some(cand.clone());
-        }
-    }
-    None
-}
-
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// Captures loop-entry flag facts and the braced body summary before
     /// lowering the body.

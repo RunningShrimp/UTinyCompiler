@@ -8,6 +8,23 @@
 
 use super::*;
 
+pub(super) fn comparison_key_from_base(base: &str, op: BinOp, value: i128) -> Option<String> {
+    let name = match op {
+        BinOp::Eq => "eq",
+        BinOp::Ne => "ne",
+        BinOp::Lt => "lt",
+        BinOp::Le => "le",
+        BinOp::Gt => "gt",
+        BinOp::Ge => "ge",
+        _ => return None,
+    };
+    Some(format!("c:{base}:{name}:{value}"))
+}
+
+pub(super) fn comparison_tag_from_base(base: &str, op: BinOp, value: i128) -> Option<String> {
+    comparison_key_from_base(base, op, value).map(|k| format!("$cond:{k}:T"))
+}
+
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn condition_key(&self, expr: &Expr) -> Option<String> {
         match expr {
@@ -71,21 +88,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             };
             (self.operand_key(r)?, flipped, value)
         };
-        let name = match op {
-            BinOp::Eq => "eq",
-            BinOp::Ne => "ne",
-            BinOp::Lt => "lt",
-            BinOp::Le => "le",
-            BinOp::Gt => "gt",
-            BinOp::Ge => "ge",
-            _ => return None,
-        };
-        Some(format!("c:{base}:{name}:{value}"))
+        comparison_key_from_base(&base, op, value)
     }
 
     /// Constants used in keys must not read a runtime local that happens to
     /// share a name with an enum/constexpr entry.
-    fn const_int_operand(&self, expr: &Expr) -> Option<i128> {
+    pub(super) fn const_int_operand(&self, expr: &Expr) -> Option<i128> {
         if self.const_expr_reads_local(expr) {
             return None;
         }

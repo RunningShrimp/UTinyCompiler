@@ -5,7 +5,8 @@
 use super::*;
 
 /// One path's definite-assignment snapshot (one map per scope layer).
-pub(super) type InitSnap = Vec<BTreeMap<String, (InitState, bool)>>;
+pub(super) type InitSnapEntry = (InitState, bool, ValueFact);
+pub(super) type InitSnap = Vec<BTreeMap<String, InitSnapEntry>>;
 /// Forward `goto` snapshots keyed by the resolved target block.
 pub(super) type GotoEdgeSnaps = BTreeMap<usize, Vec<InitSnap>>;
 

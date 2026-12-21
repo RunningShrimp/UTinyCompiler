@@ -37,6 +37,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         let slot = self.alloc_slot(&C11Type::Int, span.clone())?;
         let (yes, no) = self.branch();
+        let skip_facts = self.snapshot_value_facts();
         let (skip, eval) = if short_val { (yes, no) } else { (no, yes) };
         let join = self.new_block();
         let i32_id = self.env.table.i32_id();
@@ -62,6 +63,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.truthy_locals.pop();
         }
         right_res?;
+        let eval_facts = self.snapshot_value_facts();
         self.emit(InstructionV2::CastAt {
             from: bool_id,
             to: i32_id,
@@ -72,6 +74,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.jump(Some(join));
 
         self.current = Some(join);
+        self.merge_value_fact_snaps(&skip_facts, &eval_facts);
         self.emit(InstructionV2::LoadLocal(slot));
         Ok(C11Type::Int)
     }
@@ -148,6 +151,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         yes_truthy: &[String],
         no_truthy: &[String],
     ) -> C11Result<C11Type> {
+        let pre_facts = self.snapshot_value_facts();
         let (yes_blk, no_blk) = self.branch();
         let join = self.current_or_new(yes_blk.or(no_blk));
         self.current = yes_blk;
@@ -171,8 +175,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             None
         };
         let y_end = self.current;
+        let yes_facts = self.snapshot_value_facts();
 
         self.current = no_blk;
+        self.restore_value_facts(&pre_facts);
         let saved_no_truthy = self.truthy_locals.len();
         self.truthy_locals.extend(no_truthy.iter().cloned());
         let n_res = self.lower_expr(no_expr);
@@ -186,6 +192,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             None
         };
         let n_end = self.current;
+        let no_facts = self.snapshot_value_facts();
+        if y_end.is_some() && n_end.is_some() {
+            self.merge_value_fact_snaps(&yes_facts, &no_facts);
+        } else if y_end.is_some() {
+            self.restore_value_facts(&yes_facts);
+        } else if n_end.is_some() {
+            self.restore_value_facts(&no_facts);
+        } else {
+            self.restore_value_facts(&pre_facts);
+        }
 
         let res_ty = self.ternary_common_type(&y_ty, &n_ty, yes_for_rules, no_expr, span)?;
 

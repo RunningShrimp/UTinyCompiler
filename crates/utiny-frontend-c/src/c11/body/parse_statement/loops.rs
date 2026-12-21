@@ -1,75 +1,6 @@
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
-    /// W5-P2: merge the init states of the paths that reach the loop exit
-    /// (`break` snapshots plus linear fall-through unless the condition is
-    /// always true). A variable stays initialized only if initialized on every
-    /// merged path, else `MaybeInit` for `E-CHECK-UNINIT-READ` after the loop.
-    pub(in crate::c11::body) fn merge_break_inits(
-        &mut self,
-        snaps: &[Vec<BTreeMap<String, (InitState, bool)>>],
-        include_fall_through: bool,
-        branch_span: &Range<usize>,
-        label_merge: bool,
-    ) {
-        if snaps.is_empty() && include_fall_through {
-            return;
-        }
-        for (idx, sc) in self.scopes.iter_mut().enumerate() {
-            let mut paths: Vec<BTreeMap<String, (InitState, bool)>> = Vec::new();
-            if include_fall_through {
-                paths.push(
-                    sc.iter()
-                        .map(|(k, v)| (k.clone(), (v.init, v.definitely_null)))
-                        .collect(),
-                );
-            }
-            for snap in snaps {
-                if let Some(sc_snap) = snap.get(idx) {
-                    paths.push(sc_snap.clone());
-                }
-            }
-            if paths.is_empty() {
-                continue;
-            }
-            let names: Vec<String> = sc.keys().cloned().collect();
-            for k in &names {
-                let loc = sc.get_mut(k).expect("scope key");
-                let mut states: Vec<(InitState, bool)> = Vec::with_capacity(paths.len());
-                for p in &paths {
-                    if let Some(&(si, dn)) = p.get(k) {
-                        states.push((si, dn));
-                    }
-                }
-                if states.is_empty() {
-                    continue;
-                }
-                if label_merge
-                    && self.addressed.contains(k)
-                    && states.iter().any(|&(s, _)| s != InitState::Uninitialized)
-                {
-                    states.retain(|&(s, _)| s != InitState::Uninitialized);
-                }
-                let all_init = states.iter().all(|&(s, _)| s == InitState::Initialized);
-                let all_uninit = states.iter().all(|&(s, _)| s == InitState::Uninitialized);
-                loc.init = if all_init {
-                    InitState::Initialized
-                } else if all_uninit {
-                    InitState::Uninitialized
-                } else {
-                    loc.uninit_branch_span = Some(branch_span.clone());
-                    InitState::MaybeInit
-                };
-                loc.definitely_null = states.iter().all(|&(_, dnull)| dnull);
-                loc.init_guard = if loc.init == InitState::MaybeInit && label_merge {
-                    guard_name(&paths, &names, k).into_iter().collect()
-                } else {
-                    Vec::new()
-                };
-            }
-        }
-    }
-
     /// Lowers `do { ... } while (cond);`. The dispatch consumed the `do`.
     pub(super) fn parse_do_while_statement(&mut self) -> C11Result<bool> {
         let loop_span = self.tokens[self.index - 1].span.clone();
@@ -85,6 +16,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             has_break: false,
             carry: self.loop_carry(),
         });
+        self.clear_value_facts();
         self.current = body_blk;
         let body_term = self.parse_substatement()?;
         let body_restored = self.flow_restored_fallthrough;
@@ -157,6 +89,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             has_break: false,
             carry: self.loop_carry(),
         });
+        self.clear_value_facts();
         self.current = body_blk;
         self.parse_substatement()?;
         let body_restored = self.flow_restored_fallthrough;
@@ -239,6 +172,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             has_break: false,
             carry: self.loop_carry(),
         });
+        self.clear_value_facts();
         self.current = body_blk;
         self.parse_substatement()?;
         let body_restored = self.flow_restored_fallthrough;

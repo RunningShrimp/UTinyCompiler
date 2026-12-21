@@ -54,6 +54,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let mut has_init = false;
         let mut init_is_null = false;
         let mut null_sp: Option<Range<usize>> = None;
+        let mut init_fact = ValueFact::Unknown;
         let mut early_registered = false;
         if self.consume_sym("=") {
             has_init = true;
@@ -122,6 +123,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                                 atomic: quals.is_atomic,
                                 source: self.span(&span),
                             });
+                            if let InitItem::Expr(ref e) = init {
+                                init_fact = self.assigned_value_fact(&name, e, &ty);
+                            }
                         }
                     }
                     Err(mut err) if self.in_recovery_mode() => {
@@ -174,6 +178,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     loc.init = init_state;
                     loc.definitely_null = init_is_null;
                     loc.null_assign_span = null_sp;
+                    loc.value_fact = if init_state == InitState::Initialized {
+                        init_fact
+                    } else {
+                        ValueFact::Unknown
+                    };
                 }
             } else {
                 self.register_local(

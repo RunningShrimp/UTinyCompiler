@@ -270,31 +270,3 @@ pub(super) fn lower_impl(
         rem,
     ))
 }
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum InitState {
-    Uninitialized,
-    MaybeInit,
-    Initialized,
-}
-
-#[derive(Clone)]
-pub(super) struct Local {
-    pub(super) slot: usize,
-    pub(super) ty: C11Type,
-    pub(super) quals: Qualifiers,
-    pub(super) is_stack_cell: bool,
-    pub(super) is_param: bool,
-    pub(super) is_static_or_global: bool,
-    pub(super) declaration: Range<usize>,
-    pub(super) poison_root: Option<String>,
-    pub(super) init: InitState,
-    pub(super) uninit_branch_span: Option<Range<usize>>,
-    pub(super) read_count: usize,
-    pub(super) write_count: usize,
-    pub(super) last_write_span: Option<Range<usize>>,
-    pub(super) suppressed_unused: bool,
-    pub(super) definitely_null: bool,
-    pub(super) init_guard: Vec<String>,
-    pub(super) null_assign_span: Option<Range<usize>>,
-}

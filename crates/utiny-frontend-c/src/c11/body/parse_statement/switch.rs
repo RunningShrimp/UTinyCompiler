@@ -37,6 +37,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             has_break: false,
             carry: LoopCarry::default(),
         });
+        self.clear_value_facts();
         let entry_baseline = self.const_dead;
         let entry_live = entry_baseline == 0 && (self.current.is_some() || !self.emit_ir);
         let mut carry_live = false;

@@ -33,6 +33,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let pre_inits = self.snapshot_inits();
         let pre_guards = self.snapshot_guards();
         let pre_flags = self.snapshot_flags();
+        let pre_writes = self.snapshot_writes();
         let then_dead = const_cond == Some(0);
         if then_dead {
             self.const_dead += 1;
@@ -54,9 +55,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let then_inits = self.snapshot_inits();
         let then_guards = self.snapshot_guards();
         let then_flags = self.snapshot_flags();
+        let then_writes = self.changed_writes(&pre_writes);
         self.restore_inits(&pre_inits);
         self.restore_guards(&pre_guards);
         self.restore_flags(&pre_flags);
+        let pre_else_writes = self.snapshot_writes();
         self.current = no;
         let has_else = self.consume_kw("else");
         let else_dead = const_cond.is_some_and(|v| v != 0);
@@ -82,6 +85,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let else_inits = self.snapshot_inits();
         let else_guards = self.snapshot_guards();
         let else_flags = self.snapshot_flags();
+        let else_writes = self.changed_writes(&pre_else_writes);
         self.merge_branch_inits(&BranchMerge {
             then_snap: &then_inits,
             else_snap: &else_inits,
@@ -89,6 +93,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             else_guards: &else_guards,
             then_truthy: &then_truthy_ctx,
             else_truthy: &else_truthy_ctx,
+            then_writes: &then_writes,
+            else_writes: &else_writes,
             then_term,
             else_term,
             branch_span: &if_span,

@@ -11,6 +11,8 @@ pub(super) struct BranchMerge<'a> {
     pub(super) else_guards: &'a [BTreeMap<String, Vec<String>>],
     pub(super) then_truthy: &'a [String],
     pub(super) else_truthy: &'a [String],
+    pub(super) then_writes: &'a BTreeSet<String>,
+    pub(super) else_writes: &'a BTreeSet<String>,
     pub(super) then_term: bool,
     pub(super) else_term: bool,
     pub(super) branch_span: &'a Range<usize>,
@@ -24,6 +26,32 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 loc.init_guard.retain(|g| !guard_mentions(g, name));
             }
         }
+    }
+
+    pub(super) fn snapshot_writes(&self) -> Vec<BTreeMap<String, usize>> {
+        self.scopes
+            .iter()
+            .map(|sc| sc.iter().map(|(k, v)| (k.clone(), v.write_count)).collect())
+            .collect()
+    }
+
+    pub(super) fn changed_writes(&self, before: &[BTreeMap<String, usize>]) -> BTreeSet<String> {
+        let mut changed = BTreeSet::new();
+        for (idx, sc) in self.scopes.iter().enumerate() {
+            let Some(saved) = before.get(idx) else {
+                continue;
+            };
+            for (k, loc) in sc {
+                if saved.get(k).is_some_and(|&n| n != loc.write_count) {
+                    changed.insert(k.clone());
+                }
+            }
+        }
+        changed
+    }
+
+    pub(super) fn escaped_names(&self) -> BTreeSet<String> {
+        addr_escaped_names(self.tokens)
     }
 
     pub(super) fn snapshot_inits(&self) -> Vec<BTreeMap<String, (InitState, bool)>> {
@@ -70,6 +98,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     pub(super) fn merge_branch_inits(&mut self, b: &BranchMerge<'_>) {
+        let escaped = self.escaped_names();
+        let then_blocked: BTreeSet<String> = escaped.union(b.then_writes).cloned().collect();
+        let else_blocked: BTreeSet<String> = escaped.union(b.else_writes).cloned().collect();
+        let cond_blocked: BTreeSet<String> = then_blocked.union(&else_blocked).cloned().collect();
         for (idx, sc) in self.scopes.iter_mut().enumerate() {
             let Some(ts) = b.then_snap.get(idx) else {
                 continue;
@@ -98,8 +130,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     .unwrap_or((loc.init, loc.definitely_null));
                 let tg = b.then_guards.get(idx).and_then(|m| m.get(k));
                 let eg = b.else_guards.get(idx).and_then(|m| m.get(k));
-                let ti = refine_state(raw_ti, tg, b.then_truthy);
-                let ei = refine_state(raw_ei, eg, b.else_truthy);
+                let ti = refine_state(raw_ti, tg, b.then_truthy, &then_blocked);
+                let ei = refine_state(raw_ei, eg, b.else_truthy, &else_blocked);
                 let (init, dnull) = match (b.then_term, b.else_term) {
                     (true, true) => (InitState::Initialized, false),
                     (true, false) => (ei, en),
@@ -131,26 +163,32 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     (false, false) => {
                         if let (Some(a), Some(c)) = (tg, eg) {
                             for g in a {
-                                if c.contains(g) {
+                                if c.contains(g) && !guard_mentions_any(g, &escaped) {
                                     push_guard(&mut guards, g);
                                 }
                             }
                         }
-                        if ti == InitState::Initialized && ei != InitState::Initialized {
-                            if let Some(g) = b.cond_guards.0 {
-                                push_guard(&mut guards, g);
-                            }
+                        if ti == InitState::Initialized
+                            && ei != InitState::Initialized
+                            && let Some(g) = b.cond_guards.0
+                            && !guard_mentions_any(g, &cond_blocked)
+                        {
+                            push_guard(&mut guards, g);
                         }
-                        if ei == InitState::Initialized && ti != InitState::Initialized {
-                            if let Some(g) = b.cond_guards.1 {
-                                push_guard(&mut guards, g);
-                            }
+                        if ei == InitState::Initialized
+                            && ti != InitState::Initialized
+                            && let Some(g) = b.cond_guards.1
+                            && !guard_mentions_any(g, &cond_blocked)
+                        {
+                            push_guard(&mut guards, g);
                         }
                         if ti == InitState::Initialized && ei != InitState::Initialized {
                             for (cand, td, ed) in &cand_states {
                                 if cand != k && *td == Some(false) && *ed == Some(true) {
                                     let tag = format!("$cond:v:{cand}:T");
-                                    push_guard(&mut guards, &tag);
+                                    if !guard_mentions_any(&tag, &escaped) {
+                                        push_guard(&mut guards, &tag);
+                                    }
                                 }
                             }
                         }
@@ -158,7 +196,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                             for (cand, td, ed) in &cand_states {
                                 if cand != k && *td == Some(true) && *ed == Some(false) {
                                     let tag = format!("$cond:v:{cand}:T");
-                                    push_guard(&mut guards, &tag);
+                                    if !guard_mentions_any(&tag, &escaped) {
+                                        push_guard(&mut guards, &tag);
+                                    }
                                 }
                             }
                         }
@@ -166,14 +206,18 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     (true, false) => {
                         if let Some(c) = eg {
                             for g in c {
-                                push_guard(&mut guards, g);
+                                if !guard_mentions_any(g, &escaped) {
+                                    push_guard(&mut guards, g);
+                                }
                             }
                         }
                     }
                     (false, true) => {
                         if let Some(a) = tg {
                             for g in a {
-                                push_guard(&mut guards, g);
+                                if !guard_mentions_any(g, &escaped) {
+                                    push_guard(&mut guards, g);
+                                }
                             }
                         }
                     }
@@ -185,9 +229,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 }
 
-fn refine_state(state: InitState, guards: Option<&Vec<String>>, truthy: &[String]) -> InitState {
+fn refine_state(
+    state: InitState,
+    guards: Option<&Vec<String>>,
+    truthy: &[String],
+    blocked: &BTreeSet<String>,
+) -> InitState {
     if state == InitState::MaybeInit
-        && guards.is_some_and(|gs| gs.iter().any(|g| truthy.contains(g)))
+        && guards.is_some_and(|gs| {
+            gs.iter()
+                .any(|g| truthy.contains(g) && !guard_mentions_any(g, blocked))
+        })
     {
         InitState::Initialized
     } else {
@@ -199,19 +251,4 @@ fn push_guard(guards: &mut Vec<String>, guard: &str) {
     if !guards.iter().any(|g| g == guard) {
         guards.push(guard.to_owned());
     }
-}
-
-/// A guard token is either a bare local name (label merges) or a
-/// `$cond:<key>:<T|F>` condition tag whose key nests `v:<name>` for each
-/// referenced local. Invalidating `name` drops every token that depends on it.
-fn guard_mentions(guard: &str, name: &str) -> bool {
-    if guard == name {
-        return true;
-    }
-    let Some(rest) = guard.strip_prefix("$cond:") else {
-        return false;
-    };
-    let toks: Vec<&str> = rest.split(':').collect();
-    toks.windows(2)
-        .any(|pair| pair[0] == "v" && pair[1] == name)
 }

@@ -63,6 +63,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let Some(flag) = self.positive_flag(cond, cond_truth) else {
             return;
         };
+        if self.escaped_names().contains(&flag) {
+            return;
+        }
         let Some(FlagState::Implies(implied)) = self.flag_implies.get(&flag).cloned() else {
             return;
         };

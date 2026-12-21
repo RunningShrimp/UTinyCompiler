@@ -291,3 +291,159 @@ int main(void) { return bad_flag_unknown(1, 0); }
 ";
     check_has_uninit("negative-flag-unknown-assign", src);
 }
+
+#[test]
+fn mutated_condition_branch_still_reports_uninit() {
+    let src = "\
+int bad(int c) {
+    int v;
+    if (c)
+        v = 1;
+    if (!c)
+        c = 1;
+    if (c)
+        return v;
+    return 0;
+}
+int main(void) { return bad(0); }
+";
+    check_has_uninit("negative-cond-mutated", src);
+}
+
+#[test]
+fn mutated_condition_compound_assign_still_reports_uninit() {
+    let src = "\
+int bad(int c) {
+    int v;
+    if (c)
+        v = 1;
+    if (!c)
+        c += 1;
+    if (c)
+        return v;
+    return 0;
+}
+int main(void) { return bad(0); }
+";
+    check_has_uninit("negative-cond-compound-mutated", src);
+}
+
+#[test]
+fn flag_condition_mutated_in_branch_still_reports_uninit() {
+    let src = "\
+int bad(int x) {
+    int v;
+    int ok = 0;
+    if (x) {
+        v = 1;
+        ok = 1;
+    }
+    if (!ok) {
+        ok = 1;
+    }
+    if (ok)
+        return v;
+    return 0;
+}
+int main(void) { return bad(0); }
+";
+    check_has_uninit("negative-flag-cond-mutated", src);
+}
+
+#[test]
+fn flag_condition_mutated_in_both_branches_still_reports_uninit() {
+    let src = "\
+int bad(int x) {
+    int v;
+    int ok = 0;
+    if (x) {
+        v = 1;
+        ok = 1;
+    }
+    if (ok) {
+        ok = 1;
+    } else {
+        ok = 1;
+    }
+    if (ok)
+        return v;
+    return 0;
+}
+int main(void) { return bad(0); }
+";
+    check_has_uninit("negative-flag-cond-both-branches-mutated", src);
+}
+
+#[test]
+fn pointer_guard_invalidated_by_address_escape_still_reports_uninit() {
+    let src = "\
+struct node { int x; };
+static void setp(struct node **pp, struct node *v) { *pp = v; }
+int bad(int c) {
+    struct node n = {0};
+    struct node *p = 0;
+    int v;
+    if (c) {
+        p = &n;
+        v = 5;
+    } else {
+        p = 0;
+    }
+    setp(&p, &n);
+    if (p)
+        return v;
+    return 0;
+}
+int main(void) { return bad(0); }
+";
+    check_has_uninit("negative-pointer-alias-escape", src);
+}
+
+#[test]
+fn pointer_guard_invalidated_by_early_address_escape_still_reports_uninit() {
+    let src = "\
+struct node { int x; };
+static void setp(struct node **pp, struct node *v) { *pp = v; }
+int bad(int c) {
+    struct node n = {0};
+    struct node *p = 0;
+    struct node **pp = &p;
+    int v;
+    if (c) {
+        p = &n;
+        v = 5;
+    } else {
+        p = 0;
+    }
+    setp(pp, &n);
+    if (p)
+        return v;
+    return 0;
+}
+int main(void) { return bad(0); }
+";
+    check_has_uninit("negative-pointer-early-alias-escape", src);
+}
+
+#[test]
+fn flag_guard_invalidated_by_address_escape_still_reports_uninit() {
+    let src = "\
+static void setflag(int *f) { *f = 1; }
+int bad(int c) {
+    int v;
+    int ok = 0;
+    if (c) {
+        v = 5;
+        ok = 1;
+    } else {
+        ok = 0;
+    }
+    setflag(&ok);
+    if (ok)
+        return v;
+    return 0;
+}
+int main(void) { return bad(0); }
+";
+    check_has_uninit("negative-flag-alias-escape", src);
+}

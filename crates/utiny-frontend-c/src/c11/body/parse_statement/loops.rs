@@ -284,7 +284,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if let Some(popped) = self.scopes.pop() {
             self.check_unused_scope(&popped);
         }
-        let terminates = always_true && !has_reachable_break;
+        let terminates = always_true
+            && !has_reachable_break
+            && (cond.is_none() || !self.loop_has_unresolved_goto_escape(head));
         if terminates {
             self.emit_unreachable_return_terminator(&loop_span)?;
         }

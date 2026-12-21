@@ -230,3 +230,64 @@ int main(void) { return broken(); }
 ";
     check_missing_return("do-while-break", src);
 }
+
+#[test]
+fn cast_truncated_global_truth_not_constant() {
+    let char_src = "\
+static const int Z = 256;
+int f(void) { for (; (char)Z; ) { } }
+int main(void) { return f(); }
+";
+    check_missing_return("cast-trunc-char", char_src);
+    let uchar_src = "\
+static const int Z = 256;
+int f(void) { for (; (unsigned char)Z; ) { } }
+int main(void) { return f(); }
+";
+    check_missing_return("cast-trunc-uchar", uchar_src);
+}
+
+#[test]
+fn local_shadow_global_truth_not_constant() {
+    let src = "\
+static const _Bool C = 1;
+int f(int x) { int C = x; for (; C; ) { } }
+int main(void) { return f(0); }
+";
+    check_missing_return("local-shadow-global", src);
+}
+
+#[test]
+fn param_shadow_global_truth_not_constant() {
+    let src = "\
+static const _Bool C = 1;
+int f(int C) { for (; C; ) { } }
+int main(void) { return f(0); }
+";
+    check_missing_return("param-shadow-global", src);
+}
+
+#[test]
+fn volatile_const_global_truth_not_constant() {
+    let bool_src = "\
+static const volatile _Bool C = 1;
+int f(void) { for (; C; ) { } }
+int main(void) { return f(); }
+";
+    check_missing_return("volatile-const-bool", bool_src);
+    let int_src = "\
+static const volatile int V = 7;
+int f(void) { for (; V; ) { } }
+int main(void) { return f(); }
+";
+    check_missing_return("volatile-const-int", int_src);
+}
+
+#[test]
+fn goto_out_no_return_diagnostic() {
+    let src = "\
+int f(void) { for (int i = 0; 1; ) { goto out; } out: ; }
+int main(void) { return f(); }
+";
+    check_missing_return("goto-out-no-return", src);
+}

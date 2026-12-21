@@ -21,38 +21,75 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     fn const_truth(&mut self, expr: &Expr) -> Option<bool> {
-        if let Some(v) = expr.const_int_value(self.env) {
-            return Some(v != 0);
-        }
+        self.const_int_for_truth(expr).map(|v| v != 0)
+    }
+
+    /// Typed integer value for condition folding. Mirrors
+    /// `Expr::const_int_value` but also resolves read-only file-scope integer
+    /// objects and applies the C conversion of `Expr::Cast` to the target
+    /// width/signedness, so `(char)256` cannot inherit its operand's truth.
+    /// Local/parameter shadows and volatile objects are never folded.
+    fn const_int_for_truth(&mut self, expr: &Expr) -> Option<i128> {
         match expr {
-            Expr::Var(name, _) => self.const_int_object_truth(name),
-            Expr::Unary(UnaryOp::Not, inner, _) => self.const_truth(inner).map(|b| !b),
-            Expr::Cast(to, inner, _) if to.is_integer() => self.const_truth(inner),
+            Expr::Var(name, _) => {
+                if self.is_local_or_param(name) {
+                    return None;
+                }
+                if let Some(v) = expr.const_int_value(self.env) {
+                    return Some(v);
+                }
+                self.const_int_object_value(name)
+            }
+            Expr::Cast(to, inner, _) if to.is_integer() => {
+                let v = self.const_int_for_truth(inner)?;
+                cast_int_to_type(to, v, self.env)
+            }
+            Expr::Unary(UnaryOp::Not, inner, _) => {
+                Some(i128::from(self.const_int_for_truth(inner)? == 0))
+            }
             Expr::Binary(BinOp::Or, l, r, _) => match (self.const_truth(l), self.const_truth(r)) {
-                (Some(true), _) | (_, Some(true)) => Some(true),
-                (Some(false), Some(false)) => Some(false),
+                (Some(true), _) | (_, Some(true)) => Some(1),
+                (Some(false), Some(false)) => Some(0),
                 _ => None,
             },
             Expr::Binary(BinOp::And, l, r, _) => match (self.const_truth(l), self.const_truth(r)) {
-                (Some(false), _) | (_, Some(false)) => Some(false),
-                (Some(true), Some(true)) => Some(true),
+                (Some(false), _) | (_, Some(false)) => Some(0),
+                (Some(true), Some(true)) => Some(1),
                 _ => None,
             },
-            _ => None,
+            _ => expr.const_int_value(self.env),
         }
     }
 
-    /// Resolves a `const` integer file-scope object with a constant
-    /// initializer. Mutable globals stay runtime state.
-    fn const_int_object_truth(&mut self, name: &str) -> Option<bool> {
-        let init = {
+    /// True when the visible binding for `name` is a parameter or block/local
+    /// declaration rather than the prologue's shared global cell binding.
+    fn is_local_or_param(&self, name: &str) -> bool {
+        let Some(loc) = self.find_local(name) else {
+            return false;
+        };
+        if !loc.is_static_or_global || loc.is_param {
+            return true;
+        }
+        !self
+            .symbols
+            .globals
+            .iter()
+            .any(|gv| gv.name == name && gv.span == loc.declaration)
+    }
+
+    /// Resolves a `const` non-`volatile` integer file-scope object with a
+    /// constant initializer, converting the initializer to the object type.
+    /// Mutable, volatile and shadowed globals stay runtime state.
+    fn const_int_object_value(&mut self, name: &str) -> Option<i128> {
+        let (init, ty) = {
             let gv = self.symbols.globals.iter().rev().find(|gv| {
                 gv.name == name
                     && gv.quals.is_const
+                    && !gv.quals.is_volatile
                     && !gv.is_extern_interface
                     && gv.ty.is_integer()
             })?;
-            gv.init_tokens.clone()?
+            (gv.init_tokens.clone()?, gv.ty.clone())
         };
         let mut index = 0usize;
         let value =
@@ -60,7 +97,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if index != init.len() {
             return None;
         }
-        Some(value != 0)
+        cast_int_to_type(&ty, value, self.env)
     }
 
     /// Blocks reachable from `root` through IR terminator edges.
@@ -104,4 +141,36 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let reachable = self.blocks_reachable_from(head);
         breaks.iter().any(|block| reachable.contains(block))
     }
+
+    /// True when a block reachable from the loop head still carries the
+    /// placeholder self-jump emitted for a forward `goto` label block that
+    /// has not been bound to a parsed label yet. Such a `goto` can leave an
+    /// otherwise constant-true loop, so termination is declined (the parent
+    /// commit's conservative diagnostic).
+    pub(super) fn loop_has_unresolved_goto_escape(&self, head: Option<usize>) -> bool {
+        let reachable = self.blocks_reachable_from(head);
+        self.labels.values().any(|&block| {
+            reachable.contains(&block)
+                && self.blocks.get(block).is_some_and(
+                    |ir| matches!(ir.terminator, TerminatorV2::Jump { target } if target == block),
+                )
+        })
+    }
+}
+
+/// Applies the C integer conversion to `value` for target type `to`: `_Bool`
+/// maps non-zero to 1, other integer types truncate to their width and sign
+/// extend signed targets. Unknown target shapes stay non-constant.
+fn cast_int_to_type(to: &C11Type, value: i128, env: &C11TypeEnv) -> Option<i128> {
+    if matches!(to.strip_aligned(), C11Type::Bool) {
+        return Some(i128::from(value != 0));
+    }
+    let (w, signed) = to.int_info(env)?;
+    let width = w.bits();
+    let raw = utiny_core::numerics::truncate_bits(value as u64, width);
+    Some(if signed {
+        i128::from(utiny_core::numerics::sign_extend(raw, width))
+    } else {
+        i128::from(raw)
+    })
 }

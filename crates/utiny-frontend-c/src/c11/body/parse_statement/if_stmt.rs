@@ -31,6 +31,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.lower_condition(&cond)?;
         let (yes, no) = self.branch();
         let pre_inits = self.snapshot_inits();
+        let pre_guards = self.snapshot_guards();
+        let pre_flags = self.snapshot_flags();
         let then_dead = const_cond == Some(0);
         if then_dead {
             self.const_dead += 1;
@@ -40,6 +42,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.collect_truthy_when(&cond, true, &mut then_truthy);
         let saved_truthy = self.truthy_locals.len();
         self.truthy_locals.extend(then_truthy);
+        let then_truthy_ctx = self.truthy_locals.clone();
         self.apply_flag_implications(&cond, true);
         let then_res = self.parse_substatement();
         self.truthy_locals.truncate(saved_truthy);
@@ -49,21 +52,25 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let then_term = then_res?;
         let then_exit = self.current;
         let then_inits = self.snapshot_inits();
+        let then_guards = self.snapshot_guards();
+        let then_flags = self.snapshot_flags();
         self.restore_inits(&pre_inits);
+        self.restore_guards(&pre_guards);
+        self.restore_flags(&pre_flags);
         self.current = no;
         let has_else = self.consume_kw("else");
         let else_dead = const_cond.is_some_and(|v| v != 0);
+        let mut else_truthy = Vec::new();
+        self.collect_truthy_when(&cond, false, &mut else_truthy);
+        let saved_else_truthy = self.truthy_locals.len();
+        self.truthy_locals.extend(else_truthy);
+        let else_truthy_ctx = self.truthy_locals.clone();
         self.apply_flag_implications(&cond, false);
         let else_term = if has_else {
             if else_dead {
                 self.const_dead += 1;
             }
-            let mut else_truthy = Vec::new();
-            self.collect_truthy_when(&cond, false, &mut else_truthy);
-            let saved_else_truthy = self.truthy_locals.len();
-            self.truthy_locals.extend(else_truthy);
             let else_res = self.parse_substatement();
-            self.truthy_locals.truncate(saved_else_truthy);
             if else_dead {
                 self.const_dead -= 1;
             }
@@ -71,18 +78,34 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         } else {
             false
         };
+        self.truthy_locals.truncate(saved_else_truthy);
         let else_inits = self.snapshot_inits();
-        self.merge_branch_inits(
-            &then_inits,
-            &else_inits,
+        let else_guards = self.snapshot_guards();
+        let else_flags = self.snapshot_flags();
+        self.merge_branch_inits(&BranchMerge {
+            then_snap: &then_inits,
+            else_snap: &else_inits,
+            then_guards: &then_guards,
+            else_guards: &else_guards,
+            then_truthy: &then_truthy_ctx,
+            else_truthy: &else_truthy_ctx,
             then_term,
             else_term,
-            &if_span,
-            (guard_true.as_deref(), guard_false.as_deref()),
-        );
+            branch_span: &if_span,
+            cond_guards: (guard_true.as_deref(), guard_false.as_deref()),
+        });
+        self.merge_branch_flags(&then_flags, &else_flags, then_term, else_term);
         match const_cond {
-            Some(0) => self.restore_inits(&else_inits),
-            Some(_) if has_else => self.restore_inits(&then_inits),
+            Some(0) => {
+                self.restore_inits(&else_inits);
+                self.restore_guards(&else_guards);
+                self.restore_flags(&else_flags);
+            }
+            Some(_) if has_else => {
+                self.restore_inits(&then_inits);
+                self.restore_guards(&then_guards);
+                self.restore_flags(&then_flags);
+            }
             _ => {}
         }
         self.current = match (then_exit, self.current) {

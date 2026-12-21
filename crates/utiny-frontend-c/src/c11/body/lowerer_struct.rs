@@ -9,6 +9,15 @@ pub(super) type InitSnap = Vec<BTreeMap<String, (InitState, bool)>>;
 /// Forward `goto` snapshots keyed by the resolved target block.
 pub(super) type GotoEdgeSnaps = BTreeMap<usize, Vec<InitSnap>>;
 
+/// Per-path state of a local boolean/integer flag: it either was assigned a
+/// known zero (cannot be truthy) or implies that the listed locals are
+/// initialized when it is truthy. An absent key means no known guarantee.
+#[derive(Clone)]
+pub(super) enum FlagState {
+    Zero,
+    Implies(Vec<(String, Range<usize>)>),
+}
+
 pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     pub(super) tokens: &'a [Token],
     pub(super) index: usize,
@@ -67,7 +76,7 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     pub(super) truthy_locals: Vec<String>,
     /// r18: boolean flags assigned truthy in a branch imply the locals that
     /// were initialized at that assignment (`flag_implications_fn.rs`).
-    pub(super) flag_implies: BTreeMap<String, Vec<(String, Range<usize>)>>,
+    pub(super) flag_implies: BTreeMap<String, FlagState>,
     /// AG-2 `asm goto` label bookkeeping (`asm_goto_flow.rs`).
     pub(super) asm_goto: AsmGotoCtx,
 }

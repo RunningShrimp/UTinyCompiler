@@ -102,7 +102,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     matches!(leaf_ty, C11Type::Pointer { .. }) && self.is_null_ptr_const(rhs);
                 if let Some(lm) = self.find_local_mut(vname) {
                     lm.init = InitState::Initialized;
-                    lm.init_guard = None;
+                    lm.init_guard.clear();
                     lm.write_count += 1;
                     lm.last_write_span = Some(span.clone());
                     lm.definitely_null = rhs_is_null;
@@ -156,7 +156,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 matches!(leaf_ty, C11Type::Pointer { .. }) && self.is_null_ptr_const(rhs);
             if let Some(lm) = self.find_local_mut(vname) {
                 lm.init = InitState::Initialized;
-                lm.init_guard = None;
+                lm.init_guard.clear();
                 lm.write_count += 1;
                 lm.last_write_span = Some(span.clone());
                 lm.definitely_null = rhs_is_null;

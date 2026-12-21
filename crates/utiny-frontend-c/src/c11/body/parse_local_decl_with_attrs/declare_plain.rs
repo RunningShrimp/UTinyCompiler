@@ -92,6 +92,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     if let Some(root) = self.last_poison_root.clone() {
                         self.poison_local_symbol(&name, &root);
                         poisoned_fp = Some(Some(root));
+                    } else if let InitItem::Expr(ref e) = init {
+                        self.record_flag_implication(&name, e);
                     }
                 }
                 Err(mut err) if self.in_recovery_mode() => {

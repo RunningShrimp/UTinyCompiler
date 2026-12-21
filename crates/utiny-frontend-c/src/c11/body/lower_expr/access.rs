@@ -19,8 +19,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         && (self.addressed.contains(name)
                             || local
                                 .init_guard
-                                .as_ref()
-                                .is_some_and(|g| self.truthy_locals.contains(g)));
+                                .iter()
+                                .any(|g| self.truthy_locals.contains(g)));
                     if !guarded
                         && local.init != InitState::Initialized
                         && !local.is_static_or_global

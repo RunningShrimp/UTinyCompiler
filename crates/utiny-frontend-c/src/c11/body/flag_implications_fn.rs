@@ -4,12 +4,20 @@
 //! initializes a value, then branches on the flag (`if (!seed_set)`).  When a
 //! local integer/boolean flag is assigned a nonzero constant, remember every
 //! currently-initialized local; a later branch where that flag is known
-//! truthy then treats those locals as initialized.
+//! truthy then treats those locals as initialized.  The state is path
+//! sensitive: `Zero` records a known-zero assignment, and branch snapshots
+//! merge by keeping an implication only when every still-active path agrees.
 
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn record_flag_implication(&mut self, name: &str, rhs: &Expr) {
+        let Some(loc) = self.find_local(name) else {
+            return;
+        };
+        if !(loc.ty.is_integer() || matches!(loc.ty.strip_aligned(), C11Type::Bool)) {
+            return;
+        }
         let value = match rhs {
             Expr::BoolLit(b, _) => Some(u8::from(*b)),
             Expr::Cast(_, inner, _) => match inner.as_ref() {
@@ -21,17 +29,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         };
         match value {
             Some(0) => {
-                self.flag_implies.remove(name);
+                self.flag_implies.insert(name.to_owned(), FlagState::Zero);
                 return;
             }
             Some(_) => {}
-            None => return,
-        }
-        let Some(loc) = self.find_local(name) else {
-            return;
-        };
-        if !(loc.ty.is_integer() || matches!(loc.ty.strip_aligned(), C11Type::Bool)) {
-            return;
+            None => {
+                self.flag_implies.remove(name);
+                return;
+            }
         }
         let mut implied = Vec::new();
         let mut seen = BTreeSet::new();
@@ -50,14 +55,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
             }
         }
-        self.flag_implies.insert(name.to_owned(), implied);
+        self.flag_implies
+            .insert(name.to_owned(), FlagState::Implies(implied));
     }
 
     pub(super) fn apply_flag_implications(&mut self, cond: &Expr, cond_truth: bool) {
         let Some(flag) = self.positive_flag(cond, cond_truth) else {
             return;
         };
-        let Some(implied) = self.flag_implies.get(&flag).cloned() else {
+        let Some(FlagState::Implies(implied)) = self.flag_implies.get(&flag).cloned() else {
             return;
         };
         for (name, decl) in implied {
@@ -65,9 +71,32 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 && loc.declaration == decl
             {
                 loc.init = InitState::Initialized;
-                loc.init_guard = None;
+                loc.init_guard.clear();
             }
         }
+    }
+
+    pub(super) fn snapshot_flags(&self) -> BTreeMap<String, FlagState> {
+        self.flag_implies.clone()
+    }
+
+    pub(super) fn restore_flags(&mut self, snap: &BTreeMap<String, FlagState>) {
+        self.flag_implies = snap.clone();
+    }
+
+    pub(super) fn merge_branch_flags(
+        &mut self,
+        then_flags: &BTreeMap<String, FlagState>,
+        else_flags: &BTreeMap<String, FlagState>,
+        then_term: bool,
+        else_term: bool,
+    ) {
+        self.flag_implies = match (then_term, else_term) {
+            (true, true) => BTreeMap::new(),
+            (true, false) => else_flags.clone(),
+            (false, true) => then_flags.clone(),
+            (false, false) => merge_flag_maps(then_flags, else_flags),
+        };
     }
 
     fn positive_flag(&self, cond: &Expr, truth: bool) -> Option<String> {
@@ -91,4 +120,36 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             _ => None,
         }
     }
+}
+
+fn merge_flag_maps(
+    then_flags: &BTreeMap<String, FlagState>,
+    else_flags: &BTreeMap<String, FlagState>,
+) -> BTreeMap<String, FlagState> {
+    let mut merged = BTreeMap::new();
+    let keys: BTreeSet<&String> = then_flags.keys().chain(else_flags.keys()).collect();
+    for key in keys {
+        let state = match (then_flags.get(key), else_flags.get(key)) {
+            (Some(FlagState::Zero), Some(FlagState::Zero)) => Some(FlagState::Zero),
+            (Some(FlagState::Zero), Some(FlagState::Implies(v))) => {
+                Some(FlagState::Implies(v.clone()))
+            }
+            (Some(FlagState::Implies(v)), Some(FlagState::Zero)) => {
+                Some(FlagState::Implies(v.clone()))
+            }
+            (Some(FlagState::Implies(a)), Some(FlagState::Implies(b))) => {
+                let common = a
+                    .iter()
+                    .filter(|(n, d)| b.iter().any(|(bn, bd)| bn == n && bd == d))
+                    .cloned()
+                    .collect();
+                Some(FlagState::Implies(common))
+            }
+            _ => None,
+        };
+        if let Some(state) = state {
+            merged.insert(key.clone(), state);
+        }
+    }
+    merged
 }

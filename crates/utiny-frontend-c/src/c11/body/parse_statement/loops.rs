@@ -62,9 +62,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 };
                 loc.definitely_null = states.iter().all(|&(_, dnull)| dnull);
                 loc.init_guard = if loc.init == InitState::MaybeInit && label_merge {
-                    guard_name(&paths, &names, k)
+                    guard_name(&paths, &names, k).into_iter().collect()
                 } else {
-                    None
+                    Vec::new()
                 };
             }
         }

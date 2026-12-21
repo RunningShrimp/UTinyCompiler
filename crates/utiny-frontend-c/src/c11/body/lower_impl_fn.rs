@@ -286,6 +286,6 @@ pub(super) struct Local {
     pub(super) last_write_span: Option<Range<usize>>,
     pub(super) suppressed_unused: bool,
     pub(super) definitely_null: bool,
-    pub(super) init_guard: Option<String>,
+    pub(super) init_guard: Vec<String>,
     pub(super) null_assign_span: Option<Range<usize>>,
 }

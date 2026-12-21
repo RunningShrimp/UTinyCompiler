@@ -28,7 +28,7 @@ impl Local {
             last_write_span: None,
             suppressed_unused: false,
             definitely_null: false,
-            init_guard: None,
+            init_guard: Vec::new(),
             null_assign_span: None,
         }
     }

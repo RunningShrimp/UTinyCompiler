@@ -155,7 +155,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             if g == name
                 || !carry.entry_zero_flags.contains(g)
                 || summary.declared.contains(g)
-                || escaped.contains(g)
+                || escaped.contains_name(g)
                 || self.addressed.contains(g)
             {
                 continue;

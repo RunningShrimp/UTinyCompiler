@@ -50,8 +50,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         changed
     }
 
-    pub(super) fn escaped_names(&self) -> BTreeSet<String> {
-        addr_escaped_names(self.tokens)
+    pub(super) fn escaped_names(&self) -> GuardEscapes {
+        guard_escapes(self.tokens)
     }
 
     pub(super) fn snapshot_inits(&self) -> Vec<BTreeMap<String, (InitState, bool)>> {
@@ -99,9 +99,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     pub(super) fn merge_branch_inits(&mut self, b: &BranchMerge<'_>) {
         let escaped = self.escaped_names();
-        let then_blocked: BTreeSet<String> = escaped.union(b.then_writes).cloned().collect();
-        let else_blocked: BTreeSet<String> = escaped.union(b.else_writes).cloned().collect();
-        let cond_blocked: BTreeSet<String> = then_blocked.union(&else_blocked).cloned().collect();
+        let then_blocked = escaped.with_writes(b.then_writes);
+        let else_blocked = escaped.with_writes(b.else_writes);
+        let cond_blocked = then_blocked.union(&else_blocked);
         for (idx, sc) in self.scopes.iter_mut().enumerate() {
             let Some(ts) = b.then_snap.get(idx) else {
                 continue;
@@ -163,7 +163,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     (false, false) => {
                         if let (Some(a), Some(c)) = (tg, eg) {
                             for g in a {
-                                if c.contains(g) && !guard_mentions_any(g, &escaped) {
+                                if c.contains(g) && !escaped.blocks_guard(g) {
                                     push_guard(&mut guards, g);
                                 }
                             }
@@ -171,14 +171,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         if ti == InitState::Initialized
                             && ei != InitState::Initialized
                             && let Some(g) = b.cond_guards.0
-                            && !guard_mentions_any(g, &cond_blocked)
+                            && !cond_blocked.blocks_guard(g)
                         {
                             push_guard(&mut guards, g);
                         }
                         if ei == InitState::Initialized
                             && ti != InitState::Initialized
                             && let Some(g) = b.cond_guards.1
-                            && !guard_mentions_any(g, &cond_blocked)
+                            && !cond_blocked.blocks_guard(g)
                         {
                             push_guard(&mut guards, g);
                         }
@@ -186,7 +186,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                             for (cand, td, ed) in &cand_states {
                                 if cand != k && *td == Some(false) && *ed == Some(true) {
                                     let tag = format!("$cond:v:{cand}:T");
-                                    if !guard_mentions_any(&tag, &escaped) {
+                                    if !escaped.blocks_guard(&tag) {
                                         push_guard(&mut guards, &tag);
                                     }
                                 }
@@ -196,7 +196,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                             for (cand, td, ed) in &cand_states {
                                 if cand != k && *td == Some(true) && *ed == Some(false) {
                                     let tag = format!("$cond:v:{cand}:T");
-                                    if !guard_mentions_any(&tag, &escaped) {
+                                    if !escaped.blocks_guard(&tag) {
                                         push_guard(&mut guards, &tag);
                                     }
                                 }
@@ -206,7 +206,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     (true, false) => {
                         if let Some(c) = eg {
                             for g in c {
-                                if !guard_mentions_any(g, &escaped) {
+                                if !escaped.blocks_guard(g) {
                                     push_guard(&mut guards, g);
                                 }
                             }
@@ -215,7 +215,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     (false, true) => {
                         if let Some(a) = tg {
                             for g in a {
-                                if !guard_mentions_any(g, &escaped) {
+                                if !escaped.blocks_guard(g) {
                                     push_guard(&mut guards, g);
                                 }
                             }
@@ -233,12 +233,12 @@ fn refine_state(
     state: InitState,
     guards: Option<&Vec<String>>,
     truthy: &[String],
-    blocked: &BTreeSet<String>,
+    blocked: &GuardEscapes,
 ) -> InitState {
     if state == InitState::MaybeInit
         && guards.is_some_and(|gs| {
             gs.iter()
-                .any(|g| truthy.contains(g) && !guard_mentions_any(g, blocked))
+                .any(|g| truthy.contains(g) && !blocked.blocks_guard(g))
         })
     {
         InitState::Initialized

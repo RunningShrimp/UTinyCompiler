@@ -98,7 +98,7 @@ mod ternary_const_fn;
 use asm_goto_flow::AsmGotoCtx;
 use emit_unary_arith::{binary_op, int_width_bounds};
 pub(super) use global_init_fn::build_global_init_function;
-use guard_match_fn::{addr_escaped_names, guard_mentions, guard_mentions_any};
+use guard_match_fn::{GuardEscapes, guard_escapes, guard_mentions};
 use init_flow_fn::BranchMerge;
 use local::{BinOp, Expr, InitDesig, InitDesigStep, InitItem, LoopCtx, LvalueStep, UnaryOp};
 use loop_init_fn::{LoopBodySummary, LoopCarry, guard_name};

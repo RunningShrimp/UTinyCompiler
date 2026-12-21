@@ -237,3 +237,241 @@ int main(void) { return 0; }
 ";
     check_has_uninit("negative-subscript-address-escape", subscript);
 }
+
+#[test]
+fn alias_field_write_through_address_invalidates_guard() {
+    let src = "\
+struct S { int flag; };
+int bad(struct S *p)
+{
+    int v;
+    if (p->flag)
+        v = 1;
+    int *q = &p->flag;
+    *q = 1;
+    if (p->flag)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return bad(&s); }
+";
+    check_has_uninit("alias-field-write", src);
+}
+
+#[test]
+fn negated_field_alias_flip_invalidates_guard() {
+    let src = "\
+struct S { int flag; };
+int bad(struct S *p)
+{
+    int v;
+    if (!p->flag)
+        v = 1;
+    int *q = &p->flag;
+    *q = 0;
+    if (!p->flag)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {1}; return bad(&s); }
+";
+    check_has_uninit("negated-field-alias-flip", src);
+}
+
+#[test]
+fn dmaengine_guard_field_alias_flip_invalidates_guard() {
+    let src = "\
+struct dev { int fn; int lock; };
+struct chan { struct dev *device; };
+int prep(struct chan *chan)
+{
+    int flags;
+    if (!chan->device->fn)
+        flags = 7;
+    int *q = &chan->device->fn;
+    *q = 0;
+    if (!chan->device->fn)
+        return flags;
+    return 0;
+}
+int main(void) { struct dev d = {1, 0}; struct chan c = {&d}; return prep(&c); }
+";
+    check_has_uninit("dmaengine-guard-field-alias-flip", src);
+}
+
+#[test]
+fn deref_member_address_write_invalidates_guard() {
+    let src = "\
+struct S { int flag; };
+int bad(struct S *p)
+{
+    int v;
+    if (p->flag)
+        v = 1;
+    *(&p->flag) = 1;
+    if (p->flag)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return bad(&s); }
+";
+    check_has_uninit("deref-member-address-write", src);
+}
+
+#[test]
+fn helper_field_alias_write_invalidates_guard() {
+    let src = "\
+struct S { int flag; };
+void set1(int *x) { *x = 1; }
+int bad(struct S *p)
+{
+    int v;
+    if (p->flag)
+        v = 1;
+    set1(&p->flag);
+    if (p->flag)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return bad(&s); }
+";
+    check_has_uninit("helper-field-alias-write", src);
+}
+
+#[test]
+fn pointer_member_alias_write_invalidates_guard() {
+    let src = "\
+struct N { int x; };
+struct S { struct N *a; };
+int bad(struct S *p)
+{
+    int v;
+    if (!p->a)
+        v = 1;
+    struct N **q = &p->a;
+    *q = 0;
+    if (!p->a)
+        return v;
+    return 0;
+}
+int main(void) { struct N n = {0}; struct S s = {&n}; return bad(&s); }
+";
+    check_has_uninit("pointer-member-alias-write", src);
+    let paren = "\
+struct N { int x; };
+struct S { struct N *a; };
+int bad(struct S *p)
+{
+    int v;
+    if (!p->a)
+        v = 1;
+    struct N **q = &(p->a);
+    *q = 0;
+    if (!p->a)
+        return v;
+    return 0;
+}
+int main(void) { struct N n = {0}; struct S s = {&n}; return bad(&s); }
+";
+    check_has_uninit("parenthesized-pointer-member-alias-write", paren);
+}
+
+#[test]
+fn nested_field_alias_write_invalidates_guard() {
+    let src = "\
+struct N { int flag; };
+struct S { struct N *a; };
+int bad(struct S *p)
+{
+    int v;
+    if (p->a->flag)
+        v = 1;
+    int *q = &p->a->flag;
+    *q = 1;
+    if (p->a->flag)
+        return v;
+    return 0;
+}
+int main(void) { struct N n = {0}; struct S s = {&n}; return bad(&s); }
+";
+    check_has_uninit("nested-field-alias-write", src);
+}
+
+#[test]
+fn parenthesized_field_address_alias_invalidates_guard() {
+    let src = "\
+struct S { int flag; };
+int bad(struct S *p)
+{
+    int v;
+    if (p->flag)
+        v = 1;
+    int *q = &(p->flag);
+    *q = 1;
+    if (p->flag)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return bad(&s); }
+";
+    check_has_uninit("parenthesized-field-address-alias", src);
+}
+
+#[test]
+fn direct_field_assignment_invalidates_guard() {
+    let src = "\
+struct S { int flag; };
+int bad(struct S *p)
+{
+    int v;
+    if (p->flag)
+        v = 1;
+    p->flag = 1;
+    if (p->flag)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return bad(&s); }
+";
+    check_has_uninit("direct-field-assignment", src);
+}
+
+#[test]
+fn deref_paren_field_alias_invalidates_guard() {
+    let src = "\
+struct S { int flag; };
+int bad(struct S *p)
+{
+    int v;
+    if (p->flag)
+        v = 1;
+    int *q = &(*p).flag;
+    *q = 1;
+    if (p->flag)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return bad(&s); }
+";
+    check_has_uninit("deref-paren-field-alias", src);
+}
+
+#[test]
+fn unrelated_field_alias_write_keeps_guard_clean() {
+    let src = "\
+struct S { int flag; int other; };
+int bad(struct S *p)
+{
+    int v;
+    if (p->flag)
+        v = 1;
+    int *q = &p->other;
+    *q = 1;
+    if (p->flag)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return bad(&s); }
+";
+    check_clean("unrelated-field-alias-write", src);
+}

@@ -161,6 +161,39 @@ pub(in crate::c11) fn parse_offsetof_designator(
     Ok(cur)
 }
 
+/// Walks and validates the member designator in a type-only context
+/// (`typeof(__builtin_offsetof(...))`): named segments and non-array
+/// subscripts keep their shared diagnostics, while a `[...]` step only
+/// checks the designator is an array with a complete element type (the
+/// index is unevaluated and need not be an integer constant, kernel
+/// `fs/readdir.c:25` `typeof(offsetof(T, flex[i]))`).
+pub(in crate::c11) fn validate_offsetof_designator(
+    walk: &mut OffsetofWalk<'_>,
+    first_name: &str,
+    first_span: Range<usize>,
+) -> C11Result<()> {
+    let (_, mut designator) =
+        fold_offsetof_segment(walk.env, walk.ty, first_name, walk.file, first_span)?;
+    while let Some(step) = walk.next_step(&designator)? {
+        designator = match step {
+            OffsetofStep::Member { ty, .. } => ty,
+            OffsetofStep::Subscript { inner, elem, .. } => {
+                if inner.is_empty() {
+                    return Err(c11_error(
+                        walk.file,
+                        walk.kw_span.clone(),
+                        "E-C11-SYNTAX",
+                        "parse",
+                        "expected expression in offsetof subscript",
+                    ));
+                }
+                elem
+            }
+        };
+    }
+    Ok(())
+}
+
 /// The index of a subscript step as an integer constant over the step's
 /// own token range (constant contexts; the function-body hook tries it
 /// before falling back to a run-time index).

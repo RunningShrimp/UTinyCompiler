@@ -11,11 +11,14 @@ use super::*;
 /// `typeof(__builtin_offsetof(...))` (RP9 first error on 6 TUs,
 /// 2026-12-18).
 /// `__builtin_offsetof(TYPE, member-designator)` goes through the shared
-/// constant folder (`parse_const_u64`), which validates the type name and
-/// the member designator — an unknown member keeps the constant-context
-/// contract `E-TYPE-STRUCT-FIELD` (AC-STD-NATIVE-09); the folded offset is
-/// discarded. Its result is size_t (`unsigned long`), matching the
-/// un-gated constant channel (AC-STD-NATIVE-09 covers `c11/0.3` too).
+/// designator walker without folding the offset: the member chain, array
+/// designator type and complete element types keep the constant-context
+/// contract (`E-TYPE-STRUCT-FIELD` / `E-TYPE-INCOMPLETE`, AC-STD-NATIVE-09),
+/// while a run-time subscript is accepted because `typeof` is unevaluated
+/// and only its result type matters (kernel `fs/readdir.c:25,268`
+/// `ALIGN(dirent_size(...))` expands `__typeof__(offsetof(T, d_name[len]))`).
+/// Its result is size_t (`unsigned long`), matching the un-gated constant
+/// channel (AC-STD-NATIVE-09 covers `c11/0.3` too).
 /// `__builtin_strlen` is size_t; `__builtin_constant_p` and the bit-count
 /// family are `int` regardless of the argument width (clang 21.1.8
 /// `-std=gnu11 -O0` x86_64 probes 2026-12-18: `(typeof(clz(4u)))-1 < 0`
@@ -37,7 +40,7 @@ pub(super) fn typeof_builtin_call(
 ) -> Option<C11Result<C11Type>> {
     if name == "__builtin_offsetof" {
         return Some(
-            crate::c11::parse_const_unary_fn::parse_offsetof_call(
+            crate::c11::parse_const_unary_fn::parse_builtin_offsetof_type_only(
                 tokens, index, file, source_len, env,
             )
             .map(|_| C11Type::ULong),

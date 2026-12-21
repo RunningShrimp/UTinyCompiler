@@ -9,7 +9,7 @@ mod parse_types_compatible_fn;
 mod sizeof_deref_expr_type_fn;
 pub(super) use offsetof_designator_fn::{
     OffsetofStep, OffsetofWalk, const_subscript_index, fold_offsetof_segment,
-    parse_offsetof_designator,
+    parse_offsetof_designator, validate_offsetof_designator,
 };
 use parse_const_builtins_fn::bitops_const_fn::{fold_bitop, lookup_const_bitop, width_mask};
 pub(crate) use parse_const_builtins_fn::choose_expr_arg_range;
@@ -19,6 +19,7 @@ use parse_const_u64_fn::parse_const_sizeof_expr_operand;
 pub(in crate::c11) use parse_const_u64_fn::take_string_literal_bytes;
 pub(super) use parse_const_u64_fn::{consume_trailing_quals, parse_const_u64};
 use parse_offsetof_fn::parse_builtin_offsetof;
+pub(crate) use parse_offsetof_fn::parse_builtin_offsetof_type_only;
 use parse_types_compatible_fn::parse_builtin_types_compatible_p;
 use sizeof_deref_expr_type_fn::sizeof_deref_by_expr_type;
 
@@ -254,20 +255,6 @@ pub(super) fn parse_const_unary(
             "expected integer constant expression",
         )),
     }
-}
-
-/// Parses one `__builtin_offsetof(TYPE, member)` call and consumes only that
-/// call. `typeof(...)` uses this to type the operand without treating a
-/// trailing binary expression (`offsetof(s, m) + n`) as part of the constant
-/// expression.
-pub(crate) fn parse_offsetof_call(
-    tokens: &[Token],
-    index: &mut usize,
-    file: &str,
-    source_len: usize,
-    env: &mut C11TypeEnv,
-) -> C11Result<i128> {
-    parse_builtin_offsetof(tokens, index, file, source_len, env)
 }
 
 /// K-11-F (2026-12-18): folds a body-channel literal operand through the

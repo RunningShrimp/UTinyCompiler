@@ -646,3 +646,271 @@ int main(void) { struct S a = {0}; struct S b = {1}; return bad(&a, &b); }
 ";
     check_has_uninit("whole-struct-star-paren-assign", star_paren);
 }
+
+#[test]
+fn cast_field_and_root_writes_invalidate_guard() {
+    let cast_field = "\
+struct S { int flag; };
+int bad(struct S *p)
+{
+    int v;
+    if (p->flag)
+        v = 1;
+    ((struct S *)p)->flag = 1;
+    if (p->flag)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return bad(&s); }
+";
+    check_has_uninit("cast-field-write", cast_field);
+    let nested_cast_field = "\
+struct S { int flag; };
+int bad(struct S *p)
+{
+    int v;
+    if (p->flag)
+        v = 1;
+    (((struct S *)p))->flag = 1;
+    if (p->flag)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return bad(&s); }
+";
+    check_has_uninit("nested-cast-field-write", nested_cast_field);
+    let cast_root_paren = "\
+struct S { int flag; };
+int bad(struct S *p, struct S *src)
+{
+    int v;
+    if (p->flag)
+        v = 1;
+    *((struct S *)p) = *src;
+    if (p->flag)
+        return v;
+    return 0;
+}
+int main(void) { struct S a = {0}; struct S b = {1}; return bad(&a, &b); }
+";
+    check_has_uninit("cast-root-paren-write", cast_root_paren);
+    let cast_root = "\
+struct S { int flag; };
+int bad(struct S *p, struct S *src)
+{
+    int v;
+    if (p->flag)
+        v = 1;
+    *(struct S *)p = *src;
+    if (p->flag)
+        return v;
+    return 0;
+}
+int main(void) { struct S a = {0}; struct S b = {1}; return bad(&a, &b); }
+";
+    check_has_uninit("cast-root-write", cast_root);
+    let cast_unrelated = "\
+struct S { int flag; };
+struct T { int other; };
+int ok(struct S *p, struct T *t)
+{
+    int v;
+    if (p->flag)
+        v = 1;
+    ((struct T *)t)->other = 1;
+    if (p->flag)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; struct T t = {0}; return ok(&s, &t); }
+";
+    check_clean("cast-unrelated-field-write", cast_unrelated);
+    let cast_read = "\
+struct S { int flag; };
+int ok(struct S *p)
+{
+    int v;
+    if (p->flag)
+        v = 1;
+    struct S *q = (struct S *)p;
+    int x = q->flag;
+    (void)x;
+    if (p->flag)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return ok(&s); }
+";
+    check_clean("cast-pointer-read", cast_read);
+    let cast_operand_member_read = "\
+struct S { int *flag; };
+int ok(struct S *p)
+{
+    int v;
+    if (p->flag)
+        v = 1;
+    void *w = (void *)p->flag;
+    (void)w;
+    if (p->flag)
+        return v;
+    return 0;
+}
+int main(void) { int x = 0; struct S s = {&x}; return ok(&s); }
+";
+    check_clean("cast-operand-member-read", cast_operand_member_read);
+}
+
+#[test]
+fn deref_compound_alias_write_invalidates_guard() {
+    let add0_write = "\
+struct S { int flag; };
+int bad(struct S *p)
+{
+    int v;
+    int *q = &p->flag;
+    if (*q)
+        v = 1;
+    *(q + 0) = 1;
+    if (*q)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return bad(&s); }
+";
+    check_has_uninit("deref-add0-write", add0_write);
+    let add0_paren_write = "\
+struct S { int flag; };
+int bad(struct S *p)
+{
+    int v;
+    int *q = &p->flag;
+    if (*q)
+        v = 1;
+    (*(q + 0)) = 1;
+    if (*q)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return bad(&s); }
+";
+    check_has_uninit("deref-add0-paren-write", add0_paren_write);
+    let paren_q_add0_write = "\
+struct S { int flag; };
+int bad(struct S *p)
+{
+    int v;
+    int *q = &p->flag;
+    if (*q)
+        v = 1;
+    *((q) + 0) = 1;
+    if (*q)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return bad(&s); }
+";
+    check_has_uninit("deref-paren-q-add0-write", paren_q_add0_write);
+    let compound_write = "\
+struct S { int flag; };
+int bad(struct S *p)
+{
+    int v;
+    int *q = &p->flag;
+    if (*q)
+        v = 1;
+    *q += 1;
+    if (*q)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return bad(&s); }
+";
+    check_has_uninit("deref-compound-assign-write", compound_write);
+    let add0_compound_write = "\
+struct S { int flag; };
+int bad(struct S *p)
+{
+    int v;
+    int *q = &p->flag;
+    if (*q)
+        v = 1;
+    (*(q + 0)) += 1;
+    if (*q)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return bad(&s); }
+";
+    check_has_uninit("deref-add0-paren-compound-write", add0_compound_write);
+    let read_only = "\
+struct S { int flag; };
+int ok(struct S *p)
+{
+    int v;
+    int *q = &p->flag;
+    if (p->flag)
+        v = 1;
+    int x = *(q + 0);
+    int y = *((q) + 0);
+    (void)x;
+    (void)y;
+    if (p->flag)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return ok(&s); }
+";
+    check_clean("deref-add0-read-only", read_only);
+}
+
+#[test]
+fn nested_deref_guard_normalization_is_conservative() {
+    let double_deref = "\
+struct S { int *flag; };
+int bad(struct S *p)
+{
+    int v;
+    int **q = &p->flag;
+    if (**q)
+        v = 1;
+    int *r = p->flag;
+    *r = 1;
+    if (**q)
+        return v;
+    return 0;
+}
+int main(void) { int x = 0; struct S s = {&x}; return bad(&s); }
+";
+    check_has_uninit("double-deref-alias-copyptr", double_deref);
+    let deref_field_ptr = "\
+struct S { int *ptr; };
+int bad(struct S *p)
+{
+    int v;
+    if (*(p->ptr))
+        v = 1;
+    int *r = p->ptr;
+    *r = 1;
+    if (*(p->ptr))
+        return v;
+    return 0;
+}
+int main(void) { int x = 0; struct S s = {&x}; return bad(&s); }
+";
+    check_has_uninit("deref-field-pointer-copyptr", deref_field_ptr);
+    let single_deref_clean = "\
+struct S { int flag; };
+int ok(struct S *p)
+{
+    int v;
+    int *q = &p->flag;
+    if (*q)
+        v = 1;
+    if (*q)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return ok(&s); }
+";
+    check_clean("single-deref-alias-guard-reuse-clean", single_deref_clean);
+}

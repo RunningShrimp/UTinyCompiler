@@ -106,18 +106,44 @@ pub(super) fn skip_brackets(tokens: &[Token], mut j: usize) -> Option<usize> {
     None
 }
 
+/// Returns the index of the `)` matching the `(` at `open`.
+pub(super) fn matching_paren(tokens: &[Token], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut j = open;
+    while let Some(tok) = tokens.get(j) {
+        match &tok.kind {
+            TokenKind::Symbol(s) if s == "(" => depth += 1,
+            TokenKind::Symbol(s) if s == ")" => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(j);
+                }
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    None
+}
+
 /// Parses an lvalue/operand path (`p->a->b`, `(*p).b`, `(p->a)`, `s.f`,
-/// `p[0].f`) into `root:field:...`; returns the path and the token index just
-/// past it.
+/// `p[0].f`, `((struct S *)p)->f`) into `root:field:...`; returns the path and
+/// the token index just past it.
 pub(super) fn parse_path(tokens: &[Token], idx: usize) -> Option<(String, usize)> {
     let (mut path, mut j) = match &tokens.get(idx)?.kind {
         TokenKind::Ident(name) => (name.clone(), idx + 1),
         TokenKind::Symbol(s) if s == "(" => {
-            let (inner, after) = parse_path(tokens, idx + 1)?;
-            if !sym(tokens.get(after), ")") {
-                return None;
+            if let Some((inner, after)) = parse_path(tokens, idx + 1)
+                && Some(after) == matching_paren(tokens, idx)
+            {
+                (inner, after + 1)
+            } else {
+                // Cast prefix `(type)operand`: keep the operand path after
+                // the matching `)`; the surrounding grouping parens still
+                // have to match at this level.
+                let close = matching_paren(tokens, idx)?;
+                parse_path(tokens, close + 1)?
             }
-            (inner, after + 1)
         }
         TokenKind::Symbol(s) if s == "*" || s == "&" => parse_path(tokens, idx + 1)?,
         _ => return None,

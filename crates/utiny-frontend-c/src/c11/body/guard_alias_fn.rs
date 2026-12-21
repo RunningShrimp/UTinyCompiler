@@ -1,6 +1,8 @@
 //! Alias-aware condition-guard normalization and read-only alias detection.
 
-use super::guard_scan_fn::{ident, is_void_use, parse_path, simple_alias_lhs, skip_brackets, sym};
+use super::guard_scan_fn::{
+    ident, is_void_use, matching_paren, parse_path, simple_alias_lhs, skip_brackets, sym,
+};
 use super::*;
 
 pub(super) struct AliasInfo {
@@ -62,7 +64,14 @@ pub(super) fn collect_aliases(tokens: &[Token]) -> AliasInfo {
 
 fn read_only_use(tokens: &[Token], i: usize) -> bool {
     if let Some(start) = deref_start(tokens, i) {
-        let mut end = i + 1;
+        let mut end = if sym(tokens.get(start + 1), "(") {
+            let Some(close) = matching_paren(tokens, start + 1) else {
+                return false;
+            };
+            close + 1
+        } else {
+            i + 1
+        };
         while sym(tokens.get(end), ")") {
             end += 1;
         }
@@ -194,8 +203,7 @@ fn eval_key(key: &CondKey, aliases: &BTreeMap<String, BTreeSet<String>>) -> Eval
         CondKey::Var(name) => Eval::Var(name.clone()),
         CondKey::Deref(inner) => match eval_key(inner, aliases) {
             Eval::Var(name) => alias_single(aliases, &name).map_or(Eval::Unresolved, Eval::Path),
-            Eval::Path(path) => Eval::Path(path),
-            Eval::Unresolved => Eval::Unresolved,
+            Eval::Path(_) | Eval::Unresolved => Eval::Unresolved,
         },
         CondKey::Field(base, field) => match eval_key(base, aliases) {
             Eval::Var(name) => match alias_single(aliases, &name) {

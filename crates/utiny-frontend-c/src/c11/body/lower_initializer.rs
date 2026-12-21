@@ -71,9 +71,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     pub(super) fn get_or_create_label(&mut self, name: &str) -> Option<usize> {
-        if !self.emit_ir {
-            return None;
-        }
+        // r18-c54: label merge bookkeeping runs in diagnostic-only passes too
+        // (an earlier TU error turns `emit_ir` off); block ids stay unique
+        // because `new_block` is independent of instruction emission.
         let mut local_scope = None;
         for (idx, scope) in self.label_scopes.iter().enumerate().rev() {
             if scope.contains_key(name) {

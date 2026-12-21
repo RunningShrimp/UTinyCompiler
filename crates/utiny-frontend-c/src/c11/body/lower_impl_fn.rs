@@ -111,13 +111,15 @@ pub(super) fn lower_impl(
         asm_goto: AsmGotoCtx::default(),
         block_fn_scopes: vec![BTreeMap::new()],
     };
-    if emit_ir {
-        lowerer.current = Some(lowerer.new_block());
-        // W13-A: a variadic definition's entry block starts with the marker
-        // the LIR/c11-emit signature writers turn into `...`.
-        if def.signature.is_variadic {
-            lowerer.emit(InstructionV2::MarkVariadic);
-        }
+    // r18-c54: keep control-flow reachability (`current`) live even in the
+    // diagnostic-only pass (`emit_ir == false`). Label goto snapshots,
+    // fallthrough reachability and `&&` guard propagation all depend on it;
+    // `emit` is already a no-op when `emit_ir` is false.
+    lowerer.current = Some(lowerer.new_block());
+    // W13-A: a variadic definition's entry block starts with the marker
+    // the LIR/c11-emit signature writers turn into `...`.
+    if emit_ir && def.signature.is_variadic {
+        lowerer.emit(InstructionV2::MarkVariadic);
     }
     // Spill any function parameter whose address is taken (`&param`) into a stack cell
     lowerer.spill_addressed_params(def)?;

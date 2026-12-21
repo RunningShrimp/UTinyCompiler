@@ -83,7 +83,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     && base_name
                         .as_deref()
                         .is_some_and(|n| self.env.global_unsized_externs.contains(n));
-                if !unsized_extern {
+                if !unsized_extern && self.const_dead == 0 {
                     if let Some(cidx) = idx_expr.const_int_value(self.env) {
                         if cidx < 0 || (cidx as u128) >= u128::from(len) {
                             let mut err = c11_error(

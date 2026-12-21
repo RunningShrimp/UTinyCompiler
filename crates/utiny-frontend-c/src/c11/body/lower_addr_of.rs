@@ -73,7 +73,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         let C11Type::Array(elem, len) = loc.ty.strip_aligned() else {
                             unreachable!()
                         };
-                        if !unsized_extern {
+                        if !unsized_extern && self.const_dead == 0 {
                             if let Some(cidx) = idx_expr.const_int_value(self.env) {
                                 if cidx < 0 || (cidx as u128) > u128::from(*len) {
                                     let mut err = c11_error(

@@ -43,7 +43,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 };
                 match base_ty.clone() {
                     C11Type::Array(elem_ty, len) => {
-                        if !unsized_extern {
+                        if !unsized_extern && self.const_dead == 0 {
                             if let Some(cidx) = idx_expr.const_int_value(self.env) {
                                 if cidx < 0 || (cidx as u128) >= u128::from(len) {
                                     let mut err = c11_error(

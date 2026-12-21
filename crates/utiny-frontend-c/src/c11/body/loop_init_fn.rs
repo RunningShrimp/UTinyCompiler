@@ -8,6 +8,10 @@
 //! deliberately conservative: `continue`/`goto`, labels, and unhandled
 //! control flow bail out, nested loops/switch are opaque fall-through, and
 //! declarations anywhere in the body disqualify same-named candidates.
+//! Loop-carried release is only applied to reads whose enclosing real loop is
+//! the outermost one (`r18 card 23`); nested loops are rejected because the
+//! lexical entry facts captured at lowering can be stale on their first
+//! actual execution (zero-trip outer iteration, guard mutated in outer body).
 
 use super::loop_body_scan_fn::scan_loop_body;
 use super::loop_syntax_scan_fn::{matching_brace, tok_sym};
@@ -101,14 +105,19 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         local: &Local,
         read_start: usize,
     ) -> bool {
-        let Some(ctx) = self
-            .loops
-            .iter()
-            .rev()
-            .find(|c| !c.is_switch && c.carry.summary.is_some())
-        else {
+        // Only the outermost real loop may use loop-carried release.  A
+        // nested loop's first actual execution may happen after an enclosing
+        // iteration skipped it (zero-trip inner loop) or changed the guard,
+        // so lexically captured `entry_zero_flags` are not valid there.
+        // Selecting the innermost real loop unconditionally also prevents a
+        // summary-less inner loop from borrowing an enclosing loop's ctx.
+        let mut real_loops = self.loops.iter().filter(|c| !c.is_switch);
+        let Some(ctx) = real_loops.next_back() else {
             return false;
         };
+        if real_loops.next().is_some() {
+            return false;
+        }
         let carry = &ctx.carry;
         let Some(summary) = &carry.summary else {
             return false;

@@ -238,6 +238,73 @@ int main(void) { return f(3); }
 }
 
 #[test]
+fn nested_zero_iteration_outer_pass_still_reports() {
+    let src = "\
+int f(int *a, int n)
+{
+    int last;
+    int seen = 0;
+    int sum = 0;
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < i; j++) {
+            if (seen)
+                sum += last;
+            last = a[j];
+        }
+        seen = 1;
+    }
+    return sum;
+}
+int main(void) { int a[2] = {0, 1}; return f(a, 2); }
+";
+    check_has_uninit("nested-zero-iter-outer-pass", src);
+}
+
+#[test]
+fn nested_unbraced_inner_loop_no_outer_ctx_fallback() {
+    let src = "\
+int f(int *a, int n, int m)
+{
+    int last;
+    int seen = 0;
+    int sum = 0;
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < m; j++)
+            seen ? (sum += last) : 0, seen = 1;
+        last = a[i];
+    }
+    return sum;
+}
+int main(void) { int a[2] = {0, 1}; return f(a, 2, 2); }
+";
+    check_has_uninit("nested-unbraced-inner-no-fallback", src);
+}
+
+#[test]
+fn nested_unbraced_inner_summary_none_never_borrows_outer_ctx() {
+    // The outer body definitely assigns `last` before its back-edge, so the
+    // old outer-ctx fallback accepted this file even though the trailing
+    // unbraced inner loop has no summary.  The conservative fix rejects it.
+    let src = "\
+int f(int *a, int n, int m)
+{
+    int last;
+    int seen = 0;
+    int sum = 0;
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < m; j++)
+            if (seen) sum += last;
+        last = a[i];
+        seen = 1;
+    }
+    return sum;
+}
+int main(void) { int a[2] = {0, 1}; return f(a, 2, 2); }
+";
+    check_has_uninit("nested-summary-none-no-outer-fallback", src);
+}
+
+#[test]
 fn guard_nonzero_at_loop_entry_still_reports() {
     let src = "\
 int f(int n)

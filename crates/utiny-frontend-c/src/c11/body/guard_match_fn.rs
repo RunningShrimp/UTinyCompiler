@@ -5,6 +5,10 @@ use super::guard_alias_fn::{AliasInfo, GuardTarget, collect_aliases, resolve_gua
 use super::guard_scan_fn::{ident, is_decl_lvalue, parse_path, path_written, sym};
 use super::*;
 
+mod guard_lvalue_cast_fn;
+mod guard_lvalue_decl_fn;
+mod guard_lvalue_fn;
+
 /// A guard token is either a bare local name (label merges) or a
 /// `$cond:<key>:<T|F>` condition tag whose key nests `v:<name>` for each
 /// referenced local. Invalidating `name` drops every token that depends on it.
@@ -130,5 +134,6 @@ pub(super) fn guard_escapes(tokens: &[Token]) -> GuardEscapes {
             out.paths.insert(path);
         }
     }
+    out.paths.extend(guard_lvalue_fn::fallback_paths(tokens));
     out
 }

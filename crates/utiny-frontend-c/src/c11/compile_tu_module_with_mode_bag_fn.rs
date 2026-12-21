@@ -220,11 +220,12 @@ pub fn compile_tu_module_with_mode_bag(
             Some(&mut bag),
             recovery_steps,
         ) {
-            Ok((Some(f), _)) => {
-                functions.push(f);
-                init_functions.push(functions.len() - 1);
+            Ok((fs, _)) => {
+                for f in fs {
+                    functions.push(f);
+                    init_functions.push(functions.len() - 1);
+                }
             }
-            Ok((None, _)) => {}
             Err(err) => bag.push_boxed(err),
         }
         if bag.has_errors() {

@@ -52,6 +52,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         match init {
             InitItem::Expr(expr) => {
+                if self.try_fold_global_init_pointer(expr, expected).is_some() {
+                    return Ok(());
+                }
                 if self.try_fold_global_init_const(expr, expected).is_some() {
                     return Ok(());
                 }

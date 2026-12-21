@@ -36,6 +36,8 @@ mod expr_branch_fn;
 mod expr_static_ty_fn;
 mod flag_implications_fn;
 mod fold_global_init_fn;
+mod fold_global_init_ptr_fn;
+mod global_init_chunk_fn;
 mod global_init_fn;
 mod global_init_refs_fn;
 mod guard_alias_fn;

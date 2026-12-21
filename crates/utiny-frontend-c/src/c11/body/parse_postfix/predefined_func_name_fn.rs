@@ -21,7 +21,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// function body, and no local of that name shadows it (a parameter may
     /// be called so).
     pub(super) fn is_predefined_func_name(&self, name: &str) -> bool {
-        self.function != GLOBALS_INIT_FN_NAME
+        !self.function.starts_with(GLOBALS_INIT_FN_NAME)
             && (name == "__func__"
                 || (name == "__FUNCTION__" && self.env.mode == CStandardMode::C11Native))
             && self.find_local(name).is_none()

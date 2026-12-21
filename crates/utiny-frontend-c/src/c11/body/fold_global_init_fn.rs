@@ -9,7 +9,7 @@
 //! folded: signed overflow, division by zero and out-of-range shifts return
 //! `None` so the normal lowering still reports its diagnostics.
 
-use super::*;
+use super::{global_init_fn::GLOBALS_INIT_FN_NAME, *};
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn try_fold_global_init_const(
@@ -17,7 +17,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         expr: &Expr,
         expected: &C11Type,
     ) -> Option<()> {
-        if self.function != super::global_init_fn::GLOBALS_INIT_FN_NAME {
+        if !self.function.starts_with(GLOBALS_INIT_FN_NAME) {
             return None;
         }
         if matches!(expected.strip_aligned(), C11Type::Enum(_)) {
@@ -33,7 +33,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         Some(())
     }
 
-    fn fold_int_expr(&self, expr: &Expr) -> Option<(i128, C11Type)> {
+    pub(super) fn fold_int_expr(&self, expr: &Expr) -> Option<(i128, C11Type)> {
         match expr {
             Expr::IntLit(ty, bits, _) => {
                 let (w, signed) = int_shape(ty, self.env)?;

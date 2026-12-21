@@ -18,14 +18,17 @@ use utiny_ir::v2::types::TypeId;
 /// type and source span.
 type InterfaceCell = (String, TypeId, SourceSpan);
 
-/// The interface objects the owned globals' initializers name, in the order
-/// the initializers declare them.
-pub(super) fn referenced_interfaces<'a>(
-    ordered: &[&'a GlobalVarDecl],
+/// The non-owned objects the owned globals' initializers name, in the order
+/// the initializers declare them: extern-interface declarations and globals
+/// owned by another init chunk. Their binding triples are rewritten into bare
+/// `GlobalCell`s at point of use, so they never become TU-defined.
+pub(super) fn referenced_cells<'a>(
+    owned: &[&'a GlobalVarDecl],
     globals: &'a [GlobalVarDecl],
 ) -> Vec<&'a GlobalVarDecl> {
-    let mut refs: Vec<&GlobalVarDecl> = Vec::new();
-    for gv in ordered {
+    let owned_names: BTreeSet<&str> = owned.iter().map(|gv| gv.name.as_str()).collect();
+    let mut refs: Vec<&'a GlobalVarDecl> = Vec::new();
+    for gv in owned {
         let Some(init_toks) = gv.init_tokens.as_ref() else {
             continue;
         };
@@ -33,14 +36,21 @@ pub(super) fn referenced_interfaces<'a>(
             let TokenKind::Ident(name) = &tok.kind else {
                 continue;
             };
-            let Some(dep) = globals
-                .iter()
-                .find(|g| g.is_extern_interface && g.name == *name)
-            else {
+            if owned_names.contains(name.as_str()) {
                 continue;
-            };
-            if !refs.iter().any(|r| r.name == dep.name) {
-                refs.push(dep);
+            }
+            let dep = globals
+                .iter()
+                .find(|g| !g.is_extern_interface && g.name == *name)
+                .or_else(|| {
+                    globals
+                        .iter()
+                        .find(|g| g.is_extern_interface && g.name == *name)
+                });
+            if let Some(dep) = dep {
+                if !refs.iter().any(|r| r.name == dep.name) {
+                    refs.push(dep);
+                }
             }
         }
     }

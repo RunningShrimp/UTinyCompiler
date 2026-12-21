@@ -15,12 +15,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     if let Some(lm) = self.find_local_mut(name) {
                         lm.read_count += 1;
                     }
-                    let guarded = local.init == InitState::MaybeInit
-                        && (self.addressed.contains(name)
-                            || local
-                                .init_guard
-                                .iter()
-                                .any(|g| self.truthy_locals.contains(g)));
+                    let loop_carried = local.init != InitState::Initialized
+                        && !local.is_static_or_global
+                        && self.loop_carried_read_ok(name, &local, span.start);
+                    let guarded = loop_carried
+                        || (local.init == InitState::MaybeInit
+                            && (self.addressed.contains(name)
+                                || local
+                                    .init_guard
+                                    .iter()
+                                    .any(|g| self.truthy_locals.contains(g))));
                     if !guarded
                         && local.init != InitState::Initialized
                         && !local.is_static_or_global

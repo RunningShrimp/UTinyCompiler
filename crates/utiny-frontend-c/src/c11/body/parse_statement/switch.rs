@@ -34,6 +34,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             break_inits: Vec::new(),
             continue_inits: Vec::new(),
             has_break: false,
+            carry: LoopCarry::default(),
         });
         while !self.consume_sym("}") {
             if self.consume_kw("case") {

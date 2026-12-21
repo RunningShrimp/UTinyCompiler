@@ -70,3 +70,57 @@ pub(super) fn addr_escaped_names(tokens: &[Token]) -> BTreeSet<String> {
     }
     set
 }
+
+impl<'a> BodyLowerer<'a, '_, '_> {
+    pub(super) fn collect_truthy_when(&self, expr: &Expr, when_true: bool, out: &mut Vec<String>) {
+        match expr {
+            Expr::Unary(UnaryOp::Not, inner, _) => {
+                self.collect_truthy_when(inner, !when_true, out);
+            }
+            Expr::Binary(BinOp::And, l, r, _) if when_true => {
+                self.collect_truthy_when(l, true, out);
+                self.collect_truthy_when(r, true, out);
+            }
+            Expr::Binary(BinOp::Or, l, r, _) if !when_true => {
+                self.collect_truthy_when(l, false, out);
+                self.collect_truthy_when(r, false, out);
+            }
+            _ => {
+                if let Expr::Var(name, _) = expr
+                    && when_true
+                    && self.find_local(name).is_some()
+                    && !out.contains(name)
+                {
+                    out.push(name.clone());
+                }
+                if let Some(tag) = self.condition_tag(expr, when_true)
+                    && !out.contains(&tag)
+                {
+                    out.push(tag);
+                }
+            }
+        }
+    }
+
+    /// Canonical tag for a condition's value: repeated member conditions guard
+    /// locals initialized on one side of an earlier `if` (dmaengine.h:1125).
+    pub(super) fn condition_tag(&self, expr: &Expr, mut when_true: bool) -> Option<String> {
+        let mut cur = expr;
+        while let Expr::Unary(UnaryOp::Not, inner, _) = cur {
+            when_true = !when_true;
+            cur = inner;
+        }
+        condition_key(cur).map(|k| format!("$cond:{k}:{}", if when_true { 'T' } else { 'F' }))
+    }
+}
+
+fn condition_key(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Var(name, _) => Some(format!("v:{name}")),
+        Expr::Field(base, field, _) => Some(format!("f:{}:{field}", condition_key(base)?)),
+        Expr::Arrow(base, field, _) => Some(format!("a:{}:{field}", condition_key(base)?)),
+        Expr::Deref(base, _) => Some(format!("d:{}", condition_key(base)?)),
+        Expr::Cast(_, base, _) => condition_key(base),
+        _ => None,
+    }
+}

@@ -83,6 +83,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             break_inits: Vec::new(),
             continue_inits: Vec::new(),
             has_break: false,
+            carry: self.loop_carry(),
         });
         self.current = body_blk;
         let body_term = self.parse_substatement()?;
@@ -152,6 +153,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             break_inits: Vec::new(),
             continue_inits: Vec::new(),
             has_break: false,
+            carry: self.loop_carry(),
         });
         self.current = body_blk;
         self.parse_substatement()?;
@@ -230,6 +232,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             break_inits: Vec::new(),
             continue_inits: Vec::new(),
             has_break: false,
+            carry: self.loop_carry(),
         });
         self.current = body_blk;
         self.parse_substatement()?;
@@ -262,35 +265,4 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         Ok(cond.is_none() && !ctx.has_break)
     }
-}
-
-/// Picks a local whose definitely-null state explains every non-initialized
-/// path of `var`: if the guard is truthy, those paths are impossible.
-fn guard_name(
-    paths: &[BTreeMap<String, (InitState, bool)>],
-    names: &[String],
-    var: &str,
-) -> Option<String> {
-    for cand in names {
-        if cand == var {
-            continue;
-        }
-        let mut any_uninit = false;
-        let mut guarded = true;
-        for p in paths {
-            if let Some(&(st, _)) = p.get(var)
-                && st != InitState::Initialized
-            {
-                any_uninit = true;
-                if !p.get(cand).is_some_and(|&(_, dnull)| dnull) {
-                    guarded = false;
-                    break;
-                }
-            }
-        }
-        if any_uninit && guarded {
-            return Some(cand.clone());
-        }
-    }
-    None
 }

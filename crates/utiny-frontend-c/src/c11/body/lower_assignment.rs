@@ -109,7 +109,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     lm.null_assign_span = if rhs_is_null { Some(rhs.span()) } else { None };
                 }
                 self.clear_guard_refs(vname);
-                self.record_flag_implication(vname, rhs);
+                if compound.is_none() {
+                    self.record_flag_implication(vname, rhs);
+                } else {
+                    self.flag_implies.remove(vname);
+                }
             }
             let val_slot = self.alloc_slot(&leaf_ty, span.clone())?;
             self.emit(InstructionV2::StoreLocal(val_slot));
@@ -163,7 +167,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 lm.null_assign_span = if rhs_is_null { Some(rhs.span()) } else { None };
             }
             self.clear_guard_refs(vname);
-            self.record_flag_implication(vname, rhs);
+            if compound.is_none() {
+                self.record_flag_implication(vname, rhs);
+            } else {
+                self.flag_implies.remove(vname);
+            }
         }
         let val_slot = self.alloc_slot(&leaf_ty, span.clone())?;
         self.emit(InstructionV2::StoreLocal(val_slot));

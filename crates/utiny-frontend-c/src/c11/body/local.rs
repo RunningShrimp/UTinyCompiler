@@ -48,6 +48,7 @@ pub(super) struct LoopCtx {
     /// that reaches it.
     pub(super) continue_inits: Vec<Vec<BTreeMap<String, (InitState, bool)>>>,
     pub(super) has_break: bool,
+    pub(super) carry: LoopCarry,
 }
 
 #[derive(Debug, Clone)]

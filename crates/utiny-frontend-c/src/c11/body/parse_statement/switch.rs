@@ -245,6 +245,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.blocks[tb].terminator = TerminatorV2::Jump { target: def_b };
                 }
                 self.current = None;
+                self.flow_restored_fallthrough = false;
                 return Ok(true);
             }
         }
@@ -260,6 +261,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.blocks[b].terminator = TerminatorV2::Jump { target: exit };
         }
         self.current = Some(exit);
+        self.flow_restored_fallthrough = false;
         Ok(false)
     }
 }

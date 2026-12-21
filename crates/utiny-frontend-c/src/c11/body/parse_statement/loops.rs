@@ -87,6 +87,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         });
         self.current = body_blk;
         let body_term = self.parse_substatement()?;
+        let body_restored = self.flow_restored_fallthrough;
         self.jump(cond_blk);
         self.current = cond_blk;
         self.expect_kw("while")?;
@@ -102,6 +103,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         let ctx = self.loops.pop().expect("loop ctx");
         let had_break = ctx.has_break || !ctx.breaks.is_empty();
+        self.flow_restored_fallthrough = body_restored && (!always_true || had_break);
         if !ctx.breaks.is_empty() {
             let target = *exit.get_or_insert_with(|| self.new_block());
             for b in ctx.breaks {
@@ -157,6 +159,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         });
         self.current = body_blk;
         self.parse_substatement()?;
+        let body_restored = self.flow_restored_fallthrough;
         self.jump(head);
         let ctx = self.loops.pop().expect("loop ctx");
         if !ctx.breaks.is_empty() {
@@ -166,6 +169,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
         }
         self.merge_break_inits(&ctx.break_inits, !always_true, &loop_span, false);
+        self.flow_restored_fallthrough = body_restored && (!always_true || ctx.has_break);
         if always_true && !ctx.has_break {
             self.current = None;
             return Ok(true);
@@ -237,15 +241,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         });
         self.current = body_blk;
         self.parse_substatement()?;
+        let body_restored = self.flow_restored_fallthrough;
         let body_fallthrough = self.current.is_some();
         self.jump(cont);
         let ctx = self.loops.pop().expect("loop ctx");
-        // r15 card 2: the post expression runs after the body or `continue`,
-        // never on entry. Lower it now (into the post block) under the merge
-        // of the body fall-through state and every continue-path snapshot.
-        // When neither a body fall-through nor a reachable `continue` edge
-        // reaches the post block, type-check the post without CFG edges so
-        // its `goto` cannot make an unreachable label block look reachable.
+        // r15 card 2: post runs after body/`continue`, never on entry; merge
+        // body fall-through + continue snapshots. When neither reaches the
+        // post block, type-check it without CFG edges so its `goto` cannot
+        // make an unreachable label block look reachable.
         if let Some(ref pe) = post_expr {
             let post_reachable =
                 post_blk.is_some_and(|pb| self.blocks_reachable_from(head).contains(&pb));
@@ -290,6 +293,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if terminates {
             self.emit_unreachable_return_terminator(&loop_span)?;
         }
+        self.flow_restored_fallthrough = body_restored && !terminates;
         Ok(terminates)
     }
 }

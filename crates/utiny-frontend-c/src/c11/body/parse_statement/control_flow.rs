@@ -39,6 +39,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let (label, label_span) = self.expect_ident()?;
         self.index += 1; // consume `:`
         let target = self.get_or_create_label(&label);
+        // r18-c42: a label targeted by a reachable `goto` inside a dead
+        // statement (e.g. a chained label after an untargeted one) clears
+        // dead suppression for the labeled statement only; the enclosing
+        // block restores its baseline afterwards.
+        let saved_dead = self.const_dead;
+        let restore_dead = saved_dead > 0 && self.reachable_labels.contains(&label);
+        if restore_dead {
+            self.const_dead = 0;
+        }
         let has_fallthrough = self.current.is_some() && self.const_dead == 0;
         if self.const_dead == 0 {
             self.jump(target);
@@ -50,21 +59,26 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         self.asm_goto_bind_label(&label, &label_span);
         self.current = target;
-        if self.peek_sym("}") {
-            return Ok(false);
-        }
         // A plain label directly before a case/default label (kernel
         // arch/x86/kernel/cpu/bugs.c `ibpb_on_vmexit: case ...:`) belongs to
         // the same switch body block; let the switch loop attach it.
-        if self.peek_kw("case") || self.peek_kw("default") {
-            return Ok(false);
+        let outcome = if self.peek_sym("}") || self.peek_kw("case") || self.peek_kw("default") {
+            Ok(false)
+        } else if self.is_type_start_at(self.peek()) {
+            self.parse_local_decl()
+                .and_then(|()| self.expect_sym(";").map(|_| false))
+        } else {
+            self.parse_statement()
+        };
+        self.const_dead = saved_dead;
+        if let Ok(t) = &outcome {
+            if *t {
+                self.flow_restored_fallthrough = false;
+            } else if restore_dead {
+                self.flow_restored_fallthrough = true;
+            }
         }
-        if self.is_type_start_at(self.peek()) {
-            self.parse_local_decl()?;
-            self.expect_sym(";")?;
-            return Ok(false);
-        }
-        self.parse_statement()
+        outcome
     }
 
     /// Lowers `break;`. The dispatch consumed the `break`.

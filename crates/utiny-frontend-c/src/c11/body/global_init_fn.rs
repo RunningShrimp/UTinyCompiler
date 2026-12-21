@@ -88,6 +88,7 @@ pub(in crate::c11) fn build_global_init_function(
         stmt_expr_result_ty: None,
         int128_reported: false,
         const_dead: 0,
+        flow_restored_fallthrough: false,
         truthy_locals: Vec::new(),
         flag_implies: BTreeMap::new(),
         asm_goto: AsmGotoCtx::default(),

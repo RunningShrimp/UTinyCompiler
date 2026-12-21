@@ -15,6 +15,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// label. Returns whether the statement terminates control flow.
     pub(super) fn parse_statement(&mut self) -> C11Result<bool> {
         self.last_stmt_had_fallthrough_attr = false;
+        self.flow_restored_fallthrough = false;
         if self.peek_kw("_Static_assert") || self.peek_kw("static_assert") {
             self.parse_body_static_assert()?;
             return Ok(false);

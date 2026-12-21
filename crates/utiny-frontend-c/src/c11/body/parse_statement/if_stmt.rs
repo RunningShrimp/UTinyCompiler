@@ -46,6 +46,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let then_truthy_ctx = self.truthy_locals.clone();
         self.apply_flag_implications(&cond, true);
         let then_res = self.parse_substatement();
+        let then_restored = self.flow_restored_fallthrough;
         self.truthy_locals.truncate(saved_truthy);
         if then_dead {
             self.const_dead -= 1;
@@ -69,11 +70,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.truthy_locals.extend(else_truthy);
         let else_truthy_ctx = self.truthy_locals.clone();
         self.apply_flag_implications(&cond, false);
+        let mut else_restored = false;
         let else_term = if has_else {
             if else_dead {
                 self.const_dead += 1;
             }
             let else_res = self.parse_substatement();
+            else_restored = self.flow_restored_fallthrough;
             if else_dead {
                 self.const_dead -= 1;
             }
@@ -134,6 +137,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if terminates && self.current.is_some() {
             self.emit_unreachable_return_terminator(&if_span)?;
         }
+        self.flow_restored_fallthrough =
+            (then_restored && !then_term) || (else_restored && !else_term);
         Ok(terminates)
     }
 }

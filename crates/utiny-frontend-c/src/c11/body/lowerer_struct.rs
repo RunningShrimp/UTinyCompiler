@@ -79,6 +79,9 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     /// runtime checks (constant division by zero, signed overflow) are not
     /// diagnosed in code that is provably never evaluated.
     pub(super) const_dead: u32,
+    /// r18 card 42: a nested block or label restored live flow after a dead
+    /// region and its restored path can fall through to the next statement.
+    pub(super) flow_restored_fallthrough: bool,
     /// r15 card 22: local variables known truthy while lowering the RHS of
     /// `&&` (their non-null state may discharge a label-merged init guard).
     pub(super) truthy_locals: Vec<String>,

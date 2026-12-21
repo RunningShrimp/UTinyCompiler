@@ -235,13 +235,36 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         mode: CastMode,
         span: &Range<usize>,
     ) {
-        let fir = self.env.intern_ir(from);
-        let tir = self.env.intern_ir(to);
+        // r18 card 27: an enum is compatible with its underlying integer
+        // type (C11 6.7.2.2p4), but the IR cast modes require the integer
+        // carrier, not the `Enum` nominal type. Unwrap the enum operand
+        // before casting (kernel `(void *)flags` in mm/rmap.c).
+        let from_unwrapped = if matches!(from, C11Type::Enum(_)) {
+            let under = self.env.unwrap_enum(from).clone();
+            self.emit_unwrap_enum(from, &under);
+            under
+        } else {
+            from.clone()
+        };
+        let (to_unwrapped, wrap_back) = if matches!(to, C11Type::Enum(_)) {
+            (self.env.unwrap_enum(to).clone(), Some(to.clone()))
+        } else {
+            (to.clone(), None)
+        };
+        let fir = self.env.intern_ir(&from_unwrapped);
+        let tir = self.env.intern_ir(&to_unwrapped);
         self.emit(InstructionV2::CastAt {
             from: fir,
             to: tir,
             mode,
             source: self.span(span),
         });
+        if let Some(enum_ty) = wrap_back {
+            let enum_ir = self.env.intern_ir(&enum_ty);
+            self.emit(InstructionV2::WrapNamed {
+                from: tir,
+                to: enum_ir,
+            });
+        }
     }
 }

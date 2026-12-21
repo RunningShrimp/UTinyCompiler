@@ -47,15 +47,6 @@ impl GuardEscapes {
         out
     }
 
-    pub(super) fn union(&self, other: &Self) -> Self {
-        let mut out = self.clone();
-        out.names.extend(other.names.iter().cloned());
-        out.paths.extend(other.paths.iter().cloned());
-        out.aliases
-            .extend(other.aliases.iter().map(|(k, v)| (k.clone(), v.clone())));
-        out
-    }
-
     pub(super) fn blocks_guard(&self, guard: &str) -> bool {
         if self.names.iter().any(|name| guard_mentions(guard, name)) {
             return true;

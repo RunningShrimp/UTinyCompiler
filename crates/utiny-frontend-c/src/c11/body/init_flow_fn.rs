@@ -101,7 +101,6 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let escaped = self.escaped_names();
         let then_blocked = escaped.with_writes(b.then_writes);
         let else_blocked = escaped.with_writes(b.else_writes);
-        let cond_blocked = then_blocked.union(&else_blocked);
         for (idx, sc) in self.scopes.iter_mut().enumerate() {
             let Some(ts) = b.then_snap.get(idx) else {
                 continue;
@@ -168,17 +167,23 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                                 }
                             }
                         }
+                        // A true-condition guard stands for "took the then
+                        // branch"; only writes to the condition variable in
+                        // the uninitialized (else) branch can make that branch
+                        // observe the opposite condition later. Symmetrically,
+                        // a false-condition guard is only invalidated by then
+                        // writes (escaped names still block both).
                         if ti == InitState::Initialized
                             && ei != InitState::Initialized
                             && let Some(g) = b.cond_guards.0
-                            && !cond_blocked.blocks_guard(g)
+                            && !else_blocked.blocks_guard(g)
                         {
                             push_guard(&mut guards, g);
                         }
                         if ei == InitState::Initialized
                             && ti != InitState::Initialized
                             && let Some(g) = b.cond_guards.1
-                            && !cond_blocked.blocks_guard(g)
+                            && !then_blocked.blocks_guard(g)
                         {
                             push_guard(&mut guards, g);
                         }

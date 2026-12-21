@@ -28,17 +28,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             },
             _ => rhs.const_int_value(self.env).map(|v| u8::from(v != 0)),
         };
-        match value {
-            Some(0) => {
-                self.flag_implies.insert(name.to_owned(), FlagState::Zero);
-                return;
-            }
-            Some(_) => {}
-            None => {
-                self.flag_implies.remove(name);
-                return;
-            }
+        if matches!(value, Some(0)) {
+            self.flag_implies.insert(name.to_owned(), FlagState::Zero);
+            return;
         }
+        // A known-nonzero or non-constant assignment still reaches this point
+        // only after evaluating the RHS, so every local currently initialized
+        // remains initialized on any later path where the flag is truthy.
+        // Non-constant RHS must replace stale implications rather than drop
+        // them (arch/x86/kernel/apic/io_apic.c legacy/irq).
         let mut implied = Vec::new();
         let mut seen = BTreeSet::new();
         for sc in &self.scopes {

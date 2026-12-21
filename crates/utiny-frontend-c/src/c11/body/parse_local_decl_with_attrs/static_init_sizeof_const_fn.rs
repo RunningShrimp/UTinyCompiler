@@ -29,6 +29,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 Box::new(self.with_sizeof_literals(r)?),
                 span.clone(),
             )),
+            Expr::Ternary(cond, yes, no, span) => Some(Expr::Ternary(
+                Box::new(self.with_sizeof_literals(cond)?),
+                Box::new(self.with_sizeof_literals(yes)?),
+                Box::new(self.with_sizeof_literals(no)?),
+                span.clone(),
+            )),
             other => Some(other.clone()),
         }
     }

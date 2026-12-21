@@ -58,7 +58,16 @@ pub(crate) fn parse_array_suffixes(
     }
     let mut ty = base;
     for (len, span) in dims.into_iter().rev() {
-        if matches!(ty, C11Type::Struct(id) if env.structs[id].has_flex_array) {
+        // GNU C accepts arrays of structs with a flexible array member,
+        // treating the flexible member as a zero-length array (clang/gcc
+        // only warn with -Wflexible-array-extensions). The kernel relies on
+        // this in `_IOC_TYPECHECK(t)` (`include/asm-generic/ioctl.h`), whose
+        // `sizeof(t[1])` guards ioctl command macros such as BLKREPORTZONE
+        // and FS_IOC_FIEMAP in case labels. Strict ISO profiles keep the
+        // C11 constraint violation.
+        if matches!(ty, C11Type::Struct(id) if env.structs[id].has_flex_array)
+            && env.mode != CStandardMode::C11Native
+        {
             return Err(c11_error(
                 file,
                 span,

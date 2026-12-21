@@ -37,7 +37,17 @@ pub(super) fn resolve_forward_or_existing(
     if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "{") {
         return Ok(None);
     }
-    if let Some(&id) = env.struct_by_name.get(&tag_name) {
+    // `struct Tag;` at block scope declares a new incomplete local tag that
+    // shadows any outer definition unless this exact scope already names it.
+    if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ";") {
+        if let Some(id) = env.lookup_struct_tag_in_current_scope(&tag_name) {
+            return Ok(Some(C11Type::Struct(id)));
+        }
+        let (id, _) = push_incomplete_struct(&tag_name, tag_span, file, env);
+        env.define_struct_tag(tag_name, id);
+        return Ok(Some(C11Type::Struct(id)));
+    }
+    if let Some(id) = env.lookup_struct_tag(&tag_name) {
         return Ok(Some(C11Type::Struct(id)));
     }
     // Allow ISO C11 forward declaration (`struct Foo;` or `struct Foo *p;` / `typedef struct Foo *Bar;`),
@@ -66,7 +76,7 @@ pub(super) fn resolve_forward_or_existing(
     ) || next_is_ident;
     if is_forward_ref {
         let (id, _) = push_incomplete_struct(&tag_name, tag_span, file, env);
-        env.struct_by_name.insert(tag_name, id);
+        env.define_struct_tag(tag_name, id);
         return Ok(Some(C11Type::Struct(id)));
     }
     Err(c11_error(
@@ -86,14 +96,14 @@ pub(super) fn reserve_incomplete_placeholder(
     file: &str,
     env: &mut C11TypeEnv,
 ) -> Option<(usize, TypeId)> {
-    if let Some(&existing_id) = env.struct_by_name.get(tag_name) {
+    if let Some(existing_id) = env.lookup_struct_tag_in_current_scope(tag_name) {
         if !env.structs[existing_id].complete {
             return Some((existing_id, env.structs[existing_id].ir_id));
         }
         return None;
     }
     let (id, placeholder_ir) = push_incomplete_struct(tag_name, tag_span, file, env);
-    env.struct_by_name.insert(tag_name.to_owned(), id);
+    env.define_struct_tag(tag_name.to_owned(), id);
     Some((id, placeholder_ir))
 }
 

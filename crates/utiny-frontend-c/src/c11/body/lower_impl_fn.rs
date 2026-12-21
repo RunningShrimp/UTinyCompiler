@@ -186,7 +186,11 @@ pub(super) fn lower_impl(
             .map(|p| (p.name.clone(), p.ty.clone()))
             .collect(),
     );
+    // The function body is a block scope for tags too (C11 6.2.1): push one
+    // layer so every function's local record definitions stay independent.
+    lowerer.env.push_local_tag_scope();
     let parsed_block = lowerer.parse_block(false);
+    lowerer.env.pop_local_tag_scope();
     lowerer.env.local_type_scopes.pop();
     let terminates = parsed_block?;
     if let Some(root_scope) = lowerer.scopes.first().cloned() {

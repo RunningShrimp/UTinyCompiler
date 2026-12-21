@@ -68,6 +68,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if seeded {
             self.scopes.push(BTreeMap::new());
             self.env.local_type_scopes.push(BTreeMap::new());
+            self.env.push_local_tag_scope();
             for (name, ty) in declared {
                 if let Some(types) = self.env.local_type_scopes.last_mut() {
                     types.insert(name.clone(), ty.clone());
@@ -100,6 +101,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         };
         if seeded {
             self.scopes.pop();
+            self.env.pop_local_tag_scope();
             self.env.local_type_scopes.pop();
         }
         Some(deduced_auto_ty(ty?))

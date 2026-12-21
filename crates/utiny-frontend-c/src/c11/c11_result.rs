@@ -209,6 +209,9 @@ pub(crate) struct C11TypeEnv {
     /// K-14: block-scope `typedef` names, one layer per block (C11 6.2.1);
     /// resolution falls back here after the file-scope `typedefs` table.
     pub(crate) local_typedef_scopes: Vec<BTreeMap<String, TypedefBinding>>,
+    /// C11 6.2.1/6.7.2.3 block-scope struct tags, one layer per active block;
+    /// empty at file scope so global definitions keep writing `struct_by_name`.
+    pub(crate) local_struct_tag_scopes: Vec<BTreeMap<String, usize>>,
     /// K-14: block-scope `extern` function declarations (C11 6.2.2p5) with
     /// no TU definition; the usize is the declaration-order slot that call
     /// sites bake into their `CallExtern` placeholder import index.

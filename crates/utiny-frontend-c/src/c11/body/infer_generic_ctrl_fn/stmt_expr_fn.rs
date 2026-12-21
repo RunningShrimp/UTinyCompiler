@@ -29,6 +29,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         // a scratch scope over the enclosing ones, removed again below.
         self.scopes.push(BTreeMap::new());
         self.env.local_type_scopes.push(BTreeMap::new());
+        self.env.push_local_tag_scope();
         for (name, ty) in declared {
             if let Some(types) = self.env.local_type_scopes.last_mut() {
                 types.insert(name.clone(), ty.clone());
@@ -63,6 +64,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             _ => None,
         };
         self.scopes.pop();
+        self.env.pop_local_tag_scope();
         self.env.local_type_scopes.pop();
         ty
     }

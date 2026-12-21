@@ -56,7 +56,7 @@ pub(super) fn register_struct(
         return Ok(id);
     }
 
-    if let Some(&existing_id) = env.struct_by_name.get(&tag_name) {
+    if let Some(existing_id) = env.lookup_struct_tag_in_current_scope(&tag_name) {
         if env.structs[existing_id].def_digest == def_digest {
             return Ok(existing_id);
         }
@@ -95,6 +95,6 @@ pub(super) fn register_struct(
         def_digest,
         complete: true,
     });
-    env.struct_by_name.insert(tag_name, id);
+    env.define_struct_tag(tag_name, id);
     Ok(id)
 }

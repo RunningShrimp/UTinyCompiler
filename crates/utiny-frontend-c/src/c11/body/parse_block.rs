@@ -30,6 +30,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.block_fn_scopes.push(BTreeMap::new());
             self.env.local_type_scopes.push(BTreeMap::new());
             self.env.local_typedef_scopes.push(BTreeMap::new());
+            self.env.push_local_tag_scope();
             self.emit(InstructionV2::ScopeEnter);
         }
         let mut terminates = false;
@@ -55,6 +56,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.block_fn_scopes.pop();
                     self.env.local_type_scopes.pop();
                     self.env.local_typedef_scopes.pop();
+                    self.env.pop_local_tag_scope();
                 }
                 self.const_dead = entry_const_dead;
                 return Err(c11_error(
@@ -221,6 +223,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         self.block_fn_scopes.pop();
                         self.env.local_type_scopes.pop();
                         self.env.local_typedef_scopes.pop();
+                        self.env.pop_local_tag_scope();
                     }
                     self.const_dead = entry_const_dead;
                     self.flow_restored_fallthrough = false;
@@ -232,6 +235,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.emit(InstructionV2::ScopeExit);
             self.block_fn_scopes.pop();
             self.env.local_typedef_scopes.pop();
+            self.env.pop_local_tag_scope();
             if let Some(popped) = self.scopes.pop() {
                 self.env.local_type_scopes.pop();
                 self.check_unused_scope(&popped);

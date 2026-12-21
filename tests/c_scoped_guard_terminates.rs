@@ -291,3 +291,49 @@ int main(void) { return f(); }
 ";
     check_missing_return("goto-out-no-return", src);
 }
+
+#[test]
+fn enum_shadow_param_compound_truth_not_constant() {
+    let src = "\
+enum { Z = 1 };
+int f(int Z) { for (; Z + 0; ) { } }
+int main(void) { return f(0); }
+";
+    check_missing_return("enum-shadow-param-add", src);
+}
+
+#[test]
+fn enum_shadow_local_compound_truth_not_constant() {
+    let src = "\
+enum { Z = 1 };
+int f(void) { int Z = 0; for (; Z + 0; ) { } }
+int main(void) { return f(); }
+";
+    check_missing_return("enum-shadow-local-add", src);
+}
+
+#[test]
+fn enum_shadow_param_equality_truth_not_constant() {
+    let src = "\
+enum { Z = 1 };
+int f(int Z) { for (; Z == 1; ) { } }
+int main(void) { return f(0); }
+";
+    check_missing_return("enum-shadow-param-eq", src);
+}
+
+#[test]
+fn enum_shadow_local_inequality_truth_not_constant() {
+    let src = "\
+enum { Z = 1 };
+int f(void) { int Z = 0; for (; Z != 0; ) { } }
+int main(void) { return f(); }
+";
+    check_missing_return("enum-shadow-local-ne", src);
+    let block_src = "\
+enum { Z = 1 };
+int f(void) { { int Z = 0; for (; Z != 0; ) { } } }
+int main(void) { return f(); }
+";
+    check_missing_return("enum-shadow-block-ne", block_src);
+}

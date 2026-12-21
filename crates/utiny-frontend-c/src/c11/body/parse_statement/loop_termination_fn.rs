@@ -57,7 +57,26 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 (Some(true), Some(true)) => Some(1),
                 _ => None,
             },
+            _ if self.has_shadowed_var(expr) => None,
             _ => expr.const_int_value(self.env),
+        }
+    }
+
+    /// True when any `Var` inside the const-foldable shape of `expr` names a
+    /// visible local, parameter or static local. `Expr::const_int_value`
+    /// resolves `Var` against `enum_consts`/`constexpr_vals` without scope,
+    /// so the fallback must not fold expressions containing a shadowed name.
+    fn has_shadowed_var(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Var(name, _) => self.is_local_or_param(name),
+            Expr::Cast(_, inner, _) | Expr::Unary(_, inner, _) => self.has_shadowed_var(inner),
+            Expr::Binary(_, l, r, _) | Expr::CondOmitted(l, r, _) => {
+                self.has_shadowed_var(l) || self.has_shadowed_var(r)
+            }
+            Expr::Ternary(c, y, n, _) => {
+                self.has_shadowed_var(c) || self.has_shadowed_var(y) || self.has_shadowed_var(n)
+            }
+            _ => false,
         }
     }
 

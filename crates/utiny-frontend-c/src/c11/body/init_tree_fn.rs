@@ -10,7 +10,8 @@ use super::*;
 pub(super) enum InitTree<'e> {
     Leaf(&'e InitItem),
     Array(Vec<Option<InitTree<'e>>>),
-    Struct(Vec<Option<InitTree<'e>>>),
+    /// Fixed field slots plus the optional flexible-array tail tree.
+    Struct(Vec<Option<InitTree<'e>>>, Option<Box<InitTree<'e>>>),
     Union(Option<(usize, Box<InitTree<'e>>)>),
 }
 
@@ -18,7 +19,11 @@ impl InitTree<'_> {
     pub(super) fn can_branch(&self) -> bool {
         match self {
             Self::Leaf(it) => it.can_branch(),
-            Self::Array(v) | Self::Struct(v) => v.iter().flatten().any(Self::can_branch),
+            Self::Array(v) => v.iter().flatten().any(Self::can_branch),
+            Self::Struct(v, flex) => {
+                v.iter().flatten().any(Self::can_branch)
+                    || flex.as_ref().is_some_and(|n| n.can_branch())
+            }
             Self::Union(c) => c.as_ref().is_some_and(|(_, n)| n.can_branch()),
         }
     }
@@ -32,6 +37,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 (0..self.env.structs[*sid].fields.len())
                     .map(|_| None)
                     .collect(),
+                None,
             ),
             C11Type::Union(_) => InitTree::Union(None),
             _ => return None,
@@ -150,49 +156,85 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         {
             return Err(self.union_init_error(lspan));
         }
-        let limit = match expected.strip_aligned() {
-            C11Type::Array(_, len) => *len as usize,
-            C11Type::Struct(sid) => self.env.structs[*sid].fields.len(),
-            C11Type::Union(_) => 1,
-            _ => 0,
-        };
         let mut cursor = 0usize;
         for (desig, item) in items {
             if let Some(d) = desig {
                 cursor = self.insert_desig(&mut tree, expected, &d.steps, item, lspan)? + 1;
             } else {
-                if cursor >= limit {
-                    let (code, msg) = match expected.strip_aligned() {
-                        C11Type::Array(_, len) => (
-                            "E-TYPE-ARRAY-INIT",
-                            format!("too many initializers for array of length {len}"),
-                        ),
-                        C11Type::Struct(sid) => (
-                            "E-TYPE-STRUCT-INIT",
-                            format!(
-                                "too many initializers for struct {}",
-                                self.env.structs[*sid].name
-                            ),
-                        ),
-                        _ => ("E-TYPE-ASSIGN", "too many initializers".to_owned()),
-                    };
-                    return Err(c11_error(self.file, lspan.clone(), code, "type_check", msg));
-                }
-                match (&mut tree, expected.strip_aligned()) {
-                    (InitTree::Array(slots), C11Type::Array(..)) => {
-                        slots[cursor] = Some(InitTree::Leaf(item));
-                    }
-                    (InitTree::Struct(slots), C11Type::Struct(_)) => {
-                        slots[cursor] = Some(InitTree::Leaf(item));
-                    }
-                    (InitTree::Union(chosen), C11Type::Union(_)) => {
-                        *chosen = Some((0, Box::new(InitTree::Leaf(item))));
-                    }
-                    _ => return Err(self.value_error(lspan, "initializer tree/type mismatch")),
-                }
-                cursor += 1;
+                self.insert_positional_into(&mut tree, expected, item, &mut cursor, lspan)?;
             }
         }
         Ok(tree)
+    }
+
+    pub(super) fn insert_positional_into<'e>(
+        &mut self,
+        tree: &mut InitTree<'e>,
+        expected: &C11Type,
+        item: &'e InitItem,
+        cursor: &mut usize,
+        lspan: &Range<usize>,
+    ) -> C11Result<()> {
+        let too_many = |this: &Self, expected: &C11Type| {
+            let (code, msg) = match expected.strip_aligned() {
+                C11Type::Array(_, len) => (
+                    "E-TYPE-ARRAY-INIT",
+                    format!("too many initializers for array of length {len}"),
+                ),
+                C11Type::Struct(sid) => (
+                    "E-TYPE-STRUCT-INIT",
+                    format!(
+                        "too many initializers for struct {}",
+                        this.env.structs[*sid].name
+                    ),
+                ),
+                _ => ("E-TYPE-ASSIGN", "too many initializers".to_owned()),
+            };
+            c11_error(this.file, lspan.clone(), code, "type_check", msg)
+        };
+        match (tree, expected.strip_aligned()) {
+            (InitTree::Array(slots), C11Type::Array(_, len)) => {
+                if *cursor >= *len as usize {
+                    return Err(too_many(self, expected));
+                }
+                slots[*cursor] = Some(InitTree::Leaf(item));
+                *cursor += 1;
+                Ok(())
+            }
+            (InitTree::Struct(slots, flex), C11Type::Struct(sid)) => {
+                let (flen, flex_elem) = {
+                    let sdef = &self.env.structs[*sid];
+                    (
+                        sdef.fields.len(),
+                        sdef.flex_member
+                            .as_ref()
+                            .map(|(_, fty, _, _)| flex_member_elem_type(fty)),
+                    )
+                };
+                if *cursor < flen {
+                    slots[*cursor] = Some(InitTree::Leaf(item));
+                    *cursor += 1;
+                    return Ok(());
+                }
+                if flex.is_none()
+                    && let Some(elem) = flex_elem
+                {
+                    let tail = self.build_flex_tail_tree(item, &elem, lspan)?;
+                    *flex = Some(Box::new(tail));
+                    *cursor = flen + 1;
+                    return Ok(());
+                }
+                Err(too_many(self, expected))
+            }
+            (InitTree::Union(chosen), C11Type::Union(_)) => {
+                if *cursor >= 1 {
+                    return Err(too_many(self, expected));
+                }
+                *chosen = Some((0, Box::new(InitTree::Leaf(item))));
+                *cursor += 1;
+                Ok(())
+            }
+            _ => Err(self.value_error(lspan, "initializer tree/type mismatch")),
+        }
     }
 }

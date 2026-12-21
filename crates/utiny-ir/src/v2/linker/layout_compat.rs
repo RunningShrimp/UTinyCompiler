@@ -21,6 +21,7 @@ pub(super) fn layout_only_mismatch(table: &TypeTable, a: TypeId, b: TypeId) -> b
                 size: s1,
                 align: a1,
                 has_flex_array: fl1,
+                flex_member: fx1,
             }),
             Some(TypeKind::Struct {
                 nominal_id: n2,
@@ -28,10 +29,12 @@ pub(super) fn layout_only_mismatch(table: &TypeTable, a: TypeId, b: TypeId) -> b
                 size: s2,
                 align: a2,
                 has_flex_array: fl2,
+                flex_member: fx2,
             }),
         ) => {
             n1.name == n2.name
                 && fl1 == fl2
+                && fx1 == fx2
                 && common_fields_compatible(table, f1, f2)
                 && (s1 != s2 || a1 != a2 || f1.len() != f2.len() || field_offsets_differ(f1, f2))
         }

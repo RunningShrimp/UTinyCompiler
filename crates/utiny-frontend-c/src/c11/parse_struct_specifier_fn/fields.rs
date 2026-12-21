@@ -212,10 +212,9 @@ pub(super) fn parse_struct_fields(
         ) {
             *index += 2;
             // GNU attributes may trail the flexible member
-            // (fs/aio.c `struct kioctx *table[] __counted_by(nr);`).
-            while is_declaration_attribute_start(tokens, *index) {
-                consume_declaration_attribute(tokens, index, file, source_len)?;
-            }
+            // (fs/aio.c `struct kioctx *table[] __counted_by(nr);`;
+            // mm_types.h `char flexible_array[] __aligned(__alignof__(unsigned long));`).
+            ffacts.merge(capture_field_align(tokens, index, file, source_len, env)?);
             expect_slice_sym(tokens, index, ";", file, source_len)?;
             if parsed_fields.iter().all(|f| f.name.is_none()) {
                 return Err(c11_error(

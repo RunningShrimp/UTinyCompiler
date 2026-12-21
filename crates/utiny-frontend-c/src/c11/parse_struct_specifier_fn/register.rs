@@ -20,8 +20,25 @@ pub(super) fn register_struct(
         max_align,
         flex_member,
     } = layout;
+    let has_flex_array = flex_member.is_some();
+    let _ = saw_flex;
+    let flex_ir = flex_member.as_ref().map(|(name, fty, byte_offset, align)| {
+        let elem_ty = flex_member_elem_type(fty);
+        StructFlexMember {
+            name: name.clone(),
+            elem: env.intern_ir(&elem_ty),
+            byte_offset: *byte_offset,
+            align: *align,
+        }
+    });
+    let flex_digest = flex_member
+        .as_ref()
+        .map(|(name, _, offset, align)| (name.as_str(), *offset, *align));
     let def_digest = digest_bytes(
-        format!("c11.struct:{tag_name}:{ir_fields:?}:{size}:{max_align}:{saw_flex}").as_bytes(),
+        format!(
+            "c11.struct:{tag_name}:{ir_fields:?}:{size}:{max_align}:{has_flex_array}:{flex_digest:?}"
+        )
+        .as_bytes(),
     );
 
     if let Some((id, placeholder_ir)) = reserved_id {
@@ -37,7 +54,8 @@ pub(super) fn register_struct(
                 fields: ir_fields,
                 size,
                 align: max_align,
-                has_flex_array: saw_flex,
+                has_flex_array,
+                flex_member: flex_ir.clone(),
             },
         );
         env.structs[id] = C11StructDef {
@@ -47,7 +65,7 @@ pub(super) fn register_struct(
             fields,
             size,
             align: max_align,
-            has_flex_array: saw_flex,
+            has_flex_array,
             flex_member,
             ir_id: placeholder_ir,
             def_digest,
@@ -79,7 +97,8 @@ pub(super) fn register_struct(
         fields: ir_fields,
         size,
         align: max_align,
-        has_flex_array: saw_flex,
+        has_flex_array,
+        flex_member: flex_ir,
     });
     let id = env.structs.len();
     env.structs.push(C11StructDef {
@@ -89,7 +108,7 @@ pub(super) fn register_struct(
         fields,
         size,
         align: max_align,
-        has_flex_array: saw_flex,
+        has_flex_array,
         flex_member,
         ir_id,
         def_digest,

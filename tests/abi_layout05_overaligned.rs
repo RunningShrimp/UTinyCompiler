@@ -88,6 +88,7 @@ fn over_aligned(table: &mut TypeTable) -> TypeId {
         size: 16,
         align: 16,
         has_flex_array: false,
+        flex_member: None,
     })
 }
 

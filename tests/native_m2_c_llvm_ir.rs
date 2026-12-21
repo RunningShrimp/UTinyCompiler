@@ -888,6 +888,7 @@ fn test_native_m2_18_module_imports_and_type_lowering() {
         size: 16,
         align: 8,
         has_flex_array: false,
+        flex_member: None,
     });
     let arr_ty = table.intern(TypeKind::Array {
         elem: i32_ty,
@@ -1221,6 +1222,7 @@ fn test_native_m2_22_ir_level_mega_coverage() {
         size: 8,
         align: 4,
         has_flex_array: false,
+        flex_member: None,
     });
 
     // fn f32work() -> i32  (idx 0)
@@ -1724,6 +1726,7 @@ fn test_native_m2_25_tylower_param_probe_and_debug_without_sources() {
         size: 4,
         align: 4,
         has_flex_array: false,
+        flex_member: None,
     });
 
     // fn probe(union, enum, closure, plainfn, named, bool, f32, complex64, struct) -> i32
@@ -2034,6 +2037,7 @@ fn test_native_m2_27_ir_memory_and_aggregate_ops() {
         size: 8,
         align: 4,
         has_flex_array: false,
+        flex_member: None,
     });
     let arr2_ty = table.intern(TypeKind::Array {
         elem: i32_ty,

@@ -321,6 +321,7 @@ fn test_v03_m3_linker_relocation_all_types_and_instructions() {
         size: 8,
         align: 8,
         has_flex_array: false,
+        flex_member: None,
     });
     let ptr_struct = table.intern(TypeKind::Pointer {
         target: struct_ty,

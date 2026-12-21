@@ -21,7 +21,7 @@ use utiny_ir::v2::inst::{FunctionIrV2, InstructionV2, ProgramIrV2};
 use utiny_ir::v2::module::{ExportFunc, ImportFunc, ModuleIrV2};
 use utiny_ir::v2::types::{
     BitFieldSpec, FloatWidth, IntWidth, MAX_BY_VALUE_AGGREGATE_BYTES, NominalId, Qualifiers,
-    StructFieldDef, TypeId, TypeKind, TypeTable, UnionFieldDef,
+    StructFieldDef, StructFlexMember, TypeId, TypeKind, TypeTable, UnionFieldDef,
 };
 
 mod attr_capture;
@@ -74,6 +74,7 @@ pub(crate) use attr_capture::{
 pub use c11_result::C11Result;
 pub(crate) use c11_result::{
     C11EnumDef, C11Field, C11StructDef, C11Type, C11TypeEnv, C11UnionDef, C23Attrs, TypedefBinding,
+    flex_member_elem_type,
 };
 pub use c11_type_entry_fn::{
     analyze_project, compile_project, compile_single_tu_module, compile_with_cache,

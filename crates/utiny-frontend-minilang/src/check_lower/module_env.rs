@@ -135,6 +135,7 @@ impl<'a> ModuleEnv<'a> {
                 size,
                 align,
                 has_flex_array,
+                ..
             } => {
                 let mut local_fields = Vec::with_capacity(fields.len());
                 let mut ir_fields = Vec::with_capacity(fields.len());
@@ -160,6 +161,7 @@ impl<'a> ModuleEnv<'a> {
                     size,
                     align,
                     has_flex_array,
+                    flex_member: None,
                 });
                 let sidx = self.structs.len();
                 self.structs.push(StructInfo {

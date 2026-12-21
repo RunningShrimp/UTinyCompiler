@@ -174,6 +174,7 @@ pub(super) fn parse_named_struct_type_with_templates(
             size,
             align: max_align,
             has_flex_array: false,
+            flex_member: None,
         },
     );
     env.structs[sid] = GoStructDef {

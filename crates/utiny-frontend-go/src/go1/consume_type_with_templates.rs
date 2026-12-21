@@ -144,6 +144,7 @@ impl<'a> Cursor<'a> {
                         size: 0,
                         align: 1,
                         has_flex_array: false,
+                        flex_member: None,
                     });
                     let sid = env.structs.len();
                     env.structs.push(GoStructDef {

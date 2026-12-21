@@ -24,6 +24,7 @@ pub(super) fn opaque_struct(tag_name: &str, file: &str, env: &mut C11TypeEnv) ->
         size: 0,
         align: 1,
         has_flex_array: false,
+        flex_member: None,
     })
 }
 

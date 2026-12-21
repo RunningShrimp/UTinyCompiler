@@ -7,51 +7,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.check_null_pointer_deref(base, span)?;
                 // ISO C11 §6.7.2.1p18: flexible array member `ptr->flex` decays to `elem_ty *` at `(uint8_t*)ptr + flex_off`
                 let flex_info = match self.infer_generic_ctrl_type(base) {
-                    Ok(C11Type::Pointer { target, .. }) => {
-                        self.env.flex_member_info(target.strip_aligned(), fname)
-                    }
-                    _ => None,
+                    Ok(ty) => match ty.strip_aligned() {
+                        C11Type::Pointer { target, .. } => {
+                            self.env.flex_member_info(target.strip_aligned(), fname)
+                        }
+                        _ => None,
+                    },
+                    Err(_) => None,
                 };
                 if let Some((elem_ty, flex_off)) = flex_info {
                     let pty = self.lower_expr_decayed(base)?;
-                    let C11Type::Pointer { quals, .. } = pty else {
-                        unreachable!()
-                    };
-                    let src_ir = self.env.intern_ir(&pty);
-                    let byte_ptr_ty = C11Type::Pointer {
-                        target: Box::new(C11Type::UChar),
-                        quals,
-                    };
-                    let byte_ptr_ir = self.env.intern_ir(&byte_ptr_ty);
-                    let out_ptr_ty = C11Type::Pointer {
-                        target: Box::new(elem_ty),
-                        quals,
-                    };
-                    let out_ptr_ir = self.env.intern_ir(&out_ptr_ty);
-                    let i64_id = self.env.table.i64_id();
-                    self.emit(InstructionV2::CastAt {
-                        from: src_ir,
-                        to: byte_ptr_ir,
-                        mode: CastMode::PtrToPtr,
-                        source: self.span(span),
-                    });
-                    if flex_off > 0 {
-                        self.emit(InstructionV2::ConstInt {
-                            ty: i64_id,
-                            bits: flex_off,
-                        });
-                        self.emit(InstructionV2::PtrAddAt {
-                            ptr_ty: byte_ptr_ir,
-                            source: self.span(span),
-                        });
-                    }
-                    self.emit(InstructionV2::CastAt {
-                        from: byte_ptr_ir,
-                        to: out_ptr_ir,
-                        mode: CastMode::PtrToPtr,
-                        source: self.span(span),
-                    });
-                    return Ok(out_ptr_ty);
+                    return self.lower_flex_member_pointer(&pty, elem_ty, flex_off, span);
                 }
                 // Check if target field is a bitfield (cannot take FieldPtr; load struct + ProjectField instead!)
                 let bf_base = match self.infer_generic_ctrl_type(base) {
@@ -157,6 +123,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 Ok((**target).clone())
             }
             Expr::Field(base, fname, span) => {
+                let flex_info = match self.infer_generic_ctrl_type(base) {
+                    Ok(ty) => self.env.flex_member_info(ty.strip_aligned(), fname),
+                    Err(_) => None,
+                };
+                if let Some((elem_ty, flex_off)) = flex_info {
+                    let bspan = base.span();
+                    let ptr_ty = self.lower_addr_of(base, &bspan)?;
+                    return self.lower_flex_member_pointer(&ptr_ty, elem_ty, flex_off, span);
+                }
                 let union_cell = matches!(
                     base.as_ref(),
                     Expr::Var(vname, _)

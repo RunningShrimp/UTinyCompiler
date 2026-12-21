@@ -104,10 +104,24 @@ pub(crate) struct C11StructDef {
     pub(crate) size: u64,
     pub(crate) align: u64,
     pub(crate) has_flex_array: bool,
-    pub(crate) flex_member: Option<(String, C11Type, u64)>,
+    /// `(name, declared type, fixed byte offset, member alignment)`.
+    pub(crate) flex_member: Option<(String, C11Type, u64, u64)>,
     pub(crate) ir_id: TypeId,
     pub(crate) def_digest: String,
     pub(crate) complete: bool,
+}
+
+/// The element type of a flexible array member. The member's declared C11
+/// type is the element itself for `T m[]`; typedef/attribute spellings may
+/// carry an incomplete/array wrapper, which is stripped here so the IR
+/// element type and member-access decay agree.
+pub(crate) fn flex_member_elem_type(fty: &C11Type) -> C11Type {
+    match fty.strip_aligned() {
+        C11Type::Array(elem, _) | C11Type::IncompleteArray(elem) | C11Type::Vla(elem) => {
+            (**elem).clone()
+        }
+        other => other.clone(),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -146,6 +160,9 @@ pub(crate) struct C11EnumDef {
 pub(crate) struct TypedefBinding {
     pub(crate) ty: C11Type,
     pub(crate) fn_type: bool,
+    /// Top-level qualifiers of the aliased type (`typedef const unsigned
+    /// char font_data_t;` makes `font_data_t *` a const unsigned char *).
+    pub(crate) quals: Qualifiers,
 }
 
 #[derive(Debug, Clone)]

@@ -43,6 +43,7 @@ impl<'u> Lowerer<'u> {
             size,
             align,
             has_flex_array: false,
+            flex_member: None,
         })
     }
 

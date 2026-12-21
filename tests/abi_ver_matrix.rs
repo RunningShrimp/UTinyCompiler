@@ -72,6 +72,7 @@ fn struct_ty(
         size,
         align,
         has_flex_array: false,
+        flex_member: None,
     })
 }
 

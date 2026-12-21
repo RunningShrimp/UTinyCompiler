@@ -195,6 +195,10 @@ fn parse_type_specifier_full(
         }) {
             *index += 1;
             consume_trailing_quals(tokens, index, &mut quals);
+            quals.is_const |= binding.quals.is_const;
+            quals.is_volatile |= binding.quals.is_volatile;
+            quals.is_restrict |= binding.quals.is_restrict;
+            quals.is_atomic |= binding.quals.is_atomic;
             return Ok((binding.ty, quals, binding.fn_type));
         }
     }

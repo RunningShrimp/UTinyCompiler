@@ -142,6 +142,7 @@ impl<'u> Lowerer<'u> {
                 size,
                 align,
                 has_flex_array: false,
+                flex_member: None,
             });
             let env_ptr = self.table.intern(TypeKind::Pointer {
                 target: env_ty,

@@ -493,6 +493,7 @@ fn test_m1_irv2_verifier_rejects_malformed_types_and_instructions() {
         size: 8,
         align: 8,
         has_flex_array: false,
+        flex_member: None,
     });
     let cyclic_prog = make_program(
         cyclic,

@@ -390,6 +390,7 @@ fn test_m2_irv2_verifier_rejects_invalid_aggregates_and_bitfields() {
         size: 4,
         align: 4,
         has_flex_array: false,
+        flex_member: None,
     });
     assert_eq!(
         verify_ir_v2(
@@ -420,6 +421,7 @@ fn test_m2_irv2_verifier_rejects_invalid_aggregates_and_bitfields() {
         size: 0,
         align: 1,
         has_flex_array: true,
+        flex_member: None,
     });
     assert_eq!(
         verify_ir_v2(
@@ -456,6 +458,7 @@ fn test_m2_irv2_verifier_rejects_invalid_aggregates_and_bitfields() {
         size: 4,
         align: 4,
         has_flex_array: false,
+        flex_member: None,
     });
     let prog3 = wrap_prog(
         t3,

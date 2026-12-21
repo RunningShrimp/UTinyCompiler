@@ -129,14 +129,16 @@ pub(super) fn build_global_init_chunk(
             lowerer.index = saved_index;
             lowerer.source_len = saved_len;
             let init_item = init_item?;
-            lowerer.emit(InstructionV2::LoadLocal(slot));
-            lowerer.lower_initializer(&init_item, &gv.ty, &gv.span)?;
-            lowerer.emit(InstructionV2::StorePtrAt {
-                ptr_ty: cell_ptr_ir,
-                volatile: gv.quals.is_volatile,
-                atomic: gv.quals.is_atomic,
-                source: lowerer.span(&gv.span),
-            });
+            if !lowerer.lower_global_flex_initializer(&init_item, gv, slot, cell_ptr_ir)? {
+                lowerer.emit(InstructionV2::LoadLocal(slot));
+                lowerer.lower_initializer(&init_item, &gv.ty, &gv.span)?;
+                lowerer.emit(InstructionV2::StorePtrAt {
+                    ptr_ty: cell_ptr_ir,
+                    volatile: gv.quals.is_volatile,
+                    atomic: gv.quals.is_atomic,
+                    source: lowerer.span(&gv.span),
+                });
+            }
         }
         if gv.quals.is_const {
             lowerer.emit(InstructionV2::LoadLocal(slot));

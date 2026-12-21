@@ -57,9 +57,18 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             return Err(self.value_error(lspan, "empty initializer designator"));
         };
         let top = match first {
-            InitDesigStep::Field(fname) => self
-                .resolve_field_path(ty, fname)
-                .ok_or_else(|| self.field_missing_error(ty, fname, lspan))?[0],
+            InitDesigStep::Field(fname) => {
+                if let Some(elem) = self.direct_flex_elem(ty, fname) {
+                    self.insert_flex_field_desig(tree, &elem, &steps[1..], item, lspan)?;
+                    let flen = match ty.strip_aligned() {
+                        C11Type::Struct(sid) => self.env.structs[*sid].fields.len(),
+                        _ => 0,
+                    };
+                    return Ok(flen.saturating_sub(1));
+                }
+                self.resolve_field_path(ty, fname)
+                    .ok_or_else(|| self.field_missing_error(ty, fname, lspan))?[0]
+            }
             InitDesigStep::Index(ci) => {
                 let C11Type::Array(_, len) = ty.strip_aligned() else {
                     return Err(self.index_designator_error(ty, lspan));
@@ -80,7 +89,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         Ok(top)
     }
 
-    fn insert_desig_into<'e>(
+    pub(super) fn insert_desig_into<'e>(
         &mut self,
         node: &mut InitTree<'e>,
         ty: &C11Type,
@@ -93,6 +102,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         };
         match first {
             InitDesigStep::Field(fname) => {
+                if let Some(elem) = self.direct_flex_elem(ty, fname) {
+                    return self.insert_flex_field_desig(node, &elem, rest, item, lspan);
+                }
                 let path = self
                     .resolve_field_path(ty, fname)
                     .ok_or_else(|| self.field_missing_error(ty, fname, lspan))?;
@@ -141,7 +153,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         };
         let deeper = !path_tail.is_empty() || !rest.is_empty();
         match (ty.strip_aligned(), tree) {
-            (C11Type::Struct(sid), InitTree::Struct(slots)) => {
+            (C11Type::Struct(sid), InitTree::Struct(slots, _)) => {
                 let fty = self.env.structs[*sid].fields[idx].ty.clone();
                 if deeper {
                     let node = self.node_or_empty(&mut slots[idx], &fty, lspan)?;

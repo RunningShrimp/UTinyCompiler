@@ -272,6 +272,7 @@ fn emit_utiny(triple: &str) -> String {
         size: 24,
         align: 8,
         has_flex_array: false,
+        flex_member: None,
     });
 
     let span = SourceSpan {

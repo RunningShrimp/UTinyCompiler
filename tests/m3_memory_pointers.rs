@@ -618,6 +618,7 @@ fn test_m3_memory_store_all_types_and_faults() {
         size: 16,
         align: 8,
         has_flex_array: false,
+        flex_member: None,
     });
     let union_ty = table.intern(TypeKind::Union {
         nominal_id: mk_nom("U"),

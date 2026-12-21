@@ -1,10 +1,11 @@
 use super::{
-    C11Result, C11Type, C11TypeEnv, FunctionDecl, GlobalVarDecl, Signature, Token, TokenKind,
-    TypedefBinding, c11_error, c11_types_compatible, consume_declaration_attribute,
-    consume_declaration_attribute_attrs, count_unsized_array_items, is_declaration_attribute_start,
-    is_type_specifier_start, parse_array_suffixes, parse_c11_float_literal, parse_c11_int_literal,
-    parse_c23_attributes, parse_const_i128, parse_declarator, parse_pointer_stars,
-    parse_static_assert_decl, parse_type_specifier_with_quals,
+    C11Result, C11Type, C11TypeEnv, FunctionDecl, GlobalVarDecl, MAX_BY_VALUE_AGGREGATE_BYTES,
+    Signature, Token, TokenKind, TypedefBinding, c11_error, c11_types_compatible,
+    consume_declaration_attribute, consume_declaration_attribute_attrs, count_unsized_array_items,
+    flex_member_elem_type, is_declaration_attribute_start, is_type_specifier_start,
+    parse_array_suffixes, parse_c11_float_literal, parse_c11_int_literal, parse_c23_attributes,
+    parse_const_i128, parse_declarator, parse_pointer_stars, parse_static_assert_decl,
+    parse_type_specifier_with_quals,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -35,15 +36,18 @@ mod eval_sizeof_expr;
 mod expr_branch_fn;
 mod expr_static_ty_fn;
 mod flag_implications_fn;
+mod flex_init_lower_fn;
 mod fold_global_init_fn;
 mod fold_global_init_ptr_fn;
 mod global_init_chunk_fn;
+mod global_init_flex_fn;
 mod global_init_fn;
 mod global_init_refs_fn;
 mod guard_alias_fn;
 mod guard_match_fn;
 mod guard_scan_fn;
 mod infer_generic_ctrl_fn;
+mod init_flex_fn;
 mod init_flow_fn;
 mod init_tree_fn;
 mod init_tree_insert_fn;

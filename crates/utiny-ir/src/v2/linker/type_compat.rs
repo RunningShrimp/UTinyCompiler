@@ -1,3 +1,4 @@
+use super::flex_compat::flex_member_layout_compat;
 use super::merge::remap_type_id;
 use super::*;
 
@@ -234,6 +235,7 @@ pub(super) fn anon_aggregate_layout_compat(table: &TypeTable, a: TypeId, b: Type
                 size: s1,
                 align: a1,
                 has_flex_array: fl1,
+                flex_member: fx1,
             }),
             Some(TypeKind::Struct {
                 nominal_id: n2,
@@ -241,12 +243,14 @@ pub(super) fn anon_aggregate_layout_compat(table: &TypeTable, a: TypeId, b: Type
                 size: s2,
                 align: a2,
                 has_flex_array: fl2,
+                flex_member: fx2,
             }),
         ) if n1.name.starts_with("__anon_struct_")
             && n2.name.starts_with("__anon_struct_")
             && s1 == s2
             && a1 == a2
             && fl1 == fl2
+            && flex_member_layout_compat(table, fx1, fx2)
             && f1.len() == f2.len() =>
         {
             f1.iter().zip(f2.iter()).all(|(x, y)| {

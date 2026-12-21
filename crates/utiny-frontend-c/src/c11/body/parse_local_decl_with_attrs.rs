@@ -1,5 +1,4 @@
 use super::*;
-
 mod auto_inference;
 mod base_type;
 mod declare_auto_type;
@@ -202,7 +201,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             attrs.merge(self.consume_declarator_tail()?);
             ty = self.complete_local_unsized_array(ty)?;
             if is_typedef_local {
-                self.declare_block_typedef(name, ty, decl_fn_type)?;
+                self.declare_block_typedef(name, ty, decl_fn_type, quals)?;
                 if !self.consume_sym(",") {
                     break;
                 }

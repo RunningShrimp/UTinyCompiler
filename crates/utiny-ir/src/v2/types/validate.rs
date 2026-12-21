@@ -70,8 +70,15 @@ impl TypeTable {
                 | TypeKind::Enum { .. },
             ) => true,
             Some(TypeKind::Array { elem, .. }) => self.is_comparable(*elem),
-            Some(TypeKind::Struct { fields, .. }) => {
+            Some(TypeKind::Struct {
+                fields,
+                flex_member,
+                ..
+            }) => {
                 fields.iter().all(|f| self.is_comparable(f.ty))
+                    && flex_member
+                        .as_ref()
+                        .is_none_or(|flex| self.is_comparable(flex.elem))
             }
             Some(TypeKind::TaggedEnum { variants, .. }) => variants
                 .iter()

@@ -72,15 +72,25 @@ fn format_canonical_type_inner(
             size,
             align,
             has_flex_array,
+            flex_member,
         } => {
             if !visited.insert(ty) {
                 out.push_str(&format!("struct({})", nominal_id.name));
                 return;
             }
             out.push_str(&format!(
-                "struct({}:{size}:{align}:{has_flex_array}{{",
+                "struct({}:{size}:{align}:{has_flex_array}",
                 nominal_id.name
             ));
+            if let Some(flex) = flex_member {
+                out.push_str(&format!(
+                    ":flex({}@{}:{}:",
+                    flex.name, flex.byte_offset, flex.align
+                ));
+                format_canonical_type_inner(table, flex.elem, out, depth + 1, visited);
+                out.push(')');
+            }
+            out.push('{');
             for f in fields {
                 out.push_str(&format!("{}:{}@", f.name, f.byte_offset));
                 format_canonical_type_inner(table, f.ty, out, depth + 1, visited);

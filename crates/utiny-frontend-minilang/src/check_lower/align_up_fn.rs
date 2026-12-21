@@ -155,6 +155,7 @@ pub(super) fn resolve_local_struct(
             size,
             align: max_align,
             has_flex_array: false,
+            flex_member: None,
         });
         env.structs[sidx].ir_id = Some(ir_id);
     }

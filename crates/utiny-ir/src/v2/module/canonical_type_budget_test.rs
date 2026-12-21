@@ -39,6 +39,7 @@ fn repeated_nested_struct_expansion_is_bounded() {
             size: 16,
             align: 8,
             has_flex_array: false,
+            flex_member: None,
         });
     }
     let mut out = String::new();

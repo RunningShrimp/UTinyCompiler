@@ -103,6 +103,24 @@ pub struct UnionFieldDef {
     pub ty: TypeId,
 }
 
+/// Trailing flexible array member metadata of a C struct (ISO C11
+/// 6.7.2.1p18): not part of the fixed field list or `size`, but the IR keeps
+/// its name, element type, fixed byte offset and requested alignment so
+/// static initializers and member access stay representable for downstream
+/// backends.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct StructFlexMember {
+    pub name: String,
+    pub elem: TypeId,
+    pub byte_offset: u64,
+    #[serde(default = "default_flex_align")]
+    pub align: u64,
+}
+
+fn default_flex_align() -> u64 {
+    1
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChanDir {
@@ -155,6 +173,8 @@ pub enum TypeKind {
         align: u64,
         #[serde(default)]
         has_flex_array: bool,
+        #[serde(default)]
+        flex_member: Option<StructFlexMember>,
     },
     Union {
         nominal_id: NominalId,

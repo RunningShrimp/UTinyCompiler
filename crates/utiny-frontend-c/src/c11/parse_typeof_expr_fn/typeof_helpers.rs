@@ -139,14 +139,11 @@ fn promoted_member_ty(
 /// 6.7.2.1p18), which `typeof(p->member)` / `typeof(&p->member[0])` must
 /// still see (W5-C: the kernel struct_size/__must_be_array chains).
 pub(super) fn flex_member_array_ty(env: &C11TypeEnv, sid: usize, name: &str) -> Option<C11Type> {
-    let (flex_name, fty, _) = env.structs[sid].flex_member.as_ref()?;
+    let (flex_name, fty, _, _) = env.structs[sid].flex_member.as_ref()?;
     if flex_name != name {
         return None;
     }
-    Some(match fty {
-        C11Type::Array(..) => fty.clone(),
-        other => C11Type::Array(Box::new(other.clone()), 0),
-    })
+    Some(C11Type::Array(Box::new(flex_member_elem_type(fty)), 0))
 }
 
 pub(super) fn sym_at(tokens: &[Token], index: usize) -> Option<&str> {

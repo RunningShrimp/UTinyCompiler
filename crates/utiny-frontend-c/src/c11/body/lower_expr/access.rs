@@ -25,7 +25,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                                     .init_guard
                                     .iter()
                                     .any(|g| self.truthy_locals.contains(g))));
-                    if !guarded
+                    if self.const_dead == 0
+                        && !guarded
                         && local.init != InitState::Initialized
                         && !local.is_static_or_global
                     {

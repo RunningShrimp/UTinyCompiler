@@ -24,30 +24,58 @@ impl Expr {
             Self::Unary(UnaryOp::Not, inner, _) => {
                 Some(i128::from(inner.const_int_value(env)? == 0))
             }
-            Self::Binary(op, l, r, _) => {
-                let lv = l.const_int_value(env)?;
-                let rv = r.const_int_value(env)?;
-                Some(match op {
-                    BinOp::Add => lv.checked_add(rv)?,
-                    BinOp::Sub => lv.checked_sub(rv)?,
-                    BinOp::Mul => lv.checked_mul(rv)?,
-                    BinOp::Div => lv.checked_div(rv)?,
-                    BinOp::Rem => lv.checked_rem(rv)?,
-                    BinOp::Shl => lv.wrapping_shl(rv.clamp(0, 127) as u32),
-                    BinOp::Shr => lv.wrapping_shr(rv.clamp(0, 127) as u32),
-                    BinOp::BitAnd => lv & rv,
-                    BinOp::BitXor => lv ^ rv,
-                    BinOp::BitOr => lv | rv,
-                    BinOp::Eq => i128::from(lv == rv),
-                    BinOp::Ne => i128::from(lv != rv),
-                    BinOp::Lt => i128::from(lv < rv),
-                    BinOp::Le => i128::from(lv <= rv),
-                    BinOp::Gt => i128::from(lv > rv),
-                    BinOp::Ge => i128::from(lv >= rv),
-                    BinOp::And => i128::from(lv != 0 && rv != 0),
-                    BinOp::Or => i128::from(lv != 0 || rv != 0),
-                })
-            }
+            Self::Binary(op, l, r, _) => match op {
+                // Short-circuit identities: a constant-zero left of `&&` or a
+                // constant-nonzero left of `||` decides the result without the
+                // other operand being constant (`if (1 || kmem_cache_debug(s))`
+                // in kernel mm/slub.c). The other side still decides when its
+                // constant value forces the result (`x && 0`, `x || 1`).
+                BinOp::And => {
+                    let lv = l.const_int_value(env);
+                    if lv == Some(0) {
+                        return Some(0);
+                    }
+                    let rv = r.const_int_value(env);
+                    if rv == Some(0) {
+                        return Some(0);
+                    }
+                    (lv.is_some() && rv.is_some()).then_some(1)
+                }
+                BinOp::Or => {
+                    let lv = l.const_int_value(env);
+                    if lv.is_some_and(|v| v != 0) {
+                        return Some(1);
+                    }
+                    let rv = r.const_int_value(env);
+                    if rv.is_some_and(|v| v != 0) {
+                        return Some(1);
+                    }
+                    (lv.is_some() && rv.is_some()).then_some(0)
+                }
+                _ => {
+                    let lv = l.const_int_value(env)?;
+                    let rv = r.const_int_value(env)?;
+                    Some(match op {
+                        BinOp::Add => lv.checked_add(rv)?,
+                        BinOp::Sub => lv.checked_sub(rv)?,
+                        BinOp::Mul => lv.checked_mul(rv)?,
+                        BinOp::Div => lv.checked_div(rv)?,
+                        BinOp::Rem => lv.checked_rem(rv)?,
+                        BinOp::Shl => lv.wrapping_shl(rv.clamp(0, 127) as u32),
+                        BinOp::Shr => lv.wrapping_shr(rv.clamp(0, 127) as u32),
+                        BinOp::BitAnd => lv & rv,
+                        BinOp::BitXor => lv ^ rv,
+                        BinOp::BitOr => lv | rv,
+                        BinOp::Eq => i128::from(lv == rv),
+                        BinOp::Ne => i128::from(lv != rv),
+                        BinOp::Lt => i128::from(lv < rv),
+                        BinOp::Le => i128::from(lv <= rv),
+                        BinOp::Gt => i128::from(lv > rv),
+                        BinOp::Ge => i128::from(lv >= rv),
+                        BinOp::And | BinOp::Or => unreachable!("short-circuited above"),
+                    })
+                }
+            },
             Self::Ternary(cond, yes, no, _) => {
                 let cv = cond.const_int_value(env)?;
                 let yv = yes.const_int_value(env)?;

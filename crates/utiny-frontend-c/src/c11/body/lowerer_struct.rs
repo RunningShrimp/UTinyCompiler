@@ -46,6 +46,11 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     pub(super) blocks: Vec<BlockIrV2>,
     pub(super) current: Option<usize>,
     pub(super) labels: BTreeMap<String, usize>,
+    /// Labels targeted by a `goto` parsed in a reachable region. A label
+    /// defines a new reachable entry only when the sequential flow reaches it
+    /// or a reachable `goto` targets it (kernel `slab_empty:` sits after an
+    /// unconditional early return whose `goto` is itself unreachable).
+    pub(super) reachable_labels: BTreeSet<String>,
     /// r15 card 3: GNU `__label__` local label scopes, innermost last. A
     /// declared name shadows function-scope labels until its block ends; the
     /// block id is allocated lazily on first goto/definition.

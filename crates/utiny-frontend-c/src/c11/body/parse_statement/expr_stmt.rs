@@ -39,7 +39,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
         }
         let had_current = self.current.is_some();
-        match self.lower_expr(&expr) {
+        match self.lower_discarded_expr(&expr) {
             Ok(ty) => {
                 if never_returns || (had_current && self.current.is_none()) {
                     if ty != C11Type::Void {

@@ -86,33 +86,36 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let else_guards = self.snapshot_guards();
         let else_flags = self.snapshot_flags();
         let else_writes = self.changed_writes(&pre_else_writes);
-        self.merge_branch_inits(&BranchMerge {
-            then_snap: &then_inits,
-            else_snap: &else_inits,
-            then_guards: &then_guards,
-            else_guards: &else_guards,
-            then_truthy: &then_truthy_ctx,
-            else_truthy: &else_truthy_ctx,
-            then_writes: &then_writes,
-            else_writes: &else_writes,
-            then_term,
-            else_term,
-            branch_span: &if_span,
-            cond_guards: (guard_true.as_deref(), guard_false.as_deref()),
-        });
-        self.merge_branch_flags(&then_flags, &else_flags, then_term, else_term);
-        match const_cond {
-            Some(0) => {
+        if let Some(cv) = const_cond {
+            // Constant condition: only the reachable arm contributes
+            // init/guard/flag state. The other arm was still parsed with
+            // `const_dead` for syntax and type checking, but its assignments
+            // and guards must not pollute the live flow.
+            if cv == 0 {
                 self.restore_inits(&else_inits);
                 self.restore_guards(&else_guards);
                 self.restore_flags(&else_flags);
-            }
-            Some(_) if has_else => {
+            } else {
                 self.restore_inits(&then_inits);
                 self.restore_guards(&then_guards);
                 self.restore_flags(&then_flags);
             }
-            _ => {}
+        } else {
+            self.merge_branch_inits(&BranchMerge {
+                then_snap: &then_inits,
+                else_snap: &else_inits,
+                then_guards: &then_guards,
+                else_guards: &else_guards,
+                then_truthy: &then_truthy_ctx,
+                else_truthy: &else_truthy_ctx,
+                then_writes: &then_writes,
+                else_writes: &else_writes,
+                then_term,
+                else_term,
+                branch_span: &if_span,
+                cond_guards: (guard_true.as_deref(), guard_false.as_deref()),
+            });
+            self.merge_branch_flags(&then_flags, &else_flags, then_term, else_term);
         }
         self.current = match (then_exit, self.current) {
             (Some(y), Some(n)) => {

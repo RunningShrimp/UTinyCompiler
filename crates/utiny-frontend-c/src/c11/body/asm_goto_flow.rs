@@ -37,6 +37,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// `None`): no terminator is emitted and nothing panics.
     pub(super) fn asm_goto_terminate(&mut self, labels: &[(String, Range<usize>)]) {
         for (name, span) in labels {
+            if self.const_dead == 0 && (self.current.is_some() || !self.emit_ir) {
+                self.reachable_labels.insert(name.clone());
+            }
             if self.asm_goto.defined.contains(name) {
                 continue;
             }

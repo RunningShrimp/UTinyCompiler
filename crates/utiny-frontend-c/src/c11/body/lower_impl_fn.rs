@@ -90,6 +90,7 @@ pub(super) fn lower_impl(
         blocks: Vec::new(),
         current: None,
         labels: BTreeMap::new(),
+        reachable_labels: BTreeSet::new(),
         label_scopes: Vec::new(),
         goto_edges: BTreeMap::new(),
         bag,

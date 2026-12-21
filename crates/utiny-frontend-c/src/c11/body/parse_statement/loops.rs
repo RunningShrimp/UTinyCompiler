@@ -185,7 +185,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.parse_local_decl()?;
             } else {
                 let init_expr = self.parse_expr()?;
-                let t = self.lower_expr(&init_expr)?;
+                let t = self.lower_discarded_expr(&init_expr)?;
                 if t != C11Type::Void {
                     self.emit(InstructionV2::Drop);
                 }
@@ -253,7 +253,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.merge_break_inits(&ctx.continue_inits, body_fallthrough, &loop_span, false);
                 self.current = post_blk;
                 self.lower_loop_control(|this| {
-                    let t = this.lower_expr(pe)?;
+                    let t = this.lower_discarded_expr(pe)?;
                     if t != C11Type::Void {
                         this.emit(InstructionV2::Drop);
                     }
@@ -263,7 +263,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             } else {
                 self.current = None;
                 self.lower_loop_control(|this| {
-                    let t = this.lower_expr(pe)?;
+                    let t = this.lower_discarded_expr(pe)?;
                     if t != C11Type::Void {
                         this.emit(InstructionV2::Drop);
                     }

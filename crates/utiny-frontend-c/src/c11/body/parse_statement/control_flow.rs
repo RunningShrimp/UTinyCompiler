@@ -17,6 +17,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let goto_span = self.tokens[self.index - 1].span.clone();
         let (label, _) = self.expect_ident()?;
         self.expect_sym(";")?;
+        if self.const_dead == 0 && (self.current.is_some() || !self.emit_ir) {
+            self.reachable_labels.insert(label.clone());
+        }
         let snapshot =
             (self.current.is_some() && self.const_dead == 0).then(|| self.snapshot_inits());
         let target = self.get_or_create_label(&label);

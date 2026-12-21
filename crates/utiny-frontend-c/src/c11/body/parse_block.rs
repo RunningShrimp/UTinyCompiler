@@ -59,7 +59,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             if self.consume_sym(";") {
                 continue;
             }
-            // A `label:` resets reachability inside this block
+            // A `label:` resets reachability inside this block when normal
+            // flow reaches it or a reachable `goto` targets it.
             let is_label = matches!(
                 (self.tokens.get(self.index), self.tokens.get(self.index + 1)),
                 (
@@ -67,7 +68,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     Some(Token { kind: TokenKind::Symbol(s), .. })
                 ) if s == ":"
             );
-            if is_label {
+            let label_reachable = is_label
+                && (terminated_at.is_none()
+                    || matches!(
+                        self.tokens.get(self.index).map(|t| &t.kind),
+                        Some(TokenKind::Ident(name)) if self.reachable_labels.contains(name)
+                    ));
+            if label_reachable {
                 terminated_at = None;
                 warned_unreachable = false;
             } else if let Some(ref tspan) = terminated_at {
@@ -96,6 +103,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     );
                     self.push_warning(w);
                 }
+            }
+            // Statements after a terminating statement (including a
+            // constant-true `if` arm that returns/gotos) are provably never
+            // evaluated: type-check them, but suppress run-time-only checks
+            // such as `E-CHECK-UNINIT-READ`. A reachable label resets it.
+            let unreachable = terminated_at.is_some();
+            if unreachable {
+                self.const_dead += 1;
             }
             self.last_poison_root = None;
             self.cascade_recorded_in_expr = false;
@@ -141,6 +156,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             } else {
                 self.parse_statement()
             };
+            if unreachable {
+                self.const_dead -= 1;
+            }
             match res {
                 Ok(t) => {
                     if t {

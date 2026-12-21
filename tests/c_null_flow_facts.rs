@@ -461,3 +461,173 @@ int main(void) { return f(); }
 ";
     check_null_deref("cond-goto-merge-null", goto_merge);
 }
+
+#[test]
+fn statement_expression_condition_direct_null_write_reports() {
+    let direct = "\
+struct S { int x; };
+int f(struct S *p)
+{
+    if (!p || ({ p = 0; 0; }))
+        return 0;
+    return p->x;
+}
+int main(void) { return 0; }
+";
+    check_null_deref("cond-stmtexpr-direct-assign-null", direct);
+    let nested_outer_null = "struct S { int x; };
+int f(struct S *p)
+{
+    int q = 0;
+    if (!p || ({ p = 0; ({ q = 1; 0; }); 0; }))
+        return 0;
+    return p->x;
+}
+int main(void) { return 0; }
+";
+    check_null_deref("cond-stmtexpr-nested-outer-null", nested_outer_null);
+    let nested_stmt_expr = "\
+struct S { int x; };
+int f(struct S *p)
+{
+    int q = 0;
+    if (!p || ({ q = 1; ({ p = 0; 0; }); 0; }))
+        return 0;
+    return p->x;
+}
+int main(void) { return 0; }
+";
+    check_null_deref(
+        "cond-stmtexpr-nested-stmtexpr-assign-null",
+        nested_stmt_expr,
+    );
+    let prefix_dec_comma = "\
+struct S { int x; };
+int f(struct S *p)
+{
+    if (!p || ({ --p, p = 0; 0; }))
+        return 0;
+    return p->x;
+}
+int main(void) { return 0; }
+";
+    check_null_deref("cond-stmtexpr-prefix-dec-comma-null", prefix_dec_comma);
+}
+
+#[test]
+fn statement_expression_condition_compound_write_reports() {
+    let compound = "\
+struct S { int x; };
+int f(void)
+{
+    struct S *p = 0;
+    if (!p || ({ p += 0; 0; }))
+        return 0;
+    return p->x;
+}
+int main(void) { return f(); }
+";
+    check_null_deref("cond-stmtexpr-compound-null", compound);
+}
+
+#[test]
+fn statement_expression_condition_clean_decl_and_other_writes() {
+    let decl_local_clean = "\
+struct S { int x; };
+int f(struct S *p)
+{
+    if (!p || ({ int q = 1; q; }))
+        return 0;
+    return p->x;
+}
+int main(void) { return 0; }
+";
+    check_clean("cond-stmtexpr-decl-local-clean", decl_local_clean);
+    let other_write_clean = "\
+struct S { int x; };
+int f(void)
+{
+    struct S *p = 0;
+    int q = 0;
+    if (!p || ({ q = 1; 0; }))
+        return 0;
+    return p->x;
+}
+int main(void) { return f(); }
+";
+    check_clean("cond-stmtexpr-other-write-clean", other_write_clean);
+}
+
+#[test]
+fn statement_expression_condition_regressions_preserved() {
+    let simple = "\
+struct S { int x; };
+int f(struct S *p)
+{
+    if (!p || (p = 0))
+        return 0;
+    return p->x;
+}
+int main(void) { return 0; }
+";
+    check_null_deref("cond-stmtexpr-regress-simple", simple);
+    let comma = "\
+struct S { int x; };
+int f(struct S *p)
+{
+    if (!p || (p = 0, 0))
+        return 0;
+    return p->x;
+}
+int main(void) { return 0; }
+";
+    check_null_deref("cond-stmtexpr-regress-comma", comma);
+    let compound_then_null = "\
+struct S { int x; };
+int f(struct S *p)
+{
+    if (!p || (p += 0, p = 0))
+        return 0;
+    return p->x;
+}
+int main(void) { return 0; }
+";
+    check_null_deref("cond-stmtexpr-regress-compound", compound_then_null);
+    let prefix_dec_then_null = "\
+struct S { int x; };
+int f(struct S *p)
+{
+    if (!p || (--p, p = 0))
+        return 0;
+    return p->x;
+}
+int main(void) { return 0; }
+";
+    check_null_deref("cond-stmtexpr-regress-prefix-dec", prefix_dec_then_null);
+    let clean_after_early_guard = "\
+struct S { int x; };
+int f(void)
+{
+    struct S *p = 0;
+    p = 0;
+    if (!p)
+        return 0;
+    return p->x;
+}
+int main(void) { return f(); }
+";
+    check_clean("cond-stmtexpr-regress-clean", clean_after_early_guard);
+    let goto_merge = "\
+struct S { int x; };
+int f(void)
+{
+    struct S *p = 0;
+    if (!p)
+        goto L;
+    return 0;
+L:  return p->x;
+}
+int main(void) { return f(); }
+";
+    check_null_deref("cond-stmtexpr-regress-goto-merge", goto_merge);
+}

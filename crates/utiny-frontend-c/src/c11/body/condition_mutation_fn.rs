@@ -91,10 +91,14 @@ fn visit_init(init: &InitItem, tokens: &[Token], out: &mut BTreeSet<String>) {
 }
 
 fn visit_statement_body(body: &Range<usize>, tokens: &[Token], out: &mut BTreeSet<String>) {
-    let inner: Vec<&Token> = tokens
-        .iter()
-        .filter(|t| body.start <= t.span.start && t.span.end <= body.end)
-        .collect();
+    // `StatementExpression::body` is a half-open token-index range recorded by
+    // `parse_postfix` (`start..end` over `self.tokens`), not a source byte
+    // span. Slice by index so all statements, parenthesized writes and nested
+    // statement expressions inside the braces are scanned; ignore malformed
+    // ranges instead of panicking or matching unrelated tokens.
+    let Some(inner) = tokens.get(body.start..body.end) else {
+        return;
+    };
     let writes = |tok: Option<&Token>| {
         matches!(
             tok.map(|t| &t.kind),
@@ -120,8 +124,8 @@ fn visit_statement_body(body: &Range<usize>, tokens: &[Token], out: &mut BTreeSe
         let TokenKind::Ident(name) = &tok.kind else {
             continue;
         };
-        let prev = i.checked_sub(1).and_then(|j| inner.get(j).copied());
-        let next = inner.get(i + 1).copied();
+        let prev = i.checked_sub(1).and_then(|j| inner.get(j));
+        let next = inner.get(i + 1);
         if matches!(
             prev.map(|t| &t.kind),
             Some(TokenKind::Symbol(s)) if s == "." || s == "->"

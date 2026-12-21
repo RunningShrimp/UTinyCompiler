@@ -49,10 +49,13 @@ pub(super) fn addr_escaped_names(tokens: &[Token]) -> BTreeSet<String> {
         if !matches!(tokens[i].kind, TokenKind::Symbol(ref s) if s == "&") {
             continue;
         }
-        let prev = i.checked_sub(1).and_then(|p| tokens.get(p));
-        if token_ends_expr(prev) {
-            continue;
-        }
+        // Conservatively treat every `&` followed by optional `(` and an
+        // identifier as address-of, matching `collect_addressed_names`. A
+        // previous-token filter misclassifies casts (`(int *)&x`,
+        // `(int *)(void *)&x`) and `return &x`-style forms because the token
+        // before `&` ends with `)` or another expression-ending token; a
+        // binary `&` right operand is only over-approximated, which drops
+        // guards (conservative for uninitialized-read reporting).
         let mut j = i + 1;
         while matches!(tokens.get(j), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "(") {
             j += 1;
@@ -66,17 +69,4 @@ pub(super) fn addr_escaped_names(tokens: &[Token]) -> BTreeSet<String> {
         }
     }
     set
-}
-
-fn token_ends_expr(tok: Option<&Token>) -> bool {
-    match tok.map(|t| &t.kind) {
-        Some(TokenKind::Ident(_))
-        | Some(TokenKind::IntLit(_))
-        | Some(TokenKind::FloatLit(_))
-        | Some(TokenKind::CharLit(_))
-        | Some(TokenKind::StringLit(_))
-        | Some(TokenKind::WideStringLit(_)) => true,
-        Some(TokenKind::Symbol(s)) => matches!(s.as_str(), ")" | "]" | "++" | "--"),
-        _ => false,
-    }
 }

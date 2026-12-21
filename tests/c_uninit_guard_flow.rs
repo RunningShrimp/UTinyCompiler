@@ -447,3 +447,156 @@ int main(void) { return bad(0); }
 ";
     check_has_uninit("negative-flag-alias-escape", src);
 }
+
+#[test]
+fn cast_address_escape_flag() {
+    let src = "\
+int bad(int c)
+{
+    int v;
+    int ok;
+    if (c) {
+        v = 1;
+        ok = 1;
+    } else {
+        ok = 0;
+    }
+    int *q = (int *)&ok;
+    *q = 1;
+    if (ok)
+        return v;
+    return 0;
+}
+int main(void) { return bad(0); }
+";
+    check_has_uninit("negative-cast-flag-alias", src);
+    let decl_init = "\
+int bad(int c) {
+    int v;
+    int ok = 0;
+    if (c) { v = 1; ok = 1; }
+    int *q = (int *)&ok;
+    *q = 1;
+    if (ok) return v;
+    return 0;
+}
+int main(void) { return bad(0); }
+";
+    check_has_uninit("negative-cast-flag-decl-init", decl_init);
+}
+
+#[test]
+fn double_cast_address_escape_flag() {
+    let src = "\
+int bad(int c)
+{
+    int v;
+    int ok;
+    if (c) {
+        v = 1;
+        ok = 1;
+    } else {
+        ok = 0;
+    }
+    int *q = (int *)(void *)&ok;
+    *q = 1;
+    if (ok)
+        return v;
+    return 0;
+}
+int main(void) { return bad(0); }
+";
+    check_has_uninit("negative-double-cast-flag-alias", src);
+}
+
+#[test]
+fn cast_address_escape_pointer() {
+    let src = "\
+struct node { int x; };
+void setp(struct node **pp, struct node *n) { *pp = n; }
+int bad(int c)
+{
+    struct node n = {0};
+    struct node *p = 0;
+    int v;
+    if (c) {
+        p = &n;
+        v = 5;
+    }
+    struct node **q = (struct node **)&p;
+    setp(q, &n);
+    if (p)
+        return v;
+    return 0;
+}
+int main(void) { return bad(0); }
+";
+    check_has_uninit("negative-cast-pointer-alias", src);
+}
+
+#[test]
+fn return_address_escape_shapes() {
+    let casted = "\
+static int *bad(int c)
+{
+    int n = 0;
+    int *v;
+    int ok;
+    if (c) {
+        v = &n;
+        ok = 1;
+    } else {
+        ok = 0;
+    }
+    if (c == 9)
+        return (int *)&ok;
+    if (ok)
+        return v;
+    return 0;
+}
+int main(void) { return bad(0) != 0; }
+";
+    check_has_uninit("negative-return-cast-address-alias", casted);
+    let double_casted = "\
+static int *bad(int c)
+{
+    int n = 0;
+    int *v;
+    int ok;
+    if (c) {
+        v = &n;
+        ok = 1;
+    } else {
+        ok = 0;
+    }
+    if (c == 9)
+        return (int *)(void *)&ok;
+    if (ok)
+        return v;
+    return 0;
+}
+int main(void) { return bad(0) != 0; }
+";
+    check_has_uninit("negative-return-double-cast-address-alias", double_casted);
+    let direct = "\
+static int *bad(int c)
+{
+    int n = 0;
+    int *v;
+    int ok;
+    if (c) {
+        v = &n;
+        ok = 1;
+    } else {
+        ok = 0;
+    }
+    if (c == 9)
+        return &ok;
+    if (ok)
+        return v;
+    return 0;
+}
+int main(void) { return bad(0) != 0; }
+";
+    check_has_uninit("negative-return-direct-address-alias", direct);
+}

@@ -7,6 +7,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let body_blk = self.new_reachable_block();
         let cond_blk = self.new_reachable_block();
         self.jump(body_blk);
+        let control = self.do_while_control_range();
         self.loops.push(LoopCtx {
             is_switch: false,
             continue_block: cond_blk,
@@ -14,7 +15,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             break_inits: Vec::new(),
             continue_inits: Vec::new(),
             has_break: false,
-            carry: self.loop_carry(),
+            carry: self.loop_carry(control),
         });
         self.clear_value_facts();
         self.current = body_blk;
@@ -55,9 +56,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// Lowers `while (cond) body`. The dispatch consumed the `while`.
     pub(super) fn parse_while_statement(&mut self) -> C11Result<bool> {
         let loop_span = self.tokens[self.index - 1].span.clone();
+        let ctrl_start = self.index;
         self.expect_sym("(")?;
         let cond = self.parse_expr()?;
         self.expect_sym(")")?;
+        let ctrl_end = self.index;
         // Idiomatic `while (1)` / `while (true)` is exempt; warn only on always-false `while (0)`
         if self.in_recovery_mode() && cond.const_int_value(self.env) == Some(0) {
             let mut w = Diagnostic::warning_with_span(
@@ -87,7 +90,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             break_inits: Vec::new(),
             continue_inits: Vec::new(),
             has_break: false,
-            carry: self.loop_carry(),
+            carry: self.loop_carry(Some((ctrl_start, ctrl_end))),
         });
         self.clear_value_facts();
         self.current = body_blk;
@@ -114,6 +117,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// Lowers `for (init; cond; post) body`. The dispatch consumed the `for`.
     pub(super) fn parse_for_statement(&mut self) -> C11Result<bool> {
         let loop_span = self.tokens[self.index - 1].span.clone();
+        let ctrl_start = self.index;
         self.scopes.push(BTreeMap::new());
         self.emit(InstructionV2::ScopeEnter);
         self.expect_sym("(")?;
@@ -156,6 +160,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Some(self.parse_expr()?)
         };
         self.expect_sym(")")?;
+        let ctrl_end = self.index;
         if let Some(ref pe) = post_expr {
             self.clear_post_null_markers(pe);
         }
@@ -170,7 +175,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             break_inits: Vec::new(),
             continue_inits: Vec::new(),
             has_break: false,
-            carry: self.loop_carry(),
+            carry: self.loop_carry(Some((ctrl_start, ctrl_end))),
         });
         self.clear_value_facts();
         self.current = body_blk;

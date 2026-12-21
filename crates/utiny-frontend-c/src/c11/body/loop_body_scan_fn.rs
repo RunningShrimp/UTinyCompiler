@@ -194,7 +194,7 @@ fn decl_keyword(name: &str) -> bool {
     )
 }
 
-fn looks_decl_start(toks: &[Token], i: usize, end: usize) -> bool {
+pub(super) fn looks_decl_start(toks: &[Token], i: usize, end: usize) -> bool {
     let Some(tok) = toks.get(i) else {
         return false;
     };
@@ -222,7 +222,12 @@ fn looks_decl_start(toks: &[Token], i: usize, end: usize) -> bool {
 /// Collects declarator identifiers from a declaration statement, skipping
 /// initializer expressions after a top-level `=` so `int off = seen ? last`
 /// does not mark `last` as declared inside the body.
-fn collect_decl_names(toks: &[Token], start: usize, end: usize, declared: &mut BTreeSet<String>) {
+pub(super) fn collect_decl_names(
+    toks: &[Token],
+    start: usize,
+    end: usize,
+    declared: &mut BTreeSet<String>,
+) {
     let mut par = 0usize;
     let mut brk = 0usize;
     let mut brc = 0usize;

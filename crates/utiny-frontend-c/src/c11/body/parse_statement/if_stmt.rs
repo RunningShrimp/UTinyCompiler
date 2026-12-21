@@ -67,7 +67,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let mut else_truthy = Vec::new();
         self.collect_truthy_when(&cond, false, &mut else_truthy);
         let saved_else_truthy = self.truthy_locals.len();
-        self.truthy_locals.extend(else_truthy);
+        self.truthy_locals.extend(else_truthy.iter().cloned());
         let else_truthy_ctx = self.truthy_locals.clone();
         self.apply_flag_implications(&cond, false);
         let mut else_restored = false;
@@ -119,6 +119,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 cond_guards: (guard_true.as_deref(), guard_false.as_deref()),
             });
             self.merge_branch_flags(&then_flags, &else_flags, then_term, else_term);
+            if then_term && !has_else {
+                self.clear_null_facts_on_else_continuation(&else_truthy);
+            }
         }
         self.current = match (then_exit, self.current) {
             (Some(y), Some(n)) => {
@@ -140,5 +143,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.flow_restored_fallthrough =
             (then_restored && !then_term) || (else_restored && !else_term);
         Ok(terminates)
+    }
+
+    /// When an `if` has no `else` and its `then` arm terminates, every path
+    /// reaching the continuation satisfies the condition's false polarity.
+    /// Plain locals proven truthy there are non-null, so a prior null
+    /// assignment cannot be reported as dereferenced (mm/page_alloc.c).
+    fn clear_null_facts_on_else_continuation(&mut self, else_truthy: &[String]) {
+        for name in else_truthy {
+            if let Some(loc) = self.find_local_mut(name) {
+                loc.definitely_null = false;
+            }
+        }
     }
 }

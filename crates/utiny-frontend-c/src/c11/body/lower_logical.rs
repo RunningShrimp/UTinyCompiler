@@ -50,12 +50,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.jump(Some(join));
 
         self.current = eval;
+        // `&&` evaluates the RHS when the left side is truthy; `||`
+        // evaluates it when the left side is falsy.
         let mut pushed = Vec::new();
-        if !short_val {
-            self.collect_truthy_when(left, true, &mut pushed);
-            for name in &pushed {
-                self.truthy_locals.push(name.clone());
-            }
+        self.collect_truthy_when(left, !short_val, &mut pushed);
+        for name in &pushed {
+            self.truthy_locals.push(name.clone());
         }
         let right_res = self.lower_condition(right);
         for _ in &pushed {

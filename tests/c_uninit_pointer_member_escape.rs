@@ -475,3 +475,174 @@ int main(void) { struct S s = {0}; return bad(&s); }
 ";
     check_clean("unrelated-field-alias-write", src);
 }
+
+#[test]
+fn alias_guard_same_alias_write_invalidates() {
+    let src = "\
+struct S { int flag; };
+int bad(struct S *p)
+{
+    int v;
+    int *q = &p->flag;
+    if (*q)
+        v = 1;
+    *q = 1;
+    if (*q)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return bad(&s); }
+";
+    check_has_uninit("alias-guard-same-alias-write", src);
+}
+
+#[test]
+fn alias_guard_paren_write_invalidates() {
+    let star_paren = "\
+struct S { int flag; };
+int bad(struct S *p)
+{
+    int v;
+    int *q = &p->flag;
+    if (*(q))
+        v = 1;
+    *(q) = 1;
+    if (*(q))
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return bad(&s); }
+";
+    check_has_uninit("alias-guard-star-paren-write", star_paren);
+    let paren_star = "\
+struct S { int flag; };
+int bad(struct S *p)
+{
+    int v;
+    int *q = &p->flag;
+    if ((*q))
+        v = 1;
+    (*q) = 1;
+    if ((*q))
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return bad(&s); }
+";
+    check_has_uninit("alias-guard-paren-star-write", paren_star);
+}
+
+#[test]
+fn alias_guard_direct_field_write_invalidates() {
+    let src = "\
+struct S { int flag; };
+int bad(struct S *p)
+{
+    int v;
+    int *q = &p->flag;
+    if (*q)
+        v = 1;
+    p->flag = 1;
+    if (*q)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return bad(&s); }
+";
+    check_has_uninit("alias-guard-direct-field-write", src);
+}
+
+#[test]
+fn alias_guard_other_alias_write_invalidates() {
+    let src = "\
+struct S { int flag; };
+int bad(struct S *p)
+{
+    int v;
+    int *q = &p->flag;
+    int *r = &p->flag;
+    if (*q)
+        v = 1;
+    *r = 1;
+    if (*q)
+        return v;
+    return 0;
+}
+int main(void) { struct S s = {0}; return bad(&s); }
+";
+    check_has_uninit("alias-guard-other-alias-write", src);
+}
+
+#[test]
+fn local_struct_alias_guard_write_invalidates() {
+    let src = "\
+struct S { int flag; };
+int bad(void)
+{
+    struct S s = {0};
+    int v;
+    int *q = &s.flag;
+    if (*q)
+        v = 1;
+    *q = 1;
+    if (*q)
+        return v;
+    return 0;
+}
+int main(void) { return bad(); }
+";
+    check_has_uninit("local-struct-alias-guard-write", src);
+}
+
+#[test]
+fn whole_struct_deref_assign_invalidates_field_guard() {
+    let src = "\
+struct S { int flag; };
+int bad(struct S *p, struct S *src)
+{
+    int v;
+    if (p->flag)
+        v = 1;
+    *p = *src;
+    if (p->flag)
+        return v;
+    return 0;
+}
+int main(void) { struct S a = {0}; struct S b = {1}; return bad(&a, &b); }
+";
+    check_has_uninit("whole-struct-deref-assign", src);
+}
+
+#[test]
+fn whole_struct_paren_deref_assign_invalidates() {
+    let paren = "\
+struct S { int flag; };
+int bad(struct S *p, struct S *src)
+{
+    int v;
+    if (p->flag)
+        v = 1;
+    (*p) = *src;
+    if (p->flag)
+        return v;
+    return 0;
+}
+int main(void) { struct S a = {0}; struct S b = {1}; return bad(&a, &b); }
+";
+    check_has_uninit("whole-struct-paren-deref-assign", paren);
+    let star_paren = "\
+struct S { int flag; };
+int bad(struct S *p, struct S *src)
+{
+    int v;
+    if (p->flag)
+        v = 1;
+    *(p) = *src;
+    if (p->flag)
+        return v;
+    return 0;
+}
+int main(void) { struct S a = {0}; struct S b = {1}; return bad(&a, &b); }
+";
+    check_has_uninit("whole-struct-star-paren-assign", star_paren);
+}

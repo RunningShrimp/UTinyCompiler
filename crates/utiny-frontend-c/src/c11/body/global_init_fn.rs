@@ -68,6 +68,7 @@ pub(in crate::c11) fn build_global_init_function(
         addressed: BTreeSet::new(),
         scopes: vec![BTreeMap::new()],
         loops: Vec::new(),
+        loop_control_depth: 0,
         next_slot: 0,
         blocks: Vec::new(),
         current: None,

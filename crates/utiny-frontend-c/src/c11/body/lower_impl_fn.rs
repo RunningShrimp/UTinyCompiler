@@ -85,6 +85,7 @@ pub(super) fn lower_impl(
         addressed,
         scopes: vec![initial_scope],
         loops: Vec::new(),
+        loop_control_depth: 0,
         next_slot: def.params.len(),
         blocks: Vec::new(),
         current: None,

@@ -95,7 +95,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.expect_sym(")")?;
         self.expect_sym(";")?;
         let always_true = cond.const_int_value(self.env).is_some_and(|v| v != 0);
-        self.lower_condition(&cond)?;
+        self.lower_loop_control(|this| this.lower_condition(&cond))?;
         let (yes, mut exit) = self.branch();
         if let (Some(y), Some(b)) = (yes, body_blk) {
             self.blocks[y].terminator = TerminatorV2::Jump { target: b };
@@ -144,7 +144,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let head = self.new_reachable_block();
         self.jump(head);
         self.current = head;
-        self.lower_condition(&cond)?;
+        self.lower_loop_control(|this| this.lower_condition(&cond))?;
         let (body_blk, mut exit) = self.branch();
         self.loops.push(LoopCtx {
             is_switch: false,
@@ -207,7 +207,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             .as_ref()
             .is_none_or(|c| c.const_int_value(self.env).is_some_and(|v| v != 0));
         let (body_blk, mut exit) = if let Some(ref c) = cond {
-            self.lower_condition(c)?;
+            self.lower_loop_control(|this| this.lower_condition(c))?;
             self.branch()
         } else {
             (head, None)
@@ -245,10 +245,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if let Some(ref pe) = post_expr {
             self.merge_break_inits(&ctx.continue_inits, body_fallthrough, &loop_span, false);
             self.current = post_blk;
-            let t = self.lower_expr(pe)?;
-            if t != C11Type::Void {
-                self.emit(InstructionV2::Drop);
-            }
+            self.lower_loop_control(|this| {
+                let t = this.lower_expr(pe)?;
+                if t != C11Type::Void {
+                    this.emit(InstructionV2::Drop);
+                }
+                Ok(())
+            })?;
             self.jump(head);
         }
         if !ctx.breaks.is_empty() {

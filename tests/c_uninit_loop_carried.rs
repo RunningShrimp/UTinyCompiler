@@ -323,3 +323,83 @@ int main(void) { return f(3); }
 ";
     check_has_uninit("guard-nonzero-entry", src);
 }
+
+#[test]
+fn nested_inner_for_condition_self_mutating_guard_reports() {
+    let src = "\
+int f(int *a, int n)
+{
+    int last;
+    int g = 0;
+    int sum = 0;
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < (g ? (sum += last, 1) : (g = 1)); j++) {
+        }
+        last = a[i];
+    }
+    return sum;
+}
+int main(void) { int a[2] = {0, 1}; return f(a, 2); }
+";
+    check_has_uninit("nested-inner-for-cond-self-mutate", src);
+}
+
+#[test]
+fn nested_inner_while_condition_self_mutating_guard_reports() {
+    let src = "\
+int f(int *a, int n)
+{
+    int last;
+    int g = 0;
+    int sum = 0;
+    for (int i = 0; i < n; i++) {
+        while (g ? (sum += last, 0) : (g = 1, 1)) {
+        }
+        last = a[i];
+    }
+    return sum;
+}
+int main(void) { int a[2] = {0, 1}; return f(a, 2); }
+";
+    check_has_uninit("nested-inner-while-cond-self-mutate", src);
+}
+
+#[test]
+fn nested_inner_for_post_self_mutating_guard_reports() {
+    let src = "\
+int f(int *a, int n)
+{
+    int last;
+    int g = 0;
+    int sum = 0;
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < 2; j++, (g ? (sum += last, 0) : (g = 1, 0))) {
+        }
+        last = a[i];
+    }
+    return sum;
+}
+int main(void) { int a[2] = {0, 1}; return f(a, 2); }
+";
+    check_has_uninit("nested-inner-for-post-self-mutate", src);
+}
+
+#[test]
+fn nested_inner_for_condition_guard_mutated_in_post_reports() {
+    let src = "\
+int f(int *a, int n)
+{
+    int last;
+    int g = 0;
+    int sum = 0;
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < (g ? (sum += last, 1) : 1); (g = 1)) {
+        }
+        last = a[i];
+    }
+    return sum;
+}
+int main(void) { int a[2] = {0, 1}; return f(a, 2); }
+";
+    check_has_uninit("nested-inner-for-cond-guard-post-mutate", src);
+}

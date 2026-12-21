@@ -39,6 +39,9 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     pub(super) scopes: Vec<BTreeMap<String, Local>>,
     pub(super) block_fn_scopes: Vec<BTreeMap<String, Signature>>,
     pub(super) loops: Vec<LoopCtx>,
+    /// r18 card 24: non-zero while lowering a loop condition or `for` post
+    /// expression; loop-carried release must not borrow an enclosing loop.
+    pub(super) loop_control_depth: usize,
     pub(super) next_slot: usize,
     pub(super) blocks: Vec<BlockIrV2>,
     pub(super) current: Option<usize>,

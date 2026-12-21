@@ -95,6 +95,19 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         carry
     }
 
+    /// r18 card 24: lowers a loop condition or `for` post expression with the
+    /// carried-release barrier raised, so a nested loop's control expression
+    /// cannot borrow the enclosing loop's body proof.
+    pub(super) fn lower_loop_control<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> C11Result<T>,
+    ) -> C11Result<T> {
+        self.loop_control_depth += 1;
+        let res = f(self);
+        self.loop_control_depth -= 1;
+        res
+    }
+
     /// True when `name` (`local`) is read uninitialized inside a loop body
     /// but is proven initialized on every previous iteration carrying this
     /// path, under a guard that is false at loop entry and unwritten before
@@ -105,6 +118,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         local: &Local,
         read_start: usize,
     ) -> bool {
+        // r18 card 24: loop condition/post expressions are re-evaluated
+        // inside the enclosing iteration before its back-edge assignment, so
+        // an enclosing loop's lexical entry facts and body scan are stale.
+        if self.loop_control_depth > 0 {
+            return false;
+        }
         // Only the outermost real loop may use loop-carried release.  A
         // nested loop's first actual execution may happen after an enclosing
         // iteration skipped it (zero-trip inner loop) or changed the guard,

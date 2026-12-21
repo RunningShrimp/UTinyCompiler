@@ -16,8 +16,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         expected: &C11Type,
         span: &Range<usize>,
     ) -> C11Result<()> {
-        if let C11Type::Array(elem_ty, len) = expected {
-            if matches!(**elem_ty, C11Type::Char | C11Type::SChar | C11Type::UChar) {
+        if let C11Type::Array(elem_ty, len) = expected.strip_aligned() {
+            if matches!(
+                elem_ty.strip_aligned(),
+                C11Type::Char | C11Type::SChar | C11Type::UChar
+            ) {
                 let str_bytes = match init {
                     InitItem::Expr(Expr::StringLit(bytes, _)) => Some(bytes.as_slice()),
                     InitItem::List(items, _) => match items.as_slice() {

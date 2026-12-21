@@ -91,7 +91,7 @@ pub(super) fn guard_escapes(tokens: &[Token]) -> GuardEscapes {
         {
             out.names.insert(name.to_owned());
         }
-        if sym(Some(tok), "&") {
+        if sym(Some(tok), "&") && is_unary_amp(tokens, i) {
             if !safe_amps.contains(&i)
                 && let Some((path, _)) = parse_path(tokens, i + 1)
                 && path.contains(':')
@@ -136,4 +136,22 @@ pub(super) fn guard_escapes(tokens: &[Token]) -> GuardEscapes {
     }
     out.paths.extend(guard_lvalue_fn::fallback_paths(tokens));
     out
+}
+
+/// Distinguishes unary address-of `&x` from binary bitwise-and `x & y`
+/// (where the operand after `&` can also be an identifier).
+fn is_unary_amp(tokens: &[Token], i: usize) -> bool {
+    match i
+        .checked_sub(1)
+        .and_then(|p| tokens.get(p))
+        .map(|t| &t.kind)
+    {
+        None => true,
+        Some(TokenKind::Ident(_)) => false,
+        // `)` may close a cast before a unary `&flag`, so keep it conservative;
+        // `]`/`++`/`--` can only end the left operand of a binary `&`.
+        Some(TokenKind::Symbol(s)) => !matches!(s.as_str(), "]" | "++" | "--"),
+        Some(TokenKind::Keyword(_)) => true,
+        Some(_) => false,
+    }
 }

@@ -177,6 +177,8 @@ enum CondKey {
     Var(String),
     Deref(Box<CondKey>),
     Field(Box<CondKey>, String),
+    BitMask(Box<CondKey>),
+    Compare(Box<CondKey>),
 }
 
 fn parse_cond_key(toks: &[&str]) -> Option<CondKey> {
@@ -187,6 +189,23 @@ fn parse_cond_key(toks: &[&str]) -> Option<CondKey> {
             let field = toks[toks.len() - 1].to_owned();
             let base = parse_cond_key(&toks[1..toks.len() - 1])?;
             Some(CondKey::Field(Box::new(base), field))
+        }
+        "m" if toks.len() >= 4 => {
+            let (&mask, rest) = toks.split_last()?;
+            mask.parse::<i128>().ok()?;
+            let base = parse_cond_key(&rest[1..])?;
+            Some(CondKey::BitMask(Box::new(base)))
+        }
+        "c" if toks.len() >= 5 => {
+            let (&value, rest) = toks.split_last()?;
+            let (&op, rest) = rest.split_last()?;
+            if !matches!(op, "eq" | "ne" | "lt" | "le" | "gt" | "ge")
+                || value.parse::<i128>().is_err()
+            {
+                return None;
+            }
+            let base = parse_cond_key(&rest[1..])?;
+            Some(CondKey::Compare(Box::new(base)))
         }
         _ => None,
     }
@@ -214,6 +233,7 @@ fn eval_key(key: &CondKey, aliases: &BTreeMap<String, BTreeSet<String>>) -> Eval
             Eval::Path(path) => Eval::Path(format!("{path}:{field}")),
             Eval::Unresolved => Eval::Unresolved,
         },
+        CondKey::BitMask(inner) | CondKey::Compare(inner) => eval_key(inner, aliases),
     }
 }
 

@@ -196,6 +196,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     out.push(name.clone());
                 }
                 if let Some(tag) = self.condition_tag(expr, when_true)
+                    && !unstable.iter().any(|name| guard_mentions(&tag, name))
                     && !out.contains(&tag)
                 {
                     out.push(tag);
@@ -212,17 +213,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             when_true = !when_true;
             cur = inner;
         }
-        condition_key(cur).map(|k| format!("$cond:{k}:{}", if when_true { 'T' } else { 'F' }))
-    }
-}
-
-fn condition_key(expr: &Expr) -> Option<String> {
-    match expr {
-        Expr::Var(name, _) => Some(format!("v:{name}")),
-        Expr::Field(base, field, _) => Some(format!("f:{}:{field}", condition_key(base)?)),
-        Expr::Arrow(base, field, _) => Some(format!("a:{}:{field}", condition_key(base)?)),
-        Expr::Deref(base, _) => Some(format!("d:{}", condition_key(base)?)),
-        Expr::Cast(_, base, _) => condition_key(base),
-        _ => None,
+        self.condition_key(cur)
+            .map(|k| format!("$cond:{k}:{}", if when_true { 'T' } else { 'F' }))
     }
 }

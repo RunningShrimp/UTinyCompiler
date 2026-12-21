@@ -216,7 +216,7 @@ out:
 }
 
 #[test]
-fn unshadowed_null_and_macro_zero_rhs_check_clean() {
+fn macro_null_zero_rhs_checks_clean_and_bare_null_ident_reports() {
     let src = format!(
         "{USE2}\
 #define NULL ((void *)0)
@@ -233,6 +233,8 @@ void f(int c, void *p)
 "
     );
     check_clean("macro-null-zero-rhs", &src);
+    // r18-c63: a bare, unexpanded `NULL` identifier is no longer accepted as
+    // a zero constant; only macro-expanded casts/literals and C23 keywords are.
     let src = format!(
         "{USE2}\
 void f(int c, void *p)
@@ -247,7 +249,7 @@ void f(int c, void *p)
 }}
 "
     );
-    check_clean("bare-unbound-null-zero-rhs", &src);
+    check_has_uninit("bare-null-ident-not-zero-rhs", &src);
 }
 
 #[test]

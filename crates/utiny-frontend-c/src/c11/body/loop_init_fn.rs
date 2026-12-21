@@ -171,7 +171,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         // r18-c62: a function-level goto back to a label before the loop can
         // re-enter it with non-zero lexical entry facts, invalidating both the
         // pairing proof and the body-summary fallback below.
-        if guard_ctrl_scan_fn::backward_reentry(self.tokens, body_lo) {
+        // r18-c63: parenthesized statement-expression control flow can bypass
+        // the summary fallback too, so reject it before both proof paths.
+        if guard_ctrl_scan_fn::backward_reentry(self.tokens, body_lo)
+            || guard_ctrl_scan_fn::has_paren_control(self.tokens, body_lo, body_hi)
+        {
             return false;
         }
         if local.declaration.end > carry.body_start_byte || local.is_static_or_global {

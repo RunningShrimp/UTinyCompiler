@@ -55,6 +55,7 @@ mod init_tree_insert_fn;
 mod int128_guard_fn;
 mod local;
 mod loop_body_scan_fn;
+mod loop_decl_scan_fn;
 mod loop_init_fn;
 mod loop_syntax_scan_fn;
 mod lower_addr_builtin_fn;

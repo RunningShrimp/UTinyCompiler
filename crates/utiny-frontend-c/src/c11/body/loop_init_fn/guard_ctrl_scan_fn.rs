@@ -56,11 +56,13 @@ fn is_label_prefix(tok: &Token) -> bool {
 }
 
 /// True when the whole function token slice contains a `goto` (or computed
-/// `goto`, or `asm goto`) that may jump to a label defined before the loop
-/// body at `body_lo`, re-entering the loop with stale entry facts.
+/// `goto`, or `asm goto`) that may jump back to a label defined before the
+/// loop body at `body_lo`, re-entering the loop with stale entry facts.
+/// Forward gotos (the `goto` token precedes its target label) do not re-enter.
 pub(super) fn backward_reentry(toks: &[Token], body_lo: usize) -> bool {
     let limit = body_lo.min(toks.len());
-    let pre_labels = collect_pre_labels(&toks[..limit]);
+    let pre_labels = collect_label_positions(&toks[..limit]);
+    let all_labels = collect_label_positions(toks);
     let mut i = 0;
     while i < toks.len() {
         let Some(w) = word(&toks[i]) else {
@@ -77,11 +79,15 @@ pub(super) fn backward_reentry(toks: &[Token], body_lo: usize) -> bool {
             let Some(target) = word(next) else {
                 return true;
             };
-            if pre_labels.contains(target) {
+            if pre_labels
+                .get(target)
+                .is_some_and(|positions| positions.iter().any(|&label_idx| label_idx < i))
+            {
                 return true;
             }
         } else if matches!(w, "asm" | "__asm" | "__asm__" | "asm_inline")
             && asm_has_goto(toks, i + 1)
+            && !all_labels.is_empty()
         {
             return true;
         }
@@ -90,10 +96,10 @@ pub(super) fn backward_reentry(toks: &[Token], body_lo: usize) -> bool {
     false
 }
 
-fn collect_pre_labels(toks: &[Token]) -> BTreeSet<String> {
-    let mut labels = BTreeSet::new();
-    for i in 0..toks.len() {
-        let TokenKind::Ident(name) = &toks[i].kind else {
+fn collect_label_positions(toks: &[Token]) -> BTreeMap<String, Vec<usize>> {
+    let mut labels: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, tok) in toks.iter().enumerate() {
+        let TokenKind::Ident(name) = &tok.kind else {
             continue;
         };
         if !toks.get(i + 1).is_some_and(|t| tok_sym(t, ":")) {
@@ -103,7 +109,7 @@ fn collect_pre_labels(toks: &[Token]) -> BTreeSet<String> {
         let excluded =
             prev.is_some_and(|t| tok_sym(t, "?") || tok_sym(t, ".") || word(t) == Some("case"));
         if !excluded {
-            labels.insert(name.clone());
+            labels.entry(name.clone()).or_default().push(i);
         }
     }
     labels

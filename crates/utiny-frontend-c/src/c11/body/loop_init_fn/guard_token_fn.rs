@@ -27,11 +27,13 @@ pub(super) fn parse_simple_assign(
     Some((start, start + 1, name.clone()))
 }
 
-/// True when the RHS tokens are a null/zero constant after preprocessing,
-/// including `0`, `false`, unshadowed `NULL`/`nullptr`, `(void *)0`, casts
-/// and redundant parentheses.  A bare `NULL`/`nullptr` identifier bound as
-/// a local, parameter, global, enumerator or constexpr is not a zero constant.
-pub(super) fn is_zero_tokens(toks: &[Token], bound: &BTreeSet<String>) -> bool {
+/// True when the RHS tokens are a zero constant after preprocessing:
+/// integer/char literal zero, C23 keyword `false`/`nullptr`, casts such as
+/// `(void *)0`, and redundant parentheses.  A bare identifier is never a
+/// zero constant (`NULL` must arrive expanded by the preprocessor), so a
+/// local, parameter, global, enumerator or constexpr named `NULL`,
+/// `nullptr` or `false` cannot be mistaken for null.
+pub(super) fn is_zero_tokens(toks: &[Token]) -> bool {
     let mut s = toks;
     loop {
         if s.len() >= 2 && tok_sym(&s[0], "(") && matching_paren_close(s, 0) == Some(s.len() - 1) {
@@ -48,9 +50,6 @@ pub(super) fn is_zero_tokens(toks: &[Token], bound: &BTreeSet<String>) -> bool {
             TokenKind::IntLit(lit) => lit_is_zero(lit),
             TokenKind::CharLit(v) => *v == 0,
             TokenKind::Keyword(k) => k == "false" || k == "nullptr",
-            TokenKind::Ident(name) => {
-                (name == "NULL" || name == "nullptr") && !bound.contains(name)
-            }
             _ => false,
         };
     }
@@ -59,7 +58,7 @@ pub(super) fn is_zero_tokens(toks: &[Token], bound: &BTreeSet<String>) -> bool {
         && close + 1 < s.len()
         && looks_like_type_tokens(&s[1..close])
     {
-        return is_zero_tokens(&s[close + 1..], bound);
+        return is_zero_tokens(&s[close + 1..]);
     }
     false
 }

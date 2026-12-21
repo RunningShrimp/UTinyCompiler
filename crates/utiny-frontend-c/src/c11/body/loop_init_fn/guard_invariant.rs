@@ -111,54 +111,13 @@ pub(super) fn guard_pairing_proof(
     if !writes_are_supported(toks, body_lo, body_hi, guard, name, &guard_ops, &target_ops) {
         return false;
     }
-    let bound = zero_bound_names(lowerer, &col.declared);
     col.guard_writes
         .iter()
-        .all(|w| paired(toks, read_idx, w, name, &bound))
+        .all(|w| paired(toks, read_idx, w, name))
 }
 
-/// Names whose bare `NULL`/`nullptr` tokens may denote a non-zero object:
-/// visible locals/parameters, declarations in the loop body, globals, and
-/// enumerators/constexpr constants.
-fn zero_bound_names(
-    lowerer: &BodyLowerer<'_, '_, '_>,
-    declared: &BTreeSet<String>,
-) -> BTreeSet<String> {
-    let mut bound = BTreeSet::new();
-    for scope in &lowerer.scopes {
-        for name in scope.keys() {
-            bound.insert(name.clone());
-        }
-    }
-    for name in declared {
-        bound.insert(name.clone());
-    }
-    for gv in lowerer.symbols.globals {
-        bound.insert(gv.name.clone());
-    }
-    for name in lowerer.env.enum_consts.keys() {
-        bound.insert(name.clone());
-    }
-    for name in lowerer.env.constexpr_vals.keys() {
-        bound.insert(name.clone());
-    }
-    for name in lowerer.visible.keys() {
-        bound.insert((*name).to_owned());
-    }
-    for name in lowerer.symbols.signatures.keys() {
-        bound.insert(name.clone());
-    }
-    bound
-}
-
-fn paired(
-    toks: &[Token],
-    read_idx: usize,
-    w: &GuardWrite,
-    target: &str,
-    bound: &BTreeSet<String>,
-) -> bool {
-    if is_zero_tokens(&toks[w.rhs.0..w.rhs.1], bound) {
+fn paired(toks: &[Token], read_idx: usize, w: &GuardWrite, target: &str) -> bool {
+    if is_zero_tokens(&toks[w.rhs.0..w.rhs.1]) {
         return true;
     }
     if !w.direct_block {

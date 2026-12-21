@@ -13,7 +13,10 @@ use super::super::loop_body_scan_fn::looks_decl_start;
 use super::super::loop_syntax_scan_fn::{skip_to_semi, tok_sym};
 use super::super::*;
 use super::LoopCarry;
-use super::guard_token_fn::{ASSIGN_OPS, ident_after_prefix, lhs_root_before, parse_simple_assign};
+use super::guard_ctrl_scan_fn::{backward_reentry, has_paren_control};
+use super::guard_token_fn::{
+    ASSIGN_OPS, ident_after_prefix, is_zero_tokens, lhs_root_before, parse_simple_assign,
+};
 use super::guard_walk_fn::{Collector, GuardWrite, is_barrier};
 
 pub(super) fn guard_pairing_proof(
@@ -28,6 +31,9 @@ pub(super) fn guard_pairing_proof(
         return false;
     };
     let toks = lowerer.tokens;
+    if backward_reentry(toks, body_lo) || has_paren_control(toks, body_lo, body_hi) {
+        return false;
+    }
     let Some(read_rel) = toks[body_lo..body_hi]
         .iter()
         .position(|t| t.span.start == read_start)
@@ -105,13 +111,54 @@ pub(super) fn guard_pairing_proof(
     if !writes_are_supported(toks, body_lo, body_hi, guard, name, &guard_ops, &target_ops) {
         return false;
     }
+    let bound = zero_bound_names(lowerer, &col.declared);
     col.guard_writes
         .iter()
-        .all(|w| paired(toks, read_idx, w, name))
+        .all(|w| paired(toks, read_idx, w, name, &bound))
 }
 
-fn paired(toks: &[Token], read_idx: usize, w: &GuardWrite, target: &str) -> bool {
-    if w.rhs_null {
+/// Names whose bare `NULL`/`nullptr` tokens may denote a non-zero object:
+/// visible locals/parameters, declarations in the loop body, globals, and
+/// enumerators/constexpr constants.
+fn zero_bound_names(
+    lowerer: &BodyLowerer<'_, '_, '_>,
+    declared: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut bound = BTreeSet::new();
+    for scope in &lowerer.scopes {
+        for name in scope.keys() {
+            bound.insert(name.clone());
+        }
+    }
+    for name in declared {
+        bound.insert(name.clone());
+    }
+    for gv in lowerer.symbols.globals {
+        bound.insert(gv.name.clone());
+    }
+    for name in lowerer.env.enum_consts.keys() {
+        bound.insert(name.clone());
+    }
+    for name in lowerer.env.constexpr_vals.keys() {
+        bound.insert(name.clone());
+    }
+    for name in lowerer.visible.keys() {
+        bound.insert((*name).to_owned());
+    }
+    for name in lowerer.symbols.signatures.keys() {
+        bound.insert(name.clone());
+    }
+    bound
+}
+
+fn paired(
+    toks: &[Token],
+    read_idx: usize,
+    w: &GuardWrite,
+    target: &str,
+    bound: &BTreeSet<String>,
+) -> bool {
+    if is_zero_tokens(&toks[w.rhs.0..w.rhs.1], bound) {
         return true;
     }
     if !w.direct_block {

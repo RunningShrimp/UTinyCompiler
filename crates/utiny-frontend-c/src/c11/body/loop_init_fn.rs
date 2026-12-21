@@ -17,6 +17,7 @@ use super::loop_body_scan_fn::scan_loop_body;
 use super::loop_syntax_scan_fn::{matching_brace, skip_parens, tok_kw, tok_sym};
 use super::*;
 
+mod guard_ctrl_scan_fn;
 mod guard_invariant;
 mod guard_token_fn;
 mod guard_walk_fn;
@@ -167,6 +168,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let Some((body_lo, body_hi)) = carry.body_token_range else {
             return false;
         };
+        // r18-c62: a function-level goto back to a label before the loop can
+        // re-enter it with non-zero lexical entry facts, invalidating both the
+        // pairing proof and the body-summary fallback below.
+        if guard_ctrl_scan_fn::backward_reentry(self.tokens, body_lo) {
+            return false;
+        }
         if local.declaration.end > carry.body_start_byte || local.is_static_or_global {
             return false;
         }

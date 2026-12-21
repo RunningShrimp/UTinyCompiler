@@ -28,8 +28,10 @@ pub(super) fn parse_simple_assign(
 }
 
 /// True when the RHS tokens are a null/zero constant after preprocessing,
-/// including `0`, `NULL`, `(void *)0`, casts and redundant parentheses.
-pub(super) fn is_zero_tokens(toks: &[Token]) -> bool {
+/// including `0`, `false`, unshadowed `NULL`/`nullptr`, `(void *)0`, casts
+/// and redundant parentheses.  A bare `NULL`/`nullptr` identifier bound as
+/// a local, parameter, global, enumerator or constexpr is not a zero constant.
+pub(super) fn is_zero_tokens(toks: &[Token], bound: &BTreeSet<String>) -> bool {
     let mut s = toks;
     loop {
         if s.len() >= 2 && tok_sym(&s[0], "(") && matching_paren_close(s, 0) == Some(s.len() - 1) {
@@ -45,7 +47,10 @@ pub(super) fn is_zero_tokens(toks: &[Token]) -> bool {
         return match &s[0].kind {
             TokenKind::IntLit(lit) => lit_is_zero(lit),
             TokenKind::CharLit(v) => *v == 0,
-            TokenKind::Ident(name) => name == "NULL" || name == "nullptr",
+            TokenKind::Keyword(k) => k == "false" || k == "nullptr",
+            TokenKind::Ident(name) => {
+                (name == "NULL" || name == "nullptr") && !bound.contains(name)
+            }
             _ => false,
         };
     }
@@ -54,7 +59,7 @@ pub(super) fn is_zero_tokens(toks: &[Token]) -> bool {
         && close + 1 < s.len()
         && looks_like_type_tokens(&s[1..close])
     {
-        return is_zero_tokens(&s[close + 1..]);
+        return is_zero_tokens(&s[close + 1..], bound);
     }
     false
 }

@@ -7,7 +7,7 @@ use super::super::loop_syntax_scan_fn::{
     matching_brace, skip_parens, skip_to_semi, tok_kw, tok_sym,
 };
 use super::super::*;
-use super::guard_token_fn::{is_zero_tokens, parse_simple_assign};
+use super::guard_token_fn::parse_simple_assign;
 
 pub(super) struct GuardWrite {
     pub(super) lhs_idx: usize,
@@ -15,7 +15,7 @@ pub(super) struct GuardWrite {
     pub(super) stmt_end: usize,
     pub(super) block: (usize, usize),
     pub(super) direct_block: bool,
-    pub(super) rhs_null: bool,
+    pub(super) rhs: (usize, usize),
 }
 
 pub(super) struct TargetAssign {
@@ -116,14 +116,13 @@ impl<'a> Collector<'a> {
         };
         if let Some((lhs_idx, op_idx, name)) = parse_simple_assign(self.toks, i, ni) {
             if name == self.guard {
-                let rhs_null = is_zero_tokens(&self.toks[op_idx + 1..ni - 1]);
                 self.guard_writes.push(GuardWrite {
                     lhs_idx,
                     op_idx,
                     stmt_end: ni,
                     block,
                     direct_block: direct,
-                    rhs_null,
+                    rhs: (op_idx + 1, ni - 1),
                 });
             } else if name == self.target {
                 self.target_assigns.push(TargetAssign { op_idx });

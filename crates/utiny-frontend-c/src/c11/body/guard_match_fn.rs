@@ -56,14 +56,26 @@ pub(super) fn addr_escaped_names(tokens: &[Token]) -> BTreeSet<String> {
         // before `&` ends with `)` or another expression-ending token; a
         // binary `&` right operand is only over-approximated, which drops
         // guards (conservative for uninitialized-read reporting).
+        //
+        // `&ptr->field` only takes the address of a member of the pointed-to
+        // object; it does not expose the pointer variable's own storage, so
+        // `ptr` itself does not escape and `ptr->field` guards stay valid
+        // (dmaengine.h:1125). Keep every other form conservative: `&x`,
+        // `&(x)`, `&x[...]`, `&obj.field`, casts and `return &x` all still
+        // mark the named local as escaped.
         let mut j = i + 1;
         while matches!(tokens.get(j), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "(") {
             j += 1;
         }
-        if let Some(Token {
-            kind: TokenKind::Ident(name),
-            ..
-        }) = tokens.get(j)
+        let followed_by_arrow = matches!(
+            tokens.get(j + 1),
+            Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "->"
+        );
+        if !followed_by_arrow
+            && let Some(Token {
+                kind: TokenKind::Ident(name),
+                ..
+            }) = tokens.get(j)
         {
             set.insert(name.clone());
         }

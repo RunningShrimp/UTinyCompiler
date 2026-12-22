@@ -227,7 +227,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.clear_value_facts();
         let pre_flow = self.flow_truthy.clone();
         self.current = body_blk;
+        let body_start = self.index;
         self.parse_substatement()?;
+        let body_end = self.index;
         let body_restored = self.flow_restored_fallthrough;
         let body_fallthrough = self.current.is_some();
         self.jump(cont);
@@ -254,11 +256,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 // The post expression is unreachable from the loop head:
                 // type-check it in a dead zone so it neither commits
                 // initialization state nor reports runtime uninitialized
-                // reads. Restore the inherited dead-state count on both
-                // success and error paths.
+                // reads. A function-level goto into a label in the body can
+                // still detour to the post expression at runtime; keep the
+                // parent live-check behavior in that case. Restore the
+                // inherited dead-state count on both success and error paths.
                 self.current = None;
+                let dead_post = !self.loop_body_has_external_label_entry(body_start..body_end);
                 let saved_dead = self.const_dead;
-                self.const_dead += 1;
+                if dead_post {
+                    self.const_dead += 1;
+                }
                 let post_res = self.lower_loop_control(|this| {
                     let t = this.lower_discarded_expr(pe)?;
                     if t != C11Type::Void {

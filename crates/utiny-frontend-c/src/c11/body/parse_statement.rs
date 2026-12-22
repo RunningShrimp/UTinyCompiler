@@ -3,6 +3,7 @@ use super::*;
 mod case_range_fn;
 mod control_flow;
 mod expr_stmt;
+mod for_post_detour_fn;
 mod if_stmt;
 mod loop_termination_fn;
 mod loops;

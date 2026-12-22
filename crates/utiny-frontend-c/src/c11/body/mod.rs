@@ -46,6 +46,7 @@ mod global_init_chunk_fn;
 mod global_init_flex_fn;
 mod global_init_fn;
 mod global_init_refs_fn;
+mod goto_guard_fn;
 mod guard_alias_fn;
 mod guard_match_fn;
 mod guard_scan_fn;
@@ -121,6 +122,7 @@ use asm_goto_flow::AsmGotoCtx;
 use emit_unary_arith::{binary_op, int_width_bounds};
 use flow_facts_fn::{IfFlowInput, guard_matches_facts, guard_segments};
 pub(super) use global_init_fn::build_global_init_function;
+use goto_guard_fn::GotoEdgeSnap;
 use guard_match_fn::{GuardEscapes, guard_escapes, guard_mentions};
 use init_flow_fn::BranchMerge;
 use local::{

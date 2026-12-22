@@ -164,6 +164,20 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
     }
 
+    /// Shared entry for scopes pushed by `parse_block(true)` and
+    /// `enter_manual_scope`: pushes every lexical layer, including the shadow
+    /// save layer, together so push/pop pairs cannot drift apart.
+    pub(super) fn push_pushed_scope(&mut self) {
+        self.scopes.push(BTreeMap::new());
+        self.shadow_saves.push(BTreeMap::new());
+        self.block_fn_scopes.push(BTreeMap::new());
+        self.env.local_type_scopes.push(BTreeMap::new());
+        self.env.push_local_enum_scope();
+        self.env.local_typedef_scopes.push(BTreeMap::new());
+        self.env.push_local_tag_scope();
+        self.emit(InstructionV2::ScopeEnter);
+    }
+
     /// Shared cleanup for scopes pushed by `parse_block(true)` and
     /// `enter_manual_scope`: pops the local stacks, emits `ScopeExit` when
     /// requested, checks unused locals, and restores outer shadow state.

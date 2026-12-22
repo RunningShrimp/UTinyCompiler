@@ -16,6 +16,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 list.retain(|(n, decl)| {
                     self.find_local(n)
                         .is_some_and(|loc| loc.declaration == *decl)
+                        && !escaped.blocks_guard(n)
                 });
             }
             self.flag_implies.insert(name.to_owned(), filtered);
@@ -23,17 +24,21 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.flag_implies.remove(name);
         }
         for fact in &save.flow_facts {
-            if !self.flow_truthy.iter().any(|f| f == fact) && self.flow_fact_allowed(fact) {
+            if !escaped.blocks_guard(fact)
+                && !self.flow_truthy.iter().any(|f| f == fact)
+                && self.flow_fact_allowed(fact)
+            {
                 self.flow_truthy.push(fact.clone());
             }
         }
         for fact in &save.truthy_facts {
-            if !self.truthy_locals.iter().any(|f| f == fact) {
+            if !escaped.blocks_guard(fact) && !self.truthy_locals.iter().any(|f| f == fact) {
                 self.truthy_locals.push(fact.clone());
             }
         }
         for g in &save.guards {
             if g.cond_unresolved
+                || escaped.blocks_guard(&g.guard)
                 || !g
                     .cond_locals
                     .iter()
@@ -63,7 +68,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             let flag_ok = imp
                 .flag_ref
                 .as_ref()
-                .is_some_and(|r| self.shadow_ref_unchanged(r, &escaped));
+                .is_some_and(|r| self.shadow_ref_unchanged(r, &escaped))
+                && !escaped.blocks_guard(&imp.flag_name);
             if !flag_ok {
                 continue;
             }

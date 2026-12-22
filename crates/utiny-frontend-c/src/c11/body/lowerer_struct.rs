@@ -8,7 +8,7 @@ use super::*;
 pub(super) type InitSnapEntry = (InitState, bool, ValueFact);
 pub(super) type InitSnap = Vec<BTreeMap<String, InitSnapEntry>>;
 /// Forward `goto` snapshots keyed by the resolved target block.
-pub(super) type GotoEdgeSnaps = BTreeMap<usize, Vec<InitSnap>>;
+pub(super) type GotoEdgeSnaps = BTreeMap<usize, Vec<GotoEdgeSnap>>;
 
 /// Per-path state of a local boolean/integer flag: it either was assigned a
 /// known zero (cannot be truthy) or implies that the listed locals are

@@ -63,12 +63,57 @@ impl GuardEscapes {
         {
             return true;
         }
-        match resolve_guard_target(guard, &self.aliases) {
-            GuardTarget::Path(g) => self.paths.iter().any(|p| paths_overlap(&g, p)),
-            GuardTarget::Unresolved => true,
-            GuardTarget::Bare => false,
+        let target = match resolve_guard_target(guard, &self.aliases) {
+            GuardTarget::Path(g) => g,
+            GuardTarget::Unresolved => return true,
+            GuardTarget::Bare => return false,
+        };
+        let Some(targets) = expand_alias_paths(&target, &self.aliases) else {
+            return true;
+        };
+        self.paths
+            .iter()
+            .any(|p| match expand_alias_paths(p, &self.aliases) {
+                Some(written) => written
+                    .iter()
+                    .any(|w| targets.iter().any(|t| paths_overlap(t, w))),
+                None => true,
+            })
+    }
+}
+
+fn expand_alias_paths(
+    path: &str,
+    aliases: &BTreeMap<String, BTreeSet<String>>,
+) -> Option<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    let mut work = vec![path.to_owned()];
+    let mut steps = 0usize;
+    while let Some(cur) = work.pop() {
+        steps += 1;
+        if steps > 256 {
+            return None;
+        }
+        if !out.insert(cur.clone()) {
+            continue;
+        }
+        let (root, rest) = match cur.split_once(':') {
+            Some((root, rest)) => (root, Some(rest)),
+            None => (cur.as_str(), None),
+        };
+        if let Some(targets) = aliases.get(root) {
+            for target in targets {
+                let next = match rest {
+                    Some(rest) => format!("{target}:{rest}"),
+                    None => target.clone(),
+                };
+                if !out.contains(&next) {
+                    work.push(next);
+                }
+            }
         }
     }
+    Some(out)
 }
 
 fn paths_overlap(a: &str, b: &str) -> bool {

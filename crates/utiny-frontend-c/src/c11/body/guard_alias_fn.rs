@@ -14,7 +14,8 @@ pub(super) struct AliasInfo {
 /// deref/subscript read keeps its target path out of the write set; any other
 /// use (write, call argument, pointer reassignment) marks the target writable.
 pub(super) fn collect_aliases(tokens: &[Token]) -> AliasInfo {
-    let mut decls: Vec<(String, String, usize, usize)> = Vec::new();
+    let pointer_used = pointer_used_names(tokens);
+    let mut decls: Vec<(String, String, Option<usize>, usize)> = Vec::new();
     let mut lhs_indices = BTreeSet::new();
     for i in 0..tokens.len() {
         if !sym(tokens.get(i), "=") {
@@ -26,17 +27,31 @@ pub(super) fn collect_aliases(tokens: &[Token]) -> AliasInfo {
         let Some(name) = ident(tokens.get(q_idx)) else {
             continue;
         };
-        if !simple_alias_lhs(tokens, q_idx) || !sym(tokens.get(i + 1), "&") {
+        if !simple_alias_lhs(tokens, q_idx) {
             continue;
         }
-        let Some((path, _)) = parse_path(tokens, i + 2) else {
-            continue;
-        };
-        if !path.contains(':') {
-            continue;
+        if sym(tokens.get(i + 1), "&") {
+            let Some((path, end)) = parse_path(tokens, i + 2) else {
+                continue;
+            };
+            if !alias_terminates(tokens, end) {
+                continue;
+            }
+            decls.push((name.to_owned(), path, Some(i + 1), q_idx));
+            lhs_indices.insert(q_idx);
+        } else {
+            let Some((path, end)) = parse_path(tokens, i + 1) else {
+                continue;
+            };
+            let root = path.split(':').next().unwrap_or("");
+            if !alias_terminates(tokens, end)
+                || !(pointer_used.contains(name) || pointer_used.contains(root))
+            {
+                continue;
+            }
+            decls.push((name.to_owned(), path, None, q_idx));
+            lhs_indices.insert(q_idx);
         }
-        decls.push((name.to_owned(), path, i + 1, q_idx));
-        lhs_indices.insert(q_idx);
     }
     let names: BTreeSet<&str> = decls.iter().map(|d| d.0.as_str()).collect();
     let mut mutated = BTreeSet::new();
@@ -47,6 +62,9 @@ pub(super) fn collect_aliases(tokens: &[Token]) -> AliasInfo {
         if !names.contains(name) || lhs_indices.contains(&i) || is_void_use(tokens, i) {
             continue;
         }
+        if i > 1 && sym(tokens.get(i - 1), "=") && simple_alias_lhs(tokens, i - 2) {
+            continue;
+        }
         if !read_only_use(tokens, i) {
             mutated.insert(name.to_owned());
         }
@@ -55,11 +73,36 @@ pub(super) fn collect_aliases(tokens: &[Token]) -> AliasInfo {
     let mut safe_amps = BTreeSet::new();
     for (name, path, amp, _) in decls {
         by_name.entry(name.clone()).or_default().insert(path);
-        if !mutated.contains(&name) {
+        if let Some(amp) = amp
+            && !mutated.contains(&name)
+        {
             safe_amps.insert(amp);
         }
     }
     AliasInfo { by_name, safe_amps }
+}
+
+fn alias_terminates(tokens: &[Token], end: usize) -> bool {
+    sym(tokens.get(end), ";") || sym(tokens.get(end), ",") || sym(tokens.get(end), ")")
+}
+
+fn pointer_used_names(tokens: &[Token]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for (i, tok) in tokens.iter().enumerate() {
+        let Some(name) = ident(Some(tok)) else {
+            continue;
+        };
+        if i > 0 && (sym(tokens.get(i - 1), ".") || sym(tokens.get(i - 1), "->")) {
+            continue;
+        }
+        if sym(tokens.get(i + 1), "->")
+            || sym(tokens.get(i + 1), "[")
+            || (i > 0 && sym(tokens.get(i - 1), "*"))
+        {
+            out.insert(name.to_owned());
+        }
+    }
+    out
 }
 
 fn read_only_use(tokens: &[Token], i: usize) -> bool {

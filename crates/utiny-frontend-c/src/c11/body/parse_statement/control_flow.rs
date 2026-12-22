@@ -22,7 +22,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.reachable_labels.insert(label.clone());
         }
         let snapshot =
-            (self.current.is_some() && self.const_dead == 0).then(|| self.snapshot_inits());
+            (self.current.is_some() && self.const_dead == 0).then(|| self.snapshot_goto_edge());
         let target = self.get_or_create_label(&label);
         if let (Some(block), Some(snap)) = (target, snapshot) {
             self.goto_edges.entry(block).or_default().push(snap);
@@ -55,8 +55,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.jump(target);
         }
         if let Some(block) = target {
-            if let Some(snaps) = self.goto_edges.remove(&block) {
-                self.merge_break_inits(&snaps, has_fallthrough, &label_span, true);
+            if let Some(edges) = self.goto_edges.remove(&block) {
+                self.merge_label_inits(edges, has_fallthrough, &label_span);
             }
         }
         self.asm_goto_bind_label(&label, &label_span);

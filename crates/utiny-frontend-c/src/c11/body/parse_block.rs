@@ -27,14 +27,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.stmt_expr_depth += 1;
         }
         if push_scope {
-            self.scopes.push(BTreeMap::new());
-            self.shadow_saves.push(BTreeMap::new());
-            self.block_fn_scopes.push(BTreeMap::new());
-            self.env.local_type_scopes.push(BTreeMap::new());
-            self.env.push_local_enum_scope();
-            self.env.local_typedef_scopes.push(BTreeMap::new());
-            self.env.push_local_tag_scope();
-            self.emit(InstructionV2::ScopeEnter);
+            self.push_pushed_scope();
         }
         let mut terminates = false;
         let mut terminated_at: Option<Range<usize>> = None;

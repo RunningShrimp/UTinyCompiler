@@ -7,14 +7,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// types, local typedefs, GNU local labels, struct/union/enum tags, and
     /// the IR scope marker.
     pub(super) fn enter_manual_scope(&mut self) {
-        self.scopes.push(BTreeMap::new());
         self.label_scopes.push(BTreeMap::new());
-        self.block_fn_scopes.push(BTreeMap::new());
-        self.env.local_type_scopes.push(BTreeMap::new());
-        self.env.push_local_enum_scope();
-        self.env.local_typedef_scopes.push(BTreeMap::new());
-        self.env.push_local_tag_scope();
-        self.emit(InstructionV2::ScopeEnter);
+        self.push_pushed_scope();
     }
 
     /// Leaves a scope entered by `enter_manual_scope` on both normal and

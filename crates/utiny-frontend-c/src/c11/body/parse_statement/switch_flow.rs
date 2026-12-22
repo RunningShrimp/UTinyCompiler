@@ -17,7 +17,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         baseline: u32,
         flow: &mut SwitchRegionFlow,
     ) -> C11Result<bool> {
-        self.const_dead = if flow.live { 0 } else { baseline };
+        self.const_dead = if flow.live {
+            0
+        } else {
+            baseline.saturating_add(1)
+        };
         let t = self.parse_substatement()?;
         if !flow.live && self.flow_restored_fallthrough && !t {
             flow.live = true;
@@ -27,6 +31,37 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             flow.live = false;
         }
         Ok(t)
+    }
+
+    /// Closes one switch region's contribution to the switch-exit flow when
+    /// the region can actually reach the exit (fallthrough or a break).
+    /// A region that only returns/gotos must not remove facts that hold on
+    /// the paths which do reach the exit, and dead tails after a break must
+    /// not re-add facts invalidated at the break.
+    pub(super) fn close_switch_region_if_exits(
+        &mut self,
+        switch_base: &mut Vec<String>,
+        breaks_before: usize,
+    ) {
+        let region_break = self
+            .loops
+            .last()
+            .is_some_and(|ctx| ctx.breaks.len() > breaks_before);
+        if self.current.is_some() || region_break {
+            self.close_switch_flow_region(switch_base);
+        }
+    }
+
+    pub(super) fn finish_switch_exit_flow(
+        &mut self,
+        switch_base: Vec<String>,
+        break_flows: &[Vec<String>],
+    ) {
+        let mut exit_flow = switch_base;
+        for snap in break_flows {
+            exit_flow.retain(|f| snap.contains(f));
+        }
+        self.flow_truthy = exit_flow;
     }
 
     /// Emits `W-C11-SWITCH-FALLTHROUGH` when a non-empty case region falls

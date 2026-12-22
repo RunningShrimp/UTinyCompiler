@@ -148,6 +148,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 let mut case_terminated = false;
                 let mut case_had_ft_attr = false;
                 let mut last_span: Option<Range<usize>> = None;
+                let breaks_before = self.loops.last().map_or(0, |ctx| ctx.breaks.len());
                 while !self.peek_sym("}") && !self.peek_kw("case") && !self.peek_kw("default") {
                     stmt_count += 1;
                     self.last_terminator_span = None;
@@ -165,8 +166,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         case_terminated = true;
                     }
                 }
+                self.close_switch_region_if_exits(&mut switch_base, breaks_before);
                 prev_fallthrough = self.current.take();
-                self.close_switch_flow_region(&mut switch_base);
                 self.const_dead = entry_baseline;
                 carry_live = flow.live;
                 carry_restored = flow.restored && flow.live;
@@ -200,11 +201,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     live: entry_live || carry_live,
                     restored: carry_restored,
                 };
+                let breaks_before = self.loops.last().map_or(0, |ctx| ctx.breaks.len());
                 while !self.peek_sym("}") && !self.peek_kw("case") && !self.peek_kw("default") {
                     self.parse_switch_region_stmt(entry_baseline, &mut flow)?;
                 }
+                self.close_switch_region_if_exits(&mut switch_base, breaks_before);
                 prev_fallthrough = self.current.take();
-                self.close_switch_flow_region(&mut switch_base);
                 self.const_dead = entry_baseline;
                 carry_live = flow.live;
                 carry_restored = flow.restored && flow.live;
@@ -216,8 +218,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     live: carry_live,
                     restored: carry_restored,
                 };
+                let breaks_before = self.loops.last().map_or(0, |ctx| ctx.breaks.len());
                 self.parse_switch_region_stmt(entry_baseline, &mut flow)?;
-                self.close_switch_flow_region(&mut switch_base);
+                self.close_switch_region_if_exits(&mut switch_base, breaks_before);
                 self.const_dead = entry_baseline;
                 carry_live = flow.live;
                 carry_restored = flow.restored && flow.live;
@@ -254,6 +257,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         let ctx = self.loops.pop().expect("switch ctx");
         let reachable_break = ctx.has_break;
+        let switch_break_flows = ctx.break_flows.clone();
         breaks.extend(ctx.breaks);
         let restored_exit =
             (last_live && last_restored) || (!entry_live && entry_baseline > 0 && reachable_break);
@@ -288,7 +292,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.current = Some(exit);
         self.const_dead = entry_baseline;
         self.flow_restored_fallthrough = restored_exit;
-        self.flow_truthy = switch_base;
+        self.finish_switch_exit_flow(switch_base, &switch_break_flows);
         Ok(false)
     }
 }

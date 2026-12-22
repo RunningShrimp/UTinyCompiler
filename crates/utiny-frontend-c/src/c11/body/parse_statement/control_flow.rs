@@ -105,9 +105,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             _ => None,
         };
         let flow = match self.loops.last() {
-            Some(ctx) if ctx.continue_block.is_some() && reachable => {
-                Some(self.flow_truthy.clone())
-            }
+            Some(_) if reachable => Some(self.flow_truthy.clone()),
             _ => None,
         };
         let Some(ctx) = self.loops.last_mut() else {

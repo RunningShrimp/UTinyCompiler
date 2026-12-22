@@ -5,6 +5,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// Lowers an `if`/`else` chain. The dispatch consumed the `if`.
     pub(super) fn parse_if_statement(&mut self) -> C11Result<bool> {
         let if_span = self.tokens[self.index - 1].span.clone();
+        let entry_dead = self.const_dead;
         self.expect_sym("(")?;
         let cond = self.parse_expr()?;
         self.expect_sym(")")?;
@@ -132,16 +133,31 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.clear_null_facts_on_else_continuation(&cond, &else_truthy);
             }
         }
-        self.merge_if_flow(&IfFlowInput {
-            then_flow: &then_flow,
-            else_flow: &else_flow,
-            then_truthy: &then_truthy,
-            else_truthy: &else_truthy,
-            const_cond,
-            has_else,
-            then_term,
-            else_term,
-        });
+        let final_restored = (then_restored && !then_term) || (else_restored && !else_term);
+        let has_continuation = then_exit.is_some() || self.current.is_some() || final_restored;
+        if entry_dead > 0 {
+            self.flow_truthy = if then_restored && !then_term {
+                then_flow
+            } else if else_restored && !else_term {
+                else_flow
+            } else {
+                pre_flow
+            };
+        } else {
+            self.merge_if_flow(&IfFlowInput {
+                then_flow: &then_flow,
+                else_flow: &else_flow,
+                then_truthy: &then_truthy,
+                else_truthy: &else_truthy,
+                then_writes: &then_writes,
+                else_writes: &else_writes,
+                const_cond,
+                has_else,
+                then_term,
+                else_term,
+                has_continuation,
+            });
+        }
         self.current = match (then_exit, self.current) {
             (Some(y), Some(n)) => {
                 let join = self.new_block();
@@ -159,8 +175,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if terminates && self.current.is_some() {
             self.emit_unreachable_return_terminator(&if_span)?;
         }
-        self.flow_restored_fallthrough =
-            (then_restored && !then_term) || (else_restored && !else_term);
+        self.flow_restored_fallthrough = final_restored;
         Ok(terminates)
     }
 

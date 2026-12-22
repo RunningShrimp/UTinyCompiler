@@ -53,7 +53,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.block_depth -= 1;
                 self.label_scopes.pop();
                 if push_scope {
-                    self.scopes.pop();
+                    if let Some(popped) = self.scopes.pop() {
+                        self.clear_popped_scope_facts(&popped);
+                    }
                     self.block_fn_scopes.pop();
                     self.env.local_type_scopes.pop();
                     self.env.local_typedef_scopes.pop();
@@ -221,7 +223,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         self.stmt_expr_depth -= 1;
                     }
                     if push_scope {
-                        self.scopes.pop();
+                        if let Some(popped) = self.scopes.pop() {
+                            self.clear_popped_scope_facts(&popped);
+                        }
                         self.block_fn_scopes.pop();
                         self.env.local_type_scopes.pop();
                         self.env.local_typedef_scopes.pop();
@@ -240,6 +244,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.env.local_typedef_scopes.pop();
             self.env.pop_local_tag_scope();
             if let Some(popped) = self.scopes.pop() {
+                self.clear_popped_scope_facts(&popped);
                 self.env.local_type_scopes.pop();
                 self.check_unused_scope(&popped);
             }

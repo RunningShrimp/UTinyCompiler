@@ -63,7 +63,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             _ if matches!(self.tokens[start].kind, TokenKind::Keyword(_)) => Some(C11Type::Void),
             _ => None,
         };
-        self.scopes.pop();
+        if let Some(popped) = self.scopes.pop() {
+            self.clear_popped_scope_facts(&popped);
+        }
         self.env.pop_local_tag_scope();
         self.env.local_type_scopes.pop();
         ty

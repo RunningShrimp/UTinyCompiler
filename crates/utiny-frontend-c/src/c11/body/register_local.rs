@@ -23,7 +23,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 EntityKind::LocalV2(self.env.display_name(&ty)),
             );
         }
-        self.invalidate_flow_facts(&name);
+        self.clear_shadowed_name_facts(&name);
         let mut loc = Local::new(
             slot,
             ty.clone(),

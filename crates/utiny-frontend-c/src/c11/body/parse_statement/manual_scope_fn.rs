@@ -29,6 +29,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.env.pop_local_tag_scope();
         self.label_scopes.pop();
         let popped = self.scopes.pop();
+        if let Some(popped) = &popped {
+            self.clear_popped_scope_facts(popped);
+        }
         self.env.local_type_scopes.pop();
         if submit && let Some(popped) = popped {
             self.check_unused_scope(&popped);

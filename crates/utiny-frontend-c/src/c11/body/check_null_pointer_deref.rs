@@ -152,7 +152,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     ) {
         let slot = self.next_slot;
         self.next_slot += 1;
-        self.invalidate_flow_facts(&name);
+        self.clear_shadowed_name_facts(&name);
         let mut loc = Local::new(
             slot,
             C11Type::Error,

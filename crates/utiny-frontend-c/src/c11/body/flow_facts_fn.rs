@@ -15,10 +15,13 @@ pub(super) struct IfFlowInput<'a> {
     pub(super) else_flow: &'a [String],
     pub(super) then_truthy: &'a [String],
     pub(super) else_truthy: &'a [String],
+    pub(super) then_writes: &'a BTreeSet<String>,
+    pub(super) else_writes: &'a BTreeSet<String>,
     pub(super) const_cond: Option<i128>,
     pub(super) has_else: bool,
     pub(super) then_term: bool,
     pub(super) else_term: bool,
+    pub(super) has_continuation: bool,
 }
 
 /// Condition guards are normally one `$cond:` tag; nested-branch preservation
@@ -40,7 +43,7 @@ pub(super) fn guard_matches_facts(guard: &str, mut active: impl FnMut(&str) -> b
 
 /// Local named by a positive simple guard/fact segment (plain name or
 /// `$cond:v:<name>:T`); negative/memory/field/comparison keys return `None`.
-fn flow_positive_fact_name(fact: &str) -> Option<&str> {
+pub(super) fn flow_positive_fact_name(fact: &str) -> Option<&str> {
     let name = if let Some(rest) = fact.strip_prefix("$cond:v:") {
         rest.strip_suffix(":T")?
     } else if fact.contains(':') || fact.starts_with('$') {
@@ -116,12 +119,6 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
     }
 
-    pub(super) fn extend_flow_facts(&mut self, facts: &[String]) {
-        for fact in facts {
-            self.push_flow_fact(fact);
-        }
-    }
-
     pub(super) fn invalidate_flow_facts(&mut self, name: &str) {
         self.flow_truthy.retain(|g| !guard_mentions(g, name));
     }
@@ -160,6 +157,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     pub(super) fn merge_if_flow(&mut self, m: &IfFlowInput<'_>) {
+        if !m.has_continuation {
+            self.flow_truthy.clear();
+            return;
+        }
+        let escaped = self.escaped_names();
+        let then_blocked = escaped.with_writes(m.then_writes);
+        let else_blocked = escaped.with_writes(m.else_writes);
         if let Some(cv) = m.const_cond {
             let live_then = cv != 0;
             let live_term = if live_then {
@@ -170,37 +174,50 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             if live_term {
                 self.flow_truthy.clear();
             } else {
-                self.flow_truthy = if live_then {
-                    m.then_flow.to_vec()
+                let (flow, truthy, blocked) = if live_then {
+                    (m.then_flow, m.then_truthy, &then_blocked)
                 } else {
-                    m.else_flow.to_vec()
+                    (m.else_flow, m.else_truthy, &else_blocked)
                 };
-                let truthy = if live_then {
-                    m.then_truthy
-                } else {
-                    m.else_truthy
-                };
-                self.extend_flow_facts(truthy);
+                self.replace_flow_facts(flow, blocked);
+                self.extend_unblocked_flow_facts(truthy, blocked);
             }
             return;
         }
         match (m.then_term, m.else_term) {
             (true, true) => self.flow_truthy.clear(),
             (true, false) => {
-                self.flow_truthy = m.else_flow.to_vec();
-                self.extend_flow_facts(m.else_truthy);
+                self.replace_flow_facts(m.else_flow, &else_blocked);
+                self.extend_unblocked_flow_facts(m.else_truthy, &else_blocked);
             }
             (false, true) => {
-                self.flow_truthy = m.then_flow.to_vec();
-                self.extend_flow_facts(m.then_truthy);
+                self.replace_flow_facts(m.then_flow, &then_blocked);
+                self.extend_unblocked_flow_facts(m.then_truthy, &then_blocked);
             }
             (false, false) => {
+                let blocked = then_blocked.with_writes(m.else_writes);
                 self.flow_truthy = m
                     .then_flow
                     .iter()
-                    .filter(|f| m.else_flow.contains(f))
+                    .filter(|f| m.else_flow.contains(f) && !blocked.blocks_guard(f))
                     .cloned()
                     .collect();
+            }
+        }
+    }
+
+    fn replace_flow_facts(&mut self, flow: &[String], blocked: &GuardEscapes) {
+        self.flow_truthy = flow
+            .iter()
+            .filter(|f| !blocked.blocks_guard(f))
+            .cloned()
+            .collect();
+    }
+
+    fn extend_unblocked_flow_facts(&mut self, facts: &[String], blocked: &GuardEscapes) {
+        for fact in facts {
+            if !blocked.blocks_guard(fact) {
+                self.push_flow_fact(fact);
             }
         }
     }
@@ -227,65 +244,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 }
 
-pub(super) fn preserved_uninit_guards(
-    ti: InitState,
-    ei: InitState,
-    tg: Option<&Vec<String>>,
-    eg: Option<&Vec<String>>,
-    then_flags: &BTreeMap<String, FlagState>,
-    else_flags: &BTreeMap<String, FlagState>,
-    usable: &BTreeSet<String>,
-) -> Vec<String> {
-    if ti == InitState::MaybeInit && ei == InitState::Uninitialized {
-        preserved_uninit_guards_one(tg, then_flags, else_flags, usable)
-    } else if ei == InitState::MaybeInit && ti == InitState::Uninitialized {
-        preserved_uninit_guards_one(eg, else_flags, then_flags, usable)
-    } else {
-        Vec::new()
-    }
-}
-
 fn flow_write_root(expr: &Expr) -> Option<&str> {
     match expr {
         Expr::Var(name, _) => Some(name),
         Expr::Field(base, _, _) | Expr::Index(base, _, _) => flow_write_root(base),
         _ => None,
     }
-}
-
-fn preserved_uninit_guards_one(
-    guarded: Option<&Vec<String>>,
-    init_flags: &BTreeMap<String, FlagState>,
-    uninit_flags: &BTreeMap<String, FlagState>,
-    usable: &BTreeSet<String>,
-) -> Vec<String> {
-    let Some(guards) = guarded else {
-        return Vec::new();
-    };
-    let discriminator = init_flags.iter().find_map(|(name, state)| {
-        matches!(state, FlagState::Truthy(_))
-            .then_some(name)
-            .filter(|name| {
-                matches!(uninit_flags.get(*name), Some(FlagState::Zero)) && usable.contains(*name)
-            })
-    });
-    let mut out = Vec::new();
-    for guard in guards {
-        let excluded = guard_segments(guard).any(|seg| {
-            flow_positive_fact_name(seg).is_some_and(|name| {
-                matches!(uninit_flags.get(name), Some(FlagState::Zero)) && usable.contains(name)
-            })
-        });
-        let kept = if excluded {
-            Some(guard.clone())
-        } else {
-            discriminator.map(|name| format!("{guard}&$cond:v:{name}:T"))
-        };
-        if let Some(g) = kept
-            && !out.iter().any(|existing| existing == &g)
-        {
-            out.push(g);
-        }
-    }
-    out
 }

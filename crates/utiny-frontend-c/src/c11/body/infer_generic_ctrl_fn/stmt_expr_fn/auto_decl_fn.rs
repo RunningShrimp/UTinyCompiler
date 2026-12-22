@@ -100,7 +100,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             _ => None,
         };
         if seeded {
-            self.scopes.pop();
+            if let Some(popped) = self.scopes.pop() {
+                self.clear_popped_scope_facts(&popped);
+            }
             self.env.pop_local_tag_scope();
             self.env.local_type_scopes.pop();
         }

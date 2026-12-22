@@ -12,6 +12,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             ));
         }
         self.expect_sym("{")?;
+        let pre_flow = self.flow_truthy.clone();
         // r18-c42: remember the enclosing dead-suppression baseline so every
         // exit restores the parent's accounting, and track this block's live
         // sequential flow separately from the inherited `const_dead` count.
@@ -59,6 +60,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.env.pop_local_tag_scope();
                 }
                 self.const_dead = entry_const_dead;
+                self.flow_truthy.retain(|f| pre_flow.contains(f));
                 return Err(c11_error(
                     self.file,
                     self.current_span(),
@@ -226,6 +228,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         self.env.pop_local_tag_scope();
                     }
                     self.const_dead = entry_const_dead;
+                    self.flow_truthy.retain(|f| pre_flow.contains(f));
                     self.flow_restored_fallthrough = false;
                     return Err(err);
                 }
@@ -255,6 +258,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         self.flow_restored_fallthrough = restored_flow && live_flow && terminated_at.is_none();
         self.const_dead = entry_const_dead;
+        self.flow_truthy.retain(|f| pre_flow.contains(f));
         Ok(terminates)
     }
 

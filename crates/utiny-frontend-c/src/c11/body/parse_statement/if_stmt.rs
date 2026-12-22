@@ -35,6 +35,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let pre_guards = self.snapshot_guards();
         let pre_flags = self.snapshot_flags();
         let pre_writes = self.snapshot_writes();
+        let pre_flow = self.flow_truthy.clone();
         let then_dead = const_cond == Some(0);
         if then_dead {
             self.const_dead += 1;
@@ -44,7 +45,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let mut then_truthy = Vec::new();
         self.collect_truthy_when(&cond, true, &mut then_truthy);
         let saved_truthy = self.truthy_locals.len();
-        self.truthy_locals.extend(then_truthy);
+        self.truthy_locals.extend(then_truthy.iter().cloned());
         let then_truthy_ctx = self.truthy_locals.clone();
         self.apply_flag_implications(&cond, true);
         let then_res = self.parse_substatement();
@@ -59,9 +60,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let then_guards = self.snapshot_guards();
         let then_flags = self.snapshot_flags();
         let then_writes = self.changed_writes(&pre_writes);
+        let then_flow = self.flow_truthy.clone();
         self.restore_inits(&pre_inits);
         self.restore_guards(&pre_guards);
         self.restore_flags(&pre_flags);
+        self.flow_truthy = pre_flow.clone();
         let pre_else_writes = self.snapshot_writes();
         self.current = no;
         self.refine_value_facts_for_condition(&cond, false);
@@ -88,6 +91,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             false
         };
         self.truthy_locals.truncate(saved_else_truthy);
+        let else_flow = self.flow_truthy.clone();
         let else_inits = self.snapshot_inits();
         let else_guards = self.snapshot_guards();
         let else_flags = self.snapshot_flags();
@@ -114,6 +118,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 else_guards: &else_guards,
                 then_truthy: &then_truthy_ctx,
                 else_truthy: &else_truthy_ctx,
+                then_flags: &then_flags,
+                else_flags: &else_flags,
                 then_writes: &then_writes,
                 else_writes: &else_writes,
                 then_term,
@@ -126,6 +132,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.clear_null_facts_on_else_continuation(&cond, &else_truthy);
             }
         }
+        self.merge_if_flow(&IfFlowInput {
+            then_flow: &then_flow,
+            else_flow: &else_flow,
+            then_truthy: &then_truthy,
+            else_truthy: &else_truthy,
+            const_cond,
+            has_else,
+            then_term,
+            else_term,
+        });
         self.current = match (then_exit, self.current) {
             (Some(y), Some(n)) => {
                 let join = self.new_block();

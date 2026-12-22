@@ -21,10 +21,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     let guarded = loop_carried
                         || (local.init == InitState::MaybeInit
                             && (self.addressed.contains(name)
-                                || local
-                                    .init_guard
-                                    .iter()
-                                    .any(|g| self.truthy_locals.contains(g))));
+                                || local.init_guard.iter().any(|g| self.guard_active(g))));
                     if self.const_dead == 0
                         && !guarded
                         && local.init != InitState::Initialized

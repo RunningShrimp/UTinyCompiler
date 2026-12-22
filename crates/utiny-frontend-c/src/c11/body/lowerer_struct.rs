@@ -16,6 +16,8 @@ pub(super) type GotoEdgeSnaps = BTreeMap<usize, Vec<InitSnap>>;
 #[derive(Clone)]
 pub(super) enum FlagState {
     Zero,
+    /// The flag was assigned a known non-zero constant on this path.
+    Truthy(Vec<(String, Range<usize>)>),
     Implies(Vec<(String, Range<usize>)>),
 }
 
@@ -86,6 +88,8 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     /// r15 card 22: local variables known truthy while lowering the RHS of
     /// `&&` (their non-null state may discharge a label-merged init guard).
     pub(super) truthy_locals: Vec<String>,
+    /// r18-c66: linear truthiness facts persisted across early-exit branches.
+    pub(super) flow_truthy: Vec<String>,
     /// r18: boolean flags assigned truthy in a branch imply the locals that
     /// were initialized at that assignment (`flag_implications_fn.rs`).
     pub(super) flag_implies: BTreeMap<String, FlagState>,

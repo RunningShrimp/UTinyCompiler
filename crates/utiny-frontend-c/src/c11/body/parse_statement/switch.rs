@@ -17,8 +17,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let scrut_slot = self.alloc_slot(&scrut_ty, scrut.span())?;
         self.emit(InstructionV2::StoreLocal(scrut_slot));
         self.expect_sym("{")?;
+        let pre_flow = self.flow_truthy.clone();
         self.enter_manual_scope();
-        match self.parse_switch_body(switch_span, scrut_ty, scrut_slot) {
+        let result = self.parse_switch_body(&pre_flow, switch_span, scrut_ty, scrut_slot);
+        self.flow_truthy.retain(|f| pre_flow.contains(f));
+        match result {
             Ok(terminates) => {
                 self.leave_manual_scope(true);
                 Ok(terminates)
@@ -34,6 +37,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// the caller pairs `enter_manual_scope` / `leave_manual_scope`.
     fn parse_switch_body(
         &mut self,
+        pre_flow: &[String],
         switch_span: Range<usize>,
         scrut_ty: C11Type,
         scrut_slot: usize,
@@ -55,10 +59,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             breaks: Vec::new(),
             break_inits: Vec::new(),
             continue_inits: Vec::new(),
+            break_flows: Vec::new(),
+            continue_flows: Vec::new(),
             has_break: false,
             carry: LoopCarry::default(),
         });
         self.clear_value_facts();
+        let mut switch_base = pre_flow.to_vec();
         let entry_baseline = self.const_dead;
         let entry_live = entry_baseline == 0 && (self.current.is_some() || !self.emit_ir);
         let mut carry_live = false;
@@ -132,6 +139,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
                 next_test_blk = Some(next_test);
                 self.current = Some(body_blk);
+                self.reset_flow_to(&switch_base);
                 let mut flow = SwitchRegionFlow {
                     live: entry_live || carry_live,
                     restored: carry_restored,
@@ -158,6 +166,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                 }
                 prev_fallthrough = self.current.take();
+                self.close_switch_flow_region(&mut switch_base);
                 self.const_dead = entry_baseline;
                 carry_live = flow.live;
                 carry_restored = flow.restored && flow.live;
@@ -186,6 +195,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.blocks[ft].terminator = TerminatorV2::Jump { target: def_blk };
                 }
                 self.current = Some(def_blk);
+                self.reset_flow_to(&switch_base);
                 let mut flow = SwitchRegionFlow {
                     live: entry_live || carry_live,
                     restored: carry_restored,
@@ -194,17 +204,20 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.parse_switch_region_stmt(entry_baseline, &mut flow)?;
                 }
                 prev_fallthrough = self.current.take();
+                self.close_switch_flow_region(&mut switch_base);
                 self.const_dead = entry_baseline;
                 carry_live = flow.live;
                 carry_restored = flow.restored && flow.live;
                 last_live = flow.live;
                 last_restored = carry_restored;
             } else {
+                self.reset_flow_to(&switch_base);
                 let mut flow = SwitchRegionFlow {
                     live: carry_live,
                     restored: carry_restored,
                 };
                 self.parse_switch_region_stmt(entry_baseline, &mut flow)?;
+                self.close_switch_flow_region(&mut switch_base);
                 self.const_dead = entry_baseline;
                 carry_live = flow.live;
                 carry_restored = flow.restored && flow.live;
@@ -257,6 +270,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.current = None;
                 self.const_dead = entry_baseline;
                 self.flow_restored_fallthrough = false;
+                self.flow_truthy = switch_base;
                 return Ok(true);
             }
         }
@@ -274,6 +288,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.current = Some(exit);
         self.const_dead = entry_baseline;
         self.flow_restored_fallthrough = restored_exit;
+        self.flow_truthy = switch_base;
         Ok(false)
     }
 }

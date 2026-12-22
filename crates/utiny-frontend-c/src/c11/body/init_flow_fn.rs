@@ -11,6 +11,8 @@ pub(super) struct BranchMerge<'a> {
     pub(super) else_guards: &'a [BTreeMap<String, Vec<String>>],
     pub(super) then_truthy: &'a [String],
     pub(super) else_truthy: &'a [String],
+    pub(super) then_flags: &'a BTreeMap<String, FlagState>,
+    pub(super) else_flags: &'a BTreeMap<String, FlagState>,
     pub(super) then_writes: &'a BTreeSet<String>,
     pub(super) else_writes: &'a BTreeSet<String>,
     pub(super) then_term: bool,
@@ -100,6 +102,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     pub(super) fn merge_branch_inits(&mut self, b: &BranchMerge<'_>) {
         let escaped = self.escaped_names();
+        let flow_usable = self.flow_usable_local_names(&escaped);
         let then_blocked = escaped.with_writes(b.then_writes);
         let else_blocked = escaped.with_writes(b.else_writes);
         for (idx, sc) in self.scopes.iter_mut().enumerate() {
@@ -218,6 +221,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                                 }
                             }
                         }
+                        if guards.is_empty() {
+                            guards = preserved_uninit_guards(
+                                ti,
+                                ei,
+                                tg,
+                                eg,
+                                b.then_flags,
+                                b.else_flags,
+                                &flow_usable,
+                            );
+                        }
                     }
                     (true, false) => {
                         if let Some(c) = eg {
@@ -253,8 +267,10 @@ fn refine_state(
 ) -> InitState {
     if state == InitState::MaybeInit
         && guards.is_some_and(|gs| {
-            gs.iter()
-                .any(|g| truthy.contains(g) && !blocked.blocks_guard(g))
+            gs.iter().any(|g| {
+                guard_matches_facts(g, |seg| truthy.iter().any(|t| t == seg))
+                    && !blocked.blocks_guard(g)
+            })
         })
     {
         InitState::Initialized

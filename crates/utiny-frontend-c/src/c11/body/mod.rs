@@ -38,6 +38,7 @@ mod expr_branch_fn;
 mod expr_static_ty_fn;
 mod flag_implications_fn;
 mod flex_init_lower_fn;
+mod flow_facts_fn;
 mod fold_global_init_fn;
 mod fold_global_init_ptr_fn;
 mod global_init_chunk_fn;
@@ -113,6 +114,7 @@ mod value_refine_fn;
 
 use asm_goto_flow::AsmGotoCtx;
 use emit_unary_arith::{binary_op, int_width_bounds};
+use flow_facts_fn::{IfFlowInput, guard_matches_facts, guard_segments, preserved_uninit_guards};
 pub(super) use global_init_fn::build_global_init_function;
 use guard_match_fn::{GuardEscapes, guard_escapes, guard_mentions};
 use init_flow_fn::BranchMerge;

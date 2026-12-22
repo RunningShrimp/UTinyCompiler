@@ -17,6 +17,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                 }
                 let loc = self.lookup_local(name, vspan)?;
+                self.invalidate_flow_facts(name);
                 if let Some(lm) = self.find_local_mut(name) {
                     // Taking address of local (e.g. out-param `&x`) initializes & uses it
                     lm.init = InitState::Initialized;

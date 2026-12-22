@@ -77,6 +77,10 @@ pub(super) struct LoopCtx {
     /// loop, merged before lowering the post expression so it sees every path
     /// that reaches it.
     pub(super) continue_inits: Vec<InitSnap>,
+    /// r18-c66: flow-fact snapshots at reachable break/continue jumps so
+    /// facts invalidated on a jump path cannot survive the loop exit.
+    pub(super) break_flows: Vec<Vec<String>>,
+    pub(super) continue_flows: Vec<Vec<String>>,
     pub(super) has_break: bool,
     pub(super) carry: LoopCarry,
 }

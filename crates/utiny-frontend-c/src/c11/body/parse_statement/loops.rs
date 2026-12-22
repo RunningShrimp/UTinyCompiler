@@ -14,10 +14,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             breaks: Vec::new(),
             break_inits: Vec::new(),
             continue_inits: Vec::new(),
+            break_flows: Vec::new(),
+            continue_flows: Vec::new(),
             has_break: false,
             carry: self.loop_carry(control),
         });
         self.clear_value_facts();
+        let pre_flow = self.flow_truthy.clone();
         self.current = body_blk;
         let body_term = self.parse_substatement()?;
         let body_restored = self.flow_restored_fallthrough;
@@ -35,6 +38,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.blocks[y].terminator = TerminatorV2::Jump { target: b };
         }
         let ctx = self.loops.pop().expect("loop ctx");
+        self.finish_loop_flow(&pre_flow, &ctx.break_flows, &ctx.continue_flows);
         let had_break = ctx.has_break || !ctx.breaks.is_empty();
         self.flow_restored_fallthrough = body_restored && (!always_true || had_break);
         if !ctx.breaks.is_empty() {
@@ -89,15 +93,19 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             breaks: Vec::new(),
             break_inits: Vec::new(),
             continue_inits: Vec::new(),
+            break_flows: Vec::new(),
+            continue_flows: Vec::new(),
             has_break: false,
             carry: self.loop_carry(Some((ctrl_start, ctrl_end))),
         });
         self.clear_value_facts();
+        let pre_flow = self.flow_truthy.clone();
         self.current = body_blk;
         self.parse_substatement()?;
         let body_restored = self.flow_restored_fallthrough;
         self.jump(head);
         let ctx = self.loops.pop().expect("loop ctx");
+        self.finish_loop_flow(&pre_flow, &ctx.break_flows, &ctx.continue_flows);
         if !ctx.breaks.is_empty() {
             let target = *exit.get_or_insert_with(|| self.new_block());
             for b in ctx.breaks {
@@ -196,10 +204,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             breaks: Vec::new(),
             break_inits: Vec::new(),
             continue_inits: Vec::new(),
+            break_flows: Vec::new(),
+            continue_flows: Vec::new(),
             has_break: false,
             carry: self.loop_carry(Some((ctrl_start, ctrl_end))),
         });
         self.clear_value_facts();
+        let pre_flow = self.flow_truthy.clone();
         self.current = body_blk;
         self.parse_substatement()?;
         let body_restored = self.flow_restored_fallthrough;
@@ -235,6 +246,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 })?;
             }
         }
+        self.finish_loop_flow(&pre_flow, &ctx.break_flows, &ctx.continue_flows);
         let has_reachable_break = self.loop_has_reachable_break(head, &ctx.breaks);
         if !ctx.breaks.is_empty() {
             let target = *exit.get_or_insert_with(|| self.new_block());

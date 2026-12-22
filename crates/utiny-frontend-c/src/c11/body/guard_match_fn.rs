@@ -13,6 +13,10 @@ mod guard_lvalue_fn;
 /// `$cond:<key>:<T|F>` condition tag whose key nests `v:<name>` for each
 /// referenced local. Invalidating `name` drops every token that depends on it.
 pub(super) fn guard_mentions(guard: &str, name: &str) -> bool {
+    guard_segments(guard).any(|part| guard_mentions_part(part, name))
+}
+
+fn guard_mentions_part(guard: &str, name: &str) -> bool {
     if guard == name {
         return true;
     }
@@ -48,7 +52,15 @@ impl GuardEscapes {
     }
 
     pub(super) fn blocks_guard(&self, guard: &str) -> bool {
-        if self.names.iter().any(|name| guard_mentions(guard, name)) {
+        guard_segments(guard).any(|part| self.blocks_guard_part(part))
+    }
+
+    fn blocks_guard_part(&self, guard: &str) -> bool {
+        if self
+            .names
+            .iter()
+            .any(|name| guard_mentions_part(guard, name))
+        {
             return true;
         }
         match resolve_guard_target(guard, &self.aliases) {

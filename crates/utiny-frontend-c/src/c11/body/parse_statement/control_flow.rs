@@ -17,6 +17,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let goto_span = self.tokens[self.index - 1].span.clone();
         let (label, _) = self.expect_ident()?;
         self.expect_sym(";")?;
+        self.flow_truthy.clear();
         if self.const_dead == 0 && (self.current.is_some() || !self.emit_ir) {
             self.reachable_labels.insert(label.clone());
         }
@@ -38,6 +39,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn parse_labeled_statement(&mut self) -> C11Result<bool> {
         let (label, label_span) = self.expect_ident()?;
         self.index += 1; // consume `:`
+        self.flow_truthy.clear();
         let target = self.get_or_create_label(&label);
         // r18-c42: a label targeted by a reachable `goto` inside a dead
         // statement (e.g. a chained label after an untargeted one) clears
@@ -102,6 +104,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Some(ctx) if ctx.continue_block.is_some() && reachable => Some(self.snapshot_inits()),
             _ => None,
         };
+        let flow = match self.loops.last() {
+            Some(ctx) if ctx.continue_block.is_some() && reachable => {
+                Some(self.flow_truthy.clone())
+            }
+            _ => None,
+        };
         let Some(ctx) = self.loops.last_mut() else {
             return Err(c11_error(
                 self.file,
@@ -120,6 +128,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.current = None;
         if let Some(inits) = snapshot {
             ctx.break_inits.push(inits);
+        }
+        if let Some(flow) = flow {
+            ctx.break_flows.push(flow);
         }
         self.last_terminator_span = Some(span);
         Ok(true)
@@ -149,11 +160,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             ));
         };
         let target = self.loops[idx].continue_block;
-        let snapshot =
-            (self.current.is_some() && self.const_dead == 0).then(|| self.snapshot_inits());
+        let reachable = self.current.is_some() && self.const_dead == 0;
+        let snapshot = reachable.then(|| self.snapshot_inits());
+        let flow = reachable.then(|| self.flow_truthy.clone());
         self.jump(target);
         if let Some(snap) = snapshot {
             self.loops[idx].continue_inits.push(snap);
+        }
+        if let Some(flow) = flow {
+            self.loops[idx].continue_flows.push(flow);
         }
         self.last_terminator_span = Some(span);
         Ok(true)

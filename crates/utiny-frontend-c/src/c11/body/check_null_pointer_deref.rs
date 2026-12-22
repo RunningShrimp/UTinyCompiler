@@ -16,6 +16,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         && loc.null_assign_span.is_some()
                         && !loc.ty.is_poisoned()
                         && !self.truthy_locals.iter().any(|g| g == name)
+                        && !self.flow_plain_truthy(name)
                     {
                         null_decl = loc
                             .null_assign_span
@@ -151,6 +152,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     ) {
         let slot = self.next_slot;
         self.next_slot += 1;
+        self.invalidate_flow_facts(&name);
         let mut loc = Local::new(
             slot,
             C11Type::Error,

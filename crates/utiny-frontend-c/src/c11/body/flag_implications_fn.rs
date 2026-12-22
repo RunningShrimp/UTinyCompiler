@@ -54,8 +54,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
             }
         }
-        self.flag_implies
-            .insert(name.to_owned(), FlagState::Implies(implied));
+        let state = if matches!(value, Some(1)) {
+            FlagState::Truthy(implied)
+        } else {
+            FlagState::Implies(implied)
+        };
+        self.flag_implies.insert(name.to_owned(), state);
     }
 
     pub(super) fn apply_flag_implications(&mut self, cond: &Expr, cond_truth: bool) {
@@ -65,8 +69,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if self.escaped_names().contains_name(&flag) {
             return;
         }
-        let Some(FlagState::Implies(implied)) = self.flag_implies.get(&flag).cloned() else {
-            return;
+        let implied = match self.flag_implies.get(&flag).cloned() {
+            Some(FlagState::Implies(implied)) | Some(FlagState::Truthy(implied)) => implied,
+            _ => return,
         };
         for (name, decl) in implied {
             if let Some(loc) = self.find_local_mut(&name)
@@ -131,21 +136,27 @@ fn merge_flag_maps(
     let mut merged = BTreeMap::new();
     let keys: BTreeSet<&String> = then_flags.keys().chain(else_flags.keys()).collect();
     for key in keys {
-        let state = match (then_flags.get(key), else_flags.get(key)) {
+        let then_state = then_flags.get(key);
+        let else_state = else_flags.get(key);
+        let state = match (then_state, else_state) {
             (Some(FlagState::Zero), Some(FlagState::Zero)) => Some(FlagState::Zero),
-            (Some(FlagState::Zero), Some(FlagState::Implies(v))) => {
+            (Some(FlagState::Truthy(a)), Some(FlagState::Truthy(b))) => {
+                Some(FlagState::Truthy(common_implied(a, b)))
+            }
+            (Some(FlagState::Zero), Some(FlagState::Truthy(v)))
+            | (Some(FlagState::Truthy(v)), Some(FlagState::Zero)) => {
                 Some(FlagState::Implies(v.clone()))
             }
-            (Some(FlagState::Implies(v)), Some(FlagState::Zero)) => {
+            (Some(FlagState::Zero), Some(FlagState::Implies(v)))
+            | (Some(FlagState::Implies(v)), Some(FlagState::Zero)) => {
                 Some(FlagState::Implies(v.clone()))
+            }
+            (Some(FlagState::Truthy(a)), Some(FlagState::Implies(b)))
+            | (Some(FlagState::Implies(b)), Some(FlagState::Truthy(a))) => {
+                Some(FlagState::Implies(common_implied(a, b)))
             }
             (Some(FlagState::Implies(a)), Some(FlagState::Implies(b))) => {
-                let common = a
-                    .iter()
-                    .filter(|(n, d)| b.iter().any(|(bn, bd)| bn == n && bd == d))
-                    .cloned()
-                    .collect();
-                Some(FlagState::Implies(common))
+                Some(FlagState::Implies(common_implied(a, b)))
             }
             _ => None,
         };
@@ -154,6 +165,16 @@ fn merge_flag_maps(
         }
     }
     merged
+}
+
+fn common_implied(
+    a: &[(String, Range<usize>)],
+    b: &[(String, Range<usize>)],
+) -> Vec<(String, Range<usize>)> {
+    a.iter()
+        .filter(|(n, d)| b.iter().any(|(bn, bd)| bn == n && bd == d))
+        .cloned()
+        .collect()
 }
 
 impl<'a> BodyLowerer<'a, '_, '_> {

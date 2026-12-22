@@ -16,8 +16,29 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let scrut_ty = self.lower_expr(&scrut)?;
         let scrut_slot = self.alloc_slot(&scrut_ty, scrut.span())?;
         self.emit(InstructionV2::StoreLocal(scrut_slot));
-        let scrut_ir = self.env.intern_ir(&scrut_ty);
         self.expect_sym("{")?;
+        self.enter_manual_scope();
+        match self.parse_switch_body(switch_span, scrut_ty, scrut_slot) {
+            Ok(terminates) => {
+                self.leave_manual_scope(true);
+                Ok(terminates)
+            }
+            Err(err) => {
+                self.leave_manual_scope(false);
+                Err(err)
+            }
+        }
+    }
+
+    /// Parses the body of a `switch` statement inside its own block scope;
+    /// the caller pairs `enter_manual_scope` / `leave_manual_scope`.
+    fn parse_switch_body(
+        &mut self,
+        switch_span: Range<usize>,
+        scrut_ty: C11Type,
+        scrut_slot: usize,
+    ) -> C11Result<bool> {
+        let scrut_ir = self.env.intern_ir(&scrut_ty);
         let mut breaks: Vec<usize> = Vec::new();
         let mut next_test_blk = self.current;
         let mut prev_fallthrough: Option<usize> = None;

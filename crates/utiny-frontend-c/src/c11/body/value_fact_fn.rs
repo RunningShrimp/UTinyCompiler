@@ -142,6 +142,41 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
     }
 
+    /// Restores pre-loop value facts for locals the loop never names and that
+    /// were not address-taken. `clear_value_facts` conservatively wipes every
+    /// fact while lowering a loop body; a local not mentioned in the loop
+    /// tokens (and not address-taken) cannot change through that loop, so a
+    /// zero/null fact captured on entry stays valid for later loop proofs.
+    pub(super) fn restore_unmentioned_value_facts(
+        &mut self,
+        snap: &[BTreeMap<String, ValueFact>],
+        range: Range<usize>,
+    ) {
+        let end = range.end.min(self.tokens.len());
+        let start = range.start.min(end);
+        let mentioned: BTreeSet<String> = self.tokens[start..end]
+            .iter()
+            .filter_map(|t| match &t.kind {
+                TokenKind::Ident(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        for (scope, saved) in self.scopes.iter_mut().zip(snap.iter()) {
+            for (name, fact) in saved {
+                if mentioned.contains(name) || self.addressed.contains(name) {
+                    continue;
+                }
+                let Some(loc) = scope.get_mut(name) else {
+                    continue;
+                };
+                if loc.is_static_or_global || loc.quals.is_volatile || loc.quals.is_atomic {
+                    continue;
+                }
+                loc.value_fact = *fact;
+            }
+        }
+    }
+
     pub(super) fn assigned_value_fact(&self, name: &str, rhs: &Expr, ty: &C11Type) -> ValueFact {
         if self.value_fact_suspended() || !ValueFact::trackable(ty) {
             return ValueFact::Unknown;

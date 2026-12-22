@@ -22,6 +22,7 @@ mod guard_invariant;
 mod guard_token_fn;
 mod guard_walk_fn;
 mod zero_cast_fn;
+mod zero_cast_type_fn;
 
 /// r18 card 22: token-level summary of a braced loop body used to prove
 /// loop-carried initialization on every back-edge path.

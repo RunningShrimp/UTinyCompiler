@@ -6,6 +6,7 @@ mod expr_stmt;
 mod if_stmt;
 mod loop_termination_fn;
 mod loops;
+mod manual_scope_fn;
 mod return_stmt;
 mod static_assert_fn;
 mod switch;

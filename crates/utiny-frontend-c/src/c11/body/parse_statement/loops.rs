@@ -116,10 +116,32 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     /// Lowers `for (init; cond; post) body`. The dispatch consumed the `for`.
     pub(super) fn parse_for_statement(&mut self) -> C11Result<bool> {
+        let loop_start = self.index - 1;
+        let saved_facts = self.snapshot_value_facts();
+        self.enter_manual_scope();
+        match self.parse_for_statement_scoped() {
+            Ok((terminates, loop_span, body_restored)) => {
+                let loop_end = self.index;
+                self.leave_manual_scope(true);
+                self.restore_unmentioned_value_facts(&saved_facts, loop_start..loop_end);
+                if terminates {
+                    self.emit_unreachable_return_terminator(&loop_span)?;
+                }
+                self.flow_restored_fallthrough = body_restored && !terminates;
+                Ok(terminates)
+            }
+            Err(err) => {
+                self.leave_manual_scope(false);
+                Err(err)
+            }
+        }
+    }
+
+    /// Parses and lowers the scoped body of a `for` statement; the caller
+    /// pairs `enter_manual_scope` / `leave_manual_scope` on every exit path.
+    fn parse_for_statement_scoped(&mut self) -> C11Result<(bool, Range<usize>, bool)> {
         let loop_span = self.tokens[self.index - 1].span.clone();
         let ctrl_start = self.index;
-        self.scopes.push(BTreeMap::new());
-        self.emit(InstructionV2::ScopeEnter);
         self.expect_sym("(")?;
         if !self.peek_sym(";") {
             if self.is_type_start_at(self.peek()) {
@@ -222,17 +244,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         self.merge_break_inits(&ctx.break_inits, !always_true, &loop_span, false);
         self.current = exit;
-        self.emit(InstructionV2::ScopeExit);
-        if let Some(popped) = self.scopes.pop() {
-            self.check_unused_scope(&popped);
-        }
         let terminates = always_true
             && !has_reachable_break
             && (cond.is_none() || !self.loop_has_unresolved_goto_escape(head));
-        if terminates {
-            self.emit_unreachable_return_terminator(&loop_span)?;
-        }
-        self.flow_restored_fallthrough = body_restored && !terminates;
-        Ok(terminates)
+        Ok((terminates, loop_span, body_restored))
     }
 }

@@ -63,6 +63,7 @@ pub(super) fn build_global_init_chunk(
         truthy_locals: Vec::new(),
         flow_truthy: Vec::new(),
         flag_implies: BTreeMap::new(),
+        shadow_saves: vec![BTreeMap::new()],
         asm_goto: AsmGotoCtx::default(),
         block_fn_scopes: vec![BTreeMap::new()],
     };

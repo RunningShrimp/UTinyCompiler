@@ -83,6 +83,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// True when the visible binding for `name` is a parameter or block/local
     /// declaration rather than the prologue's shared global cell binding.
     fn is_local_or_param(&self, name: &str) -> bool {
+        if !self.var_resolves_to_local(name) {
+            return false;
+        }
         let Some(loc) = self.find_local(name) else {
             return false;
         };

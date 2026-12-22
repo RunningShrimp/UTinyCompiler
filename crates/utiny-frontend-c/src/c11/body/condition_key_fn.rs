@@ -41,7 +41,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     fn lvalue_key(&self, expr: &Expr) -> Option<String> {
         match expr {
-            Expr::Var(name, _) => Some(format!("v:{name}")),
+            Expr::Var(name, _) => {
+                if self.enum_const_resolves(name).is_some() {
+                    return None;
+                }
+                Some(format!("v:{name}"))
+            }
             Expr::Field(base, field, _) => Some(format!("f:{}:{field}", self.lvalue_key(base)?)),
             Expr::Arrow(base, field, _) => Some(format!("a:{}:{field}", self.lvalue_key(base)?)),
             Expr::Deref(base, _) => Some(format!("d:{}", self.lvalue_key(base)?)),
@@ -55,7 +60,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// casts are rejected so the key cannot hide a value-changing operation.
     fn operand_key(&self, expr: &Expr) -> Option<String> {
         match expr {
-            Expr::Var(name, _) => Some(format!("v:{name}")),
+            Expr::Var(name, _) => {
+                if self.enum_const_resolves(name).is_some() {
+                    return None;
+                }
+                Some(format!("v:{name}"))
+            }
             Expr::Field(base, field, _) => Some(format!("f:{}:{field}", self.operand_key(base)?)),
             Expr::Arrow(base, field, _) => Some(format!("a:{}:{field}", self.operand_key(base)?)),
             Expr::Deref(base, _) => Some(format!("d:{}", self.operand_key(base)?)),
@@ -102,7 +112,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     fn const_expr_reads_local(&self, expr: &Expr) -> bool {
         match expr {
-            Expr::Var(name, _) => self.find_local(name).is_some(),
+            Expr::Var(name, _) => self.var_resolves_to_local(name),
             Expr::Unary(_, inner, _) | Expr::Cast(_, inner, _) => {
                 self.const_expr_reads_local(inner)
             }

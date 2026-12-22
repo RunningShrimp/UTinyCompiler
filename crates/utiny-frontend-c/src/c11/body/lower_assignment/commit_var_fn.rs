@@ -14,6 +14,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let Expr::Var(vname, _) = lhs else {
             return;
         };
+        if self.in_dead_state() {
+            return;
+        }
         let rhs_is_null = matches!(leaf_ty, C11Type::Pointer { .. }) && self.is_null_ptr_const(rhs);
         let value_fact = if compound.is_none() {
             self.assigned_value_fact(vname, rhs, leaf_ty)

@@ -6,6 +6,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         ptr_expr: &Expr,
         deref_span: &Range<usize>,
     ) -> C11Result<()> {
+        if self.in_dead_state() {
+            return Ok(());
+        }
         let mut null_decl: Option<Range<usize>> = None;
         let is_obvious_null = match ptr_expr {
             Expr::Null(_) => true,
@@ -152,6 +155,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     ) {
         let slot = self.next_slot;
         self.next_slot += 1;
+        self.note_shadow_declaration(&name);
         self.clear_shadowed_name_facts(&name);
         let mut loc = Local::new(
             slot,

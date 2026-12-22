@@ -13,6 +13,9 @@ use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn record_flag_implication(&mut self, name: &str, rhs: &Expr) {
+        if self.in_dead_state() {
+            return;
+        }
         let Some(loc) = self.find_local(name) else {
             return;
         };
@@ -39,8 +42,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         // them (arch/x86/kernel/apic/io_apic.c legacy/irq).
         let mut implied = Vec::new();
         let mut seen = BTreeSet::new();
-        for sc in &self.scopes {
+        for sc in self.scopes.iter().rev() {
             for (n, l) in sc {
+                if !seen.insert(n.clone()) {
+                    continue;
+                }
                 if n == name
                     || l.is_static_or_global
                     || l.is_param
@@ -49,9 +55,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 {
                     continue;
                 }
-                if seen.insert(n.clone()) {
-                    implied.push((n.clone(), l.declaration.clone()));
-                }
+                implied.push((n.clone(), l.declaration.clone()));
             }
         }
         let state = if matches!(value, Some(1)) {
@@ -63,6 +67,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     pub(super) fn apply_flag_implications(&mut self, cond: &Expr, cond_truth: bool) {
+        if self.in_dead_state() {
+            return;
+        }
         let Some(flag) = self.positive_flag(cond, cond_truth) else {
             return;
         };
@@ -108,7 +115,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     fn positive_flag(&self, cond: &Expr, truth: bool) -> Option<String> {
         match cond {
-            Expr::Var(n, _) if truth => Some(n.clone()),
+            Expr::Var(n, _) if truth && self.var_resolves_to_local(n) => Some(n.clone()),
             Expr::Unary(UnaryOp::Not, inner, _) => self.positive_flag(inner, !truth),
             Expr::Binary(BinOp::Ne, l, r, _) if truth => self.flag_vs_zero(l, r),
             Expr::Binary(BinOp::Ne, l, r, _) if !truth => None,
@@ -121,9 +128,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     fn flag_vs_zero(&self, l: &Expr, r: &Expr) -> Option<String> {
-        let zero = |e: &Expr| e.const_int_value(self.env) == Some(0);
+        let zero = |e: &Expr| self.const_int_value_scoped(e) == Some(0);
         match (l, r) {
-            (Expr::Var(n, _), e) | (e, Expr::Var(n, _)) if zero(e) => Some(n.clone()),
+            (Expr::Var(n, _), e) | (e, Expr::Var(n, _))
+                if zero(e) && self.var_resolves_to_local(n) =>
+            {
+                Some(n.clone())
+            }
             _ => None,
         }
     }
@@ -209,7 +220,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 if let Expr::Var(name, _) = expr
                     && when_true
                     && !unstable.contains(name)
-                    && self.find_local(name).is_some()
+                    && self.var_resolves_to_local(name)
                     && !out.contains(name)
                 {
                     out.push(name.clone());

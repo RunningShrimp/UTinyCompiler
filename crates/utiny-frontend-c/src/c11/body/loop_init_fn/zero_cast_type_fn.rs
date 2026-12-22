@@ -227,7 +227,7 @@ fn is_unshadowed_typedef(
             .iter()
             .any(|scope| scope.contains_key(name))
         && !env.global_var_types.contains_key(name)
-        && !env.enum_consts.contains_key(name)
+        && env.lookup_enum_const(name).is_none()
         && !env.constexpr_vals.contains_key(name)
         && !env.fn_signatures.contains_key(name)
         && !env.block_extern_fns.contains_key(name)

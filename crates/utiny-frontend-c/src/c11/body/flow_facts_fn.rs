@@ -80,6 +80,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let Some(name) = flow_fact_name(fact) else {
             return false;
         };
+        if !self.var_resolves_to_local(name) {
+            return false;
+        }
         let Some(loc) = self.find_local(name) else {
             return false;
         };
@@ -124,6 +127,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     pub(super) fn invalidate_lvalue_flow(&mut self, lhs: &Expr) {
+        if self.in_dead_state() {
+            return;
+        }
         if let Some(name) = flow_write_root(lhs) {
             self.invalidate_flow_facts(name);
         }
@@ -136,6 +142,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let Some(name) = flow_fact_name(fact) else {
             return false;
         };
+        if !self.var_resolves_to_local(name) {
+            return false;
+        }
         let Some(loc) = self.find_local(name) else {
             return false;
         };

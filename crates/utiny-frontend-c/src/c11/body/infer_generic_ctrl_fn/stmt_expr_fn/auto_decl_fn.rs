@@ -67,7 +67,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let seeded = !declared.is_empty();
         if seeded {
             self.scopes.push(BTreeMap::new());
+            self.shadow_saves.push(BTreeMap::new());
             self.env.local_type_scopes.push(BTreeMap::new());
+            self.env.push_local_enum_scope();
             self.env.push_local_tag_scope();
             for (name, ty) in declared {
                 if let Some(types) = self.env.local_type_scopes.last_mut() {
@@ -83,6 +85,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     0..0,
                     InitState::Initialized,
                 );
+                self.note_shadow_declaration(name);
                 self.scopes
                     .last_mut()
                     .expect("scope")
@@ -100,11 +103,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             _ => None,
         };
         if seeded {
-            if let Some(popped) = self.scopes.pop() {
-                self.clear_popped_scope_facts(&popped);
-            }
+            let popped = self.scopes.pop();
             self.env.pop_local_tag_scope();
             self.env.local_type_scopes.pop();
+            self.env.pop_local_enum_scope();
+            self.pop_shadow_scope_state(popped);
         }
         Some(deduced_auto_ty(ty?))
     }

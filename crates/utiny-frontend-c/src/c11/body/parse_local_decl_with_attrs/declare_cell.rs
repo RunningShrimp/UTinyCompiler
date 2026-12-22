@@ -124,7 +124,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                                 source: self.span(&span),
                             });
                             if let InitItem::Expr(ref e) = init {
-                                init_fact = self.assigned_value_fact(&name, e, &ty);
+                                if !self.in_dead_state() {
+                                    init_fact = self.assigned_value_fact(&name, e, &ty);
+                                }
                             }
                         }
                     }
@@ -174,7 +176,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             };
             registered = true;
             if early_registered {
-                if let Some(loc) = self.find_local_mut(&name) {
+                if !self.in_dead_state()
+                    && let Some(loc) = self.find_local_mut(&name)
+                {
                     loc.init = init_state;
                     loc.definitely_null = init_is_null;
                     loc.null_assign_span = null_sp;

@@ -106,11 +106,43 @@ impl Expr {
                 })
             }
             Self::Var(name, _) => env
-                .enum_consts
-                .get(name)
-                .or_else(|| env.constexpr_vals.get(name))
-                .map(|(_, v)| *v),
+                .lookup_enum_const(name)
+                .map(|(_, v)| v)
+                .or_else(|| env.constexpr_vals.get(name).map(|(_, v)| *v)),
             _ => None,
+        }
+    }
+}
+
+impl<'a> BodyLowerer<'a, '_, '_> {
+    /// Constant folding with block-scope name resolution: a visible local
+    /// variable that shadows a constant name is not folded.
+    pub(super) fn const_int_value_scoped(&self, expr: &Expr) -> Option<i128> {
+        if self.reads_shadowed_const_name(expr) {
+            return None;
+        }
+        expr.const_int_value(self.env)
+    }
+
+    fn reads_shadowed_const_name(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Var(name, _) => {
+                self.var_resolves_to_local(name)
+                    && (self.env.lookup_enum_const(name).is_some()
+                        || self.env.constexpr_vals.contains_key(name))
+            }
+            Expr::Unary(_, inner, _) | Expr::Cast(_, inner, _) => {
+                self.reads_shadowed_const_name(inner)
+            }
+            Expr::Binary(_, l, r, _) | Expr::Comma(l, r, _) | Expr::CondOmitted(l, r, _) => {
+                self.reads_shadowed_const_name(l) || self.reads_shadowed_const_name(r)
+            }
+            Expr::Ternary(c, y, n, _) => {
+                self.reads_shadowed_const_name(c)
+                    || self.reads_shadowed_const_name(y)
+                    || self.reads_shadowed_const_name(n)
+            }
+            _ => false,
         }
     }
 }

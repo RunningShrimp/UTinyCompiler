@@ -129,6 +129,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         quals: Qualifiers,
         span: Range<usize>,
     ) -> C11Result<()> {
+        self.note_shadow_declaration(&name);
         self.clear_shadowed_name_facts(&name);
         if let Some(global_ty) = self.env.global_var_types.get(&name).cloned() {
             // C11 6.2.7: file scope keeps unsized arrays as the length-1

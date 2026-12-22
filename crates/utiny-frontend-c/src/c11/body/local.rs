@@ -228,6 +228,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.bag.is_some()
     }
 
+    /// True while lowering code that can never execute: unreachable code
+    /// (`const_dead > 0`) or a path already terminated (`current == None`).
+    /// Analysis state on live paths must stay untouched on dead paths.
+    pub(super) fn in_dead_state(&self) -> bool {
+        self.const_dead > 0 || self.current.is_none()
+    }
+
     pub(super) fn push_diag(&mut self, mut diag: Box<Diagnostic>) -> String {
         let fp = diag
             .fingerprint

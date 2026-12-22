@@ -11,6 +11,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.label_scopes.push(BTreeMap::new());
         self.block_fn_scopes.push(BTreeMap::new());
         self.env.local_type_scopes.push(BTreeMap::new());
+        self.env.push_local_enum_scope();
         self.env.local_typedef_scopes.push(BTreeMap::new());
         self.env.push_local_tag_scope();
         self.emit(InstructionV2::ScopeEnter);
@@ -21,20 +22,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// popped locals for unused diagnostics, mirroring `parse_block`; the
     /// error path only restores every scope stack.
     pub(super) fn leave_manual_scope(&mut self, submit: bool) {
-        if submit {
-            self.emit(InstructionV2::ScopeExit);
-        }
-        self.block_fn_scopes.pop();
-        self.env.local_typedef_scopes.pop();
-        self.env.pop_local_tag_scope();
         self.label_scopes.pop();
-        let popped = self.scopes.pop();
-        if let Some(popped) = &popped {
-            self.clear_popped_scope_facts(popped);
-        }
-        self.env.local_type_scopes.pop();
-        if submit && let Some(popped) = popped {
-            self.check_unused_scope(&popped);
-        }
+        self.pop_pushed_scope(submit, submit);
     }
 }

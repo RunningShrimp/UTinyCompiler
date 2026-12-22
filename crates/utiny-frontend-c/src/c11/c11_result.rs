@@ -176,6 +176,9 @@ pub(crate) struct C11TypeEnv {
     pub(crate) enums: Vec<C11EnumDef>,
     pub(crate) enum_by_name: BTreeMap<String, usize>,
     pub(crate) enum_consts: BTreeMap<String, (C11Type, i128)>,
+    /// Block-scope enumerator bindings, one layer per active scope mirroring
+    /// `local_type_scopes`: `(type, value, declaration span start)`.
+    pub(crate) local_enum_scopes: Vec<BTreeMap<String, (C11Type, i128, usize)>>,
     /// True while parsing a function-body (block-scope) declaration: block-local
     /// `enum` definitions may legitimately redeclare the same enumerator name
     /// (the `STATIC_ASSERT` idiom), so duplicates are shadowed instead of rejected.

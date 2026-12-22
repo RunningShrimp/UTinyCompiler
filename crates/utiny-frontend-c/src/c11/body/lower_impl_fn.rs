@@ -109,6 +109,7 @@ pub(super) fn lower_impl(
         truthy_locals: Vec::new(),
         flow_truthy: Vec::new(),
         flag_implies: BTreeMap::new(),
+        shadow_saves: vec![BTreeMap::new()],
         asm_goto: AsmGotoCtx::default(),
         block_fn_scopes: vec![BTreeMap::new()],
     };
@@ -189,12 +190,14 @@ pub(super) fn lower_impl(
             .map(|p| (p.name.clone(), p.ty.clone()))
             .collect(),
     );
+    lowerer.env.push_local_enum_scope();
     // The function body is a block scope for tags too (C11 6.2.1): push one
     // layer so every function's local record definitions stay independent.
     lowerer.env.push_local_tag_scope();
     let parsed_block = lowerer.parse_block(false);
     lowerer.env.pop_local_tag_scope();
     lowerer.env.local_type_scopes.pop();
+    lowerer.env.pop_local_enum_scope();
     let terminates = parsed_block?;
     if let Some(root_scope) = lowerer.scopes.first().cloned() {
         lowerer.check_unused_scope(&root_scope);

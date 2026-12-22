@@ -226,11 +226,9 @@ pub(super) fn parse_const_unary(
         }
         TokenKind::Ident(name) => {
             if let Some((ty, v)) = env
-                .enum_consts
-                .get(name)
-                .or_else(|| env.constexpr_vals.get(name))
+                .lookup_enum_const(name)
+                .or_else(|| env.constexpr_vals.get(name).cloned())
             {
-                let (ty, v) = (ty.clone(), *v);
                 *index += 1;
                 // Normalize a stored constant through its declared type so
                 // unsigned enumerators/constexprs keep their non-negative

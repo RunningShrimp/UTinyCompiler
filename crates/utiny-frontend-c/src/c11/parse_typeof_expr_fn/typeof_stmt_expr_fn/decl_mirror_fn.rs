@@ -25,8 +25,10 @@ pub(super) fn register_declaration(
         is_typedef |= kw_at(tokens, *index) == Some("typedef");
         *index += 1;
     }
-    let Ok((base, quals)) = parse_type_specifier_with_quals(tokens, index, file, source_len, env)
-    else {
+    let saved_local = std::mem::replace(&mut env.parsing_local_decl, true);
+    let parsed = parse_type_specifier_with_quals(tokens, index, file, source_len, env);
+    env.parsing_local_decl = saved_local;
+    let Ok((base, quals)) = parsed else {
         return;
     };
     let base_fn_type = env.specifier_is_fn_type;

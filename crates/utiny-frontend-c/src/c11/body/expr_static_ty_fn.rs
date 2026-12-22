@@ -194,15 +194,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             _ => None,
         };
         mirrored
+            .or_else(|| self.enum_const_resolves(name).map(|(ty, _)| ty))
             .or_else(|| self.find_local(name).map(|l| l.ty))
             .or_else(|| self.env.local_type(name))
-            .or_else(|| {
-                self.env
-                    .enum_consts
-                    .get(name)
-                    .or_else(|| self.env.constexpr_vals.get(name))
-                    .map(|(ty, _)| ty.clone())
-            })
+            .or_else(|| self.env.constexpr_vals.get(name).map(|(ty, _)| ty.clone()))
     }
 
     /// Unary operators: `!` yields `int`; `+`/`-`/`~` yield the promoted

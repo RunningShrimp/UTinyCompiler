@@ -135,6 +135,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     pub(super) fn clear_value_facts(&mut self) {
+        if self.const_dead > 0 {
+            return;
+        }
         for sc in &mut self.scopes {
             for loc in sc.values_mut() {
                 loc.value_fact = ValueFact::Unknown;
@@ -178,7 +181,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     pub(super) fn assigned_value_fact(&self, name: &str, rhs: &Expr, ty: &C11Type) -> ValueFact {
-        if self.value_fact_suspended() || !ValueFact::trackable(ty) {
+        if self.value_fact_suspended() || self.in_dead_state() || !ValueFact::trackable(ty) {
             return ValueFact::Unknown;
         }
         let Some(loc) = self.find_local(name) else {

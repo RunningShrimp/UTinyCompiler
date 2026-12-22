@@ -47,7 +47,7 @@ fn coerce_learned_fact(ty: &C11Type, learned: ValueFact, env: &C11TypeEnv) -> Va
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn refine_value_facts_for_condition(&mut self, cond: &Expr, truth: bool) {
-        if self.value_fact_suspended() {
+        if self.value_fact_suspended() || self.in_dead_state() {
             return;
         }
         let unstable = mutated_or_escaped_locals(cond, self.tokens);
@@ -68,6 +68,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.refine_condition_rec(r, false, unstable);
             }
             Expr::Var(name, _) if !unstable.contains(name) => {
+                if !self.var_resolves_to_local(name) {
+                    return;
+                }
                 let learned = if truth {
                     ValueFact::NonZero
                 } else {
@@ -102,13 +105,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     fn refine_comparison(&self, op: BinOp, l: &Expr, r: &Expr) -> Option<(String, BinOp, i128)> {
         if let Expr::Var(name, _) = l
-            && self.find_local(name).is_some()
+            && self.var_resolves_to_local(name)
             && let Some(value) = self.const_int_operand(r)
         {
             return Some((name.clone(), op, value));
         }
         if let Expr::Var(name, _) = r
-            && self.find_local(name).is_some()
+            && self.var_resolves_to_local(name)
             && let Some(value) = self.const_int_operand(l)
         {
             let flipped = match op {
@@ -126,6 +129,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     fn apply_learned_fact(&mut self, name: &str, learned: ValueFact) {
         if learned == ValueFact::Unknown
             || self.value_fact_suspended()
+            || self.in_dead_state()
             || self.addressed.contains(name)
         {
             return;

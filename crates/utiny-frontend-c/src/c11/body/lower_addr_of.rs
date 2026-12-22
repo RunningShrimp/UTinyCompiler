@@ -17,13 +17,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                 }
                 let loc = self.lookup_local(name, vspan)?;
-                self.invalidate_flow_facts(name);
-                if let Some(lm) = self.find_local_mut(name) {
-                    // Taking address of local (e.g. out-param `&x`) initializes & uses it
-                    lm.init = InitState::Initialized;
-                    lm.read_count += 1;
-                    lm.definitely_null = false;
-                    lm.value_fact = ValueFact::Unknown;
+                if !self.in_dead_state() {
+                    self.invalidate_flow_facts(name);
+                    if let Some(lm) = self.find_local_mut(name) {
+                        // Taking address of local (e.g. out-param `&x`) initializes & uses it
+                        lm.init = InitState::Initialized;
+                        lm.read_count += 1;
+                        lm.definitely_null = false;
+                        lm.value_fact = ValueFact::Unknown;
+                    }
                 }
                 if let Some(facts) = self.facts.as_deref_mut() {
                     facts.local(self.file, vspan, &loc.declaration);

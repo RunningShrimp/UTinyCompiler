@@ -7,16 +7,25 @@ use crate::c11::choose_expr_arg_range;
 /// name is undeclared: the caller reports `E-C11-DECLARATION` at the token
 /// instead of the former silent `int` fallback (W5-C).
 pub(super) fn ident_expr_type(env: &C11TypeEnv, name: &str) -> Option<C11Type> {
-    for scope in env.local_type_scopes.iter().rev() {
-        if let Some(ty) = scope.get(name) {
-            return Some(ty.clone());
-        }
+    let type_layer = env
+        .local_type_scopes
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(layer, scope)| scope.contains_key(name).then_some(layer));
+    if let Some((enum_layer, _, ty, _)) = env.local_enum_binding(name)
+        && type_layer.is_none_or(|layer| enum_layer >= layer)
+    {
+        return Some(ty);
+    }
+    if let Some(layer) = type_layer {
+        return env.local_type_scopes[layer].get(name).cloned();
     }
     if let Some((ty, _)) = env.constexpr_vals.get(name) {
         return Some(ty.clone());
     }
-    if let Some((ty, _)) = env.enum_consts.get(name) {
-        return Some(ty.clone());
+    if let Some((ty, _)) = env.lookup_enum_const(name) {
+        return Some(ty);
     }
     if let Some(ty) = env.global_var_types.get(name) {
         return Some(ty.clone());
@@ -40,7 +49,7 @@ pub(super) fn ident_is_function(env: &C11TypeEnv, name: &str) -> bool {
         .rev()
         .any(|scope| scope.contains_key(name))
         || env.constexpr_vals.contains_key(name)
-        || env.enum_consts.contains_key(name)
+        || env.lookup_enum_const(name).is_some()
         || env.global_var_types.contains_key(name);
     !object && env.fn_signatures.contains_key(name)
 }

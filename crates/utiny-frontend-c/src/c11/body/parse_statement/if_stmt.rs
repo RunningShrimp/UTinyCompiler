@@ -6,10 +6,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn parse_if_statement(&mut self) -> C11Result<bool> {
         let if_span = self.tokens[self.index - 1].span.clone();
         let entry_dead = self.const_dead;
+        let entry_inits = self.snapshot_inits();
+        let entry_guards = self.snapshot_guards();
+        let entry_flags = self.snapshot_flags();
+        let entry_flow = self.flow_truthy.clone();
+        let entry_truthy = self.truthy_locals.clone();
         self.expect_sym("(")?;
         let cond = self.parse_expr()?;
         self.expect_sym(")")?;
-        let const_cond = cond.const_int_value(self.env);
+        let const_cond = self.const_int_value_scoped(&cond);
         let guard_true = self.condition_tag(&cond, true);
         let guard_false = self.condition_tag(&cond, false);
         if self.in_recovery_mode() {
@@ -42,13 +47,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.const_dead += 1;
         }
         self.current = yes;
-        self.refine_value_facts_for_condition(&cond, true);
         let mut then_truthy = Vec::new();
-        self.collect_truthy_when(&cond, true, &mut then_truthy);
+        if entry_dead == 0 {
+            self.refine_value_facts_for_condition(&cond, true);
+            self.collect_truthy_when(&cond, true, &mut then_truthy);
+        }
         let saved_truthy = self.truthy_locals.len();
         self.truthy_locals.extend(then_truthy.iter().cloned());
         let then_truthy_ctx = self.truthy_locals.clone();
-        self.apply_flag_implications(&cond, true);
+        if entry_dead == 0 {
+            self.apply_flag_implications(&cond, true);
+        }
         let then_res = self.parse_substatement();
         let then_restored = self.flow_restored_fallthrough;
         self.truthy_locals.truncate(saved_truthy);
@@ -68,15 +77,21 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.flow_truthy = pre_flow.clone();
         let pre_else_writes = self.snapshot_writes();
         self.current = no;
-        self.refine_value_facts_for_condition(&cond, false);
+        if entry_dead == 0 {
+            self.refine_value_facts_for_condition(&cond, false);
+        }
         let has_else = self.consume_kw("else");
         let else_dead = const_cond.is_some_and(|v| v != 0);
         let mut else_truthy = Vec::new();
-        self.collect_truthy_when(&cond, false, &mut else_truthy);
+        if entry_dead == 0 {
+            self.collect_truthy_when(&cond, false, &mut else_truthy);
+        }
         let saved_else_truthy = self.truthy_locals.len();
         self.truthy_locals.extend(else_truthy.iter().cloned());
         let else_truthy_ctx = self.truthy_locals.clone();
-        self.apply_flag_implications(&cond, false);
+        if entry_dead == 0 {
+            self.apply_flag_implications(&cond, false);
+        }
         let mut else_restored = false;
         let else_term = if has_else {
             if else_dead {
@@ -97,53 +112,67 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let else_guards = self.snapshot_guards();
         let else_flags = self.snapshot_flags();
         let else_writes = self.changed_writes(&pre_else_writes);
-        if let Some(cv) = const_cond {
-            // Constant condition: only the reachable arm contributes
-            // init/guard/flag state. The other arm was still parsed with
-            // `const_dead` for syntax and type checking, but its assignments
-            // and guards must not pollute the live flow.
-            if cv == 0 {
-                self.restore_inits(&else_inits);
-                self.restore_guards(&else_guards);
-                self.restore_flags(&else_flags);
-            } else {
+        let final_restored = (then_restored && !then_term) || (else_restored && !else_term);
+        if entry_dead > 0 {
+            // The whole `if` is unreachable (`const_dead > 0`): branches were
+            // parsed only for diagnostics/type checking. Restore every live
+            // analysis state, unless a reachable label inside one branch
+            // genuinely restored sequential flow.
+            if then_restored && !then_term {
                 self.restore_inits(&then_inits);
                 self.restore_guards(&then_guards);
                 self.restore_flags(&then_flags);
-            }
-        } else {
-            self.merge_branch_inits(&BranchMerge {
-                then_snap: &then_inits,
-                else_snap: &else_inits,
-                then_guards: &then_guards,
-                else_guards: &else_guards,
-                then_truthy: &then_truthy_ctx,
-                else_truthy: &else_truthy_ctx,
-                then_flags: &then_flags,
-                else_flags: &else_flags,
-                then_writes: &then_writes,
-                else_writes: &else_writes,
-                then_term,
-                else_term,
-                branch_span: &if_span,
-                cond_guards: (guard_true.as_deref(), guard_false.as_deref()),
-            });
-            self.merge_branch_flags(&then_flags, &else_flags, then_term, else_term);
-            if then_term && !has_else {
-                self.clear_null_facts_on_else_continuation(&cond, &else_truthy);
-            }
-        }
-        let final_restored = (then_restored && !then_term) || (else_restored && !else_term);
-        let has_continuation = then_exit.is_some() || self.current.is_some() || final_restored;
-        if entry_dead > 0 {
-            self.flow_truthy = if then_restored && !then_term {
-                then_flow
+                self.flow_truthy = then_flow;
             } else if else_restored && !else_term {
-                else_flow
+                self.restore_inits(&else_inits);
+                self.restore_guards(&else_guards);
+                self.restore_flags(&else_flags);
+                self.flow_truthy = else_flow;
             } else {
-                pre_flow
-            };
+                self.restore_inits(&entry_inits);
+                self.restore_guards(&entry_guards);
+                self.restore_flags(&entry_flags);
+                self.flow_truthy = entry_flow;
+            }
+            self.truthy_locals = entry_truthy;
         } else {
+            let has_continuation = then_exit.is_some() || self.current.is_some() || final_restored;
+            if let Some(cv) = const_cond {
+                // Constant condition: only the reachable arm contributes
+                // init/guard/flag state. The other arm was still parsed with
+                // `const_dead` for syntax and type checking, but its
+                // assignments and guards must not pollute the live flow.
+                if cv == 0 {
+                    self.restore_inits(&else_inits);
+                    self.restore_guards(&else_guards);
+                    self.restore_flags(&else_flags);
+                } else {
+                    self.restore_inits(&then_inits);
+                    self.restore_guards(&then_guards);
+                    self.restore_flags(&then_flags);
+                }
+            } else {
+                self.merge_branch_inits(&BranchMerge {
+                    then_snap: &then_inits,
+                    else_snap: &else_inits,
+                    then_guards: &then_guards,
+                    else_guards: &else_guards,
+                    then_truthy: &then_truthy_ctx,
+                    else_truthy: &else_truthy_ctx,
+                    then_flags: &then_flags,
+                    else_flags: &else_flags,
+                    then_writes: &then_writes,
+                    else_writes: &else_writes,
+                    then_term,
+                    else_term,
+                    branch_span: &if_span,
+                    cond_guards: (guard_true.as_deref(), guard_false.as_deref()),
+                });
+                self.merge_branch_flags(&then_flags, &else_flags, then_term, else_term);
+                if then_term && !has_else {
+                    self.clear_null_facts_on_else_continuation(&cond, &else_truthy);
+                }
+            }
             self.merge_if_flow(&IfFlowInput {
                 then_flow: &then_flow,
                 else_flow: &else_flow,

@@ -93,6 +93,9 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     /// r18: boolean flags assigned truthy in a branch imply the locals that
     /// were initialized at that assignment (`flag_implications_fn.rs`).
     pub(super) flag_implies: BTreeMap<String, FlagState>,
+    /// r18-c68: outer state saved by active shadow declarations, one layer
+    /// per local scope (matching `scopes`).
+    pub(super) shadow_saves: Vec<BTreeMap<String, ShadowSave>>,
     /// AG-2 `asm goto` label bookkeeping (`asm_goto_flow.rs`).
     pub(super) asm_goto: AsmGotoCtx,
 }

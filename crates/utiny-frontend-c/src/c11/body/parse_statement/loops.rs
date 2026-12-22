@@ -31,7 +31,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let cond = self.parse_expr()?;
         self.expect_sym(")")?;
         self.expect_sym(";")?;
-        let always_true = cond.const_int_value(self.env).is_some_and(|v| v != 0);
+        let always_true = self.const_int_value_scoped(&cond).is_some_and(|v| v != 0);
         self.lower_loop_control(|this| this.lower_condition(&cond))?;
         let (yes, mut exit) = self.branch();
         if let (Some(y), Some(b)) = (yes, body_blk) {
@@ -66,7 +66,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.expect_sym(")")?;
         let ctrl_end = self.index;
         // Idiomatic `while (1)` / `while (true)` is exempt; warn only on always-false `while (0)`
-        if self.in_recovery_mode() && cond.const_int_value(self.env) == Some(0) {
+        if self.in_recovery_mode() && self.const_int_value_scoped(&cond) == Some(0) {
             let mut w = Diagnostic::warning_with_span(
                 "W-CONST-CONDITION",
                 "type_check",
@@ -81,7 +81,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             ));
             self.push_warning(w);
         }
-        let always_true = cond.const_int_value(self.env).is_some_and(|v| v != 0);
+        let always_true = self.const_int_value_scoped(&cond).is_some_and(|v| v != 0);
         let head = self.new_reachable_block();
         self.jump(head);
         self.current = head;

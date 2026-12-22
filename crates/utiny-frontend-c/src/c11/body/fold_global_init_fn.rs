@@ -51,11 +51,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Expr::Var(name, _) => {
                 let (ty, val) = self
                     .env
-                    .enum_consts
-                    .get(name)
-                    .or_else(|| self.env.constexpr_vals.get(name))?;
-                let (w, signed) = int_shape(ty, self.env)?;
-                Some((int_from_bits(int_bits(*val, w), w, signed), ty.clone()))
+                    .lookup_enum_const(name)
+                    .or_else(|| self.env.constexpr_vals.get(name).cloned())?;
+                let (w, signed) = int_shape(&ty, self.env)?;
+                Some((int_from_bits(int_bits(val, w), w, signed), ty.clone()))
             }
             Expr::Cast(to, inner, _) => {
                 let (v, _) = self.fold_int_expr(inner)?;

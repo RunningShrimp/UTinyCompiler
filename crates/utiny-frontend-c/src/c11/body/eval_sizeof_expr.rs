@@ -39,7 +39,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         span: &Range<usize>,
     ) -> C11Result<C11Type> {
         if let Expr::Var(name, _) = expr {
-            if self.find_local(name).is_some()
+            if self.var_resolves_to_local(name)
                 && self.env.global_unsized_externs.contains(name)
                 && matches!(self.expr_static_ty(expr), Some(C11Type::Array(_, 1)))
             {

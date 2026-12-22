@@ -25,6 +25,7 @@ use utiny_ir::v2::types::{
 };
 
 mod attr_capture;
+mod c11_enum_scope_fn;
 mod c11_env_lookup;
 mod c11_result;
 mod c11_tag_scope_fn;

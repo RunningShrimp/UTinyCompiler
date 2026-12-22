@@ -17,6 +17,7 @@ impl C11TypeEnv {
             enums: Vec::new(),
             enum_by_name: BTreeMap::new(),
             enum_consts: BTreeMap::new(),
+            local_enum_scopes: vec![BTreeMap::new()],
             parsing_local_decl: false,
             constexpr_vals: BTreeMap::new(),
             global_var_types: BTreeMap::new(),

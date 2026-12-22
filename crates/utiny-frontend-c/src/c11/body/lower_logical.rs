@@ -8,7 +8,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         short_val: bool,
         span: &Range<usize>,
     ) -> C11Result<C11Type> {
-        if let Some(lv) = left.const_int_value(self.env) {
+        if let Some(lv) = self.const_int_value_scoped(left) {
             let short_circuit = if short_val { lv != 0 } else { lv == 0 };
             let i32_id = self.env.table.i32_id();
             if short_circuit {
@@ -86,7 +86,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         no_expr: &Expr,
         span: &Range<usize>,
     ) -> C11Result<C11Type> {
-        if let Some(cv) = cond.const_int_value(self.env) {
+        if let Some(cv) = self.const_int_value_scoped(cond) {
             return self.lower_ternary_const(cv != 0, yes_expr, no_expr, span);
         }
         self.lower_condition(cond)?;
@@ -111,7 +111,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         // on the lowering path — constant-then-lower channels (single
         // `case` labels, file-scope global initializers) still walk the
         // expression AST and emit code for it.
-        if let (Some(av), Some(bv)) = (a.const_int_value(self.env), b.const_int_value(self.env)) {
+        if let (Some(av), Some(bv)) = (
+            self.const_int_value_scoped(a),
+            self.const_int_value_scoped(b),
+        ) {
             let bits = if av != 0 { av } else { bv };
             let i32_id = self.env.table.i32_id();
             self.emit(InstructionV2::ConstInt {

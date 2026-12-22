@@ -4,6 +4,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn lower_access_expr(&mut self, expr: &Expr) -> C11Result<C11Type> {
         match expr {
             Expr::Var(name, span) => {
+                if let Some((ty, val)) = self.enum_const_resolves(name) {
+                    let ir_ty = self.env.intern_ir(&ty);
+                    self.emit(InstructionV2::ConstInt {
+                        ty: ir_ty,
+                        bits: val as u64,
+                    });
+                    return Ok(ty);
+                }
                 if let Some(local) = self.find_local(name) {
                     if let Some(facts) = self.facts.as_deref_mut() {
                         facts.local(self.file, span, &local.declaration);
@@ -106,13 +114,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                     return Ok(local.ty);
                 }
-                if let Some((ty, val)) = self
-                    .env
-                    .enum_consts
-                    .get(name)
-                    .or_else(|| self.env.constexpr_vals.get(name))
-                    .cloned()
-                {
+                if let Some((ty, val)) = self.env.constexpr_vals.get(name).cloned() {
                     let ir_ty = self.env.intern_ir(&ty);
                     self.emit(InstructionV2::ConstInt {
                         ty: ir_ty,

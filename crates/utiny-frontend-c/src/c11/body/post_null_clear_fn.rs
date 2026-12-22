@@ -7,6 +7,9 @@ use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn clear_post_null_markers(&mut self, expr: &Expr) {
+        if self.const_dead > 0 {
+            return;
+        }
         match expr {
             Expr::Comma(l, r, _) => {
                 self.clear_post_null_markers(l);

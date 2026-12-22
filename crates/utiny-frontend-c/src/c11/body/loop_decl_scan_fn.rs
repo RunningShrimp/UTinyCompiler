@@ -1,65 +1,51 @@
-//! r18-c63 declaration-statement recognition for the loop-carried scans.
-//! Covers storage/function specifiers, block-scope typedefs, `_Alignas(...)`,
-//! leading GNU `__attribute__((...))` groups and C23 `[[...]]` attributes, and
-//! collects enum constants declared inside the body.
+//! r18-c64 declaration-statement recognition for the loop-carried scans.
+//! Keyword starts use an exclusion rule instead of a type-keyword whitelist:
+//! every statement-leading keyword that cannot begin an expression/control
+//! statement is conservatively treated as a declaration/type start, so newer
+//! or extension type keywords (`_BitInt`, `__uint128`, ...) cannot be missed.
+//! Ident starts keep the existing typedef/storage recognition, and leading
+//! `_Alignas(...)`, GNU `__attribute__((...))` and C23 `[[...]]` groups are
+//! skipped; declarator names (including enum constants) are collected.
 
 use super::loop_syntax_scan_fn::{skip_parens, tok_sym};
 use super::*;
 
-fn decl_keyword(name: &str) -> bool {
+/// Statement-leading keywords that begin an expression or control statement
+/// rather than a declaration.  Any other keyword is a type/declaration
+/// specifier (explicitly including `_Static_assert`/`static_assert`).
+fn is_expr_or_control_keyword(name: &str) -> bool {
     matches!(
         name,
-        "int"
-            | "char"
-            | "short"
-            | "long"
-            | "float"
-            | "double"
-            | "void"
-            | "signed"
-            | "unsigned"
-            | "_Bool"
-            | "bool"
-            | "struct"
-            | "union"
-            | "enum"
-            | "const"
-            | "constexpr"
-            | "volatile"
-            | "restrict"
-            | "static"
-            | "extern"
-            | "auto"
-            | "register"
-            | "typedef"
-            | "inline"
-            | "__inline"
-            | "__inline__"
-            | "_Noreturn"
-            | "_Thread_local"
-            | "thread_local"
-            | "__thread"
-            | "_Alignas"
-            | "alignas"
-            | "typeof"
-            | "typeof_unqual"
-            | "__typeof__"
-            | "__typeof"
-            | "_Atomic"
-            | "__auto_type"
-            | "auto_type"
-            | "_Static_assert"
-            | "static_assert"
-            | "__int128"
-            | "_Complex"
-            | "_Imaginary"
-            | "__extension__"
+        "if" | "else"
+            | "while"
+            | "for"
+            | "do"
+            | "switch"
+            | "case"
+            | "default"
+            | "break"
+            | "continue"
+            | "return"
+            | "goto"
+            | "sizeof"
+            | "_Alignof"
+            | "alignof"
+            | "_Generic"
+            | "true"
+            | "false"
+            | "nullptr"
+            | "__real__"
+            | "__imag__"
+            | "asm"
+            | "__asm"
+            | "__asm__"
+            | "asm_inline"
     )
 }
 
 /// Recognizes an attribute/alignment prefix group at `i` and returns the
 /// index just past it.
-fn skip_prefix_group(toks: &[Token], i: usize, end: usize) -> Option<usize> {
+pub(super) fn skip_prefix_group(toks: &[Token], i: usize, end: usize) -> Option<usize> {
     let tok = toks.get(i).filter(|_| i < end)?;
     if let TokenKind::Ident(name) = &tok.kind
         && (name == "__attribute__" || name == "__attribute")
@@ -96,7 +82,24 @@ fn skip_prefix_group(toks: &[Token], i: usize, end: usize) -> Option<usize> {
     None
 }
 
-pub(super) fn looks_decl_start(toks: &[Token], start: usize, end: usize) -> bool {
+/// True when `name` is a visible typedef not shadowed by a local object; the
+/// statement parser makes the same declaration-vs-expression decision for a
+/// leading identifier.
+fn is_visible_unshadowed_typedef(name: &str, env: &C11TypeEnv) -> bool {
+    let declared = env.typedefs.contains_key(name)
+        || env
+            .local_typedef_scopes
+            .iter()
+            .rev()
+            .any(|scope| scope.contains_key(name));
+    declared
+        && !env
+            .local_type_scopes
+            .iter()
+            .any(|scope| scope.contains_key(name))
+}
+
+pub(super) fn looks_decl_start(toks: &[Token], start: usize, end: usize, env: &C11TypeEnv) -> bool {
     let mut i = start;
     while let Some(next) = skip_prefix_group(toks, i, end) {
         if next <= i {
@@ -108,19 +111,21 @@ pub(super) fn looks_decl_start(toks: &[Token], start: usize, end: usize) -> bool
         return false;
     };
     match &tok.kind {
-        TokenKind::Keyword(k) if decl_keyword(k) => true,
-        TokenKind::Ident(_) => {
+        TokenKind::Keyword(k) if !is_expr_or_control_keyword(k) => true,
+        TokenKind::Ident(name) => {
             let Some(next) = toks.get(i + 1).filter(|_| i + 1 < end) else {
                 return false;
             };
             match &next.kind {
                 TokenKind::Ident(_) => true,
-                TokenKind::Keyword(k) if decl_keyword(k) => true,
+                TokenKind::Keyword(k) if !is_expr_or_control_keyword(k) => true,
                 TokenKind::Symbol(s) if s == "*" => true,
-                TokenKind::Symbol(s) if s == "(" => toks
-                    .get(i + 2)
-                    .filter(|_| i + 2 < end)
-                    .is_some_and(|t| tok_sym(t, "*")),
+                TokenKind::Symbol(s) if s == "(" => {
+                    toks.get(i + 2)
+                        .filter(|_| i + 2 < end)
+                        .is_some_and(|t| tok_sym(t, "*"))
+                        || is_visible_unshadowed_typedef(name, env)
+                }
                 _ => false,
             }
         }

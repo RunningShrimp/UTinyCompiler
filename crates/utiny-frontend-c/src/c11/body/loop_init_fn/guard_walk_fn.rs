@@ -24,6 +24,7 @@ pub(super) struct TargetAssign {
 
 pub(super) struct Collector<'a> {
     toks: &'a [Token],
+    env: &'a C11TypeEnv,
     guard: String,
     target: String,
     pub(super) reject: bool,
@@ -33,9 +34,10 @@ pub(super) struct Collector<'a> {
 }
 
 impl<'a> Collector<'a> {
-    pub(super) fn new(toks: &'a [Token], guard: &str, target: &str) -> Self {
+    pub(super) fn new(toks: &'a [Token], guard: &str, target: &str, env: &'a C11TypeEnv) -> Self {
         Self {
             toks,
+            env,
             guard: guard.to_owned(),
             target: target.to_owned(),
             reject: false,
@@ -102,7 +104,7 @@ impl<'a> Collector<'a> {
             self.reject = true;
             return end;
         }
-        if looks_decl_start(self.toks, i, end) {
+        if looks_decl_start(self.toks, i, end, self.env) {
             let Some(ni) = skip_to_semi(self.toks, i, end) else {
                 self.reject = true;
                 return end;

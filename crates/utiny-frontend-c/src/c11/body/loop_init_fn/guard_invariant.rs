@@ -14,10 +14,9 @@ use super::super::loop_syntax_scan_fn::{skip_to_semi, tok_sym};
 use super::super::*;
 use super::LoopCarry;
 use super::guard_ctrl_scan_fn::{backward_reentry, has_paren_control};
-use super::guard_token_fn::{
-    ASSIGN_OPS, ident_after_prefix, is_zero_tokens, lhs_root_before, parse_simple_assign,
-};
+use super::guard_token_fn::{ASSIGN_OPS, ident_after_prefix, lhs_root_before, parse_simple_assign};
 use super::guard_walk_fn::{Collector, GuardWrite, is_barrier};
+use super::zero_cast_fn::is_zero_tokens;
 
 pub(super) fn guard_pairing_proof(
     lowerer: &BodyLowerer<'_, '_, '_>,
@@ -101,7 +100,7 @@ pub(super) fn guard_pairing_proof(
         }
     }
 
-    let mut col = Collector::new(toks, guard, name);
+    let mut col = Collector::new(toks, guard, name, lowerer.env);
     col.walk_seq(body_lo, body_hi, (body_lo.saturating_sub(1), body_hi));
     if col.reject || col.declared.contains(guard) || col.declared.contains(name) {
         return false;
@@ -113,11 +112,18 @@ pub(super) fn guard_pairing_proof(
     }
     col.guard_writes
         .iter()
-        .all(|w| paired(toks, read_idx, w, name))
+        .all(|w| paired(lowerer, toks, read_idx, w, name, &col.declared))
 }
 
-fn paired(toks: &[Token], read_idx: usize, w: &GuardWrite, target: &str) -> bool {
-    if is_zero_tokens(&toks[w.rhs.0..w.rhs.1]) {
+fn paired(
+    lowerer: &BodyLowerer<'_, '_, '_>,
+    toks: &[Token],
+    read_idx: usize,
+    w: &GuardWrite,
+    target: &str,
+    declared: &BTreeSet<String>,
+) -> bool {
+    if is_zero_tokens(&toks[w.rhs.0..w.rhs.1], lowerer, declared) {
         return true;
     }
     if !w.direct_block {
@@ -140,7 +146,7 @@ fn paired(toks: &[Token], read_idx: usize, w: &GuardWrite, target: &str) -> bool
         {
             return false;
         }
-        if looks_decl_start(toks, j, close) {
+        if looks_decl_start(toks, j, close, lowerer.env) {
             return false;
         }
         let Some(ni) = skip_to_semi(toks, j, close) else {

@@ -1,5 +1,6 @@
 //! r18-c61 token-level helpers for the loop guard pairing proof: plain
-//! assignment shape, null/zero constant recognition, and lvalue root lookup.
+//! assignment shape and lvalue root lookup.  Zero-constant recognition lives
+//! in `zero_cast_fn.rs` (r18-c64) where the type environment is available.
 
 use super::super::loop_syntax_scan_fn::tok_sym;
 use super::super::*;
@@ -25,42 +26,6 @@ pub(super) fn parse_simple_assign(
         return None;
     }
     Some((start, start + 1, name.clone()))
-}
-
-/// True when the RHS tokens are a zero constant after preprocessing:
-/// integer/char literal zero, C23 keyword `false`/`nullptr`, casts such as
-/// `(void *)0`, and redundant parentheses.  A bare identifier is never a
-/// zero constant (`NULL` must arrive expanded by the preprocessor), so a
-/// local, parameter, global, enumerator or constexpr named `NULL`,
-/// `nullptr` or `false` cannot be mistaken for null.
-pub(super) fn is_zero_tokens(toks: &[Token]) -> bool {
-    let mut s = toks;
-    loop {
-        if s.len() >= 2 && tok_sym(&s[0], "(") && matching_paren_close(s, 0) == Some(s.len() - 1) {
-            s = &s[1..s.len() - 1];
-            continue;
-        }
-        break;
-    }
-    if s.is_empty() {
-        return false;
-    }
-    if s.len() == 1 {
-        return match &s[0].kind {
-            TokenKind::IntLit(lit) => lit_is_zero(lit),
-            TokenKind::CharLit(v) => *v == 0,
-            TokenKind::Keyword(k) => k == "false" || k == "nullptr",
-            _ => false,
-        };
-    }
-    if tok_sym(&s[0], "(")
-        && let Some(close) = matching_paren_close(s, 0)
-        && close + 1 < s.len()
-        && looks_like_type_tokens(&s[1..close])
-    {
-        return is_zero_tokens(&s[close + 1..]);
-    }
-    false
 }
 
 /// Identifies the root local written before an assignment/incdec operator.
@@ -181,57 +146,4 @@ fn matching_paren_close(toks: &[Token], open: usize) -> Option<usize> {
         }
     }
     None
-}
-
-fn looks_like_type_tokens(toks: &[Token]) -> bool {
-    if toks.is_empty() {
-        return false;
-    }
-    toks.iter().all(|tok| match &tok.kind {
-        TokenKind::Keyword(k) => matches!(
-            k.as_str(),
-            "void"
-                | "char"
-                | "short"
-                | "int"
-                | "long"
-                | "float"
-                | "double"
-                | "signed"
-                | "unsigned"
-                | "_Bool"
-                | "bool"
-                | "struct"
-                | "union"
-                | "enum"
-                | "const"
-                | "volatile"
-                | "restrict"
-                | "__int128"
-                | "_Atomic"
-                | "typeof"
-                | "__typeof__"
-                | "__typeof"
-        ),
-        TokenKind::Symbol(s) => matches!(s.as_str(), "*" | "(" | ")"),
-        TokenKind::Ident(_) => true,
-        _ => false,
-    })
-}
-
-fn lit_is_zero(lit: &str) -> bool {
-    let t: String = lit
-        .chars()
-        .filter(|c| !matches!(c, 'u' | 'U' | 'l' | 'L' | '\''))
-        .collect();
-    let (radix, digits) = if let Some(d) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-        (16, d)
-    } else if let Some(d) = t.strip_prefix("0b").or_else(|| t.strip_prefix("0B")) {
-        (2, d)
-    } else if t.len() > 1 && t.starts_with('0') {
-        (8, &t[1..])
-    } else {
-        (10, t.as_str())
-    };
-    digits.is_empty() || u128::from_str_radix(digits, radix).is_ok_and(|value| value == 0)
 }

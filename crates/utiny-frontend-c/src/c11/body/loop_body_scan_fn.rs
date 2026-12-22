@@ -13,14 +13,14 @@ struct StmtFlow {
     must: BTreeSet<String>,
 }
 
-pub(super) fn scan_loop_body(tokens: &[Token]) -> Option<LoopBodySummary> {
+pub(super) fn scan_loop_body(tokens: &[Token], env: &C11TypeEnv) -> Option<LoopBodySummary> {
     for tok in tokens {
         if tok_kw(tok, "continue") || tok_kw(tok, "goto") {
             return None;
         }
     }
     let mut declared = BTreeSet::new();
-    let (_, flow) = scan_seq(tokens, 0, tokens.len(), BTreeSet::new(), &mut declared)?;
+    let (_, flow) = scan_seq(tokens, 0, tokens.len(), BTreeSet::new(), &mut declared, env)?;
     Some(LoopBodySummary {
         falls_through: flow.falls_through,
         must_assigned: flow.must,
@@ -34,10 +34,11 @@ fn scan_seq(
     end: usize,
     mut must: BTreeSet<String>,
     declared: &mut BTreeSet<String>,
+    env: &C11TypeEnv,
 ) -> Option<(usize, StmtFlow)> {
     let mut falls = true;
     while i < end && falls {
-        let (ni, flow) = scan_stmt(toks, i, end, &must, declared)?;
+        let (ni, flow) = scan_stmt(toks, i, end, &must, declared, env)?;
         if ni <= i || ni > end {
             return None;
         }
@@ -78,6 +79,7 @@ fn scan_stmt(
     end: usize,
     incoming: &BTreeSet<String>,
     declared: &mut BTreeSet<String>,
+    env: &C11TypeEnv,
 ) -> Option<(usize, StmtFlow)> {
     let tok = toks.get(i)?;
     let plain = |must: BTreeSet<String>| StmtFlow {
@@ -86,7 +88,7 @@ fn scan_stmt(
     };
     if tok_sym(tok, "{") {
         let close = matching_brace(toks, i, end)?;
-        let (_, flow) = scan_seq(toks, i + 1, close, incoming.clone(), declared)?;
+        let (_, flow) = scan_seq(toks, i + 1, close, incoming.clone(), declared, env)?;
         return Some((close + 1, flow));
     }
     if tok_kw(tok, "if") {
@@ -94,9 +96,9 @@ fn scan_stmt(
             return None;
         }
         let after_cond = skip_parens(toks, i + 1, end)?;
-        let (j, then_f) = scan_stmt(toks, after_cond, end, incoming, declared)?;
+        let (j, then_f) = scan_stmt(toks, after_cond, end, incoming, declared, env)?;
         if j < end && tok_kw(&toks[j], "else") {
-            let (nj, else_f) = scan_stmt(toks, j + 1, end, incoming, declared)?;
+            let (nj, else_f) = scan_stmt(toks, j + 1, end, incoming, declared, env)?;
             return Some((nj, merge_flows(then_f, else_f)));
         }
         let else_f = plain(incoming.clone());
@@ -145,7 +147,7 @@ fn scan_stmt(
     if tok_sym(tok, ";") {
         return Some((i + 1, plain(incoming.clone())));
     }
-    if looks_decl_start(toks, i, end) {
+    if looks_decl_start(toks, i, end, env) {
         let ni = skip_to_semi(toks, i, end)?;
         collect_decl_names(toks, i, ni, declared);
         return Some((ni, plain(incoming.clone())));

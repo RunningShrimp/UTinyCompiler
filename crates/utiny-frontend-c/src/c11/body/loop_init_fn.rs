@@ -21,6 +21,7 @@ mod guard_ctrl_scan_fn;
 mod guard_invariant;
 mod guard_token_fn;
 mod guard_walk_fn;
+mod zero_cast_fn;
 
 /// r18 card 22: token-level summary of a braced loop body used to prove
 /// loop-carried initialization on every back-edge path.
@@ -105,7 +106,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             let start = self.index + 1;
             carry.body_token_range = Some((start, close));
             carry.body_start_byte = span.start;
-            carry.summary = scan_loop_body(&self.tokens[start..close]);
+            carry.summary = scan_loop_body(&self.tokens[start..close], self.env);
         }
         carry
     }

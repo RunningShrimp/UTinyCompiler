@@ -37,7 +37,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     /// Lowers a labeled statement, including a label directly before `}`.
     pub(super) fn parse_labeled_statement(&mut self) -> C11Result<bool> {
+        let label_index = self.index;
         let (label, label_span) = self.expect_ident()?;
+        self.label_positions.push((label.clone(), label_index));
         self.index += 1; // consume `:`
         self.flow_truthy.clear();
         let target = self.get_or_create_label(&label);

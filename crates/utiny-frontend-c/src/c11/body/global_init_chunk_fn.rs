@@ -47,6 +47,7 @@ pub(super) fn build_global_init_chunk(
         labels: BTreeMap::new(),
         reachable_labels: BTreeSet::new(),
         label_scopes: Vec::new(),
+        label_positions: Vec::new(),
         goto_edges: BTreeMap::new(),
         bag,
         recovery_steps,
@@ -127,10 +128,14 @@ pub(super) fn build_global_init_chunk(
                 &mut lowerer.source_len,
                 init_toks.last().map_or(gv.span.end, |t| t.span.end),
             );
+            // r18-c74: label token indices are relative to the active token
+            // slice, so do not carry them across initializer token swaps.
+            let saved_label_positions = std::mem::take(&mut lowerer.label_positions);
             let init_item = lowerer.parse_initializer();
             lowerer.tokens = saved_tokens;
             lowerer.index = saved_index;
             lowerer.source_len = saved_len;
+            lowerer.label_positions = saved_label_positions;
             let init_item = init_item?;
             if !lowerer.lower_global_flex_initializer(&init_item, gv, slot, cell_ptr_ir)? {
                 lowerer.emit(InstructionV2::LoadLocal(slot));

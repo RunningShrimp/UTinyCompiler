@@ -93,6 +93,7 @@ pub(super) fn lower_impl(
         labels: BTreeMap::new(),
         reachable_labels: BTreeSet::new(),
         label_scopes: Vec::new(),
+        label_positions: Vec::new(),
         goto_edges: BTreeMap::new(),
         bag,
         recovery_steps,

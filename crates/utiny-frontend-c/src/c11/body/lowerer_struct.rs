@@ -61,6 +61,11 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     /// declared name shadows function-scope labels until its block ends; the
     /// block id is allocated lazily on first goto/definition.
     pub(super) label_scopes: Vec<BTreeMap<String, Option<usize>>>,
+    /// r18-c74: real label definitions recorded by `parse_labeled_statement`
+    /// as `(name, token index)`, including GNU `__label__` local labels.
+    /// `for_post_detour_fn` intersects these with the loop body token range;
+    /// ternary/bitfield/case colons are never recorded.
+    pub(super) label_positions: Vec<(String, usize)>,
     /// r15 card 4: init-state snapshots of forward `goto` edges keyed by the
     /// resolved target block; merged into the sequential state when the
     /// labeled statement binds (§ an asm goto edge table keyed by name).

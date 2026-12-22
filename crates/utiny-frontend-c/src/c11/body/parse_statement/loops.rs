@@ -251,14 +251,23 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 })?;
                 self.jump(head);
             } else {
+                // The post expression is unreachable from the loop head:
+                // type-check it in a dead zone so it neither commits
+                // initialization state nor reports runtime uninitialized
+                // reads. Restore the inherited dead-state count on both
+                // success and error paths.
                 self.current = None;
-                self.lower_loop_control(|this| {
+                let saved_dead = self.const_dead;
+                self.const_dead += 1;
+                let post_res = self.lower_loop_control(|this| {
                     let t = this.lower_discarded_expr(pe)?;
                     if t != C11Type::Void {
                         this.emit(InstructionV2::Drop);
                     }
                     Ok(())
-                })?;
+                });
+                self.const_dead = saved_dead;
+                post_res?;
             }
         }
         self.finish_loop_flow(&pre_flow, &ctx.break_flows, &ctx.continue_flows);

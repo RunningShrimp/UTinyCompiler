@@ -39,6 +39,9 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     pub(super) facts: Option<&'facts mut AnalysisFacts>,
     pub(super) emit_ir: bool,
     pub(super) addressed: BTreeSet<String>,
+    /// Token-derived escape/alias summary for guard tokens, computed once per
+    /// function body (`guard_escapes`).
+    pub(super) guard_escapes: GuardEscapes,
     pub(super) scopes: Vec<BTreeMap<String, Local>>,
     pub(super) block_fn_scopes: Vec<BTreeMap<String, Signature>>,
     pub(super) loops: Vec<LoopCtx>,

@@ -37,6 +37,7 @@ pub(super) fn build_global_init_chunk(
         facts: None,
         emit_ir: true,
         addressed: BTreeSet::new(),
+        guard_escapes: GuardEscapes::default(),
         scopes: vec![BTreeMap::new()],
         loops: Vec::new(),
         loop_control_depth: 0,

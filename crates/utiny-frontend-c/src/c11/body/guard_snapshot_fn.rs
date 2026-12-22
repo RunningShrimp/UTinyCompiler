@@ -23,6 +23,111 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         };
         self.merge_break_inits(snaps, include_fall_through, branch_span, false, zero_flags);
     }
+
+    /// True when `name` does not name an unstable local guard fact: plain
+    /// automatic locals are usable, while block-scope static/volatile/atomic,
+    /// poisoned or escaped local bindings are rejected. Non-local names and
+    /// file-scope global bindings keep the existing condition-guard policy
+    /// (unless the global itself is volatile/atomic/escaped/poisoned).
+    pub(in crate::c11::body) fn stable_guard_local(&self, name: &str) -> bool {
+        let Some(loc) = self.find_local(name) else {
+            return true;
+        };
+        if !self.var_resolves_to_local(name) {
+            return true;
+        }
+        self.guard_local_eligible(&loc, name)
+    }
+
+    fn guard_local_eligible(&self, loc: &Local, name: &str) -> bool {
+        let body_start = self.tokens.first().map(|t| t.span.start);
+        let body_end = self.tokens.last().map(|t| t.span.end);
+        let is_body_local = body_start
+            .zip(body_end)
+            .is_some_and(|(s, e)| loc.declaration.start >= s && loc.declaration.end <= e);
+        !(loc.is_static_or_global && is_body_local)
+            && !loc.quals.is_volatile
+            && !loc.quals.is_atomic
+            && !loc.ty.is_poisoned()
+            && !self.guard_escapes.contains_name(name)
+    }
+
+    /// True when every local referenced by `guard` is a stable guard local.
+    pub(in crate::c11::body) fn guard_locals_allowed(&self, guard: &str) -> bool {
+        guard_referenced_locals(guard)
+            .into_iter()
+            .all(|name| self.stable_guard_local(name))
+    }
+
+    /// Visible local names whose bindings cannot carry stable guard facts,
+    /// for borrow-free validation while mutating scopes during a merge.
+    pub(in crate::c11::body) fn unstable_guard_locals(&self) -> BTreeSet<String> {
+        let mut seen = BTreeSet::new();
+        let mut out = BTreeSet::new();
+        for sc in self.scopes.iter().rev() {
+            for (name, loc) in sc {
+                if !seen.insert(name.clone()) || !self.var_resolves_to_local(name) {
+                    continue;
+                }
+                if !self.guard_local_eligible(loc, name) {
+                    out.insert(name.clone());
+                }
+            }
+        }
+        out
+    }
+}
+
+/// True when no local referenced by `guard` is in `blocked`.
+pub(in crate::c11::body) fn guard_locals_outside(guard: &str, blocked: &BTreeSet<String>) -> bool {
+    guard_referenced_locals(guard)
+        .into_iter()
+        .all(|name| !blocked.contains(name))
+}
+
+/// Local names a guard segment depends on: a bare local name, or every
+/// `v:<name>` lvalue inside a `$cond:<key>:<T|F>` tag's nested key.
+fn guard_referenced_locals(guard: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for part in guard.split('&').filter(|seg| !seg.is_empty()) {
+        if let Some(rest) = part.strip_prefix("$cond:") {
+            let key = rest
+                .strip_suffix(":T")
+                .or_else(|| rest.strip_suffix(":F"))
+                .unwrap_or(rest);
+            collect_key_locals(key, &mut out);
+        } else if !part.starts_with('$') && !part.contains(':') {
+            out.push(part);
+        }
+    }
+    out
+}
+
+fn collect_key_locals<'a>(key: &'a str, out: &mut Vec<&'a str>) {
+    if let Some(rest) = key.strip_prefix("v:") {
+        if let Some(name) = rest.split(':').next()
+            && !name.is_empty()
+        {
+            out.push(name);
+        }
+    } else if let Some(rest) = key.strip_prefix("f:").or_else(|| key.strip_prefix("a:")) {
+        if let Some((base, _field)) = rest.rsplit_once(':') {
+            collect_key_locals(base, out);
+        }
+    } else if let Some(rest) = key.strip_prefix("d:") {
+        collect_key_locals(rest, out);
+    } else if let Some(rest) = key.strip_prefix("m:") {
+        if let Some((base, _mask)) = rest.rsplit_once(':') {
+            collect_key_locals(base, out);
+        }
+    } else if let Some(rest) = key.strip_prefix("c:") {
+        let mut parts = rest.rsplitn(3, ':');
+        let _value = parts.next();
+        let _op = parts.next();
+        if let Some(base) = parts.next() {
+            collect_key_locals(base, out);
+        }
+    }
 }
 
 pub(super) fn guard_false_on_snapshot(

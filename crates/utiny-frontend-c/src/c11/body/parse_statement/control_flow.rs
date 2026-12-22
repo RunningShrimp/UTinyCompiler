@@ -187,7 +187,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     fn zero_flag_names(&self) -> BTreeSet<String> {
         self.flag_implies
             .iter()
-            .filter(|(_, state)| matches!(state, FlagState::Zero))
+            .filter(|(name, state)| {
+                matches!(state, FlagState::Zero) && self.stable_guard_local(name)
+            })
             .map(|(name, _)| name.clone())
             .collect()
     }

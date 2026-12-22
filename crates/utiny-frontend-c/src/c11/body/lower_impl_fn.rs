@@ -83,6 +83,7 @@ pub(super) fn lower_impl(
         facts,
         emit_ir,
         addressed,
+        guard_escapes: guard_escapes(body_tokens),
         scopes: vec![initial_scope],
         loops: Vec::new(),
         loop_control_depth: 0,

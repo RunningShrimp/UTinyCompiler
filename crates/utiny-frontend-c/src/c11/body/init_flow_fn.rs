@@ -53,7 +53,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     pub(super) fn escaped_names(&self) -> GuardEscapes {
-        guard_escapes(self.tokens)
+        self.guard_escapes.clone()
     }
 
     pub(super) fn snapshot_inits(&self) -> Vec<BTreeMap<String, InitSnapEntry>> {

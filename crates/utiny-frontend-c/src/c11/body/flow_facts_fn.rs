@@ -161,7 +161,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     pub(super) fn guard_active(&self, guard: &str) -> bool {
         guard_matches_facts(guard, |seg| {
-            self.truthy_locals.iter().any(|t| t == seg) || self.flow_fact_active(seg)
+            self.guard_locals_allowed(seg)
+                && (self.truthy_locals.iter().any(|t| t == seg) || self.flow_fact_active(seg))
         })
     }
 

@@ -19,6 +19,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let Some(loc) = self.find_local(name) else {
             return;
         };
+        if loc.is_static_or_global
+            || loc.quals.is_volatile
+            || loc.quals.is_atomic
+            || loc.ty.is_poisoned()
+            || self.addressed.contains(name)
+            || !self.var_resolves_to_local(name)
+        {
+            return;
+        }
         if !(loc.ty.is_integer() || matches!(loc.ty.strip_aligned(), C11Type::Bool)) {
             return;
         }

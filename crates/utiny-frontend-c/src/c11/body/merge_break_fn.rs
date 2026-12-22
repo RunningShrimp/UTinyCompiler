@@ -22,6 +22,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             return;
         }
         let escaped = label_merge.then(|| self.escaped_names());
+        let unstable_guards = self.unstable_guard_locals();
         for (idx, sc) in self.scopes.iter_mut().enumerate() {
             let mut paths: Vec<BTreeMap<String, InitSnapEntry>> = Vec::new();
             let mut path_snaps: Vec<Option<usize>> = Vec::new();
@@ -102,15 +103,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     old_guard
                         .into_iter()
                         .filter(|g| {
-                            path_snaps.iter().zip(paths.iter()).all(|(si, p)| match si {
-                                None => true,
-                                Some(si) => match p.get(k) {
-                                    Some(&(InitState::Initialized, _, _)) => true,
-                                    _ => super::guard_snapshot_fn::guard_false_on_snapshot(
-                                        g, *si, snaps, zero_flags,
-                                    ),
-                                },
-                            })
+                            super::guard_snapshot_fn::guard_locals_outside(g, &unstable_guards)
+                                && path_snaps.iter().zip(paths.iter()).all(|(si, p)| match si {
+                                    None => true,
+                                    Some(si) => match p.get(k) {
+                                        Some(&(InitState::Initialized, _, _)) => true,
+                                        _ => super::guard_snapshot_fn::guard_false_on_snapshot(
+                                            g, *si, snaps, zero_flags,
+                                        ),
+                                    },
+                                })
                         })
                         .collect()
                 } else {

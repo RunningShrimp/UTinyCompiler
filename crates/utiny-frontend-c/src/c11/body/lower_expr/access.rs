@@ -30,7 +30,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         || (local.init == InitState::MaybeInit
                             && (self.addressed.contains(name)
                                 || local.init_guard.iter().any(|g| self.guard_active(g))));
-                    if self.const_dead == 0
+                    if !self.in_dead_state()
                         && !guarded
                         && local.init != InitState::Initialized
                         && !local.is_static_or_global

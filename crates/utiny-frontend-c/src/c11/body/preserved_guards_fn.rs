@@ -55,3 +55,44 @@ fn preserved_uninit_guards_one(
     }
     out
 }
+
+/// Combines the guards from both fall-through arms. A guard valid on both
+/// paths is either present verbatim on both, or the conjunction of one guard
+/// from each path (e.g. then `insert`, else `insert&nr_new`).
+pub(super) fn combine_branch_guards(
+    then_guards: &[String],
+    else_guards: &[String],
+    escaped: &GuardEscapes,
+    out: &mut Vec<String>,
+) {
+    let mut exact = false;
+    for g in then_guards {
+        if else_guards.contains(g) && !escaped.blocks_guard(g) {
+            push_unique(out, g.clone());
+            exact = true;
+        }
+    }
+    if exact {
+        return;
+    }
+    for t in then_guards {
+        for e in else_guards {
+            let mut parts: Vec<&str> = Vec::new();
+            for seg in t.split('&').chain(e.split('&')) {
+                if !seg.is_empty() && !parts.contains(&seg) {
+                    parts.push(seg);
+                }
+            }
+            let combined = parts.join("&");
+            if !combined.is_empty() && !escaped.blocks_guard(&combined) {
+                push_unique(out, combined);
+            }
+        }
+    }
+}
+
+fn push_unique(out: &mut Vec<String>, guard: String) {
+    if !out.iter().any(|existing| existing == &guard) {
+        out.push(guard);
+    }
+}

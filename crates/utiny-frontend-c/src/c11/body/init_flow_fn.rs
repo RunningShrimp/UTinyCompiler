@@ -175,11 +175,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 match (b.then_term, b.else_term) {
                     (false, false) => {
                         if let (Some(a), Some(c)) = (tg, eg) {
-                            for g in a {
-                                if c.contains(g) && !escaped.blocks_guard(g) {
-                                    push_guard(&mut guards, g);
-                                }
-                            }
+                            super::preserved_guards_fn::combine_branch_guards(
+                                a,
+                                c,
+                                &escaped,
+                                &mut guards,
+                            );
                         }
                         // A true-condition guard stands for "took the then
                         // branch"; only writes to the condition variable in

@@ -104,6 +104,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Some(ctx) if ctx.continue_block.is_some() && reachable => Some(self.snapshot_inits()),
             _ => None,
         };
+        let zero_flags = if snapshot.is_some() {
+            Some(self.zero_flag_names())
+        } else {
+            None
+        };
         let flow = match self.loops.last() {
             Some(_) if reachable => Some(self.flow_truthy.clone()),
             _ => None,
@@ -126,6 +131,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.current = None;
         if let Some(inits) = snapshot {
             ctx.break_inits.push(inits);
+            if let Some(zero_flags) = zero_flags {
+                ctx.break_zero_flags.push(zero_flags);
+            }
         }
         if let Some(flow) = flow {
             ctx.break_flows.push(flow);
@@ -160,15 +168,27 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let target = self.loops[idx].continue_block;
         let reachable = self.current.is_some() && self.const_dead == 0;
         let snapshot = reachable.then(|| self.snapshot_inits());
+        let zero_flags = reachable.then(|| self.zero_flag_names());
         let flow = reachable.then(|| self.flow_truthy.clone());
         self.jump(target);
         if let Some(snap) = snapshot {
             self.loops[idx].continue_inits.push(snap);
+            if let Some(zero_flags) = zero_flags {
+                self.loops[idx].continue_zero_flags.push(zero_flags);
+            }
         }
         if let Some(flow) = flow {
             self.loops[idx].continue_flows.push(flow);
         }
         self.last_terminator_span = Some(span);
         Ok(true)
+    }
+
+    fn zero_flag_names(&self) -> BTreeSet<String> {
+        self.flag_implies
+            .iter()
+            .filter(|(_, state)| matches!(state, FlagState::Zero))
+            .map(|(name, _)| name.clone())
+            .collect()
     }
 }

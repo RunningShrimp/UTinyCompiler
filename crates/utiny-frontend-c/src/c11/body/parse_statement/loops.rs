@@ -4,8 +4,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// Lowers `do { ... } while (cond);`. The dispatch consumed the `do`.
     pub(super) fn parse_do_while_statement(&mut self) -> C11Result<bool> {
         let loop_span = self.tokens[self.index - 1].span.clone();
+        let entry_dead = self.const_dead;
         let body_blk = self.new_reachable_block();
-        let cond_blk = self.new_reachable_block();
+        let mut cond_blk = self.new_reachable_block();
         self.jump(body_blk);
         let control = self.do_while_control_range();
         self.loops.push(LoopCtx {
@@ -18,12 +19,23 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             continue_flows: Vec::new(),
             has_break: false,
             carry: self.loop_carry(control),
+            ..LoopCtx::default()
         });
         self.clear_value_facts();
         let pre_flow = self.flow_truthy.clone();
         self.current = body_blk;
         let body_term = self.parse_substatement()?;
         let body_restored = self.flow_restored_fallthrough;
+        // A label inside the body can restore reachability to a `do` that
+        // started dead (e.g. `goto inside; do { ... inside: ... } while (x);`,
+        // fs/namei.c). The condition then has a live reaching path too, so it
+        // needs a real block and live state updates (`&adata`).
+        if body_restored && cond_blk.is_none() && self.current.is_some() {
+            cond_blk = Some(self.new_block());
+        }
+        if body_restored && self.const_dead > 0 {
+            self.const_dead = 0;
+        }
         self.jump(cond_blk);
         self.current = cond_blk;
         self.expect_kw("while")?;
@@ -43,11 +55,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.flow_restored_fallthrough = body_restored && (!always_true || had_break);
         if !ctx.breaks.is_empty() {
             let target = *exit.get_or_insert_with(|| self.new_block());
-            for b in ctx.breaks {
+            for &b in &ctx.breaks {
                 self.blocks[b].terminator = TerminatorV2::Jump { target };
             }
         }
-        self.merge_break_inits(&ctx.break_inits, !always_true, &loop_span, false);
+        self.merge_loop_exit(&ctx, false, !always_true, &loop_span);
+        self.const_dead = entry_dead;
         if (always_true || body_term) && !had_break {
             self.current = exit;
             self.emit_unreachable_return_terminator(&loop_span)?;
@@ -97,6 +110,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             continue_flows: Vec::new(),
             has_break: false,
             carry: self.loop_carry(Some((ctrl_start, ctrl_end))),
+            ..LoopCtx::default()
         });
         self.clear_value_facts();
         let pre_flow = self.flow_truthy.clone();
@@ -108,11 +122,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.finish_loop_flow(&pre_flow, &ctx.break_flows, &ctx.continue_flows);
         if !ctx.breaks.is_empty() {
             let target = *exit.get_or_insert_with(|| self.new_block());
-            for b in ctx.breaks {
+            for &b in &ctx.breaks {
                 self.blocks[b].terminator = TerminatorV2::Jump { target };
             }
         }
-        self.merge_break_inits(&ctx.break_inits, !always_true, &loop_span, false);
+        self.merge_loop_exit(&ctx, false, !always_true, &loop_span);
         self.flow_restored_fallthrough = body_restored && (!always_true || ctx.has_break);
         if always_true && !ctx.has_break {
             self.current = None;
@@ -208,6 +222,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             continue_flows: Vec::new(),
             has_break: false,
             carry: self.loop_carry(Some((ctrl_start, ctrl_end))),
+            ..LoopCtx::default()
         });
         self.clear_value_facts();
         let pre_flow = self.flow_truthy.clone();
@@ -225,7 +240,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             let post_reachable =
                 post_blk.is_some_and(|pb| self.blocks_reachable_from(head).contains(&pb));
             if post_reachable {
-                self.merge_break_inits(&ctx.continue_inits, body_fallthrough, &loop_span, false);
+                self.merge_loop_exit(&ctx, true, body_fallthrough, &loop_span);
                 self.current = post_blk;
                 self.lower_loop_control(|this| {
                     let t = this.lower_discarded_expr(pe)?;
@@ -250,11 +265,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let has_reachable_break = self.loop_has_reachable_break(head, &ctx.breaks);
         if !ctx.breaks.is_empty() {
             let target = *exit.get_or_insert_with(|| self.new_block());
-            for b in ctx.breaks {
+            for &b in &ctx.breaks {
                 self.blocks[b].terminator = TerminatorV2::Jump { target };
             }
         }
-        self.merge_break_inits(&ctx.break_inits, !always_true, &loop_span, false);
+        self.merge_loop_exit(&ctx, false, !always_true, &loop_span);
         self.current = exit;
         let terminates = always_true
             && !has_reachable_break

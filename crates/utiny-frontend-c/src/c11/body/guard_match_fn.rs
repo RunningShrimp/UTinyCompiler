@@ -140,23 +140,25 @@ pub(super) fn guard_escapes(tokens: &[Token]) -> GuardEscapes {
             out.names.insert(name.to_owned());
         }
         if sym(Some(tok), "&") && is_unary_amp(tokens, i) {
-            if !safe_amps.contains(&i)
-                && let Some((path, _)) = parse_path(tokens, i + 1)
-                && path.contains(':')
-            {
-                out.paths.insert(path);
+            if let Some((path, _)) = parse_path(tokens, i + 1) {
+                if path.contains(':') {
+                    // `&ptr->field` / `&obj.field` (including the parenthesized
+                    // kernel form `&(pdev)->dev` from `dev_err`) takes the
+                    // field's address and never exposes the root variable's
+                    // own storage; field aliasing is tracked through `paths`.
+                    if !safe_amps.contains(&i) {
+                        out.paths.insert(path);
+                    }
+                    continue;
+                }
             }
             // Conservatively treat every `&` followed by optional `(` and an
             // identifier as address-of, matching `collect_addressed_names`.
-            // `&ptr->field` does not expose the pointer variable's own storage
-            // (dmaengine.h:1125), so the pointer name stays unescaped; field
-            // aliasing is tracked through `paths` above.
             let mut j = i + 1;
             while sym(tokens.get(j), "(") {
                 j += 1;
             }
-            let followed_by_arrow = sym(tokens.get(j + 1), "->");
-            if !followed_by_arrow && let Some(name) = ident(tokens.get(j)) {
+            if let Some(name) = ident(tokens.get(j)) {
                 out.names.insert(name.to_owned());
             }
             continue;

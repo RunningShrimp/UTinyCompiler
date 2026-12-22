@@ -17,6 +17,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if self.in_dead_state() {
             return;
         }
+        let was_zero_flag = matches!(self.flag_implies.get(vname), Some(FlagState::Zero));
         let rhs_is_null = matches!(leaf_ty, C11Type::Pointer { .. }) && self.is_null_ptr_const(rhs);
         let value_fact = if compound.is_none() {
             self.assigned_value_fact(vname, rhs, leaf_ty)
@@ -35,6 +36,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.clear_guard_refs(vname);
         self.invalidate_flow_facts(vname);
         if compound.is_none() {
+            self.record_flag_implication(vname, rhs);
+        } else if was_zero_flag
+            && compound == Some(BinOp::Add)
+            && self.const_int_value_scoped(rhs) == Some(1)
+            && !self.addressed.contains(vname)
+            && self.find_local(vname).is_some_and(|loc| {
+                !loc.is_static_or_global && !loc.quals.is_volatile && !loc.quals.is_atomic
+            })
+        {
+            // Incrementing a counter known zero makes it non-zero; record the
+            // truthy flag state (mm/memblock.c `nr_new++` pairing).
             self.record_flag_implication(vname, rhs);
         } else {
             self.flag_implies.remove(vname);

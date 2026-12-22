@@ -64,6 +64,7 @@ impl Local {
     }
 }
 
+#[derive(Default)]
 pub(super) struct LoopCtx {
     pub(super) continue_block: Option<usize>,
     /// True only for the `switch` pseudo-context (it exists for `break`
@@ -77,6 +78,11 @@ pub(super) struct LoopCtx {
     /// loop, merged before lowering the post expression so it sees every path
     /// that reaches it.
     pub(super) continue_inits: Vec<InitSnap>,
+    /// Flag names known zero at each break/continue snapshot, parallel to
+    /// `break_inits`/`continue_inits`; used to validate condition guards at
+    /// loop-exit merges.
+    pub(super) break_zero_flags: Vec<BTreeSet<String>>,
+    pub(super) continue_zero_flags: Vec<BTreeSet<String>>,
     /// r18-c66: flow-fact snapshots at reachable break/continue jumps so
     /// facts invalidated on a jump path cannot survive the loop exit.
     pub(super) break_flows: Vec<Vec<String>>,

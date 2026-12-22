@@ -50,6 +50,7 @@ mod goto_guard_fn;
 mod guard_alias_fn;
 mod guard_match_fn;
 mod guard_scan_fn;
+mod guard_snapshot_fn;
 mod infer_generic_ctrl_fn;
 mod init_flex_fn;
 mod init_flow_fn;

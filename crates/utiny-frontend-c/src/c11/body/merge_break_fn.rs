@@ -16,6 +16,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         include_fall_through: bool,
         branch_span: &Range<usize>,
         label_merge: bool,
+        zero_flags: &[BTreeSet<String>],
     ) {
         if snaps.is_empty() && include_fall_through {
             return;
@@ -23,16 +24,19 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let escaped = label_merge.then(|| self.escaped_names());
         for (idx, sc) in self.scopes.iter_mut().enumerate() {
             let mut paths: Vec<BTreeMap<String, InitSnapEntry>> = Vec::new();
+            let mut path_snaps: Vec<Option<usize>> = Vec::new();
             if include_fall_through {
                 paths.push(
                     sc.iter()
                         .map(|(k, v)| (k.clone(), (v.init, v.definitely_null, v.value_fact)))
                         .collect(),
                 );
+                path_snaps.push(None);
             }
-            for snap in snaps {
+            for (si, snap) in snaps.iter().enumerate() {
                 if let Some(sc_snap) = snap.get(idx) {
                     paths.push(sc_snap.clone());
+                    path_snaps.push(Some(si));
                 }
             }
             if paths.is_empty() {
@@ -46,6 +50,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             };
             for k in &names {
                 let loc = sc.get_mut(k).expect("scope key");
+                let fallthrough_init = loc.init;
+                let old_guard = loc.init_guard.clone();
                 let mut states: Vec<InitSnapEntry> = Vec::with_capacity(paths.len());
                 for p in &paths {
                     if let Some(&st) = p.get(k) {
@@ -84,6 +90,29 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 loc.init_guard = if loc.init == InitState::MaybeInit && label_merge {
                     let escaped = escaped.as_ref().expect("label merge escapes");
                     label_merge_guards(&paths, &names, k, &candidates, escaped)
+                } else if loc.init == InitState::MaybeInit
+                    && include_fall_through
+                    && fallthrough_init == InitState::MaybeInit
+                    && !old_guard.is_empty()
+                {
+                    // Loop exit merge: the fall-through path keeps its guard
+                    // only when every other path on which `k` is still not
+                    // initialized proves that guard false from its snapshot
+                    // facts (mm/memblock.c `end_rgn` with `nr_new` zero).
+                    old_guard
+                        .into_iter()
+                        .filter(|g| {
+                            path_snaps.iter().zip(paths.iter()).all(|(si, p)| match si {
+                                None => true,
+                                Some(si) => match p.get(k) {
+                                    Some(&(InitState::Initialized, _, _)) => true,
+                                    _ => super::guard_snapshot_fn::guard_false_on_snapshot(
+                                        g, *si, snaps, zero_flags,
+                                    ),
+                                },
+                            })
+                        })
+                        .collect()
                 } else {
                     Vec::new()
                 };

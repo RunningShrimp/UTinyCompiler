@@ -63,6 +63,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             continue_flows: Vec::new(),
             has_break: false,
             carry: LoopCarry::default(),
+            ..LoopCtx::default()
         });
         self.clear_value_facts();
         let mut switch_base = pre_flow.to_vec();

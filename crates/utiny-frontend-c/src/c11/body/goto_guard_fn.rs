@@ -126,7 +126,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             guard_paths.push(self.edge_guards_at_depth(edge, target_depth));
         }
         let snaps: Vec<InitSnap> = edges.into_iter().map(|e| e.snap).collect();
-        self.merge_break_inits(&snaps, include_fall_through, branch_span, true);
+        self.merge_break_inits(&snaps, include_fall_through, branch_span, true, &[]);
         if guard_paths.is_empty() {
             return;
         }

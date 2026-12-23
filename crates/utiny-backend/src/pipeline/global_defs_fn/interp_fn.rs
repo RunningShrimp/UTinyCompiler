@@ -64,10 +64,19 @@ impl Interp {
                     // and the same slot (`global_init_fn`). Any other
                     // `GlobalCell` in an init program references a cell
                     // another TU owns: declared there, never defined here.
-                    let owned = matches!(
-                        (insts.get(i.saturating_sub(1)), insts.get(i + 1)),
-                        (Some(InstructionV2::Local(slot, _)), Some(InstructionV2::StoreLocal(store))) if slot == store
+                    let re_binding = matches!(
+                        insts.get(i + 1),
+                        Some(InstructionV2::StoreLocal(store))
+                            if matches!(
+                                self.slots.get(store),
+                                Some(Value::CellPtr { name: bound, .. }) if bound == name
+                            )
                     );
+                    let owned = re_binding
+                        || matches!(
+                            (insts.get(i.saturating_sub(1)), insts.get(i + 1)),
+                            (Some(InstructionV2::Local(slot, _)), Some(InstructionV2::StoreLocal(store))) if slot == store
+                        );
                     if owned {
                         self.cell_tys.insert(name.clone(), *ptr_ty);
                     } else {

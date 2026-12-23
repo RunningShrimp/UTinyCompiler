@@ -48,6 +48,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         "utiny_printf_s"
                     } else if self.stdio_arg_is_integer(&args[1]) {
                         "utiny_printf_i"
+                    } else if self.stdio_arg_is_arith(&args[1]) {
+                        "utiny_printf_d"
                     } else {
                         return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
                     }
@@ -85,6 +87,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         "utiny_printf_s"
                     } else if self.stdio_arg_is_integer(&rest[1]) {
                         "utiny_printf_i"
+                    } else if self.stdio_arg_is_arith(&rest[1]) {
+                        "utiny_printf_d"
                     } else {
                         return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
                     }

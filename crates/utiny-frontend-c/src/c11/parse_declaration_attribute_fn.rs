@@ -248,6 +248,15 @@ pub(super) fn consume_declaration_attribute_attrs(
     file: &str,
     source_len: usize,
 ) -> C11Result<C23Attrs> {
+    if matches!(
+        (tokens.get(*index), tokens.get(*index + 1)),
+        (
+            Some(Token { kind: TokenKind::Symbol(a), .. }),
+            Some(Token { kind: TokenKind::Symbol(b), .. })
+        ) if a == "[" && b == "["
+    ) {
+        return parse_c23_attributes(tokens, index, file, source_len);
+    }
     let start = *index;
     consume_declaration_attribute(tokens, index, file, source_len)?;
     let mut attrs = C23Attrs::default();

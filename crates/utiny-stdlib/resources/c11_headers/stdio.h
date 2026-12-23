@@ -24,6 +24,7 @@ int utiny_sscanf_d(const char *s, const char *fmt, double *out);
 int utiny_printf_0(const char *fmt);
 int utiny_printf_s(const char *fmt, const char *s);
 int utiny_printf_i(const char *fmt, long val);
+int utiny_printf_d(const char *fmt, double val);
 int printf(const char *fmt, ...);
 int sprintf(char *buf, const char *fmt, ...);
 int sscanf(const char *s, const char *fmt, ...);

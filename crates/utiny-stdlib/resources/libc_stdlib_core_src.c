@@ -332,6 +332,11 @@ int utiny_printf_i(const char *fmt, long val) {
     int n = utiny_sprintf_i(tmp, fmt, val);
     return utiny_printf_0(tmp) + (n - n);
 }
+int utiny_printf_d(const char *fmt, double val) {
+    char tmp[128];
+    int n = utiny_sprintf_d(tmp, fmt, val);
+    return utiny_printf_0(tmp) + (n - n);
+}
 int utiny_print_int(long x) {
     if (x < 0) {
         putchar(45);

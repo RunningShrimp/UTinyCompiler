@@ -124,6 +124,16 @@ pub(super) fn build_global_init_chunk(
             quals: Qualifiers::default(),
         };
         let cell_ptr_ir = lowerer.env.intern_ir(&cell_ptr_ty);
+        // r18-c88: re-bind the cell pointer at the head of this cell's
+        // initializer run. All bindings are hoisted above (for cyclic and
+        // forward initializers), so this idempotent pair carries the per-cell
+        // boundary LIR uses to classify const replay segments.
+        lowerer.emit(InstructionV2::GlobalCell {
+            name: gv.name.clone(),
+            ptr_ty: cell_ptr_ir,
+            source: lowerer.span(&gv.span),
+        });
+        lowerer.emit(InstructionV2::StoreLocal(slot));
         if let Some(init_toks) = &gv.init_tokens {
             let saved_tokens = std::mem::replace(&mut lowerer.tokens, init_toks.as_slice());
             let saved_index = std::mem::replace(&mut lowerer.index, 0);

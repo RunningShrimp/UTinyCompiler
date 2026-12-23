@@ -159,6 +159,20 @@ pub(super) fn collect_decl_names(
             }
         }
         let tok = &toks[j];
+        if let TokenKind::Keyword(k) = &tok.kind
+            && matches!(
+                k.as_str(),
+                "typeof" | "typeof_unqual" | "_Alignof" | "alignof" | "sizeof" | "_Generic"
+            )
+            && toks
+                .get(j + 1)
+                .filter(|_| j + 1 < limit)
+                .is_some_and(|t| tok_sym(t, "("))
+            && let Some(after) = skip_parens(toks, j + 1, limit)
+        {
+            j = after;
+            continue;
+        }
         if par == 0 && brk == 0 && brc == 0 {
             if tok_sym(tok, "=") {
                 in_init = true;

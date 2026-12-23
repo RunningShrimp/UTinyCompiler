@@ -1,6 +1,5 @@
 //! Token-level helpers for the r18-c77 first-iteration alias proof.
 
-use super::super::loop_init_fn::guard_token_fn::{ASSIGN_OPS, ident_after_prefix, lhs_root_before};
 use super::super::loop_syntax_scan_fn::{skip_parens, tok_kw, tok_sym};
 use super::super::*;
 
@@ -160,7 +159,7 @@ fn strip_outer_parens(toks: &[Token], mut lo: usize, mut hi: usize) -> (usize, u
     (lo, hi)
 }
 
-fn ident_expr(toks: &[Token], lo: usize, hi: usize) -> Option<String> {
+pub(super) fn ident_expr(toks: &[Token], lo: usize, hi: usize) -> Option<String> {
     let (lo, hi) = strip_outer_parens(toks, lo, hi);
     if hi != lo + 1 {
         return None;
@@ -203,44 +202,15 @@ pub(super) fn parse_alias_eq_condition(
     None
 }
 
-/// True when the token range writes any watched scalar name (plain/compound
-/// assignment, inc/dec, or address-taking).  The lvalue root is matched
-/// regardless of parentheses/member/index decoration (`bare` is ignored), so
-/// `(m) = x`, `(m)++` and `(m) += 1` count as writes like `guard_invariant`.
+/// True when the token range directly writes any watched scalar name
+/// (parenthesized/direct assignment, inc/dec, or address-taking) in evaluated
+/// code.  Writes through pointer member/index/deref targets or call results
+/// and unevaluated `sizeof`/`_Alignof`/`typeof` operands do not count.
 pub(super) fn tokens_write_any(
     toks: &[Token],
     lo: usize,
     hi: usize,
     names: &BTreeSet<String>,
 ) -> bool {
-    let end = hi.min(toks.len());
-    for i in lo..end {
-        let TokenKind::Symbol(s) = &toks[i].kind else {
-            continue;
-        };
-        if ASSIGN_OPS.contains(&s.as_str()) {
-            if lhs_root_before(toks, lo, i).is_some_and(|(root, _)| names.contains(&root)) {
-                return true;
-            }
-        } else if matches!(s.as_str(), "<<" | ">>") && i + 1 < end && tok_sym(&toks[i + 1], "=") {
-            if lhs_root_before(toks, lo, i).is_some_and(|(root, _)| names.contains(&root)) {
-                return true;
-            }
-        } else if matches!(s.as_str(), "++" | "--") {
-            if lhs_root_before(toks, lo, i).is_some_and(|(root, _)| names.contains(&root)) {
-                return true;
-            }
-            if let Some(root) = ident_after_prefix(toks, i + 1, end)
-                && names.contains(&root)
-            {
-                return true;
-            }
-        } else if s == "&"
-            && let Some(root) = ident_after_prefix(toks, i + 1, end)
-            && names.contains(&root)
-        {
-            return true;
-        }
-    }
-    false
+    super::direct_write_fn::tokens_write_direct(toks, lo, hi, names)
 }

@@ -15,6 +15,8 @@ use super::loop_syntax_scan_fn::tok_sym;
 use super::*;
 
 mod body_scan_fn;
+mod direct_operand_fn;
+mod direct_write_fn;
 mod token_scan_fn;
 
 use body_scan_fn::{external_entry_into_body, external_entry_into_control, prove_read};

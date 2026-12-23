@@ -5,7 +5,7 @@ use super::guard_alias_fn::{AliasInfo, GuardTarget, collect_aliases, resolve_gua
 use super::guard_scan_fn::{ident, is_decl_lvalue, parse_path, path_written, sym};
 use super::*;
 
-mod guard_lvalue_cast_fn;
+pub(super) mod guard_lvalue_cast_fn;
 mod guard_lvalue_decl_fn;
 mod guard_lvalue_fn;
 

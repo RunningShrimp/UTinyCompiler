@@ -171,7 +171,7 @@ pub(super) fn forward_operand_end(tokens: &[Token], start: usize) -> usize {
     j
 }
 
-pub(super) fn ends_operand(tok: &Token) -> bool {
+pub(in crate::c11::body) fn ends_operand(tok: &Token) -> bool {
     match &tok.kind {
         TokenKind::Ident(_)
         | TokenKind::IntLit(_)
@@ -206,7 +206,7 @@ fn matching_open_paren(tokens: &[Token], close: usize) -> Option<usize> {
     }
 }
 
-pub(super) fn is_unary_amp(tokens: &[Token], i: usize) -> bool {
+pub(in crate::c11::body) fn is_unary_amp(tokens: &[Token], i: usize) -> bool {
     if i == 0 || !ends_operand(&tokens[i - 1]) {
         return true;
     }

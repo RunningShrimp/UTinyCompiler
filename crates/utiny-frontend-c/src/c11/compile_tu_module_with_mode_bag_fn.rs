@@ -19,10 +19,12 @@ pub fn compile_tu_module_with_mode_bag(
     mode: CStandardMode,
     language_profile: &str,
     stdlib: bool,
+    macro_expansion_ranges: &BTreeMap<String, Vec<Range<usize>>>,
 ) -> (Option<ModuleIrV2>, DiagnosticBag) {
     let mut bag = DiagnosticBag::new(limits);
     let mut recovery_steps = bag.limits().max_recovery_steps;
     let mut env = C11TypeEnv::new_with_mode(mode, stdlib);
+    env.macro_expansion_ranges = macro_expansion_ranges.clone();
     let mut all_signatures: BTreeMap<String, Signature> = BTreeMap::new();
     let mut declaration_spans: BTreeMap<String, SourceSpan> = BTreeMap::new();
     let mut defined_names: BTreeSet<String> = BTreeSet::new();
@@ -154,6 +156,7 @@ pub fn compile_tu_module_with_mode_bag(
     if bag.has_errors() {
         return (None, bag);
     }
+    predicate_summary::install_predicate_summaries(&definitions, &mut env);
     let mut function_indices = BTreeMap::new();
     for (idx, def) in definitions.iter().enumerate() {
         function_indices.insert(def.signature.name.clone(), idx);

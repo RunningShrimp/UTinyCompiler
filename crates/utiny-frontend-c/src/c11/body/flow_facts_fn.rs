@@ -55,6 +55,9 @@ pub(super) fn flow_positive_fact_name(fact: &str) -> Option<&str> {
 }
 
 fn flow_fact_name(fact: &str) -> Option<&str> {
+    if fact.starts_with("$cond:p:") {
+        return super::predicate_path_fn::predicate_fact_name(fact);
+    }
     let name = if let Some(rest) = fact.strip_prefix("$cond:v:") {
         rest.strip_suffix(":T")
             .or_else(|| rest.strip_suffix(":F"))?
@@ -77,6 +80,9 @@ fn is_flow_ident(name: &str) -> bool {
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn flow_fact_allowed(&self, fact: &str) -> bool {
+        if !self.predicate_fact_allowed(fact) {
+            return false;
+        }
         let Some(name) = flow_fact_name(fact) else {
             return false;
         };
@@ -136,7 +142,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     fn flow_fact_active(&self, fact: &str) -> bool {
-        if self.loop_control_depth > 0 || !self.flow_truthy.iter().any(|f| f == fact) {
+        if self.loop_control_depth > 0
+            || !self.flow_truthy.iter().any(|f| f == fact)
+            || !self.predicate_fact_allowed(fact)
+        {
             return false;
         }
         let Some(name) = flow_fact_name(fact) else {

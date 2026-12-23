@@ -33,6 +33,8 @@ impl C11TypeEnv {
             local_struct_tag_scopes: Vec::new(),
             block_extern_fns: BTreeMap::new(),
             stdlib,
+            predicate_summaries: BTreeMap::new(),
+            macro_expansion_ranges: BTreeMap::new(),
         };
         // W13-A: `__builtin_va_list` is the x86-64 SysV `struct __va_list_tag[1]`
         // (24 bytes, 8-aligned) in every C mode, as clang exposes it.

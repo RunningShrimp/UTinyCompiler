@@ -222,11 +222,15 @@ enum CondKey {
     Field(Box<CondKey>, String),
     BitMask(Box<CondKey>),
     Compare(Box<CondKey>),
+    Pred(Box<CondKey>),
 }
 
 fn parse_cond_key(toks: &[&str]) -> Option<CondKey> {
     match *toks.first()? {
         "v" if toks.len() == 2 => Some(CondKey::Var(toks[1].to_owned())),
+        "p" if toks.len() == 4 && toks[2] == "v" && !toks[1].is_empty() && !toks[3].is_empty() => {
+            Some(CondKey::Pred(Box::new(CondKey::Var(toks[3].to_owned()))))
+        }
         "d" if toks.len() >= 3 => Some(CondKey::Deref(Box::new(parse_cond_key(&toks[1..])?))),
         "f" | "a" if toks.len() >= 4 => {
             let field = toks[toks.len() - 1].to_owned();
@@ -276,7 +280,9 @@ fn eval_key(key: &CondKey, aliases: &BTreeMap<String, BTreeSet<String>>) -> Eval
             Eval::Path(path) => Eval::Path(format!("{path}:{field}")),
             Eval::Unresolved => Eval::Unresolved,
         },
-        CondKey::BitMask(inner) | CondKey::Compare(inner) => eval_key(inner, aliases),
+        CondKey::BitMask(inner) | CondKey::Compare(inner) | CondKey::Pred(inner) => {
+            eval_key(inner, aliases)
+        }
     }
 }
 

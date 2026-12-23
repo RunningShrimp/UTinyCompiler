@@ -1,4 +1,4 @@
-use super::flow_facts_fn::{flow_positive_fact_name, guard_segments};
+use super::flow_facts_fn::{flow_positive_fact_name, guard_matches_facts, guard_segments};
 use super::*;
 
 pub(super) fn preserved_uninit_guards(
@@ -88,6 +88,32 @@ pub(super) fn combine_branch_guards(
                 push_unique(out, combined);
             }
         }
+    }
+}
+
+pub(super) fn refine_state(
+    state: InitState,
+    guards: Option<&Vec<String>>,
+    truthy: &[String],
+    blocked: &GuardEscapes,
+) -> InitState {
+    if state == InitState::MaybeInit
+        && guards.is_some_and(|gs| {
+            gs.iter().any(|g| {
+                guard_matches_facts(g, |seg| truthy.iter().any(|t| t == seg))
+                    && !blocked.blocks_guard(g)
+            })
+        })
+    {
+        InitState::Initialized
+    } else {
+        state
+    }
+}
+
+pub(super) fn push_guard(guards: &mut Vec<String>, guard: &str) {
+    if !guards.iter().any(|g| g == guard) {
+        guards.push(guard.to_owned());
     }
 }
 

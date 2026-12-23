@@ -35,8 +35,36 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 r,
                 _,
             ) => self.comparison_key(*op, l, r),
+            Expr::Call(callee, args, _) if self.predicate_paths_enabled && args.len() == 1 => {
+                self.predicate_call_key(callee, &args[0])
+            }
             _ => self.lvalue_key(expr),
         }
+    }
+
+    fn predicate_call_key(&self, callee: &Expr, arg: &Expr) -> Option<String> {
+        let Expr::Var(name, _) = callee else {
+            return None;
+        };
+        if self.find_local(name).is_some() || !self.env.predicate_summaries.contains_key(name) {
+            return None;
+        }
+        let arg = self.predicate_arg_key(arg)?;
+        Some(format!("p:{name}:{arg}"))
+    }
+
+    /// Strict argument key for summarized predicates: only a simple local
+    /// pointer variable (`v:<name>`). Casts, member/deref/index lvalues,
+    /// globals, address-taken, escaped, volatile or atomic locals cannot
+    /// carry a stable predicate condition key.
+    fn predicate_arg_key(&self, expr: &Expr) -> Option<String> {
+        let Expr::Var(name, _) = expr else {
+            return None;
+        };
+        if !self.predicate_arg_local_allowed(name) {
+            return None;
+        }
+        Some(format!("v:{name}"))
     }
 
     fn lvalue_key(&self, expr: &Expr) -> Option<String> {

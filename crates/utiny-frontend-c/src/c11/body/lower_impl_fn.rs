@@ -45,6 +45,16 @@ pub(super) fn lower_impl(
     let source_len = body_tokens.last().map_or(0, |t| t.span.end);
     let addressed = collect_addressed_names(body_tokens);
     let bag_err_before = bag.as_ref().map_or(0, |b| b.error_count());
+    let macro_ranges = env
+        .macro_expansion_ranges
+        .get(&def.file)
+        .map_or(&[][..], Vec::as_slice);
+    let predicate_paths_enabled = loop_gate_fn::function_loop_free(body_tokens, macro_ranges);
+    let predicate_arg_vars = if predicate_paths_enabled {
+        predicate_path_fn::collect_predicate_arg_vars(body_tokens, &env.predicate_summaries)
+    } else {
+        BTreeMap::new()
+    };
 
     let mut initial_scope = BTreeMap::new();
     for (slot, param) in def.params.iter().enumerate() {
@@ -112,6 +122,8 @@ pub(super) fn lower_impl(
         truthy_locals: Vec::new(),
         flow_truthy: Vec::new(),
         flag_implies: BTreeMap::new(),
+        predicate_paths_enabled,
+        predicate_arg_vars,
         shadow_saves: vec![BTreeMap::new()],
         asm_goto: AsmGotoCtx::default(),
         block_fn_scopes: vec![BTreeMap::new()],

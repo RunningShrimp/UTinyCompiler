@@ -2,6 +2,8 @@
 //! including value-fact comparison guards (r18 card 56).
 
 use super::condition_key_fn::comparison_tag_from_base;
+use super::predicate_label_fn::{LabelGuardCtx, LabelMergeCtx, predicate_label_guards};
+use super::predicate_path_fn::PathFacts;
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
@@ -17,15 +19,26 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         branch_span: &Range<usize>,
         label_merge: bool,
         zero_flags: &[BTreeSet<String>],
+        label_ctx: Option<&LabelMergeCtx<'_>>,
     ) {
         if snaps.is_empty() && include_fall_through {
             return;
         }
         let escaped = label_merge.then(|| self.escaped_names());
         let unstable_guards = self.unstable_guard_locals();
+        let have_pred = label_merge && label_ctx.is_some() && self.predicate_paths_enabled;
+        let (scope_meta, innermost) = if have_pred {
+            super::predicate_path_fn::build_scope_meta(&self.scopes)
+        } else {
+            (Vec::new(), BTreeMap::new())
+        };
+        let summaries = &self.env.predicate_summaries;
+        let pred_uses = &self.predicate_arg_vars;
+        let empty_facts = PathFacts::default();
         for (idx, sc) in self.scopes.iter_mut().enumerate() {
             let mut paths: Vec<BTreeMap<String, InitSnapEntry>> = Vec::new();
             let mut path_snaps: Vec<Option<usize>> = Vec::new();
+            let mut path_ctx_idx: Vec<Option<usize>> = Vec::new();
             if include_fall_through {
                 paths.push(
                     sc.iter()
@@ -33,11 +46,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         .collect(),
                 );
                 path_snaps.push(None);
+                path_ctx_idx.push(label_ctx.map(|_| 0));
             }
+            let offset = usize::from(include_fall_through);
             for (si, snap) in snaps.iter().enumerate() {
                 if let Some(sc_snap) = snap.get(idx) {
                     paths.push(sc_snap.clone());
                     path_snaps.push(Some(si));
+                    path_ctx_idx.push(label_ctx.map(|_| si + offset));
                 }
             }
             if paths.is_empty() {
@@ -48,6 +64,33 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 candidate_names(sc, &names, escaped.as_ref(), &self.addressed)
             } else {
                 Vec::new()
+            };
+            let predicate_ctx = if have_pred {
+                let facts_vec: Vec<&PathFacts> = path_ctx_idx
+                    .iter()
+                    .map(|oi| match (*oi, label_ctx) {
+                        (Some(i), Some(c)) => c.facts.get(i).unwrap_or(&empty_facts),
+                        _ => &empty_facts,
+                    })
+                    .collect();
+                let guards_vec: Vec<Option<&BTreeMap<String, Vec<String>>>> = path_ctx_idx
+                    .iter()
+                    .map(|oi| match (*oi, label_ctx) {
+                        (Some(i), Some(c)) => c.guards.get(i).and_then(|g| g.get(idx)),
+                        _ => None,
+                    })
+                    .collect();
+                Some(LabelGuardCtx {
+                    facts: facts_vec,
+                    guards: guards_vec,
+                    summaries,
+                    pred_uses,
+                    meta: &scope_meta[idx],
+                    innermost: &innermost,
+                    scope_idx: idx,
+                })
+            } else {
+                None
             };
             for k in &names {
                 let loc = sc.get_mut(k).expect("scope key");
@@ -90,7 +133,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 };
                 loc.init_guard = if loc.init == InitState::MaybeInit && label_merge {
                     let escaped = escaped.as_ref().expect("label merge escapes");
-                    label_merge_guards(&paths, &names, k, &candidates, escaped)
+                    let mut guards = label_merge_guards(&paths, &names, k, &candidates, escaped);
+                    if let Some(ctx) = predicate_ctx.as_ref() {
+                        predicate_label_guards(&paths, k, &candidates, escaped, ctx, &mut guards);
+                    }
+                    guards
                 } else if loc.init == InitState::MaybeInit
                     && include_fall_through
                     && fallthrough_init == InitState::MaybeInit

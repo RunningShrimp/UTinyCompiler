@@ -61,6 +61,7 @@ mod parse_type_specifier_with_quals_fn;
 mod parse_typeof_expr_fn;
 mod parse_union_bitfield_fn;
 mod parse_union_specifier_fn;
+mod predicate_summary;
 mod restore_tokens_fn;
 mod string_escape_decode_fn;
 mod sync_c11_top_level_fn;

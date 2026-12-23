@@ -239,6 +239,11 @@ pub(crate) struct C11TypeEnv {
     /// W5-Q (AC-STD-NATIVE-20): manifest `stdlib` surface flag; the VM
     /// stdio shims only exist on the hosted surface.
     pub(crate) stdlib: bool,
+    /// r18-c86: body-derived summaries of simple static unary predicates.
+    pub(crate) predicate_summaries:
+        BTreeMap<String, crate::c11::predicate_summary::PredicateSummary>,
+    /// r18-c86: macro expansion output ranges per preprocessed unit file.
+    pub(crate) macro_expansion_ranges: BTreeMap<String, Vec<Range<usize>>>,
 }
 
 /// Declared shape of a block-scope `extern` function the TU does not define;

@@ -2,6 +2,8 @@
 //! carry the outer state that the block's scope exit would restore, and the
 //! labeled statement keeps a guard only when every reaching path has it.
 
+use super::merge_break_fn::LabelMergeCtx;
+use super::predicate_guard_fn::PathFacts;
 use super::shadow_save_fn::ShadowLocalRef;
 use super::*;
 
@@ -9,6 +11,7 @@ use super::*;
 pub(super) struct GotoEdgeSnap {
     pub(super) snap: InitSnap,
     pub(super) guards: Vec<BTreeMap<String, Vec<String>>>,
+    pub(super) path_facts: PathFacts,
     pub(super) depth: usize,
     pub(super) locals: Vec<BTreeMap<String, ShadowLocalRef>>,
     pub(super) shadow_saves: Vec<BTreeMap<String, ShadowSave>>,
@@ -38,6 +41,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         GotoEdgeSnap {
             snap: self.snapshot_inits(),
             guards: self.snapshot_guards(),
+            path_facts: self.snapshot_path_facts(),
             depth: self.scopes.len(),
             locals,
             shadow_saves: self.shadow_saves.clone(),
@@ -116,17 +120,32 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         edges: Vec<GotoEdgeSnap>,
         include_fall_through: bool,
         branch_span: &Range<usize>,
+        fallthrough_facts: Option<PathFacts>,
     ) {
         let target_depth = self.scopes.len();
         let mut guard_paths = Vec::new();
+        let mut path_facts = Vec::new();
         if include_fall_through {
             guard_paths.push(self.snapshot_guards());
+            path_facts.push(fallthrough_facts.unwrap_or_default());
         }
         for edge in &edges {
             guard_paths.push(self.edge_guards_at_depth(edge, target_depth));
+            path_facts.push(edge.path_facts.clone());
         }
         let snaps: Vec<InitSnap> = edges.into_iter().map(|e| e.snap).collect();
-        self.merge_break_inits(&snaps, include_fall_through, branch_span, true, &[]);
+        let label_ctx = LabelMergeCtx {
+            facts: &path_facts,
+            guards: &guard_paths,
+        };
+        self.merge_break_inits(
+            &snaps,
+            include_fall_through,
+            branch_span,
+            true,
+            &[],
+            Some(&label_ctx),
+        );
         if guard_paths.is_empty() {
             return;
         }

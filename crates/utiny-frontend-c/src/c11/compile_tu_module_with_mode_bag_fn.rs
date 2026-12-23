@@ -154,6 +154,7 @@ pub fn compile_tu_module_with_mode_bag(
     if bag.has_errors() {
         return (None, bag);
     }
+    predicate_summary::install_predicate_summaries(&definitions, &mut env);
     let mut function_indices = BTreeMap::new();
     for (idx, def) in definitions.iter().enumerate() {
         function_indices.insert(def.signature.name.clone(), idx);

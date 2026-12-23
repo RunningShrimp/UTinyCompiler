@@ -200,6 +200,9 @@ pub(crate) struct C11TypeEnv {
     pub(crate) fn_signatures: BTreeMap<String, C11Type>,
     pub(crate) fn_attrs: BTreeMap<String, C23Attrs>,
     pub(crate) typedefs: BTreeMap<String, TypedefBinding>,
+    /// r18-c81: summaries of simple static-inline unary pointer predicates
+    /// derived from their own bodies (see `predicate_summary.rs`).
+    pub(crate) predicate_summaries: BTreeMap<String, predicate_summary::PredicateSummary>,
     /// W9M-4b: whether the type just produced by a declaration-specifier
     /// parse is a function type (a function-type typedef or `typeof` of a
     /// function designator) rather than an object type. Written by

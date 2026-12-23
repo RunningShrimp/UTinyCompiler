@@ -1,3 +1,4 @@
+use super::preserved_guards_fn::{push_guard, refine_state};
 use super::*;
 
 /// Branch-scoped inputs for merging the definite-assignment and guard state
@@ -222,6 +223,32 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                                 }
                             }
                         }
+                        // The initialized arm needs no guard, so guards
+                        // that were valid on the still-MaybeInit arm stay
+                        // valid after the merge as well (writes on the
+                        // initialized arm cannot affect them on the other
+                        // arm, and future writes invalidate through
+                        // clear_guard_refs).
+                        if ti == InitState::Initialized
+                            && ei == InitState::MaybeInit
+                            && let Some(c) = eg
+                        {
+                            for g in c {
+                                if !escaped.blocks_guard(g) {
+                                    push_guard(&mut guards, g);
+                                }
+                            }
+                        }
+                        if ei == InitState::Initialized
+                            && ti == InitState::MaybeInit
+                            && let Some(a) = tg
+                        {
+                            for g in a {
+                                if !escaped.blocks_guard(g) {
+                                    push_guard(&mut guards, g);
+                                }
+                            }
+                        }
                         if guards.is_empty() {
                             guards = preserved_uninit_guards(
                                 ti,
@@ -257,31 +284,5 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 loc.init_guard = guards;
             }
         }
-    }
-}
-
-fn refine_state(
-    state: InitState,
-    guards: Option<&Vec<String>>,
-    truthy: &[String],
-    blocked: &GuardEscapes,
-) -> InitState {
-    if state == InitState::MaybeInit
-        && guards.is_some_and(|gs| {
-            gs.iter().any(|g| {
-                guard_matches_facts(g, |seg| truthy.iter().any(|t| t == seg))
-                    && !blocked.blocks_guard(g)
-            })
-        })
-    {
-        InitState::Initialized
-    } else {
-        state
-    }
-}
-
-fn push_guard(guards: &mut Vec<String>, guard: &str) {
-    if !guards.iter().any(|g| g == guard) {
-        guards.push(guard.to_owned());
     }
 }

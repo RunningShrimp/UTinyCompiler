@@ -58,6 +58,12 @@ fn flow_fact_name(fact: &str) -> Option<&str> {
     let name = if let Some(rest) = fact.strip_prefix("$cond:v:") {
         rest.strip_suffix(":T")
             .or_else(|| rest.strip_suffix(":F"))?
+    } else if let Some(rest) = fact.strip_prefix("$cond:p:") {
+        let rest = rest
+            .strip_suffix(":T")
+            .or_else(|| rest.strip_suffix(":F"))?;
+        let (_fn_name, arg) = rest.split_once(':')?;
+        arg.strip_prefix("v:")?
     } else if fact.contains(':') || fact.starts_with('$') {
         return None;
     } else {
@@ -119,6 +125,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn push_flow_fact(&mut self, fact: &str) {
         if self.flow_fact_allowed(fact) && !self.flow_truthy.iter().any(|f| f == fact) {
             self.flow_truthy.push(fact.to_owned());
+        }
+    }
+
+    pub(super) fn extend_flow_facts(&mut self, facts: &[String]) {
+        for fact in facts {
+            self.push_flow_fact(fact);
         }
     }
 

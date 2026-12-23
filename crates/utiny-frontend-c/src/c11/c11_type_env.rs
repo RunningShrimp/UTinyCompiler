@@ -25,6 +25,7 @@ impl C11TypeEnv {
             fn_signatures: BTreeMap::new(),
             fn_attrs: BTreeMap::new(),
             typedefs,
+            predicate_summaries: BTreeMap::new(),
             specifier_is_fn_type: false,
             declarator_fn_type: false,
             parsing_typedef: false,

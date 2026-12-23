@@ -104,6 +104,9 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     /// r18: boolean flags assigned truthy in a branch imply the locals that
     /// were initialized at that assignment (`flag_implications_fn.rs`).
     pub(super) flag_implies: BTreeMap<String, FlagState>,
+    /// r18-c81: summarized predicates called with each simple local argument
+    /// anywhere in this function body (`predicate_guard_fn.rs`).
+    pub(super) predicate_arg_vars: BTreeMap<String, BTreeSet<String>>,
     /// r18-c68: outer state saved by active shadow declarations, one layer
     /// per local scope (matching `scopes`).
     pub(super) shadow_saves: Vec<BTreeMap<String, ShadowSave>>,

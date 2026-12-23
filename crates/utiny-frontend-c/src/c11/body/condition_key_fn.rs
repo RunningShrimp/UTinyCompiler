@@ -35,6 +35,18 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 r,
                 _,
             ) => self.comparison_key(*op, l, r),
+            Expr::Call(callee, args, _) if args.len() == 1 => {
+                let Expr::Var(name, _) = callee.as_ref() else {
+                    return None;
+                };
+                if self.find_local(name).is_some()
+                    || !self.env.predicate_summaries.contains_key(name)
+                {
+                    return None;
+                }
+                let arg = self.lvalue_key(&args[0])?;
+                Some(format!("p:{name}:{arg}"))
+            }
             _ => self.lvalue_key(expr),
         }
     }

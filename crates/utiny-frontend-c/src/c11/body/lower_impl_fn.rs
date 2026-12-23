@@ -46,6 +46,7 @@ pub(super) fn lower_impl(
     let addressed = collect_addressed_names(body_tokens);
     let bag_err_before = bag.as_ref().map_or(0, |b| b.error_count());
 
+    let predicate_arg_vars = collect_predicate_arg_vars(body_tokens, &env.predicate_summaries);
     let mut initial_scope = BTreeMap::new();
     for (slot, param) in def.params.iter().enumerate() {
         let mut loc = Local::new(
@@ -112,6 +113,7 @@ pub(super) fn lower_impl(
         truthy_locals: Vec::new(),
         flow_truthy: Vec::new(),
         flag_implies: BTreeMap::new(),
+        predicate_arg_vars,
         shadow_saves: vec![BTreeMap::new()],
         asm_goto: AsmGotoCtx::default(),
         block_fn_scopes: vec![BTreeMap::new()],

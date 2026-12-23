@@ -21,7 +21,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         } else {
             (&ctx.break_inits, &ctx.break_zero_flags)
         };
-        self.merge_break_inits(snaps, include_fall_through, branch_span, false, zero_flags);
+        self.merge_break_inits(
+            snaps,
+            include_fall_through,
+            branch_span,
+            false,
+            zero_flags,
+            None,
+        );
     }
 
     /// True when `name` does not name an unstable local guard fact: plain
@@ -87,7 +94,7 @@ pub(in crate::c11::body) fn guard_locals_outside(guard: &str, blocked: &BTreeSet
 
 /// Local names a guard segment depends on: a bare local name, or every
 /// `v:<name>` lvalue inside a `$cond:<key>:<T|F>` tag's nested key.
-fn guard_referenced_locals(guard: &str) -> Vec<&str> {
+pub(in crate::c11::body) fn guard_referenced_locals(guard: &str) -> Vec<&str> {
     let mut out = Vec::new();
     for part in guard.split('&').filter(|seg| !seg.is_empty()) {
         if let Some(rest) = part.strip_prefix("$cond:") {
@@ -119,6 +126,10 @@ fn collect_key_locals<'a>(key: &'a str, out: &mut Vec<&'a str>) {
     } else if let Some(rest) = key.strip_prefix("m:") {
         if let Some((base, _mask)) = rest.rsplit_once(':') {
             collect_key_locals(base, out);
+        }
+    } else if let Some(rest) = key.strip_prefix("p:") {
+        if let Some((_fn_name, arg_key)) = rest.split_once(':') {
+            collect_key_locals(arg_key, out);
         }
     } else if let Some(rest) = key.strip_prefix("c:") {
         let mut parts = rest.rsplitn(3, ':');

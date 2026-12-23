@@ -17,12 +17,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let goto_span = self.tokens[self.index - 1].span.clone();
         let (label, _) = self.expect_ident()?;
         self.expect_sym(";")?;
+        let snapshot =
+            (self.current.is_some() && self.const_dead == 0).then(|| self.snapshot_goto_edge());
         self.flow_truthy.clear();
         if self.const_dead == 0 && (self.current.is_some() || !self.emit_ir) {
             self.reachable_labels.insert(label.clone());
         }
-        let snapshot =
-            (self.current.is_some() && self.const_dead == 0).then(|| self.snapshot_goto_edge());
         let target = self.get_or_create_label(&label);
         if let (Some(block), Some(snap)) = (target, snapshot) {
             self.goto_edges.entry(block).or_default().push(snap);
@@ -41,6 +41,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let (label, label_span) = self.expect_ident()?;
         self.label_positions.push((label.clone(), label_index));
         self.index += 1; // consume `:`
+        let label_path_facts = self.snapshot_path_facts();
         self.flow_truthy.clear();
         let target = self.get_or_create_label(&label);
         // r18-c42: a label targeted by a reachable `goto` inside a dead
@@ -58,7 +59,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         if let Some(block) = target {
             if let Some(edges) = self.goto_edges.remove(&block) {
-                self.merge_label_inits(edges, has_fallthrough, &label_span);
+                let fallthrough_facts =
+                    (has_fallthrough && !restore_dead).then_some(label_path_facts);
+                self.merge_label_inits(edges, has_fallthrough, &label_span, fallthrough_facts);
             }
         }
         self.asm_goto_bind_label(&label, &label_span);

@@ -794,3 +794,535 @@ fn sizeof_skip_does_not_hide_later_writes() {
 fn postfix_inc_through_deref_still_reports() {
     check_has_uninit("r18c79-neg-star-p-postinc", NEG_STAR_P_POSTINC);
 }
+
+const NEG_CAST_PREFIX_INC_VOID: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (void)++m;
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const NEG_CAST_PREFIX_DEC_INT: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 2, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (int)--m;
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const NEG_CAST_PREFIX_INC_CALL_ARG: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        sink_i((int)++m);
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const NEG_CAST_PREFIX_INC_DECL_INIT: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        int q = (int)++m;
+        (void)q;
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const NEG_CAST_PREFIX_INC_UNSIGNED: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (unsigned long)++m;
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const NEG_CAST_PREFIX_INC_COND: &str = r#"
+static int sink_i(int v) { return v; }
+int main(void)
+{
+    int m, copy, dest = 1, source = 3, cond = 0;
+    for (m = dest; ((int)++m, m); m = 0) {
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const NEG_DEST_BEFORE_IF_CAST_PREFIX: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (void)++dest;
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const NEG_CAST_PREFIX_CONST_INC: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (const int)++m;
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const NEG_CAST_PREFIX_UL_DEST: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (unsigned long)++dest;
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const NEG_VOID_PAREN_PREFIX_INC: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (void)(++m);
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const NEG_CAST_PREFIX_DEC_PAREN: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 2, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (int)--(m);
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const NEG_PREFIX_DEC_PAREN: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 2, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        --(m);
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const NEG_CAST_PREFIX_CALL_LONG: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        sink_i((long)++m);
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const NEG_ALIGNOF_FN_CALL_WRITE: &str = r#"
+static int sink_i(int v) { return v; }
+static int alignof(int v) { return v; }
+int main(void)
+{
+    int m, copy, dest = 1, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (void)alignof(m = 0);
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const NEG_ALIGNOF_FN_CALL_PAREN_WRITE: &str = r#"
+static int sink_i(int v) { return v; }
+static int alignof(int v) { return v; }
+int main(void)
+{
+    int m, copy, dest = 1, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (void)alignof((m) = 0);
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const NEG_ALIGNOF_FN_CALL_STMT: &str = r#"
+static int sink_i(int v) { return v; }
+static int alignof(int v) { return v; }
+int main(void)
+{
+    int m, copy, dest = 1, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        alignof(m = 0);
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const NEG_ALIGNOF_FN_CALL_NESTED: &str = r#"
+static int sink_i(int v) { return v; }
+static int alignof(int v) { return v; }
+int main(void)
+{
+    int m, copy, dest = 1, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (void)alignof(((m)) = 0);
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const NEG_ALIGNOF_FN_CALL_INC: &str = r#"
+static int sink_i(int v) { return v; }
+static int alignof(int v) { return v; }
+int main(void)
+{
+    int m, copy, dest = 1, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (void)alignof(m++);
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const POS_SIZEOF_NOPAREN_POSTINC: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (void)sizeof m++;
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const POS_SIZEOF_NOPAREN_PREINC: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (void)sizeof ++m;
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const POS_SIZEOF_PAREN_POSTINC: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (void)sizeof (m)++;
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const POS_PAREN_GUARD_UNRELATED_INCS: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (void)(m + ++source);
+        (void)(other++ + dest);
+        if ((m) == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+#[test]
+fn cast_prefix_inc_void_and_dec_int_still_report() {
+    check_has_uninit("r18c80-neg-cast-prefix-inc-void", NEG_CAST_PREFIX_INC_VOID);
+    check_has_uninit("r18c80-neg-cast-prefix-dec-int", NEG_CAST_PREFIX_DEC_INT);
+}
+
+#[test]
+fn cast_prefix_inc_call_decl_unsigned_still_report() {
+    check_has_uninit(
+        "r18c80-neg-cast-prefix-inc-call-arg",
+        NEG_CAST_PREFIX_INC_CALL_ARG,
+    );
+    check_has_uninit(
+        "r18c80-neg-cast-prefix-inc-decl-init",
+        NEG_CAST_PREFIX_INC_DECL_INIT,
+    );
+    check_has_uninit(
+        "r18c80-neg-cast-prefix-inc-unsigned",
+        NEG_CAST_PREFIX_INC_UNSIGNED,
+    );
+}
+
+#[test]
+fn cast_prefix_inc_cond_and_dest_still_report() {
+    check_has_uninit("r18c80-neg-cast-prefix-inc-cond", NEG_CAST_PREFIX_INC_COND);
+    check_has_uninit(
+        "r18c80-neg-dest-before-if-cast-prefix",
+        NEG_DEST_BEFORE_IF_CAST_PREFIX,
+    );
+}
+
+#[test]
+fn cast_prefix_variants_still_report() {
+    check_has_uninit(
+        "r18c80-neg-cast-prefix-const-inc",
+        NEG_CAST_PREFIX_CONST_INC,
+    );
+    check_has_uninit("r18c80-neg-cast-prefix-ul-dest", NEG_CAST_PREFIX_UL_DEST);
+    check_has_uninit(
+        "r18c80-neg-void-paren-prefix-inc",
+        NEG_VOID_PAREN_PREFIX_INC,
+    );
+    check_has_uninit(
+        "r18c80-neg-cast-prefix-dec-paren",
+        NEG_CAST_PREFIX_DEC_PAREN,
+    );
+    check_has_uninit("r18c80-neg-prefix-dec-paren", NEG_PREFIX_DEC_PAREN);
+    check_has_uninit(
+        "r18c80-neg-cast-prefix-call-long",
+        NEG_CAST_PREFIX_CALL_LONG,
+    );
+}
+
+#[test]
+fn alignof_function_call_writes_still_report() {
+    check_has_uninit(
+        "r18c80-neg-alignof-fn-call-write",
+        NEG_ALIGNOF_FN_CALL_WRITE,
+    );
+    check_has_uninit(
+        "r18c80-neg-alignof-fn-call-paren-write",
+        NEG_ALIGNOF_FN_CALL_PAREN_WRITE,
+    );
+    check_has_uninit("r18c80-neg-alignof-fn-call-stmt", NEG_ALIGNOF_FN_CALL_STMT);
+    check_has_uninit(
+        "r18c80-neg-alignof-fn-call-nested",
+        NEG_ALIGNOF_FN_CALL_NESTED,
+    );
+    check_has_uninit("r18c80-neg-alignof-fn-call-inc", NEG_ALIGNOF_FN_CALL_INC);
+}
+
+#[test]
+fn sizeof_unbracketed_inc_operands_stay_clean() {
+    check_clean(
+        "r18c80-pos-sizeof-noparen-postinc",
+        POS_SIZEOF_NOPAREN_POSTINC,
+    );
+    check_clean(
+        "r18c80-pos-sizeof-noparen-preinc",
+        POS_SIZEOF_NOPAREN_PREINC,
+    );
+    check_clean("r18c80-pos-sizeof-paren-postinc", POS_SIZEOF_PAREN_POSTINC);
+}
+
+#[test]
+fn paren_guard_and_unrelated_incs_stay_clean() {
+    check_clean(
+        "r18c80-pos-paren-guard-unrelated",
+        POS_PAREN_GUARD_UNRELATED_INCS,
+    );
+}

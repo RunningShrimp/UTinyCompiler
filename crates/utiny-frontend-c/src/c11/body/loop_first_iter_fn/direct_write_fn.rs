@@ -5,14 +5,13 @@
 //! pointer local's value unchanged, and unevaluated `sizeof`/`_Alignof`/
 //! `typeof` operands never execute.
 
-use super::super::guard_match_fn::guard_lvalue_cast_fn::{ends_operand, is_unary_amp};
+use super::super::guard_match_fn::guard_lvalue_cast_fn::is_unary_amp;
 use super::super::loop_init_fn::guard_token_fn::ASSIGN_OPS;
-use super::super::loop_syntax_scan_fn::{skip_parens, tok_sym};
+use super::super::loop_syntax_scan_fn::{skip_parens, tok_kw, tok_sym};
 use super::super::*;
 use super::direct_operand_fn::{
     direct_lvalue_before, direct_operand_after, postfix_operand_before,
 };
-use super::token_scan_fn::word;
 
 pub(super) fn tokens_write_direct(
     toks: &[Token],
@@ -25,7 +24,7 @@ pub(super) fn tokens_write_direct(
     while i < end {
         let tok = &toks[i];
         if is_unevaluated_keyword(tok)
-            && let Some(after) = skip_unevaluated_operand(toks, i + 1, end)
+            && let Some(after) = skip_unevaluated_operand(toks, i, end)
         {
             i = after;
             continue;
@@ -48,11 +47,8 @@ pub(super) fn tokens_write_direct(
                 continue;
             }
             "++" | "--" => {
-                let hit = if i > lo && ends_operand(&toks[i - 1]) {
-                    postfix_operand_before(toks, lo, i).is_some_and(|n| names.contains(&n))
-                } else {
-                    direct_operand_after(toks, i + 1, end).is_some_and(|n| names.contains(&n))
-                };
+                let hit = postfix_operand_before(toks, lo, i).is_some_and(|n| names.contains(&n))
+                    || direct_operand_after(toks, i + 1, end).is_some_and(|n| names.contains(&n));
                 if hit {
                     return true;
                 }
@@ -70,27 +66,23 @@ pub(super) fn tokens_write_direct(
 }
 
 fn is_unevaluated_keyword(tok: &Token) -> bool {
-    word(tok).is_some_and(|w| {
-        matches!(
-            w,
-            "sizeof"
-                | "_Alignof"
-                | "alignof"
-                | "typeof"
-                | "typeof_unqual"
-                | "__alignof__"
-                | "__alignof"
-                | "__typeof__"
-                | "__typeof"
-                | "__typeof_unqual__"
-                | "__typeof_unqual"
-        )
-    })
+    matches!(
+        &tok.kind,
+        TokenKind::Keyword(w)
+            if matches!(
+                w.as_str(),
+                "sizeof" | "_Alignof" | "alignof" | "typeof" | "typeof_unqual"
+            )
+    )
 }
 
-fn skip_unevaluated_operand(toks: &[Token], start: usize, end: usize) -> Option<usize> {
+fn skip_unevaluated_operand(toks: &[Token], kw: usize, end: usize) -> Option<usize> {
+    let start = kw.checked_add(1)?;
     if start >= end || start >= toks.len() {
         return None;
+    }
+    if tok_kw(&toks[kw], "sizeof") {
+        return skip_unary_operand(toks, start, end);
     }
     if tok_sym(&toks[start], "(") {
         let after = skip_parens(toks, start, end)?;
@@ -98,9 +90,6 @@ fn skip_unevaluated_operand(toks: &[Token], start: usize, end: usize) -> Option<
             return Some(skip_balanced(toks, after, end, "{", "}").unwrap_or(after));
         }
         return Some(after);
-    }
-    if word(&toks[start]) == Some("sizeof") {
-        return skip_unary_operand(toks, start, end);
     }
     None
 }
@@ -117,7 +106,7 @@ fn skip_unary_operand(toks: &[Token], start: usize, end: usize) -> Option<usize>
                 j = skip_parens(toks, j + 1, end)?;
                 continue;
             }
-            if word(tok) == Some("sizeof") {
+            if tok_kw(tok, "sizeof") {
                 j = skip_unary_operand(toks, j + 1, end)?;
                 continue;
             }

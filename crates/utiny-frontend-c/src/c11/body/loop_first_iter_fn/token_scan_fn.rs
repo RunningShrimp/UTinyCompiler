@@ -214,7 +214,3 @@ pub(super) fn tokens_write_any(
 ) -> bool {
     super::direct_write_fn::tokens_write_direct(toks, lo, hi, names)
 }
-
-pub(super) fn tokens_written_names(toks: &[Token], lo: usize, hi: usize) -> BTreeSet<String> {
-    super::direct_write_fn::tokens_written_names(toks, lo, hi)
-}

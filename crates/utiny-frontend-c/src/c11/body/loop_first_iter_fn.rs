@@ -219,14 +219,22 @@ fn alias_stable_now(
     lloc.ty.strip_aligned() == rloc.ty.strip_aligned()
 }
 
-/// True when the token range directly writes or takes the address of `name`.
-pub(super) fn range_writes_name(toks: &[Token], range: (usize, usize), name: &str) -> bool {
-    let mut names = BTreeSet::new();
-    names.insert(name.to_owned());
-    token_scan_fn::tokens_write_any(toks, range.0, range.1, &names)
+/// Reports each direct write with its operator token index (r18-c85 scope
+/// resolution).
+pub(super) fn for_each_direct_write_at(
+    toks: &[Token],
+    lo: usize,
+    hi: usize,
+    f: impl FnMut(usize, &str),
+) {
+    direct_write_fn::for_each_direct_write_at(toks, lo, hi, f);
 }
 
-/// Every direct-variable write target in a token range.
-pub(super) fn range_written_names(toks: &[Token], range: (usize, usize)) -> BTreeSet<String> {
-    token_scan_fn::tokens_written_names(toks, range.0, range.1)
+/// Split a parenthesized `for` header into initializer and condition ranges.
+pub(super) fn for_header_ranges(
+    toks: &[Token],
+    lo: usize,
+    hi: usize,
+) -> Option<(Range<usize>, Range<usize>)> {
+    token_scan_fn::for_header_ranges(toks, lo, hi)
 }

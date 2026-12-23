@@ -252,7 +252,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         continues: &[Vec<String>],
         carry: &LoopCarry,
     ) {
-        let written = super::loop_edge_scrub_fn::loop_carry_written_names(self.tokens, carry);
+        let written =
+            super::loop_edge_scrub_fn::loop_carry_written_names(self.tokens, carry, &*self.env);
         self.reset_loop_written_values(carry);
         self.flow_truthy.retain(|f| {
             !super::loop_edge_scrub_fn::fact_refs_scrub(f, &written)

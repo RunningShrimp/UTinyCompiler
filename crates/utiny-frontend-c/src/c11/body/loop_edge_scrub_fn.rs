@@ -14,21 +14,20 @@ use super::shadow_save_fn::ShadowSave;
 use super::*;
 
 /// Names directly written or address-taken in one loop's body/control/post.
-pub(super) fn loop_carry_written_names(tokens: &[Token], carry: &LoopCarry) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for range in [
-        carry.scan_range,
-        carry.body_token_range,
-        carry.control_token_range,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        out.extend(super::loop_first_iter_fn::range_written_names(
-            tokens, range,
-        ));
-    }
-    out
+/// Writes to a binding declared inside the loop (an inner block or nested
+/// `for` header shadow) are resolved to that inner binding and do not mark an
+/// outer same-named local as loop-written.
+pub(super) fn loop_carry_written_names(
+    tokens: &[Token],
+    carry: &LoopCarry,
+    env: &C11TypeEnv,
+) -> BTreeSet<String> {
+    super::loop_write_scope_fn::loop_carry_written_names(tokens, carry, env)
+}
+
+/// Predicate-only guard segment (`$cond:p:<fn>:...`) from a summarized call.
+pub(super) fn guard_has_predicate_segment(guard: &str) -> bool {
+    guard.split('&').any(|seg| seg.starts_with("$cond:p:"))
 }
 
 /// True when `guard` mentions any name in `scrub` (`p`, `$cond:v:p:T`,
@@ -63,8 +62,12 @@ pub(super) fn scrub_state(scopes: &mut [BTreeMap<String, Local>], scrub: &BTreeS
     let innermost = innermost_layers(scopes);
     for (idx, sc) in scopes.iter_mut().enumerate() {
         for (name, loc) in sc.iter_mut() {
-            loc.init_guard
-                .retain(|guard| !guard_refs_scrub(guard, scrub));
+            // Only summarized-predicate guards are pre-loop path facts that
+            // the loop body/header can invalidate; ordinary value/comparison
+            // guards stay in place (r18-c85).
+            loc.init_guard.retain(|guard| {
+                !(guard_has_predicate_segment(guard) && guard_refs_scrub(guard, scrub))
+            });
             if scrub.contains(name) && innermost.get(name) == Some(&idx) && !loc.is_static_or_global
             {
                 loc.definitely_null = false;
@@ -169,7 +172,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if ctx.is_switch {
             return BTreeSet::new();
         }
-        loop_carry_written_names(self.tokens, &ctx.carry)
+        loop_carry_written_names(self.tokens, &ctx.carry, self.env)
     }
 
     /// Union of locally written names across every active real loop.
@@ -179,7 +182,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             if ctx.is_switch {
                 continue;
             }
-            out.extend(loop_carry_written_names(self.tokens, &ctx.carry));
+            out.extend(loop_carry_written_names(self.tokens, &ctx.carry, self.env));
         }
         out
     }

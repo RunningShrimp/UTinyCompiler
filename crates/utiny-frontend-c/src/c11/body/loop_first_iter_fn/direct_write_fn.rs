@@ -28,17 +28,18 @@ pub(super) fn tokens_write_direct(
     hit
 }
 
-/// Every direct-variable write target in an evaluated token range: plain or
-/// compound assignment, prefix/postfix inc/dec, and address-taking (`&name`).
-pub(super) fn tokens_written_names(toks: &[Token], lo: usize, hi: usize) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for_each_direct_write(toks, lo, hi, |name| {
-        out.insert(name.to_owned());
-    });
-    out
+fn for_each_direct_write(toks: &[Token], lo: usize, hi: usize, mut f: impl FnMut(&str)) {
+    for_each_direct_write_at(toks, lo, hi, |_, name| f(name));
 }
 
-fn for_each_direct_write(toks: &[Token], lo: usize, hi: usize, mut f: impl FnMut(&str)) {
+/// Like `for_each_direct_write`, also reporting the operator token index of
+/// each write so callers can resolve the written name against lexical scopes.
+pub(super) fn for_each_direct_write_at(
+    toks: &[Token],
+    lo: usize,
+    hi: usize,
+    mut f: impl FnMut(usize, &str),
+) {
     let end = hi.min(toks.len());
     let mut i = lo;
     while i < end {
@@ -56,27 +57,27 @@ fn for_each_direct_write(toks: &[Token], lo: usize, hi: usize, mut f: impl FnMut
         match s.as_str() {
             op if ASSIGN_OPS.contains(&op) => {
                 if let Some(n) = direct_lvalue_before(toks, lo, i) {
-                    f(&n);
+                    f(i, &n);
                 }
             }
             "<<" | ">>" if i + 1 < end && tok_sym(&toks[i + 1], "=") => {
                 if let Some(n) = direct_lvalue_before(toks, lo, i) {
-                    f(&n);
+                    f(i, &n);
                 }
                 i += 2;
                 continue;
             }
             "++" | "--" => {
                 if let Some(n) = postfix_operand_before(toks, lo, i) {
-                    f(&n);
+                    f(i, &n);
                 }
                 if let Some(n) = direct_operand_after(toks, i + 1, end) {
-                    f(&n);
+                    f(i, &n);
                 }
             }
             "&" if is_unary_amp(toks, i) => {
                 if let Some(n) = direct_operand_after(toks, i + 1, end) {
-                    f(&n);
+                    f(i, &n);
                 }
             }
             _ => {}

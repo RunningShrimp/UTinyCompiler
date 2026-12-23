@@ -102,9 +102,7 @@ enum Base {
     Void,
     Bool,
     Char,
-    Short,
     Int,
-    Long(u8),
     Typedef(C11Type),
     Record,
 }
@@ -113,6 +111,7 @@ fn parse_type_tokens(tokens: &[Token], param_name: &str, env: &C11TypeEnv) -> Op
     let mut unsigned = false;
     let mut signed = false;
     let mut short = false;
+    let mut long = 0u8;
     let mut base: Option<Base> = None;
     let mut pointer = false;
     let mut i = 0;
@@ -120,24 +119,14 @@ fn parse_type_tokens(tokens: &[Token], param_name: &str, env: &C11TypeEnv) -> Op
         match &tokens[i].kind {
             TokenKind::Keyword(k) => match k.as_str() {
                 "const" | "restrict" => {}
-                "unsigned" => unsigned = true,
-                "signed" => signed = true,
-                "short" => short = true,
-                "long" => match &mut base {
-                    Some(Base::Long(n)) => *n = (*n).saturating_add(1),
-                    None => base = Some(Base::Long(1)),
-                    _ => return None,
-                },
+                "unsigned" if !unsigned && !signed => unsigned = true,
+                "signed" if !signed && !unsigned => signed = true,
+                "short" if !short && long == 0 => short = true,
+                "long" if !short && long < 2 => long += 1,
                 "char" => set_base(&mut base, Base::Char)?,
-                "int" => {
-                    if base.is_none() {
-                        base = Some(Base::Int);
-                    } else if !matches!(base, Some(Base::Int) | Some(Base::Long(_))) {
-                        return None;
-                    }
-                }
+                "int" => set_base(&mut base, Base::Int)?,
                 "void" => set_base(&mut base, Base::Void)?,
-                "_Bool" => set_base(&mut base, Base::Bool)?,
+                "_Bool" | "bool" => set_base(&mut base, Base::Bool)?,
                 "struct" | "union" | "enum" => {
                     set_base(&mut base, Base::Record)?;
                     if matches!(
@@ -159,11 +148,17 @@ fn parse_type_tokens(tokens: &[Token], param_name: &str, env: &C11TypeEnv) -> Op
                     i += 1;
                     continue;
                 }
-                if name == param_name || base.is_some() || signed || unsigned || short {
+                if name == param_name || base.is_some() || signed || unsigned || short || long > 0 {
                     return None;
                 }
-                let ty = lookup_typedef(name, env)?;
-                base = Some(Base::Typedef(ty));
+                let binding = lookup_typedef(name, env)?;
+                if binding.quals.is_volatile
+                    || binding.quals.is_atomic
+                    || has_volatile_or_atomic(&binding.ty)
+                {
+                    return None;
+                }
+                base = Some(Base::Typedef(binding.ty));
             }
             _ => return None,
         }
@@ -171,10 +166,20 @@ fn parse_type_tokens(tokens: &[Token], param_name: &str, env: &C11TypeEnv) -> Op
     }
     let base = match base {
         Some(base) => base,
-        None if short => Base::Short,
-        None if unsigned || signed => Base::Int,
+        None if signed || unsigned || short || long > 0 => Base::Int,
         None => return None,
     };
+    let has_short_long = short || long > 0;
+    match &base {
+        Base::Char if has_short_long => return None,
+        Base::Char | Base::Int => {}
+        Base::Bool | Base::Void | Base::Record | Base::Typedef(_)
+            if signed || unsigned || has_short_long =>
+        {
+            return None;
+        }
+        Base::Bool | Base::Void | Base::Record | Base::Typedef(_) => {}
+    }
     if pointer {
         return Some(Scalar::pointer());
     }
@@ -188,37 +193,24 @@ fn parse_type_tokens(tokens: &[Token], param_name: &str, env: &C11TypeEnv) -> Op
         }),
         Base::Typedef(ty) => scalar_from_c11_type(&ty, env),
         Base::Char => {
-            let ty = if unsigned {
-                C11Type::UChar
-            } else if signed {
-                C11Type::SChar
-            } else {
-                C11Type::Char
-            };
-            scalar_from_int_type(&ty, env)
-        }
-        Base::Short => {
-            let ty = if unsigned {
-                C11Type::UShort
-            } else {
-                C11Type::Short
+            let ty = match (unsigned, signed) {
+                (true, _) => C11Type::UChar,
+                (false, true) => C11Type::SChar,
+                (false, false) => C11Type::Char,
             };
             scalar_from_int_type(&ty, env)
         }
         Base::Int => {
-            let ty = if unsigned {
-                C11Type::UInt
-            } else {
-                C11Type::Int
-            };
-            scalar_from_int_type(&ty, env)
-        }
-        Base::Long(count) => {
-            let ty = match (count >= 2, unsigned) {
-                (true, true) => C11Type::ULongLong,
-                (true, false) => C11Type::LongLong,
-                (false, true) => C11Type::ULong,
-                (false, false) => C11Type::Long,
+            let ty = match (short, long, unsigned) {
+                (true, 0, true) => C11Type::UShort,
+                (true, 0, false) => C11Type::Short,
+                (false, 1, true) => C11Type::ULong,
+                (false, 1, false) => C11Type::Long,
+                (false, 2, true) => C11Type::ULongLong,
+                (false, 2, false) => C11Type::LongLong,
+                (false, 0, true) => C11Type::UInt,
+                (false, 0, false) => C11Type::Int,
+                _ => return None,
             };
             scalar_from_int_type(&ty, env)
         }
@@ -243,13 +235,22 @@ fn scalar_from_int_type(ty: &C11Type, env: &C11TypeEnv) -> Option<Scalar> {
     })
 }
 
-fn lookup_typedef(name: &str, env: &C11TypeEnv) -> Option<C11Type> {
+fn lookup_typedef(name: &str, env: &C11TypeEnv) -> Option<TypedefBinding> {
     env.local_typedef_scopes
         .iter()
         .rev()
         .find_map(|scope| scope.get(name))
         .or_else(|| env.typedefs.get(name))
-        .map(|binding| binding.ty.clone())
+        .cloned()
+}
+
+fn has_volatile_or_atomic(ty: &C11Type) -> bool {
+    match ty.strip_aligned() {
+        C11Type::Pointer { target, quals } => {
+            quals.is_volatile || quals.is_atomic || has_volatile_or_atomic(target)
+        }
+        _ => false,
+    }
 }
 
 fn is_sym(tok: Option<&Token>, want: &str) -> bool {

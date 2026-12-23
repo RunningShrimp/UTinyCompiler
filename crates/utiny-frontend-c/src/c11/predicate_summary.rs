@@ -122,7 +122,7 @@ fn summarize_definition(def: &FunctionDecl, env: &C11TypeEnv) -> Option<Predicat
         return None;
     }
     let param = &def.params[0];
-    if param.name.is_empty() || !matches!(param.ty.strip_aligned(), C11Type::Pointer { .. }) {
+    if param.name.is_empty() || !param_quals_allowed(param) {
         return None;
     }
     let body = def.body.as_deref()?;
@@ -149,6 +149,24 @@ fn summarize_definition(def: &FunctionDecl, env: &C11TypeEnv) -> Option<Predicat
     }
     let formula = expr_parse::parse_predicate_expr(expr, &param.name, env)?;
     Some(PredicateSummary { formula })
+}
+
+/// The parameter must be an object pointer whose own qualifiers and every
+/// pointer level's pointee qualifiers are free of `volatile`/`_Atomic`.
+/// Read-only `const` (e.g. swapfile's `const void *ptr`) remains eligible.
+fn param_quals_allowed(param: &Parameter) -> bool {
+    if param.quals.is_volatile || param.quals.is_atomic {
+        return false;
+    }
+    fn pointer_clean(ty: &C11Type) -> bool {
+        match ty.strip_aligned() {
+            C11Type::Pointer { target, quals } => {
+                !quals.is_volatile && !quals.is_atomic && pointer_clean(target)
+            }
+            _ => true,
+        }
+    }
+    matches!(param.ty.strip_aligned(), C11Type::Pointer { .. }) && pointer_clean(&param.ty)
 }
 
 fn is_symbol(tok: &Token, want: &str) -> bool {

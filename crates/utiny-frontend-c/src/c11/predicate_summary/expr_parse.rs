@@ -157,7 +157,7 @@ impl<'a> Parser<'a> {
             TokenKind::Ident(name) if name == "__builtin_expect" => {
                 self.pos += 1;
                 self.expect_sym("(")?;
-                let first = self.parse_or()?;
+                let first = expect_long(self.parse_or()?)?;
                 self.expect_sym(",")?;
                 let second = self.parse_or()?;
                 self.expect_sym(")")?;
@@ -179,6 +179,28 @@ impl<'a> Parser<'a> {
             }
             _ => None,
         }
+    }
+}
+
+/// `__builtin_expect(long exp, long c)` converts `exp` to target `long`
+/// (LP64 signed 64-bit, bit-preserving for pointer/unsigned operands).
+/// Boolean-valued `exp` keeps its 0/1 truth; comparisons and casts reject it
+/// instead of treating it as an integer value.
+fn expect_long(value: Val) -> Option<Val> {
+    let target = Scalar {
+        bits: 64,
+        unsigned: false,
+        pointer: false,
+        boolean: false,
+    };
+    match value {
+        Val::Param(src) if src.bits == 64 => Some(Val::Param(target)),
+        Val::Const { value, .. } => Some(Val::Const {
+            value: target.normalize_const(value)?,
+            scalar: target,
+        }),
+        Val::Bool(formula) => Some(Val::Bool(formula)),
+        _ => None,
     }
 }
 

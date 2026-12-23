@@ -45,6 +45,50 @@ pub(super) fn external_entry_into_body(toks: &[Token], body_lo: usize, body_hi: 
     false
 }
 
+/// Rejects a `goto` outside the loop control tokens that names a label defined
+/// inside them, such as a statement-expression label in a `for` post or
+/// condition.  Gotos contained inside the control range stay allowed; labels
+/// and gotos inside the loop body are handled by `external_entry_into_body`.
+pub(super) fn external_entry_into_control(toks: &[Token], control: Option<(usize, usize)>) -> bool {
+    let Some((lo, hi)) = control else {
+        return false;
+    };
+    let hi = hi.min(toks.len());
+    if lo >= hi {
+        return false;
+    }
+    let mut labels = BTreeSet::new();
+    for i in lo..hi {
+        if token_scan_fn::is_label_at(toks, i)
+            && let TokenKind::Ident(name) = &toks[i].kind
+        {
+            labels.insert(name.clone());
+        }
+    }
+    if labels.is_empty() {
+        return false;
+    }
+    for (i, tok) in toks.iter().enumerate() {
+        if token_scan_fn::word(tok) != Some("goto") {
+            continue;
+        }
+        let next = toks.get(i + 1);
+        if next.is_some_and(|t| tok_sym(t, "*")) {
+            return true;
+        }
+        if let Some(Token {
+            kind: TokenKind::Ident(name),
+            ..
+        }) = next
+            && labels.contains(name)
+            && !(i >= lo && i < hi)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn prove_read(
     lowerer: &BodyLowerer<'_, '_, '_>,
     carry: &LoopCarry,

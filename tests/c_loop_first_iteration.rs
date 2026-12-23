@@ -773,3 +773,575 @@ fn assignment_rhs_reading_target_still_reports() {
         &with_helpers(NEG_COMPOUND_NOT_PURE),
     );
 }
+
+// r18-c78: the first-iteration alias proof must see lvalue writes whose root
+// is wrapped in parentheses (and other lvalue decorations).  Every embedded C
+// source below was validated with `clang -fsyntax-only -std=gnu11`.
+
+const PAREN_NEG_LHS_PREFIX: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = (m == dest ? 0 : m + 1)) {
+        (m) = other;
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const PAREN_NEG_LHS_COND: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; ((m) = other, m); m = 0) {
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const PAREN_NEG_INC: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (m)++;
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const PAREN_NEG_COMPOUND: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (m) += 1;
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const PAREN_NEG_DEST: &str = r#"
+static int sink_i(int v) { return v; }
+
+int f(int dest, int other, int source, int cond)
+{
+    int m, copy;
+    for (m = dest; m; m = 0) {
+        (dest) = other;
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+int main(void) { return f(1, 2, 3, 0); }
+"#;
+
+const PAREN_NEG_DECL_INIT: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        int t = ((m) = other, 0);
+        (void)t;
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const PAREN_NEG_CALL_ARG: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        sink_i(((m) = other));
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const PAREN_NEG_COND_DEST: &str = r#"
+static int sink_i(int v) { return v; }
+
+int f(int dest, int other, int source, int cond)
+{
+    int m, copy;
+    for (m = dest; ((dest) = other, m); m = 0) {
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+int main(void) { return f(1, 2, 3, 0); }
+"#;
+
+const PAREN_NEG_MACRO: &str = r#"
+static int sink_i(int v) { return v; }
+
+#define SET_M() ((m) = other)
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        SET_M();
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const PAREN_NEG_WHILE: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    m = dest;
+    while (((m) = other, m)) {
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+        m = 0;
+    }
+    return 0;
+}
+"#;
+
+const PAREN_NEG_COND_INC: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, source = 3, cond = 0;
+    for (m = dest; ((m)++, m); m = 0) {
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const PAREN_NEG_DOUBLE: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        ((m)) = other;
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const PAREN_NEG_SHL: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (m) <<= 1;
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const PAREN_NEG_DEC: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (m)--;
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const PAREN_NEG_CAST: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (void)((m) = other);
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const PAREN_NEG_COMMA: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (void)((m) = other, 0);
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const PAREN_NEG_TERNARY: &str = r#"
+static int sink_i(int v) { return v; }
+
+int f(int cond, int other, int source)
+{
+    int m, copy, dest = 1;
+    for (m = dest; m; m = 0) {
+        (void)(cond ? ((m) = other) : 0);
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+int main(void) { return f(1, 2, 3); }
+"#;
+
+const PAREN_NEG_STMTEXPR: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (void)({ (m) = other; });
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const PAREN_NEG_MACRO_STMTEXPR: &str = r#"
+static int sink_i(int v) { return v; }
+
+#define SET_M2() ({ (m) = other; })
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    for (m = dest; m; m = 0) {
+        (void)SET_M2();
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    }
+    return 0;
+}
+"#;
+
+const PAREN_NEG_DO_WHILE: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0;
+    m = dest;
+    do {
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            sink_i(copy);
+            copy = source;
+        } while (cond);
+    } while (((m) = other, m));
+    return 0;
+}
+"#;
+
+const PAREN_POS_POST_WRITE: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, other = 2, source = 3, cond = 0, acc = 0;
+    for (m = dest; m; (m) = (m == dest ? other : 0)) {
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            acc += copy;
+            copy = source;
+        } while (cond);
+    }
+    return acc == 6 ? 0 : 1;
+}
+"#;
+
+const PAREN_POS_POST_INC: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, source = 3, cond = 0, acc = 0;
+    for (m = dest; m == dest; (m)++) {
+        if (m == dest) {
+            copy = source;
+        }
+        do {
+            acc += copy;
+            copy = source;
+        } while (cond);
+    }
+    return acc == 3 ? 0 : 1;
+}
+"#;
+
+const PAREN_POS_EQ: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, source = 3, cond = 0, acc = 0;
+    for (m = dest; m; m = 0) {
+        if ((m) == (dest)) {
+            copy = source;
+        }
+        do {
+            acc += copy;
+            copy = source;
+        } while (cond);
+    }
+    return acc == 3 ? 0 : 1;
+}
+"#;
+
+const PAREN_POS_REVERSED: &str = r#"
+static int sink_i(int v) { return v; }
+
+int main(void)
+{
+    int m, copy, dest = 1, source = 3, cond = 0, acc = 0;
+    for (m = dest; m; m = 0) {
+        if (((dest)) == ((m))) {
+            copy = source;
+        }
+        do {
+            acc += copy;
+            copy = source;
+        } while (cond);
+    }
+    return acc == 3 ? 0 : 1;
+}
+"#;
+
+#[test]
+fn paren_lhs_prefix_write_still_reports() {
+    check_has_uninit("r18c78-neg-paren-lhs-prefix", PAREN_NEG_LHS_PREFIX);
+}
+
+#[test]
+fn paren_lhs_cond_write_still_reports() {
+    check_has_uninit("r18c78-neg-paren-lhs-cond", PAREN_NEG_LHS_COND);
+}
+
+#[test]
+fn paren_inc_postfix_write_still_reports() {
+    check_has_uninit("r18c78-neg-paren-inc", PAREN_NEG_INC);
+}
+
+#[test]
+fn paren_compound_write_still_reports() {
+    check_has_uninit("r18c78-neg-paren-compound", PAREN_NEG_COMPOUND);
+}
+
+#[test]
+fn dest_paren_write_still_reports() {
+    check_has_uninit("r18c78-neg-dest-paren", PAREN_NEG_DEST);
+}
+
+#[test]
+fn paren_lhs_decl_init_write_still_reports() {
+    check_has_uninit("r18c78-neg-paren-decl-init", PAREN_NEG_DECL_INIT);
+}
+
+#[test]
+fn paren_lhs_call_arg_write_still_reports() {
+    check_has_uninit("r18c78-neg-paren-call-arg", PAREN_NEG_CALL_ARG);
+}
+
+#[test]
+fn paren_lhs_cond_dest_write_still_reports() {
+    check_has_uninit("r18c78-neg-paren-cond-dest", PAREN_NEG_COND_DEST);
+}
+
+#[test]
+fn macro_paren_write_still_reports() {
+    check_has_uninit("r18c78-neg-macro-paren", PAREN_NEG_MACRO);
+}
+
+#[test]
+fn while_cond_paren_write_still_reports() {
+    check_has_uninit("r18c78-neg-while-paren", PAREN_NEG_WHILE);
+}
+
+#[test]
+fn paren_lhs_cond_inc_write_still_reports() {
+    check_has_uninit("r18c78-neg-paren-cond-inc", PAREN_NEG_COND_INC);
+}
+
+#[test]
+fn decorated_paren_lvalue_writes_still_report() {
+    check_has_uninit("r18c78-neg-paren-double", PAREN_NEG_DOUBLE);
+    check_has_uninit("r18c78-neg-paren-shl", PAREN_NEG_SHL);
+    check_has_uninit("r18c78-neg-paren-dec", PAREN_NEG_DEC);
+}
+
+#[test]
+fn cast_comma_ternary_and_statement_expr_paren_writes_still_report() {
+    check_has_uninit("r18c78-neg-paren-cast", PAREN_NEG_CAST);
+    check_has_uninit("r18c78-neg-paren-comma", PAREN_NEG_COMMA);
+    check_has_uninit("r18c78-neg-paren-ternary", PAREN_NEG_TERNARY);
+    check_has_uninit("r18c78-neg-paren-stmtexpr", PAREN_NEG_STMTEXPR);
+    check_has_uninit("r18c78-neg-paren-macro-stmtexpr", PAREN_NEG_MACRO_STMTEXPR);
+}
+
+#[test]
+fn do_while_cond_paren_write_still_reports() {
+    check_has_uninit("r18c78-neg-do-while-paren", PAREN_NEG_DO_WHILE);
+}
+
+#[test]
+fn paren_lvalue_post_writes_stay_clean() {
+    check_clean("r18c78-pos-post-paren-assign", PAREN_POS_POST_WRITE);
+    check_clean("r18c78-pos-post-paren-inc", PAREN_POS_POST_INC);
+}
+
+#[test]
+fn parenthesized_equality_guards_stay_clean() {
+    check_clean("r18c78-pos-paren-eq", PAREN_POS_EQ);
+    check_clean("r18c78-pos-paren-eq-reversed", PAREN_POS_REVERSED);
+}

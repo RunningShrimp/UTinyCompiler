@@ -203,8 +203,10 @@ pub(super) fn parse_alias_eq_condition(
     None
 }
 
-/// True when the token range writes any watched scalar name directly
-/// (plain/compound assignment, inc/dec, or address-taking).
+/// True when the token range writes any watched scalar name (plain/compound
+/// assignment, inc/dec, or address-taking).  The lvalue root is matched
+/// regardless of parentheses/member/index decoration (`bare` is ignored), so
+/// `(m) = x`, `(m)++` and `(m) += 1` count as writes like `guard_invariant`.
 pub(super) fn tokens_write_any(
     toks: &[Token],
     lo: usize,
@@ -217,21 +219,15 @@ pub(super) fn tokens_write_any(
             continue;
         };
         if ASSIGN_OPS.contains(&s.as_str()) {
-            if lhs_root_before(toks, lo, i)
-                .is_some_and(|(root, bare)| bare && names.contains(&root))
-            {
+            if lhs_root_before(toks, lo, i).is_some_and(|(root, _)| names.contains(&root)) {
                 return true;
             }
         } else if matches!(s.as_str(), "<<" | ">>") && i + 1 < end && tok_sym(&toks[i + 1], "=") {
-            if lhs_root_before(toks, lo, i)
-                .is_some_and(|(root, bare)| bare && names.contains(&root))
-            {
+            if lhs_root_before(toks, lo, i).is_some_and(|(root, _)| names.contains(&root)) {
                 return true;
             }
         } else if matches!(s.as_str(), "++" | "--") {
-            if lhs_root_before(toks, lo, i)
-                .is_some_and(|(root, bare)| bare && names.contains(&root))
-            {
+            if lhs_root_before(toks, lo, i).is_some_and(|(root, _)| names.contains(&root)) {
                 return true;
             }
             if let Some(root) = ident_after_prefix(toks, i + 1, end)

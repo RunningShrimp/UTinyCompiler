@@ -17,7 +17,7 @@ use super::*;
 mod body_scan_fn;
 mod token_scan_fn;
 
-use body_scan_fn::{external_entry_into_body, prove_read};
+use body_scan_fn::{external_entry_into_body, external_entry_into_control, prove_read};
 
 #[derive(Clone)]
 pub(super) struct EntryAlias {
@@ -154,6 +154,7 @@ pub(super) fn nested_first_iter_read_ok(
     let read_idx = body_lo + rel;
     if guard_ctrl_scan_fn::backward_reentry(toks, body_lo)
         || external_entry_into_body(toks, body_lo, body_hi)
+        || external_entry_into_control(toks, carry.control_token_range)
     {
         return false;
     }

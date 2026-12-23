@@ -30,7 +30,7 @@ pub(in crate::c11::body) fn parse_simple_assign(
 
 /// Identifies the root local written before an assignment/incdec operator.
 /// Returns `(name, bare)` where `bare` is false for member/index/parenthesized
-/// lvalues (conservatively rejected when they touch the guard or target).
+/// lvalues; callers that treat any root match as a write ignore `bare`.
 pub(in crate::c11::body) fn lhs_root_before(
     toks: &[Token],
     lo: usize,

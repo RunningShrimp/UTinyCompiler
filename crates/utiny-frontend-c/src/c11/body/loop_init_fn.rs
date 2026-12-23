@@ -38,6 +38,7 @@ pub(super) struct LoopBodySummary {
 #[derive(Clone, Default)]
 pub(super) struct LoopCarry {
     pub(super) body_token_range: Option<(usize, usize)>,
+    pub(super) control_token_range: Option<(usize, usize)>,
     pub(super) body_start_byte: usize,
     pub(super) entry_zero_flags: BTreeSet<String>,
     pub(super) entry_zero_locals: BTreeSet<String>,
@@ -99,6 +100,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             entry_zero_locals,
             control_names,
             entry_aliases,
+            control_token_range: control,
             ..LoopCarry::default()
         };
         if let Some(Token {

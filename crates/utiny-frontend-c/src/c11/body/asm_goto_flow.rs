@@ -50,7 +50,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             // AG-2 commit 2: every forward jump edge carries the current init
             // state, exactly like a regular goto's merge (the fall-through
             // path keeps flowing on its own).
-            let snap = self.snapshot_inits();
+            let scrub = self.active_loop_written_names();
+            let mut snap = self.snapshot_inits();
+            super::loop_edge_scrub_fn::scrub_init_snap(&mut snap, &scrub);
             self.asm_goto
                 .edges
                 .entry(name.clone())

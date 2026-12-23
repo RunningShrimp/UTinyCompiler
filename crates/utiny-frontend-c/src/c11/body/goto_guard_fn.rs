@@ -15,6 +15,7 @@ pub(super) struct GotoEdgeSnap {
     pub(super) depth: usize,
     pub(super) locals: Vec<BTreeMap<String, ShadowLocalRef>>,
     pub(super) shadow_saves: Vec<BTreeMap<String, ShadowSave>>,
+    pub(super) loop_written: BTreeSet<String>,
 }
 
 impl<'a> BodyLowerer<'a, '_, '_> {
@@ -38,13 +39,23 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     .collect()
             })
             .collect();
+        let loop_written = self.active_loop_written_names();
+        let mut snap = self.snapshot_inits();
+        let mut guards = self.snapshot_guards();
+        let mut path_facts = self.snapshot_path_facts();
+        let mut shadow_saves = self.shadow_saves.clone();
+        super::loop_edge_scrub_fn::scrub_init_snap(&mut snap, &loop_written);
+        super::loop_edge_scrub_fn::scrub_guards(&mut guards, &loop_written);
+        super::loop_edge_scrub_fn::scrub_path_facts(&mut path_facts, &loop_written);
+        super::loop_edge_scrub_fn::scrub_shadow_saves(&mut shadow_saves, &loop_written);
         GotoEdgeSnap {
-            snap: self.snapshot_inits(),
-            guards: self.snapshot_guards(),
-            path_facts: self.snapshot_path_facts(),
+            snap,
+            guards,
+            path_facts,
             depth: self.scopes.len(),
             locals,
-            shadow_saves: self.shadow_saves.clone(),
+            shadow_saves,
+            loop_written,
         }
     }
 
@@ -135,10 +146,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             path_facts.push(self.filter_path_facts(edge.path_facts.clone()));
         }
         self.filter_loop_predicate_guards(&mut guard_paths);
+        let mut loop_written = self.active_loop_written_names();
+        for edge in &edges {
+            loop_written.extend(edge.loop_written.iter().cloned());
+        }
         let snaps: Vec<InitSnap> = edges.into_iter().map(|e| e.snap).collect();
         let label_ctx = LabelMergeCtx {
             facts: &path_facts,
             guards: &guard_paths,
+            loop_written: &loop_written,
         };
         self.merge_break_inits(
             &snaps,

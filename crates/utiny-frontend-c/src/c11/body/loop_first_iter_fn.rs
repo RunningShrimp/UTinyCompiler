@@ -225,3 +225,8 @@ pub(super) fn range_writes_name(toks: &[Token], range: (usize, usize), name: &st
     names.insert(name.to_owned());
     token_scan_fn::tokens_write_any(toks, range.0, range.1, &names)
 }
+
+/// Every direct-variable write target in a token range.
+pub(super) fn range_written_names(toks: &[Token], range: (usize, usize)) -> BTreeSet<String> {
+    token_scan_fn::tokens_written_names(toks, range.0, range.1)
+}

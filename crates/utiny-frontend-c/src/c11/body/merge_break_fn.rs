@@ -10,6 +10,7 @@ use super::*;
 pub(in crate::c11::body) struct LabelMergeCtx<'a> {
     pub(in crate::c11::body) facts: &'a [PathFacts],
     pub(in crate::c11::body) guards: &'a [Vec<BTreeMap<String, Vec<String>>>],
+    pub(in crate::c11::body) loop_written: &'a BTreeSet<String>,
 }
 
 impl<'a> BodyLowerer<'a, '_, '_> {
@@ -41,7 +42,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let summaries = &self.env.predicate_summaries;
         let pred_uses = &self.predicate_arg_vars;
         let empty_facts = PathFacts::default();
-        let loop_written: BTreeSet<String> = if have_pred {
+        let mut loop_written: BTreeSet<String> = if have_pred {
             self.scopes
                 .iter()
                 .flat_map(|sc| sc.keys())
@@ -51,6 +52,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         } else {
             BTreeSet::new()
         };
+        if let Some(ctx) = label_ctx {
+            loop_written.extend(ctx.loop_written.iter().cloned());
+        }
         for (idx, sc) in self.scopes.iter_mut().enumerate() {
             let mut paths: Vec<BTreeMap<String, InitSnapEntry>> = Vec::new();
             let mut path_snaps: Vec<Option<usize>> = Vec::new();

@@ -105,8 +105,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         // keep their existing behavior and are out of W5-P scope.
         let current = self.current;
         let reachable = (current.is_some() || !self.emit_ir) && self.const_dead == 0;
+        let scrub = self.active_loop_written_names();
         let snapshot = match self.loops.last() {
-            Some(ctx) if ctx.continue_block.is_some() && reachable => Some(self.snapshot_inits()),
+            Some(ctx) if ctx.continue_block.is_some() && reachable => {
+                let mut snap = self.snapshot_inits();
+                super::super::loop_edge_scrub_fn::scrub_init_snap(&mut snap, &scrub);
+                Some(snap)
+            }
             _ => None,
         };
         let zero_flags = if snapshot.is_some() {
@@ -115,7 +120,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             None
         };
         let flow = match self.loops.last() {
-            Some(_) if reachable => Some(self.flow_truthy.clone()),
+            Some(_) if reachable => {
+                let mut flow = self.flow_truthy.clone();
+                super::super::loop_edge_scrub_fn::scrub_flow_facts(&mut flow, &scrub);
+                Some(flow)
+            }
             _ => None,
         };
         let Some(ctx) = self.loops.last_mut() else {
@@ -172,9 +181,18 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         };
         let target = self.loops[idx].continue_block;
         let reachable = self.current.is_some() && self.const_dead == 0;
-        let snapshot = reachable.then(|| self.snapshot_inits());
+        let scrub = self.active_loop_written_names();
+        let snapshot = reachable.then(|| {
+            let mut snap = self.snapshot_inits();
+            super::super::loop_edge_scrub_fn::scrub_init_snap(&mut snap, &scrub);
+            snap
+        });
         let zero_flags = reachable.then(|| self.zero_flag_names());
-        let flow = reachable.then(|| self.flow_truthy.clone());
+        let flow = reachable.then(|| {
+            let mut flow = self.flow_truthy.clone();
+            super::super::loop_edge_scrub_fn::scrub_flow_facts(&mut flow, &scrub);
+            flow
+        });
         self.jump(target);
         if let Some(snap) = snapshot {
             self.loops[idx].continue_inits.push(snap);

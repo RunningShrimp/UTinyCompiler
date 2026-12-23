@@ -19,6 +19,26 @@ pub(super) fn tokens_write_direct(
     hi: usize,
     names: &BTreeSet<String>,
 ) -> bool {
+    let mut hit = false;
+    for_each_direct_write(toks, lo, hi, |name| {
+        if names.contains(name) {
+            hit = true;
+        }
+    });
+    hit
+}
+
+/// Every direct-variable write target in an evaluated token range: plain or
+/// compound assignment, prefix/postfix inc/dec, and address-taking (`&name`).
+pub(super) fn tokens_written_names(toks: &[Token], lo: usize, hi: usize) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for_each_direct_write(toks, lo, hi, |name| {
+        out.insert(name.to_owned());
+    });
+    out
+}
+
+fn for_each_direct_write(toks: &[Token], lo: usize, hi: usize, mut f: impl FnMut(&str)) {
     let end = hi.min(toks.len());
     let mut i = lo;
     while i < end {
@@ -35,34 +55,34 @@ pub(super) fn tokens_write_direct(
         };
         match s.as_str() {
             op if ASSIGN_OPS.contains(&op) => {
-                if direct_lvalue_before(toks, lo, i).is_some_and(|n| names.contains(&n)) {
-                    return true;
+                if let Some(n) = direct_lvalue_before(toks, lo, i) {
+                    f(&n);
                 }
             }
             "<<" | ">>" if i + 1 < end && tok_sym(&toks[i + 1], "=") => {
-                if direct_lvalue_before(toks, lo, i).is_some_and(|n| names.contains(&n)) {
-                    return true;
+                if let Some(n) = direct_lvalue_before(toks, lo, i) {
+                    f(&n);
                 }
                 i += 2;
                 continue;
             }
             "++" | "--" => {
-                let hit = postfix_operand_before(toks, lo, i).is_some_and(|n| names.contains(&n))
-                    || direct_operand_after(toks, i + 1, end).is_some_and(|n| names.contains(&n));
-                if hit {
-                    return true;
+                if let Some(n) = postfix_operand_before(toks, lo, i) {
+                    f(&n);
+                }
+                if let Some(n) = direct_operand_after(toks, i + 1, end) {
+                    f(&n);
                 }
             }
-            "&" if is_unary_amp(toks, i)
-                && direct_operand_after(toks, i + 1, end).is_some_and(|n| names.contains(&n)) =>
-            {
-                return true;
+            "&" if is_unary_amp(toks, i) => {
+                if let Some(n) = direct_operand_after(toks, i + 1, end) {
+                    f(&n);
+                }
             }
             _ => {}
         }
         i += 1;
     }
-    false
 }
 
 fn is_unevaluated_keyword(tok: &Token) -> bool {

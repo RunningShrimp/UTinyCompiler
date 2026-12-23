@@ -61,6 +61,7 @@ mod label_merge_guard_fn;
 mod local;
 mod loop_body_scan_fn;
 mod loop_decl_scan_fn;
+mod loop_edge_scrub_fn;
 mod loop_first_iter_fn;
 mod loop_init_fn;
 mod loop_syntax_scan_fn;

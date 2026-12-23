@@ -8,7 +8,6 @@
 //! escapes, and scope exits invalidate or drop them.
 
 use super::loop_init_fn::LoopCarry;
-use super::predicate_loop_fn::loop_carry_writes;
 use super::*;
 
 /// Inputs for updating `flow_truthy` after an `if`/`else` merge.
@@ -253,12 +252,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         continues: &[Vec<String>],
         carry: &LoopCarry,
     ) {
+        let written = super::loop_edge_scrub_fn::loop_carry_written_names(self.tokens, carry);
         self.reset_loop_written_values(carry);
-        let tokens = self.tokens;
         self.flow_truthy.retain(|f| {
-            let loop_stable = !f.starts_with("$cond:p:")
-                || flow_fact_name(f).is_none_or(|name| !loop_carry_writes(tokens, carry, name));
-            loop_stable
+            !super::loop_edge_scrub_fn::fact_refs_scrub(f, &written)
                 && pre.contains(f)
                 && breaks.iter().all(|snap| snap.contains(f))
                 && continues.iter().all(|snap| snap.contains(f))

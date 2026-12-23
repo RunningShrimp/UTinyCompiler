@@ -188,35 +188,590 @@ int utiny_sprintf_i(char *buf, const char *fmt, long val) {
     *(buf + pos) = 0;
     return pos;
 }
-int utiny_sprintf_d(char *buf, const char *fmt, double val) {
-    (void)fmt;
-    int pos = 0;
-    if (val < 0.0) {
-        *(buf + pos) = 45;
-        pos = pos + 1;
-        val = -val;
+union utiny_f64_bits {
+    double d;
+    unsigned long u;
+};
+static int utiny_float_round_up(int digit, double rem, int last_odd) {
+    if (digit > 5) {
+        return 1;
     }
-    long whole = (long)floor(val);
-    pos = utiny_append_i64(buf, pos, whole);
-    double rem = val - (double)whole;
-    if (rem > 1e-12) {
-        *(buf + pos) = 46;
-        pos = pos + 1;
-        int max_digits = 9;
-        int d = 0;
-        int last_nz = pos;
-        while (d < max_digits && rem > 1e-12) {
-            rem = rem * 10.0;
-            int dig = (int)floor(rem + 1e-9);
-            if (dig > 9) { dig = 9; }
-            *(buf + pos) = (char)(48 + dig);
-            pos = pos + 1;
-            if (dig != 0) { last_nz = pos; }
-            rem = rem - (double)dig;
-            if (rem < 0.0) { rem = 0.0; }
-            d = d + 1;
+    if (digit < 5) {
+        return 0;
+    }
+    if (rem > 0.0) {
+        return 1;
+    }
+    return last_odd;
+}
+static int utiny_fmt_fixed_body(char *out, double val, int prec, int alt) {
+    int pos = 0;
+    if (prec < 0) {
+        prec = 0;
+    }
+    if (prec > 30) {
+        prec = 30;
+    }
+    double whole_d = floor(val);
+    long whole = (long)whole_d;
+    double rem = val - whole_d;
+    if (rem < 0.0) {
+        rem = 0.0;
+    }
+    int digits[32];
+    int round_digit = 0;
+    int k = 0;
+    while (k < prec + 1) {
+        rem = rem * 10.0;
+        int d = (int)floor(rem);
+        if (d < 0) {
+            d = 0;
         }
-        pos = last_nz;
+        if (d > 9) {
+            d = 9;
+        }
+        rem = rem - (double)d;
+        if (rem < 0.0) {
+            rem = 0.0;
+        }
+        if (k < prec) {
+            digits[k] = d;
+        } else {
+            round_digit = d;
+        }
+        k = k + 1;
+    }
+    int last_odd = 0;
+    if (prec > 0) {
+        last_odd = (digits[prec - 1] & 1) != 0;
+    } else {
+        last_odd = (whole % 2) != 0;
+    }
+    if (utiny_float_round_up(round_digit, rem, last_odd)) {
+        int i = prec - 1;
+        int carry = 1;
+        while (i >= 0 && carry) {
+            digits[i] = digits[i] + carry;
+            if (digits[i] >= 10) {
+                digits[i] = 0;
+                carry = 1;
+            } else {
+                carry = 0;
+            }
+            i = i - 1;
+        }
+        if (carry) {
+            whole = whole + 1;
+        }
+    }
+    pos = utiny_append_i64(out, pos, whole);
+    if (prec > 0 || alt) {
+        *(out + pos) = 46;
+        pos = pos + 1;
+        int j = 0;
+        while (j < prec) {
+            *(out + pos) = (char)(48 + digits[j]);
+            pos = pos + 1;
+            j = j + 1;
+        }
+    }
+    return pos;
+}
+static int utiny_fmt_exp_body(char *out, double val, int prec, int upper, int alt) {
+    int pos = 0;
+    if (prec < 0) {
+        prec = 0;
+    }
+    if (prec > 30) {
+        prec = 30;
+    }
+    int sig[32];
+    int exp = 0;
+    double m = val;
+    if (m == 0.0) {
+        int j = 0;
+        while (j <= prec) {
+            sig[j] = 0;
+            j = j + 1;
+        }
+    } else {
+        while (m >= 10.0) {
+            m = m / 10.0;
+            exp = exp + 1;
+        }
+        while (m < 1.0) {
+            m = m * 10.0;
+            exp = exp - 1;
+        }
+        int j = 0;
+        while (j <= prec) {
+            int d = (int)floor(m);
+            if (d < 0) {
+                d = 0;
+            }
+            if (d > 9) {
+                d = 9;
+            }
+            sig[j] = d;
+            m = (m - (double)d) * 10.0;
+            j = j + 1;
+        }
+        int round_digit = (int)floor(m);
+        if (round_digit < 0) {
+            round_digit = 0;
+        }
+        if (round_digit > 9) {
+            round_digit = 9;
+        }
+        double rem = m - (double)round_digit;
+        if (rem < 0.0) {
+            rem = 0.0;
+        }
+        int last_odd = (sig[prec] & 1) != 0;
+        if (utiny_float_round_up(round_digit, rem, last_odd)) {
+            int k = prec;
+            int carry = 1;
+            while (k >= 0 && carry) {
+                sig[k] = sig[k] + carry;
+                if (sig[k] >= 10) {
+                    sig[k] = 0;
+                    carry = 1;
+                } else {
+                    carry = 0;
+                }
+                k = k - 1;
+            }
+            if (carry) {
+                sig[0] = 1;
+                int q = 1;
+                while (q <= prec) {
+                    sig[q] = 0;
+                    q = q + 1;
+                }
+                exp = exp + 1;
+            }
+        }
+    }
+    *(out + pos) = (char)(48 + sig[0]);
+    pos = pos + 1;
+    if (prec > 0 || alt) {
+        *(out + pos) = 46;
+        pos = pos + 1;
+        int j = 1;
+        while (j <= prec) {
+            *(out + pos) = (char)(48 + sig[j]);
+            pos = pos + 1;
+            j = j + 1;
+        }
+    }
+    if (upper) {
+        *(out + pos) = 69;
+    } else {
+        *(out + pos) = 101;
+    }
+    pos = pos + 1;
+    if (exp < 0) {
+        *(out + pos) = 45;
+        pos = pos + 1;
+    } else {
+        *(out + pos) = 43;
+        pos = pos + 1;
+    }
+    int ae = exp;
+    if (ae < 0) {
+        ae = -ae;
+    }
+    if (ae < 10) {
+        *(out + pos) = 48;
+        pos = pos + 1;
+        *(out + pos) = (char)(48 + ae);
+        pos = pos + 1;
+    } else {
+        pos = utiny_append_i64(out, pos, (long)ae);
+    }
+    return pos;
+}
+static int utiny_fmt_g_body(char *out, double val, int prec, int upper, int alt) {
+    int pos = 0;
+    if (prec <= 0) {
+        prec = 1;
+    }
+    if (prec > 30) {
+        prec = 30;
+    }
+    int sig[32];
+    int exp = 0;
+    double m = val;
+    if (m == 0.0) {
+        int j = 0;
+        while (j < prec) {
+            sig[j] = 0;
+            j = j + 1;
+        }
+    } else {
+        while (m >= 10.0) {
+            m = m / 10.0;
+            exp = exp + 1;
+        }
+        while (m < 1.0) {
+            m = m * 10.0;
+            exp = exp - 1;
+        }
+        int j = 0;
+        while (j < prec) {
+            int d = (int)floor(m);
+            if (d < 0) {
+                d = 0;
+            }
+            if (d > 9) {
+                d = 9;
+            }
+            sig[j] = d;
+            m = (m - (double)d) * 10.0;
+            j = j + 1;
+        }
+        int round_digit = (int)floor(m);
+        if (round_digit < 0) {
+            round_digit = 0;
+        }
+        if (round_digit > 9) {
+            round_digit = 9;
+        }
+        double rem = m - (double)round_digit;
+        if (rem < 0.0) {
+            rem = 0.0;
+        }
+        int last_odd = (sig[prec - 1] & 1) != 0;
+        if (utiny_float_round_up(round_digit, rem, last_odd)) {
+            int k = prec - 1;
+            int carry = 1;
+            while (k >= 0 && carry) {
+                sig[k] = sig[k] + carry;
+                if (sig[k] >= 10) {
+                    sig[k] = 0;
+                    carry = 1;
+                } else {
+                    carry = 0;
+                }
+                k = k - 1;
+            }
+            if (carry) {
+                sig[0] = 1;
+                int q = 1;
+                while (q < prec) {
+                    sig[q] = 0;
+                    q = q + 1;
+                }
+                exp = exp + 1;
+            }
+        }
+    }
+    int sci = exp < -4 || exp >= prec;
+    int j = 0;
+    if (sci) {
+        int last = prec - 1;
+        if (!alt) {
+            while (last > 0 && sig[last] == 0) {
+                last = last - 1;
+            }
+        }
+        *(out + pos) = (char)(48 + sig[0]);
+        pos = pos + 1;
+        if (last > 0 || alt) {
+            *(out + pos) = 46;
+            pos = pos + 1;
+            j = 1;
+            while (j <= last) {
+                *(out + pos) = (char)(48 + sig[j]);
+                pos = pos + 1;
+                j = j + 1;
+            }
+        }
+        if (upper) {
+            *(out + pos) = 69;
+        } else {
+            *(out + pos) = 101;
+        }
+        pos = pos + 1;
+        if (exp < 0) {
+            *(out + pos) = 45;
+            pos = pos + 1;
+        } else {
+            *(out + pos) = 43;
+            pos = pos + 1;
+        }
+        int ae = exp;
+        if (ae < 0) {
+            ae = -ae;
+        }
+        if (ae < 10) {
+            *(out + pos) = 48;
+            pos = pos + 1;
+            *(out + pos) = (char)(48 + ae);
+            pos = pos + 1;
+        } else {
+            pos = utiny_append_i64(out, pos, (long)ae);
+        }
+    } else if (exp >= 0) {
+        j = 0;
+        while (j <= exp && j < prec) {
+            *(out + pos) = (char)(48 + sig[j]);
+            pos = pos + 1;
+            j = j + 1;
+        }
+        int frac_end = prec - 1;
+        if (!alt) {
+            while (frac_end > exp && sig[frac_end] == 0) {
+                frac_end = frac_end - 1;
+            }
+        }
+        if (frac_end > exp || alt) {
+            *(out + pos) = 46;
+            pos = pos + 1;
+            j = exp + 1;
+            while (j <= frac_end && j < prec) {
+                *(out + pos) = (char)(48 + sig[j]);
+                pos = pos + 1;
+                j = j + 1;
+            }
+        }
+    } else {
+        *(out + pos) = 48;
+        pos = pos + 1;
+        int lead = -exp - 1;
+        int frac_end = prec - 1;
+        if (!alt) {
+            while (frac_end >= 0 && sig[frac_end] == 0) {
+                frac_end = frac_end - 1;
+            }
+        }
+        int frac_count = lead + frac_end + 1;
+        if (frac_count > 0 || alt) {
+            *(out + pos) = 46;
+            pos = pos + 1;
+            j = 0;
+            while (j < lead) {
+                *(out + pos) = 48;
+                pos = pos + 1;
+                j = j + 1;
+            }
+            j = 0;
+            while (j <= frac_end) {
+                *(out + pos) = (char)(48 + sig[j]);
+                pos = pos + 1;
+                j = j + 1;
+            }
+        }
+    }
+    return pos;
+}
+int utiny_sprintf_d(char *buf, const char *fmt, double val) {
+    int pos = 0;
+    int i = 0;
+    while (*(fmt + i) != 0) {
+        if (*(fmt + i) != 37) {
+            *(buf + pos) = *(fmt + i);
+            pos = pos + 1;
+            i = i + 1;
+            continue;
+        }
+        int j = i + 1;
+        if (*(fmt + j) == 37) {
+            *(buf + pos) = 37;
+            pos = pos + 1;
+            i = j + 1;
+            continue;
+        }
+        int left = 0;
+        int plus = 0;
+        int space = 0;
+        int alt = 0;
+        int zero = 0;
+        int scanning = 1;
+        while (scanning) {
+            char flag = *(fmt + j);
+            if (flag == 45) {
+                left = 1;
+                j = j + 1;
+            } else if (flag == 43) {
+                plus = 1;
+                j = j + 1;
+            } else if (flag == 32) {
+                space = 1;
+                j = j + 1;
+            } else if (flag == 35) {
+                alt = 1;
+                j = j + 1;
+            } else if (flag == 48) {
+                zero = 1;
+                j = j + 1;
+            } else {
+                scanning = 0;
+            }
+        }
+        int width = 0;
+        while (*(fmt + j) >= 48 && *(fmt + j) <= 57) {
+            width = width * 10 + ((int)(*(fmt + j)) - 48);
+            j = j + 1;
+        }
+        int prec = 6;
+        if (*(fmt + j) == 46) {
+            j = j + 1;
+            prec = 0;
+            while (*(fmt + j) >= 48 && *(fmt + j) <= 57) {
+                prec = prec * 10 + ((int)(*(fmt + j)) - 48);
+                j = j + 1;
+            }
+        }
+        while (*(fmt + j) == 108 || *(fmt + j) == 76 || *(fmt + j) == 104
+               || *(fmt + j) == 122 || *(fmt + j) == 116 || *(fmt + j) == 106) {
+            j = j + 1;
+        }
+        char spec = *(fmt + j);
+        if (spec != 102 && spec != 70 && spec != 101 && spec != 69
+            && spec != 103 && spec != 71) {
+            *(buf + pos) = 37;
+            pos = pos + 1;
+            i = i + 1;
+            continue;
+        }
+        union utiny_f64_bits val_bits;
+        val_bits.d = val;
+        int val_neg = (val_bits.u >> 63) != 0;
+        // Ordered comparison: the llvm-ir backend lowers `!=` to `fcmp one`,
+        // which is false for NaN, so test NaN with the ordered `>=` instead.
+        int is_nan = !(val >= val);
+        int neg = val_neg;
+        double aval = val;
+        if (neg) {
+            aval = -val;
+        }
+        char sign_ch = 0;
+        if (neg) {
+            sign_ch = 45;
+        } else if (plus) {
+            sign_ch = 43;
+        } else if (space) {
+            sign_ch = 32;
+        }
+        char conv[512];
+        int cp = 0;
+        if (sign_ch != 0) {
+            conv[cp] = sign_ch;
+            cp = cp + 1;
+        }
+        int special = 0;
+        int upper = spec == 70 || spec == 69 || spec == 71;
+        if (is_nan) {
+            special = 1;
+            if (upper) {
+                conv[cp] = 78;
+            } else {
+                conv[cp] = 110;
+            }
+            cp = cp + 1;
+            if (upper) {
+                conv[cp] = 65;
+            } else {
+                conv[cp] = 97;
+            }
+            cp = cp + 1;
+            if (upper) {
+                conv[cp] = 78;
+            } else {
+                conv[cp] = 110;
+            }
+            cp = cp + 1;
+        } else if (aval > 0.0 && aval * 0.5 == aval) {
+            special = 1;
+            if (upper) {
+                conv[cp] = 73;
+            } else {
+                conv[cp] = 105;
+            }
+            cp = cp + 1;
+            if (upper) {
+                conv[cp] = 78;
+            } else {
+                conv[cp] = 110;
+            }
+            cp = cp + 1;
+            if (upper) {
+                conv[cp] = 70;
+            } else {
+                conv[cp] = 102;
+            }
+            cp = cp + 1;
+        } else if (spec == 102 || spec == 70) {
+            cp = cp + utiny_fmt_fixed_body(conv + cp, aval, prec, alt);
+        } else if (spec == 101 || spec == 69) {
+            cp = cp + utiny_fmt_exp_body(conv + cp, aval, prec, upper, alt);
+        } else {
+            cp = cp + utiny_fmt_g_body(conv + cp, aval, prec, upper, alt);
+        }
+        int pad = width - cp;
+        if (pad < 0) {
+            pad = 0;
+        }
+        if (left) {
+            int q = 0;
+            while (q < cp) {
+                *(buf + pos) = conv[q];
+                pos = pos + 1;
+                q = q + 1;
+            }
+            q = 0;
+            while (q < pad) {
+                *(buf + pos) = 32;
+                pos = pos + 1;
+                q = q + 1;
+            }
+        } else if (zero && !special) {
+            int q = 0;
+            if (cp > 0 && (conv[0] == 45 || conv[0] == 43 || conv[0] == 32)) {
+                *(buf + pos) = conv[0];
+                pos = pos + 1;
+                q = 0;
+                while (q < pad) {
+                    *(buf + pos) = 48;
+                    pos = pos + 1;
+                    q = q + 1;
+                }
+                q = 1;
+                while (q < cp) {
+                    *(buf + pos) = conv[q];
+                    pos = pos + 1;
+                    q = q + 1;
+                }
+            } else {
+                q = 0;
+                while (q < pad) {
+                    *(buf + pos) = 48;
+                    pos = pos + 1;
+                    q = q + 1;
+                }
+                q = 0;
+                while (q < cp) {
+                    *(buf + pos) = conv[q];
+                    pos = pos + 1;
+                    q = q + 1;
+                }
+            }
+        } else {
+            int q = 0;
+            while (q < pad) {
+                *(buf + pos) = 32;
+                pos = pos + 1;
+                q = q + 1;
+            }
+            q = 0;
+            while (q < cp) {
+                *(buf + pos) = conv[q];
+                pos = pos + 1;
+                q = q + 1;
+            }
+        }
+        i = j + 1;
     }
     *(buf + pos) = 0;
     return pos;
@@ -333,7 +888,7 @@ int utiny_printf_i(const char *fmt, long val) {
     return utiny_printf_0(tmp) + (n - n);
 }
 int utiny_printf_d(const char *fmt, double val) {
-    char tmp[128];
+    char tmp[512];
     int n = utiny_sprintf_d(tmp, fmt, val);
     return utiny_printf_0(tmp) + (n - n);
 }

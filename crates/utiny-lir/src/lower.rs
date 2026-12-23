@@ -40,6 +40,7 @@ mod call;
 mod cast;
 mod coerce;
 mod global_expand;
+mod global_replay_fn;
 mod global_segments;
 mod inst;
 mod inst_addr;

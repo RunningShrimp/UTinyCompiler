@@ -101,10 +101,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             match args.len() {
                 2 => "utiny_sprintf_0",
                 3 => {
-                    // Inspect format string literal to choose double vs integer helper
+                    // Inspect the format string's conversion specifier (not
+                    // literal letters like "value=%d") to pick the helper.
                     let is_float_fmt = matches!(
                         &args[1],
-                        Expr::StringLit(bytes, _) if bytes.iter().any(|b| matches!(b, b'f' | b'g' | b'e' | b'G' | b'F' | b'E'))
+                        Expr::StringLit(bytes, _) if fmt_has_float_spec(bytes)
                     );
                     if is_float_fmt && self.stdio_arg_is_arith(&args[2]) {
                         "utiny_sprintf_d"
@@ -169,5 +170,62 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 C11Type::Pointer { .. } | C11Type::Array(..)
             )
         })
+    }
+}
+
+/// True when the format literal contains a float conversion specifier
+/// (`%[flags][width][.precision][length]f/F/e/E/g/G`). `%%` and literal
+/// letters such as the `e` of `"value=%d"` do not count.
+fn fmt_has_float_spec(fmt: &[u8]) -> bool {
+    let mut i = 0;
+    while i < fmt.len() {
+        if fmt[i] != b'%' {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if i < fmt.len() && fmt[i] == b'%' {
+            i += 1;
+            continue;
+        }
+        while i < fmt.len() && matches!(fmt[i], b'-' | b'+' | b' ' | b'#' | b'0') {
+            i += 1;
+        }
+        while i < fmt.len() && fmt[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i < fmt.len() && fmt[i] == b'.' {
+            i += 1;
+            while i < fmt.len() && fmt[i].is_ascii_digit() {
+                i += 1;
+            }
+        }
+        while i < fmt.len() && matches!(fmt[i], b'l' | b'L' | b'h' | b'z' | b'j' | b't') {
+            i += 1;
+        }
+        if i < fmt.len() {
+            if matches!(fmt[i], b'f' | b'F' | b'e' | b'E' | b'g' | b'G') {
+                return true;
+            }
+            i += 1;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fmt_has_float_spec;
+
+    #[test]
+    fn detects_float_conversion_specifiers_only() {
+        assert!(fmt_has_float_spec(b"%f"));
+        assert!(fmt_has_float_spec(b"|prec=%.2f"));
+        assert!(fmt_has_float_spec(b"wide=%1.15g"));
+        assert!(fmt_has_float_spec(b"%+.2E"));
+        assert!(fmt_has_float_spec(b"%lf"));
+        assert!(!fmt_has_float_spec(b"value=%d"));
+        assert!(!fmt_has_float_spec(b"hello"));
+        assert!(!fmt_has_float_spec(b"100%% f"));
     }
 }

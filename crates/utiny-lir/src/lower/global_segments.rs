@@ -8,6 +8,13 @@
 //! bindings hoisted, every prefix run lacked the trailer and only the last
 //! cell looked const. Parse the delimited layout into its owned names and one
 //! replay batch: all owned bindings followed by the const initializer runs.
+//!
+//! r18-c89: constness is the cell's own trailer, not any `MarkReadonly` in
+//! its group. A string-literal initializer marks its private backing buffer
+//! readonly (`LoadLocal(temp); MarkReadonly { ptr_ty: buffer_ptr }`), which
+//! says nothing about whether the `const char *`/`char *` cell itself is
+//! const. Only `LoadLocal(cell_slot); MarkReadonly { ptr_ty: cell_ptr_ty }`
+//! emitted for `gv.quals.is_const` classifies the cell.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,7 +23,44 @@ use super::*;
 pub(super) struct ParsedInit {
     pub(super) owned_names: Vec<String>,
     pub(super) mutable_names: Vec<String>,
-    pub(super) const_batch: Option<Vec<InstructionV2>>,
+    bindings: Vec<InstructionV2>,
+    /// Per cell: name, const-trailer classification, any `MarkReadonly`
+    /// (string-literal init), initializer group instructions.
+    pub(super) groups: Vec<(String, bool, bool, Vec<InstructionV2>)>,
+}
+
+impl ParsedInit {
+    /// One replay batch: all owned bindings plus every const group and every
+    /// mutable group explicitly allowed to replay into the entry function.
+    pub(super) fn replay_batch(&self, replay: &BTreeSet<String>) -> Option<Vec<InstructionV2>> {
+        let mut batch = Vec::new();
+        let mut any = false;
+        for (name, is_const, _, group) in &self.groups {
+            if *is_const || replay.contains(name) {
+                if !any {
+                    batch.extend(self.bindings.iter().cloned());
+                    any = true;
+                }
+                batch.extend(group.iter().cloned());
+            }
+        }
+        if any { Some(batch) } else { None }
+    }
+}
+
+/// True when `insts` carries the cell's own const trailer immediately before
+/// its group ends: `LoadLocal(slot)` followed by `MarkReadonly` for the exact
+/// cell pointer type. Trailing `Local` declarations cannot separate the two.
+pub(super) fn has_const_trailer(insts: &[InstructionV2], slot: usize, cell_ptr_ty: TypeId) -> bool {
+    let mut tail = insts;
+    while let Some(InstructionV2::Local(..)) = tail.last() {
+        tail = &tail[..tail.len() - 1];
+    }
+    let Some((last, before)) = tail.split_last() else {
+        return false;
+    };
+    matches!(before.last(), Some(InstructionV2::LoadLocal(s)) if *s == slot)
+        && matches!(last, InstructionV2::MarkReadonly { ptr_ty } if *ptr_ty == cell_ptr_ty)
 }
 
 pub(super) fn parse_bind_all_first(insts: &[InstructionV2]) -> Option<ParsedInit> {
@@ -51,60 +95,44 @@ pub(super) fn parse_bind_all_first(insts: &[InstructionV2]) -> Option<ParsedInit
     if !is_delimiter(pos) {
         return None;
     }
-    let mut groups: Vec<(String, usize, Vec<InstructionV2>)> = Vec::new();
+    let mut groups: Vec<(String, usize, TypeId, Vec<InstructionV2>)> = Vec::new();
     let mut i = pos;
     while i < insts.len() {
         if is_delimiter(i) {
-            let Some(InstructionV2::GlobalCell { name, .. }) = insts.get(i) else {
+            let Some(InstructionV2::GlobalCell { name, ptr_ty, .. }) = insts.get(i) else {
                 unreachable!("delimiter checked a GlobalCell")
             };
             let Some(InstructionV2::StoreLocal(slot)) = insts.get(i + 1) else {
                 unreachable!("delimiter checked a StoreLocal")
             };
-            groups.push((name.clone(), *slot, Vec::new()));
+            groups.push((name.clone(), *slot, *ptr_ty, Vec::new()));
             i += 2;
             continue;
         }
         let group = groups.last_mut()?;
-        group.2.push(insts[i].clone());
+        group.3.push(insts[i].clone());
         i += 1;
     }
-    let mut const_names: BTreeSet<String> = BTreeSet::new();
-    let mut const_groups: Vec<&[InstructionV2]> = Vec::new();
-    for (name, _slot, group) in &groups {
-        // Legacy parity: a string-literal initializer marks its private
-        // backing buffer with MarkReadonly, which classified the whole
-        // per-cell run const (a `const char *` cell is never written here).
-        // Keep that classification for the delimited layout too; the trailer
-        // of a const scalar/array is the same instruction.
-        let is_const = group
+    let mut group_entries: Vec<(String, bool, bool, Vec<InstructionV2>)> = Vec::new();
+    let mut mutable_names: Vec<String> = Vec::new();
+    for (name, slot, ptr_ty, group) in groups {
+        let is_const = has_const_trailer(&group, slot, ptr_ty);
+        let has_literal = group
             .iter()
             .any(|inst| matches!(inst, InstructionV2::MarkReadonly { .. }));
-        if is_const {
-            const_names.insert(name.clone());
-            const_groups.push(group);
+        if !is_const {
+            mutable_names.push(name.clone());
         }
+        group_entries.push((name, is_const, has_literal, group));
     }
-    let mutable_names = owned_names
-        .iter()
-        .filter(|name| !const_names.contains(*name))
-        .cloned()
-        .collect();
-    let const_batch = if const_groups.is_empty() {
-        None
-    } else {
-        let mut batch = Vec::new();
-        for triple in &bindings {
-            batch.extend(triple.iter().cloned());
-        }
-        for group in const_groups {
-            batch.extend(group.iter().cloned());
-        }
-        Some(batch)
-    };
+    let mut flat_bindings = Vec::new();
+    for triple in &bindings {
+        flat_bindings.extend(triple.iter().cloned());
+    }
     Some(ParsedInit {
         owned_names,
         mutable_names,
-        const_batch,
+        bindings: flat_bindings,
+        groups: group_entries,
     })
 }

@@ -6,9 +6,16 @@ use std::collections::BTreeSet;
 
 use utiny_core::diagnostic::DiagnosticResult;
 
-use super::support::unsupported_inst;
-
 use super::*;
+
+/// The legacy per-cell run starts with its `Local(slot, cell_ptr_ty)` binding
+/// declaration; only the cell's own tail trailer marks it const.
+fn legacy_segment_is_const(seg: &[InstructionV2]) -> bool {
+    let Some(InstructionV2::Local(slot, ptr_ty)) = seg.first() else {
+        return false;
+    };
+    global_segments::has_const_trailer(seg, *slot, *ptr_ty)
+}
 
 /// N-01b (2026-12-18, AC-NATIVE-12): `Module` unlocks mutable file-scope
 /// globals for the entry-less per-module emission (one module-level object per
@@ -64,6 +71,7 @@ pub(super) fn expand_module_globals(
     // its const groups) so slot bases cannot collide across chunks and a
     // forward reference inside a batch resolves to that batch's own slots.
     let mut const_batches: Vec<Vec<InstructionV2>> = Vec::new();
+    let mut parsed_inits: Vec<global_segments::ParsedInit> = Vec::new();
     // N-01d: every name that owns an init-segment run. Names referenced by
     // module code but absent here are extern-only declarations — they lower
     // to `CellAddr` in Module mode too, but no emitter may define them.
@@ -75,18 +83,15 @@ pub(super) fn expand_module_globals(
             continue;
         };
         if let Some(parsed) = global_segments::parse_bind_all_first(&entry.instructions) {
-            segment_names.extend(parsed.owned_names);
-            mutable_names.extend(parsed.mutable_names);
-            if let Some(batch) = parsed.const_batch {
-                const_batches.push(batch);
-            }
+            segment_names.extend(parsed.owned_names.iter().cloned());
+            mutable_names.extend(parsed.mutable_names.iter().cloned());
+            parsed_inits.push(parsed);
             continue;
         }
         // Legacy per-cell runs: binding triple, initializer, optional
         // MarkReadonly trailer are contiguous per cell.
         let mut f_segments: Vec<(bool, Vec<InstructionV2>)> = Vec::new();
         let mut current: Vec<InstructionV2> = Vec::new();
-        let mut current_const = false;
         for inst in &entry.instructions {
             match inst {
                 InstructionV2::GlobalCell { name, .. } => {
@@ -110,23 +115,20 @@ pub(super) fn expand_module_globals(
                     }
                     segment_names.insert(name.clone());
                     if !current.is_empty() {
-                        f_segments.push((current_const, std::mem::take(&mut current)));
-                        current_const = false;
+                        let is_const = legacy_segment_is_const(&current);
+                        f_segments.push((is_const, std::mem::take(&mut current)));
                     }
                     if let Some(decl) = pending_decl {
                         current.push(decl);
                     }
                     current.push(inst.clone());
                 }
-                InstructionV2::MarkReadonly { .. } => {
-                    current_const = true;
-                    current.push(inst.clone());
-                }
                 other => current.push(other.clone()),
             }
         }
         if !current.is_empty() {
-            f_segments.push((current_const, current));
+            let is_const = legacy_segment_is_const(&current);
+            f_segments.push((is_const, current));
         }
         let mut batch = Vec::new();
         for (is_const, seg) in f_segments {
@@ -145,50 +147,47 @@ pub(super) fn expand_module_globals(
         }
     }
 
+    let mut literal_names: BTreeSet<String> = BTreeSet::new();
+    for parsed in &parsed_inits {
+        for (name, is_const, has_literal, _) in &parsed.groups {
+            if !*is_const && *has_literal {
+                literal_names.insert(name.clone());
+            }
+        }
+    }
+    let replay_mutables = if mode == GlobalMode::WholeProgram && !mutable_names.is_empty() {
+        global_replay_fn::plan_entry_replay(
+            &functions,
+            &mutable_names,
+            &literal_names,
+            &init_indices,
+        )?
+    } else {
+        BTreeSet::new()
+    };
+    for parsed in &parsed_inits {
+        if let Some(batch) = parsed.replay_batch(&replay_mutables) {
+            const_batches.push(batch);
+        }
+    }
+
     // W9M-3: a module may own no mutable cell and still reference interface
     // objects; without the Module scan below such a reference lowered to a
     // function-private object, so the emitted object lost the reference.
-    if !mutable_names.is_empty() || mode == GlobalMode::Module {
-        match mode {
-            // N-01b (2026-12-18, AC-NATIVE-12): a module-level entry-less
-            // emission lowers every mutable GlobalCell reference to `CellAddr`;
-            // the emitters define one module-level object per name and the
-            // backend translates the init segment into a static initializer.
-            // N-01d: extern-only declarations (referenced, but no init-segment
-            // run of their own) lower to `CellAddr` as well — the cell model
-            // gives every reference one address per name, and whether the
-            // emitted object *defines* the symbol stays an emission-boundary
-            // decision driven by the init segments.
-            GlobalMode::Module => {
-                // r18-c52: entry-less C carries a module-level definition for
-                // every owned cell (const included), so every GlobalCell
-                // reference lowers to `CellAddr` directly. Replaying const
-                // init segments into functions is unnecessary here and its
-                // per-cell segmentation cannot represent the chunked init
-                // body (all bindings precede all initializers).
-                mutable_cells.extend(segment_names.iter().cloned());
-                for f in functions.iter().filter(|f| !f.name.contains(INIT_MARKER)) {
-                    for blk in &f.blocks {
-                        for inst in &blk.instructions {
-                            if let InstructionV2::GlobalCell { name, .. } = inst {
-                                mutable_cells.insert(name.clone());
-                            }
-                        }
-                    }
-                }
-            }
-            GlobalMode::WholeProgram => {
-                for f in functions.iter().filter(|f| !f.name.contains(INIT_MARKER)) {
-                    for blk in &f.blocks {
-                        for inst in &blk.instructions {
-                            if let InstructionV2::GlobalCell { name, .. } = inst {
-                                if mutable_names.contains(name) {
-                                    return Err(unsupported_inst(format!(
-                                        "mutable file-scope global cell \"{name}\" needs cross-function shared storage, which the per-function LIR lowering does not provide yet; the VM and native backends keep supporting it"
-                                    )));
-                                }
-                            }
-                        }
+    // N-01b (2026-12-18, AC-NATIVE-12): a module-level entry-less emission
+    // lowers every mutable GlobalCell reference to `CellAddr`; the emitters
+    // define one module-level object per name and the backend translates the
+    // init segment into a static initializer. N-01d: extern-only declarations
+    // lower to `CellAddr` as well. r18-c52: entry-less C carries a module-level
+    // definition for every owned cell (const included), so every GlobalCell
+    // reference lowers to `CellAddr` directly.
+    if mode == GlobalMode::Module {
+        mutable_cells.extend(segment_names.iter().cloned());
+        for f in functions.iter().filter(|f| !f.name.contains(INIT_MARKER)) {
+            for blk in &f.blocks {
+                for inst in &blk.instructions {
+                    if let InstructionV2::GlobalCell { name, .. } = inst {
+                        mutable_cells.insert(name.clone());
                     }
                 }
             }

@@ -132,11 +132,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     /// r18-c61: token range of the condition in `do { ... } while (cond);`.
     pub(super) fn do_while_control_range(&self) -> Option<(usize, usize)> {
-        if !self.tokens.get(self.index).is_some_and(|t| tok_sym(t, "{")) {
-            return None;
-        }
-        let close = matching_brace(self.tokens, self.index, self.tokens.len())?;
-        let mut j = close + 1;
+        let mut j = skip_stmt(self.tokens, self.index, self.tokens.len())?;
         if !self.tokens.get(j).is_some_and(|t| tok_kw(t, "while")) {
             return None;
         }

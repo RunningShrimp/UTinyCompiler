@@ -100,7 +100,6 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             && !loc.ty.is_poisoned()
             && !self.addressed.contains(name)
             && !self.escaped_names().contains_name(name)
-            && !(fact.starts_with("$cond:p:") && self.name_written_in_any_loop(name))
     }
 
     pub(super) fn flow_usable_local_names(&self, escaped: &GuardEscapes) -> BTreeSet<String> {
@@ -168,7 +167,6 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             && !loc.quals.is_atomic
             && !loc.ty.is_poisoned()
             && !self.addressed.contains(name)
-            && !(fact.starts_with("$cond:p:") && self.name_written_in_any_loop(name))
     }
 
     pub(super) fn flow_plain_truthy(&self, name: &str) -> bool {
@@ -255,7 +253,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         continues: &[Vec<String>],
         carry: &LoopCarry,
     ) {
-        self.record_loop_written_locals(carry);
+        self.reset_loop_written_values(carry);
         let tokens = self.tokens;
         self.flow_truthy.retain(|f| {
             let loop_stable = !f.starts_with("$cond:p:")

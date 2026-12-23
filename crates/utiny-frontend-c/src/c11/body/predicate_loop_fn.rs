@@ -54,19 +54,30 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     pub(super) fn name_written_in_any_loop(&self, name: &str) -> bool {
-        self.loop_written_locals.contains(name) || self.name_written_in_enclosing_loop(name)
+        self.name_written_in_enclosing_loop(name)
     }
 
-    pub(super) fn record_loop_written_locals(&mut self, carry: &LoopCarry) {
+    /// A loop can change any local its body/header/post writes.  The loop
+    /// body's linear lowering state is not a valid post-loop guarantee for
+    /// zero-trip / skipped paths, so drop null/nonzero value facts for those
+    /// locals when the loop exits.  Only the innermost visible binding is
+    /// reset: an inner shadowing loop never corrupts the outer variable.
+    pub(super) fn reset_loop_written_values(&mut self, carry: &LoopCarry) {
         let tokens = self.tokens;
-        let names: BTreeSet<String> = self
-            .scopes
-            .iter()
-            .flat_map(|sc| sc.keys().cloned())
-            .collect();
+        let mut names = BTreeSet::new();
+        for sc in &self.scopes {
+            names.extend(sc.keys().cloned());
+        }
         for name in names {
-            if loop_carry_writes(tokens, carry, &name) {
-                self.loop_written_locals.insert(name);
+            if !loop_carry_writes(tokens, carry, &name) {
+                continue;
+            }
+            if let Some(loc) = self.find_local_mut(&name)
+                && !loc.is_static_or_global
+            {
+                loc.definitely_null = false;
+                loc.value_fact = ValueFact::Unknown;
+                loc.null_assign_span = None;
             }
         }
     }

@@ -107,9 +107,6 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     /// r18-c81: summarized predicates called with each simple local argument
     /// anywhere in this function body (`predicate_guard_fn.rs`).
     pub(super) predicate_arg_vars: BTreeMap<String, BTreeSet<String>>,
-    /// r18-c82: locals written by any loop already lowered in this function.
-    /// Predicate guards/facts for these locals can be stale after loop exits.
-    pub(super) loop_written_locals: BTreeSet<String>,
     /// r18-c68: outer state saved by active shadow declarations, one layer
     /// per local scope (matching `scopes`).
     pub(super) shadow_saves: Vec<BTreeMap<String, ShadowSave>>,

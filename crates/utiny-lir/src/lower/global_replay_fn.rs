@@ -8,11 +8,16 @@
 //! matches the single entry slot the VM uses, and the read-only whitelist
 //! excludes stores and calls that could alias it. Every other mutable cell
 //! stays rejected with E-LIR-UNSUPPORTED-INST.
+//!
+//! r18-c90 (B5): `global_replay_taint_fn` adds a may-taint dataflow over the
+//! entry's operand stack and local slots so address provenance derived from a
+//! mutable replay cell cannot escape through `Return`.
 
 use std::collections::BTreeSet;
 
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
 
+use super::global_replay_taint_fn::entry_is_read_only;
 use super::support::unsupported_inst;
 
 use super::*;
@@ -24,6 +29,7 @@ pub(super) fn plan_entry_replay(
     mutable_names: &BTreeSet<String>,
     literal_names: &BTreeSet<String>,
     init_indices: &[usize],
+    table: &TypeTable,
 ) -> DiagnosticResult<BTreeSet<String>> {
     let entry_idx = functions
         .iter()
@@ -43,7 +49,7 @@ pub(super) fn plan_entry_replay(
         }
         let refs = mutable_refs(f, mutable_names);
         if idx == entry_idx {
-            if !entry_is_read_only(f, init_indices) {
+            if !entry_is_read_only(f, mutable_names, init_indices, table) {
                 if let Some(name) = refs.iter().next() {
                     return Err(reject(name));
                 }
@@ -83,15 +89,7 @@ fn mutable_refs(f: &FunctionIrV2, mutable_names: &BTreeSet<String>) -> BTreeSet<
     refs
 }
 
-fn entry_is_read_only(f: &FunctionIrV2, init_indices: &[usize]) -> bool {
-    f.blocks.iter().all(|blk| {
-        blk.instructions
-            .iter()
-            .all(|inst| is_read_only_inst(inst, init_indices))
-    })
-}
-
-fn is_read_only_inst(inst: &InstructionV2, init_indices: &[usize]) -> bool {
+pub(super) fn is_read_only_inst(inst: &InstructionV2, init_indices: &[usize]) -> bool {
     match inst {
         InstructionV2::Local(..)
         | InstructionV2::LoadLocal(..)

@@ -41,6 +41,7 @@ pub(super) fn expand_module_globals(
     mut functions: Vec<FunctionIrV2>,
     mode: GlobalMode,
     mutable_cells: &mut BTreeSet<String>,
+    table: &TypeTable,
 ) -> DiagnosticResult<Vec<FunctionIrV2>> {
     const INIT_MARKER: &str = "__utiny_globals_init";
     let init_indices: Vec<usize> = functions
@@ -161,6 +162,7 @@ pub(super) fn expand_module_globals(
             &mutable_names,
             &literal_names,
             &init_indices,
+            table,
         )?
     } else {
         BTreeSet::new()

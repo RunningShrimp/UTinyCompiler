@@ -21,6 +21,7 @@ pub fn lower_program_to_lir(program: &VerifiedIrV2) -> DiagnosticResult<Vec<LirF
         ir.functions.clone(),
         GlobalMode::WholeProgram,
         &mut mutable_cells,
+        &ir.type_table,
     )?;
     let mut out = Vec::with_capacity(functions.len());
     for f in &functions {
@@ -49,8 +50,12 @@ pub fn lower_ir_functions(
     itables: &[ITableDef],
 ) -> DiagnosticResult<Vec<LirFunction>> {
     let mut mutable_cells = BTreeSet::new();
-    let functions =
-        expand_module_globals(functions.to_vec(), GlobalMode::Module, &mut mutable_cells)?;
+    let functions = expand_module_globals(
+        functions.to_vec(),
+        GlobalMode::Module,
+        &mut mutable_cells,
+        type_table,
+    )?;
     let mut out = Vec::with_capacity(functions.len());
     for f in &functions {
         out.push(lower_function_to_lir(

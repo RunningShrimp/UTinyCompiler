@@ -48,7 +48,10 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     /// r18 card 24: non-zero while lowering a loop condition or `for` post
     /// expression; loop-carried release must not borrow an enclosing loop.
     pub(super) loop_control_depth: usize,
-    pub(super) next_slot: usize,
+    pub(super) slot_alloc: SlotAllocator,
+    /// Token start index of each pushed lexical scope (parallel to `scopes`),
+    /// used to refuse local-slot reuse when a label/case can jump into it.
+    pub(super) pushed_scope_starts: Vec<usize>,
     pub(super) blocks: Vec<BlockIrV2>,
     pub(super) current: Option<usize>,
     pub(super) labels: BTreeMap<String, usize>,

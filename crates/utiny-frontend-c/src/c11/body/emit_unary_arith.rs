@@ -106,21 +106,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     pub(super) fn alloc_slot(&mut self, ty: &C11Type, span: Range<usize>) -> C11Result<usize> {
-        let slot = self.next_slot;
-        utiny_frontend_spi::local_slot_limit(self.file, span, slot)?;
-        self.next_slot += 1;
         let ir_ty = self.env.intern_ir(ty);
-        if self.current.is_none() && self.emit_ir && !self.blocks.is_empty() {
-            // Unreachable code (after return / dead arm) can still create
-            // blocks later (e.g. a dead switch test reading this slot);
-            // declare the slot in the entry block so the IR stays valid.
-            self.blocks[0]
-                .instructions
-                .insert(0, InstructionV2::Local(slot, ir_ty));
-        } else {
-            self.emit(InstructionV2::Local(slot, ir_ty));
-        }
-        Ok(slot)
+        let binding = self.slot_alloc.alloc_temp(ir_ty, self.file, span)?;
+        self.emit_slot_local(&binding, ir_ty, false);
+        Ok(binding.slot)
     }
 
     pub(super) fn alloc_slot_at_entry(
@@ -128,16 +117,61 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         ty: &C11Type,
         span: Range<usize>,
     ) -> C11Result<usize> {
-        let slot = self.next_slot;
-        utiny_frontend_spi::local_slot_limit(self.file, span, slot)?;
-        self.next_slot += 1;
         let ir_ty = self.env.intern_ir(ty);
-        if self.emit_ir && !self.blocks.is_empty() {
+        let binding = self.slot_alloc.alloc_temp(ir_ty, self.file, span)?;
+        self.emit_slot_local(&binding, ir_ty, true);
+        Ok(binding.slot)
+    }
+
+    pub(super) fn alloc_local_slot(
+        &mut self,
+        ty: &C11Type,
+        span: Range<usize>,
+    ) -> C11Result<usize> {
+        let ir_ty = self.env.intern_ir(ty);
+        let binding = self.slot_alloc.alloc_local(ir_ty, self.file, span)?;
+        self.emit_slot_local(&binding, ir_ty, false);
+        Ok(binding.slot)
+    }
+
+    pub(super) fn alloc_persistent_slot(
+        &mut self,
+        ty: &C11Type,
+        span: Range<usize>,
+    ) -> C11Result<usize> {
+        let ir_ty = self.env.intern_ir(ty);
+        let binding = self.slot_alloc.alloc_persistent(ir_ty, self.file, span)?;
+        self.emit_slot_local(&binding, ir_ty, false);
+        Ok(binding.slot)
+    }
+
+    fn emit_slot_local(
+        &mut self,
+        binding: &slot_alloc_fn::SlotBinding,
+        ir_ty: utiny_ir::v2::types::TypeId,
+        at_entry: bool,
+    ) {
+        if !binding.fresh || !self.emit_ir {
+            return;
+        }
+        if !self.blocks.is_empty() && (at_entry || self.current.is_none()) {
+            // Unreachable code (after return / dead arm) can still create
+            // blocks later (e.g. a dead switch test reading this slot);
+            // declare the slot in the entry block so the IR stays valid.
             self.blocks[0]
                 .instructions
-                .insert(0, InstructionV2::Local(slot, ir_ty));
+                .insert(0, InstructionV2::Local(binding.slot, ir_ty));
+        } else {
+            self.emit(InstructionV2::Local(binding.slot, ir_ty));
         }
-        Ok(slot)
+    }
+
+    pub(super) fn temp_slot_checkpoint(&self) -> usize {
+        self.slot_alloc.active_temps_len()
+    }
+
+    pub(super) fn release_temp_slots(&mut self, mark: usize) {
+        self.slot_alloc.release_temps_to(mark);
     }
 
     pub(super) fn span(&self, range: &Range<usize>) -> SourceSpan {

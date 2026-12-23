@@ -167,7 +167,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// Shared entry for scopes pushed by `parse_block(true)` and
     /// `enter_manual_scope`: pushes every lexical layer, including the shadow
     /// save layer, together so push/pop pairs cannot drift apart.
-    pub(super) fn push_pushed_scope(&mut self) {
+    pub(super) fn push_pushed_scope(&mut self, token_start: usize) {
+        self.pushed_scope_starts.push(token_start);
         self.scopes.push(BTreeMap::new());
         self.shadow_saves.push(BTreeMap::new());
         self.block_fn_scopes.push(BTreeMap::new());
@@ -182,6 +183,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// `enter_manual_scope`: pops the local stacks, emits `ScopeExit` when
     /// requested, checks unused locals, and restores outer shadow state.
     pub(super) fn pop_pushed_scope(&mut self, emit_exit: bool, check_unused: bool) {
+        let scope_start = self.pushed_scope_starts.pop().unwrap_or(self.index);
+        let reuse_safe = !self.scope_has_jump_target(scope_start, self.index);
         if emit_exit {
             self.emit(InstructionV2::ScopeExit);
         }
@@ -196,7 +199,31 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.check_unused_scope(popped);
             }
         }
+        if reuse_safe {
+            if let Some(popped) = &popped {
+                for loc in popped.values() {
+                    self.slot_alloc.release_scope_slot(loc.slot);
+                }
+            }
+        }
         self.pop_shadow_scope_state(popped);
+    }
+
+    /// A scope containing a label (goto/asm-goto/computed-goto target) or a
+    /// switch `case`/`default` can be jumped into from outside; its local
+    /// slots must stay reserved instead of being recycled for later code.
+    fn scope_has_jump_target(&self, start: usize, end: usize) -> bool {
+        if self
+            .label_positions
+            .iter()
+            .any(|(_, idx)| *idx >= start && *idx < end)
+        {
+            return true;
+        }
+        self.tokens.get(start..end).is_some_and(|toks| {
+            toks.iter()
+                .any(|t| matches!(&t.kind, TokenKind::Keyword(k) if k == "case" || k == "default"))
+        })
     }
 }
 

@@ -22,7 +22,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         } else {
             baseline.saturating_add(1)
         };
-        let t = self.parse_substatement()?;
+        let mark = self.temp_slot_checkpoint();
+        let res = self.parse_substatement();
+        self.release_temp_slots(mark);
+        let t = res?;
         if !flow.live && self.flow_restored_fallthrough && !t {
             flow.live = true;
             flow.restored = true;
@@ -106,5 +109,55 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             );
             self.push_warning(w);
         }
+    }
+}
+
+/// GNU case range metadata (W4-C): low expr, high expr, inclusive `i128`
+/// bounds and the source span of the whole `case` head.
+pub(super) type CaseRangeInfo = (Expr, Expr, (i128, i128), Range<usize>);
+
+pub(super) struct CaseTest<'a> {
+    pub(super) next_test_blk: Option<usize>,
+    pub(super) next_test: usize,
+    pub(super) body_blk: usize,
+    pub(super) scrut_slot: usize,
+    pub(super) scrut_ty: &'a C11Type,
+    pub(super) range_info: &'a Option<CaseRangeInfo>,
+    pub(super) cexpr: &'a Expr,
+}
+
+impl<'a> BodyLowerer<'a, '_, '_> {
+    /// Emits one case-label comparison in the chain block. The caller holds a
+    /// temporary-slot checkpoint around this call so the lowered case
+    /// expression's temporaries are recycled at the case boundary.
+    pub(super) fn emit_case_test(&mut self, test: CaseTest<'_>) -> C11Result<()> {
+        let Some(tb) = test.next_test_blk else {
+            return Ok(());
+        };
+        if let Some(range_info) = test.range_info {
+            self.emit_case_range_test(
+                tb,
+                test.next_test,
+                test.body_blk,
+                test.scrut_slot,
+                test.scrut_ty,
+                range_info,
+            )?;
+        } else {
+            let scrut_ir = self.env.intern_ir(test.scrut_ty);
+            self.current = Some(tb);
+            self.emit(InstructionV2::LoadLocal(test.scrut_slot));
+            self.lower_expr_converted(test.cexpr, test.scrut_ty)?;
+            self.emit(InstructionV2::CompareAt {
+                ty: scrut_ir,
+                op: CompareOpV2::Eq,
+                source: self.span(&test.cexpr.span()),
+            });
+            self.end(TerminatorV2::Branch {
+                if_true: test.body_blk,
+                if_false: test.next_test,
+            });
+        }
+        Ok(())
     }
 }

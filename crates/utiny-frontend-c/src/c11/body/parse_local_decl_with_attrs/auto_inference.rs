@@ -19,7 +19,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             let cell_ptr_ir = self.env.intern_ir(&cell_ptr_ty);
             let tmp_val = self.alloc_slot(&init_ty, span.clone())?;
             self.emit(InstructionV2::StoreLocal(tmp_val));
-            let slot = self.alloc_slot(&cell_ptr_ty, span.clone())?;
+            let slot = self.alloc_local_slot(&cell_ptr_ty, span.clone())?;
             self.emit(InstructionV2::StackAllocAt {
                 ptr_ty: cell_ptr_ir,
                 count_on_stack: false,
@@ -48,7 +48,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 span,
             )?;
         } else {
-            let slot = self.alloc_slot(&init_ty, span.clone())?;
+            let slot = self.alloc_local_slot(&init_ty, span.clone())?;
             self.emit(InstructionV2::StoreLocal(slot));
             self.register_local(
                 name.clone(),
@@ -145,7 +145,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 let cell_ptr_ir = self.env.intern_ir(&cell_ptr_ty);
                 let tmp_val = self.alloc_slot(&init_ty, span.clone())?;
                 self.emit(InstructionV2::StoreLocal(tmp_val));
-                let slot = self.alloc_slot(&cell_ptr_ty, span.clone())?;
+                let slot = self.alloc_local_slot(&cell_ptr_ty, span.clone())?;
                 self.emit(InstructionV2::StackAllocAt {
                     ptr_ty: cell_ptr_ir,
                     count_on_stack: false,
@@ -174,7 +174,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     span,
                 )?;
             } else {
-                let slot = self.alloc_slot(&init_ty, span.clone())?;
+                let slot = self.alloc_local_slot(&init_ty, span.clone())?;
                 self.emit(InstructionV2::StoreLocal(slot));
                 self.register_local(
                     name.clone(),

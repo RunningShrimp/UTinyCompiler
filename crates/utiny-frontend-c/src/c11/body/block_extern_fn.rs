@@ -193,7 +193,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             quals: Qualifiers::default(),
         };
         let cell_ptr_ir = self.env.intern_ir(&cell_ptr_ty);
-        let slot = self.alloc_slot(&cell_ptr_ty, span.clone())?;
+        let slot = self.alloc_local_slot(&cell_ptr_ty, span.clone())?;
         self.emit(InstructionV2::GlobalCell {
             name: name.clone(),
             ptr_ty: cell_ptr_ir,

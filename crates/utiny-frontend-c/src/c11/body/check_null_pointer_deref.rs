@@ -153,8 +153,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         span: Range<usize>,
         root_fp: Option<String>,
     ) {
-        let slot = self.next_slot;
-        self.next_slot += 1;
+        let slot = self.slot_alloc.reserve_poisoned();
         self.note_shadow_declaration(&name);
         self.clear_shadowed_name_facts(&name);
         let mut loc = Local::new(

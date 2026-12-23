@@ -70,7 +70,7 @@ pub(super) fn bind_interface_refs(
             quals: Qualifiers::default(),
         };
         let cell_ptr_ir = lowerer.env.intern_ir(&cell_ptr_ty);
-        let slot = lowerer.alloc_slot(&cell_ptr_ty, gv.span.clone())?;
+        let slot = lowerer.alloc_persistent_slot(&cell_ptr_ty, gv.span.clone())?;
         let source = lowerer.span(&gv.span);
         lowerer.emit(InstructionV2::GlobalCell {
             name: gv.name.clone(),

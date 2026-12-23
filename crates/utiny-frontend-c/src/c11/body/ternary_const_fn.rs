@@ -97,7 +97,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let saved_emit = self.emit_ir;
         let saved_blocks = self.blocks.len();
         let saved_current = self.current;
-        let saved_slot = self.next_slot;
+        let saved_slots = self.slot_alloc.clone();
         self.emit_ir = false;
         self.const_dead += 1;
         let res = self.lower_expr(expr);
@@ -105,7 +105,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.emit_ir = saved_emit;
         self.blocks.truncate(saved_blocks);
         self.current = saved_current;
-        self.next_slot = saved_slot;
+        self.slot_alloc = saved_slots;
         res
     }
 
@@ -114,7 +114,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let saved_emit = self.emit_ir;
         let saved_blocks = self.blocks.len();
         let saved_current = self.current;
-        let saved_slot = self.next_slot;
+        let saved_slots = self.slot_alloc.clone();
         self.emit_ir = false;
         self.const_dead += 1;
         let res = self.lower_condition(expr);
@@ -122,7 +122,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.emit_ir = saved_emit;
         self.blocks.truncate(saved_blocks);
         self.current = saved_current;
-        self.next_slot = saved_slot;
+        self.slot_alloc = saved_slots;
         res
     }
 

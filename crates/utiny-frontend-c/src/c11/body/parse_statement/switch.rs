@@ -1,9 +1,5 @@
-use super::switch_flow::SwitchRegionFlow;
+use super::switch_flow::{CaseRangeInfo, CaseTest, SwitchRegionFlow};
 use super::*;
-
-/// GNU case range metadata (W4-C): low expr, high expr, inclusive
-/// `i128` bounds and the source span of the whole `case` head.
-type CaseRangeInfo = (Expr, Expr, (i128, i128), Range<usize>);
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// Lowers a `switch` statement: case tests, fallthrough tracking and the
@@ -42,7 +38,6 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         scrut_ty: C11Type,
         scrut_slot: usize,
     ) -> C11Result<bool> {
-        let scrut_ir = self.env.intern_ir(&scrut_ty);
         let mut breaks: Vec<usize> = Vec::new();
         let mut next_test_blk = self.current;
         let mut prev_fallthrough: Option<usize> = None;
@@ -118,26 +113,18 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.blocks[ft].terminator = TerminatorV2::Jump { target: body_blk };
                 }
                 let next_test = self.new_block();
-                if let Some(tb) = next_test_blk {
-                    if let Some(range_info) = &range_info {
-                        self.emit_case_range_test(
-                            tb, next_test, body_blk, scrut_slot, &scrut_ty, range_info,
-                        )?;
-                    } else {
-                        self.current = Some(tb);
-                        self.emit(InstructionV2::LoadLocal(scrut_slot));
-                        self.lower_expr_converted(&cexpr, &scrut_ty)?;
-                        self.emit(InstructionV2::CompareAt {
-                            ty: scrut_ir,
-                            op: CompareOpV2::Eq,
-                            source: self.span(&cexpr.span()),
-                        });
-                        self.end(TerminatorV2::Branch {
-                            if_true: body_blk,
-                            if_false: next_test,
-                        });
-                    }
-                }
+                let mark = self.temp_slot_checkpoint();
+                let test_res = self.emit_case_test(CaseTest {
+                    next_test_blk,
+                    next_test,
+                    body_blk,
+                    scrut_slot,
+                    scrut_ty: &scrut_ty,
+                    range_info: &range_info,
+                    cexpr: &cexpr,
+                });
+                self.release_temp_slots(mark);
+                test_res?;
                 next_test_blk = Some(next_test);
                 self.current = Some(body_blk);
                 self.reset_flow_to(&switch_base);

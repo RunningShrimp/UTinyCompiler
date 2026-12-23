@@ -8,7 +8,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// the IR scope marker.
     pub(super) fn enter_manual_scope(&mut self) {
         self.label_scopes.push(BTreeMap::new());
-        self.push_pushed_scope();
+        self.push_pushed_scope(self.index);
     }
 
     /// Leaves a scope entered by `enter_manual_scope` on both normal and

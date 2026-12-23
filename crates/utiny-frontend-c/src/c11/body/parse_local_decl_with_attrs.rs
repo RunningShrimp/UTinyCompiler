@@ -148,7 +148,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         }
                         let vla_ty = C11Type::Vla(Box::new(ty_stars));
                         let ptr_ir = self.env.intern_ir(&vla_ty);
-                        let slot = self.alloc_slot(&vla_ty, span.clone())?;
+                        let slot = self.alloc_local_slot(&vla_ty, span.clone())?;
                         self.emit(InstructionV2::StackAllocAt {
                             ptr_ty: ptr_ir,
                             count_on_stack: true,

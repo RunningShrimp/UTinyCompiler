@@ -12,6 +12,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             ));
         }
         self.expect_sym("{")?;
+        let body_start = self.index;
         let pre_flow = self.flow_truthy.clone();
         // r18-c42: remember the enclosing dead-suppression baseline so every
         // exit restores the parent's accounting, and track this block's live
@@ -27,7 +28,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.stmt_expr_depth += 1;
         }
         if push_scope {
-            self.push_pushed_scope();
+            self.push_pushed_scope(body_start);
         }
         let mut terminates = false;
         let mut terminated_at: Option<Range<usize>> = None;
@@ -127,6 +128,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.cascade_recorded_in_expr = false;
             self.last_terminator_span = None;
             self.flow_restored_fallthrough = false;
+            let temp_mark = self.temp_slot_checkpoint();
             let prev_idx = self.index;
             let stmt_is_loop_jump = self.peek_kw("break") || self.peek_kw("continue");
             let res = if self.peek_kw("_Static_assert") || self.peek_kw("static_assert") {
@@ -197,10 +199,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     if t || stmt_is_loop_jump {
                         live_flow = false;
                     }
+                    self.release_temp_slots(temp_mark);
                 }
                 Err(err) if self.in_recovery_mode() => {
                     self.flow_restored_fallthrough = false;
                     self.push_diag(err);
+                    self.release_temp_slots(temp_mark);
                     if !self.recover_to_stmt_boundary(prev_idx) {
                         break;
                     }

@@ -21,7 +21,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             return self.declare_cell_local(name, ty, quals, span, true);
         }
         let mut registered = false;
-        let slot = self.alloc_slot(&ty, span.clone())?;
+        let slot = self.alloc_local_slot(&ty, span.clone())?;
         let mut poisoned_fp: Option<Option<String>> = None;
         let mut has_init = false;
         let mut init_is_null = false;

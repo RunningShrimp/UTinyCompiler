@@ -41,7 +41,8 @@ pub(super) fn build_global_init_chunk(
         scopes: vec![BTreeMap::new()],
         loops: Vec::new(),
         loop_control_depth: 0,
-        next_slot: 0,
+        slot_alloc: SlotAllocator::new(0),
+        pushed_scope_starts: Vec::new(),
         blocks: Vec::new(),
         current: None,
         labels: BTreeMap::new(),
@@ -85,7 +86,7 @@ pub(super) fn build_global_init_chunk(
             quals: Qualifiers::default(),
         };
         let cell_ptr_ir = lowerer.env.intern_ir(&cell_ptr_ty);
-        let slot = lowerer.alloc_slot(&cell_ptr_ty, gv.span.clone())?;
+        let slot = lowerer.alloc_persistent_slot(&cell_ptr_ty, gv.span.clone())?;
         lowerer.emit(InstructionV2::GlobalCell {
             name: gv.name.clone(),
             ptr_ty: cell_ptr_ir,

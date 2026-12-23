@@ -14,6 +14,7 @@ pub(in crate::c11::body) struct LabelGuardCtx<'a> {
     pub(in crate::c11::body) pred_uses: &'a BTreeMap<String, BTreeSet<String>>,
     pub(in crate::c11::body) meta: &'a BTreeMap<String, CandidateMeta>,
     pub(in crate::c11::body) innermost: &'a BTreeMap<String, usize>,
+    pub(in crate::c11::body) loop_written: &'a BTreeSet<String>,
     pub(in crate::c11::body) scope_idx: usize,
 }
 
@@ -128,7 +129,10 @@ fn predicate_guards(
         let Some(meta) = ctx.meta.get(cand) else {
             continue;
         };
-        if !meta.pointer || ctx.innermost.get(cand) != Some(&ctx.scope_idx) {
+        if !meta.pointer
+            || ctx.innermost.get(cand) != Some(&ctx.scope_idx)
+            || ctx.loop_written.contains(cand)
+        {
             continue;
         }
         for fname in fns {

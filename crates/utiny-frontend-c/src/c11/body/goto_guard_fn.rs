@@ -127,12 +127,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let mut path_facts = Vec::new();
         if include_fall_through {
             guard_paths.push(self.snapshot_guards());
-            path_facts.push(fallthrough_facts.unwrap_or_default());
+            let facts = fallthrough_facts.unwrap_or_default();
+            path_facts.push(self.filter_path_facts(facts));
         }
         for edge in &edges {
             guard_paths.push(self.edge_guards_at_depth(edge, target_depth));
-            path_facts.push(edge.path_facts.clone());
+            path_facts.push(self.filter_path_facts(edge.path_facts.clone()));
         }
+        self.filter_loop_predicate_guards(&mut guard_paths);
         let snaps: Vec<InitSnap> = edges.into_iter().map(|e| e.snap).collect();
         let label_ctx = LabelMergeCtx {
             facts: &path_facts,

@@ -114,6 +114,7 @@ mod parse_types_compatible_p_fn;
 mod post_null_clear_fn;
 mod predicate_eval_fn;
 mod predicate_guard_fn;
+mod predicate_loop_fn;
 mod preserved_guards_fn;
 mod register_local;
 mod shadow_facts_fn;

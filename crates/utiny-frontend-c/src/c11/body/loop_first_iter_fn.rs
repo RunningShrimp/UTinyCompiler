@@ -218,3 +218,10 @@ fn alias_stable_now(
     };
     lloc.ty.strip_aligned() == rloc.ty.strip_aligned()
 }
+
+/// True when the token range directly writes or takes the address of `name`.
+pub(super) fn range_writes_name(toks: &[Token], range: (usize, usize), name: &str) -> bool {
+    let mut names = BTreeSet::new();
+    names.insert(name.to_owned());
+    token_scan_fn::tokens_write_any(toks, range.0, range.1, &names)
+}

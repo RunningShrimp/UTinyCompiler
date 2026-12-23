@@ -7,6 +7,8 @@
 //! condition tags (`$cond:v:<name>:T/F`), filtered so writes, address
 //! escapes, and scope exits invalidate or drop them.
 
+use super::loop_init_fn::LoopCarry;
+use super::predicate_loop_fn::loop_carry_writes;
 use super::*;
 
 /// Inputs for updating `flow_truthy` after an `if`/`else` merge.
@@ -54,7 +56,7 @@ pub(super) fn flow_positive_fact_name(fact: &str) -> Option<&str> {
     is_flow_ident(name).then_some(name)
 }
 
-fn flow_fact_name(fact: &str) -> Option<&str> {
+pub(super) fn flow_fact_name(fact: &str) -> Option<&str> {
     let name = if let Some(rest) = fact.strip_prefix("$cond:v:") {
         rest.strip_suffix(":T")
             .or_else(|| rest.strip_suffix(":F"))?
@@ -98,6 +100,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             && !loc.ty.is_poisoned()
             && !self.addressed.contains(name)
             && !self.escaped_names().contains_name(name)
+            && !(fact.starts_with("$cond:p:") && self.name_written_in_any_loop(name))
     }
 
     pub(super) fn flow_usable_local_names(&self, escaped: &GuardEscapes) -> BTreeSet<String> {
@@ -165,6 +168,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             && !loc.quals.is_atomic
             && !loc.ty.is_poisoned()
             && !self.addressed.contains(name)
+            && !(fact.starts_with("$cond:p:") && self.name_written_in_any_loop(name))
     }
 
     pub(super) fn flow_plain_truthy(&self, name: &str) -> bool {
@@ -249,9 +253,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         pre: &[String],
         breaks: &[Vec<String>],
         continues: &[Vec<String>],
+        carry: &LoopCarry,
     ) {
+        self.record_loop_written_locals(carry);
+        let tokens = self.tokens;
         self.flow_truthy.retain(|f| {
-            pre.contains(f)
+            let loop_stable = !f.starts_with("$cond:p:")
+                || flow_fact_name(f).is_none_or(|name| !loop_carry_writes(tokens, carry, name));
+            loop_stable
+                && pre.contains(f)
                 && breaks.iter().all(|snap| snap.contains(f))
                 && continues.iter().all(|snap| snap.contains(f))
         });

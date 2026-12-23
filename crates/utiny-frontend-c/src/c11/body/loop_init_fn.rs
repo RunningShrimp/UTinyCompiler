@@ -15,7 +15,7 @@
 
 use super::loop_body_scan_fn::scan_loop_body;
 use super::loop_first_iter_fn::{self, EntryAlias};
-use super::loop_syntax_scan_fn::{matching_brace, skip_parens, tok_kw, tok_sym};
+use super::loop_syntax_scan_fn::{matching_brace, skip_parens, skip_stmt, tok_kw, tok_sym};
 use super::*;
 
 pub(super) mod guard_ctrl_scan_fn;
@@ -39,6 +39,9 @@ pub(super) struct LoopBodySummary {
 pub(super) struct LoopCarry {
     pub(super) body_token_range: Option<(usize, usize)>,
     pub(super) control_token_range: Option<(usize, usize)>,
+    /// Braced or single-statement loop body token range, used to reject stale
+    /// predicate guards/facts whose locals the loop body can modify.
+    pub(super) scan_range: Option<(usize, usize)>,
     pub(super) body_start_byte: usize,
     pub(super) entry_zero_flags: BTreeSet<String>,
     pub(super) entry_zero_locals: BTreeSet<String>,
@@ -95,12 +98,21 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
         }
         let entry_aliases = loop_first_iter_fn::entry_aliases(self, control);
+        let scan_range = match self.tokens.get(self.index) {
+            Some(Token {
+                kind: TokenKind::Symbol(s),
+                ..
+            }) if s == "{" => matching_brace(self.tokens, self.index, self.tokens.len())
+                .map(|close| (self.index + 1, close)),
+            _ => skip_stmt(self.tokens, self.index, self.tokens.len()).map(|end| (self.index, end)),
+        };
         let mut carry = LoopCarry {
             entry_zero_flags,
             entry_zero_locals,
             control_names,
             entry_aliases,
             control_token_range: control,
+            scan_range,
             ..LoopCarry::default()
         };
         if let Some(Token {

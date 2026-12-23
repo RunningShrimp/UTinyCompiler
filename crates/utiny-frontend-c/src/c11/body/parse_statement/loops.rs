@@ -21,6 +21,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             carry: self.loop_carry(control),
             ..LoopCtx::default()
         });
+        self.prune_loop_predicate_state();
         self.clear_value_facts();
         let pre_flow = self.flow_truthy.clone();
         self.current = body_blk;
@@ -50,7 +51,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.blocks[y].terminator = TerminatorV2::Jump { target: b };
         }
         let ctx = self.loops.pop().expect("loop ctx");
-        self.finish_loop_flow(&pre_flow, &ctx.break_flows, &ctx.continue_flows);
+        self.finish_loop_flow(&pre_flow, &ctx.break_flows, &ctx.continue_flows, &ctx.carry);
         let had_break = ctx.has_break || !ctx.breaks.is_empty();
         self.flow_restored_fallthrough = body_restored && (!always_true || had_break);
         if !ctx.breaks.is_empty() {
@@ -112,6 +113,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             carry: self.loop_carry(Some((ctrl_start, ctrl_end))),
             ..LoopCtx::default()
         });
+        self.prune_loop_predicate_state();
         self.clear_value_facts();
         let pre_flow = self.flow_truthy.clone();
         self.current = body_blk;
@@ -119,7 +121,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let body_restored = self.flow_restored_fallthrough;
         self.jump(head);
         let ctx = self.loops.pop().expect("loop ctx");
-        self.finish_loop_flow(&pre_flow, &ctx.break_flows, &ctx.continue_flows);
+        self.finish_loop_flow(&pre_flow, &ctx.break_flows, &ctx.continue_flows, &ctx.carry);
         if !ctx.breaks.is_empty() {
             let target = *exit.get_or_insert_with(|| self.new_block());
             for &b in &ctx.breaks {
@@ -224,6 +226,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             carry: self.loop_carry(Some((ctrl_start, ctrl_end))),
             ..LoopCtx::default()
         });
+        self.prune_loop_predicate_state();
         self.clear_value_facts();
         let pre_flow = self.flow_truthy.clone();
         self.current = body_blk;
@@ -277,7 +280,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 post_res?;
             }
         }
-        self.finish_loop_flow(&pre_flow, &ctx.break_flows, &ctx.continue_flows);
+        self.finish_loop_flow(&pre_flow, &ctx.break_flows, &ctx.continue_flows, &ctx.carry);
         let has_reachable_break = self.loop_has_reachable_break(head, &ctx.breaks);
         if !ctx.breaks.is_empty() {
             let target = *exit.get_or_insert_with(|| self.new_block());

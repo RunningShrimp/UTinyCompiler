@@ -44,11 +44,37 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 {
                     return None;
                 }
-                let arg = self.lvalue_key(&args[0])?;
+                let arg = self.predicate_arg_key(&args[0])?;
                 Some(format!("p:{name}:{arg}"))
             }
             _ => self.lvalue_key(expr),
         }
+    }
+
+    /// Strict argument key for summarized predicates: only a simple local
+    /// pointer variable (`v:<name>`). Casts (including width/sign changes),
+    /// member/deref/index lvalues, globals, address-taken, escaped, volatile
+    /// or atomic locals cannot carry a stable predicate condition key.
+    fn predicate_arg_key(&self, expr: &Expr) -> Option<String> {
+        let Expr::Var(name, _) = expr else {
+            return None;
+        };
+        if self.enum_const_resolves(name).is_some() || !self.var_resolves_to_local(name) {
+            return None;
+        }
+        let loc = self.find_local(name)?;
+        if loc.is_static_or_global
+            || loc.is_stack_cell
+            || loc.quals.is_volatile
+            || loc.quals.is_atomic
+            || loc.ty.is_poisoned()
+            || !loc.ty.is_pointer_or_func()
+            || self.addressed.contains(name)
+            || self.escaped_names().contains_name(name)
+        {
+            return None;
+        }
+        Some(format!("v:{name}"))
     }
 
     fn lvalue_key(&self, expr: &Expr) -> Option<String> {

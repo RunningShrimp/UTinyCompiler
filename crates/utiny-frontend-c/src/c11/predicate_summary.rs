@@ -115,7 +115,10 @@ fn summarize_definition(def: &FunctionDecl, env: &C11TypeEnv) -> Option<Predicat
     if !def.is_static || def.signature.is_variadic || def.params.len() != 1 {
         return None;
     }
-    if !def.signature.return_type.is_integer() {
+    // Only `_Bool`/`bool` results have C's canonical 0/1 truth conversion.
+    // Other integer return types truncate or sign-extend the expression and
+    // can invert its truth value (e.g. `unsigned char` of 0x100 is 0).
+    if !matches!(def.signature.return_type.strip_aligned(), C11Type::Bool) {
         return None;
     }
     let param = &def.params[0];

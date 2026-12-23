@@ -23,7 +23,12 @@ pub(super) struct CandidateMeta {
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn snapshot_path_facts(&self) -> PathFacts {
-        let facts: Vec<String> = self.flow_truthy.clone();
+        let facts: Vec<String> = self
+            .flow_truthy
+            .iter()
+            .filter(|fact| self.path_fact_stable(fact))
+            .cloned()
+            .collect();
         let mut bindings = BTreeMap::new();
         for fact in &facts {
             for name in guard_referenced_locals(fact) {

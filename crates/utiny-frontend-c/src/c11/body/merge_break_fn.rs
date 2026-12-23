@@ -41,6 +41,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let summaries = &self.env.predicate_summaries;
         let pred_uses = &self.predicate_arg_vars;
         let empty_facts = PathFacts::default();
+        let loop_written: BTreeSet<String> = if have_pred {
+            self.scopes
+                .iter()
+                .flat_map(|sc| sc.keys())
+                .filter(|name| self.name_written_in_any_loop(name))
+                .cloned()
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         for (idx, sc) in self.scopes.iter_mut().enumerate() {
             let mut paths: Vec<BTreeMap<String, InitSnapEntry>> = Vec::new();
             let mut path_snaps: Vec<Option<usize>> = Vec::new();
@@ -93,6 +103,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     pred_uses,
                     meta: &scope_meta[idx],
                     innermost: &innermost,
+                    loop_written: &loop_written,
                     scope_idx: idx,
                 })
             } else {

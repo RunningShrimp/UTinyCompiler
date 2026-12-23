@@ -148,6 +148,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 return Err(err);
             }
             if let Some(global_loc) = self.scopes.first().and_then(|s| s.get(&name)).cloned() {
+                // Re-bind the existing prologue cell slot: this scope did not
+                // allocate it, so the slot allocator keeps it persistent and
+                // scope exit cannot recycle it.
                 self.scopes
                     .last_mut()
                     .expect("scope")
@@ -193,7 +196,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             quals: Qualifiers::default(),
         };
         let cell_ptr_ir = self.env.intern_ir(&cell_ptr_ty);
-        let slot = self.alloc_local_slot(&cell_ptr_ty, span.clone())?;
+        // The binding holds a program-lifetime GlobalCell pointer, so it
+        // stays out of the recyclable local pool like prologue bindings.
+        let slot = self.alloc_persistent_slot(&cell_ptr_ty, span.clone())?;
         self.emit(InstructionV2::GlobalCell {
             name: name.clone(),
             ptr_ty: cell_ptr_ir,

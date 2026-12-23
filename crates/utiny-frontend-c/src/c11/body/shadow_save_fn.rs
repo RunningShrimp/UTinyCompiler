@@ -176,12 +176,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.env.push_local_enum_scope();
         self.env.local_typedef_scopes.push(BTreeMap::new());
         self.env.push_local_tag_scope();
+        self.slot_alloc.push_scope();
         self.emit(InstructionV2::ScopeEnter);
     }
 
     /// Shared cleanup for scopes pushed by `parse_block(true)` and
     /// `enter_manual_scope`: pops the local stacks, emits `ScopeExit` when
-    /// requested, checks unused locals, and restores outer shadow state.
+    /// requested, releases only slots this scope itself allocated, checks
+    /// unused locals, and restores outer shadow state.
     pub(super) fn pop_pushed_scope(&mut self, emit_exit: bool, check_unused: bool) {
         let scope_start = self.pushed_scope_starts.pop().unwrap_or(self.index);
         let reuse_safe = !self.scope_has_jump_target(scope_start, self.index);
@@ -199,13 +201,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.check_unused_scope(popped);
             }
         }
-        if reuse_safe {
-            if let Some(popped) = &popped {
-                for loc in popped.values() {
-                    self.slot_alloc.release_scope_slot(loc.slot);
-                }
-            }
-        }
+        self.slot_alloc.pop_scope(reuse_safe);
         self.pop_shadow_scope_state(popped);
     }
 

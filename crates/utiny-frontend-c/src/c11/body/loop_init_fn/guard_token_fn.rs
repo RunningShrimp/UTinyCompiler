@@ -5,13 +5,13 @@
 use super::super::loop_syntax_scan_fn::tok_sym;
 use super::super::*;
 
-pub(super) const ASSIGN_OPS: &[&str] = &[
+pub(in crate::c11::body) const ASSIGN_OPS: &[&str] = &[
     "=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "^=", "|=",
 ];
 
 /// Matches a standalone `name = expr ;` statement and returns
 /// `(lhs_idx, op_idx, name)`.
-pub(super) fn parse_simple_assign(
+pub(in crate::c11::body) fn parse_simple_assign(
     toks: &[Token],
     start: usize,
     ni: usize,
@@ -31,7 +31,11 @@ pub(super) fn parse_simple_assign(
 /// Identifies the root local written before an assignment/incdec operator.
 /// Returns `(name, bare)` where `bare` is false for member/index/parenthesized
 /// lvalues (conservatively rejected when they touch the guard or target).
-pub(super) fn lhs_root_before(toks: &[Token], lo: usize, op_idx: usize) -> Option<(String, bool)> {
+pub(in crate::c11::body) fn lhs_root_before(
+    toks: &[Token],
+    lo: usize,
+    op_idx: usize,
+) -> Option<(String, bool)> {
     let mut j = op_idx.checked_sub(1)?;
     let mut bare = true;
     for _ in 0..32 {
@@ -90,7 +94,11 @@ pub(super) fn lhs_root_before(toks: &[Token], lo: usize, op_idx: usize) -> Optio
 }
 
 /// First identifier after an operator, skipping any opening parentheses.
-pub(super) fn ident_after_prefix(toks: &[Token], mut j: usize, end: usize) -> Option<String> {
+pub(in crate::c11::body) fn ident_after_prefix(
+    toks: &[Token],
+    mut j: usize,
+    end: usize,
+) -> Option<String> {
     while j < end && tok_sym(&toks[j], "(") {
         j += 1;
     }

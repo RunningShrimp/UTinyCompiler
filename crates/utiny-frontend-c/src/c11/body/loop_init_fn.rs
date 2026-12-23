@@ -14,12 +14,13 @@
 //! actual execution (zero-trip outer iteration, guard mutated in outer body).
 
 use super::loop_body_scan_fn::scan_loop_body;
+use super::loop_first_iter_fn::{self, EntryAlias};
 use super::loop_syntax_scan_fn::{matching_brace, skip_parens, tok_kw, tok_sym};
 use super::*;
 
-mod guard_ctrl_scan_fn;
+pub(super) mod guard_ctrl_scan_fn;
 mod guard_invariant;
-mod guard_token_fn;
+pub(super) mod guard_token_fn;
 mod guard_walk_fn;
 mod zero_cast_fn;
 mod zero_cast_type_fn;
@@ -42,6 +43,7 @@ pub(super) struct LoopCarry {
     pub(super) entry_zero_locals: BTreeSet<String>,
     pub(super) control_names: BTreeSet<String>,
     pub(super) summary: Option<LoopBodySummary>,
+    pub(super) entry_aliases: Vec<EntryAlias>,
 }
 
 impl<'a> BodyLowerer<'a, '_, '_> {
@@ -91,10 +93,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
             }
         }
+        let entry_aliases = loop_first_iter_fn::entry_aliases(self, control);
         let mut carry = LoopCarry {
             entry_zero_flags,
             entry_zero_locals,
             control_names,
+            entry_aliases,
             ..LoopCarry::default()
         };
         if let Some(Token {
@@ -164,7 +168,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             return false;
         };
         if real_loops.next().is_some() {
-            return false;
+            return loop_first_iter_fn::nested_first_iter_read_ok(self, name, local, read_start);
         }
         let carry = &ctx.carry;
         let Some((body_lo, body_hi)) = carry.body_token_range else {

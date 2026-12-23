@@ -59,7 +59,7 @@ fn is_label_prefix(tok: &Token) -> bool {
 /// `goto`, or `asm goto`) that may jump back to a label defined before the
 /// loop body at `body_lo`, re-entering the loop with stale entry facts.
 /// Forward gotos (the `goto` token precedes its target label) do not re-enter.
-pub(super) fn backward_reentry(toks: &[Token], body_lo: usize) -> bool {
+pub(in crate::c11::body) fn backward_reentry(toks: &[Token], body_lo: usize) -> bool {
     let limit = body_lo.min(toks.len());
     let pre_labels = collect_label_positions(&toks[..limit]);
     let all_labels = collect_label_positions(toks);

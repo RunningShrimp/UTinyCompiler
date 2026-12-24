@@ -1,16 +1,23 @@
-//! r18-c90 (B5): entry-only read-only and address-taint analysis for mutable
-//! replay cells. Kept beside `global_replay_fn` so each crate file stays within
-//! the 300-line budget.
+//! r18-c90 (B5) / r18-c91: entry-only read-only and address-taint analysis for
+//! mutable replay cells. Kept beside `global_replay_fn` so each crate file
+//! stays within the 300-line budget.
 //!
 //! Taint states: 0 clean, 1 cell storage address (`GlobalCell`/`&cell` and
 //! casts/arithmetic on it), 2 pointer value loaded out of a replay cell (for
-//! example the string-literal address in `const char *p`). Deriving a pointer
-//! into scalar loads or casting either state to an integer keeps the taint;
-//! only scalar loads from state 2 (the literal's actual bytes) clear it.
+//! example the string-literal address in `const char *p`). A stack/slot value
+//! also records whether it is a proven null pointer constant, so pointer
+//! `Eq`/`Ne` against null stays clean while pointer comparisons against any
+//! other address retain taint. Scalar loads from state 2 (the literal's actual
+//! bytes) and pointer-to-bool non-null tests clear taint; integer/float
+//! comparisons, int-to-bool casts, branch conditions and returns keep it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::global_replay_fn::is_read_only_inst;
+use super::global_replay_taint_state::{
+    CLEAN, Taint, array_element_carries_address, clean_value, combine_taint, is_bool_type,
+    is_pointer_type, loaded_target_carries_address, merge_state, taint,
+};
 use super::*;
 
 pub(super) fn entry_is_read_only(
@@ -37,7 +44,7 @@ pub(super) fn entry_is_read_only(
         return false;
     }
     let mut reachable = vec![false; nblocks];
-    let mut in_taint: Vec<BTreeMap<usize, u8>> = vec![BTreeMap::new(); nblocks];
+    let mut in_taint: Vec<BTreeMap<usize, Taint>> = vec![BTreeMap::new(); nblocks];
     reachable[f.entry] = true;
     let mut changed = true;
     while changed {
@@ -47,7 +54,7 @@ pub(super) fn entry_is_read_only(
                 continue;
             }
             let mut tainted = in_taint[bidx].clone();
-            let mut stack: Vec<u8> = Vec::new();
+            let mut stack: Vec<Taint> = Vec::new();
             for inst in &f.blocks[bidx].instructions {
                 if !simulate_inst(
                     inst,
@@ -62,7 +69,7 @@ pub(super) fn entry_is_read_only(
             }
             match &f.blocks[bidx].terminator {
                 TerminatorV2::Return { count } => {
-                    if stack.len() != *count || stack.iter().any(|&t| t != 0) {
+                    if stack.len() != *count || stack.iter().any(|v| v.state != 0) {
                         return false;
                     }
                 }
@@ -70,22 +77,27 @@ pub(super) fn entry_is_read_only(
                     if !stack.is_empty() || *target >= nblocks {
                         return false;
                     }
-                    if merge_taint(*target, &tainted, &mut reachable, &mut in_taint) {
+                    if merge_state(*target, &tainted, &mut reachable, &mut in_taint) {
                         changed = true;
                     }
                 }
                 TerminatorV2::Branch { if_true, if_false } => {
-                    // A branch terminator consumes its bool condition operand.
-                    if stack.pop().is_none() || !stack.is_empty() {
+                    // A branch consumes its bool condition; a tainted condition
+                    // would leak address bits through control flow.
+                    let Some(cond) = stack.pop() else {
+                        return false;
+                    };
+                    if !stack.is_empty()
+                        || cond.state != 0
+                        || *if_true >= nblocks
+                        || *if_false >= nblocks
+                    {
                         return false;
                     }
-                    if *if_true >= nblocks || *if_false >= nblocks {
-                        return false;
-                    }
-                    if merge_taint(*if_true, &tainted, &mut reachable, &mut in_taint) {
+                    if merge_state(*if_true, &tainted, &mut reachable, &mut in_taint) {
                         changed = true;
                     }
-                    if merge_taint(*if_false, &tainted, &mut reachable, &mut in_taint) {
+                    if merge_state(*if_false, &tainted, &mut reachable, &mut in_taint) {
                         changed = true;
                     }
                 }
@@ -96,42 +108,10 @@ pub(super) fn entry_is_read_only(
     true
 }
 
-fn merge_taint(
-    target: usize,
-    tainted: &BTreeMap<usize, u8>,
-    reachable: &mut [bool],
-    in_taint: &mut [BTreeMap<usize, u8>],
-) -> bool {
-    let mut changed = !reachable[target];
-    reachable[target] = true;
-    for (&slot, &value) in tainted {
-        if value == 0 {
-            continue;
-        }
-        let entry = in_taint[target].entry(slot).or_insert(0);
-        let merged = combine_taint(*entry, value);
-        if merged != *entry {
-            *entry = merged;
-            changed = true;
-        }
-    }
-    changed
-}
-
-fn combine_taint(a: u8, b: u8) -> u8 {
-    if a == 1 || b == 1 {
-        1
-    } else if a == 2 || b == 2 {
-        2
-    } else {
-        0
-    }
-}
-
 fn simulate_inst(
     inst: &InstructionV2,
-    stack: &mut Vec<u8>,
-    tainted: &mut BTreeMap<usize, u8>,
+    stack: &mut Vec<Taint>,
+    tainted: &mut BTreeMap<usize, Taint>,
     mutable_names: &BTreeSet<String>,
     init_indices: &[usize],
     table: &TypeTable,
@@ -139,14 +119,14 @@ fn simulate_inst(
     match inst {
         InstructionV2::Local(..) => true,
         InstructionV2::LoadLocal(slot) => {
-            stack.push(*tainted.get(slot).unwrap_or(&0));
+            stack.push(tainted.get(slot).copied().unwrap_or_default());
             true
         }
         InstructionV2::StoreLocal(slot) => {
             let Some(value) = stack.pop() else {
                 return false;
             };
-            if value == 0 {
+            if clean_value(value) {
                 tainted.remove(slot);
             } else {
                 tainted.insert(*slot, value);
@@ -154,32 +134,35 @@ fn simulate_inst(
             true
         }
         InstructionV2::GlobalCell { name, .. } => {
-            stack.push(if mutable_names.contains(name) { 1 } else { 0 });
+            stack.push(taint(u8::from(mutable_names.contains(name))));
+            true
+        }
+        InstructionV2::ConstNull(..) | InstructionV2::ConstInt { bits: 0, .. } => {
+            stack.push(Taint {
+                state: 0,
+                null: true,
+            });
             true
         }
         InstructionV2::ConstInt { .. }
         | InstructionV2::ConstFloat { .. }
         | InstructionV2::ConstBool(..)
-        | InstructionV2::ConstNull(..)
         | InstructionV2::ConstUnit => {
-            stack.push(0);
+            stack.push(CLEAN);
             true
         }
         InstructionV2::LoadPtrAt { ptr_ty, .. } => {
-            let Some(ptr) = stack.pop() else {
-                return false;
-            };
-            let carries_address = loaded_target_carries_address(table, *ptr_ty);
-            let value = if ptr == 0 {
+            let Some(ptr) = stack.pop() else { return false };
+            let state = if ptr.state == 0 {
                 0
-            } else if carries_address {
+            } else if loaded_target_carries_address(table, *ptr_ty) {
                 2
-            } else if ptr == 1 {
+            } else if ptr.state == 1 {
                 1
             } else {
                 0
             };
-            stack.push(value);
+            stack.push(taint(state));
             true
         }
         InstructionV2::PtrAddAt { .. } => {
@@ -189,7 +172,7 @@ fn simulate_inst(
             let Some(base) = stack.pop() else {
                 return false;
             };
-            stack.push(combine_taint(offset, base));
+            stack.push(taint(combine_taint(offset.state, base.state)));
             true
         }
         InstructionV2::IndexArrayAt { ty, .. } => {
@@ -199,26 +182,44 @@ fn simulate_inst(
             let Some(array) = stack.pop() else {
                 return false;
             };
-            let base = if array_element_carries_address(table, *ty) && array != 0 {
+            let base = if array_element_carries_address(table, *ty) && array.state != 0 {
                 2
             } else {
                 0
             };
-            stack.push(combine_taint(base, index));
+            stack.push(taint(combine_taint(base, index.state)));
             true
         }
-        InstructionV2::CastAt { .. } => {
+        InstructionV2::CastAt { from, to, mode, .. } => {
             let Some(value) = stack.pop() else {
                 return false;
             };
-            stack.push(value);
+            let pointer_to_bool = *mode == CastMode::ScalarToBool
+                && is_pointer_type(table, *from)
+                && is_bool_type(table, *to);
+            if pointer_to_bool {
+                stack.push(CLEAN);
+            } else {
+                let null = value.null && matches!(mode, CastMode::PtrToPtr | CastMode::IntToPtr);
+                stack.push(Taint {
+                    state: value.state,
+                    null,
+                });
+            }
             true
         }
-        InstructionV2::CompareAt { .. } => {
-            if pop_operand_taint(stack, 2).is_none() {
-                return false;
-            }
-            stack.push(0);
+        InstructionV2::CompareAt { ty, op, .. } => {
+            let Some(rhs) = stack.pop() else { return false };
+            let Some(lhs) = stack.pop() else { return false };
+            let null_test = is_pointer_type(table, *ty)
+                && matches!(op, CompareOpV2::Eq | CompareOpV2::Ne)
+                && (lhs.null || rhs.null);
+            let state = if null_test {
+                0
+            } else {
+                combine_taint(lhs.state, rhs.state)
+            };
+            stack.push(taint(state));
             true
         }
         InstructionV2::IntOpAt { op, .. } => {
@@ -239,50 +240,18 @@ fn simulate_inst(
     }
 }
 
-fn pop_operand_taint(stack: &mut Vec<u8>, count: usize) -> Option<u8> {
-    let mut tainted = 0;
-    let mut i = 0;
-    while i < count {
-        let value = stack.pop()?;
-        tainted = combine_taint(tainted, value);
-        i += 1;
+fn pop_operand_taint(stack: &mut Vec<Taint>, count: usize) -> Option<u8> {
+    let mut state = 0;
+    for _ in 0..count {
+        state = combine_taint(state, stack.pop()?.state);
     }
-    Some(tainted)
+    Some(state)
 }
 
-fn push_operand_taint(stack: &mut Vec<u8>, count: usize) -> bool {
-    let Some(tainted) = pop_operand_taint(stack, count) else {
+fn push_operand_taint(stack: &mut Vec<Taint>, count: usize) -> bool {
+    let Some(state) = pop_operand_taint(stack, count) else {
         return false;
     };
-    stack.push(tainted);
+    stack.push(taint(state));
     true
-}
-
-fn loaded_target_carries_address(table: &TypeTable, ptr_ty: TypeId) -> bool {
-    let resolved = table.unwrap_named(ptr_ty);
-    let Some(TypeKind::Pointer { target, .. }) = table.get(resolved) else {
-        return true;
-    };
-    !is_scalar_value(table, *target)
-}
-
-fn array_element_carries_address(table: &TypeTable, array_ty: TypeId) -> bool {
-    let resolved = table.unwrap_named(array_ty);
-    let Some(TypeKind::Array { elem, .. }) = table.get(resolved) else {
-        return true;
-    };
-    !is_scalar_value(table, *elem)
-}
-
-fn is_scalar_value(table: &TypeTable, ty: TypeId) -> bool {
-    let resolved = table.unwrap_named(ty);
-    matches!(
-        table.get(resolved),
-        Some(TypeKind::Unit)
-            | Some(TypeKind::Bool)
-            | Some(TypeKind::Int { .. })
-            | Some(TypeKind::Float { .. })
-            | Some(TypeKind::Complex { .. })
-            | Some(TypeKind::Enum { .. })
-    )
 }

@@ -234,7 +234,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 {
                     out.push(name.clone());
                 }
-                if let Some(tag) = self.condition_tag(expr, when_true)
+                if let Some(tag) = self.truth_tag(expr, when_true)
                     && !unstable.iter().any(|name| guard_mentions(&tag, name))
                     && !out.contains(&tag)
                 {
@@ -242,6 +242,29 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
             }
         }
+    }
+
+    /// Canonical tag for a condition's truth, falling back to a span-keyed
+    /// branch-path tag for compound conditions that `condition_key` cannot
+    /// name (`i < q->n && ({ p = ...; 1; })`), so an assignment made in the
+    /// short-circuit RHS stays guarded in the branch/loop body.
+    pub(super) fn truth_tag(&self, expr: &Expr, when_true: bool) -> Option<String> {
+        if let Some(tag) = self.condition_tag(expr, when_true) {
+            return Some(tag);
+        }
+        let mut cur = expr;
+        let mut truth = when_true;
+        while let Expr::Unary(UnaryOp::Not, inner, _) = cur {
+            truth = !truth;
+            cur = inner;
+        }
+        let span = cur.span();
+        Some(format!(
+            "$cond:v:$u1_{}_{}_{}:T",
+            span.start,
+            span.end,
+            if truth { 'T' } else { 'F' }
+        ))
     }
 
     /// Canonical tag for a condition's value: repeated member conditions guard

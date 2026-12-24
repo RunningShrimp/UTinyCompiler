@@ -115,7 +115,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.clear_value_facts();
         let pre_flow = self.flow_truthy.clone();
         self.current = body_blk;
+        let saved_truthy = self.push_loop_cond_truthy(Some(&cond), true);
         self.parse_substatement()?;
+        self.truthy_locals.truncate(saved_truthy);
         let body_restored = self.flow_restored_fallthrough;
         self.jump(head);
         let ctx = self.loops.pop().expect("loop ctx");
@@ -227,6 +229,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.clear_value_facts();
         let pre_flow = self.flow_truthy.clone();
         self.current = body_blk;
+        let saved_truthy = self.push_loop_cond_truthy(cond.as_ref(), true);
         let body_start = self.index;
         self.parse_substatement()?;
         let body_end = self.index;
@@ -277,6 +280,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 post_res?;
             }
         }
+        self.truthy_locals.truncate(saved_truthy);
         self.finish_loop_flow(&pre_flow, &ctx.break_flows, &ctx.continue_flows);
         let has_reachable_break = self.loop_has_reachable_break(head, &ctx.breaks);
         if !ctx.breaks.is_empty() {

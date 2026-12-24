@@ -5,11 +5,14 @@
 
 use super::*;
 
+type CondNullSnap = Vec<BTreeMap<String, (bool, Option<Range<usize>>)>>;
+
 #[derive(Clone)]
 pub(super) struct CondBranchSnap {
     pub(super) inits: InitSnap,
     pub(super) guards: Vec<BTreeMap<String, Vec<String>>>,
     pub(super) flags: BTreeMap<String, FlagState>,
+    pub(super) nulls: CondNullSnap,
 }
 
 pub(super) struct ArmFacts<'a> {
@@ -33,17 +36,54 @@ pub(super) struct CondMerge<'a> {
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn snapshot_cond_branch(&self) -> CondBranchSnap {
+        let nulls = self
+            .scopes
+            .iter()
+            .map(|sc| {
+                sc.iter()
+                    .map(|(name, loc)| {
+                        (
+                            name.clone(),
+                            (loc.definitely_null, loc.null_assign_span.clone()),
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
         CondBranchSnap {
             inits: self.snapshot_inits(),
             guards: self.snapshot_guards(),
             flags: self.snapshot_flags(),
+            nulls,
         }
     }
 
+    /// Restores definite-assignment state before lowering the next arm.
+    /// Null-deref facts deliberately keep the previous arm's last-write
+    /// behaviour (see `restore_cond_nulls`), matching the pre-U1 flow.
     pub(super) fn restore_cond_branch(&mut self, snap: &CondBranchSnap) {
-        self.restore_inits(&snap.inits);
+        for (sc, saved) in self.scopes.iter_mut().zip(snap.inits.iter()) {
+            for (k, (init, _, _)) in saved {
+                if let Some(loc) = sc.get_mut(k) {
+                    loc.init = *init;
+                }
+            }
+        }
         self.restore_guards(&snap.guards);
         self.restore_flags(&snap.flags);
+    }
+
+    /// Restores the null-flow facts of the arm that historically dominated
+    /// the post-expression state (last lowered arm).
+    pub(super) fn restore_cond_nulls(&mut self, snap: &CondBranchSnap) {
+        for (sc, saved) in self.scopes.iter_mut().zip(snap.nulls.iter()) {
+            for (name, (dnull, span)) in saved {
+                if let Some(loc) = sc.get_mut(name) {
+                    loc.definitely_null = *dnull;
+                    loc.null_assign_span = span.clone();
+                }
+            }
+        }
     }
 
     /// Truthy context of a condition branch: the ambient truthy list plus
@@ -178,6 +218,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             branch_span: span,
             cond_guards: facts.cond_guards,
         });
+        self.restore_cond_nulls(&no_snap);
 
         let res_ty = self.ternary_common_type(&y_ty, &n_ty, yes_for_rules, no_expr, span)?;
 

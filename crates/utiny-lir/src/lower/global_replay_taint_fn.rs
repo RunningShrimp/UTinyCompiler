@@ -1,22 +1,24 @@
-//! r18-c90 (B5) / r18-c91: entry-only read-only and address-taint analysis for
-//! mutable replay cells. Kept beside `global_replay_fn` so each crate file
-//! stays within the 300-line budget.
+//! r18-c90 (B5) / r18-c91 / r18-c92: entry-only read-only and address-taint
+//! analysis for mutable replay cells. Kept beside `global_replay_fn` so each
+//! crate file stays within the 300-line budget.
 //!
-//! Taint states: 0 clean, 1 cell storage address (`GlobalCell`/`&cell` and
-//! casts/arithmetic on it), 2 pointer value loaded out of a replay cell (for
-//! example the string-literal address in `const char *p`). A stack/slot value
-//! also records whether it is a proven null pointer constant, so pointer
-//! `Eq`/`Ne` against null stays clean while pointer comparisons against any
-//! other address retain taint. Scalar loads from state 2 (the literal's actual
-//! bytes) and pointer-to-bool non-null tests clear taint; integer/float
-//! comparisons, int-to-bool casts, branch conditions and returns keep it.
+//! Taint states: 0 clean, 1 cell storage address (`GlobalCell`/`&cell`), 2
+//! pointer value loaded out of a replay cell (for example the string-literal
+//! address in `const char *p`), 3 address bits/address relation derived by
+//! integer or pointer arithmetic (`IntOpAt`/`FloatOpAt`/`PtrAddAt`, tainted
+//! array indices). A stack/slot value also records whether it is a proven null
+//! pointer constant, so pointer `Eq`/`Ne` against null stays clean only for
+//! non-state-3 operands. Scalar loads from state 2 (the literal's actual
+//! bytes) and pointer-to-bool non-null tests clear taint unless state 3;
+//! integer/float comparisons, int-to-bool casts, branch conditions and returns
+//! keep it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::global_replay_fn::is_read_only_inst;
 use super::global_replay_taint_state::{
-    CLEAN, Taint, array_element_carries_address, clean_value, combine_taint, is_bool_type,
-    is_pointer_type, loaded_target_carries_address, merge_state, taint,
+    CLEAN, Taint, cast_result, clean_value, combine_taint, derived, index_result, is_bool_type,
+    is_pointer_type, load_ptr_result, merge_state, ptr_add_result, taint,
 };
 use super::*;
 
@@ -141,6 +143,7 @@ fn simulate_inst(
             stack.push(Taint {
                 state: 0,
                 null: true,
+                unsafe_deref: false,
             });
             true
         }
@@ -153,26 +156,17 @@ fn simulate_inst(
         }
         InstructionV2::LoadPtrAt { ptr_ty, .. } => {
             let Some(ptr) = stack.pop() else { return false };
-            let state = if ptr.state == 0 {
-                0
-            } else if loaded_target_carries_address(table, *ptr_ty) {
-                2
-            } else if ptr.state == 1 {
-                1
-            } else {
-                0
-            };
-            stack.push(taint(state));
+            stack.push(load_ptr_result(ptr, table, *ptr_ty));
             true
         }
-        InstructionV2::PtrAddAt { .. } => {
+        InstructionV2::PtrAddAt { ptr_ty, .. } => {
             let Some(offset) = stack.pop() else {
                 return false;
             };
             let Some(base) = stack.pop() else {
                 return false;
             };
-            stack.push(taint(combine_taint(offset.state, base.state)));
+            stack.push(ptr_add_result(base, offset, table, *ptr_ty));
             true
         }
         InstructionV2::IndexArrayAt { ty, .. } => {
@@ -182,12 +176,7 @@ fn simulate_inst(
             let Some(array) = stack.pop() else {
                 return false;
             };
-            let base = if array_element_carries_address(table, *ty) && array.state != 0 {
-                2
-            } else {
-                0
-            };
-            stack.push(taint(combine_taint(base, index.state)));
+            stack.push(index_result(array, index, table, *ty));
             true
         }
         InstructionV2::CastAt { from, to, mode, .. } => {
@@ -197,15 +186,14 @@ fn simulate_inst(
             let pointer_to_bool = *mode == CastMode::ScalarToBool
                 && is_pointer_type(table, *from)
                 && is_bool_type(table, *to);
-            if pointer_to_bool {
-                stack.push(CLEAN);
-            } else {
-                let null = value.null && matches!(mode, CastMode::PtrToPtr | CastMode::IntToPtr);
-                stack.push(Taint {
-                    state: value.state,
-                    null,
-                });
-            }
+            stack.push(cast_result(
+                value,
+                table,
+                *from,
+                *to,
+                *mode,
+                pointer_to_bool,
+            ));
             true
         }
         InstructionV2::CompareAt { ty, op, .. } => {
@@ -213,13 +201,21 @@ fn simulate_inst(
             let Some(lhs) = stack.pop() else { return false };
             let null_test = is_pointer_type(table, *ty)
                 && matches!(op, CompareOpV2::Eq | CompareOpV2::Ne)
+                && lhs.state != 3
+                && rhs.state != 3
+                && !lhs.unsafe_deref
+                && !rhs.unsafe_deref
                 && (lhs.null || rhs.null);
             let state = if null_test {
                 0
             } else {
                 combine_taint(lhs.state, rhs.state)
             };
-            stack.push(taint(state));
+            stack.push(Taint {
+                state,
+                null: false,
+                unsafe_deref: state != 0,
+            });
             true
         }
         InstructionV2::IntOpAt { op, .. } => {
@@ -240,18 +236,14 @@ fn simulate_inst(
     }
 }
 
-fn pop_operand_taint(stack: &mut Vec<Taint>, count: usize) -> Option<u8> {
-    let mut state = 0;
-    for _ in 0..count {
-        state = combine_taint(state, stack.pop()?.state);
-    }
-    Some(state)
-}
-
 fn push_operand_taint(stack: &mut Vec<Taint>, count: usize) -> bool {
-    let Some(state) = pop_operand_taint(stack, count) else {
-        return false;
-    };
-    stack.push(taint(state));
+    let mut touched = false;
+    for _ in 0..count {
+        let Some(value) = stack.pop() else {
+            return false;
+        };
+        touched |= value.state != 0;
+    }
+    stack.push(if touched { derived(true) } else { CLEAN });
     true
 }

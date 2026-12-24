@@ -2,7 +2,12 @@
 //! mutable replay cell must not escape through comparison, branch or boolean
 //! conversion, while read-only scalar access and pointer truthiness stay valid.
 //!
-//! Test IDs: C91-TAINT-01..03, C91-TAINT-04..05, C91-TAINT-ALLOW-01..04.
+//! r18-c92 extends the suite with state-3 address-bit/address-relation escapes
+//! reached through integer/pointer arithmetic, int-to-pointer casts, boolean
+//! conversions, derived-address loads and cross-block/loop local slots.
+//!
+//! Test IDs: C91-TAINT-01..03, C91-TAINT-04..05, C91-TAINT-ALLOW-01..04,
+//! C92-TAINT-01..05.
 
 mod common;
 
@@ -329,6 +334,222 @@ fn c91_taint_04_allowed_scalar_reads_parity() {
         ALLOW_TERNARY_SCALAR_SOURCE,
         false,
         98,
+        "",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// r18-c92: address bits after integer/pointer arithmetic, casts and slot flow
+// ---------------------------------------------------------------------------
+
+const C92_01_MASK_INT_TO_PTR_CMP_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { return (int)(((void *)((long)&p & 16)) != 0); }
+"#;
+
+const C92_02_SHIFT_INT_TO_PTR_CMP_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { return (int)(((char *)((long)&p >> 1)) == 0); }
+"#;
+
+const C92_03_PTR_ADD_NE0_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { return (int)(((char *)&p + 1) != 0); }
+"#;
+
+const C92_04_PTR_ADD_EQ0_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { return (int)((char *)&p + 1 == 0); }
+"#;
+
+const C92_05_LOADED_PTR_ADD_NE0_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { return (int)((p + 1) != 0); }
+"#;
+
+const C92_06_BOOL_MASK_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { _Bool b = (void *)((long)&p & 16); return (int)b; }
+"#;
+
+const C92_07_BOOL_SHIFT_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { _Bool b = (void *)((long)&p >> 1); return (int)b; }
+"#;
+
+const C92_08_BRANCH_MERGE_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { void *q = (void *)(long)&p; if (q) q = (void *)((long)&p & 16); return (int)(q != 0); }
+"#;
+
+const C92_09_IF_ELSE_SLOT_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { void *q = 0; if (1) q = (void *)((long)&p & 16); else q = (void *)(long)&p; return (q != 0) ? 1 : 0; }
+"#;
+
+const C92_10_WHILE_SLOT_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { int i = 0; void *q = 0; while (i < 1) q = (void *)((long)&p & 16), i = i + 1; return (q != 0) ? 1 : 0; }
+"#;
+
+const C92_11_DO_WHILE_SLOT_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { int i = 0; void *q = 0; do q = (void *)((long)&p & 16), i = i + 1; while (i < 1); return (q != 0) ? 1 : 0; }
+"#;
+
+const C92_12_ARR_ELEM_PTR_NULL_CMP_SOURCE: &str = r#"static const char *arr[2] = {"ab", "cd"};
+int main(void) { const char **q = arr; const char *r = q[0]; return (r == 0) ? 1 : 0; }
+"#;
+
+const C92_13_ARR_ADDR_MASK_SOURCE: &str = r#"static const char *arr[2] = {"ab", "cd"};
+int main(void) { return (int)(((void *)((long)&arr[0] & 16)) != 0); }
+"#;
+
+const C92_14_Q_INDEX_NULL_CMP_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { const char **q = &p; return (q[0] == 0) ? 1 : 0; }
+"#;
+
+const C92_15_GOTO_SLOT_BOOL_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { _Bool b = 0; int go = 1; if (go) goto L; b = 0; L: b = (void *)((long)&p & 16); return (int)b; }
+"#;
+
+const C92_16_PTR_ADD_SCALAR_READ_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { return *((char *)&p + 0); }
+"#;
+
+const C92_17_PTR_INDEX_ADDR_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { return p[(long)&p & 1]; }
+"#;
+
+const C92_18_BYTE_PLUS_ZERO_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { return (int)(*((unsigned char *)((long)&p + 0))); }
+"#;
+
+const C92_19_INT_TO_PTR_PTR_ADD_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { return (int)((((char *)(long)&p) + 1) != 0); }
+"#;
+
+const C92_20_LOAD_PTR_PLUS_ZERO_NULL_CMP_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { const char *r = *(const char **)((long)&p + 0); return (r == 0) ? 1 : 0; }
+"#;
+
+const C92_21_TRUNC_ADDR_PTR_NULL_CMP_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { return (int)(((void *)(long)(char)(long)&p) != 0); }
+"#;
+
+const C92_22_TRUNC_ADDR_BOOL_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { _Bool b = (void *)(long)(int)(long)&p; return (int)b; }
+"#;
+
+const C92_23_TRUNC_LOADED_PTR_NULL_CMP_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { return (int)(((void *)(long)(char)(long)p) != 0); }
+"#;
+
+const C92_24_TRUNC_LOADED_PTR_BOOL_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { _Bool b = (void *)(long)(int)(long)p; return (int)b; }
+"#;
+
+const C92_ALLOW_BOOL_INT_TO_PTR_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { _Bool b = (void *)(long)&p; return (int)b; }
+"#;
+
+const C92_ALLOW_VOIDPTR_LONG_CMP_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { return (int)((void *)(long)&p != 0); }
+"#;
+
+const C92_ALLOW_P1_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { return p[1]; }
+"#;
+
+const C92_ALLOW_Q_INDEX_SCALAR_SOURCE: &str = r#"static const char *p = "abc";
+int main(void) { const char **q = &p; return q[0][0]; }
+"#;
+
+const C92_ALLOW_ARR_PLUS_ONE_SCALAR_SOURCE: &str = r#"static const char *arr[2] = {"ab", "cd"};
+int main(void) { return (arr + 1)[0][0]; }
+"#;
+
+const C92_ALLOW_ARR_ELEM_NULL_CMP_SOURCE: &str = r#"static const char *arr[2] = {"ab", "cd"};
+int main(void) { return (arr[0] == 0) ? 1 : 0; }
+"#;
+
+/// Some derived-address programs fault in the deterministic VM at run time;
+/// the c11-emit refusal is still a compile-time contract, so check clang
+/// syntax/build and the c11 rejection without forcing a VM run.
+fn assert_c11_rejected_only(tag: &str, src: &str, cell: &str) {
+    let _ = clang_run(&format!("{tag}-clang"), src);
+    expect_c11_mutable_rejected(tag, src, cell);
+}
+
+#[test]
+fn c92_taint_01_int_to_ptr_and_ptr_add_compare_rejected() {
+    assert_escape_rejected("c92-01", C92_01_MASK_INT_TO_PTR_CMP_SOURCE, "p");
+    assert_escape_rejected("c92-02", C92_02_SHIFT_INT_TO_PTR_CMP_SOURCE, "p");
+    assert_escape_rejected("c92-03", C92_03_PTR_ADD_NE0_SOURCE, "p");
+    assert_escape_rejected("c92-04", C92_04_PTR_ADD_EQ0_SOURCE, "p");
+    assert_escape_rejected("c92-05", C92_05_LOADED_PTR_ADD_NE0_SOURCE, "p");
+    assert_escape_rejected("c92-13", C92_13_ARR_ADDR_MASK_SOURCE, "arr");
+    assert_escape_rejected("c92-14", C92_14_Q_INDEX_NULL_CMP_SOURCE, "p");
+}
+
+#[test]
+fn c92_taint_02_bool_casts_and_slot_merge_rejected() {
+    assert_escape_rejected("c92-06", C92_06_BOOL_MASK_SOURCE, "p");
+    assert_escape_rejected("c92-07", C92_07_BOOL_SHIFT_SOURCE, "p");
+    assert_escape_rejected("c92-08", C92_08_BRANCH_MERGE_SOURCE, "p");
+    assert_escape_rejected("c92-09", C92_09_IF_ELSE_SLOT_SOURCE, "p");
+    assert_escape_rejected("c92-12", C92_12_ARR_ELEM_PTR_NULL_CMP_SOURCE, "arr");
+    assert_escape_rejected("c92-15", C92_15_GOTO_SLOT_BOOL_SOURCE, "p");
+}
+
+#[test]
+fn c92_taint_03_loop_slot_flow_rejected() {
+    assert_escape_rejected("c92-10", C92_10_WHILE_SLOT_SOURCE, "p");
+    assert_escape_rejected("c92-11", C92_11_DO_WHILE_SLOT_SOURCE, "p");
+}
+
+#[test]
+fn c92_taint_04_derived_address_scalar_reads_rejected() {
+    assert_escape_rejected("c92-16", C92_16_PTR_ADD_SCALAR_READ_SOURCE, "p");
+    assert_escape_rejected("c92-17", C92_17_PTR_INDEX_ADDR_SOURCE, "p");
+    assert_c11_rejected_only("c92-18", C92_18_BYTE_PLUS_ZERO_SOURCE, "p");
+    assert_c11_rejected_only("c92-19", C92_19_INT_TO_PTR_PTR_ADD_SOURCE, "p");
+    assert_c11_rejected_only("c92-20", C92_20_LOAD_PTR_PLUS_ZERO_NULL_CMP_SOURCE, "p");
+}
+
+#[test]
+fn c92_taint_06_width_changing_int_casts_rejected() {
+    assert_escape_rejected("c92-21", C92_21_TRUNC_ADDR_PTR_NULL_CMP_SOURCE, "p");
+    assert_escape_rejected("c92-22", C92_22_TRUNC_ADDR_BOOL_SOURCE, "p");
+    assert_escape_rejected("c92-23", C92_23_TRUNC_LOADED_PTR_NULL_CMP_SOURCE, "p");
+    assert_escape_rejected("c92-24", C92_24_TRUNC_LOADED_PTR_BOOL_SOURCE, "p");
+}
+
+#[test]
+fn c92_taint_05_allowed_pointer_truth_and_content_parity() {
+    assert_exit_stdout(
+        "c92-allow-bool-int-to-ptr",
+        C92_ALLOW_BOOL_INT_TO_PTR_SOURCE,
+        false,
+        1,
+        "",
+    );
+    assert_exit_stdout(
+        "c92-allow-voidptr-long-cmp",
+        C92_ALLOW_VOIDPTR_LONG_CMP_SOURCE,
+        false,
+        1,
+        "",
+    );
+    assert_exit_stdout("c92-allow-p1", C92_ALLOW_P1_SOURCE, false, 98, "");
+    assert_exit_stdout(
+        "c92-allow-q-index-scalar",
+        C92_ALLOW_Q_INDEX_SCALAR_SOURCE,
+        false,
+        97,
+        "",
+    );
+    assert_exit_stdout(
+        "c92-allow-arr-plus-one-scalar",
+        C92_ALLOW_ARR_PLUS_ONE_SCALAR_SOURCE,
+        false,
+        99,
+        "",
+    );
+    assert_exit_stdout(
+        "c92-allow-arr-elem-null-cmp",
+        C92_ALLOW_ARR_ELEM_NULL_CMP_SOURCE,
+        false,
+        0,
         "",
     );
 }

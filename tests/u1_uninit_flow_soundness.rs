@@ -966,3 +966,77 @@ int main(void) { return 0; }
         );
     }
 }
+
+// ---- B-4: check runs the same whole-program verifier for WholeProjectV2 ----
+
+fn check_single_file(tag: &str, profile: &str, file: &str, src: &str) -> CheckOutcome {
+    let p = TempProject::new(tag);
+    p.write(file, src);
+    p.write(
+        "project.json",
+        &format!(
+            "{{\"language_profile\":\"{profile}\",\"target\":\"utiny-vm64-v2\",\"files\":[\"{file}\"]}}"
+        ),
+    );
+    let input =
+        ProjectInput::from_manifest_file(p.path().join("project.json")).expect("load manifest");
+    Session::new().check(&input)
+}
+
+fn assert_ir_functions(tag: &str, out: &CheckOutcome, needle: &str) {
+    let found = out.diagnostics.iter().any(|d| {
+        d.code == "E-IR-FUNCTIONS"
+            && d.message.contains("reserved synthetic globals initializer")
+            && d.message.contains(needle)
+    });
+    assert!(
+        !out.ok && found,
+        "{tag}: expected E-IR-FUNCTIONS naming {needle}, got {:?}",
+        diags_of(out)
+    );
+}
+
+#[test]
+fn go_whole_project_check_matches_build_ir_verification() {
+    let reserved = "package main\n\nfunc __utiny_globals_init() int { return 7 }\n\nfunc main() {\n\t_ = __utiny_globals_init()\n}\n";
+    let out = check_single_file("u1-d-go1-reserved", "go1/0.2", "main.go", reserved);
+    assert_ir_functions("u1-d-go1-reserved", &out, "__utiny_globals_init");
+
+    let prefixed = "package main\n\nfunc __m2___utiny_globals_init() int { return 7 }\n\nfunc main() {\n\t_ = __m2___utiny_globals_init()\n}\n";
+    let out = check_single_file("u1-d-go1-prefixed", "go1/0.2", "main.go", prefixed);
+    assert_ir_functions("u1-d-go1-prefixed", &out, "__m2___utiny_globals_init");
+
+    let ordinary = "package main\n\nfunc helper(x int) int { return x + 1 }\n\nfunc main() {\n\t_ = helper(6)\n}\n";
+    let out = check_single_file("u1-d-go1-ok", "go1/0.2", "main.go", ordinary);
+    assert!(
+        out.ok,
+        "ordinary go1/0.2 check must stay green: {:?}",
+        diags_of(&out)
+    );
+
+    let library = "package foo\n\nfunc Bar(x int) int { return x + 1 }\n";
+    let out = check_single_file("u1-d-go1-lib", "go1/0.2", "main.go", library);
+    assert!(
+        out.ok,
+        "library package check must stay green: {:?}",
+        diags_of(&out)
+    );
+}
+
+#[test]
+fn python_reserved_name_check_stays_consistent() {
+    let reserved = "def __utiny_globals_init():\n    return 7\n\ndef main():\n    assert __utiny_globals_init() == 7\n\nmain()\n";
+    let out = check_single_file("u1-d-py-reserved", "py3/0.1", "main.py", reserved);
+    assert!(
+        out.ok,
+        "python reserved-name check must stay green (build accepts it): {:?}",
+        diags_of(&out)
+    );
+    let ordinary = "def main():\n    return 7\n";
+    let out = check_single_file("u1-d-py-ok", "py3/0.1", "main.py", ordinary);
+    assert!(
+        out.ok,
+        "ordinary python check must stay green: {:?}",
+        diags_of(&out)
+    );
+}

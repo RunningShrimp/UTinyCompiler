@@ -248,20 +248,36 @@ impl LanguageFrontend for Go1V2Frontend {
 
     fn compile_project(&self, ctx: &mut ProjectCompileContext<'_>) -> FrontendProjectOutput {
         let mut facts = AnalysisFacts::default();
-        let (prog, bag) = go1::compile_with_cache_bag(
-            &ctx.workspace.snapshot.files,
-            ctx.target,
-            ctx.snapshot_id,
-            ctx.require_entry,
-            ctx.collect_facts.then_some(&mut facts),
-            ctx.lex_cache
-                .as_mut()
-                .map(|c| &mut **c as &mut dyn LexCache),
-            ctx.body_cache_v2
-                .as_mut()
-                .map(|c| &mut **c as &mut dyn BodyCacheV2),
-            ctx.limits,
-        );
+        let (prog, bag) = if ctx.require_entry {
+            go1::compile_with_cache_bag(
+                &ctx.workspace.snapshot.files,
+                ctx.target,
+                ctx.snapshot_id,
+                true,
+                ctx.collect_facts.then_some(&mut facts),
+                ctx.lex_cache
+                    .as_mut()
+                    .map(|c| &mut **c as &mut dyn LexCache),
+                ctx.body_cache_v2
+                    .as_mut()
+                    .map(|c| &mut **c as &mut dyn BodyCacheV2),
+                ctx.limits,
+            )
+        } else {
+            go1::compile_check_bag(
+                &ctx.workspace.snapshot.files,
+                ctx.target,
+                ctx.snapshot_id,
+                ctx.collect_facts.then_some(&mut facts),
+                ctx.lex_cache
+                    .as_mut()
+                    .map(|c| &mut **c as &mut dyn LexCache),
+                ctx.body_cache_v2
+                    .as_mut()
+                    .map(|c| &mut **c as &mut dyn BodyCacheV2),
+                ctx.limits,
+            )
+        };
         FrontendProjectOutput {
             program: prog.map_or(FrontendProgram::None, FrontendProgram::V2),
             facts,

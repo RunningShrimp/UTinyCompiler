@@ -6,7 +6,7 @@ use utiny_core::project::{validate_profile, validate_profile_target_pair, valida
 use utiny_core::workspace::WorkspaceSnapshot;
 use utiny_frontends::registry::FrontendRegistry;
 use utiny_frontends::spi::{CompilationMode, FrontendProgram, ProjectCompileContext};
-use utiny_ir::v2::{ProgramIrV2, link_modules_v2_bag};
+use utiny_ir::v2::{ProgramIrV2, link_modules_v2_bag, verify_ir_v2};
 
 use crate::cache::CacheAccess;
 use crate::diagnostics;
@@ -142,7 +142,7 @@ pub(crate) fn analyze_workspace_bag(
                     Ok(out)
                 }
             });
-            let out = match out {
+            let mut out = match out {
                 Ok(o) => o,
                 Err(o) => *o,
             };
@@ -150,7 +150,22 @@ pub(crate) fn analyze_workspace_bag(
                 parallel::record_package_interfaces(profile, &out.package_interfaces, cache);
             }
             let prog = match out.program {
-                FrontendProgram::V2(p) => AnalyzedProgram::V2(Some(p)),
+                FrontendProgram::V2(p) => {
+                    // `build` verifies the whole program after this analysis;
+                    // `check` skips that verifier, so run the same whole-program
+                    // validation here for a program carrying a `main` entry.
+                    if !require_entry && p.functions.first().is_some_and(|f| f.name == "main") {
+                        match verify_ir_v2(p.clone(), profile) {
+                            Ok(_) => AnalyzedProgram::V2(Some(p)),
+                            Err(diag) => {
+                                out.diagnostics.push_boxed(diag);
+                                AnalyzedProgram::V2(None)
+                            }
+                        }
+                    } else {
+                        AnalyzedProgram::V2(Some(p))
+                    }
+                }
                 _ => AnalyzedProgram::V2(None),
             };
             (prog, out.diagnostics, Vec::new())

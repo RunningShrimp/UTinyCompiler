@@ -5,6 +5,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// declaration shadows an enclosing name and when a lexical scope ends,
     /// so inner bindings cannot activate outer guards or leak flag/flow state.
     pub(super) fn clear_shadowed_name_facts(&mut self, name: &str) {
+        self.clear_local_origins(name);
         self.invalidate_flow_facts(name);
         self.clear_guard_refs(name);
         self.flag_implies.remove(name);

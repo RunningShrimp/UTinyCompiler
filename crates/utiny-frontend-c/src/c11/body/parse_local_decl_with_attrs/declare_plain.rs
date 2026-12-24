@@ -27,6 +27,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.alloc_local_slot(&ty, span.clone())?
         };
         let mut poisoned_fp: Option<Option<String>> = None;
+        let mut decl_origins: Vec<ValueOrigin> = Vec::new();
         let mut has_init = false;
         let mut init_is_null = false;
         let mut null_sp: Option<Range<usize>> = None;
@@ -123,6 +124,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     return Err(err);
                 }
             }
+            if poisoned_fp.is_none() && !self.in_dead_state() {
+                decl_origins = self.declaration_origins(&name, &ty, &init, init_is_null);
+            }
         } else {
             if is_constexpr_local {
                 return Err(c11_error(
@@ -162,10 +166,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     } else {
                         ValueFact::Unknown
                     };
+                    loc.origins = std::mem::take(&mut decl_origins);
                 }
             } else {
                 self.register_local(
-                    name,
+                    name.clone(),
                     slot,
                     ty,
                     quals,
@@ -176,6 +181,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     null_sp,
                     span,
                 )?;
+                if !self.in_dead_state()
+                    && let Some(loc) = self.find_local_mut(&name)
+                {
+                    loc.origins = std::mem::take(&mut decl_origins);
+                }
             }
         }
         Ok(registered)

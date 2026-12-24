@@ -58,7 +58,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         for name in &pushed {
             self.truthy_locals.push(name.clone());
         }
+        self.conditional_expr_depth += 1;
         let right_res = self.lower_condition(right);
+        self.conditional_expr_depth -= 1;
         for _ in &pushed {
             self.truthy_locals.pop();
         }
@@ -94,7 +96,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.collect_truthy_when(cond, true, &mut yes_truthy);
         let mut no_truthy = Vec::new();
         self.collect_truthy_when(cond, false, &mut no_truthy);
-        self.lower_ternary_branches(yes_expr, no_expr, span, None, &yes_truthy, &no_truthy)
+        self.conditional_expr_depth += 1;
+        let res =
+            self.lower_ternary_branches(yes_expr, no_expr, span, None, &yes_truthy, &no_truthy);
+        self.conditional_expr_depth -= 1;
+        res
     }
 
     /// GNU `a ?: b` (GCC "Omitted Operands"): `a` has been lowered exactly
@@ -137,7 +143,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.emit(InstructionV2::StoreLocal(a_slot));
         self.emit(InstructionV2::LoadLocal(a_slot));
         self.emit_scalar_to_bool(&a_ty, &a.span())?;
-        self.lower_ternary_branches(b, b, span, Some((a, a_slot, a_ty)), &[], &[])
+        self.conditional_expr_depth += 1;
+        let res = self.lower_ternary_branches(b, b, span, Some((a, a_slot, a_ty)), &[], &[]);
+        self.conditional_expr_depth -= 1;
+        res
     }
 
     /// Shared `?:` branch skeleton: lowers both arms, unifies the result

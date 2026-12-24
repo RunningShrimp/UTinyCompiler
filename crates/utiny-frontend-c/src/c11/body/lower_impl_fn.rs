@@ -56,6 +56,7 @@ pub(super) fn lower_impl(
         BTreeMap::new()
     };
 
+    let origin_proofs_enabled = predicate_paths_enabled && pointer_origins_enabled(body_tokens);
     let mut initial_scope = BTreeMap::new();
     for (slot, param) in def.params.iter().enumerate() {
         let mut loc = Local::new(
@@ -127,6 +128,9 @@ pub(super) fn lower_impl(
         shadow_saves: vec![BTreeMap::new()],
         asm_goto: AsmGotoCtx::default(),
         block_fn_scopes: vec![BTreeMap::new()],
+        origin_proofs_enabled,
+        origin_fact_frames: Vec::new(),
+        conditional_expr_depth: 0,
     };
     // r18-c54: keep control-flow reachability (`current`) live even in the
     // diagnostic-only pass (`emit_ir == false`). Label goto snapshots,

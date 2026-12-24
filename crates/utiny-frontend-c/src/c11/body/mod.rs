@@ -111,6 +111,12 @@ mod parse_offsetof_path_fn;
 mod parse_postfix;
 mod parse_statement;
 mod parse_types_compatible_p_fn;
+mod pointer_origin_apply_fn;
+mod pointer_origin_capture_fn;
+mod pointer_origin_cond_fn;
+mod pointer_origin_interval_fn;
+mod pointer_origin_snapshot_fn;
+mod pointer_origin_types_fn;
 mod post_null_clear_fn;
 mod predicate_eval_fn;
 mod predicate_label_fn;
@@ -140,6 +146,10 @@ use lower_impl_fn::lower_impl;
 use lowerer_struct::{BodyLowerer, FlagState, InitSnap, InitSnapEntry};
 use max_parse_depth::{MAX_PARSE_DEPTH, collect_addressed_names};
 pub(super) use max_parse_depth::{Symbols, lower_bag};
+use pointer_origin_capture_fn::pointer_origins_enabled;
+use pointer_origin_types_fn::{
+    OriginFact, OriginSnap, OriginState, ParsedCondTag, ValueOrigin, parse_cond_tag,
+};
 use preserved_guards_fn::preserved_uninit_guards;
 use shadow_save_fn::ShadowSave;
 use slot_alloc_fn::SlotAllocator;

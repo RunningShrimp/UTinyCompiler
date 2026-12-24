@@ -24,6 +24,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         } else {
             ValueFact::Unknown
         };
+        let origins = self.assignment_origins(vname, compound, rhs_is_null);
+        let conditional_init = self.conditional_expr_depth > 0;
         if let Some(lm) = self.find_local_mut(vname) {
             lm.init = InitState::Initialized;
             lm.init_guard.clear();
@@ -32,6 +34,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             lm.definitely_null = rhs_is_null;
             lm.value_fact = value_fact;
             lm.null_assign_span = if rhs_is_null { Some(rhs.span()) } else { None };
+            lm.origins = origins;
+            lm.conditional_init = conditional_init;
         }
         self.clear_guard_refs(vname);
         self.invalidate_flow_facts(vname);

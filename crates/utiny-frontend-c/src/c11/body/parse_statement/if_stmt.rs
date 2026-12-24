@@ -7,6 +7,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let if_span = self.tokens[self.index - 1].span.clone();
         let entry_dead = self.const_dead;
         let entry_inits = self.snapshot_inits();
+        let entry_origins = self.snapshot_origin_state();
         let entry_guards = self.snapshot_guards();
         let entry_flags = self.snapshot_flags();
         let entry_flow = self.flow_truthy.clone();
@@ -38,6 +39,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.lower_condition(&cond)?;
         let (yes, no) = self.branch();
         let pre_inits = self.snapshot_inits();
+        let pre_origins = self.snapshot_origin_state();
         let pre_guards = self.snapshot_guards();
         let pre_flags = self.snapshot_flags();
         let pre_writes = self.snapshot_writes();
@@ -62,8 +64,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
             }
             self.apply_flag_implications(&cond, true);
+            self.apply_pointer_origin_proofs(&cond, true);
         }
+        let then_facts = if entry_dead == 0 && !then_dead {
+            self.origin_guard_facts_for(&cond, true)
+        } else {
+            Vec::new()
+        };
+        self.origin_fact_frames.push(then_facts);
         let then_res = self.parse_substatement();
+        self.origin_fact_frames.pop();
         let then_restored = self.flow_restored_fallthrough;
         self.truthy_locals.truncate(saved_truthy);
         if then_dead {
@@ -72,11 +82,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let then_term = then_res?;
         let then_exit = self.current;
         let then_inits = self.snapshot_inits();
+        let then_origins = self.snapshot_origin_state();
         let then_guards = self.snapshot_guards();
         let then_flags = self.snapshot_flags();
         let then_writes = self.changed_writes(&pre_writes);
         let then_flow = self.flow_truthy.clone();
         self.restore_inits(&pre_inits);
+        self.restore_origin_state(&pre_origins);
         self.restore_guards(&pre_guards);
         self.restore_flags(&pre_flags);
         self.flow_truthy = pre_flow.clone();
@@ -101,13 +113,23 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
             }
             self.apply_flag_implications(&cond, false);
+            if has_else && !else_dead {
+                self.apply_pointer_origin_proofs(&cond, false);
+            }
         }
         let mut else_restored = false;
         let else_term = if has_else {
             if else_dead {
                 self.const_dead += 1;
             }
+            let else_facts = if entry_dead == 0 && !else_dead {
+                self.origin_guard_facts_for(&cond, false)
+            } else {
+                Vec::new()
+            };
+            self.origin_fact_frames.push(else_facts);
             let else_res = self.parse_substatement();
+            self.origin_fact_frames.pop();
             else_restored = self.flow_restored_fallthrough;
             if else_dead {
                 self.const_dead -= 1;
@@ -119,6 +141,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.truthy_locals.truncate(saved_else_truthy);
         let else_flow = self.flow_truthy.clone();
         let else_inits = self.snapshot_inits();
+        let else_origins = self.snapshot_origin_state();
         let else_guards = self.snapshot_guards();
         let else_flags = self.snapshot_flags();
         let else_writes = self.changed_writes(&pre_else_writes);
@@ -130,16 +153,19 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             // genuinely restored sequential flow.
             if then_restored && !then_term {
                 self.restore_inits(&then_inits);
+                self.restore_origin_state(&then_origins);
                 self.restore_guards(&then_guards);
                 self.restore_flags(&then_flags);
                 self.flow_truthy = then_flow;
             } else if else_restored && !else_term {
                 self.restore_inits(&else_inits);
+                self.restore_origin_state(&else_origins);
                 self.restore_guards(&else_guards);
                 self.restore_flags(&else_flags);
                 self.flow_truthy = else_flow;
             } else {
                 self.restore_inits(&entry_inits);
+                self.restore_origin_state(&entry_origins);
                 self.restore_guards(&entry_guards);
                 self.restore_flags(&entry_flags);
                 self.flow_truthy = entry_flow;
@@ -154,10 +180,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 // assignments and guards must not pollute the live flow.
                 if cv == 0 {
                     self.restore_inits(&else_inits);
+                    self.restore_origin_state(&else_origins);
                     self.restore_guards(&else_guards);
                     self.restore_flags(&else_flags);
                 } else {
                     self.restore_inits(&then_inits);
+                    self.restore_origin_state(&then_origins);
                     self.restore_guards(&then_guards);
                     self.restore_flags(&then_flags);
                 }
@@ -178,6 +206,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     branch_span: &if_span,
                     cond_guards: (guard_true.as_deref(), guard_false.as_deref()),
                 });
+                self.merge_branch_origin_state(
+                    &then_origins,
+                    &else_origins,
+                    &then_inits,
+                    &else_inits,
+                    then_term,
+                    else_term,
+                );
                 self.merge_branch_flags(&then_flags, &else_flags, then_term, else_term);
                 if then_term && !has_else {
                     self.clear_null_facts_on_else_continuation(&cond, &else_truthy);

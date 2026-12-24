@@ -113,4 +113,10 @@ pub(super) struct BodyLowerer<'a, 'facts, 'bag> {
     pub(super) shadow_saves: Vec<BTreeMap<String, ShadowSave>>,
     /// AG-2 `asm goto` label bookkeeping (`asm_goto_flow.rs`).
     pub(super) asm_goto: AsmGotoCtx,
+    /// r18-K1: pointer-origin provenance passes enabled for this body.
+    pub(super) origin_proofs_enabled: bool,
+    /// r18-K1: condition facts of lexically enclosing `if` branches.
+    pub(super) origin_fact_frames: Vec<Vec<OriginFact>>,
+    /// r18-K1: non-zero inside ternary / short-circuit conditional branches.
+    pub(super) conditional_expr_depth: usize,
 }

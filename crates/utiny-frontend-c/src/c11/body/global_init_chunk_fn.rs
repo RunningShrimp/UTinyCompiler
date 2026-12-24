@@ -71,6 +71,9 @@ pub(super) fn build_global_init_chunk(
         shadow_saves: vec![BTreeMap::new()],
         asm_goto: AsmGotoCtx::default(),
         block_fn_scopes: vec![BTreeMap::new()],
+        origin_proofs_enabled: false,
+        origin_fact_frames: Vec::new(),
+        conditional_expr_depth: 0,
     };
     lowerer.current = Some(lowerer.new_block());
     let refs = super::global_init_refs_fn::referenced_cells(owned, symbols.globals);

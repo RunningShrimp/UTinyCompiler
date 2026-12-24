@@ -27,6 +27,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// names are never interpreted.
     pub(super) fn parse_asm_statement(&mut self) -> C11Result<bool> {
         let start = self.current_span();
+        self.clear_all_origins();
         if !(self.consume_kw("asm")
             || self.consume_kw("__asm__")
             || self.consume_kw("__asm")

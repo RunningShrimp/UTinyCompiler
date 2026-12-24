@@ -27,6 +27,8 @@ pub(super) struct Local {
     pub(super) value_fact: ValueFact,
     pub(super) init_guard: Vec<String>,
     pub(super) null_assign_span: Option<Range<usize>>,
+    pub(super) origins: Vec<ValueOrigin>,
+    pub(super) conditional_init: bool,
 }
 
 impl Local {
@@ -60,6 +62,8 @@ impl Local {
             value_fact: ValueFact::Unknown,
             init_guard: Vec::new(),
             null_assign_span: None,
+            origins: Vec::new(),
+            conditional_init: false,
         }
     }
 }

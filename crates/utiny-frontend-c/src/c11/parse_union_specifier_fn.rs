@@ -161,7 +161,7 @@ pub(super) fn parse_union_specifier(
         } else {
             env.specifier_is_fn_type = base_fn_type;
             let (fname, fty, _, fspan) =
-                parse_declarator(fbase, fquals, tokens, index, file, source_len, env)?;
+                parse_member_declarator(fbase, fquals, tokens, index, file, source_len, env)?;
             if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ":")
             {
                 super::parse_union_bitfield_fn::finish_named_union_bitfield(

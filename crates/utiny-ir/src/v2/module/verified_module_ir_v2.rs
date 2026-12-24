@@ -1,6 +1,20 @@
 use super::module_artifact::mod_err;
 use super::*;
 use crate::v2::module::verify_exports::{check_export_surface, check_export_unwind_surface};
+use crate::v2::{is_globals_init_linked_name, is_reserved_globals_init_user_name};
+use std::collections::BTreeSet;
+use utiny_core::diagnostic::Diagnostic;
+
+/// D1: a reserved synthetic globals initializer name is not a user-definable
+/// function name; the message names the function and the invariant reason.
+fn reserved_init_err(name: &str, detail: &str) -> Box<Diagnostic> {
+    mod_err(
+        "E-MOD-FORMAT",
+        &format!(
+            "function \"{name}\" is a reserved synthetic globals initializer name; user code may not define it ({detail})"
+        ),
+    )
+}
 
 #[derive(Debug, Clone)]
 pub struct VerifiedModuleIrV2 {
@@ -72,6 +86,7 @@ pub fn verify_module_ir_v2(module: ModuleIrV2) -> DiagnosticResult<VerifiedModul
             }
         }
     }
+    let init_set: BTreeSet<usize> = module.init_functions.iter().copied().collect();
     for &init_idx in &module.init_functions {
         let Some(f) = module.functions.get(init_idx) else {
             return Err(mod_err(
@@ -79,10 +94,27 @@ pub fn verify_module_ir_v2(module: ModuleIrV2) -> DiagnosticResult<VerifiedModul
                 "init_functions index out of bounds",
             ));
         };
+        if !is_globals_init_linked_name(&f.name) {
+            return Err(reserved_init_err(
+                &f.name,
+                "init_functions entry does not use the reserved name",
+            ));
+        }
         if !f.params.is_empty() || !f.results.is_empty() {
-            return Err(mod_err(
-                "E-MOD-FORMAT",
+            return Err(reserved_init_err(
+                &f.name,
                 "init function must have no parameters or return values",
+            ));
+        }
+    }
+    // D1 invariant: a function under the reserved synthetic initializer name
+    // (strict or linker-prefixed) is exactly an `init_functions` entry.
+    for (idx, f) in module.functions.iter().enumerate() {
+        let exact_listed = is_globals_init_linked_name(&f.name) && init_set.contains(&idx);
+        if is_reserved_globals_init_user_name(&f.name) && !exact_listed {
+            return Err(reserved_init_err(
+                &f.name,
+                "not registered in init_functions",
             ));
         }
     }

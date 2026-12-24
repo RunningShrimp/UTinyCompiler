@@ -144,8 +144,9 @@ pub(super) fn parse_struct_fields(
             // r18-c60: only the first pointer layer over a function-type
             // base collapses; a leading star already consumed that collapse.
             env.specifier_is_fn_type = base_fn_type && !ptr_had_stars;
-            let (fname, fty, _, fspan) =
-                parse_declarator(fbase_ptr, fptr_quals, tokens, index, file, source_len, env)?;
+            let (fname, fty, _, fspan) = parse_member_declarator(
+                fbase_ptr, fptr_quals, tokens, index, file, source_len, env,
+            )?;
             if !seen_names.insert(fname.clone()) {
                 return Err(c11_error(
                     file,

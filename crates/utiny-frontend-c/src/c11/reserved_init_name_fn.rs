@@ -13,13 +13,17 @@ use super::*;
 const RESERVED_INIT_NAME_NOTE: &str =
     "reserved by the implementation (synthetic globals initializer)";
 
-/// `Err(E-C11-DECLARATION)` when `name` is a strict synthetic initializer name.
+/// `Err(E-C11-DECLARATION)` when `name` is a synthetic initializer name in
+/// either the strict module form or the linker's `__m<digits>_` prefix form
+/// (D4, r18-c97).
 pub(crate) fn reject_reserved_init_name(
     file: &str,
     name: &str,
     span: Range<usize>,
 ) -> C11Result<()> {
-    if !utiny_ir::v2::is_globals_init_name(name) {
+    if !(utiny_ir::v2::is_globals_init_name(name)
+        || utiny_ir::v2::is_globals_init_linked_name(name))
+    {
         return Ok(());
     }
     Err(c11_error(

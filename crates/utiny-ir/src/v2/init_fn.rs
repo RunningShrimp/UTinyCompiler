@@ -45,6 +45,16 @@ pub fn is_globals_init_linked_name(name: &str) -> bool {
     is_strict_name(strip_module_prefix(name))
 }
 
+/// Whether a user-visible function's final namespace segment is a reserved
+/// synthetic initializer name. Frontends such as Python (`module:fn`) and
+/// Rust/MiniLang (`module::fn`) namespace their IR names, but source code
+/// naming the reserved function still has to be refused (r18-c97 D1).
+pub fn is_reserved_globals_init_user_name(name: &str) -> bool {
+    let after_path = name.rsplit("::").next().unwrap_or(name);
+    let leaf = after_path.rsplit(':').next().unwrap_or(after_path);
+    is_globals_init_name(leaf) || is_globals_init_linked_name(leaf)
+}
+
 /// Synthetic initializer function (module IR, unprefixed name).
 pub fn is_globals_init(f: &FunctionIrV2) -> bool {
     f.params.is_empty() && f.results.is_empty() && is_globals_init_name(&f.name)

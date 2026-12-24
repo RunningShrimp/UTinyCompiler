@@ -8,7 +8,7 @@ pub mod inst;
 pub mod inst_span;
 pub use init_fn::{
     is_globals_init, is_globals_init_linked, is_globals_init_linked_name, is_globals_init_name,
-    mentions_globals_init_marker,
+    is_reserved_globals_init_user_name, mentions_globals_init_marker,
 };
 pub use inst_span::instruction_span;
 pub mod lift_v1;

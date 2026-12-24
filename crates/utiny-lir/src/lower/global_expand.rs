@@ -20,6 +20,18 @@ pub enum GlobalMode {
     Module,
 }
 
+/// D2 (r18-c97): Module IR keeps the frontend's unprefixed strict name; a
+/// linked whole program carries the linker's `__m<idx>_` prefix. Each mode
+/// must recognize only its own naming form, so a prefixed user name in module
+/// mode (or an unprefixed one in a linked program) is never treated as the
+/// synthetic initializer.
+fn is_init_function(f: &FunctionIrV2, mode: GlobalMode) -> bool {
+    match mode {
+        GlobalMode::Module => utiny_ir::v2::is_globals_init(f),
+        GlobalMode::WholeProgram => utiny_ir::v2::is_globals_init_linked(f),
+    }
+}
+
 /// R2-01 rework: the C frontend materializes file-scope globals as named
 /// GlobalCell storage initialized once by a synthetic
 /// `__utiny_globals_init*` function that the linker prepends to the entry
@@ -40,7 +52,7 @@ pub(super) fn expand_module_globals(
     let init_indices: Vec<usize> = functions
         .iter()
         .enumerate()
-        .filter(|(_, f)| utiny_ir::v2::is_globals_init_linked(f))
+        .filter(|(_, f)| is_init_function(f, mode))
         .map(|(i, _)| i)
         .collect();
     let marker_collision = global_init_marker::collision(&functions);
@@ -177,10 +189,7 @@ pub(super) fn expand_module_globals(
     // reference lowers to `CellAddr` directly.
     if mode == GlobalMode::Module {
         mutable_cells.extend(segment_names.iter().cloned());
-        for f in functions
-            .iter()
-            .filter(|f| !utiny_ir::v2::is_globals_init_linked(f))
-        {
+        for f in functions.iter().filter(|f| !is_init_function(f, mode)) {
             for blk in &f.blocks {
                 for inst in &blk.instructions {
                     if let InstructionV2::GlobalCell { name, .. } = inst {
@@ -197,7 +206,7 @@ pub(super) fn expand_module_globals(
     // would silently shift every later callee by one. They are uncalled
     // after the retain above, so lowering them is dead but harmless.
     for f in functions.iter_mut() {
-        if utiny_ir::v2::is_globals_init_linked(f) {
+        if is_init_function(f, mode) {
             // The init body keeps VM-only slot usage (StoreLocal into an
             // undeclared working slot), which the LIR slot map rejects. The
             // calls were retained away above, so the body is dead: replace

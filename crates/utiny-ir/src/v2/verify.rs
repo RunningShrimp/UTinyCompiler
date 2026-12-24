@@ -23,6 +23,8 @@ mod function;
 mod helpers;
 mod ir;
 mod ir_asm_unit;
+#[cfg(test)]
+mod ir_reserved_init_test;
 mod types_state;
 mod ub_lifetime;
 

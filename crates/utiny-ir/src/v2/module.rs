@@ -15,6 +15,8 @@ mod library_artifact;
 mod module_artifact;
 mod module_format_v1;
 mod verified_module_ir_v2;
+#[cfg(test)]
+mod verified_module_ir_v2_test;
 mod verify_exports;
 
 pub(crate) use canonical_type::format_canonical_type;

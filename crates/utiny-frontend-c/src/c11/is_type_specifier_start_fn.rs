@@ -137,6 +137,25 @@ pub(crate) fn parse_declarator(
     Ok((name, ty, quals, span))
 }
 
+/// D3 (r18-c97): struct/union member names live in their own namespace and
+/// cannot collide with the reserved synthetic initializer function name, so
+/// member declarators parse through the same grammar without the reserved
+/// name check. File/block objects, typedefs, enum constants, functions and
+/// parameters keep `parse_declarator` / `parse_param_declarator`.
+pub(crate) fn parse_member_declarator(
+    base_ty: C11Type,
+    base_quals: Qualifiers,
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+) -> C11Result<(String, C11Type, Qualifiers, Range<usize>)> {
+    parse_declarator_impl(
+        base_ty, base_quals, tokens, index, file, source_len, env, false,
+    )
+}
+
 pub(super) fn parse_param_declarator(
     base_ty: C11Type,
     base_quals: Qualifiers,

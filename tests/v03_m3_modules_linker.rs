@@ -393,8 +393,10 @@ fn test_v03_m3_linker_relocation_all_types_and_instructions() {
             terminator: TerminatorV2::Return { count: 1 },
         }],
     };
+    // r18-c97 D1: `init_functions` entries must carry the reserved synthetic
+    // globals-initializer name; this fixture hand-builds a module IR.
     let f_init = FunctionIrV2 {
-        name: "init0".to_owned(),
+        name: "__utiny_globals_init".to_owned(),
         params: Vec::new(),
         results: Vec::new(),
         entry: 0,

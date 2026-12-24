@@ -123,9 +123,31 @@ pub fn verify_ir_v2(
 
     let mut names = BTreeSet::new();
     let mut local_counts = Vec::with_capacity(program.functions.len());
+    // D1: the linker always prefixes synthetic init functions (`__m<idx>_`),
+    // so an unprefixed strict reserved name can only be user code. Prefixed
+    // reserved names are legitimate only in linker output (entry exported at
+    // index 0) and must keep the empty synthetic signature.
+    let linked_program = program.exports.get("main") == Some(&0);
     for func in &program.functions {
         if !names.insert(func.name.as_str()) {
             return Err(invalid("E-IR-FUNCTIONS", "function names must be unique"));
+        }
+        let strict_reserved = crate::v2::is_globals_init_name(&func.name);
+        let linked_reserved = crate::v2::is_globals_init_linked_name(&func.name);
+        let namespaced_reserved = crate::v2::is_reserved_globals_init_user_name(&func.name);
+        let legitimate_linked = linked_program
+            && linked_reserved
+            && !strict_reserved
+            && func.params.is_empty()
+            && func.results.is_empty();
+        if namespaced_reserved && !legitimate_linked {
+            return Err(invalid(
+                "E-IR-FUNCTIONS",
+                &format!(
+                    "function \"{}\" is a reserved synthetic globals initializer name; user code may not define it",
+                    func.name
+                ),
+            ));
         }
         // Route C lazy stubs (design 2026-12-11 §3.2): a `__lazy:<key>` function
         // is a placeholder swapped for its side-table body by the VM on first

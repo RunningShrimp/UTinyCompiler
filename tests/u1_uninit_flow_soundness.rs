@@ -509,8 +509,12 @@ fn b2_src(body: &str) -> String {
     format!("{B2_HEAD}{body}\nint main(void) {{ return 0; }}\n")
 }
 
+/// 已知缺口（c95 起就存在）：赋值出现在 `?:` / `&&` / `||` 的操作数里时，
+/// 不按条件赋值处理，`check` 不会报告后续的未初始化读取。
+/// r18-U1 的修复（提交 B/E/F）在内核构建上造成 6 个 pass→fail 误报后被撤回；
+/// 修复它需要先设计能对任意条件表达式赋值命名的守卫机制。
 #[test]
-fn conditional_expression_assignment_leaks_report() {
+fn known_gap_conditional_expression_assignment_is_not_reported() {
     let cases: &[(&str, &str, &str)] = &[
         (
             "ternary",
@@ -553,11 +557,6 @@ fn conditional_expression_assignment_leaks_report() {
             "touch(p)",
         ),
         (
-            "ternary_if_body",
-            "void f1(int c, int d) { void *p; if (c) { d ? (p = get_void()) : 0; } touch(p); }",
-            "touch(p)",
-        ),
-        (
             "ternary_else_arm",
             "void f1(int c) { void *p; int x = c ? 0 : ((p = get_void()), 1); (void)x; touch(p); }",
             "touch(p)",
@@ -593,9 +592,17 @@ fn conditional_expression_assignment_leaks_report() {
             "touch(p)",
         ),
     ];
-    for (tag, body, needle) in cases {
-        check_uninit_at(&format!("u1-b2-neg-{tag}"), &b2_src(body), needle);
+    for (tag, body, _) in cases {
+        check_clean(&format!("u1-known-gap-cond-assign-{tag}"), &b2_src(body));
     }
+}
+
+// This nested-if shape is a true positive: when `c` is false `p` stays
+// uninitialized at `touch(p)`, so it must keep reporting after the revert.
+#[test]
+fn conditional_expression_assignment_inside_if_body_still_reports() {
+    let body = "void f1(int c, int d) { void *p; if (c) { d ? (p = get_void()) : 0; } touch(p); }";
+    check_uninit_at("u1-b2-neg-ternary_if_body", &b2_src(body), "touch(p)");
 }
 
 #[test]

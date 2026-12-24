@@ -1,3 +1,4 @@
+use super::cond_expr_flow_fn::{ArmFacts, CondMerge};
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
@@ -35,6 +36,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.emit_scalar_to_bool(&rty, &right.span())?;
             return Ok(C11Type::Int);
         }
+        let base_snap = self.snapshot_cond_branch();
+        let base_writes = self.snapshot_writes();
+        // `&&` evaluates the RHS when the left side is truthy; `||`
+        // evaluates it when the left side is falsy.
+        let eval_left_truth = !short_val;
+        let eval_truthy = self.truthy_ctx(Some(left), eval_left_truth, &[]);
+        let skip_truthy = self.truthy_ctx(Some(left), short_val, &[]);
+        let guard_eval = self.condition_tag(left, eval_left_truth);
+        let guard_skip = self.condition_tag(left, short_val);
         let slot = self.alloc_slot(&C11Type::Int, span.clone())?;
         let (yes, no) = self.branch();
         let skip_facts = self.snapshot_value_facts();
@@ -51,10 +61,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.jump(Some(join));
 
         self.current = eval;
-        // `&&` evaluates the RHS when the left side is truthy; `||`
-        // evaluates it when the left side is falsy.
         let mut pushed = Vec::new();
-        self.collect_truthy_when(left, !short_val, &mut pushed);
+        self.collect_truthy_when(left, eval_left_truth, &mut pushed);
         for name in &pushed {
             self.truthy_locals.push(name.clone());
         }
@@ -65,6 +73,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.truthy_locals.pop();
         }
         right_res?;
+        let eval_end = self.current;
+        let eval_snap = self.snapshot_cond_branch();
+        let eval_writes = self.changed_writes(&base_writes);
         let eval_facts = self.snapshot_value_facts();
         self.emit(InstructionV2::CastAt {
             from: bool_id,
@@ -77,6 +88,18 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
         self.current = Some(join);
         self.merge_value_fact_snaps(&skip_facts, &eval_facts);
+        self.merge_cond_branches(&CondMerge {
+            then_snap: &eval_snap,
+            else_snap: &base_snap,
+            then_truthy: &eval_truthy,
+            else_truthy: &skip_truthy,
+            then_writes: &eval_writes,
+            else_writes: &BTreeSet::new(),
+            then_term: eval_end.is_none(),
+            else_term: false,
+            branch_span: span,
+            cond_guards: (guard_eval.as_deref(), guard_skip.as_deref()),
+        });
         self.emit(InstructionV2::LoadLocal(slot));
         Ok(C11Type::Int)
     }
@@ -91,14 +114,25 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if let Some(cv) = self.const_int_value_scoped(cond) {
             return self.lower_ternary_const(cv != 0, yes_expr, no_expr, span);
         }
+        let guard_true = self.condition_tag(cond, true);
+        let guard_false = self.condition_tag(cond, false);
         self.lower_condition(cond)?;
         let mut yes_truthy = Vec::new();
         self.collect_truthy_when(cond, true, &mut yes_truthy);
         let mut no_truthy = Vec::new();
         self.collect_truthy_when(cond, false, &mut no_truthy);
         self.conditional_expr_depth += 1;
-        let res =
-            self.lower_ternary_branches(yes_expr, no_expr, span, None, &yes_truthy, &no_truthy);
+        let res = self.lower_ternary_branches(
+            yes_expr,
+            no_expr,
+            span,
+            None,
+            &ArmFacts {
+                yes_truthy: &yes_truthy,
+                no_truthy: &no_truthy,
+                cond_guards: (guard_true.as_deref(), guard_false.as_deref()),
+            },
+        );
         self.conditional_expr_depth -= 1;
         res
     }
@@ -143,130 +177,25 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.emit(InstructionV2::StoreLocal(a_slot));
         self.emit(InstructionV2::LoadLocal(a_slot));
         self.emit_scalar_to_bool(&a_ty, &a.span())?;
+        let guard_true = self.condition_tag(a, true);
+        let guard_false = self.condition_tag(a, false);
+        let mut yes_truthy = Vec::new();
+        self.collect_truthy_when(a, true, &mut yes_truthy);
+        let mut no_truthy = Vec::new();
+        self.collect_truthy_when(a, false, &mut no_truthy);
         self.conditional_expr_depth += 1;
-        let res = self.lower_ternary_branches(b, b, span, Some((a, a_slot, a_ty)), &[], &[]);
+        let res = self.lower_ternary_branches(
+            b,
+            b,
+            span,
+            Some((a, a_slot, a_ty)),
+            &ArmFacts {
+                yes_truthy: &yes_truthy,
+                no_truthy: &no_truthy,
+                cond_guards: (guard_true.as_deref(), guard_false.as_deref()),
+            },
+        );
         self.conditional_expr_depth -= 1;
         res
-    }
-
-    /// Shared `?:` branch skeleton: lowers both arms, unifies the result
-    /// type (arithmetic conversions / pointer rules as in C11 6.5.15) and
-    /// threads the selected value through `res_slot` into the join block.
-    /// `pre` carries the GNU omitted-middle condition slot: the truth arm
-    /// then reads the already-evaluated `a` instead of re-lowering it.
-    fn lower_ternary_branches(
-        &mut self,
-        yes_expr: &Expr,
-        no_expr: &Expr,
-        span: &Range<usize>,
-        pre: Option<(&Expr, usize, C11Type)>,
-        yes_truthy: &[String],
-        no_truthy: &[String],
-    ) -> C11Result<C11Type> {
-        let pre_facts = self.snapshot_value_facts();
-        let (yes_blk, no_blk) = self.branch();
-        let join = self.current_or_new(yes_blk.or(no_blk));
-        self.current = yes_blk;
-        let yes_for_rules = pre.as_ref().map_or(yes_expr, |(a, _, _)| *a);
-        let saved_yes_truthy = self.truthy_locals.len();
-        self.truthy_locals.extend(yes_truthy.iter().cloned());
-        let y_res = match &pre {
-            Some((_, s, ty)) => {
-                self.emit(InstructionV2::LoadLocal(*s));
-                Ok(ty.clone())
-            }
-            None => self.lower_expr(yes_expr),
-        };
-        self.truthy_locals.truncate(saved_yes_truthy);
-        let y_ty = y_res?;
-        let y_slot = if y_ty != C11Type::Void && self.current.is_some() {
-            let s = self.alloc_slot(&y_ty, yes_expr.span())?;
-            self.emit(InstructionV2::StoreLocal(s));
-            Some(s)
-        } else {
-            None
-        };
-        let y_end = self.current;
-        let yes_facts = self.snapshot_value_facts();
-
-        self.current = no_blk;
-        self.restore_value_facts(&pre_facts);
-        let saved_no_truthy = self.truthy_locals.len();
-        self.truthy_locals.extend(no_truthy.iter().cloned());
-        let n_res = self.lower_expr(no_expr);
-        self.truthy_locals.truncate(saved_no_truthy);
-        let n_ty = n_res?;
-        let n_slot = if n_ty != C11Type::Void && self.current.is_some() {
-            let s = self.alloc_slot(&n_ty, no_expr.span())?;
-            self.emit(InstructionV2::StoreLocal(s));
-            Some(s)
-        } else {
-            None
-        };
-        let n_end = self.current;
-        let no_facts = self.snapshot_value_facts();
-        if y_end.is_some() && n_end.is_some() {
-            self.merge_value_fact_snaps(&yes_facts, &no_facts);
-        } else if y_end.is_some() {
-            self.restore_value_facts(&yes_facts);
-        } else if n_end.is_some() {
-            self.restore_value_facts(&no_facts);
-        } else {
-            self.restore_value_facts(&pre_facts);
-        }
-
-        let res_ty = self.ternary_common_type(&y_ty, &n_ty, yes_for_rules, no_expr, span)?;
-
-        if res_ty == C11Type::Void {
-            if let Some(yb) = y_end {
-                self.current = Some(yb);
-                self.jump(join);
-            }
-            if let Some(nb) = n_end {
-                self.current = Some(nb);
-                self.jump(join);
-            }
-            self.current = join;
-            return Ok(C11Type::Void);
-        }
-
-        let res_slot = self.alloc_slot_at_entry(&res_ty, span.clone())?;
-        if let (Some(yb), Some(ys)) = (y_end, y_slot) {
-            self.current = Some(yb);
-            // C11 6.5.15: an integer constant expression 0 is a null
-            // pointer constant and unifies with a pointer result type.
-            // ConstNull generates the value on an empty operand stack, so
-            // the branch load is skipped instead of stacked on top of it.
-            if matches!(&res_ty, C11Type::Pointer { .. } | C11Type::FuncPtr { .. })
-                && yes_for_rules.const_int_value(self.env) == Some(0)
-            {
-                let tir = self.env.intern_ir(&res_ty);
-                self.emit(InstructionV2::ConstNull(tir));
-            } else {
-                self.emit(InstructionV2::LoadLocal(ys));
-                self.emit_implicit_convert(&y_ty, &res_ty, &yes_for_rules.span())?;
-            }
-            self.emit(InstructionV2::StoreLocal(res_slot));
-            self.jump(join);
-        }
-        if let (Some(nb), Some(ns)) = (n_end, n_slot) {
-            self.current = Some(nb);
-            // Same null-pointer-constant rule for the false arm: ConstNull
-            // generates the value on an empty operand stack.
-            if matches!(&res_ty, C11Type::Pointer { .. } | C11Type::FuncPtr { .. })
-                && no_expr.const_int_value(self.env) == Some(0)
-            {
-                let tir = self.env.intern_ir(&res_ty);
-                self.emit(InstructionV2::ConstNull(tir));
-            } else {
-                self.emit(InstructionV2::LoadLocal(ns));
-                self.emit_implicit_convert(&n_ty, &res_ty, &no_expr.span())?;
-            }
-            self.emit(InstructionV2::StoreLocal(res_slot));
-            self.jump(join);
-        }
-        self.current = join;
-        self.emit(InstructionV2::LoadLocal(res_slot));
-        Ok(res_ty)
     }
 }

@@ -500,3 +500,137 @@ int main(void) {{ return 0; }}
     );
     check_uninit_at("u1-k1-else-if", &src, "touch(p)");
 }
+
+// ---- B-2: assignments inside conditional expressions ----
+
+const B2_HEAD: &str = "extern void *get_void(void);\nextern void *f(void);\nextern void *g(void);\nextern int touch(void *p);\n";
+
+fn b2_src(body: &str) -> String {
+    format!("{B2_HEAD}{body}\nint main(void) {{ return 0; }}\n")
+}
+
+#[test]
+fn conditional_expression_assignment_leaks_report() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "ternary",
+            "void f1(int c) { void *p; c ? (p = get_void()) : 0; touch(p); }",
+            "touch(p)",
+        ),
+        (
+            "short_and",
+            "void f1(int c) { void *p; if (c && (p = get_void())) { } touch(p); }",
+            "touch(p)",
+        ),
+        (
+            "ternary_to_x",
+            "void f1(int c) { void *p; int x; x = c ? ((p = get_void()), 1) : 0; (void)x; touch(p); }",
+            "touch(p)",
+        ),
+        (
+            "nested_ternary",
+            "void f1(int c) { void *p; c ? (c ? (p = get_void()) : 0) : 0; touch(p); }",
+            "touch(p)",
+        ),
+        (
+            "logical_or",
+            "void f1(int c) { void *p; if (c || (p = get_void())) { } touch(p); }",
+            "touch(p)",
+        ),
+        (
+            "ternary_loop",
+            "void f1(int c) { void *p; for (int i = 0; i < 1; i++) { c ? (p = get_void()) : 0; } touch(p); }",
+            "touch(p)",
+        ),
+        (
+            "ternary_switch",
+            "void f1(int c, int k) { void *p; switch (k) { case 1: c ? (p = get_void()) : 0; break; default: break; } touch(p); }",
+            "touch(p)",
+        ),
+        (
+            "short_loop",
+            "void f1(int c) { void *p; for (int i = 0; i < 1; i++) { if (c && (p = get_void())) { } } touch(p); }",
+            "touch(p)",
+        ),
+        (
+            "ternary_if_body",
+            "void f1(int c, int d) { void *p; if (c) { d ? (p = get_void()) : 0; } touch(p); }",
+            "touch(p)",
+        ),
+        (
+            "ternary_else_arm",
+            "void f1(int c) { void *p; int x = c ? 0 : ((p = get_void()), 1); (void)x; touch(p); }",
+            "touch(p)",
+        ),
+        (
+            "short_then_neg_cond",
+            "void f1(int c) { void *p; if (c && (p = get_void())) { } if (!c) touch(p); }",
+            "touch(p)",
+        ),
+        (
+            "short_else_read",
+            "void f1(int c) { void *p; if (c && (p = get_void())) { } else { touch(p); } }",
+            "touch(p)",
+        ),
+        (
+            "or_then_read",
+            "void f1(int c) { void *p; if (c || (p = get_void())) { touch(p); } }",
+            "touch(p)",
+        ),
+        (
+            "or_ternary_yes_read",
+            "void f1(int c) { void *p; (c || ((p = get_void()), 0)) ? touch(p) : 0; }",
+            "touch(p)",
+        ),
+        (
+            "bio_ternary",
+            "struct bio { int x; };\nextern struct bio *alloc_bio(void);\nvoid f1(int n, int c) { struct bio *bio = 0; void *p; if (n <= 4) bio = alloc_bio(); if (!bio) { p = get_void(); if (p) bio = p; } c ? (p = get_void()) : 0; if (bio && n >= 4) touch(p); }",
+            "touch(p)",
+        ),
+        (
+            "bio_short_and",
+            "struct bio { int x; };\nextern struct bio *alloc_bio(void);\nvoid f1(int n, int c) { struct bio *bio = 0; void *p; if (n <= 4) bio = alloc_bio(); if (!bio) { p = get_void(); if (p) bio = p; } if (c && (p = get_void())) { } if (bio && n >= 4) touch(p); }",
+            "touch(p)",
+        ),
+    ];
+    for (tag, body, needle) in cases {
+        check_uninit_at(&format!("u1-b2-neg-{tag}"), &b2_src(body), needle);
+    }
+}
+
+#[test]
+fn conditional_expression_precision_cases_stay_accepted() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "assign_after_ternary",
+            "void f1(int c) { void *p; p = c ? f() : g(); touch(p); }",
+        ),
+        (
+            "both_arms_assign",
+            "void f1(int c) { void *p; (void)(c ? (p = f()) : (p = g())); touch(p); }",
+        ),
+        (
+            "and_cond_read_in_yes",
+            "void f1(int c) { void *p; int r = (c && (p = f())) ? (touch(p), 1) : 0; (void)r; }",
+        ),
+        (
+            "comma_assign",
+            "void f1(int c) { void *p; (p = f(), 0); touch(p); }",
+        ),
+        (
+            "if_cond_assign",
+            "void f1(int c) { void *p; if ((p = f()) != 0) touch(p); }",
+        ),
+        (
+            "and_cond_then_body",
+            "void f1(int c) { void *p; if (c && (p = f())) { touch(p); } }",
+        ),
+        (
+            "and_in_ternary_yes_multi",
+            "void f1(int c) { void *p; (void)((c && (p = f())) ? (touch(p), 0) : (touch(g()), 0)); }",
+        ),
+    ];
+    for (tag, body) in cases {
+        check_clean(&format!("u1-b2-pos-{tag}"), &b2_src(body));
+    }
+}

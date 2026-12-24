@@ -5,6 +5,8 @@
 //! B3: exact-decimal `%.15e`/`%.15g` extreme exponents (no binary multiply drift).
 //! B4: exact half-even rounding and `%g`/`%#g` tie/threshold rules.
 //! B5: mutable replay cells must not leak addresses into `main`'s return value.
+//! r18-c94 narrows the entry replay to scalar content reads; local pointer
+//! copies (`const char **q = &p`) are conservatively rejected by c11-emit.
 //!
 //! Test IDs: C89-FIX-B1-01..02, C89-FIX-B2-01..03, C89-FIX-B3-01..03,
 //! C89-FIX-B4-01..02, C89-FIX-B5-01..08, C89-FIX-REG-01..04.
@@ -373,6 +375,26 @@ fn assert_escape_rejected(tag: &str, src: &str, cell: &str) {
     expect_c11_mutable_rejected(tag, src, cell);
 }
 
+/// r18-c94: legal mutable-cell reads outside the narrow entry simulator are
+/// conservatively rejected by c11-emit; VM, llvm-ir and clang still agree on
+/// the observable result and c11-emit publishes no artifact.
+fn assert_conservative_reject_parity(tag: &str, src: &str, cell: &str, exit: i32) {
+    let (vm_exit, vm_stdout) = vm_run(&format!("{tag}-vm"), src, false);
+    let llvm = native_ok(&format!("{tag}-llvm"), src, false, LLVM_IR_BACKEND);
+    let clang = clang_run(&format!("{tag}-clang"), src);
+    assert_eq!(vm_exit, exit, "{tag}: VM exit");
+    assert_eq!(vm_stdout, "", "{tag}: VM stdout");
+    assert_eq!(
+        llvm.exit_code, exit,
+        "{tag}: llvm-ir exit; stderr={}",
+        llvm.stderr
+    );
+    assert_eq!(llvm.stdout, b"", "{tag}: llvm-ir stdout");
+    assert_eq!(clang.exit_code, exit, "{tag}: clang exit");
+    assert_eq!(clang.stdout, "", "{tag}: clang stdout");
+    expect_c11_mutable_rejected(tag, src, cell);
+}
+
 // ---------------------------------------------------------------------------
 // B1: exact `%f` large values
 // ---------------------------------------------------------------------------
@@ -532,8 +554,12 @@ fn c89_fix_b5_02_entry_readonly_scalar_access_allowed() {
     assert_eq!(ch.clang.exit_code, 97, "clang exit");
     assert_eq!(ch.clang.stdout, "", "clang stdout");
     assert_exit0_stdout("c89-b5-cmp", B5_READ_COMPARE_SOURCE, false, "");
-    assert_exit0_stdout("c89-b5-qcmp", B5_READ_ADDR_COMPARE_SOURCE, false, "");
     assert_exit0_stdout("c89-b5-arr-read", B5_READ_ARR_SOURCE, false, "");
+}
+
+#[test]
+fn c89_fix_b5_03_local_addr_copy_conservative_reject_parity() {
+    assert_conservative_reject_parity("c89-b5-qcmp", B5_READ_ADDR_COMPARE_SOURCE, "p", 0);
 }
 
 // ---------------------------------------------------------------------------

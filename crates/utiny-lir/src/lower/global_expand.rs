@@ -148,11 +148,11 @@ pub(super) fn expand_module_globals(
         }
     }
 
-    let mut literal_names: BTreeSet<String> = BTreeSet::new();
+    let mut safe_literal_names: BTreeSet<String> = BTreeSet::new();
     for parsed in &parsed_inits {
-        for (name, is_const, has_literal, _) in &parsed.groups {
-            if !*is_const && *has_literal {
-                literal_names.insert(name.clone());
+        for (name, is_const, safe_literal, _) in &parsed.groups {
+            if !*is_const && *safe_literal {
+                safe_literal_names.insert(name.clone());
             }
         }
     }
@@ -160,7 +160,7 @@ pub(super) fn expand_module_globals(
         global_replay_fn::plan_entry_replay(
             &functions,
             &mutable_names,
-            &literal_names,
+            &safe_literal_names,
             &init_indices,
             table,
         )?

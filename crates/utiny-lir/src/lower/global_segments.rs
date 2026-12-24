@@ -15,6 +15,11 @@
 //! says nothing about whether the `const char *`/`char *` cell itself is
 //! const. Only `LoadLocal(cell_slot); MarkReadonly { ptr_ty: cell_ptr_ty }`
 //! emitted for `gv.quals.is_const` classifies the cell.
+//!
+//! r18-c94: a non-const group is a safe literal cell only when it contains a
+//! literal `MarkReadonly`, no `GlobalCell`/function/frame address, and the
+//! cell's own binding slot is loaded exactly once (the destination pointer).
+//! Self-references and initializers naming another global cell are unsafe.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,8 +29,8 @@ pub(super) struct ParsedInit {
     pub(super) owned_names: Vec<String>,
     pub(super) mutable_names: Vec<String>,
     bindings: Vec<InstructionV2>,
-    /// Per cell: name, const-trailer classification, any `MarkReadonly`
-    /// (string-literal init), initializer group instructions.
+    /// Per cell: name, const-trailer classification, safe-literal replay
+    /// classification, initializer group instructions.
     pub(super) groups: Vec<(String, bool, bool, Vec<InstructionV2>)>,
 }
 
@@ -61,6 +66,42 @@ pub(super) fn has_const_trailer(insts: &[InstructionV2], slot: usize, cell_ptr_t
     };
     matches!(before.last(), Some(InstructionV2::LoadLocal(s)) if *s == slot)
         && matches!(last, InstructionV2::MarkReadonly { ptr_ty } if *ptr_ty == cell_ptr_ty)
+}
+
+/// A pure string-literal initializer group for `own_slot`: it contains a
+/// literal `MarkReadonly`, no global/function/frame address producer, and the
+/// only binding-slot access is the single destination `LoadLocal(own_slot)`.
+/// A self-reference (second own-slot load or any binding-slot store) or a
+/// reference to another global's binding slot rejects the group.
+fn group_is_safe_literal(
+    group: &[InstructionV2],
+    own_slot: usize,
+    slot_names: &BTreeMap<usize, String>,
+) -> bool {
+    if !group
+        .iter()
+        .any(|inst| matches!(inst, InstructionV2::MarkReadonly { .. }))
+    {
+        return false;
+    }
+    let mut own_loads = 0usize;
+    for inst in group {
+        match inst {
+            InstructionV2::GlobalCell { .. }
+            | InstructionV2::ConstFunc { .. }
+            | InstructionV2::FrameAddr { .. }
+            | InstructionV2::ReturnAddr { .. } => return false,
+            InstructionV2::LoadLocal(slot) if slot_names.contains_key(slot) => {
+                if *slot != own_slot {
+                    return false;
+                }
+                own_loads += 1;
+            }
+            InstructionV2::StoreLocal(slot) if slot_names.contains_key(slot) => return false,
+            _ => {}
+        }
+    }
+    own_loads == 1
 }
 
 pub(super) fn parse_bind_all_first(insts: &[InstructionV2]) -> Option<ParsedInit> {
@@ -117,13 +158,11 @@ pub(super) fn parse_bind_all_first(insts: &[InstructionV2]) -> Option<ParsedInit
     let mut mutable_names: Vec<String> = Vec::new();
     for (name, slot, ptr_ty, group) in groups {
         let is_const = has_const_trailer(&group, slot, ptr_ty);
-        let has_literal = group
-            .iter()
-            .any(|inst| matches!(inst, InstructionV2::MarkReadonly { .. }));
+        let safe_literal = !is_const && group_is_safe_literal(&group, slot, &slot_names);
         if !is_const {
             mutable_names.push(name.clone());
         }
-        group_entries.push((name, is_const, has_literal, group));
+        group_entries.push((name, is_const, safe_literal, group));
     }
     let mut flat_bindings = Vec::new();
     for triple in &bindings {

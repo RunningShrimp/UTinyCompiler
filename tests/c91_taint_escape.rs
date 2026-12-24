@@ -6,6 +6,12 @@
 //! reached through integer/pointer arithmetic, int-to-pointer casts, boolean
 //! conversions, derived-address loads and cross-block/loop local slots.
 //!
+//! r18-c94 replaces the taint analysis with a narrow entry read-only simulator:
+//! only direct scalar content reads from pure-string-literal mutable cells
+//! remain enabled; truthiness/null tests, local copies of a cell/element
+//! pointer and pointer arithmetic on addresses are now conservatively rejected
+//! by c11-emit while VM/llvm-ir/clang keep agreeing on the well-defined result.
+//!
 //! Test IDs: C91-TAINT-01..03, C91-TAINT-04..05, C91-TAINT-ALLOW-01..04,
 //! C92-TAINT-01..05.
 
@@ -275,6 +281,27 @@ fn assert_escape_rejected(tag: &str, src: &str, cell: &str) {
     expect_c11_mutable_rejected(tag, src, cell);
 }
 
+/// r18-c94: legal programs outside the narrow entry read-only simulator are
+/// conservatively rejected by c11-emit; VM, llvm-ir and clang still run them
+/// and must agree on the observable result (a conservative refusal, not a
+/// miscompile).
+fn assert_conservative_reject_parity(tag: &str, src: &str, cell: &str, exit: i32) {
+    let (vm_exit, vm_stdout) = vm_run(&format!("{tag}-vm"), src, false);
+    let llvm = native_ok(&format!("{tag}-llvm"), src, false, LLVM_IR_BACKEND);
+    let clang = clang_run(&format!("{tag}-clang"), src);
+    assert_eq!(vm_exit, exit, "{tag}: VM exit");
+    assert_eq!(vm_stdout, "", "{tag}: VM stdout");
+    assert_eq!(
+        llvm.exit_code, exit,
+        "{tag}: llvm-ir exit; stderr={}",
+        llvm.stderr
+    );
+    assert_eq!(llvm.stdout, b"", "{tag}: llvm-ir stdout");
+    assert_eq!(clang.exit_code, exit, "{tag}: clang exit");
+    assert_eq!(clang.stdout, "", "{tag}: clang stdout");
+    expect_c11_mutable_rejected(tag, src, cell);
+}
+
 // ---------------------------------------------------------------------------
 // B5-TAINT: address bits must not escape through compare/branch/bool casts
 // ---------------------------------------------------------------------------
@@ -304,30 +331,21 @@ fn c91_taint_02_variants_rejected() {
 
 #[test]
 fn c91_taint_03_allowed_truthiness_and_null_tests_parity() {
-    assert_exit_stdout("c91-allow-if-p", ALLOW_IF_P_SOURCE, false, 1, "");
-    assert_exit_stdout("c91-allow-p-ne0", ALLOW_P_NE0_SOURCE, false, 1, "");
-    assert_exit_stdout("c91-allow-p-eq0", ALLOW_P_EQ0_SOURCE, false, 2, "");
-    assert_exit_stdout("c91-allow-addr-ne0", ALLOW_ADDR_NE0_SOURCE, false, 1, "");
-    assert_exit_stdout(
-        "c91-allow-null-local",
-        ALLOW_NULL_LOCAL_SOURCE,
-        false,
-        2,
-        "",
-    );
-    assert_exit_stdout(
-        "c91-allow-ptr-copy",
-        ALLOW_PTR_COPY_TRUTH_SOURCE,
-        false,
-        1,
-        "",
-    );
+    // r18-c94: pointer truthiness / null comparisons / pointer copies are no
+    // longer accepted by the narrow entry simulator (conservative refusal);
+    // VM, llvm-ir and clang still agree on the result.
+    assert_conservative_reject_parity("c91-allow-if-p", ALLOW_IF_P_SOURCE, "p", 1);
+    assert_conservative_reject_parity("c91-allow-p-ne0", ALLOW_P_NE0_SOURCE, "p", 1);
+    assert_conservative_reject_parity("c91-allow-p-eq0", ALLOW_P_EQ0_SOURCE, "p", 2);
+    assert_conservative_reject_parity("c91-allow-addr-ne0", ALLOW_ADDR_NE0_SOURCE, "p", 1);
+    assert_conservative_reject_parity("c91-allow-null-local", ALLOW_NULL_LOCAL_SOURCE, "p", 2);
+    assert_conservative_reject_parity("c91-allow-ptr-copy", ALLOW_PTR_COPY_TRUTH_SOURCE, "p", 1);
 }
 
 #[test]
 fn c91_taint_04_allowed_scalar_reads_parity() {
     assert_exit_stdout("c91-allow-p0", ALLOW_P0_SOURCE, false, 97, "");
-    assert_exit_stdout("c91-allow-q-content", ALLOW_Q_CONTENT_SOURCE, false, 97, "");
+    assert_conservative_reject_parity("c91-allow-q-content", ALLOW_Q_CONTENT_SOURCE, "p", 97);
     assert_exit_stdout("c91-allow-arr00", ALLOW_ARR00_SOURCE, false, 97, "");
     assert_exit_stdout(
         "c91-allow-ternary-scalar",
@@ -516,40 +534,38 @@ fn c92_taint_06_width_changing_int_casts_rejected() {
 
 #[test]
 fn c92_taint_05_allowed_pointer_truth_and_content_parity() {
-    assert_exit_stdout(
+    // r18-c94: bool/pointer casts, local address copies, array decay arithmetic
+    // and pointer null tests are conservatively rejected; plain scalar content
+    // reads remain four-channel equal.
+    assert_conservative_reject_parity(
         "c92-allow-bool-int-to-ptr",
         C92_ALLOW_BOOL_INT_TO_PTR_SOURCE,
-        false,
+        "p",
         1,
-        "",
     );
-    assert_exit_stdout(
+    assert_conservative_reject_parity(
         "c92-allow-voidptr-long-cmp",
         C92_ALLOW_VOIDPTR_LONG_CMP_SOURCE,
-        false,
+        "p",
         1,
-        "",
     );
     assert_exit_stdout("c92-allow-p1", C92_ALLOW_P1_SOURCE, false, 98, "");
-    assert_exit_stdout(
+    assert_conservative_reject_parity(
         "c92-allow-q-index-scalar",
         C92_ALLOW_Q_INDEX_SCALAR_SOURCE,
-        false,
+        "p",
         97,
-        "",
     );
-    assert_exit_stdout(
+    assert_conservative_reject_parity(
         "c92-allow-arr-plus-one-scalar",
         C92_ALLOW_ARR_PLUS_ONE_SCALAR_SOURCE,
-        false,
+        "arr",
         99,
-        "",
     );
-    assert_exit_stdout(
+    assert_conservative_reject_parity(
         "c92-allow-arr-elem-null-cmp",
         C92_ALLOW_ARR_ELEM_NULL_CMP_SOURCE,
-        false,
+        "arr",
         0,
-        "",
     );
 }

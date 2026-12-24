@@ -86,6 +86,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 "the fourth asm section (goto labels) requires `asm goto`",
             ));
         }
+        if is_goto && labels.is_empty() {
+            return Err(c11_error(
+                self.file,
+                start,
+                "E-C11-ASM-GOTO-LABEL",
+                "parse",
+                "asm goto requires at least one label",
+            ));
+        }
         let close = self.expect_sym(")")?;
         self.expect_sym(";")?;
         let source = start.start..close.end;

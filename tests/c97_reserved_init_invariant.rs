@@ -676,11 +676,13 @@ int main(void) {
     assert_four_channel_parity("g06b-multichunk", &src, 0);
 }
 
-/// C97-SMOKE-01..: non-C frontends are rejected by the IR invariant without
-/// the C frontend check. Go1/0.3 (ModularV2) and C++ `extern "C"` hit the
-/// module verifier; Go1/0.2 (WholeProjectV2), Python (`module:fn`) and Rust
-/// (`module::fn`) hit the whole-program/module leaf-name checks. C++ mangled
-/// names cannot collide with the reserved name and keep ordinary semantics.
+/// C97-SMOKE-01..: non-C frontends with a raw or linker-prefixed reserved
+/// function name are rejected by the IR invariant without the C frontend
+/// check: Go1/0.3 (ModularV2) and C++ `extern "C"` hit the module verifier;
+/// Go1/0.2 (WholeProjectV2) hits the whole-program verifier. Namespaced
+/// Python (`module:fn`) and Rust (`module::fn`) names cannot collide with the
+/// synthetic initializer and are accepted and run (narrowed in r18-c98 D1).
+/// C++ mangled names keep ordinary semantics.
 #[test]
 fn c97_non_c_frontend_reserved_init_smoke() {
     // Go1/0.3 modular: raw `__utiny_globals_init` in module IR.
@@ -784,12 +786,13 @@ fn c97_non_c_frontend_reserved_init_smoke() {
     );
     expect_check_rejected("cpp extern C", &p);
 
-    // Python namespaced IR name (`main:__utiny_globals_init`): the leaf is
-    // reserved, so the whole-program verifier rejects it.
+    // Python namespaced IR name (`main:__utiny_globals_init`): only the whole
+    // function name is reserved, so this is ordinary user code (c98 D1
+    // reversed the c97 leaf-name rejection).
     let p = TempProject::new("smoke-py");
     p.write(
         "main.py",
-        "def __utiny_globals_init():\n    return 3\n\nx = __utiny_globals_init()\n",
+        "def __utiny_globals_init():\n    return 3\n\ndef main():\n    assert __utiny_globals_init() == 3\n\nmain()\n",
     );
     p.write(
         "project.json",
@@ -811,14 +814,41 @@ fn c97_non_c_frontend_reserved_init_smoke() {
     );
     let text = combined(&out);
     assert!(
-        !out.status.success(),
-        "Python reserved function must be rejected: {text}"
+        out.status.success(),
+        "Python namespaced function must be accepted: {text}"
     );
-    assert_has_reserved_reason("python", &text);
-    assert!(!p.path().join("vm.utir").exists(), "python published utir");
+    assert!(
+        p.path().join("vm.utir").exists(),
+        "Python VM build published no utir"
+    );
+    let run = run_cli(
+        p.path(),
+        &["run", "--artifact", "vm.utir", "--error-format", "short"],
+    );
+    assert!(
+        run.status.success(),
+        "Python namespaced function run failed: {}",
+        combined(&run)
+    );
+    let check = run_cli(
+        p.path(),
+        &[
+            "check",
+            "--manifest",
+            "project.json",
+            "--full",
+            "--error-format",
+            "short",
+        ],
+    );
+    assert!(
+        check.status.success(),
+        "Python namespaced function check failed: {}",
+        combined(&check)
+    );
 
-    // Rust namespaced IR name (`main::__utiny_globals_init`): the module
-    // verifier rejects the reserved leaf before linking.
+    // Rust namespaced IR name (`main::__utiny_globals_init`): the whole name
+    // is not reserved, so the module/frontend accept it and it runs (c98 D1).
     let p = TempProject::new("smoke-rust");
     std::fs::create_dir_all(p.path().join("src")).expect("rust src dir");
     p.write(
@@ -845,12 +875,38 @@ fn c97_non_c_frontend_reserved_init_smoke() {
     );
     let text = combined(&out);
     assert!(
-        !out.status.success(),
-        "Rust reserved function must be rejected: {text}"
+        out.status.success(),
+        "Rust namespaced function must be accepted: {text}"
     );
-    assert_has_reserved_reason("rust", &text);
-    assert!(!p.path().join("vm.utir").exists(), "rust published utir");
-    expect_check_rejected("rust", &p);
+    assert!(
+        p.path().join("vm.utir").exists(),
+        "Rust VM build published no utir"
+    );
+    let run = run_cli(
+        p.path(),
+        &["run", "--artifact", "vm.utir", "--error-format", "short"],
+    );
+    assert!(
+        run.status.success(),
+        "Rust namespaced function run failed: {}",
+        combined(&run)
+    );
+    let check = run_cli(
+        p.path(),
+        &[
+            "check",
+            "--manifest",
+            "project.json",
+            "--full",
+            "--error-format",
+            "short",
+        ],
+    );
+    assert!(
+        check.status.success(),
+        "Rust namespaced function check failed: {}",
+        combined(&check)
+    );
 
     // C++ mangled ordinary function under the same source spelling must stay
     // accepted (no false positive): linked name is `__m0__Z...` and cannot

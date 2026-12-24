@@ -133,14 +133,17 @@ pub fn verify_ir_v2(
             return Err(invalid("E-IR-FUNCTIONS", "function names must be unique"));
         }
         let strict_reserved = crate::v2::is_globals_init_name(&func.name);
+        // r18-c98 D1: only the whole function name (strict, or one linker
+        // `__m<digits>_` prefix stripped) can collide with the reserved
+        // synthetic initializer after linking; namespace leaves are not
+        // inspected.
         let linked_reserved = crate::v2::is_globals_init_linked_name(&func.name);
-        let namespaced_reserved = crate::v2::is_reserved_globals_init_user_name(&func.name);
         let legitimate_linked = linked_program
             && linked_reserved
             && !strict_reserved
             && func.params.is_empty()
             && func.results.is_empty();
-        if namespaced_reserved && !legitimate_linked {
+        if linked_reserved && !legitimate_linked {
             return Err(invalid(
                 "E-IR-FUNCTIONS",
                 &format!(

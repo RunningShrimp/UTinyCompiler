@@ -13,11 +13,12 @@
 //! narrow body/type-driven entry simulator: only direct scalar content reads
 //! from pure-string-literal mutable cells are replayed into the entry.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
 
 use super::global_replay_read_fn::{EntryReject, entry_is_read_only};
+use super::global_replay_shape::SafeShape;
 use super::support::unsupported_inst;
 
 use super::*;
@@ -27,7 +28,7 @@ use super::*;
 pub(super) fn plan_entry_replay(
     functions: &[FunctionIrV2],
     mutable_names: &BTreeSet<String>,
-    safe_literals: &BTreeSet<String>,
+    safe_shapes: &BTreeMap<String, SafeShape>,
     init_indices: &[usize],
     table: &TypeTable,
 ) -> DiagnosticResult<BTreeSet<String>> {
@@ -50,7 +51,7 @@ pub(super) fn plan_entry_replay(
         let refs = mutable_refs(f, mutable_names);
         if idx == entry_idx {
             if let Err(reason) =
-                entry_is_read_only(f, mutable_names, safe_literals, init_indices, table)
+                entry_is_read_only(f, mutable_names, safe_shapes, init_indices, table)
             {
                 let name = match reason {
                     EntryReject::Cell(name) => name,
@@ -67,7 +68,7 @@ pub(super) fn plan_entry_replay(
     }
     let mut replay = BTreeSet::new();
     for name in entry_refs {
-        if !safe_literals.contains(&name) {
+        if !safe_shapes.contains_key(&name) {
             return Err(reject(&name));
         }
         replay.insert(name);
@@ -75,7 +76,7 @@ pub(super) fn plan_entry_replay(
     Ok(replay)
 }
 
-fn reject(name: &str) -> Box<Diagnostic> {
+pub(super) fn reject(name: &str) -> Box<Diagnostic> {
     unsupported_inst(format!(
         "mutable file-scope global cell \"{name}\" needs cross-function shared storage, which the per-function LIR lowering does not provide yet; the VM and native backends keep supporting it"
     ))

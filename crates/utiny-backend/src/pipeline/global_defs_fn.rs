@@ -73,7 +73,7 @@ pub fn resolve_global_defs(module: &VerifiedModuleIrV2) -> DiagnosticResult<Glob
     let mut absorbed = BTreeSet::new();
     let mut extern_refs: Vec<(String, TypeId)> = Vec::new();
     for f in &m.functions {
-        if !f.name.starts_with("__utiny_globals_init") {
+        if !utiny_ir::v2::is_globals_init(f) {
             continue;
         }
         let mut interp = Interp::default();

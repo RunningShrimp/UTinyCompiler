@@ -20,15 +20,22 @@
 //! literal `MarkReadonly`, no `GlobalCell`/function/frame address, and the
 //! cell's own binding slot is loaded exactly once (the destination pointer).
 //! Self-references and initializers naming another global cell are unsafe.
+//!
+//! r18-c95: safe literal groups reject every stack/frame/return address
+//! producer (`StackAllocAt`, `FrameAddr`, `ReturnAddr`) and record bounded
+//! literal/array lengths from their `MakeArray` instructions.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::global_replay_shape::{SafeShape, safe_shape};
 use super::*;
 
 pub(super) struct ParsedInit {
     pub(super) owned_names: Vec<String>,
     pub(super) mutable_names: Vec<String>,
+    pub(super) safe_shapes: BTreeMap<String, SafeShape>,
     bindings: Vec<InstructionV2>,
+    slot_names: BTreeMap<usize, String>,
     /// Per cell: name, const-trailer classification, safe-literal replay
     /// classification, initializer group instructions.
     pub(super) groups: Vec<(String, bool, bool, Vec<InstructionV2>)>,
@@ -50,6 +57,32 @@ impl ParsedInit {
             }
         }
         if any { Some(batch) } else { None }
+    }
+
+    /// First mutable cell named by any const group's initializer, directly
+    /// (binding-slot load / `GlobalCell`) or through another cell's group.
+    pub(super) fn const_mutable_ref(&self, mutable: &BTreeSet<String>) -> Option<String> {
+        for (_, is_const, _, group) in &self.groups {
+            if !*is_const {
+                continue;
+            }
+            for inst in group {
+                match inst {
+                    InstructionV2::GlobalCell { name, .. } if mutable.contains(name) => {
+                        return Some(name.clone());
+                    }
+                    InstructionV2::LoadLocal(slot) => {
+                        if let Some(name) = self.slot_names.get(slot)
+                            && mutable.contains(name)
+                        {
+                            return Some(name.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
     }
 }
 
@@ -89,6 +122,7 @@ fn group_is_safe_literal(
         match inst {
             InstructionV2::GlobalCell { .. }
             | InstructionV2::ConstFunc { .. }
+            | InstructionV2::StackAllocAt { .. }
             | InstructionV2::FrameAddr { .. }
             | InstructionV2::ReturnAddr { .. } => return false,
             InstructionV2::LoadLocal(slot) if slot_names.contains_key(slot) => {
@@ -104,7 +138,10 @@ fn group_is_safe_literal(
     own_loads == 1
 }
 
-pub(super) fn parse_bind_all_first(insts: &[InstructionV2]) -> Option<ParsedInit> {
+pub(super) fn parse_bind_all_first(
+    insts: &[InstructionV2],
+    table: &TypeTable,
+) -> Option<ParsedInit> {
     let mut bindings: Vec<Vec<InstructionV2>> = Vec::new();
     let mut owned_names: Vec<String> = Vec::new();
     let mut slot_names: BTreeMap<usize, String> = BTreeMap::new();
@@ -156,9 +193,18 @@ pub(super) fn parse_bind_all_first(insts: &[InstructionV2]) -> Option<ParsedInit
     }
     let mut group_entries: Vec<(String, bool, bool, Vec<InstructionV2>)> = Vec::new();
     let mut mutable_names: Vec<String> = Vec::new();
+    let mut safe_shapes: BTreeMap<String, SafeShape> = BTreeMap::new();
     for (name, slot, ptr_ty, group) in groups {
         let is_const = has_const_trailer(&group, slot, ptr_ty);
-        let safe_literal = !is_const && group_is_safe_literal(&group, slot, &slot_names);
+        let shape = if !is_const && group_is_safe_literal(&group, slot, &slot_names) {
+            safe_shape(&group, ptr_ty, table)
+        } else {
+            None
+        };
+        let safe_literal = shape.is_some();
+        if let Some(shape) = shape {
+            safe_shapes.insert(name.clone(), shape);
+        }
         if !is_const {
             mutable_names.push(name.clone());
         }
@@ -171,7 +217,26 @@ pub(super) fn parse_bind_all_first(insts: &[InstructionV2]) -> Option<ParsedInit
     Some(ParsedInit {
         owned_names,
         mutable_names,
+        safe_shapes,
         bindings: flat_bindings,
+        slot_names,
         groups: group_entries,
     })
+}
+
+/// First mutable cell named by a legacy const segment's `GlobalCell`.
+pub(super) fn raw_const_mutable_ref(
+    segments: &[Vec<InstructionV2>],
+    mutable: &BTreeSet<String>,
+) -> Option<String> {
+    for seg in segments {
+        for inst in seg {
+            if let InstructionV2::GlobalCell { name, .. } = inst {
+                if mutable.contains(name) {
+                    return Some(name.clone());
+                }
+            }
+        }
+    }
+    None
 }

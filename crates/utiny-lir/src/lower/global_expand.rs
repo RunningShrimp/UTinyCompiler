@@ -2,9 +2,12 @@
 //! moved out of `program.rs`): the const/mutable init-segment split, the
 //! per-function const replay and the mutable-cell policy switch.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use utiny_core::diagnostic::DiagnosticResult;
+
+use super::global_remap::{max_instruction_slot, max_used_slot, remap_segment};
+use super::global_replay_shape::SafeShape;
 
 use super::*;
 
@@ -43,13 +46,13 @@ pub(super) fn expand_module_globals(
     mutable_cells: &mut BTreeSet<String>,
     table: &TypeTable,
 ) -> DiagnosticResult<Vec<FunctionIrV2>> {
-    const INIT_MARKER: &str = "__utiny_globals_init";
     let init_indices: Vec<usize> = functions
         .iter()
         .enumerate()
-        .filter(|(_, f)| f.name.contains(INIT_MARKER))
+        .filter(|(_, f)| utiny_ir::v2::is_globals_init_linked(f))
         .map(|(i, _)| i)
         .collect();
+    let marker_collision = global_init_marker::collision(&functions);
     if init_indices.is_empty() {
         // W9M-3: a module that owns no cell has no init function, but its
         // functions may still reference interface objects: every one of them
@@ -64,6 +67,8 @@ pub(super) fn expand_module_globals(
                     }
                 }
             }
+        } else if let Some(name) = marker_collision.as_deref() {
+            return Err(global_init_marker::error(name));
         }
         return Ok(functions);
     }
@@ -78,12 +83,13 @@ pub(super) fn expand_module_globals(
     // to `CellAddr` in Module mode too, but no emitter may define them.
     let mut segment_names: BTreeSet<String> = BTreeSet::new();
     let mut mutable_names: BTreeSet<String> = BTreeSet::new();
+    let mut legacy_consts: Vec<Vec<InstructionV2>> = Vec::new();
     for &idx in &init_indices {
         let f = &functions[idx];
         let Some(entry) = f.blocks.first() else {
             continue;
         };
-        if let Some(parsed) = global_segments::parse_bind_all_first(&entry.instructions) {
+        if let Some(parsed) = global_segments::parse_bind_all_first(&entry.instructions, table) {
             segment_names.extend(parsed.owned_names.iter().cloned());
             mutable_names.extend(parsed.mutable_names.iter().cloned());
             parsed_inits.push(parsed);
@@ -134,6 +140,7 @@ pub(super) fn expand_module_globals(
         let mut batch = Vec::new();
         for (is_const, seg) in f_segments {
             if is_const {
+                legacy_consts.push(seg.clone());
                 batch.extend(seg);
                 continue;
             }
@@ -148,25 +155,41 @@ pub(super) fn expand_module_globals(
         }
     }
 
-    let mut safe_literal_names: BTreeSet<String> = BTreeSet::new();
+    let mut safe_shapes: BTreeMap<String, SafeShape> = BTreeMap::new();
     for parsed in &parsed_inits {
-        for (name, is_const, safe_literal, _) in &parsed.groups {
-            if !*is_const && *safe_literal {
-                safe_literal_names.insert(name.clone());
+        for (name, shape) in &parsed.safe_shapes {
+            safe_shapes.insert(name.clone(), shape.clone());
+        }
+    }
+    if mode == GlobalMode::WholeProgram && !mutable_names.is_empty() {
+        // r18-c95 B1: a const initializer that reaches a mutable cell would
+        // replay a pointer to this entry's private mutable copy. Reject the
+        // mutable replay instead of publishing a dangling address.
+        for parsed in &parsed_inits {
+            if let Some(name) = parsed.const_mutable_ref(&mutable_names) {
+                return Err(global_replay_fn::reject(&name));
             }
+        }
+        if let Some(name) = global_segments::raw_const_mutable_ref(&legacy_consts, &mutable_names) {
+            return Err(global_replay_fn::reject(&name));
         }
     }
     let replay_mutables = if mode == GlobalMode::WholeProgram && !mutable_names.is_empty() {
         global_replay_fn::plan_entry_replay(
             &functions,
             &mutable_names,
-            &safe_literal_names,
+            &safe_shapes,
             &init_indices,
             table,
         )?
     } else {
         BTreeSet::new()
     };
+    if mode == GlobalMode::WholeProgram
+        && let Some(name) = marker_collision.as_deref()
+    {
+        return Err(global_init_marker::error(name));
+    }
     for parsed in &parsed_inits {
         if let Some(batch) = parsed.replay_batch(&replay_mutables) {
             const_batches.push(batch);
@@ -185,7 +208,10 @@ pub(super) fn expand_module_globals(
     // reference lowers to `CellAddr` directly.
     if mode == GlobalMode::Module {
         mutable_cells.extend(segment_names.iter().cloned());
-        for f in functions.iter().filter(|f| !f.name.contains(INIT_MARKER)) {
+        for f in functions
+            .iter()
+            .filter(|f| !utiny_ir::v2::is_globals_init_linked(f))
+        {
             for blk in &f.blocks {
                 for inst in &blk.instructions {
                     if let InstructionV2::GlobalCell { name, .. } = inst {
@@ -202,7 +228,7 @@ pub(super) fn expand_module_globals(
     // would silently shift every later callee by one. They are uncalled
     // after the retain above, so lowering them is dead but harmless.
     for f in functions.iter_mut() {
-        if f.name.contains(INIT_MARKER) {
+        if utiny_ir::v2::is_globals_init_linked(f) {
             // The init body keeps VM-only slot usage (StoreLocal into an
             // undeclared working slot), which the LIR slot map rejects. The
             // calls were retained away above, so the body is dead: replace
@@ -243,36 +269,4 @@ pub(super) fn expand_module_globals(
         }
     }
     Ok(functions)
-}
-
-fn max_used_slot(f: &FunctionIrV2) -> usize {
-    let mut max = f.params.len().saturating_sub(1);
-    for blk in &f.blocks {
-        max = max.max(max_instruction_slot(&blk.instructions));
-    }
-    max
-}
-
-fn max_instruction_slot(insts: &[InstructionV2]) -> usize {
-    let mut max = 0usize;
-    for inst in insts {
-        if let InstructionV2::Local(slot, _)
-        | InstructionV2::LoadLocal(slot)
-        | InstructionV2::StoreLocal(slot) = inst
-        {
-            max = max.max(*slot);
-        }
-    }
-    max
-}
-
-fn remap_segment(seg: &[InstructionV2], base: usize) -> Vec<InstructionV2> {
-    seg.iter()
-        .map(|inst| match inst {
-            InstructionV2::Local(slot, ty) => InstructionV2::Local(slot + base, *ty),
-            InstructionV2::LoadLocal(slot) => InstructionV2::LoadLocal(slot + base),
-            InstructionV2::StoreLocal(slot) => InstructionV2::StoreLocal(slot + base),
-            other => other.clone(),
-        })
-        .collect()
 }

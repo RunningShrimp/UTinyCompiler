@@ -100,7 +100,6 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             branch_span: span,
             cond_guards: (guard_eval.as_deref(), guard_skip.as_deref()),
         });
-        self.restore_cond_nulls(&eval_snap);
         self.emit(InstructionV2::LoadLocal(slot));
         Ok(C11Type::Int)
     }

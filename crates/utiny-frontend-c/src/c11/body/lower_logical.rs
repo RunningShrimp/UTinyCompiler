@@ -43,8 +43,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let eval_left_truth = !short_val;
         let eval_truthy = self.truthy_ctx(Some(left), eval_left_truth, &[]);
         let skip_truthy = self.truthy_ctx(Some(left), short_val, &[]);
-        let guard_eval = self.truth_tag(left, eval_left_truth);
-        let guard_skip = self.truth_tag(left, short_val);
+        let guard_eval = self.condition_tag(left, eval_left_truth);
+        let guard_skip = self.condition_tag(left, short_val);
         let slot = self.alloc_slot(&C11Type::Int, span.clone())?;
         let (yes, no) = self.branch();
         let skip_facts = self.snapshot_value_facts();
@@ -115,8 +115,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if let Some(cv) = self.const_int_value_scoped(cond) {
             return self.lower_ternary_const(cv != 0, yes_expr, no_expr, span);
         }
-        let guard_true = self.truth_tag(cond, true);
-        let guard_false = self.truth_tag(cond, false);
+        let guard_true = self.condition_tag(cond, true);
+        let guard_false = self.condition_tag(cond, false);
         self.lower_condition(cond)?;
         let mut yes_truthy = Vec::new();
         self.collect_truthy_when(cond, true, &mut yes_truthy);
@@ -178,8 +178,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.emit(InstructionV2::StoreLocal(a_slot));
         self.emit(InstructionV2::LoadLocal(a_slot));
         self.emit_scalar_to_bool(&a_ty, &a.span())?;
-        let guard_true = self.truth_tag(a, true);
-        let guard_false = self.truth_tag(a, false);
+        let guard_true = self.condition_tag(a, true);
+        let guard_false = self.condition_tag(a, false);
         let mut yes_truthy = Vec::new();
         self.collect_truthy_when(a, true, &mut yes_truthy);
         let mut no_truthy = Vec::new();

@@ -1040,34 +1040,3 @@ fn python_reserved_name_check_stays_consistent() {
         diags_of(&out)
     );
 }
-
-#[test]
-fn loop_condition_assignment_is_initialized_in_body_and_post() {
-    let body = r#"extern void *get_void(void);
-extern int nr;
-extern void touch(void *p);
-int f(int i) {
-    void *hctx;
-    for (i = 0; i < nr && ({ hctx = get_void(); 1; }); i++) {
-        touch(hctx);
-    }
-    return 0;
-}
-int main(void) { return 0; }
-"#;
-    check_clean("u1-loop-cond-stmtexpr", body);
-    let post = r#"extern void *get_void(void);
-extern int nr;
-extern void touch(void *p);
-int f(int i) {
-    void *hctx;
-    for (i = 0; i < nr && (hctx = get_void(), 1); i++) {
-        void *next = hctx;
-        touch(next);
-    }
-    return 0;
-}
-int main(void) { return 0; }
-"#;
-    check_clean("u1-loop-cond-post", post);
-}

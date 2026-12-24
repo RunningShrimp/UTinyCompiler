@@ -65,7 +65,6 @@ mod loop_first_iter_fn;
 mod loop_gate_fn;
 mod loop_init_fn;
 mod loop_syntax_scan_fn;
-mod loop_truthy_fn;
 mod lower_addr_builtin_fn;
 mod lower_addr_of;
 mod lower_assignment;

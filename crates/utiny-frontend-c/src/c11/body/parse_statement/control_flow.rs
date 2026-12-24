@@ -61,7 +61,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             if let Some(edges) = self.goto_edges.remove(&block) {
                 let fallthrough_facts =
                     (has_fallthrough && !restore_dead).then_some(label_path_facts);
-                self.merge_label_inits(edges, has_fallthrough, &label_span, fallthrough_facts);
+                self.merge_label_inits(&edges, has_fallthrough, &label_span, fallthrough_facts);
             }
         }
         self.asm_goto_bind_label(&label, &label_span);

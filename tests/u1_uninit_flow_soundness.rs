@@ -634,3 +634,335 @@ fn conditional_expression_precision_cases_stay_accepted() {
         check_clean(&format!("u1-b2-pos-{tag}"), &b2_src(body));
     }
 }
+
+// ---- B-3: shadow restore/merge by declaration (binding) identity ----
+
+fn manifest_files_in(p: &TempProject, files: &[&str]) -> ProjectInput {
+    let list = files
+        .iter()
+        .map(|f| format!("\"{f}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    p.write(
+        "project.json",
+        &format!(
+            "{{\"language_profile\":\"{NATIVE}\",\"target\":\"utiny-vm64-v2\",\"files\":[{list}],\"stdlib\":false}}"
+        ),
+    );
+    ProjectInput::from_manifest_file(p.path().join("project.json")).expect("load manifest")
+}
+
+fn check_uninit_files(tag: &str, files: &[(&str, &str)], needle: &str) {
+    let p = TempProject::new(tag);
+    for (name, src) in files {
+        p.write(name, src);
+    }
+    let names: Vec<&str> = files.iter().map(|(n, _)| *n).collect();
+    let out = Session::new().check(&manifest_files_in(&p, &names));
+    let main_src = files
+        .iter()
+        .find(|(n, _)| *n == "main.c")
+        .map_or("", |(_, s)| *s);
+    let expected_line = line_of(main_src, needle);
+    let found = out.diagnostics.iter().any(|d| {
+        if d.code != "E-CHECK-UNINIT-READ" {
+            return false;
+        }
+        let Some(span) = d.primary.as_deref() else {
+            return false;
+        };
+        let line = 1 + main_src[..span.start.min(main_src.len())]
+            .matches('\n')
+            .count();
+        span.file == "main.c"
+            && line == expected_line
+            && main_src.get(span.start..span.end) == Some("p")
+    });
+    assert!(
+        !out.ok && found,
+        "{tag}: expected E-CHECK-UNINIT-READ on `p` at line {expected_line}, got {:?}",
+        diags_of(&out)
+    );
+}
+
+fn check_clean_files(tag: &str, files: &[(&str, &str)]) {
+    let p = TempProject::new(tag);
+    for (name, src) in files {
+        p.write(name, src);
+    }
+    let names: Vec<&str> = files.iter().map(|(n, _)| *n).collect();
+    let out = Session::new().check(&manifest_files_in(&p, &names));
+    assert!(
+        out.ok,
+        "{tag}: check must accept the TU, got: {:?}",
+        diags_of(&out)
+    );
+}
+
+const B3_HEAD: &str = "extern void touch(void *p);\n";
+
+#[test]
+fn shadow_binding_identity_negatives_report() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "goto_sibling_shadow_init",
+            r#"void f(void) {
+    {
+        void *p;
+        p = (void *)1;
+        goto L;
+    }
+    {
+        void *p;
+L:
+        touch(p);
+    }
+}"#,
+        ),
+        (
+            "goto_sibling_shadow_declinit",
+            r#"void f(void) {
+    {
+        void *p = (void *)1;
+        goto L;
+    }
+    {
+        void *p = (void *)2;
+L:
+        touch(p);
+    }
+}"#,
+        ),
+        (
+            "goto_into_block_past_uninit_decl",
+            r#"void f1(int c) {
+    if (c) goto L;
+    {
+        void *p = (void *)1;
+L:
+        touch(p);
+    }
+}"#,
+        ),
+        (
+            "goto_into_block_past_uninit_assign",
+            r#"void f1(int c) {
+    if (c) goto L;
+    {
+        void *p;
+        p = (void *)1;
+L:
+        touch(p);
+    }
+}"#,
+        ),
+        (
+            "plain_block_redeclare",
+            r#"void f1(void) {
+    void *p;
+    {
+        void *p = (void *)1;
+    }
+    touch(p);
+}"#,
+        ),
+        (
+            "for_head_scope",
+            r#"void f1(void) {
+    void *p;
+    for (void *p = (void *)1; ; ) { break; }
+    touch(p);
+}"#,
+        ),
+        (
+            "switch_case_block",
+            r#"void f1(int c) {
+    void *p;
+    switch (c) {
+    case 1: { void *p = (void *)1; } break;
+    default: break;
+    }
+    touch(p);
+}"#,
+        ),
+        (
+            "goto_out_of_block",
+            r#"void f1(void) {
+    void *p;
+    {
+        void *p = (void *)1;
+        goto out;
+    }
+out:
+    touch(p);
+}"#,
+        ),
+        (
+            "goto_sibling_outer_uninit",
+            r#"void f1(void) {
+    void *p;
+    {
+        goto L;
+    }
+    {
+L:
+        touch(p);
+    }
+}"#,
+        ),
+    ];
+    for (tag, body) in cases {
+        check_uninit_at(&format!("u1-b3-neg-{tag}"), &b3_src(body), "touch(p)");
+    }
+}
+
+fn b3_src(body: &str) -> String {
+    format!("{B3_HEAD}{body}\nint main(void) {{ return 0; }}\n")
+}
+
+#[test]
+fn shadow_binding_identity_positives_stay_accepted() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "inner_init_used_inner",
+            r#"void f1(void) {
+    {
+        void *p = (void *)1;
+        touch(p);
+    }
+}"#,
+        ),
+        (
+            "outer_init_before_inner",
+            r#"void f1(void) {
+    void *p = (void *)2;
+    {
+        void *p = (void *)1;
+        touch(p);
+    }
+    touch(p);
+}"#,
+        ),
+        (
+            "goto_same_binding_after_init",
+            r#"void f1(int c) {
+    void *p;
+    p = (void *)1;
+    if (c) goto L;
+    p = (void *)2;
+L:
+    touch(p);
+}"#,
+        ),
+        (
+            "goto_out_outer_initialized",
+            r#"void f1(void) {
+    void *p = (void *)2;
+    {
+        void *p = (void *)1;
+        goto out;
+    }
+out:
+    touch(p);
+}"#,
+        ),
+        (
+            "goto_sibling_outer_binding",
+            r#"void f1(void) {
+    void *p = (void *)2;
+    {
+        goto L;
+    }
+    {
+L:
+        touch(p);
+    }
+}"#,
+        ),
+    ];
+    for (tag, body) in cases {
+        check_clean(&format!("u1-b3-pos-{tag}"), &b3_src(body));
+    }
+}
+
+#[test]
+fn shadow_include_cases_follow_declaration_scope() {
+    let decl = "void *p;\n";
+    let negatives = [
+        (
+            "nested_include_outer_uninit",
+            r#"extern void touch(void *p);
+void f(void) {
+#include "decl.h"
+    {
+#include "decl.h"
+        p = (void *)1;
+    }
+    touch(p);
+}
+int main(void) { return 0; }
+"#,
+        ),
+        (
+            "include_inner_uninit_used_inner",
+            r#"extern void touch(void *p);
+void f(void) {
+    void *p = (void *)2;
+    {
+#include "decl.h"
+        touch(p);
+    }
+}
+int main(void) { return 0; }
+"#,
+        ),
+    ];
+    for (tag, main) in negatives {
+        check_uninit_files(
+            &format!("u1-b3-inc-neg-{tag}"),
+            &[("main.c", main), ("decl.h", decl)],
+            "touch(p)",
+        );
+    }
+    // Review controls: the outer `p` here is the file-scope tentative
+    // definition (zero-initialized), so both reads are safe under C11.
+    let controls = [
+        (
+            "review_ctrl_include_no_bio",
+            r#"extern void touch(void *p);
+#include "decl.h"
+void f(void) {
+    {
+#include "decl.h"
+        p = (void *)1;
+    }
+    touch(p);
+}
+int main(void) { return 0; }
+"#,
+        ),
+        (
+            "review_neg_include_inner_init",
+            r#"struct bio { int x; };
+extern void touch(void *p);
+#include "decl.h"
+void f(int c) {
+    struct bio *bio = 0;
+    {
+#include "decl.h"
+        p = (void *)1;
+        bio = (struct bio *)(void *)1;
+    }
+    if (bio) touch(p);
+}
+int main(void) { return 0; }
+"#,
+        ),
+    ];
+    for (tag, main) in controls {
+        check_clean_files(
+            &format!("u1-b3-{tag}"),
+            &[("main.c", main), ("decl.h", decl)],
+        );
+    }
+}

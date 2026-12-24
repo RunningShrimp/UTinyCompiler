@@ -117,7 +117,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     pub(super) fn merge_label_inits(
         &mut self,
-        edges: Vec<GotoEdgeSnap>,
+        edges: &[GotoEdgeSnap],
         include_fall_through: bool,
         branch_span: &Range<usize>,
         fallthrough_facts: Option<PathFacts>,
@@ -125,19 +125,20 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let target_depth = self.scopes.len();
         let mut guard_paths = Vec::new();
         let mut path_facts = Vec::new();
+        let mut snaps = Vec::with_capacity(edges.len());
         if include_fall_through {
             guard_paths.push(self.snapshot_guards());
             path_facts.push(fallthrough_facts.unwrap_or_default());
         }
-        for edge in &edges {
-            guard_paths.push(self.edge_guards_at_depth(edge, target_depth));
+        for edge in edges {
+            guard_paths.push(self.aligned_edge_guards(edge, target_depth));
             path_facts.push(edge.path_facts.clone());
+            snaps.push(self.aligned_edge_init_snap(edge));
         }
         let label_ctx = self.predicate_paths_enabled.then(|| LabelMergeCtx {
             facts: &path_facts,
             guards: &guard_paths,
         });
-        let snaps: Vec<InitSnap> = edges.into_iter().map(|e| e.snap).collect();
         self.merge_break_inits(
             &snaps,
             include_fall_through,
@@ -177,6 +178,74 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
             }
         }
+    }
+
+    /// The edge snapshot entry belonging to this exact binding identity
+    /// (declaration span), not merely the same name in a sibling scope.
+    fn edge_binding_state(
+        edge: &GotoEdgeSnap,
+        name: &str,
+        declaration: &Range<usize>,
+    ) -> Option<InitSnapEntry> {
+        for (layer, locals) in edge.locals.iter().enumerate().rev() {
+            let Some(r) = locals.get(name) else {
+                continue;
+            };
+            if r.declaration != *declaration {
+                continue;
+            }
+            return edge.snap.get(layer).and_then(|m| m.get(name)).copied();
+        }
+        None
+    }
+
+    /// Aligns an edge's init snapshots to the target label's current scope
+    /// bindings by declaration identity. A binding the edge could not see
+    /// (jumping into its block past the declaration) is Uninitialized on
+    /// that path; static/global locals and parameters stay initialized.
+    fn aligned_edge_init_snap(&self, edge: &GotoEdgeSnap) -> InitSnap {
+        let mut out = Vec::with_capacity(self.scopes.len());
+        for sc in &self.scopes {
+            let mut map = BTreeMap::new();
+            for (name, loc) in sc {
+                let state = Self::edge_binding_state(edge, name, &loc.declaration)
+                    .or_else(|| {
+                        (loc.is_static_or_global || loc.is_param).then_some((
+                            loc.init,
+                            loc.definitely_null,
+                            loc.value_fact,
+                        ))
+                    })
+                    .unwrap_or((InitState::Uninitialized, false, ValueFact::Unknown));
+                map.insert(name.clone(), state);
+            }
+            out.push(map);
+        }
+        out
+    }
+
+    /// Drops guard facts attached to a same-named sibling-scope binding the
+    /// target label cannot see.
+    fn aligned_edge_guards(
+        &self,
+        edge: &GotoEdgeSnap,
+        target_depth: usize,
+    ) -> Vec<BTreeMap<String, Vec<String>>> {
+        let mut guards = self.edge_guards_at_depth(edge, target_depth);
+        for (idx, sc) in self.scopes.iter().enumerate() {
+            let Some(map) = guards.get_mut(idx) else {
+                continue;
+            };
+            map.retain(|name, _| {
+                sc.get(name).is_some_and(|loc| {
+                    edge.locals
+                        .get(idx)
+                        .and_then(|m| m.get(name))
+                        .is_some_and(|r| r.declaration == loc.declaration)
+                })
+            });
+        }
+        guards
     }
 }
 

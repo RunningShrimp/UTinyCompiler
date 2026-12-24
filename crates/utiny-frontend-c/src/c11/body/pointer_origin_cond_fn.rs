@@ -1,7 +1,20 @@
 //! r18-K1: structured condition facts captured from `if` condition ASTs.
+//!
+//! r18-U1: origin guard facts only trust a single integer literal token on
+//! the constant side of a comparison (optionally wrapped in parentheses, or
+//! prefixed by one unary `-` for a signed literal). General constant folding
+//! is deliberately not used here: any operator, `sizeof`, cast, `~`,
+//! division, character constant or enum constant is treated as an unknown
+//! runtime value, so no guard fact is produced (conservative non-proof).
 
 use super::condition_mutation_fn::mutated_or_escaped_locals;
 use super::*;
+
+#[derive(Clone, Copy)]
+struct BareIntLit {
+    value: i128,
+    signed: bool,
+}
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// Structured truthy facts of `expr` (or its falsity when `!when_true`):
@@ -69,13 +82,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         unstable: &BTreeSet<String>,
         out: &mut Vec<OriginFact>,
     ) {
-        let Some(tag) = self.condition_tag(expr, when_true) else {
-            return;
-        };
-        let Some(parsed) = parse_cond_tag(&tag) else {
-            return;
-        };
-        let Some((const_expr, name)) = self.origin_comparison_operand(expr, &parsed) else {
+        let Some((tag, lit, name, cmp)) = self.origin_comparison_literal(expr, when_true) else {
             return;
         };
         if unstable.contains(&name) {
@@ -84,9 +91,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let Some(loc) = self.find_local(&name) else {
             return;
         };
-        if !self.origin_ref_stable(&name, &loc)
-            || !self.origin_comparison_safe(&loc, const_expr, parsed.cmp.as_ref())
-        {
+        if !self.origin_ref_stable(&name, &loc) || !self.origin_comparison_safe(&loc, lit, cmp) {
             return;
         }
         push_origin_fact(
@@ -98,49 +103,102 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         );
     }
 
-    fn origin_comparison_operand<'e>(
+    /// Builds the canonical comparison tag only when the constant side is a
+    /// single integer-literal token (or one unary minus plus such a token).
+    /// Returns the tag, literal value signedness and normalized operator.
+    fn origin_comparison_literal(
         &self,
-        expr: &'e Expr,
-        parsed: &ParsedCondTag,
-    ) -> Option<(&'e Expr, String)> {
-        let (parsed_op, parsed_value) = parsed.cmp.as_ref()?;
+        expr: &Expr,
+        when_true: bool,
+    ) -> Option<(String, BareIntLit, String, &'static str)> {
         let Expr::Binary(op, l, r, _) = expr else {
             return None;
         };
-        if let Some(value) = self.const_int_operand(r) {
-            let Expr::Var(name, _) = l.as_ref() else {
-                return None;
-            };
-            if binop_cmp_name(*op) == Some(*parsed_op) && value == *parsed_value {
-                return Some((r, name.clone()));
+        let (cmp, lit, name) = match self.bare_int_literal(r) {
+            Some(lit) => (binop_cmp_name(*op)?, lit, expr_var_name(l)?),
+            None => {
+                let lit = self.bare_int_literal(l)?;
+                (flipped_cmp_name(*op)?, lit, expr_var_name(r)?)
             }
+        };
+        // Match `condition_key`'s local-vs-enum-constant guard.
+        if self.enum_const_resolves(&name).is_some() {
+            return None;
         }
-        if let Some(value) = self.const_int_operand(l) {
-            let Expr::Var(name, _) = r.as_ref() else {
-                return None;
-            };
-            if flipped_cmp_name(*op) == Some(*parsed_op) && value == *parsed_value {
-                return Some((l, name.clone()));
-            }
-        }
-        None
+        let tag = format!(
+            "$cond:c:v:{name}:{cmp}:{}:{}",
+            lit.value,
+            if when_true { 'T' } else { 'F' }
+        );
+        Some((tag, lit, name, cmp))
     }
 
-    fn origin_comparison_safe(
-        &self,
-        loc: &Local,
-        const_expr: &Expr,
-        cmp: Option<&(&'static str, i128)>,
-    ) -> bool {
-        let Some(&(op, value)) = cmp else {
+    fn bare_int_literal(&self, expr: &Expr) -> Option<BareIntLit> {
+        match expr {
+            Expr::IntLit(ty, bits, span) => {
+                if !self.int_token_at(span) {
+                    return None;
+                }
+                Some(BareIntLit {
+                    value: self.int_literal_value(ty, *bits)?,
+                    signed: self.type_signedness(ty)?,
+                })
+            }
+            Expr::Unary(UnaryOp::Neg, inner, span) => {
+                let Expr::IntLit(ty, bits, inner_span) = inner.as_ref() else {
+                    return None;
+                };
+                if !self.single_neg_tokens(span, inner_span) {
+                    return None;
+                }
+                Some(BareIntLit {
+                    value: -self.int_literal_value(ty, *bits)?,
+                    signed: self.type_signedness(ty)?,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn int_token_at(&self, span: &Range<usize>) -> bool {
+        let idx = self.tokens.partition_point(|t| t.span.start < span.start);
+        self.tokens
+            .get(idx)
+            .is_some_and(|t| t.span == *span && matches!(t.kind, TokenKind::IntLit(_)))
+    }
+
+    fn single_neg_tokens(&self, outer: &Range<usize>, inner: &Range<usize>) -> bool {
+        let idx = self.tokens.partition_point(|t| t.span.start < outer.start);
+        let Some(sign) = self.tokens.get(idx) else {
             return false;
         };
+        let Some(lit) = self.tokens.get(idx + 1) else {
+            return false;
+        };
+        sign.span.start == outer.start
+            && sign.span.end <= inner.start
+            && matches!(&sign.kind, TokenKind::Symbol(s) if s == "-")
+            && lit.span == *inner
+            && lit.span.end == outer.end
+            && matches!(lit.kind, TokenKind::IntLit(_))
+    }
+
+    fn int_literal_value(&self, ty: &C11Type, bits: u64) -> Option<i128> {
+        let (width, signed) = ty.int_info(self.env)?;
+        Some(if signed {
+            i128::from(utiny_core::numerics::sign_extend(bits, width.bits()))
+        } else {
+            i128::from(bits)
+        })
+    }
+
+    fn origin_comparison_safe(&self, loc: &Local, lit: BareIntLit, cmp: &str) -> bool {
         let ty = loc.ty.strip_aligned();
         if matches!(ty, C11Type::Bool) {
             return true;
         }
         if matches!(ty, C11Type::Pointer { .. } | C11Type::FuncPtr { .. }) {
-            return matches!(op, "eq" | "ne") && value == 0;
+            return matches!(cmp, "eq" | "ne") && lit.value == 0;
         }
         if !ty.is_integer() {
             return false;
@@ -148,20 +206,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let Some((_, signed)) = ty.int_info(self.env) else {
             return false;
         };
-        if signed {
-            self.const_expr_signedness(const_expr) == Some(true)
-        } else {
-            value >= 0
-        }
-    }
-
-    fn const_expr_signedness(&self, expr: &Expr) -> Option<bool> {
-        match expr {
-            Expr::IntLit(ty, _, _) | Expr::Cast(ty, _, _) => self.type_signedness(ty),
-            Expr::BoolLit(_, _) => Some(true),
-            Expr::Unary(_, inner, _) => self.const_expr_signedness(inner),
-            _ => None,
-        }
+        if signed { lit.signed } else { lit.value >= 0 }
     }
 
     fn type_signedness(&self, ty: &C11Type) -> Option<bool> {
@@ -174,6 +219,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             return Some(true);
         }
         Some(signed)
+    }
+}
+
+fn expr_var_name(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Var(name, _) => Some(name.clone()),
+        _ => None,
     }
 }
 

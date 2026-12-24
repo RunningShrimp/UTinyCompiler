@@ -1,0 +1,502 @@
+//! r18-U1: soundness regressions for uninitialized-read analysis.
+//!
+//! Every negative source below is a program that can read an uninitialized
+//! deterministic value under C11 semantics; positives must keep being proven
+//! initialized.
+
+mod common;
+
+use utiny_compiler::{CheckOutcome, ProjectInput, Session};
+
+use common::lir_testkit::TempProject;
+
+const NATIVE: &str = "c11-native/0.5";
+
+fn manifest_in(p: &TempProject) -> ProjectInput {
+    p.write(
+        "project.json",
+        &format!(
+            "{{\"language_profile\":\"{NATIVE}\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"],\"stdlib\":false}}"
+        ),
+    );
+    ProjectInput::from_manifest_file(p.path().join("project.json")).expect("load manifest")
+}
+
+fn diags_of(out: &CheckOutcome) -> Vec<String> {
+    out.diagnostics
+        .iter()
+        .map(|d| format!("[{}] {}", d.code, d.message))
+        .collect()
+}
+
+fn check_clean(tag: &str, src: &str) {
+    let p = TempProject::new(tag);
+    p.write("main.c", src);
+    let out = Session::new().check(&manifest_in(&p));
+    assert!(
+        out.ok,
+        "{tag}: check must accept the TU, got: {:?}",
+        diags_of(&out)
+    );
+}
+
+fn line_of(src: &str, needle: &str) -> usize {
+    let at = src
+        .find(needle)
+        .unwrap_or_else(|| panic!("needle {needle:?} missing from source"));
+    1 + src[..at].matches('\n').count()
+}
+
+fn check_uninit_at(tag: &str, src: &str, needle: &str) {
+    let p = TempProject::new(tag);
+    p.write("main.c", src);
+    let out = Session::new().check(&manifest_in(&p));
+    let expected_line = line_of(src, needle);
+    let found = out.diagnostics.iter().any(|d| {
+        if d.code != "E-CHECK-UNINIT-READ" {
+            return false;
+        }
+        let Some(span) = d.primary.as_deref() else {
+            return false;
+        };
+        let line = 1 + src[..span.start.min(src.len())].matches('\n').count();
+        span.file == "main.c" && line == expected_line && src.get(span.start..span.end) == Some("p")
+    });
+    assert!(
+        !out.ok && found,
+        "{tag}: expected E-CHECK-UNINIT-READ on `p` at line {expected_line} ({needle}), got {:?}",
+        diags_of(&out)
+    );
+}
+
+const BIO_PREFIX: &str = r#"struct bio { int x; };
+static struct bio g1 = { 1 };
+static struct bio g2 = { 2 };
+struct bio *alloc_bio(void) { return &g1; }
+struct bio *other_bio(void) { return &g2; }
+void *get_void(void) { return &g2; }
+int touch(void *p) { return p == (void *)&g1 ? 1 : 2; }
+int consume_int(int x) { return x; }
+int c_global = 1;
+"#;
+
+fn bio_shape(guard: &str, active: &str, sig: &str) -> String {
+    format!(
+        "{BIO_PREFIX}int f({sig}) {{
+    struct bio *bio = 0;
+    void *p;
+    if ({guard}) bio = alloc_bio();
+    if (!bio) {{ p = get_void(); if (p) bio = p; }}
+    if (bio && ({active})) return touch(p);
+    return 3;
+}}
+int main(void) {{ return 0; }}
+"
+    )
+}
+
+fn assert_bio_uninit(tag: &str, guard: &str, active: &str, sig: &str) {
+    let src = bio_shape(guard, active, sig);
+    check_uninit_at(tag, &src, "touch(p)");
+}
+
+#[test]
+fn blocker_unsigned_complementary_fold_is_conservative() {
+    let src = r#"struct bio { int x; };
+struct bio *alloc_bio(void) { return (struct bio *)16; }
+void *get_void(void) { return (void *)16; }
+int touch(void *p) { return p != 0; }
+int f(unsigned int nr_vecs) {
+    struct bio *bio = 0;
+    void *p;
+    if (nr_vecs <= (~0u) / 2u)
+        bio = alloc_bio();
+    if (!bio) {
+        p = get_void();
+        if (p)
+            bio = (struct bio *)p;
+    }
+    if (bio && nr_vecs > 0u)
+        return touch(p);
+    return 3;
+}
+int main(void) { return f(100); }
+"#;
+    check_uninit_at("u1-blocker", src, "touch(p)");
+}
+
+#[test]
+fn constfold_division_variants_do_not_prove() {
+    let variants = [
+        ("div_u", "nr_vecs <= (0u - 1u) / 2u", "nr_vecs > 0"),
+        ("not_u", "nr_vecs <= (~0u) / 2u", "nr_vecs > 0u"),
+        ("neg1u", "nr_vecs <= (-1u) / 2u", "nr_vecs > 0"),
+        ("div4", "nr_vecs <= (~0u) / 4u", "nr_vecs > 0u"),
+    ];
+    for (tag, guard, active) in variants {
+        assert_bio_uninit(
+            &format!("u1-constfold-{tag}"),
+            guard,
+            active,
+            "unsigned int nr_vecs",
+        );
+    }
+}
+
+#[test]
+fn non_literal_constant_sides_never_prove() {
+    let cases: &[(&str, &str, &str, &str, &str)] = &[
+        (
+            "not_u_div",
+            "unsigned int",
+            "nr_vecs <= (~0u) / 2u",
+            "nr_vecs > 0u",
+            "",
+        ),
+        (
+            "shift_sub",
+            "unsigned int",
+            "nr_vecs <= (1 << 31) - 1",
+            "nr_vecs > 0u",
+            "",
+        ),
+        (
+            "sizeof",
+            "unsigned int",
+            "nr_vecs <= sizeof(int)",
+            "nr_vecs > 3",
+            "",
+        ),
+        (
+            "cast_float",
+            "unsigned int",
+            "nr_vecs <= (int)4.0",
+            "nr_vecs > 3",
+            "",
+        ),
+        (
+            "add_zero",
+            "unsigned int",
+            "nr_vecs <= 4 + 0",
+            "nr_vecs > 3",
+            "",
+        ),
+        ("double_neg", "int", "nr_vecs <= -(-4)", "nr_vecs > 3", ""),
+        (
+            "char_const",
+            "unsigned int",
+            "nr_vecs <= 'a'",
+            "nr_vecs > 96",
+            "",
+        ),
+        (
+            "enum_const",
+            "unsigned int",
+            "nr_vecs <= E_K",
+            "nr_vecs > 3",
+            "enum { E_K = 4 };\n",
+        ),
+    ];
+    for (tag, sig, guard, active, extra) in cases {
+        let src = format!(
+            "{extra}{BIO_PREFIX}int f({sig}) {{
+    struct bio *bio = 0;
+    void *p;
+    if ({guard}) bio = alloc_bio();
+    if (!bio) {{ p = get_void(); if (p) bio = p; }}
+    if (bio && ({active})) return touch(p);
+    return 3;
+}}
+int main(void) {{ return 0; }}
+"
+        );
+        check_uninit_at(&format!("u1-nonlit-{tag}"), &src, "touch(p)");
+    }
+}
+
+#[test]
+fn bare_literal_parens_and_signed_negative_still_prove() {
+    check_clean(
+        "u1-paren-literal",
+        &bio_shape("(nr_vecs <= (4))", "(nr_vecs > 4)", "int nr_vecs"),
+    );
+    check_clean(
+        "u1-signed-minus",
+        &bio_shape("nr_vecs <= -4", "nr_vecs > -4", "int nr_vecs"),
+    );
+}
+
+fn k1_positive_sources() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let shapes: &[(&str, &str, &str, &str)] = &[
+        (
+            "p_red_bio",
+            "nr_vecs <= 4",
+            "nr_vecs > 4",
+            "int nr_vecs, int c",
+        ),
+        (
+            "p_lt4_ge4",
+            "nr_vecs < 4",
+            "nr_vecs >= 4",
+            "int nr_vecs, int c",
+        ),
+        (
+            "p_lt5_ge5",
+            "nr_vecs < 5",
+            "nr_vecs >= 5",
+            "int nr_vecs, int c",
+        ),
+        (
+            "p_le4_ge5",
+            "nr_vecs <= 4",
+            "nr_vecs >= 5",
+            "int nr_vecs, int c",
+        ),
+        (
+            "p_lt4_gt3",
+            "nr_vecs < 4",
+            "nr_vecs > 3",
+            "int nr_vecs, int c",
+        ),
+        (
+            "p_eq4_ne4",
+            "nr_vecs == 4",
+            "nr_vecs != 4",
+            "int nr_vecs, int c",
+        ),
+        (
+            "p_ne4_eq4",
+            "nr_vecs != 4",
+            "nr_vecs == 4",
+            "int nr_vecs, int c",
+        ),
+        (
+            "p_gt4_le4",
+            "nr_vecs > 4",
+            "nr_vecs <= 4",
+            "int nr_vecs, int c",
+        ),
+        (
+            "p_ge4_lt4",
+            "nr_vecs >= 4",
+            "nr_vecs < 4",
+            "int nr_vecs, int c",
+        ),
+        (
+            "p_uchar_200",
+            "nr_vecs <= 200",
+            "nr_vecs > 200",
+            "unsigned char nr_vecs, int c",
+        ),
+        (
+            "p_uchar_gt200_le200",
+            "nr_vecs > 200",
+            "nr_vecs <= 200",
+            "unsigned char nr_vecs, int c",
+        ),
+        (
+            "p_ushort_40000",
+            "nr_vecs <= 40000",
+            "nr_vecs > 40000",
+            "unsigned short nr_vecs, int c",
+        ),
+        (
+            "p_schar_127",
+            "nr_vecs <= 127",
+            "nr_vecs > 127",
+            "signed char nr_vecs, int c",
+        ),
+        (
+            "p_i64_max",
+            "nr_vecs <= 9223372036854775807LL",
+            "nr_vecs > 9223372036854775807LL",
+            "long long nr_vecs, int c",
+        ),
+        (
+            "p_i64_neg",
+            "nr_vecs <= -9223372036854775807LL",
+            "nr_vecs > -9223372036854775807LL",
+            "long long nr_vecs, int c",
+        ),
+        (
+            "p_u64_max",
+            "nr_vecs <= 18446744073709551615ULL",
+            "nr_vecs > 18446744073709551615ULL",
+            "unsigned long long nr_vecs, int c",
+        ),
+        (
+            "p_unsigned_4u",
+            "nr_vecs <= 4",
+            "nr_vecs > 4u",
+            "unsigned int nr_vecs, int c",
+        ),
+        (
+            "p_unsigned_4_left",
+            "nr_vecs <= 4u",
+            "nr_vecs > 4",
+            "unsigned int nr_vecs, int c",
+        ),
+        (
+            "p_int_lt0_ge0",
+            "nr_vecs < 0",
+            "nr_vecs >= 0",
+            "int nr_vecs, int c",
+        ),
+        (
+            "p_int_ge0_lt0",
+            "nr_vecs >= 0",
+            "nr_vecs < 0",
+            "int nr_vecs, int c",
+        ),
+        (
+            "p_restrict",
+            "nr_vecs <= 4",
+            "nr_vecs > 4",
+            "int nr_vecs, int c",
+        ),
+    ];
+    for (name, guard, active, sig) in shapes {
+        out.push(((*name).to_owned(), bio_shape(guard, active, sig)));
+    }
+    let custom: &[(&str, &str)] = &[
+        (
+            "p_nested_if_c",
+            r#"int f(int nr_vecs, int c) {
+    struct bio *bio = 0; void *p;
+    if (c) { if (nr_vecs <= 4) bio = alloc_bio(); }
+    if (!bio) { p = get_void(); if (p) bio = p; }
+    if (bio && nr_vecs > 4 && c) return touch(p);
+    return 3;
+}"#,
+        ),
+        (
+            "p_early_return",
+            r#"int f(int nr_vecs, int c) {
+    struct bio *bio = 0; void *p;
+    if (c) return 3;
+    if (nr_vecs <= 4) bio = alloc_bio();
+    if (!bio) { p = get_void(); if (p) bio = p; }
+    if (bio && nr_vecs > 4) return touch(p);
+    return 3;
+}"#,
+        ),
+        (
+            "p_comma_assign",
+            r#"int f(int nr_vecs, int c) {
+    struct bio *bio = 0; void *p;
+    if (nr_vecs <= 4) (bio = alloc_bio(), 0);
+    if (!bio) { p = get_void(); if (p) bio = p; }
+    if (bio && nr_vecs > 4) return touch(p);
+    return 3;
+}"#,
+        ),
+        (
+            "p_branch_null",
+            r#"int f(int nr_vecs, int c) {
+    struct bio *bio = 0; void *p;
+    if (nr_vecs <= 4) bio = alloc_bio();
+    if (!bio) {
+        if (c) { p = get_void(); bio = p; }
+        else { bio = 0; }
+    }
+    if (bio && nr_vecs > 4) return touch(p);
+    return 3;
+}"#,
+        ),
+        (
+            "p_guard_byvalue_call",
+            r#"int f(int nr_vecs, int c) {
+    struct bio *bio = 0; void *p;
+    if (nr_vecs <= 4) bio = alloc_bio();
+    if (!bio) { p = get_void(); if (p) bio = p; }
+    consume_int(nr_vecs);
+    if (bio && nr_vecs > 4) return touch(p);
+    return 3;
+}"#,
+        ),
+        (
+            "p_else_branch",
+            r#"int f(int nr_vecs, int c) {
+    struct bio *bio = 0; void *p;
+    if (nr_vecs <= 4) bio = alloc_bio();
+    else { p = get_void(); bio = p; }
+    if (bio && nr_vecs > 4) return touch(p);
+    return 3;
+}"#,
+        ),
+        (
+            "p_cond_and",
+            r#"int f(int nr_vecs, int c) {
+    struct bio *bio = 0; void *p;
+    if (nr_vecs <= 4 && c) bio = alloc_bio();
+    if (!bio) { p = get_void(); if (p) bio = p; }
+    if (bio && nr_vecs > 4 && c) return touch(p);
+    return 3;
+}"#,
+        ),
+        (
+            "p_not_gt4",
+            r#"int f(int nr_vecs, int c) {
+    struct bio *bio = 0; void *p;
+    if (!(nr_vecs > 4)) bio = alloc_bio();
+    if (!bio) { p = get_void(); if (p) bio = p; }
+    if (bio && nr_vecs > 4) return touch(p);
+    return 3;
+}"#,
+        ),
+        (
+            "p_reverse_ge5_lt5",
+            r#"int f(int nr_vecs, int c) {
+    struct bio *bio = 0; void *p;
+    if (nr_vecs >= 5) bio = alloc_bio();
+    if (!bio) { p = get_void(); if (p) bio = p; }
+    if (bio && nr_vecs < 5) return touch(p);
+    return 3;
+}"#,
+        ),
+        (
+            "p_constant_left",
+            r#"int f(int nr_vecs, int c) {
+    struct bio *bio = 0; void *p;
+    if (4 >= nr_vecs) bio = alloc_bio();
+    if (!bio) { p = get_void(); if (p) bio = p; }
+    if (bio && nr_vecs > 4) return touch(p);
+    return 3;
+}"#,
+        ),
+    ];
+    for (name, body) in custom {
+        out.push((
+            (*name).to_owned(),
+            format!("{BIO_PREFIX}{body}\nint main(void) {{ return 0; }}\n"),
+        ));
+    }
+    out
+}
+
+#[test]
+fn k1_thirty_one_positive_shapes_stay_accepted() {
+    let cases = k1_positive_sources();
+    assert_eq!(cases.len(), 31);
+    for (name, src) in cases {
+        check_clean(&format!("u1-k1-pos-{name}"), &src);
+    }
+}
+
+#[test]
+fn k1_else_if_shape_still_reports() {
+    let src = format!(
+        "{BIO_PREFIX}int f(int nr_vecs, int c) {{
+    struct bio *bio = 0; void *p;
+    if (nr_vecs <= 4) bio = alloc_bio();
+    else if (c) {{ bio = other_bio(); }}
+    if (!bio) {{ p = get_void(); if (p) bio = p; }}
+    if (bio && nr_vecs > 4) return touch(p);
+    return 3;
+}}
+int main(void) {{ return 0; }}
+"
+    );
+    check_uninit_at("u1-k1-else-if", &src, "touch(p)");
+}

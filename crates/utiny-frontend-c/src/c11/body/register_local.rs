@@ -1,4 +1,5 @@
 use super::*;
+use crate::c11::reject_reserved_init_name;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     #[allow(clippy::too_many_arguments)]
@@ -15,6 +16,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         null_assign_span: Option<Range<usize>>,
         span: Range<usize>,
     ) -> C11Result<()> {
+        reject_reserved_init_name(self.file, &name, span.clone())?;
         if let Some(facts) = self.facts.as_deref_mut() {
             facts.declare(
                 &name,

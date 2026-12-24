@@ -130,9 +130,11 @@ pub(crate) fn parse_declarator(
     source_len: usize,
     env: &mut C11TypeEnv,
 ) -> C11Result<(String, C11Type, Qualifiers, Range<usize>)> {
-    parse_declarator_impl(
+    let (name, ty, quals, span) = parse_declarator_impl(
         base_ty, base_quals, tokens, index, file, source_len, env, false,
-    )
+    )?;
+    reject_reserved_init_name(file, &name, span.clone())?;
+    Ok((name, ty, quals, span))
 }
 
 pub(super) fn parse_param_declarator(
@@ -144,9 +146,11 @@ pub(super) fn parse_param_declarator(
     source_len: usize,
     env: &mut C11TypeEnv,
 ) -> C11Result<(String, C11Type, Qualifiers, Range<usize>)> {
-    parse_declarator_impl(
+    let (name, ty, quals, span) = parse_declarator_impl(
         base_ty, base_quals, tokens, index, file, source_len, env, true,
-    )
+    )?;
+    reject_reserved_init_name(file, &name, span.clone())?;
+    Ok((name, ty, quals, span))
 }
 
 /// Function types model the function type as a function pointer; a `*`

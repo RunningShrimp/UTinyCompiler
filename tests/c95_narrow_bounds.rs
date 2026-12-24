@@ -122,6 +122,36 @@ fn expect_c11_rejected(tag: &str, src: &str, cell: Option<&str>) {
     }
 }
 
+/// r18-c96 D3: strict synthetic initializer names (`__utiny_globals_init` and
+/// `__utiny_globals_init_<digits>`) are refused by the C frontend before
+/// IR/LIR exists (E-C11-DECLARATION, reserved by the implementation).
+fn expect_c11_reserved_rejected(tag: &str, src: &str) {
+    let p = project(&format!("{tag}-c11"), src);
+    let out = p.path().join("app.bin");
+    let cache = p.path().join("cache");
+    match native_outcome(&p, &native_request(C11_BACKEND, 0, true, &cache), &out) {
+        NativeOutcome::Failed(diag) => {
+            assert_eq!(
+                diag.code, "E-C11-DECLARATION",
+                "{tag}: expected E-C11-DECLARATION, got {}",
+                diag.code
+            );
+            let needle = "reserved by the implementation (synthetic globals initializer)";
+            assert!(
+                diag.message.contains(needle),
+                "{tag}: expected {needle:?} in {:?}",
+                diag.message
+            );
+            assert!(!out.exists(), "{tag}: refused build must publish nothing");
+        }
+        NativeOutcome::Run(run) => panic!(
+            "{tag}: strict init name must be rejected, ran exit={} stdout={:?}",
+            run.exit_code,
+            String::from_utf8_lossy(&run.stdout)
+        ),
+    }
+}
+
 fn assert_four_channel_parity(tag: &str, src: &str, exit: i32) {
     let (vm_exit, vm_stdout) = vm_run(&format!("{tag}-vm"), src);
     assert_eq!(vm_exit, exit, "{tag}: VM exit");
@@ -350,6 +380,18 @@ int main(void) { return __utiny_globals_init_evil(2); }
 "#,
         ),
         (
+            "b4-evil-void-return",
+            r#"void __utiny_globals_init_evil(void) { return; }
+int main(void) { __utiny_globals_init_evil(); return 0; }
+"#,
+        ),
+    ] {
+        expect_c11_rejected(tag, src, None);
+    }
+    // r18-c96 D3: strict-name declarations are refused by the C frontend
+    // before IR/LIR exists (diagnostic moved from LIR to E-C11-DECLARATION).
+    for (tag, src) in [
+        (
             "b4-exact-nonvoid",
             r#"int __utiny_globals_init(void) { return 3; }
 int main(void) { return __utiny_globals_init(); }
@@ -361,14 +403,8 @@ int main(void) { return __utiny_globals_init(); }
 int main(void) { return __utiny_globals_init_1(4); }
 "#,
         ),
-        (
-            "b4-evil-void-return",
-            r#"void __utiny_globals_init_evil(void) { return; }
-int main(void) { __utiny_globals_init_evil(); return 0; }
-"#,
-        ),
     ] {
-        expect_c11_rejected(tag, src, None);
+        expect_c11_reserved_rejected(tag, src);
     }
 }
 

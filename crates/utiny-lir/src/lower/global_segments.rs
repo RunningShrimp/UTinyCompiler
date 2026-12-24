@@ -59,6 +59,18 @@ impl ParsedInit {
         if any { Some(batch) } else { None }
     }
 
+    /// First stack/frame/return address producer among the const groups.
+    pub(super) fn const_frame_addr(&self) -> Option<&'static str> {
+        self.groups.iter().find_map(|group| {
+            let (_, is_const, _, insts) = group;
+            if *is_const {
+                frame_addr_producer(insts)
+            } else {
+                None
+            }
+        })
+    }
+
     /// First mutable cell named by any const group's initializer, directly
     /// (binding-slot load / `GlobalCell`) or through another cell's group.
     pub(super) fn const_mutable_ref(&self, mutable: &BTreeSet<String>) -> Option<String> {
@@ -224,17 +236,48 @@ pub(super) fn parse_bind_all_first(
     })
 }
 
-/// First mutable cell named by a legacy const segment's `GlobalCell`.
+pub(super) fn frame_addr_producer(insts: &[InstructionV2]) -> Option<&'static str> {
+    insts.iter().find_map(|inst| match inst {
+        InstructionV2::StackAllocAt { .. } => Some("StackAllocAt"),
+        InstructionV2::FrameAddr { .. } => Some("FrameAddr"),
+        InstructionV2::ReturnAddr { .. } => Some("ReturnAddr"),
+        _ => None,
+    })
+}
+
+/// First stack/frame/return address producer in a legacy const segment.
+pub(super) fn raw_const_frame_addr(segments: &[Vec<InstructionV2>]) -> Option<&'static str> {
+    segments.iter().find_map(|seg| frame_addr_producer(seg))
+}
+
+/// First mutable cell named by a legacy const segment's `GlobalCell` or by a
+/// `LoadLocal` of the segment's own binding slot (declared by the leading
+/// `Local`/`GlobalCell`/`StoreLocal` triple).
 pub(super) fn raw_const_mutable_ref(
     segments: &[Vec<InstructionV2>],
     mutable: &BTreeSet<String>,
 ) -> Option<String> {
     for seg in segments {
+        let own = match (seg.first(), seg.get(1), seg.get(2)) {
+            (
+                Some(InstructionV2::Local(slot, _)),
+                Some(InstructionV2::GlobalCell { name, .. }),
+                Some(InstructionV2::StoreLocal(store)),
+            ) if slot == store => Some((*slot, name.as_str())),
+            _ => None,
+        };
         for inst in seg {
-            if let InstructionV2::GlobalCell { name, .. } = inst {
-                if mutable.contains(name) {
-                    return Some(name.clone());
-                }
+            if let InstructionV2::GlobalCell { name, .. } = inst
+                && mutable.contains(name)
+            {
+                return Some(name.clone());
+            }
+            if let InstructionV2::LoadLocal(slot) = inst
+                && let Some((own_slot, name)) = own
+                && own_slot == *slot
+                && mutable.contains(name)
+            {
+                return Some(name.to_owned());
             }
         }
     }

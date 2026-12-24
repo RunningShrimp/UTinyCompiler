@@ -39,6 +39,7 @@ mod builtin_multi;
 mod call;
 mod cast;
 mod coerce;
+mod global_const_frame;
 mod global_expand;
 mod global_init_marker;
 mod global_remap;
@@ -81,4 +82,7 @@ mod types;
 
 use support::{Lowerer, TypedReg};
 
-pub use program::{lower_function_to_lir, lower_ir_functions, lower_program_to_lir};
+pub use program::{
+    lower_function_to_lir, lower_ir_functions, lower_program_to_lir,
+    reject_const_frame_addr_in_globals,
+};

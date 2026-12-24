@@ -121,6 +121,7 @@ impl DeclParser {
         {
             let res = (name.clone(), span.clone());
             self.index += 1;
+            reject_reserved_init_name(&self.file, &res.0, res.1.clone())?;
             return Ok(res);
         }
         Err(self.error_at(

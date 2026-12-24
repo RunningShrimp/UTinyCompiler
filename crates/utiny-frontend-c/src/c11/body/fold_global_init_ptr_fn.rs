@@ -14,10 +14,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         expr: &Expr,
         expected: &C11Type,
     ) -> Option<()> {
-        if !self
-            .function
-            .starts_with(super::global_init_fn::GLOBALS_INIT_FN_NAME)
-        {
+        if !utiny_ir::v2::is_globals_init_name(self.function) {
             return None;
         }
         let Expr::Cast(target, inner, span) = expr else {

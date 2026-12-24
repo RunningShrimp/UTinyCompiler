@@ -62,6 +62,8 @@ mod parse_typeof_expr_fn;
 mod parse_union_bitfield_fn;
 mod parse_union_specifier_fn;
 mod predicate_summary;
+mod reserved_init_name_fn;
+pub(crate) use reserved_init_name_fn::reject_reserved_init_name;
 mod restore_tokens_fn;
 mod string_escape_decode_fn;
 mod sync_c11_top_level_fn;

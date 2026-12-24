@@ -37,6 +37,27 @@ pub fn lower_program_to_lir(program: &VerifiedIrV2) -> DiagnosticResult<Vec<LirF
     Ok(out)
 }
 
+/// r18-c96 B2-R1: whole-program backends that consume verified IR v2 directly
+/// (llvm-ir) share the const-group frame-address guard with the LIR route:
+/// a replayed stack/frame address has no static storage.
+pub fn reject_const_frame_addr_in_globals(program: &VerifiedIrV2) -> DiagnosticResult<()> {
+    let ir = program.program();
+    for f in &ir.functions {
+        if !utiny_ir::v2::is_globals_init_linked(f) {
+            continue;
+        }
+        let Some(entry) = f.blocks.first() else {
+            continue;
+        };
+        if let Some(inst) =
+            global_const_frame::init_const_frame_addr(&entry.instructions, &ir.type_table)
+        {
+            return Err(global_replay_fn::reject_frame_addr(inst));
+        }
+    }
+    Ok(())
+}
+
 /// Lowers one verified module's own function table into SSA LIR without
 /// building (and verifying) a whole program: the module is already
 /// `verify_module_ir_v2`d upstream and the lowered LIR is re-verified by

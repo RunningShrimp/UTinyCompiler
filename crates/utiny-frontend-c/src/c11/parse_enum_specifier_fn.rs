@@ -106,6 +106,7 @@ pub(super) fn parse_enum_specifier(
                 ));
             }
         };
+        reject_reserved_init_name(file, &vname, vspan.clone())?;
         if !env.parsing_local_decl && env.lookup_enum_const(&vname).is_some() {
             return Err(c11_error(
                 file,

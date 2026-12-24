@@ -82,6 +82,12 @@ pub(super) fn reject(name: &str) -> Box<Diagnostic> {
     ))
 }
 
+pub(super) fn reject_frame_addr(inst: &str) -> Box<Diagnostic> {
+    unsupported_inst(format!(
+        "const file-scope initializer replays a stack/frame address producer ({inst}) that has no static storage in the whole-program LIR lowering"
+    ))
+}
+
 fn mutable_refs(f: &FunctionIrV2, mutable_names: &BTreeSet<String>) -> BTreeSet<String> {
     let mut refs = BTreeSet::new();
     for blk in &f.blocks {

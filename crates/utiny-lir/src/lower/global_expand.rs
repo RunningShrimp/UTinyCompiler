@@ -11,15 +11,6 @@ use super::global_replay_shape::SafeShape;
 
 use super::*;
 
-/// The legacy per-cell run starts with its `Local(slot, cell_ptr_ty)` binding
-/// declaration; only the cell's own tail trailer marks it const.
-fn legacy_segment_is_const(seg: &[InstructionV2]) -> bool {
-    let Some(InstructionV2::Local(slot, ptr_ty)) = seg.first() else {
-        return false;
-    };
-    global_segments::has_const_trailer(seg, *slot, *ptr_ty)
-}
-
 /// N-01b (2026-12-18, AC-NATIVE-12): `Module` unlocks mutable file-scope
 /// globals for the entry-less per-module emission (one module-level object per
 /// name, statically initialized); `WholeProgram` keeps the linked behavior.
@@ -97,48 +88,13 @@ pub(super) fn expand_module_globals(
         }
         // Legacy per-cell runs: binding triple, initializer, optional
         // MarkReadonly trailer are contiguous per cell.
-        let mut f_segments: Vec<(bool, Vec<InstructionV2>)> = Vec::new();
-        let mut current: Vec<InstructionV2> = Vec::new();
-        for inst in &entry.instructions {
-            match inst {
-                InstructionV2::GlobalCell { name, .. } => {
-                    // The per-cell run carries its own slot declaration: the
-                    // frontend emits Local(slot, ty) immediately before
-                    // GlobalCell. Keep the declaration inside the run, or the
-                    // spliced prelude would StoreLocal into a slot the LIR
-                    // slot map never saw declared.
-                    let pending_decl = if matches!(current.last(), Some(InstructionV2::Local(..))) {
-                        current.pop()
-                    } else {
-                        None
-                    };
-                    if pending_decl.is_none() {
-                        // W9M-3: a reference to a cell another TU owns is
-                        // bound where it is used, with no slot declaration of
-                        // its own. It belongs to the run in progress: a split
-                        // here would detach a const trailer from its run.
-                        current.push(inst.clone());
-                        continue;
-                    }
-                    segment_names.insert(name.clone());
-                    if !current.is_empty() {
-                        let is_const = legacy_segment_is_const(&current);
-                        f_segments.push((is_const, std::mem::take(&mut current)));
-                    }
-                    if let Some(decl) = pending_decl {
-                        current.push(decl);
-                    }
-                    current.push(inst.clone());
-                }
-                other => current.push(other.clone()),
-            }
-        }
-        if !current.is_empty() {
-            let is_const = legacy_segment_is_const(&current);
-            f_segments.push((is_const, current));
-        }
         let mut batch = Vec::new();
-        for (is_const, seg) in f_segments {
+        for (is_const, seg) in global_const_frame::split_legacy_segments(&entry.instructions) {
+            if let (Some(InstructionV2::Local(..)), Some(InstructionV2::GlobalCell { name, .. })) =
+                (seg.first(), seg.get(1))
+            {
+                segment_names.insert(name.clone());
+            }
             if is_const {
                 legacy_consts.push(seg.clone());
                 batch.extend(seg);
@@ -159,6 +115,19 @@ pub(super) fn expand_module_globals(
     for parsed in &parsed_inits {
         for (name, shape) in &parsed.safe_shapes {
             safe_shapes.insert(name.clone(), shape.clone());
+        }
+    }
+    if mode == GlobalMode::WholeProgram {
+        // r18-c96 B2-R1: a const initializer that replays a stack/frame
+        // address has no static storage; Module mode already refuses the
+        // file-scope compound literal, and the VM rejects it at run time.
+        for parsed in &parsed_inits {
+            if let Some(inst) = parsed.const_frame_addr() {
+                return Err(global_replay_fn::reject_frame_addr(inst));
+            }
+        }
+        if let Some(inst) = global_segments::raw_const_frame_addr(&legacy_consts) {
+            return Err(global_replay_fn::reject_frame_addr(inst));
         }
     }
     if mode == GlobalMode::WholeProgram && !mutable_names.is_empty() {

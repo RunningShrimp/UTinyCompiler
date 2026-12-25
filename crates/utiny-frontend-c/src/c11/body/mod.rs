@@ -20,6 +20,7 @@ use utiny_ir::v2::types::Qualifiers;
 
 mod addr_of_function_fn;
 mod asm_goto_flow;
+mod asm_operand_spill_fn;
 mod block_extern_fn;
 mod block_typedef_fn;
 mod check_null_pointer_deref;

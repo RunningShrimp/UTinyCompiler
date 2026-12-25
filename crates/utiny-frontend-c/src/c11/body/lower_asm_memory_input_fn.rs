@@ -31,7 +31,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// A scalar or pointer lvalue `"m"` input addresses the original object
     /// (`lower_addr_of`) and carries the pointee type, exactly like an output
     /// operand; qualifiers keep the output operand's handling.
-    pub(super) fn lower_scalar_memory_input(&mut self, expr: &Expr) -> C11Result<TypeId> {
+    pub(super) fn lower_scalar_memory_input(
+        &mut self,
+        expr: &Expr,
+    ) -> C11Result<(TypeId, C11Type)> {
         let Some(ty) = self.expr_static_ty(expr) else {
             return Err(
                 self.asm_operand_error(expr, "asm memory operand must have a complete object type")
@@ -56,10 +59,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             _ => {}
         }
         let ptr_ty = self.lower_addr_of(expr, &expr.span())?;
-        let C11Type::Pointer { target, .. } = ptr_ty else {
+        let C11Type::Pointer { ref target, .. } = ptr_ty else {
             return Err(self.asm_operand_error(expr, "asm memory operand must be addressable"));
         };
-        Ok(self.env.intern_ir(&target))
+        let ty = self.env.intern_ir(target);
+        Ok((ty, ptr_ty))
     }
 
     /// `lower_addr_of` fallback for shapes it does not match directly:

@@ -1,3 +1,4 @@
+use super::asm_operand_spill_fn::AsmOperandSpill;
 use super::*;
 use utiny_ir::v2::types::TypeId;
 
@@ -13,6 +14,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         &mut self,
         is_output: bool,
         operands: &mut Vec<AsmOperandV2>,
+        spill: &mut AsmOperandSpill,
     ) -> C11Result<()> {
         if self.peek_sym(":") || self.peek_sym(")") {
             return Ok(());
@@ -73,7 +75,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
             self.expect_sym("(")?;
             let expr = self.parse_expr()?;
-            let ty = if is_output {
+            let spilled = self.spill_asm_operands_before(spill, &expr, &expr.span())?;
+            let (ty, value_ty) = if is_output {
                 let ptr_ty = self.lower_addr_of(&expr, &expr.span())?;
                 let C11Type::Pointer { ref target, .. } = ptr_ty else {
                     return Err(c11_error(
@@ -84,10 +87,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         "asm output operand must be a modifiable lvalue",
                     ));
                 };
-                self.env.intern_ir(target)
+                let ty = self.env.intern_ir(target);
+                (ty, ptr_ty)
             } else {
                 self.lower_asm_input_operand(&expr, &constraint)?
             };
+            self.finish_asm_operand(spill, spilled, &value_ty, &expr.span())?;
             self.expect_sym(")")?;
             operands.push(AsmOperandV2 {
                 name,
@@ -116,7 +121,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// downstream compiler could pick a non-memory alternative and the decayed
     /// pointer would be miscompiled); every other constraint keeps the value
     /// path as before.
-    fn lower_asm_input_operand(&mut self, expr: &Expr, constraint: &str) -> C11Result<TypeId> {
+    fn lower_asm_input_operand(
+        &mut self,
+        expr: &Expr,
+        constraint: &str,
+    ) -> C11Result<(TypeId, C11Type)> {
         if constraint == "m" {
             if let Expr::Generic { ctrl, assocs, span } = expr {
                 let chosen = self.select_generic_expr(ctrl, assocs, span)?;
@@ -151,7 +160,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     return self.cast_array_memory_input(expr, &val_ty, &arr_ty);
                 }
                 let ptr_ty = self.lower_addr_of(expr, &expr.span())?;
-                let C11Type::Pointer { target, .. } = ptr_ty else {
+                let C11Type::Pointer { ref target, .. } = ptr_ty else {
                     return Err(self.asm_operand_error(
                         expr,
                         "asm array memory operand must be addressable",
@@ -163,7 +172,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         "asm array memory operand must address an array",
                     ));
                 }
-                Ok(self.env.intern_ir(&target))
+                let ty = self.env.intern_ir(target);
+                Ok((ty, ptr_ty))
             }
             Some(C11Type::IncompleteArray(elem)) if constraint == "m" => {
                 self.lower_sizeless_array_memory_input(expr, elem)
@@ -187,7 +197,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             _ if constraint == "m" => self.lower_scalar_memory_input(expr),
             _ => {
                 let val_ty = self.lower_expr_decayed(expr)?;
-                Ok(self.env.intern_ir(&val_ty))
+                let ty = self.env.intern_ir(&val_ty);
+                Ok((ty, val_ty))
             }
         }
     }
@@ -200,7 +211,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         &mut self,
         expr: &Expr,
         elem: &C11Type,
-    ) -> C11Result<TypeId> {
+    ) -> C11Result<(TypeId, C11Type)> {
         let val_ty = self.lower_expr_decayed(expr)?;
         let array_ty = C11Type::Array(Box::new(elem.clone()), 0);
         self.cast_array_memory_input(expr, &val_ty, &array_ty)
@@ -211,7 +222,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         expr: &Expr,
         val_ty: &C11Type,
         array_ty: &C11Type,
-    ) -> C11Result<TypeId> {
+    ) -> C11Result<(TypeId, C11Type)> {
         let from = self.env.intern_ir(val_ty);
         let ptr_ty = C11Type::Pointer {
             target: Box::new(array_ty.clone()),
@@ -226,7 +237,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 source: self.span(&expr.span()),
             });
         }
-        Ok(self.env.intern_ir(array_ty))
+        let ty = self.env.intern_ir(array_ty);
+        Ok((ty, ptr_ty))
     }
 
     pub(super) fn asm_operand_error(&self, expr: &Expr, message: &str) -> Box<Diagnostic> {

@@ -1,3 +1,4 @@
+use super::asm_operand_spill_fn::AsmOperandSpill;
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
@@ -66,12 +67,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let mut operands = Vec::new();
         let mut clobbers: Vec<String> = Vec::new();
         let mut labels: Vec<(String, Range<usize>)> = Vec::new();
+        let mut spill = AsmOperandSpill::new();
         let mut section = 0usize;
         while self.consume_sym(":") {
             section += 1;
             match section {
-                1 => self.parse_asm_operands(true, &mut operands)?,
-                2 => self.parse_asm_operands(false, &mut operands)?,
+                1 => self.parse_asm_operands(true, &mut operands, &mut spill)?,
+                2 => self.parse_asm_operands(false, &mut operands, &mut spill)?,
                 3 => self.parse_asm_clobbers(&mut clobbers)?,
                 _ => self.parse_asm_goto_labels(&mut labels)?,
             }

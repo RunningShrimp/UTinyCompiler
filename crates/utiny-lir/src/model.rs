@@ -117,6 +117,15 @@ pub enum LirTerminator {
         if_false: usize,
     },
     Return(Vec<Reg>),
+    /// `asm goto`: the block's `LirInst::Asm` may jump to any of `targets`
+    /// (with `labels[i]` the source label bound to `targets[i]`) or fall
+    /// through to `fallthrough`. The block holds exactly one asm instruction
+    /// and the fallthrough edge is explicit, never textual adjacency.
+    AsmGoto {
+        targets: Vec<usize>,
+        labels: Vec<String>,
+        fallthrough: usize,
+    },
     /// Runtime fault: the backend decides how to abort, `code` names the reason.
     Trap {
         code: String,

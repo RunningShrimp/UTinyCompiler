@@ -38,6 +38,17 @@ use super::writer::Writer;
 /// before the template can run. `safety` off emits no check and keeps the
 /// text byte-identical to the pre-check emitter.
 pub fn emit_asm(w: &mut Writer, safety: bool, inst: &LirInst) {
+    emit_asm_core(w, safety, inst, None);
+}
+
+/// GNU `asm goto` form: the same template/operand/clobber rendering and null
+/// safety checks as [`emit_asm`], with the `goto` keyword after the
+/// qualifiers and the source-label table as the fifth colon section.
+pub fn emit_asm_goto(w: &mut Writer, safety: bool, inst: &LirInst, labels: &[String]) {
+    emit_asm_core(w, safety, inst, Some(labels));
+}
+
+fn emit_asm_core(w: &mut Writer, safety: bool, inst: &LirInst, goto_labels: Option<&[String]>) {
     let LirInst::Asm {
         template,
         volatile,
@@ -94,9 +105,22 @@ pub fn emit_asm(w: &mut Writer, safety: bool, inst: &LirInst) {
         }
     }
     let mut parts = vec![c_quote(template)];
-    // GNU extended asm keeps the output/input/clobber sections positional:
-    // an input-only asm still needs its empty output list (`: : "a"(v)`).
-    if !outputs.is_empty() || !inputs.is_empty() || !clobbers.is_empty() {
+    if let Some(labels) = goto_labels {
+        // `asm goto` always prints all five sections so the label table is
+        // the fifth colon section (`template : out : in : clobber : labels`).
+        parts.push(outputs.join(", "));
+        parts.push(inputs.join(", "));
+        parts.push(
+            clobbers
+                .iter()
+                .map(|c| c_quote(c))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        parts.push(labels.join(", "));
+    } else if !outputs.is_empty() || !inputs.is_empty() || !clobbers.is_empty() {
+        // GNU extended asm keeps the output/input/clobber sections positional:
+        // an input-only asm still needs its empty output list (`: : "a"(v)`).
         parts.push(outputs.join(", "));
         if !inputs.is_empty() || !clobbers.is_empty() {
             parts.push(inputs.join(", "));
@@ -125,7 +149,11 @@ pub fn emit_asm(w: &mut Writer, safety: bool, inst: &LirInst) {
             }
         }
     }
-    w.line(&format!("{keyword}({});", parts.join(" : ")));
+    if goto_labels.is_some() {
+        w.line(&format!("{keyword} goto({});", parts.join(" : ")));
+    } else {
+        w.line(&format!("{keyword}({});", parts.join(" : ")));
+    }
 }
 
 /// Whether the decoded template holds more than one x86 instruction: a

@@ -10,8 +10,8 @@
 //! the original lvalue address; only a non-lvalue aggregate input uses a
 //! copy. Every other shape -
 //! non-memory constraints (`r`/`rm`/`=r`/`+r`/`i`/`g`...), zero-sized or
-//! incomplete aggregates, and `asm goto` with aggregate operands - stays
-//! rejected.
+//! incomplete aggregates stay rejected; `asm goto` with aggregate operands is
+//! lowered and emitted since r19-c5b.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -378,12 +378,33 @@ fn zero_sized_and_incomplete_aggregates_remain_rejected() {
     );
 }
 
-/// An aggregate memory operand in `asm goto` stays rejected: labeled inline
-/// assembly lowering is a separate card (`E-C11-ASM-GOTO`).
+/// An aggregate memory operand in `asm goto` is accepted since r19-c5b: the
+/// label table becomes the fifth GNU section and the object defines `f`.
 #[test]
-fn asm_goto_with_aggregate_operand_remains_rejected() {
-    let src = "struct S { long x; };\nint f(struct S *p)\n{\n    __asm__ __volatile__ goto(\"jmp %l0\" : : \"m\"(*p) : : out);\n    return 1;\nout:\n    return 2;\n}\n";
-    expect_rejected("goto-agg", src, "E-C11-ASM-GOTO");
+fn asm_goto_with_aggregate_operand_builds() {
+    let src = "struct S { long x; };\nint f(struct S *p)\n{\n    __asm__ __volatile__ goto(\"jmp %l[l_out]\" : : \"m\"(*p) : : l_out);\n    return 1;\nl_out:\n    return 2;\n}\n";
+    let p = TempProject::new("goto-agg", src);
+    let out = run_build(
+        &p,
+        &[
+            "--emit",
+            "obj",
+            "--safety-checks",
+            "off",
+            "--error-format",
+            "short",
+        ],
+        "tu.o",
+    );
+    let msg = combined(&out);
+    assert!(out.status.success(), "goto-agg must build: {msg}");
+    let obj = p.path().join("tu.o");
+    assert!(obj.exists(), "an accepted build must publish an object");
+    assert!(
+        nm_has_symbol(&obj, "f"),
+        "the object must define f: {}",
+        combined(&out)
+    );
 }
 
 // ============================================================================

@@ -196,6 +196,18 @@ impl Analysis {
                 }
                 changed
             }
+            LirTerminator::AsmGoto {
+                targets,
+                fallthrough,
+                ..
+            } => {
+                let mut changed = false;
+                for target in targets {
+                    changed |= self.mark_edge(block, *target);
+                }
+                changed |= self.mark_edge(block, *fallthrough);
+                changed
+            }
             LirTerminator::Return(_) | LirTerminator::Trap { .. } | LirTerminator::Unreachable => {
                 false
             }

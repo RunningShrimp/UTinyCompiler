@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use utiny_lir::{LirFunction, LirInst, LirType};
+use utiny_lir::{LirFunction, LirInst, LirTerminator, LirType};
 
 use super::control::{emit_phi_resolutions, emit_terminator, targeted_blocks};
 use super::fnctx::FuncCtx;
@@ -131,6 +131,7 @@ pub fn emit_function_body(
         w.line("struct utiny_alloca_rec *utiny_dyn = NULL;");
     }
     let targeted = targeted_blocks(f);
+    let aliases = super::asm_goto::asm_goto_aliases(f);
     // Entry block first (see module docs); the rest keep their slice order.
     // `sort_by_key` is stable, so equal keys preserve `f.blocks` order.
     let mut blocks: Vec<&utiny_lir::LirBlock> = f.blocks.iter().collect();
@@ -140,10 +141,25 @@ pub fn emit_function_body(
         if targeted.contains(&block.id) {
             w.raw(&format!("utiny_bb{}: ;", block.id));
         }
+        if let Some(names) = aliases.get(&block.id) {
+            for name in names {
+                w.raw(&format!("{name}: ;"));
+            }
+        }
         emit_phi_resolutions(w, block);
+        let goto_labels = match &block.terminator {
+            LirTerminator::AsmGoto { labels, .. } => Some(labels.as_slice()),
+            _ => None,
+        };
         for inst in &block.insts {
             if matches!(inst, LirInst::Phi { .. }) {
                 continue;
+            }
+            if let Some(labels) = goto_labels {
+                if matches!(inst, LirInst::Asm { .. }) {
+                    super::asm_inst::emit_asm_goto(w, safety, inst, labels);
+                    continue;
+                }
             }
             emit_inst(w, &f.name, ctx, index, names, safety, inst)?;
         }

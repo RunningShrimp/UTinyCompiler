@@ -2,6 +2,7 @@
 //! function in the same module by the function's body.
 
 mod clone;
+mod clone_ops;
 mod graph;
 mod rewrite;
 
@@ -58,7 +59,7 @@ impl Inline {
         let LirInst::Call { dst, ty, args, .. } = inst else {
             return false;
         };
-        if contains_va_ops(callee) {
+        if contains_va_ops(callee) || contains_asm_goto(callee) {
             return false;
         }
         let callee_size = cfg::count_instructions(callee);
@@ -98,6 +99,16 @@ fn contains_va_ops(callee: &LirFunction) -> bool {
                 | LirInst::ReturnAddr { .. }
         )
     })
+}
+
+/// A callee with `asm goto` is never inlined: cloning its source-label table
+/// twice would define the same C label twice in one function, and a phi in a
+/// cloned target block would have no place to put its edge copies.
+fn contains_asm_goto(callee: &LirFunction) -> bool {
+    callee
+        .blocks
+        .iter()
+        .any(|b| matches!(b.terminator, LirTerminator::AsmGoto { .. }))
 }
 
 /// Whether `callee` has at least one return and every return carries exactly

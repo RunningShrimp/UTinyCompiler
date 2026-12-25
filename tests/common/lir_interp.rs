@@ -298,6 +298,13 @@ impl LirInterp {
                     }
                     break out;
                 }
+                LirTerminator::AsmGoto { .. } => {
+                    self.depth -= 1;
+                    return Err(InterpError::Other(
+                        "asm goto is not executable by the test LIR interpreter (the VM faults E-VM-ASM)"
+                            .to_owned(),
+                    ));
+                }
                 LirTerminator::Trap { code } => {
                     self.depth -= 1;
                     return Err(InterpError::Trap(code.clone()));

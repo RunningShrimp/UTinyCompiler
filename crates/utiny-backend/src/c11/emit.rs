@@ -10,6 +10,7 @@
 
 mod analysis;
 mod arith;
+mod asm_goto;
 mod asm_inst;
 mod call;
 mod cast;
@@ -117,6 +118,7 @@ fn emit_lir_text(
     absorbed_inits: &std::collections::BTreeSet<String>,
     tail: impl Fn(&mut Writer, &analysis::ModuleInfo, &[LirFunction]) -> DiagnosticResult<()>,
 ) -> DiagnosticResult<String> {
+    asm_goto::validate_asm_goto(functions)?;
     let lines: std::collections::BTreeMap<String, LineIndex> = opts
         .sources
         .iter()

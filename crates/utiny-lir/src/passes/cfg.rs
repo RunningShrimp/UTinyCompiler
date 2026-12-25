@@ -23,6 +23,15 @@ pub fn terminator_targets(t: &LirTerminator) -> Vec<usize> {
         LirTerminator::Branch {
             if_true, if_false, ..
         } => vec![*if_true, *if_false],
+        LirTerminator::AsmGoto {
+            targets,
+            fallthrough,
+            ..
+        } => {
+            let mut out = targets.clone();
+            out.push(*fallthrough);
+            out
+        }
         LirTerminator::Return(_) | LirTerminator::Trap { .. } | LirTerminator::Unreachable => {
             Vec::new()
         }
@@ -38,6 +47,16 @@ pub fn map_terminator_targets(t: &mut LirTerminator, map: &mut dyn FnMut(usize) 
         } => {
             *if_true = map(*if_true);
             *if_false = map(*if_false);
+        }
+        LirTerminator::AsmGoto {
+            targets,
+            fallthrough,
+            ..
+        } => {
+            for target in targets {
+                *target = map(*target);
+            }
+            *fallthrough = map(*fallthrough);
         }
         LirTerminator::Return(_) | LirTerminator::Trap { .. } | LirTerminator::Unreachable => {}
     }

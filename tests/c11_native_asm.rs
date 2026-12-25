@@ -131,12 +131,11 @@ fn c11_v3_profile_still_rejects_asm() {
     assert!(err.contains("E-C11-DECLARATION"), "{}", err);
 }
 
-/// `asm goto` parses and builds since AG-2 (the label table lives in the IR:
-/// an `AsmGoto` terminator that follows the `AsmAt` instruction); the native
-/// LIR channel still refuses to lower it with a structured diagnostic instead
-/// of silently dropping the labels.
+/// `asm goto` parses, builds and lowers since r19-c5b; a label shaped like
+/// the generated `utiny_bb<N>` block label is still refused with a structured
+/// diagnostic instead of silently colliding.
 #[test]
-fn asm_goto_reports_structured_gap() {
+fn asm_goto_lowers_and_refuses_generated_label_shape() {
     let p = TempProject::new("goto");
     let src = [
         "int main(void) {",
@@ -152,8 +151,25 @@ fn asm_goto_reports_structured_gap() {
         CompiledProgram::V2(v) => v,
         _ => panic!("expected a V2 program"),
     };
+    utiny_compiler::driver::lower_to_lir(verified).expect("c5b lowers asm goto to LIR");
+    let p_bad = TempProject::new("goto-bad");
+    let bad = [
+        "int f(void) {",
+        "\tasm volatile goto(\"jmp %l[utiny_bb5]\" : : : : utiny_bb5);",
+        "\treturn 7;",
+        "utiny_bb5:",
+        "\treturn 8;",
+        "}",
+        "int main(void) { return f(); }",
+    ]
+    .join("\n");
+    let outcome = build(&p_bad, "c11-native/0.5", &bad).expect("utiny_bb5 shape must build");
+    let verified = match &outcome.program {
+        CompiledProgram::V2(v) => v,
+        _ => panic!("expected a V2 program"),
+    };
     let err = utiny_compiler::driver::lower_to_lir(verified)
-        .expect_err("labeled asm must refuse to lower");
+        .expect_err("utiny_bb5 label must refuse to lower");
     assert!(
         err.diagnostics.iter().any(|d| d.code == "E-C11-ASM-GOTO"),
         "{err:?}"

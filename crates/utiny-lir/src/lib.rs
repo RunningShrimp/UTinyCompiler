@@ -24,6 +24,7 @@ use utiny_core::diagnostic_explain::{ExplainExample, ExplainRule};
 mod explain;
 mod model;
 mod verify_ssa;
+mod verify_ssa_asm_goto;
 mod verify_ssa_call;
 mod verify_ssa_chan;
 mod verify_ssa_dyn;
@@ -43,6 +44,7 @@ pub use model::{
     LirSliceOp, LirSpawnTarget, LirStrOp, LirTerminator, LirType, Reg, UnOpKind,
 };
 pub use verify_ssa::verify_lir_ssa;
+use verify_ssa_asm_goto::check_asm_goto;
 use verify_ssa_call::check_call_operands;
 use verify_ssa_chan::check_chan_operands;
 use verify_ssa_dyn::{check_dyn_operands, check_slice_operands};

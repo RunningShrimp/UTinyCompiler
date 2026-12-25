@@ -38,14 +38,40 @@ impl Lowerer<'_> {
                     if_false: *if_false,
                 }
             }
-            TerminatorV2::AsmGoto { .. } => {
-                return Err(Diagnostic::ir_invalid(
-                    "E-C11-ASM-GOTO",
-                    "lower",
-                    "`asm goto` control flow reached the native lowering: the frontend accepts it, this channel does not lower labeled inline assembly yet",
-                    "the labeled asm instruction in this block is refused the same way",
-                ));
+            TerminatorV2::AsmGoto {
+                targets,
+                labels,
+                fallthrough,
+            } => {
+                for label in labels {
+                    if is_generated_block_label(label) {
+                        return Err(Diagnostic::ir_invalid(
+                            "E-C11-ASM-GOTO",
+                            "lower",
+                            format!(
+                                "`asm goto` label `{label}` collides with the generated block label `utiny_bb<N>`"
+                            ),
+                            "rename the `asm goto` label so it does not match `utiny_bb<digits>`",
+                        ));
+                    }
+                }
+                // IR block indices and LIR block ids are 1:1: the lowering
+                // walks `f.blocks` with `cur_id = bidx` (lower/program.rs).
+                LirTerminator::AsmGoto {
+                    targets: targets.clone(),
+                    labels: labels.clone(),
+                    fallthrough: *fallthrough,
+                }
             }
         })
     }
+}
+
+/// True for a label shaped like the C emitter's generated block labels:
+/// `utiny_bb` followed by one or more ASCII digits. C gives labels their own
+/// namespace, so only this shape can collide with `utiny_bbN`.
+fn is_generated_block_label(label: &str) -> bool {
+    label
+        .strip_prefix("utiny_bb")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }

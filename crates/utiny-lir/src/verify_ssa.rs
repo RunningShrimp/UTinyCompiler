@@ -197,19 +197,7 @@ pub fn verify_lir_ssa(f: &LirFunction) -> DiagnosticResult<()> {
 
     // 4b. Remaining instruction shapes and terminators: operand/result types
     // must line up and returns must match the declared signature.
-    let is_int = |t: LirType| {
-        matches!(
-            t,
-            LirType::I8
-                | LirType::I16
-                | LirType::I32
-                | LirType::I64
-                | LirType::U8
-                | LirType::U16
-                | LirType::U32
-                | LirType::U64
-        )
-    };
+    let is_int = crate::passes::cfg::is_int;
     let want = |r: &Reg, expected: LirType, what: &str| -> DiagnosticResult<()> {
         match def_ty.get(r) {
             Some(&t) if t == expected || ptr_int_compatible(t, expected) => Ok(()),
@@ -295,6 +283,7 @@ pub fn verify_lir_ssa(f: &LirFunction) -> DiagnosticResult<()> {
             _ => {}
         }
     }
+    check_asm_goto(f)?;
 
     Ok(())
 }

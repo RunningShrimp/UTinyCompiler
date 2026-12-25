@@ -214,7 +214,10 @@ fn terminator_use_escapes(t: &LirTerminator, set: &BTreeSet<Reg>) -> bool {
     match t {
         LirTerminator::Return(regs) => regs.iter().any(|r| set.contains(r)),
         LirTerminator::Branch { cond, .. } => set.contains(cond),
-        LirTerminator::Jump(_) | LirTerminator::Trap { .. } | LirTerminator::Unreachable => false,
+        LirTerminator::Jump(_)
+        | LirTerminator::AsmGoto { .. }
+        | LirTerminator::Trap { .. }
+        | LirTerminator::Unreachable => false,
     }
 }
 

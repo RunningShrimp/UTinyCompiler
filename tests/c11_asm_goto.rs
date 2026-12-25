@@ -384,13 +384,18 @@ fn asm_goto_vm_channel_refuses_cleanly() {
     assert_eq!(err.code, "E-VM-ASM");
 }
 
-/// The native LIR channel refuses labeled asm with the card's structured
-/// E-C11-ASM-GOTO diagnostic instead of panicking.
+/// Since c5b the native LIR channel lowers `asm goto`; a source label shaped
+/// like the emitted `utiny_bb<N>` block label is still refused with the
+/// structured E-C11-ASM-GOTO diagnostic instead of panicking.
 #[test]
-fn asm_goto_native_channel_structured_refusal() {
+fn asm_goto_native_channel_lowers_and_refuses_generated_label_shape() {
     let p = TempProject::new("lir");
     let outcome = build(&p, SHAPES[0].1).expect("ag_01 must build");
-    let err = lower_to_lir(v2(&outcome)).expect_err("labeled asm must refuse to lower");
+    lower_to_lir(v2(&outcome)).expect("c5b lowers asm goto to LIR");
+    let bad = "int f(void) {\n\tasm goto(\"jmp %l[utiny_bb5]\" : : : : utiny_bb5);\n\treturn 0;\nutiny_bb5:\n\treturn 1;\n}\n";
+    let p_bad = TempProject::new("lir-bad");
+    let outcome = build(&p_bad, bad).expect("utiny_bb5 shape must build IR");
+    let err = lower_to_lir(v2(&outcome)).expect_err("utiny_bb5 label must refuse to lower");
     assert!(
         err.diagnostics.iter().any(|d| d.code == "E-C11-ASM-GOTO"),
         "expected E-C11-ASM-GOTO from the native lowering, got {:?}",
@@ -803,21 +808,15 @@ fn c5a_04_plain_program_terminator_serialization_is_unchanged() {
     );
 }
 
-/// C5A-05: c5a keeps the native channel refusal (`E-C11-ASM-GOTO`) for every
-/// asm_goto terminator shape.
+/// C5A-05: the IR shapes carrying `fallthrough` lower to LIR since c5b (the
+/// c5a commit kept the refusal; the label-shape refusal is covered by
+/// `asm_goto_native_channel_lowers_and_refuses_generated_label_shape`).
 #[test]
-fn c5a_05_native_channel_still_refuses_asm_goto() {
+fn c5a_05_native_channel_lowers_asm_goto_with_fallthrough() {
     for (tag, src) in [("c5a-refuse-1", SHAPES[0].1), ("c5a-refuse-2", SHAPES[5].1)] {
         let p = TempProject::new(tag);
         let outcome = build(&p, src).expect("shape must build");
-        let err = lower_to_lir(v2(&outcome)).expect_err("c5a keeps the native refusal");
-        assert!(
-            err.diagnostics.iter().any(|d| d.code == "E-C11-ASM-GOTO"),
-            "{tag}: expected E-C11-ASM-GOTO, got {:?}",
-            err.diagnostics
-                .iter()
-                .map(|d| d.code.clone())
-                .collect::<Vec<_>>()
-        );
+        lower_to_lir(v2(&outcome))
+            .unwrap_or_else(|e| panic!("{tag}: c5b must lower asm goto, got {e:?}"));
     }
 }

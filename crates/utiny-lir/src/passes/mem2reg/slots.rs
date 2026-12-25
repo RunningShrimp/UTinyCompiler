@@ -50,9 +50,10 @@ pub(super) fn terminator_uses(t: &LirTerminator) -> Vec<Reg> {
     match t {
         LirTerminator::Branch { cond, .. } => vec![*cond],
         LirTerminator::Return(regs) => regs.clone(),
-        LirTerminator::Jump(_) | LirTerminator::Trap { .. } | LirTerminator::Unreachable => {
-            Vec::new()
-        }
+        LirTerminator::Jump(_)
+        | LirTerminator::AsmGoto { .. }
+        | LirTerminator::Trap { .. }
+        | LirTerminator::Unreachable => Vec::new(),
     }
 }
 

@@ -132,6 +132,15 @@ fn pred_counts(f: &LirFunction) -> BTreeMap<usize, usize> {
             LirTerminator::Branch {
                 if_true, if_false, ..
             } => vec![*if_true, *if_false],
+            LirTerminator::AsmGoto {
+                targets,
+                fallthrough,
+                ..
+            } => {
+                let mut out = targets.clone();
+                out.push(*fallthrough);
+                out
+            }
             LirTerminator::Return(_) | LirTerminator::Trap { .. } | LirTerminator::Unreachable => {
                 Vec::new()
             }

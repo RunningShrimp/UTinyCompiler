@@ -14,6 +14,15 @@ pub(super) fn terminator_ids(t: &LirTerminator) -> Vec<usize> {
         LirTerminator::Branch {
             if_true, if_false, ..
         } => vec![*if_true, *if_false],
+        LirTerminator::AsmGoto {
+            targets,
+            fallthrough,
+            ..
+        } => {
+            let mut out = targets.clone();
+            out.push(*fallthrough);
+            out
+        }
         LirTerminator::Return(_) | LirTerminator::Trap { .. } | LirTerminator::Unreachable => {
             Vec::new()
         }

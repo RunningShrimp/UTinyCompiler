@@ -28,6 +28,15 @@ pub fn term_targets(t: &LirTerminator) -> Vec<usize> {
         LirTerminator::Branch {
             if_true, if_false, ..
         } => vec![*if_true, *if_false],
+        LirTerminator::AsmGoto {
+            targets,
+            fallthrough,
+            ..
+        } => {
+            let mut out = targets.clone();
+            out.push(*fallthrough);
+            out
+        }
         LirTerminator::Return(_) | LirTerminator::Trap { .. } | LirTerminator::Unreachable => {
             Vec::new()
         }
@@ -114,6 +123,12 @@ pub fn emit_terminator(
             if_true,
             if_false,
         } => emit_branch(w, f, block.id, cond.0, *if_true, *if_false)?,
+        LirTerminator::AsmGoto { fallthrough, .. } => {
+            // The asm statement itself was emitted in goto form while walking
+            // the block's instructions; falling through always jumps to the
+            // explicit fallthrough block, never to textually following text.
+            w.line(&format!("goto utiny_bb{fallthrough};"));
+        }
         LirTerminator::Return(regs) => emit_return(w, ctx, ret_ty, regs)?,
         LirTerminator::Trap { code } => emit_trap(w, code),
         LirTerminator::Unreachable => {

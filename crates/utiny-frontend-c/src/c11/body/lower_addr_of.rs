@@ -116,7 +116,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         });
                         (elem_ptr_ty, elem_ptr_ir)
                     }
-                    Expr::Field(..) | Expr::Arrow(..) | Expr::Index(..) | Expr::Deref(..) => {
+                    Expr::Field(..) | Expr::Arrow(..) | Expr::Index(..) | Expr::Deref(..)
+                        if self.asm_input_lvalue(base.as_ref())? =>
+                    {
                         let bspan = base.span();
                         let bptr = self.lower_addr_of(base, &bspan)?;
                         let bptr_ir = self.env.intern_ir(&bptr);
@@ -177,37 +179,41 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         }
                     }
                     _ => {
-                        let bty = self.lower_expr(base)?;
-                        match bty {
-                            C11Type::Pointer { target, quals } => {
-                                // W5-B (C11 6.7.7p17): a subscript of a
-                                // pointer-to-incomplete-array is the element
-                                // itself (pp[i] has the element type, one
-                                // stride, no bounds).
-                                let target = match *target {
-                                    C11Type::IncompleteArray(elem) => elem,
-                                    other => Box::new(other),
-                                };
-                                let pty = C11Type::Pointer { target, quals };
-                                let pir = self.env.intern_ir(&pty);
-                                (pty, pir)
-                            }
-                            C11Type::Vla(elem) => {
-                                let pty = C11Type::Pointer {
-                                    target: elem,
-                                    quals: Qualifiers::default(),
-                                };
-                                let pir = self.env.intern_ir(&pty);
-                                (pty, pir)
-                            }
-                            _ => {
-                                return Err(c11_error(
-                                    self.file,
-                                    ispan.clone(),
-                                    "E-TYPE-INDEX",
-                                    "type_check",
-                                    "cannot take address of non-addressable subscript",
-                                ));
+                        if self.index_base_is_array_value(base)? {
+                            self.lower_array_value_subscript_addr(base, idx_expr)?
+                        } else {
+                            let bty = self.lower_expr(base)?;
+                            match bty {
+                                C11Type::Pointer { target, quals } => {
+                                    // W5-B (C11 6.7.7p17): a subscript of a
+                                    // pointer-to-incomplete-array is the element
+                                    // itself (pp[i] has the element type, one
+                                    // stride, no bounds).
+                                    let target = match *target {
+                                        C11Type::IncompleteArray(elem) => elem,
+                                        other => Box::new(other),
+                                    };
+                                    let pty = C11Type::Pointer { target, quals };
+                                    let pir = self.env.intern_ir(&pty);
+                                    (pty, pir)
+                                }
+                                C11Type::Vla(elem) => {
+                                    let pty = C11Type::Pointer {
+                                        target: elem,
+                                        quals: Qualifiers::default(),
+                                    };
+                                    let pir = self.env.intern_ir(&pty);
+                                    (pty, pir)
+                                }
+                                _ => {
+                                    return Err(c11_error(
+                                        self.file,
+                                        ispan.clone(),
+                                        "E-TYPE-INDEX",
+                                        "type_check",
+                                        "cannot take address of non-addressable subscript",
+                                    ));
+                                }
                             }
                         }
                     }

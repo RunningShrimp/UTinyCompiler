@@ -32,14 +32,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     /// Type of a `sizeof(expr)` operand. W5-H2 (decision 27): a surfaced
     /// `extern T arr[];` with no completed definition carries the length-1
-    /// placeholder (C11 6.9.2): reject like clang.
+    /// placeholder (C11 6.9.2): reject like clang. Only the visible
+    /// file-scope binding is sizeless; a local array shadowing the name is a
+    /// complete local type.
     pub(super) fn sizeof_operand_ty(
         &mut self,
         expr: &Expr,
         span: &Range<usize>,
     ) -> C11Result<C11Type> {
         if let Expr::Var(name, _) = expr {
-            if self.var_resolves_to_local(name)
+            if self.find_local(name).is_some_and(|l| l.is_static_or_global)
                 && self.env.global_unsized_externs.contains(name)
                 && matches!(self.expr_static_ty(expr), Some(C11Type::Array(_, 1)))
             {

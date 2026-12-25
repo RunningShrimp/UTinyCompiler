@@ -114,9 +114,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         match array_ty {
             Some(C11Type::Array(elem, _)) if constraint == "m" => {
                 // `extern T name[]` carries a length-1 placeholder in the
-                // C11 type environment; it has no known storage size.
+                // C11 type environment; it has no known storage size. Only
+                // the visible file-scope binding is sizeless: a local array
+                // shadowing the name owns its real storage.
                 if let Expr::Var(name, _) = expr
-                    && self.var_resolves_to_local(name)
+                    && self.find_local(name).is_some_and(|l| l.is_static_or_global)
                     && self.env.global_unsized_externs.contains(name)
                 {
                     return self.lower_sizeless_array_memory_input(expr, elem);

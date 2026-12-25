@@ -623,3 +623,60 @@ fn array_memory_input_entryless_object_and_jobs_parity() {
         "--jobs 4 object bytes must equal --full --jobs 1"
     );
 }
+
+// ============================================================================
+// r19-c1f: a local array that shadows a same-named file-scope unsized extern
+// keeps its local storage for `"m"` operands and `sizeof`; only the visible
+// file-scope `extern T name[]` placeholder is sizeless. Test IDs C1F-01..04.
+// ============================================================================
+
+/// C1F-01: a local array shadows the same-named `extern char buf[]`; `"m"(buf)`
+/// denotes the 4-byte local storage and matches the clang reference under
+/// both `--safety-checks off` and `on`.
+#[test]
+fn c1f_01_local_array_shadowing_unsized_extern_is_accepted_and_matches_clang() {
+    let src = r#"#include <stdio.h>
+extern char buf[];
+int read_local(void) {
+    char buf[4] = {1, 2, 3, 4};
+    unsigned int out = 0;
+    __asm__ __volatile__("movzbl %1, %0" : "=r"(out) : "m"(buf));
+    return out;
+}
+int main(void) {
+    printf("%u\n", read_local());
+    return 0;
+}
+"#;
+    assert_runtime_matches_clang("shadow-extern", src);
+}
+
+/// C1F-02: the file-scope unsized extern itself stays rejected with no object.
+#[test]
+fn c1f_02_file_scope_unsized_extern_memory_operand_still_rejected() {
+    let src = "extern char buf[];\nunsigned int read_global(void)\n{\n    unsigned int out = 0;\n    __asm__ __volatile__(\"movzbl %1, %0\" : \"=r\"(out) : \"m\"(buf));\n    return out;\n}\n";
+    expect_rejected("fs-extern-m", src, "E-LIR-UNSUPPORTED-TYPE");
+}
+
+/// C1F-03: `sizeof` of a local length-1 array that shadows an unsized extern
+/// is the local array's size (1), not the sizeless-extern rejection.
+#[test]
+fn c1f_03_sizeof_local_array_shadowing_unsized_extern_matches_clang() {
+    let src = r#"#include <stdio.h>
+extern char buf[];
+int main(void) {
+    char buf[1] = {7};
+    printf("%d %u\n", (int)sizeof(buf), (unsigned)(unsigned char)buf[0]);
+    return 0;
+}
+"#;
+    assert_runtime_matches_clang("sizeof-shadow", src);
+}
+
+/// C1F-04: `sizeof` of the file-scope unsized extern placeholder stays
+/// rejected as incomplete.
+#[test]
+fn c1f_04_sizeof_file_scope_unsized_extern_still_rejected() {
+    let src = "extern char buf[];\nunsigned long buf_size(void)\n{\n    return sizeof(buf);\n}\n";
+    expect_rejected("sizeof-fs-extern", src, "E-TYPE-INCOMPLETE");
+}

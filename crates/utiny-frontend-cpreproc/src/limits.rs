@@ -48,6 +48,10 @@ pub(crate) struct Preprocessor<'a> {
     /// asm-cpp (`-x assembler-with-cpp`): unrecognized `#` lines are copied
     /// to the output verbatim instead of erroring.
     pub(crate) asm_hash_passthrough: bool,
+    /// `c11-native/0.5` compiles hosted programs (Linux build host tools,
+    /// TinyCore userland), so configured include dirs may provide headers whose
+    /// names are host-excluded for the deterministic VM profiles.
+    pub(crate) host_headers_allowed: bool,
 }
 
 /// C language standard edition mode (`SPEC-STD-001`, `ADR-016`).
@@ -167,6 +171,7 @@ pub fn preprocess_unit_with_mode_and_forced(
         output: String::new(),
         expansion_work: 0,
         asm_hash_passthrough: mode == CStandardMode::AsmCpp,
+        host_headers_allowed: mode == CStandardMode::C11Native,
     };
     // Forced includes (`-include` semantics): processed as real files pushed
     // before the unit's first line; origins/spans point at the forced file.

@@ -1,7 +1,7 @@
 use super::*;
 
 mod bitfield;
-
+mod commit_var_fn;
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn lower_assignment(
         &mut self,
@@ -20,6 +20,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
         }
         if let Some(ty) = self.lower_bitfield_arrow_assignment(lhs, compound, rhs, span)? {
+            self.invalidate_lvalue_flow(lhs);
             return Ok(ty);
         }
         // The mem-store lowering takes the address of a deref/arrow lvalue
@@ -41,7 +42,6 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
             _ => false,
         };
-
         if use_mem_store {
             let ptr_ty = self.lower_addr_of(lhs, span)?;
             if ptr_ty.is_poisoned() {
@@ -88,6 +88,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             self.emit(InstructionV2::StoreLocal(ptr_slot));
 
             let leaf_ty = (**target).clone();
+            if self.i128_mem_store(lhs, compound, rhs, &ptr_ty, ptr_slot, span)? {
+                self.invalidate_lvalue_flow(lhs);
+                return Ok(leaf_ty);
+            }
             if let Some(op) = compound {
                 let res_ty = self.lower_binary(op, lhs, rhs, span)?;
                 self.emit_implicit_convert(&res_ty, &leaf_ty, span)?;
@@ -97,19 +101,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 // a plain local, with the same narrowing check.
                 self.lower_expr_converted(rhs, &leaf_ty)?;
             }
-            if let Expr::Var(vname, _) = lhs {
-                let rhs_is_null =
-                    matches!(leaf_ty, C11Type::Pointer { .. }) && self.is_null_ptr_const(rhs);
-                if let Some(lm) = self.find_local_mut(vname) {
-                    lm.init = InitState::Initialized;
-                    lm.init_guard = None;
-                    lm.write_count += 1;
-                    lm.last_write_span = Some(span.clone());
-                    lm.definitely_null = rhs_is_null;
-                    lm.null_assign_span = if rhs_is_null { Some(rhs.span()) } else { None };
-                }
-                self.clear_guard_refs(vname);
-            }
+            self.invalidate_lvalue_flow(lhs);
+            self.commit_var_assignment(lhs, rhs, &leaf_ty, compound, span);
             let val_slot = self.alloc_slot(&leaf_ty, span.clone())?;
             self.emit(InstructionV2::StoreLocal(val_slot));
             self.emit(InstructionV2::LoadLocal(ptr_slot));
@@ -150,19 +143,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         } else {
             self.lower_expr_converted(rhs, &leaf_ty)?;
         }
-        if let Expr::Var(vname, _) = lhs {
-            let rhs_is_null =
-                matches!(leaf_ty, C11Type::Pointer { .. }) && self.is_null_ptr_const(rhs);
-            if let Some(lm) = self.find_local_mut(vname) {
-                lm.init = InitState::Initialized;
-                lm.init_guard = None;
-                lm.write_count += 1;
-                lm.last_write_span = Some(span.clone());
-                lm.definitely_null = rhs_is_null;
-                lm.null_assign_span = if rhs_is_null { Some(rhs.span()) } else { None };
-            }
-            self.clear_guard_refs(vname);
-        }
+        self.invalidate_lvalue_flow(lhs);
+        self.commit_var_assignment(lhs, rhs, &leaf_ty, compound, span);
         let val_slot = self.alloc_slot(&leaf_ty, span.clone())?;
         self.emit(InstructionV2::StoreLocal(val_slot));
 

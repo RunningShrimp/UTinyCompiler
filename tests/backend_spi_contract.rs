@@ -409,14 +409,15 @@ fn test_backend_p2_4_08_cli_backend_and_emit_flags() {
 // P2-4-09: a program utiny-lir cannot lower is a diagnostic (and nothing
 // published) through `c11-emit`, while the Phase 1 backend still builds it:
 // the coverage boundary is the LIR's, and it is reported, not crashed on.
-// Bitfields are that boundary: the llvm-ir backend emits them, and the LIR
-// lowering model has no bitfield projection yet.
+// A mutable file-scope global is that boundary: the llvm-ir backend keeps the
+// shared program-level cell, while whole-program LIR lowering only replays
+// const cells (E-LIR-UNSUPPORTED-INST).
 #[test]
 fn test_backend_p2_4_09_unlowerable_program_is_a_diagnostic_not_a_crash() {
     let p = TempProject::new("p24-09");
     build_c11(
         &p,
-        "#include <stdlib.h>\nstruct P { unsigned x : 1; };\nint main(void) { struct P p; p.x = 0; return p.x; }\n",
+        "int counter = 0;\nint bump(void) { counter = counter + 1; return counter; }\nint main(void) { return bump() == 1 ? 0 : 1; }\n",
     );
     let cache = p.0.join("cache");
     let out = p.0.join("app.bin");

@@ -1,23 +1,27 @@
 use super::*;
 
+mod typeof_binary_fn;
 mod typeof_builtin_call_fn;
 mod typeof_expr_forms_fn;
 mod typeof_helpers;
 mod typeof_paren_fn;
 mod typeof_postfix_fn;
 mod typeof_stmt_expr_fn;
+use typeof_binary_fn::combine_binary;
 use typeof_builtin_call_fn::typeof_builtin_call;
 use typeof_expr_forms_fn::{typeof_alignof_operand, typeof_expr_forms, typeof_expr_generic};
 use typeof_helpers::{
-    assignment_sym, binary_sym, combine_binary, ident_expr_type, ident_is_function, skip_balanced,
-    span_at, starts_expr, subscript_element_type, sym_at, typeof_expr_choose_expr,
+    assignment_sym, binary_sym, ident_expr_type, ident_is_function, skip_balanced, span_at,
+    starts_expr, subscript_element_type, sym_at, typeof_expr_choose_expr,
 };
 use typeof_paren_fn::typeof_expr_paren;
 use typeof_postfix_fn::typeof_postfix;
 use typeof_stmt_expr_fn::typeof_stmt_expr;
 
 /// Depth cap for `typeof(expr)` type synthesis (GNU expression form).
-const MAX_TYPEOF_EXPR_DEPTH: usize = 64;
+/// `ilog2()` in tools/include/linux/log2.h expands to a 64-arm constant
+/// ternary chain, and each nested ternary adds two synthesis frames.
+const MAX_TYPEOF_EXPR_DEPTH: usize = 512;
 
 /// A `typeof(...)` operand type: the synthesized type and whether it is a
 /// function type (a function designator) rather than an object type.
@@ -77,7 +81,7 @@ pub(crate) fn typeof_expr_typed(
     while let Some(op) = binary_sym(tokens, *index) {
         *index += 1;
         let right = typeof_expr_unary(tokens, index, file, source_len, env, depth + 1)?;
-        cur = SynthTy::object(combine_binary(op, cur.ty, right.ty));
+        cur = SynthTy::object(combine_binary(op, cur.ty, right.ty, env));
     }
     typeof_expr_forms(cur, tokens, index, file, source_len, env, depth)
 }

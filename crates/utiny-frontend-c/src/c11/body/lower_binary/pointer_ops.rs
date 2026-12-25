@@ -46,6 +46,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         {
             return Ok(None);
         }
+        self.reject_i128_ptr_arith(op, lty, rty, span)?;
         if let (Some(sl), Some(sr)) = (spilled_left, spilled_right) {
             self.emit(InstructionV2::LoadLocal(sl));
             self.emit(InstructionV2::LoadLocal(sr));

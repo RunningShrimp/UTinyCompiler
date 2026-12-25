@@ -1,3 +1,4 @@
+use super::llvm_flex_guard_fn::{reject_flex_agg, reject_struct_byte_ptr};
 use super::*;
 
 // ============================================================================
@@ -256,6 +257,7 @@ fn render_llvm_init(
                 "use the c11-emit backend for entry-less objects with union initializers",
             ))
         }
+        GlobalConst::FlexAgg { .. } => reject_flex_agg(),
         GlobalConst::FnAddr { name } => {
             // N-03 (2026-12-18): the address of a module function in
             // an initializer constant tree; the llvm-ir unlinked route
@@ -264,6 +266,7 @@ fn render_llvm_init(
             Ok(if typed { format!("ptr {sym}") } else { sym })
         }
         GlobalConst::PtrCell { base, elem_offset } => {
+            reject_struct_byte_ptr(table, cell_tys, base, *elem_offset)?;
             // The referenced cell's own content type decides the step type:
             // an array cell steps by its element, a scalar cell by itself.
             let base_ty = cell_tys.get(base).copied().unwrap_or(content_ty);

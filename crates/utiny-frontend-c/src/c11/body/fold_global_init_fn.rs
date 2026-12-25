@@ -17,7 +17,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         expr: &Expr,
         expected: &C11Type,
     ) -> Option<()> {
-        if self.function != super::global_init_fn::GLOBALS_INIT_FN_NAME {
+        if !utiny_ir::v2::is_globals_init_name(self.function) {
             return None;
         }
         if matches!(expected.strip_aligned(), C11Type::Enum(_)) {
@@ -33,7 +33,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         Some(())
     }
 
-    fn fold_int_expr(&self, expr: &Expr) -> Option<(i128, C11Type)> {
+    pub(super) fn fold_int_expr(&self, expr: &Expr) -> Option<(i128, C11Type)> {
         match expr {
             Expr::IntLit(ty, bits, _) => {
                 let (w, signed) = int_shape(ty, self.env)?;
@@ -51,11 +51,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Expr::Var(name, _) => {
                 let (ty, val) = self
                     .env
-                    .enum_consts
-                    .get(name)
-                    .or_else(|| self.env.constexpr_vals.get(name))?;
-                let (w, signed) = int_shape(ty, self.env)?;
-                Some((int_from_bits(int_bits(*val, w), w, signed), ty.clone()))
+                    .lookup_enum_const(name)
+                    .or_else(|| self.env.constexpr_vals.get(name).cloned())?;
+                let (w, signed) = int_shape(&ty, self.env)?;
+                Some((int_from_bits(int_bits(val, w), w, signed), ty.clone()))
             }
             Expr::Cast(to, inner, _) => {
                 let (v, _) = self.fold_int_expr(inner)?;

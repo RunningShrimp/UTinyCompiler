@@ -25,16 +25,25 @@ impl Lowerer<'_> {
                 stack.push(TypedReg { reg: base, ty: *ty });
             }
             InstructionV2::MakeStruct { ty } => {
-                let fields = self.struct_fields(*ty)?;
+                let fields = self.struct_field_specs(*ty)?;
                 let mut vals = Vec::with_capacity(fields.len());
                 for _ in 0..fields.len() {
                     vals.push(self.pop(stack, "MakeStruct")?);
                 }
                 vals.reverse();
                 let base = self.alloca_value(*ty)?;
-                for ((fty, off), v) in fields.iter().zip(vals.iter()) {
-                    let addr = self.gep_const(base, *off);
-                    self.store_value(*fty, addr, v.reg)?;
+                if fields.iter().any(|(_, _, bf)| bf.is_some()) {
+                    let size = self.size_of(*ty)?;
+                    self.memset_zero(base, size);
+                }
+                for ((fty, off, bf), v) in fields.iter().zip(vals.iter()) {
+                    match bf {
+                        Some(bf) => self.store_bitfield(base, v.reg, *bf, *fty)?,
+                        None => {
+                            let addr = self.gep_const(base, *off);
+                            self.store_value(*fty, addr, v.reg)?;
+                        }
+                    }
                 }
                 stack.push(TypedReg { reg: base, ty: *ty });
             }
@@ -93,18 +102,28 @@ impl Lowerer<'_> {
     ) -> DiagnosticResult<()> {
         match inst {
             InstructionV2::ProjectField { ty, field_idx } => {
-                let (fty, off) = self.struct_field(*ty, *field_idx)?;
+                let (fty, off, bf) = self.struct_field_spec(*ty, *field_idx)?;
                 let base = self.pop(stack, "ProjectField")?;
-                let addr = self.gep_const(base.reg, off);
-                let v = self.load_value(fty, addr)?;
+                let v = match bf {
+                    Some(bf) => self.load_bitfield(base.reg, bf, fty)?,
+                    None => {
+                        let addr = self.gep_const(base.reg, off);
+                        self.load_value(fty, addr)?
+                    }
+                };
                 stack.push(TypedReg { reg: v, ty: fty });
             }
             InstructionV2::SetField { ty, field_idx } => {
-                let (fty, off) = self.struct_field(*ty, *field_idx)?;
+                let (fty, off, bf) = self.struct_field_spec(*ty, *field_idx)?;
                 let val = self.pop(stack, "SetField value")?;
                 let base = self.pop(stack, "SetField struct")?;
-                let addr = self.gep_const(base.reg, off);
-                self.store_value(fty, addr, val.reg)?;
+                match bf {
+                    Some(bf) => self.store_bitfield(base.reg, val.reg, bf, fty)?,
+                    None => {
+                        let addr = self.gep_const(base.reg, off);
+                        self.store_value(fty, addr, val.reg)?;
+                    }
+                }
                 stack.push(TypedReg {
                     reg: base.reg,
                     ty: *ty,
@@ -118,9 +137,16 @@ impl Lowerer<'_> {
                 let target = self.pointee(*ptr_ty)?;
                 let is_struct = matches!(self.kind(target)?, TypeKind::Struct { .. });
                 let (_, off) = if is_struct {
-                    self.struct_field(target, *field_idx)?
+                    let (_, off, bf) = self.struct_field_spec(target, *field_idx)?;
+                    if bf.is_some() {
+                        return Err(super::support::unsupported_type(
+                            "the address of a bit-field cannot be projected to LIR",
+                        ));
+                    }
+                    (None, off)
                 } else {
-                    self.union_field(target, *field_idx)?
+                    let (fty, off) = self.union_field(target, *field_idx)?;
+                    (Some(fty), off)
                 };
                 let base = self.pop(stack, "FieldPtr")?;
                 let addr = self.gep_const(base.reg, off);

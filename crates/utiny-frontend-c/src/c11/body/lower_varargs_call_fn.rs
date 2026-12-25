@@ -98,24 +98,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     /// Lowers one tail argument and returns the type it delivers (the
     /// promoted type of the operand that now sits on the operand stack).
+    /// The delivered type comes from the lowering, not from `expr_static_ty`:
+    /// lvalue qualifiers like `&folio->flags` through a `const struct`
+    /// pointer or `&x` on a const local only exist on the lowered pointer
+    /// (r18 card 26), and array lvalues decay to the qualified element
+    /// pointer the same way (r14 card 14).
     fn lower_tail_arg(&mut self, name: &str, arg: &Expr, position: usize) -> C11Result<C11Type> {
-        if let Some(ty) = self.expr_static_ty(arg) {
-            // Array lvalues (e.g. `d->name` through a const pointer) carry
-            // qualifiers in the decayed pointer, which the static Array type
-            // cannot represent; lower the expression to get the qualified
-            // pointer before promotion (r14 card 14).
-            let decays = matches!(
-                ty.strip_aligned(),
-                C11Type::Array(..) | C11Type::IncompleteArray(..) | C11Type::Vla(..)
-            );
-            if !ty.is_poisoned() && !decays {
-                let delivered = tail_operand_ty(&ty, self.env);
-                self.lower_expr_converted(arg, &delivered)?;
-                return Ok(delivered);
-            }
-        }
-        // A statically unknown type (a call result) is checked once the
-        // operand exists.
         let actual = self.lower_expr_decayed(arg)?;
         if !actual.is_scalar() && !actual.is_poisoned() {
             return self.variadic_argument_error(name, position, &actual, &arg.span());

@@ -5,6 +5,7 @@ mod aggregate;
 mod index;
 mod literal;
 mod member;
+mod member_flex;
 mod sequence;
 mod type_op;
 

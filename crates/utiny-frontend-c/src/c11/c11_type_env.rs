@@ -17,6 +17,7 @@ impl C11TypeEnv {
             enums: Vec::new(),
             enum_by_name: BTreeMap::new(),
             enum_consts: BTreeMap::new(),
+            local_enum_scopes: vec![BTreeMap::new()],
             parsing_local_decl: false,
             constexpr_vals: BTreeMap::new(),
             global_var_types: BTreeMap::new(),
@@ -29,8 +30,11 @@ impl C11TypeEnv {
             parsing_typedef: false,
             local_type_scopes: vec![BTreeMap::new()],
             local_typedef_scopes: vec![BTreeMap::new()],
+            local_struct_tag_scopes: Vec::new(),
             block_extern_fns: BTreeMap::new(),
             stdlib,
+            predicate_summaries: BTreeMap::new(),
+            macro_expansion_ranges: BTreeMap::new(),
         };
         // W13-A: `__builtin_va_list` is the x86-64 SysV `struct __va_list_tag[1]`
         // (24 bytes, 8-aligned) in every C mode, as clang exposes it.

@@ -121,6 +121,7 @@ impl DeclParser {
         {
             let res = (name.clone(), span.clone());
             self.index += 1;
+            reject_reserved_init_name(&self.file, &res.0, res.1.clone())?;
             return Ok(res);
         }
         Err(self.error_at(
@@ -169,7 +170,7 @@ impl DeclParser {
                 env,
             )?;
             env.specifier_is_fn_type = base_fn_type;
-            let (alias_name, mut final_ty, _, _) = parse_declarator(
+            let (alias_name, mut final_ty, final_quals, _) = parse_declarator(
                 base_ty,
                 base_quals,
                 &self.tokens,
@@ -209,6 +210,7 @@ impl DeclParser {
                 TypedefBinding {
                     ty: final_ty,
                     fn_type: env.declarator_fn_type,
+                    quals: final_quals,
                 },
             );
             Ok(())

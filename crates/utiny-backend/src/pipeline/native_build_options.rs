@@ -148,6 +148,9 @@ pub(super) fn build_from_verified_ir(
     backend: &dyn CodegenBackend,
 ) -> DiagnosticResult<NativeBuildInfo> {
     let cg_opts = codegen_options(opts);
+    // r18-c96 B2-R1: whole-program const groups with a stack/frame address
+    // have no static storage; reject them before any text is emitted.
+    utiny_lir::lower::reject_const_frame_addr_in_globals(program)?;
     // 1. Pure offline text emission (zero subprocess): `.ll` for IR backends,
     // preprocessed assembly for `asm-emit` (FEAT-F-04).
     let text_emit = backend.text_emit();

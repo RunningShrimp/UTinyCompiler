@@ -53,7 +53,7 @@ use capture_type_until_fn::{
     strip_pkg_mangle_prefix,
 };
 pub use compile_merged_workspace_with_cache_fn::{
-    compile_merged_workspace_bag, compile_merged_workspace_with_cache,
+    compile_check_bag, compile_merged_workspace_bag, compile_merged_workspace_with_cache,
     compile_merged_workspace_with_mode_bag, compile_unit_package_bag, compile_with_cache_bag,
 };
 use compile_with_cache_bag_inner_fn::compile_with_cache_bag_inner;

@@ -45,7 +45,18 @@ pub(super) fn lower_impl(
     let source_len = body_tokens.last().map_or(0, |t| t.span.end);
     let addressed = collect_addressed_names(body_tokens);
     let bag_err_before = bag.as_ref().map_or(0, |b| b.error_count());
+    let macro_ranges = env
+        .macro_expansion_ranges
+        .get(&def.file)
+        .map_or(&[][..], Vec::as_slice);
+    let predicate_paths_enabled = loop_gate_fn::function_loop_free(body_tokens, macro_ranges);
+    let predicate_arg_vars = if predicate_paths_enabled {
+        predicate_path_fn::collect_predicate_arg_vars(body_tokens, &env.predicate_summaries)
+    } else {
+        BTreeMap::new()
+    };
 
+    let origin_proofs_enabled = predicate_paths_enabled && pointer_origins_enabled(body_tokens);
     let mut initial_scope = BTreeMap::new();
     for (slot, param) in def.params.iter().enumerate() {
         let mut loc = Local::new(
@@ -83,13 +94,18 @@ pub(super) fn lower_impl(
         facts,
         emit_ir,
         addressed,
+        guard_escapes: guard_escapes(body_tokens),
         scopes: vec![initial_scope],
         loops: Vec::new(),
-        next_slot: def.params.len(),
+        loop_control_depth: 0,
+        slot_alloc: SlotAllocator::new(def.params.len()),
+        pushed_scope_starts: Vec::new(),
         blocks: Vec::new(),
         current: None,
         labels: BTreeMap::new(),
+        reachable_labels: BTreeSet::new(),
         label_scopes: Vec::new(),
+        label_positions: Vec::new(),
         goto_edges: BTreeMap::new(),
         bag,
         recovery_steps,
@@ -103,17 +119,28 @@ pub(super) fn lower_impl(
         stmt_expr_result_ty: None,
         int128_reported: false,
         const_dead: 0,
+        flow_restored_fallthrough: false,
         truthy_locals: Vec::new(),
+        flow_truthy: Vec::new(),
+        flag_implies: BTreeMap::new(),
+        predicate_paths_enabled,
+        predicate_arg_vars,
+        shadow_saves: vec![BTreeMap::new()],
         asm_goto: AsmGotoCtx::default(),
         block_fn_scopes: vec![BTreeMap::new()],
+        origin_proofs_enabled,
+        origin_fact_frames: Vec::new(),
+        conditional_expr_depth: 0,
     };
-    if emit_ir {
-        lowerer.current = Some(lowerer.new_block());
-        // W13-A: a variadic definition's entry block starts with the marker
-        // the LIR/c11-emit signature writers turn into `...`.
-        if def.signature.is_variadic {
-            lowerer.emit(InstructionV2::MarkVariadic);
-        }
+    // r18-c54: keep control-flow reachability (`current`) live even in the
+    // diagnostic-only pass (`emit_ir == false`). Label goto snapshots,
+    // fallthrough reachability and `&&` guard propagation all depend on it;
+    // `emit` is already a no-op when `emit_ir` is false.
+    lowerer.current = Some(lowerer.new_block());
+    // W13-A: a variadic definition's entry block starts with the marker
+    // the LIR/c11-emit signature writers turn into `...`.
+    if emit_ir && def.signature.is_variadic {
+        lowerer.emit(InstructionV2::MarkVariadic);
     }
     // Spill any function parameter whose address is taken (`&param`) into a stack cell
     lowerer.spill_addressed_params(def)?;
@@ -138,7 +165,7 @@ pub(super) fn lower_impl(
                 quals: Qualifiers::default(),
             };
             let cell_ptr_ir = lowerer.env.intern_ir(&cell_ptr_ty);
-            let slot = lowerer.alloc_slot(&cell_ptr_ty, gv.span.clone())?;
+            let slot = lowerer.alloc_persistent_slot(&cell_ptr_ty, gv.span.clone())?;
             lowerer.emit(InstructionV2::GlobalCell {
                 name: gv.name.clone(),
                 ptr_ty: cell_ptr_ir,
@@ -182,8 +209,14 @@ pub(super) fn lower_impl(
             .map(|p| (p.name.clone(), p.ty.clone()))
             .collect(),
     );
+    lowerer.env.push_local_enum_scope();
+    // The function body is a block scope for tags too (C11 6.2.1): push one
+    // layer so every function's local record definitions stay independent.
+    lowerer.env.push_local_tag_scope();
     let parsed_block = lowerer.parse_block(false);
+    lowerer.env.pop_local_tag_scope();
     lowerer.env.local_type_scopes.pop();
+    lowerer.env.pop_local_enum_scope();
     let terminates = parsed_block?;
     if let Some(root_scope) = lowerer.scopes.first().cloned() {
         lowerer.check_unused_scope(&root_scope);
@@ -259,32 +292,4 @@ pub(super) fn lower_impl(
         }),
         rem,
     ))
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum InitState {
-    Uninitialized,
-    MaybeInit,
-    Initialized,
-}
-
-#[derive(Clone)]
-pub(super) struct Local {
-    pub(super) slot: usize,
-    pub(super) ty: C11Type,
-    pub(super) quals: Qualifiers,
-    pub(super) is_stack_cell: bool,
-    pub(super) is_param: bool,
-    pub(super) is_static_or_global: bool,
-    pub(super) declaration: Range<usize>,
-    pub(super) poison_root: Option<String>,
-    pub(super) init: InitState,
-    pub(super) uninit_branch_span: Option<Range<usize>>,
-    pub(super) read_count: usize,
-    pub(super) write_count: usize,
-    pub(super) last_write_span: Option<Range<usize>>,
-    pub(super) suppressed_unused: bool,
-    pub(super) definitely_null: bool,
-    pub(super) init_guard: Option<String>,
-    pub(super) null_assign_span: Option<Range<usize>>,
 }

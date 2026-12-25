@@ -18,7 +18,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             quals: Qualifiers::default(),
         };
         let cell_ptr_ir = self.env.intern_ir(&cell_ptr_ty);
-        let slot = self.alloc_slot(&cell_ptr_ty, span.clone())?;
+        let slot = if is_static_local {
+            self.alloc_persistent_slot(&cell_ptr_ty, span.clone())?
+        } else {
+            self.alloc_local_slot(&cell_ptr_ty, span.clone())?
+        };
         if is_static_local && quals.is_const {
             self.emit(InstructionV2::HeapAllocAt {
                 ptr_ty: cell_ptr_ir,
@@ -54,6 +58,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let mut has_init = false;
         let mut init_is_null = false;
         let mut null_sp: Option<Range<usize>> = None;
+        let mut init_fact = ValueFact::Unknown;
         let mut early_registered = false;
         if self.consume_sym("=") {
             has_init = true;
@@ -122,6 +127,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                                 atomic: quals.is_atomic,
                                 source: self.span(&span),
                             });
+                            if let InitItem::Expr(ref e) = init {
+                                if !self.in_dead_state() {
+                                    init_fact = self.assigned_value_fact(&name, e, &ty);
+                                }
+                            }
                         }
                     }
                     Err(mut err) if self.in_recovery_mode() => {
@@ -170,10 +180,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             };
             registered = true;
             if early_registered {
-                if let Some(loc) = self.find_local_mut(&name) {
+                if !self.in_dead_state()
+                    && let Some(loc) = self.find_local_mut(&name)
+                {
                     loc.init = init_state;
                     loc.definitely_null = init_is_null;
                     loc.null_assign_span = null_sp;
+                    loc.value_fact = if init_state == InitState::Initialized {
+                        init_fact
+                    } else {
+                        ValueFact::Unknown
+                    };
                 }
             } else {
                 self.register_local(

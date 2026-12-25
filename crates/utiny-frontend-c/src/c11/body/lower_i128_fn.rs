@@ -8,9 +8,11 @@
 //! ordinary 64-bit IR operations (`lower_i128_ops_fn.rs`,
 //! `lower_i128_shift_fn.rs`). A tree is accepted only when every leaf is a
 //! narrow value converted to 128 bits (or another supported 128-bit
-//! rvalue); a 128-bit object (local, parameter, global, member) stays
-//! rejected with `E-ABI-INT128-UNSUPPORTED` by `int128_guard_fn.rs`. The
-//! entry point is an explicit cast to a narrower integer type (`(u64)(...)`).
+//! rvalue); a 128-bit memory lvalue (`*(const u128 *)p`) is read as a pair
+//! (`lower_i128_load_fn.rs`). Stored 128-bit objects (local, parameter,
+//! global, member) stay rejected with `E-ABI-INT128-UNSUPPORTED` by
+//! `int128_guard_fn.rs`. The entry point is an explicit cast to a narrower
+//! integer type (`(u64)(...)`).
 
 use super::*;
 
@@ -60,6 +62,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 Some(ity) => self.narrow_ok(&ity),
                 None => false,
             },
+            Expr::Deref(inner, _) => self.i128_deref_supported(inner),
             Expr::Unary(UnaryOp::Plus | UnaryOp::Neg | UnaryOp::BitNot, inner, _) => {
                 self.pair_supported(inner)
             }
@@ -233,6 +236,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.pair_binop(*op, a, b, bspan)
                 }
             },
+            Expr::Deref(inner, span) => self.lower_i128_memory_load(inner, span),
             _ => unreachable!("guarded by i128_pair_supported"),
         }
     }

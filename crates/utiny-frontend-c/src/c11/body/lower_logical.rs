@@ -8,7 +8,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         short_val: bool,
         span: &Range<usize>,
     ) -> C11Result<C11Type> {
-        if let Some(lv) = left.const_int_value(self.env) {
+        if let Some(lv) = self.const_int_value_scoped(left) {
             let short_circuit = if short_val { lv != 0 } else { lv == 0 };
             let i32_id = self.env.table.i32_id();
             if short_circuit {
@@ -37,6 +37,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         let slot = self.alloc_slot(&C11Type::Int, span.clone())?;
         let (yes, no) = self.branch();
+        let skip_facts = self.snapshot_value_facts();
         let (skip, eval) = if short_val { (yes, no) } else { (no, yes) };
         let join = self.new_block();
         let i32_id = self.env.table.i32_id();
@@ -50,18 +51,21 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.jump(Some(join));
 
         self.current = eval;
+        // `&&` evaluates the RHS when the left side is truthy; `||`
+        // evaluates it when the left side is falsy.
         let mut pushed = Vec::new();
-        if !short_val {
-            self.collect_truthy_when(left, true, &mut pushed);
-            for name in &pushed {
-                self.truthy_locals.push(name.clone());
-            }
+        self.collect_truthy_when(left, !short_val, &mut pushed);
+        for name in &pushed {
+            self.truthy_locals.push(name.clone());
         }
+        self.conditional_expr_depth += 1;
         let right_res = self.lower_condition(right);
+        self.conditional_expr_depth -= 1;
         for _ in &pushed {
             self.truthy_locals.pop();
         }
         right_res?;
+        let eval_facts = self.snapshot_value_facts();
         self.emit(InstructionV2::CastAt {
             from: bool_id,
             to: i32_id,
@@ -72,49 +76,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.jump(Some(join));
 
         self.current = Some(join);
+        self.merge_value_fact_snaps(&skip_facts, &eval_facts);
         self.emit(InstructionV2::LoadLocal(slot));
         Ok(C11Type::Int)
-    }
-
-    pub(super) fn collect_truthy_when(&self, expr: &Expr, when_true: bool, out: &mut Vec<String>) {
-        match expr {
-            Expr::Unary(UnaryOp::Not, inner, _) => {
-                self.collect_truthy_when(inner, !when_true, out);
-            }
-            Expr::Binary(BinOp::And, l, r, _) if when_true => {
-                self.collect_truthy_when(l, true, out);
-                self.collect_truthy_when(r, true, out);
-            }
-            Expr::Binary(BinOp::Or, l, r, _) if !when_true => {
-                self.collect_truthy_when(l, false, out);
-                self.collect_truthy_when(r, false, out);
-            }
-            _ => {
-                if let Expr::Var(name, _) = expr
-                    && when_true
-                    && self.find_local(name).is_some()
-                    && !out.contains(name)
-                {
-                    out.push(name.clone());
-                }
-                if let Some(tag) = self.condition_tag(expr, when_true)
-                    && !out.contains(&tag)
-                {
-                    out.push(tag);
-                }
-            }
-        }
-    }
-
-    /// Canonical tag for a condition's value: repeated member conditions guard
-    /// locals initialized on one side of an earlier `if` (dmaengine.h:1125).
-    pub(super) fn condition_tag(&self, expr: &Expr, mut when_true: bool) -> Option<String> {
-        let mut cur = expr;
-        while let Expr::Unary(UnaryOp::Not, inner, _) = cur {
-            when_true = !when_true;
-            cur = inner;
-        }
-        condition_key(cur).map(|k| format!("$cond:{k}:{}", if when_true { 'T' } else { 'F' }))
     }
 
     pub(super) fn lower_ternary(
@@ -124,11 +88,19 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         no_expr: &Expr,
         span: &Range<usize>,
     ) -> C11Result<C11Type> {
-        if let Some(cv) = cond.const_int_value(self.env) {
+        if let Some(cv) = self.const_int_value_scoped(cond) {
             return self.lower_ternary_const(cv != 0, yes_expr, no_expr, span);
         }
         self.lower_condition(cond)?;
-        self.lower_ternary_branches(yes_expr, no_expr, span, None)
+        let mut yes_truthy = Vec::new();
+        self.collect_truthy_when(cond, true, &mut yes_truthy);
+        let mut no_truthy = Vec::new();
+        self.collect_truthy_when(cond, false, &mut no_truthy);
+        self.conditional_expr_depth += 1;
+        let res =
+            self.lower_ternary_branches(yes_expr, no_expr, span, None, &yes_truthy, &no_truthy);
+        self.conditional_expr_depth -= 1;
+        res
     }
 
     /// GNU `a ?: b` (GCC "Omitted Operands"): `a` has been lowered exactly
@@ -145,7 +117,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         // on the lowering path — constant-then-lower channels (single
         // `case` labels, file-scope global initializers) still walk the
         // expression AST and emit code for it.
-        if let (Some(av), Some(bv)) = (a.const_int_value(self.env), b.const_int_value(self.env)) {
+        if let (Some(av), Some(bv)) = (
+            self.const_int_value_scoped(a),
+            self.const_int_value_scoped(b),
+        ) {
             let bits = if av != 0 { av } else { bv };
             let i32_id = self.env.table.i32_id();
             self.emit(InstructionV2::ConstInt {
@@ -168,7 +143,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.emit(InstructionV2::StoreLocal(a_slot));
         self.emit(InstructionV2::LoadLocal(a_slot));
         self.emit_scalar_to_bool(&a_ty, &a.span())?;
-        self.lower_ternary_branches(b, b, span, Some((a, a_slot, a_ty)))
+        self.conditional_expr_depth += 1;
+        let res = self.lower_ternary_branches(b, b, span, Some((a, a_slot, a_ty)), &[], &[]);
+        self.conditional_expr_depth -= 1;
+        res
     }
 
     /// Shared `?:` branch skeleton: lowers both arms, unifies the result
@@ -182,18 +160,25 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         no_expr: &Expr,
         span: &Range<usize>,
         pre: Option<(&Expr, usize, C11Type)>,
+        yes_truthy: &[String],
+        no_truthy: &[String],
     ) -> C11Result<C11Type> {
+        let pre_facts = self.snapshot_value_facts();
         let (yes_blk, no_blk) = self.branch();
         let join = self.current_or_new(yes_blk.or(no_blk));
         self.current = yes_blk;
         let yes_for_rules = pre.as_ref().map_or(yes_expr, |(a, _, _)| *a);
-        let y_ty = match &pre {
+        let saved_yes_truthy = self.truthy_locals.len();
+        self.truthy_locals.extend(yes_truthy.iter().cloned());
+        let y_res = match &pre {
             Some((_, s, ty)) => {
                 self.emit(InstructionV2::LoadLocal(*s));
-                ty.clone()
+                Ok(ty.clone())
             }
-            None => self.lower_expr(yes_expr)?,
+            None => self.lower_expr(yes_expr),
         };
+        self.truthy_locals.truncate(saved_yes_truthy);
+        let y_ty = y_res?;
         let y_slot = if y_ty != C11Type::Void && self.current.is_some() {
             let s = self.alloc_slot(&y_ty, yes_expr.span())?;
             self.emit(InstructionV2::StoreLocal(s));
@@ -202,9 +187,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             None
         };
         let y_end = self.current;
+        let yes_facts = self.snapshot_value_facts();
 
         self.current = no_blk;
-        let n_ty = self.lower_expr(no_expr)?;
+        self.restore_value_facts(&pre_facts);
+        let saved_no_truthy = self.truthy_locals.len();
+        self.truthy_locals.extend(no_truthy.iter().cloned());
+        let n_res = self.lower_expr(no_expr);
+        self.truthy_locals.truncate(saved_no_truthy);
+        let n_ty = n_res?;
         let n_slot = if n_ty != C11Type::Void && self.current.is_some() {
             let s = self.alloc_slot(&n_ty, no_expr.span())?;
             self.emit(InstructionV2::StoreLocal(s));
@@ -213,6 +204,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             None
         };
         let n_end = self.current;
+        let no_facts = self.snapshot_value_facts();
+        if y_end.is_some() && n_end.is_some() {
+            self.merge_value_fact_snaps(&yes_facts, &no_facts);
+        } else if y_end.is_some() {
+            self.restore_value_facts(&yes_facts);
+        } else if n_end.is_some() {
+            self.restore_value_facts(&no_facts);
+        } else {
+            self.restore_value_facts(&pre_facts);
+        }
 
         let res_ty = self.ternary_common_type(&y_ty, &n_ty, yes_for_rules, no_expr, span)?;
 
@@ -267,16 +268,5 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.current = join;
         self.emit(InstructionV2::LoadLocal(res_slot));
         Ok(res_ty)
-    }
-}
-
-fn condition_key(expr: &Expr) -> Option<String> {
-    match expr {
-        Expr::Var(name, _) => Some(format!("v:{name}")),
-        Expr::Field(base, field, _) => Some(format!("f:{}:{field}", condition_key(base)?)),
-        Expr::Arrow(base, field, _) => Some(format!("a:{}:{field}", condition_key(base)?)),
-        Expr::Deref(base, _) => Some(format!("d:{}", condition_key(base)?)),
-        Expr::Cast(_, base, _) => condition_key(base),
-        _ => None,
     }
 }

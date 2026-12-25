@@ -25,15 +25,17 @@ pub(super) fn register_declaration(
         is_typedef |= kw_at(tokens, *index) == Some("typedef");
         *index += 1;
     }
-    let Ok((base, quals)) = parse_type_specifier_with_quals(tokens, index, file, source_len, env)
-    else {
+    let saved_local = std::mem::replace(&mut env.parsing_local_decl, true);
+    let parsed = parse_type_specifier_with_quals(tokens, index, file, source_len, env);
+    env.parsing_local_decl = saved_local;
+    let Ok((base, quals)) = parsed else {
         return;
     };
     let base_fn_type = env.specifier_is_fn_type;
     loop {
         let before = *index;
         env.specifier_is_fn_type = base_fn_type;
-        let Ok((name, ty, _, _)) =
+        let Ok((name, ty, out_quals, _)) =
             parse_declarator(base.clone(), quals, tokens, index, file, source_len, env)
         else {
             *index = before;
@@ -42,7 +44,14 @@ pub(super) fn register_declaration(
         let fn_type = env.declarator_fn_type;
         if is_typedef {
             if let Some(scope) = env.local_typedef_scopes.last_mut() {
-                scope.insert(name, TypedefBinding { ty, fn_type });
+                scope.insert(
+                    name,
+                    TypedefBinding {
+                        ty,
+                        fn_type,
+                        quals: out_quals,
+                    },
+                );
             }
         } else if let Some(scope) = env.local_type_scopes.last_mut() {
             scope.insert(name, ty);

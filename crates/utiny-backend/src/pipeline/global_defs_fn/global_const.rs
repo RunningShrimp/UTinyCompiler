@@ -32,6 +32,13 @@ pub enum GlobalConst {
         field: String,
         value: Box<GlobalConst>,
     },
+    /// r18-c52: a struct with a flexible array member — the fixed field
+    /// initializers plus the designated tail array value.
+    FlexAgg {
+        field: String,
+        fixed: Vec<GlobalConst>,
+        tail: Box<GlobalConst>,
+    },
     /// `&base[elem_offset]` — the address of another cell's element.
     PtrCell {
         base: String,

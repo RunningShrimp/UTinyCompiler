@@ -2,7 +2,8 @@ use utiny_core::diagnostic::DiagnosticResult;
 
 use super::support::type_table_err;
 use super::{
-    MAX_BY_VALUE_AGGREGATE_BYTES, StructFieldDef, TypeId, TypeKind, TypeTable, UnionFieldDef,
+    MAX_BY_VALUE_AGGREGATE_BYTES, StructFieldDef, StructFlexMember, TypeId, TypeKind, TypeTable,
+    UnionFieldDef,
 };
 
 impl TypeTable {
@@ -41,6 +42,7 @@ impl TypeTable {
         fields: &[StructFieldDef],
         size: u64,
         has_flex_array: bool,
+        flex_member: Option<&StructFlexMember>,
         state: &mut [u8],
         memo: &mut [Option<(u64, usize)>],
     ) -> DiagnosticResult<(u64, usize)> {
@@ -50,13 +52,54 @@ impl TypeTable {
                 "by-value struct exceeds the 16 MiB aggregate size limit",
             ));
         }
-        if has_flex_array && fields.is_empty() {
+        if (has_flex_array || flex_member.is_some()) && fields.is_empty() {
             return Err(type_table_err(
                 "E-IR-FLEX-ARRAY",
                 "struct with flexible array member must have at least one named member",
             ));
         }
-        let mut max_child_depth = 0_usize;
+        if let Some(flex) = flex_member {
+            if flex.byte_offset > size {
+                return Err(type_table_err(
+                    "E-IR-FLEX-ARRAY",
+                    "flexible array member offset exceeds the fixed struct size",
+                ));
+            }
+            if flex.align == 0 || !flex.align.is_power_of_two() {
+                return Err(type_table_err(
+                    "E-IR-FLEX-ARRAY",
+                    "flexible array member alignment must be a power of two",
+                ));
+            }
+            let eidx = flex.elem.0 as usize;
+            if eidx >= self.entries.len() {
+                return Err(type_table_err(
+                    "E-IR-TYPE-ID",
+                    "type table contains an out-of-bounds TypeId reference",
+                ));
+            }
+            let (_esize, edepth) = self.visit_type(eidx, state, memo)?;
+            if matches!(self.entries.get(eidx), Some(TypeKind::Unit)) {
+                return Err(type_table_err(
+                    "E-IR-FIELD",
+                    "flexible array element type cannot be unit",
+                ));
+            }
+            return self.visit_struct_fields(fields, size, has_flex_array, state, memo, edepth);
+        }
+        self.visit_struct_fields(fields, size, has_flex_array, state, memo, 0)
+    }
+
+    fn visit_struct_fields(
+        &self,
+        fields: &[StructFieldDef],
+        size: u64,
+        _has_flex_array: bool,
+        state: &mut [u8],
+        memo: &mut [Option<(u64, usize)>],
+        extra_depth: usize,
+    ) -> DiagnosticResult<(u64, usize)> {
+        let mut max_child_depth = extra_depth;
         for field in fields {
             let fidx = field.ty.0 as usize;
             let (fsize, fdepth) = self.visit_type(fidx, state, memo)?;

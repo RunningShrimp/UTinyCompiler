@@ -7,7 +7,7 @@ pub(super) struct StructLayout {
     pub(super) ir_fields: Vec<StructFieldDef>,
     pub(super) size: u64,
     pub(super) max_align: u64,
-    pub(super) flex_member: Option<(String, C11Type, u64)>,
+    pub(super) flex_member: Option<(String, C11Type, u64, u64)>,
 }
 
 /// Places every parsed member: ordinary fields, bit-fields and the flexible
@@ -48,7 +48,7 @@ pub(super) fn layout_struct_fields(
     let mut active_bf: Option<(u64, u8, u32)> = None;
     let mut fields = Vec::new();
     let mut ir_fields = Vec::new();
-    let mut flex_member: Option<(String, C11Type, u64)> = None;
+    let mut flex_member: Option<(String, C11Type, u64, u64)> = None;
 
     for ParsedField {
         name: opt_name,
@@ -62,16 +62,17 @@ pub(super) fn layout_struct_fields(
     {
         if is_flex {
             active_bf = None;
-            let fa = env.size_and_align(&fty).map_or(1, |(_, a)| a);
+            let elem_ty = flex_member_elem_type(&fty);
+            let natural = env.size_and_align(&elem_ty).map_or(1, |(_, a)| a);
             let fa = if ffacts.packed {
                 ffacts.aligned.unwrap_or(1)
             } else {
-                fa
+                ffacts.aligned.map_or(natural, |a| natural.max(a))
             };
             let flex_off = align_up(offset, if packed { 1 } else { fa });
             max_align = max_align.max(fa);
             if let Some(fname) = opt_name {
-                flex_member = Some((fname, fty, flex_off));
+                flex_member = Some((fname, fty, flex_off, fa));
             }
             continue;
         }

@@ -58,7 +58,16 @@ pub(crate) fn parse_array_suffixes(
     }
     let mut ty = base;
     for (len, span) in dims.into_iter().rev() {
-        if matches!(ty, C11Type::Struct(id) if env.structs[id].has_flex_array) {
+        // GNU C accepts arrays of structs with a flexible array member,
+        // treating the flexible member as a zero-length array (clang/gcc
+        // only warn with -Wflexible-array-extensions). The kernel relies on
+        // this in `_IOC_TYPECHECK(t)` (`include/asm-generic/ioctl.h`), whose
+        // `sizeof(t[1])` guards ioctl command macros such as BLKREPORTZONE
+        // and FS_IOC_FIEMAP in case labels. Strict ISO profiles keep the
+        // C11 constraint violation.
+        if matches!(ty, C11Type::Struct(id) if env.structs[id].has_flex_array)
+            && env.mode != CStandardMode::C11Native
+        {
             return Err(c11_error(
                 file,
                 span,
@@ -119,4 +128,37 @@ pub(crate) fn parse_array_suffixes(
         env.intern_ir(&ty);
     }
     Ok(ty)
+}
+
+/// Consumes one declarator array suffix `[N]` / `[]` (the `[` is already
+/// checked); `None` is an incomplete outer dimension for the caller to
+/// complete from an initializer.
+pub(crate) fn parse_bracket_dim(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+    env: &mut C11TypeEnv,
+) -> C11Result<Option<u64>> {
+    *index += 1; // consume '['
+    let empty = matches!(
+        tokens.get(*index),
+        Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "]"
+    );
+    let len = if empty {
+        None
+    } else {
+        Some(parse_const_u64(tokens, index, file, source_len, env)?)
+    };
+    expect_slice_sym(tokens, index, "]", file, source_len)?;
+    Ok(len)
+}
+
+/// Wraps `ty` in an outer array dimension, complete when `len` is known and
+/// incomplete otherwise (completed later from an initializer).
+pub(crate) fn wrap_dim(ty: C11Type, len: Option<u64>) -> C11Type {
+    match len {
+        Some(n) => C11Type::Array(Box::new(ty), n),
+        None => C11Type::IncompleteArray(Box::new(ty)),
+    }
 }

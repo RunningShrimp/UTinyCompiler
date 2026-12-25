@@ -33,12 +33,22 @@ use crate::{
 };
 
 mod asm;
+mod bitfield;
 mod builtin;
 mod builtin_multi;
 mod call;
 mod cast;
 mod coerce;
+mod global_const_frame;
 mod global_expand;
+mod global_init_marker;
+mod global_remap;
+mod global_replay_fn;
+mod global_replay_read_fn;
+mod global_replay_read_types;
+mod global_replay_shape;
+mod global_replay_sim;
+mod global_segments;
 mod inst;
 mod inst_addr;
 mod inst_aggregate;
@@ -72,4 +82,7 @@ mod types;
 
 use support::{Lowerer, TypedReg};
 
-pub use program::{lower_function_to_lir, lower_ir_functions, lower_program_to_lir};
+pub use program::{
+    lower_function_to_lir, lower_ir_functions, lower_program_to_lir,
+    reject_const_frame_addr_in_globals,
+};

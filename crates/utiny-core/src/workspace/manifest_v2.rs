@@ -174,11 +174,11 @@ pub(super) fn load_v2(
             all_files.push(f.clone());
         }
         for inc in &m.include_dirs {
-            validate_logical_path(inc)?;
+            validate_include_dir_path(inc)?;
         }
     }
     for inc in &raw.include_dirs {
-        validate_logical_path(inc)?;
+        validate_include_dir_path(inc)?;
     }
     if all_files.is_empty() {
         return Err(Diagnostic::project_config(

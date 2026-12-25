@@ -10,6 +10,7 @@ use utiny_ir::v2::types::{TypeId, TypeKind, TypeTable};
 use super::dynamic_init;
 use super::global_const::GlobalConst;
 use super::interp_fn::Interp;
+use super::pointee_of;
 
 #[derive(Debug, Clone, Default)]
 pub(super) enum Value {
@@ -73,10 +74,45 @@ impl Interp {
 
     pub(super) fn record_write(
         &mut self,
+        table: &TypeTable,
         name: String,
         offset: i64,
+        hint: TypeId,
         konst: GlobalConst,
     ) -> DiagnosticResult<()> {
+        // r18-c52: a struct with a flexible array member carries the fixed
+        // fields and the tail as two stores (fixed at offset 0, tail at the
+        // flex member's byte offset); merge them into one static initializer.
+        let flex_cell = self
+            .cell_tys
+            .get(&name)
+            .copied()
+            .and_then(|ptr_ty| pointee_of(table, ptr_ty).ok())
+            .and_then(
+                |content_ty| match table.get(table.unwrap_named(content_ty)) {
+                    Some(TypeKind::Struct {
+                        fields,
+                        flex_member: Some(flex),
+                        ..
+                    }) => Some((flex.clone(), fields.len())),
+                    _ => None,
+                },
+            );
+        if let Some((flex, field_count)) = flex_cell {
+            let fixed_hint = matches!(
+                table.get(table.unwrap_named(hint)),
+                Some(TypeKind::Struct { .. })
+            );
+            let slot = self.writes.entry(name).or_insert(None);
+            return super::flex_merge_fn::record_flex_write(
+                slot,
+                &flex,
+                field_count,
+                offset,
+                fixed_hint,
+                konst,
+            );
+        }
         let slot = self.writes.entry(name).or_insert(None);
         match slot {
             Some(existing) => match (&mut *existing, konst) {
@@ -186,6 +222,24 @@ impl Interp {
                 "a MarkReadonly not applied to a global cell pointer",
             )),
         }
+    }
+}
+
+/// r18-c52: a zero-initialized aggregate ELEMENT inside an array/struct
+/// initializer keeps its braces (`{ 0 }`). Rendering it as a bare `0` would
+/// let C brace elision fold the following element's initializer into the
+/// same struct (an array of structs with a zero slot before a nonzero slot).
+pub(super) fn zero_element(table: &TypeTable, ty: TypeId, v: Value) -> Value {
+    match v {
+        Value::Zero
+            if matches!(
+                table.get(table.unwrap_named(ty)),
+                Some(TypeKind::Struct { .. } | TypeKind::Union { .. } | TypeKind::Array { .. })
+            ) =>
+        {
+            Value::Agg(vec![GlobalConst::Null])
+        }
+        other => other,
     }
 }
 

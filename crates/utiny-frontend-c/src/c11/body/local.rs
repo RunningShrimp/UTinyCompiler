@@ -1,5 +1,36 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum InitState {
+    Uninitialized,
+    MaybeInit,
+    Initialized,
+}
+
+#[derive(Clone)]
+pub(super) struct Local {
+    pub(super) slot: usize,
+    pub(super) ty: C11Type,
+    pub(super) quals: Qualifiers,
+    pub(super) is_stack_cell: bool,
+    pub(super) is_param: bool,
+    pub(super) is_static_or_global: bool,
+    pub(super) declaration: Range<usize>,
+    pub(super) poison_root: Option<String>,
+    pub(super) init: InitState,
+    pub(super) uninit_branch_span: Option<Range<usize>>,
+    pub(super) read_count: usize,
+    pub(super) write_count: usize,
+    pub(super) last_write_span: Option<Range<usize>>,
+    pub(super) suppressed_unused: bool,
+    pub(super) definitely_null: bool,
+    pub(super) value_fact: ValueFact,
+    pub(super) init_guard: Vec<String>,
+    pub(super) null_assign_span: Option<Range<usize>>,
+    pub(super) origins: Vec<ValueOrigin>,
+    pub(super) conditional_init: bool,
+}
+
 impl Local {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
@@ -28,12 +59,16 @@ impl Local {
             last_write_span: None,
             suppressed_unused: false,
             definitely_null: false,
-            init_guard: None,
+            value_fact: ValueFact::Unknown,
+            init_guard: Vec::new(),
             null_assign_span: None,
+            origins: Vec::new(),
+            conditional_init: false,
         }
     }
 }
 
+#[derive(Default)]
 pub(super) struct LoopCtx {
     pub(super) continue_block: Option<usize>,
     /// True only for the `switch` pseudo-context (it exists for `break`
@@ -42,12 +77,22 @@ pub(super) struct LoopCtx {
     pub(super) breaks: Vec<usize>,
     /// W5-P: init-state snapshot taken at each `break;`, merged into the
     /// loop-exit state so "may be uninitialized" semantics survive breaks.
-    pub(super) break_inits: Vec<Vec<BTreeMap<String, (InitState, bool)>>>,
+    pub(super) break_inits: Vec<InitSnap>,
     /// r15 card 2: init-state snapshot taken at each `continue;` of a `for`
     /// loop, merged before lowering the post expression so it sees every path
     /// that reaches it.
-    pub(super) continue_inits: Vec<Vec<BTreeMap<String, (InitState, bool)>>>,
+    pub(super) continue_inits: Vec<InitSnap>,
+    /// Flag names known zero at each break/continue snapshot, parallel to
+    /// `break_inits`/`continue_inits`; used to validate condition guards at
+    /// loop-exit merges.
+    pub(super) break_zero_flags: Vec<BTreeSet<String>>,
+    pub(super) continue_zero_flags: Vec<BTreeSet<String>>,
+    /// r18-c66: flow-fact snapshots at reachable break/continue jumps so
+    /// facts invalidated on a jump path cannot survive the loop exit.
+    pub(super) break_flows: Vec<Vec<String>>,
+    pub(super) continue_flows: Vec<Vec<String>>,
     pub(super) has_break: bool,
+    pub(super) carry: LoopCarry,
 }
 
 #[derive(Debug, Clone)]
@@ -179,78 +224,6 @@ impl Expr {
             | Self::StatementExpression { span: s, .. } => s.clone(),
         }
     }
-
-    pub(super) fn const_int_value(&self, env: &C11TypeEnv) -> Option<i128> {
-        match self {
-            Self::IntLit(ty, bits, _) => {
-                let (w, signed) = ty.int_info(env)?;
-                Some(if signed {
-                    i128::from(utiny_core::numerics::sign_extend(*bits, w.bits()))
-                } else {
-                    i128::from(*bits)
-                })
-            }
-            Self::BoolLit(b, _) => Some(i128::from(*b)),
-            Self::SizeofType(ty, _) => env.size_and_align(ty).map(|(sz, _)| i128::from(sz)),
-            Self::AlignofType(ty, _) => env.size_and_align(ty).map(|(_, al)| i128::from(al)),
-            Self::Unary(UnaryOp::Neg, inner, _) => Some(-inner.const_int_value(env)?),
-            Self::Unary(UnaryOp::Plus, inner, _) => inner.const_int_value(env),
-            Self::Unary(UnaryOp::BitNot, inner, _) => Some(!inner.const_int_value(env)?),
-            Self::Unary(UnaryOp::Not, inner, _) => {
-                Some(i128::from(inner.const_int_value(env)? == 0))
-            }
-            Self::Binary(op, l, r, _) => {
-                let lv = l.const_int_value(env)?;
-                let rv = r.const_int_value(env)?;
-                Some(match op {
-                    BinOp::Add => lv.checked_add(rv)?,
-                    BinOp::Sub => lv.checked_sub(rv)?,
-                    BinOp::Mul => lv.checked_mul(rv)?,
-                    BinOp::Div => lv.checked_div(rv)?,
-                    BinOp::Rem => lv.checked_rem(rv)?,
-                    BinOp::Shl => lv.wrapping_shl(rv.clamp(0, 127) as u32),
-                    BinOp::Shr => lv.wrapping_shr(rv.clamp(0, 127) as u32),
-                    BinOp::BitAnd => lv & rv,
-                    BinOp::BitXor => lv ^ rv,
-                    BinOp::BitOr => lv | rv,
-                    BinOp::Eq => i128::from(lv == rv),
-                    BinOp::Ne => i128::from(lv != rv),
-                    BinOp::Lt => i128::from(lv < rv),
-                    BinOp::Le => i128::from(lv <= rv),
-                    BinOp::Gt => i128::from(lv > rv),
-                    BinOp::Ge => i128::from(lv >= rv),
-                    BinOp::And => i128::from(lv != 0 && rv != 0),
-                    BinOp::Or => i128::from(lv != 0 || rv != 0),
-                })
-            }
-            Self::CondOmitted(a, b, _) => {
-                let av = a.const_int_value(env)?;
-                let bv = b.const_int_value(env)?;
-                Some(if av != 0 { av } else { bv })
-            }
-            // C11 6.6p6: an integer cast of an integer constant is an integer
-            // constant (W9M-4a: `(long)(1 + 2) * 0l` is 0, so the `(void *)`
-            // cast of it is a null pointer constant). The value wraps into
-            // the target width; pointer and floating targets stay unknown.
-            Self::Cast(to, inner, _) if to.is_integer() => {
-                let v = inner.const_int_value(env)?;
-                let (w, signed) = to.int_info(env)?;
-                let width = w.bits();
-                let raw = (v as u64) & (u64::MAX >> (64 - width.min(64)));
-                Some(if signed {
-                    i128::from(utiny_core::numerics::sign_extend(raw, width))
-                } else {
-                    i128::from(raw)
-                })
-            }
-            Self::Var(name, _) => env
-                .enum_consts
-                .get(name)
-                .or_else(|| env.constexpr_vals.get(name))
-                .map(|(_, v)| *v),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -263,6 +236,16 @@ pub(super) enum LvalueStep {
 impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn in_recovery_mode(&self) -> bool {
         self.bag.is_some()
+    }
+
+    /// True while lowering code in a lexically/analysis dead zone
+    /// (`const_dead > 0`). A terminated current block alone (`current == None`)
+    /// is not dead: a reachable label inside a dead `while`/`for` body or a
+    /// type-checked `for` post/statement expression can restore live flow
+    /// while the CFG block stays absent. Diagnostics and state commits must
+    /// agree on this single definition so live reads are not suppressed.
+    pub(super) fn in_dead_state(&self) -> bool {
+        self.const_dead > 0
     }
 
     pub(super) fn push_diag(&mut self, mut diag: Box<Diagnostic>) -> String {

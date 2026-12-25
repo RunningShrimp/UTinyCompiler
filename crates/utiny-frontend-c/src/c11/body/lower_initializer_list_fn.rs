@@ -38,85 +38,50 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.lower_init_tree(&tree, expected, lspan)
     }
 
-    fn lower_init_tree(
+    pub(super) fn lower_init_tree(
         &mut self,
         node: &InitTree<'_>,
         expected: &C11Type,
         span: &Range<usize>,
     ) -> C11Result<()> {
         match (node, expected.strip_aligned()) {
+            (
+                InitTree::Leaf(InitItem::Expr(expr)),
+                C11Type::Array(..) | C11Type::Struct(_) | C11Type::Union(_),
+            ) if matches!(
+                self.expr_static_ty(expr),
+                Some(t) if !matches!(
+                    t.strip_aligned(),
+                    C11Type::Array(..) | C11Type::Struct(_) | C11Type::Union(_)
+                )
+            ) =>
+            {
+                // C11 6.7.9p17 brace elision: a scalar initializer for an
+                // aggregate starts initializing its first member (`{0}`).
+                // An aggregate-typed expression (compound literal or struct
+                // value) initializes the whole object instead.
+                let single =
+                    InitItem::List(vec![(None, InitItem::Expr(expr.clone()))], span.clone());
+                self.lower_initializer_list(&single, expected, span)
+            }
             (InitTree::Leaf(item), _) => self.lower_initializer(item, expected, span),
             (InitTree::Array(slots), C11Type::Array(elem_ty, len)) => {
-                let arr_ir = self.env.intern_ir(expected);
-                let elem_ir = self.env.intern_ir(elem_ty);
-                if node.can_branch() {
-                    let mut built: Vec<Option<usize>> = Vec::with_capacity(slots.len());
-                    for slot in slots {
-                        if let Some(child) = slot {
-                            let s = self.alloc_slot(elem_ty, span.clone())?;
-                            self.lower_init_tree(child, elem_ty, span)?;
-                            self.emit(InstructionV2::StoreLocal(s));
-                            built.push(Some(s));
-                        } else {
-                            built.push(None);
-                        }
-                    }
-                    for s in built {
-                        if let Some(slot) = s {
-                            self.emit(InstructionV2::LoadLocal(slot));
-                        } else {
-                            self.emit(InstructionV2::ZeroInit(elem_ir));
-                        }
-                    }
-                } else {
-                    for slot in slots {
-                        if let Some(child) = slot {
-                            self.lower_init_tree(child, elem_ty, span)?;
-                        } else {
-                            self.emit(InstructionV2::ZeroInit(elem_ir));
-                        }
-                    }
-                }
-                self.emit(InstructionV2::MakeArray {
-                    ty: arr_ir,
-                    len: *len,
-                });
-                Ok(())
+                self.lower_array_tree_slots(slots, elem_ty, *len, span)
             }
-            (InitTree::Struct(slots), C11Type::Struct(sid)) => {
-                let sdef = self.env.structs[*sid].clone();
-                if node.can_branch() {
-                    let mut built: Vec<Option<usize>> = Vec::with_capacity(slots.len());
-                    for (fdef, slot) in sdef.fields.iter().zip(slots) {
-                        if let Some(child) = slot {
-                            let s = self.alloc_slot(&fdef.ty, span.clone())?;
-                            self.lower_init_tree(child, &fdef.ty, span)?;
-                            self.emit(InstructionV2::StoreLocal(s));
-                            built.push(Some(s));
-                        } else {
-                            built.push(None);
-                        }
-                    }
-                    for (fdef, s) in sdef.fields.iter().zip(built) {
-                        if let Some(slot) = s {
-                            self.emit(InstructionV2::LoadLocal(slot));
-                        } else {
-                            let fir = self.env.intern_ir(&fdef.ty);
-                            self.emit(InstructionV2::ZeroInit(fir));
-                        }
-                    }
-                } else {
-                    for (fdef, slot) in sdef.fields.iter().zip(slots) {
-                        if let Some(child) = slot {
-                            self.lower_init_tree(child, &fdef.ty, span)?;
-                        } else {
-                            let fir = self.env.intern_ir(&fdef.ty);
-                            self.emit(InstructionV2::ZeroInit(fir));
-                        }
-                    }
+            (InitTree::Struct(slots, flex), C11Type::Struct(sid)) => {
+                if flex.is_some() {
+                    return Err(c11_error(
+                        self.file,
+                        span.clone(),
+                        "E-TYPE-STRUCT-INIT",
+                        "type_check",
+                        format!(
+                            "flexible array member is only supported in file-scope initializers (struct {})",
+                            self.env.structs[*sid].name
+                        ),
+                    ));
                 }
-                self.emit(InstructionV2::MakeStruct { ty: sdef.ir_id });
-                Ok(())
+                self.lower_struct_fixed_tree(slots, *sid, span)
             }
             (InitTree::Union(chosen), C11Type::Union(uid)) => {
                 let udef = self.env.unions[*uid].clone();

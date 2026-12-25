@@ -74,6 +74,7 @@ pub(crate) fn install(env: &mut C11TypeEnv) {
         size,
         align,
         has_flex_array: false,
+        flex_member: None,
     });
     let id = env.structs.len();
     env.structs.push(C11StructDef {
@@ -95,6 +96,7 @@ pub(crate) fn install(env: &mut C11TypeEnv) {
         TypedefBinding {
             ty: va_list,
             fn_type: false,
+            quals: Qualifiers::default(),
         },
     );
 }

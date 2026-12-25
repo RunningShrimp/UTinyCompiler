@@ -50,10 +50,14 @@ pub(super) fn typeof_stmt_expr(
 ) -> C11Result<SynthTy> {
     *index += 1; // opening `{`
     env.local_type_scopes.push(BTreeMap::new());
+    env.push_local_enum_scope();
     env.local_typedef_scopes.push(BTreeMap::new());
+    env.push_local_tag_scope();
     let result = stmt_expr_result(tokens, index, file, source_len, env, depth);
+    env.pop_local_tag_scope();
     env.local_typedef_scopes.pop();
     env.local_type_scopes.pop();
+    env.pop_local_enum_scope();
     result
 }
 

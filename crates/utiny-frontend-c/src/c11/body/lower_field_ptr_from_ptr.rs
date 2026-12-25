@@ -19,12 +19,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let stripped_target = target.strip_aligned();
         let (is_union, agg_id, agg_desc) = match stripped_target {
             C11Type::Struct(sid) => {
-                if let Some((_, elem_ty, flex_off)) = self.env.structs[*sid]
+                if let Some((_, fty, flex_off, _)) = self.env.structs[*sid]
                     .flex_member
                     .as_ref()
-                    .filter(|(n, _, _)| n == fname)
+                    .filter(|(n, _, _, _)| n == fname)
                     .cloned()
                 {
+                    let elem_ty = flex_member_elem_type(&fty);
                     let src_ir = self.env.intern_ir(ptr_ty);
                     let byte_ptr_ty = C11Type::Pointer {
                         target: Box::new(C11Type::UChar),

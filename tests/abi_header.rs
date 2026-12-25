@@ -379,6 +379,7 @@ fn test_abi_header_07_aggregates_multi_results_and_symbols_are_rejected() {
         size: 4,
         align: 4,
         has_flex_array: false,
+        flex_member: None,
     });
     let message = expect_code(
         table,

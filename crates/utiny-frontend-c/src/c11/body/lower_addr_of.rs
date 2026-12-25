@@ -17,11 +17,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                 }
                 let loc = self.lookup_local(name, vspan)?;
-                if let Some(lm) = self.find_local_mut(name) {
-                    // Taking address of local (e.g. out-param `&x`) initializes & uses it
-                    lm.init = InitState::Initialized;
-                    lm.read_count += 1;
-                    lm.definitely_null = false;
+                if !self.in_dead_state() {
+                    self.invalidate_flow_facts(name);
+                    if let Some(lm) = self.find_local_mut(name) {
+                        // Taking address of local (e.g. out-param `&x`) initializes & uses it
+                        lm.init = InitState::Initialized;
+                        lm.read_count += 1;
+                        lm.definitely_null = false;
+                        lm.value_fact = ValueFact::Unknown;
+                    }
                 }
                 if let Some(facts) = self.facts.as_deref_mut() {
                     facts.local(self.file, vspan, &loc.declaration);
@@ -73,7 +77,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         let C11Type::Array(elem, len) = loc.ty.strip_aligned() else {
                             unreachable!()
                         };
-                        if !unsized_extern {
+                        if !unsized_extern && self.const_dead == 0 {
                             if let Some(cidx) = idx_expr.const_int_value(self.env) {
                                 if cidx < 0 || (cidx as u128) > u128::from(*len) {
                                     let mut err = c11_error(
@@ -118,48 +122,50 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         let bptr = self.lower_addr_of(base, &bspan)?;
                         let bptr_ir = self.env.intern_ir(&bptr);
                         match bptr {
-                            C11Type::Pointer { target, quals: pq } => match *target {
-                                C11Type::Array(elem, _) => {
-                                    let elem_ptr_ty = C11Type::Pointer {
-                                        target: elem,
-                                        quals: pq,
-                                    };
-                                    let elem_ptr_ir = self.env.intern_ir(&elem_ptr_ty);
-                                    self.emit(InstructionV2::CastAt {
-                                        from: bptr_ir,
-                                        to: elem_ptr_ir,
-                                        mode: CastMode::PtrToPtr,
-                                        source: self.span(&bspan),
-                                    });
-                                    (elem_ptr_ty, elem_ptr_ir)
-                                }
-                                C11Type::Pointer {
-                                    target: inner,
-                                    quals: iq,
-                                } => {
-                                    self.emit(InstructionV2::LoadPtrAt {
-                                        ptr_ty: bptr_ir,
-                                        volatile: pq.is_volatile,
-                                        atomic: pq.is_atomic,
-                                        source: self.span(&bspan),
-                                    });
-                                    let pty = C11Type::Pointer {
+                            C11Type::Pointer { target, quals: pq } => {
+                                match target.strip_aligned() {
+                                    C11Type::Array(elem, _) => {
+                                        let elem_ptr_ty = C11Type::Pointer {
+                                            target: elem.clone(),
+                                            quals: pq,
+                                        };
+                                        let elem_ptr_ir = self.env.intern_ir(&elem_ptr_ty);
+                                        self.emit(InstructionV2::CastAt {
+                                            from: bptr_ir,
+                                            to: elem_ptr_ir,
+                                            mode: CastMode::PtrToPtr,
+                                            source: self.span(&bspan),
+                                        });
+                                        (elem_ptr_ty, elem_ptr_ir)
+                                    }
+                                    C11Type::Pointer {
                                         target: inner,
                                         quals: iq,
-                                    };
-                                    let ir = self.env.intern_ir(&pty);
-                                    (pty, ir)
+                                    } => {
+                                        self.emit(InstructionV2::LoadPtrAt {
+                                            ptr_ty: bptr_ir,
+                                            volatile: pq.is_volatile,
+                                            atomic: pq.is_atomic,
+                                            source: self.span(&bspan),
+                                        });
+                                        let pty = C11Type::Pointer {
+                                            target: inner.clone(),
+                                            quals: *iq,
+                                        };
+                                        let ir = self.env.intern_ir(&pty);
+                                        (pty, ir)
+                                    }
+                                    _ => {
+                                        return Err(c11_error(
+                                            self.file,
+                                            ispan.clone(),
+                                            "E-TYPE-INDEX",
+                                            "type_check",
+                                            "cannot take address of non-addressable subscript",
+                                        ));
+                                    }
                                 }
-                                _ => {
-                                    return Err(c11_error(
-                                        self.file,
-                                        ispan.clone(),
-                                        "E-TYPE-INDEX",
-                                        "type_check",
-                                        "cannot take address of non-addressable subscript",
-                                    ));
-                                }
-                            },
+                            }
                             _ => {
                                 return Err(c11_error(
                                     self.file,
@@ -231,13 +237,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.emit(InstructionV2::LoadLocal(bs));
                     self.emit(InstructionV2::LoadLocal(islot));
                 }
+                self.reject_i128_elem_ptr(&elem_ptr_ty, &idx_expr.span())?;
                 self.emit(InstructionV2::PtrAddAt {
                     ptr_ty: elem_ptr_ir,
                     source: self.span(&idx_expr.span()),
                 });
                 Ok(elem_ptr_ty)
             }
-            Expr::Deref(inner, _) => self.lower_expr(inner),
+            Expr::Deref(inner, _) => self.lower_expr_decayed(inner),
             // C11 6.5.2.5p5: a compound literal is an lvalue, so `&` yields a
             // pointer to the literal itself (W9L-B3: `&(struct path){…}` as a
             // call argument). Its value goes into a cell of its own, so writes

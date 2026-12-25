@@ -16,6 +16,7 @@ use utiny_ir::v2::types::{TypeId, TypeKind, TypeTable};
 use super::c_render_fn::{c_decl, tag_name};
 use super::dynamic_init;
 use super::global_const::GlobalDefIR;
+use super::type_flex_fn::{flex_member_decl, is_packed};
 
 /// The struct/union/enum C definitions every data definition's type needs:
 /// enum definitions first (scalar-complete, no dependencies), forward
@@ -125,8 +126,15 @@ fn enum_def(
 
 fn agg_def(table: &TypeTable, id: TypeId, kind: &TypeKind) -> DiagnosticResult<String> {
     let mut text = format!("{} {} {{", keyword(kind), tag_name(table, id)?);
+    let mut packed = false;
     match kind {
-        TypeKind::Struct { fields, .. } => {
+        TypeKind::Struct {
+            fields,
+            align,
+            flex_member,
+            ..
+        } => {
+            packed = is_packed(table, fields, *align);
             for (idx, f) in fields.iter().enumerate() {
                 // An embedded (C11 anonymous) member gets a synthesized
                 // member name: same offset, same size, ISO C11 text.
@@ -142,6 +150,10 @@ fn agg_def(table: &TypeTable, id: TypeId, kind: &TypeKind) -> DiagnosticResult<S
                 };
                 text.push_str(&format!("\n    {decl}{bf};"));
             }
+            if let Some(flex) = flex_member {
+                let decl = flex_member_decl(table, flex)?;
+                text.push_str(&format!("\n    {decl};"));
+            }
         }
         TypeKind::Union { fields, .. } => {
             for f in fields {
@@ -155,7 +167,11 @@ fn agg_def(table: &TypeTable, id: TypeId, kind: &TypeKind) -> DiagnosticResult<S
             ));
         }
     }
-    text.push_str("\n};");
+    if packed {
+        text.push_str("\n} __attribute__((packed));");
+    } else {
+        text.push_str("\n};");
+    }
     Ok(text)
 }
 
@@ -171,10 +187,17 @@ fn collect_nominals(
         return Err(dynamic_init("an out-of-bounds type id"));
     };
     match kind {
-        TypeKind::Struct { fields, .. } => {
+        TypeKind::Struct {
+            fields,
+            flex_member,
+            ..
+        } => {
             if out.insert(resolved, kind.clone()).is_none() {
                 for f in fields {
                     collect_nominals(table, f.ty, out)?;
+                }
+                if let Some(flex) = flex_member {
+                    collect_nominals(table, flex.elem, out)?;
                 }
             }
         }
@@ -217,7 +240,11 @@ fn by_value_deps(
         return;
     };
     match kind {
-        TypeKind::Struct { fields, .. } => {
+        TypeKind::Struct {
+            fields,
+            flex_member,
+            ..
+        } => {
             // Embedding another nominal by value needs its full definition
             // first; the type itself is not its own dependency.
             if resolved != ty && wanted.contains_key(&resolved) {
@@ -225,6 +252,9 @@ fn by_value_deps(
             }
             for f in fields {
                 by_value_deps(table, f.ty, wanted, deps);
+            }
+            if let Some(flex) = flex_member {
+                by_value_deps(table, flex.elem, wanted, deps);
             }
         }
         TypeKind::Union { fields, .. } => {

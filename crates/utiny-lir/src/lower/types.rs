@@ -126,20 +126,15 @@ impl Lowerer<'_> {
         }
     }
 
-    pub(super) fn struct_fields(&self, ty: TypeId) -> DiagnosticResult<Vec<(TypeId, u64)>> {
+    pub(super) fn struct_field_specs(
+        &self,
+        ty: TypeId,
+    ) -> DiagnosticResult<Vec<(TypeId, u64, Option<utiny_ir::v2::types::BitFieldSpec>)>> {
         match self.kind(ty)? {
-            TypeKind::Struct { fields, .. } => {
-                let mut out = Vec::with_capacity(fields.len());
-                for f in fields {
-                    if f.bitfield.is_some() {
-                        return Err(unsupported_type(
-                            "bitfield struct fields are not yet lowerable to LIR",
-                        ));
-                    }
-                    out.push((f.ty, f.byte_offset));
-                }
-                Ok(out)
-            }
+            TypeKind::Struct { fields, .. } => Ok(fields
+                .iter()
+                .map(|f| (f.ty, f.byte_offset, f.bitfield))
+                .collect()),
             other => Err(invalid(
                 "E-IR-TYPE",
                 format!("expected a struct type, got {other:?}"),
@@ -147,8 +142,12 @@ impl Lowerer<'_> {
         }
     }
 
-    pub(super) fn struct_field(&self, ty: TypeId, idx: usize) -> DiagnosticResult<(TypeId, u64)> {
-        let fields = self.struct_fields(ty)?;
+    pub(super) fn struct_field_spec(
+        &self,
+        ty: TypeId,
+        idx: usize,
+    ) -> DiagnosticResult<(TypeId, u64, Option<utiny_ir::v2::types::BitFieldSpec>)> {
+        let fields = self.struct_field_specs(ty)?;
         fields
             .get(idx)
             .copied()

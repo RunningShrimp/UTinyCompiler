@@ -6,6 +6,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         ptr_expr: &Expr,
         deref_span: &Range<usize>,
     ) -> C11Result<()> {
+        if self.in_dead_state() {
+            return Ok(());
+        }
         let mut null_decl: Option<Range<usize>> = None;
         let is_obvious_null = match ptr_expr {
             Expr::Null(_) => true,
@@ -13,8 +16,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Expr::Var(name, _) => {
                 if let Some(loc) = self.find_local(name) {
                     if loc.definitely_null
+                        && loc.null_assign_span.is_some()
                         && !loc.ty.is_poisoned()
                         && !self.truthy_locals.iter().any(|g| g == name)
+                        && !self.flow_plain_truthy(name)
                     {
                         null_decl = loc
                             .null_assign_span
@@ -148,8 +153,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         span: Range<usize>,
         root_fp: Option<String>,
     ) {
-        let slot = self.next_slot;
-        self.next_slot += 1;
+        let slot = self.slot_alloc.reserve_poisoned();
+        self.note_shadow_declaration(&name);
+        self.clear_shadowed_name_facts(&name);
         let mut loc = Local::new(
             slot,
             C11Type::Error,

@@ -18,7 +18,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 quals: Qualifiers::default(),
             };
             let cell_ptr_ir = self.env.intern_ir(&cell_ptr_ty);
-            let cell_slot = self.alloc_slot(&cell_ptr_ty, param.span.clone())?;
+            let cell_slot = self.alloc_persistent_slot(&cell_ptr_ty, param.span.clone())?;
             self.emit(InstructionV2::StackAllocAt {
                 ptr_ty: cell_ptr_ir,
                 count_on_stack: false,

@@ -137,6 +137,7 @@ fn tys() -> (TypeTable, Tys) {
         size: 16,
         align: 8,
         has_flex_array: false,
+        flex_member: None,
     });
     let va_tag = table.intern(TypeKind::Struct {
         nominal_id: NominalId {
@@ -149,6 +150,7 @@ fn tys() -> (TypeTable, Tys) {
         size: 24,
         align: 8,
         has_flex_array: false,
+        flex_member: None,
     });
     let va_ptr = table.intern(TypeKind::Pointer {
         target: va_tag,

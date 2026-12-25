@@ -44,12 +44,20 @@ impl DeclParser {
                     self.source_len,
                     env,
                 )?;
-                let pattrs_post = parse_c23_attributes(
+                let mut pattrs_post = parse_c23_attributes(
                     &self.tokens,
                     &mut self.index,
                     &self.file,
                     self.source_len,
                 )?;
+                while is_declaration_attribute_start(&self.tokens, self.index) {
+                    pattrs_post.merge(consume_declaration_attribute_attrs(
+                        &self.tokens,
+                        &mut self.index,
+                        &self.file,
+                        self.source_len,
+                    )?);
+                }
                 let is_unnamed = raw_pname.is_empty();
                 let pname = if is_unnamed {
                     format!("__unnamed_param_{}", params.len())

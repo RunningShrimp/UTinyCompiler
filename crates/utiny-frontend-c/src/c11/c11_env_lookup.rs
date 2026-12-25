@@ -148,11 +148,14 @@ impl C11TypeEnv {
             return Some((offset, member_ty));
         }
         if !is_union {
-            if let Some((flex_name, flex_ty, flex_off)) =
+            if let Some((flex_name, flex_ty, flex_off, _)) =
                 self.structs.get(agg_id)?.flex_member.as_ref()
             {
                 if flex_name == name {
-                    return Some((*flex_off, C11Type::Vla(Box::new(flex_ty.clone()))));
+                    return Some((
+                        *flex_off,
+                        C11Type::Vla(Box::new(flex_member_elem_type(flex_ty))),
+                    ));
                 }
             }
         }
@@ -168,11 +171,11 @@ impl C11TypeEnv {
             _ => return None,
         };
         if !is_union
-            && let Some((flex_name, flex_ty, flex_off)) =
+            && let Some((flex_name, flex_ty, flex_off, _)) =
                 self.structs.get(agg_id)?.flex_member.as_ref()
             && flex_name == name
         {
-            return Some((flex_ty.clone(), *flex_off));
+            return Some((flex_member_elem_type(flex_ty), *flex_off));
         }
         let (off, member_ty) = self.flex_in_anon_chain(is_union, agg_id, name, 0)?;
         let elem = match member_ty {
@@ -232,9 +235,12 @@ impl C11TypeEnv {
         match ty {
             C11Type::Struct(sid) => {
                 let def = self.structs.get(*sid)?;
-                if let Some((flex_name, flex_ty, flex_off)) = def.flex_member.as_ref() {
+                if let Some((flex_name, flex_ty, flex_off, _)) = def.flex_member.as_ref() {
                     if flex_name == name {
-                        return Some((base + *flex_off, C11Type::Vla(Box::new(flex_ty.clone()))));
+                        return Some((
+                            base + *flex_off,
+                            C11Type::Vla(Box::new(flex_member_elem_type(flex_ty))),
+                        ));
                     }
                 }
                 self.flex_in_anon_chain(false, *sid, name, base)

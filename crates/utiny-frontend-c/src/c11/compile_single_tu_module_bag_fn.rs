@@ -37,5 +37,6 @@ pub fn compile_tu_module_with_facts_bag(
         CStandardMode::C11,
         C11_V3_PROFILE,
         stdlib,
+        &BTreeMap::new(),
     )
 }

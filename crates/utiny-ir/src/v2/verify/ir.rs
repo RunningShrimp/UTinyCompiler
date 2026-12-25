@@ -60,7 +60,11 @@ pub fn verify_ir_v2(
     if entry_fn.name != "main" {
         return Err(invalid("E-IR-ENTRY", "entry function must be named main"));
     }
-    if !entry_fn.params.is_empty() {
+    // Hosted C programs (`c11-native/0.5`: Linux build tools, userland)
+    // may declare the standard `main(int argc, char **argv[, ...])`.
+    let hosted_c_args =
+        language_profile == "c11-native/0.5" && matches!(entry_fn.params.len(), 2 | 3);
+    if !entry_fn.params.is_empty() && !hosted_c_args {
         return Err(invalid(
             "E-IR-ENTRY-SIGNATURE",
             "main cannot have parameters",
@@ -119,9 +123,34 @@ pub fn verify_ir_v2(
 
     let mut names = BTreeSet::new();
     let mut local_counts = Vec::with_capacity(program.functions.len());
+    // D1: the linker always prefixes synthetic init functions (`__m<idx>_`),
+    // so an unprefixed strict reserved name can only be user code. Prefixed
+    // reserved names are legitimate only in linker output (entry exported at
+    // index 0) and must keep the empty synthetic signature.
+    let linked_program = program.exports.get("main") == Some(&0);
     for func in &program.functions {
         if !names.insert(func.name.as_str()) {
             return Err(invalid("E-IR-FUNCTIONS", "function names must be unique"));
+        }
+        let strict_reserved = crate::v2::is_globals_init_name(&func.name);
+        // r18-c98 D1: only the whole function name (strict, or one linker
+        // `__m<digits>_` prefix stripped) can collide with the reserved
+        // synthetic initializer after linking; namespace leaves are not
+        // inspected.
+        let linked_reserved = crate::v2::is_globals_init_linked_name(&func.name);
+        let legitimate_linked = linked_program
+            && linked_reserved
+            && !strict_reserved
+            && func.params.is_empty()
+            && func.results.is_empty();
+        if linked_reserved && !legitimate_linked {
+            return Err(invalid(
+                "E-IR-FUNCTIONS",
+                &format!(
+                    "function \"{}\" is a reserved synthetic globals initializer name; user code may not define it",
+                    func.name
+                ),
+            ));
         }
         // Route C lazy stubs (design 2026-12-11 §3.2): a `__lazy:<key>` function
         // is a placeholder swapped for its side-table body by the VM on first

@@ -19,10 +19,22 @@ impl TypeTable {
                     size,
                     align,
                     has_flex_array,
-                } => Some(serde_json::json!({
-                    "index": idx, "kind": "struct", "name": nominal_id.name,
-                    "size": size, "align": align, "has_flex_array": has_flex_array, "fields": fields,
-                })),
+                    flex_member,
+                } => {
+                    let mut entry = serde_json::json!({
+                        "index": idx, "kind": "struct", "name": nominal_id.name,
+                        "size": size, "align": align, "has_flex_array": has_flex_array, "fields": fields,
+                    });
+                    if let Some(flex) = flex_member {
+                        entry["flex_member"] = serde_json::json!({
+                            "name": flex.name,
+                            "elem": flex.elem.0,
+                            "byte_offset": flex.byte_offset,
+                            "align": flex.align,
+                        });
+                    }
+                    Some(entry)
+                }
                 TypeKind::Union {
                     nominal_id,
                     fields,

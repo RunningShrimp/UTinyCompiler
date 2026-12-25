@@ -3,17 +3,22 @@ use super::*;
 mod case_range_fn;
 mod control_flow;
 mod expr_stmt;
+mod for_post_detour_fn;
 mod if_stmt;
+mod loop_termination_fn;
 mod loops;
+mod manual_scope_fn;
 mod return_stmt;
 mod static_assert_fn;
 mod switch;
+mod switch_flow;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// Parses and lowers one statement, dispatching by leading keyword or
     /// label. Returns whether the statement terminates control flow.
     pub(super) fn parse_statement(&mut self) -> C11Result<bool> {
         self.last_stmt_had_fallthrough_attr = false;
+        self.flow_restored_fallthrough = false;
         if self.peek_kw("_Static_assert") || self.peek_kw("static_assert") {
             self.parse_body_static_assert()?;
             return Ok(false);

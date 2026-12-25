@@ -4,6 +4,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn lower_access_expr(&mut self, expr: &Expr) -> C11Result<C11Type> {
         match expr {
             Expr::Var(name, span) => {
+                if let Some((ty, val)) = self.enum_const_resolves(name) {
+                    let ir_ty = self.env.intern_ir(&ty);
+                    self.emit(InstructionV2::ConstInt {
+                        ty: ir_ty,
+                        bits: val as u64,
+                    });
+                    return Ok(ty);
+                }
                 if let Some(local) = self.find_local(name) {
                     if let Some(facts) = self.facts.as_deref_mut() {
                         facts.local(self.file, span, &local.declaration);
@@ -15,13 +23,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     if let Some(lm) = self.find_local_mut(name) {
                         lm.read_count += 1;
                     }
-                    let guarded = local.init == InitState::MaybeInit
-                        && (self.addressed.contains(name)
-                            || local
-                                .init_guard
-                                .as_ref()
-                                .is_some_and(|g| self.truthy_locals.contains(g)));
-                    if !guarded
+                    let loop_carried = local.init != InitState::Initialized
+                        && !local.is_static_or_global
+                        && self.loop_carried_read_ok(name, &local, span.start);
+                    let guarded = loop_carried
+                        || (local.init == InitState::MaybeInit
+                            && (self.addressed.contains(name)
+                                || local.init_guard.iter().any(|g| self.guard_active(g))));
+                    if !self.in_dead_state()
+                        && !guarded
                         && local.init != InitState::Initialized
                         && !local.is_static_or_global
                     {
@@ -68,6 +78,29 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         }
                     }
                     if local.is_stack_cell {
+                        // r18-c25: a block-scope `extern T arr[]` binds an
+                        // incomplete-array cell whose slot carries the
+                        // element-address carrier (W5-B `intern_ir` collapse).
+                        // Its value context decays to `T *` (C11 6.3.2.1p3):
+                        // expose the slot address, don't load an element/aggregate.
+                        if let C11Type::IncompleteArray(elem) = local.ty.strip_aligned() {
+                            self.emit(InstructionV2::LoadLocal(local.slot));
+                            let cell_ir = self.env.ptr_ir_for(&local.ty, Qualifiers::default());
+                            let elem_ptr_ty = C11Type::Pointer {
+                                target: elem.clone(),
+                                quals: local.quals,
+                            };
+                            let elem_ptr_ir = self.env.intern_ir(&elem_ptr_ty);
+                            if cell_ir != elem_ptr_ir {
+                                self.emit(InstructionV2::CastAt {
+                                    from: cell_ir,
+                                    to: elem_ptr_ir,
+                                    mode: CastMode::PtrToPtr,
+                                    source: self.span(span),
+                                });
+                            }
+                            return Ok(elem_ptr_ty);
+                        }
                         self.emit(InstructionV2::LoadLocal(local.slot));
                         let ptr_ir = self.env.ptr_ir_for(&local.ty, Qualifiers::default());
                         self.emit(InstructionV2::LoadPtrAt {
@@ -81,13 +114,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                     return Ok(local.ty);
                 }
-                if let Some((ty, val)) = self
-                    .env
-                    .enum_consts
-                    .get(name)
-                    .or_else(|| self.env.constexpr_vals.get(name))
-                    .cloned()
-                {
+                if let Some((ty, val)) = self.env.constexpr_vals.get(name).cloned() {
                     let ir_ty = self.env.intern_ir(&ty);
                     self.emit(InstructionV2::ConstInt {
                         ty: ir_ty,

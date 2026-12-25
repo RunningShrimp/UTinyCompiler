@@ -10,7 +10,8 @@ use utiny_core::diagnostic::DiagnosticResult;
 use utiny_ir::v2::types::{TypeId, TypeTable};
 
 use super::const_text_fn::{RenderCtx, render_c_def_ctx};
-use super::global_const::{GlobalConst, GlobalDefs};
+use super::def_order_fn::order_defs;
+use super::global_const::{GlobalConst, GlobalDefIR, GlobalDefs};
 use super::type_defs_fn::render_type_defs;
 
 /// The full data-definition lines for one entry-less module: type
@@ -39,6 +40,7 @@ pub fn render_module_data_defs(
     for d in &gdefs.lits {
         lines.push(render_c_def_ctx(table, d, &ctx)?);
     }
+    let mut value_defs = Vec::new();
     let mut address_defs = Vec::new();
     for d in &gdefs.defs {
         let is_address_init = matches!(
@@ -48,11 +50,13 @@ pub fn render_module_data_defs(
         if is_address_init {
             address_defs.push(d);
         } else {
-            lines.push(render_c_def_ctx(table, d, &ctx)?);
+            value_defs.push(d);
         }
     }
-    for d in &address_defs {
-        lines.push(render_c_def_ctx(table, d, &ctx)?);
+    let mut ordered: Vec<&GlobalDefIR> = value_defs;
+    ordered.extend(address_defs);
+    for idx in order_defs(&ordered)? {
+        lines.push(render_c_def_ctx(table, ordered[idx], &ctx)?);
     }
     Ok(lines)
 }

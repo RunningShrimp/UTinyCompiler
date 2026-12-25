@@ -23,7 +23,7 @@ impl LanguageFrontend for C11NativeFrontend {
             allow_inserted_lex_spans: false,
             header_extensions: vec![".h".to_owned()],
             source_extensions: vec![".c".to_owned()],
-            entry_policy: EntrySignaturePolicy::I32Return,
+            entry_policy: EntrySignaturePolicy::AnyScalarOrUnit,
             supports_stdlib: true,
             supports_parallel_modules: true,
             supports_multi_error_recovery: true,

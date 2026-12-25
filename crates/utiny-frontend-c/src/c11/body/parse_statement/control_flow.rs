@@ -18,12 +18,18 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let (label, _) = self.expect_ident()?;
         self.expect_sym(";")?;
         let snapshot =
-            (self.current.is_some() && self.const_dead == 0).then(|| self.snapshot_inits());
+            (self.current.is_some() && self.const_dead == 0).then(|| self.snapshot_goto_edge());
+        self.flow_truthy.clear();
+        if self.const_dead == 0 && (self.current.is_some() || !self.emit_ir) {
+            self.reachable_labels.insert(label.clone());
+        }
         let target = self.get_or_create_label(&label);
         if let (Some(block), Some(snap)) = (target, snapshot) {
             self.goto_edges.entry(block).or_default().push(snap);
         }
-        self.jump(target);
+        if self.const_dead == 0 {
+            self.jump(target);
+        }
         self.current = None;
         self.last_terminator_span = Some(goto_span);
         Ok(true)
@@ -31,33 +37,55 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     /// Lowers a labeled statement, including a label directly before `}`.
     pub(super) fn parse_labeled_statement(&mut self) -> C11Result<bool> {
+        let label_index = self.index;
         let (label, label_span) = self.expect_ident()?;
+        self.label_positions.push((label.clone(), label_index));
         self.index += 1; // consume `:`
+        let label_path_facts = self.snapshot_path_facts();
+        self.flow_truthy.clear();
         let target = self.get_or_create_label(&label);
-        let has_fallthrough = self.current.is_some();
-        self.jump(target);
+        // r18-c42: a label targeted by a reachable `goto` inside a dead
+        // statement (e.g. a chained label after an untargeted one) clears
+        // dead suppression for the labeled statement only; the enclosing
+        // block restores its baseline afterwards.
+        let saved_dead = self.const_dead;
+        let restore_dead = saved_dead > 0 && self.reachable_labels.contains(&label);
+        if restore_dead {
+            self.const_dead = 0;
+        }
+        let has_fallthrough = self.current.is_some() && self.const_dead == 0;
+        if self.const_dead == 0 {
+            self.jump(target);
+        }
         if let Some(block) = target {
-            if let Some(snaps) = self.goto_edges.remove(&block) {
-                self.merge_break_inits(&snaps, has_fallthrough, &label_span, true);
+            if let Some(edges) = self.goto_edges.remove(&block) {
+                let fallthrough_facts =
+                    (has_fallthrough && !restore_dead).then_some(label_path_facts);
+                self.merge_label_inits(&edges, has_fallthrough, &label_span, fallthrough_facts);
             }
         }
         self.asm_goto_bind_label(&label, &label_span);
         self.current = target;
-        if self.peek_sym("}") {
-            return Ok(false);
-        }
         // A plain label directly before a case/default label (kernel
         // arch/x86/kernel/cpu/bugs.c `ibpb_on_vmexit: case ...:`) belongs to
         // the same switch body block; let the switch loop attach it.
-        if self.peek_kw("case") || self.peek_kw("default") {
-            return Ok(false);
+        let outcome = if self.peek_sym("}") || self.peek_kw("case") || self.peek_kw("default") {
+            Ok(false)
+        } else if self.is_type_start_at(self.peek()) {
+            self.parse_local_decl()
+                .and_then(|()| self.expect_sym(";").map(|_| false))
+        } else {
+            self.parse_statement()
+        };
+        self.const_dead = saved_dead;
+        if let Ok(t) = &outcome {
+            if *t {
+                self.flow_restored_fallthrough = false;
+            } else if restore_dead {
+                self.flow_restored_fallthrough = true;
+            }
         }
-        if self.is_type_start_at(self.peek()) {
-            self.parse_local_decl()?;
-            self.expect_sym(";")?;
-            return Ok(false);
-        }
-        self.parse_statement()
+        outcome
     }
 
     /// Lowers `break;`. The dispatch consumed the `break`.
@@ -75,14 +103,19 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.expect_sym(";")?;
         // Snapshot before taking `current`; switches (`continue_block == None`)
         // keep their existing behavior and are out of W5-P scope.
+        let current = self.current;
+        let reachable = (current.is_some() || !self.emit_ir) && self.const_dead == 0;
         let snapshot = match self.loops.last() {
-            Some(ctx)
-                if ctx.continue_block.is_some()
-                    && self.current.is_some()
-                    && self.const_dead == 0 =>
-            {
-                Some(self.snapshot_inits())
-            }
+            Some(ctx) if ctx.continue_block.is_some() && reachable => Some(self.snapshot_inits()),
+            _ => None,
+        };
+        let zero_flags = if snapshot.is_some() {
+            Some(self.zero_flag_names())
+        } else {
+            None
+        };
+        let flow = match self.loops.last() {
+            Some(_) if reachable => Some(self.flow_truthy.clone()),
             _ => None,
         };
         let Some(ctx) = self.loops.last_mut() else {
@@ -94,10 +127,21 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 "break requires an enclosing loop",
             ));
         };
-        ctx.has_break = true;
-        ctx.breaks.extend(self.current.take());
+        if reachable {
+            ctx.has_break = true;
+        }
+        if let Some(block) = current {
+            ctx.breaks.push(block);
+        }
+        self.current = None;
         if let Some(inits) = snapshot {
             ctx.break_inits.push(inits);
+            if let Some(zero_flags) = zero_flags {
+                ctx.break_zero_flags.push(zero_flags);
+            }
+        }
+        if let Some(flow) = flow {
+            ctx.break_flows.push(flow);
         }
         self.last_terminator_span = Some(span);
         Ok(true)
@@ -127,13 +171,31 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             ));
         };
         let target = self.loops[idx].continue_block;
-        let snapshot =
-            (self.current.is_some() && self.const_dead == 0).then(|| self.snapshot_inits());
+        let reachable = self.current.is_some() && self.const_dead == 0;
+        let snapshot = reachable.then(|| self.snapshot_inits());
+        let zero_flags = reachable.then(|| self.zero_flag_names());
+        let flow = reachable.then(|| self.flow_truthy.clone());
         self.jump(target);
         if let Some(snap) = snapshot {
             self.loops[idx].continue_inits.push(snap);
+            if let Some(zero_flags) = zero_flags {
+                self.loops[idx].continue_zero_flags.push(zero_flags);
+            }
+        }
+        if let Some(flow) = flow {
+            self.loops[idx].continue_flows.push(flow);
         }
         self.last_terminator_span = Some(span);
         Ok(true)
+    }
+
+    fn zero_flag_names(&self) -> BTreeSet<String> {
+        self.flag_implies
+            .iter()
+            .filter(|(name, state)| {
+                matches!(state, FlagState::Zero) && self.stable_guard_local(name)
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
     }
 }

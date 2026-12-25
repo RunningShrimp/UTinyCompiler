@@ -1,5 +1,4 @@
 use super::*;
-
 impl<'u> Lowerer<'u> {
     pub(super) fn class_ty(&mut self, cn: &str) -> TypeId {
         // STL classes have dedicated IR shapes
@@ -23,7 +22,6 @@ impl<'u> Lowerer<'u> {
         self.building_classes.remove(cn);
         ir
     }
-
     fn stl_ty(&mut self, kind: &StlKind, cn: &str) -> TypeId {
         match kind {
             StlKind::String | StlKind::StringView => self.table.string_id(),
@@ -65,6 +63,7 @@ impl<'u> Lowerer<'u> {
                     size,
                     align,
                     has_flex_array: false,
+                    flex_member: None,
                 })
             }
             StlKind::Optional(inner) => {
@@ -128,6 +127,7 @@ impl<'u> Lowerer<'u> {
                     size,
                     align,
                     has_flex_array: false,
+                    flex_member: None,
                 })
             }
             StlKind::OStringStream => {
@@ -145,6 +145,7 @@ impl<'u> Lowerer<'u> {
                     size,
                     align,
                     has_flex_array: false,
+                    flex_member: None,
                 })
             }
             StlKind::OStream { .. } => self.table.i64_id(),
@@ -175,6 +176,7 @@ impl<'u> Lowerer<'u> {
                     size,
                     align,
                     has_flex_array: false,
+                    flex_member: None,
                 })
             }
             StlKind::MapIter(k, v) => {
@@ -206,6 +208,7 @@ impl<'u> Lowerer<'u> {
                     size,
                     align,
                     has_flex_array: false,
+                    flex_member: None,
                 })
             }
             StlKind::StringIter => {
@@ -233,6 +236,7 @@ impl<'u> Lowerer<'u> {
                     size,
                     align,
                     has_flex_array: false,
+                    flex_member: None,
                 })
             }
             StlKind::BackInsertIter(elem) => {
@@ -290,6 +294,7 @@ impl<'u> Lowerer<'u> {
             size,
             align,
             has_flex_array: false,
+            flex_member: None,
         })
     }
 }

@@ -65,6 +65,7 @@ impl<'a> FnLowerer<'a, '_, '_, '_> {
                 size,
                 align: max_align,
                 has_flex_array: false,
+                flex_member: None,
             });
             let sid = self.env.structs.len();
             self.env.structs.push(GoStructDef {

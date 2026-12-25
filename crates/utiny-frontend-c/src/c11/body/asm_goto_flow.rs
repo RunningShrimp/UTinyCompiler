@@ -2,7 +2,7 @@ use super::*;
 
 /// One forward jump edge's init-state snapshot: one scope-layer map each,
 /// mirroring `snapshot_inits`' shape.
-pub(super) type EdgeInits = Vec<BTreeMap<String, (InitState, bool)>>;
+pub(super) type EdgeInits = InitSnap;
 
 /// All recorded edges of one label, in `asm goto` statement order.
 pub(super) type EdgeSnapshots = Vec<EdgeInits>;
@@ -37,6 +37,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// `None`): no terminator is emitted and nothing panics.
     pub(super) fn asm_goto_terminate(&mut self, labels: &[(String, Range<usize>)]) {
         for (name, span) in labels {
+            if self.const_dead == 0 && (self.current.is_some() || !self.emit_ir) {
+                self.reachable_labels.insert(name.clone());
+            }
             if self.asm_goto.defined.contains(name) {
                 continue;
             }
@@ -85,7 +88,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.asm_goto.label_refs.remove(name);
         let edges = self.asm_goto.edges.remove(name);
         if let Some(snaps) = edges {
-            self.merge_break_inits(&snaps, true, span, true);
+            self.merge_break_inits(&snaps, true, span, true, &[], None);
         }
     }
 

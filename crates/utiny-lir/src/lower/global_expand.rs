@@ -2,11 +2,12 @@
 //! moved out of `program.rs`): the const/mutable init-segment split, the
 //! per-function const replay and the mutable-cell policy switch.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use utiny_core::diagnostic::DiagnosticResult;
 
-use super::support::unsupported_inst;
+use super::global_remap::{max_instruction_slot, max_used_slot, remap_segment};
+use super::global_replay_shape::SafeShape;
 
 use super::*;
 
@@ -17,6 +18,18 @@ use super::*;
 pub enum GlobalMode {
     WholeProgram,
     Module,
+}
+
+/// D2 (r18-c97): Module IR keeps the frontend's unprefixed strict name; a
+/// linked whole program carries the linker's `__m<idx>_` prefix. Each mode
+/// must recognize only its own naming form, so a prefixed user name in module
+/// mode (or an unprefixed one in a linked program) is never treated as the
+/// synthetic initializer.
+fn is_init_function(f: &FunctionIrV2, mode: GlobalMode) -> bool {
+    match mode {
+        GlobalMode::Module => utiny_ir::v2::is_globals_init(f),
+        GlobalMode::WholeProgram => utiny_ir::v2::is_globals_init_linked(f),
+    }
 }
 
 /// R2-01 rework: the C frontend materializes file-scope globals as named
@@ -34,14 +47,15 @@ pub(super) fn expand_module_globals(
     mut functions: Vec<FunctionIrV2>,
     mode: GlobalMode,
     mutable_cells: &mut BTreeSet<String>,
+    table: &TypeTable,
 ) -> DiagnosticResult<Vec<FunctionIrV2>> {
-    const INIT_MARKER: &str = "__utiny_globals_init";
     let init_indices: Vec<usize> = functions
         .iter()
         .enumerate()
-        .filter(|(_, f)| f.name.contains(INIT_MARKER))
+        .filter(|(_, f)| is_init_function(f, mode))
         .map(|(i, _)| i)
         .collect();
+    let marker_collision = global_init_marker::collision(&functions);
     if init_indices.is_empty() {
         // W9M-3: a module that owns no cell has no init function, but its
         // functions may still reference interface objects: every one of them
@@ -56,123 +70,130 @@ pub(super) fn expand_module_globals(
                     }
                 }
             }
+        } else if let Some(name) = marker_collision.as_deref() {
+            return Err(global_init_marker::error(name));
         }
         return Ok(functions);
     }
 
-    // Segment each init body into per-cell instruction runs. A run is
-    // const when it contains the MarkReadonly trailer emitted for const
-    // globals; mutable runs would need true cross-function sharing.
-    let mut segments: Vec<(bool, Vec<InstructionV2>)> = Vec::new();
-    // N-01d: every name that owns an init-segment run (a `GlobalCell` that
-    // starts one — a reference inside another run does not count, W9M-3).
-    // Names referenced by module code but absent here are extern-only
-    // declarations — they lower to `CellAddr` in Module mode too, but no
-    // emitter may define them.
+    // r18-c88: one replay batch per init function (its prefix bindings plus
+    // its const groups) so slot bases cannot collide across chunks and a
+    // forward reference inside a batch resolves to that batch's own slots.
+    let mut const_batches: Vec<Vec<InstructionV2>> = Vec::new();
+    let mut parsed_inits: Vec<global_segments::ParsedInit> = Vec::new();
+    // N-01d: every name that owns an init-segment run. Names referenced by
+    // module code but absent here are extern-only declarations — they lower
+    // to `CellAddr` in Module mode too, but no emitter may define them.
     let mut segment_names: BTreeSet<String> = BTreeSet::new();
+    let mut mutable_names: BTreeSet<String> = BTreeSet::new();
+    let mut legacy_consts: Vec<Vec<InstructionV2>> = Vec::new();
     for &idx in &init_indices {
         let f = &functions[idx];
         let Some(entry) = f.blocks.first() else {
             continue;
         };
-        let mut current: Vec<InstructionV2> = Vec::new();
-        let mut current_const = false;
-        for inst in &entry.instructions {
-            match inst {
-                InstructionV2::GlobalCell { name, .. } => {
-                    // The per-cell run carries its own slot declaration: the
-                    // frontend emits Local(slot, ty) immediately before
-                    // GlobalCell. Keep the declaration inside the run, or the
-                    // spliced prelude would StoreLocal into a slot the LIR
-                    // slot map never saw declared.
-                    let pending_decl = if matches!(current.last(), Some(InstructionV2::Local(..))) {
-                        current.pop()
-                    } else {
-                        None
-                    };
-                    if pending_decl.is_none() {
-                        // W9M-3: a reference to a cell another TU owns is
-                        // bound where it is used, with no slot declaration of
-                        // its own. It belongs to the run in progress: a split
-                        // here would detach a const trailer from its run.
-                        current.push(inst.clone());
-                        continue;
-                    }
-                    segment_names.insert(name.clone());
-                    if !current.is_empty() {
-                        segments.push((current_const, std::mem::take(&mut current)));
-                        current_const = false;
-                    }
-                    if let Some(decl) = pending_decl {
-                        current.push(decl);
-                    }
-                    current.push(inst.clone());
+        if let Some(parsed) = global_segments::parse_bind_all_first(&entry.instructions, table) {
+            segment_names.extend(parsed.owned_names.iter().cloned());
+            mutable_names.extend(parsed.mutable_names.iter().cloned());
+            parsed_inits.push(parsed);
+            continue;
+        }
+        // Legacy per-cell runs: binding triple, initializer, optional
+        // MarkReadonly trailer are contiguous per cell.
+        let mut batch = Vec::new();
+        for (is_const, seg) in global_const_frame::split_legacy_segments(&entry.instructions) {
+            if let (Some(InstructionV2::Local(..)), Some(InstructionV2::GlobalCell { name, .. })) =
+                (seg.first(), seg.get(1))
+            {
+                segment_names.insert(name.clone());
+            }
+            if is_const {
+                legacy_consts.push(seg.clone());
+                batch.extend(seg);
+                continue;
+            }
+            for inst in &seg {
+                if let InstructionV2::GlobalCell { name, .. } = inst {
+                    mutable_names.insert(name.clone());
                 }
-                InstructionV2::MarkReadonly { .. } => {
-                    current_const = true;
-                    current.push(inst.clone());
-                }
-                other => current.push(other.clone()),
             }
         }
-        if !current.is_empty() {
-            segments.push((current_const, current));
+        if !batch.is_empty() {
+            const_batches.push(batch);
         }
     }
 
-    let mut const_segments: Vec<Vec<InstructionV2>> = Vec::new();
-    let mut mutable_names: BTreeSet<String> = BTreeSet::new();
-    for (is_const, seg) in segments {
-        if is_const {
-            const_segments.push(seg);
-            continue;
-        }
-        for inst in &seg {
-            if let InstructionV2::GlobalCell { name, .. } = inst {
-                mutable_names.insert(name.clone());
-            }
+    let mut safe_shapes: BTreeMap<String, SafeShape> = BTreeMap::new();
+    for parsed in &parsed_inits {
+        for (name, shape) in &parsed.safe_shapes {
+            safe_shapes.insert(name.clone(), shape.clone());
         }
     }
+    if mode == GlobalMode::WholeProgram {
+        // r18-c96 B2-R1: a const initializer that replays a stack/frame
+        // address has no static storage; Module mode already refuses the
+        // file-scope compound literal, and the VM rejects it at run time.
+        for parsed in &parsed_inits {
+            if let Some(inst) = parsed.const_frame_addr() {
+                return Err(global_replay_fn::reject_frame_addr(inst));
+            }
+        }
+        if let Some(inst) = global_segments::raw_const_frame_addr(&legacy_consts) {
+            return Err(global_replay_fn::reject_frame_addr(inst));
+        }
+    }
+    if mode == GlobalMode::WholeProgram && !mutable_names.is_empty() {
+        // r18-c95 B1: a const initializer that reaches a mutable cell would
+        // replay a pointer to this entry's private mutable copy. Reject the
+        // mutable replay instead of publishing a dangling address.
+        for parsed in &parsed_inits {
+            if let Some(name) = parsed.const_mutable_ref(&mutable_names) {
+                return Err(global_replay_fn::reject(&name));
+            }
+        }
+        if let Some(name) = global_segments::raw_const_mutable_ref(&legacy_consts, &mutable_names) {
+            return Err(global_replay_fn::reject(&name));
+        }
+    }
+    let replay_mutables = if mode == GlobalMode::WholeProgram && !mutable_names.is_empty() {
+        global_replay_fn::plan_entry_replay(
+            &functions,
+            &mutable_names,
+            &safe_shapes,
+            &init_indices,
+            table,
+        )?
+    } else {
+        BTreeSet::new()
+    };
+    if mode == GlobalMode::WholeProgram
+        && let Some(name) = marker_collision.as_deref()
+    {
+        return Err(global_init_marker::error(name));
+    }
+    for parsed in &parsed_inits {
+        if let Some(batch) = parsed.replay_batch(&replay_mutables) {
+            const_batches.push(batch);
+        }
+    }
+
     // W9M-3: a module may own no mutable cell and still reference interface
     // objects; without the Module scan below such a reference lowered to a
     // function-private object, so the emitted object lost the reference.
-    if !mutable_names.is_empty() || mode == GlobalMode::Module {
-        match mode {
-            // N-01b (2026-12-18, AC-NATIVE-12): a module-level entry-less
-            // emission lowers every mutable GlobalCell reference to `CellAddr`;
-            // the emitters define one module-level object per name and the
-            // backend translates the init segment into a static initializer.
-            // N-01d: extern-only declarations (referenced, but no init-segment
-            // run of their own) lower to `CellAddr` as well — the cell model
-            // gives every reference one address per name, and whether the
-            // emitted object *defines* the symbol stays an emission-boundary
-            // decision driven by the init segments.
-            GlobalMode::Module => {
-                mutable_cells.extend(mutable_names);
-                for f in functions.iter().filter(|f| !f.name.contains(INIT_MARKER)) {
-                    for blk in &f.blocks {
-                        for inst in &blk.instructions {
-                            if let InstructionV2::GlobalCell { name, .. } = inst {
-                                if !segment_names.contains(name) {
-                                    mutable_cells.insert(name.clone());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            GlobalMode::WholeProgram => {
-                for f in functions.iter().filter(|f| !f.name.contains(INIT_MARKER)) {
-                    for blk in &f.blocks {
-                        for inst in &blk.instructions {
-                            if let InstructionV2::GlobalCell { name, .. } = inst {
-                                if mutable_names.contains(name) {
-                                    return Err(unsupported_inst(format!(
-                                        "mutable file-scope global cell \"{name}\" needs cross-function shared storage, which the per-function LIR lowering does not provide yet; the VM and native backends keep supporting it"
-                                    )));
-                                }
-                            }
-                        }
+    // N-01b (2026-12-18, AC-NATIVE-12): a module-level entry-less emission
+    // lowers every mutable GlobalCell reference to `CellAddr`; the emitters
+    // define one module-level object per name and the backend translates the
+    // init segment into a static initializer. N-01d: extern-only declarations
+    // lower to `CellAddr` as well. r18-c52: entry-less C carries a module-level
+    // definition for every owned cell (const included), so every GlobalCell
+    // reference lowers to `CellAddr` directly.
+    if mode == GlobalMode::Module {
+        mutable_cells.extend(segment_names.iter().cloned());
+        for f in functions.iter().filter(|f| !is_init_function(f, mode)) {
+            for blk in &f.blocks {
+                for inst in &blk.instructions {
+                    if let InstructionV2::GlobalCell { name, .. } = inst {
+                        mutable_cells.insert(name.clone());
                     }
                 }
             }
@@ -185,7 +206,7 @@ pub(super) fn expand_module_globals(
     // would silently shift every later callee by one. They are uncalled
     // after the retain above, so lowering them is dead but harmless.
     for f in functions.iter_mut() {
-        if f.name.contains(INIT_MARKER) {
+        if is_init_function(f, mode) {
             // The init body keeps VM-only slot usage (StoreLocal into an
             // undeclared working slot), which the LIR slot map rejects. The
             // calls were retained away above, so the body is dead: replace
@@ -212,40 +233,18 @@ pub(super) fn expand_module_globals(
                 .iter()
                 .any(|inst| matches!(inst, InstructionV2::GlobalCell { .. }))
         });
-        if references_global && !const_segments.is_empty() {
-            // The replayed segments carry the init function's local slot
-            // numbering; shift them above this function's own slots so the
-            // lowerer's slot map cannot collide.
-            let base = max_local_slot(f) + 1;
+        if mode == GlobalMode::WholeProgram && references_global && !const_batches.is_empty() {
+            // The replayed batch carries the init function's local slot
+            // numbering; shift each batch above this function's own slots and
+            // above the previous batch so slots never collide.
+            let mut base = max_used_slot(f) + 1;
             let mut prelude = Vec::new();
-            for seg in &const_segments {
-                prelude.extend(remap_segment(seg, base));
+            for batch in &const_batches {
+                prelude.extend(remap_segment(batch, base));
+                base += max_instruction_slot(batch) + 1;
             }
             f.blocks[f.entry].instructions.splice(0..0, prelude);
         }
     }
     Ok(functions)
-}
-
-fn max_local_slot(f: &FunctionIrV2) -> usize {
-    let mut max = 0usize;
-    for blk in &f.blocks {
-        for inst in &blk.instructions {
-            if let InstructionV2::LoadLocal(slot) | InstructionV2::StoreLocal(slot) = inst {
-                max = max.max(*slot);
-            }
-        }
-    }
-    max
-}
-
-fn remap_segment(seg: &[InstructionV2], base: usize) -> Vec<InstructionV2> {
-    seg.iter()
-        .map(|inst| match inst {
-            InstructionV2::Local(slot, ty) => InstructionV2::Local(slot + base, *ty),
-            InstructionV2::LoadLocal(slot) => InstructionV2::LoadLocal(slot + base),
-            InstructionV2::StoreLocal(slot) => InstructionV2::StoreLocal(slot + base),
-            other => other.clone(),
-        })
-        .collect()
 }

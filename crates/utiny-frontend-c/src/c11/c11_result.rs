@@ -104,10 +104,24 @@ pub(crate) struct C11StructDef {
     pub(crate) size: u64,
     pub(crate) align: u64,
     pub(crate) has_flex_array: bool,
-    pub(crate) flex_member: Option<(String, C11Type, u64)>,
+    /// `(name, declared type, fixed byte offset, member alignment)`.
+    pub(crate) flex_member: Option<(String, C11Type, u64, u64)>,
     pub(crate) ir_id: TypeId,
     pub(crate) def_digest: String,
     pub(crate) complete: bool,
+}
+
+/// The element type of a flexible array member. The member's declared C11
+/// type is the element itself for `T m[]`; typedef/attribute spellings may
+/// carry an incomplete/array wrapper, which is stripped here so the IR
+/// element type and member-access decay agree.
+pub(crate) fn flex_member_elem_type(fty: &C11Type) -> C11Type {
+    match fty.strip_aligned() {
+        C11Type::Array(elem, _) | C11Type::IncompleteArray(elem) | C11Type::Vla(elem) => {
+            (**elem).clone()
+        }
+        other => other.clone(),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -146,6 +160,9 @@ pub(crate) struct C11EnumDef {
 pub(crate) struct TypedefBinding {
     pub(crate) ty: C11Type,
     pub(crate) fn_type: bool,
+    /// Top-level qualifiers of the aliased type (`typedef const unsigned
+    /// char font_data_t;` makes `font_data_t *` a const unsigned char *).
+    pub(crate) quals: Qualifiers,
 }
 
 #[derive(Debug, Clone)]
@@ -159,6 +176,9 @@ pub(crate) struct C11TypeEnv {
     pub(crate) enums: Vec<C11EnumDef>,
     pub(crate) enum_by_name: BTreeMap<String, usize>,
     pub(crate) enum_consts: BTreeMap<String, (C11Type, i128)>,
+    /// Block-scope enumerator bindings, one layer per active scope mirroring
+    /// `local_type_scopes`: `(type, value, declaration span start)`.
+    pub(crate) local_enum_scopes: Vec<BTreeMap<String, (C11Type, i128, usize)>>,
     /// True while parsing a function-body (block-scope) declaration: block-local
     /// `enum` definitions may legitimately redeclare the same enumerator name
     /// (the `STATIC_ASSERT` idiom), so duplicates are shadowed instead of rejected.
@@ -209,6 +229,9 @@ pub(crate) struct C11TypeEnv {
     /// K-14: block-scope `typedef` names, one layer per block (C11 6.2.1);
     /// resolution falls back here after the file-scope `typedefs` table.
     pub(crate) local_typedef_scopes: Vec<BTreeMap<String, TypedefBinding>>,
+    /// C11 6.2.1/6.7.2.3 block-scope struct tags, one layer per active block;
+    /// empty at file scope so global definitions keep writing `struct_by_name`.
+    pub(crate) local_struct_tag_scopes: Vec<BTreeMap<String, usize>>,
     /// K-14: block-scope `extern` function declarations (C11 6.2.2p5) with
     /// no TU definition; the usize is the declaration-order slot that call
     /// sites bake into their `CallExtern` placeholder import index.
@@ -216,6 +239,11 @@ pub(crate) struct C11TypeEnv {
     /// W5-Q (AC-STD-NATIVE-20): manifest `stdlib` surface flag; the VM
     /// stdio shims only exist on the hosted surface.
     pub(crate) stdlib: bool,
+    /// r18-c86: body-derived summaries of simple static unary predicates.
+    pub(crate) predicate_summaries:
+        BTreeMap<String, crate::c11::predicate_summary::PredicateSummary>,
+    /// r18-c86: macro expansion output ranges per preprocessed unit file.
+    pub(crate) macro_expansion_ranges: BTreeMap<String, Vec<Range<usize>>>,
 }
 
 /// Declared shape of a block-scope `extern` function the TU does not define;

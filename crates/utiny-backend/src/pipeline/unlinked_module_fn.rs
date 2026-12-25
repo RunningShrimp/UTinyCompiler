@@ -264,7 +264,7 @@ fn module_c_text(
         .map(|(name, _)| name.clone())
         .collect();
     for f in &m.functions {
-        if f.name.starts_with("__utiny_globals_init") {
+        if utiny_ir::v2::is_globals_init(f) {
             continue;
         }
         for blk in &f.blocks {

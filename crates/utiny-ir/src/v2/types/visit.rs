@@ -67,8 +67,16 @@ impl TypeTable {
                 fields,
                 size,
                 has_flex_array,
+                flex_member,
                 ..
-            } => self.visit_struct(fields, *size, *has_flex_array, state, memo),
+            } => self.visit_struct(
+                fields,
+                *size,
+                *has_flex_array,
+                flex_member.as_ref(),
+                state,
+                memo,
+            ),
             TypeKind::Union { fields, size, .. } => self.visit_union(fields, *size, state, memo),
             TypeKind::Enum { underlying, .. } => self.visit_enum(*underlying, state, memo),
             TypeKind::Named { underlying, .. } => self.visit_named(*underlying, state, memo),

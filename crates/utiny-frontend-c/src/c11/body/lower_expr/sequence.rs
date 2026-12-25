@@ -1,6 +1,40 @@
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
+    /// Lowers an expression whose value is discarded (`for` init/post and
+    /// expression statements). Only in this context a direct `(void)var` cast
+    /// on a local is the C unused-suppression idiom (`for_each_rt_rq` expands
+    /// to `for ((void)iter, ...)`), so it must not be an uninitialized read;
+    /// arguments, assignment RHS, conditions and later reads stay checked.
+    pub(in crate::c11::body) fn lower_discarded_expr(&mut self, expr: &Expr) -> C11Result<C11Type> {
+        match expr {
+            Expr::Comma(l, r, _) => {
+                let lty = self.lower_discarded_expr(l)?;
+                if lty != C11Type::Void {
+                    self.emit(InstructionV2::Drop);
+                }
+                self.lower_discarded_expr(r)
+            }
+            Expr::Cast(C11Type::Void, inner, _) => {
+                if let Expr::Var(name, span) = inner.as_ref()
+                    && let Some(local) = self.find_local(name)
+                    && local.init != InitState::Initialized
+                {
+                    if let Some(facts) = self.facts.as_deref_mut() {
+                        facts.local(self.file, span, &local.declaration);
+                    }
+                    if let Some(lm) = self.find_local_mut(name) {
+                        lm.suppressed_unused = true;
+                        lm.read_count += 1;
+                    }
+                    return Ok(C11Type::Void);
+                }
+                self.lower_expr(expr)
+            }
+            _ => self.lower_expr(expr),
+        }
+    }
+
     pub(super) fn lower_sequence_expr(&mut self, expr: &Expr) -> C11Result<C11Type> {
         match expr {
             Expr::Unary(op, inner, span) => self.lower_unary(*op, inner, span),

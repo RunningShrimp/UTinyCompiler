@@ -121,7 +121,10 @@ impl<'a> Preprocessor<'a> {
             (is_angle, inner.trim().to_owned())
         };
 
-        if is_angle && utiny_stdlib::is_unsupported_host_c_header(&target) {
+        if is_angle
+            && !self.host_headers_allowed
+            && utiny_stdlib::is_unsupported_host_c_header(&target)
+        {
             return Err(utiny_frontend_spi::unsupported_feature(
                 current_file,
                 span.clone(),

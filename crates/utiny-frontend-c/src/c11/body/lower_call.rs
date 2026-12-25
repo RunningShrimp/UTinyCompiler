@@ -1,5 +1,5 @@
 use super::*;
-use crate::c11::CStandardMode;
+use crate::c11::{CStandardMode, reject_reserved_init_name};
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// c11-native/0.5 kernel builtins (include/linux/compiler.h):
@@ -11,6 +11,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     ) -> C11Result<C11Type> {
         if let Expr::Var(name, nspan) = callee {
             if self.find_local(name).is_none() {
+                reject_reserved_init_name(self.file, name, nspan.clone())?;
                 // W13-A (VA-1 D): `__builtin_va_start` / `__builtin_va_end` /
                 // `__builtin_va_copy` in every C mode.
                 if matches!(
@@ -139,7 +140,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     && matches!(name.as_str(), "printf" | "sprintf" | "sscanf" | "fprintf")
                 {
                     if self.env.stdlib {
-                        return self.lower_variadic_stdio_call(name, args, span);
+                        return self.lower_variadic_stdio_call(
+                            name,
+                            sig,
+                            nspan,
+                            span,
+                            args,
+                            from_block_decl,
+                        );
                     }
                     // W5-Q (AC-STD-NATIVE-20): freestanding (`stdlib=false`) has no
                     // virtual stdio surface — the name is an ordinary TU-declared

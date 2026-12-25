@@ -173,6 +173,7 @@ pub(super) fn compile_c_unit(
     );
     let mut preprocessed_units = Vec::with_capacity(ctx.module.files.len());
     let mut expanded_pairs: Vec<(String, String)> = Vec::with_capacity(ctx.module.files.len());
+    let mut macro_ranges: BTreeMap<String, Vec<std::ops::Range<usize>>> = BTreeMap::new();
     let mut digest_material = Vec::new();
     let mut single_digest: Option<String> = None;
 
@@ -222,6 +223,13 @@ pub(super) fn compile_c_unit(
             if ctx.module.files.len() == 1 {
                 single_digest = Some(d);
             }
+            macro_ranges.insert(
+                fpath.clone(),
+                unit.expansion_sites
+                    .iter()
+                    .map(|site| site.expanded_range.clone())
+                    .collect(),
+            );
             expanded_pairs.push((fpath.clone(), unit.expanded.clone()));
             preprocessed_units.push((fpath.clone(), unit));
         }
@@ -250,6 +258,7 @@ pub(super) fn compile_c_unit(
         mode,
         profile,
         ctx.workspace.stdlib,
+        &macro_ranges,
     );
     compile_bag.map_diagnostics(|d| {
         if let Some(ref primary) = d.primary {

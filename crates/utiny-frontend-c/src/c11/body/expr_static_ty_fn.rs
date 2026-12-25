@@ -11,14 +11,11 @@ mod generic_ty_fn;
 /// `sizeof(*(p)->member)` / `typeof(p->member)` must still see (W5-C: the
 /// kernel struct_size/__must_be_array chains).
 fn flex_field_array_ty(env: &C11TypeEnv, sid: usize, name: &str) -> Option<C11Type> {
-    let (flex_name, fty, _) = env.structs[sid].flex_member.as_ref()?;
+    let (flex_name, fty, _, _) = env.structs[sid].flex_member.as_ref()?;
     if flex_name != name {
         return None;
     }
-    Some(match fty {
-        C11Type::Array(..) => fty.clone(),
-        other => C11Type::Array(Box::new(other.clone()), 0),
-    })
+    Some(C11Type::Array(Box::new(flex_member_elem_type(fty)), 0))
 }
 
 /// Type of member `fname` in a `struct`/`union`: a direct member (for a
@@ -70,7 +67,7 @@ fn decayed(ty: C11Type) -> C11Type {
 }
 
 fn is_pointer(ty: &C11Type) -> bool {
-    matches!(ty, C11Type::Pointer { .. })
+    matches!(ty, C11Type::Pointer { .. } | C11Type::FuncPtr { .. })
 }
 
 /// C11 6.5.15p6: `void *` wins over an object pointer; the result is an "appropriately qualified
@@ -197,15 +194,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             _ => None,
         };
         mirrored
+            .or_else(|| self.enum_const_resolves(name).map(|(ty, _)| ty))
             .or_else(|| self.find_local(name).map(|l| l.ty))
             .or_else(|| self.env.local_type(name))
-            .or_else(|| {
-                self.env
-                    .enum_consts
-                    .get(name)
-                    .or_else(|| self.env.constexpr_vals.get(name))
-                    .map(|(ty, _)| ty.clone())
-            })
+            .or_else(|| self.env.constexpr_vals.get(name).map(|(ty, _)| ty.clone()))
     }
 
     /// Unary operators: `!` yields `int`; `+`/`-`/`~` yield the promoted
@@ -290,7 +282,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         match e {
             Expr::Null(..) | Expr::Nullptr(..) => true,
             Expr::Cast(ty, inner, _) => {
-                matches!(ty, C11Type::Pointer { .. }) && inner.const_int_value(self.env) == Some(0)
+                (matches!(ty, C11Type::Pointer { .. })
+                    || matches!(ty.strip_aligned(), C11Type::Bool))
+                    && inner.const_int_value(self.env) == Some(0)
             }
             other => other.const_int_value(self.env) == Some(0),
         }

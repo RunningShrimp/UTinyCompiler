@@ -93,8 +93,13 @@ pub(super) fn resolve_imports(
                 if allow_native_extern {
                     // Keep the import as a native-external symbol; its CallExtern sites
                     // stay unlinked and are emitted as extern `declare`s downstream.
+                    // The module's local TypeIds must be remapped into the merged
+                    // global type table like every other function signature.
                     let ext_idx = extern_imports.len();
-                    extern_imports.push(imp.clone());
+                    let mut mapped = imp.clone();
+                    mapped.params = imp.params.iter().map(|t| tremap[t.0 as usize]).collect();
+                    mapped.results = imp.results.iter().map(|t| tremap[t.0 as usize]).collect();
+                    extern_imports.push(mapped);
                     resolved.push(ResolvedImportTarget::exact(usize::MAX - ext_idx));
                     continue;
                 }

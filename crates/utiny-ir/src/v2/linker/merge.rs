@@ -1,5 +1,17 @@
+use super::flex_compat::flex_members_unify;
 use super::type_compat::{remap_union_type, struct_fields_unify, tagged_variants_unify};
 use super::*;
+use crate::v2::types::StructFlexMember;
+
+fn flex_meta_matches(a: &Option<StructFlexMember>, b: &Option<StructFlexMember>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => {
+            x.name == y.name && x.byte_offset == y.byte_offset && x.align == y.align
+        }
+        _ => false,
+    }
+}
 
 pub(super) fn merge_type_table(local: &TypeTable, global: &mut TypeTable) -> Vec<TypeId> {
     let n = local.len();
@@ -76,6 +88,7 @@ pub(super) fn remap_type_id(
             size,
             align,
             has_flex_array,
+            flex_member,
         } => {
             // Normalize file and local-TypeId-dependent def_digest so identical C header structs
             // across separate translation units unify to a single canonical global TypeId!
@@ -84,9 +97,12 @@ pub(super) fn remap_type_id(
                 .iter()
                 .map(|f| (f.name.as_str(), f.byte_offset))
                 .collect();
+            let flex_key = flex_member
+                .as_ref()
+                .map(|f| (f.name.as_str(), f.byte_offset, f.align));
             nominal_id.def_digest = utiny_core::source::digest_bytes(
                 format!(
-                    "{}:{}:{size}:{align}:{has_flex_array}:{layout_key:?}",
+                    "{}:{}:{size}:{align}:{has_flex_array}:{layout_key:?}:{flex_key:?}",
                     nominal_id.profile, nominal_id.name
                 )
                 .as_bytes(),
@@ -100,7 +116,13 @@ pub(super) fn remap_type_id(
                         align: a,
                         has_flex_array: hf,
                         fields: ef,
-                    } if *nid == nominal_id && *s == size && *a == align && *hf == has_flex_array && ef.len() == fields.len()
+                        flex_member: efx,
+                    } if *nid == nominal_id
+                        && *s == size
+                        && *a == align
+                        && *hf == has_flex_array
+                        && ef.len() == fields.len()
+                        && flex_meta_matches(&flex_member, efx)
                 )
             }) {
                 let gid = TypeId(existing_idx as u32);
@@ -110,7 +132,9 @@ pub(super) fn remap_type_id(
                 // entry for the import check to report.
                 memo[id.0 as usize] = Some(gid);
                 let candidate = global.entries()[existing_idx].clone();
-                if struct_fields_unify(&fields, &candidate, local, global, memo) {
+                if struct_fields_unify(&fields, &candidate, local, global, memo)
+                    && flex_members_unify(&flex_member, &candidate, local, global, memo)
+                {
                     return gid;
                 }
                 memo[id.0 as usize] = None;
@@ -124,6 +148,10 @@ pub(super) fn remap_type_id(
                     ..f
                 })
                 .collect();
+            let flex_member = flex_member.map(|f| StructFlexMember {
+                elem: remap_type_id(f.elem, local, global, memo),
+                ..f
+            });
             global.set_entry(
                 gid,
                 TypeKind::Struct {
@@ -132,6 +160,7 @@ pub(super) fn remap_type_id(
                     size,
                     align,
                     has_flex_array,
+                    flex_member,
                 },
             );
             return gid;

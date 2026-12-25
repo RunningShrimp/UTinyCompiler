@@ -66,7 +66,7 @@ pub(super) fn run_function_v2_with_oracle(
         .functions
         .iter()
         .enumerate()
-        .filter(|(_, f)| f.name.starts_with("__utiny_globals_init"))
+        .filter(|(_, f)| crate::v2::is_globals_init(f))
         .map(|(i, _)| i)
         .collect();
     for idx in init_indices.into_iter().rev() {

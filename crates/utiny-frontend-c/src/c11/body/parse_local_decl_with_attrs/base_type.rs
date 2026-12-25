@@ -104,6 +104,25 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         Ok(attrs)
     }
 
+    /// Completes a block-scope `T name[]` declarator's outer incomplete
+    /// dimension from the initializer, including declarators whose array
+    /// suffix was parsed by `parse_declarator` (function-pointer arrays,
+    /// multidimensional `[][N]`, trailing GNU attributes).
+    pub(super) fn complete_local_unsized_array(&mut self, ty: C11Type) -> C11Result<C11Type> {
+        match ty {
+            C11Type::IncompleteArray(elem) => {
+                let len = self.local_unsized_initializer_len(&elem);
+                if len == 0 {
+                    return Ok(C11Type::IncompleteArray(elem));
+                }
+                let arr_ty = C11Type::Array(elem, len);
+                self.env.intern_ir(&arr_ty);
+                Ok(arr_ty)
+            }
+            other => Ok(other),
+        }
+    }
+
     /// Length of a block-scope unsized array initializer: C11 6.7.9p22
     /// takes the highest designated index into account.
     pub(super) fn local_unsized_initializer_len(&mut self, elem: &C11Type) -> u64 {

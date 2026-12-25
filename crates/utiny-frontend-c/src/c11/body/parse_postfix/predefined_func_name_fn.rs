@@ -13,7 +13,6 @@
 
 use super::*;
 use crate::c11::CStandardMode;
-use crate::c11::body::global_init_fn::GLOBALS_INIT_FN_NAME;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// Whether `name` is the predefined identifier here: `__func__` in every
@@ -21,7 +20,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// function body, and no local of that name shadows it (a parameter may
     /// be called so).
     pub(super) fn is_predefined_func_name(&self, name: &str) -> bool {
-        self.function != GLOBALS_INIT_FN_NAME
+        !utiny_ir::v2::is_globals_init_name(self.function)
             && (name == "__func__"
                 || (name == "__FUNCTION__" && self.env.mode == CStandardMode::C11Native))
             && self.find_local(name).is_none()

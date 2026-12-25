@@ -15,7 +15,13 @@ pub(super) fn verify_pointer_ops(
             let TypeKind::Pointer { target, .. } = *require_type(table, *ptr_ty)? else {
                 return Err(invalid("E-IR-TYPE", "GlobalCell requires a Pointer TypeId"));
             };
-            require_non_unit_type(table, target)?;
+            // r18-c47: a global cell for a void-typed extern object
+            // (`extern const void sym;`) only carries the symbol address.
+            // Allow its Unit target as an opaque address while keeping the
+            // TypeId in range; LoadPtrAt/StorePtrAt/PtrAddAt/PtrDiffAt still
+            // reject a Unit target, so unit values cannot be loaded or
+            // stepped through.
+            let _target_kind = require_type(table, target)?;
             stack.push(*ptr_ty);
         }
         InstructionV2::StackAllocAt {

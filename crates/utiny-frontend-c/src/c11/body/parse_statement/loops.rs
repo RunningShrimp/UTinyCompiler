@@ -1,98 +1,41 @@
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
-    /// W5-P2: merge the init states of the paths that can actually reach the
-    /// loop exit. The exit state is the merge of the snapshots captured at
-    /// each `break;`; the linear fall-through state (loop condition turned
-    /// false after the body) is merged in only when the sequential exit is
-    /// reachable — `include_fall_through` is false for compile-time constant
-    /// true conditions (`while (1)` / `for (;;)` / `do { ... } while (1)`
-    /// never fall through). A variable stays definitely initialized only if
-    /// it is initialized on every merged path; otherwise it becomes
-    /// `MaybeInit`, preserving the "may be uninitialized" semantics of
-    /// `E-CHECK-UNINIT-READ` for reads after the loop. Locals declared inside
-    /// the loop body are out of scope at the exit and are skipped naturally.
-    pub(in crate::c11::body) fn merge_break_inits(
-        &mut self,
-        snaps: &[Vec<BTreeMap<String, (InitState, bool)>>],
-        include_fall_through: bool,
-        branch_span: &Range<usize>,
-        label_merge: bool,
-    ) {
-        if snaps.is_empty() && include_fall_through {
-            return;
-        }
-        for (idx, sc) in self.scopes.iter_mut().enumerate() {
-            let mut paths: Vec<BTreeMap<String, (InitState, bool)>> = Vec::new();
-            if include_fall_through {
-                paths.push(
-                    sc.iter()
-                        .map(|(k, v)| (k.clone(), (v.init, v.definitely_null)))
-                        .collect(),
-                );
-            }
-            for snap in snaps {
-                if let Some(sc_snap) = snap.get(idx) {
-                    paths.push(sc_snap.clone());
-                }
-            }
-            if paths.is_empty() {
-                continue;
-            }
-            let names: Vec<String> = sc.keys().cloned().collect();
-            for k in &names {
-                let loc = sc.get_mut(k).expect("scope key");
-                let mut states: Vec<(InitState, bool)> = Vec::with_capacity(paths.len());
-                for p in &paths {
-                    if let Some(&(si, dn)) = p.get(k) {
-                        states.push((si, dn));
-                    }
-                }
-                if states.is_empty() {
-                    continue;
-                }
-                if label_merge
-                    && self.addressed.contains(k)
-                    && states.iter().any(|&(s, _)| s != InitState::Uninitialized)
-                {
-                    states.retain(|&(s, _)| s != InitState::Uninitialized);
-                }
-                let all_init = states.iter().all(|&(s, _)| s == InitState::Initialized);
-                let all_uninit = states.iter().all(|&(s, _)| s == InitState::Uninitialized);
-                loc.init = if all_init {
-                    InitState::Initialized
-                } else if all_uninit {
-                    InitState::Uninitialized
-                } else {
-                    loc.uninit_branch_span = Some(branch_span.clone());
-                    InitState::MaybeInit
-                };
-                loc.definitely_null = states.iter().all(|&(_, dnull)| dnull);
-                loc.init_guard = if loc.init == InitState::MaybeInit && label_merge {
-                    guard_name(&paths, &names, k)
-                } else {
-                    None
-                };
-            }
-        }
-    }
-
     /// Lowers `do { ... } while (cond);`. The dispatch consumed the `do`.
     pub(super) fn parse_do_while_statement(&mut self) -> C11Result<bool> {
         let loop_span = self.tokens[self.index - 1].span.clone();
+        let entry_dead = self.const_dead;
         let body_blk = self.new_reachable_block();
-        let cond_blk = self.new_reachable_block();
+        let mut cond_blk = self.new_reachable_block();
         self.jump(body_blk);
+        let control = self.do_while_control_range();
         self.loops.push(LoopCtx {
             is_switch: false,
             continue_block: cond_blk,
             breaks: Vec::new(),
             break_inits: Vec::new(),
             continue_inits: Vec::new(),
+            break_flows: Vec::new(),
+            continue_flows: Vec::new(),
             has_break: false,
+            carry: self.loop_carry(control),
+            ..LoopCtx::default()
         });
+        self.clear_value_facts();
+        let pre_flow = self.flow_truthy.clone();
         self.current = body_blk;
         let body_term = self.parse_substatement()?;
+        let body_restored = self.flow_restored_fallthrough;
+        // A label inside the body can restore reachability to a `do` that
+        // started dead (e.g. `goto inside; do { ... inside: ... } while (x);`,
+        // fs/namei.c). The condition then has a live reaching path too, so it
+        // needs a real block and live state updates (`&adata`).
+        if body_restored && cond_blk.is_none() && self.current.is_some() {
+            cond_blk = Some(self.new_block());
+        }
+        if body_restored && self.const_dead > 0 {
+            self.const_dead = 0;
+        }
         self.jump(cond_blk);
         self.current = cond_blk;
         self.expect_kw("while")?;
@@ -100,22 +43,25 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let cond = self.parse_expr()?;
         self.expect_sym(")")?;
         self.expect_sym(";")?;
-        let always_true = cond.const_int_value(self.env).is_some_and(|v| v != 0);
-        self.lower_condition(&cond)?;
+        let always_true = self.const_int_value_scoped(&cond).is_some_and(|v| v != 0);
+        self.lower_loop_control(|this| this.lower_condition(&cond))?;
         let (yes, mut exit) = self.branch();
         if let (Some(y), Some(b)) = (yes, body_blk) {
             self.blocks[y].terminator = TerminatorV2::Jump { target: b };
         }
         let ctx = self.loops.pop().expect("loop ctx");
+        self.finish_loop_flow(&pre_flow, &ctx.break_flows, &ctx.continue_flows);
         let had_break = ctx.has_break || !ctx.breaks.is_empty();
+        self.flow_restored_fallthrough = body_restored && (!always_true || had_break);
         if !ctx.breaks.is_empty() {
             let target = *exit.get_or_insert_with(|| self.new_block());
-            for b in ctx.breaks {
+            for &b in &ctx.breaks {
                 self.blocks[b].terminator = TerminatorV2::Jump { target };
             }
         }
-        self.merge_break_inits(&ctx.break_inits, !always_true, &loop_span, false);
-        if body_term && !had_break {
+        self.merge_loop_exit(&ctx, false, !always_true, &loop_span);
+        self.const_dead = entry_dead;
+        if (always_true || body_term) && !had_break {
             self.current = exit;
             self.emit_unreachable_return_terminator(&loop_span)?;
             return Ok(true);
@@ -127,11 +73,13 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// Lowers `while (cond) body`. The dispatch consumed the `while`.
     pub(super) fn parse_while_statement(&mut self) -> C11Result<bool> {
         let loop_span = self.tokens[self.index - 1].span.clone();
+        let ctrl_start = self.index;
         self.expect_sym("(")?;
         let cond = self.parse_expr()?;
         self.expect_sym(")")?;
+        let ctrl_end = self.index;
         // Idiomatic `while (1)` / `while (true)` is exempt; warn only on always-false `while (0)`
-        if self.in_recovery_mode() && cond.const_int_value(self.env) == Some(0) {
+        if self.in_recovery_mode() && self.const_int_value_scoped(&cond) == Some(0) {
             let mut w = Diagnostic::warning_with_span(
                 "W-CONST-CONDITION",
                 "type_check",
@@ -146,11 +94,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             ));
             self.push_warning(w);
         }
-        let always_true = cond.const_int_value(self.env).is_some_and(|v| v != 0);
+        let always_true = self.const_int_value_scoped(&cond).is_some_and(|v| v != 0);
         let head = self.new_reachable_block();
         self.jump(head);
         self.current = head;
-        self.lower_condition(&cond)?;
+        self.lower_loop_control(|this| this.lower_condition(&cond))?;
         let (body_blk, mut exit) = self.branch();
         self.loops.push(LoopCtx {
             is_switch: false,
@@ -158,19 +106,28 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             breaks: Vec::new(),
             break_inits: Vec::new(),
             continue_inits: Vec::new(),
+            break_flows: Vec::new(),
+            continue_flows: Vec::new(),
             has_break: false,
+            carry: self.loop_carry(Some((ctrl_start, ctrl_end))),
+            ..LoopCtx::default()
         });
+        self.clear_value_facts();
+        let pre_flow = self.flow_truthy.clone();
         self.current = body_blk;
         self.parse_substatement()?;
+        let body_restored = self.flow_restored_fallthrough;
         self.jump(head);
         let ctx = self.loops.pop().expect("loop ctx");
+        self.finish_loop_flow(&pre_flow, &ctx.break_flows, &ctx.continue_flows);
         if !ctx.breaks.is_empty() {
             let target = *exit.get_or_insert_with(|| self.new_block());
-            for b in ctx.breaks {
+            for &b in &ctx.breaks {
                 self.blocks[b].terminator = TerminatorV2::Jump { target };
             }
         }
-        self.merge_break_inits(&ctx.break_inits, !always_true, &loop_span, false);
+        self.merge_loop_exit(&ctx, false, !always_true, &loop_span);
+        self.flow_restored_fallthrough = body_restored && (!always_true || ctx.has_break);
         if always_true && !ctx.has_break {
             self.current = None;
             return Ok(true);
@@ -181,16 +138,39 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 
     /// Lowers `for (init; cond; post) body`. The dispatch consumed the `for`.
     pub(super) fn parse_for_statement(&mut self) -> C11Result<bool> {
+        let loop_start = self.index - 1;
+        let saved_facts = self.snapshot_value_facts();
+        self.enter_manual_scope();
+        match self.parse_for_statement_scoped() {
+            Ok((terminates, loop_span, body_restored)) => {
+                let loop_end = self.index;
+                self.leave_manual_scope(true);
+                self.restore_unmentioned_value_facts(&saved_facts, loop_start..loop_end);
+                if terminates {
+                    self.emit_unreachable_return_terminator(&loop_span)?;
+                }
+                self.flow_restored_fallthrough = body_restored && !terminates;
+                Ok(terminates)
+            }
+            Err(err) => {
+                self.leave_manual_scope(false);
+                Err(err)
+            }
+        }
+    }
+
+    /// Parses and lowers the scoped body of a `for` statement; the caller
+    /// pairs `enter_manual_scope` / `leave_manual_scope` on every exit path.
+    fn parse_for_statement_scoped(&mut self) -> C11Result<(bool, Range<usize>, bool)> {
         let loop_span = self.tokens[self.index - 1].span.clone();
-        self.scopes.push(BTreeMap::new());
-        self.emit(InstructionV2::ScopeEnter);
+        let ctrl_start = self.index;
         self.expect_sym("(")?;
         if !self.peek_sym(";") {
             if self.is_type_start_at(self.peek()) {
                 self.parse_local_decl()?;
             } else {
                 let init_expr = self.parse_expr()?;
-                let t = self.lower_expr(&init_expr)?;
+                let t = self.lower_discarded_expr(&init_expr)?;
                 if t != C11Type::Void {
                     self.emit(InstructionV2::Drop);
                 }
@@ -208,11 +188,12 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         self.expect_sym(";")?;
         // An absent condition is an unconditional sequential-fall-through
         // blocker: `for (;;)` never exits linearly (W5-P2).
-        let always_true = cond
-            .as_ref()
-            .is_none_or(|c| c.const_int_value(self.env).is_some_and(|v| v != 0));
+        let always_true = match cond.as_ref() {
+            None => true,
+            Some(c) => self.loop_condition_always_true(c),
+        };
         let (body_blk, mut exit) = if let Some(ref c) = cond {
-            self.lower_condition(c)?;
+            self.lower_loop_control(|this| this.lower_condition(c))?;
             self.branch()
         } else {
             (head, None)
@@ -223,6 +204,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             Some(self.parse_expr()?)
         };
         self.expect_sym(")")?;
+        let ctrl_end = self.index;
+        if let Some(ref pe) = post_expr {
+            self.clear_post_null_markers(pe);
+        }
         let post_blk = post_expr
             .as_ref()
             .and_then(|_| head.map(|_| self.new_block()));
@@ -233,68 +218,78 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             breaks: Vec::new(),
             break_inits: Vec::new(),
             continue_inits: Vec::new(),
+            break_flows: Vec::new(),
+            continue_flows: Vec::new(),
             has_break: false,
+            carry: self.loop_carry(Some((ctrl_start, ctrl_end))),
+            ..LoopCtx::default()
         });
+        self.clear_value_facts();
+        let pre_flow = self.flow_truthy.clone();
         self.current = body_blk;
+        let body_start = self.index;
         self.parse_substatement()?;
+        let body_end = self.index;
+        let body_restored = self.flow_restored_fallthrough;
         let body_fallthrough = self.current.is_some();
         self.jump(cont);
         let ctx = self.loops.pop().expect("loop ctx");
-        // r15 card 2: the post expression runs after the body or `continue`,
-        // never on entry. Lower it now (into the post block) under the merge
-        // of the body fall-through state and every continue-path snapshot.
+        // r15 card 2: post runs after body/`continue`, never on entry; merge
+        // body fall-through + continue snapshots. When neither reaches the
+        // post block, type-check it without CFG edges so its `goto` cannot
+        // make an unreachable label block look reachable.
         if let Some(ref pe) = post_expr {
-            self.merge_break_inits(&ctx.continue_inits, body_fallthrough, &loop_span, false);
-            self.current = post_blk;
-            let t = self.lower_expr(pe)?;
-            if t != C11Type::Void {
-                self.emit(InstructionV2::Drop);
+            let post_reachable =
+                post_blk.is_some_and(|pb| self.blocks_reachable_from(head).contains(&pb));
+            if post_reachable {
+                self.merge_loop_exit(&ctx, true, body_fallthrough, &loop_span);
+                self.current = post_blk;
+                self.lower_loop_control(|this| {
+                    let t = this.lower_discarded_expr(pe)?;
+                    if t != C11Type::Void {
+                        this.emit(InstructionV2::Drop);
+                    }
+                    Ok(())
+                })?;
+                self.jump(head);
+            } else {
+                // The post expression is unreachable from the loop head:
+                // type-check it in a dead zone so it neither commits
+                // initialization state nor reports runtime uninitialized
+                // reads. A function-level goto into a label in the body can
+                // still detour to the post expression at runtime; keep the
+                // parent live-check behavior in that case. Restore the
+                // inherited dead-state count on both success and error paths.
+                self.current = None;
+                let dead_post = !self.loop_body_has_external_label_entry(body_start..body_end);
+                let saved_dead = self.const_dead;
+                if dead_post {
+                    self.const_dead += 1;
+                }
+                let post_res = self.lower_loop_control(|this| {
+                    let t = this.lower_discarded_expr(pe)?;
+                    if t != C11Type::Void {
+                        this.emit(InstructionV2::Drop);
+                    }
+                    Ok(())
+                });
+                self.const_dead = saved_dead;
+                post_res?;
             }
-            self.jump(head);
         }
+        self.finish_loop_flow(&pre_flow, &ctx.break_flows, &ctx.continue_flows);
+        let has_reachable_break = self.loop_has_reachable_break(head, &ctx.breaks);
         if !ctx.breaks.is_empty() {
             let target = *exit.get_or_insert_with(|| self.new_block());
-            for b in ctx.breaks {
+            for &b in &ctx.breaks {
                 self.blocks[b].terminator = TerminatorV2::Jump { target };
             }
         }
-        self.merge_break_inits(&ctx.break_inits, !always_true, &loop_span, false);
+        self.merge_loop_exit(&ctx, false, !always_true, &loop_span);
         self.current = exit;
-        self.emit(InstructionV2::ScopeExit);
-        if let Some(popped) = self.scopes.pop() {
-            self.check_unused_scope(&popped);
-        }
-        Ok(cond.is_none() && !ctx.has_break)
+        let terminates = always_true
+            && !has_reachable_break
+            && (cond.is_none() || !self.loop_has_unresolved_goto_escape(head));
+        Ok((terminates, loop_span, body_restored))
     }
-}
-
-/// Picks a local whose definitely-null state explains every non-initialized
-/// path of `var`: if the guard is truthy, those paths are impossible.
-fn guard_name(
-    paths: &[BTreeMap<String, (InitState, bool)>],
-    names: &[String],
-    var: &str,
-) -> Option<String> {
-    for cand in names {
-        if cand == var {
-            continue;
-        }
-        let mut any_uninit = false;
-        let mut guarded = true;
-        for p in paths {
-            if let Some(&(st, _)) = p.get(var)
-                && st != InitState::Initialized
-            {
-                any_uninit = true;
-                if !p.get(cand).is_some_and(|&(_, dnull)| dnull) {
-                    guarded = false;
-                    break;
-                }
-            }
-        }
-        if any_uninit && guarded {
-            return Some(cand.clone());
-        }
-    }
-    None
 }

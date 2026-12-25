@@ -177,6 +177,7 @@ pub fn compile_with_cache_bag(
     if bag.has_errors() {
         return (None, bag);
     }
+    predicate_summary::install_predicate_summaries(&definitions, &mut env);
     if require_entry
         && !bag.has_errors()
         && !definitions.first().is_some_and(FunctionDecl::is_entry)

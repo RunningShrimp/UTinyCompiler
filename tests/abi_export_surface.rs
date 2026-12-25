@@ -245,6 +245,7 @@ fn test_p31u_06_nested_aggregate_handle_escape() {
         size: 8,
         align: 8,
         has_flex_array: false,
+        flex_member: None,
     });
     let err = expect_code(
         module_with(
@@ -325,6 +326,7 @@ fn test_p31u_08_over_aligned_export_still_reported() {
         size: 16,
         align: 16,
         has_flex_array: false,
+        flex_member: None,
     });
     let err = expect_code(
         module_with(table, "abi_over_param", vec![over], Vec::new(), true, false),

@@ -14,6 +14,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         name: String,
         ty: C11Type,
         fn_type: bool,
+        quals: Qualifiers,
     ) -> C11Result<()> {
         if self.peek_sym("=") {
             return Err(c11_error(
@@ -25,7 +26,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             ));
         }
         if let Some(scope) = self.env.local_typedef_scopes.last_mut() {
-            scope.insert(name, TypedefBinding { ty, fn_type });
+            scope.insert(name, TypedefBinding { ty, fn_type, quals });
         }
         Ok(())
     }

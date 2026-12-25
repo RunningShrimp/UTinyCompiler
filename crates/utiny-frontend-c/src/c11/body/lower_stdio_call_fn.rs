@@ -9,10 +9,23 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     pub(super) fn lower_variadic_stdio_call(
         &mut self,
         name: &str,
-        args: &[Expr],
+        sig: &Signature,
+        nspan: &Range<usize>,
         span: &Range<usize>,
+        args: &[Expr],
+        from_block_decl: bool,
     ) -> C11Result<C11Type> {
         let target_name = if name == "sscanf" && args.len() == 3 {
+            let double_ptr = self.expr_static_ty(&args[2]).is_some_and(|t| {
+                matches!(
+                    t.strip_aligned(),
+                    C11Type::Pointer { target, .. }
+                        if matches!(target.strip_aligned(), C11Type::Double)
+                )
+            });
+            if !double_ptr {
+                return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
+            }
             "utiny_sscanf_d"
         } else if name == "printf" {
             match args.len() {
@@ -23,19 +36,26 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         Expr::StringLit(bytes, _) if bytes.windows(2).any(|w| w == b"%s")
                     );
                     if is_str_fmt {
+                        if !self.stdio_arg_is_string(&args[1]) {
+                            return self.lower_variadic_call(
+                                sig,
+                                nspan,
+                                span,
+                                args,
+                                from_block_decl,
+                            );
+                        }
                         "utiny_printf_s"
-                    } else {
+                    } else if self.stdio_arg_is_integer(&args[1]) {
                         "utiny_printf_i"
+                    } else if self.stdio_arg_is_arith(&args[1]) {
+                        "utiny_printf_d"
+                    } else {
+                        return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
                     }
                 }
                 _ => {
-                    return Err(c11_error(
-                        self.file,
-                        span.clone(),
-                        "E-C11-CALL-TYPE",
-                        "type_check",
-                        "unsupported variadic printf argument count",
-                    ));
+                    return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
                 }
             }
         } else if name == "fprintf" {
@@ -55,55 +75,53 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         Expr::StringLit(bytes, _) if bytes.windows(2).any(|w| w == b"%s")
                     );
                     if is_str_fmt {
+                        if !self.stdio_arg_is_string(&rest[1]) {
+                            return self.lower_variadic_call(
+                                sig,
+                                nspan,
+                                span,
+                                args,
+                                from_block_decl,
+                            );
+                        }
                         "utiny_printf_s"
-                    } else {
+                    } else if self.stdio_arg_is_integer(&rest[1]) {
                         "utiny_printf_i"
+                    } else if self.stdio_arg_is_arith(&rest[1]) {
+                        "utiny_printf_d"
+                    } else {
+                        return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
                     }
                 }
                 _ => {
-                    return Err(c11_error(
-                        self.file,
-                        span.clone(),
-                        "E-C11-CALL-TYPE",
-                        "type_check",
-                        "unsupported variadic fprintf argument count",
-                    ));
+                    return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
                 }
             }
         } else if name == "sprintf" {
             match args.len() {
                 2 => "utiny_sprintf_0",
                 3 => {
-                    // Inspect format string literal to choose double vs integer helper
+                    // Inspect the format string's conversion specifier (not
+                    // literal letters like "value=%d") to pick the helper.
                     let is_float_fmt = matches!(
                         &args[1],
-                        Expr::StringLit(bytes, _) if bytes.iter().any(|b| matches!(b, b'f' | b'g' | b'e' | b'G' | b'F' | b'E'))
+                        Expr::StringLit(bytes, _) if fmt_has_float_spec(bytes)
                     );
-                    if is_float_fmt {
+                    if is_float_fmt && self.stdio_arg_is_arith(&args[2]) {
                         "utiny_sprintf_d"
-                    } else {
+                    } else if !is_float_fmt && self.stdio_arg_is_integer(&args[2]) {
                         "utiny_sprintf_i"
+                    } else {
+                        return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
                     }
                 }
-                5 => "utiny_sprintf_iii",
+                5 if args[2..5].iter().all(|a| self.stdio_arg_is_integer(a)) => "utiny_sprintf_iii",
                 _ => {
-                    return Err(c11_error(
-                        self.file,
-                        span.clone(),
-                        "E-C11-CALL-TYPE",
-                        "type_check",
-                        "unsupported variadic sprintf argument count",
-                    ));
+                    return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
                 }
             }
         } else {
-            return Err(c11_error(
-                self.file,
-                span.clone(),
-                "E-C11-CALL-TYPE",
-                "type_check",
-                format!("unsupported variadic call to {name}"),
-            ));
+            return self.lower_variadic_call(sig, nspan, span, args, from_block_decl);
         };
         let target_sig: Signature = self
             .visible
@@ -135,5 +153,79 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             });
         }
         Ok(target_sig.return_type)
+    }
+
+    fn stdio_arg_is_integer(&mut self, arg: &Expr) -> bool {
+        self.expr_static_ty(arg).is_some_and(|t| t.is_integer())
+    }
+
+    fn stdio_arg_is_arith(&mut self, arg: &Expr) -> bool {
+        self.expr_static_ty(arg).is_some_and(|t| t.is_arithmetic())
+    }
+
+    fn stdio_arg_is_string(&mut self, arg: &Expr) -> bool {
+        self.expr_static_ty(arg).is_some_and(|t| {
+            matches!(
+                t.strip_aligned(),
+                C11Type::Pointer { .. } | C11Type::Array(..)
+            )
+        })
+    }
+}
+
+/// True when the format literal contains a float conversion specifier
+/// (`%[flags][width][.precision][length]f/F/e/E/g/G`). `%%` and literal
+/// letters such as the `e` of `"value=%d"` do not count.
+fn fmt_has_float_spec(fmt: &[u8]) -> bool {
+    let mut i = 0;
+    while i < fmt.len() {
+        if fmt[i] != b'%' {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if i < fmt.len() && fmt[i] == b'%' {
+            i += 1;
+            continue;
+        }
+        while i < fmt.len() && matches!(fmt[i], b'-' | b'+' | b' ' | b'#' | b'0') {
+            i += 1;
+        }
+        while i < fmt.len() && fmt[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i < fmt.len() && fmt[i] == b'.' {
+            i += 1;
+            while i < fmt.len() && fmt[i].is_ascii_digit() {
+                i += 1;
+            }
+        }
+        while i < fmt.len() && matches!(fmt[i], b'l' | b'L' | b'h' | b'z' | b'j' | b't') {
+            i += 1;
+        }
+        if i < fmt.len() {
+            if matches!(fmt[i], b'f' | b'F' | b'e' | b'E' | b'g' | b'G') {
+                return true;
+            }
+            i += 1;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fmt_has_float_spec;
+
+    #[test]
+    fn detects_float_conversion_specifiers_only() {
+        assert!(fmt_has_float_spec(b"%f"));
+        assert!(fmt_has_float_spec(b"|prec=%.2f"));
+        assert!(fmt_has_float_spec(b"wide=%1.15g"));
+        assert!(fmt_has_float_spec(b"%+.2E"));
+        assert!(fmt_has_float_spec(b"%lf"));
+        assert!(!fmt_has_float_spec(b"value=%d"));
+        assert!(!fmt_has_float_spec(b"hello"));
+        assert!(!fmt_has_float_spec(b"100%% f"));
     }
 }

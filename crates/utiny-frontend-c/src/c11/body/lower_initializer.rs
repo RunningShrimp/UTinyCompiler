@@ -16,8 +16,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         expected: &C11Type,
         span: &Range<usize>,
     ) -> C11Result<()> {
-        if let C11Type::Array(elem_ty, len) = expected {
-            if matches!(**elem_ty, C11Type::Char | C11Type::SChar | C11Type::UChar) {
+        if let C11Type::Array(elem_ty, len) = expected.strip_aligned() {
+            if matches!(
+                elem_ty.strip_aligned(),
+                C11Type::Char | C11Type::SChar | C11Type::UChar
+            ) {
                 let str_bytes = match init {
                     InitItem::Expr(Expr::StringLit(bytes, _)) => Some(bytes.as_slice()),
                     InitItem::List(items, _) => match items.as_slice() {
@@ -49,6 +52,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         match init {
             InitItem::Expr(expr) => {
+                if self.try_fold_global_init_pointer(expr, expected).is_some() {
+                    return Ok(());
+                }
                 if self.try_fold_global_init_const(expr, expected).is_some() {
                     return Ok(());
                 }
@@ -65,9 +71,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     pub(super) fn get_or_create_label(&mut self, name: &str) -> Option<usize> {
-        if !self.emit_ir {
-            return None;
-        }
+        // r18-c54: label merge bookkeeping runs in diagnostic-only passes too
+        // (an earlier TU error turns `emit_ir` off); block ids stay unique
+        // because `new_block` is independent of instruction emission.
         let mut local_scope = None;
         for (idx, scope) in self.label_scopes.iter().enumerate().rev() {
             if scope.contains_key(name) {

@@ -906,6 +906,7 @@ fn t16_field_pointer_through_null_base_is_rejected() {
         size: 8,
         align: 8,
         has_flex_array: false,
+        flex_member: None,
     });
     let ptr_ty = table.intern(TypeKind::Pointer {
         target: holder,

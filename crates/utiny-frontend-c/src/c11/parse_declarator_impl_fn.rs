@@ -1,4 +1,4 @@
-use super::parse_array_suffixes_fn::parse_array_suffixes;
+use super::parse_array_suffixes_fn::{parse_array_suffixes, parse_bracket_dim, wrap_dim};
 use super::parse_fn_param_list_fn::parse_fn_param_list;
 use super::*;
 
@@ -107,13 +107,10 @@ pub(super) fn parse_declarator_impl(
                 ));
             }
         };
-        let mut array_dims: Vec<u64> = Vec::new();
+        let mut array_dims: Vec<Option<u64>> = Vec::new();
         while matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "[")
         {
-            *index += 1;
-            let len = parse_const_u64(tokens, index, file, source_len, env)?;
-            expect_slice_sym(tokens, index, "]", file, source_len)?;
-            array_dims.push(len);
+            array_dims.push(parse_bracket_dim(tokens, index, file, source_len, env)?);
         }
         expect_slice_sym(tokens, index, ")", file, source_len)?;
         if !matches!(
@@ -127,12 +124,13 @@ pub(super) fn parse_declarator_impl(
             // lengths through parse_array_suffixes.
             let target =
                 parse_array_suffixes(ty_after_stars, tokens, index, file, source_len, env)?;
-            let mut ty = C11Type::Pointer {
+            let ptr = C11Type::Pointer {
                 target: Box::new(target),
                 quals: fp_quals,
             };
+            let mut ty = collapse_fn_ptr_base(ptr, base_fn_type && !had_stars, env);
             for &dim in array_dims.iter().rev() {
-                ty = C11Type::Array(Box::new(ty), dim);
+                ty = wrap_dim(ty, dim);
             }
             env.intern_ir(&ty);
             env.declarator_fn_type = false;
@@ -147,7 +145,7 @@ pub(super) fn parse_declarator_impl(
         };
         reject_array_return(file, &span, &fptr)?;
         for &dim in array_dims.iter().rev() {
-            fptr = C11Type::Array(Box::new(fptr), dim);
+            fptr = wrap_dim(fptr, dim);
         }
         env.intern_ir(&fptr);
         // `(name)(params)` is a parenthesized function-type declarator;
@@ -219,6 +217,7 @@ pub(super) fn parse_declarator_impl(
         env.declarator_fn_type = true;
         return Ok((name, fptr, final_quals, span));
     }
+    let mut suffix_param_decay = false;
     let final_ty = if decay_unsized_array
         && matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == "[")
     {
@@ -231,6 +230,7 @@ pub(super) fn parse_declarator_impl(
             quals: final_quals,
         };
         env.intern_ir(&ptr_ty);
+        suffix_param_decay = true;
         ptr_ty
     } else {
         parse_array_suffixes(ty_after_stars, tokens, index, file, source_len, env)?
@@ -264,12 +264,19 @@ pub(super) fn parse_declarator_impl(
         };
         env.intern_ir(&ptr);
         env.declarator_fn_type = false;
-        return Ok((name, ptr, final_quals, span));
+        // The adjusted parameter is a pointer, never const-qualified itself
+        // (`const char *const a[]` decays to `const char *const *`).
+        return Ok((name, ptr, Qualifiers::default(), span));
     }
     // A bare alias of a function-type typedef keeps the function type; a
     // pointer star or an array suffix makes it an object type (W9M-4b).
     env.declarator_fn_type = base_fn_type && !had_stars && final_ty == stars_shape;
-    Ok((name, final_ty, final_quals, span))
+    let out_quals = if suffix_param_decay {
+        Qualifiers::default()
+    } else {
+        final_quals
+    };
+    Ok((name, final_ty, out_quals, span))
 }
 
 /// W5-B (C11 6.7.6.3): a function cannot return an incomplete array type

@@ -1,5 +1,4 @@
 use super::*;
-
 mod auto_inference;
 mod base_type;
 mod declare_auto_type;
@@ -149,7 +148,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         }
                         let vla_ty = C11Type::Vla(Box::new(ty_stars));
                         let ptr_ir = self.env.intern_ir(&vla_ty);
-                        let slot = self.alloc_slot(&vla_ty, span.clone())?;
+                        let slot = self.alloc_local_slot(&vla_ty, span.clone())?;
                         self.emit(InstructionV2::StackAllocAt {
                             ptr_ty: ptr_ir,
                             count_on_stack: true,
@@ -179,28 +178,30 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.index = saved;
             }
 
-            let (name, ty, quals, span, decl_fn_type) = if let Some(inferred) = unsized_array_decl {
-                let (n, t, q, s) = inferred;
-                (n, t, q, s, false)
-            } else {
-                self.env.specifier_is_fn_type = base_fn_type;
-                let (n, t, q, s) = parse_declarator(
-                    base_ty.clone(),
-                    base_quals,
-                    self.tokens,
-                    &mut self.index,
-                    self.file,
-                    self.source_len,
-                    self.env,
-                )?;
-                (n, t, q, s, self.env.declarator_fn_type)
-            };
+            let (name, mut ty, quals, span, decl_fn_type) =
+                if let Some(inferred) = unsized_array_decl {
+                    let (n, t, q, s) = inferred;
+                    (n, t, q, s, false)
+                } else {
+                    self.env.specifier_is_fn_type = base_fn_type;
+                    let (n, t, q, s) = parse_declarator(
+                        base_ty.clone(),
+                        base_quals,
+                        self.tokens,
+                        &mut self.index,
+                        self.file,
+                        self.source_len,
+                        self.env,
+                    )?;
+                    (n, t, q, s, self.env.declarator_fn_type)
+                };
             let direct_fn = self.is_direct_fn_declarator(saved, &name);
             // GNU attributes and the asm register clause of a local register
             // variable may trail each declarator (base_type.rs).
             attrs.merge(self.consume_declarator_tail()?);
+            ty = self.complete_local_unsized_array(ty)?;
             if is_typedef_local {
-                self.declare_block_typedef(name, ty, decl_fn_type)?;
+                self.declare_block_typedef(name, ty, decl_fn_type, quals)?;
                 if !self.consume_sym(",") {
                     break;
                 }

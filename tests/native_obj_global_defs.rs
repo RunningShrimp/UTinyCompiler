@@ -90,49 +90,6 @@ impl Drop for TempProject {
 
 const TRIPLE: &str = "x86_64-unknown-linux-gnu";
 
-/// N-03 documented-gap pin: asserts the utiny build fails with the given
-/// error signature and prints it for the record. These pins keep the test
-/// target green while the underlying gaps remain open; each is tracked in
-/// the N-03 report and must become a full parity assertion once the gap is
-/// fixed.
-fn assert_documented_gap(p: &TempProject, tag: &str, needle: &str) {
-    let out = run_cli(
-        &p.0,
-        &[
-            "build",
-            "--manifest",
-            "project.json",
-            "--target",
-            "native",
-            "--target-triple",
-            TRIPLE,
-            "--backend",
-            "c11-emit",
-            "--emit",
-            "obj",
-            "--cc-arg",
-            "-O0",
-            "--safety-checks",
-            "off",
-            "--out",
-            "utiny.o",
-        ],
-    );
-    let err = err_of(&out);
-    assert!(
-        !out.status.success(),
-        "[{tag}] expected the documented gap to still fail the build, but it succeeded"
-    );
-    assert!(
-        err.contains(needle),
-        "[{tag}] expected the documented gap signature `{needle}` in: {err}"
-    );
-    println!(
-        "[{tag}] KNOWN GAP pinned ({needle}): {}",
-        err.lines().next().unwrap_or("")
-    );
-}
-
 /// Builds the TU with utiny `--emit obj` and clang `-O0 -c`, then compares
 /// defined symbols, undefined symbols and per-symbol data bytes.
 fn compare_with_clang(p: &TempProject, tag: &str) {
@@ -644,7 +601,9 @@ fn n03_bitfield_struct_init() {
               struct Bits bf = {1, 7, 1000000, -2};\n\
               int read_all(void) { return (int)bf.a + (int)bf.b + (int)bf.c + (int)bf.d; }\n";
     let p = TempProject::new("bits", tu);
-    assert_documented_gap(&p, "bits", "bitfield struct fields are not yet lowerable");
+    // r18-c88: bitfield projection now lowers through c11-emit, so the old
+    // documented-gap pin becomes a full parity assertion against clang.
+    compare_with_clang(&p, "bits");
 }
 
 // ---------------------------------------------------------------------------

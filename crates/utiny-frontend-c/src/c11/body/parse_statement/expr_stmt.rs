@@ -38,9 +38,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 }
             }
         }
-        match self.lower_expr(&expr) {
+        let had_current = self.current.is_some();
+        match self.lower_discarded_expr(&expr) {
             Ok(ty) => {
-                if never_returns {
+                if never_returns || (had_current && self.current.is_none()) {
                     if ty != C11Type::Void {
                         self.emit(InstructionV2::Drop);
                     }

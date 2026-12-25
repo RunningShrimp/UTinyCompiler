@@ -6,6 +6,8 @@
 
 use super::*;
 
+mod auto_decl_fn;
+
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// `body` is the `{ ... }` token range, braces included. The value of a
     /// statement expression is that of its last expression statement (GCC:
@@ -26,8 +28,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         // The block's own declarations are in scope for its last statement:
         // a scratch scope over the enclosing ones, removed again below.
         self.scopes.push(BTreeMap::new());
+        self.shadow_saves.push(BTreeMap::new());
         self.env.local_type_scopes.push(BTreeMap::new());
+        self.env.push_local_enum_scope();
+        self.env.push_local_tag_scope();
         for (name, ty) in declared {
+            if let Some(types) = self.env.local_type_scopes.last_mut() {
+                types.insert(name.clone(), ty.clone());
+            }
             let loc = Local::new(
                 usize::MAX,
                 ty,
@@ -38,6 +46,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 0..0,
                 InitState::Initialized,
             );
+            self.note_shadow_declaration(&name);
             self.scopes.last_mut().expect("scope").insert(name, loc);
         }
         let (saved_index, saved_depth) = (self.index, self.expr_depth);
@@ -57,8 +66,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             _ if matches!(self.tokens[start].kind, TokenKind::Keyword(_)) => Some(C11Type::Void),
             _ => None,
         };
-        self.scopes.pop();
+        let popped = self.scopes.pop();
+        self.env.pop_local_tag_scope();
         self.env.local_type_scopes.pop();
+        self.env.pop_local_enum_scope();
+        self.pop_shadow_scope_state(popped);
         ty
     }
 
@@ -151,6 +163,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         stop: usize,
         declared: &mut Vec<(String, C11Type)>,
     ) -> Option<()> {
+        if let Some(auto_at) = self.stmt_expr_auto_type_at(start) {
+            return self.mirror_stmt_expr_auto_decls(auto_at, stop, declared);
+        }
         let mut i = start;
         loop {
             match self.kw_at(i) {

@@ -3,8 +3,13 @@ pub mod artifact;
 pub mod asm_unit;
 pub mod bigint;
 pub mod dyn_runtime;
+pub mod init_fn;
 pub mod inst;
 pub mod inst_span;
+pub use init_fn::{
+    is_globals_init, is_globals_init_linked, is_globals_init_linked_name, is_globals_init_name,
+    mentions_globals_init_marker,
+};
 pub use inst_span::instruction_span;
 pub mod lift_v1;
 pub mod linker;

@@ -1,6 +1,20 @@
 use super::module_artifact::mod_err;
 use super::*;
+use crate::v2::is_globals_init_linked_name;
 use crate::v2::module::verify_exports::{check_export_surface, check_export_unwind_surface};
+use std::collections::BTreeSet;
+use utiny_core::diagnostic::Diagnostic;
+
+/// D1: a reserved synthetic globals initializer name is not a user-definable
+/// function name; the message names the function and the invariant reason.
+fn reserved_init_err(name: &str, detail: &str) -> Box<Diagnostic> {
+    mod_err(
+        "E-MOD-FORMAT",
+        &format!(
+            "function \"{name}\" is a reserved synthetic globals initializer name; user code may not define it ({detail})"
+        ),
+    )
+}
 
 #[derive(Debug, Clone)]
 pub struct VerifiedModuleIrV2 {
@@ -72,6 +86,7 @@ pub fn verify_module_ir_v2(module: ModuleIrV2) -> DiagnosticResult<VerifiedModul
             }
         }
     }
+    let init_set: BTreeSet<usize> = module.init_functions.iter().copied().collect();
     for &init_idx in &module.init_functions {
         let Some(f) = module.functions.get(init_idx) else {
             return Err(mod_err(
@@ -79,10 +94,31 @@ pub fn verify_module_ir_v2(module: ModuleIrV2) -> DiagnosticResult<VerifiedModul
                 "init_functions index out of bounds",
             ));
         };
+        if !is_globals_init_linked_name(&f.name) {
+            return Err(reserved_init_err(
+                &f.name,
+                "init_functions entry does not use the reserved name",
+            ));
+        }
         if !f.params.is_empty() || !f.results.is_empty() {
-            return Err(mod_err(
-                "E-MOD-FORMAT",
+            return Err(reserved_init_err(
+                &f.name,
                 "init function must have no parameters or return values",
+            ));
+        }
+    }
+    // D1 invariant (narrowed in r18-c98): only a whole function name that is
+    // a reserved synthetic initializer name (strict or one linker prefix
+    // `__m<digits>_`) must be an `init_functions` entry. Namespaced frontend
+    // names (`module:fn`, `module::fn`, `module::Type::fn`) cannot collide
+    // with the linked synthetic name.
+    for (idx, f) in module.functions.iter().enumerate() {
+        let reserved = is_globals_init_linked_name(&f.name);
+        let exact_listed = reserved && init_set.contains(&idx);
+        if reserved && !exact_listed {
+            return Err(reserved_init_err(
+                &f.name,
+                "not registered in init_functions",
             ));
         }
     }

@@ -1,5 +1,15 @@
 use super::*;
 
+/// Include directories accept the project-root spelling `"."` (`-I.`); every
+/// other include directory must stay a safe root-relative path.
+pub(super) fn validate_include_dir_path(path: &str) -> DiagnosticResult<()> {
+    if path == "." {
+        Ok(())
+    } else {
+        validate_logical_path(path)
+    }
+}
+
 pub(super) fn resolve_include_dir(
     canon_root: &Path,
     base_dir: &Path,

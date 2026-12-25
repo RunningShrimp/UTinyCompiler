@@ -248,6 +248,15 @@ pub(super) fn consume_declaration_attribute_attrs(
     file: &str,
     source_len: usize,
 ) -> C11Result<C23Attrs> {
+    if matches!(
+        (tokens.get(*index), tokens.get(*index + 1)),
+        (
+            Some(Token { kind: TokenKind::Symbol(a), .. }),
+            Some(Token { kind: TokenKind::Symbol(b), .. })
+        ) if a == "[" && b == "["
+    ) {
+        return parse_c23_attributes(tokens, index, file, source_len);
+    }
     let start = *index;
     consume_declaration_attribute(tokens, index, file, source_len)?;
     let mut attrs = C23Attrs::default();
@@ -259,4 +268,27 @@ pub(super) fn consume_declaration_attribute_attrs(
         }
     }
     Ok(attrs)
+}
+
+/// Consumes any leading mix of GNU `__attribute__((...))` groups and C23
+/// `[[...]]` attributes and returns their semantic bits.
+pub(crate) fn parse_leading_attrs(
+    tokens: &[Token],
+    index: &mut usize,
+    file: &str,
+    source_len: usize,
+) -> C11Result<C23Attrs> {
+    let mut attrs = C23Attrs::default();
+    loop {
+        let before = *index;
+        if is_declaration_attribute_start(tokens, *index) {
+            attrs.merge(consume_declaration_attribute_attrs(
+                tokens, index, file, source_len,
+            )?);
+        }
+        attrs.merge(parse_c23_attributes(tokens, index, file, source_len)?);
+        if *index == before {
+            return Ok(attrs);
+        }
+    }
 }

@@ -7,16 +7,25 @@ use crate::c11::choose_expr_arg_range;
 /// name is undeclared: the caller reports `E-C11-DECLARATION` at the token
 /// instead of the former silent `int` fallback (W5-C).
 pub(super) fn ident_expr_type(env: &C11TypeEnv, name: &str) -> Option<C11Type> {
-    for scope in env.local_type_scopes.iter().rev() {
-        if let Some(ty) = scope.get(name) {
-            return Some(ty.clone());
-        }
+    let type_layer = env
+        .local_type_scopes
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(layer, scope)| scope.contains_key(name).then_some(layer));
+    if let Some((enum_layer, _, ty, _)) = env.local_enum_binding(name)
+        && type_layer.is_none_or(|layer| enum_layer >= layer)
+    {
+        return Some(ty);
+    }
+    if let Some(layer) = type_layer {
+        return env.local_type_scopes[layer].get(name).cloned();
     }
     if let Some((ty, _)) = env.constexpr_vals.get(name) {
         return Some(ty.clone());
     }
-    if let Some((ty, _)) = env.enum_consts.get(name) {
-        return Some(ty.clone());
+    if let Some((ty, _)) = env.lookup_enum_const(name) {
+        return Some(ty);
     }
     if let Some(ty) = env.global_var_types.get(name) {
         return Some(ty.clone());
@@ -40,7 +49,7 @@ pub(super) fn ident_is_function(env: &C11TypeEnv, name: &str) -> bool {
         .rev()
         .any(|scope| scope.contains_key(name))
         || env.constexpr_vals.contains_key(name)
-        || env.enum_consts.contains_key(name)
+        || env.lookup_enum_const(name).is_some()
         || env.global_var_types.contains_key(name);
     !object && env.fn_signatures.contains_key(name)
 }
@@ -80,8 +89,11 @@ pub(super) fn member_field_type(
     arrow: bool,
     name: &str,
 ) -> Option<C11Type> {
-    let record = match base {
-        C11Type::Pointer { target, .. } if arrow => Some(target.as_ref()),
+    // `__aligned` typedefs and aligned members wrap the aggregate in
+    // `C11Type::Aligned`; member lookup is layout-transparent (r18-c18:
+    // `vring_used_t`, `call_single_data_t` kernel chains).
+    let record = match base.strip_aligned() {
+        C11Type::Pointer { target, .. } if arrow => Some(target.strip_aligned()),
         t if !arrow => Some(t),
         _ => None,
     }?;
@@ -136,49 +148,11 @@ fn promoted_member_ty(
 /// 6.7.2.1p18), which `typeof(p->member)` / `typeof(&p->member[0])` must
 /// still see (W5-C: the kernel struct_size/__must_be_array chains).
 pub(super) fn flex_member_array_ty(env: &C11TypeEnv, sid: usize, name: &str) -> Option<C11Type> {
-    let (flex_name, fty, _) = env.structs[sid].flex_member.as_ref()?;
+    let (flex_name, fty, _, _) = env.structs[sid].flex_member.as_ref()?;
     if flex_name != name {
         return None;
     }
-    Some(match fty {
-        C11Type::Array(..) => fty.clone(),
-        other => C11Type::Array(Box::new(other.clone()), 0),
-    })
-}
-
-pub(super) fn combine_binary(op: &str, left: C11Type, right: C11Type) -> C11Type {
-    let decay = |ty: &C11Type| -> C11Type {
-        match ty.strip_aligned() {
-            C11Type::Array(elem, _) | C11Type::IncompleteArray(elem) | C11Type::Vla(elem) => {
-                C11Type::Pointer {
-                    target: elem.clone(),
-                    quals: Qualifiers::default(),
-                }
-            }
-            _ => ty.clone(),
-        }
-    };
-    let is_ptr = |ty: &C11Type| {
-        matches!(
-            ty.strip_aligned(),
-            C11Type::Pointer { .. }
-                | C11Type::Array(..)
-                | C11Type::IncompleteArray(_)
-                | C11Type::Vla(_)
-                | C11Type::FuncPtr { .. }
-        )
-    };
-    match op {
-        "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" => C11Type::Int,
-        "-" if is_ptr(&left) && is_ptr(&right) => C11Type::Long,
-        "+" if is_ptr(&left) && right.is_integer() => decay(&left),
-        "+" if is_ptr(&right) && left.is_integer() => decay(&right),
-        "-" if is_ptr(&left) && right.is_integer() => decay(&left),
-        _ if left == right => left,
-        _ if is_ptr(&left) => decay(&left),
-        _ if is_ptr(&right) => decay(&right),
-        _ => C11Type::Int,
-    }
+    Some(C11Type::Array(Box::new(flex_member_elem_type(fty)), 0))
 }
 
 pub(super) fn sym_at(tokens: &[Token], index: usize) -> Option<&str> {
@@ -231,7 +205,11 @@ pub(super) fn starts_expr(token: Option<&Token>) -> bool {
         Some(Token {
             kind: TokenKind::Symbol(s),
             ..
-        }) => s == "(",
+        }) => {
+            // Unary operators start a cast-expression operand too
+            // (kernel `U16_MAX` = `((u16)~0U)` in `round_down`).
+            s == "(" || matches!(s.as_str(), "+" | "-" | "!" | "~" | "*" | "&" | "++" | "--")
+        }
         Some(Token {
             kind: TokenKind::Keyword(k),
             ..

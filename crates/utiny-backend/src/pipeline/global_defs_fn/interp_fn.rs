@@ -12,7 +12,7 @@ use utiny_ir::v2::types::{TypeId, TypeKind, TypeTable};
 
 use super::dynamic_init;
 use super::global_const::GlobalConst;
-use super::interp_value_fn::{HeapBuf, Value, inst_opcode};
+use super::interp_value_fn::{HeapBuf, Value, inst_opcode, zero_element};
 use super::{elem_of, pointee_of, struct_field_tys};
 
 #[derive(Default)]
@@ -64,10 +64,19 @@ impl Interp {
                     // and the same slot (`global_init_fn`). Any other
                     // `GlobalCell` in an init program references a cell
                     // another TU owns: declared there, never defined here.
-                    let owned = matches!(
-                        (insts.get(i.saturating_sub(1)), insts.get(i + 1)),
-                        (Some(InstructionV2::Local(slot, _)), Some(InstructionV2::StoreLocal(store))) if slot == store
+                    let re_binding = matches!(
+                        insts.get(i + 1),
+                        Some(InstructionV2::StoreLocal(store))
+                            if matches!(
+                                self.slots.get(store),
+                                Some(Value::CellPtr { name: bound, .. }) if bound == name
+                            )
                     );
+                    let owned = re_binding
+                        || matches!(
+                            (insts.get(i.saturating_sub(1)), insts.get(i + 1)),
+                            (Some(InstructionV2::Local(slot, _)), Some(InstructionV2::StoreLocal(store))) if slot == store
+                        );
                     if owned {
                         self.cell_tys.insert(name.clone(), *ptr_ty);
                     } else {
@@ -90,6 +99,7 @@ impl Interp {
                     let elems = self.stack.split_off(self.stack.len() - n);
                     let mut vals = Vec::with_capacity(n);
                     for v in elems {
+                        let v = zero_element(table, elem_ty, v);
                         vals.push(self.const_of(v, elem_ty)?);
                     }
                     self.stack.push(Value::Agg(vals));
@@ -102,6 +112,7 @@ impl Interp {
                     let elems = self.stack.split_off(self.stack.len() - field_tys.len());
                     let mut vals = Vec::with_capacity(field_tys.len());
                     for (v, fty) in elems.into_iter().zip(field_tys.iter()) {
+                        let v = zero_element(table, *fty, v);
                         vals.push(self.const_of(v, *fty)?);
                     }
                     self.stack.push(Value::Agg(vals));
@@ -213,7 +224,7 @@ impl Interp {
                         }
                         v => self.const_of(v, hint)?,
                     };
-                    self.record_write(name, offset, konst)?;
+                    self.record_write(table, name, offset, hint, konst)?;
                 }
                 InstructionV2::CastAt { .. } => {
                     // A cast in the cell-address arithmetic (the frontend

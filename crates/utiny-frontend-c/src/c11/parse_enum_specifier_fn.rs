@@ -81,6 +81,7 @@ pub(super) fn parse_enum_specifier(
     }
     *index += 1;
 
+    let local_scope = env.parsing_local_decl && !env.local_enum_scopes.is_empty();
     let mut variants = Vec::new();
     let mut next_val: i128 = 0;
     let mut min_val: i128 = 0;
@@ -105,7 +106,8 @@ pub(super) fn parse_enum_specifier(
                 ));
             }
         };
-        if env.enum_consts.contains_key(&vname) && !env.parsing_local_decl {
+        reject_reserved_init_name(file, &vname, vspan.clone())?;
+        if !env.parsing_local_decl && env.lookup_enum_const(&vname).is_some() {
             return Err(c11_error(
                 file,
                 vspan,
@@ -129,7 +131,13 @@ pub(super) fn parse_enum_specifier(
             max_val = max_val.max(val);
         }
         variants.push((vname.clone(), val));
-        env.enum_consts.insert(vname, (C11Type::Int, val));
+        if local_scope {
+            if let Some(scope) = env.local_enum_scopes.last_mut() {
+                scope.insert(vname, (C11Type::Int, val, vspan.start));
+            }
+        } else {
+            env.enum_consts.insert(vname, (C11Type::Int, val));
+        }
         next_val = val + 1;
         if matches!(tokens.get(*index), Some(Token { kind: TokenKind::Symbol(s), .. }) if s == ",")
         {
@@ -185,7 +193,13 @@ pub(super) fn parse_enum_specifier(
         C11Type::ULong
     };
     for (vname, _) in &variants {
-        if let Some(entry) = env.enum_consts.get_mut(vname) {
+        if local_scope {
+            if let Some(scope) = env.local_enum_scopes.last_mut()
+                && let Some(entry) = scope.get_mut(vname)
+            {
+                entry.0 = underlying.clone();
+            }
+        } else if let Some(entry) = env.enum_consts.get_mut(vname) {
             entry.0 = underlying.clone();
         }
     }

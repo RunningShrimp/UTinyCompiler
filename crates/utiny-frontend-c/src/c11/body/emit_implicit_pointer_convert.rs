@@ -178,6 +178,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 || **t1 == C11Type::Void
                 || c11_types_compatible(t1, t2, self.env)
                 || self.pointer_sign_only_compatible(t1, t2)
+                || self.pointer_enum_underlying_compatible(t1, t2)
                 || (qualifier_add && {
                     let mut t2_unqualified = (**t2).clone();
                     if let C11Type::Pointer { quals, .. } = &mut t2_unqualified {
@@ -192,6 +193,20 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
         }
         Ok(false)
+    }
+
+    /// C11 6.7.2.2p4: an enum is compatible with a specific integer type;
+    /// allow one enum pointee against an integer pointee matching that
+    /// underlying type (kernel `enum pg_level *` passed as `unsigned int *`).
+    fn pointer_enum_underlying_compatible(&self, a: &C11Type, b: &C11Type) -> bool {
+        let a = a.strip_aligned();
+        let b = b.strip_aligned();
+        if matches!(a, C11Type::Enum(_)) == matches!(b, C11Type::Enum(_)) {
+            return false;
+        }
+        let au = self.env.unwrap_enum(a).strip_aligned();
+        let bu = self.env.unwrap_enum(b).strip_aligned();
+        au == bu || self.pointer_sign_only_compatible(au, bu)
     }
 
     /// `-Wno-pointer-sign` compatibility: integer pointers of the same rank

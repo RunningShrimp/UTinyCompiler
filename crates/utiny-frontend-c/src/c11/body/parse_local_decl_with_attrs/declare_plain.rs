@@ -21,15 +21,27 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             return self.declare_cell_local(name, ty, quals, span, true);
         }
         let mut registered = false;
-        let slot = self.alloc_slot(&ty, span.clone())?;
+        let slot = if is_static_local {
+            self.alloc_persistent_slot(&ty, span.clone())?
+        } else {
+            self.alloc_local_slot(&ty, span.clone())?
+        };
         let mut poisoned_fp: Option<Option<String>> = None;
+        let mut decl_origins: Vec<ValueOrigin> = Vec::new();
         let mut has_init = false;
         let mut init_is_null = false;
         let mut null_sp: Option<Range<usize>> = None;
+        let mut init_fact = ValueFact::Unknown;
         let mut early_registered = false;
         if self.consume_sym("=") {
             has_init = true;
-            let init = self.parse_initializer()?;
+            // C11 6.2.1p7: the declarator is in scope at the end of its own
+            // declarator, so `typeof(self)` in the initializer sees this local
+            // (modpost `__get_unaligned_t`: `(typeof(__pptr))(ptr)`).
+            let mirrored_parse = self.mirror_pending_type(&name, &ty);
+            let init = self.parse_initializer();
+            self.restore_pending_type(&name, mirrored_parse);
+            let init = init?;
             if is_constexpr_local {
                 let is_const_ok = match &init {
                     InitItem::Expr(e) => {
@@ -86,6 +98,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     if let Some(root) = self.last_poison_root.clone() {
                         self.poison_local_symbol(&name, &root);
                         poisoned_fp = Some(Some(root));
+                    } else if let InitItem::Expr(ref e) = init {
+                        if !self.in_dead_state() {
+                            self.record_flag_implication(&name, e);
+                            init_fact = self.assigned_value_fact(&name, e, &ty);
+                        }
                     }
                 }
                 Err(mut err) if self.in_recovery_mode() => {
@@ -106,6 +123,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                     return Err(err);
                 }
+            }
+            if poisoned_fp.is_none() && !self.in_dead_state() {
+                decl_origins = self.declaration_origins(&name, &ty, &init, init_is_null);
             }
         } else {
             if is_constexpr_local {
@@ -135,14 +155,22 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             };
             registered = true;
             if early_registered {
-                if let Some(loc) = self.find_local_mut(&name) {
+                if !self.in_dead_state()
+                    && let Some(loc) = self.find_local_mut(&name)
+                {
                     loc.init = init_state;
                     loc.definitely_null = init_is_null;
                     loc.null_assign_span = null_sp;
+                    loc.value_fact = if init_state == InitState::Initialized {
+                        init_fact
+                    } else {
+                        ValueFact::Unknown
+                    };
+                    loc.origins = std::mem::take(&mut decl_origins);
                 }
             } else {
                 self.register_local(
-                    name,
+                    name.clone(),
                     slot,
                     ty,
                     quals,
@@ -153,6 +181,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     null_sp,
                     span,
                 )?;
+                if !self.in_dead_state()
+                    && let Some(loc) = self.find_local_mut(&name)
+                {
+                    loc.origins = std::mem::take(&mut decl_origins);
+                }
             }
         }
         Ok(registered)

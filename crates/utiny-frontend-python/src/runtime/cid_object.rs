@@ -227,6 +227,7 @@ impl PyIrTypes {
             size: (n_cells as u64) * 8,
             align: 8,
             has_flex_array: false,
+            flex_member: None,
         })
     }
 

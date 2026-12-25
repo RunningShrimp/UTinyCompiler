@@ -21,7 +21,7 @@ impl DeclParser {
             return Ok(Some(self.pending_decls.remove(0)));
         }
         let mut decl_attrs =
-            parse_c23_attributes(&self.tokens, &mut self.index, &self.file, self.source_len)?;
+            parse_leading_attrs(&self.tokens, &mut self.index, &self.file, self.source_len)?;
         if self.peek_kw("_Static_assert") || self.peek_kw("static_assert") {
             parse_static_assert_decl(
                 &self.tokens,
@@ -71,7 +71,7 @@ impl DeclParser {
         let mut is_extern = false;
         while self.tokens.get(self.index).is_some() {
             let a =
-                parse_c23_attributes(&self.tokens, &mut self.index, &self.file, self.source_len)?;
+                parse_leading_attrs(&self.tokens, &mut self.index, &self.file, self.source_len)?;
             decl_attrs.merge(a);
             let Some(tok) = self.tokens.get(self.index) else {
                 break;
@@ -134,12 +134,12 @@ impl DeclParser {
         // complete struct body (`} __attribute__((packed));`); the specifier
         // loop only covers the pre-type position, so consume the rest here.
         while is_declaration_attribute_start(&self.tokens, self.index) {
-            consume_declaration_attribute(
+            decl_attrs.merge(consume_declaration_attribute_attrs(
                 &self.tokens,
                 &mut self.index,
                 &self.file,
                 self.source_len,
-            )?;
+            )?);
         }
         if self.consume_sym(";") {
             return Ok(None);
@@ -175,6 +175,9 @@ impl DeclParser {
             &self.tokens,
             self.index,
         ) {
+            // r18-c60: a leading `*` already collapsed the function-type
+            // base; keep the parenthesized `*` as its own pointer layer.
+            env.specifier_is_fn_type = base_fn_type && !had_stars;
             self.parse_fn_ptr_global(return_type, base_quals, is_static, env)?;
             return Ok(None);
         }

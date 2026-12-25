@@ -147,6 +147,7 @@ fn tys() -> (TypeTable, Tys) {
         size: 16,
         align: 8,
         has_flex_array: false,
+        flex_member: None,
     });
     let func = table.intern(TypeKind::Func {
         params: vec![i64],

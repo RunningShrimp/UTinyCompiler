@@ -21,12 +21,14 @@ use utiny_ir::v2::inst::{FunctionIrV2, InstructionV2, ProgramIrV2};
 use utiny_ir::v2::module::{ExportFunc, ImportFunc, ModuleIrV2};
 use utiny_ir::v2::types::{
     BitFieldSpec, FloatWidth, IntWidth, MAX_BY_VALUE_AGGREGATE_BYTES, NominalId, Qualifiers,
-    StructFieldDef, TypeId, TypeKind, TypeTable, UnionFieldDef,
+    StructFieldDef, StructFlexMember, TypeId, TypeKind, TypeTable, UnionFieldDef,
 };
 
 mod attr_capture;
+mod c11_enum_scope_fn;
 mod c11_env_lookup;
 mod c11_result;
+mod c11_tag_scope_fn;
 mod c11_type;
 mod c11_type_entry_fn;
 mod c11_type_env;
@@ -59,6 +61,9 @@ mod parse_type_specifier_with_quals_fn;
 mod parse_typeof_expr_fn;
 mod parse_union_bitfield_fn;
 mod parse_union_specifier_fn;
+mod predicate_summary;
+mod reserved_init_name_fn;
+pub(crate) use reserved_init_name_fn::reject_reserved_init_name;
 mod restore_tokens_fn;
 mod string_escape_decode_fn;
 mod sync_c11_top_level_fn;
@@ -73,6 +78,7 @@ pub(crate) use attr_capture::{
 pub use c11_result::C11Result;
 pub(crate) use c11_result::{
     C11EnumDef, C11Field, C11StructDef, C11Type, C11TypeEnv, C11UnionDef, C23Attrs, TypedefBinding,
+    flex_member_elem_type,
 };
 pub use c11_type_entry_fn::{
     analyze_project, compile_project, compile_single_tu_module, compile_with_cache,
@@ -89,7 +95,8 @@ pub(crate) use global_var_decl::GlobalVarDecl;
 use incomplete_record_guard_fn::DeferredIncompleteRecord;
 use is_type_specifier_start_fn::parse_param_declarator;
 pub(crate) use is_type_specifier_start_fn::{
-    is_type_specifier_start, parse_declarator, parse_pointer_stars,
+    collapse_fn_ptr_base, is_type_specifier_start, parse_declarator, parse_member_declarator,
+    parse_pointer_stars,
 };
 pub(crate) use parse_array_suffixes_fn::parse_array_suffixes;
 use parse_c11_int_literal_fn::cached_tokens;
@@ -102,7 +109,7 @@ use parse_const_unary_fn::{consume_trailing_quals, parse_const_u64, parse_const_
 use parse_const_val::ConstVal;
 use parse_declaration_attribute_fn::{
     consume_declaration_attribute, consume_declaration_attribute_attrs,
-    is_declaration_attribute_start,
+    is_declaration_attribute_start, parse_leading_attrs,
 };
 use parse_declarator_impl_fn::parse_declarator_impl;
 use parse_enum_specifier_fn::{align_up, expect_slice_sym, parse_enum_specifier};

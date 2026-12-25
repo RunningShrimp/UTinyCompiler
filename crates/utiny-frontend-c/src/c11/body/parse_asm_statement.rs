@@ -27,6 +27,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     /// names are never interpreted.
     pub(super) fn parse_asm_statement(&mut self) -> C11Result<bool> {
         let start = self.current_span();
+        self.clear_all_origins();
         if !(self.consume_kw("asm")
             || self.consume_kw("__asm__")
             || self.consume_kw("__asm")
@@ -83,6 +84,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 "E-C11-SYNTAX",
                 "parse",
                 "the fourth asm section (goto labels) requires `asm goto`",
+            ));
+        }
+        if is_goto && labels.is_empty() {
+            return Err(c11_error(
+                self.file,
+                start,
+                "E-C11-ASM-GOTO-LABEL",
+                "parse",
+                "asm goto requires at least one label",
             ));
         }
         let close = self.expect_sym(")")?;

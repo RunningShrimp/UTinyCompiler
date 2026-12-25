@@ -12,17 +12,23 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             ));
         }
         self.expect_sym("{")?;
+        let body_start = self.index;
+        let pre_flow = self.flow_truthy.clone();
+        // r18-c42: remember the enclosing dead-suppression baseline so every
+        // exit restores the parent's accounting, and track this block's live
+        // sequential flow separately from the inherited `const_dead` count.
+        let entry_const_dead = self.const_dead;
+        let mut active_dead = entry_const_dead;
+        let mut live_flow = entry_const_dead == 0;
+        let mut restored_flow = false;
+        self.flow_restored_fallthrough = false;
         self.block_depth += 1;
         self.label_scopes.push(BTreeMap::new());
         if self.stmt_expr_depth != usize::MAX {
             self.stmt_expr_depth += 1;
         }
         if push_scope {
-            self.scopes.push(BTreeMap::new());
-            self.block_fn_scopes.push(BTreeMap::new());
-            self.env.local_type_scopes.push(BTreeMap::new());
-            self.env.local_typedef_scopes.push(BTreeMap::new());
-            self.emit(InstructionV2::ScopeEnter);
+            self.push_pushed_scope(body_start);
         }
         let mut terminates = false;
         let mut terminated_at: Option<Range<usize>> = None;
@@ -43,11 +49,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.block_depth -= 1;
                 self.label_scopes.pop();
                 if push_scope {
-                    self.scopes.pop();
-                    self.block_fn_scopes.pop();
-                    self.env.local_type_scopes.pop();
-                    self.env.local_typedef_scopes.pop();
+                    self.pop_pushed_scope(false, false);
                 }
+                self.const_dead = entry_const_dead;
+                self.flow_truthy.retain(|f| pre_flow.contains(f));
                 return Err(c11_error(
                     self.file,
                     self.current_span(),
@@ -59,7 +64,8 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             if self.consume_sym(";") {
                 continue;
             }
-            // A `label:` resets reachability inside this block
+            // A `label:` resets reachability inside this block when live
+            // sequential flow reaches it or a reachable `goto` targets it.
             let is_label = matches!(
                 (self.tokens.get(self.index), self.tokens.get(self.index + 1)),
                 (
@@ -67,9 +73,22 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     Some(Token { kind: TokenKind::Symbol(s), .. })
                 ) if s == ":"
             );
-            if is_label {
+            let targeted = is_label
+                && matches!(
+                    self.tokens.get(self.index).map(|t| &t.kind),
+                    Some(TokenKind::Ident(name)) if self.reachable_labels.contains(name)
+                );
+            let label_reachable = is_label && (live_flow || targeted);
+            if label_reachable {
                 terminated_at = None;
                 warned_unreachable = false;
+                if !live_flow || active_dead > 0 {
+                    restored_flow = true;
+                }
+                live_flow = true;
+                active_dead = 0;
+                self.const_dead = 0;
+                terminates = false;
             } else if let Some(ref tspan) = terminated_at {
                 if !warned_unreachable && self.in_recovery_mode() {
                     warned_unreachable = true;
@@ -97,9 +116,19 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.push_warning(w);
                 }
             }
+            // Statements after a terminating statement (including a
+            // constant-true `if` arm that returns/gotos) are provably never
+            // evaluated: type-check them, but suppress run-time-only checks
+            // such as `E-CHECK-UNINIT-READ`. A reachable label resets it.
+            let unreachable = terminated_at.is_some();
+            if unreachable {
+                self.const_dead += 1;
+            }
             self.last_poison_root = None;
             self.cascade_recorded_in_expr = false;
             self.last_terminator_span = None;
+            self.flow_restored_fallthrough = false;
+            let temp_mark = self.temp_slot_checkpoint();
             let prev_idx = self.index;
             let stmt_is_loop_jump = self.peek_kw("break") || self.peek_kw("continue");
             let res = if self.peek_kw("_Static_assert") || self.peek_kw("static_assert") {
@@ -141,8 +170,24 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             } else {
                 self.parse_statement()
             };
+            if unreachable {
+                self.const_dead -= 1;
+            }
             match res {
                 Ok(t) => {
+                    // A nested block that fell through from a reachable label
+                    // restores live flow after the statement. Its own
+                    // `terminates` is false in that case.
+                    if self.flow_restored_fallthrough && !t {
+                        terminated_at = None;
+                        warned_unreachable = false;
+                        live_flow = true;
+                        active_dead = 0;
+                        self.const_dead = 0;
+                        restored_flow = true;
+                        terminates = false;
+                    }
+                    self.flow_restored_fallthrough = false;
                     if t {
                         terminates = true;
                     }
@@ -151,9 +196,15 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         terminated_at = direct_term
                             .or_else(|| self.tokens.get(prev_idx).map(|tok| tok.span.clone()));
                     }
+                    if t || stmt_is_loop_jump {
+                        live_flow = false;
+                    }
+                    self.release_temp_slots(temp_mark);
                 }
                 Err(err) if self.in_recovery_mode() => {
+                    self.flow_restored_fallthrough = false;
                     self.push_diag(err);
+                    self.release_temp_slots(temp_mark);
                     if !self.recover_to_stmt_boundary(prev_idx) {
                         break;
                     }
@@ -165,23 +216,17 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         self.stmt_expr_depth -= 1;
                     }
                     if push_scope {
-                        self.scopes.pop();
-                        self.block_fn_scopes.pop();
-                        self.env.local_type_scopes.pop();
-                        self.env.local_typedef_scopes.pop();
+                        self.pop_pushed_scope(false, false);
                     }
+                    self.const_dead = entry_const_dead;
+                    self.flow_truthy.retain(|f| pre_flow.contains(f));
+                    self.flow_restored_fallthrough = false;
                     return Err(err);
                 }
             }
         }
         if push_scope {
-            self.emit(InstructionV2::ScopeExit);
-            self.block_fn_scopes.pop();
-            self.env.local_typedef_scopes.pop();
-            if let Some(popped) = self.scopes.pop() {
-                self.env.local_type_scopes.pop();
-                self.check_unused_scope(&popped);
-            }
+            self.pop_pushed_scope(true, true);
         }
         // AG-2: the function-body block (`block_depth == 1`; labels are
         // function-scoped in C) finalizes the `asm goto` label table. The
@@ -195,6 +240,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         if self.stmt_expr_depth != usize::MAX {
             self.stmt_expr_depth -= 1;
         }
+        self.flow_restored_fallthrough = restored_flow && live_flow && terminated_at.is_none();
+        self.const_dead = entry_const_dead;
+        self.flow_truthy.retain(|f| pre_flow.contains(f));
         Ok(terminates)
     }
 

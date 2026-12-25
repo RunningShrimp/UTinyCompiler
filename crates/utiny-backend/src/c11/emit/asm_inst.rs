@@ -76,17 +76,21 @@ pub fn emit_asm(w: &mut Writer, inst: &LirInst) {
 }
 
 /// A C string literal for `s`, escaping every byte that cannot appear
-/// literally inside one: `\\` and `\"` keep their C meaning, `\n \r \t \b \f
-/// \v` use their short escapes, and other non-printable bytes use a
+/// literally inside one: `\\`, `\"` and `\?` keep their C meaning, `\n \r \t
+/// \b \f \v` use their short escapes, and other non-printable bytes use a
 /// three-digit octal escape (so a following hex digit is not swallowed the
-/// way `\x` would).
-fn c_quote(s: &str) -> String {
+/// way `\x` would). Every `?` is escaped so the generated text can never
+/// contain a trigraph: the downstream compiler is fixed at `-std=c11`, whose
+/// translation phase 1 would otherwise turn `??=` into `#` and `??/` into
+/// `\` (splicing the next escape into the template).
+pub(super) fn c_quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for &byte in s.as_bytes() {
         match byte {
             b'\\' => out.push_str("\\\\"),
             b'"' => out.push_str("\\\""),
+            b'?' => out.push_str("\\?"),
             b'\n' => out.push_str("\\n"),
             b'\r' => out.push_str("\\r"),
             b'\t' => out.push_str("\\t"),

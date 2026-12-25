@@ -382,3 +382,90 @@ fn asm_goto_with_aggregate_operand_remains_rejected() {
     let src = "struct S { long x; };\nint f(struct S *p)\n{\n    __asm__ __volatile__ goto(\"jmp %l0\" : : \"m\"(*p) : : out);\n    return 1;\nout:\n    return 2;\n}\n";
     expect_rejected("goto-agg", src, "E-C11-ASM-GOTO");
 }
+
+// ============================================================================
+// r19-c1d: LIR matches aggregate memory constraints exactly (no trim) and
+// the remaining invalid shapes stay rejected. Test IDs C1D-30..35.
+// ============================================================================
+
+/// C1D-30: constraints with surrounding whitespace are rejected instead of
+/// being trimmed for the LIR check and emitted verbatim (clang rejects any
+/// whitespace inside a constraint string).
+#[test]
+fn whitespace_padded_memory_constraints_are_rejected() {
+    let cases = [
+        ("out-lead-space", " =m", true),
+        ("out-trail-space", "+m ", true),
+        ("in-padded", " m ", false),
+    ];
+    for (tag, constraint, is_output) in cases {
+        let src = if is_output {
+            format!(
+                "struct S {{ long x; }};\nvoid neg(struct S *p)\n{{\n    __asm__ __volatile__(\"\" : \"{constraint}\"(*p));\n}}\n"
+            )
+        } else {
+            format!(
+                "struct S {{ long x; }};\nvoid neg(struct S *p)\n{{\n    __asm__ __volatile__(\"\" : : \"{constraint}\"(*p));\n}}\n"
+            )
+        };
+        expect_rejected(tag, &src, "E-LIR-UNSUPPORTED-TYPE");
+    }
+}
+
+/// C1D-31: empty/combined/non-memory constraints and `_Complex` operands stay
+/// rejected.
+#[test]
+fn other_aggregate_constraint_shapes_are_rejected() {
+    for (tag, constraint) in [("empty", ""), ("mr", "mr")] {
+        let src = format!(
+            "struct S {{ long x; }};\nvoid neg(struct S *p)\n{{\n    __asm__ __volatile__(\"\" : : \"{constraint}\"(*p));\n}}\n"
+        );
+        expect_rejected(&format!("in-{tag}"), &src, "E-LIR-UNSUPPORTED-TYPE");
+    }
+    for (tag, constraint) in [("eqg", "=g"), ("eqplusm", "=+m")] {
+        let src = format!(
+            "struct S {{ long x; }};\nvoid neg(struct S *p)\n{{\n    __asm__ __volatile__(\"\" : \"{constraint}\"(*p));\n}}\n"
+        );
+        expect_rejected(&format!("out-{tag}"), &src, "E-LIR-UNSUPPORTED-TYPE");
+    }
+    expect_rejected(
+        "complex-m",
+        "void neg(_Complex double *p)\n{\n    __asm__ __volatile__(\"\" : : \"m\"(*p));\n}\n",
+        "E-LIR-UNSUPPORTED-TYPE",
+    );
+}
+
+/// C1D-32: duplicate symbolic operand names fail at least on the object lane
+/// (clang rejects the emitted asm) and publish no object.
+#[test]
+fn duplicate_symbolic_operand_names_fail_object_lane() {
+    let src = r#"void dup(void)
+{
+    unsigned char a[4] = {1, 2, 3, 4};
+    unsigned char b[4] = {5, 6, 7, 8};
+    __asm__ __volatile__("" : [x] "+m"(a) : [x] "m"(b));
+}
+"#;
+    let p = TempProject::new("dup-name", src);
+    let out = run_build(
+        &p,
+        &[
+            "--emit",
+            "obj",
+            "--safety-checks",
+            "off",
+            "--error-format",
+            "short",
+        ],
+        "tu.o",
+    );
+    let msg = combined(&out);
+    assert!(
+        !out.status.success(),
+        "duplicate symbolic operand name must fail the object lane: {msg}"
+    );
+    assert!(
+        !p.path().join("tu.o").exists(),
+        "a failed build must not publish an object"
+    );
+}

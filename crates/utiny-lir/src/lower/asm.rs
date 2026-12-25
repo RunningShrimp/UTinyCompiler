@@ -60,7 +60,9 @@ impl Lowerer<'_> {
 
     /// Aggregate operands are representable only as GNU memory operands:
     /// array/struct/union types (not `Complex`/`TaggedEnum`), a constraint
-    /// that trims to exactly `m`, `=m` or `+m`, and a known non-zero size.
+    /// string that is exactly `m`, `=m` or `+m` (no trimming: the emitter
+    /// prints the constraint verbatim and clang rejects any whitespace inside
+    /// it), and a known non-zero size.
     fn asm_aggregate_memory_bytes(
         &self,
         ty: TypeId,
@@ -72,7 +74,7 @@ impl Lowerer<'_> {
         ) {
             return Ok(None);
         }
-        if !matches!(constraint.trim(), "m" | "=m" | "+m") {
+        if !matches!(constraint, "m" | "=m" | "+m") {
             return Ok(None);
         }
         Ok(self.table.size_of(ty).filter(|&bytes| bytes > 0))

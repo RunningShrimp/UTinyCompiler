@@ -206,7 +206,11 @@ fn emit_line_anchor(
     let end = span.end.max(span.start);
     let loc = index.location(src, span.start, end);
     if anchor.as_ref() != Some(&(span.file.clone(), loc.line)) {
-        w.raw(&format!("#line {} \"{}\"", loc.line, span.file));
+        w.raw(&format!(
+            "#line {} {}",
+            loc.line,
+            super::asm_inst::c_quote(&span.file)
+        ));
         *anchor = Some((span.file.clone(), loc.line));
     }
 }

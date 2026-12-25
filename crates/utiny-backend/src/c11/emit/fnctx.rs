@@ -63,6 +63,9 @@ pub struct FuncCtx {
     pub fixed_allocas: Vec<FixedAlloca>,
     pub phi_temps: Vec<PhiTemp>,
     pub has_dyn_alloca: bool,
+    /// Freestanding lane (r19-c3): float helpers use compiler builtins
+    /// instead of host `<math.h>` functions/macros.
+    pub freestanding: bool,
 }
 
 impl FuncCtx {
@@ -78,6 +81,7 @@ impl FuncCtx {
             fixed_allocas: Vec::new(),
             phi_temps: Vec::new(),
             has_dyn_alloca: false,
+            freestanding: false,
         };
         for (i, ty) in f.params.iter().enumerate() {
             ctx.reg_ty.insert(i as u32, *ty);

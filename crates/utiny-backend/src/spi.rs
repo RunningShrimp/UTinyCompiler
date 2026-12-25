@@ -23,6 +23,12 @@ pub struct CodegenOptions {
     /// Explicit utiny.abi.v1 target triple; the module header and datalayout are
     /// stamped from it. `None` keeps the host default.
     pub target_triple: Option<String>,
+    /// Entry-less unlinked emission (`emit_lir_module_to_c11_unlinked`) writes
+    /// self-contained freestanding C: only clang's freestanding headers,
+    /// explicit prototypes for every external callee and no hosted runtime
+    /// shim. Derived from the manifest `stdlib` flag (`stdlib == false`).
+    /// Default: false (hosted).
+    pub freestanding: bool,
 }
 
 impl Default for CodegenOptions {
@@ -33,6 +39,7 @@ impl Default for CodegenOptions {
             opt_level: 0,
             sources: BTreeMap::new(),
             target_triple: None,
+            freestanding: false,
         }
     }
 }
@@ -45,6 +52,7 @@ impl CodegenOptions {
             opt_level: 0,
             sources,
             target_triple: None,
+            freestanding: false,
         }
     }
 }

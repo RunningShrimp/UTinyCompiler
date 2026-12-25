@@ -27,7 +27,6 @@ pub struct ModuleInfo<'a> {
     /// Position of every function by LIR name, so a call site resolves in one lookup.
     pub index: BTreeMap<&'a str, usize>,
 }
-
 pub fn unsupported(f_name: &str, what: &str) -> Box<Diagnostic> {
     native_codegen_error(
         "E-NATIVE-UNSUPPORTED-INST",
@@ -35,11 +34,11 @@ pub fn unsupported(f_name: &str, what: &str) -> Box<Diagnostic> {
         "keep the program inside the C-family LIR subset the c11-emit backend lowers",
     )
 }
-
 /// Runs the whole pre-scan; `Err` when the module contains an unsupported shape.
 pub fn analyze_module<'a>(
     functions: &'a [LirFunction],
     safety_checks: bool,
+    freestanding: bool,
 ) -> Result<ModuleInfo<'a>, Box<Diagnostic>> {
     let mut ctxs = Vec::with_capacity(functions.len());
     for f in functions {
@@ -54,11 +53,13 @@ pub fn analyze_module<'a>(
     for (idx, f) in functions.iter().enumerate() {
         index.entry(f.name.as_str()).or_insert(idx);
     }
-
     let mut state = ScanState {
         protos: Vec::new(),
         seen: Vec::new(),
-        needs: Needs::default(),
+        needs: Needs {
+            freestanding,
+            ..Needs::default()
+        },
         functions,
         index: &index,
     };
@@ -77,7 +78,6 @@ pub fn analyze_module<'a>(
         index,
     })
 }
-
 /// What the scan has collected so far, plus the module it reads.
 pub(super) struct ScanState<'a> {
     pub(super) protos: Vec<ExternProto>,

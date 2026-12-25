@@ -25,6 +25,7 @@ mod object_cache_dir_fn;
 mod offline_info_fn;
 mod toolchain_forms_fn;
 mod unlinked_module_fn;
+mod unlinked_options_fn;
 
 pub use global_defs_fn::{GlobalConst, GlobalDefIR, GlobalDefs, render_c_def, resolve_global_defs};
 pub use native_build_options::{

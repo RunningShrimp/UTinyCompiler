@@ -28,6 +28,9 @@ pub struct NativeBuildOptions {
     /// Folded into the toolchain fingerprint and therefore into every compile
     /// cache key, argument order included.
     pub cc_args: Vec<String>,
+    /// Manifest `stdlib == false` (entry-less lane only): emit freestanding C
+    /// and append `-ffreestanding` downstream. Default: false (hosted).
+    pub freestanding: bool,
 }
 
 impl Default for NativeBuildOptions {
@@ -44,6 +47,7 @@ impl Default for NativeBuildOptions {
             link_libs: Vec::new(),
             target_triple: None,
             cc_args: Vec::new(),
+            freestanding: false,
         }
     }
 }
@@ -260,6 +264,7 @@ pub(super) fn codegen_options(opts: &NativeBuildOptions) -> CodegenOptions {
         opt_level: opts.opt_level,
         sources: opts.sources.clone(),
         target_triple: opts.target_triple.clone(),
+        freestanding: false,
     }
 }
 

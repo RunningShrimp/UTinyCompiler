@@ -62,6 +62,7 @@ pub fn emit_binop(
     w: &mut Writer,
     fn_name: &str,
     safety: bool,
+    freestanding: bool,
     dst: u32,
     op: BinOpKind,
     ty: LirType,
@@ -78,7 +79,7 @@ pub fn emit_binop(
         ) {
             return Err(unsupported_op(format!("a {op:?} on a {ty:?} value")));
         }
-        emit_float_binop(w, dst, op, ty, &vl, &vr);
+        emit_float_binop(w, dst, op, ty, &vl, &vr, freestanding);
         return Ok(());
     }
     if ty == LirType::Bool {
@@ -102,10 +103,23 @@ pub fn emit_binop(
     Ok(())
 }
 
-fn emit_float_binop(w: &mut Writer, dst: u32, op: BinOpKind, ty: LirType, vl: &str, vr: &str) {
+fn emit_float_binop(
+    w: &mut Writer,
+    dst: u32,
+    op: BinOpKind,
+    ty: LirType,
+    vl: &str,
+    vr: &str,
+    freestanding: bool,
+) {
     let canon = canon_of(ty);
     if op == BinOpKind::Rem {
-        let fmod = if ty == LirType::F32 { "fmodf" } else { "fmod" };
+        let fmod = match (ty == LirType::F32, freestanding) {
+            (true, true) => "__builtin_fmodf",
+            (true, false) => "fmodf",
+            (false, true) => "__builtin_fmod",
+            (false, false) => "fmod",
+        };
         w.line(&format!("v{dst} = {canon}({fmod}({vl}, {vr}));"));
     } else {
         let sym = bin_op_text(op).unwrap_or("+");

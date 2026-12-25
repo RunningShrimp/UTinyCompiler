@@ -15,12 +15,16 @@ pub(super) fn write_struct_typedefs(w: &mut Writer, info: &ModuleInfo, functions
     }
 }
 
-pub(super) fn write_extern_prototypes(w: &mut Writer, info: &ModuleInfo) {
+pub(super) fn write_extern_prototypes(w: &mut Writer, info: &ModuleInfo, freestanding: bool) {
     if info.extern_protos.is_empty() {
         return;
     }
     w.raw("");
-    w.raw("/* External callees the included headers do not declare. */");
+    w.raw(if freestanding {
+        "/* External callees. */"
+    } else {
+        "/* External callees the included headers do not declare. */"
+    });
     for p in &info.extern_protos {
         let params = if p.params.is_empty() {
             if p.is_variadic {

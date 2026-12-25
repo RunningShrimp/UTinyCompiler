@@ -38,6 +38,9 @@ pub(crate) fn build_native_artifact_with_request(
         )
         .map_err(DiagnosticReport::from)?;
     let reuse = cache.reuse;
+    // r19-c3: `stdlib == false` maps to the freestanding entry-less lane. The
+    // explicit-manifest branch captures stdlib=false (`capture_workspace_fn`).
+    let freestanding = input.workspace.as_ref().is_none_or(|w| !w.stdlib);
     let opts = utiny_backend::pipeline::NativeBuildOptions {
         cache_dir: request
             .cache_dir
@@ -53,6 +56,7 @@ pub(crate) fn build_native_artifact_with_request(
         link_libs: request.link_libs.clone(),
         target_triple: request.target_triple.clone(),
         cc_args: request.cc_args.clone(),
+        freestanding,
     };
     let backend = utiny_backend::registry::BackendRegistry::builtin()
         .get(&request.backend)

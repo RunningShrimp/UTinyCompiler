@@ -38,6 +38,9 @@ impl ToolchainDriver {
             "-fno-strict-aliasing",
             "-fwrapv",
         ]);
+        if self.freestanding && !self.extra_cc_args.iter().any(|a| a == "-ffreestanding") {
+            command.arg("-ffreestanding");
+        }
         if debug {
             command.arg("-g");
         }
@@ -188,6 +191,9 @@ impl ToolchainDriver {
     }
 }
 
+#[cfg(test)]
+mod freestanding_command_tests;
+
 // ============================================================================
 // TEST-NATIVE-CC-ARG-03 (FEAT-F-02): downstream compile command construction
 // with the caller's `--cc-arg` flags. The flags are appended, in command line
@@ -209,6 +215,7 @@ mod cc_arg_command_tests {
             fingerprint: "test-fingerprint".to_owned(),
             offline_only: false,
             extra_cc_args: cc_args.iter().map(|arg| (*arg).to_owned()).collect(),
+            freestanding: false,
         }
     }
 

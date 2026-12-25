@@ -75,7 +75,15 @@ pub(super) fn scan_call(
         state.needs.has_heap_shims = true;
         return Ok(());
     }
-    if is_known_external(callee) || state.seen.iter().any(|s| s == callee) {
+    let already_seen = state.seen.iter().any(|s| s == callee);
+    if state.needs.freestanding {
+        // Freestanding declares every external callee explicitly; the four
+        // memory functions use the standard const-qualified prototypes of
+        // `freestanding.rs` instead of a LIR-derived one.
+        if is_freestanding_memory_fn(callee) || already_seen {
+            return Ok(());
+        }
+    } else if is_known_external(callee) || already_seen {
         return Ok(());
     }
     // A variadic tail follows the fixed parameters: the prototype names only
@@ -225,6 +233,10 @@ fn is_known_external(name: &str) -> bool {
 
 fn is_heap_symbol(name: &str) -> bool {
     matches!(name, "malloc" | "calloc" | "realloc" | "free")
+}
+
+fn is_freestanding_memory_fn(name: &str) -> bool {
+    matches!(name, "memcpy" | "memmove" | "memset" | "memcmp")
 }
 
 /// Lowers a call. A result register receives the callee's single result

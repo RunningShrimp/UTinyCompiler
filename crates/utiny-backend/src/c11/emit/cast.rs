@@ -48,6 +48,7 @@ pub fn emit_cast(
     w: &mut Writer,
     fn_name: &str,
     safety: bool,
+    freestanding: bool,
     dst: u32,
     kind: CastKind,
     from: LirType,
@@ -90,7 +91,7 @@ pub fn emit_cast(
                     "a FloatToInt to a non-integer type ({to:?})"
                 )));
             };
-            emit_float_to_int(w, dst, t, &vs, min_f, max_f, safety);
+            emit_float_to_int(w, dst, t, &vs, (min_f, max_f), safety, freestanding);
         }
     }
     Ok(())
@@ -122,26 +123,39 @@ fn emit_float_to_int(
     dst: u32,
     t: &str,
     vs: &str,
-    min_f: &str,
-    max_f: &str,
+    bounds: (&str, &str),
     safety: bool,
+    freestanding: bool,
 ) {
+    let (min_f, max_f) = bounds;
     // The f32 -> f64 widening is exact, matching the interpreter's
     // `f64::from(f32::from_bits(..))`; `min_f`/`max_f` are the exact bounds
     // of the target type.
+    let trunc_fn = if freestanding {
+        "__builtin_trunc"
+    } else {
+        "trunc"
+    };
+    let isfinite_fn = if freestanding {
+        "__builtin_isfinite"
+    } else {
+        "isfinite"
+    };
     w.open("{");
     w.line(&format!("double utiny_fv = (double){vs};"));
-    w.line("double utiny_tr = trunc(utiny_fv);");
+    w.line(&format!("double utiny_tr = {trunc_fn}(utiny_fv);"));
     let in_range = format!("utiny_tr >= {min_f} && utiny_tr < {max_f}");
     if safety {
-        w.open(&format!("if (!isfinite(utiny_fv) || !({in_range})) {{"));
+        w.open(&format!(
+            "if (!{isfinite_fn}(utiny_fv) || !({in_range})) {{"
+        ));
         emit_trap(w, "E-VM-FLOAT-TO-INT");
         w.close("}");
         w.line(&format!("v{dst} = ({t})utiny_tr;"));
     } else {
         // Defined fallback: a non-finite or out-of-range value yields 0.
         w.line(&format!(
-            "v{dst} = (isfinite(utiny_fv) && ({in_range})) ? ({t})utiny_tr : ({t})0;"
+            "v{dst} = ({isfinite_fn}(utiny_fv) && ({in_range})) ? ({t})utiny_tr : ({t})0;"
         ));
     }
     w.close("}");

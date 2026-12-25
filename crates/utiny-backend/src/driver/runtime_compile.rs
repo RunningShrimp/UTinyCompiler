@@ -138,6 +138,7 @@ mod cc_arg_runtime_tests {
             fingerprint: "test-fingerprint".to_owned(),
             offline_only: false,
             extra_cc_args: vec!["-ffreestanding".to_owned(), "-mno-red-zone".to_owned()],
+            freestanding: false,
         };
         let command = driver.runtime_compile_command(
             Path::new("cache/v4/rt/libutiny_rt_core_x.c"),

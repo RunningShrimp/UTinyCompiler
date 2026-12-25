@@ -37,6 +37,9 @@ pub struct ToolchainOptions {
     /// appended to every compile command, never to a link command, and folded
     /// into the toolchain fingerprint.
     pub cc_args: Vec<String>,
+    /// Append `-ffreestanding` to the fixed C compile flag set (entry-less
+    /// freestanding lane only). Default: false.
+    pub freestanding: bool,
 }
 
 /// Highest -O level the host compiler is asked for.
@@ -61,6 +64,9 @@ pub struct ToolchainDriver {
     /// applied to link commands.
     extra_cc_args: Vec<String>,
     offline_only: bool,
+    /// Entry-less freestanding lane: the fixed C flag set carries
+    /// `-ffreestanding` (unless the caller already supplied it).
+    freestanding: bool,
 }
 
 impl ToolchainDriver {
@@ -76,6 +82,7 @@ impl ToolchainDriver {
             fingerprint,
             extra_cc_args: Vec::new(),
             offline_only: true,
+            freestanding: false,
         }
     }
 
@@ -109,6 +116,9 @@ impl ToolchainDriver {
                 material.push(0);
             }
         }
+        if opts.freestanding {
+            material.extend_from_slice(b"\0-ffreestanding");
+        }
         let fingerprint = hex_digest(&material);
 
         Ok(Self {
@@ -120,6 +130,7 @@ impl ToolchainDriver {
             fingerprint,
             extra_cc_args: opts.cc_args,
             offline_only: false,
+            freestanding: opts.freestanding,
         })
     }
 

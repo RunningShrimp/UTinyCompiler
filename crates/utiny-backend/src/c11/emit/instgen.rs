@@ -58,7 +58,18 @@ pub fn emit_inst(
             rhs,
             checked,
         } => {
-            emit_binop(w, fn_name, safety, dst.0, *op, *ty, lhs.0, rhs.0, *checked)?;
+            emit_binop(
+                w,
+                fn_name,
+                safety,
+                ctx.freestanding,
+                dst.0,
+                *op,
+                *ty,
+                lhs.0,
+                rhs.0,
+                *checked,
+            )?;
         }
         LirInst::UnOp {
             dst,
@@ -76,7 +87,17 @@ pub fn emit_inst(
             from,
             to,
             src,
-        } => emit_cast(w, fn_name, safety, dst.0, *kind, *from, *to, src.0)?,
+        } => emit_cast(
+            w,
+            fn_name,
+            safety,
+            ctx.freestanding,
+            dst.0,
+            *kind,
+            *from,
+            *to,
+            src.0,
+        )?,
         LirInst::Gep { .. }
         | LirInst::PtrDiff { .. }
         | LirInst::Load { .. }

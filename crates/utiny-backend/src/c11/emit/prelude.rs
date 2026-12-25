@@ -18,6 +18,9 @@ pub struct Needs {
     pub has_f64_bits: bool,
     pub has_heap_shims: bool,
     pub has_dyn_alloca: bool,
+    /// The module is emitted on the freestanding lane (r19-c3): only clang's
+    /// freestanding headers, libc-free trap and explicit external prototypes.
+    pub freestanding: bool,
 }
 
 impl Needs {
@@ -32,6 +35,14 @@ impl Needs {
 const TRAP_C: &str = r#"static _Noreturn void utiny_trap(const char *kind, const char *code) {
     (void)fprintf(stderr, "utiny runtime trap: %s (%s)\n", kind, code);
     exit(1);
+}
+"#;
+
+/// Freestanding trap: no stdio, no `exit`, just the compiler's trap builtin.
+const FREESTANDING_TRAP_C: &str = r#"static _Noreturn void utiny_trap(const char *kind, const char *code) {
+    (void)kind;
+    (void)code;
+    __builtin_trap();
 }
 "#;
 
@@ -173,9 +184,13 @@ static void utiny_dyn_release(struct utiny_alloca_rec **head) {
 "#;
 
 /// Emits the C source of every helper the module needs, in dependency order.
-pub fn write_prelude(w: &mut crate::c11::emit::writer::Writer, needs: &Needs) {
+pub fn write_prelude(w: &mut crate::c11::emit::writer::Writer, needs: &Needs, freestanding: bool) {
     if needs.is_trap {
-        w.raw(TRAP_C);
+        w.raw(if freestanding {
+            FREESTANDING_TRAP_C
+        } else {
+            TRAP_C
+        });
     }
     if needs.has_canon32 {
         w.raw(CANON_F32_C);
@@ -189,10 +204,12 @@ pub fn write_prelude(w: &mut crate::c11::emit::writer::Writer, needs: &Needs) {
     if needs.has_f64_bits {
         w.raw(F64_BITS_C);
     }
-    if needs.has_heap_shims {
+    // The heap / dynamic-alloca shims are hosted-runtime helpers; the
+    // freestanding pre-scan refuses any module that needs them.
+    if !freestanding && needs.has_heap_shims {
         w.raw(HEAP_SHIMS_C);
     }
-    if needs.has_dyn_alloca {
+    if !freestanding && needs.has_dyn_alloca {
         w.raw(DYN_ALLOCA_C);
     }
 }

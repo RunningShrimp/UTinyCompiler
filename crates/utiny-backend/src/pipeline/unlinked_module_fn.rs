@@ -23,6 +23,7 @@ use super::native_build_options::{
 use super::object_cache_dir_fn::object_cache_dir;
 use super::offline_info_fn::offline_info;
 use super::toolchain_forms_fn::write_artifact;
+use super::unlinked_options_fn::{discover_driver_unlinked, unlinked_codegen_options};
 
 pub fn build_native_unlinked_modules(
     modules: &[VerifiedModuleIrV2],
@@ -56,13 +57,7 @@ pub fn build_native_unlinked_modules(
         ));
     }
     let module = sorted[0];
-    let cg_opts = CodegenOptions {
-        debug: opts.debug,
-        safety_checks: opts.safety_checks,
-        opt_level: opts.opt_level,
-        sources: opts.sources.clone(),
-        target_triple: opts.target_triple.clone(),
-    };
+    let cg_opts = unlinked_codegen_options(opts);
     match backend.pipeline_input() {
         PipelineInput::VerifiedIrV2 => {
             emit_verified_module(module, out_path, emit, &cg_opts, opts, backend)
@@ -126,7 +121,7 @@ fn emit_lir_module(
         write_artifact(out_path, c_text.as_bytes(), "c11")?;
         return Ok(offline_info(out_path, emit, String::new(), true));
     }
-    let driver = discover_driver(opts)?;
+    let driver = discover_driver_unlinked(opts)?;
     let obj = driver.compile_c_text_to_object(&c_text, opts.opt_level, opts.debug)?;
     write_artifact(out_path, &obj, "object")?;
     Ok(NativeBuildInfo {

@@ -85,6 +85,7 @@ mod asm_cc_arg_command_tests {
             fingerprint: "test-fingerprint".to_owned(),
             offline_only: false,
             extra_cc_args: cc_args.iter().map(|arg| (*arg).to_owned()).collect(),
+            freestanding: false,
         }
     }
 

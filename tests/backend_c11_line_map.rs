@@ -57,6 +57,7 @@ fn opts(safety_checks: bool) -> CodegenOptions {
             .into_iter()
             .collect(),
         target_triple: None,
+        freestanding: false,
     }
 }
 

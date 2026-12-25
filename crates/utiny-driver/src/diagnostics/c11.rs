@@ -8,6 +8,13 @@ pub(super) fn add_c11_rules(reg: &mut ExplainRegistry) {
         C11_PROFILES,
         &[
             (
+                "E-C11-ASM-OPERAND",
+                "type_check",
+                "unsupported inline assembly operand shape for an array in C11",
+                "an array used as an `m` operand must use the exact constraint string `m` so the whole array storage is addressed; alternative constraints such as `rm`, `mr` or `m|r` are rejected because the downstream compiler could select a non-memory alternative, and memory operands whose array size is not a compile-time constant are rejected",
+                "asm",
+            ),
+            (
                 "E-C11-CALL-TYPE",
                 "type_check",
                 "C11 call argument count or type mismatch",

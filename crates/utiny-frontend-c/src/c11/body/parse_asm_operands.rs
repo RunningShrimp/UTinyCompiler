@@ -1,4 +1,5 @@
 use super::*;
+use utiny_ir::v2::types::TypeId;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// Parses one operand list. Output operands lower to the address of the
@@ -85,8 +86,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 };
                 self.env.intern_ir(target)
             } else {
-                let val_ty = self.lower_expr_decayed(&expr)?;
-                self.env.intern_ir(&val_ty)
+                self.lower_asm_input_operand(&expr, &constraint)?
             };
             self.expect_sym(")")?;
             operands.push(AsmOperandV2 {
@@ -100,6 +100,118 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// Lowers an asm input operand. Arrays with the exact `m` constraint
+    /// address their storage like outputs; arrays whose constraint merely
+    /// includes `m` as one alternative (`rm`, `m|r`) are rejected because the
+    /// downstream compiler could pick a non-memory alternative and the decayed
+    /// pointer would be miscompiled; every other constraint decays arrays to
+    /// pointers as before.
+    fn lower_asm_input_operand(&mut self, expr: &Expr, constraint: &str) -> C11Result<TypeId> {
+        let static_ty = self.expr_static_ty(expr);
+        let array_ty = static_ty.as_ref().map(|t| t.strip_aligned());
+        match array_ty {
+            Some(C11Type::Array(elem, _)) if constraint == "m" => {
+                // `extern T name[]` carries a length-1 placeholder in the
+                // C11 type environment; it has no known storage size.
+                if let Expr::Var(name, _) = expr
+                    && self.var_resolves_to_local(name)
+                    && self.env.global_unsized_externs.contains(name)
+                {
+                    return self.lower_sizeless_array_memory_input(expr, elem);
+                }
+                // String literals are array lvalues but have no addressable
+                // declaration expression of their own; lower their value
+                // pointer and retype it as a pointer to the array object.
+                if matches!(expr, Expr::StringLit(..) | Expr::WideStringLit(..)) {
+                    let arr_ty = static_ty.clone().expect("array static type");
+                    let val_ty = self.lower_expr_decayed(expr)?;
+                    return self.cast_array_memory_input(expr, &val_ty, &arr_ty);
+                }
+                let ptr_ty = self.lower_addr_of(expr, &expr.span())?;
+                let C11Type::Pointer { target, .. } = ptr_ty else {
+                    return Err(self.asm_operand_error(
+                        expr,
+                        "asm array memory operand must be addressable",
+                    ));
+                };
+                if !matches!(target.strip_aligned(), C11Type::Array(..)) {
+                    return Err(self.asm_operand_error(
+                        expr,
+                        "asm array memory operand must address an array",
+                    ));
+                }
+                Ok(self.env.intern_ir(&target))
+            }
+            Some(C11Type::IncompleteArray(elem)) if constraint == "m" => {
+                self.lower_sizeless_array_memory_input(expr, elem)
+            }
+            Some(C11Type::Vla(elem)) if constraint == "m" => {
+                self.lower_sizeless_array_memory_input(expr, elem)
+            }
+            Some(C11Type::Array(..) | C11Type::IncompleteArray(..) | C11Type::Vla(..))
+                if constraint_has_m(constraint) =>
+            {
+                Err(self.asm_operand_error(
+                    expr,
+                    &format!(
+                        "asm array operand cannot use constraint \"{constraint}\": an array requires the exact `m` constraint"
+                    ),
+                ))
+            }
+            _ => {
+                let val_ty = self.lower_expr_decayed(expr)?;
+                Ok(self.env.intern_ir(&val_ty))
+            }
+        }
+    }
+
+    /// An incomplete array or VLA has no compile-time size. Route it through
+    /// the aggregate memory path with array length 0 so LIR's existing
+    /// "aggregate operand needs a known non-zero size" refusal
+    /// (`E-LIR-UNSUPPORTED-TYPE`) rejects it; it never reaches codegen.
+    fn lower_sizeless_array_memory_input(
+        &mut self,
+        expr: &Expr,
+        elem: &C11Type,
+    ) -> C11Result<TypeId> {
+        let val_ty = self.lower_expr_decayed(expr)?;
+        let array_ty = C11Type::Array(Box::new(elem.clone()), 0);
+        self.cast_array_memory_input(expr, &val_ty, &array_ty)
+    }
+
+    fn cast_array_memory_input(
+        &mut self,
+        expr: &Expr,
+        val_ty: &C11Type,
+        array_ty: &C11Type,
+    ) -> C11Result<TypeId> {
+        let from = self.env.intern_ir(val_ty);
+        let ptr_ty = C11Type::Pointer {
+            target: Box::new(array_ty.clone()),
+            quals: Qualifiers::default(),
+        };
+        let to = self.env.intern_ir(&ptr_ty);
+        if from != to {
+            self.emit(InstructionV2::CastAt {
+                from,
+                to,
+                mode: CastMode::PtrToPtr,
+                source: self.span(&expr.span()),
+            });
+        }
+        Ok(self.env.intern_ir(array_ty))
+    }
+
+    fn asm_operand_error(&self, expr: &Expr, message: &str) -> Box<Diagnostic> {
+        c11_error(
+            self.file,
+            expr.span(),
+            "E-C11-ASM-OPERAND",
+            "type_check",
+            message,
+        )
     }
 
     /// A comma-separated clobber list; each clobber may be a run of adjacent
@@ -128,4 +240,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         }
         Ok(())
     }
+}
+
+/// Whether `m` is one of the `|`-separated constraint alternatives, after
+/// trimming each alternative (so `rm`, `mr`, `m|r` and `" m "` all count).
+fn constraint_has_m(constraint: &str) -> bool {
+    constraint.split('|').any(|alt| alt.trim().contains('m'))
 }

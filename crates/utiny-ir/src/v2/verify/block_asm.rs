@@ -35,6 +35,20 @@ pub(super) fn verify_asm(
                     ));
                 }
             }
+        } else if matches!(require_type(table, op.ty)?, TypeKind::Array { .. }) {
+            // Array memory inputs lower to the array object's address, like
+            // output operands: the stack slot is the pointer to `op.ty`, not
+            // an array value.
+            let slot = stack.pop().ok_or_else(stack_err)?;
+            match require_type(table, slot)? {
+                TypeKind::Pointer { target, .. } if *target == op.ty => {}
+                _ => {
+                    return Err(invalid(
+                        "E-IR-TYPE",
+                        "asm array memory input must be a pointer to the array type",
+                    ));
+                }
+            }
         } else {
             pop_expect(stack, op.ty)?;
         }

@@ -102,11 +102,16 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         Ok(())
     }
 
-    /// Lowers an asm input operand. Arrays with the exact `m` constraint
-    /// address their storage like outputs; arrays whose constraint merely
-    /// includes `m` as one alternative (`rm`, `m|r`) are rejected because the
-    /// downstream compiler could pick a non-memory alternative and the decayed
-    /// pointer would be miscompiled; every other constraint decays arrays to
+    /// Lowers an asm input operand.
+    ///
+    /// Memory-operand contract: every lvalue memory operand (scalar outputs,
+    /// aggregate and array inputs/outputs) denotes the original object's
+    /// storage; only a non-lvalue aggregate input is a copy. Arrays and
+    /// struct/union lvalues with the exact `m` constraint address their
+    /// storage like outputs. A constraint that merely includes `m` as one
+    /// alternative (`rm`, `m|r`) is rejected for arrays (the downstream
+    /// compiler could pick a non-memory alternative and the decayed pointer
+    /// would be miscompiled); every other constraint decays arrays to
     /// pointers as before.
     fn lower_asm_input_operand(&mut self, expr: &Expr, constraint: &str) -> C11Result<TypeId> {
         let static_ty = self.expr_static_ty(expr);
@@ -151,6 +156,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
             Some(C11Type::Vla(elem)) if constraint == "m" => {
                 self.lower_sizeless_array_memory_input(expr, elem)
+            }
+            Some(C11Type::Struct(_) | C11Type::Union(_))
+                if constraint == "m" && asm_input_lvalue(expr) =>
+            {
+                self.lower_aggregate_memory_input(expr)
             }
             Some(C11Type::Array(..) | C11Type::IncompleteArray(..) | C11Type::Vla(..))
                 if constraint_has_m(constraint) =>
@@ -206,7 +216,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         Ok(self.env.intern_ir(array_ty))
     }
 
-    fn asm_operand_error(&self, expr: &Expr, message: &str) -> Box<Diagnostic> {
+    pub(super) fn asm_operand_error(&self, expr: &Expr, message: &str) -> Box<Diagnostic> {
         c11_error(
             self.file,
             expr.span(),
@@ -248,4 +258,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 /// trimming each alternative (so `rm`, `mr`, `m|r` and `" m "` all count).
 fn constraint_has_m(constraint: &str) -> bool {
     constraint.split('|').any(|alt| alt.trim().contains('m'))
+}
+
+/// Syntactic lvalue shapes `lower_addr_of` can address. Checked before any
+/// lowering attempt because a failed `lower_addr_of` may already have
+/// emitted IR.
+fn asm_input_lvalue(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Var(..) | Expr::Field(..) | Expr::Arrow(..) | Expr::Index(..) | Expr::Deref(..)
+    )
 }

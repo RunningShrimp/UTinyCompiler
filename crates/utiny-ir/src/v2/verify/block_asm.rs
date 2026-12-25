@@ -6,8 +6,10 @@ use crate::v2::types::*;
 
 /// `AsmAt` consumes one stack slot per operand and produces nothing: output
 /// operands carry the pointer written through, input operands carry the value
-/// read. The instruction stays an opaque leaf - every mid-end pass treats it
-/// as an effect barrier and the VM refuses to execute it (E-VM-ASM).
+/// read. An aggregate `m` input that addresses an lvalue carries the pointer
+/// to its storage; a non-lvalue aggregate keeps the value copy. The
+/// instruction stays an opaque leaf - every mid-end pass treats it as an
+/// effect barrier and the VM refuses to execute it (E-VM-ASM).
 pub(super) fn verify_asm(
     inst: &InstructionV2,
     stack: &mut Vec<TypeId>,
@@ -48,6 +50,26 @@ pub(super) fn verify_asm(
                         "asm array memory input must be a pointer to the array type",
                     ));
                 }
+            }
+        } else if matches!(
+            require_type(table, op.ty)?,
+            TypeKind::Struct { .. } | TypeKind::Union { .. }
+        ) {
+            // A lvalue struct/union `m` input lowers to the address of the
+            // object (`lower_addr_of`), so the stack slot is the pointer to
+            // `op.ty`; a non-lvalue aggregate input keeps the value copy and
+            // arrives as the aggregate value itself. Constraints other than
+            // the exact `m` stay rejected by LIR.
+            let slot = stack.pop().ok_or_else(stack_err)?;
+            let is_address = matches!(
+                require_type(table, slot)?,
+                TypeKind::Pointer { target, .. } if *target == op.ty
+            );
+            if !is_address && slot != op.ty {
+                return Err(invalid(
+                    "E-IR-TYPE",
+                    "asm aggregate input must be the aggregate value or a pointer to it",
+                ));
             }
         } else {
             pop_expect(stack, op.ty)?;

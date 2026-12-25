@@ -6,8 +6,9 @@
 //! `invpcid`). LIR has no aggregate type (aggregates are pointers to stack
 //! memory), so each accepted operand carries its byte size and `c11-emit`
 //! prints `*(unsigned char (*)[n])vR`, giving clang the whole object and its
-//! exact size. Inputs use the aggregate copy pointer (read-only); outputs and
-//! read-write operands use the original lvalue address. Every other shape -
+//! exact size. Lvalue input operands and outputs/read-write operands all use
+//! the original lvalue address; only a non-lvalue aggregate input uses a
+//! copy. Every other shape -
 //! non-memory constraints (`r`/`rm`/`=r`/`+r`/`i`/`g`...), zero-sized or
 //! incomplete aggregates, and `asm goto` with aggregate operands - stays
 //! rejected.
@@ -240,20 +241,22 @@ void red_array_out(void)
     }
 }
 
-/// Runtime semantics via the emitted C text and a clang-built driver: an
-/// input `m` aggregate sees a read-only copy (writes do not reach the source
-/// object), `=m` writes the original lvalue, and `+m` reads and writes it.
+/// Runtime semantics via the emitted C text and a clang-built driver: a
+/// lvalue input `m` aggregate reads the source object (the template's store
+/// reaches it), `=m` writes the original lvalue, and `+m` reads and writes it.
 #[test]
 fn aggregate_memory_runtime_semantics() {
     let src = r#"struct pair { unsigned char a; unsigned char b; };
 
-unsigned int red_input_copy(unsigned int seed)
+unsigned int red_input_read(unsigned int seed)
 {
     struct pair s;
     s.a = (unsigned char)seed;
     s.b = 7;
-    __asm__ __volatile__("movb $0x7f, %[x]" : : [x] "m"(s) : "memory");
-    return (unsigned int)s.a;
+    unsigned int out = 0;
+    __asm__ __volatile__("movzbl %[x], %[o]"
+        : [o] "=r"(out) : [x] "m"(s) : "memory");
+    return out;
 }
 
 unsigned int red_out_write(struct pair *p)
@@ -269,13 +272,13 @@ unsigned int red_plus_rw(struct pair *p)
 }
 "#;
     let driver = r#"struct pair { unsigned char a; unsigned char b; };
-extern unsigned int red_input_copy(unsigned int seed);
+extern unsigned int red_input_read(unsigned int seed);
 extern unsigned int red_out_write(struct pair *p);
 extern unsigned int red_plus_rw(struct pair *p);
 int main(void)
 {
     struct pair p;
-    if (red_input_copy(5) != 5) return 11;
+    if (red_input_read(5) != 5 || red_input_read(9) != 9) return 11;
     p.a = 0; p.b = 7;
     if (red_out_write(&p) != 0x2a) return 12;
     if (p.a != 0x2a || p.b != 7) return 13;

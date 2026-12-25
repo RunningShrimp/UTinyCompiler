@@ -646,7 +646,10 @@ fn c1k_06_safety_off_emits_no_null_trap_for_asm_memory_operands() {
 
 /// C1K-07: generated C is byte-identical to the starting binary under
 /// `--safety-checks off` for asm memory operands and under `--safety-checks
-/// on` for programs without asm.
+/// on` for programs without asm. The byte comparison runs on the hosted
+/// manifest (`stdlib=true`): the byte-identical promise holds only on the
+/// hosted channel, while `stdlib=false` entry-less text is the freestanding
+/// lane (r19-c3) and changes with later cards.
 #[test]
 fn c1k_07_generated_c_is_byte_identical_to_the_starting_binary() {
     let Some(base) = baseline_bin() else {
@@ -668,7 +671,10 @@ int subscripts(int *p) { return p[1] + p[2]; }
         ("plain-on", "on", plain_src, true),
     ];
     for (tag, safety, src, stderr_empty) in cases {
-        let p = TempProject::new(tag, src);
+        // Byte-identical output to the starting binary is only promised on the
+        // hosted channel (stdlib=true); `stdlib=false` entry-less text is the
+        // freestanding lane and changes with later cards.
+        let p = TempProject::with_stdlib(tag, src, true);
         let extra = [
             "--emit",
             "c11",

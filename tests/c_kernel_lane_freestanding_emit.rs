@@ -3,7 +3,7 @@
 //! prototypes for every external callee, a libc-free trap, no heap/dynamic
 //! alloca shims and `-ffreestanding` on the downstream compile command.
 //! Hosted (`stdlib=true`) text and the `--emit exe` lane stay byte-identical.
-//! Test IDs: C3-01..C3-08.
+//! Test IDs: C3-01..C3-14.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -122,6 +122,68 @@ fn has_word(text: &str, word: &str) -> bool {
     })
 }
 
+/// True when `name` is called as a bare function: the character before
+/// `name(` is not an identifier character, so a compiler builtin such as
+/// `__builtin_trunc(` does not count as the bare `trunc(` call.
+fn has_bare_call(text: &str, name: &str) -> bool {
+    let is_id = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let needle = format!("{name}(");
+    text.match_indices(&needle)
+        .any(|(i, _)| text[..i].chars().next_back().is_none_or(|c| !is_id(c)))
+}
+
+/// Every line that declares or defines a function named `name` (prototype,
+/// forward declaration, or definition). Call sites and comments are excluded,
+/// so a second declaration in any spelling changes the count.
+fn declaration_lines<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+    let is_id = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let needle = format!("{name}(");
+    text.lines()
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("/*") || trimmed.starts_with('*') || trimmed.starts_with("//") {
+                return false;
+            }
+            let mut pos = None;
+            for (i, _) in line.match_indices(&needle) {
+                let before = line[..i].chars().next_back();
+                if before.is_none_or(|c| !is_id(c)) {
+                    pos = Some(i);
+                    break;
+                }
+            }
+            let Some(pos) = pos else {
+                return false;
+            };
+            let prefix = line[..pos].trim_end();
+            if prefix.is_empty()
+                || prefix.contains('=')
+                || prefix.contains('(')
+                || prefix.contains(';')
+                || prefix.contains(',')
+                || prefix.ends_with("return")
+            {
+                return false;
+            }
+            let rest = line[pos + needle.len()..].trim_end();
+            rest.ends_with(';') || rest.ends_with('{')
+        })
+        .collect()
+}
+
+fn assert_hosted_compile_argv(actual: &[String], expected: &[&str], ctx: &str) {
+    let refs: Vec<&str> = actual.iter().map(String::as_str).collect();
+    assert_eq!(
+        refs.as_slice(),
+        expected,
+        "{ctx}: complete downstream compile argv must equal the pre-c3 baseline"
+    );
+    assert!(
+        !actual.iter().any(|a| a == "-ffreestanding"),
+        "{ctx}: hosted compile argv must not carry -ffreestanding: {actual:?}"
+    );
+}
+
 fn prototype_line<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let needle = format!(" {name}(");
     text.lines().find(|l| {
@@ -156,6 +218,14 @@ fn defined_symbols(p: &TempProject, obj: &str) -> Vec<String> {
     nm_output(p, obj, args)
         .lines()
         .filter_map(|l| l.split_whitespace().last().map(str::to_owned))
+        .collect()
+}
+
+fn undefined_symbols(p: &TempProject, obj: &str) -> Vec<String> {
+    nm_output(p, obj, &["-u"])
+        .lines()
+        .filter_map(|l| l.split_whitespace().last().map(str::to_owned))
+        .filter(|s| s != "U")
         .collect()
 }
 
@@ -585,6 +655,57 @@ fn run_with_fake_cc(
         .expect("fake cc must see a compile invocation")
 }
 
+/// Captures the downstream compile argv through a fake cc that records every
+/// argument and exits non-zero, so the build fails after the command is built.
+/// `--version` is answered so toolchain discovery still succeeds.
+#[cfg(unix)]
+fn capture_compile_argv_with_failing_cc(
+    p: &TempProject,
+    manifest: &str,
+    src: &str,
+    extra: &[&str],
+    out: &str,
+) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let log = p.path().join("cc-invocations.log");
+    let cc = p.path().join("failing-cc.sh");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'fake-cc 1.0'; exit 0; fi\nif [ \"$1\" = \"-dumpmachine\" ]; then echo '{triple}'; exit 0; fi\nprintf '%s\\n' --utiny-call-- >> '{log}'\nprintf '%s\\n' \"$@\" >> '{log}'\nexit 1\n",
+        triple = TRIPLE,
+        log = log.display()
+    );
+    fs::write(&cc, script).expect("write failing fake cc");
+    fs::set_permissions(&cc, fs::Permissions::from_mode(0o755)).expect("chmod failing fake cc");
+    p.write("tu.c", src);
+    p.write("project.json", manifest);
+    let cc_text = cc.to_str().expect("utf8 cc path");
+    let mut args: Vec<&str> = vec!["--cc", cc_text];
+    args.extend_from_slice(extra);
+    let result = run_utiny_build(p, &args, out);
+    let msg = stderr_of(&result);
+    assert!(
+        !result.status.success(),
+        "a cc that exits non-zero must fail the build: {msg}"
+    );
+    assert!(
+        !p.path().join(out).exists(),
+        "a failed build must not publish {out}"
+    );
+    let log_text = fs::read_to_string(&log).expect("read failing fake cc log");
+    let mut invocations: Vec<Vec<String>> = Vec::new();
+    for line in log_text.lines() {
+        if line == "--utiny-call--" {
+            invocations.push(Vec::new());
+        } else if let Some(cur) = invocations.last_mut() {
+            cur.push(line.to_owned());
+        }
+    }
+    invocations
+        .into_iter()
+        .find(|v| v.iter().any(|a| a == "-c"))
+        .unwrap_or_else(|| panic!("fake cc must see a compile invocation; log={log_text:?}"))
+}
+
 // C3-06: hosted (`stdlib=true`) text is byte-identical to the pre-c3 baseline
 // and its downstream command carries no `-ffreestanding`; `stdlib=false`
 // `--emit exe` also stays on the hosted lane.
@@ -831,6 +952,463 @@ fn c3_08_freestanding_parity_and_opt_levels() {
         assert!(
             !bytes.is_empty(),
             "--opt-level {level} object must not be empty"
+        );
+    }
+}
+
+// C3-09: a freestanding float module uses compiler builtins instead of the
+// hosted <math.h> functions (so an implicit declaration never hides the
+// dependency), compiles downstream with `-ffreestanding`, and keeps the same
+// text shape under `--safety-checks on` where the conversion traps.
+#[test]
+fn c3_09_freestanding_float_uses_builtins_and_compiles_downstream() {
+    let src = "int to_int(double d) { return (int)d; }\ndouble mix(double a, double b) { return a * b + 1.0; }\n";
+    for safety in ["off", "on"] {
+        let p = TempProject::new(&format!("c3-09-{safety}"));
+        let out = build(
+            &p,
+            FREESTANDING_MANIFEST,
+            src,
+            &["--emit", "c11", "--safety-checks", safety],
+            "gen.c",
+        );
+        assert!(
+            out.status.success(),
+            "safety={safety}: freestanding float c11 must emit: {}",
+            stderr_of(&out)
+        );
+        let text = fs::read_to_string(p.path().join("gen.c")).expect("read gen.c");
+        assert_eq!(
+            includes_of(&text).as_slice(),
+            &FREESTANDING_INCLUDES,
+            "safety={safety}: freestanding includes must keep the freestanding set:\n{text}"
+        );
+        assert!(
+            !text.contains("<math.h>"),
+            "safety={safety}: freestanding float text must not include <math.h>:\n{text}"
+        );
+        assert!(
+            text.contains("__builtin_trunc("),
+            "safety={safety}: float-to-int must truncate with __builtin_trunc:\n{text}"
+        );
+        assert!(
+            text.contains("__builtin_isfinite("),
+            "safety={safety}: float-to-int must range-check with __builtin_isfinite:\n{text}"
+        );
+        for bare in ["trunc", "isfinite", "fmod"] {
+            assert!(
+                !has_bare_call(&text, bare),
+                "safety={safety}: bare `{bare}(` call must not appear in freestanding text:\n{text}"
+            );
+        }
+        if safety == "on" {
+            assert!(
+                text.contains(
+                    "utiny_trap(\"invalid float-to-int conversion\", \"E-VM-FLOAT-TO-INT\");"
+                ),
+                "safety=on: out-of-range conversion must use the freestanding trap:\n{text}"
+            );
+            assert!(
+                text.contains("__builtin_trap();"),
+                "safety=on: the trap must be libc-free:\n{text}"
+            );
+        }
+        let obj = build(
+            &p,
+            FREESTANDING_MANIFEST,
+            src,
+            &["--emit", "obj", "--safety-checks", safety],
+            "tu.o",
+        );
+        assert!(
+            obj.status.success(),
+            "safety={safety}: freestanding float object must compile: {}",
+            stderr_of(&obj)
+        );
+        assert!(
+            p.path().join("tu.o").is_file(),
+            "safety={safety}: float object must be published"
+        );
+        #[cfg(unix)]
+        {
+            let q = TempProject::new(&format!("c3-09-cc-{safety}"));
+            let args = run_with_fake_cc(
+                &q,
+                FREESTANDING_MANIFEST,
+                src,
+                &["--emit", "obj", "--safety-checks", safety],
+                "tu.o",
+            );
+            assert!(
+                args.iter().any(|a| a == "-ffreestanding"),
+                "safety={safety}: float object compile must pass -ffreestanding: {args:?}"
+            );
+        }
+    }
+}
+
+// C3-10: the hosted downstream compile command is the complete pre-c3 argv
+// (no -ffreestanding) for both entry-less `--emit obj` and `--emit exe`; the
+// freestanding entry-less compile command is that exact argv plus one
+// `-ffreestanding` before the caller's `--cc-arg` flags. The expected argv
+// comes from the pre-c3 `utiny-r19c1k-dbg` binary's actual output.
+#[cfg(unix)]
+#[test]
+fn c3_10_hosted_downstream_compile_argv_is_exact() {
+    const HOSTED_OBJ_ARGV: [&str; 13] = [
+        "-target",
+        "x86_64-unknown-linux-gnu",
+        "-x",
+        "c",
+        "-std=c11",
+        "-c",
+        "-O0",
+        "-fno-strict-aliasing",
+        "-fwrapv",
+        "-o",
+        "-",
+        "-",
+        "-mno-red-zone",
+    ];
+    let entryless = "int add(int a, int b) { return a + b; }\n";
+    let p = TempProject::new("c3-10-hosted-obj");
+    let hosted_obj = capture_compile_argv_with_failing_cc(
+        &p,
+        HOSTED_MANIFEST,
+        entryless,
+        &["--emit", "obj", "--cc-arg", "-mno-red-zone"],
+        "hosted.o",
+    );
+    assert_hosted_compile_argv(
+        &hosted_obj,
+        &HOSTED_OBJ_ARGV,
+        "hosted entry-less --emit obj",
+    );
+
+    let main_src = "int main(void) { return 0; }\n";
+    let q = TempProject::new("c3-10-hosted-exe");
+    let hosted_exe = capture_compile_argv_with_failing_cc(
+        &q,
+        HOSTED_MANIFEST,
+        main_src,
+        &["--emit", "exe", "--cc-arg", "-mno-red-zone"],
+        "app.bin",
+    );
+    assert_hosted_compile_argv(&hosted_exe, &HOSTED_OBJ_ARGV, "hosted --emit exe");
+
+    let r = TempProject::new("c3-10-free-obj");
+    let free_obj = capture_compile_argv_with_failing_cc(
+        &r,
+        FREESTANDING_MANIFEST,
+        entryless,
+        &["--emit", "obj", "--cc-arg", "-mno-red-zone"],
+        "free.o",
+    );
+    let ff_positions: Vec<usize> = free_obj
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.as_str() == "-ffreestanding")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(
+        ff_positions.len(),
+        1,
+        "freestanding compile must carry exactly one -ffreestanding: {free_obj:?}"
+    );
+    let cc_arg_pos = free_obj
+        .iter()
+        .position(|a| a == "-mno-red-zone")
+        .expect("caller --cc-arg flag must be present");
+    assert!(
+        ff_positions[0] < cc_arg_pos,
+        "-ffreestanding must precede --cc-arg flags: {free_obj:?}"
+    );
+    assert_eq!(
+        free_obj.len(),
+        hosted_obj.len() + 1,
+        "freestanding argv must be hosted argv plus exactly one -ffreestanding: {free_obj:?}"
+    );
+    let without: Vec<&str> = free_obj
+        .iter()
+        .filter(|a| a.as_str() != "-ffreestanding")
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        without.as_slice(),
+        &HOSTED_OBJ_ARGV,
+        "removing -ffreestanding from the freestanding argv must reproduce the hosted argv"
+    );
+}
+
+// C3-11: freestanding text declares all four standard memory functions; the
+// three whose standard signature takes const pointer inputs carry const (the
+// C11 `memset` signature has no const parameter), and a TU defining one of
+// them (`memcmp`) gets only its own forward declaration + definition counted
+// across every declaration line of that name.
+#[test]
+fn c3_11_memory_prototypes_cover_all_four_and_a_defined_one_displaces_its_prototype() {
+    const PROTOTYPES: [(&str, &str, bool); 4] = [
+        (
+            "memcpy",
+            "void *memcpy(void *dst, const void *src, size_t n);",
+            true,
+        ),
+        (
+            "memmove",
+            "void *memmove(void *dst, const void *src, size_t n);",
+            true,
+        ),
+        ("memset", "void *memset(void *dst, int c, size_t n);", false),
+        (
+            "memcmp",
+            "int memcmp(const void *s1, const void *s2, size_t n);",
+            true,
+        ),
+    ];
+    let p = TempProject::new("c3-11-full");
+    let out = build(
+        &p,
+        FREESTANDING_MANIFEST,
+        "int add(int a, int b) { return a + b; }\n",
+        &["--emit", "c11"],
+        "gen.c",
+    );
+    assert!(
+        out.status.success(),
+        "freestanding text must emit: {}",
+        stderr_of(&out)
+    );
+    let text = fs::read_to_string(p.path().join("gen.c")).expect("read gen.c");
+    for (name, proto, needs_const) in PROTOTYPES {
+        let decls = declaration_lines(&text, name);
+        assert_eq!(
+            decls.len(),
+            1,
+            "{name}: exactly one standard declaration expected, got {decls:?}"
+        );
+        assert_eq!(
+            decls[0].trim_end(),
+            proto,
+            "{name}: standard prototype text"
+        );
+        if needs_const {
+            assert!(
+                decls[0].contains("const void *"),
+                "{name}: prototype must carry const: {}",
+                decls[0]
+            );
+        }
+    }
+
+    let memcmp_src = r#"typedef unsigned long size_t;
+int memcmp(const void *s1, const void *s2, size_t len) {
+    const unsigned char *a = s1;
+    const unsigned char *b = s2;
+    size_t i;
+    for (i = 0; i < len; i = i + 1) {
+        if (a[i] != b[i]) { return a[i] < b[i] ? -1 : 1; }
+    }
+    return 0;
+}
+int probe_memcmp(const void *a, const void *b) { return memcmp(a, b, 4); }
+"#;
+    let q = TempProject::new("c3-11-defined");
+    let out = build(
+        &q,
+        FREESTANDING_MANIFEST,
+        memcmp_src,
+        &["--emit", "c11"],
+        "gen.c",
+    );
+    assert!(
+        out.status.success(),
+        "freestanding TU defining memcmp must emit text: {}",
+        stderr_of(&out)
+    );
+    let text = fs::read_to_string(q.path().join("gen.c")).expect("read gen.c");
+    for (name, proto, _) in [PROTOTYPES[0], PROTOTYPES[1], PROTOTYPES[2]] {
+        let decls = declaration_lines(&text, name);
+        assert_eq!(
+            decls.len(),
+            1,
+            "{name}: standard prototype must remain: {decls:?}"
+        );
+        assert_eq!(
+            decls[0].trim_end(),
+            proto,
+            "{name}: standard prototype text"
+        );
+    }
+    let memcmp_decls = declaration_lines(&text, "memcmp");
+    assert_eq!(
+        memcmp_decls.len(),
+        2,
+        "a TU-defined memcmp must have only its own forward declaration and definition, got {memcmp_decls:#?}\n{text}"
+    );
+    for line in memcmp_decls {
+        let trimmed = line.trim_start();
+        assert!(
+            trimmed.starts_with("int32_t memcmp("),
+            "only the TU-derived memcmp declaration is allowed: {line}"
+        );
+        assert!(
+            line.contains("void * v0, void * v1, uint64_t v2"),
+            "the memcmp declaration must come from the TU definition: {line}"
+        );
+    }
+}
+
+// C3-12: a function-body wide string literal is lowered to a heap allocation
+// by the frontend, so the freestanding lane must refuse it like an explicit
+// malloc, for both text and object emission, publishing no file.
+#[test]
+fn c3_12_wide_string_literal_is_refused_as_heap_use() {
+    let src = "int wprobe(void) { const int *s = (const int *)L\"abc\"; return s[0]; }\n";
+    let p = TempProject::new("c3-12-wide");
+    for emit in ["obj", "c11"] {
+        let out_name = if emit == "obj" { "wide.o" } else { "gen.c" };
+        let out = build(
+            &p,
+            FREESTANDING_MANIFEST,
+            src,
+            &["--emit", emit, "--error-format", "short"],
+            out_name,
+        );
+        let msg = stderr_of(&out);
+        assert!(
+            !out.status.success(),
+            "wide literal TU ({emit}) must be refused: {msg}"
+        );
+        assert!(
+            msg.contains("E-NATIVE-UNSUPPORTED-INST"),
+            "wide literal diagnostic code missing ({emit}): {msg}"
+        );
+        assert!(
+            msg.contains("freestanding lane has no heap runtime"),
+            "wide literal diagnostic wording missing ({emit}): {msg}"
+        );
+        assert!(
+            !p.path().join(out_name).exists(),
+            "a refused freestanding build must not publish {out_name}"
+        );
+    }
+}
+
+// C3-13: `--jobs 4` and `--full --jobs 1` objects stay byte-identical for a
+// freestanding program that exercises memory-function calls, a safety trap,
+// an external callee, an asm statement and a float conversion together.
+#[test]
+fn c3_13_parity_covers_memory_calls_traps_externs_asm_and_float() {
+    let src = r#"typedef unsigned long size_t;
+void *memset(void *d, int c, size_t n);
+extern int ext_fn(int x);
+int combo(double d, int a, int b) {
+    int buf[4];
+    memset(buf, 0, sizeof buf);
+    int t = (int)d;
+    __asm__ __volatile__("nop");
+    return t + buf[0] + (a / b) + ext_fn(a);
+}
+"#;
+    let p = TempProject::new("c3-13");
+    let text_out = build(
+        &p,
+        FREESTANDING_MANIFEST,
+        src,
+        &["--emit", "c11", "--safety-checks", "on"],
+        "gen.c",
+    );
+    assert!(
+        text_out.status.success(),
+        "combined freestanding c11 must emit: {}",
+        stderr_of(&text_out)
+    );
+    let text = fs::read_to_string(p.path().join("gen.c")).expect("read gen.c");
+    for marker in [
+        "memset(",
+        "E-VM-DIVIDE-BY-ZERO",
+        "ext_fn(",
+        "__asm__",
+        "__builtin_trunc(",
+    ] {
+        assert!(
+            text.contains(marker),
+            "combined program must exercise `{marker}`:\n{text}"
+        );
+    }
+    let j4 = build(
+        &p,
+        FREESTANDING_MANIFEST,
+        src,
+        &["--emit", "obj", "--safety-checks", "on", "--jobs", "4"],
+        "j4.o",
+    );
+    assert!(
+        j4.status.success(),
+        "--jobs 4 obj must succeed: {}",
+        stderr_of(&j4)
+    );
+    let j1 = build(
+        &p,
+        FREESTANDING_MANIFEST,
+        src,
+        &[
+            "--emit",
+            "obj",
+            "--safety-checks",
+            "on",
+            "--full",
+            "--jobs",
+            "1",
+        ],
+        "j1.o",
+    );
+    assert!(
+        j1.status.success(),
+        "--full --jobs 1 obj must succeed: {}",
+        stderr_of(&j1)
+    );
+    let j4_bytes = fs::read(p.path().join("j4.o")).expect("read j4.o");
+    let j1_bytes = fs::read(p.path().join("j1.o")).expect("read j1.o");
+    assert!(
+        j4_bytes.starts_with(b"\x7fELF"),
+        "combined obj must be an ELF object"
+    );
+    assert_eq!(
+        j4_bytes, j1_bytes,
+        "--jobs 4 and --full --jobs 1 objects must be byte-identical for the combined program"
+    );
+}
+
+// C3-14: a `--safety-checks on` freestanding object has no hosted runtime
+// symbol in its undefined-symbol set.
+#[test]
+fn c3_14_trap_object_has_no_hosted_undefined_symbols() {
+    let p = TempProject::new("c3-14");
+    let src = "int dv(int a, int b) { return a / b; }\n";
+    let out = build(
+        &p,
+        FREESTANDING_MANIFEST,
+        src,
+        &["--emit", "obj", "--safety-checks", "on"],
+        "tu.o",
+    );
+    assert!(
+        out.status.success(),
+        "trap object must compile: {}",
+        stderr_of(&out)
+    );
+    assert!(
+        p.path().join("tu.o").is_file(),
+        "trap object must be published"
+    );
+    let undef = undefined_symbols(&p, "tu.o");
+    for forbidden in [
+        "fprintf", "stderr", "exit", "abort", "malloc", "free", "printf",
+    ] {
+        assert!(
+            !undef.iter().any(|s| s == forbidden),
+            "trap object must not reference hosted symbol `{forbidden}`: {undef:?}"
         );
     }
 }

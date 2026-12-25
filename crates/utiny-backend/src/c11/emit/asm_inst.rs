@@ -1,7 +1,7 @@
 //! GNU extended inline assembly emission (`LirInst::Asm`), printed verbatim
 //! into the C stream for the c11-native/0.5 profile.
 
-use utiny_lir::LirInst;
+use utiny_lir::{LirAsmOperand, LirInst};
 
 use super::types::c_type;
 use super::writer::Writer;
@@ -15,6 +15,15 @@ use super::writer::Writer;
 /// operands print `[name] ` before their constraint; the template and
 /// clobbers are emitted as escaped C string literals, and operand references
 /// stay the user's `%[name]` / `%N` forms.
+///
+/// Every emitted output is a `*(T *)vN` dereference (aggregates are cast
+/// dereferences too), so the downstream compiler keeps the pointee address in
+/// a register that a later memory operand still needs; an unbound `"="`
+/// output without `&` may reuse that register and clobber it before the
+/// template uses it (a15: `[t] "=r"(got), [out] "=m"(s) : [in] "m"(s)` with
+/// `movzbl %[in], %[t]` then `movb $0x77, 1%[out]` segfaults). Unbound `=`
+/// outputs therefore get an early-clobber `&`; outputs tied to an input by
+/// `"0"` or a fixed register letter (`"=a"` with `"a"`) keep their text.
 pub fn emit_asm(w: &mut Writer, inst: &LirInst) {
     let LirInst::Asm {
         template,
@@ -25,16 +34,34 @@ pub fn emit_asm(w: &mut Writer, inst: &LirInst) {
     else {
         return;
     };
+    let mut output_slots = Vec::with_capacity(operands.len());
+    let mut output_count = 0usize;
+    let mut has_deref_operand = false;
+    for op in operands {
+        if constraint_is_output(&op.constraint) {
+            output_slots.push(Some(output_count));
+            output_count += 1;
+            has_deref_operand = true;
+        } else {
+            output_slots.push(None);
+            has_deref_operand = has_deref_operand || op.aggregate_bytes.is_some();
+        }
+    }
     let mut outputs = Vec::new();
     let mut inputs = Vec::new();
-    for op in operands {
+    for (index, op) in operands.iter().enumerate() {
         let name = op
             .name
             .as_deref()
             .map(|name| format!("[{name}] "))
             .unwrap_or_default();
-        let head = op.constraint.trim_start().as_bytes().first().copied();
-        let is_output = head == Some(b'=') || head == Some(b'+');
+        let is_output = output_slots[index].is_some();
+        let constraint = match output_slots[index] {
+            Some(slot) if has_deref_operand && !output_is_bound(slot, op, operands) => {
+                add_early_clobber(&op.constraint)
+            }
+            _ => op.constraint.clone(),
+        };
         let operand = if let Some(bytes) = op.aggregate_bytes {
             format!("*(unsigned char (*)[{bytes}])v{}", op.reg.0)
         } else if is_output {
@@ -42,7 +69,7 @@ pub fn emit_asm(w: &mut Writer, inst: &LirInst) {
         } else {
             format!("v{}", op.reg.0)
         };
-        let rendered = format!("{name}{}({operand})", c_quote(&op.constraint));
+        let rendered = format!("{name}{}({operand})", c_quote(&constraint));
         if is_output {
             outputs.push(rendered);
         } else {
@@ -73,6 +100,67 @@ pub fn emit_asm(w: &mut Writer, inst: &LirInst) {
         "__asm__"
     };
     w.line(&format!("{keyword}({});", parts.join(" : ")));
+}
+
+/// An output constraint starts with `=` (write-only) or `+` (read-write),
+/// ignoring leading whitespace.
+fn constraint_is_output(constraint: &str) -> bool {
+    let head = constraint.trim_start().as_bytes().first().copied();
+    head == Some(b'=') || head == Some(b'+')
+}
+
+/// Whether output `slot` is tied to an input: either a numeric match
+/// constraint (`"0"`) or the same fixed register letter (`"=a"` with `"a"`).
+/// Generic constraints such as `"r"` or `"m"` do not tie an output to an
+/// input, so they do not make the output bound.
+fn output_is_bound(slot: usize, output: &LirAsmOperand, operands: &[LirAsmOperand]) -> bool {
+    let output_letter = fixed_register_letter(
+        output
+            .constraint
+            .trim()
+            .strip_prefix('=')
+            .unwrap_or(output.constraint.trim()),
+    );
+    operands
+        .iter()
+        .filter(|op| !constraint_is_output(&op.constraint))
+        .any(|input| {
+            let constraint = input.constraint.trim();
+            if constraint.parse::<usize>().ok() == Some(slot) {
+                return true;
+            }
+            let Some(output_letter) = output_letter else {
+                return false;
+            };
+            let input_letter = constraint.strip_prefix('=').unwrap_or(constraint);
+            fixed_register_letter(input_letter) == Some(output_letter)
+        })
+}
+
+/// Fixed-register constraint letters on x86-64: only these tie an output and
+/// an input to the same physical register implicitly.
+fn fixed_register_letter(constraint: &str) -> Option<&str> {
+    matches!(
+        constraint,
+        "a" | "b" | "c" | "d" | "S" | "D" | "A" | "t" | "u"
+    )
+    .then_some(constraint)
+}
+
+/// Inserts `&` after `=` in every alternative that lacks it. Read-write (`+`)
+/// outputs and constraints starting with another modifier keep their text.
+fn add_early_clobber(constraint: &str) -> String {
+    if constraint.trim_start().starts_with('+') {
+        return constraint.to_owned();
+    }
+    constraint
+        .split(',')
+        .map(|alternative| match alternative.strip_prefix('=') {
+            Some(rest) if !alternative.contains('&') => format!("=&{rest}"),
+            _ => alternative.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// A C string literal for `s`, escaping every byte that cannot appear

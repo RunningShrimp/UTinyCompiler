@@ -575,9 +575,12 @@ fn constraint_and_clobber_literals_round_trip_under_c11_trigraph_phase() {
     );
     let text = fs::read_to_string(p.path().join("gen.c")).expect("read gen.c");
     let literals = asm_literals_after(&text);
+    // r19-c1e: the operand is an unbound `=` output, so `emit_asm` prefixes
+    // early-clobber `&` (the emitted output is a `*(T *)vN` dereference); the
+    // `?`, `"` and `\` bytes must still round-trip exactly.
     assert_eq!(
         literals,
-        vec![b"nop".to_vec(), constraint.to_vec(), clobber.to_vec()],
+        vec![b"nop".to_vec(), b"=&r?\"\\??=".to_vec(), clobber.to_vec()],
         "template/constraint/clobber literals must decode exactly:\n{text}"
     );
 }

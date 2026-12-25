@@ -84,8 +84,10 @@ fn constraint_from_adjacent_macro_literals_is_one_constraint() {
         panic!("TEST-C11-ASM-MACRO-01: adjacent constraint literals must build: {e}")
     });
     let text = emit_c_text(&outcome);
+    // r19-c1e: `[cnt] "=a"` is unbound, so the emitted constraint carries the
+    // early-clobber prefix (`"=&a"`); the merged `=a` is still one constraint.
     assert!(
-        text.contains("\"=a\"(*"),
+        text.contains("\"=&a\"(*"),
         "TEST-C11-ASM-MACRO-01: merged constraint must reach the C emitter:\n{text}"
     );
     assert!(
@@ -210,8 +212,8 @@ fn kernel_shape_emits_merged_template_and_constraints() {
         "TEST-C11-ASM-MACRO-04: replacement operand reference must survive:\n{text}"
     );
     assert!(
-        text.contains("\"=a\"(*"),
-        "TEST-C11-ASM-MACRO-04: merged output constraint must be emitted:\n{text}"
+        text.contains("\"=&a\"(*"),
+        "TEST-C11-ASM-MACRO-04: merged output constraint must be emitted with the r19-c1e early-clobber prefix:\n{text}"
     );
     assert!(
         text.contains("\"+r\"(*"),

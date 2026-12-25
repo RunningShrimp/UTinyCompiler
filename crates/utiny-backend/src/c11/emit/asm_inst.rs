@@ -9,9 +9,10 @@ use super::writer::Writer;
 /// GNU extended inline assembly, printed verbatim into the C stream. Output
 /// operands carry pointer registers the asm writes through, so the emitter
 /// dereferences them with the operand's pointee type; input operands carry
-/// value registers and pass through as plain locals. The template passes
-/// through with C string escaping only; operand references stay the user's
-/// `%[name]` / `%N` forms and clobbers list verbatim.
+/// value registers and pass through as plain locals. Named operands print
+/// `[name] ` before their constraint; the template and clobbers are emitted
+/// as escaped C string literals, and operand references stay the user's
+/// `%[name]` / `%N` forms.
 pub fn emit_asm(w: &mut Writer, inst: &LirInst) {
     let LirInst::Asm {
         template,
@@ -25,16 +26,21 @@ pub fn emit_asm(w: &mut Writer, inst: &LirInst) {
     let mut outputs = Vec::new();
     let mut inputs = Vec::new();
     for op in operands {
+        let name = op
+            .name
+            .as_deref()
+            .map(|name| format!("[{name}] "))
+            .unwrap_or_default();
         let head = op.constraint.trim_start().as_bytes().first().copied();
         if head == Some(b'=') || head == Some(b'+') {
             outputs.push(format!(
-                "{}(*({} *)v{})",
+                "{name}{}(*({} *)v{})",
                 c_quote(&op.constraint),
                 c_type(op.ty),
                 op.reg.0
             ));
         } else {
-            inputs.push(format!("{}(v{})", c_quote(&op.constraint), op.reg.0));
+            inputs.push(format!("{name}{}(v{})", c_quote(&op.constraint), op.reg.0));
         }
     }
     let mut parts = vec![c_quote(template)];
@@ -63,7 +69,28 @@ pub fn emit_asm(w: &mut Writer, inst: &LirInst) {
     w.line(&format!("{keyword}({});", parts.join(" : ")));
 }
 
-/// A C string literal with the two escapes C requires inside string literals.
+/// A C string literal for `s`, escaping every byte that cannot appear
+/// literally inside one: `\\` and `\"` keep their C meaning, `\n \r \t \b \f
+/// \v` use their short escapes, and other non-printable bytes use a
+/// three-digit octal escape (so a following hex digit is not swallowed the
+/// way `\x` would).
 fn c_quote(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for &byte in s.as_bytes() {
+        match byte {
+            b'\\' => out.push_str("\\\\"),
+            b'"' => out.push_str("\\\""),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            0x08 => out.push_str("\\b"),
+            0x0c => out.push_str("\\f"),
+            0x0b => out.push_str("\\v"),
+            0x20..=0x7e => out.push(byte as char),
+            _ => out.push_str(&format!("\\{byte:03o}")),
+        }
+    }
+    out.push('"');
+    out
 }

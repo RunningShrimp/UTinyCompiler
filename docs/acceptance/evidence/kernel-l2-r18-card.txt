@@ -1,0 +1,476 @@
+# r18 cards: 102 commits on integrate/l2-fixes-r18 (2ae166f..14fb3b4); card red/green summaries under fix/r18c*/ and fix/r18/c*/
+## commit subjects
+fe87b0b fix(c11-native): allow host-named headers from configured includes
+fa81c41 fix(project): accept "." as a manifest include directory
+4d2e966 feat(c11-native): host POSIX virtual headers and generic stdio variadics
+d2e39b7 fix(c11): accept host-tool parameter attributes, deep typeof, self-typed locals and deref array lvalues
+b308bda feat(c11-stdlib): complete host-tool POSIX/ELF header declarations
+100e225 fix(c11): host-tool entry, noreturn, variadic stdio, array-param and union-init semantics
+3904d29 fix(c11,ir): hosted type remap, flag-guarded init, Bool consts and null-deref analysis
+3f2d2b3 feat(lir): lower aggregate-returning functions through a hidden sret pointer
+65157da feat(lir): lower struct bit-fields to byte loads/stores with shifts and masks
+c6e95f5 fix(c11): do not brace-elide aggregate-typed initializer expressions
+d4ae438 fix(c11): complete unsized arrays from initializers for all declarators
+97a086f fix(c11): bind all global cells before running any file-scope initializer
+e2d26d7 fix(c11): function-pointer null ternaries and GNU void conditional arms
+e224199 fix(c11-native): allow void main for freestanding entry points
+dfae4dc fix(c11): treat do-while(1) without break as terminating
+8be2660 fix(c11): allow enum pointers to convert to their underlying integer pointer
+884ae5b fix(c11): 取地址下标端点类型透明解包 Aligned 包装（r18-c17）
+7c49d8d fix(c11): typeof 成员链透明解包 Aligned 并修正 cast 与混合算术合成（r18-c18）
+b24124c fix(c11): 保留分支守卫关联与路径敏感 flag implication（r18-c19）
+2e5c122 fix(c11): 收紧守卫令牌失效与地址逃逸别名分析（r18-c20）
+c693fc7 fix(c11): 保守纳入强转与 return 取址的地址逃逸（r18-c21）
+6f739c1 fix(c11): 精确支持循环携带/首轮守卫未初始化读分析（r18-c22）
+5110e69 fix(c11): 仅最外层循环启用循环携带放行，拒绝嵌套循环绕过（r18-c23）
+37738da fix(c11): 循环条件与 for post 禁止借用外层循环携带放行（r18-c24）
+86e3de7 fix(c11): 块作用域 extern 不完全数组按元素指针 decay（r18-c25）
+de00ef5 fix(c11): 变参尾实参保留已降低指针的 const 限定符（r18-c26）
+dc4dc10 fix(c11): 显式 enum→指针/整数强转先解包枚举底层类型（r18-c27）
+868f7f8 fix(c11): aligned 字符数组成员接受字符串字面量初始化（r18-c28）
+cff6039 fix(c11): typeof(offsetof) 类型路径接受运行时数组下标（r18-c29）
+ce920d6 fix(c11): 常量三元表达式参与局部数组长度折叠（r18-c30）
+0215994 fix(c11): 匿名 union 内匿名 struct 多字段指定初始化合并（r18-c31）
+bd905ec fix(c11): 恒真 for 循环按可达 break 判定终止（r18-c32）
+fe3e544 fix(c11): 收紧恒真 for 条件折叠的类型/遮蔽/volatile 边界（r18-c33）
+b733d79 fix(frontend-c): respect local shadowing in constant loop conditions
+bd5fdfd fix(c11): 允许 GNU 方言中柔性数组成员结构体数组（r18-c35）
+3e116cb fix(c11): 指针成员取址不再将指针局部变量标记为地址逃逸（r18-c36）
+8eff1d4 fix(c11): 字段级守卫失效与别名写入安全（r18-c37）
+eab82bf fix(c11): 别名条件守卫归一化与整结构体根路径写入失效（r18-c38）
+c07fe92 fix(c11): 关闭 cast/复合 deref/解引用深度未初始化守卫漏洞（r18-c39）
+4c89ba0 fix(c11): 未解析赋值左值与复杂 cast 写保守失效守卫（r18-c40）
+bb261b1 fix(c11): 常量分支死代码不报未初始化并豁免 (void) 丢弃读（r18-c41）
+ab58ef6 fix(c11): 嵌套块可达标签解除不可达抑制并传出可达流（r18-c42）
+d59c6af fix(c11): switch 内可达标签流正确传播到 switch 出口（r18-c43）
+35978ed fix(c11): 修复 || 右侧 truthy 与非空早退续流 null 事实（r18-c44）
+1369c34 fix(c11): 条件内写入不得被续流非空事实清除（r18-c45）
+b43c075 fix(c11): statement-expression 条件写扫描使用 token 索引范围（r18-c46）
+71f64ef fix(ir): 允许 extern const void 符号的 GlobalCell 以 Unit 为目标（r18-c47）
+7040115 fix(c11): 修复局部未定长数组与宏 sizeof 静态类型求值（r18-c48）
+1dc4ce6 fix(c11): 实现块作用域 struct tag 解析（r18-c49）
+4103ff5 fix(c11): 拆分全局初始化函数并按常量折叠大表指针初始化（r18-c50）
+fa79ce1 fix(c11,ir): 支持 flexible array member 静态初始化与点号访问（r18-c51）
+3e9e355 fix(backend): 渲染 flexible array 全局尾部与字节偏移指针（r18-c52）
+6b0e189 fix(c11): 支持重复位掩码/比较条件守卫复用（r18-c53）
+0622864 fix(c11): 修复 goto label 初始化合并与死分支数组越界误报（r18-c54）
+1779f06 fix(c11): 非 const flag implication 与条件 guard 写入阻塞收窄（r18-c55）
+7544eb7 fix(c11): label 合并基于值事实生成比较条件 init guard（r18-c56）
+00556d3 fix(c11): 支持 128-bit 内存 lvalue 成对加载（r18-c57）
+a0b1644 fix(c11): 修复 u128 指针步长并实现/拒绝 128-bit 内存写（r18-c58）
+826bbd7 fix(c11): 修复 hid-core IR 操作数类型不匹配（r18-c59）
+5873de4 fix(c11): 修复 typeof 函数类型二级指针声明符折叠回归（r18-c60）
+5e7861c fix(c11): 支持循环入口 null guard 的配对初始化不变量（r18-c61）
+9ed2c3d fix(c11): 修复循环 guard 配对证明的语句表达式、反向 goto 与 NULL 影子漏洞（r18-c62）
+5d4848a fix(c11): 完善循环 guard 证明的零常量、声明识别、goto 与语句表达式约束（r18-c63）
+73697b2 fix(c11): 重构循环 guard 证明的声明起始判定与零常量转换校验（r18-c64）
+d53e9ea fix(c11): 修复 for/switch 块作用域配对与抽象函数指针零转换（r18-c65）
+5732f89 fix(c11): 持久化早期退出条件事实并保留嵌套分支条件初始化守卫（r18-c66）
+56517db fix(c11): 修复流事实条件写入、switch 死尾重加与同名遮蔽污染（r18-c67）
+633c4d1 fix(c11): 修复 switch 死尾状态污染、局部枚举遮蔽与遮蔽退出状态恢复（r18-c68）
+781ba54 fix(c11): 修复遮蔽退出恢复忽略字段/别名修改与作用域栈错位（r18-c69）
+551fbfa fix(c11): 修复循环/标签守卫与死状态诊断不一致导致的未初始化误报（r18-c70）
+b2a0b0b fix(c11): 修复死状态误判漏报与循环退出 volatile 守卫漏报（r18-c71）
+099c9e4 fix(c11): 修复死 for-post 死区状态泄漏回归（r18-c72）
+5f5b619 fix(c11): 修复 goto 进入循环体 label 时死 for-post 误判（r18-c73）
+014e50c fix(c11): 用 parser 真实标签修复 for-post detour 假标签与 asm goto 误判（r18-c74）
+cc9d70a fix(c11): 按类型与生命周期复用函数局部/临时槽修复 intel core 槽耗尽（r18-c75）
+79ff537 fix(c11): 以作用域槽所有权修复块 extern 别名槽被误回收（r18-c76）
+4aecf44 fix(c11): 为嵌套循环读取添加首迭代别名守卫初始化证明（r18-c77）
+685c63d fix(c11): 首迭代别名证明识别括号左值写（r18-c78）
+0ba7893 fix(c11): 首迭代别名证明按直接变量写判定并跳过未求值操作数（r18-c79）
+f01b479 fix(c11): 首迭代别名证明修正 cast 前缀自增与 alignof 标识符调用漏检（r18-c80）
+054791c fix(c11): 无循环函数的谓词摘要与 goto 路径事实修复 swapfile 未初始化误报（r18-c86）
+6303060 fix(c11): 谓词摘要整数转换与 __builtin_expect long 语义修复及 volatile 参数拒绝（r18-c87）
+a69e5c3 fix(lir,c11,stdlib): 修复全局初始化分段/C23 属性/双精度 printf 回归并恢复全 workspace 测试绿（r18-c88）
+9f077c9 fix(lir,c11,stdlib): 修复全局 const 判定错误与浮点 printf 格式回归（r18-c89）
+15fdec1 fix(lir,stdlib): 修复极端浮点格式化与可变全局返回逃逸（r18-c90）
+1bdd889 fix(lir): 修复可变全局返回位泄露的 taint 逃逸（r18-c91）
+efe2531 fix(lir): 补齐可变全局地址位派生 taint 泄露缺口（r18-c92）
+f501790 fix(lir): 以窄入口只读指令模拟器替代可变全局 taint（r18-c94）
+7c00d81 fix(lir): 修复窄入口模拟器四类绕过（r18-c95）
+88052c1 fix(c11,lir): 保留严格合成 init 名并拒绝 const 组帧地址（r18-c96）
+a332168 fix(ir,c11,lir): 以模块级不变量识别合成 init 并修正成员误拒（r18-c97）
+8786534 feat(c11): 指针赋值来源与条件冲突消去证明受守卫指针（r18-K1）
+441cbe8 fix(ir,c11): 保留名判定收窄到必要范围并拒绝空标签 asm goto（r18-c98）
+b617e62 fix(c11): 守卫事实仅接受裸整数字面量并移除折叠求值（r18-U1a）
+a8f78b3 fix(c11): 条件表达式分支按条件赋值合并初始化状态（r18-U1b）
+d74393e fix(c11): goto 标签合并按声明绑定身份对齐遮蔽状态（r18-U1c）
+c8bbbcb fix(driver,go): check 与构建对 WholeProjectV2 整程序校验一致（r18-U1d）
+859e17b fix(c11): 条件表达式合并时保留空指针流事实（r18-U1b 回归修正）
+2e31858 fix(c11): 循环条件短路赋值在循环体与 post 保持初始化（r18-U1f）
+e310d1b Revert "fix(c11): 循环条件短路赋值在循环体与 post 保持初始化（r18-U1f）"
+59b1f31 Revert "fix(c11): 条件表达式合并时保留空指针流事实（r18-U1b 回归修正）"
+14fb3b4 Revert "fix(c11): 条件表达式分支按条件赋值合并初始化状态（r18-U1b）"
+## card evidence (every fix/r18*/ directory: red*/green*/gate* files; totals of the 'test result:' lines in each file)
+GATE  r18/c1/gate.out: targets=4 passed=14 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c10/gate.out: targets=5 passed=20 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c11/gate.out: targets=4 passed=13 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c12/gate.out: targets=4 passed=13 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c13/gate.out: targets=4 passed=14 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c14/gate.out: targets=5 passed=20 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c15/gate.out: targets=4 passed=14 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c16/gate.out: targets=4 passed=13 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c17/gate.out: targets=4 passed=17 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c18/gate.out: targets=4 passed=16 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c19/gate.out: targets=4 passed=23 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c2/gate.out: targets=4 passed=14 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c20/gate.out: targets=12 passed=64 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c21/gate.out: targets=12 passed=68 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c22/gate.out: targets=13 passed=78 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c23/gate.out: targets=13 passed=81 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c24/gate.out: targets=13 passed=85 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18/c25/red.txt: targets=1 passed=0 failed=1 ignored=0 first-failed=runtime_const_init_block_extern_incomple
+GREEN r18/c25/green.txt: targets=1 passed=1 failed=0 ignored=0
+GATE  r18/c25/gate.out: targets=4 passed=13 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c26/gate.out: targets=6 passed=32 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c27/gate.out: targets=5 passed=18 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c28/gate.out: targets=4 passed=16 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c29/gate.out: targets=4 passed=20 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c3/gate.out: targets=5 passed=14 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c30/gate.out: targets=4 passed=16 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c31/gate.out: targets=4 passed=15 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c32/gate.out: targets=9 passed=76 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c33/gate.out: targets=13 passed=89 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c34/gate.out: targets=13 passed=93 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c35/gate.out: targets=4 passed=17 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c36/gate.out: targets=10 passed=92 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c37/gate.out: targets=11 passed=105 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c38/gate.out: targets=11 passed=112 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c39/gate.out: targets=11 passed=115 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c4/gate.out: targets=4 passed=16 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c40/gate.out: targets=12 passed=121 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c41/gate.out: targets=13 passed=134 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c42/gate.out: targets=14 passed=148 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c43/gate.out: targets=14 passed=154 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c44/gate.out: targets=15 passed=162 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18/c45/red.log: targets=1 passed=11 failed=3 ignored=0 first-failed=condition_null_assignment_with_else_arm_
+GREEN r18/c45/green.log: targets=1 passed=14 failed=0 ignored=0
+GATE  r18/c45/gate.out: targets=15 passed=168 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c46/gate.out: targets=15 passed=172 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c47/gate.out: targets=20 passed=220 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c48/gate.out: targets=17 passed=182 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c49/gate.out: targets=18 passed=194 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c5/gate.out: targets=4 passed=13 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c50/gate.out: targets=22 passed=208 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c51/gate.out: targets=21 passed=211 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c52/gate.out: targets=25 passed=168 failed=0 ignored=1 | --- COMMIT-OK
+GATE  r18/c53/gate.out: targets=18 passed=210 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c54/gate.out: targets=19 passed=231 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c55/gate.out: targets=20 passed=239 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c56/gate.out: targets=21 passed=260 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c57/gate.out: targets=28 passed=332 failed=0 ignored=1 | --- COMMIT-OK
+GATE  r18/c58/gate.out: targets=26 passed=298 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c59/gate.out: targets=35 passed=370 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c6/gate.out: targets=4 passed=19 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c60/gate.out: targets=35 passed=378 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c61/gate.out: targets=36 passed=397 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c63/gate.out: targets=38 passed=436 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c64/gate.out: targets=39 passed=470 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c65/gate.out: targets=40 passed=485 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c66/gate.out: targets=40 passed=484 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c67/gate.out: targets=40 passed=509 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c68/gate.out: targets=40 passed=532 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c69/gate.out: targets=40 passed=535 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c7/gate.out: targets=5 passed=21 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c70/gate.out: targets=40 passed=539 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c71/gate.out: targets=40 passed=572 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c72/gate.out: targets=40 passed=593 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c73/gate.out: targets=40 passed=592 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c74/gate.out: targets=40 passed=594 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c75/gate.out: targets=40 passed=598 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c76/gate.out: targets=40 passed=600 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c77/gate.out: targets=40 passed=616 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c78/gate.out: targets=40 passed=632 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c79/gate.out: targets=40 passed=638 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c8/gate.out: targets=4 passed=13 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c80/gate.out: targets=40 passed=645 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c81/gate.out: targets=40 passed=645 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c82/gate.out: targets=40 passed=652 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c83/gate.out: targets=40 passed=668 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c84/gate.out: targets=40 passed=672 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c85/gate.out: targets=40 passed=692 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c86/gate.out: targets=40 passed=645 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c87/gate.out: targets=40 passed=629 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c88/gate.out: targets=33 passed=276 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c89/gate.out: targets=37 passed=303 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c9/gate.out: targets=4 passed=13 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c90/gate.out: targets=40 passed=382 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c91/gate.out: targets=40 passed=380 failed=0 ignored=0 | --- COMMIT-OK
+GREEN r18/c92/green.log: targets=1 passed=10 failed=0 ignored=0
+GATE  r18/c92/gate.out: targets=40 passed=386 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18/c93/red-b5-adv.log: (no test result lines)
+GREEN r18/c93/green-b5-adv.log: (no test result lines)
+RED   r18/c94/red-tests.log: targets=3 passed=22 failed=9 ignored=0 first-failed=c89_fix_b5_03_local_addr_copy_conservati
+GREEN r18/c94/green-tests.log: targets=3 passed=31 failed=0 ignored=0
+GATE  r18/c94/gate.out: targets=40 passed=339 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18/c95/gate.out: targets=13 passed=113 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c1/red.txt: targets=1 passed=1 failed=1 ignored=0 first-failed=native_profile_resolves_configured_host_
+GREEN r18c1/green.txt: targets=1 passed=2 failed=0 ignored=0
+RED   r18c10/red.txt: targets=1 passed=0 failed=1 ignored=0 first-failed=aggregate_expression_initializer_is_not_
+RED   r18c10/red2.txt: targets=1 passed=0 failed=1 ignored=0 first-failed=aggregate_expression_initializer_is_not_
+GREEN r18c10/green.txt: targets=2 passed=8 failed=0 ignored=0
+RED   r18c11/red.txt: targets=1 passed=0 failed=1 ignored=0 first-failed=local_unsized_arrays_complete_from_initi
+GREEN r18c11/green.txt: targets=1 passed=0 failed=1 ignored=0 first-failed=local_unsized_arrays_complete_from_initi
+GREEN r18c11/green2.txt: targets=1 passed=1 failed=0 ignored=0
+GREEN r18c11/green3.txt: targets=1 passed=0 failed=1 ignored=0 first-failed=local_unsized_arrays_complete_from_initi
+GREEN r18c11/green4.txt: targets=1 passed=1 failed=0 ignored=0
+RED   r18c12/red.txt: targets=1 passed=0 failed=1 ignored=0 first-failed=cyclic_and_forward_global_initializers_r
+GREEN r18c12/green.txt: targets=1 passed=1 failed=0 ignored=0
+RED   r18c13/red.txt: targets=1 passed=0 failed=2 ignored=0 first-failed=function_pointer_null_constant_ternary_r
+GREEN r18c13/green.txt: targets=1 passed=2 failed=0 ignored=0
+RED   r18c14/red.txt: targets=1 passed=0 failed=1 ignored=0 first-failed=c11_native_accepts_void_main
+GREEN r18c14/green.txt: targets=2 passed=8 failed=0 ignored=0
+RED   r18c15/red.txt: targets=1 passed=1 failed=1 ignored=0 first-failed=infinite_do_while_without_break_terminat
+GREEN r18c15/green.txt: targets=1 passed=2 failed=0 ignored=0
+RED   r18c16/red.txt: targets=1 passed=0 failed=1 ignored=0 first-failed=enum_pointer_converts_to_underlying_inte
+GREEN r18c16/green.txt: targets=1 passed=1 failed=0 ignored=0
+RED   r18c17/red.txt: targets=1 passed=1 failed=4 ignored=0 first-failed=address_of_kernel_sha256_aligned_buf_sub
+GREEN r18c17/green.txt: targets=1 passed=5 failed=0 ignored=0
+RED   r18c18/red.txt: targets=1 passed=2 failed=2 ignored=0 first-failed=round_down_macro_check_clean
+GREEN r18c18/green.txt: targets=1 passed=4 failed=0 ignored=0
+RED   r18c19/red.txt: targets=1 passed=5 failed=6 ignored=0 first-failed=flag_implication_survives_else_branch_ze
+GREEN r18c19/green-extra.txt: targets=4 passed=27 failed=0 ignored=0
+GREEN r18c19/green.txt: targets=8 passed=43 failed=0 ignored=0
+RED   r18c2/red.txt: targets=1 passed=1 failed=1 ignored=0 first-failed=root_include_dir_resolves_project_root_h
+GREEN r18c2/green.txt: targets=1 passed=2 failed=0 ignored=0
+RED   r18c20/red.txt: targets=1 passed=11 failed=7 ignored=0 first-failed=flag_condition_mutated_in_both_branches_
+GREEN r18c20/green.txt: targets=9 passed=52 failed=0 ignored=0
+RED   r18c21/red.txt: targets=1 passed=18 failed=4 ignored=0 first-failed=cast_address_escape_flag
+GREEN r18c21/green.txt: targets=9 passed=56 failed=0 ignored=0
+RED   r18c22/red.txt: targets=1 passed=6 failed=4 ignored=0 first-failed=do_while_loop_carried_guard_reads_clean
+GREEN r18c22/green.txt: targets=10 passed=66 failed=0 ignored=0
+RED   r18c23/red.txt: targets=1 passed=10 failed=3 ignored=0 first-failed=nested_zero_iteration_outer_pass_still_r
+GREEN r18c23/green.txt: targets=10 passed=69 failed=0 ignored=0
+RED   r18c24/red.txt: targets=1 passed=13 failed=4 ignored=0 first-failed=nested_inner_for_condition_guard_mutated
+GREEN r18c24/green.txt: targets=10 passed=73 failed=0 ignored=0
+RED   r18c25/red.txt: targets=1 passed=0 failed=1 ignored=0 first-failed=runtime_const_init_block_extern_incomple
+GREEN r18c25/green.txt: targets=1 passed=1 failed=0 ignored=0
+RED   r18c26/red.txt: targets=1 passed=3 failed=2 ignored=0 first-failed=const_struct_member_address_as_variadic_
+GREEN r18c26/green.txt: targets=11 passed=51 failed=0 ignored=0
+RED   r18c27/red.txt: targets=1 passed=3 failed=1 ignored=0 first-failed=enum_explicit_casts_to_pointer_and_integ
+GREEN r18c27/green.txt: targets=5 passed=12 failed=0 ignored=0
+RED   r18c28/red.txt: targets=1 passed=1 failed=3 ignored=0 first-failed=elfnote_aligned_name_array_passes_check
+GREEN r18c28/green.txt: targets=15 passed=65 failed=0 ignored=0
+RED   r18c29/red.txt: targets=1 passed=4 failed=3 ignored=0 first-failed=typeof_offsetof_member_after_runtime_sub
+GREEN r18c29/green-build.log: (no test result lines)
+GREEN r18c29/green-related.txt: targets=17 passed=118 failed=0 ignored=0
+GREEN r18c29/green.txt: targets=1 passed=8 failed=0 ignored=0
+RED   r18c3/red-headers.txt: targets=1 passed=0 failed=1 ignored=0 first-failed=hosted_posix_virtual_headers_check_clean
+RED   r18c3/red.txt: targets=1 passed=0 failed=1 ignored=0 first-failed=multi_argument_variadic_stdio_calls_chec
+GREEN r18c3/green-headers.txt: targets=1 passed=1 failed=0 ignored=0
+GREEN r18c3/green.txt: targets=1 passed=1 failed=0 ignored=0
+RED   r18c30/red.txt: targets=1 passed=2 failed=2 ignored=0 first-failed=ternary_const_local_array_lengths_check_
+GREEN r18c30/green.txt: targets=4 passed=15 failed=0 ignored=0
+RED   r18c31/red.txt: targets=1 passed=0 failed=3 ignored=0 first-failed=positional_union_initialization_and_same
+GREEN r18c31/green.txt: targets=15 passed=65 failed=0 ignored=1
+RED   r18c32/red.txt: targets=1 passed=4 failed=4 ignored=0 first-failed=constant_true_or_loop_with_dead_label_br
+GREEN r18c32/green.txt: targets=10 passed=72 failed=0 ignored=0
+RED   r18c33/red.txt: targets=1 passed=8 failed=4 ignored=0 first-failed=param_shadow_global_truth_not_constant
+GREEN r18c33/green.txt: targets=10 passed=77 failed=0 ignored=0
+RED   r18c34/red.txt: targets=1 passed=13 failed=4 ignored=0 first-failed=enum_shadow_local_compound_truth_not_con
+GREEN r18c34/green.txt: targets=10 passed=81 failed=0 ignored=0
+RED   r18c35/red.txt: targets=1 passed=2 failed=3 ignored=0 first-failed=duplicate_case_after_macro_expansion_sti
+GREEN r18c35/green-new.txt: targets=1 passed=5 failed=0 ignored=0
+GREEN r18c35/green.txt: targets=17 passed=115 failed=0 ignored=1
+RED   r18c36/red.txt: targets=1 passed=5 failed=2 ignored=0 first-failed=direct_pointer_member_address_keeps_guar
+GREEN r18c36/green.txt: targets=8 passed=82 failed=0 ignored=0
+RED   r18c37/red.txt: targets=1 passed=8 failed=10 ignored=0 first-failed=deref_member_address_write_invalidates_g
+GREEN r18c37/green.txt: targets=8 passed=93 failed=0 ignored=0
+RED   r18c38/red.txt: targets=1 passed=18 failed=7 ignored=0 first-failed=alias_guard_direct_field_write_invalidat
+GREEN r18c38/green.txt: targets=8 passed=100 failed=0 ignored=0
+RED   r18c39/red.log: targets=1 passed=25 failed=3 ignored=0 first-failed=cast_field_and_root_writes_invalidate_gu
+GREEN r18c39/green.log: targets=1 passed=28 failed=0 ignored=0
+RED   r18c4/red.txt: targets=1 passed=0 failed=4 ignored=0 first-failed=parameter_trailing_attribute_is_accepted
+GREEN r18c4/green.txt: targets=1 passed=4 failed=0 ignored=0
+RED   r18c40/red.log: targets=1 passed=1 failed=5 ignored=0 first-failed=conditional_and_comma_lvalues_invalidate
+GREEN r18c40/green.log: targets=9 passed=109 failed=0 ignored=0
+RED   r18c41/red.log: targets=1 passed=5 failed=7 ignored=0 first-failed=const_true_terminating_if_makes_followin
+GREEN r18c41/green.log: targets=1 passed=13 failed=0 ignored=0
+RED   r18c42/red.log: targets=1 passed=5 failed=5 ignored=0 first-failed=multi_level_nested_block_goto_reports_un
+GREEN r18c42/green.log: targets=1 passed=14 failed=0 ignored=0
+RED   r18c43/red.log: targets=1 passed=15 failed=5 ignored=0 first-failed=switch_label_break_exits_to_live_after_c
+GREEN r18c43/green.log: targets=1 passed=20 failed=0 ignored=0
+RED   r18c44/red.log: targets=1 passed=6 failed=2 ignored=0 first-failed=early_null_return_clears_null_fact_on_co
+RED   r18c44/red.meta: (no test result lines)
+GREEN r18c44/green.log: targets=1 passed=8 failed=0 ignored=0
+GREEN r18c44/green.meta: (no test result lines)
+RED   r18c45/red.log: targets=1 passed=11 failed=3 ignored=0 first-failed=condition_null_assignment_with_else_arm_
+GREEN r18c45/green.log: targets=1 passed=14 failed=0 ignored=0
+RED   r18c46/red.log: targets=1 passed=16 failed=2 ignored=0 first-failed=statement_expression_condition_compound_
+GREEN r18c46/green.log: targets=1 passed=18 failed=0 ignored=0
+RED   r18c47/red.log: targets=1 passed=2 failed=3 ignored=0 first-failed=extern_const_void_sizeof_follows_dialect
+GREEN r18c47/green-first.log: targets=1 passed=5 failed=0 ignored=0
+GREEN r18c47/green.log: targets=1 passed=5 failed=0 ignored=0
+RED   r18c48/red.log: targets=1 passed=3 failed=2 ignored=0 first-failed=sizeof_statement_expression_with_auto_an
+GREEN r18c48/green.log: targets=1 passed=5 failed=0 ignored=0
+RED   r18c49/red.log: targets=1 passed=5 failed=7 ignored=0 first-failed=inner_block_shadows_global_tag_like_clan
+GREEN r18c49/green.log: targets=1 passed=12 failed=0 ignored=0
+RED   r18c5/red.txt: targets=1 passed=0 failed=1 ignored=0 first-failed=extra_host_tool_declarations_check_clean
+GREEN r18c5/green.txt: targets=1 passed=1 failed=0 ignored=0
+RED   r18c50/red.log: targets=1 passed=1 failed=3 ignored=0 first-failed=range_designator_ucount_shape_checks_and
+GREEN r18c50/green.log: targets=1 passed=4 failed=0 ignored=0
+RED   r18c51/red.log: targets=1 passed=8 failed=0 ignored=0
+GREEN r18c51/green.log: targets=18 passed=199 failed=0 ignored=0
+RED   r18c52/red.log: targets=1 passed=1 failed=6 ignored=0 first-failed=llvm_ir_refuses_struct_base_flex_pointer
+GREEN r18c52/green.log: targets=1 passed=7 failed=0 ignored=0
+GREEN r18c52/green1.log: targets=1 passed=7 failed=0 ignored=0
+RED   r18c53/red.log: targets=1 passed=12 failed=9 ignored=0 first-failed=commutative_comparison_condition_reuses_
+GREEN r18c53/green.log: targets=15 passed=198 failed=0 ignored=0
+RED   r18c54/red.log: targets=1 passed=17 failed=4 ignored=0 first-failed=array_bounds_unselected_const_ternary_cl
+GREEN r18c54/green-new.log: targets=1 passed=21 failed=0 ignored=0
+GREEN r18c54/green.log: targets=1 passed=21 failed=0 ignored=0
+RED   r18c55/red.log: targets=1 passed=3 failed=5 ignored=0 first-failed=sysfs_initialization_branch_flag_write_k
+GREEN r18c55/green.log: targets=1 passed=8 failed=0 ignored=0
+RED   r18c56/red.log: targets=1 passed=16 failed=5 ignored=0 first-failed=kernel_read_file_simplified_exact_sentin
+GREEN r18c56/green.log: targets=1 passed=21 failed=0 ignored=0
+RED   r18c57/red.log: targets=1 passed=1 failed=2 ignored=0 first-failed=mm_memory_shape_checks_clean
+GREEN r18c57/green.log: targets=25 passed=320 failed=0 ignored=1
+GREEN r18c57/green1.log: targets=1 passed=3 failed=0 ignored=0
+RED   r18c58/red.log: targets=1 passed=5 failed=3 ignored=0 first-failed=i128_pointer_arithmetic_and_indexing_rep
+GREEN r18c58/green.log: targets=1 passed=8 failed=0 ignored=0
+RED   r18c59/red.log: targets=1 passed=0 failed=1 ignored=0 first-failed=typeof_function_const_pointer_array_chec
+GREEN r18c59/green.log: targets=1 passed=1 failed=0 ignored=0
+RED   r18c6/red.txt: targets=1 passed=0 failed=7 ignored=0 first-failed=const_pointer_array_parameter_is_modifia
+GREEN r18c6/green.txt: targets=1 passed=7 failed=0 ignored=0
+RED   r18c60/red.log: targets=1 passed=5 failed=4 ignored=0 first-failed=function_pointer_declarator_layers_keep_
+GREEN r18c60/green.log: targets=1 passed=9 failed=0 ignored=0
+RED   r18c61/red-repro-rp10-lib_scatterlist.o.log: (no test result lines)
+RED   r18c61/red-repro-rp10-mm_page_alloc.o.log: (no test result lines)
+RED   r18c61/red.log: targets=1 passed=15 failed=4 ignored=0 first-failed=do_while_pairing_checks_clean
+GREEN r18c61/green.log: targets=1 passed=19 failed=0 ignored=0
+RED   r18c62/red.log: targets=1 passed=6 failed=10 ignored=0 first-failed=c23_false_and_nullptr_zero_rhs_check_cle
+GREEN r18c62/green.log: targets=1 passed=19 failed=0 ignored=0
+GATE  r18c62/gate.out: targets=37 passed=416 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c63/red.log: targets=1 passed=7 failed=13 ignored=0 first-failed=alignas_declared_guard_shadow_still_repo
+GREEN r18c63/green.log: targets=3 passed=58 failed=0 ignored=0
+RED   r18c64/red.log: targets=1 passed=24 failed=10 ignored=0 first-failed=bitint_target_shadow_still_reports
+GREEN r18c64/green.log: targets=4 passed=92 failed=0 ignored=0
+GATE  r18c64/gate.out: targets=39 passed=470 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c65/red.log: targets=1 passed=3 failed=12 ignored=0 first-failed=stale_for_local_typedef_paren_decl_repor
+GREEN r18c65/green.log: targets=5 passed=107 failed=0 ignored=0
+GATE  r18c65/gate.out: targets=40 passed=485 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c66/red.log: targets=1 passed=13 failed=1 ignored=0 first-failed=mm_init_do_while_early_exit_shape_checks
+GREEN r18c66/green.log: targets=1 passed=14 failed=0 ignored=0
+GATE  r18c66/gate.out: targets=40 passed=484 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c67/red.log: targets=1 passed=14 failed=15 ignored=0 first-failed=if_else_write_cond_fact_false_polarity_r
+GREEN r18c67/green.log: targets=2 passed=43 failed=0 ignored=0
+GATE  r18c67/gate.out: targets=40 passed=509 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c68/red.log: targets=1 passed=8 failed=21 ignored=0 first-failed=enum_shadow_outer_pointer_restored_clean
+GREEN r18c68/green.log: targets=3 passed=72 failed=0 ignored=0
+GATE  r18c68/gate.out: targets=40 passed=532 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c69/red.log: targets=1 passed=16 failed=10 ignored=0 first-failed=pos_shadow_block_for_inside
+GREEN r18c69/green.log: targets=1 passed=26 failed=0 ignored=0
+GATE  r18c69/gate.out: targets=40 passed=535 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c7/red.txt: targets=1 passed=1 failed=1 ignored=0 first-failed=seed_flag_correlates_initialization_thro
+GREEN r18c7/green.txt: targets=1 passed=2 failed=0 ignored=0
+RED   r18c70/red.log: targets=1 passed=2 failed=5 ignored=0 first-failed=rhashtable_rcu_post_statement_expr_after
+GREEN r18c70/green.log: targets=1 passed=7 failed=0 ignored=0
+GATE  r18c70/gate.out: targets=40 passed=539 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c71/red.log: targets=1 passed=27 failed=12 ignored=0 first-failed=atomic_loop_guard_reports_uninit
+GREEN r18c71/green.log: targets=1 passed=39 failed=0 ignored=0
+RED   r18c72/red.log: targets=1 passed=11 failed=13 ignored=0 first-failed=neg_dead_for_post_addr_verbatim
+GREEN r18c72/green.log: targets=1 passed=24 failed=0 ignored=0
+GATE  r18c72/gate.out: targets=40 passed=593 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c73/red.log: targets=1 passed=6 failed=21 ignored=0 first-failed=neg_goto_after_loop_dead_post_read_verba
+GREEN r18c73/green.log: targets=1 passed=27 failed=0 ignored=0
+GATE  r18c73/gate.out: targets=40 passed=592 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c74/red.log: targets=1 passed=6 failed=13 ignored=0 first-failed=neg_fake_ternary_label_dead_post_pollute
+GREEN r18c74/green.log: targets=1 passed=19 failed=0 ignored=0
+GATE  r18c74/gate.out: targets=40 passed=594 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c75/red.log: targets=1 passed=3 failed=3 ignored=0 first-failed=sequential_scope_locals_beyond_1024_slot
+GREEN r18c75/green.log: targets=1 passed=6 failed=0 ignored=0
+GATE  r18c75/gate.out: targets=40 passed=598 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c76/red.log: targets=1 passed=1 failed=11 ignored=0 first-failed=switch_nested_block_extern_keeps_global_
+GREEN r18c76/green.log: targets=1 passed=12 failed=0 ignored=0
+GATE  r18c76/gate-path.txt: gate log
+GATE  r18c76/gate.out: targets=40 passed=600 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c77/red.log: targets=1 passed=14 failed=6 ignored=0 first-failed=continue_after_assignment_reads_clean
+GREEN r18c77/green.log: targets=1 passed=20 failed=0 ignored=0
+GATE  r18c77/gate-path.txt: gate log
+GATE  r18c77/gate.out: targets=40 passed=616 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c78/red.log: targets=1 passed=23 failed=13 ignored=0 first-failed=cast_comma_ternary_and_statement_expr_pa
+GREEN r18c78/green.log: targets=1 passed=36 failed=0 ignored=0
+GATE  r18c78/gate-path.txt: gate log
+GATE  r18c78/gate.out: targets=40 passed=632 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c79/red.log: targets=1 passed=5 failed=9 ignored=0 first-failed=fcall_deref_write_stays_clean
+GREEN r18c79/green.log: targets=1 passed=14 failed=0 ignored=0
+GATE  r18c79/gate-path.txt: gate log
+GATE  r18c79/gate.out: targets=40 passed=638 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c8/red.txt: targets=1 passed=0 failed=1 ignored=0 first-failed=aggregate_return_runs_in_vm_lir_and_c11_
+GREEN r18c8/green.txt: targets=1 passed=1 failed=0 ignored=0
+RED   r18c80/red.log: targets=1 passed=15 failed=6 ignored=0 first-failed=cast_prefix_inc_void_and_dec_int_still_r
+GREEN r18c80/green.log: targets=1 passed=21 failed=0 ignored=0
+GATE  r18c80/gate-path.txt: gate log
+GATE  r18c80/gate.out: targets=40 passed=645 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c81/red.log: targets=1 passed=20 failed=7 ignored=0 first-failed=different_nonnull_predicate_clean
+GREEN r18c81/green.log: targets=1 passed=27 failed=0 ignored=0
+GATE  r18c81/gate-path.txt: gate log
+GATE  r18c81/gate.out: targets=40 passed=645 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c82/red.log: targets=1 passed=9 failed=24 ignored=0 first-failed=exp_summary_return_narrow_verbatim
+GREEN r18c82/green.log: targets=1 passed=33 failed=0 ignored=0
+GATE  r18c82/gate-path.txt: gate log
+GATE  r18c82/gate.out: targets=40 passed=652 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c83/red.log: targets=1 passed=19 failed=12 ignored=0 first-failed=neg_do_unbraced_bang_write
+GREEN r18c83/green-try.log: targets=1 passed=31 failed=0 ignored=0
+GREEN r18c83/green.log: targets=1 passed=33 failed=0 ignored=0
+GATE  r18c83/gate-path.txt: gate log
+GATE  r18c83/gate.out: targets=40 passed=668 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c84/red.log: targets=1 passed=22 failed=15 ignored=0 first-failed=neg_c83e_goto_inside_do_always_verbatim
+GREEN r18c84/green.log: targets=5 passed=169 failed=0 ignored=0
+GATE  r18c84/gate-commit-build.log: gate log
+GATE  r18c84/gate-commit-clippy.log: gate log
+GATE  r18c84/gate-commit-tests.log: targets=63 passed=954 failed=0 ignored=0
+GATE  r18c84/gate-path.txt: gate log
+GATE  r18c84/gate.out: targets=40 passed=672 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c85/red.log: targets=1 passed=42 failed=11 ignored=0 first-failed=pos_plain_guard_for_zero_write
+GREEN r18c85/green.log: targets=1 passed=53 failed=0 ignored=0
+GATE  r18c85/gate-path.txt: gate log
+RED   r18c86/red.log: targets=1 passed=39 failed=9 ignored=0 first-failed=bang_null_predicate_clean
+GREEN r18c86/green.log: targets=1 passed=48 failed=0 ignored=0
+GATE  r18c86/gate-path.txt: gate log
+GATE  r18c86/gate.out: targets=40 passed=645 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c87/red.log: targets=1 passed=4 failed=6 ignored=0 first-failed=expect_signed_and_embedded_exploits_repo
+GREEN r18c87/green.log: targets=2 passed=58 failed=0 ignored=0
+GATE  r18c87/gate-path.txt: gate log
+GATE  r18c87/gate-wrapper.log: targets=40 passed=629 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18c87/gate.out: targets=40 passed=629 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18c88/gate.out: targets=33 passed=276 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c89/red.log: targets=1 passed=2 failed=9 ignored=0 first-failed=c88_fix_globals_01_two_const_char_ptrs_a
+GREEN r18c89/green.log: targets=1 passed=11 failed=0 ignored=0
+GATE  r18c89/gate-path.txt: gate log
+GATE  r18c89/gate.out: targets=37 passed=303 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c9/red.txt: targets=1 passed=0 failed=1 ignored=0 first-failed=bitfield_structs_run_in_vm_lir_and_c11_e
+GREEN r18c9/green1.txt: targets=1 passed=1 failed=0 ignored=0
+GREEN r18c9/green2.txt: targets=1 passed=1 failed=0 ignored=0
+RED   r18c90/red.log: targets=1 passed=2 failed=10 ignored=0 first-failed=c89_fix_b1_01_large_fixed_printf_parity
+GREEN r18c90/green.log: targets=1 passed=12 failed=0 ignored=0
+GATE  r18c90/gate.out: targets=40 passed=382 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c91/red.log: targets=1 passed=2 failed=2 ignored=0 first-failed=c91_taint_01_minimal_three_repros_reject
+GREEN r18c91/green.log: targets=1 passed=4 failed=0 ignored=0
+GATE  r18c91/gate.out: targets=40 passed=380 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c92/red.log: targets=1 passed=5 failed=4 ignored=0 first-failed=c92_taint_01_int_to_ptr_and_ptr_add_comp
+GREEN r18c92/green.log: targets=1 passed=10 failed=0 ignored=0
+GATE  r18c92/gate.out: targets=40 passed=386 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18c94/gate.out: targets=40 passed=339 failed=0 ignored=0 | --- COMMIT-OK
+GATE  r18c95/gate.out: targets=13 passed=113 failed=0 ignored=0 | --- COMMIT-OK
+RED   r18c96/red-c96.log: targets=1 passed=1 failed=5 ignored=0 first-failed=c96_d3_strict_init_names_called_rejected
+GREEN r18c96/green-build.log: (no test result lines)
+GREEN r18c96/green-c95-recheck.log: targets=1 passed=8 failed=0 ignored=0
+GREEN r18c96/green-c96-recheck.log: targets=1 passed=6 failed=0 ignored=0
+GREEN r18c96/green-c96.log: targets=1 passed=6 failed=0 ignored=0
+RED   r18c97/red-c97.log: targets=1 passed=2 failed=4 ignored=0 first-failed=c97_b2_members_namespace_accepted_matche
+RED   r18c97/red-utiny-ir-module-unit.log: targets=1 passed=2 failed=4 ignored=0 first-failed=module_rejects_init_function_with_non_re
+RED   r18c97/red-utiny-ir-unit.log: targets=1 passed=1 failed=2 ignored=0 first-failed=whole_program_rejects_prefix_init_name_w
+GREEN r18c97/green-build-bin.log: (no test result lines)
+GREEN r18c97/green-c97.log: targets=1 passed=6 failed=0 ignored=0
+GREEN r18c97/green-utiny-ir-module-unit.log: targets=1 passed=6 failed=0 ignored=0
+GREEN r18c97/green-utiny-ir-program-unit.log: targets=1 passed=3 failed=0 ignored=0
+RED   r18k1/red-head-verify.log: (no test result lines)
+RED   r18k1/red-test.log: targets=1 passed=12 failed=4 ignored=0 first-failed=le4_vs_ge5_complement_proves_p
+GREEN r18k1/green-test.log: targets=1 passed=18 failed=0 ignored=0
+RED   r18u1/red-a.log: targets=1 passed=4 failed=2 ignored=0 first-failed=blocker_unsigned_complementary_fold_is_c
+RED   r18u1/red-b.log: targets=1 passed=7 failed=1 ignored=0 first-failed=conditional_expression_assignment_leaks_
+RED   r18u1/red-c.log: targets=1 passed=10 failed=1 ignored=0 first-failed=shadow_binding_identity_negatives_report
+RED   r18u1/red-d.log: targets=1 passed=12 failed=1 ignored=0 first-failed=go_whole_project_check_matches_build_ir_
+GREEN r18u1/green-a.log: targets=2 passed=24 failed=0 ignored=0

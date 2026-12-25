@@ -1,0 +1,30 @@
+# r18 coverage gate: the AGENTS.md command, ONE invocation on integrate/l2-fixes-r18 @ 14fb3b4 (fresh target-cov18)
+target dir removed; starting the canonical coverage command
+coverage rc=0 (64 = lock wait timed out) after 708 s
+under instrumentation: targets=415 passed=2972 failed=0 ignored=4 could-not-compile=0  (must equal the plain gate summary above)
+FAILED tests (0): 
+lcov-r18.info: lines hit 145326 of 174999 = 83.04% | functions hit 7536 of 8621 = 87.41%
+profraw files: 1426 | log lines: 5606
+=== now ===
+2026-12-25 06:46:30
+=== EXIT=0 ===
+R18 coverage rc=0
+# per crate (lines hit / lines found, from fix/i18/lcov-r18.info)
+utiny-frontend-minilang       2922 /    4031 = 72.49%
+utiny-frontend-rust          18697 /   24499 = 76.32%
+utiny-frontend-cpp           18277 /   23665 = 77.23%
+utiny-backend                 9424 /   11561 = 81.52%
+utiny-frontend-go            15736 /   19119 = 82.31%
+utiny-ir                     13589 /   16373 = 83.00%
+utiny-lir                     6613 /    7926 = 83.43%
+utiny-core                    3698 /    4414 = 83.78%
+utiny-frontend-spi             193 /     227 = 85.02%
+utiny-frontend-cpreproc       1823 /    2098 = 86.89%
+utiny-frontend-c             29595 /   33768 = 87.64%
+utiny-cli                     1531 /    1736 = 88.19%
+utiny-frontends                 76 /      86 = 88.37%
+utiny-frontend-python        13728 /   15519 = 88.46%
+utiny-driver                  6125 /    6568 = 93.26%
+utiny-frontends-common         145 /     150 = 96.67%
+utiny-stdlib                  3034 /    3136 = 96.75%
+utiny-query                    120 /     123 = 97.56%

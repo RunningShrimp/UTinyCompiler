@@ -1,0 +1,122 @@
+# V-08 r18 evidence (collected 2026-12-25 06:56:25)
+integration: integrate/l2-fixes-r18 @ 14fb3b4d66ca5cc3f5b656602141b405dc2a8cc4
+commits since r17 (2ae166f): 102
+14fb3b4 Revert "fix(c11): 条件表达式分支按条件赋值合并初始化状态（r18-U1b）"
+59b1f31 Revert "fix(c11): 条件表达式合并时保留空指针流事实（r18-U1b 回归修正）"
+e310d1b Revert "fix(c11): 循环条件短路赋值在循环体与 post 保持初始化（r18-U1f）"
+2e31858 fix(c11): 循环条件短路赋值在循环体与 post 保持初始化（r18-U1f）
+859e17b fix(c11): 条件表达式合并时保留空指针流事实（r18-U1b 回归修正）
+c8bbbcb fix(driver,go): check 与构建对 WholeProjectV2 整程序校验一致（r18-U1d）
+d74393e fix(c11): goto 标签合并按声明绑定身份对齐遮蔽状态（r18-U1c）
+a8f78b3 fix(c11): 条件表达式分支按条件赋值合并初始化状态（r18-U1b）
+b617e62 fix(c11): 守卫事实仅接受裸整数字面量并移除折叠求值（r18-U1a）
+441cbe8 fix(ir,c11): 保留名判定收窄到必要范围并拒绝空标签 asm goto（r18-c98）
+8786534 feat(c11): 指针赋值来源与条件冲突消去证明受守卫指针（r18-K1）
+a332168 fix(ir,c11,lir): 以模块级不变量识别合成 init 并修正成员误拒（r18-c97）
+88052c1 fix(c11,lir): 保留严格合成 init 名并拒绝 const 组帧地址（r18-c96）
+7c00d81 fix(lir): 修复窄入口模拟器四类绕过（r18-c95）
+f501790 fix(lir): 以窄入口只读指令模拟器替代可变全局 taint（r18-c94）
+efe2531 fix(lir): 补齐可变全局地址位派生 taint 泄露缺口（r18-c92）
+1bdd889 fix(lir): 修复可变全局返回位泄露的 taint 逃逸（r18-c91）
+15fdec1 fix(lir,stdlib): 修复极端浮点格式化与可变全局返回逃逸（r18-c90）
+9f077c9 fix(lir,c11,stdlib): 修复全局 const 判定错误与浮点 printf 格式回归（r18-c89）
+a69e5c3 fix(lir,c11,stdlib): 修复全局初始化分段/C23 属性/双精度 printf 回归并恢复全 workspace 测试绿（r18-c88）
+6303060 fix(c11): 谓词摘要整数转换与 __builtin_expect long 语义修复及 volatile 参数拒绝（r18-c87）
+054791c fix(c11): 无循环函数的谓词摘要与 goto 路径事实修复 swapfile 未初始化误报（r18-c86）
+f01b479 fix(c11): 首迭代别名证明修正 cast 前缀自增与 alignof 标识符调用漏检（r18-c80）
+0ba7893 fix(c11): 首迭代别名证明按直接变量写判定并跳过未求值操作数（r18-c79）
+685c63d fix(c11): 首迭代别名证明识别括号左值写（r18-c78）
+4aecf44 fix(c11): 为嵌套循环读取添加首迭代别名守卫初始化证明（r18-c77）
+79ff537 fix(c11): 以作用域槽所有权修复块 extern 别名槽被误回收（r18-c76）
+cc9d70a fix(c11): 按类型与生命周期复用函数局部/临时槽修复 intel core 槽耗尽（r18-c75）
+014e50c fix(c11): 用 parser 真实标签修复 for-post detour 假标签与 asm goto 误判（r18-c74）
+5f5b619 fix(c11): 修复 goto 进入循环体 label 时死 for-post 误判（r18-c73）
+099c9e4 fix(c11): 修复死 for-post 死区状态泄漏回归（r18-c72）
+b2a0b0b fix(c11): 修复死状态误判漏报与循环退出 volatile 守卫漏报（r18-c71）
+551fbfa fix(c11): 修复循环/标签守卫与死状态诊断不一致导致的未初始化误报（r18-c70）
+781ba54 fix(c11): 修复遮蔽退出恢复忽略字段/别名修改与作用域栈错位（r18-c69）
+633c4d1 fix(c11): 修复 switch 死尾状态污染、局部枚举遮蔽与遮蔽退出状态恢复（r18-c68）
+56517db fix(c11): 修复流事实条件写入、switch 死尾重加与同名遮蔽污染（r18-c67）
+5732f89 fix(c11): 持久化早期退出条件事实并保留嵌套分支条件初始化守卫（r18-c66）
+d53e9ea fix(c11): 修复 for/switch 块作用域配对与抽象函数指针零转换（r18-c65）
+73697b2 fix(c11): 重构循环 guard 证明的声明起始判定与零常量转换校验（r18-c64）
+5d4848a fix(c11): 完善循环 guard 证明的零常量、声明识别、goto 与语句表达式约束（r18-c63）
+9ed2c3d fix(c11): 修复循环 guard 配对证明的语句表达式、反向 goto 与 NULL 影子漏洞（r18-c62）
+5e7861c fix(c11): 支持循环入口 null guard 的配对初始化不变量（r18-c61）
+5873de4 fix(c11): 修复 typeof 函数类型二级指针声明符折叠回归（r18-c60）
+826bbd7 fix(c11): 修复 hid-core IR 操作数类型不匹配（r18-c59）
+a0b1644 fix(c11): 修复 u128 指针步长并实现/拒绝 128-bit 内存写（r18-c58）
+00556d3 fix(c11): 支持 128-bit 内存 lvalue 成对加载（r18-c57）
+7544eb7 fix(c11): label 合并基于值事实生成比较条件 init guard（r18-c56）
+1779f06 fix(c11): 非 const flag implication 与条件 guard 写入阻塞收窄（r18-c55）
+0622864 fix(c11): 修复 goto label 初始化合并与死分支数组越界误报（r18-c54）
+6b0e189 fix(c11): 支持重复位掩码/比较条件守卫复用（r18-c53）
+3e9e355 fix(backend): 渲染 flexible array 全局尾部与字节偏移指针（r18-c52）
+fa79ce1 fix(c11,ir): 支持 flexible array member 静态初始化与点号访问（r18-c51）
+4103ff5 fix(c11): 拆分全局初始化函数并按常量折叠大表指针初始化（r18-c50）
+1dc4ce6 fix(c11): 实现块作用域 struct tag 解析（r18-c49）
+7040115 fix(c11): 修复局部未定长数组与宏 sizeof 静态类型求值（r18-c48）
+71f64ef fix(ir): 允许 extern const void 符号的 GlobalCell 以 Unit 为目标（r18-c47）
+b43c075 fix(c11): statement-expression 条件写扫描使用 token 索引范围（r18-c46）
+1369c34 fix(c11): 条件内写入不得被续流非空事实清除（r18-c45）
+35978ed fix(c11): 修复 || 右侧 truthy 与非空早退续流 null 事实（r18-c44）
+d59c6af fix(c11): switch 内可达标签流正确传播到 switch 出口（r18-c43）
+ab58ef6 fix(c11): 嵌套块可达标签解除不可达抑制并传出可达流（r18-c42）
+bb261b1 fix(c11): 常量分支死代码不报未初始化并豁免 (void) 丢弃读（r18-c41）
+4c89ba0 fix(c11): 未解析赋值左值与复杂 cast 写保守失效守卫（r18-c40）
+c07fe92 fix(c11): 关闭 cast/复合 deref/解引用深度未初始化守卫漏洞（r18-c39）
+eab82bf fix(c11): 别名条件守卫归一化与整结构体根路径写入失效（r18-c38）
+8eff1d4 fix(c11): 字段级守卫失效与别名写入安全（r18-c37）
+3e116cb fix(c11): 指针成员取址不再将指针局部变量标记为地址逃逸（r18-c36）
+bd5fdfd fix(c11): 允许 GNU 方言中柔性数组成员结构体数组（r18-c35）
+b733d79 fix(frontend-c): respect local shadowing in constant loop conditions
+fe3e544 fix(c11): 收紧恒真 for 条件折叠的类型/遮蔽/volatile 边界（r18-c33）
+bd905ec fix(c11): 恒真 for 循环按可达 break 判定终止（r18-c32）
+0215994 fix(c11): 匿名 union 内匿名 struct 多字段指定初始化合并（r18-c31）
+ce920d6 fix(c11): 常量三元表达式参与局部数组长度折叠（r18-c30）
+cff6039 fix(c11): typeof(offsetof) 类型路径接受运行时数组下标（r18-c29）
+868f7f8 fix(c11): aligned 字符数组成员接受字符串字面量初始化（r18-c28）
+dc4dc10 fix(c11): 显式 enum→指针/整数强转先解包枚举底层类型（r18-c27）
+de00ef5 fix(c11): 变参尾实参保留已降低指针的 const 限定符（r18-c26）
+86e3de7 fix(c11): 块作用域 extern 不完全数组按元素指针 decay（r18-c25）
+37738da fix(c11): 循环条件与 for post 禁止借用外层循环携带放行（r18-c24）
+5110e69 fix(c11): 仅最外层循环启用循环携带放行，拒绝嵌套循环绕过（r18-c23）
+6f739c1 fix(c11): 精确支持循环携带/首轮守卫未初始化读分析（r18-c22）
+c693fc7 fix(c11): 保守纳入强转与 return 取址的地址逃逸（r18-c21）
+2e5c122 fix(c11): 收紧守卫令牌失效与地址逃逸别名分析（r18-c20）
+b24124c fix(c11): 保留分支守卫关联与路径敏感 flag implication（r18-c19）
+7c49d8d fix(c11): typeof 成员链透明解包 Aligned 并修正 cast 与混合算术合成（r18-c18）
+884ae5b fix(c11): 取地址下标端点类型透明解包 Aligned 包装（r18-c17）
+8be2660 fix(c11): allow enum pointers to convert to their underlying integer pointer
+dfae4dc fix(c11): treat do-while(1) without break as terminating
+e224199 fix(c11-native): allow void main for freestanding entry points
+e2d26d7 fix(c11): function-pointer null ternaries and GNU void conditional arms
+97a086f fix(c11): bind all global cells before running any file-scope initializer
+d4ae438 fix(c11): complete unsized arrays from initializers for all declarators
+c6e95f5 fix(c11): do not brace-elide aggregate-typed initializer expressions
+65157da feat(lir): lower struct bit-fields to byte loads/stores with shifts and masks
+3f2d2b3 feat(lir): lower aggregate-returning functions through a hidden sret pointer
+3904d29 fix(c11,ir): hosted type remap, flag-guarded init, Bool consts and null-deref analysis
+100e225 fix(c11): host-tool entry, noreturn, variadic stdio, array-param and union-init semantics
+b308bda feat(c11-stdlib): complete host-tool POSIX/ELF header declarations
+d2e39b7 fix(c11): accept host-tool parameter attributes, deep typeof, self-typed locals and deref array lvalues
+4d2e966 feat(c11-native): host POSIX virtual headers and generic stdio variadics
+fa81c41 fix(project): accept "." as a manifest include directory
+fe87b0b fix(c11-native): allow host-named headers from configured includes
+debug: b482e55636d958337760624a0fa8ed30b09c860e1907eade526540e4839c7a84 size=57843832 /home/admi/utiny-work/bin/utiny-r18-dbg
+release: a4a941801bd5441edf50a6ce9d0fd4a6d9d2d78ffbba548f9071469c39e21c97 size=26666672 /home/admi/utiny-work/bin/utiny-r18
+Cargo diff lines since r17: 0
+self-check rc=0 (1 PASS line)
+compiler_oracle                  test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured;
+rustc_diagnostics_parity         test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 
+frontend_spi_contract            test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 
+incremental_parity               test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 
+v03_m5_parallel_incremental      test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 
+compiler_cli                     test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured;
+pure_compiler_cli_contract       test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 
+ir_vm                            test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured;
+fixture_known_red_ratchet        test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 
+# --- self-check tail (fix/v08/selfcheck-r18.log)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+PASS: self-check

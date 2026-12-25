@@ -1,0 +1,105 @@
+# r18 acceptance, orchestrator run (output of r18-accept.sh, 2026-12-25 08:43)
+2026-12-25 08:33:35
+some avg10=7.59 avg60=6.74 avg300=4.11 total=510726623
+r18 debug sha16=b482e55636d95833 mtime=2026-12-25 06:33:46 | r18 release sha16=a4a941801bd5441e size=26666672 mtime=2026-12-25 06:34:42
+worktree: integrate/l2-fixes-r18 @ 14fb3b4 status=[]
+Cargo diff lines since r17: 0
+--- 98-snippet expected-rc matrix (r17 release control, r18 release, r18 debug)
+utiny-r17 sha16=ba486e60949cc6d9: 96 / 98 as expected; mismatches: c9=0(exp 1) c20=0(exp 1)
+utiny-r18 sha16=a4a941801bd5441e: 98 / 98 as expected; mismatches: none
+utiny-r18-dbg sha16=b482e55636d95833: 98 / 98 as expected; mismatches: none
+--- 18-TU regression set (r17 vs r18 release)
+some avg10=3.16 avg60=5.97 avg300=4.78 total=518243192
+bin utiny-r17 sha256=ba486e60949cc6d9 size=25338488
+bin utiny-r18 sha256=a4a941801bd5441e size=26666672
+boot_a20                             | rc=0 | rc=0
+boot_cmdline                         | rc=0 | rc=0
+boot_cpuflags                        | rc=0 | rc=0
+boot_early_serial_console            | rc=0 | rc=0
+boot_edd                             | rc=0 | rc=0
+boot_memory                          | rc=0 | rc=0
+boot_tty                             | rc=0 | rc=0
+boot_version                         | rc=0 | rc=0
+boot_video-bios                      | rc=0 | rc=0
+boot_video-mode                      | rc=0 | rc=0
+boot_compressed_cpuflags             | rc=0 | rc=0
+kernel_cpu_capflags                  | rc=0 | rc=0
+lib_misc                             | rc=0 | rc=0
+drivers_tty_vt_consolemap_deftbl     | rc=0 | rc=0
+lib_ctype                            | rc=0 | rc=0
+scripts_mod_empty                    | rc=0 | rc=0
+tools_objtool_libsubcmd_subcmd-config | rc=0 | rc=0
+--- kernel/user (rc=1 allowed; 101/panic is a failure)
+utiny-r17 rc=1 errors=201 panic=0 first=E-TYPE-UNION-INIT kernel/user.c:40 union initializer may initialize only one member
+utiny-r18 rc=0 errors=201 panic=0 first=
+utiny-r17 pass=17 fail=0
+utiny-r18 pass=17 fail=0
+--- full snippet matrix, r17 release -> r18 release (rows whose rc differs)
+before=/home/admi/utiny-work/bin/utiny-r17 sha16=ba486e60949cc6d9
+after =/home/admi/utiny-work/bin/utiny-r18 sha16=a4a941801bd5441e mtime=2026-12-25 06:34:42
+BROKE  c20 (0 -> 1): snip/c20.c:2:28: error[E-TYPE-CONST-WRITE]: cannot assign to const-qualified variable
+BROKE  c9 (0 -> 1): snip/c9.c:3:30: error[E-TYPE-CONST-WRITE]: cannot assign to const-qualified variable
+FIXED  i10 (1 -> 0)
+FIXED  i3 (1 -> 0)
+FIXED  p1 (1 -> 0)
+FIXED  p3 (1 -> 0)
+FIXED  rcp (1 -> 0)
+FIXED  rcp2 (1 -> 0)
+--- total=807  pass->pass=658  fail->fail=141  FIXED=6  BROKE=2  other-changes=0
+2026-12-25 08:43:31
+some avg10=0.11 avg60=0.34 avg300=1.85 total=528259871
+# --- summary (r18-accept-evidence.sh)
+# r18 acceptance summary, built from /home/admi/utiny-work/fix/v08/r18accept.out (2026-12-25 08:43:31)
+r18 debug sha16=b482e55636d95833 mtime=2026-12-25 06:33:46 | r18 release sha16=a4a941801bd5441e size=26666672 mtime=2026-12-25 06:34:42
+worktree: integrate/l2-fixes-r18 @ 14fb3b4 status=[]
+Cargo diff lines since r17: 0
+# 98-snippet expected-rc matrix (r6-snips.sh list: k/p/q/w/s/u/y/g/c series, distinct from the full matrix)
+utiny-r17 sha16=ba486e60949cc6d9: 96 / 98 as expected; mismatches: c9=0(exp 1) c20=0(exp 1)
+utiny-r18 sha16=a4a941801bd5441e: 98 / 98 as expected; mismatches: none
+utiny-r18-dbg sha16=b482e55636d95833: 98 / 98 as expected; mismatches: none
+# 18-TU regression set (17 RP5 passing TUs + kernel/user), r17 vs r18 release
+# (the script's 'errors=' field counts every JSON diagnostic line, warnings included; N-DIAG-TRUNCATED = the 200 cap)
+utiny-r17 rc=1 errors=201 panic=0 first=E-TYPE-UNION-INIT kernel/user.c:40 union initializer may initialize only one member
+utiny-r18 rc=0 errors=201 panic=0 first=
+utiny-r17 pass=17 fail=0
+utiny-r18 pass=17 fail=0
+# full snippet matrix r17 release -> r18 release
+before=/home/admi/utiny-work/bin/utiny-r17 sha16=ba486e60949cc6d9
+after =/home/admi/utiny-work/bin/utiny-r18 sha16=a4a941801bd5441e mtime=2026-12-25 06:34:42
+BROKE  c20 (0 -> 1): snip/c20.c:2:28: error[E-TYPE-CONST-WRITE]: cannot assign to const-qualified variable
+BROKE  c9 (0 -> 1): snip/c9.c:3:30: error[E-TYPE-CONST-WRITE]: cannot assign to const-qualified variable
+FIXED  i10 (1 -> 0)
+FIXED  i3 (1 -> 0)
+FIXED  p1 (1 -> 0)
+FIXED  p3 (1 -> 0)
+FIXED  rcp (1 -> 0)
+FIXED  rcp2 (1 -> 0)
+--- total=807  pass->pass=658  fail->fail=141  FIXED=6  BROKE=2  other-changes=0
+# BROKE rows: 2; clang adjudication of every BROKE row: fix/v08/r18-broke-adjudication.txt
+
+# --- clang adjudication of the 98-matrix mismatches and of the BROKE rows (the expectation table was corrected before the rerun)
+# clang adjudication of the 98-matrix mismatches on the r18 acceptance (2026-12-25 08:33:32); clang Ubuntu clang version 21.1.8 (6ubuntu1)
+--- c9: typedef int *const cip; int x; int main(void) { cip p = &x; p = 0; return 0; } 
+snip/c9.c:3:32: error: cannot assign to variable 'p' with const-qualified type 'cip' (aka 'int *const')
+1 error generated.
+clang rc=1
+utiny-r18-dbg rc=1: snip/c9.c:3:30: error[E-TYPE-CONST-WRITE]: cannot assign to const-qualified variable
+utiny-r17 (r17 release control): rc=0, no error
+--- c20: typedef const int CI; int main(void) { CI c = 1; c = 2; return c; } 
+snip/c20.c:2:30: error: cannot assign to variable 'c' with const-qualified type 'CI' (aka 'const int')
+1 error generated.
+clang rc=1
+utiny-r18-dbg rc=1: snip/c20.c:2:28: error[E-TYPE-CONST-WRITE]: cannot assign to const-qualified variable
+utiny-r17 (r17 release control): rc=0, no error
+--- y10: static const char s[] = "abc"; _Static_assert(sizeof(s[0]) == 1, "y10"); int main(void) { return 0; } 
+clang rc=0
+utiny-r18-dbg rc=0: 
+utiny-r17 (r17 release control): rc=0, no error
+--- y13: static const char s[] = "abc"; int main(void) { char s[] = "xy"; return sizeof(s) == 3 ? 0 : 1; } 
+clang rc=0
+utiny-r18-dbg rc=0: 
+utiny-r17 (r17 release control): rc=0, no error
+# --- first acceptance run with the uncorrected expectation table (kept for comparison): 98-matrix lines
+utiny-r17 sha16=ba486e60949cc6d9: 96 / 98 as expected; mismatches: y10=0(exp 1) y13=0(exp 1)
+utiny-r18 sha16=a4a941801bd5441e: 94 / 98 as expected; mismatches: y10=0(exp 1) y13=0(exp 1) c9=1(exp 0) c20=1(exp 0)
+utiny-r18-dbg sha16=b482e55636d95833: 94 / 98 as expected; mismatches: y10=0(exp 1) y13=0(exp 1) c9=1(exp 0) c20=1(exp 0)

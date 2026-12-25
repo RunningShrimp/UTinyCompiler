@@ -1,0 +1,206 @@
+# r17 -> r18: 2ae166f..integrate/l2-fixes-r18 (102 commits); collected 2026-12-25 08:45:56
+14fb3b4 2026-12-25 04:49 Revert "fix(c11): 条件表达式分支按条件赋值合并初始化状态（r18-U1b）"
+ 4 files changed, 142 insertions(+), 301 deletions(-)
+59b1f31 2026-12-25 04:46 Revert "fix(c11): 条件表达式合并时保留空指针流事实（r18-U1b 回归修正）"
+ 2 files changed, 1 insertion(+), 43 deletions(-)
+e310d1b 2026-12-25 04:46 Revert "fix(c11): 循环条件短路赋值在循环体与 post 保持初始化（r18-U1f）"
+ 6 files changed, 7 insertions(+), 83 deletions(-)
+2e31858 2026-12-25 03:38 fix(c11): 循环条件短路赋值在循环体与 post 保持初始化（r18-U1f）
+ 6 files changed, 83 insertions(+), 7 deletions(-)
+859e17b 2026-12-25 02:27 fix(c11): 条件表达式合并时保留空指针流事实（r18-U1b 回归修正）
+ 2 files changed, 43 insertions(+), 1 deletion(-)
+c8bbbcb 2026-12-25 02:00 fix(driver,go): check 与构建对 WholeProjectV2 整程序校验一致（r18-U1d）
+ 5 files changed, 151 insertions(+), 18 deletions(-)
+d74393e 2026-12-25 01:46 fix(c11): goto 标签合并按声明绑定身份对齐遮蔽状态（r18-U1c）
+ 3 files changed, 406 insertions(+), 5 deletions(-)
+a8f78b3 2026-12-25 01:32 fix(c11): 条件表达式分支按条件赋值合并初始化状态（r18-U1b）
+ 4 files changed, 427 insertions(+), 127 deletions(-)
+b617e62 2026-12-25 01:13 fix(c11): 守卫事实仅接受裸整数字面量并移除折叠求值（r18-U1a）
+ 2 files changed, 604 insertions(+), 50 deletions(-)
+441cbe8 2026-12-24 23:54 fix(ir,c11): 保留名判定收窄到必要范围并拒绝空标签 asm goto（r18-c98）
+ 7 files changed, 692 insertions(+), 37 deletions(-)
+8786534 2026-12-24 22:14 feat(c11): 指针赋值来源与条件冲突消去证明受守卫指针（r18-K1）
+ 18 files changed, 1494 insertions(+), 3 deletions(-)
+a332168 2026-12-24 20:31 fix(ir,c11,lir): 以模块级不变量识别合成 init 并修正成员误拒（r18-c97）
+ 16 files changed, 1371 insertions(+), 16 deletions(-)
+88052c1 2026-12-24 18:42 fix(c11,lir): 保留严格合成 init 名并拒绝 const 组帧地址（r18-c96）
+ 19 files changed, 877 insertions(+), 76 deletions(-)
+7c00d81 2026-12-24 16:48 fix(lir): 修复窄入口模拟器四类绕过（r18-c95）
+ 16 files changed, 1335 insertions(+), 258 deletions(-)
+f501790 2026-12-24 14:36 fix(lir): 以窄入口只读指令模拟器替代可变全局 taint（r18-c94）
+ 11 files changed, 1553 insertions(+), 530 deletions(-)
+efe2531 2026-12-24 11:26 fix(lir): 补齐可变全局地址位派生 taint 泄露缺口（r18-c92）
+ 3 files changed, 383 insertions(+), 59 deletions(-)
+1bdd889 2026-12-24 09:39 fix(lir): 修复可变全局返回位泄露的 taint 逃逸（r18-c91）
+ 4 files changed, 530 insertions(+), 113 deletions(-)
+15fdec1 2026-12-24 07:31 fix(lir,stdlib): 修复极端浮点格式化与可变全局返回逃逸（r18-c90）
+ 7 files changed, 1587 insertions(+), 478 deletions(-)
+9f077c9 2026-12-24 04:29 fix(lir,c11,stdlib): 修复全局 const 判定错误与浮点 printf 格式回归（r18-c89）
+ 7 files changed, 1402 insertions(+), 117 deletions(-)
+a69e5c3 2026-12-24 02:02 fix(lir,c11,stdlib): 修复全局初始化分段/C23 属性/双精度 printf 回归并恢复全 workspace 测试绿（r18-c88）
+ 11 files changed, 217 insertions(+), 86 deletions(-)
+6303060 2026-12-23 23:56 fix(c11): 谓词摘要整数转换与 __builtin_expect long 语义修复及 volatile 参数拒绝（r18-c87）
+ 4 files changed, 1270 insertions(+), 54 deletions(-)
+054791c 2026-12-23 22:28 fix(c11): 无循环函数的谓词摘要与 goto 路径事实修复 swapfile 未初始化误报（r18-c86）
+ 30 files changed, 3118 insertions(+), 38 deletions(-)
+f01b479 2026-12-23 12:32 fix(c11): 首迭代别名证明修正 cast 前缀自增与 alignof 标识符调用漏检（r18-c80）
+ 2 files changed, 551 insertions(+), 30 deletions(-)
+0ba7893 2026-12-23 11:40 fix(c11): 首迭代别名证明按直接变量写判定并跳过未求值操作数（r18-c79）
+ 8 files changed, 1149 insertions(+), 39 deletions(-)
+685c63d 2026-12-23 10:37 fix(c11): 首迭代别名证明识别括号左值写（r18-c78）
+ 6 files changed, 628 insertions(+), 13 deletions(-)
+4aecf44 2026-12-23 09:52 fix(c11): 为嵌套循环读取添加首迭代别名守卫初始化证明（r18-c77）
+ 8 files changed, 1490 insertions(+), 8 deletions(-)
+79ff537 2026-12-23 08:56 fix(c11): 以作用域槽所有权修复块 extern 别名槽被误回收（r18-c76）
+ 6 files changed, 285 insertions(+), 22 deletions(-)
+cc9d70a 2026-12-23 08:13 fix(c11): 按类型与生命周期复用函数局部/临时槽修复 intel core 槽耗尽（r18-c75）
+ 21 files changed, 568 insertions(+), 71 deletions(-)
+014e50c 2026-12-22 19:19 fix(c11): 用 parser 真实标签修复 for-post detour 假标签与 asm goto 误判（r18-c74）
+ 6 files changed, 589 insertions(+), 57 deletions(-)
+5f5b619 2026-12-22 18:34 fix(c11): 修复 goto 进入循环体 label 时死 for-post 误判（r18-c73）
+ 4 files changed, 712 insertions(+), 3 deletions(-)
+099c9e4 2026-12-22 17:46 fix(c11): 修复死 for-post 死区状态泄漏回归（r18-c72）
+ 2 files changed, 447 insertions(+), 2 deletions(-)
+b2a0b0b 2026-12-22 16:58 fix(c11): 修复死状态误判漏报与循环退出 volatile 守卫漏报（r18-c71）
+ 11 files changed, 1142 insertions(+), 16 deletions(-)
+551fbfa 2026-12-22 16:05 fix(c11): 修复循环/标签守卫与死状态诊断不一致导致的未初始化误报（r18-c70）
+ 15 files changed, 588 insertions(+), 27 deletions(-)
+781ba54 2026-12-22 13:35 fix(c11): 修复遮蔽退出恢复忽略字段/别名修改与作用域栈错位（r18-c69）
+ 11 files changed, 1100 insertions(+), 36 deletions(-)
+633c4d1 2026-12-22 12:42 fix(c11): 修复 switch 死尾状态污染、局部枚举遮蔽与遮蔽退出状态恢复（r18-c68）
+ 45 files changed, 1646 insertions(+), 164 deletions(-)
+56517db 2026-12-22 11:12 fix(c11): 修复流事实条件写入、switch 死尾重加与同名遮蔽污染（r18-c67）
+ 16 files changed, 962 insertions(+), 104 deletions(-)
+5732f89 2026-12-22 10:22 fix(c11): 持久化早期退出条件事实并保留嵌套分支条件初始化守卫（r18-c66）
+ 22 files changed, 807 insertions(+), 72 deletions(-)
+d53e9ea 2026-12-22 09:08 fix(c11): 修复 for/switch 块作用域配对与抽象函数指针零转换（r18-c65）
+ 9 files changed, 899 insertions(+), 216 deletions(-)
+73697b2 2026-12-22 08:18 fix(c11): 重构循环 guard 证明的声明起始判定与零常量转换校验（r18-c64）
+ 8 files changed, 1348 insertions(+), 167 deletions(-)
+5d4848a 2026-12-22 07:17 fix(c11): 完善循环 guard 证明的零常量、声明识别、goto 与语句表达式约束（r18-c63）
+ 9 files changed, 760 insertions(+), 165 deletions(-)
+9ed2c3d 2026-12-22 06:25 fix(c11): 修复循环 guard 配对证明的语句表达式、反向 goto 与 NULL 影子漏洞（r18-c62）
+ 6 files changed, 807 insertions(+), 12 deletions(-)
+5e7861c 2026-12-22 05:17 fix(c11): 支持循环入口 null guard 的配对初始化不变量（r18-c61）
+ 7 files changed, 1196 insertions(+), 20 deletions(-)
+5873de4 2026-12-22 04:24 fix(c11): 修复 typeof 函数类型二级指针声明符折叠回归（r18-c60）
+ 4 files changed, 237 insertions(+), 2 deletions(-)
+826bbd7 2026-12-22 03:56 fix(c11): 修复 hid-core IR 操作数类型不匹配（r18-c59）
+ 4 files changed, 117 insertions(+), 15 deletions(-)
+a0b1644 2026-12-22 03:27 fix(c11): 修复 u128 指针步长并实现/拒绝 128-bit 内存写（r18-c58）
+ 7 files changed, 377 insertions(+), 2 deletions(-)
+00556d3 2026-12-22 02:44 fix(c11): 支持 128-bit 内存 lvalue 成对加载（r18-c57）
+ 4 files changed, 290 insertions(+), 3 deletions(-)
+7544eb7 2026-12-22 02:28 fix(c11): label 合并基于值事实生成比较条件 init guard（r18-c56）
+ 20 files changed, 1325 insertions(+), 168 deletions(-)
+1779f06 2026-12-22 01:51 fix(c11): 非 const flag implication 与条件 guard 写入阻塞收窄（r18-c55）
+ 4 files changed, 600 insertions(+), 22 deletions(-)
+0622864 2026-12-22 01:28 fix(c11): 修复 goto label 初始化合并与死分支数组越界误报（r18-c54）
+ 6 files changed, 439 insertions(+), 13 deletions(-)
+6b0e189 2026-12-22 00:56 fix(c11): 支持重复位掩码/比较条件守卫复用（r18-c53）
+ 6 files changed, 517 insertions(+), 13 deletions(-)
+3e9e355 2026-12-22 00:14 fix(backend): 渲染 flexible array 全局尾部与字节偏移指针（r18-c52）
+ 15 files changed, 940 insertions(+), 28 deletions(-)
+fa79ce1 2026-12-21 23:28 fix(c11,ir): 支持 flexible array member 静态初始化与点号访问（r18-c51）
+ 76 files changed, 1313 insertions(+), 222 deletions(-)
+4103ff5 2026-12-21 22:35 fix(c11): 拆分全局初始化函数并按常量折叠大表指针初始化（r18-c50）
+ 10 files changed, 496 insertions(+), 180 deletions(-)
+1dc4ce6 2026-12-21 21:47 fix(c11): 实现块作用域 struct tag 解析（r18-c49）
+ 12 files changed, 465 insertions(+), 6 deletions(-)
+7040115 2026-12-21 21:23 fix(c11): 修复局部未定长数组与宏 sizeof 静态类型求值（r18-c48）
+ 3 files changed, 306 insertions(+)
+71f64ef 2026-12-21 20:38 fix(ir): 允许 extern const void 符号的 GlobalCell 以 Unit 为目标（r18-c47）
+ 2 files changed, 152 insertions(+), 1 deletion(-)
+b43c075 2026-12-21 20:09 fix(c11): statement-expression 条件写扫描使用 token 索引范围（r18-c46）
+ 2 files changed, 180 insertions(+), 6 deletions(-)
+1369c34 2026-12-21 19:47 fix(c11): 条件内写入不得被续流非空事实清除（r18-c45）
+ 5 files changed, 400 insertions(+), 7 deletions(-)
+35978ed 2026-12-21 19:24 fix(c11): 修复 || 右侧 truthy 与非空早退续流 null 事实（r18-c44）
+ 3 files changed, 259 insertions(+), 6 deletions(-)
+d59c6af 2026-12-21 18:57 fix(c11): switch 内可达标签流正确传播到 switch 出口（r18-c43）
+ 5 files changed, 328 insertions(+), 72 deletions(-)
+ab58ef6 2026-12-21 18:29 fix(c11): 嵌套块可达标签解除不可达抑制并传出可达流（r18-c42）
+ 10 files changed, 428 insertions(+), 25 deletions(-)
+bb261b1 2026-12-21 17:55 fix(c11): 常量分支死代码不报未初始化并豁免 (void) 丢弃读（r18-c41）
+ 13 files changed, 675 insertions(+), 51 deletions(-)
+4c89ba0 2026-12-21 16:36 fix(c11): 未解析赋值左值与复杂 cast 写保守失效守卫（r18-c40）
+ 5 files changed, 799 insertions(+)
+c07fe92 2026-12-21 15:28 fix(c11): 关闭 cast/复合 deref/解引用深度未初始化守卫漏洞（r18-c39）
+ 3 files changed, 312 insertions(+), 10 deletions(-)
+eab82bf 2026-12-21 14:54 fix(c11): 别名条件守卫归一化与整结构体根路径写入失效（r18-c38）
+ 5 files changed, 564 insertions(+), 155 deletions(-)
+8eff1d4 2026-12-21 14:18 fix(c11): 字段级守卫失效与别名写入安全（r18-c37）
+ 6 files changed, 526 insertions(+), 114 deletions(-)
+3e116cb 2026-12-21 13:49 fix(c11): 指针成员取址不再将指针局部变量标记为地址逃逸（r18-c36）
+ 2 files changed, 255 insertions(+), 4 deletions(-)
+bd5fdfd 2026-12-21 13:36 fix(c11): 允许 GNU 方言中柔性数组成员结构体数组（r18-c35）
+ 2 files changed, 287 insertions(+), 1 deletion(-)
+b733d79 2026-12-21 13:17 fix(frontend-c): respect local shadowing in constant loop conditions
+ 2 files changed, 65 insertions(+)
+fe3e544 2026-12-21 13:02 fix(c11): 收紧恒真 for 条件折叠的类型/遮蔽/volatile 边界（r18-c33）
+ 3 files changed, 150 insertions(+), 18 deletions(-)
+bd905ec 2026-12-21 12:45 fix(c11): 恒真 for 循环按可达 break 判定终止（r18-c32）
+ 5 files changed, 393 insertions(+), 26 deletions(-)
+0215994 2026-12-21 12:24 fix(c11): 匿名 union 内匿名 struct 多字段指定初始化合并（r18-c31）
+ 3 files changed, 172 insertions(+), 9 deletions(-)
+ce920d6 2026-12-21 12:09 fix(c11): 常量三元表达式参与局部数组长度折叠（r18-c30）
+ 5 files changed, 273 insertions(+), 75 deletions(-)
+cff6039 2026-12-21 11:57 fix(c11): typeof(offsetof) 类型路径接受运行时数组下标（r18-c29）
+ 5 files changed, 352 insertions(+), 31 deletions(-)
+868f7f8 2026-12-21 11:45 fix(c11): aligned 字符数组成员接受字符串字面量初始化（r18-c28）
+ 2 files changed, 174 insertions(+), 2 deletions(-)
+dc4dc10 2026-12-21 11:30 fix(c11): 显式 enum→指针/整数强转先解包枚举底层类型（r18-c27）
+ 2 files changed, 180 insertions(+), 2 deletions(-)
+de00ef5 2026-12-21 11:18 fix(c11): 变参尾实参保留已降低指针的 const 限定符（r18-c26）
+ 2 files changed, 121 insertions(+), 17 deletions(-)
+86e3de7 2026-12-21 11:00 fix(c11): 块作用域 extern 不完全数组按元素指针 decay（r18-c25）
+ 2 files changed, 120 insertions(+)
+37738da 2026-12-21 10:32 fix(c11): 循环条件与 for post 禁止借用外层循环携带放行（r18-c24）
+ 6 files changed, 114 insertions(+), 7 deletions(-)
+5110e69 2026-12-21 10:12 fix(c11): 仅最外层循环启用循环携带放行，拒绝嵌套循环绕过（r18-c23）
+ 2 files changed, 82 insertions(+), 6 deletions(-)
+6f739c1 2026-12-21 09:45 fix(c11): 精确支持循环携带/首轮守卫未初始化读分析（r18-c22）
+ 12 files changed, 951 insertions(+), 97 deletions(-)
+c693fc7 2026-12-21 09:10 fix(c11): 保守纳入强转与 return 取址的地址逃逸（r18-c21）
+ 2 files changed, 160 insertions(+), 17 deletions(-)
+2e5c122 2026-12-21 08:51 fix(c11): 收紧守卫令牌失效与地址逃逸别名分析（r18-c20）
+ 6 files changed, 318 insertions(+), 32 deletions(-)
+b24124c 2026-12-21 08:21 fix(c11): 保留分支守卫关联与路径敏感 flag implication（r18-c19）
+ 13 files changed, 642 insertions(+), 131 deletions(-)
+7c49d8d 2026-12-21 08:03 fix(c11): typeof 成员链透明解包 Aligned 并修正 cast 与混合算术合成（r18-c18）
+ 4 files changed, 307 insertions(+), 41 deletions(-)
+884ae5b 2026-12-21 07:39 fix(c11): 取地址下标端点类型透明解包 Aligned 包装（r18-c17）
+ 2 files changed, 221 insertions(+), 39 deletions(-)
+8be2660 2026-12-21 07:33 fix(c11): allow enum pointers to convert to their underlying integer pointer
+ 2 files changed, 62 insertions(+)
+dfae4dc 2026-12-21 07:30 fix(c11): treat do-while(1) without break as terminating
+ 2 files changed, 65 insertions(+), 1 deletion(-)
+e224199 2026-12-21 07:26 fix(c11-native): allow void main for freestanding entry points
+ 2 files changed, 30 insertions(+), 1 deletion(-)
+e2d26d7 2026-12-21 07:26 fix(c11): function-pointer null ternaries and GNU void conditional arms
+ 3 files changed, 91 insertions(+), 5 deletions(-)
+97a086f 2026-12-21 07:24 fix(c11): bind all global cells before running any file-scope initializer
+ 2 files changed, 51 insertions(+), 4 deletions(-)
+d4ae438 2026-12-21 07:23 fix(c11): complete unsized arrays from initializers for all declarators
+ 6 files changed, 148 insertions(+), 24 deletions(-)
+c6e95f5 2026-12-21 07:09 fix(c11): do not brace-elide aggregate-typed initializer expressions
+ 2 files changed, 51 insertions(+), 1 deletion(-)
+65157da 2026-12-21 06:58 feat(lir): lower struct bit-fields to byte loads/stores with shifts and masks
+ 5 files changed, 331 insertions(+), 27 deletions(-)
+3f2d2b3 2026-12-21 06:52 feat(lir): lower aggregate-returning functions through a hidden sret pointer
+ 5 files changed, 105 insertions(+), 27 deletions(-)
+3904d29 2026-12-21 06:46 fix(c11,ir): hosted type remap, flag-guarded init, Bool consts and null-deref analysis
+ 19 files changed, 379 insertions(+), 13 deletions(-)
+100e225 2026-12-21 06:17 fix(c11): host-tool entry, noreturn, variadic stdio, array-param and union-init semantics
+ 10 files changed, 248 insertions(+), 14 deletions(-)
+b308bda 2026-12-21 06:07 feat(c11-stdlib): complete host-tool POSIX/ELF header declarations
+ 7 files changed, 127 insertions(+)
+d2e39b7 2026-12-21 06:05 fix(c11): accept host-tool parameter attributes, deep typeof, self-typed locals and deref array lvalues
+ 6 files changed, 122 insertions(+), 4 deletions(-)
+4d2e966 2026-12-21 05:56 feat(c11-native): host POSIX virtual headers and generic stdio variadics
+ 52 files changed, 2019 insertions(+), 70 deletions(-)
+fa81c41 2026-12-21 05:39 fix(project): accept "." as a manifest include directory
+ 5 files changed, 83 insertions(+), 6 deletions(-)
+fe87b0b 2026-12-21 05:37 fix(c11-native): allow host-named headers from configured includes
+ 3 files changed, 84 insertions(+), 1 deletion(-)
+# Cargo.toml / Cargo.lock diff 2ae166f..integrate/l2-fixes-r18: 0 lines

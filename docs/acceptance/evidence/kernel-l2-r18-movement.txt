@@ -1,0 +1,132 @@
+# RP21 -> RP22 movement details (fix/v08/rp22-movement.txt, r18-movement.sh):
+# TUs covered: rp21=810 rp22=810
+RP21 pass -> RP22 pass : 690
+RP21 pass -> RP22 fail : 0
+RP21 fail -> RP22 PASS : 115
+  FIXED arch/x86/boot/main.o
+  FIXED arch/x86/boot/pm.o
+  FIXED arch/x86/entry/vdso/vdso64/vclock_gettime.o
+  FIXED arch/x86/entry/vdso/vdso64/vgetrandom.o
+  FIXED arch/x86/events/intel/core.o
+  FIXED arch/x86/events/intel/uncore_snbep.o
+  FIXED arch/x86/kernel/apic/io_apic.o
+  FIXED arch/x86/kernel/cpu/bugs.o
+  FIXED arch/x86/kernel/cpu/common.o
+  FIXED arch/x86/kernel/cpu/rdrand.o
+  FIXED arch/x86/mm/pat/set_memory.o
+  FIXED arch/x86/mm/pgtable.o
+  FIXED arch/x86/pci/irq.o
+  FIXED arch/x86/tools/relocs_32.o
+  FIXED arch/x86/tools/relocs_64.o
+  FIXED arch/x86/tools/relocs_common.o
+  FIXED block/bio.o
+  FIXED block/blk-mq.o
+  FIXED block/ioctl.o
+  FIXED block/partitions/core.o
+  FIXED drivers/char/random.o
+  FIXED drivers/hid/hid-core.o
+  FIXED drivers/input/serio/i8042.o
+  FIXED drivers/misc/mei/bus-fixup.o
+  FIXED drivers/pci/pci.o
+  FIXED drivers/tty/serial/8250/8250_core.o
+  FIXED drivers/tty/serial/8250/8250_exar.o
+  FIXED drivers/tty/serial/8250/8250_mid.o
+  FIXED drivers/tty/serial/serial_port.o
+  FIXED drivers/tty/tty_ldsem.o
+  FIXED fs/dcache.o
+  FIXED fs/file_table.o
+  FIXED fs/ioctl.o
+  FIXED fs/kernel_read_file.o
+  FIXED fs/kernfs/mount.o
+  FIXED fs/namei.o
+  FIXED fs/open.o
+  FIXED fs/pnode.o
+  FIXED fs/proc/array.o
+  FIXED fs/proc/task_mmu.o
+  FIXED fs/readdir.o
+  FIXED fs/select.o
+  FIXED fs/super.o
+  FIXED fs/sysfs/group.o
+  FIXED init/init_task.o
+  FIXED init/version.o
+  FIXED kernel/dma/mapping.o
+  FIXED kernel/events/core.o
+  FIXED kernel/extable.o
+  FIXED kernel/ksysfs.o
+  FIXED kernel/pid.o
+  FIXED kernel/sched/build_policy.o
+  FIXED kernel/sched/core.o
+  FIXED kernel/time/clocksource.o
+  FIXED kernel/time/timekeeping.o
+  FIXED kernel/ucount.o
+  FIXED kernel/user.o
+  FIXED kernel/workqueue.o
+  FIXED lib/crypto/sha256.o
+  FIXED lib/fonts/font_8x16.o
+  FIXED lib/fonts/font_8x8.o
+  FIXED lib/scatterlist.o
+  FIXED lib/vsprintf.o
+  FIXED mm/debug.o
+  FIXED mm/filemap.o
+  FIXED mm/gup.o
+  FIXED mm/init-mm.o
+  FIXED mm/memory.o
+  FIXED mm/mm_init.o
+  FIXED mm/mremap.o
+  FIXED mm/page_alloc.o
+  FIXED mm/percpu.o
+  FIXED mm/pgtable-generic.o
+  FIXED mm/rmap.o
+  FIXED mm/slub.o
+  FIXED mm/swapfile.o
+  FIXED mm/vmalloc.o
+  FIXED scripts/elf-parse.o
+  FIXED scripts/kconfig/conf.o
+  FIXED scripts/kconfig/confdata.o
+  FIXED scripts/kconfig/expr.o
+  FIXED scripts/kconfig/lexer.lex.o
+  FIXED scripts/kconfig/menu.o
+  FIXED scripts/kconfig/parser.tab.o
+  FIXED scripts/kconfig/preprocess.o
+  FIXED scripts/kconfig/symbol.o
+  FIXED scripts/kconfig/util.o
+  FIXED scripts/mod/file2alias.o
+  FIXED scripts/mod/modpost.o
+  FIXED scripts/mod/sumversion.o
+  FIXED scripts/mod/symsearch.o
+  FIXED scripts/sorttable.o
+  FIXED tools/objtool/arch/x86/decode.o
+  FIXED tools/objtool/arch/x86/orc.o
+  FIXED tools/objtool/arch/x86/special.o
+  FIXED tools/objtool/builtin-check.o
+  FIXED tools/objtool/check.o
+  FIXED tools/objtool/elf.o
+  FIXED tools/objtool/klp-symid.o
+  FIXED tools/objtool/libctype.o
+  FIXED tools/objtool/librbtree.o
+  FIXED tools/objtool/libstring.o
+  FIXED tools/objtool/libsubcmd/exec-cmd.o
+  FIXED tools/objtool/libsubcmd/help.o
+  FIXED tools/objtool/libsubcmd/pager.o
+  FIXED tools/objtool/libsubcmd/parse-options.o
+  FIXED tools/objtool/libsubcmd/run-command.o
+  FIXED tools/objtool/libsubcmd/sigchain.o
+  FIXED tools/objtool/objtool.o
+  FIXED tools/objtool/orc_dump.o
+  FIXED tools/objtool/orc_gen.o
+  FIXED tools/objtool/signal.o
+  FIXED tools/objtool/special.o
+  FIXED tools/objtool/str_error_r.o
+  FIXED tools/objtool/weak.o
+RP21 fail -> RP22 fail : 5
+among fail->fail by n_other: fewer=1 same=3 more=1
+
+# RP21 first other error -> RP22 first other error (fail->fail groups, top 40)
+     1  E-TYPE-ASSIGN | drivers/tty/serial/8250/8250_pci.c:1148:12  ==>  E-CHECK-UNINIT-READ | drivers/tty/serial/8250/8250_pci.c:1223:9  | e.g. drivers/tty/serial/8250/8250_pci.o
+     1  E-CHECK-UNINIT-READ | arch/x86/lib/insn-eval.c:1767:7  ==>  E-CHECK-UNINIT-READ | arch/x86/lib/insn-eval.c:1767:7  | e.g. arch/x86/lib/insn-eval.o
+     1  E-CHECK-UNINIT-READ | kernel/sched/fair.c:9205:13  ==>  E-CHECK-UNINIT-READ | kernel/sched/fair.c:9205:13  | e.g. kernel/sched/fair.o
+     1  E-CHECK-UNINIT-READ | mm/vmscan.c:737:52  ==>  E-CHECK-UNINIT-READ | mm/vmscan.c:737:52  | e.g. mm/vmscan.o
+     1  E-C11-SYNTAX | drivers/virtio/virtio_ring.c:281:50  ==>  E-CHECK-UNINIT-READ | drivers/virtio/virtio_ring.c:1790:2  | e.g. drivers/virtio/virtio_ring.o
+
+# RP22 first-error distribution (all failures vs image+boot)
+  E-CHECK-UNINIT-READ                  all=5    img+boot=5

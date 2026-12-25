@@ -1,0 +1,112 @@
+# per-fix red re-check, r17..r18: each commit's new/changed test files on the commit's PARENT
+fe87b0b | fix(c11-native): allow host-named headers from configured in | parent=2ae166f |c_native_host_header_policy | rc=101 RED-ASSERT | results=1 passed=1 failed=1 ignored=0 could-not-compile=0 | failing: -
+fa81c41 | fix(project): accept "." as a manifest include directory | parent=fe87b0b |c_manifest_root_include_dir | rc=101 RED-ASSERT | results=1 passed=1 failed=1 ignored=0 could-not-compile=0 | failing: -
+4d2e966 | feat(c11-native): host POSIX virtual headers and generic std | parent=fa81c41 |c_native_host_virtual_headers c_stdio_variadic_fallback | rc=101 RED-ASSERT | results=2 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+d2e39b7 | fix(c11): accept host-tool parameter attributes, deep typeof | parent=4d2e966 |c_host_tool_syntax | rc=101 RED-ASSERT | results=1 passed=0 failed=4 ignored=0 could-not-compile=0 | failing: -
+b308bda | feat(c11-stdlib): complete host-tool POSIX/ELF header declar | parent=d2e39b7 |c_host_tool_headers2 | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+100e225 | fix(c11): host-tool entry, noreturn, variadic stdio, array-p | parent=b308bda |c_host_tool_semantics | rc=101 RED-ASSERT | results=1 passed=0 failed=7 ignored=0 could-not-compile=0 | failing: -
+3904d29 | fix(c11,ir): hosted type remap, flag-guarded init, Bool cons | parent=100e225 |c_host_tool_headers2 c_host_tool_more | rc=101 RED-ASSERT | results=2 passed=4 failed=5 ignored=0 could-not-compile=0 | failing: -
+3f2d2b3 | feat(lir): lower aggregate-returning functions through a hid | parent=3904d29 |c_aggregate_return_lir | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+65157da | feat(lir): lower struct bit-fields to byte loads/stores with | parent=3f2d2b3 |c_bitfield_lir | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+c6e95f5 | fix(c11): do not brace-elide aggregate-typed initializer exp | parent=65157da |c_struct_brace_elision | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+d4ae438 | fix(c11): complete unsized arrays from initializers for all  | parent=c6e95f5 |c_local_unsized_array | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+97a086f | fix(c11): bind all global cells before running any file-scop | parent=d4ae438 |c_global_forward_ref | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+e2d26d7 | fix(c11): function-pointer null ternaries and GNU void condi | parent=97a086f |c_ternary_pointer_void | rc=101 RED-ASSERT | results=1 passed=0 failed=2 ignored=0 could-not-compile=0 | failing: -
+e224199 | fix(c11-native): allow void main for freestanding entry poin | parent=e2d26d7 |c_native_void_main | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+dfae4dc | fix(c11): treat do-while(1) without break as terminating | parent=e224199 |c_do_while_terminates | rc=101 RED-ASSERT | results=1 passed=1 failed=1 ignored=0 could-not-compile=0 | failing: -
+8be2660 | fix(c11): allow enum pointers to convert to their underlying | parent=dfae4dc |c_enum_pointer_compat | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+884ae5b | fix(c11): 取地址下标端点类型透明解包 Aligned 包装（r18-c17） | parent=8be2660 |c_aligned_field_subscript | rc=101 RED-ASSERT | results=1 passed=1 failed=4 ignored=0 could-not-compile=0 | failing: -
+7c49d8d | fix(c11): typeof 成员链透明解包 Aligned 并修正 cast 与混合算术合成（r18-c18） | parent=884ae5b |c_typeof_kernel_macros | rc=101 RED-ASSERT | results=1 passed=2 failed=2 ignored=0 could-not-compile=0 | failing: -
+b24124c | fix(c11): 保留分支守卫关联与路径敏感 flag implication（r18-c19） | parent=7c49d8d |c_uninit_guard_flow | rc=101 RED-ASSERT | results=1 passed=5 failed=6 ignored=0 could-not-compile=0 | failing: -
+2e5c122 | fix(c11): 收紧守卫令牌失效与地址逃逸别名分析（r18-c20） | parent=b24124c |c_uninit_guard_flow | rc=101 RED-ASSERT | results=1 passed=11 failed=7 ignored=0 could-not-compile=0 | failing: -
+c693fc7 | fix(c11): 保守纳入强转与 return 取址的地址逃逸（r18-c21） | parent=2e5c122 |c_uninit_guard_flow | rc=101 RED-ASSERT | results=1 passed=18 failed=4 ignored=0 could-not-compile=0 | failing: -
+6f739c1 | fix(c11): 精确支持循环携带/首轮守卫未初始化读分析（r18-c22） | parent=c693fc7 |c_uninit_loop_carried | rc=101 RED-ASSERT | results=1 passed=6 failed=4 ignored=0 could-not-compile=0 | failing: -
+5110e69 | fix(c11): 仅最外层循环启用循环携带放行，拒绝嵌套循环绕过（r18-c23） | parent=6f739c1 |c_uninit_loop_carried | rc=101 RED-ASSERT | results=1 passed=10 failed=3 ignored=0 could-not-compile=0 | failing: -
+37738da | fix(c11): 循环条件与 for post 禁止借用外层循环携带放行（r18-c24） | parent=5110e69 |c_uninit_loop_carried | rc=101 RED-ASSERT | results=1 passed=13 failed=4 ignored=0 could-not-compile=0 | failing: -
+86e3de7 | fix(c11): 块作用域 extern 不完全数组按元素指针 decay（r18-c25） | parent=37738da |c_runtime_const_init_ir | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+de00ef5 | fix(c11): 变参尾实参保留已降低指针的 const 限定符（r18-c26） | parent=86e3de7 |c_varargs_const_pointer | rc=101 RED-ASSERT | results=1 passed=3 failed=2 ignored=0 could-not-compile=0 | failing: -
+dc4dc10 | fix(c11): 显式 enum→指针/整数强转先解包枚举底层类型（r18-c27） | parent=de00ef5 |c_enum_pointer_cast | rc=101 RED-ASSERT | results=1 passed=4 failed=1 ignored=0 could-not-compile=0 | failing: -
+868f7f8 | fix(c11): aligned 字符数组成员接受字符串字面量初始化（r18-c28） | parent=dc4dc10 |c_aligned_string_array_init | rc=101 RED-ASSERT | results=1 passed=1 failed=3 ignored=0 could-not-compile=0 | failing: -
+cff6039 | fix(c11): typeof(offsetof) 类型路径接受运行时数组下标（r18-c29） | parent=868f7f8 |c_typeof_offsetof_runtime_subscript | rc=101 RED-ASSERT | results=1 passed=4 failed=4 ignored=0 could-not-compile=0 | failing: -
+ce920d6 | fix(c11): 常量三元表达式参与局部数组长度折叠（r18-c30） | parent=cff6039 |c_ternary_const_array_len | rc=101 RED-ASSERT | results=1 passed=2 failed=2 ignored=0 could-not-compile=0 | failing: -
+0215994 | fix(c11): 匿名 union 内匿名 struct 多字段指定初始化合并（r18-c31） | parent=ce920d6 |c_flexible_union_anon_init | rc=101 RED-ASSERT | results=1 passed=0 failed=3 ignored=0 could-not-compile=0 | failing: -
+bd905ec | fix(c11): 恒真 for 循环按可达 break 判定终止（r18-c32） | parent=0215994 |c_scoped_guard_terminates | rc=101 RED-ASSERT | results=1 passed=4 failed=4 ignored=0 could-not-compile=0 | failing: -
+fe3e544 | fix(c11): 收紧恒真 for 条件折叠的类型/遮蔽/volatile 边界（r18-c33） | parent=bd905ec |c_scoped_guard_terminates | rc=101 RED-ASSERT | results=1 passed=8 failed=5 ignored=0 could-not-compile=0 | failing: -
+b733d79 | fix(frontend-c): respect local shadowing in constant loop co | parent=fe3e544 |c_scoped_guard_terminates | rc=101 RED-ASSERT | results=1 passed=13 failed=4 ignored=0 could-not-compile=0 | failing: -
+bd5fdfd | fix(c11): 允许 GNU 方言中柔性数组成员结构体数组（r18-c35） | parent=b733d79 |c_switch_case_macro_expr | rc=101 RED-ASSERT | results=1 passed=2 failed=3 ignored=0 could-not-compile=0 | failing: -
+3e116cb | fix(c11): 指针成员取址不再将指针局部变量标记为地址逃逸（r18-c36） | parent=bd5fdfd |c_uninit_pointer_member_escape | rc=101 RED-ASSERT | results=1 passed=5 failed=2 ignored=0 could-not-compile=0 | failing: -
+8eff1d4 | fix(c11): 字段级守卫失效与别名写入安全（r18-c37） | parent=3e116cb |c_uninit_pointer_member_escape | rc=101 RED-ASSERT | results=1 passed=8 failed=10 ignored=0 could-not-compile=0 | failing: -
+eab82bf | fix(c11): 别名条件守卫归一化与整结构体根路径写入失效（r18-c38） | parent=8eff1d4 |c_uninit_pointer_member_escape | rc=101 RED-ASSERT | results=1 passed=18 failed=7 ignored=0 could-not-compile=0 | failing: -
+c07fe92 | fix(c11): 关闭 cast/复合 deref/解引用深度未初始化守卫漏洞（r18-c39） | parent=eab82bf |c_uninit_pointer_member_escape | rc=101 RED-ASSERT | results=1 passed=25 failed=3 ignored=0 could-not-compile=0 | failing: -
+4c89ba0 | fix(c11): 未解析赋值左值与复杂 cast 写保守失效守卫（r18-c40） | parent=c07fe92 |c_uninit_unresolved_lvalue | rc=101 RED-ASSERT | results=1 passed=1 failed=5 ignored=0 could-not-compile=0 | failing: -
+bb261b1 | fix(c11): 常量分支死代码不报未初始化并豁免 (void) 丢弃读（r18-c41） | parent=4c89ba0 |c_uninit_const_branch_void | rc=101 RED-ASSERT | results=1 passed=5 failed=8 ignored=0 could-not-compile=0 | failing: -
+ab58ef6 | fix(c11): 嵌套块可达标签解除不可达抑制并传出可达流（r18-c42） | parent=bb261b1 |c_block_label_reachability | rc=101 RED-ASSERT | results=1 passed=5 failed=9 ignored=0 could-not-compile=0 | failing: -
+d59c6af | fix(c11): switch 内可达标签流正确传播到 switch 出口（r18-c43） | parent=ab58ef6 |c_block_label_reachability | rc=101 RED-ASSERT | results=1 passed=15 failed=5 ignored=0 could-not-compile=0 | failing: -
+35978ed | fix(c11): 修复 || 右侧 truthy 与非空早退续流 null 事实（r18-c44） | parent=d59c6af |c_null_flow_facts | rc=101 RED-ASSERT | results=1 passed=6 failed=2 ignored=0 could-not-compile=0 | failing: -
+1369c34 | fix(c11): 条件内写入不得被续流非空事实清除（r18-c45） | parent=35978ed |c_null_flow_facts | rc=101 RED-ASSERT | results=1 passed=11 failed=3 ignored=0 could-not-compile=0 | failing: -
+b43c075 | fix(c11): statement-expression 条件写扫描使用 token 索引范围（r18-c46） | parent=1369c34 |c_null_flow_facts | rc=101 RED-ASSERT | results=1 passed=16 failed=2 ignored=0 could-not-compile=0 | failing: -
+71f64ef | fix(ir): 允许 extern const void 符号的 GlobalCell 以 Unit 为目标（r18- | parent=b43c075 |c_extern_void_symbol | rc=101 RED-ASSERT | results=1 passed=2 failed=3 ignored=0 could-not-compile=0 | failing: -
+7040115 | fix(c11): 修复局部未定长数组与宏 sizeof 静态类型求值（r18-c48） | parent=71f64ef |c_percpu_sizeof_macro | rc=101 RED-ASSERT | results=1 passed=2 failed=3 ignored=0 could-not-compile=0 | failing: -
+1dc4ce6 | fix(c11): 实现块作用域 struct tag 解析（r18-c49） | parent=7040115 |c_local_struct_tag_scope | rc=101 RED-ASSERT | results=1 passed=5 failed=7 ignored=0 could-not-compile=0 | failing: -
+4103ff5 | fix(c11): 拆分全局初始化函数并按常量折叠大表指针初始化（r18-c50） | parent=1dc4ce6 |c_global_init_slots | rc=101 RED-ASSERT | results=1 passed=1 failed=3 ignored=0 could-not-compile=0 | failing: -
+fa79ce1 | fix(c11,ir): 支持 flexible array member 静态初始化与点号访问（r18-c51） | parent=4103ff5 |abi_bound_01 abi_boundary abi_cc_differential abi_export_cc05 abi_export_surface abi_header abi_layout05_overaligned abi_ver_matrix c_flexible_array_init ir_va_builtins ir_varargs_signature m1_scalars m2_aggregates m3_memory_pointers native_m2_
+3e9e355 | fix(backend): 渲染 flexible array 全局尾部与字节偏移指针（r18-c52） | parent=fa79ce1 |c_flexible_array_render | rc=101 RED-ASSERT | results=1 passed=0 failed=7 ignored=0 could-not-compile=0 | failing: -
+6b0e189 | fix(c11): 支持重复位掩码/比较条件守卫复用（r18-c53） | parent=3e9e355 |c_condition_bitmask_guard | rc=101 RED-ASSERT | results=1 passed=12 failed=9 ignored=0 could-not-compile=0 | failing: -
+0622864 | fix(c11): 修复 goto label 初始化合并与死分支数组越界误报（r18-c54） | parent=6b0e189 |c_goto_label_merge | rc=101 RED-ASSERT | results=1 passed=17 failed=4 ignored=0 could-not-compile=0 | failing: -
+1779f06 | fix(c11): 非 const flag implication 与条件 guard 写入阻塞收窄（r18-c55） | parent=0622864 |c_flag_guard_paths | rc=101 RED-ASSERT | results=1 passed=3 failed=5 ignored=0 could-not-compile=0 | failing: -
+7544eb7 | fix(c11): label 合并基于值事实生成比较条件 init guard（r18-c56） | parent=1779f06 |c_label_value_guards | rc=101 RED-ASSERT | results=1 passed=16 failed=5 ignored=0 could-not-compile=0 | failing: -
+00556d3 | fix(c11): 支持 128-bit 内存 lvalue 成对加载（r18-c57） | parent=7544eb7 |c_int128_memory_load | rc=101 RED-ASSERT | results=1 passed=1 failed=2 ignored=0 could-not-compile=0 | failing: -
+a0b1644 | fix(c11): 修复 u128 指针步长并实现/拒绝 128-bit 内存写（r18-c58） | parent=00556d3 |c_int128_memory_load | rc=101 RED-ASSERT | results=1 passed=5 failed=3 ignored=0 could-not-compile=0 | failing: -
+826bbd7 | fix(c11): 修复 hid-core IR 操作数类型不匹配（r18-c59） | parent=a0b1644 |c_hid_core_ir_type | rc=101 RED-ASSERT | results=1 passed=0 failed=1 ignored=0 could-not-compile=0 | failing: -
+5873de4 | fix(c11): 修复 typeof 函数类型二级指针声明符折叠回归（r18-c60） | parent=826bbd7 |c_hid_core_ir_type | rc=101 RED-ASSERT | results=1 passed=6 failed=3 ignored=0 could-not-compile=0 | failing: -
+5e7861c | fix(c11): 支持循环入口 null guard 的配对初始化不变量（r18-c61） | parent=5873de4 |c_loop_guard_invariant | rc=101 RED-ASSERT | results=1 passed=15 failed=4 ignored=0 could-not-compile=0 | failing: -
+9ed2c3d | fix(c11): 修复循环 guard 配对证明的语句表达式、反向 goto 与 NULL 影子漏洞（r18-c62） | parent=5e7861c |c_loop_guard_soundness | rc=101 RED-ASSERT | results=1 passed=7 failed=12 ignored=0 could-not-compile=0 | failing: -
+5d4848a | fix(c11): 完善循环 guard 证明的零常量、声明识别、goto 与语句表达式约束（r18-c63） | parent=9ed2c3d |c_loop_guard_soundness c_loop_guard_soundness2 | rc=101 RED-ASSERT | results=2 passed=25 failed=14 ignored=0 could-not-compile=0 | failing: -
+73697b2 | fix(c11): 重构循环 guard 证明的声明起始判定与零常量转换校验（r18-c64） | parent=5d4848a |c_loop_guard_soundness3 | rc=101 RED-ASSERT | results=1 passed=24 failed=10 ignored=0 could-not-compile=0 | failing: -
+d53e9ea | fix(c11): 修复 for/switch 块作用域配对与抽象函数指针零转换（r18-c65） | parent=73697b2 |c_loop_guard_soundness4 | rc=101 RED-ASSERT | results=1 passed=3 failed=12 ignored=0 could-not-compile=0 | failing: -
+5732f89 | fix(c11): 持久化早期退出条件事实并保留嵌套分支条件初始化守卫（r18-c66） | parent=d53e9ea |c_early_exit_flow_facts | rc=101 RED-ASSERT | results=1 passed=13 failed=1 ignored=0 could-not-compile=0 | failing: -
+56517db | fix(c11): 修复流事实条件写入、switch 死尾重加与同名遮蔽污染（r18-c67） | parent=5732f89 |c_flow_facts_soundness | rc=101 RED-ASSERT | results=1 passed=14 failed=15 ignored=0 could-not-compile=0 | failing: -
+633c4d1 | fix(c11): 修复 switch 死尾状态污染、局部枚举遮蔽与遮蔽退出状态恢复（r18-c68） | parent=56517db |c_flow_facts_soundness2 | rc=101 RED-ASSERT | results=1 passed=8 failed=21 ignored=0 could-not-compile=0 | failing: -
+781ba54 | fix(c11): 修复遮蔽退出恢复忽略字段/别名修改与作用域栈错位（r18-c69） | parent=633c4d1 |c_shadow_restore_soundness | rc=101 RED-ASSERT | results=1 passed=16 failed=10 ignored=0 could-not-compile=0 | failing: -
+551fbfa | fix(c11): 修复循环/标签守卫与死状态诊断不一致导致的未初始化误报（r18-c70） | parent=781ba54 |c_goto_dead_state_regressions | rc=101 RED-ASSERT | results=1 passed=2 failed=5 ignored=0 could-not-compile=0 | failing: -
+b2a0b0b | fix(c11): 修复死状态误判漏报与循环退出 volatile 守卫漏报（r18-c71） | parent=551fbfa |c_dead_state_soundness | rc=101 RED-ASSERT | results=1 passed=27 failed=12 ignored=0 could-not-compile=0 | failing: -
+099c9e4 | fix(c11): 修复死 for-post 死区状态泄漏回归（r18-c72） | parent=b2a0b0b |c_dead_post_soundness | rc=101 RED-ASSERT | results=1 passed=11 failed=13 ignored=0 could-not-compile=0 | failing: -
+5f5b619 | fix(c11): 修复 goto 进入循环体 label 时死 for-post 误判（r18-c73） | parent=099c9e4 |c_goto_for_post_soundness | rc=101 RED-ASSERT | results=1 passed=6 failed=21 ignored=0 could-not-compile=0 | failing: -
+014e50c | fix(c11): 用 parser 真实标签修复 for-post detour 假标签与 asm goto 误判（r | parent=5f5b619 |c_for_post_detour_soundness | rc=101 RED-ASSERT | results=1 passed=6 failed=13 ignored=0 could-not-compile=0 | failing: -
+cc9d70a | fix(c11): 按类型与生命周期复用函数局部/临时槽修复 intel core 槽耗尽（r18-c75） | parent=014e50c |c_intel_core_shapes | rc=101 RED-ASSERT | results=1 passed=3 failed=3 ignored=0 could-not-compile=0 | failing: -
+79ff537 | fix(c11): 以作用域槽所有权修复块 extern 别名槽被误回收（r18-c76） | parent=cc9d70a |slot_ownership_soundness | rc=101 RED-ASSERT | results=1 passed=1 failed=11 ignored=0 could-not-compile=0 | failing: -
+4aecf44 | fix(c11): 为嵌套循环读取添加首迭代别名守卫初始化证明（r18-c77） | parent=79ff537 |c_loop_first_iteration | rc=101 RED-ASSERT | results=1 passed=14 failed=6 ignored=0 could-not-compile=0 | failing: -
+685c63d | fix(c11): 首迭代别名证明识别括号左值写（r18-c78） | parent=4aecf44 |c_loop_first_iteration | rc=101 RED-ASSERT | results=1 passed=23 failed=13 ignored=0 could-not-compile=0 | failing: -
+0ba7893 | fix(c11): 首迭代别名证明按直接变量写判定并跳过未求值操作数（r18-c79） | parent=685c63d |c_loop_first_iteration_direct_write | rc=101 RED-ASSERT | results=1 passed=5 failed=9 ignored=0 could-not-compile=0 | failing: -
+f01b479 | fix(c11): 首迭代别名证明修正 cast 前缀自增与 alignof 标识符调用漏检（r18-c80） | parent=0ba7893 |c_loop_first_iteration_direct_write | rc=101 RED-ASSERT | results=1 passed=15 failed=6 ignored=0 could-not-compile=0 | failing: -
+054791c | fix(c11): 无循环函数的谓词摘要与 goto 路径事实修复 swapfile 未初始化误报（r18-c86） | parent=f01b479 |c_swapfile_guard_paths | rc=101 RED-ASSERT | results=1 passed=39 failed=9 ignored=0 could-not-compile=0 | failing: -
+6303060 | fix(c11): 谓词摘要整数转换与 __builtin_expect long 语义修复及 volatile 参数拒 | parent=054791c |c_predicate_type_closure | rc=101 RED-ASSERT | results=1 passed=4 failed=6 ignored=0 could-not-compile=0 | failing: -
+a69e5c3 | fix(lir,c11,stdlib): 修复全局初始化分段/C23 属性/双精度 printf 回归并恢复全 work | parent=6303060 |backend_spi_contract native_obj_global_defs | rc=0 NOT-RED | results=2 passed=25 failed=0 ignored=0 could-not-compile=0 | failing: -
+9f077c9 | fix(lir,c11,stdlib): 修复全局 const 判定错误与浮点 printf 格式回归（r18-c89） | parent=a69e5c3 |c88_regressions_fix | rc=101 RED-ASSERT | results=1 passed=2 failed=9 ignored=0 could-not-compile=0 | failing: -
+15fdec1 | fix(lir,stdlib): 修复极端浮点格式化与可变全局返回逃逸（r18-c90） | parent=9f077c9 |c89_fix_printf_globals | rc=101 RED-ASSERT | results=1 passed=2 failed=10 ignored=0 could-not-compile=0 | failing: -
+1bdd889 | fix(lir): 修复可变全局返回位泄露的 taint 逃逸（r18-c91） | parent=15fdec1 |c91_taint_escape | rc=101 RED-ASSERT | results=1 passed=2 failed=2 ignored=0 could-not-compile=0 | failing: -
+efe2531 | fix(lir): 补齐可变全局地址位派生 taint 泄露缺口（r18-c92） | parent=1bdd889 |c91_taint_escape | rc=101 RED-ASSERT | results=1 passed=5 failed=5 ignored=0 could-not-compile=0 | failing: -
+f501790 | fix(lir): 以窄入口只读指令模拟器替代可变全局 taint（r18-c94） | parent=efe2531 |c89_fix_printf_globals c91_taint_escape c94_narrow_entry_sim | rc=101 RED-ASSERT | results=3 passed=22 failed=9 ignored=0 could-not-compile=0 | failing: -
+7c00d81 | fix(lir): 修复窄入口模拟器四类绕过（r18-c95） | parent=f501790 |c95_narrow_bounds | rc=101 RED-ASSERT | results=1 passed=3 failed=5 ignored=0 could-not-compile=0 | failing: -
+88052c1 | fix(c11,lir): 保留严格合成 init 名并拒绝 const 组帧地址（r18-c96） | parent=7c00d81 |c95_narrow_bounds c96_reserved_init_const_addr | rc=101 RED-ASSERT | results=2 passed=8 failed=6 ignored=0 could-not-compile=0 | failing: -
+a332168 | fix(ir,c11,lir): 以模块级不变量识别合成 init 并修正成员误拒（r18-c97） | parent=88052c1 |c97_reserved_init_invariant v03_m3_modules_linker | rc=101 RED-ASSERT | results=2 passed=5 failed=5 ignored=0 could-not-compile=0 | failing: -
+8786534 | feat(c11): 指针赋值来源与条件冲突消去证明受守卫指针（r18-K1） | parent=a332168 |k1_bio_pointer_origins | rc=101 RED-ASSERT | results=1 passed=14 failed=4 ignored=0 could-not-compile=0 | failing: -
+441cbe8 | fix(ir,c11): 保留名判定收窄到必要范围并拒绝空标签 asm goto（r18-c98） | parent=8786534 |c97_reserved_init_invariant c98_reserved_scope_asm_goto_labels | rc=101 RED-ASSERT | results=2 passed=3 failed=11 ignored=0 could-not-compile=0 | failing: -
+b617e62 | fix(c11): 守卫事实仅接受裸整数字面量并移除折叠求值（r18-U1a） | parent=441cbe8 |u1_uninit_flow_soundness | rc=101 RED-ASSERT | results=1 passed=4 failed=2 ignored=0 could-not-compile=0 | failing: -
+a8f78b3 | fix(c11): 条件表达式分支按条件赋值合并初始化状态（r18-U1b） | parent=b617e62 |u1_uninit_flow_soundness | rc=101 RED-ASSERT | results=1 passed=7 failed=1 ignored=0 could-not-compile=0 | failing: -
+d74393e | fix(c11): goto 标签合并按声明绑定身份对齐遮蔽状态（r18-U1c） | parent=a8f78b3 |u1_uninit_flow_soundness | rc=101 RED-ASSERT | results=1 passed=10 failed=1 ignored=0 could-not-compile=0 | failing: -
+c8bbbcb | fix(driver,go): check 与构建对 WholeProjectV2 整程序校验一致（r18-U1d） | parent=d74393e |u1_uninit_flow_soundness | rc=101 RED-ASSERT | results=1 passed=12 failed=1 ignored=0 could-not-compile=0 | failing: -
+859e17b | fix(c11): 条件表达式合并时保留空指针流事实（r18-U1b 回归修正） | NO-TEST-FILES
+2e31858 | fix(c11): 循环条件短路赋值在循环体与 post 保持初始化（r18-U1f） | parent=859e17b |u1_uninit_flow_soundness | rc=101 RED-ASSERT | results=1 passed=13 failed=1 ignored=0 could-not-compile=0 | failing: -
+e310d1b | Revert "fix(c11): 循环条件短路赋值在循环体与 post 保持初始化（r18-U1f）" | parent=2e31858 |u1_uninit_flow_soundness | rc=0 NOT-RED | results=1 passed=13 failed=0 ignored=0 could-not-compile=0 | failing: -
+59b1f31 | Revert "fix(c11): 条件表达式合并时保留空指针流事实（r18-U1b 回归修正）" | NO-TEST-FILES
+14fb3b4 | Revert "fix(c11): 条件表达式分支按条件赋值合并初始化状态（r18-U1b）" | parent=59b1f31 |u1_uninit_flow_soundness | rc=101 RED-ASSERT | results=1 passed=13 failed=1 ignored=0 could-not-compile=0 | failing: -
+
+# --- the three verdicts that need context (see report 8.5)
+# independent run for the INVALID commit fa79ce1 (r18-c51): only tests/c_flexible_array_init.rs on the parent 4103ff5
+error[E0026]: variant `utiny_ir::v2::TypeKind::Struct` does not have a field named `flex_member`
+error: could not compile `utiny-compiler` (test "c_flexible_array_init") due to 1 previous error
+# c88 (a69e5c3, NOT-RED): its red state is the full suite before the fix (fix/r18c88/c88-result.txt)
+baseline_full=targets=405 passed=2849 failed=11 ignored=4
+final_full=targets=405 passed=2860 failed=0 ignored=4
+# e310d1b (NOT-RED) is the revert of 2e31858; 2e31858 itself is RED-ASSERT.

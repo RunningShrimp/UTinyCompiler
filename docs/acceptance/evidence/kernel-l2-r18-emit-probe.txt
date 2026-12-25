@@ -1,0 +1,73 @@
+# EP9: object lane on the r18 release binary (a4a941801bd5441e) — `utiny build --emit obj` (c11-emit, x86_64-unknown-linux-gnu,
+# --safety-checks off --cc-arg -O0) for every TU that passes check in RP22, with the linkable-object standard:
+# `nm -u` of the utiny object must be a subset of `nm -u` of the clang -O0 -ffreestanding object compiled from
+# the same manifest inputs (clang -O2 subset reported for reference). Output of r18-ep9.sh rp22 r18 kern.
+EP9 object lane, mode=kern: objects produced 18 / 805 TUs that pass check (805 rows, 1193 s, 4 workers)
+first diagnostics of the TUs without an object:
+   582  E-LIR-UNSUPPORTED-TYPE: asm operand with constraint "m" has an aggregate type
+   117  E-C11-ASM-GOTO: `asm goto` control flow reached the native lowering: the frontend accepts it, this channel does not lower labe
+     8  E-NATIVE-TOOLCHAIN-FAILED: native toolchain '/usr/bin/clang' failed with exit status exit status: 1: <stdin>:95:8: error: conflicting typ
+     6  E-NATIVE-TOOLCHAIN-FAILED: native toolchain '/usr/bin/clang' failed with exit status exit status: 1: <stdin>:96:9: error: conflicting typ
+     5  E-NATIVE-TOOLCHAIN-FAILED: native toolchain '/usr/bin/clang' failed with exit status exit status: 1: <stdin>:95:9: error: conflicting typ
+     3  E-LIR-UNSUPPORTED-TYPE: asm operand with constraint "+m" has an aggregate type
+     3  E-NATIVE-TOOLCHAIN-FAILED: native toolchain '/usr/bin/clang' failed with exit status exit status: 1: <stdin>:102:8: error: conflicting ty
+     2  E-NATIVE-TOOLCHAIN-FAILED: native toolchain '/usr/bin/clang' failed with exit status exit status: 1: <stdin>:97:9: error: conflicting typ
+     2  E-NATIVE-TOOLCHAIN-FAILED: native toolchain '/usr/bin/clang' failed with exit status exit status: 1: <stdin>:98:10: error: conflicting ty
+     2  E-NATIVE-TOOLCHAIN-FAILED: native toolchain '/usr/bin/clang' failed with exit status exit status: 1: <stdin>:104:9: error: conflicting ty
+     2  E-NATIVE-TOOLCHAIN-FAILED: native toolchain '/usr/bin/clang' failed with exit status exit status: 1: <stdin>:114:9: error: conflicting ty
+     2  E-LIR-UNSUPPORTED-INST: a dynamic file-scope global initializer (a struct-field pointer in a global initializer); the entry-less emiss
+     2  E-NATIVE-TOOLCHAIN-FAILED: native toolchain '/usr/bin/clang' failed with exit status exit status: 1: <stdin>:101:9: error: conflicting ty
+     1  E-NATIVE-TOOLCHAIN-FAILED: native toolchain '/usr/bin/clang' failed with exit status exit status: 1: <stdin>:138:9: error: conflicting ty
+     1  E-LIR-UNSUPPORTED-INST: mutable file-scope global cell "HEAP" needs cross-function shared storage, which the per-function LIR lowering
+
+linkable objects (utiny nm -u is a subset of clang -O0 nm -u from the same manifest inputs): 7 / 18 produced (clang baseline missing for 1); subset of the clang -O2 baseline: 6
+linkable TUs: arch_x86_boot_edd.o(824) arch_x86_boot_regs.o(5160) arch_x86_boot_version.o(1000) arch_x86_kernel_cpu_capflags.o(34464) drivers_tty_vt_consolemap_deftbl.o(1680) scripts_mod_empty.o(664) tools_objtool_libsubcmd_subcmd-config.o(
+extra undefined symbols over the clang -O0 baseline (TUs containing each; at most 16 listed per TU):
+     8  memcpy
+     8  memset
+     2  calloc
+     2  exit
+     2  fprintf
+     2  malloc
+     2  stderr
+     1  __utiny_sl_cpu_name_buf
+     1  hdr
+     1  __utiny_sl_detect_memory_e820_buf
+     1  __compiletime_assert_10
+     1  __compiletime_assert_11
+     1  __compiletime_assert_12
+     1  __compiletime_assert_13
+     1  __compiletime_assert_14
+     1  __compiletime_assert_15
+     1  __compiletime_assert_16
+     1  __compiletime_assert_19
+     1  __compiletime_assert_20
+     1  __compiletime_assert_21
+     1  __compiletime_assert_22
+     1  __compiletime_assert_23
+classes of extra symbols (non-linkable TUs containing each class): other=10, hosted-libc-only=2, utiny-own=2 | non-linkable only because of "other" symbols (e.g. memset/memcpy, which the kernel defines): 7
+non-linkable TUs and their extra symbols:
+  arch_x86_boot_compressed_cpuflags.o: n_extra=2 memcpy memset
+  arch_x86_boot_cmdline.o: n_extra=1 memset
+  arch_x86_boot_a20.o: n_extra=2 memcpy memset
+  arch_x86_boot_cpu.o: n_extra=8 __utiny_sl_cpu_name_buf calloc exit fprintf malloc memcpy memset stderr
+  arch_x86_boot_cpucheck.o: n_extra=7 calloc exit fprintf hdr malloc memcpy stderr
+  arch_x86_boot_cpuflags.o: n_extra=2 memcpy memset
+  arch_x86_boot_memory.o: n_extra=3 __utiny_sl_detect_memory_e820_buf memcpy memset
+  arch_x86_entry_vdso_vdso64_vgetrandom.o: n_extra=13 __compiletime_assert_10 __compiletime_assert_11 __compiletime_assert_12 __compiletime_assert_13 __compiletime_assert_14 __compiletime_assert_15 __compiletime_assert_16 __compiletime_asse
+  arch_x86_lib_inat.o: n_extra=2 memcpy memset
+  arch_x86_lib_misc.o: n_extra=1 memset
+  tools_objtool_libctype.o: clang baseline MISSING
+sizes (bytes) of produced objects: cpuflags.o=18008 cmdline.o=17496 a20.o=18384 cpu.o=28864 cpucheck.o=67056 cpuflags.o=16488 edd.o=824 memory.o=25152 regs.o=5160 version.o=1000 vgetrandom.o=60984 capflags.o=34464 inat.o=75328 misc.o=2832 d
+
+# --- the same measurement with the default safety checks (--cc-arg -O0; comparable with EP7/EP8): r18-ep9.sh rp22 r18 on
+EP9 object lane, mode=on: objects produced 18 / 805 TUs that pass check (805 rows, 1172 s, 4 workers)
+linkable objects (utiny nm -u is a subset of clang -O0 nm -u from the same manifest inputs): 6 / 18 produced (clang baseline missing for 1); subset of the clang -O2 baseline: 6
+
+# --- hosted clang baseline added by the orchestrator for the one object whose baseline the script could not build
+# hosted clang baseline for tools_objtool_libctype.o (2026-12-25 08:22:46); clang Ubuntu clang version 21.1.8 (6ubuntu1)
+clang -E (hosted, system headers resolved) rc=0
+clang -c -O0 (hosted) rc=0
+baseline undefined symbols: 0
+utiny build --emit obj (kernel configuration, release a4a941801bd5441e) rc=0 object=1024 bytes
+utiny undefined symbols: 0

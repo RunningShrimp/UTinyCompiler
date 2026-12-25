@@ -247,7 +247,7 @@ pub fn emit_inst(
                 "a string instruction; the native string runtime is outside the c11-emit subset",
             ));
         }
-        LirInst::Asm { .. } => emit_asm(w, inst),
+        LirInst::Asm { .. } => emit_asm(w, safety, inst),
     }
     Ok(())
 }

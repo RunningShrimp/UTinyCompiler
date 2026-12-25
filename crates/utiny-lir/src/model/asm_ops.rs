@@ -26,3 +26,17 @@ pub struct LirAsmOperand {
     #[serde(default)]
     pub aggregate_bytes: Option<u64>,
 }
+
+impl LirAsmOperand {
+    /// Whether the C emitter renders this operand as a memory dereference
+    /// (`*(T *)vR` / `*(unsigned char (*)[n])vR`) rather than a plain value
+    /// register: every output operand (an `=`/`+` constraint), an exact-`m`
+    /// input and an aggregate memory operand.
+    pub fn is_deref_operand(&self) -> bool {
+        let head = self.constraint.trim_start().as_bytes().first().copied();
+        self.aggregate_bytes.is_some()
+            || head == Some(b'=')
+            || head == Some(b'+')
+            || self.constraint == "m"
+    }
+}

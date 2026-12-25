@@ -6,6 +6,8 @@
 //! `runtime.rs`; kind texts must never contain parentheses because the
 //! differential test extracts the code between the last `(` and `)`.
 
+use utiny_lir::LirAsmOperand;
+
 /// Which runtime helpers the emitted file must carry.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Needs {
@@ -16,6 +18,15 @@ pub struct Needs {
     pub has_f64_bits: bool,
     pub has_heap_shims: bool,
     pub has_dyn_alloca: bool,
+}
+
+impl Needs {
+    /// Marks `utiny_trap` needed when `safety` is on and at least one asm
+    /// operand is rendered as a memory dereference (the emitter checks its
+    /// register against NULL before the statement).
+    pub fn note_asm_checks(&mut self, operands: &[LirAsmOperand], safety: bool) {
+        self.is_trap |= safety && operands.iter().any(|op| op.is_deref_operand());
+    }
 }
 
 const TRAP_C: &str = r#"static _Noreturn void utiny_trap(const char *kind, const char *code) {

@@ -148,6 +148,7 @@ fn scan_inst(
             CastKind::Bitcast | CastKind::Trunc | CastKind::Sext | CastKind::Zext => {}
         },
         LirInst::Load { .. } | LirInst::Store { .. } => state.needs.is_trap |= safety,
+        LirInst::Asm { operands, .. } => state.needs.note_asm_checks(operands, safety),
         LirInst::Alloca { dst, size, count } => {
             note_alloca(f, ctx, *dst, *size, *count, &mut state.needs, safety)?;
         }

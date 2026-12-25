@@ -3,6 +3,7 @@
 
 use utiny_lir::{LirAsmOperand, LirInst};
 
+use super::arith::emit_trap;
 use super::types::c_type;
 use super::writer::Writer;
 
@@ -30,7 +31,13 @@ use super::writer::Writer;
 /// `&` there exhausts registers for legal programs with many register
 /// outputs. Outputs tied to an input by `"0"` or a fixed register letter
 /// (`"=a"` with `"a"`) keep their text.
-pub fn emit_asm(w: &mut Writer, inst: &LirInst) {
+///
+/// With `safety` on, every operand rendered as a dereference is checked
+/// against NULL before the statement in the same shape `emit_load` uses
+/// (`if ((vN) == NULL) { utiny_trap(...); }`), so a null memory operand traps
+/// before the template can run. `safety` off emits no check and keeps the
+/// text byte-identical to the pre-check emitter.
+pub fn emit_asm(w: &mut Writer, safety: bool, inst: &LirInst) {
     let LirInst::Asm {
         template,
         volatile,
@@ -47,12 +54,10 @@ pub fn emit_asm(w: &mut Writer, inst: &LirInst) {
         if constraint_is_output(&op.constraint) {
             output_slots.push(Some(output_count));
             output_count += 1;
-            has_deref_operand = true;
         } else {
             output_slots.push(None);
-            has_deref_operand =
-                has_deref_operand || op.aggregate_bytes.is_some() || op.constraint == "m";
         }
+        has_deref_operand |= op.is_deref_operand();
     }
     let mut outputs = Vec::new();
     let mut inputs = Vec::new();
@@ -111,6 +116,15 @@ pub fn emit_asm(w: &mut Writer, inst: &LirInst) {
     } else {
         "__asm__"
     };
+    if safety {
+        for op in operands {
+            if op.is_deref_operand() {
+                w.open(&format!("if ((v{}) == NULL) {{", op.reg.0));
+                emit_trap(w, "E-VM-NULL-DEREF");
+                w.close("}");
+            }
+        }
+    }
     w.line(&format!("{keyword}({});", parts.join(" : ")));
 }
 

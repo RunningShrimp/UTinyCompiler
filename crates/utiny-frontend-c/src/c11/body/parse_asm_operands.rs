@@ -75,6 +75,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             }
             self.expect_sym("(")?;
             let expr = self.parse_expr()?;
+            self.check_asm_memory_operand_null(&expr, &constraint, is_output)?;
             let spilled = self.spill_asm_operands_before(spill, &expr, &expr.span())?;
             let (ty, value_ty) = if is_output {
                 let ptr_ty = self.lower_addr_of(&expr, &expr.span())?;

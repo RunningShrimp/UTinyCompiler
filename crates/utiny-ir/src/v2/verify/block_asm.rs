@@ -4,12 +4,16 @@ use super::helpers::*;
 use crate::v2::inst::*;
 use crate::v2::types::*;
 
-/// `AsmAt` consumes one stack slot per operand and produces nothing: output
-/// operands carry the pointer written through, input operands carry the value
-/// read. An aggregate `m` input that addresses an lvalue carries the pointer
-/// to its storage; a non-lvalue aggregate keeps the value copy. The
-/// instruction stays an opaque leaf - every mid-end pass treats it as an
-/// effect barrier and the VM refuses to execute it (E-VM-ASM).
+/// `AsmAt` consumes one stack slot per operand and produces nothing. Output
+/// operands and exact-`"m"` input operands carry a pointer to `op.ty`: the
+/// output writes through it, and an `"m"` input addresses the original lvalue
+/// object (`lower_addr_of`), matching clang/GCC. Only the C11 native frontend
+/// emits `AsmAt`; every exact-`"m"` input takes that address path (arrays,
+/// struct/union lvalues, and scalar/pointer lvalues) and non-lvalue `"m"`
+/// inputs are rejected during lowering, so no value-form `"m"` input exists.
+/// Inputs with any other constraint keep the value slot. The instruction
+/// stays an opaque leaf - every mid-end pass treats it as an effect barrier
+/// and the VM refuses to execute it (E-VM-ASM).
 pub(super) fn verify_asm(
     inst: &InstructionV2,
     stack: &mut Vec<TypeId>,
@@ -27,55 +31,37 @@ pub(super) fn verify_asm(
             // Output operands carry the pointee TypeId and arrive on the
             // stack as the pointer the asm writes through (parse side
             // interns `lower_addr_of`'s Pointer.target).
-            let slot = stack.pop().ok_or_else(stack_err)?;
-            match require_type(table, slot)? {
-                TypeKind::Pointer { target, .. } if *target == op.ty => {}
-                _ => {
-                    return Err(invalid(
-                        "E-IR-TYPE",
-                        "asm output operand must be a pointer to the storage the asm writes through",
-                    ));
-                }
-            }
-        } else if matches!(require_type(table, op.ty)?, TypeKind::Array { .. }) {
-            // Array memory inputs lower to the array object's address, like
-            // output operands: the stack slot is the pointer to `op.ty`, not
-            // an array value.
-            let slot = stack.pop().ok_or_else(stack_err)?;
-            match require_type(table, slot)? {
-                TypeKind::Pointer { target, .. } if *target == op.ty => {}
-                _ => {
-                    return Err(invalid(
-                        "E-IR-TYPE",
-                        "asm array memory input must be a pointer to the array type",
-                    ));
-                }
-            }
-        } else if matches!(
-            require_type(table, op.ty)?,
-            TypeKind::Struct { .. } | TypeKind::Union { .. }
-        ) {
-            // A lvalue struct/union `m` input lowers to the address of the
-            // object (`lower_addr_of`), so the stack slot is the pointer to
-            // `op.ty`; a non-lvalue aggregate input keeps the value copy and
-            // arrives as the aggregate value itself. Constraints other than
-            // the exact `m` stay rejected by LIR.
-            let slot = stack.pop().ok_or_else(stack_err)?;
-            let is_address = matches!(
-                require_type(table, slot)?,
-                TypeKind::Pointer { target, .. } if *target == op.ty
-            );
-            if !is_address && slot != op.ty {
-                return Err(invalid(
-                    "E-IR-TYPE",
-                    "asm aggregate input must be the aggregate value or a pointer to it",
-                ));
-            }
+            expect_pointer_to_operand(
+                stack,
+                table,
+                op.ty,
+                "asm output operand must be a pointer to the storage the asm writes through",
+            )?;
+        } else if op.constraint == "m" {
+            expect_pointer_to_operand(
+                stack,
+                table,
+                op.ty,
+                "asm memory input must be a pointer to the operand type",
+            )?;
         } else {
             pop_expect(stack, op.ty)?;
         }
     }
     Ok(true)
+}
+
+fn expect_pointer_to_operand(
+    stack: &mut Vec<TypeId>,
+    table: &TypeTable,
+    ty: TypeId,
+    message: &str,
+) -> DiagnosticResult<()> {
+    let slot = stack.pop().ok_or_else(stack_err)?;
+    match require_type(table, slot)? {
+        TypeKind::Pointer { target, .. } if *target == ty => Ok(()),
+        _ => Err(invalid("E-IR-TYPE", message)),
+    }
 }
 
 /// AG-2 block-level `asm goto` pairing: an `AsmGoto` terminator must follow

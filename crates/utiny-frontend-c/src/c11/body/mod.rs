@@ -67,6 +67,7 @@ mod loop_syntax_scan_fn;
 mod lower_addr_builtin_fn;
 mod lower_addr_of;
 mod lower_aggregate_memory_input_fn;
+mod lower_asm_memory_input_fn;
 mod lower_assignment;
 mod lower_binary;
 mod lower_bitops_fn;

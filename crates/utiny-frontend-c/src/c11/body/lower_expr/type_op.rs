@@ -1,36 +1,48 @@
 use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
+    /// Resolve a `_Generic` selection to the chosen association expression,
+    /// cloned so callers can lower it without holding a borrow of `assocs`.
+    pub(in crate::c11::body) fn select_generic_expr(
+        &mut self,
+        ctrl: &Expr,
+        assocs: &[(Option<C11Type>, Expr)],
+        span: &Range<usize>,
+    ) -> C11Result<Expr> {
+        let ctrl_ty = self.infer_generic_ctrl_type(ctrl)?;
+        let mut matched: Option<&Expr> = None;
+        let mut default_expr: Option<&Expr> = None;
+        for (opt_ty, aexpr) in assocs {
+            match opt_ty {
+                None => default_expr = Some(aexpr),
+                Some(cand) => {
+                    if c11_types_compatible(&ctrl_ty, cand, self.env) {
+                        matched = Some(aexpr);
+                        break;
+                    }
+                }
+            }
+        }
+        let Some(chosen) = matched.or(default_expr) else {
+            let cname = self.env.display_name(&ctrl_ty);
+            return Err(c11_error(
+                self.file,
+                span.clone(),
+                "E-C11-GENERIC-NO-MATCH",
+                "type_check",
+                format!(
+                    "controlling expression type `{cname}` has no matching `_Generic` association"
+                ),
+            ));
+        };
+        Ok(chosen.clone())
+    }
+
     pub(super) fn lower_type_op_expr(&mut self, expr: &Expr) -> C11Result<C11Type> {
         match expr {
             Expr::Generic { ctrl, assocs, span } => {
-                let ctrl_ty = self.infer_generic_ctrl_type(ctrl)?;
-                let mut matched: Option<&Expr> = None;
-                let mut default_expr: Option<&Expr> = None;
-                for (opt_ty, aexpr) in assocs {
-                    match opt_ty {
-                        None => default_expr = Some(aexpr),
-                        Some(cand) => {
-                            if c11_types_compatible(&ctrl_ty, cand, self.env) {
-                                matched = Some(aexpr);
-                                break;
-                            }
-                        }
-                    }
-                }
-                let Some(chosen) = matched.or(default_expr) else {
-                    let cname = self.env.display_name(&ctrl_ty);
-                    return Err(c11_error(
-                        self.file,
-                        span.clone(),
-                        "E-C11-GENERIC-NO-MATCH",
-                        "type_check",
-                        format!(
-                            "controlling expression type `{cname}` has no matching `_Generic` association"
-                        ),
-                    ));
-                };
-                self.lower_expr(chosen)
+                let chosen = self.select_generic_expr(ctrl, assocs, span)?;
+                self.lower_expr(&chosen)
             }
             Expr::SizeofType(ty, span) => {
                 let Some((sz, _)) = self.env.size_and_align(ty) else {

@@ -286,13 +286,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.emit(InstructionV2::LoadLocal(cell_slot));
                 Ok(ptr_ty)
             }
-            _ => Err(c11_error(
-                self.file,
-                span.clone(),
-                "E-C11-LVALUE",
-                "type_check",
-                "operand of '&' must be an addressable lvalue",
-            )),
+            _ => self.lower_unhandled_addr_of(target_expr, span),
         }
     }
 }

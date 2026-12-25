@@ -3,9 +3,11 @@ use super::*;
 /// One GNU extended-assembly operand in lowered form.
 ///
 /// Output operands carry the destination pointer register the asm block
-/// writes through; input operands carry the value register it reads. The
-/// constraint string passes through to the downstream C emitter verbatim;
-/// the mid-end treats the whole instruction as an opaque barrier.
+/// writes through; an exact-`"m"` input operand carries the pointer to the
+/// original lvalue object it names, and every other input carries the value
+/// register it reads. The constraint string passes through to the downstream
+/// C emitter verbatim; the mid-end treats the whole instruction as an opaque
+/// barrier.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LirAsmOperand {
     /// Symbolic name for `%[name]` template references, when present.
@@ -14,7 +16,8 @@ pub struct LirAsmOperand {
     pub constraint: String,
     /// The LIR type of the value behind `reg`.
     pub ty: LirType,
-    /// Output: the pointer register written through; input: the value register read.
+    /// Output or exact-`m` input: the pointer register to the storage; other
+    /// inputs: the value register read.
     pub reg: Reg,
     /// Byte size of an aggregate operand accepted as a strict GNU memory
     /// operand (`m`/`=m`/`+m`); `None` for scalar operands. The emitter

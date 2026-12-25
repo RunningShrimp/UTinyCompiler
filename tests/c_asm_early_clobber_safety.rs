@@ -388,8 +388,9 @@ int main(void) {
 
 /// C1E-08: generated constraint text. Unbound `=` register alternatives get
 /// `&` (including `"=rm"` and comma alternatives), bound (`"0"`, fixed
-/// `a`/`d`), `+`, and already-`&` outputs stay verbatim; asm without a
-/// dereferencing operand stays byte-identical.
+/// `a`/`d`), `+`, and already-`&` outputs stay verbatim; an `"r"` input-only
+/// asm stays byte-identical, while a scalar `"m"` input is a typed deref
+/// since r19-c1i (input-only asm still has no output to rewrite).
 #[test]
 fn c1e_08_generated_constraint_text_rewrites_only_unbound_outputs() {
     let src = r##"unsigned int c1e_unbound_r(unsigned int *p) {
@@ -503,7 +504,10 @@ void c1e_clobber_only(void) {
     assert!(!no_deref_r.contains('&'), "{no_deref_r}");
 
     let no_deref_m = asm_line(&text, "C1E-NO-DEREF-M");
-    assert!(no_deref_m.contains(r##":  : "m"(v"##), "{no_deref_m}");
+    assert!(
+        no_deref_m.contains(r##":  : "m"(*(uint32_t *)v"##),
+        "{no_deref_m}"
+    );
     assert!(!no_deref_m.contains('&'), "{no_deref_m}");
 
     let clobber_only = asm_line(&text, "C1E-CLOBBER-ONLY");
@@ -871,7 +875,9 @@ int main(void) {
 
 /// C1H-06: single-instruction `cpuid`/`rdmsr`/numeric-bound shapes emit the
 /// same text as r18 (no `&` on any output). The expected lines were captured
-/// from `utiny-r18` on the exact fixture below.
+/// from `utiny-r18` on the exact fixture below; the scalar `m` input shape
+/// changed in r19-c1i to a typed deref of the pointer (`*(uint32_t *)v14`),
+/// matching the r19-c1i contract instead of r18's value copy.
 #[test]
 fn c1h_06_single_instruction_text_matches_r18_byte_for_byte() {
     let src = r##"unsigned int c1h_cpuid(unsigned int leaf) {
@@ -927,6 +933,6 @@ unsigned int c1h_unbound(unsigned int *p) {
     );
     assert_eq!(
         asm_line(&text, "\"xorl %1, %0\""),
-        r#"    __asm__ __volatile__("xorl %1, %0" : "=r"(*(uint32_t *)v13) : "m"(v15));"#,
+        r#"    __asm__ __volatile__("xorl %1, %0" : "=r"(*(uint32_t *)v13) : "m"(*(uint32_t *)v14));"#,
     );
 }

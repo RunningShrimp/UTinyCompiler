@@ -368,31 +368,46 @@ int main(void) {
     }
 }
 
-/// C1G-04: a non-lvalue struct (function return value) is not addressed; it
-/// keeps the existing copy path and the `m` input reads the temporary's
-/// storage correctly. clang rejects `"m"` on a non-lvalue, so this asserts
-/// utiny's own output instead of comparing against clang.
+/// C1G-04: a non-lvalue struct (function return value) cannot be an `m`
+/// input. r19-c1i aligned utiny with clang (`invalid lvalue in asm input for
+/// constraint 'm'`): the operand is rejected with `E-C11-ASM-OPERAND` and no
+/// object is published. (Before r19-c1i this shape silently used a copy.)
 #[test]
-fn c1g_04_non_lvalue_struct_m_input_keeps_copy() {
-    let src = r##"#include <stdio.h>
-struct S { unsigned int a; unsigned int b; };
+fn c1g_04_non_lvalue_struct_m_input_is_rejected() {
+    let src = r##"struct S { unsigned int a; unsigned int b; };
 static struct S make_s(void) { struct S s = {0x1234, 0x5678}; return s; }
 int main(void) {
     unsigned int out = 0;
     __asm__ __volatile__("movl %1, %0" : "=r"(out) : "m"(make_s()));
-    printf("%u\n", out);
-    return 0;
+    return (int)out;
 }
 "##;
     let p = TempProject::new("nonlvalue", src);
-    for (tag, safety) in [("nl-off", "off"), ("nl-on", "on")] {
-        let (code, stdout) = utiny_exe(&p, tag, safety, "-O0", 0);
-        assert_eq!(
-            stdout, b"4660\n",
-            "non-lvalue struct m input must read the temporary copy ({safety})"
-        );
-        assert_eq!(code, 0, "non-lvalue exit code ({safety})");
-    }
+    let out = run_build(
+        &p,
+        &[
+            "--emit",
+            "obj",
+            "--safety-checks",
+            "off",
+            "--error-format",
+            "short",
+        ],
+        "tu.o",
+    );
+    let msg = combined(&out);
+    assert!(
+        !out.status.success(),
+        "non-lvalue struct m input must be rejected, got success: {msg}"
+    );
+    assert!(
+        msg.contains("E-C11-ASM-OPERAND"),
+        "expected E-C11-ASM-OPERAND, got: {msg}"
+    );
+    assert!(
+        !p.path().join("tu.o").exists(),
+        "a rejected build must not publish an object"
+    );
 }
 
 /// C1G-05: read-only lvalue regressions: `const` and `volatile` qualified

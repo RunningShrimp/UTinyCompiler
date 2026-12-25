@@ -71,10 +71,15 @@ fn propagate_handler_depths(function: &FunctionIrV2) -> Vec<Option<usize>> {
                 worklist.push((*if_true, current));
                 worklist.push((*if_false, current));
             }
-            TerminatorV2::AsmGoto { targets, .. } => {
+            TerminatorV2::AsmGoto {
+                targets,
+                fallthrough,
+                ..
+            } => {
                 for target in targets {
                     worklist.push((*target, current));
                 }
+                worklist.push((*fallthrough, current));
             }
             TerminatorV2::Return { .. } => {}
         }

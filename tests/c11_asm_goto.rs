@@ -23,7 +23,9 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use utiny_compiler::driver::lower_to_lir;
+use utiny_compiler::ir::v2::analysis::ControlFlowGraph;
 use utiny_compiler::ir::v2::vm::{RunLimitsV2, execute_v2_with_output};
+use utiny_compiler::ir::v2::{FunctionIrV2, ProgramIrV2, TerminatorV2, verify_ir_v2};
 use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
 
 struct TempProject(PathBuf);
@@ -499,4 +501,323 @@ fn asm_goto_no_false_uninit_when_initialized() {
         "initialized variable must not be flagged after the label, got {codes:?}"
     );
     assert_eq!(check.error_count, 0, "must stay error-free, got {codes:?}");
+}
+
+/// Materializes lazy functions and finds `name` in the verified IR (module
+/// linker may prefix module-internal symbols, so match the suffix too).
+fn materialized_program(outcome: &BuildOutcome) -> utiny_compiler::ir::v2::VerifiedIrV2 {
+    utiny_compiler::ir::v2::materialize_lazy_functions(v2(outcome).clone())
+        .expect("materialize lazy functions")
+}
+
+fn find_fn_ir<'a>(program: &'a ProgramIrV2, name: &str) -> &'a FunctionIrV2 {
+    let suffix = format!("_{name}");
+    program
+        .functions
+        .iter()
+        .find(|f| f.name == name || f.name.ends_with(&suffix))
+        .unwrap_or_else(|| panic!("function {name} not in IR"))
+}
+
+fn asm_goto_block(func: &FunctionIrV2) -> usize {
+    func.blocks
+        .iter()
+        .position(|b| matches!(b.terminator, TerminatorV2::AsmGoto { .. }))
+        .expect("function must carry an asm_goto block")
+}
+
+fn term_json(func: &FunctionIrV2, block: usize) -> Value {
+    serde_json::to_value(&func.blocks[block].terminator).expect("serialize terminator")
+}
+
+fn target_ids(term: &Value) -> Vec<usize> {
+    term["targets"]
+        .as_array()
+        .expect("targets array")
+        .iter()
+        .map(|t| t.as_u64().expect("numeric target") as usize)
+        .collect()
+}
+
+/// C5A-01: the fallthrough block is an explicit IR edge, not the physical
+/// next block. The shape pre-creates the forward-goto label block between the
+/// asm block and its fallthrough, so physical adjacency disagrees with the
+/// real edge; the CFG must see the edge and report the block reachable.
+#[test]
+fn c5a_01_fallthrough_is_ir_edge_not_physical_next_block() {
+    let src = "int f(int c, int x) {\n\tif (c) goto after;\n\tasm volatile goto(\"jmp %l[l_done];\" : : : : l_done);\n\tx = x + 1;\nafter:\n\treturn x;\nl_done:\n\treturn 99;\n}\n";
+    let p = TempProject::new("c5a-nested");
+    let outcome = build(&p, src).expect("nested shape must build");
+    let materialized = materialized_program(&outcome);
+    let func = find_fn_ir(materialized.program(), "f");
+    let asm_idx = asm_goto_block(func);
+    let term = term_json(func, asm_idx);
+    let fallthrough = term["fallthrough"].as_u64().unwrap_or_else(|| {
+        panic!("AsmGoto terminator must serialize a numeric `fallthrough`: {term}")
+    }) as usize;
+    let targets = target_ids(&term);
+    assert_eq!(targets.len(), 1, "one label -> one target: {term}");
+    assert!(
+        fallthrough < func.blocks.len(),
+        "fallthrough must be a valid block id: {term}"
+    );
+    assert_ne!(
+        fallthrough,
+        asm_idx + 1,
+        "the shape must place the post-asm statements away from the physical next block"
+    );
+    assert_ne!(fallthrough, targets[0], "fallthrough is not a label target");
+    let ft = &func.blocks[fallthrough];
+    assert!(
+        !ft.instructions.is_empty(),
+        "fallthrough block must hold the post-asm statement, got {:?}",
+        ft.instructions
+    );
+    assert!(
+        matches!(
+            &ft.terminator,
+            TerminatorV2::Jump { target } if *target == asm_idx + 1
+        ),
+        "the fallthrough block must jump into the forward-goto label block, got {:?}",
+        ft.terminator
+    );
+    let cfg = ControlFlowGraph::build(func);
+    assert!(
+        cfg.reachable[fallthrough],
+        "CFG must report the fallthrough block reachable"
+    );
+    let mut expected = targets.clone();
+    expected.push(fallthrough);
+    assert_eq!(
+        cfg.successors[asm_idx], expected,
+        "successors = label targets followed by fallthrough"
+    );
+    assert!(
+        cfg.predecessors[fallthrough].contains(&asm_idx),
+        "fallthrough edge must appear in predecessors"
+    );
+}
+
+/// C5A-02: forward, backward, two-label, goto-shared and last-statement
+/// shapes all carry `fallthrough`; CFG successor count = labels + 1 and the
+/// fallthrough block is reachable. The last-statement asm goto falls through
+/// into an empty block that returns to the caller.
+#[test]
+fn c5a_02_asm_goto_shapes_carry_fallthrough_and_cfg_edges() {
+    let shapes: [(&str, &str, usize); 5] = [
+        (
+            "c5a-forward",
+            "int f(int x) {\n\tasm goto(\"jmp %l[l1];\" : : \"r\"(x) : : l1);\n\treturn 1;\nl1:\n\treturn 2;\n}\n",
+            1,
+        ),
+        (
+            "c5a-backward",
+            "int f(int x) {\n\tint n = 0;\nback:\n\tn = n + 1;\n\tif (n < 2) {\n\t\tasm goto(\"jmp %l[back];\" : : \"r\"(x) : : back);\n\t}\n\treturn n;\n}\n",
+            1,
+        ),
+        ("c5a-two-labels", SHAPES[5].1, 2),
+        (
+            "c5a-plain-goto",
+            "int f(int c, int x) {\n\tif (c) goto l;\n\tasm goto(\"jmp %l[l];\" : : : : l);\n\treturn 1;\nl:\n\treturn 2;\n}\n",
+            1,
+        ),
+        (
+            "c5a-last-stmt",
+            "void f(int x) {\nl1:\n\tasm goto(\"jmp %l[l1];\" : : \"r\"(x) : : l1);\n}\n",
+            1,
+        ),
+    ];
+    for (tag, src, label_count) in shapes {
+        let p = TempProject::new(tag);
+        let outcome = build(&p, src).unwrap_or_else(|e| panic!("{tag} must build: {e}"));
+        let materialized = materialized_program(&outcome);
+        let func = find_fn_ir(materialized.program(), "f");
+        let asm_idx = asm_goto_block(func);
+        let term = term_json(func, asm_idx);
+        let fallthrough = term["fallthrough"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{tag}: AsmGoto must serialize `fallthrough`: {term}"))
+            as usize;
+        assert!(
+            fallthrough < func.blocks.len(),
+            "{tag}: fallthrough out of range: {term}"
+        );
+        let targets = target_ids(&term);
+        assert_eq!(
+            targets.len(),
+            label_count,
+            "{tag}: one target per label: {term}"
+        );
+        let cfg = ControlFlowGraph::build(func);
+        let mut expected = targets.clone();
+        expected.push(fallthrough);
+        assert_eq!(
+            cfg.successors[asm_idx], expected,
+            "{tag}: successors must be targets followed by fallthrough"
+        );
+        assert!(
+            cfg.reachable[fallthrough],
+            "{tag}: CFG must report the fallthrough block reachable"
+        );
+        if tag == "c5a-last-stmt" {
+            let ft = &func.blocks[fallthrough];
+            assert!(
+                ft.instructions.is_empty(),
+                "{tag}: fallthrough block after the last statement must be empty, got {:?}",
+                ft.instructions
+            );
+            assert!(
+                matches!(&ft.terminator, TerminatorV2::Return { count: 0 }),
+                "{tag}: empty fallthrough block must return to the exit, got {:?}",
+                ft.terminator
+            );
+        }
+    }
+}
+
+/// C5A-03: `fallthrough` has no serde default. An artifact whose asm_goto
+/// terminator lacks it must fail deserialization; an out-of-range id must
+/// fail verification.
+#[test]
+fn c5a_03_missing_or_out_of_range_fallthrough_is_rejected() {
+    let p = TempProject::new("c5a-serde");
+    let outcome = build(&p, SHAPES[0].1).expect("ag_01 builds");
+    let mut program_value = ir_json(&outcome);
+    let func = program_value["functions"]
+        .as_array_mut()
+        .expect("functions array")
+        .iter_mut()
+        .find(|f| {
+            f["name"]
+                .as_str()
+                .map(|n| n == "f" || n.ends_with("_f"))
+                .unwrap_or(false)
+        })
+        .expect("function f");
+    let block_count = func["blocks"].as_array().expect("blocks").len();
+    let term = func["blocks"]
+        .as_array_mut()
+        .expect("blocks array")
+        .iter_mut()
+        .find(|b| b["terminator"]["kind"] == "asm_goto")
+        .expect("asm_goto block")["terminator"]
+        .as_object_mut()
+        .expect("terminator object");
+    let fallthrough = term
+        .get("fallthrough")
+        .cloned()
+        .unwrap_or_else(|| panic!("AsmGoto terminator must serialize `fallthrough`: {term:?}"));
+    assert!(
+        fallthrough.as_u64().is_some(),
+        "fallthrough must be a numeric block id: {fallthrough}"
+    );
+
+    let mut missing = program_value.clone();
+    let term = missing["functions"]
+        .as_array_mut()
+        .expect("functions array")
+        .iter_mut()
+        .find(|f| {
+            f["name"]
+                .as_str()
+                .map(|n| n == "f" || n.ends_with("_f"))
+                .unwrap_or(false)
+        })
+        .expect("function f")["blocks"]
+        .as_array_mut()
+        .expect("blocks array")
+        .iter_mut()
+        .find(|b| b["terminator"]["kind"] == "asm_goto")
+        .expect("asm_goto block")["terminator"]
+        .as_object_mut()
+        .expect("terminator object");
+    term.remove("fallthrough");
+    let err = serde_json::from_value::<ProgramIrV2>(missing)
+        .expect_err("missing fallthrough must not deserialize (no serde default)");
+    assert!(
+        err.to_string().contains("fallthrough"),
+        "deserialization error must name the missing field: {err}"
+    );
+
+    let mut bad = program_value.clone();
+    let term = bad["functions"]
+        .as_array_mut()
+        .expect("functions array")
+        .iter_mut()
+        .find(|f| {
+            f["name"]
+                .as_str()
+                .map(|n| n == "f" || n.ends_with("_f"))
+                .unwrap_or(false)
+        })
+        .expect("function f")["blocks"]
+        .as_array_mut()
+        .expect("blocks array")
+        .iter_mut()
+        .find(|b| b["terminator"]["kind"] == "asm_goto")
+        .expect("asm_goto block")["terminator"]
+        .as_object_mut()
+        .expect("terminator object");
+    term.insert("fallthrough".to_owned(), Value::from(block_count as u64));
+    let program: ProgramIrV2 =
+        serde_json::from_value(bad).expect("out-of-range id still deserializes");
+    let verify_err = verify_ir_v2(program, "c11-native/0.5")
+        .expect_err("out-of-range fallthrough must fail verification");
+    assert!(
+        verify_err.code == "E-IR-JUMP" || verify_err.code == "E-IR-ASM-GOTO",
+        "unexpected verification code: {} ({})",
+        verify_err.code,
+        verify_err.message
+    );
+    assert!(!program_value["functions"].is_null());
+}
+
+/// C5A-04: programs without asm goto keep their terminator serialization and
+/// artifact bytes; `fallthrough` only appears on asm_goto terminators.
+#[test]
+fn c5a_04_plain_program_terminator_serialization_is_unchanged() {
+    assert_eq!(
+        serde_json::to_string(&TerminatorV2::Jump { target: 3 }).expect("jump"),
+        r#"{"kind":"jump","target":3}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&TerminatorV2::Branch {
+            if_true: 1,
+            if_false: 2
+        })
+        .expect("branch"),
+        r#"{"kind":"branch","if_true":1,"if_false":2}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&TerminatorV2::Return { count: 1 }).expect("return"),
+        r#"{"kind":"return","count":1}"#
+    );
+    let src = "int main(void) {\n\tasm(\"nop\\n\");\n\treturn 7;\n}\n";
+    let p = TempProject::new("c5a-bytes");
+    let outcome = build(&p, src).expect("plain asm must build");
+    let text = serde_json::to_string(v2(&outcome).program()).expect("serialize IR");
+    assert!(text.contains("asm_at"), "sanity: asm present in IR");
+    assert!(
+        !text.contains("asm_goto") && !text.contains("fallthrough"),
+        "plain asm programs must not carry asm_goto terminator fields"
+    );
+}
+
+/// C5A-05: c5a keeps the native channel refusal (`E-C11-ASM-GOTO`) for every
+/// asm_goto terminator shape.
+#[test]
+fn c5a_05_native_channel_still_refuses_asm_goto() {
+    for (tag, src) in [("c5a-refuse-1", SHAPES[0].1), ("c5a-refuse-2", SHAPES[5].1)] {
+        let p = TempProject::new(tag);
+        let outcome = build(&p, src).expect("shape must build");
+        let err = lower_to_lir(v2(&outcome)).expect_err("c5a keeps the native refusal");
+        assert!(
+            err.diagnostics.iter().any(|d| d.code == "E-C11-ASM-GOTO"),
+            "{tag}: expected E-C11-ASM-GOTO, got {:?}",
+            err.diagnostics
+                .iter()
+                .map(|d| d.code.clone())
+                .collect::<Vec<_>>()
+        );
+    }
 }

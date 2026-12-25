@@ -67,11 +67,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     targets.push(block);
                 }
             }
-            if targets.len() == labels.len() {
-                self.end(TerminatorV2::AsmGoto {
-                    targets,
-                    labels: names,
-                });
+            if let Some(fallthrough) = fallthrough {
+                if targets.len() == labels.len() {
+                    self.end(TerminatorV2::AsmGoto {
+                        targets,
+                        labels: names,
+                        fallthrough,
+                    });
+                }
             }
         }
         self.current = fallthrough;

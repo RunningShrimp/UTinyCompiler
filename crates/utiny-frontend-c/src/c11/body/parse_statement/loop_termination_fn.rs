@@ -145,7 +145,14 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     work.push(*if_true);
                     work.push(*if_false);
                 }
-                TerminatorV2::AsmGoto { targets, .. } => work.extend(targets.iter().copied()),
+                TerminatorV2::AsmGoto {
+                    targets,
+                    fallthrough,
+                    ..
+                } => {
+                    work.extend(targets.iter().copied());
+                    work.push(*fallthrough);
+                }
                 TerminatorV2::Return { .. } => {}
             }
         }

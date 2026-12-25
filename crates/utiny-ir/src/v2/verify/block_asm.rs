@@ -66,12 +66,27 @@ fn expect_pointer_to_operand(
 
 /// AG-2 block-level `asm goto` pairing: an `AsmGoto` terminator must follow
 /// an `AsmAt` instruction in the same block (the asm statement itself), carry
-/// exactly one target per source label, and the source labels must be unique
-/// within it. Plain asm (any other terminator) is unconstrained here.
-pub(super) fn verify_asm_goto_pairing(block: &BlockIrV2) -> DiagnosticResult<()> {
-    let TerminatorV2::AsmGoto { targets, labels } = &block.terminator else {
+/// exactly one target per source label, the source labels must be unique
+/// within it, and the fallthrough block must exist in the function. Plain asm
+/// (any other terminator) is unconstrained here.
+pub(super) fn verify_asm_goto_pairing(
+    block: &BlockIrV2,
+    block_count: usize,
+) -> DiagnosticResult<()> {
+    let TerminatorV2::AsmGoto {
+        targets,
+        labels,
+        fallthrough,
+    } = &block.terminator
+    else {
         return Ok(());
     };
+    if *fallthrough >= block_count {
+        return Err(invalid(
+            "E-IR-JUMP",
+            "asm_goto fallthrough does not refer to a block",
+        ));
+    }
     if targets.len() != labels.len() {
         return Err(invalid(
             "E-IR-ASM-GOTO",

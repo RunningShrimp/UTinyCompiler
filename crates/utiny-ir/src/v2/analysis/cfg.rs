@@ -21,7 +21,15 @@ fn terminator_targets(terminator: &TerminatorV2) -> Vec<usize> {
         TerminatorV2::Return { .. } => Vec::new(),
         TerminatorV2::Jump { target } => vec![*target],
         TerminatorV2::Branch { if_true, if_false } => vec![*if_true, *if_false],
-        TerminatorV2::AsmGoto { targets, .. } => targets.clone(),
+        TerminatorV2::AsmGoto {
+            targets,
+            fallthrough,
+            ..
+        } => {
+            let mut out = targets.clone();
+            out.push(*fallthrough);
+            out
+        }
     }
 }
 

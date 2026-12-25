@@ -96,7 +96,7 @@ fn verify_block_inner(
     }
 
     verify_terminator(&block.terminator, &mut stack, func, table)?;
-    super::block_asm::verify_asm_goto_pairing(block)?;
+    super::block_asm::verify_asm_goto_pairing(block, func.blocks.len())?;
     if !stack.is_empty() {
         return Err(stack_err());
     }

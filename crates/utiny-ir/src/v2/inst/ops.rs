@@ -18,13 +18,16 @@ pub enum TerminatorV2 {
         if_true: usize,
         if_false: usize,
     },
-    /// `asm goto` (AG-2): control may leave for ANY of the listed blocks or
-    /// fall through to the next block in order. `targets[i]` is the block
-    /// bound to the source label `labels[i]`, kept verbatim for the c11-emit
-    /// rendering (AG-3 prints source-name alias labels) and for the IR digest.
+    /// `asm goto` (AG-2): control may leave for any of `targets` (with
+    /// `targets[i]` bound to the source label `labels[i]`, kept verbatim for
+    /// the c11-emit rendering and for the IR digest) or fall through to
+    /// `fallthrough`. The fallthrough block is the one the frontend continues
+    /// in after the asm statement; it is not necessarily the physically next
+    /// block in the function's block list.
     AsmGoto {
         targets: Vec<usize>,
         labels: Vec<String>,
+        fallthrough: usize,
     },
 }
 

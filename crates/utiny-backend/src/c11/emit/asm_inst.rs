@@ -9,10 +9,12 @@ use super::writer::Writer;
 /// GNU extended inline assembly, printed verbatim into the C stream. Output
 /// operands carry pointer registers the asm writes through, so the emitter
 /// dereferences them with the operand's pointee type; input operands carry
-/// value registers and pass through as plain locals. Named operands print
-/// `[name] ` before their constraint; the template and clobbers are emitted
-/// as escaped C string literals, and operand references stay the user's
-/// `%[name]` / `%N` forms.
+/// value registers and pass through as plain locals. Aggregate memory
+/// operands print `*(unsigned char (*)[n])vR` for both directions, so the
+/// whole object reaches the assembler with its exact byte size. Named
+/// operands print `[name] ` before their constraint; the template and
+/// clobbers are emitted as escaped C string literals, and operand references
+/// stay the user's `%[name]` / `%N` forms.
 pub fn emit_asm(w: &mut Writer, inst: &LirInst) {
     let LirInst::Asm {
         template,
@@ -32,15 +34,19 @@ pub fn emit_asm(w: &mut Writer, inst: &LirInst) {
             .map(|name| format!("[{name}] "))
             .unwrap_or_default();
         let head = op.constraint.trim_start().as_bytes().first().copied();
-        if head == Some(b'=') || head == Some(b'+') {
-            outputs.push(format!(
-                "{name}{}(*({} *)v{})",
-                c_quote(&op.constraint),
-                c_type(op.ty),
-                op.reg.0
-            ));
+        let is_output = head == Some(b'=') || head == Some(b'+');
+        let operand = if let Some(bytes) = op.aggregate_bytes {
+            format!("*(unsigned char (*)[{bytes}])v{}", op.reg.0)
+        } else if is_output {
+            format!("*({} *)v{}", c_type(op.ty), op.reg.0)
         } else {
-            inputs.push(format!("{name}{}(v{})", c_quote(&op.constraint), op.reg.0));
+            format!("v{}", op.reg.0)
+        };
+        let rendered = format!("{name}{}({operand})", c_quote(&op.constraint));
+        if is_output {
+            outputs.push(rendered);
+        } else {
+            inputs.push(rendered);
         }
     }
     let mut parts = vec![c_quote(template)];

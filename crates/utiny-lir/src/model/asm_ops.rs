@@ -16,4 +16,10 @@ pub struct LirAsmOperand {
     pub ty: LirType,
     /// Output: the pointer register written through; input: the value register read.
     pub reg: Reg,
+    /// Byte size of an aggregate operand accepted as a strict GNU memory
+    /// operand (`m`/`=m`/`+m`); `None` for scalar operands. The emitter
+    /// prints `*(unsigned char (*)[aggregate_bytes])vR` so the downstream
+    /// compiler receives the whole object with its exact size.
+    #[serde(default)]
+    pub aggregate_bytes: Option<u64>,
 }

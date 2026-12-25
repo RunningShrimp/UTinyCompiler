@@ -15,6 +15,9 @@ use std::process::{Command, Output};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use utiny_compiler::{CompiledProgram, ProjectInput, Session};
+use utiny_ir::v2::InstructionV2;
+
 const TRIPLE: &str = "x86_64-unknown-linux-gnu";
 
 fn utiny_bin() -> &'static Path {
@@ -693,5 +696,237 @@ unsigned int c1e_entryless(struct S *p, struct S *out)
     assert!(
         nm_has_symbol(&p.path().join("tu-j4.o"), "c1e_entryless"),
         "object must define c1e_entryless"
+    );
+}
+
+// ============================================================================
+// r19-c1h: early-clobber `&` is only emitted for multi-instruction templates.
+// On x86 a single instruction reads every source operand (including the base
+// registers of memory operands) before writing its destination, so it has no
+// early-clobber hazard; adding `&` there made legal single-instruction
+// programs with many register outputs fail register allocation. Test IDs
+// C1H-01..06.
+// ============================================================================
+
+const C1H_PRESSURE_SRC: &str = r##"#include <stdio.h>
+struct S { unsigned int a, b; };
+int main(void) {
+    struct S m0 = {0, 0}, m1 = {0, 0};
+    unsigned int i0 = 0x10, i1 = 0x20;
+    unsigned int o0=0,o1=0,o2=0,o3=0,o4=0,o5=0,o6=0,o7=0,o8=0,o9=0,o10=0;
+    __asm__ __volatile__("movl %13, %0"
+        : "=r"(o0), "=r"(o1), "=r"(o2), "=r"(o3), "=r"(o4), "=r"(o5), "=r"(o6),
+          "=r"(o7), "=r"(o8), "=r"(o9), "=r"(o10),
+          "=m"(m0), "=m"(m1)
+        : "r"(i0), "r"(i1)
+        : "memory");
+    printf("%u\n", o0);
+    return 0;
+}
+"##;
+
+/// C1H-01: a single-instruction template with 11 `"=r"` outputs, two `"=m"`
+/// outputs and two `"r"` inputs compiles at `-O0` and `-O2` and runs
+/// (clang 21 accepts the source; c1e's unconditional `&` exhausted
+/// registers and failed with "inline assembly requires more registers than
+/// available").
+#[test]
+fn c1h_01_single_instruction_eleven_outputs_compile_and_run() {
+    assert_runtime_matches_clang("c1h-pressure", C1H_PRESSURE_SRC);
+}
+
+/// C1H-02: the single-instruction pressure shape emits no `&` on its
+/// unbound outputs.
+#[test]
+fn c1h_02_single_instruction_generated_text_has_no_early_clobber() {
+    let p = TempProject::new("c1h-pressure-text", C1H_PRESSURE_SRC);
+    let out = run_build(&p, &["--emit", "c11", "--error-format", "short"], "gen.c");
+    assert!(
+        out.status.success(),
+        "entry-less c11 emit must accept the single-instruction shape: {}",
+        combined(&out)
+    );
+    let text = fs::read_to_string(p.path().join("gen.c")).expect("read gen.c");
+    let line = asm_line(&text, "movl %13, %0");
+    assert!(line.contains(r##""=r"(*"##), "{line}");
+    assert!(
+        !line.contains('&'),
+        "single instruction must not add `&`: {line}"
+    );
+}
+
+/// C1H-03: multi-instruction templates separated by a newline, a semicolon
+/// or CRLF still get the early-clobber `&`.
+#[test]
+fn c1h_03_multi_instruction_templates_keep_early_clobber() {
+    let src = r##"unsigned int c1h_nl(unsigned int *p) {
+    unsigned int out = 0;
+    __asm__ __volatile__("nop\n\t# C1H-NL"
+        : "=r"(out) : "m"(*p));
+    return out;
+}
+
+unsigned int c1h_semi(unsigned int *p) {
+    unsigned int out = 0;
+    __asm__ __volatile__("nop; # C1H-SEMI"
+        : "=r"(out) : "m"(*p));
+    return out;
+}
+
+unsigned int c1h_crlf(unsigned int *p) {
+    unsigned int out = 0;
+    __asm__ __volatile__("nop\r\n# C1H-CRLF"
+        : "=r"(out) : "m"(*p));
+    return out;
+}
+"##;
+    let p = TempProject::new("c1h-multi-sep", src);
+    p.write(
+        "project.json",
+        r##"{"language_profile":"c11-native/0.5","target":"utiny-vm64-v2","files":["tu.c"],"stdlib":false}"##,
+    );
+    let out = run_build(&p, &["--emit", "c11", "--error-format", "short"], "gen.c");
+    assert!(
+        out.status.success(),
+        "entry-less c11 emit must accept multi-instruction separators: {}",
+        combined(&out)
+    );
+    let text = fs::read_to_string(p.path().join("gen.c")).expect("read gen.c");
+    for marker in ["C1H-NL", "C1H-SEMI", "C1H-CRLF"] {
+        let line = asm_line(&text, marker);
+        assert!(
+            line.contains(r##""=&r"(*"##),
+            "{marker}: missing `&`: {line}"
+        );
+        assert!(
+            !line.contains(r##""=r"(*"##),
+            "{marker}: `&` missing: {line}"
+        );
+    }
+}
+
+/// C1H-04: the LIR `template` string holds the decoded newline and tab (not
+/// a backslash followed by `n`); the multi-instruction detection relies on
+/// this representation.
+#[test]
+fn c1h_04_lir_template_keeps_real_newline() {
+    let src = r##"unsigned int c1h_nl_ir(unsigned int v) {
+    unsigned int out = 0;
+    __asm__ __volatile__("movl $1, %0\n\tnop" : "=r"(out) : "0"(v));
+    return out;
+}
+int main(void) { return (int)c1h_nl_ir(1); }
+"##;
+    let p = TempProject::new("c1h-ir-newline", src);
+    p.write(
+        "project.json",
+        r##"{"language_profile":"c11-native/0.5","target":"utiny-vm64-v2","files":["tu.c"],"stdlib":false}"##,
+    );
+    let input = ProjectInput::from_manifest_file(p.path().join("project.json")).expect("manifest");
+    let built = Session::new().build(&input).expect("IR build must succeed");
+    let program = match &built.program {
+        CompiledProgram::V2(v) => v.program(),
+        _ => panic!("expected V2"),
+    };
+    let mut templates = Vec::new();
+    for f in program
+        .functions
+        .iter()
+        .chain(program.lazy_functions.values())
+    {
+        for block in &f.blocks {
+            for inst in &block.instructions {
+                if let InstructionV2::AsmAt { template, .. } = inst {
+                    templates.push(template.clone());
+                }
+            }
+        }
+    }
+    assert_eq!(
+        templates,
+        vec!["movl $1, %0\n\tnop".to_string()],
+        "LIR template must hold a real newline and tab"
+    );
+    assert!(templates[0].contains('\n'));
+    assert!(!templates[0].contains("\\n"));
+}
+
+/// C1H-05: the a15 multi-instruction main shape (the reason `&` exists) is
+/// still correct.
+#[test]
+fn c1h_05_a15_main_shape_still_correct() {
+    let src = r##"#include <stdio.h>
+struct S { unsigned char a; unsigned char b; };
+int main(void) {
+    struct S s; s.a = 0x10; s.b = 0x20;
+    unsigned int got = 0;
+    __asm__ __volatile__("movzbl %[in], %[t]\n\tmovb $0x77, 1%[out]"
+        : [t] "=r"(got), [out] "=m"(s) : [in] "m"(s) : "memory");
+    printf("%u %u %u\n", got, s.a, s.b);
+    return 0;
+}
+"##;
+    assert_runtime_matches_clang("c1h-a15", src);
+}
+
+/// C1H-06: single-instruction `cpuid`/`rdmsr`/numeric-bound shapes emit the
+/// same text as r18 (no `&` on any output). The expected lines were captured
+/// from `utiny-r18` on the exact fixture below.
+#[test]
+fn c1h_06_single_instruction_text_matches_r18_byte_for_byte() {
+    let src = r##"unsigned int c1h_cpuid(unsigned int leaf) {
+    unsigned int a = 0, b = 0, c = 0, d = 0;
+    __asm__ __volatile__("cpuid"
+        : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+        : "a"(leaf), "c"(0u));
+    return a ^ b ^ c ^ d;
+}
+unsigned int c1h_rdmsr(unsigned int msr) {
+    unsigned int lo = 0, hi = 0;
+    __asm__ __volatile__("rdmsr"
+        : "=a"(lo), "=d"(hi)
+        : "c"(msr));
+    return lo ^ hi;
+}
+unsigned int c1h_bound(unsigned int v) {
+    unsigned int out = 0;
+    __asm__ __volatile__("addl %1, %0"
+        : "=r"(out) : "0"(v));
+    return out;
+}
+unsigned int c1h_unbound(unsigned int *p) {
+    unsigned int out = 0;
+    __asm__ __volatile__("xorl %1, %0"
+        : "=r"(out) : "m"(*p));
+    return out;
+}
+"##;
+    let p = TempProject::new("c1h-r18-text", src);
+    p.write(
+        "project.json",
+        r##"{"language_profile":"c11-native/0.5","target":"utiny-vm64-v2","files":["tu.c"],"stdlib":false}"##,
+    );
+    let out = run_build(&p, &["--emit", "c11", "--error-format", "short"], "gen.c");
+    assert!(
+        out.status.success(),
+        "entry-less c11 emit must succeed: {}",
+        combined(&out)
+    );
+    let text = fs::read_to_string(p.path().join("gen.c")).expect("read gen.c");
+    assert_eq!(
+        asm_line(&text, "\"cpuid\""),
+        r#"    __asm__ __volatile__("cpuid" : "=a"(*(uint32_t *)v49), "=b"(*(uint32_t *)v50), "=c"(*(uint32_t *)v51), "=d"(*(uint32_t *)v52) : "a"(v54), "c"(v55));"#,
+    );
+    assert_eq!(
+        asm_line(&text, "\"rdmsr\""),
+        r#"    __asm__ __volatile__("rdmsr" : "=a"(*(uint32_t *)v29), "=d"(*(uint32_t *)v30) : "c"(v32));"#,
+    );
+    assert_eq!(
+        asm_line(&text, "\"addl %1, %0\""),
+        r#"    __asm__ __volatile__("addl %1, %0" : "=r"(*(uint32_t *)v19) : "0"(v21));"#,
+    );
+    assert_eq!(
+        asm_line(&text, "\"xorl %1, %0\""),
+        r#"    __asm__ __volatile__("xorl %1, %0" : "=r"(*(uint32_t *)v13) : "m"(v15));"#,
     );
 }

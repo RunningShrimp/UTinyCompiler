@@ -680,3 +680,86 @@ fn c1f_04_sizeof_file_scope_unsized_extern_still_rejected() {
     let src = "extern char buf[];\nunsigned long buf_size(void)\n{\n    return sizeof(buf);\n}\n";
     expect_rejected("sizeof-fs-extern", src, "E-TYPE-INCOMPLETE");
 }
+
+// ============================================================================
+// r19-c1h: a block-scope `static` local array shadowing a file-scope unsized
+// extern is not the file-scope placeholder; only the innermost visible
+// file-scope binding is sizeless. Test IDs C1H-20..23.
+// ============================================================================
+
+/// C1H-20: a function-body `static char buf[4]` shadows `extern char buf[]`;
+/// `"m"(buf)` addresses the static local storage and matches clang under both
+/// `--safety-checks off` and `on`.
+#[test]
+fn c1h_20_static_local_array_shadowing_unsized_extern_m_input_matches_clang() {
+    let src = r#"#include <stdio.h>
+extern char buf[];
+int read_static_local(void) {
+    static char buf[4] = {1, 2, 3, 4};
+    unsigned int out = 0;
+    __asm__ __volatile__("movzbl %1, %0" : "=r"(out) : "m"(buf));
+    return out;
+}
+int main(void) {
+    printf("%u\n", read_static_local());
+    return 0;
+}
+"#;
+    assert_runtime_matches_clang("static-shadow-m", src);
+}
+
+/// C1H-21: `sizeof` of a function-body static local length-1 and length-4
+/// array shadowing `extern char buf[]` is the local array's size, matching
+/// clang.
+#[test]
+fn c1h_21_sizeof_static_local_array_shadowing_unsized_extern_matches_clang() {
+    let shapes = [
+        (
+            "sizeof-static-shadow-1",
+            r#"#include <stdio.h>
+extern char buf[];
+int main(void) {
+    static char buf[1] = {7};
+    printf("%zu %u\n", sizeof(buf), (unsigned)(unsigned char)buf[0]);
+    return 0;
+}
+"#,
+        ),
+        (
+            "sizeof-static-shadow-4",
+            r#"#include <stdio.h>
+extern char buf[];
+int main(void) {
+    static char buf[4] = {7, 8, 9, 10};
+    printf("%zu %u\n", sizeof(buf), (unsigned)(unsigned char)buf[3]);
+    return 0;
+}
+"#,
+        ),
+    ];
+    for (tag, src) in shapes {
+        assert_runtime_matches_clang(tag, src);
+    }
+}
+
+/// C1H-22: the file-scope unsized extern itself stays rejected for both `m`
+/// operands and `sizeof`, publishing no object.
+#[test]
+fn c1h_22_file_scope_unsized_extern_still_rejected() {
+    let m_src = "extern char buf[];\nunsigned int read_global(void)\n{\n    unsigned int out = 0;\n    __asm__ __volatile__(\"movzbl %1, %0\" : \"=r\"(out) : \"m\"(buf));\n    return out;\n}\n";
+    expect_rejected("c1h-fs-m", m_src, "E-LIR-UNSUPPORTED-TYPE");
+    let sz_src =
+        "extern char buf[];\nunsigned long buf_size(void)\n{\n    return sizeof(buf);\n}\n";
+    expect_rejected("c1h-fs-sizeof", sz_src, "E-TYPE-INCOMPLETE");
+}
+
+/// C1H-23: the same binding check scopes the array-bounds check: a constant
+/// out-of-bounds index into a function-body static local array shadowing an
+/// unsized extern is rejected like any complete local array.
+#[test]
+fn c1h_23_static_local_shadow_array_bounds_still_checked() {
+    let read_src = "extern char buf[];\nint main(void)\n{\n    static char buf[1] = {7};\n    return buf[3];\n}\n";
+    expect_rejected("c1h-oob-read", read_src, "E-CHECK-ARRAY-BOUNDS");
+    let write_src = "extern char buf[];\nint main(void)\n{\n    static char buf[1] = {7};\n    buf[3] = 1;\n    return 0;\n}\n";
+    expect_rejected("c1h-oob-write", write_src, "E-CHECK-ARRAY-BOUNDS");
+}

@@ -84,11 +84,15 @@ fn constraint_from_adjacent_macro_literals_is_one_constraint() {
         panic!("TEST-C11-ASM-MACRO-01: adjacent constraint literals must build: {e}")
     });
     let text = emit_c_text(&outcome);
-    // r19-c1e: `[cnt] "=a"` is unbound, so the emitted constraint carries the
-    // early-clobber prefix (`"=&a"`); the merged `=a` is still one constraint.
+    // r19-c1h: the template is one instruction (`popcntl`), so no `&` is
+    // added; the adjacent constraint literals still merge into one `"=a"`.
     assert!(
-        text.contains("\"=&a\"(*"),
+        text.contains("\"=a\"(*"),
         "TEST-C11-ASM-MACRO-01: merged constraint must reach the C emitter:\n{text}"
+    );
+    assert!(
+        !text.contains("\"=&a\""),
+        "TEST-C11-ASM-MACRO-01: single instruction must not add early-clobber:\n{text}"
     );
     assert!(
         !text.contains("\"=\" "),

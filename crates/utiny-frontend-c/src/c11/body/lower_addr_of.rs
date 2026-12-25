@@ -72,8 +72,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         }) =>
                     {
                         let loc = self.find_local(name).unwrap();
-                        let unsized_extern = loc.is_static_or_global
-                            && self.env.global_unsized_externs.contains(name);
+                        let unsized_extern = self.binding_is_file_scope_unsized_extern(name);
                         let C11Type::Array(elem, len) = loc.ty.strip_aligned() else {
                             unreachable!()
                         };

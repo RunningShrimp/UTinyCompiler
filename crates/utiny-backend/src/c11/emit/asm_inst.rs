@@ -18,12 +18,18 @@ use super::writer::Writer;
 ///
 /// Every emitted output is a `*(T *)vN` dereference (aggregates are cast
 /// dereferences too), so the downstream compiler keeps the pointee address in
-/// a register that a later memory operand still needs; an unbound `"="`
-/// output without `&` may reuse that register and clobber it before the
-/// template uses it (a15: `[t] "=r"(got), [out] "=m"(s) : [in] "m"(s)` with
-/// `movzbl %[in], %[t]` then `movb $0x77, 1%[out]` segfaults). Unbound `=`
-/// outputs therefore get an early-clobber `&`; outputs tied to an input by
-/// `"0"` or a fixed register letter (`"=a"` with `"a"`) keep their text.
+/// a register that memory operands still need. In a multi-instruction
+/// template an unbound `"="` output without `&` may reuse that register and
+/// clobber it before a later instruction uses it (a15: `[t] "=r"(got),
+/// [out] "=m"(s) : [in] "m"(s)` with `movzbl %[in], %[t]` then
+/// `movb $0x77, 1%[out]` segfaults). A single x86 instruction reads all its
+/// source operands (including memory base registers) before writing its
+/// destination, so it has no early-clobber hazard: only multi-instruction
+/// templates (a newline or `;` in the decoded template) add `&` to unbound
+/// `=` outputs; single-instruction templates keep r18's text, since adding
+/// `&` there exhausts registers for legal programs with many register
+/// outputs. Outputs tied to an input by `"0"` or a fixed register letter
+/// (`"=a"` with `"a"`) keep their text.
 pub fn emit_asm(w: &mut Writer, inst: &LirInst) {
     let LirInst::Asm {
         template,
@@ -49,6 +55,7 @@ pub fn emit_asm(w: &mut Writer, inst: &LirInst) {
     }
     let mut outputs = Vec::new();
     let mut inputs = Vec::new();
+    let multi_instruction = template_is_multi_instruction(template);
     for (index, op) in operands.iter().enumerate() {
         let name = op
             .name
@@ -57,7 +64,11 @@ pub fn emit_asm(w: &mut Writer, inst: &LirInst) {
             .unwrap_or_default();
         let is_output = output_slots[index].is_some();
         let constraint = match output_slots[index] {
-            Some(slot) if has_deref_operand && !output_is_bound(slot, op, operands) => {
+            Some(slot)
+                if has_deref_operand
+                    && multi_instruction
+                    && !output_is_bound(slot, op, operands) =>
+            {
                 add_early_clobber(&op.constraint)
             }
             _ => op.constraint.clone(),
@@ -100,6 +111,12 @@ pub fn emit_asm(w: &mut Writer, inst: &LirInst) {
         "__asm__"
     };
     w.line(&format!("{keyword}({});", parts.join(" : ")));
+}
+
+/// Whether the decoded template holds more than one x86 instruction: a
+/// newline (`\n` or `\r`) or a `;` separates instructions.
+fn template_is_multi_instruction(template: &str) -> bool {
+    template.contains('\n') || template.contains('\r') || template.contains(';')
 }
 
 /// An output constraint starts with `=` (write-only) or `+` (read-write),

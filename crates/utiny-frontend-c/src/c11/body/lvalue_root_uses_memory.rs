@@ -79,10 +79,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                         "cannot index non-array lvalue",
                     ));
                 };
-                let unsized_extern = root.is_static_or_global
-                    && base_name
-                        .as_deref()
-                        .is_some_and(|n| self.env.global_unsized_externs.contains(n));
+                let unsized_extern = base_name
+                    .as_deref()
+                    .is_some_and(|n| self.binding_is_file_scope_unsized_extern(n));
                 if !unsized_extern && self.const_dead == 0 {
                     if let Some(cidx) = idx_expr.const_int_value(self.env) {
                         if cidx < 0 || (cidx as u128) >= u128::from(len) {

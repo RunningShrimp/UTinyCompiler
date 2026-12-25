@@ -34,11 +34,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     return Ok(C11Type::Error);
                 }
                 let unsized_extern = match base.as_ref() {
-                    Expr::Var(aname, _) => {
-                        self.find_local(aname)
-                            .is_some_and(|l| l.is_static_or_global)
-                            && self.env.global_unsized_externs.contains(aname)
-                    }
+                    Expr::Var(aname, _) => self.binding_is_file_scope_unsized_extern(aname),
                     _ => false,
                 };
                 match base_ty.clone() {

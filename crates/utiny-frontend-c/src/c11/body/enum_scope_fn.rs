@@ -4,7 +4,7 @@ use super::*;
 
 impl<'a> BodyLowerer<'a, '_, '_> {
     /// Innermost visible local variable binding `(scope layer, decl start)`.
-    fn local_binding_rank(&self, name: &str) -> Option<(usize, usize)> {
+    pub(super) fn local_binding_rank(&self, name: &str) -> Option<(usize, usize)> {
         self.scopes
             .iter()
             .enumerate()

@@ -129,6 +129,7 @@ mod shadow_restore_fn;
 mod shadow_save_fn;
 mod slot_alloc_fn;
 mod ternary_const_fn;
+mod unsized_extern_binding_fn;
 mod value_fact_fn;
 mod value_refine_fn;
 

@@ -260,19 +260,6 @@ fn test_fb_explain_all_01_full_registry_coverage_and_spi_extension() {
         "E-ARTIFACT-READ",
         "E-ARTIFACT-SIZE",
         "E-ARTIFACT-WRITE",
-        // C0 (0.1)
-        "E-C0-CALL-TYPE",
-        "E-C0-DECLARATION",
-        "E-C0-DUPLICATE-DEFINITION",
-        "E-C0-DUPLICATE-PARAMETER",
-        "E-C0-ENTRY",
-        "E-C0-LOOP-CONTROL",
-        "E-C0-RETURN",
-        "E-C0-SIGNATURE",
-        "E-C0-SYNTAX",
-        "E-C0-TYPE",
-        "E-C0-UNDEFINED-FUNCTION",
-        "E-C0-UNINITIALIZED",
         // C11 (0.2/0.3)
         "E-C11-CALL-TYPE",
         "E-C11-CONFLICT",
@@ -291,18 +278,6 @@ fn test_fb_explain_all_01_full_registry_coverage_and_spi_extension() {
         "E-CLI-USAGE",
         "E-DEP-CYCLE",
         "E-DIAGNOSTIC-UNKNOWN",
-        // Go0 (0.1)
-        "E-GO0-BIND",
-        "E-GO0-CALL-ARITY",
-        "E-GO0-CALL-TYPE",
-        "E-GO0-CONST-RANGE",
-        "E-GO0-DIV-ZERO",
-        "E-GO0-ENTRY",
-        "E-GO0-LOOP-CONTROL",
-        "E-GO0-PACKAGE",
-        "E-GO0-RETURN",
-        "E-GO0-SYNTAX",
-        "E-GO0-TYPE",
         // Go1 (0.2/0.3)
         "E-GO1-BIND",
         "E-GO1-CALL-ARITY",
@@ -476,8 +451,6 @@ fn test_fb_explain_all_01_full_registry_coverage_and_spi_extension() {
     }
 
     let legacy_and_constraints = [
-        "syntax.return_semicolon",
-        "type.argument",
         "type.assign.exact",
         "type.argument.exact",
         "type.conversion.go_explicit",
@@ -499,12 +472,6 @@ fn test_fb_explain_all_01_full_registry_coverage_and_spi_extension() {
         assert!(!rule.rule.trim().is_empty(), "empty rule for {id}");
         assert!(!rule.summary.trim().is_empty(), "empty summary for {id}");
     }
-
-    let go0_arg = registry
-        .lookup("type.argument", Some("go0/0.1"))
-        .expect("type.argument resolves for go0/0.1");
-    assert_eq!(go0_arg.rule, "argument types must match the parameter type");
-    assert_eq!(go0_arg.applicable_profiles[0], "go0/0.1");
 
     // Unknown ID returns None via Session::explain
     assert!(registry.lookup("E-NONEXISTENT-999", None).is_none());
@@ -543,15 +510,15 @@ fn test_fb_explain_all_01_full_registry_coverage_and_spi_extension() {
 #[test]
 fn test_fb_suggest_01_concise_suggestions_and_idempotency() {
     // 1. syntax.return_semicolon -> ";" insertion
-    let c0_src = "int main(void) { return 6 }";
-    let c0_snap = make_snapshot("c0-safe/0.1", "utiny-vm32-v1", &[("main.c0", c0_src)]);
-    let brace = c0_src.find('}').unwrap();
+    let c11_src = "int main(void) { return 6 }";
+    let c11_snap = make_snapshot("c11/0.3", "utiny-vm64-v2", &[("main.c", c11_src)]);
+    let brace = c11_src.find('}').unwrap();
     let mut d_semi = *Diagnostic::user_source_with_span(
-        "E-C0-SYNTAX",
+        "E-C11-SYNTAX",
         "parse",
         "expected ';' after return value",
         SourceSpan {
-            file: "main.c0".to_owned(),
+            file: "main.c".to_owned(),
             start: brace,
             end: brace + 1,
         },
@@ -559,9 +526,9 @@ fn test_fb_suggest_01_concise_suggestions_and_idempotency() {
     );
     d_semi.constraint_id = Some("syntax.return_semicolon".to_owned());
     d_semi.explain_id = Some("syntax.return_semicolon".to_owned());
-    enrich_diagnostic(&mut d_semi, &c0_snap, None);
+    enrich_diagnostic(&mut d_semi, &c11_snap, None);
     let sugg = d_semi.suggestion.as_ref().expect("semicolon suggestion");
-    assert_eq!(sugg.file, "main.c0");
+    assert_eq!(sugg.file, "main.c");
     assert_eq!(sugg.byte_start, brace);
     assert_eq!(sugg.byte_end, brace);
     assert_eq!(sugg.replacement, ";");

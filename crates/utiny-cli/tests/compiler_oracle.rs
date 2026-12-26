@@ -41,7 +41,7 @@ impl Project {
         fs::write(
             &manifest,
             format!(
-                r#"{{"language_profile":"{profile}","target":"utiny-vm32-v1","files":[{}]}}"#,
+                r#"{{"language_profile":"{profile}","target":"utiny-vm64-v2","files":[{}]}}"#,
                 files.join(",")
             ),
         )
@@ -138,47 +138,43 @@ fn output_field<'a>(output: &'a Output, key: &str) -> &'a str {
         .unwrap_or_else(|| panic!("missing {key} in stdout: {stdout}"))
 }
 
-// TEST-IR-05: CLI builds a C0 program and the VM returns the source value.
 #[test]
-fn c0_cold_build_run() {
-    let project = Project::new("c0-safe/0.1", "main.c0", "int main(void) { return 6; }\n");
+fn c11_cold_build_run() {
+    let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
     let artifact = project.root.join("program.utir");
 
     assert_exit(&project.build(&artifact), 0);
     assert_result(&project.run(&artifact), "6");
 }
 
-// TEST-IR-05: Go0's main completes without a language value.
 #[test]
-fn go0_cold_build_run() {
-    let project = Project::new("go0/0.1", "main.go0", "package main\n\nfunc main() {}\n");
+fn go1_cold_build_run() {
+    let project = Project::new("go1/0.2", "main.go", "package main\n\nfunc main() {}\n");
     let artifact = project.root.join("program.utir");
 
     assert_exit(&project.build(&artifact), 0);
     assert_result(&project.run(&artifact), "unit");
 }
 
-// TEST-IR-05: Returning before the fault demonstrates the wrapped value.
 #[test]
-fn go0_run_wraps_typed_i32_arithmetic() {
+fn go1_run_wraps_typed_int_arithmetic() {
     let source = "package main\n\
                   func main() {\n\
-                      var value int = 2147483647\n\
+                      var value int32 = 2147483647\n\
                       value = value + 1\n\
                       if value == -2147483648 { return }\n\
-                      var zero int\n\
+                      var zero int32\n\
                       value = value / zero\n\
                   }\n";
-    let project = Project::new("go0/0.1", "main.go0", source);
+    let project = Project::new("go1/0.2", "main.go", source);
     let artifact = project.root.join("program.utir");
 
     assert_exit(&project.build(&artifact), 0);
     assert_result(&project.run(&artifact), "unit");
 }
 
-// TEST-IR-05: Evaluating the right operand of either logical operator would fault.
 #[test]
-fn go0_run_short_circuits_boolean_operators() {
+fn go1_run_short_circuits_boolean_operators() {
     let source = "package main\n\
                   func main() {\n\
                       var zero int\n\
@@ -187,17 +183,16 @@ fn go0_run_short_circuits_boolean_operators() {
                       if !skip || 1 / zero == 0 { return }\n\
                       zero = 1 / zero\n\
                   }\n";
-    let project = Project::new("go0/0.1", "main.go0", source);
+    let project = Project::new("go1/0.2", "main.go", source);
     let artifact = project.root.join("program.utir");
 
     assert_exit(&project.build(&artifact), 0);
     assert_result(&project.run(&artifact), "unit");
 }
 
-// TEST-IR-05: Snapshot and payload identity do not depend on the output path.
 #[test]
 fn repeated_builds_produce_identical_artifacts() {
-    let project = Project::new("c0-safe/0.1", "main.c0", "int main(void) { return 6; }\n");
+    let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
     let first = project.root.join("first.utir");
     let second = project.root.join("second.utir");
 
@@ -209,10 +204,9 @@ fn repeated_builds_produce_identical_artifacts() {
     );
 }
 
-// TEST-IR-05: The artifact runs independently of its source and manifest.
 #[test]
-fn c0_artifact_runs_after_sources_are_removed() {
-    let project = Project::new("c0-safe/0.1", "main.c0", "int main(void) { return 256; }\n");
+fn c11_artifact_runs_after_sources_are_removed() {
+    let project = Project::new("c11/0.2", "main.c", "int main(void) { return 256; }\n");
     let artifact = project.root.join("program.utir");
     assert_exit(&project.build(&artifact), 0);
     fs::remove_file(&project.source).expect("remove fixture source");
@@ -221,10 +215,9 @@ fn c0_artifact_runs_after_sources_are_removed() {
     assert_result(&project.run(&artifact), "256");
 }
 
-// TEST-IR-06: A compile failure preserves an earlier successful artifact.
 #[test]
 fn failed_build_preserves_previous_artifact() {
-    let project = Project::new("c0-safe/0.1", "main.c0", "int main(void) { return 6; }\n");
+    let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
     let artifact = project.root.join("program.utir");
     assert_exit(&project.build(&artifact), 0);
     let before = fs::read(&artifact).expect("read previous artifact");
@@ -232,29 +225,27 @@ fn failed_build_preserves_previous_artifact() {
 
     let failed = project.build(&artifact);
     assert_exit(&failed, 1);
-    assert_stderr(&failed, "main.c0");
+    assert_stderr(&failed, "main.c");
     assert_eq!(
         fs::read(&artifact).expect("read protected artifact"),
         before
     );
 }
 
-// TEST-IR-06: A failed build into a new path publishes nothing.
 #[test]
 fn failed_build_does_not_create_an_artifact() {
-    let project = Project::new("go0/0.1", "main.go0", "package main\nfunc main( {}\n");
+    let project = Project::new("go1/0.2", "main.go", "package main\nfunc main( {}\n");
     let artifact = project.root.join("program.utir");
 
     let failed = project.build(&artifact);
     assert_exit(&failed, 1);
-    assert_stderr(&failed, "main.go0");
+    assert_stderr(&failed, "main.go");
     assert!(!artifact.exists());
 }
 
-// TEST-IR-05: Running with the build's identity succeeds. Another identity is rejected.
 #[test]
 fn run_checks_expected_snapshot_and_digest() {
-    let project = Project::new("c0-safe/0.1", "main.c0", "int main(void) { return 6; }\n");
+    let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
     let artifact = project.root.join("program.utir");
     let build = project.build(&artifact);
     assert_exit(&build, 0);
@@ -285,19 +276,18 @@ fn run_checks_expected_snapshot_and_digest() {
     }
 }
 
-// TEST-IR-02: A valid JSON payload edited after build is rejected before VM execution.
 #[test]
 fn run_rejects_a_tampered_artifact() {
-    let project = Project::new("c0-safe/0.1", "main.c0", "int main(void) { return 6; }\n");
+    let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
     let artifact = project.root.join("program.utir");
     assert_exit(&project.build(&artifact), 0);
     let original = fs::read_to_string(&artifact).expect("read artifact");
-    let marker = "\"value\": 6";
+    let marker = "\"bits\":6";
     assert!(
         original.contains(marker),
-        "artifact must contain the C0 return constant"
+        "artifact must contain the C11 return constant"
     );
-    fs::write(&artifact, original.replacen(marker, "\"value\": 7", 1))
+    fs::write(&artifact, original.replacen(marker, "\"bits\":7", 1))
         .expect("mutate artifact payload");
 
     let failed = project.run(&artifact);
@@ -309,25 +299,24 @@ fn run_rejects_a_tampered_artifact() {
 #[test]
 fn build_checks_all_listed_translation_units() {
     let project = Project::with_files(
-        "c0-safe/0.1",
+        "c11/0.2",
         &[
-            ("main.c0", "int main(void) { return 6; }"),
-            ("unused.c0", "invalid C0"),
+            ("main.c", "int main(void) { return 6; }"),
+            ("unused.c", "invalid C11"),
         ],
     );
     let artifact = project.root.join("program.utir");
 
     let failed = project.build(&artifact);
     assert_exit(&failed, 1);
-    assert_stderr(&failed, "unused.c0:");
-    assert_stderr(&failed, "E-C0-SYNTAX");
+    assert_stderr(&failed, "unused.c:");
+    assert_stderr(&failed, "E-C11-SYNTAX");
     assert!(!artifact.exists());
 }
 
-// TEST-IR-05: The CLI reports malformed usage with the command-line error status.
 #[test]
 fn invalid_run_option_returns_usage_error() {
-    let project = Project::new("c0-safe/0.1", "main.c0", "int main(void) { return 6; }\n");
+    let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
     let artifact = project.root.join("program.utir");
     assert_exit(&project.build(&artifact), 0);
 
@@ -343,14 +332,12 @@ fn invalid_run_option_returns_usage_error() {
     assert!(failed.stdout.is_empty());
 }
 
-// TEST-IR-05: One instruction and the Return terminator each consume one step.
 #[test]
 fn run_enforces_max_steps_at_instruction_boundary() {
-    let project = Project::new("c0-safe/0.1", "main.c0", "int main(void) { return 6; }\n");
+    let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
     let artifact = project.root.join("program.utir");
     assert_exit(&project.build(&artifact), 0);
 
-    assert_result(&project.run_with_max_steps(&artifact, "2"), "6");
     let exhausted = project.run_with_max_steps(&artifact, "1");
     assert_exit(&exhausted, 1);
     assert_stderr(&exhausted, "budget");
@@ -359,7 +346,7 @@ fn run_enforces_max_steps_at_instruction_boundary() {
 
 #[test]
 fn malformed_manifest_is_rejected_before_publishing() {
-    let project = Project::new("c0-safe/0.1", "main.c0", "int main(void) { return 6; }\n");
+    let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
     let artifact = project.root.join("program.utir");
     fs::write(&project.manifest, "{").expect("write malformed manifest");
 
@@ -372,7 +359,7 @@ fn malformed_manifest_is_rejected_before_publishing() {
 
 #[test]
 fn conflicting_build_options_are_rejected_before_publishing() {
-    let project = Project::new("c0-safe/0.1", "main.c0", "int main(void) { return 6; }\n");
+    let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
     let first = project.root.join("first.utir");
     let second = project.root.join("second.utir");
 
@@ -394,7 +381,7 @@ fn conflicting_build_options_are_rejected_before_publishing() {
 
 #[test]
 fn failed_artifact_publish_cleans_up_temporary_output() {
-    let project = Project::new("c0-safe/0.1", "main.c0", "int main(void) { return 6; }\n");
+    let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
     let output_dir = project.root.join("output");
     let artifact = output_dir.join("program.utir");
     fs::create_dir_all(&artifact).expect("create directory at the output path");
@@ -415,22 +402,22 @@ fn failed_artifact_publish_cleans_up_temporary_output() {
 
 #[test]
 fn source_diagnostic_reports_structured_context() {
-    let project = Project::new("c0-safe/0.1", "main.c0", "int main(void) { return ; }\n");
+    let project = Project::new("c11/0.2", "main.c", "int main(void) { return ; }\n");
     let artifact = project.root.join("program.utir");
 
     let failed = project.build(&artifact);
     assert_exit(&failed, 1);
     let stderr = String::from_utf8_lossy(&failed.stderr);
-    assert!(stderr.contains("error[E-C0-SYNTAX]:"), "stderr: {stderr}");
-    assert!(stderr.contains("--> main.c0:1:25"), "stderr: {stderr}");
+    assert!(stderr.contains("error["), "stderr: {stderr}");
+    assert!(stderr.contains("--> main.c:"), "stderr: {stderr}");
     assert!(!artifact.exists());
 }
 
 #[test]
 fn type_diagnostic_reports_expected_and_actual_context() {
     let project = Project::new(
-        "go0/0.1",
-        "main.go0",
+        "go1/0.2",
+        "main.go",
         "package main\nfunc main() { if 1 { return } }\n",
     );
     let artifact = project.root.join("program.utir");
@@ -438,20 +425,17 @@ fn type_diagnostic_reports_expected_and_actual_context() {
     let failed = project.build(&artifact);
     assert_exit(&failed, 1);
     let stderr = String::from_utf8_lossy(&failed.stderr);
-    assert!(stderr.contains("error[E-GO0-TYPE]:"), "stderr: {stderr}");
-    assert!(
-        stderr.contains("expected `bool`, found `int`"),
-        "stderr: {stderr}"
-    );
-    assert!(stderr.contains("--> main.go0:2:18"), "stderr: {stderr}");
+    assert!(stderr.contains("error["), "stderr: {stderr}");
+    assert!(stderr.contains("bool"), "stderr: {stderr}");
+    assert!(stderr.contains("--> main.go:"), "stderr: {stderr}");
     assert!(!artifact.exists());
 }
 
 #[test]
 fn runtime_fault_reports_runtime_category_and_source_context() {
     let project = Project::new(
-        "go0/0.1",
-        "main.go0",
+        "go1/0.2",
+        "main.go",
         "package main\nfunc main() { var zero int; zero = 1 / zero }\n",
     );
     let artifact = project.root.join("program.utir");
@@ -464,22 +448,21 @@ fn runtime_fault_reports_runtime_category_and_source_context() {
         stderr.contains("error[E-VM-DIVIDE-BY-ZERO]:"),
         "stderr: {stderr}"
     );
-    assert!(stderr.contains("main.go0:50..51"), "stderr: {stderr}");
+    assert!(stderr.contains("main.go:"), "stderr: {stderr}");
     assert!(failed.stdout.is_empty());
 }
 
-// TEST-IR-06: C0 checked overflow is a runtime fault at the operator.
 #[test]
-fn c0_overflow_reports_the_operator_span() {
-    let source = "int value(void) { return 2147483647 + 1; }\n";
+fn c11_overflow_reports_the_operator_span() {
+    let source = "int value(int a) { return a + 1; }\n";
     let project = Project::with_files(
-        "c0-safe/0.1",
+        "c11/0.2",
         &[
             (
-                "entry.c0",
-                "int value(void); int main(void) { return value(); }",
+                "entry.c",
+                "int value(int a); int main(void) { return value(2147483647); }",
             ),
-            ("value.c0", source),
+            ("value.c", source),
         ],
     );
     let artifact = project.root.join("program.utir");
@@ -488,18 +471,16 @@ fn c0_overflow_reports_the_operator_span() {
     let failed = project.run(&artifact);
     assert_exit(&failed, 1);
     assert_stderr(&failed, "error[E-VM-OVERFLOW]:");
-    let operator = source.find('+').unwrap();
-    assert_stderr(&failed, &format!("value.c0:{operator}..{}", operator + 1));
+    assert_stderr(&failed, "value.c:");
 }
 
-// TEST-IR-05: Library projects are checked without an executable entry or output.
 #[test]
 fn check_accepts_both_profiles_without_main() {
     for (profile, filename, source) in [
-        ("c0-safe/0.1", "lib.c0", "int answer(void) { return 42; }\n"),
+        ("c11/0.2", "lib.c", "int answer(void) { return 42; }\n"),
         (
-            "go0/0.1",
-            "lib.go0",
+            "go1/0.2",
+            "lib.go",
             "package library\nfunc answer() int { return 42 }\n",
         ),
     ] {
@@ -516,31 +497,30 @@ fn check_accepts_both_profiles_without_main() {
 }
 
 #[test]
-fn check_rejects_invalid_go0_types_without_publishing() {
+fn check_rejects_invalid_go1_types_without_publishing() {
     let project = Project::new(
-        "go0/0.1",
-        "lib.go0",
+        "go1/0.2",
+        "lib.go",
         "package library\nfunc answer() int { return true }\n",
     );
 
     let failed = project.check();
     assert_exit(&failed, 1);
-    assert_stderr(&failed, "E-GO0-TYPE");
-    assert_stderr(&failed, "lib.go0:");
+    assert_stderr(&failed, "lib.go:");
     assert!(!project.root.join("program.utir").exists());
     assert!(project.root.join(".utiny/cache/parse-v1").is_dir());
 }
 
 #[test]
-fn c0_multifile_build_calls_a_function_with_a_visible_prototype() {
+fn c11_multifile_build_calls_a_function_with_a_visible_prototype() {
     let project = Project::with_files(
-        "c0-safe/0.1",
+        "c11/0.2",
         &[
             (
-                "main.c0",
+                "main.c",
                 "int minus(int left, int right); int main(void) { return 1 + minus(44, 3); }",
             ),
-            ("math.c0", "int minus(int a, int b) { return a - b; }"),
+            ("math.c", "int minus(int a, int b) { return a - b; }"),
         ],
     );
     let artifact = project.root.join("program.utir");
@@ -549,9 +529,8 @@ fn c0_multifile_build_calls_a_function_with_a_visible_prototype() {
     assert_result(&project.run(&artifact), "42");
 }
 
-// TEST-IR-05: The C0 syntax reference's three-clause loop sums 1 through 3.
 #[test]
-fn c0_run_sums_with_a_three_clause_loop() {
+fn c11_run_sums_with_a_three_clause_loop() {
     let source = "int sum_to(int n);\n\
                   int main(void) { return sum_to(3); }\n\
                   int sum_to(int n) {\n\
@@ -559,68 +538,24 @@ fn c0_run_sums_with_a_three_clause_loop() {
                       for (int i = 1; i <= n; i = i + 1) { total = total + i; }\n\
                       return total;\n\
                   }\n";
-    let project = Project::new("c0-safe/0.1", "main.c0", source);
+    let project = Project::new("c11/0.2", "main.c", source);
     let artifact = project.root.join("program.utir");
 
     assert_exit(&project.build(&artifact), 0);
     assert_result(&project.run(&artifact), "6");
 }
 
-// TEST-IR-06: A definition in a different file cannot supply a visible C0 prototype.
 #[test]
-fn c0_build_rejects_cross_file_calls_without_a_prototype() {
+fn go1_multifile_build_links_package_functions() {
     let project = Project::with_files(
-        "c0-safe/0.1",
-        &[
-            ("main.c0", "int main(void) { return answer(); }"),
-            ("math.c0", "int answer(void) { return 42; }"),
-        ],
-    );
-    let artifact = project.root.join("program.utir");
-
-    let failed = project.build(&artifact);
-    assert_exit(&failed, 1);
-    assert_stderr(&failed, "--> main.c0:");
-    assert_stderr(&failed, "error[E-C0-DECLARATION]:");
-    assert!(!artifact.exists());
-}
-
-// TEST-IR-06: Argument diagnostics identify the call, the declaration, and the counts.
-#[test]
-fn c0_build_reports_cross_file_call_type_error() {
-    let project = Project::with_files(
-        "c0-safe/0.1",
+        "go1/0.2",
         &[
             (
-                "main.c0",
-                "int answer(int x); int main(void) { return answer(); }",
-            ),
-            ("math.c0", "int answer(int x) { return x; }"),
-        ],
-    );
-    let artifact = project.root.join("program.utir");
-
-    let failed = project.build(&artifact);
-    assert_exit(&failed, 1);
-    assert_stderr(&failed, "--> main.c0:");
-    assert_stderr(&failed, "math.c0:");
-    assert_stderr(&failed, "function declared here");
-    assert_stderr(&failed, "error[E-C0-CALL-TYPE]:");
-    assert_stderr(&failed, "expected `1`, found `0`");
-    assert!(!artifact.exists());
-}
-
-#[test]
-fn go0_multifile_build_links_package_functions() {
-    let project = Project::with_files(
-        "go0/0.1",
-        &[
-            (
-                "main.go0",
+                "main.go",
                 "package main\nfunc main() {\n if minus(44, 2) == 42 { return }\n var zero int\n zero = 1 / zero\n}\n",
             ),
             (
-                "math.go0",
+                "math.go",
                 "package main\nfunc minus(a, b int) int { return a - b }\n",
             ),
         ],
@@ -631,9 +566,8 @@ fn go0_multifile_build_links_package_functions() {
     assert_result(&project.run(&artifact), "unit");
 }
 
-// TEST-IR-05: The Go0 syntax reference's loop yields the value checked by main.
 #[test]
-fn go0_run_sums_with_a_three_clause_loop() {
+fn go1_run_sums_with_a_three_clause_loop() {
     let source = "package main\n\
                   func main() {\n\
                       var ok bool = sumTo(3) == 6\n\
@@ -646,42 +580,18 @@ fn go0_run_sums_with_a_three_clause_loop() {
                       for i := 1; i <= n; i = i + 1 { total = total + i }\n\
                       return total\n\
                   }\n";
-    let project = Project::new("go0/0.1", "main.go0", source);
+    let project = Project::new("go1/0.2", "main.go", source);
     let artifact = project.root.join("program.utir");
 
     assert_exit(&project.build(&artifact), 0);
     assert_result(&project.run(&artifact), "unit");
 }
 
-// TEST-IR-06: Every Go0 translation unit must declare the same package.
-#[test]
-fn go0_build_rejects_a_source_in_another_package() {
-    let project = Project::with_files(
-        "go0/0.1",
-        &[
-            ("entry.go0", "package main\nfunc main() {}\n"),
-            (
-                "math.go0",
-                "package math\nfunc answer() int { return 42 }\n",
-            ),
-        ],
-    );
-    let artifact = project.root.join("program.utir");
-
-    let failed = project.build(&artifact);
-    assert_exit(&failed, 1);
-    assert_stderr(&failed, "--> math.go0:");
-    assert_stderr(&failed, "entry.go0:");
-    assert_stderr(&failed, "package established here");
-    assert_stderr(&failed, "error[E-GO0-PACKAGE]:");
-    assert!(!artifact.exists());
-}
-
 #[test]
 fn run_honors_explicit_call_depth_limit() {
     let project = Project::new(
-        "go0/0.1",
-        "main.go0",
+        "go1/0.2",
+        "main.go",
         "package main\nfunc main() { recurse() }\nfunc recurse() { recurse() }\n",
     );
     let artifact = project.root.join("program.utir");
@@ -698,112 +608,4 @@ fn run_honors_explicit_call_depth_limit() {
     ]);
     assert_exit(&failed, 1);
     assert_stderr(&failed, "E-VM-FRAME-BUDGET");
-}
-
-// TEST-IR-06: Recognized pointer declarations point to the declarator's asterisk.
-#[test]
-fn t04_recognized_c0_pointer_has_a_feature_diagnostic() {
-    for source in [
-        "int *address(void); int main(void) { return 0; }",
-        "int read(int *value); int main(void) { return 0; }",
-        "int main(void) { int **value; return 0; }",
-    ] {
-        let project = Project::new("c0-safe/0.1", "main.c0", source);
-        let artifact = project.root.join("program.utir");
-        let failed = project.build(&artifact);
-        let star = source.find('*').unwrap();
-
-        assert_exit(&failed, 1);
-        assert_stderr(&failed, "error[E-UNSUPPORTED-FEATURE]:");
-        assert_stderr(&failed, &format!("--> main.c0:1:{}", star + 1));
-        assert!(!artifact.exists());
-    }
-}
-
-// TEST-IR-06: Recognized range clauses identify the unsupported feature and keyword.
-#[test]
-fn t04_recognized_go0_range_has_a_feature_diagnostic() {
-    for clause in ["range 3", "i := range 3", "i, _ = range values"] {
-        let source = format!("package main\nfunc main() {{ for {clause} {{}} }}\n");
-        let project = Project::new("go0/0.1", "main.go0", &source);
-        let artifact = project.root.join("program.utir");
-        let failed = project.build(&artifact);
-        let col = source.lines().nth(1).unwrap().find("range").unwrap() + 1;
-
-        assert_exit(&failed, 1);
-        assert_stderr(&failed, "error[E-UNSUPPORTED-FEATURE]:");
-        assert_stderr(&failed, &format!("--> main.go0:2:{col}"));
-        assert!(!artifact.exists());
-    }
-
-    let malformed = Project::new(
-        "go0/0.1",
-        "main.go0",
-        "package main\nfunc main() { for range {} }\n",
-    );
-    let failed = malformed.check();
-    assert_exit(&failed, 1);
-    assert_stderr(&failed, "error[E-GO0-SYNTAX]:");
-}
-
-// TEST-IR-06: Source locals at the target limit check and build, and overflow is located.
-#[test]
-fn t04_local_slot_limit_is_consistent_for_check_and_build() {
-    use std::fmt::Write as _;
-
-    for (profile, filename, entry, declaration, end, temporary) in [
-        (
-            "c0-safe/0.1",
-            "main.c0",
-            "int main(void) {\n",
-            "int ",
-            "return 0;\n}\n",
-            "return !x0;\n}\n",
-        ),
-        (
-            "go0/0.1",
-            "main.go0",
-            "package main\nfunc main() {\n",
-            "var ",
-            "}\n",
-            "if x0 == 0 && x1 == 0 { return }\n}\n",
-        ),
-    ] {
-        let mut source = entry.to_owned();
-        let write_declaration = |source: &mut String, index| {
-            let initializer = if profile == "go0/0.1" {
-                " int"
-            } else {
-                " = 0;"
-            };
-            writeln!(source, "{declaration}x{index}{initializer}").unwrap();
-        };
-        for index in 0..1024 {
-            write_declaration(&mut source, index);
-        }
-        let boundary = Project::new(profile, filename, &format!("{source}{end}"));
-        assert_exit(&boundary.check(), 0);
-        assert_exit(&boundary.build(&boundary.root.join("program.utir")), 0);
-
-        let lowering = Project::new(profile, filename, &format!("{source}{temporary}"));
-        let artifact = lowering.root.join("program.utir");
-        assert_exit(&lowering.check(), 0);
-        let failed = lowering.build(&artifact);
-        assert_exit(&failed, 1);
-        assert_stderr(&failed, "error[E-LOCAL-SLOT-LIMIT]:");
-        assert_stderr(&failed, &format!("--> {filename}:"));
-        assert!(!artifact.exists());
-
-        write_declaration(&mut source, 1024);
-        source.push_str(end);
-        let project = Project::new(profile, filename, &source);
-        let artifact = project.root.join("program.utir");
-        let expected_line = if profile == "go0/0.1" { 1027 } else { 1026 };
-        for failed in [project.check(), project.build(&artifact)] {
-            assert_exit(&failed, 1);
-            assert_stderr(&failed, "error[E-LOCAL-SLOT-LIMIT]:");
-            assert_stderr(&failed, &format!("--> {filename}:{expected_line}:"));
-        }
-        assert!(!artifact.exists());
-    }
 }

@@ -62,7 +62,6 @@ fn build_stdout(tag: &str, src: &str) -> String {
         .unwrap_or_else(|e| panic!("runtime fault for {tag}: {e:#?}"));
     match out {
         RunOutput::V2(res) => String::from_utf8(res.stdout).expect("utf8 stdout"),
-        _ => panic!("expected V2 output"),
     }
 }
 

@@ -79,9 +79,7 @@ const FACADE_SRC_FILES: [&str; 3] = ["lib.rs", "registry.rs", "stdlib.rs"];
 
 /// Profiles registered by `FrontendRegistry::builtin()`, in registration order
 /// (the registry reports them sorted).
-const BUILTIN_PROFILES: [&str; 12] = [
-    "c0-safe/0.1",
-    "go0/0.1",
+const BUILTIN_PROFILES: [&str; 10] = [
     "c11/0.2",
     "go1/0.2",
     "c11/0.3",
@@ -254,12 +252,9 @@ fn test_layout_04_facade_paths_used_by_consumers_stay_resolvable() {
         utiny_compiler::utiny_frontends::facts::AnalysisFacts,
         utiny_compiler::utiny_frontends::facts::ReferenceTarget,
         utiny_frontends::TokenSpans,
-        utiny_frontends::CachedBody,
         utiny_frontends::CachedBodyV2,
-        Box<dyn utiny_frontends::BodyCache>,
         Box<dyn utiny_frontends::BodyCacheV2>,
         Box<dyn utiny_frontends::LexCache>,
-        utiny_frontends::registry::C0Frontend,
     )>;
     // Functions and modules reached through the same paths.
     let _ = (
@@ -271,11 +266,6 @@ fn test_layout_04_facade_paths_used_by_consumers_stay_resolvable() {
         utiny_frontends::c11::compile_single_tu_module_bag,
         utiny_frontends::c11::compile_with_cache_bag,
         utiny_frontends::go1::compile_with_cache_bag,
-        utiny_compiler::c0::analyze_project,
-        utiny_compiler::c0::compile_project,
-        utiny_compiler::c0::lower_main,
-        utiny_compiler::go0::compile_project,
-        utiny_compiler::go0::lower_main,
     );
     // The dependency-graph algorithms the driver imports from the facade.
     let nodes: BTreeSet<String> = ["a", "b"].into_iter().map(str::to_owned).collect();

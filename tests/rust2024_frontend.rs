@@ -132,7 +132,6 @@ fn build_and_run(tag: &str, src: &str) -> (String, String) {
             String::from_utf8(res.stdout).expect("utf8 stdout"),
             String::from_utf8(res.stderr).expect("utf8 stderr"),
         ),
-        _ => panic!("expected V2 output"),
     }
 }
 
@@ -1127,9 +1126,7 @@ fn main() {
         .program
         .execute_entry(RunLimitsV2::default())
         .expect("run ok");
-    let utiny_compiler::RunOutput::V2(res) = out else {
-        panic!("expected v2");
-    };
+    let utiny_compiler::RunOutput::V2(res) = out;
     assert_eq!(String::from_utf8(res.stdout).unwrap(), "42\n");
 
     // Verify `utiny graph` emits module/file/stdlib edges
@@ -1747,13 +1744,7 @@ fn main() {
     let outcome = Session::new()
         .build(&input)
         .unwrap_or_else(|e| panic!("build failed: {:#?}", e.diagnostics));
-    let verified = match &outcome.program {
-        CompiledProgram::V2(v) => v,
-        _ => panic!(
-            "rust2024/0.1 must emit IR v2, got {}",
-            outcome.artifact_format
-        ),
-    };
+    let CompiledProgram::V2(verified) = &outcome.program;
     let llvm = utiny_backend::registry::BackendRegistry::builtin()
         .get("llvm-ir")
         .expect("llvm-ir backend must be registered");

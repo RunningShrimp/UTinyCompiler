@@ -1,8 +1,6 @@
 use super::*;
 
 pub(super) const ALL_PROFILES: &[&str] = &["*"];
-pub(super) const C0_PROFILES: &[&str] = &["c0-safe/0.1"];
-pub(super) const GO0_PROFILES: &[&str] = &["go0/0.1"];
 pub(super) const C11_PROFILES: &[&str] = &["c11/0.2", "c11/0.3", "c23/0.4"];
 pub(super) const C11_V3_PROFILES: &[&str] = &["c11/0.3", "c11/0.2", "c23/0.4"];
 pub(super) const C23_PROFILES: &[&str] = &["c23/0.4"];
@@ -74,12 +72,12 @@ fn default_example_for_code(code: &str, stage: &str, summary: &str, rule: &str) 
             good: "import \"example.com/app/util\"   // acyclic local or virtual stdlib package".to_owned(),
             note: Some(rule.to_owned()),
         },
-        c if c.starts_with("E-GO0-") || c.starts_with("E-GO1-") => ExplainExample {
+        c if c.starts_with("E-GO1-") => ExplainExample {
             bad: format!("// Go source violating {stage} rule ({c}: {summary})"),
             good: "package main\nfunc main() {} // conforms to Go language profile rules".to_owned(),
             note: Some(rule.to_owned()),
         },
-        c if c.starts_with("E-C0-") || c.starts_with("E-C11-") || c.starts_with("E-C23-") || c.starts_with("W-C23-") => {
+        c if c.starts_with("E-C11-") || c.starts_with("E-C23-") || c.starts_with("W-C23-") => {
             ExplainExample {
                 bad: format!("// C source violating {stage} rule ({c}: {summary})"),
                 good: "int main(void) { return 0; } // conforms to C language profile rules".to_owned(),

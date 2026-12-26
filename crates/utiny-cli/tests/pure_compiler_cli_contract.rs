@@ -239,12 +239,12 @@ fn test_m1_pure_rustc_cli_error_formats_explain_graph_and_zero_envelope_keys() {
 fn test_m1_json_diagnostics_normalize_nonstring_fields_and_match_schema() {
     let p = TempProject::new("json-canonical");
     p.write(
-        "main.go0",
+        "main.go",
         "package main\nfunc add(a int, b int) int { return a + b }\nfunc main() {\n    add(1)\n}\n",
     );
     p.write(
         "project.json",
-        r#"{"language_profile":"go0/0.1","target":"utiny-vm32-v1","files":["main.go0"]}"#,
+        r#"{"language_profile":"go1/0.3","target":"utiny-vm64-v2","files":["main.go"]}"#,
     );
 
     let json = p.run(&[
@@ -307,7 +307,7 @@ fn test_m1_json_diagnostics_normalize_nonstring_fields_and_match_schema() {
             "level {level:?} not in schema enum {level_enum:?}"
         );
         assert!(diag["stage"].is_string(), "stage must stay a string");
-        if diag["code"] == "E-GO0-CALL-ARITY" {
+        if diag["code"] == "E-GO1-CALL-ARITY" {
             saw_arity = true;
             assert_eq!(
                 diag["expected"],
@@ -323,6 +323,6 @@ fn test_m1_json_diagnostics_normalize_nonstring_fields_and_match_schema() {
     }
     assert!(
         saw_arity,
-        "expected E-GO0-CALL-ARITY in json diagnostics: {stderr}"
+        "expected E-GO1-CALL-ARITY in json diagnostics: {stderr}"
     );
 }

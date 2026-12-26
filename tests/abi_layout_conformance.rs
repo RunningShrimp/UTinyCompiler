@@ -127,7 +127,6 @@ fn fixture(tag: &str) -> (TempProject, BuildOutcome) {
 fn verified(outcome: &BuildOutcome) -> &VerifiedIrV2 {
     match &outcome.program {
         CompiledProgram::V2(v) => v,
-        _ => panic!("c11/0.3 must produce an IR v2 program"),
     }
 }
 

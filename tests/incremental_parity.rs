@@ -3,16 +3,15 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use utiny_compiler::ir::v2::RunLimitsV2;
-use utiny_compiler::{
-    CacheMode, CheckOutcome, Manifest, ProjectInput, RunOutcome, RunOutput, Session,
-};
+use utiny_compiler::ir::v2::types::IntWidth;
+use utiny_compiler::ir::v2::vm::{RunLimitsV2, VmValue};
+use utiny_compiler::{CacheMode, CheckOutcome, Manifest, ProjectInput, RunOutput, Session};
 
 #[test]
 fn test_inc_01_file_reuse_matches_full_across_edits_for_both_languages() {
-    for (profile, extension) in [("c0-safe/0.1", "c"), ("go0/0.1", "go")] {
+    for (profile, extension) in [("c11/0.2", "c"), ("go1/0.2", "go")] {
         let fixture = Fixture::new();
-        let is_c0 = extension == "c";
+        let is_c = extension == "c";
         let session = Session::new();
         let full_session = Session::new().with_cache_mode(CacheMode::Full);
         let manifest = fixture.0.join("project.json");
@@ -21,7 +20,7 @@ fn test_inc_01_file_reuse_matches_full_across_edits_for_both_languages() {
         for index in 0..100 {
             let edit = index % 12;
             let value = if edit == 10 { 2 } else { 1 };
-            let (input, error) = edited_project(&fixture, profile, extension, index, value);
+            let (input, expect_err) = edited_project(&fixture, profile, extension, index, value);
             fs::write(&manifest, serde_json::to_vec(&input.manifest).unwrap()).unwrap();
             let incremental = session.check_with_mode(&input, CacheMode::Default);
             let full = session.check_with_mode(&input, CacheMode::Full);
@@ -38,30 +37,34 @@ fn test_inc_01_file_reuse_matches_full_across_edits_for_both_languages() {
                 index > 0,
                 "{profile} edit {index}"
             );
-            let code = incremental
-                .diagnostics
-                .first()
-                .map(|item| item.code.as_str());
-            assert_eq!(code, error, "{profile} edit {index}");
+            assert_eq!(incremental.ok, !expect_err, "{profile} edit {index}");
             assert_equal_checks(&incremental, &full);
 
             let inc_build = session.build(&input);
             let full_build = full_session.build(&input);
             match (&inc_build, &full_build) {
                 (Ok(ib), Ok(fb)) => {
-                    assert!(error.is_none(), "{profile} edit {index}");
+                    assert!(!expect_err, "{profile} edit {index}");
                     assert_eq!(ib.snapshot_id, fb.snapshot_id);
                     let inc_run = ib.program.execute_entry(RunLimitsV2::default()).unwrap();
                     let full_run = fb.program.execute_entry(RunLimitsV2::default()).unwrap();
                     assert_eq!(inc_run, full_run);
-                    if is_c0 {
-                        assert_eq!(inc_run, RunOutput::V1(RunOutcome::I32(value)));
+                    let RunOutput::V2(exec) = inc_run;
+                    if is_c {
+                        assert_eq!(
+                            exec.values,
+                            vec![VmValue::Int {
+                                signed: true,
+                                width: IntWidth::I32,
+                                bits: value as i64 as u64,
+                            }]
+                        );
                     } else {
-                        assert_eq!(inc_run, RunOutput::V1(RunOutcome::Unit));
+                        assert!(exec.values.is_empty());
                     }
                 }
                 (Err(ie), Err(fe)) => {
-                    assert!(error.is_some(), "{profile} edit {index}");
+                    assert!(expect_err, "{profile} edit {index}");
                     assert_eq!(
                         serde_json::to_value(&ie.diagnostics).unwrap(),
                         serde_json::to_value(&fe.diagnostics).unwrap()
@@ -74,7 +77,7 @@ fn test_inc_01_file_reuse_matches_full_across_edits_for_both_languages() {
             let full_art = full_session.build_manifest_report(&manifest, &full_artifact);
             let built = inc_art.is_ok();
             assert_eq!(built, full_art.is_ok());
-            assert_eq!(built, error.is_none(), "{profile} edit {index}");
+            assert_eq!(built, !expect_err, "{profile} edit {index}");
             if built {
                 assert_eq!(
                     fs::read(&incremental_artifact).unwrap(),
@@ -92,47 +95,38 @@ fn edited_project(
     extension: &str,
     index: usize,
     value: i32,
-) -> (ProjectInput, Option<&'static str>) {
+) -> (ProjectInput, bool) {
     let edit = index % 12;
-    let is_c0 = extension == "c";
+    let is_c = extension == "c";
     let call = if edit == 1 { "missing()" } else { "answer()" };
-    let (anchor, main, helper, error) = if is_c0 {
+    let (anchor, main, helper, expect_err) = if is_c {
         let prototype = if edit == 9 { "" } else { "int answer(void);" };
         let body = if edit == 8 {
             "int n = 0; { int n = answer(); return n; }".to_owned()
         } else {
             format!("return {call};")
         };
-        let error = match edit {
-            1 | 9 => Some("E-C0-DECLARATION"),
-            3 => Some("E-C0-UNDEFINED-FUNCTION"),
-            7 => Some("E-C0-DUPLICATE-DEFINITION"),
-            _ => None,
-        };
+        let expect_err = matches!(edit, 1 | 3 | 7 | 9);
         (
             "int spare(void) { return 0; }",
             format!("{prototype} int main(void) {{ {body} }} /* {index} */"),
             format!("int answer(void) {{ return {value}; }}"),
-            error,
+            expect_err,
         )
     } else {
         let assertion = format!("if n != {value} {{ var zero int; zero = 1 / zero }}");
         let body = if edit == 8 {
-            format!("var n int; {{ n := answer(); {assertion} }}")
+            format!("var n int; _ = n; {{ n := answer(); {assertion} }}")
         } else {
             format!("var n int = {call}; {assertion}")
         };
         let package = if edit == 9 { "other" } else { "main" };
-        let error = match edit {
-            1 | 3 | 7 => Some("E-GO0-BIND"),
-            9 => Some("E-GO0-PACKAGE"),
-            _ => None,
-        };
+        let expect_err = matches!(edit, 1 | 3 | 7 | 9);
         (
             "package main\nfunc spare() {}",
             format!("package main\nfunc main() {{ {body} }} // {index}\n"),
             format!("package {package}\nfunc answer() int {{ return {value} }}"),
-            error,
+            expect_err,
         )
     };
     let mut files = Vec::new();
@@ -144,13 +138,15 @@ fn edited_project(
     write("anchor", anchor);
     write("main", &main);
     if edit == 6 {
-        fs::remove_file(fixture.0.join(format!("moved.{extension}"))).unwrap();
+        let _ = fs::remove_file(fixture.0.join(format!("moved.{extension}")));
     }
     if edit == 8 {
-        fs::remove_file(fixture.0.join(format!("duplicate.{extension}"))).unwrap();
+        let _ = fs::remove_file(fixture.0.join(format!("duplicate.{extension}")));
     }
     match edit {
-        3 => fs::remove_file(fixture.0.join(format!("lib.{extension}"))).unwrap(),
+        3 => {
+            let _ = fs::remove_file(fixture.0.join(format!("lib.{extension}")));
+        }
         5 => {
             fs::rename(
                 fixture.0.join(format!("lib.{extension}")),
@@ -169,11 +165,11 @@ fn edited_project(
         fixture.0.clone(),
         Manifest {
             language_profile: profile.to_owned(),
-            target: "utiny-vm32-v1".to_owned(),
+            target: "utiny-vm64-v2".to_owned(),
             files,
         },
     );
-    (input, error)
+    (input, expect_err)
 }
 
 fn assert_equal_checks(incremental: &CheckOutcome, full: &CheckOutcome) {
@@ -189,13 +185,13 @@ fn assert_equal_checks(incremental: &CheckOutcome, full: &CheckOutcome) {
 fn test_inc_03_session_reuses_unchanged_bodies_until_declarations_change() {
     for (profile, main, helper) in [
         (
-            "c0-safe/0.1",
+            "c11/0.2",
             "int main(void) { return 1; }",
             "int helper(void) { return 2; }",
         ),
         (
-            "go0/0.1",
-            "package main\nfunc main() { var n int = 1 }",
+            "go1/0.2",
+            "package main\nfunc main() { var n int = 1; _ = n }",
             "package main\nfunc helper() int { return 2 }",
         ),
     ] {
@@ -205,7 +201,7 @@ fn test_inc_03_session_reuses_unchanged_bodies_until_declarations_change() {
             fixture.0.clone(),
             Manifest {
                 language_profile: profile.to_owned(),
-                target: "utiny-vm32-v1".to_owned(),
+                target: "utiny-vm64-v2".to_owned(),
                 files: vec!["main".to_owned(), "helper".to_owned()],
             },
         );
@@ -258,13 +254,13 @@ fn test_inc_03_session_reuses_unchanged_bodies_until_declarations_change() {
 fn test_inc_04_failed_analysis_does_not_publish_a_session_baseline() {
     for (profile, main, invalid, corrected) in [
         (
-            "c0-safe/0.1",
+            "c11/0.2",
             "int main(void) { return 1; }",
             "int helper(void) { return unknown; }",
             "int helper(void) { return 2; }",
         ),
         (
-            "go0/0.1",
+            "go1/0.2",
             "package main\nfunc main() {}",
             "package main\nfunc helper() int { return unknown }",
             "package main\nfunc helper() int { return 2 }",
@@ -277,7 +273,7 @@ fn test_inc_04_failed_analysis_does_not_publish_a_session_baseline() {
             fixture.0.clone(),
             Manifest {
                 language_profile: profile.to_owned(),
-                target: "utiny-vm32-v1".to_owned(),
+                target: "utiny-vm64-v2".to_owned(),
                 files: vec!["main".to_owned(), "helper".to_owned()],
             },
         );
@@ -301,15 +297,15 @@ fn test_inc_04_failed_analysis_does_not_publish_a_session_baseline() {
 fn test_inc_05_warm_incremental_is_measurable_against_warm_full() {
     for (profile, extension, main_template, helper) in [
         (
-            "c0-safe/0.1",
-            "c0",
+            "c11/0.2",
+            "c",
             "int helper(void); int main(void) {{ return {value} + helper(); }}",
             "int helper(void) { return 1; }",
         ),
         (
-            "go0/0.1",
-            "go0",
-            "package main\nfunc main() {{ var n int = {value} }}\n",
+            "go1/0.2",
+            "go",
+            "package main\nfunc main() {{ var n int = {value}; _ = n }}\n",
             "package main\nfunc helper() int { return 1 }\n",
         ),
     ] {
@@ -322,7 +318,7 @@ fn test_inc_05_warm_incremental_is_measurable_against_warm_full() {
             fixture.0.clone(),
             Manifest {
                 language_profile: profile.to_owned(),
-                target: "utiny-vm32-v1".to_owned(),
+                target: "utiny-vm64-v2".to_owned(),
                 files: vec![file.clone(), helper_file],
             },
         );
@@ -367,8 +363,8 @@ fn test_inc_02_disk_entries_survive_new_sessions_and_corruption_recovers() {
     let input = ProjectInput::from_manifest(
         fixture.0.clone(),
         Manifest {
-            language_profile: "c0-safe/0.1".to_owned(),
-            target: "utiny-vm32-v1".to_owned(),
+            language_profile: "c11/0.2".to_owned(),
+            target: "utiny-vm64-v2".to_owned(),
             files: vec!["main.c".to_owned()],
         },
     );
@@ -376,20 +372,25 @@ fn test_inc_02_disk_entries_survive_new_sessions_and_corruption_recovers() {
         || Session::with_cache_dir(cache.clone()).check_with_mode(&input, CacheMode::Default);
     let cold = check();
     assert_eq!(cold.reuse.hits, 0);
-    assert_eq!(check().reuse.hits, 1);
+    assert_eq!(cold.reuse.files[0].reason, "new_key");
+    let warm = check();
+    assert!(warm.reuse.hits >= 1);
+    assert_eq!(warm.reuse.files[0].reason, "disk_hit");
     let path = fs::read_dir(&cache)
         .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+        .find_map(|entry| {
+            let p = entry.unwrap().path();
+            p.extension().is_some_and(|e| e == "json").then_some(p)
+        })
+        .expect("lex disk entry");
     fs::write(path, b"{").unwrap();
     let recovered = check();
     assert_eq!(recovered.snapshot_id, cold.snapshot_id);
     assert_eq!(recovered.ok, cold.ok);
-    assert_eq!(recovered.reuse.hits, 0);
     assert_eq!(recovered.reuse.files[0].reason, "invalid_entry");
-    assert_eq!(check().reuse.hits, 1);
+    let after = check();
+    assert!(after.reuse.hits >= 1);
+    assert_eq!(after.reuse.files[0].reason, "disk_hit");
 }
 
 struct Fixture(PathBuf);

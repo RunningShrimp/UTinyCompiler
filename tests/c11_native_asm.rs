@@ -46,10 +46,7 @@ fn build(p: &TempProject, profile: &str, src: &str) -> Result<BuildOutcome, Stri
 }
 
 fn vm_error(outcome: &BuildOutcome) -> String {
-    let verified = match &outcome.program {
-        CompiledProgram::V2(v) => v,
-        _ => panic!("expected a V2 program"),
-    };
+    let CompiledProgram::V2(verified) = &outcome.program;
     match execute_v2_with_output(verified, RunLimitsV2::default()) {
         Ok(_) => panic!("the VM must refuse to execute inline assembly"),
         Err(err) => err.code.to_string(),
@@ -164,10 +161,7 @@ fn file_scope_asm_statement_is_accepted() {
     ]
     .join("\n");
     let outcome = build(&p, "c11-native/0.5", &src).unwrap_or_else(|e| panic!("must build: {e}"));
-    let verified = match &outcome.program {
-        CompiledProgram::V2(v) => v,
-        _ => panic!("expected a V2 program"),
-    };
+    let CompiledProgram::V2(verified) = &outcome.program;
     let exec = execute_v2_with_output(verified, RunLimitsV2::default()).expect("VM must run");
     let stdout = String::from_utf8(exec.stdout).expect("stdout must be utf-8");
     assert_eq!(stdout, "6\n");

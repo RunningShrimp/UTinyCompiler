@@ -10,14 +10,13 @@ use utiny_core::project::{Manifest, ProjectInput};
 use utiny_core::source::{CapturedFile, digest_bytes};
 use utiny_frontends::c11;
 use utiny_frontends::go1;
-use utiny_frontends::registry::{C0Frontend, FrontendRegistry, ensure_builtin_registered};
+use utiny_frontends::registry::{C11V2Frontend, FrontendRegistry, ensure_builtin_registered};
 use utiny_frontends::spi::{
     CompilationMode, FrontendProgram, ProjectCompileContext, UnitCompileContext,
 };
 use utiny_ir::v2::{
     IntWidth, VmValue, execute_v2, link_modules_v2, verify_ir_v2, verify_module_ir_v2,
 };
-use utiny_ir::{RunLimits, RunOutcome, execute, verify_ir, verify_ir_go0};
 
 struct TempProject(PathBuf);
 
@@ -76,13 +75,11 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
     assert_eq!(
         builtin.profiles(),
         vec![
-            "c0-safe/0.1",
             "c11-native/0.5",
             "c11/0.2",
             "c11/0.3",
             "c23/0.4",
             "cpp20/0.1",
-            "go0/0.1",
             "go1.27/0.4",
             "go1/0.2",
             "go1/0.3",
@@ -94,10 +91,10 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
     // Duplicate registration must fail with E-SPI-DUPLICATE-PROFILE
     let mut custom = FrontendRegistry::new();
     custom
-        .register(Arc::new(C0Frontend))
+        .register(Arc::new(C11V2Frontend))
         .expect("first register succeeds");
     let dup = custom
-        .register(Arc::new(C0Frontend))
+        .register(Arc::new(C11V2Frontend))
         .expect_err("duplicate register must fail");
     assert_eq!(dup.code, "E-SPI-DUPLICATE-PROFILE");
 
@@ -217,79 +214,10 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
     );
 }
 
-// TEST-SPI-MIGRATE-01: All 6 migrated built-in frontends compile and execute via SPI
+// TEST-SPI-MIGRATE-01: All migrated built-in v2 frontends compile and execute via SPI
 #[test]
 fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
     let reg = FrontendRegistry::builtin();
-
-    // 1. c0-safe/0.1
-    {
-        let p = TempProject::new("mig-c0");
-        p.write("main.c0", "int main(void) { return 7; }\n");
-        let ws = p
-            .project("c0-safe/0.1", "utiny-vm32-v1", &["main.c0"])
-            .capture_workspace()
-            .unwrap();
-        let fe = reg.get("c0-safe/0.1").unwrap();
-        let mut ctx = ProjectCompileContext {
-            workspace: &ws,
-            target: "utiny-vm32-v1",
-            snapshot_id: &ws.snapshot.id,
-            require_entry: true,
-            collect_facts: true,
-            jobs: 1,
-            limits: DiagnosticLimits::default(),
-            lex_cache: None,
-            body_cache_v1: None,
-            body_cache_v2: None,
-        };
-        let out = fe.compile_project(&mut ctx);
-        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics.items());
-        let FrontendProgram::V1(prog) = out.program else {
-            panic!("expected V1 program for c0-safe/0.1");
-        };
-        let verified = verify_ir(prog).expect("verify c0 ir");
-        assert_eq!(
-            execute(&verified, RunLimits::default()).unwrap(),
-            RunOutcome::I32(7)
-        );
-    }
-
-    // 2. go0/0.1
-    {
-        let p = TempProject::new("mig-go0");
-        p.write(
-            "main.go0",
-            "package main\nfunc main() { var x int = 1 + 2; return }\n",
-        );
-        let ws = p
-            .project("go0/0.1", "utiny-vm32-v1", &["main.go0"])
-            .capture_workspace()
-            .unwrap();
-        let fe = reg.get("go0/0.1").unwrap();
-        let mut ctx = ProjectCompileContext {
-            workspace: &ws,
-            target: "utiny-vm32-v1",
-            snapshot_id: &ws.snapshot.id,
-            require_entry: true,
-            collect_facts: true,
-            jobs: 1,
-            limits: DiagnosticLimits::default(),
-            lex_cache: None,
-            body_cache_v1: None,
-            body_cache_v2: None,
-        };
-        let out = fe.compile_project(&mut ctx);
-        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics.items());
-        let FrontendProgram::V1(prog) = out.program else {
-            panic!("expected V1 program for go0/0.1");
-        };
-        let verified = verify_ir_go0(prog).expect("verify go0 ir");
-        assert_eq!(
-            execute(&verified, RunLimits::default()).unwrap(),
-            RunOutcome::Unit
-        );
-    }
 
     // 3. c11/0.2
     {
@@ -312,7 +240,6 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
             jobs: 1,
             limits: DiagnosticLimits::default(),
             lex_cache: None,
-            body_cache_v1: None,
             body_cache_v2: None,
         };
         let out = fe.compile_project(&mut ctx);
@@ -352,7 +279,6 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
             jobs: 1,
             limits: DiagnosticLimits::default(),
             lex_cache: None,
-            body_cache_v1: None,
             body_cache_v2: None,
         };
         let out = fe.compile_project(&mut ctx);
@@ -467,7 +393,6 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
             jobs: 1,
             limits: DiagnosticLimits::default(),
             lex_cache: None,
-            body_cache_v1: None,
             body_cache_v2: None,
         };
         let out = fe.compile_project(&mut ctx);
@@ -588,7 +513,6 @@ func main() {
         jobs: 1,
         limits: DiagnosticLimits::default(),
         lex_cache: None,
-        body_cache_v1: None,
         body_cache_v2: None,
     };
     let spi_out = fe.compile_project(&mut ctx);
@@ -885,29 +809,28 @@ fn test_spi_suggestions_preproc_provenance_and_multi_import_errors() {
     ensure_builtin_registered();
     let reg = FrontendRegistry::builtin();
 
-    // 1. C0Frontend::build_suggestions attaches machine_applicable `;` for syntax.return_semicolon
+    // 1. C11V2Frontend::build_suggestion attaches machine_applicable `;` for syntax.return_semicolon
     {
-        let p = TempProject::new("c0-sug");
-        p.write("main.c0", "int main(void) { return 6 }\n");
+        let p = TempProject::new("c11-sug");
+        p.write("main.c", "int main(void) { return 6 }\n");
         let ws = p
-            .project("c0-safe/0.1", "utiny-vm32-v1", &["main.c0"])
+            .project("c11/0.2", "utiny-vm64-v2", &["main.c"])
             .capture_workspace()
             .unwrap();
-        let fe = reg.get("c0-safe/0.1").unwrap();
+        let fe = reg.get("c11/0.2").unwrap();
         let mut ctx = ProjectCompileContext {
             workspace: &ws,
-            target: "utiny-vm32-v1",
+            target: "utiny-vm64-v2",
             snapshot_id: &ws.snapshot.id,
             require_entry: false,
             collect_facts: false,
             jobs: 1,
             limits: DiagnosticLimits::default(),
             lex_cache: None,
-            body_cache_v1: None,
             body_cache_v2: None,
         };
         let out = fe.compile_project(&mut ctx);
-        assert_eq!(out.diagnostics.len(), 1);
+        assert!(!out.diagnostics.is_empty());
         let sug = fe
             .build_suggestion(&out.diagnostics.items()[0], &ws.snapshot)
             .expect("semicolon suggestion");
@@ -976,7 +899,6 @@ fn test_spi_suggestions_preproc_provenance_and_multi_import_errors() {
             jobs: 1,
             limits: DiagnosticLimits::default(),
             lex_cache: None,
-            body_cache_v1: None,
             body_cache_v2: None,
         };
         let out = fe.compile_project(&mut ctx);

@@ -354,7 +354,6 @@ func main() {
             assert_eq!(String::from_utf8(res.stdout).unwrap(), "3.5\n");
             assert_eq!(String::from_utf8(res.stderr).unwrap(), "err-line\n");
         }
-        other => panic!("expected V2 output, got {other:?}"),
     }
 
     // Verify VM output budget protection
@@ -365,9 +364,7 @@ func main() {
     let bytes = std::fs::read(&art).unwrap();
     let v_art =
         utiny_compiler::ir::v2::artifact::AnyVerifiedArtifact::decode_and_verify(&bytes).unwrap();
-    let utiny_compiler::ir::v2::artifact::AnyVerifiedArtifact::V2(v2) = v_art else {
-        panic!("expected v2");
-    };
+    let utiny_compiler::ir::v2::artifact::AnyVerifiedArtifact::V2(v2) = v_art;
     let err =
         utiny_compiler::ir::v2::execute_v2_with_output(v2.verified(), tiny_limits).unwrap_err();
     assert_eq!(err.code, "E-VM-OUTPUT-BUDGET");

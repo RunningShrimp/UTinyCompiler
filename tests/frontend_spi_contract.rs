@@ -321,9 +321,7 @@ fn test_spi_dummy_02_modular_build_run_cycle_parallel_and_cache() {
         .expect("cold dummy build");
     assert_eq!(cold.reuse.modules.misses, 3);
     assert_eq!(cold.reuse.modules.hits, 0);
-    let CompiledProgram::V2(ref verified) = cold.program else {
-        panic!("expected V2 compiled program");
-    };
+    let CompiledProgram::V2(ref verified) = cold.program;
     let values = execute_v2(verified, RunLimitsV2::default()).expect("execute dummy program");
     assert_eq!(
         values,

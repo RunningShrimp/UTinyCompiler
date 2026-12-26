@@ -112,30 +112,10 @@ fn build_v2_project(
     (project, artifact)
 }
 
-fn build_v1_project(tag: &str) -> (TempProject, PathBuf) {
-    ensure_profiles();
-    let project = TempProject::new(tag);
-    project.write("main.c0", "int main(void) { return 7; }\n");
-    let manifest = "{\"language_profile\":\"c0-safe/0.1\",\"target\":\"utiny-vm32-v1\",\"files\":[\"main.c0\"]}";
-    let input = project.input(manifest);
-    let artifact = project.dir.join("app.utir");
-    Session::new()
-        .build_project_artifact(&input, &artifact)
-        .expect("fixture v1 build must succeed");
-    (project, artifact)
-}
-
 fn expect_failed(error: CommandError) -> Box<Diagnostic> {
     match error {
         CommandError::Failed(d) => d,
         CommandError::Invalid(d) => panic!("expected Failed, got Invalid: {}", d.message),
-    }
-}
-
-fn expect_invalid(error: CommandError) -> Box<Diagnostic> {
-    match error {
-        CommandError::Invalid(d) => d,
-        CommandError::Failed(d) => panic!("expected Invalid, got Failed: {}", d.message),
     }
 }
 
@@ -199,21 +179,6 @@ fn test_p51a_02_plain_run_preserves_vm_overflow_diagnostic() {
 }
 
 #[test]
-fn test_p51a_03_miri_rejects_ir_v1_artifacts() {
-    let (_project, artifact) = build_v1_project("v1miri");
-    let error = run_any_miri(
-        &artifact,
-        None,
-        None,
-        RunLimits::default(),
-        DEFAULT_MAX_FRAMES,
-    )
-    .expect_err("miri mode must reject IR v1 artifacts");
-    let diag = expect_invalid(error);
-    assert_eq!(diag.code, "E-MIRI-UNSUPPORTED");
-}
-
-#[test]
 fn test_p51a_04_miri_runs_clean_program() {
     let (_project, artifact) =
         build_v2_project("clean", "main", &[("main", "src/main.c", CLEAN_MAIN)]);
@@ -231,7 +196,6 @@ fn test_p51a_04_miri_runs_clean_program() {
             let rendered: Vec<String> = res.values.iter().map(|v| v.display_cli()).collect();
             assert_eq!(rendered.join(" "), "7");
         }
-        RunOutput::V1(_) => panic!("expected IR v2 run output"),
     }
 }
 

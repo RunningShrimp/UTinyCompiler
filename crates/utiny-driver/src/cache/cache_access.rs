@@ -31,29 +31,6 @@ impl<'a> CacheAccess<'a> {
         self.mode
     }
 
-    pub(crate) fn with_bodies<T, E>(
-        &mut self,
-        snapshot: &Snapshot,
-        analyze: impl FnOnce(&mut dyn LexCache, &mut dyn BodyCache) -> Result<T, E>,
-    ) -> Result<T, E> {
-        let mut reuse = std::mem::take(&mut self.reuse.bodies);
-        let mut bodies = BodyAccess {
-            cache: self.cache,
-            snapshot,
-            mode: self.mode,
-            generation: self.generation,
-            environment: String::new(),
-            pending: BTreeMap::new(),
-            reuse: &mut reuse,
-        };
-        let result = analyze(self, &mut bodies);
-        if result.is_ok() {
-            bodies.commit();
-        }
-        self.reuse.bodies = reuse;
-        result
-    }
-
     pub(crate) fn with_bodies_v2<T, E>(
         &mut self,
         snapshot: &Snapshot,
@@ -79,32 +56,19 @@ impl<'a> CacheAccess<'a> {
     }
 
     pub(super) fn key(&self, file: &CapturedFile) -> String {
-        let bytes = if is_v2_profile(&self.input.manifest.language_profile) {
-            serde_json::to_vec(&(
-                "utiny.lex.v2",
-                env!("CARGO_PKG_VERSION"),
-                BUILD_ID,
-                DATA_MODEL_VERSION,
-                TYPE_RULES_VERSION,
-                NUMERIC_SEMANTICS_VERSION,
-                &self.input.manifest.language_profile,
-                &self.input.manifest.target,
-                &file.logical_path,
-                &file.digest,
-            ))
-            .expect("v2 cache key fields are serializable")
-        } else {
-            serde_json::to_vec(&(
-                "utiny.lex.v1",
-                env!("CARGO_PKG_VERSION"),
-                BUILD_ID,
-                &self.input.manifest.language_profile,
-                &self.input.manifest.target,
-                &file.logical_path,
-                &file.digest,
-            ))
-            .expect("cache key fields are serializable")
-        };
+        let bytes = serde_json::to_vec(&(
+            "utiny.lex.v2",
+            env!("CARGO_PKG_VERSION"),
+            BUILD_ID,
+            DATA_MODEL_VERSION,
+            TYPE_RULES_VERSION,
+            NUMERIC_SEMANTICS_VERSION,
+            &self.input.manifest.language_profile,
+            &self.input.manifest.target,
+            &file.logical_path,
+            &file.digest,
+        ))
+        .expect("v2 cache key fields are serializable");
         digest_bytes(&bytes)[7..].to_owned()
     }
 
@@ -172,65 +136,5 @@ impl<'a> CacheAccess<'a> {
             return Err("invalid_entry");
         }
         Ok(entry.spans)
-    }
-}
-
-impl BodyAccess<'_> {
-    pub(super) fn key(
-        &self,
-        file: &str,
-        function: &str,
-        emit_ir: bool,
-        collect_facts: bool,
-    ) -> BodyKey {
-        let files = &self.snapshot.files;
-        let index = files
-            .binary_search_by(|item| item.logical_path.as_str().cmp(file))
-            .expect("function source is included in the captured snapshot");
-        BodyKey {
-            environment: self.environment.clone(),
-            file: file.to_owned(),
-            source: files[index].digest.clone(),
-            function: function.to_owned(),
-            emit_ir,
-            collect_facts,
-        }
-    }
-
-    pub(super) fn remember(&mut self, key: BodyKey, body: Arc<CachedBody>) {
-        if self.pending.len() < MAX_BODIES_PER_SNAPSHOT {
-            self.pending.insert(key, body);
-        }
-    }
-
-    fn commit(self) {
-        if self.pending.is_empty() {
-            return;
-        }
-        let Ok(mut baselines) = self.cache.bodies.lock() else {
-            return;
-        };
-        let baseline = baselines
-            .iter_mut()
-            .find(|baseline| baseline.snapshot == self.snapshot.id);
-        if let Some(baseline) = baseline {
-            baseline.generation = baseline.generation.max(self.generation);
-            for (key, body) in self.pending {
-                if baseline.entries.len() == MAX_BODIES_PER_SNAPSHOT {
-                    break;
-                }
-                baseline.entries.insert(key, body);
-            }
-        } else {
-            baselines.push(BodyBaseline {
-                snapshot: self.snapshot.id.clone(),
-                generation: self.generation,
-                entries: self.pending,
-            });
-            if baselines.len() > 2 {
-                baselines.sort_unstable_by_key(|baseline| baseline.generation);
-                baselines.remove(0);
-            }
-        }
     }
 }

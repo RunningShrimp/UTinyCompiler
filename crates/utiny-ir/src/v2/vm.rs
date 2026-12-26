@@ -12,7 +12,7 @@ use utiny_core::numerics::{
     eval_int_to_f64, sign_extend, truncate_bits,
 };
 
-use crate::vm::{DEFAULT_MAX_FRAMES, MAX_FRAME_BUDGET, MAX_STEP_BUDGET};
+use crate::{DEFAULT_MAX_FRAMES, MAX_FRAME_BUDGET, MAX_STEP_BUDGET};
 
 use super::dyn_runtime::{
     DynArena, DynVal, RcCell, RefCellState, box_vm_value, eval_dyn_const, unbox_dyn_value,

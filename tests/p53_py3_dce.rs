@@ -64,9 +64,7 @@ fn build_minimal(tag: &str) -> utiny_compiler::driver::BuildOutcome {
 #[test]
 fn t01_minimal_program_drops_unreachable_runtime_functions() {
     let built = build_minimal("count");
-    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program else {
-        panic!("py3/0.1 must produce IR v2");
-    };
+    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program;
     let total = ir.program().functions.len();
     // Conservative first cut: the `<builtins>` module init registers every
     // runtime function object (MakeClosure edges are load-bearing for dynamic
@@ -93,6 +91,5 @@ fn t02_pruned_program_keeps_exact_stdout() {
                 "stdout should contain 42: {stdout:?}"
             );
         }
-        _ => panic!("expected IR v2 output"),
     }
 }

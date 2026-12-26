@@ -7,7 +7,7 @@ struct Project(PathBuf);
 
 impl Project {
     fn new(profile: &str, filename: &str, source: &str) -> Self {
-        Self::with_manifest(profile, filename, source, "utiny-vm32-v1", false)
+        Self::with_manifest(profile, filename, source, "utiny-vm64-v2", false)
     }
 
     fn with_manifest(
@@ -64,20 +64,20 @@ impl Drop for Project {
 fn both_profiles_compile_and_run_from_a_cold_cache() {
     for (profile, file, valid, expected, invalid, diagnostic) in [
         (
-            "c0-safe/0.1",
-            "main.c0",
-            include_str!("../../../docs/examples/c0/main.c0"),
+            "c11/0.3",
+            "main.c",
+            "int main(void) { return 6; }\n",
             "6",
             "int main(void) { return 6 }",
             "syntax.return_semicolon",
         ),
         (
-            "go0/0.1",
-            "main.go0",
-            include_str!("../../../docs/examples/go0/main.go0"),
+            "go1/0.3",
+            "main.go",
+            "package main\nfunc main() {}\n",
             "unit",
-            "package main\nfunc main() { var n int = true }",
-            "E-GO0-TYPE",
+            "package main\nfunc main() { var n int = true; _ = n }\n",
+            "E-TYPE-ASSIGN",
         ),
     ] {
         let project = Project::new(profile, file, valid);
@@ -87,7 +87,7 @@ fn both_profiles_compile_and_run_from_a_cold_cache() {
         assert!(
             String::from_utf8(built.stdout)
                 .unwrap()
-                .contains("target: utiny-vm32-v1")
+                .contains("target: utiny-vm64-v2")
         );
         assert!(project.0.join(".utiny/cache/parse-v1").is_dir());
         let executed = project.command(&["run", "--artifact", "main.utir"], 0);
@@ -118,7 +118,7 @@ fn both_profiles_compile_and_run_from_a_cold_cache() {
 
 #[test]
 fn command_help_and_usage_errors_keep_stdout_and_stderr_separate() {
-    let project = Project::new("c0-safe/0.1", "main.c0", "int main(void) { return 0; }");
+    let project = Project::new("c11/0.3", "main.c", "int main(void) { return 0; }");
     let help = project.command(&["--help"], 0);
     let help_text = String::from_utf8(help.stdout).unwrap();
     assert!(help_text.contains("Usage:"));
@@ -157,7 +157,7 @@ fn command_help_and_usage_errors_keep_stdout_and_stderr_separate() {
 /// `utiny_core::abi::SUPPORTED_TARGET_TRIPLES` (contract order).
 #[test]
 fn help_target_triple_list_matches_abi_contract() {
-    let project = Project::new("c0-safe/0.1", "main.c0", "int main(void) { return 0; }");
+    let project = Project::new("c11/0.3", "main.c", "int main(void) { return 0; }");
     let help = project.command(&["--help"], 0);
     let help_text = String::from_utf8(help.stdout).unwrap();
     for triple in utiny_core::abi::SUPPORTED_TARGET_TRIPLES {
@@ -267,7 +267,7 @@ fn json_compact_format_shrinks_output_at_least_35_percent() {
 
 #[test]
 fn json_format_routes_usage_errors_as_json_lines() {
-    let project = Project::new("c0-safe/0.1", "main.c0", "int main(void) { return 0; }");
+    let project = Project::new("c11/0.3", "main.c", "int main(void) { return 0; }");
     let output = project.command(
         &[
             "check",
@@ -309,8 +309,8 @@ fn json_format_routes_usage_errors_as_json_lines() {
 #[test]
 fn t19_explain_subcommand_matches_flag_form() {
     let project = Project::new("c11/0.3", "main.c", "int main(void) { return 0; }\n");
-    let flag = project.command(&["--explain", "E-C0-SYNTAX"], 0);
-    let sub = project.command(&["explain", "E-C0-SYNTAX"], 0);
+    let flag = project.command(&["--explain", "E-C11-SYNTAX"], 0);
+    let sub = project.command(&["explain", "E-C11-SYNTAX"], 0);
     let flag_out = String::from_utf8(flag.stdout).unwrap();
     let sub_out = String::from_utf8(sub.stdout).unwrap();
     assert!(!flag_out.is_empty(), "flag explain must render: {flag_out}");

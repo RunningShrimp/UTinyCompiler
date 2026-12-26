@@ -61,7 +61,7 @@ pub(super) fn add_artifact_rules(reg: &mut ExplainRegistry) {
                 "artifact_invalid",
                 "project_input",
                 "unsupported artifact format version",
-                "artifact format must be a supported version such as utiny.ir.v1 or utiny.ir.v2",
+                "artifact format must be `utiny.ir.v2`",
                 ALL_PROFILES,
                 "capabilities",
                 "artifact_format",

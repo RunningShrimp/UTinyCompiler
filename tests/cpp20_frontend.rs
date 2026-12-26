@@ -126,9 +126,7 @@ fn build_and_run_single(tag: &str, code: &str) -> (i32, String, String) {
                 d.code, d.stage, d.message
             )
         });
-    let RunOutput::V2(v2) = out else {
-        panic!("expected IR v2 output for {tag}");
-    };
+    let RunOutput::V2(v2) = out;
     let val: i32 = v2
         .values
         .first()
@@ -1247,16 +1245,12 @@ int main() {
         .with_cache_mode(CacheMode::Default)
         .with_jobs(4);
     let res_cold = s_inc.build(&discovered).expect("cold inc build");
-    let CompiledProgram::V2(ref v_cold) = res_cold.program else {
-        panic!("expected v2");
-    };
+    let CompiledProgram::V2(ref v_cold) = res_cold.program;
     let bytes_cold = cli_like_artifact_bytes(&discovered, v_cold);
     assert_eq!(bytes_cold, bytes1);
 
     let res_warm = s_inc.build(&discovered).expect("warm inc build");
-    let CompiledProgram::V2(ref v_warm) = res_warm.program else {
-        panic!("expected v2");
-    };
+    let CompiledProgram::V2(ref v_warm) = res_warm.program;
     let bytes_warm = cli_like_artifact_bytes(&discovered, v_warm);
     assert_eq!(bytes_warm, bytes1);
     let warm_hits = res_warm.reuse.modules.hits;
@@ -1302,10 +1296,7 @@ int scale(int x, int factor) { return x * factor; }
     let RunOutput::V2(v2_updated) = res_cutoff
         .program
         .execute_entry(RunLimitsV2::default())
-        .expect("run updated")
-    else {
-        panic!("expected v2");
-    };
+        .expect("run updated");
     assert_eq!(v2_updated.values[0].display_cli(), "48");
     assert_eq!(String::from_utf8_lossy(&v2_updated.stdout), "total=48\n");
 
@@ -1327,10 +1318,7 @@ int scale(int x, int factor) { return x * factor; }
     let RunOutput::V2(cc_v2) = cc_built
         .program
         .execute_entry(RunLimitsV2::default())
-        .expect("run ccdb")
-    else {
-        panic!("expected v2");
-    };
+        .expect("run ccdb");
     assert_eq!(cc_v2.values[0].display_cli(), "7");
 }
 

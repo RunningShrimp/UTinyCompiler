@@ -12,9 +12,6 @@ pub(super) fn add_legacy_aliases(reg: &mut ExplainRegistry) {
         ("go1/0.2.operator.exact-type", "E-TYPE-OPERATOR"),
         ("go1/0.2.conversion.explicit", "type.conversion.go_explicit"),
         ("go1/0.2.const.representable", "E-TYPE-CONST-OVERFLOW"),
-        ("stmt.loop_control", "E-GO0-LOOP-CONTROL"),
-        ("arith.divide", "E-GO0-DIV-ZERO"),
-        ("type.materialize", "E-GO0-CONST-RANGE"),
         ("type.pointer", "E-UNSUPPORTED-FEATURE"),
         ("stmt.range", "E-UNSUPPORTED-FEATURE"),
     ] {

@@ -7,13 +7,10 @@ use utiny_ir::v2::{
     ProgramIrV2, RunLimitsV2, VerifiedIrV2, VerifiedModuleIrV2, VmExecResult, VmValue,
     execute_v2_function_with_output, execute_v2_with_output,
 };
-use utiny_ir::vm::{DEFAULT_MAX_FRAMES, RunLimits, RuntimeValue, execute, execute_function};
-use utiny_ir::{ProgramIr, VerifiedIr};
 
 use crate::artifact_io::{DiagnosticReport, RunOutput};
 use crate::cache::Reuse;
 
-pub(crate) const ARTIFACT_FORMAT: &str = "utiny.ir.v1";
 pub(crate) const BUILD_ID: &str = match option_env!("UTINY_BUILD_ID") {
     Some(build_id) => build_id,
     None => "dev",
@@ -53,69 +50,40 @@ impl CompileFailure {
 /// carries its full type table inline; boxing it would only move the cost.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum AnalyzedProgram {
-    V1(Option<ProgramIr>),
     V2(Option<ProgramIrV2>),
 }
 
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum CompiledProgram {
-    V1(VerifiedIr),
     V2(VerifiedIrV2),
 }
 
 impl CompiledProgram {
     pub fn snapshot_id(&self) -> &str {
         match self {
-            Self::V1(ir) => &ir.program().snapshot_id,
             Self::V2(ir) => &ir.program().snapshot_id,
         }
     }
 
     pub fn target(&self) -> &str {
         match self {
-            Self::V1(ir) => &ir.program().target,
             Self::V2(ir) => &ir.program().target,
         }
     }
 
     pub fn artifact_format(&self) -> &'static str {
         match self {
-            Self::V1(_) => ARTIFACT_FORMAT,
             Self::V2(_) => ARTIFACT_FORMAT_V2,
         }
     }
 
     pub fn execute_entry(&self, limits: RunLimitsV2) -> Result<RunOutput, Box<Diagnostic>> {
         match self {
-            Self::V1(verified) => {
-                let lim = RunLimits {
-                    max_steps: limits.max_steps,
-                };
-                execute(verified, lim).map(RunOutput::V1)
-            }
             Self::V2(verified) => {
                 let verified = utiny_ir::v2::materialize_lazy_functions(verified.clone())?;
                 execute_v2_with_output(&verified, limits).map(RunOutput::V2)
             }
-        }
-    }
-
-    pub fn execute_v1_function(
-        &self,
-        name: &str,
-        args: &[RuntimeValue],
-        limits: RunLimits,
-    ) -> Result<Option<RuntimeValue>, Box<Diagnostic>> {
-        match self {
-            Self::V1(verified) => {
-                execute_function(verified, name, args, limits, DEFAULT_MAX_FRAMES)
-            }
-            Self::V2(_) => Err(Diagnostic::project_config(
-                "E-ARTIFACT-FORMAT",
-                "program is IR v2; use execute_v2_function",
-                "call execute_v2_function for v2 programs",
-            )),
         }
     }
 
@@ -127,11 +95,6 @@ impl CompiledProgram {
     ) -> Result<VmExecResult, Box<Diagnostic>> {
         match self {
             Self::V2(verified) => execute_v2_function_with_output(verified, name, args, limits),
-            Self::V1(_) => Err(Diagnostic::project_config(
-                "E-ARTIFACT-FORMAT",
-                "program is IR v1; use execute_v1_function",
-                "call execute_v1_function for v1 programs",
-            )),
         }
     }
 }

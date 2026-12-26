@@ -1,6 +1,6 @@
 use super::inst::{ProgramIrV2, VerifiedIrV2};
 use super::verify::verify_ir_v2;
-use crate::artifact::{Artifact, MAX_ARTIFACT_BYTES, VerifiedArtifact};
+use crate::MAX_ARTIFACT_BYTES;
 use serde::{Deserialize, Serialize};
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
 use utiny_core::project::{IrVersion, lookup_profile};

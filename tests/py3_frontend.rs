@@ -114,7 +114,6 @@ fn build_and_run_single_with_steps(tag: &str, src: &str, max_steps: u64) -> Stri
         utiny_compiler::driver::artifact_io::RunOutput::V2(res) => {
             String::from_utf8(res.stdout).expect("UTF-8 stdout")
         }
-        _ => panic!("expected IR v2 output"),
     }
 }
 
@@ -926,7 +925,6 @@ print(list(pipe(4)))
         utiny_compiler::driver::artifact_io::RunOutput::V2(r) => {
             String::from_utf8(r.stdout).unwrap()
         }
-        _ => panic!("expected v2"),
     };
     assert_eq!(
         stdout,

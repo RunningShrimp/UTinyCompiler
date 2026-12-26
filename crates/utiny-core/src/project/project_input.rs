@@ -222,11 +222,11 @@ pub fn validate_profile(profile: &str) -> DiagnosticResult<()> {
 
 pub fn validate_target(target: &str) -> DiagnosticResult<()> {
     match target {
-        TARGET | TARGET_VM64_V2 => Ok(()),
+        TARGET_VM64_V2 => Ok(()),
         _ => Err(Diagnostic::target_limitation(
             "E-TARGET-UNSUPPORTED",
             format!("unsupported execution target: {target}"),
-            "use utiny-vm32-v1 or utiny-vm64-v2",
+            "use utiny-vm64-v2",
         )),
     }
 }

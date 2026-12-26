@@ -129,39 +129,6 @@ fn test_p51b_cli_explore_max_schedules_caps_budget() {
 }
 
 #[test]
-fn test_p51b_cli_explore_rejects_ir_v1_artifacts() {
-    let bin = env!("CARGO_BIN_EXE_utiny");
-    let dir = TempDir::new("v1");
-    dir.write("main.c0", "int main(void) { return 7; }\n");
-    let manifest = "{\"language_profile\":\"c0-safe/0.1\",\"target\":\"utiny-vm32-v1\",\"files\":[\"main.c0\"]}";
-    dir.write("project.json", manifest);
-    let artifact = dir.0.join("v1.utir");
-    let b = Command::new(bin)
-        .args(["build", "--manifest"])
-        .arg(dir.0.join("project.json"))
-        .arg("--out")
-        .arg(&artifact)
-        .output()
-        .expect("run cli build");
-    assert!(
-        b.status.success(),
-        "v1 build failed: {}",
-        String::from_utf8_lossy(&b.stderr)
-    );
-    let (code, stdout, stderr) = run(bin, &artifact, &["--explore-concurrency"]);
-    assert_eq!(
-        code,
-        Some(2),
-        "explore on IR v1 must exit 2, stderr: {stderr}"
-    );
-    let combined = format!("{stdout}{stderr}");
-    assert!(
-        combined.contains("E-EXPL-UNSUPPORTED"),
-        "missing code: {combined}"
-    );
-}
-
-#[test]
 fn test_p51b_cli_explore_runs_clean_program_single_schedule() {
     let bin = env!("CARGO_BIN_EXE_utiny");
     let dir = TempDir::new("clean");

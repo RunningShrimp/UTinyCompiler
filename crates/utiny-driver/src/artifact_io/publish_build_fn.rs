@@ -16,16 +16,6 @@ pub(super) fn publish_build(
     })?;
     let manifest_digest = digest_bytes(&manifest_bytes);
     let bytes = match compiled {
-        CompiledProgram::V1(verified) => {
-            let artifact = Artifact::from_build(
-                &input.manifest.language_profile,
-                verified,
-                BUILD_ID,
-                &manifest_digest,
-            )
-            .map_err(CommandError::Invalid)?;
-            artifact.encode().map_err(CommandError::Invalid)?
-        }
         CompiledProgram::V2(verified) => {
             // RA-2 side-table split (see side_table_fn.rs): the lazy map
             // ships in `<output>.lazy`; the main artifact keeps stubs.
@@ -48,43 +38,6 @@ pub(super) fn publish_build(
     })
 }
 
-pub fn run(
-    path: &Path,
-    expected_snapshot: Option<&str>,
-    expected_digest: Option<&str>,
-    limits: RunLimits,
-) -> Result<(ArtifactIdentity, RunOutcome), CommandError> {
-    run_with_frame_limit(
-        path,
-        expected_snapshot,
-        expected_digest,
-        limits,
-        DEFAULT_MAX_FRAMES,
-    )
-}
-
-pub fn run_with_frame_limit(
-    path: &Path,
-    expected_snapshot: Option<&str>,
-    expected_digest: Option<&str>,
-    limits: RunLimits,
-    max_frames: usize,
-) -> Result<(ArtifactIdentity, RunOutcome), CommandError> {
-    let (identity, artifact) = load_artifact(path, expected_snapshot, expected_digest)?;
-    match artifact {
-        AnyVerifiedArtifact::V1(v1) => {
-            let outcome = execute_with_frame_limit(v1.verified(), limits, max_frames)
-                .map_err(CommandError::Failed)?;
-            Ok((identity, outcome))
-        }
-        AnyVerifiedArtifact::V2(_) => Err(CommandError::Invalid(Diagnostic::project_config(
-            "E-ARTIFACT-FORMAT",
-            "IR v2 artifacts require run_any_with_frame_limit",
-            "use run_any_with_frame_limit or the utiny CLI run command",
-        ))),
-    }
-}
-
 pub fn run_any_with_frame_limit(
     path: &Path,
     expected_snapshot: Option<&str>,
@@ -94,10 +47,6 @@ pub fn run_any_with_frame_limit(
 ) -> Result<(ArtifactIdentity, RunOutput), CommandError> {
     let (identity, artifact) = load_artifact(path, expected_snapshot, expected_digest)?;
     let output = match artifact {
-        AnyVerifiedArtifact::V1(v1) => RunOutput::V1(
-            execute_with_frame_limit(v1.verified(), limits, max_frames)
-                .map_err(CommandError::Failed)?,
-        ),
         AnyVerifiedArtifact::V2(v2) => {
             let limits_v2 = RunLimitsV2 {
                 max_steps: limits.max_steps,
@@ -126,7 +75,6 @@ pub(super) fn load_artifact(
     let artifact = attach_side_table(artifact, path)?;
     check_expectation("snapshot", expected_snapshot, artifact.snapshot_id())?;
     let format = match &artifact {
-        AnyVerifiedArtifact::V1(_) => "utiny.ir.v1",
         AnyVerifiedArtifact::V2(_) => "utiny.ir.v2",
     };
     Ok((

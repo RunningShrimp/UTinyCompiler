@@ -1454,7 +1454,7 @@ fn test_m3_artifact_v2_and_frontend_coverage() {
     let mut bad_prof = obj.clone();
     bad_prof["language_profile"] = json!("unknown/9.9");
     assert!(ArtifactV2::decode_and_verify(&serde_json::to_vec(&bad_prof).unwrap()).is_err());
-    obj["target"] = json!("utiny-vm32-v1");
+    obj["target"] = json!("invalid-target");
     assert!(ArtifactV2::decode_and_verify(&serde_json::to_vec(&obj).unwrap()).is_err());
 
     // 2. C11 rich operators, control flow, compound assignments, unary/postfix, sizeof

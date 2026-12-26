@@ -92,13 +92,7 @@ fn test_m6_c11_100_step_full_type_incremental_parity() {
     let full = Session::new().with_cache_mode(CacheMode::Full);
 
     let variants: &[(&str, &str, &str)] = &[
-        // 0: 0.1 baseline c0-safe
-        (
-            "c0-safe/0.1",
-            "utiny-vm32-v1",
-            "int main(void) { int a = 3; return a + 4; }\n",
-        ),
-        // 1: C11 scalars & UAC & complex
+        // 0: C11 scalars & UAC & complex
         (
             "c11/0.2",
             "utiny-vm64-v2",
@@ -163,9 +157,7 @@ fn test_m6_go1_100_step_full_type_incremental_parity() {
     let full = Session::new().with_cache_mode(CacheMode::Full);
 
     let variants: &[(&str, &str, &str)] = &[
-        // 0: 0.1 baseline go0
-        ("go0/0.1", "utiny-vm32-v1", "package main\nfunc main() {}\n"),
-        // 1: Go1 scalars + untyped const + complex
+        // 0: Go1 scalars + untyped const + complex
         (
             "go1/0.2",
             "utiny-vm64-v2",

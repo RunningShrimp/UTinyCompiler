@@ -76,9 +76,7 @@ fn narrow_01_prelude_helper_is_gone_and_static_bind_gate_stays() {
     // (2) reading an undefined name keeps failing fast at type-check with
     //     `E-PY-BIND`, so the runtime miss path is only a defensive backstop.
     let built = build("helper", MINIMAL_MAIN);
-    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program else {
-        panic!("py3/0.1 must produce IR v2");
-    };
+    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program;
     assert!(
         !ir.program()
             .functions
@@ -123,7 +121,6 @@ fn narrow_02_narrowed_program_keeps_exact_stdout() {
                 "stdout should contain 42: {stdout:?}"
             );
         }
-        _ => panic!("expected IR v2 output"),
     }
 }
 
@@ -166,6 +163,5 @@ print(done)
             assert!(stdout.contains("True"), "stdout: {stdout:?}");
             assert!(stdout.contains("'a'"), "stdout: {stdout:?}");
         }
-        _ => panic!("expected IR v2 output"),
     }
 }

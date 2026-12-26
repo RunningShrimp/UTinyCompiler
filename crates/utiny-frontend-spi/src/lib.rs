@@ -12,23 +12,16 @@ pub mod facts;
 pub mod graph;
 pub mod spi;
 use utiny_core::source::CapturedFile;
-use utiny_ir::FunctionIr;
 use utiny_ir::v2::FunctionIrV2;
 
 use facts::AnalysisFacts;
 
-/// File-local lexer output. Empty ranges represent inserted Go0 semicolons.
+/// File-local lexer output. Empty ranges represent inserted Go semicolons.
 pub type TokenSpans = Vec<(usize, usize)>;
 
 pub trait LexCache {
     fn load(&mut self, file: &CapturedFile) -> Option<TokenSpans>;
     fn store(&mut self, file: &CapturedFile, spans: TokenSpans);
-}
-
-#[derive(Debug, Clone)]
-pub struct CachedBody {
-    pub ir: Option<FunctionIr>,
-    pub facts: AnalysisFacts,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,25 +30,6 @@ pub struct CachedBodyV2 {
     pub facts: AnalysisFacts,
     #[serde(default)]
     pub warnings: Vec<Diagnostic>,
-}
-
-pub trait BodyCache {
-    fn prepare(&mut self, declaration_environment: &[u8]);
-    fn load_body(
-        &mut self,
-        file: &str,
-        function: &str,
-        emit_ir: bool,
-        collect_facts: bool,
-    ) -> Option<CachedBody>;
-    fn store_body(
-        &mut self,
-        file: &str,
-        function: &str,
-        emit_ir: bool,
-        collect_facts: bool,
-        body: CachedBody,
-    );
 }
 
 pub trait BodyCacheV2 {

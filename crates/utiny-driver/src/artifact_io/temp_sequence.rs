@@ -133,7 +133,6 @@ pub struct BuildArtifactResult {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunOutput {
-    V1(RunOutcome),
     V2(VmExecResult),
 }
 
@@ -202,15 +201,7 @@ impl Session {
             compile_any_with_session_extern(self, input, &mut cache, true)
                 .map_err(DiagnosticReport::from)?;
         let reuse = cache.reuse;
-        let CompiledProgram::V2(verified) = &compiled else {
-            return Err(DiagnosticReport::from(CommandError::Invalid(
-                Diagnostic::project_config(
-                    "E-NATIVE-TARGET-MISMATCH",
-                    "--target native requires a v2 IR language profile",
-                    "use a c11/go1/c23/go1.27/py3/cpp20/rust2024 v2 profile for native builds",
-                ),
-            )));
-        };
+        let CompiledProgram::V2(verified) = &compiled;
         let opts = utiny_backend::pipeline::NativeBuildOptions {
             cache_dir: request
                 .cache_dir

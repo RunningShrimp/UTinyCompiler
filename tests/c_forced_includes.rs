@@ -49,10 +49,7 @@ fn build_with(p: &TempProject) -> Result<BuildOutcome, String> {
 }
 
 fn vm_stdout(outcome: &BuildOutcome) -> String {
-    let verified = match &outcome.program {
-        CompiledProgram::V2(v) => v,
-        _ => panic!("expected a V2 program"),
-    };
+    let CompiledProgram::V2(verified) = &outcome.program;
     let exec = execute_v2_with_output(verified, RunLimitsV2::default()).expect("VM must run");
     String::from_utf8(exec.stdout).expect("stdout must be utf-8")
 }

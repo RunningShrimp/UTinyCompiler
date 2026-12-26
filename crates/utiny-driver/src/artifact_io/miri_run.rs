@@ -2,8 +2,7 @@ use super::publish_build_fn::load_artifact;
 use super::*;
 
 /// P5.1a miri-mode oracle entry: classifies undefined-behavior traps into
-/// E-MIRI-UB, rejects IR v1 artifacts with E-MIRI-UNSUPPORTED, and passes
-/// language-panic or budget diagnostics through untouched.
+/// E-MIRI-UB and passes language-panic or budget diagnostics through untouched.
 pub fn run_any_miri(
     path: &Path,
     expected_snapshot: Option<&str>,
@@ -13,13 +12,6 @@ pub fn run_any_miri(
 ) -> Result<(ArtifactIdentity, RunOutput), CommandError> {
     let (identity, artifact) = load_artifact(path, expected_snapshot, expected_digest)?;
     let output = match artifact {
-        AnyVerifiedArtifact::V1(_) => {
-            return Err(CommandError::Invalid(Diagnostic::project_config(
-                "E-MIRI-UNSUPPORTED",
-                "miri mode requires an IR v2 artifact: IR v1 runs cannot attribute traps to instruction spans",
-                "rebuild the project with an IR v2 language profile before using miri mode",
-            )));
-        }
         AnyVerifiedArtifact::V2(v2) => {
             let limits_v2 = RunLimitsV2 {
                 max_steps: limits.max_steps,

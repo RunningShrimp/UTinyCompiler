@@ -87,38 +87,6 @@ pub(crate) fn analyze_workspace_bag(
         mode = CompilationMode::WholeProjectV2;
     }
     let (program, mut bag, modules) = match mode {
-        CompilationMode::WholeProjectV1 => {
-            let jobs = cache.jobs;
-            let out = cache.with_bodies(&ws.snapshot, |lex, bodies| {
-                let mut ctx = ProjectCompileContext {
-                    workspace: ws,
-                    target,
-                    snapshot_id: &ws.snapshot.id,
-                    require_entry,
-                    collect_facts: false,
-                    jobs,
-                    limits,
-                    lex_cache: Some(lex),
-                    body_cache_v1: Some(bodies),
-                    body_cache_v2: None,
-                };
-                let out = frontend.compile_project(&mut ctx);
-                if out.diagnostics.has_errors() {
-                    Err(Box::new(out))
-                } else {
-                    Ok(out)
-                }
-            });
-            let out = match out {
-                Ok(o) => o,
-                Err(o) => *o,
-            };
-            let prog = match out.program {
-                FrontendProgram::V1(p) => AnalyzedProgram::V1(Some(p)),
-                _ => AnalyzedProgram::V1(None),
-            };
-            (prog, out.diagnostics, Vec::new())
-        }
         CompilationMode::WholeProjectV2 => {
             let jobs = cache.jobs;
             let out = cache.with_bodies_v2(&ws.snapshot, |lex, bodies| {
@@ -131,7 +99,6 @@ pub(crate) fn analyze_workspace_bag(
                     jobs,
                     limits,
                     lex_cache: Some(lex),
-                    body_cache_v1: None,
                     body_cache_v2: Some(bodies),
                 };
                 let out = frontend.compile_project(&mut ctx);

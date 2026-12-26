@@ -108,26 +108,6 @@ fn test_p51a_cli_miri_flags_signed_overflow_as_ub() {
 }
 
 #[test]
-fn test_p51a_cli_miri_rejects_ir_v1_artifacts() {
-    let bin = env!("CARGO_BIN_EXE_utiny");
-    let dir = TempDir::new("v1");
-    dir.write("main.c0", "int main(void) { return 7; }\n");
-    let manifest = "{\"language_profile\":\"c0-safe/0.1\",\"target\":\"utiny-vm32-v1\",\"files\":[\"main.c0\"]}";
-    build(bin, &dir, manifest, "v1.utir");
-    let (code, stdout, stderr) = run(bin, &dir.0.join("v1.utir"), true);
-    assert_eq!(
-        code,
-        Some(2),
-        "miri on IR v1 must exit 2, stdout: {stdout}, stderr: {stderr}"
-    );
-    let combined = format!("{stdout}{stderr}");
-    assert!(
-        combined.contains("E-MIRI-UNSUPPORTED"),
-        "missing code: {combined}"
-    );
-}
-
-#[test]
 fn test_p51a_cli_miri_runs_clean_program() {
     let bin = env!("CARGO_BIN_EXE_utiny");
     let dir = TempDir::new("clean");

@@ -12,16 +12,14 @@ use utiny_core::diagnostic_explain::ExplainRule;
 use utiny_core::project::{ProfileDescriptor, ProjectInput};
 use utiny_core::source::Snapshot;
 use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};
-use utiny_ir::ProgramIr;
 use utiny_ir::v2::{ModuleIrV2, ProgramIrV2, VerifiedLibraryArchive, VerifiedModuleIrV2};
 
 use crate::facts::AnalysisFacts;
-use crate::{BodyCache, BodyCacheV2, LexCache};
+use crate::{BodyCacheV2, LexCache};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CompilationMode {
-    WholeProjectV1,
     WholeProjectV2,
     ModularV2,
 }
@@ -92,7 +90,6 @@ pub struct FrontendUnitOutput {
 #[allow(clippy::large_enum_variant)]
 pub enum FrontendProgram {
     None,
-    V1(ProgramIr),
     V2(ProgramIrV2),
 }
 
@@ -105,7 +102,6 @@ pub struct ProjectCompileContext<'a> {
     pub jobs: usize,
     pub limits: DiagnosticLimits,
     pub lex_cache: Option<&'a mut dyn LexCache>,
-    pub body_cache_v1: Option<&'a mut dyn BodyCache>,
     pub body_cache_v2: Option<&'a mut dyn BodyCacheV2>,
 }
 
@@ -167,9 +163,9 @@ pub trait LanguageFrontend: Send + Sync {
         unreachable!("only called when CompilationMode::ModularV2")
     }
 
-    /// `WholeProjectV1` / `WholeProjectV2` mode: compiles the entire project.
+    /// `WholeProjectV2` mode: compiles the entire project.
     fn compile_project(&self, _ctx: &mut ProjectCompileContext<'_>) -> FrontendProjectOutput {
-        unreachable!("only called for WholeProjectV1/WholeProjectV2")
+        unreachable!("only called for WholeProjectV2")
     }
 
     /// Optional virtual stdlib archives pulled on demand by the generic IR v2 linker.

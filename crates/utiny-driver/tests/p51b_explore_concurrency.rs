@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use utiny_core::project::ProjectInput;
 use utiny_driver::Session;
 use utiny_driver::artifact_io::{
-    CommandError, DEFAULT_MAX_FRAMES, RunLimits, run_any_explore, run_any_with_frame_limit,
+    DEFAULT_MAX_FRAMES, RunLimits, run_any_explore, run_any_with_frame_limit,
 };
 
 static PROFILES: Once = Once::new();
@@ -76,34 +76,6 @@ go 1.21
         .build_project_artifact(&input, &artifact)
         .expect("fixture go build must succeed");
     (project, artifact)
-}
-
-fn build_v1_project(tag: &str) -> (TempProject, PathBuf) {
-    ensure_profiles();
-    let project = TempProject::new(tag);
-    project.write(
-        "main.c0",
-        "int main(void) { return 7; }
-",
-    );
-    let manifest = "{\"language_profile\":\"c0-safe/0.1\",\"target\":\"utiny-vm32-v1\",\"files\":[\"main.c0\"]}";
-    let input = {
-        let path = project.dir.join("project.json");
-        fs::write(&path, manifest).expect("write manifest");
-        ProjectInput::from_manifest_file(path).expect("fixture manifest must load")
-    };
-    let artifact = project.dir.join("app.utir");
-    Session::new()
-        .build_project_artifact(&input, &artifact)
-        .expect("fixture v1 build must succeed");
-    (project, artifact)
-}
-
-fn expect_invalid(error: CommandError) -> Box<utiny_core::diagnostic::Diagnostic> {
-    match error {
-        CommandError::Invalid(d) => d,
-        CommandError::Failed(d) => panic!("expected Invalid, got Failed: {}", d.message),
-    }
 }
 
 const HANDSHAKE_MAIN: &str = "package main\n\nfunc worker(done chan int) {\n    done <- 7\n}\n\nfunc main() {\n    done := make(chan int)\n    go worker(done)\n    v := <-done\n    _ = v\n}\n";
@@ -216,24 +188,7 @@ fn test_p51b_04_plain_run_of_deadlock_fixture_still_completes() {
     .expect("the default schedule must complete without exploration");
     match output {
         utiny_driver::artifact_io::RunOutput::V2(_) => {}
-        other => panic!("expected IR v2 run output, got {:?}", other),
     }
-}
-
-#[test]
-fn test_p51b_05_explore_rejects_ir_v1_artifacts() {
-    let (_project, artifact) = build_v1_project("v1expl");
-    let error = run_any_explore(
-        &artifact,
-        None,
-        None,
-        RunLimits::default(),
-        DEFAULT_MAX_FRAMES,
-        Default::default(),
-    )
-    .expect_err("exploration must reject IR v1 artifacts");
-    let diag = expect_invalid(error);
-    assert_eq!(diag.code, "E-EXPL-UNSUPPORTED");
 }
 
 #[test]

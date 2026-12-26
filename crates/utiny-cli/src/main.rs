@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use utiny_driver::artifact_io::{
     self, ArtifactIdentity, CommandError, DEFAULT_MAX_FRAMES, DiagnosticReport, MAX_FRAME_BUDGET,
-    MAX_STEP_BUDGET, RunLimits, RunOutcome, RunOutput,
+    MAX_STEP_BUDGET, RunLimits, RunOutput,
 };
 use utiny_driver::diagnostics::MAX_DIAGNOSTICS_CAP;
 use utiny_driver::{CacheMode, ProjectInput, Session};

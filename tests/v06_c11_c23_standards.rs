@@ -564,18 +564,15 @@ int main(void) {
         .program
         .execute_entry(utiny_compiler::ir::v2::vm::RunLimitsV2::default())
         .expect("exec");
-    if let utiny_compiler::RunOutput::V2(exec) = out {
-        assert_eq!(
-            exec.values,
-            vec![utiny_compiler::ir::v2::vm::VmValue::Int {
-                width: utiny_compiler::ir::v2::types::IntWidth::I32,
-                signed: true,
-                bits: 5,
-            }]
-        );
-    } else {
-        panic!("expected v2 run output");
-    }
+    let utiny_compiler::RunOutput::V2(exec) = out;
+    assert_eq!(
+        exec.values,
+        vec![utiny_compiler::ir::v2::vm::VmValue::Int {
+            width: utiny_compiler::ir::v2::types::IntWidth::I32,
+            signed: true,
+            bits: 5,
+        }]
+    );
 }
 
 // TEST-OSS-C11-REGRESSIONS: real-world multi-TU C11/C23 patterns uncovered by open-source benchmarking
@@ -703,18 +700,15 @@ int main(void) {
         .program
         .execute_entry(utiny_compiler::ir::v2::vm::RunLimitsV2::default())
         .expect("exec");
-    if let utiny_compiler::RunOutput::V2(exec) = out {
-        assert_eq!(
-            exec.values,
-            vec![utiny_compiler::ir::v2::vm::VmValue::Int {
-                width: utiny_compiler::ir::v2::types::IntWidth::I32,
-                signed: true,
-                bits: 75,
-            }]
-        );
-    } else {
-        panic!("expected v2 output");
-    }
+    let utiny_compiler::RunOutput::V2(exec) = out;
+    assert_eq!(
+        exec.values,
+        vec![utiny_compiler::ir::v2::vm::VmValue::Int {
+            width: utiny_compiler::ir::v2::types::IntWidth::I32,
+            signed: true,
+            bits: 75,
+        }]
+    );
 }
 
 // TEST-OSS-DIAG-BAG-NO-STARVATION: warnings must never starve or drop an error in DiagnosticBag

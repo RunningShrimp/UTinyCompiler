@@ -2,7 +2,6 @@ use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 use utiny_core::diagnostic::SourceSpan;
-use utiny_ir::ValueType;
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct AnalysisFacts {
@@ -19,13 +18,6 @@ pub struct Entity {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EntityKind {
-    Function {
-        params: Vec<ValueType>,
-        result: ValueType,
-        definition_digest: Option<String>,
-    },
-    Parameter(ValueType),
-    Local(ValueType),
     FunctionV2 {
         params: Vec<String>,
         results: Vec<String>,

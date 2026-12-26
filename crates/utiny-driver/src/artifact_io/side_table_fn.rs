@@ -58,9 +58,7 @@ pub(super) fn attach_side_table(
     artifact: AnyVerifiedArtifact,
     artifact_path: &Path,
 ) -> Result<AnyVerifiedArtifact, CommandError> {
-    let AnyVerifiedArtifact::V2(verified) = &artifact else {
-        return Ok(artifact);
-    };
+    let AnyVerifiedArtifact::V2(verified) = &artifact;
     let program = verified.verified().program();
     let has_stubs = program
         .functions

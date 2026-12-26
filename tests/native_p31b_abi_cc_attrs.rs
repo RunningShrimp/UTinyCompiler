@@ -71,10 +71,7 @@ fn emitted_ir(tag: &str) -> String {
     let outcome = session
         .build(&input)
         .expect("c11 frontend build must succeed");
-    let verified = match &outcome.program {
-        CompiledProgram::V2(v) => v,
-        _ => panic!("expected a v2 program"),
-    };
+    let CompiledProgram::V2(verified) = &outcome.program;
     emit_program(verified, &CodegenOptions::default()).expect("llvm-ir emission must succeed")
 }
 

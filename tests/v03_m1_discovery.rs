@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use common::{Status, build_resp};
 use utiny_compiler::utiny_frontends::registry::FrontendRegistry;
-use utiny_compiler::{Manifest, ProjectInput, Session};
+use utiny_compiler::{ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -187,20 +187,6 @@ fn test_v03_m1_discovery_rejects_escapes_symlinks_and_duplicates() {
     );
     let err = ProjectInput::from_manifest_file(p_dup.0.join("project.json")).unwrap_err();
     assert_eq!(err.code, "E-PROJECT-MODULE-DUP");
-
-    // 5. 0.1 baseline manifest still completely unaffected
-    let p_v1 = TempProject::new();
-    p_v1.write("main.c", "int main(void) { return 7; }\n");
-    let v1 = ProjectInput::from_manifest(
-        p_v1.0.clone(),
-        Manifest {
-            language_profile: "c0-safe/0.1".to_owned(),
-            target: "utiny-vm32-v1".to_owned(),
-            files: vec!["main.c".to_owned()],
-        },
-    );
-    let r = Session::new().check(&v1);
-    assert!(r.ok);
 }
 
 // TEST-M1-EXT: extended project.json, auto-root discovery, go:build filter, -U undef & valid 0.3 build

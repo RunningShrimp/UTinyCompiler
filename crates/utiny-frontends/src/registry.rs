@@ -10,9 +10,9 @@ use utiny_core::diagnostic_explain::ExplainRule;
 use utiny_core::project::{ProjectInput, register_profile_descriptor};
 
 pub use utiny_frontend_c::adapters::{
-    C0Frontend, C11NativeFrontend, C11V2Frontend, C11V3Frontend, C23V4Frontend,
+    C11NativeFrontend, C11V2Frontend, C11V3Frontend, C23V4Frontend,
 };
-pub use utiny_frontend_go::adapters::{Go0Frontend, Go1V2Frontend, Go1V3Frontend, Go127V4Frontend};
+pub use utiny_frontend_go::adapters::{Go1V2Frontend, Go1V3Frontend, Go127V4Frontend};
 use utiny_frontend_spi::spi::LanguageFrontend;
 
 pub struct FrontendRegistry {
@@ -97,8 +97,6 @@ impl FrontendRegistry {
         BUILTIN.get_or_init(|| {
             let mut reg = FrontendRegistry::new();
             let builtins: Vec<Arc<dyn LanguageFrontend>> = vec![
-                Arc::new(C0Frontend),
-                Arc::new(Go0Frontend),
                 Arc::new(C11V2Frontend),
                 Arc::new(Go1V2Frontend),
                 Arc::new(C11V3Frontend),

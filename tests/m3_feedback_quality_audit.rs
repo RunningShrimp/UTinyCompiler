@@ -263,8 +263,8 @@ fn test_m3_01_100_percent_explain_coverage_across_all_workspace_crates() {
     // Spot-check real CLI `utiny --explain CODE` across every language/subsystem
     let p = TempProject::new("explain-spot");
     for code in [
-        "E-C0-SYNTAX",
-        "E-GO0-TYPE",
+        "E-C11-SYNTAX",
+        "E-GO1-TYPE",
         "E-TYPE-ASSIGN",
         "E-CHECK-MISSING-RETURN",
         "E-CHECK-ESCAPING-LOCAL",

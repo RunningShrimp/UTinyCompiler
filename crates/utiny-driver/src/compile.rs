@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
 
 use utiny_core::diagnostic::{Diagnostic, DiagnosticLimits};
-use utiny_core::project::{EntrySignaturePolicy, ProjectInput};
+use utiny_core::project::ProjectInput;
 use utiny_ir::v2::{VerifiedModuleIrV2, verify_ir_v2};
-use utiny_ir::{ProgramIr, VerifiedIr, verify_ir, verify_ir_go0};
 
 use crate::analyze::analyze_workspace_bag;
 use crate::cache::CacheAccess;
@@ -30,25 +29,6 @@ pub(crate) fn compile_any_with_session_extern(
         analyze_any_with_session_extern(session, input, true, cache, native_extern)?;
     let profile = &input.manifest.language_profile;
     let verified = match analyzed {
-        AnalyzedProgram::V1(program) => {
-            let program = program.expect("executable frontend mode produces IR on success");
-            let policy = session
-                .registry()
-                .get(profile)
-                .map(|f| f.descriptor().entry_policy)
-                .unwrap_or(EntrySignaturePolicy::UnitReturn);
-            verify_v1_program(policy, program)
-                .map(CompiledProgram::V1)
-                .map_err(|diagnostic| {
-                    Box::new(CompileFailure {
-                        snapshot_id: Some(snapshot_id),
-                        diagnostics: vec![*diagnostic],
-                        sources: sources.clone(),
-                        suppressed_cascade_count: 0,
-                        truncation: None,
-                    })
-                })?
-        }
         AnalyzedProgram::V2(program) => {
             let program = program.expect("executable v2 frontend mode produces IR on success");
             verify_ir_v2(program, profile)
@@ -141,16 +121,4 @@ pub(crate) fn analyze_any_with_session_extern(
         outcome.sources,
         outcome.modules,
     ))
-}
-
-fn verify_v1_program(
-    policy: EntrySignaturePolicy,
-    program: ProgramIr,
-) -> Result<VerifiedIr, Box<Diagnostic>> {
-    match policy {
-        EntrySignaturePolicy::I32Return => verify_ir(program),
-        EntrySignaturePolicy::UnitReturn | EntrySignaturePolicy::AnyScalarOrUnit => {
-            verify_ir_go0(program)
-        }
-    }
 }

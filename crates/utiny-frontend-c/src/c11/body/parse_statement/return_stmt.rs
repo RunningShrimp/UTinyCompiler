@@ -20,7 +20,11 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             return Ok(true);
         }
         let expr = self.parse_expr()?;
-        self.expect_sym(";")?;
+        if let Err(mut err) = self.expect_sym(";") {
+            err.constraint_id = Some("syntax.return_semicolon".to_owned());
+            err.explain_id = Some("syntax.return_semicolon".to_owned());
+            return Err(err);
+        }
         self.last_terminator_span = Some(span);
         if self.return_type == C11Type::Void {
             let mut err = c11_error(

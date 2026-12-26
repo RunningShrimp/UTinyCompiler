@@ -84,18 +84,13 @@ fn test_m1_cap_capabilities_and_profile_target_isolation() {
         assert_eq!(frontend.descriptor().target, "utiny-vm64-v2");
     }
 
-    // Mismatched profile/target must be rejected
+    // Unsupported target must be rejected
     let project = TempProject::new();
     project.write("main.c", "int main(void) { return 0; }\n");
-    let bad = project.project("c11/0.2", "utiny-vm32-v1", &["main.c"]);
+    let bad = project.project("c11/0.2", "legacy-vm32", &["main.c"]);
     let resp = check_resp(&session, &bad);
     assert_eq!(resp.status, Status::Failed);
-    assert_eq!(resp.diagnostics[0].code, "E-TARGET-PROFILE-MISMATCH");
-
-    let bad2 = project.project("c0-safe/0.1", "utiny-vm64-v2", &["main.c"]);
-    let resp2 = check_resp(&session, &bad2);
-    assert_eq!(resp2.status, Status::Failed);
-    assert_eq!(resp2.diagnostics[0].code, "E-TARGET-PROFILE-MISMATCH");
+    assert_eq!(resp.diagnostics[0].code, "E-TARGET-UNSUPPORTED");
 }
 
 // TEST-M1-GOLD: cross-host deterministic bit-pattern golden vectors

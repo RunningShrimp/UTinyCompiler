@@ -98,7 +98,6 @@ fn vm_run_in_process(p: &TempProject) -> Run {
         .expect("py3 frontend build must succeed");
     match built.program.execute_entry(RunLimitsV2::default()) {
         Ok(RunOutput::V2(exec)) => Run::Output(String::from_utf8_lossy(&exec.stdout).into_owned()),
-        Ok(_) => panic!("expected an IR v2 program"),
         Err(diag) => Run::Fault(diag.code.clone()),
     }
 }

@@ -48,8 +48,8 @@ impl Drop for TempProject {
 
 fn manifest(files: &[&str]) -> Manifest {
     Manifest {
-        language_profile: "c0-safe/0.1".to_owned(),
-        target: "utiny-vm32-v1".to_owned(),
+        language_profile: "c11/0.3".to_owned(),
+        target: "utiny-vm64-v2".to_owned(),
         files: files.iter().map(|file| (*file).to_owned()).collect(),
     }
 }
@@ -70,8 +70,6 @@ fn diagnostic_category(outcome: &CheckOutcome) -> &str {
 fn test_snapshot_01_builtin_profiles_registered_deterministically() {
     let reg = FrontendRegistry::builtin();
     let profiles = reg.profiles();
-    assert!(profiles.contains(&"c0-safe/0.1"));
-    assert!(profiles.contains(&"go0/0.1"));
     assert!(profiles.contains(&"c11/0.2"));
     assert!(profiles.contains(&"go1/0.2"));
     assert!(profiles.contains(&"c11/0.3"));
@@ -83,40 +81,40 @@ fn test_snapshot_01_builtin_profiles_registered_deterministically() {
 #[test]
 fn test_snapshot_02_capture_explicit_files_in_canonical_order() {
     let project = TempProject::new();
-    project.write("main.c0", "int main(void) { return 6; }\n");
-    project.write("lib.c0", "int helper(void) { return 1; }\n");
+    project.write("main.c", "int main(void) { return 6; }\n");
+    project.write("lib.c", "int helper(void) { return 1; }\n");
 
-    let snap = project_input(&project, &["main.c0", "lib.c0"])
+    let snap = project_input(&project, &["main.c", "lib.c"])
         .capture()
         .expect("capture");
     let names: Vec<&str> = snap.files.iter().map(|f| f.logical_path.as_str()).collect();
-    assert_eq!(names, vec!["lib.c0", "main.c0"]);
+    assert_eq!(names, vec!["lib.c", "main.c"]);
     assert!(snap.id.starts_with("sha256:"));
 }
 
 #[test]
 fn test_snapshot_03_invalid_project_input_returns_classified_diagnostics() {
     let project = TempProject::new();
-    project.write("main.c0", "int main(void) { return 6; }\n");
+    project.write("main.c", "int main(void) { return 6; }\n");
 
     let cases = [
         (
             Manifest {
-                language_profile: "c0-unknown/0.1".to_owned(),
-                ..manifest(&["main.c0"])
+                language_profile: "c11-unknown/0.1".to_owned(),
+                ..manifest(&["main.c"])
             },
             "project_config",
         ),
         (
             Manifest {
                 target: "native-host".to_owned(),
-                ..manifest(&["main.c0"])
+                ..manifest(&["main.c"])
             },
             "target_limitation",
         ),
-        (manifest(&["missing.c0"]), "project_config"),
-        (manifest(&["../outside.c0"]), "project_config"),
-        (manifest(&["main.c0", "main.c0"]), "project_config"),
+        (manifest(&["missing.c"]), "project_config"),
+        (manifest(&["../outside.c"]), "project_config"),
+        (manifest(&["main.c", "main.c"]), "project_config"),
     ];
 
     for (invalid_manifest, expected_category) in cases {
@@ -139,24 +137,24 @@ fn test_snapshot_03_invalid_project_input_returns_classified_diagnostics() {
 #[test]
 fn test_snapshot_04_explicit_manifest_reads_only_listed_files() {
     let project = TempProject::new();
-    project.write("main.c0", "int main(void) { return 6; }\n");
-    project.write("unlisted.c0", "int hidden(void) { return 99; }\n");
+    project.write("main.c", "int main(void) { return 6; }\n");
+    project.write("unlisted.c", "int hidden(void) { return 99; }\n");
 
-    let snap = project_input(&project, &["main.c0"])
+    let snap = project_input(&project, &["main.c"])
         .capture()
         .expect("capture");
     assert_eq!(snap.files.len(), 1);
-    assert_eq!(snap.files[0].logical_path, "main.c0");
+    assert_eq!(snap.files[0].logical_path, "main.c");
 }
 
 #[test]
 fn test_snapshot_05_same_sources_in_manifest_order_have_same_snapshot() {
     let project = TempProject::new();
-    project.write("main.c0", "int main(void) { return 6; }\n");
-    project.write("lib.c0", "int helper(void) { return 1; }\n");
+    project.write("main.c", "int main(void) { return 6; }\n");
+    project.write("lib.c", "int helper(void) { return 1; }\n");
 
-    let first = Session::new().check(&project_input(&project, &["main.c0", "lib.c0"]));
-    let second = Session::new().check(&project_input(&project, &["lib.c0", "main.c0"]));
+    let first = Session::new().check(&project_input(&project, &["main.c", "lib.c"]));
+    let second = Session::new().check(&project_input(&project, &["lib.c", "main.c"]));
 
     assert!(first.ok);
     assert!(second.ok);
@@ -166,11 +164,11 @@ fn test_snapshot_05_same_sources_in_manifest_order_have_same_snapshot() {
 #[test]
 fn test_snapshot_06_source_change_changes_snapshot() {
     let project = TempProject::new();
-    project.write("main.c0", "int main(void) { return 6; }\n");
+    project.write("main.c", "int main(void) { return 6; }\n");
 
-    let first = Session::new().check(&project_input(&project, &["main.c0"]));
-    project.write("main.c0", "int main(void) { return 7; }\n");
-    let second = Session::new().check(&project_input(&project, &["main.c0"]));
+    let first = Session::new().check(&project_input(&project, &["main.c"]));
+    project.write("main.c", "int main(void) { return 7; }\n");
+    let second = Session::new().check(&project_input(&project, &["main.c"]));
 
     assert!(first.ok);
     assert!(second.ok);
@@ -180,9 +178,9 @@ fn test_snapshot_06_source_change_changes_snapshot() {
 #[test]
 fn test_snapshot_07_invalid_utf8_keeps_snapshot_and_reports_diagnostic() {
     let project = TempProject::new();
-    project.write_bytes("main.c0", &[0xff, 0xfe]);
+    project.write_bytes("main.c", &[0xff, 0xfe]);
 
-    let outcome = Session::new().check(&project_input(&project, &["main.c0"]));
+    let outcome = Session::new().check(&project_input(&project, &["main.c"]));
 
     assert!(!outcome.ok);
     assert!(outcome.snapshot_id.is_some());
@@ -194,37 +192,37 @@ fn test_snapshot_08_profile_change_changes_snapshot() {
     let project = TempProject::new();
     project.write("main.src", "main\n");
 
-    let c0 = ProjectInput::from_manifest(
+    let c11 = ProjectInput::from_manifest(
         project.path.clone(),
         Manifest {
-            language_profile: "c0-safe/0.1".to_owned(),
-            target: "utiny-vm32-v1".to_owned(),
+            language_profile: "c11/0.3".to_owned(),
+            target: "utiny-vm64-v2".to_owned(),
             files: vec!["main.src".to_owned()],
         },
     )
     .capture()
-    .expect("c0 snap");
-    let go0 = ProjectInput::from_manifest(
+    .expect("c11 snap");
+    let go1 = ProjectInput::from_manifest(
         project.path.clone(),
         Manifest {
-            language_profile: "go0/0.1".to_owned(),
-            target: "utiny-vm32-v1".to_owned(),
+            language_profile: "go1/0.3".to_owned(),
+            target: "utiny-vm64-v2".to_owned(),
             files: vec!["main.src".to_owned()],
         },
     )
     .capture()
-    .expect("go0 snap");
+    .expect("go1 snap");
 
-    assert_ne!(c0.id, go0.id);
+    assert_ne!(c11.id, go1.id);
 }
 
 #[test]
 fn test_snapshot_09_invalid_utf8_preserves_snapshot_identity() {
     let project = TempProject::new();
-    fs::write(project.path.join("main.c0"), [0xff, 0xfe, 0x00])
+    fs::write(project.path.join("main.c"), [0xff, 0xfe, 0x00])
         .expect("invalid UTF-8 fixture must be written");
 
-    let outcome = Session::new().check(&project_input(&project, &["main.c0"]));
+    let outcome = Session::new().check(&project_input(&project, &["main.c"]));
 
     assert!(!outcome.ok);
     assert!(outcome.snapshot_id.is_some());
@@ -234,10 +232,10 @@ fn test_snapshot_09_invalid_utf8_preserves_snapshot_identity() {
 #[test]
 fn test_snapshot_10_rejects_unsafe_manifest_path_forms() {
     let project = TempProject::new();
-    project.write("main.c0", "int main(void) { return 0; }\n");
-    let absolute = project.path.join("main.c0").to_string_lossy().into_owned();
+    project.write("main.c", "int main(void) { return 0; }\n");
+    let absolute = project.path.join("main.c").to_string_lossy().into_owned();
 
-    for path in [absolute.as_str(), "main\\main.c0", "./main.c0", ""] {
+    for path in [absolute.as_str(), "main\\main.c", "./main.c", ""] {
         let outcome = Session::new().check(&project_input(&project, &[path]));
         assert!(!outcome.ok, "path {path:?} must fail");
         assert_eq!(outcome.diagnostics[0].code, "E-PROJECT-INVALID-PATH");
@@ -248,17 +246,17 @@ fn test_snapshot_10_rejects_unsafe_manifest_path_forms() {
 #[test]
 fn test_snapshot_11_rejects_symlink_and_duplicate_physical_file() {
     let project = TempProject::new();
-    project.write("main.c0", "int main(void) { return 0; }\n");
-    std::os::unix::fs::symlink("main.c0", project.path.join("alias.c0"))
+    project.write("main.c", "int main(void) { return 0; }\n");
+    std::os::unix::fs::symlink("main.c", project.path.join("alias.c"))
         .expect("symlink fixture must be created");
-    fs::hard_link(project.path.join("main.c0"), project.path.join("hard.c0"))
+    fs::hard_link(project.path.join("main.c"), project.path.join("hard.c"))
         .expect("hard-link fixture must be created");
 
-    let symlink = Session::new().check(&project_input(&project, &["alias.c0"]));
+    let symlink = Session::new().check(&project_input(&project, &["alias.c"]));
     assert!(!symlink.ok);
     assert_eq!(symlink.diagnostics[0].code, "E-PROJECT-NONREGULAR-FILE");
 
-    let duplicate = Session::new().check(&project_input(&project, &["main.c0", "hard.c0"]));
+    let duplicate = Session::new().check(&project_input(&project, &["main.c", "hard.c"]));
     assert!(!duplicate.ok);
     assert_eq!(
         duplicate.diagnostics[0].code,

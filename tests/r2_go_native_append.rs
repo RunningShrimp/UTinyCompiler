@@ -22,10 +22,7 @@ fn vm_stdout(tag: &str, src: &str) -> String {
     let outcome: BuildOutcome = Session::new()
         .build(&input)
         .expect("go1 VM build must succeed");
-    let verified = match &outcome.program {
-        CompiledProgram::V2(v) => v,
-        _ => panic!("expected a V2 program"),
-    };
+    let CompiledProgram::V2(verified) = &outcome.program;
     let exec = execute_v2_with_output(verified, RunLimitsV2::default()).expect("VM must run");
     String::from_utf8(exec.stdout).expect("VM stdout must be utf-8")
 }

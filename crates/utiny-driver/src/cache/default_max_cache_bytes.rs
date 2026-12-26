@@ -18,7 +18,6 @@ pub enum CacheMode {
 #[derive(Debug)]
 pub(crate) struct Cache {
     pub(super) entries: Mutex<BTreeMap<String, MemoryEntry>>,
-    pub(super) bodies: Mutex<Vec<BodyBaseline>>,
     pub(super) bodies_v2: Mutex<Vec<BodyBaselineV2>>,
     pub(super) modules_v3: Mutex<BTreeMap<String, (VerifiedModuleIrV2, Vec<Diagnostic>)>>,
     pub(super) ifaces_v3: Mutex<BTreeMap<String, InterfaceRecord>>,
@@ -30,7 +29,6 @@ impl Default for Cache {
     fn default() -> Self {
         Self {
             entries: Mutex::new(BTreeMap::new()),
-            bodies: Mutex::new(Vec::new()),
             bodies_v2: Mutex::new(Vec::new()),
             modules_v3: Mutex::new(BTreeMap::new()),
             ifaces_v3: Mutex::new(BTreeMap::new()),
@@ -121,27 +119,10 @@ pub(super) struct BodyKey {
 }
 
 #[derive(Debug)]
-pub(super) struct BodyBaseline {
-    pub(super) snapshot: String,
-    pub(super) generation: u64,
-    pub(super) entries: BTreeMap<BodyKey, Arc<CachedBody>>,
-}
-
-#[derive(Debug)]
 pub(super) struct BodyBaselineV2 {
     pub(super) snapshot: String,
     pub(super) generation: u64,
     pub(super) entries: BTreeMap<BodyKey, Arc<CachedBodyV2>>,
-}
-
-pub(crate) struct BodyAccess<'a> {
-    pub(super) cache: &'a Cache,
-    pub(super) snapshot: &'a Snapshot,
-    pub(super) mode: CacheMode,
-    pub(super) generation: u64,
-    pub(super) environment: String,
-    pub(super) pending: BTreeMap<BodyKey, Arc<CachedBody>>,
-    pub(super) reuse: &'a mut BodyReuse,
 }
 
 pub(crate) struct BodyAccessV2<'a> {

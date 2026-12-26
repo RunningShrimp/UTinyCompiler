@@ -43,16 +43,9 @@ pub fn build_resp(session: &Session, input: &ProjectInput) -> TestResp {
                     Some(ir.program().type_table.digest()),
                     Some(ir.program().type_table.aggregate_layout_digest()),
                 ),
-                CompiledProgram::V1(_) => (None, None),
             };
             let (lang_res, stdout, stderr) =
                 match built.program.execute_entry(RunLimitsV2::default()) {
-                    Ok(RunOutput::V1(utiny_compiler::vm::RunOutcome::I32(v))) => {
-                        (json!(v), String::new(), String::new())
-                    }
-                    Ok(RunOutput::V1(utiny_compiler::vm::RunOutcome::Unit)) => {
-                        (Value::Null, String::new(), String::new())
-                    }
                     Ok(RunOutput::V2(exec)) => (
                         vm_values_to_json(&exec.values),
                         String::from_utf8_lossy(&exec.stdout).into_owned(),
@@ -253,7 +246,6 @@ pub fn run_v2_test_plan(input: &ProjectInput, plan: Value) -> TestResp {
                 .execute_entry(RunLimitsV2::default())
                 .map(|out| match out {
                     RunOutput::V2(exec) => exec,
-                    RunOutput::V1(_) => panic!("expected v2 output"),
                 }),
         };
 

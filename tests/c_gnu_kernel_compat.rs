@@ -68,10 +68,7 @@ fn build_outcome(p: &TempProject, profile: &str, src: &str) -> Result<BuildOutco
 /// Builds the project, runs it in the VM and asserts the captured stdout.
 fn run_native_expect_stdout(p: &TempProject, profile: &str, src: &str, expected: &str) {
     let outcome = build_outcome(p, profile, src).unwrap_or_else(|e| panic!("must build: {e}"));
-    let verified = match &outcome.program {
-        CompiledProgram::V2(v) => v,
-        _ => panic!("expected a V2 program"),
-    };
+    let CompiledProgram::V2(verified) = &outcome.program;
     let exec = execute_v2_with_output(verified, RunLimitsV2::default()).expect("VM must run");
     let stdout = String::from_utf8(exec.stdout).expect("stdout must be utf-8");
     assert_eq!(stdout, expected);

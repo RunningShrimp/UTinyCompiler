@@ -50,7 +50,6 @@ fn run_output(res: utiny_compiler::driver::artifact_io::RunOutput) -> (String, S
             String::from_utf8(r.stdout).expect("utf8 stdout"),
             String::from_utf8(r.stderr).expect("utf8 stderr"),
         ),
-        _ => panic!("expected IR v2 run output"),
     }
 }
 

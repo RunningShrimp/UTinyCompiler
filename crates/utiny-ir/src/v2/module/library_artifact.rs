@@ -5,7 +5,7 @@
 use super::module_artifact::{check_abi_record, library_abi_digest, mod_err};
 use super::module_format_v1::{LIBRARY_FORMAT_V1, ModuleIrV2};
 use super::verified_module_ir_v2::{VerifiedModuleIrV2, verify_module_ir_v2};
-use crate::artifact::MAX_ARTIFACT_BYTES;
+use crate::MAX_ARTIFACT_BYTES;
 use serde::{Deserialize, Serialize};
 use utiny_core::diagnostic::DiagnosticResult;
 use utiny_core::source::digest_bytes;

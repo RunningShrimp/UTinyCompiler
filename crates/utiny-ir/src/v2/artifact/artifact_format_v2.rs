@@ -228,7 +228,6 @@ impl VerifiedArtifactV2 {
 
 #[derive(Debug)]
 pub enum AnyVerifiedArtifact {
-    V1(Box<VerifiedArtifact>),
     V2(Box<VerifiedArtifactV2>),
 }
 
@@ -253,35 +252,31 @@ impl AnyVerifiedArtifact {
             )
         })?;
         match peek.format.as_str() {
-            "utiny.ir.v1" => Artifact::decode_and_verify(bytes).map(|a| Self::V1(Box::new(a))),
             ARTIFACT_FORMAT_V2 => {
                 ArtifactV2::decode_and_verify(bytes).map(|a| Self::V2(Box::new(a)))
             }
             _ => Err(Diagnostic::project_config(
                 "E-ARTIFACT-FORMAT",
                 format!("artifact format is unsupported: {}", peek.format),
-                "rebuild with utiny.ir.v1 or utiny.ir.v2",
+                "rebuild with utiny.ir.v2",
             )),
         }
     }
 
     pub fn target(&self) -> &str {
         match self {
-            Self::V1(a) => a.target(),
             Self::V2(a) => a.target(),
         }
     }
 
     pub fn snapshot_id(&self) -> &str {
         match self {
-            Self::V1(a) => a.snapshot_id(),
             Self::V2(a) => a.snapshot_id(),
         }
     }
 
     pub fn language_profile(&self) -> &str {
         match self {
-            Self::V1(a) => a.language_profile(),
             Self::V2(a) => a.language_profile(),
         }
     }

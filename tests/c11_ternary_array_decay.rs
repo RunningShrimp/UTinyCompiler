@@ -70,9 +70,7 @@ fn p_g3_ternary_array_decay_unifies_with_pointer() {
     let out = program
         .execute_entry(RunLimitsV2::default())
         .expect("run must succeed");
-    let RunOutput::V2(v2) = out else {
-        panic!("expected V2 output");
-    };
+    let RunOutput::V2(v2) = out;
     let code = v2
         .values
         .first()

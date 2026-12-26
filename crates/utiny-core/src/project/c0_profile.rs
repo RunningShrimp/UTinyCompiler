@@ -1,9 +1,5 @@
 use super::*;
 
-pub const C0_PROFILE: &str = "c0-safe/0.1";
-
-pub const GO0_PROFILE: &str = "go0/0.1";
-
 pub const C11_PROFILE: &str = "c11/0.2";
 
 pub const GO1_PROFILE: &str = "go1/0.2";
@@ -24,14 +20,11 @@ pub const CPP20_PROFILE: &str = "cpp20/0.1";
 
 pub const RUST2024_PROFILE: &str = "rust2024/0.1";
 
-pub const TARGET: &str = "utiny-vm32-v1";
-
 pub const TARGET_VM64_V2: &str = "utiny-vm64-v2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IrVersion {
-    V1,
     V2,
 }
 
@@ -72,34 +65,6 @@ pub(super) fn profile_catalog() -> &'static RwLock<BTreeMap<String, ProfileDescr
 
 pub(super) fn builtin_core_descriptors() -> Vec<ProfileDescriptor> {
     vec![
-        ProfileDescriptor {
-            profile: C0_PROFILE.to_owned(),
-            language_family: "c".to_owned(),
-            target: TARGET.to_owned(),
-            ir_version: IrVersion::V1,
-            supports_workspace_manifest: false,
-            allow_inserted_lex_spans: false,
-            header_extensions: Vec::new(),
-            source_extensions: vec![".c0".to_owned(), ".c".to_owned()],
-            entry_policy: EntrySignaturePolicy::I32Return,
-            supports_stdlib: false,
-            supports_parallel_modules: false,
-            supports_multi_error_recovery: false,
-        },
-        ProfileDescriptor {
-            profile: GO0_PROFILE.to_owned(),
-            language_family: "go".to_owned(),
-            target: TARGET.to_owned(),
-            ir_version: IrVersion::V1,
-            supports_workspace_manifest: false,
-            allow_inserted_lex_spans: true,
-            header_extensions: Vec::new(),
-            source_extensions: vec![".go0".to_owned(), ".go".to_owned()],
-            entry_policy: EntrySignaturePolicy::UnitReturn,
-            supports_stdlib: false,
-            supports_parallel_modules: false,
-            supports_multi_error_recovery: false,
-        },
         ProfileDescriptor {
             profile: C11_PROFILE.to_owned(),
             language_family: "c".to_owned(),

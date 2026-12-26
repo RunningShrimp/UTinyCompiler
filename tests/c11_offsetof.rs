@@ -73,9 +73,7 @@ fn build_and_run_main(tag: &str, code: &str) -> i32 {
                 d.code, d.stage, d.message
             )
         });
-    let RunOutput::V2(v2) = out else {
-        panic!("expected IR v2 output for {tag}");
-    };
+    let RunOutput::V2(v2) = out;
     let val: i32 = v2
         .values
         .first()

@@ -73,9 +73,7 @@ fn build_and_run_main(tag: &str, code: &str) -> i32 {
                 d.code, d.stage, d.message
             )
         });
-    let RunOutput::V2(v2) = out else {
-        panic!("expected V2 output");
-    };
+    let RunOutput::V2(v2) = out;
     v2.values
         .first()
         .map(|v| v.display_cli().parse::<i32>().expect("int exit value"))

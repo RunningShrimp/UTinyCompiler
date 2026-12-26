@@ -38,7 +38,6 @@ fn build_c11(p: &TempProject, src: &str) -> BuildOutcome {
 fn verified_v2(outcome: &BuildOutcome) -> &VerifiedIrV2 {
     match &outcome.program {
         CompiledProgram::V2(v) => v,
-        _ => panic!("expected a V2 program"),
     }
 }
 

@@ -11,8 +11,7 @@ pub use utiny_core::{
 };
 pub use utiny_driver as driver;
 pub use utiny_driver::artifact_io::{
-    ArtifactIdentity, BuildArtifactResult, CommandError, DiagnosticReport, RunLimits, RunOutcome,
-    RunOutput,
+    ArtifactIdentity, BuildArtifactResult, CommandError, DiagnosticReport, RunLimits, RunOutput,
 };
 pub use utiny_driver::{
     BodyReuse, BuildOutcome, CacheMode, CheckOutcome, CompiledProgram, DependencyGraph, FileReuse,
@@ -21,6 +20,5 @@ pub use utiny_driver::{
 pub use utiny_frontends;
 pub use utiny_frontends::registry::FrontendRegistry;
 pub use utiny_frontends::spi::LanguageFrontend;
-pub use utiny_frontends::{c0, c11, go0, go1};
+pub use utiny_frontends::{c11, go1};
 pub use utiny_ir as ir;
-pub use utiny_ir::vm;

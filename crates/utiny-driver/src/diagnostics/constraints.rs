@@ -5,7 +5,7 @@ pub(super) fn add_constraint_rules(reg: &mut ExplainRegistry) {
     let constraint_rules: &[(&str, &str, &str, &str, &str, &str)] = &[
         (
             "type.call",
-            "E-GO0-TYPE",
+            "E-GO1-TYPE",
             "user_source",
             "type_check",
             "call arity and argument types must match callee",
@@ -13,7 +13,7 @@ pub(super) fn add_constraint_rules(reg: &mut ExplainRegistry) {
         ),
         (
             "decl.function",
-            "E-C0-DECLARATION",
+            "E-C11-DECLARATION",
             "user_source",
             "bind",
             "called function must have a visible declaration",
@@ -21,7 +21,7 @@ pub(super) fn add_constraint_rules(reg: &mut ExplainRegistry) {
         ),
         (
             "decl.parameter",
-            "E-C0-CALL-TYPE",
+            "E-C11-CALL-TYPE",
             "user_source",
             "type_check",
             "call arguments must match parameter list",
@@ -29,7 +29,7 @@ pub(super) fn add_constraint_rules(reg: &mut ExplainRegistry) {
         ),
         (
             "return.paths",
-            "E-C0-RETURN",
+            "E-C11-RETURN",
             "user_source",
             "type_check",
             "all control-flow paths must return a value",
@@ -45,7 +45,7 @@ pub(super) fn add_constraint_rules(reg: &mut ExplainRegistry) {
         ),
         (
             "project.file_scope",
-            "E-GO0-PACKAGE",
+            "E-GO1-PACKAGE",
             "user_source",
             "bind",
             "files in a compilation unit must share package scope",
@@ -53,7 +53,7 @@ pub(super) fn add_constraint_rules(reg: &mut ExplainRegistry) {
         ),
         (
             "entry.executable",
-            "E-C0-ENTRY",
+            "E-C11-ENTRY",
             "user_source",
             "bind",
             "executable builds require a valid main entry point",

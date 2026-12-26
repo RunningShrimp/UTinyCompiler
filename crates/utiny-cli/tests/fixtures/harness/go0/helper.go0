@@ -1,5 +1,0 @@
-package main
-
-func scale(number int) int {
-    return number * 16
-}

@@ -128,8 +128,6 @@ pub(crate) fn cmd_run(
         run_result.map_err(|err| Error::Report(DiagnosticReport::from(err), err_fmt))?;
     report_identity(&identity);
     match outcome {
-        RunOutput::V1(RunOutcome::I32(value)) => println!("language_result: {value}"),
-        RunOutput::V1(RunOutcome::Unit) => println!("language_result: unit"),
         RunOutput::V2(exec_res) => {
             if !exec_res.stdout.is_empty() {
                 print!("{}", String::from_utf8_lossy(&exec_res.stdout));

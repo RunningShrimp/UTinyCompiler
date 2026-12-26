@@ -54,10 +54,7 @@ fn gnu_signed_spelling_typedefs_cascade() {
     ]
     .join("\n");
     let outcome = build(&p, "c11/0.3", &src).expect("gnu spellings must build");
-    let verified = match &outcome.program {
-        CompiledProgram::V2(v) => v,
-        _ => panic!("expected a V2 program"),
-    };
+    let CompiledProgram::V2(verified) = &outcome.program;
     let exec = execute_v2_with_output(verified, RunLimitsV2::default()).expect("VM must run");
     let stdout = String::from_utf8(exec.stdout).expect("stdout must be utf-8");
     assert_eq!(stdout, "7\n");
@@ -77,10 +74,7 @@ fn extension_qualifier_is_transparent() {
     ]
     .join("\n");
     let outcome = build(&p, "c11/0.3", &src).expect("__extension__ typedef must build");
-    let verified = match &outcome.program {
-        CompiledProgram::V2(v) => v,
-        _ => panic!("expected a V2 program"),
-    };
+    let CompiledProgram::V2(verified) = &outcome.program;
     let exec = execute_v2_with_output(verified, RunLimitsV2::default()).expect("VM must run");
     let stdout = String::from_utf8(exec.stdout).expect("stdout must be utf-8");
     assert_eq!(stdout, "7\n");

@@ -248,7 +248,7 @@ pub fn build_libc_builtins_module() -> ModuleIrV2 {
     let mut module = ModuleIrV2 {
         module_id: "libc.builtins".to_owned(),
         language_profile: C11_V3_PROFILE.to_owned(),
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:libc-utiny-v1".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),

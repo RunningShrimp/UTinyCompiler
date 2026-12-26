@@ -68,6 +68,57 @@ impl BigInt {
         Some(result)
     }
 
+    /// Parses a signed decimal integer string enforcing a hard bit-length budget.
+    /// Rejects empty strings, standalone signs, non-ASCII digits, and overflow beyond `max_bits`.
+    pub fn parse_decimal_checked(s: &str, max_bits: usize) -> Option<Self> {
+        let (neg, digits) = if let Some(rest) = s.strip_prefix('-') {
+            (true, rest)
+        } else if let Some(rest) = s.strip_prefix('+') {
+            (false, rest)
+        } else {
+            (false, s)
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let mut mag = Self::from_radix(digits, 10)?;
+        if mag.bit_len() > max_bits {
+            return None;
+        }
+        mag.negative = neg && !mag.limbs.is_empty();
+        Some(mag)
+    }
+
+    /// Formats the integer in canonical base-10 decimal with no leading zeros (except `"0"`).
+    pub fn to_decimal(&self) -> String {
+        if self.is_zero() {
+            return "0".to_owned();
+        }
+        let mut limbs = self.limbs.clone();
+        let mut chunks: Vec<u32> = Vec::new();
+        while !limbs.is_empty() {
+            let mut rem = 0_u64;
+            for limb in limbs.iter_mut().rev() {
+                let cur = (rem << 32) | u64::from(*limb);
+                *limb = (cur / 1_000_000_000) as u32;
+                rem = cur % 1_000_000_000;
+            }
+            trim_limbs(&mut limbs);
+            chunks.push(rem as u32);
+        }
+        let mut out = String::new();
+        if self.negative {
+            out.push('-');
+        }
+        if let Some(&first) = chunks.last() {
+            out.push_str(&first.to_string());
+            for &c in chunks[..chunks.len() - 1].iter().rev() {
+                out.push_str(&format!("{c:09}"));
+            }
+        }
+        out
+    }
+
     fn new(negative: bool, mut limbs: Vec<u32>) -> Self {
         trim_limbs(&mut limbs);
         Self {

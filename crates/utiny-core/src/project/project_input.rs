@@ -222,11 +222,16 @@ pub fn validate_profile(profile: &str) -> DiagnosticResult<()> {
 
 pub fn validate_target(target: &str) -> DiagnosticResult<()> {
     match target {
-        TARGET_VM64_V2 => Ok(()),
+        TARGET_NATIVE => Ok(()),
+        other if other.starts_with("utiny-vm") => Err(Diagnostic::target_limitation(
+            "E-TARGET-UNSUPPORTED",
+            format!("target `{other}` has been removed with the built-in VM"),
+            "use `native`",
+        )),
         _ => Err(Diagnostic::target_limitation(
             "E-TARGET-UNSUPPORTED",
-            format!("unsupported execution target: {target}"),
-            "use utiny-vm64-v2",
+            format!("unsupported compilation target: {target}"),
+            "use `native`",
         )),
     }
 }

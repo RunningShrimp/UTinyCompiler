@@ -36,6 +36,7 @@ pub(super) fn finish_toolchain_form(
             opts.debug,
             &opts.link_dirs,
             &opts.link_libs,
+            &opts.sanitizers,
         ),
         EmitKind::Executable => driver.link_executable(
             program_objects,
@@ -45,6 +46,7 @@ pub(super) fn finish_toolchain_form(
             opts.debug,
             &opts.link_dirs,
             &opts.link_libs,
+            &opts.sanitizers,
         ),
         EmitKind::LlvmIr => {
             unreachable!("text emit forms are written before the toolchain runs")

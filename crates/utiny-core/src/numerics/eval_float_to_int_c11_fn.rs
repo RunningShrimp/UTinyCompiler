@@ -93,32 +93,6 @@ pub fn eval_float_to_int_go(value: f64, to_width: u8, to_signed: bool) -> u64 {
     }
 }
 
-pub fn eval_int_to_f32(width: u8, signed: bool, bits: u64) -> u32 {
-    let val = if signed {
-        sign_extend(bits, width) as f32
-    } else {
-        truncate_bits(bits, width) as f32
-    };
-    canonicalize_f32(val)
-}
-
-pub fn eval_int_to_f64(width: u8, signed: bool, bits: u64) -> u64 {
-    let val = if signed {
-        sign_extend(bits, width) as f64
-    } else {
-        truncate_bits(bits, width) as f64
-    };
-    canonicalize_f64(val)
-}
-
-pub fn eval_f32_to_f64(bits: u32) -> u64 {
-    canonicalize_f64(f64::from(f32::from_bits(bits)))
-}
-
-pub fn eval_f64_to_f32(bits: u64) -> u32 {
-    canonicalize_f32(f64::from_bits(bits) as f32)
-}
-
 // ============================================================================
 // Pure-std Arbitrary-Precision BigInt & ExactFloat (Single-Rounding IEEE-754)
 // ============================================================================

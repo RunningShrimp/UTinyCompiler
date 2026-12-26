@@ -3,7 +3,7 @@
 use super::ast::Span;
 use utiny_core::diagnostic::{Diagnostic, RelatedSpan, SourceSpan};
 use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_ir::v2::DetBigInt;
+use utiny_core::numerics::BigInt;
 
 mod lex_number;
 mod lex_punct;

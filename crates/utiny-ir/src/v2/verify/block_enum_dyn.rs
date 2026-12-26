@@ -1,9 +1,11 @@
 use utiny_core::diagnostic::DiagnosticResult;
+use utiny_core::numerics::BigInt;
 
 use super::helpers::*;
-use crate::v2::bigint::DetBigInt;
 use crate::v2::inst::*;
 use crate::v2::types::*;
+
+const MAX_BIGINT_BITS: usize = 65_536;
 
 pub(super) fn verify_enum_dyn(
     inst: &InstructionV2,
@@ -153,7 +155,7 @@ pub(super) fn verify_enum_dyn(
         InstructionV2::DynConst { lit } => {
             let dyn_ty = find_dyn_type_id(table)?;
             if let DynLiteral::BigInt(ref dec) = *lit {
-                if DetBigInt::parse_decimal(dec).is_err() {
+                if BigInt::parse_decimal_checked(dec, MAX_BIGINT_BITS).is_none() {
                     return Err(invalid(
                         "E-IR-DYN",
                         "DynConst BigInt literal is not a valid decimal integer or exceeds bit budget",

@@ -166,38 +166,3 @@ pub fn sign_extend(bits: u64, bit_width: u8) -> i64 {
 pub fn truncate_bits(bits: u64, bit_width: u8) -> u64 {
     bits & mask_for_bits(bit_width)
 }
-
-pub fn eval_int_cast(from_width: u8, from_signed: bool, to_width: u8, bits: u64) -> u64 {
-    let extended = if from_signed {
-        sign_extend(bits, from_width) as u64
-    } else {
-        truncate_bits(bits, from_width)
-    };
-    truncate_bits(extended, to_width)
-}
-
-pub fn eval_int_cmp(width: u8, signed: bool, cmp: NumericCmp, lhs: u64, rhs: u64) -> bool {
-    if signed {
-        let l = sign_extend(lhs, width);
-        let r = sign_extend(rhs, width);
-        match cmp {
-            NumericCmp::Eq => l == r,
-            NumericCmp::Ne => l != r,
-            NumericCmp::Lt => l < r,
-            NumericCmp::Le => l <= r,
-            NumericCmp::Gt => l > r,
-            NumericCmp::Ge => l >= r,
-        }
-    } else {
-        let l = truncate_bits(lhs, width);
-        let r = truncate_bits(rhs, width);
-        match cmp {
-            NumericCmp::Eq => l == r,
-            NumericCmp::Ne => l != r,
-            NumericCmp::Lt => l < r,
-            NumericCmp::Le => l <= r,
-            NumericCmp::Gt => l > r,
-            NumericCmp::Ge => l >= r,
-        }
-    }
-}

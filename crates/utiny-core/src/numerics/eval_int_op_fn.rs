@@ -183,45 +183,6 @@ pub fn eval_f64_op(op: NumericFloatOp, lhs_bits: u64, rhs_bits: u64) -> u64 {
     canonicalize_f64(result)
 }
 
-pub fn eval_f32_cmp(cmp: NumericCmp, lhs_bits: u32, rhs_bits: u32) -> bool {
-    let l = f32::from_bits(lhs_bits);
-    let r = f32::from_bits(rhs_bits);
-    match cmp {
-        NumericCmp::Eq => l == r,
-        NumericCmp::Ne => l != r,
-        NumericCmp::Lt => l < r,
-        NumericCmp::Le => l <= r,
-        NumericCmp::Gt => l > r,
-        NumericCmp::Ge => l >= r,
-    }
-}
-
-pub fn eval_f64_cmp(cmp: NumericCmp, lhs_bits: u64, rhs_bits: u64) -> bool {
-    let l = f64::from_bits(lhs_bits);
-    let r = f64::from_bits(rhs_bits);
-    match cmp {
-        NumericCmp::Eq => l == r,
-        NumericCmp::Ne => l != r,
-        NumericCmp::Lt => l < r,
-        NumericCmp::Le => l <= r,
-        NumericCmp::Gt => l > r,
-        NumericCmp::Ge => l >= r,
-    }
-}
-
-pub fn eval_complex64_op(op: NumericComplexOp, lhs: (u32, u32), rhs: (u32, u32)) -> (u32, u32) {
-    let (a, b) = (f32::from_bits(lhs.0), f32::from_bits(lhs.1));
-    let (c, d) = (f32::from_bits(rhs.0), f32::from_bits(rhs.1));
-    let (re, im) = match op {
-        NumericComplexOp::Add => (a + c, b + d),
-        NumericComplexOp::Sub => (a - c, b - d),
-        NumericComplexOp::Neg => (-a, -b),
-        NumericComplexOp::Mul => ((a * c) - (b * d), (a * d) + (b * c)),
-        NumericComplexOp::Div => complex_div_f32(a, b, c, d),
-    };
-    (canonicalize_f32(re), canonicalize_f32(im))
-}
-
 pub fn eval_complex128_op(op: NumericComplexOp, lhs: (u64, u64), rhs: (u64, u64)) -> (u64, u64) {
     let (a, b) = (f64::from_bits(lhs.0), f64::from_bits(lhs.1));
     let (c, d) = (f64::from_bits(rhs.0), f64::from_bits(rhs.1));
@@ -233,22 +194,6 @@ pub fn eval_complex128_op(op: NumericComplexOp, lhs: (u64, u64), rhs: (u64, u64)
         NumericComplexOp::Div => complex_div_f64(a, b, c, d),
     };
     (canonicalize_f64(re), canonicalize_f64(im))
-}
-
-pub(super) fn complex_div_f32(a: f32, b: f32, c: f32, d: f32) -> (f32, f32) {
-    // Smith's scaled complex division to prevent spurious intermediate overflow
-    if c.abs() >= d.abs() {
-        if c == 0.0 {
-            return (a / c, b / c);
-        }
-        let r = d / c;
-        let denom = c + d * r;
-        ((a + b * r) / denom, (b - a * r) / denom)
-    } else {
-        let r = c / d;
-        let denom = d + c * r;
-        ((a * r + b) / denom, (b * r - a) / denom)
-    }
 }
 
 pub(super) fn complex_div_f64(a: f64, b: f64, c: f64, d: f64) -> (f64, f64) {
@@ -264,12 +209,4 @@ pub(super) fn complex_div_f64(a: f64, b: f64, c: f64, d: f64) -> (f64, f64) {
         let denom = d + c * r;
         ((a * r + b) / denom, (b * r - a) / denom)
     }
-}
-
-pub fn eval_complex64_eq(lhs: (u32, u32), rhs: (u32, u32)) -> bool {
-    f32::from_bits(lhs.0) == f32::from_bits(rhs.0) && f32::from_bits(lhs.1) == f32::from_bits(rhs.1)
-}
-
-pub fn eval_complex128_eq(lhs: (u64, u64), rhs: (u64, u64)) -> bool {
-    f64::from_bits(lhs.0) == f64::from_bits(rhs.0) && f64::from_bits(lhs.1) == f64::from_bits(rhs.1)
 }

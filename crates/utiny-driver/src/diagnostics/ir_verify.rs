@@ -126,7 +126,7 @@ pub(super) fn add_ir_verify_rules(reg: &mut ExplainRegistry) {
             (
                 "E-IR-TARGET",
                 "IR target identifier is unsupported",
-                "IR v2 targets `utiny-vm64-v2`",
+                "IR v2 targets `native`",
             ),
             (
                 "E-IR-TYPE",

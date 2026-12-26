@@ -20,7 +20,7 @@ pub enum RuntimeComponent {
     Core,
     /// Go slices, strings, maps, interfaces, channels, cooperative goroutines and defer/panic (Phase 1 M3).
     Go,
-    /// ADR-017 0.7 polyglot extensions (Rc / RefCell / exceptions / DynValue / DetBigInt) (Phase 1 M3).
+    /// ADR-017 0.7 polyglot extensions (Rc / RefCell / exceptions / DynValue / BigInt) (Phase 1 M3).
     Poly,
 }
 
@@ -206,26 +206,28 @@ pub fn required_components(
 }
 
 /// Computes the deterministic cache key for a lazily compiled runtime archive.
-/// Binds `(component, runtime_src_digest, cc_fingerprint, target_triple, opt_level, safety)`.
+/// Binds `(component, runtime_src_digest, cc_fingerprint, target_triple, opt_level, safety, sanitizers)`.
 pub fn runtime_cache_key(
     component: RuntimeComponent,
     cc_fingerprint: &str,
     target_triple: &str,
     opt_level: u8,
     safety_checks: bool,
+    sanitizers: &[String],
 ) -> String {
     let src_digest = component
         .c_source()
         .map(|src| format!("{:x}", Sha256::digest(src.as_bytes())))
         .unwrap_or_default();
     let material = format!(
-        "utiny.rt.v3|{}|{}|{}|{}|O{}|safety={}",
+        "utiny.rt.v3|{}|{}|{}|{}|O{}|safety={}|san={}",
         component.archive_name(),
         src_digest,
         cc_fingerprint,
         target_triple,
         opt_level,
-        safety_checks
+        safety_checks,
+        sanitizers.join(",")
     );
     let digest = Sha256::digest(material.as_bytes());
     format!("{:x}", digest)
@@ -234,8 +236,7 @@ pub fn runtime_cache_key(
 /// Embedded deterministic C11 source of `libutiny_rt_core`.
 ///
 /// All helpers are pure-compute (no host clock / no randomness / no env reads);
-/// trap handlers print a deterministic marker to stderr and `exit(1)`, matching
-/// the deterministic `E-VM-*` fault contract of `utiny-vm64-v2`.
+/// trap handlers print a deterministic marker to stderr and `exit(1)`.
 pub const RT_CORE_C_SOURCE: &str = include_str!("../resources/rt_core.c");
 
 /// Embedded deterministic C11 source of `libutiny_rt_go` (maps, interfaces;
@@ -243,5 +244,5 @@ pub const RT_CORE_C_SOURCE: &str = include_str!("../resources/rt_core.c");
 pub const RT_GO_C_SOURCE: &str = include_str!("../resources/rt_go.c");
 
 /// Embedded deterministic C11 source of `libutiny_rt_poly` (Rc / RefCell;
-/// tagged-enum helpers and DynValue/DetBigInt land in the same component).
+/// tagged-enum helpers and DynValue/BigInt land in the same component).
 pub const RT_POLY_C_SOURCE: &str = include_str!("../resources/rt_poly.c");

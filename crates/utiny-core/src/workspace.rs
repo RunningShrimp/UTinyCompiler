@@ -1,7 +1,7 @@
 use crate::diagnostic::{Diagnostic, DiagnosticResult};
 use crate::project::{
     C11_V3_PROFILE, CPP20_PROFILE, GO1_V3_PROFILE, Manifest, PY3_PROFILE, ProjectInput,
-    RUST2024_PROFILE, TARGET_VM64_V2, is_v3_profile, lookup_profile, physical_file_key,
+    RUST2024_PROFILE, TARGET_NATIVE, is_v3_profile, lookup_profile, physical_file_key,
     read_stable_file, validate_logical_path, validate_profile, validate_profile_target_pair,
     validate_target,
 };

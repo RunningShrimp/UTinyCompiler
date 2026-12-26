@@ -17,7 +17,7 @@ mod project_input;
 pub use c0_profile::{
     C11_NATIVE_V5_PROFILE, C11_PROFILE, C11_V3_PROFILE, C23_V4_PROFILE, CPP20_PROFILE,
     EntrySignaturePolicy, GO1_27_V4_PROFILE, GO1_PROFILE, GO1_V3_PROFILE, IrVersion, PY3_PROFILE,
-    ProfileDescriptor, RUST2024_PROFILE, TARGET_VM64_V2, all_registered_profiles, is_c11_profile,
+    ProfileDescriptor, RUST2024_PROFILE, TARGET_NATIVE, all_registered_profiles, is_c11_profile,
     is_c23_profile, is_go1_profile, is_go127_profile, is_v2_profile, is_v3_profile, lookup_profile,
     register_profile_descriptor,
 };

@@ -20,7 +20,7 @@ pub const CPP20_PROFILE: &str = "cpp20/0.1";
 
 pub const RUST2024_PROFILE: &str = "rust2024/0.1";
 
-pub const TARGET_VM64_V2: &str = "utiny-vm64-v2";
+pub const TARGET_NATIVE: &str = "native";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,7 +68,7 @@ pub(super) fn builtin_core_descriptors() -> Vec<ProfileDescriptor> {
         ProfileDescriptor {
             profile: C11_PROFILE.to_owned(),
             language_family: "c".to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: false,
             allow_inserted_lex_spans: false,
@@ -82,7 +82,7 @@ pub(super) fn builtin_core_descriptors() -> Vec<ProfileDescriptor> {
         ProfileDescriptor {
             profile: GO1_PROFILE.to_owned(),
             language_family: "go".to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: false,
             allow_inserted_lex_spans: true,
@@ -96,7 +96,7 @@ pub(super) fn builtin_core_descriptors() -> Vec<ProfileDescriptor> {
         ProfileDescriptor {
             profile: C11_V3_PROFILE.to_owned(),
             language_family: "c".to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: false,
@@ -110,7 +110,7 @@ pub(super) fn builtin_core_descriptors() -> Vec<ProfileDescriptor> {
         ProfileDescriptor {
             profile: GO1_V3_PROFILE.to_owned(),
             language_family: "go".to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: true,
@@ -124,7 +124,7 @@ pub(super) fn builtin_core_descriptors() -> Vec<ProfileDescriptor> {
         ProfileDescriptor {
             profile: C23_V4_PROFILE.to_owned(),
             language_family: "c".to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: false,
@@ -136,13 +136,12 @@ pub(super) fn builtin_core_descriptors() -> Vec<ProfileDescriptor> {
             supports_multi_error_recovery: true,
         },
         // GNU C11 dialect: accepts `asm`/`__asm__` inline assembly as opaque
-        // IR leaves (user ruling 2026-12-14). The VM refuses to execute asm
-        // (`E-VM-ASM`); `llvm-ir` currently refuses it (`E-NATIVE-ASM`) pending
-        // Wave 2 LLVM InlineAsm/CallBr lowering.
+        // IR leaves (user ruling 2026-12-14). `llvm-ir` currently refuses it
+        // (`E-NATIVE-ASM`) pending Wave 2 LLVM InlineAsm/CallBr lowering.
         ProfileDescriptor {
             profile: C11_NATIVE_V5_PROFILE.to_owned(),
             language_family: "c".to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: false,
@@ -156,7 +155,7 @@ pub(super) fn builtin_core_descriptors() -> Vec<ProfileDescriptor> {
         ProfileDescriptor {
             profile: GO1_27_V4_PROFILE.to_owned(),
             language_family: "go".to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: true,

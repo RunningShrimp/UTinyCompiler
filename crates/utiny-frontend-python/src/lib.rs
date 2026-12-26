@@ -20,7 +20,7 @@ use utiny_core::diagnostic::{Diagnostic, DiagnosticResult, SourceSpan};
 use utiny_core::diagnostic_bag::DiagnosticBag;
 use utiny_core::diagnostic_explain::ExplainRule;
 use utiny_core::project::{
-    EntrySignaturePolicy, IrVersion, PY3_PROFILE, ProfileDescriptor, ProjectInput, TARGET_VM64_V2,
+    EntrySignaturePolicy, IrVersion, PY3_PROFILE, ProfileDescriptor, ProjectInput, TARGET_NATIVE,
 };
 use utiny_core::source::digest_bytes;
 use utiny_core::workspace::WorkspaceSnapshot;

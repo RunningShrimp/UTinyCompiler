@@ -4,12 +4,12 @@ pub(crate) const USAGE: &str = "Usage:
   utiny check (--manifest PATH | --root DIR | --compile-commands PATH)
               [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
               [--error-format short|human|json|json-compact] [--max-errors N] [--deny-warnings]
-              [--miri]
   utiny build (--manifest PATH | --root DIR | --compile-commands PATH) --out PATH
               [--target native] [--target-triple TRIPLE]
               [--backend llvm-ir]
-              [--emit exe|obj|staticlib|cdylib|llvm-ir|utir]
+              [--emit exe|obj|staticlib|cdylib|llvm-ir]
               [--opt-level 0|1|2|3] [--debug|-g] [--safety-checks on|off]
+              [--sanitize address,undefined,thread]
               [--cc PATH] [--linker PATH] [-L DIR]... [-l LIB]...
               [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
               [--error-format short|human|json|json-compact] [--max-errors N] [--deny-warnings]
@@ -17,9 +17,6 @@ pub(crate) const USAGE: &str = "Usage:
               [--out PATH]
   utiny abi dump (--manifest PATH | --root DIR | --compile-commands PATH)
               [--out PATH]
-  utiny run --artifact PATH [--expect-snapshot ID] [--expect-digest DIGEST]
-            [--max-steps N] [--max-frames N] [--miri] [--explore-concurrency]
-            [--explore-max-schedules N] [--error-format short|human|json|json-compact]
   utiny graph (--manifest PATH | --root DIR | --compile-commands PATH)
               [--format text|json|dot] [--error-format short|human|json|json-compact]
   utiny --explain CODE [--profile PROFILE]
@@ -28,10 +25,10 @@ pub(crate) const USAGE: &str = "Usage:
 
 --error-format accepts short, human, json or json-compact.
 
-With --target native, build emits a standalone artifact; --target-triple picks
-a utiny.abi.v1 triple (aarch64-apple-darwin, wasm32-unknown-unknown,
-x86_64-unknown-linux-gnu or aarch64-unknown-linux-gnu) and --backend selects
-llvm-ir (default). Without --target native, build emits .utir.";
+build defaults to --target native --emit exe; --target-triple picks a
+utiny.abi.v1 triple (aarch64-apple-darwin, wasm32-unknown-unknown,
+x86_64-unknown-linux-gnu or aarch64-unknown-linux-gnu), --backend selects
+llvm-ir (default), and --sanitize forwards address, undefined, or thread to clang.";
 
 pub(crate) enum Error {
     Usage(String),
@@ -247,13 +244,15 @@ pub(crate) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<ExitCode,
         .and_then(|arg| arg.to_str())
         .is_some_and(|arg| arg == "--help" || arg == "-h");
     match command.as_deref().and_then(OsStr::to_str) {
-        Some(name @ ("check" | "build" | "run" | "graph" | "abi" | "explain")) if sub_help => {
+        Some(name @ ("check" | "build" | "graph" | "abi" | "explain")) if sub_help => {
             print!("{}", subcommand_help(name));
             Ok(ExitCode::SUCCESS)
         }
         Some("check") => cmd_check(args, opts),
         Some("build") => cmd_build(args, opts),
-        Some("run") => cmd_run(args, opts),
+        Some("run") => Err(Error::Usage(
+            "`utiny run` has been removed with the built-in VM; build a native executable with `utiny build --out PATH` and execute it directly".to_owned(),
+        )),
         Some("abi") => cmd_abi(args, opts),
         Some("graph") => cmd_graph(args, opts),
         Some("explain") => cmd_explain(args),
@@ -268,7 +267,7 @@ pub(crate) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<ExitCode,
         }
         Some(other) => Err(Error::Usage(format!("unknown command or option: {other}"))),
         None => Err(Error::Usage(
-            "expected check, build, run, graph, abi, explain or --explain".to_owned(),
+            "expected check, build, graph, abi, explain or --explain".to_owned(),
         )),
     }
 }

@@ -15,6 +15,7 @@ impl ToolchainDriver {
         cache_dir: &Path,
         opt_level: u8,
         safety_checks: bool,
+        sanitizers: &[String],
     ) -> DiagnosticResult<PathBuf> {
         use crate::runtime::runtime_cache_key;
         if self.offline_only {
@@ -40,6 +41,7 @@ impl ToolchainDriver {
             self.target_triple(),
             opt_level,
             safety_checks,
+            sanitizers,
         );
         let rt_dir = cache_dir.join("v4").join("rt");
         std::fs::create_dir_all(&rt_dir).map_err(|e| {
@@ -73,14 +75,12 @@ impl ToolchainDriver {
         let tmp_arg = tmp_obj.to_string_lossy();
         let mut command = ToolchainCommand::new("native toolchain", &self.cc_path);
         self.apply_explicit_target(&mut command);
-        command.args([
-            "-std=c11",
-            opt.as_str(),
-            "-c",
-            src_arg.as_ref(),
-            "-o",
-            tmp_arg.as_ref(),
-        ]);
+        command.args(["-std=c11", opt.as_str()]);
+        if !sanitizers.is_empty() {
+            command.arg(format!("-fsanitize={}", sanitizers.join(",")));
+            command.arg("-fno-omit-frame-pointer");
+        }
+        command.args(["-c", src_arg.as_ref(), "-o", tmp_arg.as_ref()]);
         let output = command.output()?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);

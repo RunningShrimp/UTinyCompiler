@@ -106,7 +106,7 @@ pub(crate) fn discover_cargo_root(root: PathBuf) -> DiagnosticResult<ProjectInpu
         root: canon_root,
         manifest: Manifest {
             language_profile: RUST2024_PROFILE.to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             files: all_files,
         },
         workspace: Some(WorkspaceConfig {

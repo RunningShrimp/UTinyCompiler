@@ -11,7 +11,7 @@ use utiny_core::diagnostic_bag::DiagnosticBag;
 use utiny_core::diagnostic_explain::{ExplainExample, ExplainRule};
 use utiny_core::project::{
     C11_NATIVE_V5_PROFILE, C11_PROFILE, C11_V3_PROFILE, C23_V4_PROFILE, EntrySignaturePolicy,
-    IrVersion, ProfileDescriptor, ProjectInput, TARGET_VM64_V2,
+    IrVersion, ProfileDescriptor, ProjectInput, TARGET_NATIVE,
 };
 use utiny_core::source::{Snapshot, digest_bytes};
 use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};

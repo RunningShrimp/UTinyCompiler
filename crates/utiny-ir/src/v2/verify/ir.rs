@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
 use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-use utiny_core::project::{EntrySignaturePolicy, IrVersion, TARGET_VM64_V2, lookup_profile};
+use utiny_core::project::{EntrySignaturePolicy, IrVersion, TARGET_NATIVE, lookup_profile};
 
 use super::block::verify_block_with_imports;
 use super::function::{collect_locals, verify_initialization, verify_itables};
@@ -14,11 +14,11 @@ pub fn verify_ir_v2(
     program: ProgramIrV2,
     language_profile: &str,
 ) -> DiagnosticResult<VerifiedIrV2> {
-    if program.target != TARGET_VM64_V2 {
+    if program.target != TARGET_NATIVE {
         return Err(Diagnostic::target_limitation(
             "E-IR-TARGET",
             "IR v2 target is not supported",
-            "build the program for utiny-vm64-v2",
+            "build the program for native",
         ));
     }
     let Some(profile_desc) =
@@ -110,49 +110,9 @@ pub fn verify_ir_v2(
     verify_itables(&program.itables, &program.type_table, &program.functions)?;
 
     let mut names = BTreeSet::new();
-    let mut local_counts = Vec::with_capacity(program.functions.len());
     for func in &program.functions {
         if !names.insert(func.name.as_str()) {
             return Err(invalid("E-IR-FUNCTIONS", "function names must be unique"));
-        }
-        // Route C lazy stubs (design 2026-12-11 §3.2): a `__lazy:<key>` function
-        // is a placeholder swapped for its side-table body by the VM on first
-        // call. Verify the stub shape and its pairing instead of the body (the
-        // body is verified when materialized).
-        if let Some(key) = func.name.strip_prefix("__lazy:") {
-            // RA-2 side-table split: an empty map means the bodies ship in a
-            // companion `<artifact>.lazy` file; the driver re-attaches them
-            // before materialization, which still fails closed on a missing
-            // or mismatched body. With a non-empty map (legacy in-table
-            // layout) the pairing stays verified here.
-            if !program.lazy_functions.is_empty() {
-                let body = program.lazy_functions.get(key).ok_or_else(|| {
-                    invalid(
-                        "E-IR-LAZY-STUB",
-                        "lazy stub has no matching side-table body",
-                    )
-                })?;
-                if body.name != key
-                    || body.params.len() != func.params.len()
-                    || body.results.len() != func.results.len()
-                {
-                    return Err(invalid(
-                        "E-IR-LAZY-STUB",
-                        "lazy stub signature does not match its side-table body",
-                    ));
-                }
-            }
-            if func.blocks.len() != 1
-                || !func.blocks[0].instructions.is_empty()
-                || !matches!(func.blocks[0].terminator, TerminatorV2::Return { count: 0 })
-            {
-                return Err(invalid(
-                    "E-IR-LAZY-STUB",
-                    "lazy stub must be a single empty block returning nothing",
-                ));
-            }
-            local_counts.push(0usize);
-            continue;
         }
         for &ret_ty in &func.results {
             require_non_unit_type(&program.type_table, ret_ty)?;
@@ -207,12 +167,10 @@ pub fn verify_ir_v2(
             );
         }
         verify_initialization(func, &effects)?;
-        local_counts.push(locals.len());
     }
 
     Ok(VerifiedIrV2 {
         program,
-        local_counts,
         language_profile: language_profile.to_owned(),
     })
 }

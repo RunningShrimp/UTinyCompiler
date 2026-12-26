@@ -11,7 +11,7 @@ pub struct Comprehension {
 pub enum Constant {
     None,
     Bool(bool),
-    /// Canonical decimal string representation for arbitrary-precision `DetBigInt`.
+    /// Canonical decimal string representation for arbitrary-precision `BigInt`.
     Int(String),
     Float(f64),
     Complex(f64, f64),

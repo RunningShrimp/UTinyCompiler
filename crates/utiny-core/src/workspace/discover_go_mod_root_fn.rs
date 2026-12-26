@@ -64,7 +64,7 @@ pub(crate) fn discover_go_mod_root(root: PathBuf) -> DiagnosticResult<ProjectInp
         root: canon_root,
         manifest: Manifest {
             language_profile: GO1_V3_PROFILE.to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             files: all_files,
         },
         workspace: Some(WorkspaceConfig {
@@ -239,7 +239,7 @@ pub(crate) fn discover_compile_commands(
             } else {
                 C11_V3_PROFILE.to_owned()
             },
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             files: all_files,
         },
         workspace: Some(WorkspaceConfig {

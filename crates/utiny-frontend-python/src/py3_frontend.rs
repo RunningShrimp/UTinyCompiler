@@ -8,7 +8,7 @@ impl LanguageFrontend for Py3Frontend {
         ProfileDescriptor {
             profile: PY3_PROFILE.to_owned(),
             language_family: "python".to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: false,

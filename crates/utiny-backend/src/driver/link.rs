@@ -20,6 +20,7 @@ impl ToolchainDriver {
         debug: bool,
         link_dirs: &[PathBuf],
         link_libs: &[String],
+        sanitizers: &[String],
     ) -> DiagnosticResult<()> {
         if self.offline_only {
             return Err(native_config_error(
@@ -98,6 +99,10 @@ impl ToolchainDriver {
         if debug {
             command.arg("-g");
         }
+        if !sanitizers.is_empty() {
+            command.arg(format!("-fsanitize={}", sanitizers.join(",")));
+            command.arg("-fno-omit-frame-pointer");
+        }
         command.arg("-o").arg(&tmp_out);
         let output = command.output()?;
         if !output.status.success() {
@@ -147,6 +152,7 @@ impl ToolchainDriver {
         debug: bool,
         link_dirs: &[PathBuf],
         link_libs: &[String],
+        sanitizers: &[String],
     ) -> DiagnosticResult<()> {
         if self.offline_only {
             return Err(native_config_error(
@@ -200,6 +206,10 @@ impl ToolchainDriver {
         }
         if debug {
             command.arg("-g");
+        }
+        if !sanitizers.is_empty() {
+            command.arg(format!("-fsanitize={}", sanitizers.join(",")));
+            command.arg("-fno-omit-frame-pointer");
         }
         let tmp_out = out_path.with_extension("tmp");
         // Pin a deterministic install name / soname (NOT the temp output path,

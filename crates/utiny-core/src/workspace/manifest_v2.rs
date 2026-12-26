@@ -81,7 +81,7 @@ pub(super) fn load_v2(
             )
         })?;
         validate_target_triple(triple)?;
-        TARGET_VM64_V2.to_owned()
+        TARGET_NATIVE.to_owned()
     } else {
         validate_target(&raw.target)?;
         if let Some(triple) = workspace_triple.as_deref() {

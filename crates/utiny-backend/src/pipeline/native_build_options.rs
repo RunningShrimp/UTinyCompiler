@@ -23,6 +23,8 @@ pub struct NativeBuildOptions {
     pub link_libs: Vec<String>,
     /// Explicit utiny.abi.v1 target triple for this build (ABI-IDENT-06).
     pub target_triple: Option<String>,
+    /// LLVM sanitizers forwarded as `-fsanitize=<csv> -fno-omit-frame-pointer`.
+    pub sanitizers: Vec<String>,
 }
 
 impl Default for NativeBuildOptions {
@@ -38,6 +40,7 @@ impl Default for NativeBuildOptions {
             link_dirs: Vec::new(),
             link_libs: Vec::new(),
             target_triple: None,
+            sanitizers: Vec::new(),
         }
     }
 }
@@ -110,6 +113,9 @@ pub fn build_native_artifact_with_backend(
             ));
         }
     }
+    let sanitizers = crate::spi::validate_sanitizers(&opts.sanitizers)?;
+    let mut normalized_opts = opts.clone();
+    normalized_opts.sanitizers = sanitizers;
     if !backend.supports_emit(emit) {
         return Err(native_codegen_error(
             "E-NATIVE-EMIT-UNSUPPORTED",
@@ -121,7 +127,7 @@ pub fn build_native_artifact_with_backend(
             "pick an emit form the backend lists in `BackendDescriptor::supported_emits`",
         ));
     }
-    build_from_verified_ir(program, out_path, emit, opts, backend)
+    build_from_verified_ir(program, out_path, emit, &normalized_opts, backend)
 }
 
 /// The verified-IR-v2 route: `.ll` text, then objects, runtime archives and the link.
@@ -150,7 +156,8 @@ pub(super) fn build_from_verified_ir(
 
     // 3b. Toolchain forms: discover driver, compile .ll -> .o, stage runtime.
     let driver = discover_driver(opts)?;
-    let obj = driver.compile_ll_text_to_object(&ll_text, opts.opt_level, opts.debug)?;
+    let obj =
+        driver.compile_ll_text_to_object(&ll_text, opts.opt_level, opts.debug, &opts.sanitizers)?;
 
     let mut runtime_archives: Vec<PathBuf> = Vec::new();
     for comp in &comps {
@@ -159,6 +166,7 @@ pub(super) fn build_from_verified_ir(
             &opts.cache_dir,
             opts.opt_level,
             opts.safety_checks,
+            &opts.sanitizers,
         )?;
         runtime_archives.push(path);
     }
@@ -182,6 +190,7 @@ pub(super) fn codegen_options(opts: &NativeBuildOptions) -> CodegenOptions {
         opt_level: opts.opt_level,
         sources: opts.sources.clone(),
         target_triple: opts.target_triple.clone(),
+        sanitizers: opts.sanitizers.clone(),
     }
 }
 

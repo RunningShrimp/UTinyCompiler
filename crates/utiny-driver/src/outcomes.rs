@@ -2,13 +2,9 @@ use std::collections::BTreeMap;
 
 use utiny_core::diagnostic::{Diagnostic, TruncationMeta};
 use utiny_core::diagnostic_bag::FinalizedDiagnostics;
-use utiny_ir::v2::artifact::ARTIFACT_FORMAT_V2;
-use utiny_ir::v2::{
-    ProgramIrV2, RunLimitsV2, VerifiedIrV2, VerifiedModuleIrV2, VmExecResult, VmValue,
-    execute_v2_function_with_output, execute_v2_with_output,
-};
+use utiny_ir::v2::{ProgramIrV2, VerifiedIrV2, VerifiedModuleIrV2};
 
-use crate::artifact_io::{DiagnosticReport, RunOutput};
+use crate::artifact_io::DiagnosticReport;
 use crate::cache::Reuse;
 
 pub(crate) const BUILD_ID: &str = match option_env!("UTINY_BUILD_ID") {
@@ -74,27 +70,7 @@ impl CompiledProgram {
 
     pub fn artifact_format(&self) -> &'static str {
         match self {
-            Self::V2(_) => ARTIFACT_FORMAT_V2,
-        }
-    }
-
-    pub fn execute_entry(&self, limits: RunLimitsV2) -> Result<RunOutput, Box<Diagnostic>> {
-        match self {
-            Self::V2(verified) => {
-                let verified = utiny_ir::v2::materialize_lazy_functions(verified.clone())?;
-                execute_v2_with_output(&verified, limits).map(RunOutput::V2)
-            }
-        }
-    }
-
-    pub fn execute_v2_function(
-        &self,
-        name: &str,
-        args: &[VmValue],
-        limits: RunLimitsV2,
-    ) -> Result<VmExecResult, Box<Diagnostic>> {
-        match self {
-            Self::V2(verified) => execute_v2_function_with_output(verified, name, args, limits),
+            Self::V2(_) => "utiny.ir.v2",
         }
     }
 }

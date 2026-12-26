@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use utiny_core::diagnostic::{DiagnosticResult, SourceSpan};
 use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-use utiny_core::project::{IrVersion, TARGET_VM64_V2, lookup_profile};
+use utiny_core::project::{IrVersion, TARGET_NATIVE, lookup_profile};
 use utiny_core::source::digest_bytes;
 
 mod canonical_type;

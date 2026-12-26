@@ -108,19 +108,17 @@ impl<'a> Lexer<'a> {
     }
 }
 
+const MAX_BIGINT_BITS: usize = 65_536;
+
 pub(super) fn radix_to_decimal(digits: &str, base: u32) -> String {
-    let mut acc = DetBigInt::zero();
-    let b = DetBigInt::from_u64(u64::from(base));
+    let mut acc = BigInt::zero();
+    let b = BigInt::from_u64(u64::from(base));
     for ch in digits.chars() {
         let d = ch.to_digit(base).unwrap_or(0);
-        acc = match acc.checked_mul(&b) {
-            Ok(v) => v,
-            Err(_) => return "0".to_owned(),
-        };
-        acc = match acc.checked_add(&DetBigInt::from_u64(u64::from(d))) {
-            Ok(v) => v,
-            Err(_) => return "0".to_owned(),
-        };
+        acc = acc.mul(&b).add(&BigInt::from_u64(u64::from(d)));
+        if acc.bit_len() > MAX_BIGINT_BITS {
+            return "0".to_owned();
+        }
     }
     acc.to_decimal()
 }

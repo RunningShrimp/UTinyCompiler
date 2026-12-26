@@ -22,7 +22,7 @@ use utiny_core::diagnostic_bag::DiagnosticBag;
 use utiny_core::diagnostic_explain::ExplainRule;
 use utiny_core::project::{
     EntrySignaturePolicy, IrVersion, ProfileDescriptor, ProjectInput, RUST2024_PROFILE,
-    TARGET_VM64_V2,
+    TARGET_NATIVE,
 };
 use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};
 use utiny_frontend_spi::facts::AnalysisFacts;

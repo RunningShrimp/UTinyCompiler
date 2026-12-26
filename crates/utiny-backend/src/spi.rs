@@ -22,6 +22,8 @@ pub struct CodegenOptions {
     /// Explicit utiny.abi.v1 target triple; the module header and datalayout are
     /// stamped from it. `None` keeps the host default.
     pub target_triple: Option<String>,
+    /// Validated LLVM sanitizer passes (`address`, `undefined`, `thread`).
+    pub sanitizers: Vec<String>,
 }
 
 impl Default for CodegenOptions {
@@ -32,6 +34,7 @@ impl Default for CodegenOptions {
             opt_level: 0,
             sources: BTreeMap::new(),
             target_triple: None,
+            sanitizers: Vec::new(),
         }
     }
 }
@@ -44,8 +47,34 @@ impl CodegenOptions {
             opt_level: 0,
             sources,
             target_triple: None,
+            sanitizers: Vec::new(),
         }
     }
+}
+
+/// Validates and canonically sorts/deduplicates `--sanitize` names.
+/// Only `address`, `undefined`, and `thread` are permitted.
+pub fn validate_sanitizers(sanitizers: &[String]) -> DiagnosticResult<Vec<String>> {
+    let mut out = Vec::with_capacity(sanitizers.len());
+    for raw in sanitizers {
+        let name = raw.trim();
+        match name {
+            "address" | "undefined" | "thread" => {
+                if !out.iter().any(|existing: &String| existing == name) {
+                    out.push(name.to_owned());
+                }
+            }
+            _ => {
+                return Err(native_config_error(
+                    "E-NATIVE-SANITIZER-UNKNOWN",
+                    format!("unknown sanitizer '{name}'"),
+                    "supported sanitizers are: address, undefined, thread",
+                ));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// Supported downstream artifact forms.

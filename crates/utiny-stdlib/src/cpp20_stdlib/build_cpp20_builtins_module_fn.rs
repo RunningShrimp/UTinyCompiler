@@ -121,7 +121,7 @@ pub(super) fn build_cpp20_builtins_module() -> ModuleIrV2 {
     let mut module = ModuleIrV2 {
         module_id: "libcpp20.builtins".to_owned(),
         language_profile: CPP20_PROFILE.to_owned(),
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:libcpp20-utiny-v1".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),

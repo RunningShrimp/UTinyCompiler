@@ -122,7 +122,7 @@ impl LanguageFrontend for Go1V2Frontend {
         ProfileDescriptor {
             profile: GO1_PROFILE.to_owned(),
             language_family: "go".to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: false,
             allow_inserted_lex_spans: true,

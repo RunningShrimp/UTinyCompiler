@@ -1,7 +1,5 @@
 use super::*;
 
-pub(super) static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
 #[derive(Debug)]
 pub enum CommandError {
     Failed(Box<Diagnostic>),
@@ -76,16 +74,16 @@ impl From<CompileFailure> for DiagnosticReport {
 }
 
 #[derive(Debug, Clone)]
-pub struct ArtifactIdentity {
+pub struct NativeArtifactIdentity {
     pub snapshot_id: String,
     pub artifact_digest: String,
     pub target: String,
     pub format: String,
 }
 
-/// Native (`--target native`) build request mirroring the CLI contract
-/// (`SPEC-NATIVE-001` §3): emit form, backend, optimization, debug, safety, and
-/// toolchain overrides. Defaults: `exe` emit, `llvm-ir` backend, opt 0, safety on.
+/// Native build request mirroring the CLI contract (`SPEC-NATIVE-001` §3):
+/// emit form, backend, optimization, debug, safety, sanitizers, and toolchain
+/// overrides. Defaults: `exe` emit, `llvm-ir` backend, opt 0, safety on.
 #[derive(Debug, Clone)]
 pub struct NativeBuildRequest {
     /// Downstream `CodegenBackend` id: `llvm-ir` (reads verified IR v2).
@@ -103,6 +101,8 @@ pub struct NativeBuildRequest {
     pub link_libs: Vec<String>,
     /// Explicit utiny.abi.v1 target triple (ABI-IDENT-06); None = host.
     pub target_triple: Option<String>,
+    /// LLVM sanitizers forwarded as `-fsanitize=<csv> -fno-omit-frame-pointer`.
+    pub sanitizers: Vec<String>,
 }
 
 impl Default for NativeBuildRequest {
@@ -119,29 +119,17 @@ impl Default for NativeBuildRequest {
             link_dirs: Vec::new(),
             link_libs: Vec::new(),
             target_triple: None,
+            sanitizers: Vec::new(),
         }
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct BuildArtifactResult {
-    pub identity: ArtifactIdentity,
+pub struct NativeBuildResult {
+    pub identity: NativeArtifactIdentity,
     pub warnings: Vec<Diagnostic>,
     pub sources: BTreeMap<String, String>,
     pub reuse: Reuse,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RunOutput {
-    V2(VmExecResult),
-}
-
-pub fn check(manifest_path: &Path) -> Result<String, CommandError> {
-    Session::new().check_manifest(manifest_path)
-}
-
-pub fn build(manifest_path: &Path, output: &Path) -> Result<ArtifactIdentity, CommandError> {
-    Session::new().build_manifest(manifest_path, output)
 }
 
 impl Session {
@@ -152,48 +140,16 @@ impl Session {
         Ok(snapshot_id)
     }
 
-    pub fn build_manifest(
-        &self,
-        manifest_path: &Path,
-        output: &Path,
-    ) -> Result<ArtifactIdentity, CommandError> {
-        let mut input = read_project(manifest_path).map_err(CommandError::Invalid)?;
-        let mut cache = self.cache_access(&input);
-        let (compiled, _, _) = compile_any_with_session(self, &input, &mut cache)?;
-        publish_build(&mut input, &compiled, output)
-    }
-
-    pub fn build_project_artifact(
-        &self,
-        input: &ProjectInput,
-        output: &Path,
-    ) -> Result<BuildArtifactResult, DiagnosticReport> {
-        let mut input = input.clone();
-        let mut cache = self.cache_access(&input);
-        let (compiled, warnings, sources) =
-            compile_any_with_session(self, &input, &mut cache).map_err(DiagnosticReport::from)?;
-        let reuse = cache.reuse;
-        let identity =
-            publish_build(&mut input, &compiled, output).map_err(DiagnosticReport::from)?;
-        Ok(BuildArtifactResult {
-            identity,
-            warnings,
-            sources,
-            reuse,
-        })
-    }
-
     /// Builds the project into a standalone native artifact (`--target native`,
     /// `SPEC-NATIVE-001` AC-NATIVE-02/05/08). Compiles the whole program via the
     /// normal frontend/verify pipeline, then lowers it through the requested
-    /// `utiny-backend` backend into the requested `EmitKind` instead of the
-    /// default `.utir` envelope. An unknown backend id is a usage error.
+    /// `utiny-backend` backend into the requested `EmitKind`.
     pub fn build_native_artifact(
         &self,
         input: &ProjectInput,
         output: &Path,
         request: &NativeBuildRequest,
-    ) -> Result<BuildArtifactResult, DiagnosticReport> {
+    ) -> Result<NativeBuildResult, DiagnosticReport> {
         // Native builds permit native-external imports (`-L DIR -l LIB` library
         // symbols survive whole-program linking as `extern_imports`, AC-NATIVE-07).
         let mut cache = self.cache_access(input);
@@ -216,14 +172,11 @@ impl Session {
             link_dirs: request.link_dirs.clone(),
             link_libs: request.link_libs.clone(),
             target_triple: request.target_triple.clone(),
+            sanitizers: request.sanitizers.clone(),
         };
         let backend = utiny_backend::registry::BackendRegistry::builtin()
             .get(&request.backend)
             .map_err(|d| DiagnosticReport::from(CommandError::Invalid(d)))?;
-        // Route C (design 2026-12-11 §3.2): native lowering consumes real
-        // bodies — materialize lazy side-table stubs before codegen.
-        let verified = &utiny_ir::v2::materialize_lazy_functions(verified.clone())
-            .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
         // AC-NATIVE-07: emit the suppressible W-NATIVE-SAFETY-DISABLED warning when
         // the user explicitly disables deterministic safety traps. Under
         // --deny-warnings, upgrade to an error and abort before building/publishing
@@ -232,7 +185,7 @@ impl Session {
             let mut w = Diagnostic::project_config(
                 "W-NATIVE-SAFETY-DISABLED",
                 "deterministic runtime safety checks are disabled for this native build",
-                "div-by-zero / overflow / bounds / null / shift / cast traps are suppressed; re-enable with `--safety-checks on` (default) to reproduce the VM's deterministic trap behavior",
+                "div-by-zero / overflow / bounds / null / shift / cast traps are suppressed; re-enable with `--safety-checks on` (default) for deterministic trap behavior",
             );
             if self.deny_warnings {
                 w.severity = "error".to_owned();
@@ -258,8 +211,8 @@ impl Session {
         )
         .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
         let artifact_bytes = std::fs::read(&info.artifact_path).unwrap_or_default();
-        Ok(BuildArtifactResult {
-            identity: ArtifactIdentity {
+        Ok(NativeBuildResult {
+            identity: NativeArtifactIdentity {
                 snapshot_id: compiled.snapshot_id().to_owned(),
                 artifact_digest: digest_bytes(&artifact_bytes),
                 target: "native".to_owned(),
@@ -269,15 +222,5 @@ impl Session {
             sources,
             reuse,
         })
-    }
-
-    pub fn build_manifest_report(
-        &self,
-        manifest_path: &Path,
-        output: &Path,
-    ) -> Result<BuildArtifactResult, DiagnosticReport> {
-        let input = read_project(manifest_path)
-            .map_err(|d| DiagnosticReport::from(CommandError::Invalid(d)))?;
-        self.build_project_artifact(&input, output)
     }
 }

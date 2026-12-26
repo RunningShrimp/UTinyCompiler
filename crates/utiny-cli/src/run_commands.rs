@@ -1,7 +1,8 @@
 use super::*;
 
-/// Separates native-target flags (`--target/--backend/--emit/--opt-level/--debug/
-/// --safety-checks/--cc/--linker`) from the remaining build arguments.
+/// Separates native build flags (`--target/--target-triple/--backend/--emit/
+/// --opt-level/--debug/--safety-checks/--sanitize/--cc/--linker/-L/-l`) from
+/// the remaining build arguments.
 pub(crate) fn split_native_flags(
     args: Vec<OsString>,
 ) -> Result<(NativeOpts, Vec<OsString>), Error> {
@@ -13,7 +14,16 @@ pub(crate) fn split_native_flags(
         match s.as_str() {
             "--target" => {
                 let v = value_after(&mut iter, "--target")?;
-                native.target = Some(v.to_string_lossy().into_owned());
+                let t = v.to_string_lossy().into_owned();
+                if t.starts_with("utiny-vm") {
+                    return Err(Error::Usage(format!(
+                        "target `{t}` has been removed with the built-in VM; use `--target native` (the default)"
+                    )));
+                }
+                if t != "native" {
+                    return Err(Error::Usage(format!("--target accepts native (got {t})")));
+                }
+                native.target = Some(t);
             }
             "--target-triple" => {
                 let v = value_after(&mut iter, "--target-triple")?;
@@ -33,12 +43,16 @@ pub(crate) fn split_native_flags(
                 let v = value_after(&mut iter, "--emit")?;
                 let e = v.to_string_lossy().into_owned();
                 match e.as_str() {
-                    "utir" | "exe" | "obj" | "staticlib" | "cdylib" | "llvm-ir" => {
-                        native.emit = Some(e)
+                    "exe" | "obj" | "staticlib" | "cdylib" | "llvm-ir" => native.emit = Some(e),
+                    "utir" => {
+                        return Err(Error::Usage(
+                            "--emit utir has been removed; use exe|obj|staticlib|cdylib|llvm-ir"
+                                .to_owned(),
+                        ));
                     }
                     _ => {
                         return Err(Error::Usage(format!(
-                            "--emit accepts utir|exe|obj|staticlib|cdylib|llvm-ir (got {e})"
+                            "--emit accepts exe|obj|staticlib|cdylib|llvm-ir (got {e})"
                         )));
                     }
                 }
@@ -69,6 +83,24 @@ pub(crate) fn split_native_flags(
                     }
                 });
             }
+            "--sanitize" => {
+                let v = value_after(&mut iter, "--sanitize")?;
+                parse_sanitize_list(&v.to_string_lossy(), &mut native.sanitizers)?;
+            }
+            _ if s.starts_with("--sanitize=") => {
+                parse_sanitize_list(&s["--sanitize=".len()..], &mut native.sanitizers)?;
+            }
+            "--miri" => {
+                return Err(Error::Usage(
+                    "--miri has been removed; use `--sanitize address,undefined`".to_owned(),
+                ));
+            }
+            "--explore-concurrency" => {
+                return Err(Error::Usage(
+                    "--explore-concurrency has been removed with the built-in VM; use `--sanitize thread`"
+                        .to_owned(),
+                ));
+            }
             "--cc" => {
                 let v = value_after(&mut iter, "--cc")?;
                 native.cc = Some(PathBuf::from(v));
@@ -97,54 +129,23 @@ pub(crate) fn split_native_flags(
     Ok((native, rest))
 }
 
-pub(crate) fn cmd_run(
-    args: impl Iterator<Item = OsString>,
-    mut opts: CommonOpts,
-) -> Result<ExitCode, Error> {
-    let rest = split_common_flags(args, "run", &mut opts)?;
-    let options = run_options(rest.into_iter())?;
-    let err_fmt = opts.effective_error_format();
-    if let Some(code) = options.run_explore(err_fmt)? {
-        return Ok(code);
+fn parse_sanitize_list(raw: &str, out: &mut Vec<String>) -> Result<(), Error> {
+    if raw.trim().is_empty() {
+        return Err(Error::Usage(
+            "--sanitize requires a comma-separated list of address, undefined, or thread"
+                .to_owned(),
+        ));
     }
-    let run_result = if options.miri {
-        artifact_io::run_any_miri(
-            options.path()?,
-            options.snapshot()?,
-            options.digest()?,
-            options.limits()?,
-            options.max_frames()?,
-        )
-    } else {
-        artifact_io::run_any_with_frame_limit(
-            options.path()?,
-            options.snapshot()?,
-            options.digest()?,
-            options.limits()?,
-            options.max_frames()?,
-        )
-    };
-    let (identity, outcome) =
-        run_result.map_err(|err| Error::Report(DiagnosticReport::from(err), err_fmt))?;
-    report_identity(&identity);
-    match outcome {
-        RunOutput::V2(exec_res) => {
-            if !exec_res.stdout.is_empty() {
-                print!("{}", String::from_utf8_lossy(&exec_res.stdout));
-            }
-            if !exec_res.stderr.is_empty() {
-                eprint!("{}", String::from_utf8_lossy(&exec_res.stderr));
-            }
-            if exec_res.values.is_empty() {
-                println!("language_result: unit");
-            } else {
-                let rendered: Vec<String> =
-                    exec_res.values.iter().map(|v| v.display_cli()).collect();
-                println!("language_result: {}", rendered.join(", "));
-            }
+    for part in raw.split(',') {
+        let name = part.trim();
+        if name.is_empty() {
+            return Err(Error::Usage(
+                "--sanitize contains an empty sanitizer name".to_owned(),
+            ));
         }
+        out.push(name.to_owned());
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 pub(crate) fn cmd_graph(
@@ -272,15 +273,4 @@ pub(crate) fn compiler_session(base_dir: &Path, opts: &CommonOpts) -> Session {
         s = s.with_max_diagnostics(max_err);
     }
     s
-}
-
-pub(crate) struct RunOptions {
-    pub(crate) artifact: Option<OsString>,
-    pub(crate) snapshot: Option<OsString>,
-    pub(crate) digest: Option<OsString>,
-    pub(crate) max_steps: Option<OsString>,
-    pub(crate) max_frames: Option<OsString>,
-    pub(crate) miri: bool,
-    pub(crate) explore: bool,
-    pub(crate) explore_max_schedules: Option<OsString>,
 }

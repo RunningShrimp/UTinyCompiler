@@ -14,6 +14,7 @@ impl ToolchainDriver {
         ll_text: &str,
         opt_level: u8,
         debug: bool,
+        sanitizers: &[String],
     ) -> DiagnosticResult<Vec<u8>> {
         if self.offline_only {
             return Err(native_config_error(
@@ -40,6 +41,10 @@ impl ToolchainDriver {
         // !DILocation) into real __debug_* object sections for lldb (AC-NATIVE-06).
         if debug {
             command.arg("-g");
+        }
+        if !sanitizers.is_empty() {
+            command.arg(format!("-fsanitize={}", sanitizers.join(",")));
+            command.arg("-fno-omit-frame-pointer");
         }
         command.args(["-o", "-", "-"]);
         let output = command.output_with_stdin(ll_text.as_bytes())?;

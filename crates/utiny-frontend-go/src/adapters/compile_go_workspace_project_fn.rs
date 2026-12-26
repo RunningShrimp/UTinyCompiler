@@ -67,7 +67,7 @@ impl LanguageFrontend for Go1V3Frontend {
         ProfileDescriptor {
             profile: GO1_V3_PROFILE.to_owned(),
             language_family: "go".to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: true,
@@ -188,7 +188,7 @@ impl LanguageFrontend for Go127V4Frontend {
         ProfileDescriptor {
             profile: GO1_27_V4_PROFILE.to_owned(),
             language_family: "go".to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: true,

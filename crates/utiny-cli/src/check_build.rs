@@ -107,22 +107,16 @@ pub(crate) fn cmd_check(
     mut opts: CommonOpts,
 ) -> Result<ExitCode, Error> {
     let rest = split_common_flags(args, "check", &mut opts)?;
-    let mut miri = false;
-    let mut rest_options = Vec::new();
-    for arg in rest {
-        if arg.as_os_str() == std::ffi::OsStr::new("--miri") {
-            if miri {
-                return Err(Error::Usage(
-                    "--miri may only be passed once to check".to_owned(),
-                ));
-            }
-            miri = true;
-        } else {
-            rest_options.push(arg);
+    for arg in &rest {
+        if arg.as_os_str() == OsStr::new("--miri") {
+            return Err(Error::Usage(
+                "--miri has been removed; build with `utiny build --sanitize address,undefined` instead"
+                    .to_owned(),
+            ));
         }
     }
     let [manifest, root, ccdb] = parse_options(
-        rest_options.into_iter(),
+        rest.into_iter(),
         ["--manifest", "--root", "--compile-commands"],
     )?;
     let err_fmt = opts.effective_error_format();
@@ -133,11 +127,7 @@ pub(crate) fn cmd_check(
         err_fmt,
     )?;
     let session = compiler_session(&default_cache_base, &opts);
-    let outcome = if miri {
-        session.check_miri(&input)
-    } else {
-        session.check(&input)
-    };
+    let outcome = session.check(&input);
     if !outcome.diagnostics.is_empty() {
         let rendered = render::render_by_format(
             err_fmt,
@@ -172,36 +162,16 @@ pub(crate) fn cmd_build(
 ) -> Result<ExitCode, Error> {
     let rest = split_common_flags(args, "build", &mut opts)?;
     let (native, rest) = split_native_flags(rest)?;
-    if native.target_triple.is_some() && !native.is_native() {
-        return Err(Error::Usage(
-            "--target-triple requires --target native".to_owned(),
-        ));
-    }
-    // `--emit utir` under `--target native` emits the verified `.utir` envelope
-    // (the same artifact as a plain build), so native-codegen-only flags have no
-    // effect there and are rejected instead of being silently dropped.
-    if native.is_native() && native.emit.as_deref() == Some("utir") {
-        for (present, flag) in [
-            (native.backend.is_some(), "--backend"),
-            (native.cc.is_some(), "--cc"),
-            (native.linker.is_some(), "--linker"),
-            (!native.link_dirs.is_empty(), "-L"),
-            (!native.link_libs.is_empty(), "-l"),
-            (native.target_triple.is_some(), "--target-triple"),
-        ] {
-            if present {
-                return Err(Error::Usage(format!(
-                    "{flag} is not valid with --emit utir"
-                )));
-            }
-        }
-    }
     let [manifest, root, ccdb, output] = parse_options(
         rest.into_iter(),
         ["--manifest", "--root", "--compile-commands", "--out"],
     )?;
     let output = required(output.as_deref(), "--out")?;
     let err_fmt = opts.effective_error_format();
+    let validated_sanitizers = utiny_backend::spi::validate_sanitizers(&native.sanitizers)
+        .map_err(|d| Error::Report(DiagnosticReport::from(CommandError::Invalid(d)), err_fmt))?;
+    let mut native = native;
+    native.sanitizers = validated_sanitizers;
     let (input, default_cache_base) = resolve_cli_project(
         manifest.as_deref(),
         root.as_deref(),
@@ -209,20 +179,9 @@ pub(crate) fn cmd_build(
         err_fmt,
     )?;
     let session = compiler_session(&default_cache_base, &opts);
-    if native.is_native() && native.emit.as_deref() != Some("utir") {
-        let request = native.into_request(opts.cache_dir.clone());
-        let res = session
-            .build_native_artifact(&input, Path::new(output), &request)
-            .map_err(|report| Error::Report(report, err_fmt))?;
-        if !res.warnings.is_empty() {
-            let rendered = render::render_by_format(err_fmt, &res.warnings, &res.sources, 0, None);
-            eprint!("{rendered}");
-        }
-        report_identity(&res.identity);
-        return Ok(ExitCode::SUCCESS);
-    }
+    let request = native.into_request(opts.cache_dir.clone());
     let res = session
-        .build_project_artifact(&input, Path::new(output))
+        .build_native_artifact(&input, Path::new(output), &request)
         .map_err(|report| Error::Report(report, err_fmt))?;
     if !res.warnings.is_empty() {
         let rendered = render::render_by_format(err_fmt, &res.warnings, &res.sources, 0, None);
@@ -232,11 +191,8 @@ pub(crate) fn cmd_build(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Native (`--target native`) CLI options collected from the build command line
-/// (`SPEC-NATIVE-001` §3). `--target native` switches the artifact from `.utir`
-/// to a standalone native artifact (unless `--emit utir` is given, which emits
-/// the `.utir` envelope instead); defaults then apply (`llvm-ir` backend, exe
-/// emit, opt 0, safety on).
+/// Native build CLI options collected from `utiny build` (`SPEC-NATIVE-001` §3).
+/// Defaults to `--target native --emit exe --backend llvm-ir --opt-level 0 --safety-checks on`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct NativeOpts {
     pub(crate) target: Option<String>,
@@ -245,6 +201,7 @@ pub(crate) struct NativeOpts {
     pub(crate) opt_level: Option<u8>,
     pub(crate) debug: bool,
     pub(crate) safety_checks: Option<bool>,
+    pub(crate) sanitizers: Vec<String>,
     pub(crate) cc: Option<PathBuf>,
     pub(crate) linker: Option<PathBuf>,
     pub(crate) link_dirs: Vec<PathBuf>,
@@ -253,27 +210,18 @@ pub(crate) struct NativeOpts {
 }
 
 impl NativeOpts {
-    fn is_native(&self) -> bool {
-        self.target.as_deref() == Some("native")
-    }
-
     fn into_request(
         self,
         cache_dir: Option<PathBuf>,
     ) -> utiny_driver::artifact_io::NativeBuildRequest {
         use utiny_driver::artifact_io::NativeBuildRequest;
         let emit = match self.emit.as_deref() {
-            None => utiny_backend::spi::EmitKind::Executable,
-            Some("exe") => utiny_backend::spi::EmitKind::Executable,
+            None | Some("exe") => utiny_backend::spi::EmitKind::Executable,
             Some("obj") => utiny_backend::spi::EmitKind::Object,
             Some("staticlib") => utiny_backend::spi::EmitKind::StaticLib,
             Some("cdylib") => utiny_backend::spi::EmitKind::SharedLib,
             Some("llvm-ir") => utiny_backend::spi::EmitKind::LlvmIr,
-            // `--emit utir` never reaches `into_request`: `cmd_build` routes it
-            // to the `.utir` envelope path before building a native request.
-            Some(other) => {
-                unreachable!("invalid --emit {other}")
-            }
+            Some(other) => unreachable!("invalid --emit {other}"),
         };
         NativeBuildRequest {
             backend: self
@@ -289,6 +237,7 @@ impl NativeOpts {
             link_dirs: self.link_dirs,
             link_libs: self.link_libs,
             target_triple: self.target_triple,
+            sanitizers: self.sanitizers,
         }
     }
 }

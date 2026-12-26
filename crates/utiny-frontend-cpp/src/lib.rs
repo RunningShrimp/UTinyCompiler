@@ -20,7 +20,7 @@ use utiny_core::diagnostic::{Diagnostic, DiagnosticResult, DiagnosticSuggestion,
 use utiny_core::diagnostic_bag::DiagnosticBag;
 use utiny_core::diagnostic_explain::ExplainRule;
 use utiny_core::project::{
-    CPP20_PROFILE, EntrySignaturePolicy, IrVersion, ProfileDescriptor, ProjectInput, TARGET_VM64_V2,
+    CPP20_PROFILE, EntrySignaturePolicy, IrVersion, ProfileDescriptor, ProjectInput, TARGET_NATIVE,
 };
 use utiny_core::source::{Snapshot, digest_bytes};
 use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};

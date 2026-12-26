@@ -6,10 +6,7 @@ use render::ErrorFormat;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use utiny_driver::artifact_io::{
-    self, ArtifactIdentity, CommandError, DEFAULT_MAX_FRAMES, DiagnosticReport, MAX_FRAME_BUDGET,
-    MAX_STEP_BUDGET, RunLimits, RunOutput,
-};
+use utiny_driver::artifact_io::{self, CommandError, DiagnosticReport, NativeArtifactIdentity};
 use utiny_driver::diagnostics::MAX_DIAGNOSTICS_CAP;
 use utiny_driver::{CacheMode, ProjectInput, Session};
 
@@ -24,10 +21,9 @@ use command_line::{
     CommonOpts, Error, dispatch, parse_cache_max_bytes, parse_error_format, parse_jobs,
     parse_max_errors,
 };
-use options::{parse_options, report_identity, required, run_options, text_option, value_after};
+use options::{parse_options, report_identity, required, text_option, value_after};
 use run_commands::{
-    RunOptions, cmd_explain, cmd_graph, cmd_run, compiler_session, resolve_cli_project,
-    split_native_flags,
+    cmd_explain, cmd_graph, compiler_session, resolve_cli_project, split_native_flags,
 };
 use subcommand_help_fn::subcommand_help;
 

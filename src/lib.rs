@@ -1,3 +1,4 @@
+pub use utiny_backend as backend;
 pub use utiny_core::{
     Applicability, Diagnostic, DiagnosticBag, DiagnosticFingerprint, DiagnosticLimits,
     DiagnosticLocation, DiagnosticSuggestion, EntrySignaturePolicy, ExplainExample,
@@ -11,7 +12,7 @@ pub use utiny_core::{
 };
 pub use utiny_driver as driver;
 pub use utiny_driver::artifact_io::{
-    ArtifactIdentity, BuildArtifactResult, CommandError, DiagnosticReport, RunLimits, RunOutput,
+    CommandError, DiagnosticReport, NativeArtifactIdentity, NativeBuildRequest, NativeBuildResult,
 };
 pub use utiny_driver::{
     BodyReuse, BuildOutcome, CacheMode, CheckOutcome, CompiledProgram, DependencyGraph, FileReuse,

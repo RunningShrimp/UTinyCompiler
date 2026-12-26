@@ -5,7 +5,7 @@ impl LanguageFrontend for C11V3Frontend {
         ProfileDescriptor {
             profile: C11_V3_PROFILE.to_owned(),
             language_family: "c".to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: false,
@@ -120,7 +120,7 @@ impl LanguageFrontend for C23V4Frontend {
         ProfileDescriptor {
             profile: C23_V4_PROFILE.to_owned(),
             language_family: "c".to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: false,

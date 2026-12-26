@@ -124,8 +124,22 @@ impl CodegenBackend for LlvmIrBackend {
                 rule: "the requested `--emit` form is not supported by the selected backend for the current compilation phase".to_owned(),
                 applicable_profiles: vec!["*".to_owned()],
                 examples: vec![ExplainExample {
-                    bad: "utiny build --target utiny-vm64-v2 --emit exe".to_owned(),
+                    bad: "utiny build --emit utir".to_owned(),
                     good: "utiny build --target native --emit exe".to_owned(),
+                    note: None,
+                }],
+            },
+            ExplainRule {
+                explain_id: "E-NATIVE-SANITIZER-UNKNOWN".to_owned(),
+                code: "E-NATIVE-SANITIZER-UNKNOWN".to_owned(),
+                category: "project_config".to_owned(),
+                stage: "project_input".to_owned(),
+                summary: "Unknown sanitizer requested via --sanitize".to_owned(),
+                rule: "only LLVM sanitizers `address`, `undefined`, and `thread` are supported by `--sanitize`".to_owned(),
+                applicable_profiles: vec!["*".to_owned()],
+                examples: vec![ExplainExample {
+                    bad: "utiny build --sanitize memory".to_owned(),
+                    good: "utiny build --sanitize address,undefined".to_owned(),
                     note: None,
                 }],
             },
@@ -135,7 +149,7 @@ impl CodegenBackend for LlvmIrBackend {
                 category: "project_config".to_owned(),
                 stage: "project_input".to_owned(),
                 summary: "Deterministic runtime safety checks are disabled for this native build".to_owned(),
-                rule: "`--safety-checks off` suppresses deterministic div-by-zero / overflow / bounds / null / shift / cast traps in the emitted native binary; the result is faster but no longer reproduces the VM's deterministic trap behavior on invalid programs".to_owned(),
+                rule: "`--safety-checks off` suppresses deterministic div-by-zero / overflow / bounds / null / shift / cast traps in the emitted native binary; the result is faster but no longer traps deterministically on invalid operations".to_owned(),
                 applicable_profiles: vec!["*".to_owned()],
                 examples: vec![ExplainExample {
                     bad: "utiny build --target native --safety-checks off  # silent UB on div-by-zero".to_owned(),
@@ -223,7 +237,7 @@ impl CodegenBackend for LlvmIrBackend {
                 applicable_profiles: vec!["*".to_owned()],
                 examples: vec![ExplainExample {
                     bad: "utiny build --target native --backend llvm-ir  # on a c11-native/0.5 project that uses `asm`".to_owned(),
-                    good: "// replace inline assembly with portable C until Wave 2 LLVM InlineAsm/CallBr lands; the VM refuses it as E-VM-ASM".to_owned(),
+                    good: "// replace inline assembly with portable C until Wave 2 LLVM InlineAsm/CallBr lands".to_owned(),
                     note: None,
                 }],
             },

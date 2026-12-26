@@ -3,7 +3,7 @@
 
 use std::sync::OnceLock;
 
-use utiny_core::project::TARGET_VM64_V2;
+use utiny_core::project::TARGET_NATIVE;
 use utiny_ir::v2::module::{
     LibraryArchive, ModuleIrV2, VerifiedLibraryArchive, verify_module_ir_v2,
 };
@@ -33,7 +33,7 @@ pub fn c11_stdlib_archive() -> &'static VerifiedLibraryArchive {
             compile_single_tu_module(
                 "libc.string",
                 LIBC_STRING_SRC,
-                TARGET_VM64_V2,
+                TARGET_NATIVE,
                 "sha256:libc-utiny-v1",
             )
             .expect("compile libc.string"),
@@ -43,7 +43,7 @@ pub fn c11_stdlib_archive() -> &'static VerifiedLibraryArchive {
             compile_single_tu_module(
                 "libc.ctype",
                 LIBC_CTYPE_SRC,
-                TARGET_VM64_V2,
+                TARGET_NATIVE,
                 "sha256:libc-utiny-v1",
             )
             .expect("compile libc.ctype"),
@@ -53,7 +53,7 @@ pub fn c11_stdlib_archive() -> &'static VerifiedLibraryArchive {
             compile_single_tu_module(
                 "libc.stdlib_core",
                 LIBC_STDLIB_CORE_SRC,
-                TARGET_VM64_V2,
+                TARGET_NATIVE,
                 "sha256:libc-utiny-v1",
             )
             .expect("compile libc.stdlib_core"),

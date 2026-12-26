@@ -35,26 +35,16 @@ pub(super) struct RuleMeta<'a> {
 
 fn default_example_for_code(code: &str, stage: &str, summary: &str, rule: &str) -> ExplainExample {
     match code {
-        c if c.starts_with("E-ARTIFACT-") => ExplainExample {
-            bad: format!("utiny run --artifact corrupted.utir   // triggers {c}"),
-            good: "utiny build --manifest project.json --out app.utir && utiny run --artifact app.utir".to_owned(),
-            note: Some(rule.to_owned()),
-        },
         c if c.starts_with("E-PROJECT-") || c.starts_with("E-MANIFEST-") || c.starts_with("E-INPUT-") => {
             ExplainExample {
                 bad: format!("// invalid project.json / workspace input triggering {c}"),
-                good: "{\"language_profile\":\"c11/0.3\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"]}".to_owned(),
+                good: "{\"language_profile\":\"c11/0.3\",\"target\":\"native\",\"files\":[\"main.c\"]}".to_owned(),
                 note: Some(rule.to_owned()),
             }
         }
         c if c.starts_with("E-IR-") || c.starts_with("E-MOD-") => ExplainExample {
             bad: format!("// malformed IR or module payload failing verifier ({c})"),
-            good: "// emit verified IR via `utiny build` before passing to `utiny run`".to_owned(),
-            note: Some(rule.to_owned()),
-        },
-        c if c.starts_with("E-VM-") => ExplainExample {
-            bad: format!("// runtime operation violating deterministic VM safety ({c}: {summary})"),
-            good: "// guard operands/bounds/budgets before executing the operation".to_owned(),
+            good: "// check and compile valid source via `utiny check` / `utiny build`".to_owned(),
             note: Some(rule.to_owned()),
         },
         c if c.starts_with("E-LINK-") => ExplainExample {

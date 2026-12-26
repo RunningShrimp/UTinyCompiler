@@ -1,30 +1,19 @@
 pub mod analysis;
-pub mod artifact;
-pub mod bigint;
-pub mod dyn_runtime;
 pub mod inst;
 pub mod inst_span;
 pub use inst_span::instruction_span;
 pub mod linker;
-pub mod materialize;
-pub mod memory;
 pub mod module;
 pub mod types;
 pub(crate) mod unwind_scan;
 pub mod verify;
-pub mod vm;
 
-pub use artifact::{ARTIFACT_FORMAT_V2, AnyVerifiedArtifact, ArtifactV2, VerifiedArtifactV2};
-pub use bigint::{BigIntError, DetBigInt, MAX_BIGINT_BITS};
-pub use dyn_runtime::{DynHashKey, DynVal};
 pub use inst::{
     BlockIrV2, CastMode, CompareOpV2, ComplexOp, DynBinaryOp, DynContainerOp, DynLiteral,
     DynUnaryOp, FloatOp, FunctionIrV2, ITableDef, InstructionV2, IntOp, OverflowMode, ProgramIrV2,
     SelectCaseOp, StdlibBuiltinOp, TerminatorV2, VerifiedIrV2,
 };
 pub use linker::{link_modules_v2, link_modules_v2_bag, link_modules_v2_bag_extern};
-pub use materialize::{has_lazy_stubs, materialize_lazy_functions};
-pub use memory::{AllocKind, MemoryStore, PtrHandle};
 pub use module::{
     ExportFunc, ImportFunc, LIBRARY_FORMAT_V1, LibraryArchive, MODULE_FORMAT_V1, ModuleArtifact,
     ModuleIrV2, VerifiedLibraryArchive, VerifiedModuleIrV2, verify_module_ir_v2,
@@ -34,9 +23,4 @@ pub use types::{
     MAX_TYPE_DEPTH, MAX_TYPE_TABLE_ENTRIES, NominalId, Qualifiers, StructFieldDef,
     TaggedVariantDef, TypeId, TypeKind, TypeTable, UnionFieldDef,
 };
-pub use verify::{check_module_undefined_behavior, verify_ir_v2};
-pub use vm::{
-    BlockedSite, DeadlockTrace, ExploreConfig, ExploreReport, RunLimitsV2, VmExecResult, VmValue,
-    execute_v2, execute_v2_function, execute_v2_function_with_output, execute_v2_with_output,
-    explore_concurrency_v2,
-};
+pub use verify::verify_ir_v2;

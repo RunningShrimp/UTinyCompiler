@@ -17,19 +17,16 @@ mod abi;
 mod abi_planned;
 mod aliases;
 mod api;
-mod artifact;
 mod c11;
 mod constraints;
 mod driver_cli;
 mod enrich;
 mod examples;
-mod expl;
 mod go1;
 mod imports;
 mod ir_primitives;
 mod ir_verify;
 mod linker;
-mod miri;
 mod preprocessor;
 mod project;
 mod project_limits;
@@ -39,8 +36,6 @@ mod strict_checks;
 mod support;
 mod type_entries_1;
 mod type_entries_2;
-mod ub;
-mod vm;
 
 pub use api::{
     build_explain_registry, enrich_diagnostic, enrich_diagnostics, enrich_diagnostics_for_profile,
@@ -52,7 +47,6 @@ pub fn core_explain_registry() -> ExplainRegistry {
     let mut reg = ExplainRegistry::new();
     abi::add_abi_rules(&mut reg);
     abi_planned::add_abi_planned_rules(&mut reg);
-    artifact::add_artifact_rules(&mut reg);
     c11::add_c11_rules(&mut reg);
     go1::add_go1_rules(&mut reg);
     driver_cli::add_driver_cli_rules(&mut reg);
@@ -67,10 +61,6 @@ pub fn core_explain_registry() -> ExplainRegistry {
     ir_verify::add_ir_verify_rules(&mut reg);
     type_entries_1::add_type_rules_1(&mut reg);
     type_entries_2::add_type_rules_2(&mut reg);
-    vm::add_vm_rules(&mut reg);
-    miri::add_miri_rules(&mut reg);
-    expl::add_expl_rules(&mut reg);
-    ub::add_ub_rules(&mut reg);
     examples::add_worked_examples(&mut reg);
     strict_checks::add_strict_check_rules(&mut reg);
     constraints::add_constraint_rules(&mut reg);

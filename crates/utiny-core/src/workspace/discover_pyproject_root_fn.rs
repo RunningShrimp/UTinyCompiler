@@ -85,7 +85,7 @@ pub(crate) fn discover_pyproject_root(root: PathBuf) -> DiagnosticResult<Project
         root: canon_root,
         manifest: Manifest {
             language_profile: PY3_PROFILE.to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             files: py_files,
         },
         workspace: Some(WorkspaceConfig {
@@ -237,7 +237,7 @@ pub(crate) fn discover_cmake_root(root: PathBuf) -> DiagnosticResult<ProjectInpu
         root: canon_root,
         manifest: Manifest {
             language_profile: CPP20_PROFILE.to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             files: all_files,
         },
         workspace: Some(WorkspaceConfig {

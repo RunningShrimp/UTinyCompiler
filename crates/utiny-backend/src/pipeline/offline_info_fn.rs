@@ -59,6 +59,9 @@ pub fn build_native_modular(
     let comps = required_components(program.program(), opts.safety_checks);
     let zero_runtime = comps.is_empty();
 
+    let sanitizers = crate::spi::validate_sanitizers(&opts.sanitizers)?;
+    let san_csv = sanitizers.join(",");
+
     // 3. Toolchain driver + runtime archives.
     let driver = ToolchainDriver::discover(ToolchainOptions {
         cc_override: opts.cc_override.clone(),
@@ -73,6 +76,7 @@ pub fn build_native_modular(
             &opts.cache_dir,
             opts.opt_level,
             opts.safety_checks,
+            &sanitizers,
         )?;
         runtime_archives.push(path);
     }
@@ -84,6 +88,7 @@ pub fn build_native_modular(
         opt_level: opts.opt_level,
         sources: opts.sources.clone(),
         target_triple: opts.target_triple.clone(),
+        sanitizers: sanitizers.clone(),
     };
     let obj_dir = opts.cache_dir.join("v4").join("obj");
     std::fs::create_dir_all(&obj_dir).map_err(|e| {
@@ -105,7 +110,7 @@ pub fn build_native_modular(
         let module_bytes = serde_json::to_vec(module).expect("ModuleIrV2 serializable for digest");
         let module_digest = format!("{:x}", Sha256::digest(&module_bytes));
         let key_material = format!(
-            "{module_digest}|llvm-ir|{}|{}|{}|{}|{}",
+            "{module_digest}|llvm-ir|{}|{}|{}|{}|{}|san={san_csv}",
             driver.target_triple(),
             opts.opt_level,
             opts.debug,
@@ -125,7 +130,8 @@ pub fn build_native_modular(
         } else {
             let ll = codegen::emit_module(m, &cg_opts)?;
             ll_concat.push_str(&ll);
-            let obj = driver.compile_ll_text_to_object(&ll, opts.opt_level, opts.debug)?;
+            let obj =
+                driver.compile_ll_text_to_object(&ll, opts.opt_level, opts.debug, &sanitizers)?;
             let tmp = obj_dir.join(format!(".mod_{key}.o.tmp"));
             std::fs::write(&tmp, &obj).map_err(|e| {
                 crate::spi::native_codegen_error(
@@ -155,6 +161,7 @@ pub fn build_native_modular(
         opts.debug,
         &opts.link_dirs,
         &opts.link_libs,
+        &sanitizers,
     )?;
 
     Ok(NativeBuildInfo {

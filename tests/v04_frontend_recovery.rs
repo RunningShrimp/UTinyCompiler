@@ -830,7 +830,7 @@ fn test_spi_suggestions_preproc_provenance_and_multi_import_errors() {
             body_cache_v2: None,
         };
         let out = fe.compile_project(&mut ctx);
-        assert!(!out.diagnostics.is_empty());
+        assert_eq!(out.diagnostics.len(), 1, "{:?}", out.diagnostics.items());
         let sug = fe
             .build_suggestion(&out.diagnostics.items()[0], &ws.snapshot)
             .expect("semicolon suggestion");

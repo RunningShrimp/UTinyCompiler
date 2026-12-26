@@ -20,7 +20,7 @@ fn test_inc_01_file_reuse_matches_full_across_edits_for_both_languages() {
         for index in 0..100 {
             let edit = index % 12;
             let value = if edit == 10 { 2 } else { 1 };
-            let (input, expect_err) = edited_project(&fixture, profile, extension, index, value);
+            let (input, error) = edited_project(&fixture, profile, extension, index, value);
             fs::write(&manifest, serde_json::to_vec(&input.manifest).unwrap()).unwrap();
             let incremental = session.check_with_mode(&input, CacheMode::Default);
             let full = session.check_with_mode(&input, CacheMode::Full);
@@ -37,14 +37,21 @@ fn test_inc_01_file_reuse_matches_full_across_edits_for_both_languages() {
                 index > 0,
                 "{profile} edit {index}"
             );
-            assert_eq!(incremental.ok, !expect_err, "{profile} edit {index}");
+            // Filter to error severity so C11 edit 8's W-UNUSED-LOCAL warning does not mask errors.
+            let code = incremental
+                .diagnostics
+                .iter()
+                .find(|item| item.severity == "error")
+                .map(|item| item.code.as_str());
+            assert_eq!(code, error, "{profile} edit {index}");
+            assert_eq!(incremental.ok, error.is_none(), "{profile} edit {index}");
             assert_equal_checks(&incremental, &full);
 
             let inc_build = session.build(&input);
             let full_build = full_session.build(&input);
             match (&inc_build, &full_build) {
                 (Ok(ib), Ok(fb)) => {
-                    assert!(!expect_err, "{profile} edit {index}");
+                    assert!(error.is_none(), "{profile} edit {index}");
                     assert_eq!(ib.snapshot_id, fb.snapshot_id);
                     let inc_run = ib.program.execute_entry(RunLimitsV2::default()).unwrap();
                     let full_run = fb.program.execute_entry(RunLimitsV2::default()).unwrap();
@@ -64,7 +71,7 @@ fn test_inc_01_file_reuse_matches_full_across_edits_for_both_languages() {
                     }
                 }
                 (Err(ie), Err(fe)) => {
-                    assert!(expect_err, "{profile} edit {index}");
+                    assert!(error.is_some(), "{profile} edit {index}");
                     assert_eq!(
                         serde_json::to_value(&ie.diagnostics).unwrap(),
                         serde_json::to_value(&fe.diagnostics).unwrap()
@@ -77,7 +84,7 @@ fn test_inc_01_file_reuse_matches_full_across_edits_for_both_languages() {
             let full_art = full_session.build_manifest_report(&manifest, &full_artifact);
             let built = inc_art.is_ok();
             assert_eq!(built, full_art.is_ok());
-            assert_eq!(built, !expect_err, "{profile} edit {index}");
+            assert_eq!(built, error.is_none(), "{profile} edit {index}");
             if built {
                 assert_eq!(
                     fs::read(&incremental_artifact).unwrap(),
@@ -95,23 +102,28 @@ fn edited_project(
     extension: &str,
     index: usize,
     value: i32,
-) -> (ProjectInput, bool) {
+) -> (ProjectInput, Option<&'static str>) {
     let edit = index % 12;
     let is_c = extension == "c";
     let call = if edit == 1 { "missing()" } else { "answer()" };
-    let (anchor, main, helper, expect_err) = if is_c {
+    let (anchor, main, helper, error) = if is_c {
         let prototype = if edit == 9 { "" } else { "int answer(void);" };
         let body = if edit == 8 {
             "int n = 0; { int n = answer(); return n; }".to_owned()
         } else {
             format!("return {call};")
         };
-        let expect_err = matches!(edit, 1 | 3 | 7 | 9);
+        let error = match edit {
+            1 | 9 => Some("E-C11-DECLARATION"),
+            3 => Some("E-C11-UNDEFINED-FUNCTION"),
+            7 => Some("E-C11-DUPLICATE-DEFINITION"),
+            _ => None,
+        };
         (
             "int spare(void) { return 0; }",
             format!("{prototype} int main(void) {{ {body} }} /* {index} */"),
             format!("int answer(void) {{ return {value}; }}"),
-            expect_err,
+            error,
         )
     } else {
         let assertion = format!("if n != {value} {{ var zero int; zero = 1 / zero }}");
@@ -121,12 +133,16 @@ fn edited_project(
             format!("var n int = {call}; {assertion}")
         };
         let package = if edit == 9 { "other" } else { "main" };
-        let expect_err = matches!(edit, 1 | 3 | 7 | 9);
+        let error = match edit {
+            1 | 3 | 7 => Some("E-GO1-BIND"),
+            9 => Some("E-GO1-PACKAGE"),
+            _ => None,
+        };
         (
             "package main\nfunc spare() {}",
             format!("package main\nfunc main() {{ {body} }} // {index}\n"),
             format!("package {package}\nfunc answer() int {{ return {value} }}"),
-            expect_err,
+            error,
         )
     };
     let mut files = Vec::new();
@@ -138,15 +154,13 @@ fn edited_project(
     write("anchor", anchor);
     write("main", &main);
     if edit == 6 {
-        let _ = fs::remove_file(fixture.0.join(format!("moved.{extension}")));
+        fs::remove_file(fixture.0.join(format!("moved.{extension}"))).unwrap();
     }
     if edit == 8 {
-        let _ = fs::remove_file(fixture.0.join(format!("duplicate.{extension}")));
+        fs::remove_file(fixture.0.join(format!("duplicate.{extension}"))).unwrap();
     }
     match edit {
-        3 => {
-            let _ = fs::remove_file(fixture.0.join(format!("lib.{extension}")));
-        }
+        3 => fs::remove_file(fixture.0.join(format!("lib.{extension}"))).unwrap(),
         5 => {
             fs::rename(
                 fixture.0.join(format!("lib.{extension}")),
@@ -169,7 +183,7 @@ fn edited_project(
             files,
         },
     );
-    (input, expect_err)
+    (input, error)
 }
 
 fn assert_equal_checks(incremental: &CheckOutcome, full: &CheckOutcome) {
@@ -372,9 +386,13 @@ fn test_inc_02_disk_entries_survive_new_sessions_and_corruption_recovers() {
         || Session::with_cache_dir(cache.clone()).check_with_mode(&input, CacheMode::Default);
     let cold = check();
     assert_eq!(cold.reuse.hits, 0);
+    assert_eq!(cold.reuse.misses, 1);
     assert_eq!(cold.reuse.files[0].reason, "new_key");
+    // c11/0.2 calls `LexCache::load` twice on a cache hit (compile_with_cache_bag_fn.rs:33-34
+    // checks presence, then parse_c11_int_literal_fn.rs:253 reloads the entry).
     let warm = check();
-    assert!(warm.reuse.hits >= 1);
+    assert_eq!(warm.reuse.hits, 2);
+    assert_eq!(warm.reuse.misses, 0);
     assert_eq!(warm.reuse.files[0].reason, "disk_hit");
     let path = fs::read_dir(&cache)
         .unwrap()
@@ -387,9 +405,12 @@ fn test_inc_02_disk_entries_survive_new_sessions_and_corruption_recovers() {
     let recovered = check();
     assert_eq!(recovered.snapshot_id, cold.snapshot_id);
     assert_eq!(recovered.ok, cold.ok);
+    assert_eq!(recovered.reuse.hits, 0);
+    assert_eq!(recovered.reuse.misses, 1);
     assert_eq!(recovered.reuse.files[0].reason, "invalid_entry");
     let after = check();
-    assert!(after.reuse.hits >= 1);
+    assert_eq!(after.reuse.hits, 2);
+    assert_eq!(after.reuse.misses, 0);
     assert_eq!(after.reuse.files[0].reason, "disk_hit");
 }
 

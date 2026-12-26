@@ -40,10 +40,12 @@ fn missing_c11_return_semicolon_suggestion_binds_to_captured_source() {
     fs::remove_dir_all(root).unwrap();
 
     assert!(!outcome.ok);
-    let diagnostic = outcome
-        .diagnostics
-        .first()
-        .expect("expected missing-semicolon diagnostic");
+    let [diagnostic] = outcome.diagnostics.as_slice() else {
+        panic!(
+            "expected one missing-semicolon diagnostic, got: {:?}",
+            outcome.diagnostics
+        );
+    };
     assert_eq!(
         diagnostic.explain_id.as_deref(),
         Some("syntax.return_semicolon")

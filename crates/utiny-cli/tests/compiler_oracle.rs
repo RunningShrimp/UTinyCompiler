@@ -332,15 +332,17 @@ fn invalid_run_option_returns_usage_error() {
     assert!(failed.stdout.is_empty());
 }
 
+// TEST-IR-05: C11 `return 6;` executes in 2 VM v2 steps (constant + return).
 #[test]
 fn run_enforces_max_steps_at_instruction_boundary() {
     let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
     let artifact = project.root.join("program.utir");
     assert_exit(&project.build(&artifact), 0);
 
+    assert_result(&project.run_with_max_steps(&artifact, "2"), "6");
     let exhausted = project.run_with_max_steps(&artifact, "1");
     assert_exit(&exhausted, 1);
-    assert_stderr(&exhausted, "budget");
+    assert_stderr(&exhausted, "error[E-VM-BUDGET]:");
     assert!(exhausted.stdout.is_empty());
 }
 
@@ -408,8 +410,8 @@ fn source_diagnostic_reports_structured_context() {
     let failed = project.build(&artifact);
     assert_exit(&failed, 1);
     let stderr = String::from_utf8_lossy(&failed.stderr);
-    assert!(stderr.contains("error["), "stderr: {stderr}");
-    assert!(stderr.contains("--> main.c:"), "stderr: {stderr}");
+    assert!(stderr.contains("error[E-TYPE-RETURN]:"), "stderr: {stderr}");
+    assert!(stderr.contains("--> main.c:1:18"), "stderr: {stderr}");
     assert!(!artifact.exists());
 }
 
@@ -425,9 +427,15 @@ fn type_diagnostic_reports_expected_and_actual_context() {
     let failed = project.build(&artifact);
     assert_exit(&failed, 1);
     let stderr = String::from_utf8_lossy(&failed.stderr);
-    assert!(stderr.contains("error["), "stderr: {stderr}");
-    assert!(stderr.contains("bool"), "stderr: {stderr}");
-    assert!(stderr.contains("--> main.go:"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("error[E-TYPE-OPERATOR]:"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("expected `bool`, found `int`"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("--> main.go:2:18"), "stderr: {stderr}");
     assert!(!artifact.exists());
 }
 
@@ -448,10 +456,11 @@ fn runtime_fault_reports_runtime_category_and_source_context() {
         stderr.contains("error[E-VM-DIVIDE-BY-ZERO]:"),
         "stderr: {stderr}"
     );
-    assert!(stderr.contains("main.go:"), "stderr: {stderr}");
+    assert!(stderr.contains("main.go:50..51"), "stderr: {stderr}");
     assert!(failed.stdout.is_empty());
 }
 
+// TEST-IR-06: C11 checked overflow is a runtime fault at the arithmetic expression span.
 #[test]
 fn c11_overflow_reports_the_operator_span() {
     let source = "int value(int a) { return a + 1; }\n";
@@ -471,7 +480,10 @@ fn c11_overflow_reports_the_operator_span() {
     let failed = project.run(&artifact);
     assert_exit(&failed, 1);
     assert_stderr(&failed, "error[E-VM-OVERFLOW]:");
-    assert_stderr(&failed, "value.c:");
+    // C11/IR v2 attributes runtime overflow to the full binary expression `a + 1`.
+    let expr = "a + 1";
+    let start = source.find(expr).unwrap();
+    assert_stderr(&failed, &format!("value.c:{start}..{}", start + expr.len()));
 }
 
 #[test]
@@ -506,7 +518,9 @@ fn check_rejects_invalid_go1_types_without_publishing() {
 
     let failed = project.check();
     assert_exit(&failed, 1);
-    assert_stderr(&failed, "lib.go:");
+    assert_stderr(&failed, "error[E-TYPE-RETURN]:");
+    assert_stderr(&failed, "expected `int`, found `bool`");
+    assert_stderr(&failed, "lib.go:2:28");
     assert!(!project.root.join("program.utir").exists());
     assert!(project.root.join(".utiny/cache/parse-v1").is_dir());
 }
@@ -608,4 +622,56 @@ fn run_honors_explicit_call_depth_limit() {
     ]);
     assert_exit(&failed, 1);
     assert_stderr(&failed, "E-VM-FRAME-BUDGET");
+}
+
+// TEST-IR-06: Source locals at the target limit check and build, and overflow is located.
+#[test]
+fn t04_local_slot_limit_is_consistent_for_check_and_build() {
+    use std::fmt::Write as _;
+
+    for (profile, filename, entry, end, expected_line) in [
+        (
+            "c11/0.2",
+            "main.c",
+            "int main(void) {\n",
+            "return 0;\n}\n",
+            1026,
+        ),
+        (
+            "go1/0.2",
+            "main.go",
+            "package main\nfunc main() {\n",
+            "}\n",
+            1027,
+        ),
+    ] {
+        let mut source = entry.to_owned();
+        for index in 0..1024 {
+            if profile == "go1/0.2" {
+                writeln!(source, "var x{index} int; _ = x{index}").unwrap();
+            } else {
+                writeln!(source, "int x{index} = 0;").unwrap();
+            }
+        }
+        let boundary = Project::new(profile, filename, &format!("{source}{end}"));
+        assert_exit(&boundary.check(), 0);
+        assert_exit(&boundary.build(&boundary.root.join("program.utir")), 0);
+
+        if profile == "go1/0.2" {
+            // Omit `_ = x1024` so E-LOCAL-SLOT-LIMIT is reported without a cascading E-GO1-BIND.
+            writeln!(source, "var x1024 int").unwrap();
+        } else {
+            writeln!(source, "int x1024 = 0;").unwrap();
+        }
+        source.push_str(end);
+        let project = Project::new(profile, filename, &source);
+        let artifact = project.root.join("program.utir");
+        for failed in [project.check(), project.build(&artifact)] {
+            assert_exit(&failed, 1);
+            assert_stderr(&failed, "error[E-LOCAL-SLOT-LIMIT]:");
+            assert_stderr(&failed, &format!("--> {filename}:{expected_line}:"));
+            assert_stderr(&failed, "expected `1024`, found `1025`");
+        }
+        assert!(!artifact.exists());
+    }
 }

@@ -55,7 +55,7 @@ fn test_inc_04_concurrent_cold_sessions_publish_one_complete_entry() {
     assert_eq!(payload["key"], entry.file_stem().unwrap().to_str().unwrap());
     let warm = cached_check(&input, &cache);
     assert_check_matches_full(&warm, &full);
-    assert_reuse(&warm, 1, 0, "disk_hit");
+    assert_reuse(&warm, 2, 0, "disk_hit");
 }
 
 // SPEC-INC-001 / AC-INC-04: incomplete files and entries for other keys cannot be used.
@@ -85,7 +85,7 @@ fn test_inc_04_ignores_staged_cache_and_replaces_mismatched_entry() {
 
     let warm = cached_check(&input, &cache);
     assert_check_matches_full(&warm, &full);
-    assert_reuse(&warm, 1, 0, "disk_hit");
+    assert_reuse(&warm, 2, 0, "disk_hit");
 }
 
 // SPEC-INC-001 / AC-INC-04: an unreadable cache path does not prevent compilation.
@@ -106,7 +106,7 @@ fn test_inc_04_blocked_cache_path_falls_back_without_changing_results() {
 
     let warm = session.check(&input);
     assert_check_matches_full(&warm, &full);
-    assert_reuse(&warm, 1, 0, "session_hit");
+    assert_reuse(&warm, 2, 0, "session_hit");
 }
 
 fn cached_check(input: &ProjectInput, cache: &Path) -> CheckOutcome {
@@ -125,12 +125,14 @@ fn assert_check_matches_full(actual: &CheckOutcome, full: &CheckOutcome) {
 }
 
 fn assert_reuse(outcome: &CheckOutcome, hits: usize, misses: usize, reason: &str) {
-    assert!(!outcome.reuse.files.is_empty());
+    // c11/0.2 calls `LexCache::load` twice on a cache hit (compile_with_cache_bag_fn.rs:33-34
+    // checks presence, then parse_c11_int_literal_fn.rs:253 reloads the entry).
+    assert_eq!(outcome.reuse.hits, hits);
+    assert_eq!(outcome.reuse.misses, misses);
+    assert_eq!(outcome.reuse.files.len(), hits + misses);
     assert_eq!(outcome.reuse.files[0].file, "main.c");
     assert_eq!(outcome.reuse.files[0].stage, "lex");
     assert_eq!(outcome.reuse.files[0].reason, reason);
-    assert!(outcome.reuse.hits >= hits);
-    assert!(outcome.reuse.misses >= misses);
 }
 
 fn sole_cache_entry(cache: &Path) -> PathBuf {

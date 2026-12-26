@@ -39,7 +39,7 @@ pub fn inspect_object(bytes: &[u8]) -> DiagnosticResult<ObjectSummary> {
         backend_codegen_error(
             "E-NATIVE-LINKER-FAILED",
             format!("failed to parse relocatable object: {e}"),
-            "ensure the compiler produced a valid ELF/Mach-O/COFF object",
+            "ensure the compiler produced a valid ELF or Mach-O object",
         )
     })?;
     let mut globals = BTreeSet::new();
@@ -76,23 +76,43 @@ pub fn build_static_archive(
     if members.is_empty() {
         return Ok(MAGIC.to_vec());
     }
+    let is_wasm_target = default_target.is_some_and(TargetSpec::is_wasm);
     let mut summaries = Vec::with_capacity(members.len());
     let mut chosen_format: Option<ArchiveFormat> = None;
     for member in members {
-        let summary = inspect_object(member.bytes)?;
-        let fmt = match summary.format {
-            BinaryFormat::MachO => ArchiveFormat::Bsd,
-            BinaryFormat::Elf | BinaryFormat::Coff => ArchiveFormat::Gnu,
-            other => {
-                return Err(backend_codegen_error(
-                    "E-NATIVE-LINKER-FAILED",
-                    format!(
-                        "unsupported object format {other:?} for static archive member `{}`",
-                        member.name
-                    ),
-                    "archive only ELF, Mach-O, or COFF object files",
-                ));
-            }
+        if member.name.contains('\0') || member.name.contains('\n') {
+            return Err(backend_codegen_error(
+                "E-NATIVE-LINKER-FAILED",
+                format!("invalid archive member name {:?}", member.name),
+                "use plain file names without NUL or newline characters",
+            ));
+        }
+        let (summary, fmt) = if is_wasm_target && member.bytes.starts_with(b"\0asm") {
+            (
+                ObjectSummary {
+                    format: BinaryFormat::Wasm,
+                    defined_globals: Vec::new(),
+                    sections: Vec::new(),
+                },
+                ArchiveFormat::Gnu,
+            )
+        } else {
+            let summary = inspect_object(member.bytes)?;
+            let fmt = match summary.format {
+                BinaryFormat::MachO => ArchiveFormat::Bsd,
+                BinaryFormat::Elf => ArchiveFormat::Gnu,
+                other => {
+                    return Err(backend_codegen_error(
+                        "E-NATIVE-LINKER-FAILED",
+                        format!(
+                            "unsupported object format {other:?} for static archive member `{}`",
+                            member.name
+                        ),
+                        "archive only ELF or Mach-O object files (or Wasm modules for wasm32)",
+                    ));
+                }
+            };
+            (summary, fmt)
         };
         if let Some(prev) = chosen_format {
             if prev != fmt {
@@ -102,7 +122,7 @@ pub fn build_static_archive(
                         "mixed object formats in static archive at member `{}`",
                         member.name
                     ),
-                    "do not mix Mach-O and ELF/COFF objects in one archive",
+                    "do not mix Mach-O and ELF objects in one archive",
                 ));
             }
         } else {
@@ -110,13 +130,7 @@ pub fn build_static_archive(
         }
         summaries.push(summary);
     }
-    let format = chosen_format.unwrap_or_else(|| {
-        if default_target.is_some_and(TargetSpec::is_apple) {
-            ArchiveFormat::Bsd
-        } else {
-            ArchiveFormat::Gnu
-        }
-    });
+    let format = chosen_format.expect("non-empty members resolved archive format");
     match format {
         ArchiveFormat::Gnu => build_gnu_archive(members, &summaries),
         ArchiveFormat::Bsd => build_bsd_archive(members, &summaries),
@@ -168,6 +182,26 @@ pub fn read_archive_symbols(bytes: &[u8]) -> DiagnosticResult<Vec<(String, Strin
     Ok(out)
 }
 
+fn checked_add(a: usize, b: usize, ctx: &str) -> DiagnosticResult<usize> {
+    a.checked_add(b).ok_or_else(|| {
+        backend_codegen_error(
+            "E-NATIVE-LINKER-FAILED",
+            format!("archive size overflow ({ctx})"),
+            "split the library into smaller archives",
+        )
+    })
+}
+
+fn checked_mul(a: usize, b: usize, ctx: &str) -> DiagnosticResult<usize> {
+    a.checked_mul(b).ok_or_else(|| {
+        backend_codegen_error(
+            "E-NATIVE-LINKER-FAILED",
+            format!("archive size overflow ({ctx})"),
+            "split the library into smaller archives",
+        )
+    })
+}
+
 fn build_gnu_archive(
     members: &[ArchiveMemberInput<'_>],
     summaries: &[ObjectSummary],
@@ -175,6 +209,16 @@ fn build_gnu_archive(
     let mut strtab = Vec::new();
     let mut header_names = Vec::with_capacity(members.len());
     for member in members {
+        if member.name.contains('/') {
+            return Err(backend_codegen_error(
+                "E-NATIVE-LINKER-FAILED",
+                format!(
+                    "GNU archive member name `{}` cannot contain `/`",
+                    member.name
+                ),
+                "use basename member names without path separators",
+            ));
+        }
         let with_slash = format!("{}/", member.name);
         if with_slash.len() <= 16 {
             header_names.push(with_slash);
@@ -204,18 +248,31 @@ fn build_gnu_archive(
     })?;
     let mut sym_strings_len = 0_usize;
     for s in &sym_names {
-        sym_strings_len += s.len() + 1;
+        sym_strings_len = checked_add(sym_strings_len, s.len() + 1, "GNU sym strings")?;
     }
-    let symtab_len = 4 + sym_names.len() * 4 + sym_strings_len;
-    let symtab_padded = symtab_len + (symtab_len % 2);
+    let sym_off_bytes = checked_mul(sym_names.len(), 4, "GNU sym offsets")?;
+    let symtab_len = checked_add(
+        checked_add(4, sym_off_bytes, "GNU symtab header")?,
+        sym_strings_len,
+        "GNU symtab len",
+    )?;
+    let symtab_padded = checked_add(symtab_len, symtab_len % 2, "GNU symtab pad")?;
     let strtab_total = if strtab.is_empty() {
         0
     } else {
-        60 + strtab.len() + (strtab.len() % 2)
+        checked_add(
+            60,
+            checked_add(strtab.len(), strtab.len() % 2, "GNU strtab pad")?,
+            "GNU strtab total",
+        )?
     };
 
     let mut member_offsets = Vec::with_capacity(members.len());
-    let mut cursor = MAGIC.len() + 60 + symtab_padded + strtab_total;
+    let mut cursor = checked_add(
+        checked_add(MAGIC.len(), 60, "GNU magic+symhdr")?,
+        checked_add(symtab_padded, strtab_total, "GNU sym+str")?,
+        "GNU first member",
+    )?;
     for member in members {
         member_offsets.push(u32::try_from(cursor).map_err(|_| {
             backend_codegen_error(
@@ -224,13 +281,17 @@ fn build_gnu_archive(
                 "split the library into smaller archives",
             )
         })?);
-        cursor += 60 + member.bytes.len() + (member.bytes.len() % 2);
+        let padded = checked_add(member.bytes.len(), member.bytes.len() % 2, "GNU member pad")?;
+        cursor = checked_add(
+            cursor,
+            checked_add(60, padded, "GNU member entry")?,
+            "GNU cursor",
+        )?;
     }
 
     let mut out = Vec::with_capacity(cursor);
     out.extend_from_slice(&MAGIC);
 
-    // GNU symbol table member "/".
     let mut symtab_body = Vec::with_capacity(symtab_len);
     symtab_body.extend_from_slice(&sym_count.to_be_bytes());
     for idx in sym_member_idx {
@@ -242,7 +303,6 @@ fn build_gnu_archive(
     }
     write_member(&mut out, "/", &symtab_body);
 
-    // Optional GNU extended filename table "//".
     if !strtab.is_empty() {
         write_member(&mut out, "//", &strtab);
     }
@@ -279,7 +339,8 @@ fn build_bsd_archive(
         sym_strings.push(0);
     }
 
-    let offsets_size = u32::try_from(entries.len() * 8).map_err(|_| {
+    let offsets_len_usize = checked_mul(entries.len(), 8, "BSD sym offsets")?;
+    let offsets_size = u32::try_from(offsets_len_usize).map_err(|_| {
         backend_codegen_error("E-NATIVE-LINKER-FAILED", "BSD symtab offset overflow", "")
     })?;
     let names_size = u32::try_from(sym_strings.len()).map_err(|_| {
@@ -287,12 +348,20 @@ fn build_bsd_archive(
     })?;
 
     const SYMDEF_NAME: &[u8] = b"__.SYMDEF SORTED";
-    let symdef_body_len = SYMDEF_NAME.len() + 4 + (offsets_size as usize) + 4 + sym_strings.len();
-    let symdef_padded = symdef_body_len + (symdef_body_len % 2);
+    let symdef_body_len = checked_add(
+        checked_add(SYMDEF_NAME.len() + 4, offsets_len_usize, "BSD symdef body")?,
+        checked_add(4, sym_strings.len(), "BSD symdef names")?,
+        "BSD symdef total",
+    )?;
+    let symdef_padded = checked_add(symdef_body_len, symdef_body_len % 2, "BSD symdef pad")?;
 
     let mut encoded_members: Vec<(String, Vec<u8>)> = Vec::with_capacity(members.len());
     let mut member_offsets = Vec::with_capacity(members.len());
-    let mut cursor = MAGIC.len() + 60 + symdef_padded;
+    let mut cursor = checked_add(
+        checked_add(MAGIC.len(), 60, "BSD magic+symhdr")?,
+        symdef_padded,
+        "BSD first member",
+    )?;
     for member in members {
         member_offsets.push(u32::try_from(cursor).map_err(|_| {
             backend_codegen_error(
@@ -301,21 +370,36 @@ fn build_bsd_archive(
                 "split the library into smaller archives",
             )
         })?);
-        let needs_ext = member.name.len() > 16 || member.name.contains(' ');
+        let payload_start = checked_add(cursor, 60, "BSD header end")?;
+        let needs_ext =
+            member.name.len() > 16 || member.name.contains(' ') || payload_start % 8 != 0;
         if needs_ext {
             let mut ext_name = member.name.as_bytes().to_vec();
-            while ext_name.len() % 8 != 0 {
+            ext_name.push(0);
+            // Align the Mach-O member payload itself to an 8-byte archive offset for ld64.
+            while (payload_start + ext_name.len()) % 8 != 0 {
                 ext_name.push(0);
             }
             let ext_len = ext_name.len();
-            let mut body = Vec::with_capacity(ext_len + member.bytes.len());
+            let mut body =
+                Vec::with_capacity(checked_add(ext_len, member.bytes.len(), "BSD body")?);
             body.extend_from_slice(&ext_name);
             body.extend_from_slice(member.bytes);
-            cursor += 60 + body.len() + (body.len() % 2);
+            let padded = checked_add(body.len(), body.len() % 2, "BSD member pad")?;
+            cursor = checked_add(
+                cursor,
+                checked_add(60, padded, "BSD member entry")?,
+                "BSD cursor",
+            )?;
             encoded_members.push((format!("#1/{ext_len}"), body));
         } else {
             let body = member.bytes.to_vec();
-            cursor += 60 + body.len() + (body.len() % 2);
+            let padded = checked_add(body.len(), body.len() % 2, "BSD member pad")?;
+            cursor = checked_add(
+                cursor,
+                checked_add(60, padded, "BSD member entry")?,
+                "BSD cursor",
+            )?;
             encoded_members.push((member.name.to_owned(), body));
         }
     }

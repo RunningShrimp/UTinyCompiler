@@ -78,17 +78,41 @@ fn host_toolchain(triple: &str) -> HostToolchain {
     .expect("discover host clang toolchain")
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct RecordingPort {
     cmds: Arc<Mutex<Vec<ToolchainCmd>>>,
+    write_output: bool,
+    stdout_bytes: Vec<u8>,
+}
+
+impl Default for RecordingPort {
+    fn default() -> Self {
+        Self {
+            cmds: Arc::new(Mutex::new(Vec::new())),
+            write_output: true,
+            stdout_bytes: Vec::new(),
+        }
+    }
 }
 
 impl ToolchainPort for RecordingPort {
     fn run(&self, cmd: &ToolchainCmd) -> DiagnosticResult<ToolchainOutput> {
         self.cmds.lock().expect("lock cmds").push(cmd.clone());
+        if self.write_output {
+            let mut iter = cmd.args.iter();
+            while let Some(arg) = iter.next() {
+                if arg == "-o" {
+                    if let Some(out) = iter.next() {
+                        if out != "-" {
+                            let _ = fs::write(out, b"mock-artifact");
+                        }
+                    }
+                }
+            }
+        }
         Ok(ToolchainOutput {
             exit_code: 0,
-            stdout: Vec::new(),
+            stdout: self.stdout_bytes.clone(),
             stderr: Vec::new(),
         })
     }
@@ -1290,5 +1314,540 @@ int main(void) {
             .contains("define [4 x float] @take_vec4([4 x float]"),
         "expected AAPCS64 HFA [4 x float] lowering:\n{}",
         hfa_ll.llvm_ir
+    );
+}
+
+fn assert_clang_compiles_ll(tmp: &TempDir, name: &str, ll: &str, triple: &str, debug: bool) {
+    let ll_path = tmp.path(&format!("{name}.ll"));
+    fs::write(&ll_path, ll).expect("write .ll");
+    let mut cmd = Command::new("clang");
+    cmd.args(["-target", triple, "-x", "ir", "-c"]);
+    if debug {
+        cmd.arg("-g");
+    }
+    cmd.args([ll_path.to_str().unwrap(), "-o", "/dev/null"]);
+    let out = cmd.output().expect("run clang -x ir -c");
+    assert!(
+        out.status.success(),
+        "clang failed on {name} ({triple}):\nstderr:\n{}\nir:\n{ll}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn test_v2_backend_02_edge_cases_odd_aggregates_variadic_sret_empty_ret_dwarf_inc_and_guards() {
+    let tmp = TempDir::new("edge02");
+
+    // 1. Odd-sized SysV64 structs S5 (i40), FloatPad ({ float, double }), S17 (sret align 1),
+    //    variadic sret call (no attrs in function type), RetAbi::Empty, <<__UTINY_ALLOCAS__>>
+    //    inside InlineAsm, quoted colliding struct names, anonymous packed CmpXchg, foreign DWARF5.
+    let mut b = SsaModuleBuilder::new("edge_mod", X86_64);
+    b.set_source_file("main.c");
+    let bytes5 = b.intern_type(SsaType::Array {
+        elem: SsaTypeTable::I8,
+        len: 5,
+    });
+    let s5 = b.intern_type(SsaType::Struct {
+        name: Some("S5".to_owned()),
+        fields: vec![bytes5],
+        packed: false,
+    });
+    let float_pad = b.intern_type(SsaType::Struct {
+        name: Some("FloatPad".to_owned()),
+        fields: vec![SsaTypeTable::F32, SsaTypeTable::F64],
+        packed: false,
+    });
+    let bytes17 = b.intern_type(SsaType::Array {
+        elem: SsaTypeTable::I8,
+        len: 17,
+    });
+    let s17 = b.intern_type(SsaType::Struct {
+        name: Some("S17".to_owned()),
+        fields: vec![bytes17],
+        packed: false,
+    });
+    let empty_s = b.intern_type(SsaType::Struct {
+        name: Some("Empty".to_owned()),
+        fields: vec![],
+        packed: false,
+    });
+    let _bad_name = b.intern_type(SsaType::Struct {
+        name: Some("foo::bar".to_owned()),
+        fields: vec![SsaTypeTable::I32],
+        packed: false,
+    });
+    let _dup_a = b.intern_type(SsaType::Struct {
+        name: Some("Foo".to_owned()),
+        fields: vec![SsaTypeTable::I32],
+        packed: false,
+    });
+    let dup_b = b.intern_type(SsaType::Struct {
+        name: Some("Foo".to_owned()),
+        fields: vec![SsaTypeTable::I64],
+        packed: false,
+    });
+    // Literal name matching disambiguated pattern `Foo.t{id}`.
+    let _dup_clash = b.intern_type(SsaType::Struct {
+        name: Some(format!("Foo.t{}", dup_b.0)),
+        fields: vec![SsaTypeTable::I16],
+        packed: false,
+    });
+    let packed_cx = b.intern_type(SsaType::Struct {
+        name: None,
+        fields: vec![SsaTypeTable::I32, SsaTypeTable::I1],
+        packed: true,
+    });
+    let _kw_struct = b.intern_type(SsaType::Struct {
+        name: Some("struct".to_owned()),
+        fields: vec![SsaTypeTable::I32],
+        packed: false,
+    });
+
+    let vsret_id = b.declare_function("vsret", CallingConv::C, vec![SsaTypeTable::I32], s17, true);
+    let empty_fn = b.declare_function("mk_empty", CallingConv::C, vec![], empty_s, false);
+
+    // id_s5(S5) -> S5 (must use i40, NOT i64)
+    let mut f_s5 = b.begin_function(
+        "id_s5",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", s5)],
+        s5,
+        false,
+    );
+    let e = f_s5.new_block("entry");
+    f_s5.set_entry(e);
+    let x5 = f_s5.param_value(0);
+    f_s5.terminate(e, Term::Ret(Some(x5)));
+    b.finish_function(f_s5);
+
+    // id_fpad(FloatPad) -> FloatPad (must use { float, double }, NOT { double, double })
+    let mut f_fp = b.begin_function(
+        "id_fpad",
+        Linkage::External,
+        CallingConv::C,
+        vec![("p", float_pad)],
+        float_pad,
+        false,
+    );
+    let e = f_fp.new_block("entry");
+    f_fp.set_entry(e);
+    let p_fp = f_fp.param_value(0);
+    f_fp.terminate(e, Term::Ret(Some(p_fp)));
+    b.finish_function(f_fp);
+
+    // id_s17(S17) -> S17 (sret align 1, NOT align 8)
+    let mut f_s17 = b.begin_function(
+        "id_s17",
+        Linkage::External,
+        CallingConv::C,
+        vec![("v", s17)],
+        s17,
+        false,
+    );
+    let e = f_s17.new_block("entry");
+    f_s17.set_entry(e);
+    let v17 = f_s17.param_value(0);
+    f_s17.terminate(e, Term::Ret(Some(v17)));
+    b.finish_function(f_s17);
+
+    // call_edge(ptr p) -> void: exercises variadic sret, RetAbi::Empty downstream use,
+    // <<__UTINY_ALLOCAS__>> inside asm template, packed CmpXchg, foreign DWARF5 file/line.
+    let mut f_ce = b.begin_function(
+        "call_edge",
+        Linkage::External,
+        CallingConv::C,
+        vec![("p", SsaTypeTable::PTR)],
+        SsaTypeTable::VOID,
+        false,
+    );
+    f_ce.set_debug_subprogram(DebugSubprogram {
+        name: "call_edge".to_owned(),
+        file: "main.c".to_owned(),
+        line: 50,
+    });
+    let e = f_ce.new_block("entry");
+    f_ce.set_entry(e);
+    let ptr_p = f_ce.param_value(0);
+    let inc_loc = Some(DebugLoc {
+        file: "inc.h".to_owned(),
+        line: 7,
+        column: 3,
+    });
+    let local_slot = f_ce.emit_with_loc(
+        e,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::Alloca {
+            ty: SsaTypeTable::I32,
+            align: 4,
+        },
+        None,
+        inc_loc.clone(),
+    );
+    let one = f_ce.emit(
+        e,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 1,
+        },
+    );
+    let two = f_ce.emit(
+        e,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 2,
+        },
+    );
+    let _vs = f_ce.emit_with_loc(
+        e,
+        s17,
+        utiny_ir::ssa::Inst::Call {
+            callee: vsret_id,
+            args: vec![one, two],
+        },
+        None,
+        inc_loc,
+    );
+    let emp = f_ce.emit(
+        e,
+        empty_s,
+        utiny_ir::ssa::Inst::Call {
+            callee: empty_fn,
+            args: vec![],
+        },
+    );
+    let emp_slot = f_ce.emit(
+        e,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::Alloca {
+            ty: empty_s,
+            align: 1,
+        },
+    );
+    f_ce.emit(
+        e,
+        SsaTypeTable::VOID,
+        utiny_ir::ssa::Inst::Store {
+            ptr: emp_slot,
+            val: emp,
+            align: 1,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let _asm = f_ce.emit(
+        e,
+        SsaTypeTable::VOID,
+        utiny_ir::ssa::Inst::InlineAsm(InlineAsmPayload {
+            template: "# <<__UTINY_ALLOCAS__>>".to_owned(),
+            constraints: "".to_owned(),
+            args: vec![],
+            arg_types: vec![],
+            side_effects: true,
+            align_stack: false,
+            dialect: AsmDialect::Att,
+        }),
+    );
+    let _cx = f_ce.emit(
+        e,
+        packed_cx,
+        utiny_ir::ssa::Inst::CmpXchg {
+            ptr: ptr_p,
+            expected: one,
+            new_val: two,
+            success: utiny_ir::ssa::AtomicOrdering::AcqRel,
+            failure: utiny_ir::ssa::AtomicOrdering::Acquire,
+        },
+    );
+    let _ = local_slot;
+    f_ce.terminate(e, Term::Ret(None));
+    b.finish_function(f_ce);
+
+    let verified = verify_ssa(b.finish()).expect("edge module verifies");
+    let emitted = LlvmSsaEmitter
+        .emit(
+            &verified,
+            &EmitOpts {
+                debug: true,
+                ..EmitOpts::default()
+            },
+        )
+        .expect("emit edge IR");
+    let ll = &emitted.llvm_ir;
+
+    assert!(
+        ll.contains("define i40 @id_s5(i40"),
+        "S5 must use i40:\n{ll}"
+    );
+    assert!(
+        ll.contains("define { float, double } @id_fpad(float %__p0_c0, double %__p0_c1)"),
+        "FloatPad must use {{ float, double }}:\n{ll}"
+    );
+    assert!(
+        ll.contains("define void @id_s17(ptr sret(%S17) align 1 %__sret"),
+        "S17 sret must be align 1:\n{ll}"
+    );
+    assert!(
+        ll.contains("call void (ptr, i32, ...) @vsret(ptr sret(%S17) align 1"),
+        "variadic call type must strip attrs:\n{ll}"
+    );
+    assert!(
+        ll.contains("# <<__UTINY_ALLOCAS__>>") && !ll.contains("#   %v"),
+        "sentinel must not corrupt inline asm:\n{ll}"
+    );
+    assert!(
+        ll.contains("%\"foo::bar\" = type"),
+        "invalid struct identifier must be quoted:\n{ll}"
+    );
+    assert!(
+        ll.contains("!DILexicalBlockFile("),
+        "foreign file DebugLoc must emit DILexicalBlockFile:\n{ll}"
+    );
+    assert!(
+        ll.contains("file: !5, line: 7") || ll.contains("line: 7, type:"),
+        "alloca DILocalVariable must preserve header line 7 (< scope line 50):\n{ll}"
+    );
+    // Validate the whole IR through host clang 18.1.3 with -g!
+    assert_clang_compiles_ll(&tmp, "edge_x86_64", ll, X86_64, true);
+
+    // 2. Live native C parity for S5, FloatPad, and S17!
+    let obj = tmp.path("edge_x86_64.o");
+    host_toolchain(X86_64)
+        .build_module(
+            &LlvmSsaEmitter,
+            &verified,
+            EmitKind::Object,
+            &obj,
+            &EmitOpts::default(),
+            &LinkOpts::default(),
+        )
+        .expect("compile edge_x86_64.o");
+    let driver = tmp.path("edge_driver.c");
+    fs::write(
+        &driver,
+        r#"#include <stdint.h>
+typedef struct { uint8_t b[5]; } S5;
+typedef struct { float a; double b; } FloatPad;
+typedef struct { uint8_t b[17]; } S17;
+S17 vsret(int n, ...) { S17 r = {{ (uint8_t)n }}; return r; }
+void mk_empty(void) {}
+S5 id_s5(S5 x);
+FloatPad id_fpad(FloatPad p);
+S17 id_s17(S17 v);
+int main(void) {
+    S5 s = {{ 1, 2, 3, 4, 5 }};
+    S5 r = id_s5(s);
+    for (int i = 0; i < 5; i++) if (r.b[i] != s.b[i]) return 1;
+    FloatPad fp = { 1.5f, 3.25 };
+    FloatPad rf = id_fpad(fp);
+    if (rf.a != 1.5f || rf.b != 3.25) return 2;
+    S17 big = {{ 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 }};
+    S17 rb = id_s17(big);
+    for (int i = 0; i < 17; i++) if (rb.b[i] != big.b[i]) return 3;
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let exe = tmp.path("edge_exe");
+    let st = Command::new("clang")
+        .args([
+            driver.to_str().unwrap(),
+            obj.to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(st.success());
+    assert_eq!(Command::new(&exe).status().unwrap().code(), Some(0));
+
+    // 3. AAPCS64 non-HFA 5-byte & 13-byte structs emit zero-padded [8 x i8]/[16 x i8] buffers.
+    let mut ab = SsaModuleBuilder::new("aapcs_odd", DARWIN);
+    let a5 = ab.intern_type(SsaType::Array {
+        elem: SsaTypeTable::I8,
+        len: 5,
+    });
+    let s5a = ab.intern_type(SsaType::Struct {
+        name: Some("A5".to_owned()),
+        fields: vec![a5],
+        packed: false,
+    });
+    let a13 = ab.intern_type(SsaType::Array {
+        elem: SsaTypeTable::I8,
+        len: 13,
+    });
+    let s13a = ab.intern_type(SsaType::Struct {
+        name: Some("A13".to_owned()),
+        fields: vec![a13],
+        packed: false,
+    });
+    let mut fa5 = ab.begin_function(
+        "id_a5",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", s5a)],
+        s5a,
+        false,
+    );
+    let e = fa5.new_block("entry");
+    fa5.set_entry(e);
+    let v = fa5.param_value(0);
+    fa5.terminate(e, Term::Ret(Some(v)));
+    ab.finish_function(fa5);
+    let mut fa13 = ab.begin_function(
+        "id_a13",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", s13a)],
+        s13a,
+        false,
+    );
+    let e = fa13.new_block("entry");
+    fa13.set_entry(e);
+    let v = fa13.param_value(0);
+    fa13.terminate(e, Term::Ret(Some(v)));
+    ab.finish_function(fa13);
+    let av = verify_ssa(ab.finish()).expect("aapcs odd verifies");
+    let a_ll = LlvmSsaEmitter
+        .emit(&av, &EmitOpts::default())
+        .expect("emit aapcs odd");
+    assert!(
+        a_ll.llvm_ir.contains("alloca [8 x i8], align 8"),
+        "AAPCS64 5B param must widen via [8 x i8]:\n{}",
+        a_ll.llvm_ir
+    );
+    assert!(
+        a_ll.llvm_ir.contains("alloca [16 x i8], align 8")
+            && a_ll.llvm_ir.contains("store [16 x i8] zeroinitializer"),
+        "AAPCS64 13B must widen via zero-initialized [16 x i8]:\n{}",
+        a_ll.llvm_ir
+    );
+
+    // 4. emit_ssa_c_header rejects empty structs and guards C keywords.
+    let mut eb = SsaModuleBuilder::new("empty_hdr", X86_64);
+    let empty_t = eb.intern_type(SsaType::Struct {
+        name: Some("Empty".to_owned()),
+        fields: vec![],
+        packed: false,
+    });
+    let mut ef = eb.begin_function(
+        "use_empty",
+        Linkage::External,
+        CallingConv::C,
+        vec![("e", empty_t)],
+        SsaTypeTable::VOID,
+        false,
+    );
+    let e = ef.new_block("entry");
+    ef.set_entry(e);
+    ef.terminate(e, Term::Ret(None));
+    eb.finish_function(ef);
+    let ev = verify_ssa(eb.finish()).expect("empty verifies");
+    assert_eq!(
+        emit_ssa_c_header(&ev).unwrap_err().code,
+        "E-ABI-TYPE-UNSUPPORTED"
+    );
+
+    let mut kb = SsaModuleBuilder::new("kw_hdr", X86_64);
+    let kw_t = kb.intern_type(SsaType::Struct {
+        name: Some("struct".to_owned()),
+        fields: vec![SsaTypeTable::I32],
+        packed: false,
+    });
+    let mut kf = kb.begin_function(
+        "use_kw",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", kw_t)],
+        SsaTypeTable::VOID,
+        false,
+    );
+    let e = kf.new_block("entry");
+    kf.set_entry(e);
+    kf.terminate(e, Term::Ret(None));
+    kb.finish_function(kf);
+    let kv = verify_ssa(kb.finish()).expect("kw verifies");
+    let kh = emit_ssa_c_header(&kv).expect("kw header emits");
+    assert!(
+        !kh.contains("typedef struct struct "),
+        "must escape keyword:\n{kh}"
+    );
+
+    // 5. HostToolchain guards: missing output fails, target mismatch fails, sanitizers/debug merge.
+    let silent_port = RecordingPort {
+        cmds: Arc::new(Mutex::new(Vec::new())),
+        write_output: false,
+        stdout_bytes: Vec::new(),
+    };
+    let silent_tc = HostToolchain::new(
+        PathBuf::from("/fake/clang"),
+        PathBuf::from("/fake/clang"),
+        true,
+        true,
+        "clang version 18".to_owned(),
+        TargetSpec::from_triple(X86_64).unwrap(),
+        None,
+        Arc::new(silent_port),
+    );
+    let err = silent_tc
+        .link_executable(&[], &tmp.path("never_written"), &LinkOpts::default())
+        .expect_err("linker exiting 0 without writing -o must fail");
+    assert_eq!(err.code, "E-NATIVE-LINKER-FAILED");
+
+    let merge_port = RecordingPort {
+        cmds: Arc::new(Mutex::new(Vec::new())),
+        write_output: true,
+        stdout_bytes: b"fake-obj".to_vec(),
+    };
+    let merge_tc = HostToolchain::new(
+        PathBuf::from("/fake/clang"),
+        PathBuf::from("/fake/clang"),
+        true,
+        true,
+        "clang version 18".to_owned(),
+        TargetSpec::from_triple(X86_64).unwrap(),
+        None,
+        Arc::new(merge_port.clone()),
+    );
+    let mismatch = merge_tc
+        .build_module(
+            &LlvmSsaEmitter,
+            &av, // DARWIN module vs X86_64 toolchain
+            EmitKind::Executable,
+            &tmp.path("mismatch_out"),
+            &EmitOpts::default(),
+            &LinkOpts::default(),
+        )
+        .expect_err("mismatched module/toolchain target must fail");
+    assert_eq!(mismatch.items()[0].code, "E-ABI-TARGET-UNSUPPORTED");
+
+    merge_tc
+        .build_module(
+            &LlvmSsaEmitter,
+            &kv,
+            EmitKind::Executable,
+            &tmp.path("merged_san"),
+            &EmitOpts {
+                debug: true,
+                sanitizers: vec!["address".to_owned()],
+                ..EmitOpts::default()
+            },
+            &LinkOpts::default(),
+        )
+        .expect("build_module succeeds with mock port");
+    let cmds = merge_port.cmds.lock().unwrap();
+    assert_eq!(cmds.len(), 2);
+    let link_args: Vec<String> = cmds[1]
+        .args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(link_args.contains(&"-g".to_owned()), "{link_args:?}");
+    assert!(
+        link_args.contains(&"-fsanitize=address".to_owned()),
+        "{link_args:?}"
     );
 }

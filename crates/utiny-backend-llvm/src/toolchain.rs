@@ -167,6 +167,11 @@ impl HostToolchain {
         let mut fp_input = Vec::new();
         fp_input.extend_from_slice(cc_path.to_string_lossy().as_bytes());
         fp_input.push(0);
+        fp_input.extend_from_slice(linker_path.to_string_lossy().as_bytes());
+        fp_input.push(0);
+        fp_input.push(u8::from(cc_is_clang));
+        fp_input.push(u8::from(linker_is_clang));
+        fp_input.push(0);
         fp_input.extend_from_slice(cc_version.as_bytes());
         fp_input.push(0);
         fp_input.extend_from_slice(target.triple.as_bytes());
@@ -297,6 +302,16 @@ impl HostToolchain {
                 "inspect the emitted LLVM IR or compiler diagnostics",
             ));
         }
+        if out.stdout.is_empty() {
+            return Err(backend_codegen_error(
+                "E-NATIVE-TOOLCHAIN-FAILED",
+                format!(
+                    "native compiler `{}` exited 0 with empty object output",
+                    self.cc_path.display()
+                ),
+                "verify the compiler supports `-o -` output for LLVM IR inputs",
+            ));
+        }
         Ok(out.stdout)
     }
 
@@ -317,9 +332,17 @@ impl HostToolchain {
         out_path: &Path,
         opts: &LinkOpts,
     ) -> DiagnosticResult<()> {
+        if self.target.is_wasm() {
+            return Err(backend_config_error(
+                "E-NATIVE-EMIT-UNSUPPORTED",
+                "shared library emission is not supported for wasm32 targets",
+                "use EmitKind::Executable or EmitKind::Object for wasm32",
+            ));
+        }
         let sanitizers = validate_sanitizers(&opts.sanitizers)?;
+        ensure_parent_dir(out_path)?;
         let staged = StageDir::stage_objects(objects)?;
-        let tmp_out = temp_sibling_path(out_path);
+        let tmp_guard = TempFileGuard::new(temp_sibling_path(out_path));
         let mut args = Vec::new();
         self.push_target_and_sysroot(&mut args, self.linker_is_clang);
         args.push(OsString::from("-shared"));
@@ -342,7 +365,7 @@ impl HostToolchain {
             args.push(OsString::from("-Wl,--build-id=none"));
             args.push(OsString::from(format!("-Wl,-soname,{file_name}")));
         }
-        self.push_link_tail(&mut args, &staged.paths, opts, &sanitizers, &tmp_out);
+        self.push_link_tail(&mut args, &staged.paths, opts, &sanitizers, &tmp_guard.path);
         let cmd = ToolchainCmd {
             program: self.linker_path.clone(),
             args,
@@ -351,7 +374,6 @@ impl HostToolchain {
         };
         let out = self.port.run(&cmd)?;
         if out.exit_code != 0 {
-            let _ = std::fs::remove_file(&tmp_out);
             return Err(backend_codegen_error(
                 "E-NATIVE-LINKER-FAILED",
                 format!(
@@ -362,19 +384,27 @@ impl HostToolchain {
                 "inspect missing symbols or library search paths",
             ));
         }
-        if tmp_out.exists() {
-            std::fs::rename(&tmp_out, out_path).map_err(|e| {
-                let _ = std::fs::remove_file(&tmp_out);
-                backend_codegen_error(
-                    "E-NATIVE-LINKER-FAILED",
-                    format!(
-                        "failed to publish shared library `{}`: {e}",
-                        out_path.display()
-                    ),
-                    "check output directory permissions",
-                )
-            })?;
+        if !tmp_guard.path.is_file() {
+            return Err(backend_codegen_error(
+                "E-NATIVE-LINKER-FAILED",
+                format!(
+                    "native shared linker exited 0 without writing `{}`",
+                    tmp_guard.path.display()
+                ),
+                "verify the linker wrote its requested `-o` output file",
+            ));
         }
+        std::fs::rename(&tmp_guard.path, out_path).map_err(|e| {
+            backend_codegen_error(
+                "E-NATIVE-LINKER-FAILED",
+                format!(
+                    "failed to publish shared library `{}`: {e}",
+                    out_path.display()
+                ),
+                "check output directory permissions",
+            )
+        })?;
+        tmp_guard.disarm();
         Ok(())
     }
 
@@ -386,8 +416,9 @@ impl HostToolchain {
         opts: &LinkOpts,
     ) -> DiagnosticResult<()> {
         let sanitizers = validate_sanitizers(&opts.sanitizers)?;
+        ensure_parent_dir(out_path)?;
         let staged = StageDir::stage_objects(objects)?;
-        let tmp_out = temp_sibling_path(out_path);
+        let tmp_guard = TempFileGuard::new(temp_sibling_path(out_path));
         let mut args = Vec::new();
         self.push_target_and_sysroot(&mut args, self.linker_is_clang);
         if self.target.is_wasm() {
@@ -399,7 +430,7 @@ impl HostToolchain {
         } else if opts.nostdlib {
             args.push(OsString::from("-nostdlib"));
         }
-        self.push_link_tail(&mut args, &staged.paths, opts, &sanitizers, &tmp_out);
+        self.push_link_tail(&mut args, &staged.paths, opts, &sanitizers, &tmp_guard.path);
         let cmd = ToolchainCmd {
             program: self.linker_path.clone(),
             args,
@@ -408,7 +439,6 @@ impl HostToolchain {
         };
         let out = self.port.run(&cmd)?;
         if out.exit_code != 0 {
-            let _ = std::fs::remove_file(&tmp_out);
             return Err(backend_codegen_error(
                 "E-NATIVE-LINKER-FAILED",
                 format!(
@@ -419,25 +449,33 @@ impl HostToolchain {
                 "inspect missing symbols or library search paths",
             ));
         }
-        if tmp_out.exists() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Ok(meta) = std::fs::metadata(&tmp_out) {
-                    let mut perms = meta.permissions();
-                    perms.set_mode(0o755);
-                    let _ = std::fs::set_permissions(&tmp_out, perms);
-                }
-            }
-            std::fs::rename(&tmp_out, out_path).map_err(|e| {
-                let _ = std::fs::remove_file(&tmp_out);
-                backend_codegen_error(
-                    "E-NATIVE-LINKER-FAILED",
-                    format!("failed to publish executable `{}`: {e}", out_path.display()),
-                    "check output directory permissions",
-                )
-            })?;
+        if !tmp_guard.path.is_file() {
+            return Err(backend_codegen_error(
+                "E-NATIVE-LINKER-FAILED",
+                format!(
+                    "native linker exited 0 without writing `{}`",
+                    tmp_guard.path.display()
+                ),
+                "verify the linker wrote its requested `-o` output file",
+            ));
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = std::fs::metadata(&tmp_guard.path) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = std::fs::set_permissions(&tmp_guard.path, perms);
+            }
+        }
+        std::fs::rename(&tmp_guard.path, out_path).map_err(|e| {
+            backend_codegen_error(
+                "E-NATIVE-LINKER-FAILED",
+                format!("failed to publish executable `{}`: {e}", out_path.display()),
+                "check output directory permissions",
+            )
+        })?;
+        tmp_guard.disarm();
         Ok(())
     }
 
@@ -451,6 +489,30 @@ impl HostToolchain {
         emit_opts: &EmitOpts,
         link_opts: &LinkOpts,
     ) -> Result<EmittedUnit, DiagnosticBag> {
+        if let Some(req_triple) = emit_opts.target_triple.as_deref() {
+            if req_triple != self.target.triple {
+                return Err(single_bag(backend_config_error(
+                    "E-ABI-TARGET-UNSUPPORTED",
+                    format!(
+                        "emit target triple `{req_triple}` does not match toolchain target `{}`",
+                        self.target.triple
+                    ),
+                    "configure HostToolchain and EmitOpts with the same target triple",
+                )));
+            }
+        }
+        if emit != EmitKind::LlvmIr && module.target_triple() != self.target.triple {
+            return Err(single_bag(backend_config_error(
+                "E-ABI-TARGET-UNSUPPORTED",
+                format!(
+                    "module target triple `{}` does not match toolchain target `{}`",
+                    module.target_triple(),
+                    self.target.triple
+                ),
+                "re-verify the module for the toolchain target triple before compiling/linking",
+            )));
+        }
+
         let mut eff_emit = emit_opts.clone();
         if emit == EmitKind::SharedLib {
             eff_emit.pic = true;
@@ -474,6 +536,13 @@ impl HostToolchain {
                 },
             )
             .map_err(single_bag)?;
+
+        let mut eff_link = link_opts.clone();
+        eff_link.debug |= eff_emit.debug;
+        let mut combined_san = eff_link.sanitizers;
+        combined_san.extend(eff_emit.sanitizers);
+        eff_link.sanitizers = validate_sanitizers(&combined_san).map_err(single_bag)?;
+
         match emit {
             EmitKind::LlvmIr => unreachable!("handled above"),
             EmitKind::Object => {
@@ -489,10 +558,10 @@ impl HostToolchain {
                 )
                 .map_err(single_bag)?,
             EmitKind::SharedLib => self
-                .link_shared(&[obj_bytes], out_path, link_opts)
+                .link_shared(&[obj_bytes], out_path, &eff_link)
                 .map_err(single_bag)?,
             EmitKind::Executable => self
-                .link_executable(&[obj_bytes], out_path, link_opts)
+                .link_executable(&[obj_bytes], out_path, &eff_link)
                 .map_err(single_bag)?,
         }
         Ok(unit)
@@ -547,6 +616,29 @@ impl HostToolchain {
     }
 }
 
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 struct StageDir {
     dir: Option<PathBuf>,
     paths: Vec<PathBuf>,
@@ -569,7 +661,11 @@ impl StageDir {
                 "check temporary directory permissions",
             )
         })?;
-        let mut paths = Vec::with_capacity(objects.len());
+        // Arm Drop cleanup immediately so any partial write error deletes `dir`.
+        let mut staged = Self {
+            dir: Some(dir.clone()),
+            paths: Vec::with_capacity(objects.len()),
+        };
         for (idx, bytes) in objects.iter().enumerate() {
             let p = dir.join(format!("obj_{idx}.o"));
             std::fs::write(&p, bytes).map_err(|e| {
@@ -579,12 +675,9 @@ impl StageDir {
                     "check temporary directory permissions",
                 )
             })?;
-            paths.push(p);
+            staged.paths.push(p);
         }
-        Ok(Self {
-            dir: Some(dir),
-            paths,
-        })
+        Ok(staged)
     }
 }
 
@@ -602,6 +695,19 @@ fn single_bag(diag: Box<utiny_base::diagnostic::Diagnostic>) -> DiagnosticBag {
     bag
 }
 
+fn ensure_parent_dir(out_path: &Path) -> DiagnosticResult<()> {
+    if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            backend_codegen_error(
+                "E-NATIVE-TOOLCHAIN-FAILED",
+                format!("failed to create output dir `{}`: {e}", parent.display()),
+                "check output directory permissions",
+            )
+        })?;
+    }
+    Ok(())
+}
+
 fn temp_sibling_path(out_path: &Path) -> PathBuf {
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let file_name = out_path
@@ -616,43 +722,57 @@ fn temp_sibling_path(out_path: &Path) -> PathBuf {
 }
 
 fn atomic_write_file(out_path: &Path, bytes: &[u8], executable: bool) -> DiagnosticResult<()> {
-    if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            backend_codegen_error(
-                "E-NATIVE-TOOLCHAIN-FAILED",
-                format!("failed to create output dir `{}`: {e}", parent.display()),
-                "check output directory permissions",
-            )
-        })?;
-    }
-    let tmp = temp_sibling_path(out_path);
-    std::fs::write(&tmp, bytes).map_err(|e| {
+    ensure_parent_dir(out_path)?;
+    let guard = TempFileGuard::new(temp_sibling_path(out_path));
+    std::fs::write(&guard.path, bytes).map_err(|e| {
         backend_codegen_error(
             "E-NATIVE-TOOLCHAIN-FAILED",
-            format!("failed to write `{}`: {e}", tmp.display()),
+            format!("failed to write `{}`: {e}", guard.path.display()),
             "check output directory permissions",
         )
     })?;
     #[cfg(unix)]
     if executable {
         use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(&tmp) {
+        if let Ok(meta) = std::fs::metadata(&guard.path) {
             let mut perms = meta.permissions();
             perms.set_mode(0o755);
-            let _ = std::fs::set_permissions(&tmp, perms);
+            let _ = std::fs::set_permissions(&guard.path, perms);
         }
     }
     #[cfg(not(unix))]
     let _ = executable;
-    std::fs::rename(&tmp, out_path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
+    std::fs::rename(&guard.path, out_path).map_err(|e| {
         backend_codegen_error(
             "E-NATIVE-TOOLCHAIN-FAILED",
             format!("failed to publish `{}`: {e}", out_path.display()),
             "check output directory permissions",
         )
     })?;
+    guard.disarm();
     Ok(())
+}
+
+fn is_bare_program_name(path: &Path) -> bool {
+    !path.is_absolute() && path.components().count() == 1
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
 fn resolve_cc(config: &ToolchainConfig) -> DiagnosticResult<PathBuf> {
@@ -669,13 +789,13 @@ fn resolve_cc(config: &ToolchainConfig) -> DiagnosticResult<PathBuf> {
     candidates.push(PathBuf::from("clang"));
     candidates.push(PathBuf::from("cc"));
     for cand in candidates {
-        let resolved = if cand.is_absolute() {
-            Some(cand)
-        } else {
+        let resolved = if is_bare_program_name(&cand) {
             which_in_path(&cand)
+        } else {
+            Some(cand)
         };
         if let Some(path) = resolved {
-            if path.is_file() {
+            if is_executable_file(&path) {
                 return Ok(path);
             }
         }
@@ -688,13 +808,13 @@ fn resolve_cc(config: &ToolchainConfig) -> DiagnosticResult<PathBuf> {
 }
 
 fn resolve_explicit(explicit: &Path, role: &str) -> DiagnosticResult<PathBuf> {
-    let resolved = if explicit.is_absolute() {
-        Some(explicit.to_path_buf())
-    } else {
+    let resolved = if is_bare_program_name(explicit) {
         which_in_path(explicit)
+    } else {
+        Some(explicit.to_path_buf())
     };
     if let Some(path) = resolved {
-        if path.is_file() {
+        if is_executable_file(&path) {
             return Ok(path);
         }
     }
@@ -710,7 +830,7 @@ fn which_in_path(program: &Path) -> Option<PathBuf> {
     let path_var = env::var_os("PATH")?;
     for dir in env::split_paths(&path_var) {
         let cand = dir.join(name);
-        if cand.is_file() {
+        if is_executable_file(&cand) {
             return Some(cand);
         }
     }
@@ -787,7 +907,9 @@ fn probe_machine(port: &dyn ToolchainPort, cc: &Path) -> DiagnosticResult<String
 
 fn normalize_triple(raw: &str) -> &str {
     match raw {
-        "x86_64-pc-linux-gnu" | "x86_64-redhat-linux" => "x86_64-unknown-linux-gnu",
+        "x86_64-pc-linux-gnu" | "x86_64-redhat-linux" | "x86_64-linux-gnu" => {
+            "x86_64-unknown-linux-gnu"
+        }
         "aarch64-linux-gnu" => "aarch64-unknown-linux-gnu",
         s if s.starts_with("arm64-apple-darwin") || s.starts_with("aarch64-apple-darwin") => {
             "aarch64-apple-darwin"

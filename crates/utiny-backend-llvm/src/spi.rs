@@ -10,7 +10,7 @@ use utiny_base::diagnostic::{Diagnostic, DiagnosticResult};
 use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_ir::ssa::arena::TypeId;
 use utiny_ir::ssa::inst::Linkage;
-use utiny_ir::ssa::module::{SsaModule, Verified};
+use utiny_ir::ssa::module::{SsaFunction, SsaModule, Verified};
 use utiny_ir::ssa::types::{FloatKind, SsaType, SsaTypeTable};
 
 use crate::emit::emit_ssa_module;
@@ -125,7 +125,72 @@ pub fn backend_codegen_error(
     diag
 }
 
-/// Computes deterministic C-safe struct names (matching collision disambiguation).
+fn is_c_or_cpp_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "alignas"
+            | "alignof"
+            | "auto"
+            | "bool"
+            | "break"
+            | "case"
+            | "catch"
+            | "char"
+            | "class"
+            | "const"
+            | "constexpr"
+            | "continue"
+            | "default"
+            | "delete"
+            | "do"
+            | "double"
+            | "else"
+            | "enum"
+            | "extern"
+            | "false"
+            | "float"
+            | "for"
+            | "friend"
+            | "goto"
+            | "if"
+            | "inline"
+            | "int"
+            | "long"
+            | "namespace"
+            | "new"
+            | "noexcept"
+            | "nullptr"
+            | "operator"
+            | "private"
+            | "protected"
+            | "public"
+            | "register"
+            | "restrict"
+            | "return"
+            | "short"
+            | "signed"
+            | "sizeof"
+            | "static"
+            | "struct"
+            | "switch"
+            | "template"
+            | "this"
+            | "throw"
+            | "true"
+            | "try"
+            | "typedef"
+            | "typename"
+            | "union"
+            | "unsigned"
+            | "using"
+            | "virtual"
+            | "void"
+            | "volatile"
+            | "while"
+    )
+}
+
+/// Computes deterministic, collision-free, keyword-safe C struct identifiers.
 pub fn struct_c_names(tt: &SsaTypeTable) -> BTreeMap<TypeId, String> {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for (_, ty) in tt.iter() {
@@ -136,11 +201,16 @@ pub fn struct_c_names(tt: &SsaTypeTable) -> BTreeMap<TypeId, String> {
             *counts.entry(name.clone()).or_insert(0) += 1;
         }
     }
+    let mut used: BTreeSet<String> = BTreeSet::new();
     let mut out = BTreeMap::new();
     for (id, ty) in tt.iter() {
         if let SsaType::Struct { name, .. } = ty {
-            let resolved = match name {
-                Some(n) if counts.get(n).copied().unwrap_or(0) == 1 && is_valid_c_symbol(n) => {
+            let candidate = match name {
+                Some(n)
+                    if counts.get(n).copied().unwrap_or(0) == 1
+                        && is_valid_c_symbol(n)
+                        && !is_c_or_cpp_keyword(n) =>
+                {
                     n.clone()
                 }
                 Some(n) => {
@@ -154,11 +224,29 @@ pub fn struct_c_names(tt: &SsaTypeTable) -> BTreeMap<TypeId, String> {
                             }
                         })
                         .collect();
-                    format!("{sanitized}_t{}", id.0)
+                    let prefix = if sanitized.is_empty() || sanitized.as_bytes()[0].is_ascii_digit()
+                    {
+                        format!("utiny_{sanitized}")
+                    } else {
+                        sanitized
+                    };
+                    format!("{prefix}_t{}", id.0)
                 }
                 None => format!("utiny_anon_t{}", id.0),
             };
-            out.insert(id, resolved);
+            let unique = if !is_c_or_cpp_keyword(&candidate) && used.insert(candidate.clone()) {
+                candidate
+            } else {
+                let mut suffix = 0_u32;
+                loop {
+                    let alt = format!("{candidate}_{suffix}");
+                    if !is_c_or_cpp_keyword(&alt) && used.insert(alt.clone()) {
+                        break alt;
+                    }
+                    suffix += 1;
+                }
+            };
+            out.insert(id, unique);
         }
     }
     out
@@ -168,14 +256,22 @@ pub fn struct_c_names(tt: &SsaTypeTable) -> BTreeMap<TypeId, String> {
 pub fn emit_ssa_c_header(module: &SsaModule<Verified>) -> DiagnosticResult<String> {
     let tt = module.types();
     let names = struct_c_names(tt);
+    let mut exported: Vec<&SsaFunction> = module
+        .functions()
+        .iter()
+        .map(|(_, f)| f)
+        .filter(|func| {
+            !func.is_declaration && matches!(func.linkage, Linkage::External | Linkage::Weak)
+        })
+        .collect();
+    // Sort exports before collecting types so emitted_types order is deterministic.
+    exported.sort_by(|a, b| a.name.cmp(&b.name));
+
     let mut visited = BTreeSet::new();
     let mut emitted_types = Vec::new();
-    let mut functions = Vec::new();
+    let mut functions = Vec::with_capacity(exported.len());
 
-    for (_, func) in module.functions().iter() {
-        if func.is_declaration || !matches!(func.linkage, Linkage::External | Linkage::Weak) {
-            continue;
-        }
+    for func in exported {
         if !is_valid_c_symbol(&func.name) {
             return Err(backend_config_error(
                 "E-ABI-SYMBOL-INVALID",
@@ -192,7 +288,7 @@ pub fn emit_ssa_c_header(module: &SsaModule<Verified>) -> DiagnosticResult<Strin
         for (idx, param) in func.params.iter().enumerate() {
             collect_header_type(tt, &names, param.ty, &mut visited, &mut emitted_types)?;
             let c_type = c_type_spelling(tt, &names, param.ty, false)?;
-            let pname = if is_valid_c_symbol(&param.name) {
+            let pname = if is_valid_c_symbol(&param.name) && !is_c_or_cpp_keyword(&param.name) {
                 param.name.clone()
             } else {
                 format!("arg{idx}")
@@ -208,7 +304,6 @@ pub fn emit_ssa_c_header(module: &SsaModule<Verified>) -> DiagnosticResult<Strin
             params,
         });
     }
-    functions.sort_by(|a, b| a.symbol.cmp(&b.symbol));
 
     let manifest = AbiHeaderManifest {
         include_guard: "UTINY_ABI_H".to_owned(),
@@ -236,6 +331,16 @@ fn collect_header_type(
             collect_header_type(tt, names, *elem, visited, out)?;
         }
         Some(SsaType::Struct { fields, packed, .. }) => {
+            if fields.is_empty() {
+                return Err(backend_config_error(
+                    "E-ABI-TYPE-UNSUPPORTED",
+                    format!(
+                        "empty struct type t{} has no portable ISO C11 representation",
+                        ty.0
+                    ),
+                    "avoid exporting empty structs by value across the C ABI boundary",
+                ));
+            }
             let mut field_lines = Vec::with_capacity(fields.len());
             for (idx, &f_ty) in fields.iter().enumerate() {
                 collect_header_type(tt, names, f_ty, visited, out)?;
@@ -253,14 +358,10 @@ fn collect_header_type(
             } else {
                 ""
             };
-            let decl = if field_lines.is_empty() {
-                format!("typedef struct {sname} {{}} {sname};")
-            } else {
-                format!(
-                    "typedef struct {sname} {{\n{}\n}}{attr} {sname};",
-                    field_lines.join("\n")
-                )
-            };
+            let decl = format!(
+                "typedef struct {sname} {{\n{}\n}}{attr} {sname};",
+                field_lines.join("\n")
+            );
             out.push(AbiHeaderType {
                 decl,
                 contains_handle: false,

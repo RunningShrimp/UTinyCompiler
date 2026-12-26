@@ -134,6 +134,8 @@ enum ParamAbi {
     },
     Split {
         chunks: Vec<(u64, String)>,
+        buf_bytes: u64,
+        agg_size: u64,
     },
     Indirect {
         agg_llvm: String,
@@ -158,6 +160,8 @@ enum RetAbi {
     Split {
         chunks: Vec<(u64, String)>,
         ret_llvm: String,
+        buf_bytes: u64,
+        agg_size: u64,
     },
     Indirect {
         agg_llvm: String,
@@ -354,6 +358,10 @@ impl<'a> ModuleEmitter<'a> {
         let _ = writeln!(out);
     }
 
+    fn uses_c_abi(cc: CallingConv) -> bool {
+        matches!(cc, CallingConv::C | CallingConv::Wasm)
+    }
+
     fn classify_fn_sig(
         &self,
         cc: CallingConv,
@@ -361,7 +369,7 @@ impl<'a> ModuleEmitter<'a> {
         ret_ty: TypeId,
         variadic: bool,
     ) -> DiagnosticResult<FnAbiSig> {
-        let use_c_abi = cc == CallingConv::C;
+        let use_c_abi = Self::uses_c_abi(cc);
         let ret = if ret_ty == SsaTypeTable::VOID {
             RetAbi::Void
         } else if use_c_abi && is_aggregate(&self.data.types, ret_ty) {
@@ -412,9 +420,20 @@ impl<'a> ModuleEmitter<'a> {
             ArgPassMode::Hfa { elem, count } => ParamAbi::Hfa {
                 llvm_ty: format!("[{count} x {}]", scalar_llvm(elem)),
             },
-            ArgPassMode::Direct(classes) => ParamAbi::Split {
-                chunks: direct_chunks(self.target.cc_id, layout.size, &classes, false),
-            },
+            ArgPassMode::Direct(classes) => {
+                let (buf_bytes, chunks) = direct_chunks(
+                    self.target.cc_id,
+                    layout.size,
+                    &classes,
+                    &layout.fields,
+                    false,
+                );
+                ParamAbi::Split {
+                    chunks,
+                    buf_bytes,
+                    agg_size: layout.size,
+                }
+            }
             ArgPassMode::Indirect => ParamAbi::Indirect {
                 agg_llvm,
                 byval: !matches!(self.target.cc_id, CcId::Aapcs64),
@@ -448,18 +467,30 @@ impl<'a> ModuleEmitter<'a> {
                 llvm_ty: format!("[{count} x {}]", scalar_llvm(elem)),
             },
             ArgPassMode::Direct(classes) => {
-                let chunks = direct_chunks(self.target.cc_id, layout.size, &classes, true);
+                let (buf_bytes, chunks) = direct_chunks(
+                    self.target.cc_id,
+                    layout.size,
+                    &classes,
+                    &layout.fields,
+                    true,
+                );
                 let ret_llvm = if chunks.len() == 1 {
                     chunks[0].1.clone()
                 } else {
                     let parts: Vec<&str> = chunks.iter().map(|(_, t)| t.as_str()).collect();
                     format!("{{ {} }}", parts.join(", "))
                 };
-                RetAbi::Split { chunks, ret_llvm }
+                RetAbi::Split {
+                    chunks,
+                    ret_llvm,
+                    buf_bytes,
+                    agg_size: layout.size,
+                }
             }
             ArgPassMode::Indirect => RetAbi::Indirect {
                 agg_llvm,
-                align: layout.align.max(if self.target.is_wasm() { 4 } else { 8 }),
+                // Never over-align sret slots beyond the aggregate's real alignment.
+                align: layout.align.max(1),
             },
         })
     }
@@ -496,7 +527,7 @@ impl<'a> ModuleEmitter<'a> {
                         out.push(llvm_ty.clone());
                     }
                 }
-                ParamAbi::Split { chunks } => {
+                ParamAbi::Split { chunks, .. } => {
                     for (ci, (_, cty)) in chunks.iter().enumerate() {
                         if let Some(n) = base_name {
                             out.push(format!("{cty} {n}_c{ci}"));
@@ -521,6 +552,32 @@ impl<'a> ModuleEmitter<'a> {
                         out.push(attr);
                     }
                 }
+            }
+        }
+        if sig.variadic {
+            out.push("...".to_owned());
+        }
+        out
+    }
+
+    /// Bare parameter type list with NO parameter attributes (required in LLVM call function types).
+    fn sig_param_types_only(&self, sig: &FnAbiSig) -> Vec<String> {
+        let mut out = Vec::new();
+        if matches!(sig.ret, RetAbi::Indirect { .. }) {
+            out.push("ptr".to_owned());
+        }
+        for pabi in &sig.params {
+            match pabi {
+                ParamAbi::Empty => {}
+                ParamAbi::Direct { llvm_ty }
+                | ParamAbi::DirectScalar { llvm_ty }
+                | ParamAbi::Hfa { llvm_ty } => out.push(llvm_ty.clone()),
+                ParamAbi::Split { chunks, .. } => {
+                    for (_, cty) in chunks {
+                        out.push(cty.clone());
+                    }
+                }
+                ParamAbi::Indirect { .. } => out.push("ptr".to_owned()),
             }
         }
         if sig.variadic {
@@ -555,6 +612,22 @@ impl<'a> ModuleEmitter<'a> {
         );
         let _ = writeln!(out);
         Ok(())
+    }
+
+    fn call_returns_empty_agg(&self, inst: &Inst, result_ty: TypeId) -> bool {
+        if !is_aggregate(&self.data.types, result_ty) {
+            return false;
+        }
+        let is_c = match inst {
+            Inst::Call { callee, .. } => self
+                .data
+                .functions
+                .get(callee.0)
+                .is_some_and(|f| Self::uses_c_abi(f.calling_conv)),
+            Inst::CallIndirect { .. } => true,
+            _ => false,
+        };
+        is_c && self.data.types.size_of(&self.target, result_ty) == Some(0)
     }
 
     fn emit_definition(
@@ -610,7 +683,7 @@ impl<'a> ModuleEmitter<'a> {
         let mut allocas = String::new();
         let mut entry_prologue = String::new();
 
-        // Pre-populate constant value representations so instructions/phis use literals directly.
+        // Pre-populate constant value representations and empty-aggregate call results.
         for (_, block) in func.blocks.iter() {
             for node in &block.insts {
                 match &node.inst {
@@ -628,6 +701,9 @@ impl<'a> ModuleEmitter<'a> {
                     }
                     Inst::ConstAddr { sym } => {
                         value_repr.insert(node.result, self.sym_name(*sym));
+                    }
+                    other if self.call_returns_empty_agg(other, node.result_ty) => {
+                        value_repr.insert(node.result, "zeroinitializer".to_owned());
                     }
                     _ => {}
                 }
@@ -675,9 +751,21 @@ impl<'a> ModuleEmitter<'a> {
                     );
                     value_repr.insert(param.value, v);
                 }
-                ParamAbi::Split { chunks } => {
+                ParamAbi::Split {
+                    chunks,
+                    buf_bytes,
+                    agg_size,
+                } => {
                     let slot = self.next_tmp();
-                    let _ = writeln!(allocas, "  {slot} = alloca {ssa_ty}, align {align}");
+                    if buf_bytes > agg_size {
+                        let slot_align = align.max(8);
+                        let _ = writeln!(
+                            allocas,
+                            "  {slot} = alloca [{buf_bytes} x i8], align {slot_align}"
+                        );
+                    } else {
+                        let _ = writeln!(allocas, "  {slot} = alloca {ssa_ty}, align {align}");
+                    }
                     for (ci, (off, cty)) in chunks.iter().enumerate() {
                         let ptr_tmp = if *off == 0 {
                             slot.clone()
@@ -723,7 +811,7 @@ impl<'a> ModuleEmitter<'a> {
             }
         }
 
-        // Map all non-constant instruction and CallBr results ahead of block emission.
+        // Map all remaining non-constant instruction and CallBr results ahead of block emission.
         for (_, block) in func.blocks.iter() {
             for node in &block.insts {
                 if !value_repr.contains_key(&node.result) && node.result_ty != SsaTypeTable::VOID {
@@ -738,6 +826,7 @@ impl<'a> ModuleEmitter<'a> {
         }
 
         let mut blocks_out = String::new();
+        let mut alloca_insert_pos: Option<usize> = None;
         for (rpo_idx, &bb) in cfg.rpo.iter().enumerate() {
             let Some(block) = func.blocks.get(bb.0) else {
                 continue;
@@ -786,15 +875,16 @@ impl<'a> ModuleEmitter<'a> {
             )?;
             blocks_out.push_str(&phis_out);
             if rpo_idx == 0 {
-                // Inject placeholders replaced below after all entry allocas are gathered.
-                blocks_out.push_str("<<__UTINY_ALLOCAS__>>");
+                alloca_insert_pos = Some(blocks_out.len());
                 blocks_out.push_str(&entry_prologue);
             }
             blocks_out.push_str(&body_out);
         }
 
-        let final_body = blocks_out.replace("<<__UTINY_ALLOCAS__>>", &allocas);
-        out.push_str(&final_body);
+        if let Some(pos) = alloca_insert_pos {
+            blocks_out.insert_str(pos, &allocas);
+        }
+        out.push_str(&blocks_out);
         let _ = writeln!(out, "}}");
         let _ = writeln!(out);
 
@@ -911,6 +1001,18 @@ impl<'a> ModuleEmitter<'a> {
             }
             Inst::BitCast { val, to } => {
                 let from_id = self.val_ty_id(func, *val);
+                if self.data.types.size_of(&self.target, from_id)
+                    != self.data.types.size_of(&self.target, *to)
+                {
+                    return Err(backend_codegen_error(
+                        "E-NATIVE-UNSUPPORTED-TYPE",
+                        format!(
+                            "BitCast size mismatch for target `{}` between t{} and t{}",
+                            self.target.triple, from_id.0, to.0
+                        ),
+                        "ensure the module was verified for the emitted target triple",
+                    ));
+                }
                 let from_ty = self.ty_str(from_id);
                 let to_ty = self.ty_str(*to);
                 let v = self.val_str(vals, *val);
@@ -936,6 +1038,18 @@ impl<'a> ModuleEmitter<'a> {
                         "  {res} = load {to_ty}, ptr {slot}, align {align}{dbg}"
                     );
                 } else {
+                    if scalar_bit_width(&self.data.types, &self.target, from_id)
+                        != scalar_bit_width(&self.data.types, &self.target, *to)
+                    {
+                        return Err(backend_codegen_error(
+                            "E-NATIVE-UNSUPPORTED-INST",
+                            format!(
+                                "scalar BitCast bit-width mismatch between t{} and t{}",
+                                from_id.0, to.0
+                            ),
+                            "use Trunc/ZExt/SExt for unequal-width integer casts",
+                        ));
+                    }
                     let _ = writeln!(out, "  {res} = bitcast {from_ty} {v} to {to_ty}{dbg}");
                 }
             }
@@ -946,17 +1060,14 @@ impl<'a> ModuleEmitter<'a> {
                 } else {
                     self.data.types.align_of(&self.target, *ty).unwrap_or(1) as u32
                 };
-                let _ = writeln!(
-                    allocas,
-                    "  {res} = alloca {alloc_ty}, align {eff_align}{dbg}"
-                );
+                // Omit body debug_loc on hoisted entry allocas so stepping doesn't jump to prologue.
+                let _ = writeln!(allocas, "  {res} = alloca {alloc_ty}, align {eff_align}");
                 if let (Some(dwarf), Some(scope)) = (self.dwarf.as_mut(), dbg_scope.as_mut()) {
-                    let line = node.debug_loc.as_ref().map_or(scope.line, |l| l.line);
                     let var_id = dwarf.add_local_alloca(
                         scope,
                         &format!("v{}", node.result.0),
                         *ty,
-                        line,
+                        node.debug_loc.as_ref(),
                         &self.data.types,
                         &self.target,
                     );
@@ -1049,7 +1160,12 @@ impl<'a> ModuleEmitter<'a> {
                 let ety_id = self.val_ty_id(func, *expected);
                 let ety = self.ty_str(ety_id);
                 let align = effective_align(&self.data.types, &self.target, ety_id, 0);
-                if self.struct_names.contains_key(&node.result_ty) {
+                let needs_wrap = self.struct_names.contains_key(&node.result_ty)
+                    || matches!(
+                        self.data.types.get(node.result_ty),
+                        Some(SsaType::Struct { packed: true, .. })
+                    );
+                if needs_wrap {
                     let raw = self.next_tmp();
                     let v0 = self.next_tmp();
                     let v1 = self.next_tmp();
@@ -1077,6 +1193,13 @@ impl<'a> ModuleEmitter<'a> {
                 }
             }
             Inst::Fence { ordering } => {
+                if *ordering == AtomicOrdering::Relaxed {
+                    return Err(backend_codegen_error(
+                        "E-NATIVE-UNSUPPORTED-INST",
+                        "LLVM fence cannot use Relaxed ordering",
+                        "use Acquire, Release, AcqRel, or SeqCst",
+                    ));
+                }
                 let _ = writeln!(out, "  fence {}{dbg}", ordering_str(*ordering));
             }
             Inst::Gep {
@@ -1252,6 +1375,98 @@ impl<'a> ModuleEmitter<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn emit_call_arg(
+        &mut self,
+        out: &mut String,
+        allocas: &mut String,
+        call_args: &mut Vec<String>,
+        arg_ty_id: TypeId,
+        arg_llvm: &str,
+        arg_repr: &str,
+        pabi: &ParamAbi,
+        dbg: &str,
+    ) {
+        let align = self
+            .data
+            .types
+            .align_of(&self.target, arg_ty_id)
+            .unwrap_or(1)
+            .max(1);
+        match pabi {
+            ParamAbi::Empty => {}
+            ParamAbi::Direct { .. } => call_args.push(format!("{arg_llvm} {arg_repr}")),
+            ParamAbi::Indirect {
+                agg_llvm,
+                byval,
+                align: p_align,
+            } => {
+                let slot = self.next_tmp();
+                let eff_align = (*p_align).max(align);
+                let _ = writeln!(allocas, "  {slot} = alloca {agg_llvm}, align {eff_align}");
+                let _ = writeln!(
+                    out,
+                    "  store {agg_llvm} {arg_repr}, ptr {slot}, align {eff_align}{dbg}"
+                );
+                if *byval {
+                    call_args.push(format!("ptr byval({agg_llvm}) align {p_align} {slot}"));
+                } else {
+                    call_args.push(format!("ptr {slot}"));
+                }
+            }
+            ParamAbi::DirectScalar { llvm_ty } | ParamAbi::Hfa { llvm_ty } => {
+                let slot = self.next_tmp();
+                let _ = writeln!(allocas, "  {slot} = alloca {arg_llvm}, align {align}");
+                let _ = writeln!(
+                    out,
+                    "  store {arg_llvm} {arg_repr}, ptr {slot}, align {align}{dbg}"
+                );
+                let loaded = self.next_tmp();
+                let _ = writeln!(out, "  {loaded} = load {llvm_ty}, ptr {slot}, align 1{dbg}");
+                call_args.push(format!("{llvm_ty} {loaded}"));
+            }
+            ParamAbi::Split {
+                chunks,
+                buf_bytes,
+                agg_size,
+            } => {
+                let slot = self.next_tmp();
+                if buf_bytes > agg_size {
+                    let slot_align = align.max(8);
+                    let _ = writeln!(
+                        allocas,
+                        "  {slot} = alloca [{buf_bytes} x i8], align {slot_align}"
+                    );
+                    let _ = writeln!(
+                        out,
+                        "  store [{buf_bytes} x i8] zeroinitializer, ptr {slot}, align {slot_align}{dbg}"
+                    );
+                } else {
+                    let _ = writeln!(allocas, "  {slot} = alloca {arg_llvm}, align {align}");
+                }
+                let _ = writeln!(
+                    out,
+                    "  store {arg_llvm} {arg_repr}, ptr {slot}, align {align}{dbg}"
+                );
+                for (off, cty) in chunks {
+                    let ptr_tmp = if *off == 0 {
+                        slot.clone()
+                    } else {
+                        let gep = self.next_tmp();
+                        let _ = writeln!(
+                            out,
+                            "  {gep} = getelementptr i8, ptr {slot}, i64 {off}{dbg}"
+                        );
+                        gep
+                    };
+                    let loaded = self.next_tmp();
+                    let _ = writeln!(out, "  {loaded} = load {cty}, ptr {ptr_tmp}, align 1{dbg}");
+                    call_args.push(format!("{cty} {loaded}"));
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn emit_call_site(
         &mut self,
         out: &mut String,
@@ -1280,73 +1495,28 @@ impl<'a> ModuleEmitter<'a> {
             let arg_llvm = self.ty_str(arg_ty_id);
             let arg_repr = self.val_str(vals, arg);
             if let Some(pabi) = sig.params.get(idx) {
-                let align = self
-                    .data
-                    .types
-                    .align_of(&self.target, arg_ty_id)
-                    .unwrap_or(1)
-                    .max(1);
-                match pabi {
-                    ParamAbi::Empty => {}
-                    ParamAbi::Direct { .. } => call_args.push(format!("{arg_llvm} {arg_repr}")),
-                    ParamAbi::Indirect {
-                        agg_llvm,
-                        byval,
-                        align: p_align,
-                    } => {
-                        let slot = self.next_tmp();
-                        let eff_align = (*p_align).max(align);
-                        let _ =
-                            writeln!(allocas, "  {slot} = alloca {agg_llvm}, align {eff_align}");
-                        let _ = writeln!(
-                            out,
-                            "  store {agg_llvm} {arg_repr}, ptr {slot}, align {eff_align}{dbg}"
-                        );
-                        if *byval {
-                            call_args.push(format!("ptr byval({agg_llvm}) align {p_align} {slot}"));
-                        } else {
-                            call_args.push(format!("ptr {slot}"));
-                        }
-                    }
-                    ParamAbi::DirectScalar { llvm_ty } | ParamAbi::Hfa { llvm_ty } => {
-                        let slot = self.next_tmp();
-                        let _ = writeln!(allocas, "  {slot} = alloca {arg_llvm}, align {align}");
-                        let _ = writeln!(
-                            out,
-                            "  store {arg_llvm} {arg_repr}, ptr {slot}, align {align}{dbg}"
-                        );
-                        let loaded = self.next_tmp();
-                        let _ =
-                            writeln!(out, "  {loaded} = load {llvm_ty}, ptr {slot}, align 1{dbg}");
-                        call_args.push(format!("{llvm_ty} {loaded}"));
-                    }
-                    ParamAbi::Split { chunks } => {
-                        let slot = self.next_tmp();
-                        let _ = writeln!(allocas, "  {slot} = alloca {arg_llvm}, align {align}");
-                        let _ = writeln!(
-                            out,
-                            "  store {arg_llvm} {arg_repr}, ptr {slot}, align {align}{dbg}"
-                        );
-                        for (off, cty) in chunks {
-                            let ptr_tmp = if *off == 0 {
-                                slot.clone()
-                            } else {
-                                let gep = self.next_tmp();
-                                let _ = writeln!(
-                                    out,
-                                    "  {gep} = getelementptr i8, ptr {slot}, i64 {off}{dbg}"
-                                );
-                                gep
-                            };
-                            let loaded = self.next_tmp();
-                            let _ = writeln!(
-                                out,
-                                "  {loaded} = load {cty}, ptr {ptr_tmp}, align 1{dbg}"
-                            );
-                            call_args.push(format!("{cty} {loaded}"));
-                        }
-                    }
-                }
+                self.emit_call_arg(
+                    out,
+                    allocas,
+                    &mut call_args,
+                    arg_ty_id,
+                    &arg_llvm,
+                    &arg_repr,
+                    pabi,
+                    dbg,
+                );
+            } else if Self::uses_c_abi(cc) && is_aggregate(&self.data.types, arg_ty_id) {
+                let extra_abi = self.classify_param_agg(arg_ty_id)?;
+                self.emit_call_arg(
+                    out,
+                    allocas,
+                    &mut call_args,
+                    arg_ty_id,
+                    &arg_llvm,
+                    &arg_repr,
+                    &extra_abi,
+                    dbg,
+                );
             } else {
                 call_args.push(format!("{arg_llvm} {arg_repr}"));
             }
@@ -1354,7 +1524,7 @@ impl<'a> ModuleEmitter<'a> {
 
         let ret_llvm = self.sig_ret_llvm(sig);
         let sig_suffix = if sig.variadic {
-            format!(" ({})", self.sig_param_types_llvm(sig, None).join(", "))
+            format!(" ({})", self.sig_param_types_only(sig).join(", "))
         } else {
             String::new()
         };
@@ -1362,14 +1532,7 @@ impl<'a> ModuleEmitter<'a> {
         let res_repr = self.val_str(vals, result);
         let res_ssa_ty = self.ty_str(result_ty);
         match &sig.ret {
-            RetAbi::Void => {
-                let _ = writeln!(
-                    out,
-                    "  call {cc_str}void{sig_suffix} {callee_repr}({}){dbg}",
-                    call_args.join(", ")
-                );
-            }
-            RetAbi::Empty => {
+            RetAbi::Void | RetAbi::Empty => {
                 let _ = writeln!(
                     out,
                     "  call {cc_str}void{sig_suffix} {callee_repr}({}){dbg}",
@@ -1416,7 +1579,12 @@ impl<'a> ModuleEmitter<'a> {
                     "  {res_repr} = load {res_ssa_ty}, ptr {slot}, align {align}{dbg}"
                 );
             }
-            RetAbi::Split { chunks, ret_llvm } => {
+            RetAbi::Split {
+                chunks,
+                ret_llvm,
+                buf_bytes,
+                agg_size,
+            } => {
                 let raw = self.next_tmp();
                 let align = self
                     .data
@@ -1425,7 +1593,15 @@ impl<'a> ModuleEmitter<'a> {
                     .unwrap_or(1)
                     .max(1);
                 let slot = self.next_tmp();
-                let _ = writeln!(allocas, "  {slot} = alloca {res_ssa_ty}, align {align}");
+                if buf_bytes > agg_size {
+                    let slot_align = align.max(8);
+                    let _ = writeln!(
+                        allocas,
+                        "  {slot} = alloca [{buf_bytes} x i8], align {slot_align}"
+                    );
+                } else {
+                    let _ = writeln!(allocas, "  {slot} = alloca {res_ssa_ty}, align {align}");
+                }
                 let _ = writeln!(
                     out,
                     "  {raw} = call {cc_str}{ret_llvm}{sig_suffix} {callee_repr}({}){dbg}",
@@ -1569,9 +1745,26 @@ impl<'a> ModuleEmitter<'a> {
                             writeln!(out, "  {loaded} = load {llvm_ty}, ptr {slot}, align 1{dbg}");
                         let _ = writeln!(out, "  ret {llvm_ty} {loaded}{dbg}");
                     }
-                    RetAbi::Split { chunks, ret_llvm } => {
+                    RetAbi::Split {
+                        chunks,
+                        ret_llvm,
+                        buf_bytes,
+                        agg_size,
+                    } => {
                         let slot = self.next_tmp();
-                        let _ = writeln!(allocas, "  {slot} = alloca {vty}, align {align}");
+                        if buf_bytes > agg_size {
+                            let slot_align = align.max(8);
+                            let _ = writeln!(
+                                allocas,
+                                "  {slot} = alloca [{buf_bytes} x i8], align {slot_align}"
+                            );
+                            let _ = writeln!(
+                                out,
+                                "  store [{buf_bytes} x i8] zeroinitializer, ptr {slot}, align {slot_align}{dbg}"
+                            );
+                        } else {
+                            let _ = writeln!(allocas, "  {slot} = alloca {vty}, align {align}");
+                        }
                         let _ = writeln!(out, "  store {vty} {v}, ptr {slot}, align {align}{dbg}");
                         let mut loaded_chunks = Vec::with_capacity(chunks.len());
                         for (off, cty) in chunks {
@@ -1713,18 +1906,31 @@ fn build_struct_llvm_names(tt: &SsaTypeTable) -> BTreeMap<TypeId, String> {
             *counts.entry(name.clone()).or_insert(0) += 1;
         }
     }
+    let mut used: BTreeSet<String> = BTreeSet::new();
     let mut out = BTreeMap::new();
     for (id, ty) in tt.iter() {
         if let SsaType::Struct {
             name: Some(name), ..
         } = ty
         {
-            let resolved = if counts.get(name).copied().unwrap_or(0) == 1 {
+            let base = if counts.get(name).copied().unwrap_or(0) == 1 {
                 name.clone()
             } else {
                 format!("{name}.t{}", id.0)
             };
-            out.insert(id, resolved);
+            let chosen = if used.insert(base.clone()) {
+                base
+            } else {
+                let mut suffix = 0_u32;
+                loop {
+                    let alt = format!("{base}.t{}_{suffix}", id.0);
+                    if used.insert(alt.clone()) {
+                        break alt;
+                    }
+                    suffix += 1;
+                }
+            };
+            out.insert(id, llvm_ident_inner(&chosen));
         }
     }
     out
@@ -1735,6 +1941,16 @@ fn is_aggregate(tt: &SsaTypeTable, ty: TypeId) -> bool {
         tt.get(ty),
         Some(SsaType::Struct { .. } | SsaType::Array { .. })
     )
+}
+
+fn scalar_bit_width(tt: &SsaTypeTable, target: &TargetSpec, ty: TypeId) -> Option<u16> {
+    match tt.get(ty)? {
+        SsaType::Int { bits } => Some(*bits),
+        SsaType::Float(FloatKind::F32) => Some(32),
+        SsaType::Float(FloatKind::F64) => Some(64),
+        SsaType::Ptr => Some(u16::from(target.pointer_width) * 8),
+        _ => None,
+    }
 }
 
 fn flatten_ssa_layout(tt: &SsaTypeTable, target: &TargetSpec, ty: TypeId) -> Option<TypeLayout> {
@@ -1749,11 +1965,7 @@ fn flatten_ssa_layout(tt: &SsaTypeTable, target: &TargetSpec, ty: TypeId) -> Opt
     }
     let mut fields = Vec::new();
     if !collect_flat_fields(tt, target, ty, 0, &mut fields) {
-        return Some(TypeLayout {
-            size,
-            align,
-            fields: Vec::new(),
-        });
+        return None;
     }
     Some(TypeLayout {
         size,
@@ -1769,6 +1981,9 @@ fn collect_flat_fields(
     base_offset: u64,
     out: &mut Vec<FieldLayout>,
 ) -> bool {
+    if tt.size_of(target, ty) == Some(0) {
+        return true;
+    }
     if out.len() > 64 {
         return false;
     }
@@ -1820,6 +2035,9 @@ fn collect_flat_fields(
             let Some(stride) = tt.size_of(target, *elem) else {
                 return false;
             };
+            if stride == 0 {
+                return true;
+            }
             if *len > 64 {
                 return false;
             }
@@ -1834,31 +2052,60 @@ fn collect_flat_fields(
     }
 }
 
-fn direct_chunks(cc: CcId, size: u64, classes: &[AbiClass], is_ret: bool) -> Vec<(u64, String)> {
+fn direct_chunks(
+    cc: CcId,
+    size: u64,
+    classes: &[AbiClass],
+    fields: &[FieldLayout],
+    is_ret: bool,
+) -> (u64, Vec<(u64, String)>) {
     match cc {
-        CcId::Sysv64 => classes
-            .iter()
-            .enumerate()
-            .map(|(idx, cls)| {
-                let off = (idx as u64) * 8;
-                let chunk_bytes = size.saturating_sub(off).min(8);
-                let llvm = match cls {
-                    AbiClass::Float if chunk_bytes <= 4 => "float".to_owned(),
-                    AbiClass::Float => "double".to_owned(),
-                    AbiClass::Integer | AbiClass::Memory => int_chunk_llvm(chunk_bytes).to_owned(),
-                };
-                (off, llvm)
-            })
-            .collect(),
+        CcId::Sysv64 => {
+            let chunks = classes
+                .iter()
+                .enumerate()
+                .map(|(idx, cls)| {
+                    let off = (idx as u64) * 8;
+                    let overlapping: Vec<&FieldLayout> = fields
+                        .iter()
+                        .filter(|f| f.offset < off + 8 && f.offset + f.size.max(1) > off)
+                        .collect();
+                    let occ_end = overlapping
+                        .iter()
+                        .map(|f| (f.offset + f.size).min(off + 8) - off)
+                        .max()
+                        .unwrap_or_else(|| size.saturating_sub(off).min(8))
+                        .max(1);
+                    let llvm = match cls {
+                        AbiClass::Float if occ_end <= 4 => "float".to_owned(),
+                        AbiClass::Float
+                            if !overlapping.is_empty()
+                                && overlapping
+                                    .iter()
+                                    .all(|f| f.kind == ScalarAbiKind::Float(32)) =>
+                        {
+                            "<2 x float>".to_owned()
+                        }
+                        AbiClass::Float => "double".to_owned(),
+                        AbiClass::Integer | AbiClass::Memory => int_chunk_llvm(occ_end).to_owned(),
+                    };
+                    (off, llvm)
+                })
+                .collect();
+            (size, chunks)
+        }
         CcId::Aapcs64 => {
             if size <= 8 {
-                let llvm = if is_ret { int_chunk_llvm(size) } else { "i64" };
-                vec![(0, llvm.to_owned())]
+                if is_ret {
+                    (size, vec![(0, int_chunk_llvm(size).to_owned())])
+                } else {
+                    (size.max(8), vec![(0, "i64".to_owned())])
+                }
             } else {
-                vec![(0, "[2 x i64]".to_owned())]
+                (16, vec![(0, "[2 x i64]".to_owned())])
             }
         }
-        CcId::WasmAbi => Vec::new(),
+        CcId::WasmAbi => (size, Vec::new()),
     }
 }
 
@@ -1868,6 +2115,9 @@ fn int_chunk_llvm(bytes: u64) -> &'static str {
         2 => "i16",
         3 => "i24",
         4 => "i32",
+        5 => "i40",
+        6 => "i48",
+        7 => "i56",
         _ => "i64",
     }
 }
@@ -2015,17 +2265,21 @@ fn format_float_const(tt: &SsaTypeTable, ty: TypeId, bits: u64) -> String {
     }
 }
 
-fn llvm_global_name(name: &str) -> String {
+fn llvm_ident_inner(name: &str) -> String {
     let bare = !name.is_empty()
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$' | '-'))
         && !name.as_bytes()[0].is_ascii_digit();
     if bare {
-        format!("@{name}")
+        name.to_owned()
     } else {
-        format!("@\"{}\"", name.replace('\\', "\\\\").replace('"', "\\22"))
+        format!("\"{}\"", escape_llvm_str(name.as_bytes()))
     }
+}
+
+fn llvm_global_name(name: &str) -> String {
+    format!("@{}", llvm_ident_inner(name))
 }
 
 fn escape_llvm_str(bytes: &[u8]) -> String {

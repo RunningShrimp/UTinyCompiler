@@ -20,6 +20,7 @@ pub struct DebugFnScope {
     pub sp_id: u32,
     pub name: String,
     pub file_id: u32,
+    pub file_path: String,
     pub line: u32,
     pub subroutine_ty_id: u32,
     pub param_vars: Vec<(usize, u32)>,
@@ -31,8 +32,9 @@ pub struct DwarfEmitter {
     next_id: u32,
     nodes: BTreeMap<u32, String>,
     files: BTreeMap<String, u32>,
+    lexical_files: BTreeMap<(u32, u32), u32>,
     types: BTreeMap<TypeId, u32>,
-    locations: BTreeMap<(u32, u32, u32), u32>,
+    locations: BTreeMap<(u32, u32, u32, u32), u32>,
     cu_file_path: String,
 }
 
@@ -65,6 +67,7 @@ impl DwarfEmitter {
             next_id: 4,
             nodes,
             files,
+            lexical_files: BTreeMap::new(),
             types: BTreeMap::new(),
             locations: BTreeMap::new(),
             cu_file_path: cu_file.to_owned(),
@@ -95,6 +98,19 @@ impl DwarfEmitter {
         self.nodes.insert(
             id,
             format!("!DIFile(filename: \"{escaped}\", directory: \".\")"),
+        );
+        id
+    }
+
+    fn lexical_block_file(&mut self, sp_id: u32, file_id: u32) -> u32 {
+        if let Some(&id) = self.lexical_files.get(&(sp_id, file_id)) {
+            return id;
+        }
+        let id = self.alloc_id();
+        self.lexical_files.insert((sp_id, file_id), id);
+        self.nodes.insert(
+            id,
+            format!("!DILexicalBlockFile(scope: !{sp_id}, file: !{file_id}, discriminator: 0)"),
         );
         id
     }
@@ -169,6 +185,7 @@ impl DwarfEmitter {
             sp_id,
             name: sp_name,
             file_id,
+            file_path: sp_file,
             line: sp_line,
             subroutine_ty_id,
             param_vars,
@@ -176,13 +193,13 @@ impl DwarfEmitter {
         }
     }
 
-    /// Registers a stack-allocated local `!DILocalVariable` in `scope`.
+    /// Registers a stack-allocated local `!DILocalVariable` preserving foreign-file attribution.
     pub fn add_local_alloca(
         &mut self,
         scope: &mut DebugFnScope,
         name: &str,
         alloc_ty: TypeId,
-        line: u32,
+        loc: Option<&DebugLoc>,
         tt: &SsaTypeTable,
         target: &TargetSpec,
     ) -> u32 {
@@ -190,14 +207,16 @@ impl DwarfEmitter {
         let ty_ref = self
             .type_node(alloc_ty, tt, target)
             .map_or_else(|| "null".to_owned(), |id| format!("!{id}"));
-        let eff_line = line.max(scope.line);
+        let (file_id, eff_line) = match loc {
+            Some(l) => (self.file_id(&l.file), l.line.max(1)),
+            None => (scope.file_id, scope.line),
+        };
         self.nodes.insert(
             var_id,
             format!(
-                "!DILocalVariable(name: \"{}\", scope: !{}, file: !{}, line: {eff_line}, type: {ty_ref})",
+                "!DILocalVariable(name: \"{}\", scope: !{}, file: !{file_id}, line: {eff_line}, type: {ty_ref})",
                 escape_md_string(name),
-                scope.sp_id,
-                scope.file_id
+                scope.sp_id
             ),
         );
         scope.retained_nodes.push(var_id);
@@ -229,25 +248,29 @@ impl DwarfEmitter {
     }
 
     /// Returns a memoized `!DILocation` id for `loc` inside `scope`.
+    /// Foreign files emit a `!DILexicalBlockFile` scope; missing locations emit `line: 0`.
     pub fn location(&mut self, scope: &DebugFnScope, loc: Option<&DebugLoc>) -> u32 {
-        let (line, col) = match loc {
+        let (eff_file_id, eff_scope_id, line, col) = match loc {
             Some(l) => {
-                let _ = self.file_id(&l.file);
-                (l.line, l.column)
+                let fid = self.file_id(&l.file);
+                let sid = if l.file != scope.file_path {
+                    self.lexical_block_file(scope.sp_id, fid)
+                } else {
+                    scope.sp_id
+                };
+                (fid, sid, l.line, l.column)
             }
-            None => (scope.line, 0),
+            None => (scope.file_id, scope.sp_id, 0, 0),
         };
-        if let Some(&id) = self.locations.get(&(scope.sp_id, line, col)) {
+        let key = (scope.sp_id, eff_file_id, line, col);
+        if let Some(&id) = self.locations.get(&key) {
             return id;
         }
         let id = self.alloc_id();
-        self.locations.insert((scope.sp_id, line, col), id);
+        self.locations.insert(key, id);
         self.nodes.insert(
             id,
-            format!(
-                "!DILocation(line: {line}, column: {col}, scope: !{})",
-                scope.sp_id
-            ),
+            format!("!DILocation(line: {line}, column: {col}, scope: !{eff_scope_id})"),
         );
         id
     }
@@ -372,8 +395,16 @@ impl DwarfEmitter {
 }
 
 fn escape_md_string(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        match b {
+            b'\\' => out.push_str("\\\\"),
+            b'"' => out.push_str("\\\""),
+            0x20..=0x7e => out.push(b as char),
+            _ => {
+                let _ = write!(out, "\\{b:02X}");
+            }
+        }
+    }
+    out
 }

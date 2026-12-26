@@ -951,6 +951,7 @@ fn test_v2_ir_verify_05_callbr_dominance_orphan_defs_atomics_bitcast_switch_gep_
         init: GlobalInit::Extern,
         span: None,
     });
+    let i3_ty = b.intern_type(SsaType::Int { bits: 3 });
     let mut f = b.begin_function(
         "bad",
         Linkage::External,
@@ -978,6 +979,22 @@ fn test_v2_ir_verify_05_callbr_dominance_orphan_defs_atomics_bitcast_switch_gep_
         Inst::BitCast {
             val: x,
             to: SsaTypeTable::I64,
+        },
+    );
+    let x3 = f.emit(entry, i3_ty, Inst::Trunc { val: x, to: i3_ty });
+    let _bad_bc_bits = f.emit(
+        entry,
+        SsaTypeTable::I8,
+        Inst::BitCast {
+            val: x3,
+            to: SsaTypeTable::I8,
+        },
+    );
+    let _bad_fence = f.emit(
+        entry,
+        SsaTypeTable::VOID,
+        Inst::Fence {
+            ordering: AtomicOrdering::Relaxed,
         },
     );
     let _ld = f.emit(
@@ -1024,7 +1041,7 @@ fn test_v2_ir_verify_05_callbr_dominance_orphan_defs_atomics_bitcast_switch_gep_
     assert!(cs.contains(&"E-SSA-FUNC"), "got {cs:?}");
     assert!(cs.contains(&"E-SSA-GEP"), "got {cs:?}");
     assert!(
-        cs.iter().filter(|&&c| c == "E-SSA-TYPE").count() >= 4,
+        cs.iter().filter(|&&c| c == "E-SSA-TYPE").count() >= 6,
         "got {cs:?}"
     );
 

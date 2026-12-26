@@ -14,7 +14,7 @@ use crate::ssa::module::{
     GlobalData, GlobalInit, SsaFunction, SsaModule, SsaModuleData, Unverified, ValueDef, ValueKind,
     Verified,
 };
-use crate::ssa::types::{SsaType, SsaTypeTable};
+use crate::ssa::types::{FloatKind, SsaType, SsaTypeTable};
 use crate::ssa::visitor::{IrVisitor, walk_inst, walk_term};
 
 /// Control-flow graph and dominator tree for a single `SsaFunction`.
@@ -1032,17 +1032,27 @@ fn verify_inst_types(
         Inst::BitCast { val, to } => {
             let src = val_ty(func, *val);
             let same_sz = src.is_some_and(|s| {
-                tt.is_sized(s)
+                let sz_eq = tt.is_sized(s)
                     && tt.is_sized(*to)
                     && tt.size_of(target, s).is_some()
-                    && tt.size_of(target, s) == tt.size_of(target, *to)
+                    && tt.size_of(target, s) == tt.size_of(target, *to);
+                let bits_ok = match (
+                    scalar_bit_width(tt, target, s),
+                    scalar_bit_width(tt, target, *to),
+                ) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                };
+                sz_eq && bits_ok
             });
             if *to != res || !same_sz {
                 err(
                     bag,
                     "E-SSA-TYPE",
-                    format!("func `{n}`: BitCast requires equal-sized non-void types"),
-                    "cast only between equal-sized sized types",
+                    format!(
+                        "func `{n}`: BitCast requires equal-sized non-void types with matching scalar bit widths"
+                    ),
+                    "cast only between equal-sized types with identical scalar bit widths",
                 );
             }
         }
@@ -1175,13 +1185,21 @@ fn verify_inst_types(
                 );
             }
         }
-        Inst::Fence { .. } => {
+        Inst::Fence { ordering } => {
             if res != SsaTypeTable::VOID {
                 err(
                     bag,
                     "E-SSA-TYPE",
                     format!("func `{n}`: Fence requires Void result"),
                     "set Fence result_ty to VOID",
+                );
+            }
+            if *ordering == AtomicOrdering::Relaxed {
+                err(
+                    bag,
+                    "E-SSA-TYPE",
+                    format!("func `{n}`: Fence ordering cannot be Relaxed"),
+                    "use Acquire, Release, AcqRel, or SeqCst",
                 );
             }
         }
@@ -1348,6 +1366,16 @@ fn check_int_cast(
             format!("func `{}`: invalid integer cast", func.name),
             "use valid narrowing/widening integer widths",
         );
+    }
+}
+
+fn scalar_bit_width(tt: &SsaTypeTable, target: &TargetSpec, ty: TypeId) -> Option<u16> {
+    match tt.get(ty)? {
+        SsaType::Int { bits } => Some(*bits),
+        SsaType::Float(FloatKind::F32) => Some(32),
+        SsaType::Float(FloatKind::F64) => Some(64),
+        SsaType::Ptr => Some(u16::from(target.pointer_width) * 8),
+        _ => None,
     }
 }
 

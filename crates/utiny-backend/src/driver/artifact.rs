@@ -86,6 +86,7 @@ impl ToolchainDriver {
             )
         })?;
         std::fs::rename(&tmp_out, out_path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_out);
             native_codegen_error(
                 "E-NATIVE-LINKER-FAILED",
                 format!(

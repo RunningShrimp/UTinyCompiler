@@ -20,12 +20,10 @@ mod common;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use common::native_testkit::{LLVM_IR_BACKEND, NATIVE_TRAP_EXIT, TempProject, native_request};
-use utiny_compiler::ir::v2::vm::RunLimitsV2;
-use utiny_compiler::{ProjectInput, RunOutput, Session};
+use utiny_compiler::{ProjectInput, Session};
 
 /// Wall-clock ceiling for one build-and-run, native build included. The
 /// programs finish in seconds, so reaching the ceiling means a count was
@@ -59,7 +57,7 @@ fn project(tag: &str, src: &str) -> TempProject {
         "project.json",
         r#"{
   "language_profile": "py3/0.1",
-  "target": "utiny-vm64-v2",
+  "target": "native",
   "files": ["main.py"]
 }"#,
     );
@@ -68,38 +66,6 @@ fn project(tag: &str, src: &str) -> TempProject {
 
 fn repeat_len(expr: &str) -> String {
     format!("{expr}\nprint(len(x))\n")
-}
-
-fn vm_run(src: &str) -> Run {
-    let p = project("vm", src);
-    let (tx, rx) = mpsc::channel();
-    // The VM runs inside this process: a count that is iterated instead of
-    // rejected would take the whole test binary with it, so the result is
-    // collected under a deadline.
-    let worker = std::thread::spawn(move || {
-        let _ = tx.send(vm_run_in_process(&p));
-    });
-    match rx.recv_timeout(RUN_LIMIT) {
-        Ok(run) => run,
-        // The worker stopped before reporting (a panic inside the VM): raise
-        // that panic here so the failure shows its message.
-        Err(mpsc::RecvTimeoutError::Disconnected) => match worker.join() {
-            Ok(()) => Run::Crashed("VM worker ended without a result".to_owned()),
-            Err(payload) => std::panic::resume_unwind(payload),
-        },
-        Err(mpsc::RecvTimeoutError::Timeout) => Run::Hung,
-    }
-}
-
-fn vm_run_in_process(p: &TempProject) -> Run {
-    let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
-    let built = Session::new()
-        .build(&input)
-        .expect("py3 frontend build must succeed");
-    match built.program.execute_entry(RunLimitsV2::default()) {
-        Ok(RunOutput::V2(exec)) => Run::Output(String::from_utf8_lossy(&exec.stdout).into_owned()),
-        Err(diag) => Run::Fault(diag.code.clone()),
-    }
 }
 
 fn native_run(src: &str) -> Run {
@@ -156,42 +122,6 @@ fn native_binary_run(exe: &Path) -> Run {
     }
 }
 
-// M3-D3-01: a repetition whose element count does not fit is a memory-budget
-// fault, not a panic inside the allocation.
-#[test]
-fn test_native_m3d3_01_vm_overflowing_count_is_memory_budget_fault() {
-    for src in [
-        "x = [1, 2] * (2 ** 62 + 1)",
-        "x = (2 ** 62 + 1) * [1, 2]",
-        "x = [1] * (2 ** 62)",
-        "x = (1, 2) * (2 ** 62 + 1)",
-    ] {
-        let src = repeat_len(src);
-        assert_eq!(
-            vm_run(&src),
-            Run::Fault("E-VM-MEMORY-BUDGET".to_owned()),
-            "{src}"
-        );
-    }
-}
-
-// M3-D3-02: a count that fits but exceeds the budget is the same fault.
-#[test]
-fn test_native_m3d3_02_vm_huge_count_is_memory_budget_fault() {
-    for src in [
-        "x = [1, 2] * (2 ** 50)",
-        "x = (1, 2) * (2 ** 50)",
-        "x = [0] * (1 << 21)",
-    ] {
-        let src = repeat_len(src);
-        assert_eq!(
-            vm_run(&src),
-            Run::Fault("E-VM-MEMORY-BUDGET".to_owned()),
-            "{src}"
-        );
-    }
-}
-
 // M3-D3-03: natively an overflowing count traps instead of writing past the heap.
 #[test]
 fn test_native_m3d3_03_native_overflowing_count_traps() {
@@ -238,11 +168,6 @@ fn test_native_m3d3_05_count_beyond_64_bits_is_rejected() {
     ] {
         let src = repeat_len(src);
         assert_eq!(
-            vm_run(&src),
-            Run::Fault("E-VM-DYN-TYPE".to_owned()),
-            "{src}"
-        );
-        assert_eq!(
             native_run(&src),
             Run::Fault("integer index out of 64-bit range".to_owned()),
             "{src}"
@@ -261,7 +186,6 @@ fn test_native_m3d3_06_empty_sequence_repeat_is_free() {
         "x = '' * (2 ** 62 + 1)",
     ] {
         let src = repeat_len(src);
-        assert_eq!(vm_run(&src), Run::Output("0\n".to_owned()), "{src}");
         assert_eq!(native_run(&src), Run::Output("0\n".to_owned()), "{src}");
     }
 }
@@ -285,6 +209,5 @@ print(len([0] * 500000), len("ab" * 200000))
                     ababab ababab   [] ()\n\
                     [0, 0, 0, 0] 1000\n\
                     500000 400000\n";
-    assert_eq!(vm_run(src), Run::Output(expected.to_owned()));
     assert_eq!(native_run(src), Run::Output(expected.to_owned()));
 }

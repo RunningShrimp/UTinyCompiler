@@ -32,9 +32,9 @@ static void utiny_go_trap(const char *kind) {
     exit(1);
 }
 
-void utiny_rt_trap_nil_iface(void) { utiny_go_trap("method call on nil interface value"); }
-void utiny_rt_trap_iface_conv(void) { utiny_go_trap("interface conversion failed"); }
-void utiny_rt_trap_nil_map_write(void) { utiny_go_trap("assignment to entry in nil map"); }
+void utiny_rt_trap_nil_iface(void) { utiny_go_trap("method call on nil interface value (E-TRAP-NIL-INTERFACE)"); }
+void utiny_rt_trap_iface_conv(void) { utiny_go_trap("interface conversion failed (E-TRAP-TYPE-ASSERT)"); }
+void utiny_rt_trap_nil_map_write(void) { utiny_go_trap("assignment to entry in nil map (E-TRAP-NIL-MAP-WRITE)"); }
 
 static char *utiny_go_alloc(int64_t n) {
     char *p = (char *)malloc(n > 0 ? (size_t)n : 1u);
@@ -43,7 +43,7 @@ static char *utiny_go_alloc(int64_t n) {
 }
 
 /* ==================== deterministic canonical ordered map ==================== */
-/* key kinds (match CanonicalMapKey ordering): 0=bool 1=sint 2=uint 3=float 4=complex 5=string */
+/* key kinds: 0=bool 1=sint 2=uint/ptr 3=float 4=complex 5=string 6=structural eq_fn */
 typedef struct {
     uint8_t *enc;
     int64_t enc_len;
@@ -58,6 +58,7 @@ typedef struct {
     int32_t kind;
     int32_t ksize;
     int32_t vsize;
+    int8_t (*eq_fn)(const void *, const void *);
     utiny_map_ent_t *ents;
 } utiny_map_t;
 
@@ -203,8 +204,22 @@ void *utiny_map_make(int32_t kind, int32_t ksize, int32_t vsize) {
     utiny_map_t *m = (utiny_map_t *)utiny_go_alloc((int64_t)sizeof(utiny_map_t));
     m->count = 0; m->cap = 0; m->nan_seq = 1;
     m->kind = kind; m->ksize = ksize; m->vsize = vsize;
+    m->eq_fn = (int8_t (*)(const void *, const void *))0;
     m->ents = (utiny_map_ent_t *)0;
     return m;
+}
+
+void *utiny_map_make_eq(int32_t ksize, int32_t vsize, int8_t (*eq_fn)(const void *, const void *)) {
+    utiny_map_t *m = (utiny_map_t *)utiny_map_make(6, ksize, vsize);
+    m->eq_fn = eq_fn;
+    return m;
+}
+
+static int64_t map_find_eq(utiny_map_t *m, const void *key) {
+    for (int64_t i = 0; i < m->count; i++) {
+        if (m->eq_fn(m->ents[i].raw_key, key) != 0) { return i; }
+    }
+    return -1;
 }
 
 static int64_t map_lower_bound(utiny_map_t *m, const uint8_t *enc, int64_t enc_len, int *found) {
@@ -224,6 +239,11 @@ utiny_map_get_t utiny_map_get(void *mp, int32_t kind, const void *key) {
     if (!mp) { return r; }
     utiny_map_t *m = (utiny_map_t *)mp;
     (void)kind;
+    if (m->eq_fn) {
+        int64_t idx = map_find_eq(m, key);
+        if (idx >= 0) { r.val = m->ents[idx].val; r.ok = 1; }
+        return r;
+    }
     uint8_t *enc; int64_t enc_len;
     int nan = utiny_map_encode_key(m, key, &enc, &enc_len);
     if (nan) { return r; }
@@ -238,15 +258,26 @@ void utiny_map_set(void *mp, int32_t kind, const void *key, const void *val) {
     if (!mp) { utiny_rt_trap_nil_map_write(); }
     utiny_map_t *m = (utiny_map_t *)mp;
     (void)kind;
-    uint8_t *enc; int64_t enc_len;
-    int nan = utiny_map_encode_key(m, key, &enc, &enc_len);
-    if (nan) { m->nan_seq++; }
-    int found = 0;
-    int64_t idx = map_lower_bound(m, enc, enc_len, &found);
-    if (found) {
-        memcpy(m->ents[idx].val, val, (size_t)m->vsize);
-        free(enc);
-        return;
+    uint8_t *enc = (uint8_t *)0;
+    int64_t enc_len = 0;
+    int64_t idx = 0;
+    if (m->eq_fn) {
+        int64_t existing = map_find_eq(m, key);
+        if (existing >= 0) {
+            memcpy(m->ents[existing].val, val, (size_t)m->vsize);
+            return;
+        }
+        idx = m->count;
+    } else {
+        int nan = utiny_map_encode_key(m, key, &enc, &enc_len);
+        if (nan) { m->nan_seq++; }
+        int found = 0;
+        idx = map_lower_bound(m, enc, enc_len, &found);
+        if (found) {
+            memcpy(m->ents[idx].val, val, (size_t)m->vsize);
+            free(enc);
+            return;
+        }
     }
     if (m->count == m->cap) {
         int64_t ncap = m->cap ? m->cap * 2 : 8;
@@ -254,7 +285,9 @@ void utiny_map_set(void *mp, int32_t kind, const void *key, const void *val) {
         if (!ne) { utiny_go_trap("out of memory"); }
         m->ents = ne; m->cap = ncap;
     }
-    memmove(&m->ents[idx + 1], &m->ents[idx], (size_t)(m->count - idx) * sizeof(utiny_map_ent_t));
+    if (idx < m->count) {
+        memmove(&m->ents[idx + 1], &m->ents[idx], (size_t)(m->count - idx) * sizeof(utiny_map_ent_t));
+    }
     m->ents[idx].enc = enc;
     m->ents[idx].enc_len = enc_len;
     m->ents[idx].raw_key = utiny_go_alloc(m->ksize);
@@ -268,13 +301,24 @@ void utiny_map_delete(void *mp, int32_t kind, const void *key) {
     if (!mp) { return; }
     utiny_map_t *m = (utiny_map_t *)mp;
     (void)kind;
+    if (m->eq_fn) {
+        int64_t idx = map_find_eq(m, key);
+        if (idx >= 0) {
+            if (m->ents[idx].enc) { free(m->ents[idx].enc); }
+            free(m->ents[idx].raw_key);
+            free(m->ents[idx].val);
+            memmove(&m->ents[idx], &m->ents[idx + 1], (size_t)(m->count - idx - 1) * sizeof(utiny_map_ent_t));
+            m->count--;
+        }
+        return;
+    }
     uint8_t *enc; int64_t enc_len;
     int nan = utiny_map_encode_key(m, key, &enc, &enc_len);
     if (nan) { return; }
     int found = 0;
     int64_t idx = map_lower_bound(m, enc, enc_len, &found);
     if (found) {
-        free(m->ents[idx].enc);
+        if (m->ents[idx].enc) { free(m->ents[idx].enc); }
         free(m->ents[idx].raw_key);
         free(m->ents[idx].val);
         memmove(&m->ents[idx], &m->ents[idx + 1], (size_t)(m->count - idx - 1) * sizeof(utiny_map_ent_t));
@@ -344,7 +388,7 @@ void *utiny_iface_idesc(const void *table, uint32_t concrete) {
 }
 
 /* ==================== deterministic cooperative goroutine scheduler ==================== */
-/* Single-thread round-robin scheduler over native stacks (mirrors utiny-vm64-v2):
+/* Single-thread round-robin scheduler over native stacks (deterministic):
  * - goroutines yield at channel ops, select, spawn and loop back-edges;
  * - FIFO wake order per channel (wait_order);
  * - E-VM-DEADLOCK-style trap when no runnable goroutine remains. */
@@ -355,6 +399,7 @@ void *utiny_iface_idesc(const void *table, uint32_t concrete) {
 typedef struct utiny_defer {
     void (*fn)(void *);
     void *env;
+    uint8_t has_env;
     struct utiny_defer *prev;
 } utiny_defer_t;
 
@@ -367,6 +412,7 @@ typedef struct utiny_frame {
 typedef struct utiny_cleanup {
     void (*fn)(void *);
     void *env;
+    uint8_t has_env;
     int64_t scope_depth;
     struct utiny_cleanup *prev;
 } utiny_cleanup_t;
@@ -546,7 +592,7 @@ void utiny_sched_yield(void) {
     utiny_goro_t *next = utiny_ready_pop();
     if (!next) {
         if (utiny_any_blocked()) {
-            utiny_go_trap("fatal error: all goroutines are asleep - deadlock!");
+            utiny_go_trap("fatal error: all goroutines are asleep - deadlock! (E-TRAP-DEADLOCK)");
         }
         return; /* nothing else runnable: continue on the current stack */
     }
@@ -629,6 +675,7 @@ static void wait_remove(utiny_goro_t **q, utiny_goro_t *g) {
 }
 
 void *utiny_chan_make(int64_t cap, int64_t esize) {
+    if (cap < 0) { utiny_go_trap("negative channel capacity (E-TRAP-CHAN-CAP)"); }
     utiny_chan_t *ch = (utiny_chan_t *)utiny_go_alloc((int64_t)sizeof(utiny_chan_t));
     ch->cap = cap;
     ch->count = 0;
@@ -657,7 +704,7 @@ static void goro_block(utiny_goro_t **wait_q, utiny_chan_t *ch) {
 void utiny_chan_send(void *chan, const void *val) {
     utiny_sched_ensure_main();
     utiny_chan_t *ch = (utiny_chan_t *)chan;
-    if (ch->closed) { utiny_go_trap("send on closed channel"); }
+    if (ch->closed) { utiny_go_trap("send on closed channel (E-TRAP-SEND-CLOSED-CHAN)"); }
     if (ch->cap == 0) {
         /* unbuffered: direct rendezvous with the first blocked receiver */
         utiny_goro_t *r = ch->recv_q;
@@ -674,7 +721,7 @@ void utiny_chan_send(void *chan, const void *val) {
         self->wait_val = utiny_go_alloc(ch->esize);
         memcpy(self->wait_val, val, (size_t)ch->esize);
         goro_block(&ch->send_q, ch);
-        if (ch->closed) { utiny_go_trap("send on closed channel"); }
+        if (ch->closed) { utiny_go_trap("send on closed channel (E-TRAP-SEND-CLOSED-CHAN)"); }
         free(self->wait_val);
         self->wait_val = (void *)0;
         return;
@@ -693,7 +740,7 @@ void utiny_chan_send(void *chan, const void *val) {
     self->wait_val = utiny_go_alloc(ch->esize);
     memcpy(self->wait_val, val, (size_t)ch->esize);
     goro_block(&ch->send_q, ch);
-    if (ch->closed) { utiny_go_trap("send on closed channel"); }
+    if (ch->closed) { utiny_go_trap("send on closed channel (E-TRAP-SEND-CLOSED-CHAN)"); }
     free(self->wait_val);
     self->wait_val = (void *)0;
 }
@@ -748,7 +795,7 @@ void utiny_chan_recv(void *chan, void *out, int8_t *ok_out) {
 void utiny_chan_close(void *chan) {
     utiny_sched_ensure_main();
     utiny_chan_t *ch = (utiny_chan_t *)chan;
-    if (ch->closed) { utiny_go_trap("close of closed channel"); }
+    if (ch->closed) { utiny_go_trap("close of closed channel (E-TRAP-CLOSE-CLOSED-CHAN)"); }
     ch->closed = 1;
     utiny_goro_t *s;
     while ((s = wait_pop(&ch->send_q)) != (utiny_goro_t *)0) {
@@ -856,12 +903,29 @@ void utiny_select_wait_cleanup(void) {
 /* ==================== defer / panic / recover (M3-c) ==================== */
 #include <setjmp.h>
 
+static void utiny_defer_call(utiny_defer_t *d) {
+    if (d->has_env) { d->fn(d->env); }
+    else { ((void (*)(void))d->fn)(); }
+}
+
 void utiny_defer_push(void (*fn)(void *), void *env) {
     utiny_sched_ensure_main();
     utiny_goro_t *g = utiny_cur;
     utiny_defer_t *d = (utiny_defer_t *)utiny_go_alloc((int64_t)sizeof(utiny_defer_t));
     d->fn = fn;
     d->env = env;
+    d->has_env = 1;
+    d->prev = g->defer_top;
+    g->defer_top = d;
+}
+
+void utiny_defer_push_plain(void (*fn)(void)) {
+    utiny_sched_ensure_main();
+    utiny_goro_t *g = utiny_cur;
+    utiny_defer_t *d = (utiny_defer_t *)utiny_go_alloc((int64_t)sizeof(utiny_defer_t));
+    d->fn = (void (*)(void *))fn;
+    d->env = (void *)0;
+    d->has_env = 0;
     d->prev = g->defer_top;
     g->defer_top = d;
 }
@@ -874,7 +938,7 @@ void utiny_defer_run(void) {
     while (g->defer_top != base) {
         utiny_defer_t *d = g->defer_top;
         g->defer_top = d->prev;
-        d->fn(d->env);
+        utiny_defer_call(d);
         free(d);
     }
 }
@@ -901,7 +965,7 @@ void utiny_frame_pop(void) {
 
 static void utiny_panic_print_value(utiny_goro_t *g) {
     (void)g;
-    fputs("panic: unrecovered panic\n", stderr);
+    fputs("utiny runtime trap: panic: unrecovered panic (E-TRAP-PANIC)\n", stderr);
 }
 
 void utiny_panic(const void *any16) {
@@ -912,12 +976,12 @@ void utiny_panic(const void *any16) {
     g->panic_recovered = 0;
     utiny_frame_t *f = g->frame_top;
     while (f) {
-        /* run ALL of this frame's defers in LIFO order first (VM semantics:
-         * remaining defers still execute even after a successful recover) */
+        /* run ALL of this frame's defers in LIFO order first (remaining defers
+         * still execute even after a successful recover) */
         while (g->defer_top != f->defer_base) {
             utiny_defer_t *d = g->defer_top;
             g->defer_top = d->prev;
-            d->fn(d->env);
+            utiny_defer_call(d);
             free(d);
         }
         if (g->panic_recovered) {
@@ -973,12 +1037,17 @@ void utiny_try_pop(void) {
     }
 }
 
+static void utiny_cleanup_call(utiny_cleanup_t *c) {
+    if (c->has_env) { c->fn(c->env); }
+    else { ((void (*)(void))c->fn)(); }
+}
+
 static void utiny_run_cleanups_to(utiny_goro_t *g, utiny_cleanup_t *base) {
     while (g->cleanup_top != base) {
         utiny_cleanup_t *c = g->cleanup_top;
         g->cleanup_top = c->prev;
         g->in_cleanup_unwind = 1;
-        c->fn(c->env);
+        utiny_cleanup_call(c);
         g->in_cleanup_unwind = 0;
         free(c);
     }
@@ -988,7 +1057,7 @@ void utiny_throw(uint32_t ty, const void *val, int64_t size) {
     utiny_sched_ensure_main();
     utiny_goro_t *g = utiny_cur;
     if (g->in_cleanup_unwind) {
-        utiny_go_trap("exception thrown during cleanup unwind (std::terminate)");
+        utiny_go_trap("exception thrown during cleanup unwind: std::terminate (E-TRAP-DOUBLE-THROW)");
     }
     if (g->exc_value) { free(g->exc_value); }
     g->exc_ty = ty;
@@ -1010,15 +1079,16 @@ void utiny_throw(uint32_t ty, const void *val, int64_t size) {
         free(t);
         t = g->try_top;
     }
-    /* uncaught exception: deterministic trap */
-    utiny_go_trap("uncaught exception (no matching handler)");
+    /* uncaught exception: unwind remaining RAII cleanups before trapping */
+    utiny_run_cleanups_to(g, (utiny_cleanup_t *)0);
+    utiny_go_trap("uncaught exception: no matching handler (E-TRAP-UNCAUGHT-EXCEPTION)");
 }
 
 void utiny_catch_value(void *out, uint32_t ty) {
     utiny_sched_ensure_main();
     utiny_goro_t *g = utiny_cur;
     if (!g->exc_active || g->exc_ty != ty) {
-        utiny_go_trap("catch value type mismatch (E-VM-EXCEPTION-TYPE)");
+        utiny_go_trap("catch value type mismatch (E-TRAP-EXCEPTION-TYPE)");
     }
     memcpy(out, g->exc_value, (size_t)g->exc_size);
 }
@@ -1052,6 +1122,19 @@ void utiny_cleanup_push(void (*fn)(void *), void *env) {
     utiny_cleanup_t *c = (utiny_cleanup_t *)utiny_go_alloc((int64_t)sizeof(utiny_cleanup_t));
     c->fn = fn;
     c->env = env;
+    c->has_env = 1;
+    c->scope_depth = g->scope_depth;
+    c->prev = g->cleanup_top;
+    g->cleanup_top = c;
+}
+
+void utiny_cleanup_push_plain(void (*fn)(void)) {
+    utiny_sched_ensure_main();
+    utiny_goro_t *g = utiny_cur;
+    utiny_cleanup_t *c = (utiny_cleanup_t *)utiny_go_alloc((int64_t)sizeof(utiny_cleanup_t));
+    c->fn = (void (*)(void *))fn;
+    c->env = (void *)0;
+    c->has_env = 0;
     c->scope_depth = g->scope_depth;
     c->prev = g->cleanup_top;
     g->cleanup_top = c;
@@ -1068,14 +1151,13 @@ void utiny_scope_exit(void) {
     while (g->cleanup_top && g->cleanup_top->scope_depth >= d) {
         utiny_cleanup_t *c = g->cleanup_top;
         g->cleanup_top = c->prev;
-        c->fn(c->env);
+        utiny_cleanup_call(c);
         free(c);
     }
     if (d > 0) { g->scope_depth--; }
 }
 
-/* RAII frame markers (VM `Return` drains ALL remaining cleanups of a frame
- * before it pops, regardless of scope depth — see utiny-vm64-v2). */
+/* RAII frame markers: drain ALL remaining cleanups of a frame before returning. */
 void *utiny_cleanup_frame_enter(void) {
     utiny_sched_ensure_main();
     return utiny_cur->cleanup_top;
@@ -1086,7 +1168,7 @@ void utiny_cleanup_frame_exit(void *marker) {
     while (g->cleanup_top != marker) {
         utiny_cleanup_t *c = g->cleanup_top;
         g->cleanup_top = c->prev;
-        c->fn(c->env);
+        utiny_cleanup_call(c);
         free(c);
     }
 }

@@ -1,6 +1,5 @@
 mod common;
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,7 +8,6 @@ use common::{Status, TestResp, build_resp, check_resp, run_v2_test_plan};
 use serde_json::{Value, json};
 use utiny_compiler::diagnostic::SourceSpan;
 use utiny_compiler::driver::CacheMode;
-use utiny_compiler::ir::v2::artifact::ArtifactV2;
 use utiny_compiler::ir::v2::inst::{
     BlockIrV2, CastMode, CompareOpV2, FloatOp, FunctionIrV2, InstructionV2, IntOp, OverflowMode,
     ProgramIrV2, TerminatorV2,
@@ -18,7 +16,6 @@ use utiny_compiler::ir::v2::types::{
     FloatWidth, IntWidth, NominalId, StructFieldDef, TypeId, TypeKind, TypeTable,
 };
 use utiny_compiler::ir::v2::verify::verify_ir_v2;
-use utiny_compiler::ir::v2::vm::{RunLimitsV2, VmValue, execute_v2, execute_v2_function};
 use utiny_compiler::numerics::{
     CANONICAL_F32_QNAN, CANONICAL_F64_QNAN, DATA_MODEL_VERSION, ExactFloat, FloatClass,
     NUMERIC_SEMANTICS_VERSION, classify_f32, classify_f64,
@@ -81,7 +78,7 @@ fn test_m1_cap_capabilities_and_profile_target_isolation() {
     for profile in ["c11/0.2", "go1/0.2"] {
         let frontend = registry.get(profile).expect("profile registered");
         assert_eq!(frontend.descriptor().profile, profile);
-        assert_eq!(frontend.descriptor().target, "utiny-vm64-v2");
+        assert_eq!(frontend.descriptor().target, "native");
     }
 
     // Unsupported target must be rejected
@@ -239,7 +236,7 @@ int main(void) {
 "#,
     );
 
-    let input = project.project("c11/0.2", "utiny-vm64-v2", &["main.c"]);
+    let input = project.project("c11/0.2", "native", &["main.c"]);
     let resp = verify_run(
         &input,
         json!({
@@ -265,15 +262,15 @@ int main(void) {
                 {"id": "ovf", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "signed_overflow_trap",
                  "args": [{"kind": "i32", "value": i32::MAX}],
-                 "expected": {"kind": "fault", "code": "E-VM-OVERFLOW"}},
+                 "expected": {"kind": "fault", "code": "E-TRAP-OVERFLOW"}},
                 {"id": "shf", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "bad_shift_trap",
                  "args": [{"kind": "i32", "value": 32}],
-                 "expected": {"kind": "fault", "code": "E-VM-SHIFT-OVERFLOW"}},
+                 "expected": {"kind": "fault", "code": "E-TRAP-SHIFT"}},
                 {"id": "f2i", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "bad_float_to_int_trap",
                  "args": [{"kind": "f64", "bits": 1e30_f64.to_bits()}],
-                 "expected": {"kind": "fault", "code": "E-VM-FLOAT-TO-INT"}}
+                 "expected": {"kind": "fault", "code": "E-TRAP-FLOAT-TO-INT"}}
             ]
         }),
     );
@@ -290,7 +287,7 @@ fn test_m1_go1_scalars_untyped_constants_and_strict_no_implicit_conversion() {
         "bad.go",
         "package main\nfunc main() {\n\tvar a int32 = 1\n\tvar b float32 = a\n\t_ = b\n}\n",
     );
-    let bad_input = project.project("go1/0.2", "utiny-vm64-v2", &["bad.go"]);
+    let bad_input = project.project("go1/0.2", "native", &["bad.go"]);
     let bad_resp = check_resp(&Session::new(), &bad_input);
     assert_eq!(bad_resp.status, Status::Failed);
     let diag = &bad_resp.diagnostics[0];
@@ -350,7 +347,7 @@ func negShift(n int) int {
 }
 "#,
     );
-    let ok_input = project.project("go1/0.2", "utiny-vm64-v2", &["main.go"]);
+    let ok_input = project.project("go1/0.2", "native", &["main.go"]);
     let resp = verify_run(
         &ok_input,
         json!({
@@ -382,7 +379,7 @@ func negShift(n int) int {
                 {"id": "neg_shift", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "negShift",
                  "args": [{"kind": "i64", "value": -1}],
-                 "expected": {"kind": "fault", "code": "E-VM-NEGATIVE-SHIFT"}}
+                 "expected": {"kind": "fault", "code": "E-TRAP-SHIFT"}}
             ]
         }),
     );
@@ -408,7 +405,7 @@ fn test_m1_irv2_verifier_rejects_malformed_types_and_instructions() {
         let type_table_digest = table.digest();
         let aggregate_layout_digest = table.aggregate_layout_digest();
         ProgramIrV2 {
-            target: "utiny-vm64-v2".to_owned(),
+            target: "native".to_owned(),
             snapshot_id: "sha256:test".to_owned(),
             data_model_version: DATA_MODEL_VERSION.to_owned(),
             type_rules_version: "type-rules-v2".to_owned(),
@@ -428,7 +425,6 @@ fn test_m1_irv2_verifier_rejects_malformed_types_and_instructions() {
             }],
             itables: Vec::new(),
             extern_imports: Vec::new(),
-            lazy_functions: BTreeMap::new(),
             exports: Default::default(),
         }
     };
@@ -446,8 +442,10 @@ fn test_m1_irv2_verifier_rejects_malformed_types_and_instructions() {
     )
     .expect("valid v2 program must verify");
     assert_eq!(
-        execute_v2(&ok, RunLimitsV2::default()).unwrap(),
-        vec![VmValue::Int {
+        common::native_oracle::run_verified_ir_native(&ok, None, &[], true)
+            .unwrap()
+            .values,
+        vec![common::native_oracle::ScalarVal::Int {
             width: IntWidth::I32,
             signed: true,
             bits: 7,
@@ -599,32 +597,11 @@ fn test_m1_irv2_verifier_rejects_malformed_types_and_instructions() {
         "E-IR-SOURCE-SPAN"
     );
 
-    // 7. ArtifactV2 round-trip & tamper rejection
-    let artifact = ArtifactV2::from_verified("c11/0.2", &ok).expect("create v2 artifact");
-    let mut encoded = artifact.encode().expect("encode v2 artifact");
-    let decoded = ArtifactV2::decode_and_verify(&encoded).expect("decode v2 artifact");
-    assert_eq!(decoded.target(), "utiny-vm64-v2");
-    assert_eq!(decoded.language_profile(), "c11/0.2");
-    assert_eq!(
-        execute_v2_function(decoded.verified(), "main", &[], RunLimitsV2::default()).unwrap(),
-        vec![VmValue::Int {
-            width: IntWidth::I32,
-            signed: true,
-            bits: 7,
-        }]
-    );
-
-    let needle = b"\"bits\":7";
-    let pos = encoded
-        .windows(needle.len())
-        .position(|w| w == needle)
-        .expect("bits field present");
-    encoded[pos + needle.len() - 1] = b'8';
-    assert_eq!(
-        ArtifactV2::decode_and_verify(&encoded).unwrap_err().code,
-        "E-ARTIFACT-DIGEST"
-    );
-
+    // 7. Native LLVM IR emission smoke (legacy envelope removed with built-in VM)
+    let ll =
+        utiny_backend::codegen::emit_program(&ok, &utiny_backend::spi::CodegenOptions::default())
+            .unwrap();
+    assert!(ll.contains("define i32 @main("));
     let _ = (FloatWidth::F32, CompareOpV2::Eq);
 }
 
@@ -657,7 +634,7 @@ fn test_m1_incremental_parity_on_scalar_type_changes() {
     for (idx, (helper, main)) in c11_steps.iter().enumerate() {
         project.write("helper.c", helper);
         project.write("main.c", main);
-        let input = project.project("c11/0.2", "utiny-vm64-v2", &["main.c", "helper.c"]);
+        let input = project.project("c11/0.2", "native", &["main.c", "helper.c"]);
         let inc = build_resp(&session, &input);
         let fl = build_resp(&full, &input);
         assert_eq!(inc.status, fl.status, "c11 step {idx}");
@@ -696,7 +673,7 @@ fn test_m1_incremental_parity_on_scalar_type_changes() {
     for (idx, (helper, main)) in go1_steps.iter().enumerate() {
         project.write("helper.go", helper);
         project.write("main.go", main);
-        let input = project.project("go1/0.2", "utiny-vm64-v2", &["main.go", "helper.go"]);
+        let input = project.project("go1/0.2", "native", &["main.go", "helper.go"]);
         let inc = build_resp(&session, &input);
         let fl = build_resp(&full, &input);
         assert_eq!(inc.status, fl.status, "go1 step {idx}");
@@ -777,7 +754,7 @@ int main(void) {
 }
 "#,
     );
-    let input = project.project("c11/0.2", "utiny-vm64-v2", &["main.c"]);
+    let input = project.project("c11/0.2", "native", &["main.c"]);
     let resp = verify_run(
         &input,
         json!({
@@ -832,7 +809,7 @@ int main(void) {
         ),
     ] {
         project.write("err.c", src);
-        let inp = project.project("c11/0.2", "utiny-vm64-v2", &["err.c"]);
+        let inp = project.project("c11/0.2", "native", &["err.c"]);
         let r = check_resp(&Session::new(), &inp);
         assert_eq!(r.status, Status::Failed, "expected failure for {src}");
         assert_eq!(r.diagnostics[0].code, expected_code, "src={src}");
@@ -929,7 +906,7 @@ func main() {
 }
 "#,
     );
-    let input = project.project("go1/0.2", "utiny-vm64-v2", &["main.go"]);
+    let input = project.project("go1/0.2", "native", &["main.go"]);
     let resp = verify_run(
         &input,
         json!({
@@ -998,7 +975,7 @@ func main() {
         ),
     ] {
         project.write("bad.go", src);
-        let inp = project.project("go1/0.2", "utiny-vm64-v2", &["bad.go"]);
+        let inp = project.project("go1/0.2", "native", &["bad.go"]);
         let r = check_resp(&Session::new(), &inp);
         assert_eq!(r.status, Status::Failed, "expected failure for {src}");
         assert_eq!(r.diagnostics[0].code, expected_code, "src={src}");
@@ -1107,59 +1084,4 @@ fn test_m1_numerics_edge_cases_and_artifact_v2_checks() {
         .unwrap(),
         0xffff_ffff
     );
-
-    for v in [
-        VmValue::Bool { value: true },
-        VmValue::Int {
-            width: IntWidth::I8,
-            signed: true,
-            bits: 0xff,
-        },
-        VmValue::Int {
-            width: IntWidth::I8,
-            signed: false,
-            bits: 200,
-        },
-        VmValue::Int {
-            width: IntWidth::I16,
-            signed: true,
-            bits: 10,
-        },
-        VmValue::Int {
-            width: IntWidth::I16,
-            signed: false,
-            bits: 10,
-        },
-        VmValue::Int {
-            width: IntWidth::I32,
-            signed: false,
-            bits: 10,
-        },
-        VmValue::Int {
-            width: IntWidth::I64,
-            signed: true,
-            bits: 10,
-        },
-        VmValue::Int {
-            width: IntWidth::I64,
-            signed: false,
-            bits: 10,
-        },
-        VmValue::Float32 {
-            bits: 1.5_f32.to_bits(),
-        },
-        VmValue::Float64 {
-            bits: 2.5_f64.to_bits(),
-        },
-        VmValue::Complex64 {
-            re_bits: 1.0_f32.to_bits(),
-            im_bits: 2.0_f32.to_bits(),
-        },
-        VmValue::Complex128 {
-            re_bits: 1.0_f64.to_bits(),
-            im_bits: 2.0_f64.to_bits(),
-        },
-    ] {
-        let _ = (v.display_cli(), v.to_json_value());
-    }
 }

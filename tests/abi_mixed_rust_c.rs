@@ -159,7 +159,7 @@ fn test_abi_mixed_rust_02_pure_rust_workspace_still_checks() {
     ensure_profiles();
     let p = TempProject::new(
         "02",
-        &manifest(PURE_RUST_MODULES, "utiny-vm64-v2", None, "solo"),
+        &manifest(PURE_RUST_MODULES, "native", Some(HOST_TRIPLE), "solo"),
         &[("src/main.rs", RUST_PURE_MAIN_RS)],
     );
     let input = p.load();

@@ -74,7 +74,7 @@ fn expect_error(p: &TempProject, code: &str) -> Box<Diagnostic> {
 fn test_abi_manifest_01_v1_manifest_keeps_the_single_profile_path() {
     let p = TempProject::new(
         "01",
-        "{\"language_profile\":\"c11/0.2\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"]}",
+        "{\"language_profile\":\"c11/0.2\",\"target\":\"native\",\"files\":[\"main.c\"]}",
         &[("main.c", "int main(void) { return 0; }\n")],
     );
     let input = p.load().expect("v1 manifest must load");
@@ -83,7 +83,7 @@ fn test_abi_manifest_01_v1_manifest_keeps_the_single_profile_path() {
         "v1 manifests must stay on the single-profile path"
     );
     assert_eq!(input.manifest.language_profile, "c11/0.2");
-    assert_eq!(input.manifest.target, "utiny-vm64-v2");
+    assert_eq!(input.manifest.target, "native");
     let ws = input
         .capture_workspace()
         .expect("v1 workspace must capture");
@@ -96,7 +96,7 @@ fn test_abi_manifest_01_v1_manifest_keeps_the_single_profile_path() {
 fn test_abi_manifest_02_v1_mixed_profiles_require_schema_v2() {
     let p = TempProject::new(
         "02",
-        "{\"language_profile\":\"c11/0.3\",\"target\":\"utiny-vm64-v2\",\
+        "{\"language_profile\":\"c11/0.3\",\"target\":\"native\",\
          \"files\":[\"main.c\"],\
          \"modules\":[\
            {\"id\":\"app\",\"files\":[\"main.c\"]},\
@@ -121,7 +121,7 @@ fn test_abi_manifest_03_v1_v2_only_fields_require_schema_v2() {
     let target_triple = TempProject::new(
         "03a",
         &format!(
-            "{{\"language_profile\":\"c11/0.2\",\"target\":\"utiny-vm64-v2\",\
+            "{{\"language_profile\":\"c11/0.2\",\"target\":\"native\",\
              \"target_triple\":\"{HOST_TRIPLE}\",\"files\":[\"main.c\"]}}"
         ),
         &[("main.c", "int main(void) { return 0; }\n")],
@@ -130,7 +130,7 @@ fn test_abi_manifest_03_v1_v2_only_fields_require_schema_v2() {
 
     let abi = TempProject::new(
         "03b",
-        "{\"language_profile\":\"c11/0.2\",\"target\":\"utiny-vm64-v2\",\
+        "{\"language_profile\":\"c11/0.2\",\"target\":\"native\",\
          \"abi\":\"utiny.abi.v1\",\"files\":[\"main.c\"]}",
         &[("main.c", "int main(void) { return 0; }\n")],
     );
@@ -167,7 +167,7 @@ fn test_abi_manifest_04_v2_mixed_manifest_loads() {
     assert_eq!(cfg.target_triple.as_deref(), Some(HOST_TRIPLE));
     assert_eq!(cfg.entry_module.as_deref(), Some("app"));
     assert_eq!(
-        input.manifest.target, "utiny-vm64-v2",
+        input.manifest.target, "native",
         "target native must normalize to the 64-bit internal target"
     );
     assert_eq!(

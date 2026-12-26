@@ -4,10 +4,11 @@
 //! bar), the rendered text is deterministic, and `utiny --explain CODE` prints
 //! exactly the registry rendering.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use native_oracle::utiny_bin;
+
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 
 use utiny_compiler::Session;
 
@@ -44,38 +45,6 @@ const ABI_SPEC9_CODES: &[(&str, &str, &str)] = &[
     ("W-ABI-IMPLICIT-CONVERSION", "user_source", "check"),
     ("W-ABI-DEPRECATED", "user_source", "check"),
 ];
-
-fn utiny_bin() -> &'static Path {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        if let Some(p) = option_env!("CARGO_BIN_EXE_utiny") {
-            return PathBuf::from(p);
-        }
-        let exe = std::env::current_exe().expect("current_exe");
-        let profile_dir = exe
-            .parent()
-            .and_then(Path::parent)
-            .expect("target profile dir");
-        let bin_name = if cfg!(windows) { "utiny.exe" } else { "utiny" };
-        let candidate = profile_dir.join(bin_name);
-        let needs_build = match (fs::metadata(&candidate), fs::metadata(&exe)) {
-            (Ok(bm), Ok(em)) => match (bm.modified().ok(), em.modified().ok()) {
-                (Some(b), Some(e)) => b < e,
-                _ => true,
-            },
-            _ => true,
-        };
-        if needs_build {
-            let status = Command::new("cargo")
-                .current_dir(env!("CARGO_MANIFEST_DIR"))
-                .args(["build", "--locked", "-p", "utiny-cli", "--bin", "utiny"])
-                .status()
-                .expect("build utiny");
-            assert!(status.success(), "cargo build --bin utiny failed");
-        }
-        candidate
-    })
-}
 
 fn run_cli(args: &[&str]) -> Output {
     Command::new(utiny_bin())

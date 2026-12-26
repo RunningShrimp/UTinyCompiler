@@ -136,7 +136,8 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
             None,
         }
         let (pop_count, result): (usize, CR) = match op {
-            O::MakeTuple | O::MakeList | O::MakeSet | O::MakeDict => (arity, CR::Dyn),
+            O::MakeTuple | O::MakeList | O::MakeSet => (arity, CR::Dyn),
+            O::MakeDict => (arity * 2, CR::Dyn),
             O::MakeObject { .. } => (0, CR::Dyn),
             O::ObjGetAttr => (2, CR::Dyn),
             O::ObjHasAttr => (2, CR::Bool),

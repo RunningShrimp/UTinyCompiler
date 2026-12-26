@@ -209,7 +209,7 @@ fn test_abi_mixed_03_rejects_a_profile_without_module_boundary() {
     ensure_profiles();
     let p = TempProject::new(
         "03",
-        &manifest(GO_MODULES, "utiny-vm64-v2", None),
+        &manifest(GO_MODULES, "native", Some(HOST_TRIPLE)),
         &[
             ("include/api.h", API_H),
             ("src/main.c", CPP_MAIN_C),

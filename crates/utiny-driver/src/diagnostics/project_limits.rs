@@ -89,6 +89,16 @@ pub(super) fn add_project_limits_rules(reg: &mut ExplainRegistry) {
                 "targets",
             ),
             (
+                "E-ARTIFACT-SIZE",
+                "project_config",
+                "project_input",
+                "module or library artifact exceeds size limit",
+                "encoded and decoded .utmod/.utlib artifacts must stay within MAX_ARTIFACT_BYTES",
+                ALL_PROFILES,
+                "inspect",
+                "artifact_size",
+            ),
+            (
                 "E-UNSUPPORTED-FEATURE",
                 "unsupported_feature",
                 "parse",

@@ -178,7 +178,7 @@ fn test_abi_mixed_go_02_pure_go_workspace_still_checks() {
     ensure_profiles();
     let p = TempProject::new(
         "02",
-        &manifest(PURE_GO_MODULES, "utiny-vm64-v2", None, "solo"),
+        &manifest(PURE_GO_MODULES, "native", Some(HOST_TRIPLE), "solo"),
         &[("src/main.go", GO_PURE_MAIN_GO)],
     );
     let input = p.load();

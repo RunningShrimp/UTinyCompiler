@@ -1,6 +1,5 @@
 mod common;
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,7 +44,7 @@ impl TempProject {
             self.0.clone(),
             Manifest {
                 language_profile: profile.to_owned(),
-                target: "utiny-vm64-v2".to_owned(),
+                target: "native".to_owned(),
                 files: files.iter().map(|f| (*f).to_owned()).collect(),
             },
         )
@@ -66,7 +65,7 @@ fn verify_run(input: &ProjectInput, plan: Value) -> TestResp {
 fn test_m4_cap_reports_m4_supported_and_m5_pending() {
     let registry = FrontendRegistry::builtin();
     let frontend = registry.get("go1/0.2").expect("go1/0.2 registered");
-    assert_eq!(frontend.descriptor().target, "utiny-vm64-v2");
+    assert_eq!(frontend.descriptor().target, "native");
 }
 
 // TEST-M4-MAP: Go map[K]V deterministic BTreeMap, NaN keys, nil map semantics & E-TYPE-MAP-KEY
@@ -150,7 +149,7 @@ func main() {}
                  "entry": "map_nan_keys", "expected": {"kind": "i64", "value": 66}},
                 {"id": "nil_write", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "trap_nil_map_write",
-                 "expected": {"kind": "fault", "code": "E-VM-NIL-MAP-WRITE"}}
+                 "expected": {"kind": "fault", "code": "E-TRAP-NIL-MAP-WRITE"}}
             ]
         }),
     );
@@ -241,7 +240,7 @@ func main() {}
                  "entry": "closure_ops", "expected": {"kind": "i64", "value": 90}},
                 {"id": "nil_fn", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "trap_nil_func",
-                 "expected": {"kind": "fault", "code": "E-VM-NULL-CALL"}}
+                 "expected": {"kind": "fault", "code": "E-TRAP-NULL-CALL"}}
             ]
         }),
     );
@@ -358,10 +357,10 @@ func main() {}
                  "entry": "iface_ops", "expected": {"kind": "i64", "value": 231}},
                 {"id": "nil_iface", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "trap_nil_iface",
-                 "expected": {"kind": "fault", "code": "E-VM-NIL-INTERFACE"}},
+                 "expected": {"kind": "fault", "code": "E-TRAP-NIL-INTERFACE"}},
                 {"id": "bad_assert", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "trap_bad_assert",
-                 "expected": {"kind": "fault", "code": "E-VM-TYPE-ASSERT"}}
+                 "expected": {"kind": "fault", "code": "E-TRAP-TYPE-ASSERT"}}
             ]
         }),
     );
@@ -485,7 +484,7 @@ fn test_m4_irv2_verifier_rejects_invalid_maps_closures_and_itables() {
     });
     let make = |t: &TypeTable, insts: Vec<InstructionV2>, itables: Vec<ITableDef>| -> ProgramIrV2 {
         ProgramIrV2 {
-            target: "utiny-vm64-v2".to_owned(),
+            target: "native".to_owned(),
             snapshot_id: "sha256:snap".to_owned(),
             data_model_version: DATA_MODEL_VERSION.to_owned(),
             type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -505,7 +504,6 @@ fn test_m4_irv2_verifier_rejects_invalid_maps_closures_and_itables() {
             }],
             itables,
             extern_imports: Vec::new(),
-            lazy_functions: BTreeMap::new(),
             exports: Default::default(),
         }
     };

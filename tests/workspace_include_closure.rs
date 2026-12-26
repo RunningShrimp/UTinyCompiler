@@ -44,7 +44,7 @@ fn capture_headers_limited_to_include_closure() {
         root: root.clone(),
         manifest: Manifest {
             language_profile: "c11/0.3".to_owned(),
-            target: "utiny-vm64-v2".to_owned(),
+            target: "native".to_owned(),
             files: vec!["main.c".to_owned()],
         },
         workspace: Some(WorkspaceConfig {

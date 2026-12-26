@@ -226,10 +226,10 @@ impl GoTypeEnv {
             | GoType::Uint64
             | GoType::Float64 => (8, 8),
             GoType::Complex64 => (8, 4),
-            GoType::Complex128 | GoType::String | GoType::Interface(_) => (16, 8),
-            GoType::Pointer(_) | GoType::Map(_, _) | GoType::Func { .. } | GoType::Chan(_, _) => {
-                (8, 8)
+            GoType::Complex128 | GoType::String | GoType::Interface(_) | GoType::Func { .. } => {
+                (16, 8)
             }
+            GoType::Pointer(_) | GoType::Map(_, _) | GoType::Chan(_, _) => (8, 8),
             GoType::Slice(_) => (24, 8),
             GoType::Array(elem, len) => {
                 let (es, ea) = self.size_and_align(elem)?;

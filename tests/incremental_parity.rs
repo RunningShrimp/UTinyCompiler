@@ -3,9 +3,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use utiny_compiler::ir::v2::types::IntWidth;
-use utiny_compiler::ir::v2::vm::{RunLimitsV2, VmValue};
-use utiny_compiler::{CacheMode, CheckOutcome, Manifest, ProjectInput, RunOutput, Session};
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+
+use utiny_backend::codegen::emit_program;
+use utiny_backend::spi::CodegenOptions;
+use utiny_compiler::{CacheMode, CheckOutcome, CompiledProgram, Manifest, ProjectInput, Session};
 
 #[test]
 fn test_inc_01_file_reuse_matches_full_across_edits_for_both_languages() {
@@ -15,8 +18,6 @@ fn test_inc_01_file_reuse_matches_full_across_edits_for_both_languages() {
         let session = Session::new();
         let full_session = Session::new().with_cache_mode(CacheMode::Full);
         let manifest = fixture.0.join("project.json");
-        let incremental_artifact = fixture.0.join("incremental.utir");
-        let full_artifact = fixture.0.join("full.utir");
         for index in 0..100 {
             let edit = index % 12;
             let value = if edit == 10 { 2 } else { 1 };
@@ -53,21 +54,29 @@ fn test_inc_01_file_reuse_matches_full_across_edits_for_both_languages() {
                 (Ok(ib), Ok(fb)) => {
                     assert!(error.is_none(), "{profile} edit {index}");
                     assert_eq!(ib.snapshot_id, fb.snapshot_id);
-                    let inc_run = ib.program.execute_entry(RunLimitsV2::default()).unwrap();
-                    let full_run = fb.program.execute_entry(RunLimitsV2::default()).unwrap();
-                    assert_eq!(inc_run, full_run);
-                    let RunOutput::V2(exec) = inc_run;
-                    if is_c {
-                        assert_eq!(
-                            exec.values,
-                            vec![VmValue::Int {
-                                signed: true,
-                                width: IntWidth::I32,
-                                bits: value as i64 as u64,
-                            }]
-                        );
-                    } else {
-                        assert!(exec.values.is_empty());
+                    let CompiledProgram::V2(inc_ir) = &ib.program;
+                    let CompiledProgram::V2(full_ir) = &fb.program;
+                    let inc_ll = emit_program(inc_ir, &CodegenOptions::default()).unwrap();
+                    let full_ll = emit_program(full_ir, &CodegenOptions::default()).unwrap();
+                    assert_eq!(
+                        inc_ll, full_ll,
+                        "{profile} edit {index} produced different LLVM IR"
+                    );
+                    if index == 0 || index == 10 {
+                        let exec =
+                            native_oracle::run_verified_ir_native(inc_ir, None, &[], true).unwrap();
+                        if is_c {
+                            assert_eq!(
+                                exec.values,
+                                vec![native_oracle::ScalarVal::Int {
+                                    signed: true,
+                                    width: utiny_ir::v2::types::IntWidth::I32,
+                                    bits: value as i64 as u64,
+                                }]
+                            );
+                        } else {
+                            assert!(exec.values.is_empty());
+                        }
                     }
                 }
                 (Err(ie), Err(fe)) => {
@@ -78,19 +87,6 @@ fn test_inc_01_file_reuse_matches_full_across_edits_for_both_languages() {
                     );
                 }
                 _ => panic!("{profile} edit {index}: incremental vs full build status diverged"),
-            }
-
-            let inc_art = session.build_manifest_report(&manifest, &incremental_artifact);
-            let full_art = full_session.build_manifest_report(&manifest, &full_artifact);
-            let built = inc_art.is_ok();
-            assert_eq!(built, full_art.is_ok());
-            assert_eq!(built, error.is_none(), "{profile} edit {index}");
-            if built {
-                assert_eq!(
-                    fs::read(&incremental_artifact).unwrap(),
-                    fs::read(&full_artifact).unwrap(),
-                    "{profile} edit {index} produced different serialized IR"
-                );
             }
         }
     }
@@ -179,7 +175,7 @@ fn edited_project(
         fixture.0.clone(),
         Manifest {
             language_profile: profile.to_owned(),
-            target: "utiny-vm64-v2".to_owned(),
+            target: "native".to_owned(),
             files,
         },
     );
@@ -215,7 +211,7 @@ fn test_inc_03_session_reuses_unchanged_bodies_until_declarations_change() {
             fixture.0.clone(),
             Manifest {
                 language_profile: profile.to_owned(),
-                target: "utiny-vm64-v2".to_owned(),
+                target: "native".to_owned(),
                 files: vec!["main".to_owned(), "helper".to_owned()],
             },
         );
@@ -287,7 +283,7 @@ fn test_inc_04_failed_analysis_does_not_publish_a_session_baseline() {
             fixture.0.clone(),
             Manifest {
                 language_profile: profile.to_owned(),
-                target: "utiny-vm64-v2".to_owned(),
+                target: "native".to_owned(),
                 files: vec!["main".to_owned(), "helper".to_owned()],
             },
         );
@@ -332,7 +328,7 @@ fn test_inc_05_warm_incremental_is_measurable_against_warm_full() {
             fixture.0.clone(),
             Manifest {
                 language_profile: profile.to_owned(),
-                target: "utiny-vm64-v2".to_owned(),
+                target: "native".to_owned(),
                 files: vec![file.clone(), helper_file],
             },
         );
@@ -378,7 +374,7 @@ fn test_inc_02_disk_entries_survive_new_sessions_and_corruption_recovers() {
         fixture.0.clone(),
         Manifest {
             language_profile: "c11/0.2".to_owned(),
-            target: "utiny-vm64-v2".to_owned(),
+            target: "native".to_owned(),
             files: vec!["main.c".to_owned()],
         },
     );

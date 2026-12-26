@@ -1,8 +1,11 @@
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use native_oracle::utiny_bin;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -21,47 +24,6 @@ const FORBIDDEN_AGENT_KEYS: &[&str] = &[
     "preconditions",
     "hypothetical_snapshot_id",
 ];
-
-fn utiny_bin() -> &'static PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let current = std::env::current_exe().expect("locate current test executable");
-        let target_profile_dir = current
-            .parent()
-            .and_then(|p| {
-                if p.file_name().is_some_and(|n| n == "deps") {
-                    p.parent()
-                } else {
-                    Some(p)
-                }
-            })
-            .expect("locate target profile directory");
-        let bin_name = if cfg!(windows) { "utiny.exe" } else { "utiny" };
-        let candidate = target_profile_dir.join(bin_name);
-        if candidate.is_file() {
-            return candidate;
-        }
-        let status = Command::new("cargo")
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .args(["build", "--locked", "--bin", "utiny"])
-            .status()
-            .expect("invoke cargo build --locked --bin utiny");
-        assert!(status.success(), "cargo build --locked --bin utiny failed");
-        if candidate.is_file() {
-            return candidate;
-        }
-        let fallback = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("debug")
-            .join(bin_name);
-        assert!(
-            fallback.is_file(),
-            "built utiny binary not found at {}",
-            fallback.display()
-        );
-        fallback
-    })
-}
 
 struct TempProject(PathBuf);
 
@@ -186,7 +148,7 @@ fn test_go1_example1_end_to_end_json_short_and_rustc_ascii_render() {
     p.write("main.go", src);
     p.write(
         "project.json",
-        r#"{"language_profile":"go1/0.3","target":"utiny-vm64-v2","files":["main.go"]}"#,
+        r#"{"language_profile":"go1/0.3","target":"native","files":["main.go"]}"#,
     );
 
     // 1. CLI `check --error-format json` (pure NDJSON, zero Agent envelope)
@@ -320,7 +282,7 @@ fn test_c11_macro_expansion_backtrace_and_multi_error_recovery() {
         "project.json",
         r#"{
             "language_profile": "c11/0.3",
-            "target": "utiny-vm64-v2",
+            "target": "native",
             "include_dirs": ["inc"],
             "modules": [{"id": "main.c", "files": ["main.c"]}]
         }"#,
@@ -416,7 +378,7 @@ fn test_cross_edit_fingerprint_stability_go1_and_c11() {
         );
         p.write(
             "project.json",
-            r#"{"language_profile":"go1/0.3","target":"utiny-vm64-v2","files":["main.go"]}"#,
+            r#"{"language_profile":"go1/0.3","target":"native","files":["main.go"]}"#,
         );
         p.write("main.go", before);
         let r_before = Session::new()
@@ -455,7 +417,7 @@ fn test_cross_edit_fingerprint_stability_go1_and_c11() {
         );
         p.write(
             "project.json",
-            r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"]}"#,
+            r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"]}"#,
         );
         p.write("main.c", before);
         let r_before = Session::new()
@@ -535,7 +497,7 @@ fn test_parallel_jobs_1_2_4_8_byte_for_byte_json_and_human_parity() {
         "project.json",
         r#"{
             "language_profile": "c11/0.3",
-            "target": "utiny-vm64-v2",
+            "target": "native",
             "include_dirs": ["inc"],
             "files": ["src/m1.c", "src/m2.c", "src/m3.c", "src/m4.c"]
         }"#,
@@ -635,7 +597,7 @@ fn test_cross_process_incremental_vs_full_multi_error_parity() {
         "project.json",
         r#"{
             "language_profile": "c11/0.3",
-            "target": "utiny-vm64-v2",
+            "target": "native",
             "include_dirs": ["inc"],
             "files": ["src/good.c", "src/bad_a.c", "src/bad_b.c"]
         }"#,
@@ -773,9 +735,7 @@ fn test_adversarial_and_pathological_inputs_resilience_and_truncation() {
         p.write(file, src);
         p.write(
             "project.json",
-            &format!(
-                r#"{{"language_profile":"{profile}","target":"utiny-vm64-v2","files":["{file}"]}}"#
-            ),
+            &format!(r#"{{"language_profile":"{profile}","target":"native","files":["{file}"]}}"#),
         );
 
         let input = ProjectInput::from_manifest_file(p.path("project.json")).expect("manifest");
@@ -811,7 +771,7 @@ fn test_adversarial_and_pathological_inputs_resilience_and_truncation() {
         p.write("main.go", &src);
         p.write(
             "project.json",
-            r#"{"language_profile":"go1/0.3","target":"utiny-vm64-v2","files":["main.go"]}"#,
+            r#"{"language_profile":"go1/0.3","target":"native","files":["main.go"]}"#,
         );
 
         let t0 = Instant::now();
@@ -862,7 +822,7 @@ fn test_adversarial_and_pathological_inputs_resilience_and_truncation() {
         p.write("main.c", &src);
         p.write(
             "project.json",
-            r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"]}"#,
+            r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"]}"#,
         );
 
         let t0 = Instant::now();
@@ -902,7 +862,7 @@ fn test_cli_explain_pure_compiler_codes_and_unknown() {
         "E-SPI-DUPLICATE-PROFILE",
         "E-DEP-CYCLE",
         "E-LINK-SIGNATURE-MISMATCH",
-        "E-VM-DEADLOCK",
+        "E-TARGET-UNSUPPORTED",
         "E-TYPE-ASSIGN",
         "syntax.return_semicolon",
     ];
@@ -934,7 +894,7 @@ fn test_cli_explain_pure_compiler_codes_and_unknown() {
     p.write("main.c", "int main(void) { return 0; }\n");
     p.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"]}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"]}"#,
     );
     let inp = ProjectInput::from_manifest_file(p.path("project.json")).expect("manifest");
     let ok = Session::new().with_cache_mode(CacheMode::Full).check(&inp);

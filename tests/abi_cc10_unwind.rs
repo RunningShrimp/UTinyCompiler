@@ -19,7 +19,7 @@ use utiny_core::diagnostic::{DiagnosticLimits, SourceSpan};
 use utiny_core::diagnostic_bag::DiagnosticBag;
 use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
 use utiny_core::project::{
-    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_VM64_V2, register_profile_descriptor,
+    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE, register_profile_descriptor,
 };
 use utiny_driver::Session;
 use utiny_ir::v2::{
@@ -42,7 +42,7 @@ fn register_synthetic() {
         register_profile_descriptor(ProfileDescriptor {
             profile: PROGRAM_PROFILE.to_owned(),
             language_family: "synthetic".to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: false,
@@ -130,7 +130,7 @@ fn build_program_module(export_probe: bool) -> ModuleIrV2 {
     let mut module = ModuleIrV2 {
         module_id: "main".to_owned(),
         language_profile: PROGRAM_PROFILE.to_owned(),
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:abi".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -153,7 +153,7 @@ fn link_program(export_probe: bool) -> Result<utiny_ir::v2::VerifiedIrV2, Diagno
         verify_module_ir_v2(module).expect("fixture module must verify");
     link_modules_v2_bag_extern(
         PROGRAM_PROFILE,
-        TARGET_VM64_V2,
+        TARGET_NATIVE,
         "sha256:abi",
         "main",
         &[verified],
@@ -201,9 +201,16 @@ fn test_abi_cc10_06_program_face_internal_throw_links() {
 
 const E2E_MODULES: &str = r#"[{"id":"app","language_profile":"c11/0.3","files":["src/main.c"]},{"id":"plugin","language_profile":"cpp20/0.1","files":["src/impl.cpp"]}]"#;
 
+const HOST_TRIPLE: &str = match (cfg!(target_os = "macos"), cfg!(target_arch = "aarch64")) {
+    (true, true) => "arm64-apple-darwin",
+    (true, false) => "x86_64-apple-darwin",
+    (false, true) => "aarch64-unknown-linux-gnu",
+    (false, false) => "x86_64-unknown-linux-gnu",
+};
+
 fn e2e_manifest() -> String {
     format!(
-        r#"{{"schema_version":2,"abi":"utiny.abi.v1","language_profile":"c11/0.3","target":"utiny-vm64-v2","entry_module":"app","include_dirs":["include"],"stdlib":true,"modules":{}}}"#,
+        r#"{{"schema_version":2,"abi":"utiny.abi.v1","language_profile":"c11/0.3","target":"native","target_triple":"{HOST_TRIPLE}","entry_module":"app","include_dirs":["include"],"stdlib":true,"modules":{}}}"#,
         E2E_MODULES
     )
 }

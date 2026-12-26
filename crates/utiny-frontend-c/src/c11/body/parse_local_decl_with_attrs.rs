@@ -202,8 +202,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 return Err(err);
             }
 
-            let needs_cell = self.addressed.contains(&name)
-                || matches!(ty, C11Type::Union(_) | C11Type::Array(..));
+            let needs_cell = self.addressed.contains(&name) || type_needs_stack_cell(self.env, &ty);
             if needs_cell {
                 if self.declare_cell_local(name.clone(), ty, quals, span, is_static_local)? {
                     declared_names.push(name);

@@ -1,6 +1,5 @@
 mod common;
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,7 +44,7 @@ impl TempProject {
             self.0.clone(),
             Manifest {
                 language_profile: profile.to_owned(),
-                target: "utiny-vm64-v2".to_owned(),
+                target: "native".to_owned(),
                 files: files.iter().map(|f| (*f).to_owned()).collect(),
             },
         )
@@ -67,7 +66,7 @@ fn test_m2_cap_reports_m2_supported_and_m3_to_m5_pending() {
     let registry = FrontendRegistry::builtin();
     for profile in ["c11/0.2", "go1/0.2"] {
         let frontend = registry.get(profile).expect("profile registered");
-        assert_eq!(frontend.descriptor().target, "utiny-vm64-v2");
+        assert_eq!(frontend.descriptor().target, "native");
     }
 }
 
@@ -157,11 +156,11 @@ int main(void) {
                 {"id": "oob_hi", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "dyn_oob",
                  "args": [{"kind": "i32", "value": 3}],
-                 "expected": {"kind": "fault", "code": "E-VM-ARRAY-BOUNDS"}},
+                 "expected": {"kind": "fault", "code": "E-TRAP-ARRAY-BOUNDS"}},
                 {"id": "oob_neg", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "dyn_oob",
                  "args": [{"kind": "i32", "value": -1}],
-                 "expected": {"kind": "fault", "code": "E-VM-ARRAY-BOUNDS"}}
+                 "expected": {"kind": "fault", "code": "E-TRAP-ARRAY-BOUNDS"}}
             ]
         }),
     );
@@ -287,7 +286,7 @@ func main() {
                 {"id": "oob", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "dynOob",
                  "args": [{"kind": "i64", "value": 3}],
-                 "expected": {"kind": "fault", "code": "E-VM-ARRAY-BOUNDS"}}
+                 "expected": {"kind": "fault", "code": "E-TRAP-ARRAY-BOUNDS"}}
             ]
         }),
     );
@@ -338,7 +337,7 @@ fn test_m2_irv2_verifier_rejects_invalid_aggregates_and_bitfields() {
         let tdig = table.digest();
         let adig = table.aggregate_layout_digest();
         ProgramIrV2 {
-            target: "utiny-vm64-v2".to_owned(),
+            target: "native".to_owned(),
             snapshot_id: "sha256:test".to_owned(),
             data_model_version: DATA_MODEL_VERSION.to_owned(),
             type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -358,7 +357,6 @@ fn test_m2_irv2_verifier_rejects_invalid_aggregates_and_bitfields() {
             }],
             itables: Vec::new(),
             extern_imports: Vec::new(),
-            lazy_functions: BTreeMap::new(),
             exports: Default::default(),
         }
     };

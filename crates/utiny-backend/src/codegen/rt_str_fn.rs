@@ -90,6 +90,11 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
             self.line(format!("{fnp} = extractvalue {{ptr, ptr}} {fval}, 0"));
             let env = self.v();
             self.line(format!("{env} = extractvalue {{ptr, ptr}} {fval}, 1"));
+            if self.em.opts.safety_checks {
+                let ok = self.v();
+                self.line(format!("{ok} = icmp ne ptr {fnp}, null"));
+                self.guard(ok, "utiny_rt_trap_null_call");
+            }
             let mut sig_params = vec!["ptr".to_owned()];
             let mut arg_text = vec![format!("ptr {env}")];
             for (t, v) in &args {
@@ -108,6 +113,12 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
             })?;
             let _ = fnty;
         } else {
+            if self.em.opts.safety_checks {
+                let fptr = if fval == "0" { "null" } else { &fval };
+                let ok = self.v();
+                self.line(format!("{ok} = icmp ne ptr {fptr}, null"));
+                self.guard(ok, "utiny_rt_trap_null_call");
+            }
             let mut arg_text = Vec::with_capacity(args.len());
             for (t, v) in &args {
                 let lt = self.ctx.ty(*t)?;

@@ -101,7 +101,7 @@ int main(void) {
     );
     p.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"]}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"]}"#,
     );
     let inp = ProjectInput::from_manifest_file(p.0.join("project.json")).unwrap();
     let b = build_resp(&Session::new(), &inp);
@@ -241,7 +241,7 @@ int main(void) {
     );
     p.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"],"stdlib":true}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"],"stdlib":true}"#,
     );
     let inp = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load");
     let b = build_resp(&Session::new(), &inp);
@@ -271,7 +271,7 @@ int main(void) {
     );
     bad.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"],"stdlib":true}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"],"stdlib":true}"#,
     );
     let bad_inp = ProjectInput::from_manifest_file(bad.0.join("project.json")).expect("load");
     let bad_res = build_resp(&Session::new(), &bad_inp);
@@ -334,40 +334,19 @@ func main() {
         utiny_compiler::utiny_frontends::stdlib::go1_stdlib_archive_digest().starts_with("sha256:")
     );
 
-    let art = p.0.join("app.utir");
     let manifest_p = p.0.join("project.json");
     p.write(
         "project.json",
-        r#"{"language_profile":"go1/0.3","target":"utiny-vm64-v2","files":["main.go"],"stdlib":true}"#,
+        r#"{"language_profile":"go1/0.3","target":"native","files":["main.go"],"stdlib":true}"#,
     );
-    utiny_compiler::driver::artifact_io::build(&manifest_p, &art).expect("build artifact");
-    let (_, run_out) = utiny_compiler::driver::artifact_io::run_any_with_frame_limit(
-        &art,
-        None,
-        None,
-        utiny_compiler::driver::artifact_io::RunLimits::default(),
-        utiny_compiler::driver::artifact_io::DEFAULT_MAX_FRAMES,
-    )
-    .expect("run artifact");
-    match run_out {
-        utiny_compiler::driver::artifact_io::RunOutput::V2(res) => {
-            assert_eq!(String::from_utf8(res.stdout).unwrap(), "3.5\n");
-            assert_eq!(String::from_utf8(res.stderr).unwrap(), "err-line\n");
-        }
-    }
-
-    // Verify VM output budget protection
-    let tiny_limits = utiny_compiler::ir::v2::RunLimitsV2 {
-        max_output_bytes: 2,
-        ..utiny_compiler::ir::v2::RunLimitsV2::default()
-    };
-    let bytes = std::fs::read(&art).unwrap();
-    let v_art =
-        utiny_compiler::ir::v2::artifact::AnyVerifiedArtifact::decode_and_verify(&bytes).unwrap();
-    let utiny_compiler::ir::v2::artifact::AnyVerifiedArtifact::V2(v2) = v_art;
-    let err =
-        utiny_compiler::ir::v2::execute_v2_with_output(v2.verified(), tiny_limits).unwrap_err();
-    assert_eq!(err.code, "E-VM-OUTPUT-BUDGET");
+    let exe = common::native_oracle::build_native_exe(
+        &manifest_p,
+        &utiny_compiler::driver::artifact_io::NativeBuildRequest::default(),
+    );
+    let run_out = common::native_oracle::run_native_exe(&exe);
+    assert_eq!(run_out.exit_code, 0);
+    assert_eq!(run_out.stdout, "3.5\n");
+    assert_eq!(run_out.stderr, "err-line\n");
 
     // Host-excluded Go package ("net/http") returns E-UNSUPPORTED-FEATURE
     let bad = TempProject::new();

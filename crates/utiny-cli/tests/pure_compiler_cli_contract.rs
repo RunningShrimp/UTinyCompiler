@@ -1,3 +1,5 @@
+mod common_bin;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -28,7 +30,7 @@ impl TempProject {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_utiny"))
+        Command::new(common_bin::utiny_bin())
             .current_dir(&self.0)
             .args(args)
             .output()
@@ -48,7 +50,7 @@ fn test_m1_removed_agent_harness_loop_subcommands_and_flags_rejected() {
     p.write("main.c", "int main(void) { return 0; }\n");
     p.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"]}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"]}"#,
     );
 
     let forbidden: &[&[&str]] = &[
@@ -103,7 +105,7 @@ fn test_m1_pure_rustc_cli_error_formats_explain_graph_and_zero_envelope_keys() {
     );
     p.write(
         "project.json",
-        r#"{"language_profile":"go1/0.3","target":"utiny-vm64-v2","files":["main.go"],"stdlib":true}"#,
+        r#"{"language_profile":"go1/0.3","target":"native","files":["main.go"],"stdlib":true}"#,
     );
 
     // 1. --error-format human (default): pure rustc header, NO [category=... stage=...] noise
@@ -244,7 +246,7 @@ fn test_m1_json_diagnostics_normalize_nonstring_fields_and_match_schema() {
     );
     p.write(
         "project.json",
-        r#"{"language_profile":"go1/0.3","target":"utiny-vm64-v2","files":["main.go"]}"#,
+        r#"{"language_profile":"go1/0.3","target":"native","files":["main.go"]}"#,
     );
 
     let json = p.run(&[

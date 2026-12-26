@@ -185,8 +185,8 @@ fn test_fb_fingerprint_01_invariant_across_unrelated_line_shifts() {
         "package main\nfunc main() {\n\tvar a int32 = 1\n\tvar x float32 = a\n\t_ = x\n}\n";
     let after = "// comment 1\n// comment 2\n\n// comment 4\n// comment 5\npackage main\nfunc main() {\n\tvar a int32 = 1\n\tvar x float32 = a\n\t_ = x\n}\n";
 
-    let snap_before = make_snapshot("go1/0.3", "utiny-vm64-v2", &[("main.go", before)]);
-    let snap_after = make_snapshot("go1/0.3", "utiny-vm64-v2", &[("main.go", after)]);
+    let snap_before = make_snapshot("go1/0.3", "native", &[("main.go", before)]);
+    let snap_after = make_snapshot("go1/0.3", "native", &[("main.go", after)]);
 
     let build_diag = |src: &str| {
         let pos = src.find("= a").unwrap() + 2;
@@ -248,18 +248,8 @@ fn test_fb_explain_all_01_full_registry_coverage_and_spi_extension() {
     let registry = core_explain_registry();
 
     let all_codes = [
-        // Artifact
-        "E-ARTIFACT-CONTEXT",
-        "E-ARTIFACT-DECODE",
-        "E-ARTIFACT-DIGEST",
-        "E-ARTIFACT-ENCODE",
-        "E-ARTIFACT-FORMAT",
-        "E-ARTIFACT-IDENTITY",
-        "E-ARTIFACT-PROFILE",
-        "E-ARTIFACT-PROVENANCE",
-        "E-ARTIFACT-READ",
+        // Artifact (.utmod/.utlib)
         "E-ARTIFACT-SIZE",
-        "E-ARTIFACT-WRITE",
         // C11 (0.2/0.3)
         "E-C11-CALL-TYPE",
         "E-C11-CONFLICT",
@@ -397,40 +387,6 @@ fn test_fb_explain_all_01_full_registry_coverage_and_spi_extension() {
         "E-TYPE-UNION-INIT",
         "E-TYPE-UNKNOWN-FIELD",
         "E-TYPE-UNKNOWN-METHOD",
-        // VM32 & VM64
-        "E-VM-ARGUMENTS",
-        "E-VM-ARRAY-BOUNDS",
-        "E-VM-ASM",
-        "E-VM-BUDGET",
-        "E-VM-CHAN-CAP",
-        "E-VM-CLOSE-CLOSED-CHAN",
-        "E-VM-CLOSE-NIL-CHAN",
-        "E-VM-CONST-WRITE",
-        "E-VM-DANGLING-PTR",
-        "E-VM-DEADLOCK",
-        "E-VM-DIVIDE-BY-ZERO",
-        "E-VM-DOUBLE-FREE",
-        "E-VM-FLOAT-TO-INT",
-        "E-VM-FRAME-BUDGET",
-        "E-VM-FUNCTION",
-        "E-VM-GOROUTINE-BUDGET",
-        "E-VM-MEMORY-BUDGET",
-        "E-VM-NEGATIVE-SHIFT",
-        "E-VM-NIL-INTERFACE",
-        "E-VM-NIL-MAP-WRITE",
-        "E-VM-NULL-CALL",
-        "E-VM-NULL-DEREF",
-        "E-VM-OUTPUT-BUDGET",
-        "E-VM-OVERFLOW",
-        "E-VM-PTR-ALIGN",
-        "E-VM-PTR-BOUNDS",
-        "E-VM-PTR-PROVENANCE",
-        "E-VM-SEND-CLOSED-CHAN",
-        "E-VM-SHIFT-OVERFLOW",
-        "E-VM-SLICE-BOUNDS",
-        "E-VM-SLICE-CAP",
-        "E-VM-STRING-BOUNDS",
-        "E-VM-TYPE-ASSERT",
         // SPI
         "E-SPI-DUPLICATE-PROFILE",
         "E-SPI-MODE",
@@ -511,7 +467,7 @@ fn test_fb_explain_all_01_full_registry_coverage_and_spi_extension() {
 fn test_fb_suggest_01_concise_suggestions_and_idempotency() {
     // 1. syntax.return_semicolon -> ";" insertion
     let c11_src = "int main(void) { return 6 }";
-    let c11_snap = make_snapshot("c11/0.3", "utiny-vm64-v2", &[("main.c", c11_src)]);
+    let c11_snap = make_snapshot("c11/0.3", "native", &[("main.c", c11_src)]);
     let brace = c11_src.find('}').unwrap();
     let mut d_semi = *Diagnostic::user_source_with_span(
         "E-C11-SYNTAX",
@@ -535,7 +491,7 @@ fn test_fb_suggest_01_concise_suggestions_and_idempotency() {
 
     // 2. E-TYPE-ASSIGN (Go numeric mismatch) -> explicit conversion suggestion + help
     let go_src = "package main\nfunc main() {\n\tvar a int32 = 1\n\tvar x float32 = a\n\tvar y int32 = true\n\ttake(a)\n\t_ = pkg.secret\n}\n";
-    let go_snap = make_snapshot("go1/0.3", "utiny-vm64-v2", &[("main.go", go_src)]);
+    let go_snap = make_snapshot("go1/0.3", "native", &[("main.go", go_src)]);
     let a_pos = go_src.find("= a").unwrap() + 2;
     let mut d_assign = *Diagnostic::user_source_with_span(
         "E-TYPE-ASSIGN",

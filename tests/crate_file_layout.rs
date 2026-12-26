@@ -22,15 +22,15 @@ use std::path::Path;
 /// containing `use super::*;` / `pub use super::*;` / `pub(super) use super::*;`.
 /// Wave 0 baseline was `937 / 1248`, Task 1.1 dropped to `881 / 1148`,
 /// Task 1.2 dropped to `847 / 1097`, Task 1.3 dropped to `827 / 1068`, and
-/// Task 1.4 drops to `768 / 966`. Wave 2 restores a `< 5%` ratio ceiling after
-/// file consolidation.
-const USE_SUPER_MAX_FILES: usize = 768;
+/// Task 1.4 drops to `768 / 966`, and Task 1.5 drops to `762 / 959`. Wave 2
+/// restores a `< 5%` ratio ceiling after file consolidation.
+const USE_SUPER_MAX_FILES: usize = 762;
 
 /// Non-increasing ratchet ceiling for `crates/*/src/**/*.rs` files with
 /// mechanical split names (`*_fn.rs`, `*_pub_fn.rs`, `*_[0-9].rs`).
 /// Baseline measured at Wave 0: `176`; Task 1.2 dropped to `168`; Task 1.3
-/// dropped to `164`; Task 1.4 drops to `161`.
-const MECHANICAL_SPLIT_CEILING: usize = 161;
+/// dropped to `164`; Task 1.4 drops to `161`; Task 1.5 drops to `157`.
+const MECHANICAL_SPLIT_CEILING: usize = 157;
 
 fn workspace_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))

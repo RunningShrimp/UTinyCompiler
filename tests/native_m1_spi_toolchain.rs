@@ -4,7 +4,6 @@
 //! Strict TDD (AGENTS.md R2): this suite must FAIL (compile or assert) before
 //! `crates/utiny-backend` is scaffolded, and PASS after M1 implementation.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use utiny_backend::driver::{ToolchainDriver, ToolchainOptions};
@@ -13,7 +12,7 @@ use utiny_backend::spi::{CodegenBackend, CodegenOptions, EmitKind};
 use utiny_core::diagnostic_explain::ExplainRule;
 use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
 use utiny_core::project::{
-    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_VM64_V2, register_profile_descriptor,
+    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE, register_profile_descriptor,
 };
 use utiny_core::source::digest_bytes;
 use utiny_driver::Session;
@@ -27,7 +26,7 @@ fn ensure_test_profile_registered() {
     register_profile_descriptor(ProfileDescriptor {
         profile: "synthetic/0.1".to_owned(),
         language_family: "synthetic".to_owned(),
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         ir_version: IrVersion::V2,
         supports_workspace_manifest: true,
         allow_inserted_lex_spans: false,
@@ -47,7 +46,7 @@ fn const_main_module() -> ModuleIrV2 {
     ModuleIrV2 {
         module_id: "main".to_owned(),
         language_profile: "synthetic/0.1".to_owned(),
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:test".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -93,7 +92,7 @@ fn verified_main_program() -> VerifiedIrV2 {
     m.interface_digest = m.compute_interface_digest();
     let type_table = m.local_type_table.clone();
     let prog = ProgramIrV2 {
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:test".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -104,7 +103,6 @@ fn verified_main_program() -> VerifiedIrV2 {
         functions: m.functions.clone(),
         itables: vec![],
         extern_imports: Vec::new(),
-        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
     verify_ir_v2(prog, "synthetic/0.1").expect("valid program")
@@ -250,6 +248,7 @@ fn test_native_m1_07_runtime_cache_key_deterministic() {
         "arm64-apple-macosx27.0.0",
         2,
         true,
+        &[],
     );
     let k2 = runtime_cache_key(
         RuntimeComponent::Core,
@@ -257,6 +256,7 @@ fn test_native_m1_07_runtime_cache_key_deterministic() {
         "arm64-apple-macosx27.0.0",
         2,
         true,
+        &[],
     );
     let k3 = runtime_cache_key(
         RuntimeComponent::Go,
@@ -264,6 +264,7 @@ fn test_native_m1_07_runtime_cache_key_deterministic() {
         "arm64-apple-macosx27.0.0",
         2,
         true,
+        &[],
     );
     let k4 = runtime_cache_key(
         RuntimeComponent::Core,
@@ -271,6 +272,7 @@ fn test_native_m1_07_runtime_cache_key_deterministic() {
         "arm64-apple-macosx27.0.0",
         2,
         true,
+        &[],
     );
     assert_eq!(k1, k2);
     assert_ne!(k1, k3);

@@ -58,31 +58,30 @@ impl ToolchainDriver {
         if obj_path.is_file() {
             return Ok(obj_path);
         }
-        let src_path = rt_dir.join(format!("libutiny_rt_{key}.c"));
-        std::fs::write(&src_path, source).map_err(|e| {
-            native_codegen_error(
-                "E-NATIVE-TOOLCHAIN-FAILED",
-                format!(
-                    "failed to write runtime source '{}': {e}",
-                    src_path.display()
-                ),
-                "check cache directory permissions",
-            )
-        })?;
-        let tmp_obj = rt_dir.join(format!(".libutiny_rt_{key}.o.tmp"));
+        static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let uniq = format!(
+            "{}-{}",
+            std::process::id(),
+            TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let tmp_obj = rt_dir.join(format!(".libutiny_rt_{key}.{uniq}.o.tmp"));
         let opt = format!("-O{}", opt_level.clamp(1, 3));
-        let src_arg = src_path.to_string_lossy();
         let tmp_arg = tmp_obj.to_string_lossy();
         let mut command = ToolchainCommand::new("native toolchain", &self.cc_path);
         self.apply_explicit_target(&mut command);
-        command.args(["-std=c11", opt.as_str()]);
+        command.args(["-x", "c", "-std=c11", opt.as_str()]);
         if !sanitizers.is_empty() {
             command.arg(format!("-fsanitize={}", sanitizers.join(",")));
             command.arg("-fno-omit-frame-pointer");
         }
-        command.args(["-c", src_arg.as_ref(), "-o", tmp_arg.as_ref()]);
-        let output = command.output()?;
+        command.args(["-c", "-", "-o", tmp_arg.as_ref()]);
+        let output = command
+            .output_with_stdin(source.as_bytes())
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&tmp_obj);
+            })?;
         if !output.status.success() {
+            let _ = std::fs::remove_file(&tmp_obj);
             let stderr = String::from_utf8_lossy(&output.stderr);
             let clipped: String = stderr.chars().take(TOOLCHAIN_STDERR_CLIP_CHARS).collect();
             return Err(native_codegen_error(
@@ -94,16 +93,19 @@ impl ToolchainDriver {
                 "the embedded runtime C source must compile cleanly with the host clang",
             ));
         }
-        std::fs::rename(&tmp_obj, &obj_path).map_err(|e| {
-            native_codegen_error(
-                "E-NATIVE-TOOLCHAIN-FAILED",
-                format!(
-                    "failed to publish runtime object '{}': {e}",
-                    obj_path.display()
-                ),
-                "check cache directory permissions",
-            )
-        })?;
+        if let Err(e) = std::fs::rename(&tmp_obj, &obj_path) {
+            let _ = std::fs::remove_file(&tmp_obj);
+            if !obj_path.is_file() {
+                return Err(native_codegen_error(
+                    "E-NATIVE-TOOLCHAIN-FAILED",
+                    format!(
+                        "failed to publish runtime object '{}': {e}",
+                        obj_path.display()
+                    ),
+                    "check cache directory permissions",
+                ));
+            }
+        }
         Ok(obj_path)
     }
 }

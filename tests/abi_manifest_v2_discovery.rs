@@ -124,7 +124,7 @@ fn test_v2_go_mod_discovery_loads_v2_identity_and_profiles() {
     );
     let input = p.load().expect("v2 go_mod discovery must load");
     assert_eq!(input.manifest.language_profile, "go1/0.3");
-    assert_eq!(input.manifest.target, "utiny-vm64-v2");
+    assert_eq!(input.manifest.target, "native");
     let cfg = input.workspace.as_ref().expect("v2 workspace config");
     assert_eq!(cfg.discovery, DiscoveryMode::GoMod);
     assert_eq!(cfg.schema_version, Some(2));
@@ -223,7 +223,7 @@ fn test_v2_compile_commands_discovery_loads_v2_identity() {
     );
     let input = p.load().expect("v2 compile_commands discovery must load");
     assert_eq!(input.manifest.language_profile, "c11/0.3");
-    assert_eq!(input.manifest.target, "utiny-vm64-v2");
+    assert_eq!(input.manifest.target, "native");
     let cfg = input.workspace.as_ref().expect("v2 workspace config");
     assert_eq!(cfg.discovery, DiscoveryMode::CompileCommands);
     assert_eq!(cfg.schema_version, Some(2));
@@ -249,7 +249,7 @@ fn test_v2_compile_commands_discovery_loads_v2_identity() {
 fn test_v2_unsupported_discovery_modes_stay_rejected() {
     let p = TempProject::new(
         "07",
-        "{\"schema_version\":2,\"language_profile\":\"go1/0.3\",\"target\":\"utiny-vm64-v2\",\"discovery\":\"pyproject\"}",
+        "{\"schema_version\":2,\"language_profile\":\"go1/0.3\",\"target\":\"native\",\"discovery\":\"pyproject\"}",
         &[],
     );
     let error = expect_error(&p, "E-PROJECT-MANIFEST");
@@ -264,7 +264,7 @@ fn test_v2_unsupported_discovery_modes_stay_rejected() {
 fn test_v1_go_mod_discovery_unchanged() {
     let p = TempProject::go_mod(
         "08",
-        "{\"language_profile\":\"go1/0.3\",\"target\":\"utiny-vm64-v2\",\"discovery\":\"go_mod\"}",
+        "{\"language_profile\":\"go1/0.3\",\"target\":\"native\",\"discovery\":\"go_mod\"}",
     );
     let input = p.load().expect("v1 go_mod discovery must load");
     let cfg = input.workspace.as_ref().expect("v1 workspace config");

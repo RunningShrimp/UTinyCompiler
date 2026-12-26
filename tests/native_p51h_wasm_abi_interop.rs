@@ -9,10 +9,13 @@
 //! against a clang provider would read garbage through the scalar the
 //! provider actually returns. These tests pin the measured scalar shape.
 
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use native_oracle::utiny_bin;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use utiny_backend::codegen::emit_module;
@@ -20,7 +23,7 @@ use utiny_backend::spi::CodegenOptions;
 use utiny_core::diagnostic::SourceSpan;
 use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
 use utiny_core::project::{
-    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_VM64_V2, register_profile_descriptor,
+    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE, register_profile_descriptor,
 };
 use utiny_ir::v2::module::{
     ExportFunc, ImportFunc, ModuleIrV2, VerifiedModuleIrV2, verify_module_ir_v2,
@@ -29,38 +32,6 @@ use utiny_ir::v2::types::{NominalId, StructFieldDef, TypeId, TypeKind, TypeTable
 use utiny_ir::v2::{BlockIrV2, FunctionIrV2, InstructionV2, TerminatorV2};
 
 const WASM32: &str = "wasm32-unknown-unknown";
-
-fn utiny_bin() -> &'static Path {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        if let Some(p) = option_env!("CARGO_BIN_EXE_utiny") {
-            return PathBuf::from(p);
-        }
-        let exe = std::env::current_exe().expect("current_exe");
-        let profile_dir = exe
-            .parent()
-            .and_then(Path::parent)
-            .expect("target profile dir");
-        let bin_name = if cfg!(windows) { "utiny.exe" } else { "utiny" };
-        let candidate = profile_dir.join(bin_name);
-        let needs_build = match (fs::metadata(&candidate), fs::metadata(&exe)) {
-            (Ok(bm), Ok(em)) => match (bm.modified().ok(), em.modified().ok()) {
-                (Some(b), Some(e)) => b < e,
-                _ => true,
-            },
-            _ => true,
-        };
-        if needs_build {
-            let status = Command::new("cargo")
-                .current_dir(env!("CARGO_MANIFEST_DIR"))
-                .args(["build", "--locked", "-p", "utiny-cli", "--bin", "utiny"])
-                .status()
-                .expect("build utiny");
-            assert!(status.success(), "cargo build --bin utiny failed");
-        }
-        candidate
-    })
-}
 
 fn run_cli(cwd: &Path, args: &[&str]) -> Output {
     Command::new(utiny_bin())
@@ -153,7 +124,7 @@ fn register_synthetic() {
     register_profile_descriptor(ProfileDescriptor {
         profile: "synthetic/0.1".to_owned(),
         language_family: "synthetic".to_owned(),
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         ir_version: IrVersion::V2,
         supports_workspace_manifest: true,
         allow_inserted_lex_spans: true,
@@ -235,7 +206,7 @@ fn fixture_module() -> VerifiedModuleIrV2 {
     let mut m = ModuleIrV2 {
         module_id: "main".to_owned(),
         language_profile: "synthetic/0.1".to_owned(),
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:main".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -400,7 +371,7 @@ fn test_native_p51h_04_clang_provider_interop_round_trips_small_aggregate() {
     p.write("provider.c", PROVIDER_C);
     p.write(
         "project.json",
-        "{\"language_profile\":\"c11/0.3\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"],\"stdlib\":true}",
+        "{\"language_profile\":\"c11/0.3\",\"target\":\"native\",\"files\":[\"main.c\"],\"stdlib\":true}",
     );
     let consumer_o = p.path().join("consumer.o");
     let provider_o = p.path().join("provider.o");

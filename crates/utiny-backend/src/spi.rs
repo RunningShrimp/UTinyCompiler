@@ -181,3 +181,29 @@ pub fn native_codegen_error(code: &str, message: impl Into<String>, help: &str) 
     d.stage = "codegen".to_owned();
     d
 }
+
+#[cfg(test)]
+mod tests {
+    use super::validate_sanitizers;
+
+    #[test]
+    fn validate_sanitizers_sorts_dedups_and_rejects_unknown() {
+        let valid = vec![
+            "undefined".to_owned(),
+            " address ".to_owned(),
+            "undefined".to_owned(),
+            "thread".to_owned(),
+        ];
+        assert_eq!(
+            validate_sanitizers(&valid).unwrap(),
+            vec!["address", "thread", "undefined"]
+        );
+        assert!(validate_sanitizers(&[]).unwrap().is_empty());
+
+        let err = validate_sanitizers(&["address".to_owned(), "bogus".to_owned()]).unwrap_err();
+        assert_eq!(err.code, "E-NATIVE-SANITIZER-UNKNOWN");
+
+        let empty = validate_sanitizers(&["".to_owned()]).unwrap_err();
+        assert_eq!(empty.code, "E-NATIVE-SANITIZER-UNKNOWN");
+    }
+}

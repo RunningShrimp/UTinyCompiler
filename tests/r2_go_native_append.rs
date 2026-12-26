@@ -8,11 +8,11 @@
 
 mod common;
 
+use common::native_oracle;
 use common::native_testkit::{LLVM_IR_BACKEND, TempProject, expect_run, native_for};
-use utiny_compiler::ir::v2::vm::{RunLimitsV2, execute_v2_with_output};
 use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
 
-const GO_MANIFEST: &str = "{\"language_profile\":\"go1/0.3\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.go\"],\"stdlib\":true}";
+const GO_MANIFEST: &str = "{\"language_profile\":\"go1/0.3\",\"target\":\"native\",\"files\":[\"main.go\"],\"stdlib\":true}";
 
 fn vm_stdout(tag: &str, src: &str) -> String {
     let p = TempProject::new(tag);
@@ -23,7 +23,8 @@ fn vm_stdout(tag: &str, src: &str) -> String {
         .build(&input)
         .expect("go1 VM build must succeed");
     let CompiledProgram::V2(verified) = &outcome.program;
-    let exec = execute_v2_with_output(verified, RunLimitsV2::default()).expect("VM must run");
+    let exec =
+        native_oracle::run_verified_ir_native(verified, None, &[], true).expect("VM must run");
     String::from_utf8(exec.stdout).expect("VM stdout must be utf-8")
 }
 

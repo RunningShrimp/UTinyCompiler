@@ -27,9 +27,10 @@ use utiny_compiler::{CompiledProgram, ProjectInput};
 use utiny_core::DiagnosticBag;
 use utiny_core::diagnostic_explain::{ExplainExample, ExplainRule};
 use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-use utiny_core::project::{EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_VM64_V2};
+use utiny_core::project::{EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE};
 use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};
-use utiny_ir::v2::vm::{RunLimitsV2, VmValue, execute_v2};
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
 use utiny_ir::v2::{
     BlockIrV2, ExportFunc, FunctionIrV2, InstructionV2, IntWidth, ModuleIrV2, TerminatorV2, TypeId,
     TypeTable,
@@ -103,7 +104,7 @@ impl LanguageFrontend for DummyFrontend {
         ProfileDescriptor {
             profile: DUMMY_PROFILE.to_owned(),
             language_family: "dummy".to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: false,
@@ -299,7 +300,7 @@ fn test_spi_dummy_02_modular_build_run_cycle_parallel_and_cache() {
         "project.json",
         r#"{
   "language_profile": "dummy-spi/0.1",
-  "target": "utiny-vm64-v2",
+  "target": "native",
   "modules": [
     {"id": "leaf", "dir": "leaf", "files": ["leaf/leaf.dum"]},
     {"id": "mid", "dir": "mid", "files": ["mid/mid.dum"]},
@@ -312,7 +313,7 @@ fn test_spi_dummy_02_modular_build_run_cycle_parallel_and_cache() {
     let reg = dummy_registry();
     let input = ProjectInput::from_manifest_file(&manifest).expect("load dummy manifest");
 
-    // 1. Build & execute on utiny-vm64-v2
+    // 1. Build & execute on native
     let cache_dir = proj.path(".utiny-cache");
     let cold = Session::with_cache_dir(cache_dir.clone())
         .with_registry(reg.clone())
@@ -322,10 +323,11 @@ fn test_spi_dummy_02_modular_build_run_cycle_parallel_and_cache() {
     assert_eq!(cold.reuse.modules.misses, 3);
     assert_eq!(cold.reuse.modules.hits, 0);
     let CompiledProgram::V2(ref verified) = cold.program;
-    let values = execute_v2(verified, RunLimitsV2::default()).expect("execute dummy program");
+    let exec = native_oracle::run_verified_ir_native(verified, None, &[], true)
+        .expect("execute dummy program natively");
     assert_eq!(
-        values,
-        vec![VmValue::Int {
+        exec.values,
+        vec![native_oracle::ScalarVal::Int {
             width: IntWidth::I32,
             signed: true,
             bits: 42,

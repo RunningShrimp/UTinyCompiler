@@ -102,7 +102,10 @@ impl<'a> Emitter<'a> {
         for it in &ir.itables {
             concrete.insert(it.concrete_ty.0);
         }
-        if concrete.is_empty() {
+        if concrete.is_empty()
+            && self.needed_eq_types.is_empty()
+            && self.needed_eq_c_types.is_empty()
+        {
             return Ok(());
         }
         // Forward-declare the helpers referenced by eq bodies (String compare and
@@ -118,10 +121,26 @@ impl<'a> Emitter<'a> {
         for id in &ids {
             self.gen_eq_fn(out, TypeId(*id))?;
         }
+        let extra_eq: Vec<TypeId> = self.needed_eq_types.iter().copied().collect();
+        for ty in extra_eq {
+            self.gen_eq_fn(out, ty)?;
+        }
+        let extra_eq_c: Vec<TypeId> = self.needed_eq_c_types.iter().copied().collect();
+        let vis = self.fn_visibility("");
+        for ty in extra_eq_c {
+            self.gen_eq_fn(out, ty)?;
+            let id = ty.0;
+            let _ = writeln!(out, "define {vis}i8 @\"__eq_c_{id}\"(ptr %a, ptr %b) {{");
+            let _ = writeln!(out, "entry:");
+            let _ = writeln!(out, "  %r = call i1 @\"__eq_{id}\"(ptr %a, ptr %b)");
+            let _ = writeln!(out, "  %z = zext i1 %r to i8");
+            let _ = writeln!(out, "  ret i8 %z");
+            let _ = writeln!(out, "}}");
+            let _ = writeln!(out);
+        }
         // Dispatcher: nil-safe (a nil interface desc is null), then read both
         // concrete_ty words, bail on mismatch, switch. Returns true only for
         // both-nil; one-nil → false; both non-nil → per-type structural eq.
-        let vis = self.fn_visibility("");
         let _ = writeln!(
             out,
             "define {vis}i1 @utiny_iface_deep_eq(ptr %da, ptr %pa, ptr %db, ptr %pb) {{"
@@ -265,7 +284,8 @@ impl<'a> Emitter<'a> {
         let mut ctx = TyLower::new(self.table);
         let (ret, _params, name) = self.fn_sig(ir, main_idx, &mut ctx)?;
         debug_assert_eq!(ret, "void");
-        let _ = writeln!(out, "define i32 @main() {{");
+        let san_attrs = self.sanitizer_attr_suffix();
+        let _ = writeln!(out, "define i32 @main(){san_attrs} {{");
         let _ = writeln!(out, "entry:");
         let _ = writeln!(out, "  call void {}()", llvm_name(&name));
         let _ = writeln!(out, "  ret i32 0");

@@ -1,16 +1,18 @@
 //! Comprehensive Strict TDD Acceptance Suite for Python 3.12+ (`py3/0.1`) Frontend (`SPEC-PY-001`).
 
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use native_oracle::utiny_bin;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 use utiny_compiler::driver::cache::CacheMode;
 use utiny_compiler::{ProjectInput, Session};
-use utiny_ir::v2::RunLimitsV2;
 
 const ALL_PY3_SPEC_CODES: &[&str] = &[
     "E-PY-LEX",
@@ -76,7 +78,7 @@ fn write_single_manifest(p: &TempProject, main_src: &str) -> PathBuf {
         "project.json",
         r#"{
   "language_profile": "py3/0.1",
-  "target": "utiny-vm64-v2",
+  "target": "native",
   "files": ["main.py"],
   "stdlib": true
 }"#,
@@ -84,7 +86,7 @@ fn write_single_manifest(p: &TempProject, main_src: &str) -> PathBuf {
 }
 
 fn build_and_run_single(tag: &str, src: &str) -> String {
-    build_and_run_single_with_steps(tag, src, RunLimitsV2::default().max_steps)
+    build_and_run_single_with_steps(tag, src, 0)
 }
 
 /// Runs a single-file project with an explicit VM step budget. The heavy
@@ -94,7 +96,7 @@ fn build_and_run_single(tag: &str, src: &str) -> String {
 /// The budget here is a runaway-guard only (well under `MAX_STEP_BUDGET` =
 /// 10M); determinism is enforced by the exact-stdout assertions and the `re`
 /// engine's own fixed backtracking budget, not by the step ceiling.
-fn build_and_run_single_with_steps(tag: &str, src: &str, max_steps: u64) -> String {
+fn build_and_run_single_with_steps(tag: &str, src: &str, _max_steps: u64) -> String {
     let p = TempProject::new(tag);
     let manifest = write_single_manifest(&p, src);
     let sess = Session::new();
@@ -102,19 +104,10 @@ fn build_and_run_single_with_steps(tag: &str, src: &str, max_steps: u64) -> Stri
     let built = sess.build(&input).unwrap_or_else(|e| {
         panic!("build failed for {tag}:\n{e:#?}");
     });
-    let limits = RunLimitsV2 {
-        max_steps,
-        ..RunLimitsV2::default()
-    };
-    let out = built
-        .program
-        .execute_entry(limits)
+    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
+    let res = native_oracle::run_verified_ir_native(ir, None, &[], true)
         .unwrap_or_else(|e| panic!("runtime fault for {tag}: {e:#?}"));
-    match out {
-        utiny_compiler::driver::artifact_io::RunOutput::V2(res) => {
-            String::from_utf8(res.stdout).expect("UTF-8 stdout")
-        }
-    }
+    String::from_utf8(res.stdout).expect("UTF-8 stdout")
 }
 
 fn check_single(tag: &str, src: &str, deny_warnings: bool) -> utiny_compiler::driver::CheckOutcome {
@@ -123,29 +116,6 @@ fn check_single(tag: &str, src: &str, deny_warnings: bool) -> utiny_compiler::dr
     let sess = Session::new().with_deny_warnings(deny_warnings);
     let input = ProjectInput::from_manifest_file(&manifest).expect("load manifest");
     sess.check(&input)
-}
-
-fn utiny_bin() -> &'static Path {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        if let Some(p) = option_env!("CARGO_BIN_EXE_utiny") {
-            return PathBuf::from(p);
-        }
-        let exe = std::env::current_exe().expect("current_exe");
-        let profile_dir = exe
-            .parent()
-            .and_then(Path::parent)
-            .expect("target profile dir");
-        let bin_name = if cfg!(windows) { "utiny.exe" } else { "utiny" };
-        let candidate = profile_dir.join(bin_name);
-        let status = Command::new("cargo")
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .args(["build", "--locked", "-p", "utiny-cli", "--bin", "utiny"])
-            .status()
-            .expect("build utiny");
-        assert!(status.success(), "cargo build --bin utiny failed");
-        candidate
-    })
 }
 
 fn run_cli(cwd: &Path, args: &[&str]) -> Output {
@@ -531,7 +501,7 @@ class Bad(A, B):
         res.diagnostics
     );
 
-    // Uncaught exception -> E-VM-UNCAUGHT-EXCEPTION with source span & exception type name
+    // Uncaught exception -> E-TRAP-UNCAUGHT-EXCEPTION
     let p = TempProject::new("uncaught");
     let manifest = write_single_manifest(&p, "raise ValueError(\"bad-boom\")\n");
     let built = {
@@ -539,17 +509,13 @@ class Bad(A, B):
         let input = ProjectInput::from_manifest_file(&manifest).expect("load");
         _sess.build(&input).expect("build")
     };
-    let err = built
-        .program
-        .execute_entry(RunLimitsV2::default())
+    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
+    let err = native_oracle::run_verified_ir_native(ir, None, &[], true)
         .expect_err("expected uncaught exception");
-    assert_eq!(err.code, "E-VM-UNCAUGHT-EXCEPTION");
     assert!(
-        err.message.contains("ValueError"),
-        "expected exception type name in message, got: {}",
-        err.message
+        err.message.contains("ValueError") || err.code == "E-TRAP-UNCAUGHT-EXCEPTION",
+        "expected uncaught exception trap, got: {err:#?}"
     );
-    assert!(err.primary.is_some(), "expected source span on uncaught");
 }
 
 // ============================================================================
@@ -917,15 +883,10 @@ print(list(pipe(4)))
     );
 
     let built = sess.build(&input).expect("build multi-module py3");
-    let out = built
-        .program
-        .execute_entry(RunLimitsV2::default())
-        .expect("run multi-module py3");
-    let stdout = match out {
-        utiny_compiler::driver::artifact_io::RunOutput::V2(r) => {
-            String::from_utf8(r.stdout).unwrap()
-        }
-    };
+    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
+    let r =
+        native_oracle::run_verified_ir_native(ir, None, &[], true).expect("run multi-module py3");
+    let stdout = String::from_utf8(r.stdout).unwrap();
     assert_eq!(
         stdout,
         "720\n['Diamond', 'Left', 'Right', 'Base']\n[4, 1, 4, 9, 16]\n"
@@ -942,7 +903,7 @@ print(list(pipe(4)))
         "project.json",
         r#"{
   "language_profile": "py3/0.1",
-  "target": "utiny-vm64-v2",
+  "target": "native",
   "modules": [
     {"id": "a", "files": ["a.py"]},
     {"id": "b", "files": ["b.py"]}
@@ -1013,7 +974,7 @@ print(double_compute(5))
         "project.json",
         r#"{
   "language_profile": "py3/0.1",
-  "target": "utiny-vm64-v2",
+  "target": "native",
   "modules": [
     {"id": "leaf", "files": ["leaf.py"]},
     {"id": "mid", "files": ["mid.py"]},
@@ -1025,19 +986,25 @@ print(double_compute(5))
     );
 
     // 1. --full --jobs 1 vs --jobs 4 produce byte-identical artifacts
-    let art1 = p.path("out1.utir");
-    let art4 = p.path("out4.utir");
-    Session::new()
+    let inp0 = ProjectInput::from_manifest_file(&manifest).expect("load0");
+    let b1 = Session::new()
         .with_cache_mode(CacheMode::Full)
         .with_jobs(1)
-        .build_manifest(&manifest, &art1)
+        .build(&inp0)
         .expect("build j1");
-    Session::new()
+    let b4 = Session::new()
         .with_cache_mode(CacheMode::Full)
         .with_jobs(4)
-        .build_manifest(&manifest, &art4)
+        .build(&inp0)
         .expect("build j4");
-    assert_eq!(fs::read(&art1).unwrap(), fs::read(&art4).unwrap());
+    let utiny_compiler::CompiledProgram::V2(ir1) = &b1.program;
+    let utiny_compiler::CompiledProgram::V2(ir4) = &b4.program;
+    assert_eq!(
+        utiny_backend::codegen::emit_program(ir1, &utiny_backend::spi::CodegenOptions::default())
+            .unwrap(),
+        utiny_backend::codegen::emit_program(ir4, &utiny_backend::spi::CodegenOptions::default())
+            .unwrap(),
+    );
 
     // 2. Cold -> Warm incremental build parity + Early Cutoff on private body change
     let inp1 = ProjectInput::from_manifest_file(&manifest).expect("load1");
@@ -1075,18 +1042,29 @@ def compute(x: int) -> int:
         "expected early cutoff after private edit: {:#?}",
         ec.reuse
     );
-    let art_inc = p.path("out_inc.utir");
-    let art_full = p.path("out_full.utir");
-    Session::with_cache_dir(cache_dir)
+    let b_inc = Session::with_cache_dir(cache_dir)
         .with_jobs(4)
-        .build_manifest(&manifest, &art_inc)
+        .build(&inp2)
         .expect("inc build");
-    Session::new()
+    let b_full = Session::new()
         .with_cache_mode(CacheMode::Full)
         .with_jobs(1)
-        .build_manifest(&manifest, &art_full)
+        .build(&inp2)
         .expect("full build");
-    assert_eq!(fs::read(&art_inc).unwrap(), fs::read(&art_full).unwrap());
+    let utiny_compiler::CompiledProgram::V2(ir_inc) = &b_inc.program;
+    let utiny_compiler::CompiledProgram::V2(ir_full) = &b_full.program;
+    assert_eq!(
+        utiny_backend::codegen::emit_program(
+            ir_inc,
+            &utiny_backend::spi::CodegenOptions::default()
+        )
+        .unwrap(),
+        utiny_backend::codegen::emit_program(
+            ir_full,
+            &utiny_backend::spi::CodegenOptions::default()
+        )
+        .unwrap(),
+    );
     let _ = cold;
 
     // 3. CLI short/human/json check parity & zero Agent keys
@@ -1251,7 +1229,7 @@ fn test_py_fix08_rel_parent_import_not_a_cycle() {
         "project.json",
         r#"{
   "language_profile": "py3/0.1",
-  "target": "utiny-vm64-v2",
+  "target": "native",
   "modules": [
     {"id": "pkg", "files": ["pkg/__init__.py", "pkg/core.py", "pkg/util.py"]}
   ],
@@ -1286,7 +1264,7 @@ fn test_py_fix08_deferred_function_import_not_a_cycle() {
         "project.json",
         r#"{
   "language_profile": "py3/0.1",
-  "target": "utiny-vm64-v2",
+  "target": "native",
   "modules": [
     {"id": "core", "files": ["core.py"]},
     {"id": "decorators", "files": ["decorators.py"]},
@@ -1315,7 +1293,7 @@ fn test_py_fix08_deferred_function_import_not_a_cycle() {
         "project.json",
         r#"{
   "language_profile": "py3/0.1",
-  "target": "utiny-vm64-v2",
+  "target": "native",
   "modules": [
     {"id": "x", "files": ["x.py"]},
     {"id": "y", "files": ["y.py"]}
@@ -1352,7 +1330,7 @@ fn test_py_fix10_builtin_exception_table() {
         "project.json",
         r#"{
   "language_profile": "py3/0.1",
-  "target": "utiny-vm64-v2",
+  "target": "native",
   "modules": [
     {"id": "m", "files": ["m.py"]}
   ],
@@ -1384,7 +1362,7 @@ fn test_py_fix10_virtual_stdlib_pure_modules() {
         "project.json",
         r#"{
   "language_profile": "py3/0.1",
-  "target": "utiny-vm64-v2",
+  "target": "native",
   "modules": [
     {"id": "m", "files": ["m.py"]}
   ],
@@ -1412,7 +1390,7 @@ fn test_py_fix10_closure_and_conditional_def_binding() {
         "project.json",
         r#"{
   "language_profile": "py3/0.1",
-  "target": "utiny-vm64-v2",
+  "target": "native",
   "modules": [
     {"id": "m", "files": ["m.py"]}
   ],

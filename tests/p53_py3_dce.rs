@@ -10,7 +10,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use utiny_compiler::{ProjectInput, Session};
-use utiny_ir::v2::RunLimitsV2;
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
 
 struct TempProject(PathBuf);
 
@@ -50,7 +51,7 @@ fn build_minimal(tag: &str) -> utiny_compiler::driver::BuildOutcome {
         "project.json",
         r#"{
   "language_profile": "py3/0.1",
-  "target": "utiny-vm64-v2",
+  "target": "native",
   "files": ["main.py"],
   "stdlib": true
 }"#,
@@ -79,17 +80,11 @@ fn t01_minimal_program_drops_unreachable_runtime_functions() {
 #[test]
 fn t02_pruned_program_keeps_exact_stdout() {
     let built = build_minimal("run");
-    let out = built
-        .program
-        .execute_entry(RunLimitsV2::default())
-        .expect("runtime fault");
-    match out {
-        utiny_compiler::driver::artifact_io::RunOutput::V2(res) => {
-            let stdout = String::from_utf8(res.stdout).expect("UTF-8 stdout");
-            assert!(
-                stdout.contains("42"),
-                "stdout should contain 42: {stdout:?}"
-            );
-        }
-    }
+    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program;
+    let res = native_oracle::run_verified_ir_native(ir, None, &[], true).expect("runtime fault");
+    let stdout = String::from_utf8(res.stdout).expect("UTF-8 stdout");
+    assert!(
+        stdout.contains("42"),
+        "stdout should contain 42: {stdout:?}"
+    );
 }

@@ -234,3 +234,27 @@ pub fn unescape_fstring_chunk(raw_chunk: &str, is_raw: bool) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::radix_to_decimal;
+
+    #[test]
+    fn radix_to_decimal_converts_hex_octal_binary_and_enforces_bit_budget() {
+        assert_eq!(radix_to_decimal("ff", 16), "255");
+        assert_eq!(radix_to_decimal("DEADBEEF", 16), "3735928559");
+        assert_eq!(radix_to_decimal("755", 8), "493");
+        assert_eq!(radix_to_decimal("101010", 2), "42");
+        assert_eq!(radix_to_decimal("0", 2), "0");
+
+        // Exactly 65,536 bits (16,384 hex 'f' digits) stays within budget.
+        let max_hex = "f".repeat(16_384);
+        let dec = radix_to_decimal(&max_hex, 16);
+        assert_ne!(dec, "0");
+        assert!(dec.len() == 19_729);
+
+        // 65,537 bits overflows MAX_BIGINT_BITS and returns "0".
+        let over_hex = format!("1{}", "0".repeat(16_384));
+        assert_eq!(radix_to_decimal(&over_hex, 16), "0");
+    }
+}

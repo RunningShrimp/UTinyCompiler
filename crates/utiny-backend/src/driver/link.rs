@@ -120,6 +120,7 @@ impl ToolchainDriver {
             use std::os::unix::fs::PermissionsExt;
             let mut perms = std::fs::metadata(&tmp_out)
                 .map_err(|e| {
+                    let _ = std::fs::remove_file(&tmp_out);
                     native_codegen_error(
                         "E-NATIVE-LINKER-FAILED",
                         format!("failed to stat linked output: {e}"),
@@ -131,6 +132,7 @@ impl ToolchainDriver {
             let _ = std::fs::set_permissions(&tmp_out, perms);
         }
         std::fs::rename(&tmp_out, out_path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_out);
             native_codegen_error(
                 "E-NATIVE-LINKER-FAILED",
                 format!("failed to publish executable '{}': {e}", out_path.display()),
@@ -247,6 +249,7 @@ impl ToolchainDriver {
             ));
         }
         std::fs::rename(&tmp_out, out_path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_out);
             native_codegen_error(
                 "E-NATIVE-LINKER-FAILED",
                 format!(

@@ -55,6 +55,6 @@ mod register_local;
 use emit_unary_arith::{binary_op, count_initializer_elements, int_width_bounds};
 pub(super) use global_init_fn::build_global_init_function;
 use local::{BinOp, BodyLowerer, Expr, InitDesig, InitItem, LoopCtx, LvalueStep, UnaryOp};
-use lower_impl_fn::{InitState, Local, lower_impl};
+use lower_impl_fn::{InitState, Local, lower_impl, type_needs_stack_cell};
 use max_parse_depth::{MAX_PARSE_DEPTH, collect_addressed_names};
 pub(super) use max_parse_depth::{Symbols, lower_bag};

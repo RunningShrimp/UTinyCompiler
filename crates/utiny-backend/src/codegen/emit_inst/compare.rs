@@ -105,7 +105,7 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                         };
                         let pred = match op {
                             CompareOpV2::Eq => "oeq",
-                            CompareOpV2::Ne => "one",
+                            CompareOpV2::Ne => "une",
                             CompareOpV2::Lt => "olt",
                             CompareOpV2::Le => "ole",
                             CompareOpV2::Gt => "ogt",
@@ -113,12 +113,124 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                         };
                         self.line(format!("{r} = fcmp {pred} {ft} {a}, {b}"));
                     }
-                    TypeKind::Pointer { .. } | TypeKind::Func { .. } => {
-                        // VM `ptr_diff_bytes` parity: ordered pointer comparison uses the
-                        // byte-address ordering (`icmp ult/ule/ugt/uge`). For pointers into
-                        // the same allocation this matches the VM's signed offset diff; the
-                        // C standard leaves cross-object ordering unspecified, and the VM's
-                        // global address order is what the deterministic oracle observes.
+                    TypeKind::Complex { elem } => {
+                        let ft = match elem {
+                            FloatWidth::F32 => "float",
+                            FloatWidth::F64 => "double",
+                        };
+                        let ct = format!("{{{ft}, {ft}}}");
+                        let ar = self.v();
+                        self.line(format!("{ar} = extractvalue {ct} {a}, 0"));
+                        let ai = self.v();
+                        self.line(format!("{ai} = extractvalue {ct} {a}, 1"));
+                        let br = self.v();
+                        self.line(format!("{br} = extractvalue {ct} {b}, 0"));
+                        let bi = self.v();
+                        self.line(format!("{bi} = extractvalue {ct} {b}, 1"));
+                        match op {
+                            CompareOpV2::Eq => {
+                                let re = self.v();
+                                self.line(format!("{re} = fcmp oeq {ft} {ar}, {br}"));
+                                let im = self.v();
+                                self.line(format!("{im} = fcmp oeq {ft} {ai}, {bi}"));
+                                self.line(format!("{r} = and i1 {re}, {im}"));
+                            }
+                            CompareOpV2::Ne => {
+                                let re = self.v();
+                                self.line(format!("{re} = fcmp une {ft} {ar}, {br}"));
+                                let im = self.v();
+                                self.line(format!("{im} = fcmp une {ft} {ai}, {bi}"));
+                                self.line(format!("{r} = or i1 {re}, {im}"));
+                            }
+                            _ => {
+                                return Err(native_codegen_error(
+                                    "E-NATIVE-UNSUPPORTED-INST",
+                                    "ordered comparison on complex values is not supported",
+                                    "",
+                                ));
+                            }
+                        }
+                    }
+                    TypeKind::Func {
+                        is_closure: true, ..
+                    } => match op {
+                        CompareOpV2::Eq | CompareOpV2::Ne => {
+                            let fa = self.v();
+                            self.line(format!("{fa} = extractvalue {{ptr, ptr}} {a}, 0"));
+                            let fb = self.v();
+                            self.line(format!("{fb} = extractvalue {{ptr, ptr}} {b}, 0"));
+                            let pred = if matches!(op, CompareOpV2::Eq) {
+                                "eq"
+                            } else {
+                                "ne"
+                            };
+                            self.line(format!("{r} = icmp {pred} ptr {fa}, {fb}"));
+                        }
+                        _ => {
+                            return Err(native_codegen_error(
+                                "E-NATIVE-UNSUPPORTED-INST",
+                                "ordered comparison on function values is not supported",
+                                "",
+                            ));
+                        }
+                    },
+                    TypeKind::Slice { .. } => match op {
+                        CompareOpV2::Eq | CompareOpV2::Ne => {
+                            let pa = self.v();
+                            self.line(format!("{pa} = extractvalue {{ptr, i64, i64}} {a}, 0"));
+                            let pb = self.v();
+                            self.line(format!("{pb} = extractvalue {{ptr, i64, i64}} {b}, 0"));
+                            let pred = if matches!(op, CompareOpV2::Eq) {
+                                "eq"
+                            } else {
+                                "ne"
+                            };
+                            self.line(format!("{r} = icmp {pred} ptr {pa}, {pb}"));
+                        }
+                        _ => {
+                            return Err(native_codegen_error(
+                                "E-NATIVE-UNSUPPORTED-INST",
+                                "ordered comparison on slice values is not supported",
+                                "",
+                            ));
+                        }
+                    },
+                    TypeKind::Struct { .. } | TypeKind::Array { .. } => match op {
+                        CompareOpV2::Eq | CompareOpV2::Ne => {
+                            let ap = self.spill(resolved, &a)?;
+                            let bp = self.spill(resolved, &b)?;
+                            self.em.needed_eq_types.insert(resolved);
+                            let id = resolved.0;
+                            if matches!(op, CompareOpV2::Ne) {
+                                let eq = self.v();
+                                self.line(format!(
+                                    "{eq} = call i1 @\"__eq_{id}\"(ptr {ap}, ptr {bp})"
+                                ));
+                                self.line(format!("{r} = xor i1 {eq}, 1"));
+                            } else {
+                                self.line(format!(
+                                    "{r} = call i1 @\"__eq_{id}\"(ptr {ap}, ptr {bp})"
+                                ));
+                            }
+                        }
+                        _ => {
+                            return Err(native_codegen_error(
+                                "E-NATIVE-UNSUPPORTED-INST",
+                                "ordered comparison on aggregate values is not supported",
+                                "",
+                            ));
+                        }
+                    },
+                    TypeKind::Pointer { .. }
+                    | TypeKind::Map { .. }
+                    | TypeKind::Chan { .. }
+                    | TypeKind::Rc { .. }
+                    | TypeKind::RefCell { .. }
+                    | TypeKind::Func {
+                        is_closure: false, ..
+                    } => {
+                        // Byte-address ordering (`icmp ult/ule/ugt/uge`) matches the
+                        // global pointer ordering for same-object comparisons.
                         let pred = match op {
                             CompareOpV2::Eq => "eq",
                             CompareOpV2::Ne => "ne",

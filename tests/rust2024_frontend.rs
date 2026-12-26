@@ -1,15 +1,17 @@
 //! Comprehensive Acceptance & Strict TDD Suite for Rust 2024 Frontend (`rust2024/0.1`, `SPEC-RUST-001`).
 
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use native_oracle::utiny_bin;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 use utiny_compiler::{CacheMode, CompiledProgram, ProjectInput, Session};
-use utiny_core::project::{Manifest, RUST2024_PROFILE, TARGET_VM64_V2};
-use utiny_ir::v2::RunLimitsV2;
+use utiny_core::project::{Manifest, RUST2024_PROFILE, TARGET_NATIVE};
 
 const ALL_RUST_DIAG_CODES: &[&str] = &[
     "E-RUST-SYNTAX",
@@ -72,7 +74,7 @@ impl TempProject {
         p.write("src/main.rs", src);
         let manifest = Manifest {
             language_profile: RUST2024_PROFILE.to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             files: vec!["src/main.rs".to_owned()],
         };
         let input = ProjectInput::from_manifest(p.0.clone(), manifest);
@@ -84,29 +86,6 @@ impl Drop for TempProject {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-fn utiny_bin() -> &'static Path {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        if let Some(p) = option_env!("CARGO_BIN_EXE_utiny") {
-            return PathBuf::from(p);
-        }
-        let exe = std::env::current_exe().expect("current_exe");
-        let profile_dir = exe
-            .parent()
-            .and_then(Path::parent)
-            .expect("target profile dir");
-        let bin_name = if cfg!(windows) { "utiny.exe" } else { "utiny" };
-        let candidate = profile_dir.join(bin_name);
-        let status = Command::new("cargo")
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .args(["build", "--locked", "-p", "utiny-cli", "--bin", "utiny"])
-            .status()
-            .expect("build utiny");
-        assert!(status.success(), "cargo build --bin utiny failed");
-        candidate
-    })
 }
 
 fn run_cli(cwd: &Path, args: &[&str]) -> Output {
@@ -123,16 +102,13 @@ fn build_and_run(tag: &str, src: &str) -> (String, String) {
     let built = session
         .build(&input)
         .unwrap_or_else(|e| panic!("build failed for {tag}: {:#?}", e.diagnostics));
-    let out = built
-        .program
-        .execute_entry(RunLimitsV2::default())
+    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
+    let res = native_oracle::run_verified_ir_native(ir, None, &[], true)
         .unwrap_or_else(|e| panic!("runtime fault for {tag}: {e:#?}"));
-    match out {
-        utiny_compiler::RunOutput::V2(res) => (
-            String::from_utf8(res.stdout).expect("utf8 stdout"),
-            String::from_utf8(res.stderr).expect("utf8 stderr"),
-        ),
-    }
+    (
+        String::from_utf8(res.stdout).expect("utf8 stdout"),
+        String::from_utf8(res.stderr).expect("utf8 stderr"),
+    )
 }
 
 fn run_with_rustc_oracle(tag: &str, src: &str) -> Option<String> {
@@ -837,17 +813,11 @@ fn main() {
     let built = Session::new()
         .build(&input_rc_conflict)
         .expect("RefCell conflict is statically valid");
-    let err = built
-        .program
-        .execute_entry(RunLimitsV2::default())
-        .unwrap_err();
+    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
+    let err = native_oracle::run_verified_ir_native(ir, None, &[], true).unwrap_err();
     assert_eq!(
-        err.code, "E-VM-REFCELL-BORROW",
-        "expected deterministic E-VM-REFCELL-BORROW, got: {err:#?}"
-    );
-    assert!(
-        err.primary.is_some(),
-        "runtime RefCell fault must carry SourceSpan"
+        err.code, "E-TRAP-REFCELL-BORROW",
+        "expected deterministic E-TRAP-REFCELL-BORROW, got: {err:#?}"
     );
 
     // 3. Incompatible `?` return type -> E-RUST-TRY-TYPE
@@ -1122,11 +1092,8 @@ fn main() {
     let built = session
         .build(&input)
         .unwrap_or_else(|e| panic!("multi-mod build failed: {:#?}", e.diagnostics));
-    let out = built
-        .program
-        .execute_entry(RunLimitsV2::default())
-        .expect("run ok");
-    let utiny_compiler::RunOutput::V2(res) = out;
+    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
+    let res = native_oracle::run_verified_ir_native(ir, None, &[], true).expect("run ok");
     assert_eq!(String::from_utf8(res.stdout).unwrap(), "42\n");
 
     // Verify `utiny graph` emits module/file/stdlib edges
@@ -1235,7 +1202,7 @@ fn main() {
     );
     p.write(
         "project.json",
-        r#"{"language_profile":"rust2024/0.1","target":"utiny-vm64-v2","files":["src/main.rs"]}"#,
+        r#"{"language_profile":"rust2024/0.1","target":"native","files":["src/main.rs"]}"#,
     );
     let input = ProjectInput::from_manifest_file(p.path("project.json")).unwrap();
     let out = Session::new().check(&input);
@@ -1261,8 +1228,8 @@ fn main() {
         );
     }
 
-    // With --deny-warnings, build must fail and must NOT publish .utir
-    let art = p.path("blocked.utir");
+    // With --deny-warnings, build must fail and must NOT publish native binary
+    let art = p.path("blocked.bin");
     let deny_out = run_cli(
         &p.0,
         &[
@@ -1277,7 +1244,7 @@ fn main() {
     assert_eq!(deny_out.status.code(), Some(1));
     assert!(
         !art.exists(),
-        "--deny-warnings must block .utir publication"
+        "--deny-warnings must block native binary publication"
     );
 
     // 2. Bind typo, missing return, const div zero, const array bounds
@@ -1421,7 +1388,7 @@ fn main() {
     let mut base_stdout: Option<Vec<u8>> = None;
 
     for jobs in [1, 2, 4, 8] {
-        let art = p.path(&format!("app_j{jobs}.utir"));
+        let ll_path = p.path(&format!("app_j{jobs}.ll"));
         let b = run_cli(
             &p.0,
             &[
@@ -1431,8 +1398,10 @@ fn main() {
                 "--full",
                 "--jobs",
                 &jobs.to_string(),
+                "--emit",
+                "llvm-ir",
                 "--out",
-                art.to_str().unwrap(),
+                ll_path.to_str().unwrap(),
             ],
         );
         assert_eq!(
@@ -1441,41 +1410,49 @@ fn main() {
             "build --jobs {jobs} failed: {}",
             String::from_utf8_lossy(&b.stderr)
         );
-        let bytes = fs::read(&art).expect("read artifact");
+        let bytes = fs::read(&ll_path).expect("read llvm ir");
         let digest = utiny_core::source::digest_bytes(&bytes);
-        let r = run_cli(&p.0, &["run", "--artifact", art.to_str().unwrap()]);
-        assert_eq!(r.status.code(), Some(0));
         if let Some(ref d0) = base_digest {
-            assert_eq!(&digest, d0, "artifact mismatch at --jobs {jobs}");
-            assert_eq!(&r.stdout, base_stdout.as_ref().unwrap());
+            assert_eq!(&digest, d0, "llvm ir mismatch at --jobs {jobs}");
         } else {
             base_digest = Some(digest);
-            base_stdout = Some(r.stdout);
+            base_stdout = Some(bytes);
         }
     }
+    let _ = base_stdout;
 
     // Warm incremental parity
     let input = ProjectInput::from_auto_root(p.0.clone()).unwrap();
-    let cold_session = Session::with_cache_dir(cache_dir.clone())
+    let cold_res = Session::with_cache_dir(cache_dir.clone())
         .with_cache_mode(CacheMode::Default)
-        .with_jobs(4);
-    let art_cold = p.path("cold.utir");
-    let cold_res = cold_session
-        .build_project_artifact(&input, &art_cold)
+        .with_jobs(4)
+        .build(&input)
         .expect("cold build");
-
-    let warm_session = Session::with_cache_dir(cache_dir)
+    let warm_res = Session::with_cache_dir(cache_dir)
         .with_cache_mode(CacheMode::Default)
-        .with_jobs(4);
-    let art_warm = p.path("warm.utir");
-    let warm_res = warm_session
-        .build_project_artifact(&input, &art_warm)
+        .with_jobs(4)
+        .build(&input)
         .expect("warm build");
-    assert_eq!(cold_res.identity.artifact_digest, base_digest.unwrap());
-    assert_eq!(
-        cold_res.identity.artifact_digest,
-        warm_res.identity.artifact_digest
+    let utiny_compiler::CompiledProgram::V2(cold_ir) = &cold_res.program;
+    let utiny_compiler::CompiledProgram::V2(warm_ir) = &warm_res.program;
+    let cold_d = utiny_core::source::digest_bytes(
+        utiny_backend::codegen::emit_program(
+            cold_ir,
+            &utiny_backend::spi::CodegenOptions::default(),
+        )
+        .unwrap()
+        .as_bytes(),
     );
+    let warm_d = utiny_core::source::digest_bytes(
+        utiny_backend::codegen::emit_program(
+            warm_ir,
+            &utiny_backend::spi::CodegenOptions::default(),
+        )
+        .unwrap()
+        .as_bytes(),
+    );
+    assert_eq!(cold_d, base_digest.unwrap());
+    assert_eq!(cold_d, warm_d);
 
     // Adversarial malformed inputs must NEVER panic!
     let malformed = [

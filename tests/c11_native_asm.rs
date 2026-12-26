@@ -11,7 +11,11 @@
 use std::fs;
 use std::path::PathBuf;
 
-use utiny_compiler::ir::v2::vm::{RunLimitsV2, execute_v2_with_output};
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+
+use utiny_backend::codegen::emit_program;
+use utiny_backend::spi::CodegenOptions;
 use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
 
 struct TempProject(PathBuf);
@@ -38,29 +42,29 @@ impl Drop for TempProject {
 fn build(p: &TempProject, profile: &str, src: &str) -> Result<BuildOutcome, String> {
     p.write("main.c", src);
     let manifest = format!(
-        "{{\"language_profile\":\"{profile}\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"],\"stdlib\":true}}"
+        "{{\"language_profile\":\"{profile}\",\"target\":\"native\",\"files\":[\"main.c\"],\"stdlib\":true}}"
     );
     p.write("project.json", &manifest);
     let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
     Session::new().build(&input).map_err(|e| format!("{e:?}"))
 }
 
-fn vm_error(outcome: &BuildOutcome) -> String {
+fn native_asm_error(outcome: &BuildOutcome) -> String {
     let CompiledProgram::V2(verified) = &outcome.program;
-    match execute_v2_with_output(verified, RunLimitsV2::default()) {
-        Ok(_) => panic!("the VM must refuse to execute inline assembly"),
-        Err(err) => err.code.to_string(),
+    match emit_program(verified, &CodegenOptions::default()) {
+        Ok(_) => panic!("llvm-ir backend must refuse unimplemented inline assembly"),
+        Err(err) => err.code,
     }
 }
 
-/// Basic asm (`asm("");`) parses and builds on the native profile; the VM
-/// still refuses to execute the opaque block.
+/// Basic asm (`asm("");`) parses and builds on the native profile; `llvm-ir`
+/// reports `E-NATIVE-ASM` pending Wave 2 InlineAsm/CallBr lowering.
 #[test]
 fn native_profile_accepts_basic_asm() {
     let p = TempProject::new("basic");
     let src = ["int main(void) {", "\tasm(\"\");", "\treturn 7;", "}"].join("\n");
     let outcome = build(&p, "c11-native/0.5", &src).expect("basic asm must build");
-    assert_eq!(vm_error(&outcome), "E-VM-ASM");
+    assert_eq!(native_asm_error(&outcome), "E-NATIVE-ASM");
 }
 
 /// Extended asm with volatile, one read-write output, one input and a
@@ -77,7 +81,7 @@ fn native_profile_accepts_extended_asm() {
     ]
     .join("\n");
     let outcome = build(&p, "c11-native/0.5", &src).expect("extended asm must build");
-    assert_eq!(vm_error(&outcome), "E-VM-ASM");
+    assert_eq!(native_asm_error(&outcome), "E-NATIVE-ASM");
 }
 
 /// `__asm__ __volatile__` spelling must work as well (kernel headers use it).
@@ -97,10 +101,7 @@ fn native_profile_accepts_dunder_asm_spelling() {
 }
 
 /// An asm template string that starts with `#` is a string literal, not a
-/// preprocessor directive: ALTINSTR_REPLACEMENT expands to
-/// `"# ALT: replacement\n"`, and the tokenizer must classify the `#` inside
-/// that string as text, not as a directive (regression for the 24k-TU L2
-/// E-UNSUPPORTED-FEATURE wall).
+/// preprocessor directive.
 #[test]
 fn asm_template_hash_string_is_not_a_directive() {
     let p = TempProject::new("hash");
@@ -113,7 +114,7 @@ fn asm_template_hash_string_is_not_a_directive() {
     ]
     .join("\n");
     let outcome = build(&p, "c11-native/0.5", &src).expect("hash-template asm must build");
-    assert_eq!(vm_error(&outcome), "E-VM-ASM");
+    assert_eq!(native_asm_error(&outcome), "E-NATIVE-ASM");
 }
 
 /// The existing c11/0.3 profile keeps rejecting asm: the acceptance is
@@ -123,14 +124,11 @@ fn c11_v3_profile_still_rejects_asm() {
     let p = TempProject::new("reject");
     let src = "int main(void) { asm(\"\"); return 7; }";
     let err = build(&p, "c11/0.3", src).expect_err("c11/0.3 must still reject asm");
-    // `asm` stays a plain identifier outside the native profile, so the call
-    // resolves against an undeclared function instead of a syntax error.
     assert!(err.contains("E-C11-DECLARATION"), "{}", err);
 }
 
 /// `asm goto` changes control flow and needs terminator plumbing that is
-/// explicitly out of scope: refuse it with a structured diagnostic instead of
-/// silently dropping the labels.
+/// explicitly out of scope: refuse it with a structured diagnostic.
 #[test]
 fn asm_goto_reports_structured_gap() {
     let p = TempProject::new("goto");
@@ -147,9 +145,8 @@ fn asm_goto_reports_structured_gap() {
     assert!(err.contains("E-C11-ASM-GOTO"), "{}", err);
 }
 
-/// File-scope basic asm (`asm(".text\n");` — kernel init.h
-/// ____define_initcall and export.h emit these at top level) parses and
-/// builds; the dropped block carries no executable content.
+/// File-scope basic asm parses and builds; the dropped block carries no
+/// executable content and the program runs cleanly natively.
 #[test]
 fn file_scope_asm_statement_is_accepted() {
     let p = TempProject::new("tlasm");
@@ -162,7 +159,8 @@ fn file_scope_asm_statement_is_accepted() {
     .join("\n");
     let outcome = build(&p, "c11-native/0.5", &src).unwrap_or_else(|e| panic!("must build: {e}"));
     let CompiledProgram::V2(verified) = &outcome.program;
-    let exec = execute_v2_with_output(verified, RunLimitsV2::default()).expect("VM must run");
+    let exec = native_oracle::run_verified_ir_native(verified, None, &[], true)
+        .expect("native execution must run");
     let stdout = String::from_utf8(exec.stdout).expect("stdout must be utf-8");
     assert_eq!(stdout, "6\n");
 }

@@ -9,7 +9,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use utiny_compiler::ir::v2::vm::{RunLimitsV2, execute_v2_with_output};
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
 use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
 
 struct TempProject(PathBuf);
@@ -37,7 +38,7 @@ fn build_c11(p: &TempProject, src: &str) -> Result<BuildOutcome, String> {
     p.write("main.c", src);
     p.write(
         "project.json",
-        "{\"language_profile\":\"c11/0.3\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"],\"stdlib\":true}",
+        "{\"language_profile\":\"c11/0.3\",\"target\":\"native\",\"files\":[\"main.c\"],\"stdlib\":true}",
     );
     let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
     Session::new().build(&input).map_err(|e| format!("{e:?}"))
@@ -45,7 +46,8 @@ fn build_c11(p: &TempProject, src: &str) -> Result<BuildOutcome, String> {
 
 fn vm_stdout(outcome: &BuildOutcome) -> String {
     let CompiledProgram::V2(verified) = &outcome.program;
-    let exec = execute_v2_with_output(verified, RunLimitsV2::default()).expect("VM must run");
+    let exec =
+        native_oracle::run_verified_ir_native(verified, None, &[], true).expect("VM must run");
     String::from_utf8(exec.stdout).expect("stdout must be utf-8")
 }
 

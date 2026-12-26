@@ -1,3 +1,5 @@
+mod common_bin;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -7,7 +9,7 @@ struct Project(PathBuf);
 
 impl Project {
     fn new(profile: &str, filename: &str, source: &str) -> Self {
-        Self::with_manifest(profile, filename, source, "utiny-vm64-v2", false)
+        Self::with_manifest(profile, filename, source, "native", false)
     }
 
     fn with_manifest(
@@ -39,7 +41,7 @@ impl Project {
     }
 
     fn command(&self, args: &[&str], expected_exit: i32) -> Output {
-        let output = Command::new(env!("CARGO_BIN_EXE_utiny"))
+        let output = Command::new(common_bin::utiny_bin())
             .current_dir(&self.0)
             .args(args)
             .output()
@@ -81,24 +83,20 @@ fn both_profiles_compile_and_run_from_a_cold_cache() {
         ),
     ] {
         let project = Project::new(profile, file, valid);
-        let build = ["build", "--manifest", "project.json", "--out", "main.utir"];
+        let build = ["build", "--manifest", "project.json", "--out", "main.bin"];
         assert!(!project.0.join(".utiny").exists());
         let built = project.command(&build, 0);
-        assert!(
-            String::from_utf8(built.stdout)
-                .unwrap()
-                .contains("target: utiny-vm64-v2")
-        );
+        let built_out = String::from_utf8(built.stdout).unwrap();
+        assert!(built_out.contains("target: native"), "{built_out}");
         assert!(project.0.join(".utiny/cache/parse-v1").is_dir());
-        let executed = project.command(&["run", "--artifact", "main.utir"], 0);
-        assert!(
-            String::from_utf8(executed.stdout)
-                .unwrap()
-                .lines()
-                .any(|line| line == format!("language_result: {expected}"))
-        );
+        let executed = Command::new(project.0.join("main.bin")).output().unwrap();
+        if expected == "unit" {
+            assert_eq!(executed.status.code(), Some(0));
+        } else {
+            assert_eq!(executed.status.code(), expected.parse::<i32>().ok());
+        }
 
-        let artifact = fs::read(project.0.join("main.utir")).unwrap();
+        let artifact = fs::read(project.0.join("main.bin")).unwrap();
         fs::write(project.0.join(file), invalid).unwrap();
         for args in [&["check", "--manifest", "project.json"][..], &build[..]] {
             let failed = project.command(args, 1);
@@ -112,7 +110,7 @@ fn both_profiles_compile_and_run_from_a_cold_cache() {
                 "{stderr}"
             );
         }
-        assert_eq!(fs::read(project.0.join("main.utir")).unwrap(), artifact);
+        assert_eq!(fs::read(project.0.join("main.bin")).unwrap(), artifact);
     }
 }
 
@@ -122,7 +120,13 @@ fn command_help_and_usage_errors_keep_stdout_and_stderr_separate() {
     let help = project.command(&["--help"], 0);
     let help_text = String::from_utf8(help.stdout).unwrap();
     assert!(help_text.contains("Usage:"));
-    for flag in ["--target native", "--backend", "--emit", "--safety-checks"] {
+    for flag in [
+        "--target native",
+        "--backend",
+        "--emit",
+        "--safety-checks",
+        "--sanitize",
+    ] {
         assert!(
             help_text.contains(flag),
             "help does not mention {flag}: {help_text}"
@@ -135,10 +139,6 @@ fn command_help_and_usage_errors_keep_stdout_and_stderr_separate() {
             "--error-format accepts short, human, json or json-compact",
         ),
         (&["check", "--full", "--full"], "duplicate argument: --full"),
-        (
-            &["run", "--max-frames", "0", "--artifact", "missing.utir"],
-            "--max-frames requires an integer",
-        ),
         (&["check", "--manifest"], "missing value for --manifest"),
         (
             &["build", "--manifest", "project.json"],
@@ -183,8 +183,7 @@ fn parse_json_lines(stderr: &str) -> Vec<serde_json::Value> {
 
 #[test]
 fn json_format_reports_truncation_as_note_line() {
-    let project =
-        Project::with_manifest("go1/0.3", "main.go", MULTI_ERROR_GO1, "utiny-vm64-v2", true);
+    let project = Project::with_manifest("go1/0.3", "main.go", MULTI_ERROR_GO1, "native", true);
     let output = project.command(
         &[
             "check",
@@ -220,8 +219,7 @@ fn json_format_reports_truncation_as_note_line() {
 
 #[test]
 fn json_compact_format_shrinks_output_at_least_35_percent() {
-    let project =
-        Project::with_manifest("go1/0.3", "main.go", MULTI_ERROR_GO1, "utiny-vm64-v2", true);
+    let project = Project::with_manifest("go1/0.3", "main.go", MULTI_ERROR_GO1, "native", true);
     let full = project.command(
         &[
             "check",
@@ -332,7 +330,7 @@ fn t19_explain_subcommand_matches_flag_form() {
 #[test]
 fn t19_subcommand_help_is_concise() {
     let project = Project::new("c11/0.3", "main.c", "int main(void) { return 0; }\n");
-    for subcmd in ["check", "build", "run", "graph", "abi", "explain"] {
+    for subcmd in ["check", "build", "graph", "abi", "explain"] {
         let out = project.command(&[subcmd, "--help"], 0);
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert!(
@@ -352,18 +350,17 @@ fn t19_subcommand_help_is_concise() {
     }
 }
 
-/// G6-B-UTIR-01: `build --target native --emit utir` must emit the `.utir`
-/// envelope (round-trippable via `run --artifact`), not a native binary.
+/// Removed legacy `run` subcommand and `--emit utir` must fail with exit 2.
 #[test]
-fn build_native_emit_utir_writes_utir_envelope() {
+fn removed_run_subcommand_and_emit_utir_are_rejected() {
     let project = Project::with_manifest(
         "c11/0.3",
         "main.c",
         "int main(void) { return 42; }\n",
-        "utiny-vm64-v2",
+        "native",
         false,
     );
-    let out = project.command(
+    let emit_out = project.command(
         &[
             "build",
             "--manifest",
@@ -373,63 +370,17 @@ fn build_native_emit_utir_writes_utir_envelope() {
             "--emit",
             "utir",
             "--out",
-            "prog.utir",
-        ],
-        0,
-    );
-    let bytes = fs::read(project.0.join("prog.utir"))
-        .expect("build --target native --emit utir must write --out prog.utir");
-    assert!(
-        !bytes.starts_with(&[0xCF, 0xFA, 0xED, 0xFE]),
-        "--emit utir produced a Mach-O binary, not a .utir envelope: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        bytes.starts_with(b"{"),
-        "--emit utir must produce a JSON .utir envelope, got {:?}",
-        &bytes[..bytes.len().min(16)]
-    );
-    let executed = project.command(&["run", "--artifact", "prog.utir"], 0);
-    assert!(
-        String::from_utf8(executed.stdout)
-            .unwrap()
-            .contains("language_result: 42"),
-        "envelope must round-trip through run --artifact"
-    );
-}
-
-/// G6-B-UTIR-02: native-codegen-only flags are rejected alongside
-/// `--emit utir` instead of being silently dropped.
-#[test]
-fn build_native_emit_utir_rejects_codegen_only_flags() {
-    let project = Project::with_manifest(
-        "c11/0.3",
-        "main.c",
-        "int main(void) { return 42; }\n",
-        "utiny-vm64-v2",
-        false,
-    );
-    let out = project.command(
-        &[
-            "build",
-            "--manifest",
-            "project.json",
-            "--target",
-            "native",
-            "--emit",
-            "utir",
-            "--target-triple",
-            "aarch64-apple-darwin",
-            "--out",
-            "prog.utir",
+            "prog.bin",
         ],
         2,
     );
-    let stderr = String::from_utf8(out.stderr).unwrap();
+    let stderr = String::from_utf8(emit_out.stderr).unwrap();
     assert!(
-        stderr.contains("--target-triple is not valid with --emit utir"),
-        "must reject --target-triple alongside --emit utir: {stderr}"
+        stderr.contains("llvm-ir") || stderr.contains("accepts"),
+        "expected --emit usage error: {stderr}"
     );
+    let run_out = project.command(&["run", "--artifact", "prog.bin"], 2);
+    assert!(run_out.stdout.is_empty());
 }
 
 /// G6-A-LINKER-01: `--linker` must be honored — a missing explicit linker fails
@@ -440,7 +391,7 @@ fn build_native_missing_explicit_linker_fails_toolchain_probe() {
         "c11/0.3",
         "main.c",
         "int main(void) { return 42; }\n",
-        "utiny-vm64-v2",
+        "native",
         false,
     );
     let out = project.command(
@@ -476,7 +427,7 @@ fn build_native_explicit_linker_on_path_succeeds() {
         "c11/0.3",
         "main.c",
         "int main(void) { return 42; }\n",
-        "utiny-vm64-v2",
+        "native",
         false,
     );
     let out = project.command(
@@ -510,7 +461,7 @@ fn test_v2_deny_warn_01_safety_checks_off_blocks_publish() {
         "c11/0.3",
         "main.c",
         "int main(void) { return 0; }\n",
-        "utiny-vm64-v2",
+        "native",
         false,
     );
     let out = project.command(

@@ -12,6 +12,10 @@
 //! llvm toolchain (which bundles wasm-ld); the P5.1c negative is rewritten to
 //! the availability-gated positive behavior these tests pin.
 
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use native_oracle::utiny_bin;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -23,22 +27,6 @@ const EXT_C: &str =
     "extern int utiny_ext_magic(void);\n\nint main(void) {\n    return utiny_ext_magic();\n}\n";
 const WASM_MAGIC: [u8; 8] = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
 const NODE_SCRIPT: &str = "const fs=require(\"fs\");const w=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const i=new WebAssembly.Instance(w,{env:{utiny_ext_magic:function(){return 7;}}});console.log(i.exports.main());";
-
-fn utiny_bin() -> &'static Path {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        if let Some(p) = option_env!("CARGO_BIN_EXE_utiny") {
-            return PathBuf::from(p);
-        }
-        let exe = std::env::current_exe().expect("current_exe");
-        let profile_dir = exe
-            .parent()
-            .and_then(Path::parent)
-            .expect("target profile dir");
-        let bin_name = if cfg!(windows) { "utiny.exe" } else { "utiny" };
-        profile_dir.join(bin_name)
-    })
-}
 
 fn stderr_of(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
@@ -74,7 +62,7 @@ impl TempProject {
         self.write("main.c", src);
         self.write(
             "project.json",
-            "{\"language_profile\":\"c11/0.3\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"],\"stdlib\":true}\n",
+            "{\"language_profile\":\"c11/0.3\",\"target\":\"native\",\"files\":[\"main.c\"],\"stdlib\":true}\n",
         );
         let out_arg = self.0.join(out);
         Command::new(utiny_bin())

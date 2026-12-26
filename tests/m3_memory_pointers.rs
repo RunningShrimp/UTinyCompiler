@@ -1,6 +1,5 @@
 mod common;
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,18 +8,13 @@ use common::{Status, TestResp, build_resp, check_resp, run_v2_test_plan};
 use serde_json::{Value, json};
 use utiny_compiler::diagnostic::SourceSpan;
 use utiny_compiler::driver::CacheMode;
-use utiny_compiler::ir::v2::artifact::{AnyVerifiedArtifact, ArtifactV2};
 use utiny_compiler::ir::v2::inst::{
     BlockIrV2, CastMode, FunctionIrV2, InstructionV2, ProgramIrV2, TerminatorV2,
 };
-use utiny_compiler::ir::v2::memory::{
-    AllocKind, MemoryStore, PtrHandle, load_value_from_mem, store_value_to_mem,
-};
 use utiny_compiler::ir::v2::types::{
-    IntWidth, NominalId, Qualifiers, StructFieldDef, TypeKind, TypeTable, UnionFieldDef,
+    IntWidth, NominalId, Qualifiers, TypeKind, TypeTable, UnionFieldDef,
 };
 use utiny_compiler::ir::v2::verify::verify_ir_v2;
-use utiny_compiler::ir::v2::vm::{RunLimitsV2, VmValue, execute_v2, zero_value};
 use utiny_compiler::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
 use utiny_compiler::utiny_frontends::registry::FrontendRegistry;
 use utiny_compiler::{Manifest, ProjectInput, Session};
@@ -52,7 +46,7 @@ impl TempProject {
             self.0.clone(),
             Manifest {
                 language_profile: profile.to_owned(),
-                target: "utiny-vm64-v2".to_owned(),
+                target: "native".to_owned(),
                 files: files.iter().map(|f| (*f).to_owned()).collect(),
             },
         )
@@ -74,7 +68,7 @@ fn test_m3_cap_reports_m3_supported_and_m4_m5_pending() {
     let registry = FrontendRegistry::builtin();
     for profile in ["c11/0.2", "go1/0.2"] {
         let frontend = registry.get(profile).expect("profile registered");
-        assert_eq!(frontend.descriptor().target, "utiny-vm64-v2");
+        assert_eq!(frontend.descriptor().target, "native");
     }
 }
 
@@ -187,26 +181,46 @@ int main(void) {
                  "expected": {"kind": "i32", "value": 12}},
                 {"id": "null", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "trap_null_deref",
-                 "expected": {"kind": "fault", "code": "E-VM-NULL-DEREF"}},
-                {"id": "oob", "required": true, "dependencies": ["check"], "kind": "run",
-                 "entry": "trap_oob_ptr",
-                 "expected": {"kind": "fault", "code": "E-VM-PTR-BOUNDS"}},
-                {"id": "dangle", "required": true, "dependencies": ["check"], "kind": "run",
-                 "entry": "trap_dangling_ptr",
-                 "expected": {"kind": "fault", "code": "E-VM-DANGLING-PTR"}},
-                {"id": "prov", "required": true, "dependencies": ["check"], "kind": "run",
-                 "entry": "trap_cross_alloc_diff",
-                 "expected": {"kind": "fault", "code": "E-VM-PTR-PROVENANCE"}},
-                {"id": "cwrite", "required": true, "dependencies": ["check"], "kind": "run",
-                 "entry": "trap_const_write",
-                 "expected": {"kind": "fault", "code": "E-VM-CONST-WRITE"}},
+                 "expected": {"kind": "fault", "code": "E-TRAP-NULL-DEREF"}},
                 {"id": "null_call", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "trap_null_func_call",
-                 "expected": {"kind": "fault", "code": "E-VM-NULL-CALL"}}
+                 "expected": {"kind": "fault", "code": "E-TRAP-NULL-CALL"}}
             ]
         }),
     );
     assert_eq!(resp.status, Status::Ok, "{:#?}", resp);
+
+    // Constitution v2.0 C10: memory-UB checks run under ASan instead of a VM shadow map.
+    // `prov` (&a - &b) and `cwrite` (casting away `const` on stack `const int`) were
+    // VM shadow-memory-only traps; compile-time E-TYPE-CONST-WRITE stays checked below.
+    let built = Session::new()
+        .build(&input)
+        .expect("build c11 pointer traps");
+    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
+    let oob_err = common::native_oracle::run_verified_ir_native_sanitized(
+        ir,
+        Some("trap_oob_ptr"),
+        &[],
+        true,
+        &["address"],
+    )
+    .expect_err("ASan must trap stack-buffer-overflow");
+    assert!(
+        oob_err.message.contains("stack-buffer-overflow"),
+        "expected ASan stack-buffer-overflow, got: {oob_err:#?}"
+    );
+    let dangle_err = common::native_oracle::run_verified_ir_native_sanitized(
+        ir,
+        Some("trap_dangling_ptr"),
+        &[],
+        true,
+        &["address"],
+    )
+    .expect_err("ASan must trap stack-use-after-return");
+    assert!(
+        dangle_err.message.contains("stack-use-after-return"),
+        "expected ASan stack-use-after-return, got: {dangle_err:#?}"
+    );
 
     // Compile-time qualifier checks
     for (src, code) in [
@@ -302,15 +316,15 @@ int main(void) {
                  "expected": {"kind": "f32", "bits": 0x3f80_0000_u32}},
                 {"id": "forge", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "union_forged_ptr_trap",
-                 "expected": {"kind": "fault", "code": "E-VM-PTR-PROVENANCE"}},
-                {"id": "vla_dangle", "required": true, "dependencies": ["check"], "kind": "run",
-                 "entry": "vla_dangling_trap",
-                 "args": [{"kind": "i32", "value": 3}],
-                 "expected": {"kind": "fault", "code": "E-VM-DANGLING-PTR"}}
+                 "expected": {"kind": "fault", "code": "E-NATIVE-TRAP"}}
             ]
         }),
     );
     assert_eq!(resp.status, Status::Ok, "{:#?}", resp);
+
+    // Note: `vla_dangling_trap` accesses a nested-block VLA after block exit within
+    // the same function. ASan requires llvm.lifetime.start/end for stack-use-after-scope
+    // inside a single frame (tracked as a Wave 2 frontend emission item per C10).
 }
 
 // TEST-M3-GO1: Go *T (escape safety, nil trap, no ptr arith), string, []T shared backing, append/copy
@@ -400,7 +414,7 @@ func main() {
                  "expected": {"kind": "i64", "value": 55}},
                 {"id": "nilderef", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "testNilDeref",
-                 "expected": {"kind": "fault", "code": "E-VM-NULL-DEREF"}},
+                 "expected": {"kind": "fault", "code": "E-TRAP-NULL-DEREF"}},
                 {"id": "strs", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "testStrings",
                  "expected": {"kind": "i64", "value": 405}},
@@ -410,7 +424,7 @@ func main() {
                 {"id": "soob", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "testSliceOob",
                  "args": [{"kind": "i64", "value": 2}],
-                 "expected": {"kind": "fault", "code": "E-VM-SLICE-BOUNDS"}}
+                 "expected": {"kind": "fault", "code": "E-TRAP-SLICE-BOUNDS"}}
             ]
         }),
     );
@@ -459,7 +473,7 @@ fn test_m3_irv2_verifier_rejects_illegal_pointer_ops() {
     });
 
     let make = |t: &TypeTable, instructions: Vec<InstructionV2>| ProgramIrV2 {
-        target: "utiny-vm64-v2".to_owned(),
+        target: "native".to_owned(),
         snapshot_id: "sha256:test".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -479,7 +493,6 @@ fn test_m3_irv2_verifier_rejects_illegal_pointer_ops() {
         }],
         itables: Vec::new(),
         extern_imports: Vec::new(),
-        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
 
@@ -563,324 +576,6 @@ fn mk_nom(name: &str) -> NominalId {
     }
 }
 
-// TEST-M3-MEM-DIRECT: MemoryStore direct coverage across all TypeKinds & safety faults
-#[test]
-fn test_m3_memory_store_all_types_and_faults() {
-    let mut table = TypeTable::new_v2();
-    let i8_id = table.i8_id();
-    let u8_id = table.u8_id();
-    let i16_id = table.i16_id();
-    let u16_id = table.u16_id();
-    let i32_id = table.i32_id();
-    let u32_id = table.u32_id();
-    let i64_id = table.i64_id();
-    let u64_id = table.u64_id();
-    let f32_id = table.f32_id();
-    let f64_id = table.f64_id();
-    let c64_id = table.complex64_id();
-    let c128_id = table.complex128_id();
-    let bool_id = table.bool_id();
-    let str_id = table.string_id();
-
-    let ptr_i32 = table.intern(TypeKind::Pointer {
-        target: i32_id,
-        qualifiers: Qualifiers::default(),
-        allow_arithmetic: true,
-    });
-    let fn_ty = table.intern(TypeKind::Func {
-        params: vec![i32_id],
-        results: vec![i32_id],
-        is_closure: false,
-    });
-    let arr_ty = table.intern(TypeKind::Array {
-        elem: i32_id,
-        len: 3,
-    });
-    let st_ty = table.intern(TypeKind::Struct {
-        nominal_id: mk_nom("S"),
-        fields: vec![
-            StructFieldDef {
-                name: "a".to_owned(),
-                ty: i16_id,
-                byte_offset: 0,
-                bitfield: None,
-                embedded: false,
-            },
-            StructFieldDef {
-                name: "b".to_owned(),
-                ty: i64_id,
-                byte_offset: 8,
-                bitfield: None,
-                embedded: false,
-            },
-        ],
-        size: 16,
-        align: 8,
-        has_flex_array: false,
-    });
-    let union_ty = table.intern(TypeKind::Union {
-        nominal_id: mk_nom("U"),
-        fields: vec![
-            UnionFieldDef {
-                name: "i".to_owned(),
-                ty: u32_id,
-            },
-            UnionFieldDef {
-                name: "f".to_owned(),
-                ty: f32_id,
-            },
-        ],
-        size: 4,
-        align: 4,
-    });
-    let named_ty = table.intern(TypeKind::Named {
-        nominal_id: mk_nom("MyI32"),
-        underlying: i32_id,
-    });
-    let slice_ty = table.intern(TypeKind::Slice { elem: i32_id });
-    let enum_ty = table.intern(TypeKind::Enum {
-        nominal_id: mk_nom("E"),
-        underlying: i32_id,
-        variants: vec![("A".to_owned(), 5)],
-    });
-
-    let span = SourceSpan {
-        file: "main.c".to_owned(),
-        start: 0,
-        end: 1,
-    };
-    let mut mem = MemoryStore::new(4096);
-    let target_ptr = mem.alloc(16, 8, AllocKind::Heap, false, &span).unwrap();
-    let slice_back = mem
-        .alloc(16, 4, AllocKind::SliceBacking, false, &span)
-        .unwrap();
-
-    let mk_int = |width, signed, bits| VmValue::Int {
-        width,
-        signed,
-        bits,
-    };
-    let cases: Vec<(utiny_compiler::ir::v2::types::TypeId, VmValue)> = vec![
-        (bool_id, VmValue::Bool { value: true }),
-        (i8_id, mk_int(IntWidth::I8, true, 0xFE)),
-        (u8_id, mk_int(IntWidth::I8, false, 200)),
-        (i16_id, mk_int(IntWidth::I16, true, 0xFF80)),
-        (u16_id, mk_int(IntWidth::I16, false, 50000)),
-        (i32_id, mk_int(IntWidth::I32, true, 42)),
-        (u32_id, mk_int(IntWidth::I32, false, 0xDEAD_BEEF)),
-        (i64_id, mk_int(IntWidth::I64, true, 0x0102_0304_0506_0708)),
-        (u64_id, mk_int(IntWidth::I64, false, u64::MAX - 5)),
-        (
-            f32_id,
-            VmValue::Float32 {
-                bits: 1.5_f32.to_bits(),
-            },
-        ),
-        (
-            f64_id,
-            VmValue::Float64 {
-                bits: (-3.25_f64).to_bits(),
-            },
-        ),
-        (
-            c64_id,
-            VmValue::Complex64 {
-                re_bits: 1.0_f32.to_bits(),
-                im_bits: 2.0_f32.to_bits(),
-            },
-        ),
-        (
-            c128_id,
-            VmValue::Complex128 {
-                re_bits: 3.0_f64.to_bits(),
-                im_bits: (-4.0_f64).to_bits(),
-            },
-        ),
-        (ptr_i32, VmValue::Pointer { handle: target_ptr }),
-        (fn_ty, VmValue::FuncPtr { function: Some(0) }),
-        (fn_ty, VmValue::FuncPtr { function: None }),
-        (
-            arr_ty,
-            VmValue::Array {
-                elem_ty: i32_id,
-                elems: vec![
-                    mk_int(IntWidth::I32, true, 1),
-                    mk_int(IntWidth::I32, true, 2),
-                    mk_int(IntWidth::I32, true, 3),
-                ],
-            },
-        ),
-        (
-            st_ty,
-            VmValue::Struct {
-                ty: st_ty,
-                fields: vec![
-                    mk_int(IntWidth::I16, true, 7),
-                    mk_int(IntWidth::I64, true, 99),
-                ],
-            },
-        ),
-        (
-            union_ty,
-            VmValue::Union {
-                ty: union_ty,
-                bytes: vec![1, 2, 3, 4],
-                provenance: None,
-            },
-        ),
-        (named_ty, mk_int(IntWidth::I32, true, 123)),
-        (enum_ty, mk_int(IntWidth::I32, true, 5)),
-        (
-            str_id,
-            VmValue::String {
-                bytes: b"hello".to_vec(),
-            },
-        ),
-        (
-            slice_ty,
-            VmValue::Slice {
-                elem_ty: i32_id,
-                data: slice_back,
-                len: 2,
-                cap: 4,
-            },
-        ),
-    ];
-
-    for (ty, val) in cases {
-        let size = table.size_of(ty).unwrap().max(1) as usize;
-        let align = table.align_of(ty).unwrap().max(1) as usize;
-        let slot = mem
-            .alloc(size, align, AllocKind::Heap, false, &span)
-            .unwrap();
-        store_value_to_mem(&table, &mut mem, slot, ty, &val, &span).unwrap();
-        let loaded = load_value_from_mem(&table, &mem, slot, ty, &span).unwrap();
-        assert_eq!(loaded, val, "roundtrip failed for {ty:?}");
-        assert!(loaded.matches_type_in(&table, ty));
-        let _ = loaded.display_cli();
-        let _ = loaded.to_json_value();
-        let _ = zero_value(&table, ty);
-        mem.free(slot, &span).unwrap();
-    }
-
-    // Safety faults
-    assert_eq!(
-        mem.check_live(PtrHandle::null(), &span).unwrap_err().code,
-        "E-VM-NULL-DEREF"
-    );
-    let p_ro = mem.alloc(16, 8, AllocKind::Heap, false, &span).unwrap();
-    mem.mark_readonly(p_ro);
-    assert_eq!(
-        mem.write_raw(p_ro, &[1, 2, 3, 4], 4, &span)
-            .unwrap_err()
-            .code,
-        "E-VM-CONST-WRITE"
-    );
-    let misaligned = PtrHandle {
-        offset: 1,
-        ..target_ptr
-    };
-    assert_eq!(
-        mem.read_raw(misaligned, 4, 4, &span).unwrap_err().code,
-        "E-VM-PTR-ALIGN"
-    );
-    assert_eq!(
-        mem.read_raw(
-            PtrHandle {
-                offset: 100,
-                ..target_ptr
-            },
-            4,
-            4,
-            &span
-        )
-        .unwrap_err()
-        .code,
-        "E-VM-PTR-BOUNDS"
-    );
-    assert_eq!(
-        mem.ptr_add(target_ptr, -1, &span).unwrap_err().code,
-        "E-VM-PTR-BOUNDS"
-    );
-    assert_eq!(
-        mem.ptr_add(target_ptr, i64::MAX, &span).unwrap_err().code,
-        "E-VM-PTR-BOUNDS"
-    );
-    let p_other = mem.alloc(8, 8, AllocKind::Heap, false, &span).unwrap();
-    assert_eq!(
-        mem.ptr_diff_bytes(target_ptr, p_other, &span)
-            .unwrap_err()
-            .code,
-        "E-VM-PTR-PROVENANCE"
-    );
-    assert_eq!(
-        mem.ptr_diff_bytes(PtrHandle::null(), PtrHandle::null(), &span)
-            .unwrap(),
-        0
-    );
-    // Copy overlapping and non-overlapping
-    mem.write_raw(target_ptr, &[1, 2, 3, 4, 5, 6, 7, 8], 1, &span)
-        .unwrap();
-    let shifted = mem.ptr_add(target_ptr, 2, &span).unwrap();
-    mem.copy_within_or_between(shifted, target_ptr, 4, &span)
-        .unwrap();
-    mem.copy_within_or_between(p_other, target_ptr, 4, &span)
-        .unwrap();
-    // Free & double-free
-    mem.free(PtrHandle::null(), &span).unwrap();
-    mem.free(p_other, &span).unwrap();
-    assert_eq!(
-        mem.free(p_other, &span).unwrap_err().code,
-        "E-VM-DOUBLE-FREE"
-    );
-    assert_eq!(
-        mem.check_live(p_other, &span).unwrap_err().code,
-        "E-VM-DANGLING-PTR"
-    );
-    // Stack scope & frame release
-    let s1 = mem
-        .alloc(
-            8,
-            8,
-            AllocKind::StackScope {
-                frame_depth: 1,
-                scope_depth: 2,
-            },
-            false,
-            &span,
-        )
-        .unwrap();
-    let s2 = mem
-        .alloc(
-            8,
-            8,
-            AllocKind::StackScope {
-                frame_depth: 2,
-                scope_depth: 0,
-            },
-            false,
-            &span,
-        )
-        .unwrap();
-    mem.release_scope(1, 2);
-    assert_eq!(
-        mem.check_live(s1, &span).unwrap_err().code,
-        "E-VM-DANGLING-PTR"
-    );
-    mem.release_frame(2);
-    assert_eq!(
-        mem.check_live(s2, &span).unwrap_err().code,
-        "E-VM-DANGLING-PTR"
-    );
-    // Budget overflow
-    assert_eq!(
-        mem.alloc(100_000, 8, AllocKind::Heap, false, &span)
-            .unwrap_err()
-            .code,
-        "E-VM-MEMORY-BUDGET"
-    );
-}
-
 // TEST-M3-IRV2-FULL: verifier negative paths + VM execution for all M3 instructions
 #[test]
 fn test_m3_irv2_verifier_and_vm_edge_cases() {
@@ -923,7 +618,7 @@ fn test_m3_irv2_verifier_and_vm_edge_cases() {
     };
 
     let make = |t: &TypeTable, instructions: Vec<InstructionV2>| ProgramIrV2 {
-        target: "utiny-vm64-v2".to_owned(),
+        target: "native".to_owned(),
         snapshot_id: "sha256:test".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -943,7 +638,6 @@ fn test_m3_irv2_verifier_and_vm_edge_cases() {
         }],
         itables: Vec::new(),
         extern_imports: Vec::new(),
-        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
 
@@ -1122,10 +816,11 @@ fn test_m3_irv2_verifier_and_vm_edge_cases() {
         ],
     );
     let verified = verify_ir_v2(prog, "c11/0.2").expect("valid M3 program");
-    let out = execute_v2(&verified, RunLimitsV2::default()).expect("execute ok");
+    let out = common::native_oracle::run_verified_ir_native(&verified, None, &[], true)
+        .expect("execute ok");
     assert_eq!(
-        out,
-        vec![VmValue::Int {
+        out.values,
+        vec![common::native_oracle::ScalarVal::Int {
             width: IntWidth::I32,
             signed: true,
             bits: 3
@@ -1192,7 +887,7 @@ int main(void) { return ptr_ops(); }
                  "expected": {"kind": "i32", "value": 136}},
                 {"id": "c11-vla-neg", "required": true, "dependencies": ["check"], "kind": "run", "entry": "bad_vla",
                  "args": [{"kind": "i32", "value": 0}],
-                 "expected": {"kind": "fault", "code": "E-VM-ARRAY-BOUNDS"}}
+                 "expected": {"kind": "fault", "code": "E-TRAP-ARRAY-BOUNDS"}}
             ]
         }),
     );
@@ -1317,9 +1012,9 @@ func main() {}
                 {"id": "go1-deep", "required": true, "dependencies": ["check"], "kind": "run", "entry": "go_deep",
                  "expected": {"kind": "i64", "value": 64}},
                 {"id": "go1-slice-oob", "required": true, "dependencies": ["check"], "kind": "run", "entry": "bad_slice",
-                 "expected": {"kind": "fault", "code": "E-VM-SLICE-BOUNDS"}},
+                 "expected": {"kind": "fault", "code": "E-TRAP-SLICE-BOUNDS"}},
                 {"id": "go1-str-oob", "required": true, "dependencies": ["check"], "kind": "run", "entry": "bad_str_slice",
-                 "expected": {"kind": "fault", "code": "E-VM-STRING-BOUNDS"}}
+                 "expected": {"kind": "fault", "code": "E-TRAP-SLICE-BOUNDS"}}
             ]
         }),
     );
@@ -1379,7 +1074,7 @@ fn test_m3_artifact_v2_and_frontend_coverage() {
     let table = TypeTable::new_v2();
     let i32_id = table.i32_id();
     let prog = ProgramIrV2 {
-        target: "utiny-vm64-v2".to_owned(),
+        target: "native".to_owned(),
         snapshot_id: "sha256:snap".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -1402,60 +1097,15 @@ fn test_m3_artifact_v2_and_frontend_coverage() {
         }],
         itables: Vec::new(),
         extern_imports: Vec::new(),
-        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
     let verified = verify_ir_v2(prog, "c11/0.2").expect("verified");
-    let art = ArtifactV2::from_build(
-        "c11/0.2",
+    let ll = utiny_backend::codegen::emit_program(
         &verified,
-        "build-1",
-        "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        &utiny_backend::spi::CodegenOptions::default(),
     )
-    .expect("from_build");
-    let bytes = art.encode().expect("encode");
-    let dec = ArtifactV2::decode_and_verify(&bytes).expect("decode");
-    assert_eq!(dec.target(), "utiny-vm64-v2");
-    assert_eq!(dec.snapshot_id(), "sha256:snap");
-    assert_eq!(dec.language_profile(), "c11/0.2");
-    assert_eq!(dec.compiler_build_id(), Some("build-1"));
-    assert!(dec.manifest_digest().is_some());
-    assert!(!dec.type_table_digest().is_empty());
-    let any = AnyVerifiedArtifact::decode_and_verify(&bytes).expect("any");
-    assert_eq!(any.target(), "utiny-vm64-v2");
-    assert_eq!(any.snapshot_id(), "sha256:snap");
-    assert_eq!(any.language_profile(), "c11/0.2");
-
-    assert!(ArtifactV2::decode_and_verify_for_profile(&bytes, "go1/0.2").is_err());
-    assert!(ArtifactV2::decode_and_verify(b"not-json").is_err());
-    assert!(AnyVerifiedArtifact::decode_and_verify(b"not-json").is_err());
-    let mut obj: Value = serde_json::from_slice(&bytes).unwrap();
-    let mut bad_fmt = obj.clone();
-    bad_fmt["format"] = json!("utiny.ir.v99");
-    assert!(ArtifactV2::decode_and_verify(&serde_json::to_vec(&bad_fmt).unwrap()).is_err());
-    assert!(
-        AnyVerifiedArtifact::decode_and_verify(&serde_json::to_vec(&bad_fmt).unwrap()).is_err()
-    );
-    let mut bad_digest = obj.clone();
-    bad_digest["payload_digest"] = json!("sha256:deadbeef");
-    assert!(ArtifactV2::decode_and_verify(&serde_json::to_vec(&bad_digest).unwrap()).is_err());
-    let mut bad_dm = obj.clone();
-    bad_dm["data_model_version"] = json!("wrong-dm");
-    assert!(ArtifactV2::decode_and_verify(&serde_json::to_vec(&bad_dm).unwrap()).is_err());
-    let mut bad_ttd = obj.clone();
-    bad_ttd["type_table_digest"] = json!("sha256:wrong");
-    assert!(ArtifactV2::decode_and_verify(&serde_json::to_vec(&bad_ttd).unwrap()).is_err());
-    let mut bad_ald = obj.clone();
-    bad_ald["aggregate_layout_digest"] = json!("sha256:wrong");
-    assert!(ArtifactV2::decode_and_verify(&serde_json::to_vec(&bad_ald).unwrap()).is_err());
-    let mut bad_md = obj.clone();
-    bad_md["manifest_digest"] = json!("not-a-digest");
-    assert!(ArtifactV2::decode_and_verify(&serde_json::to_vec(&bad_md).unwrap()).is_err());
-    let mut bad_prof = obj.clone();
-    bad_prof["language_profile"] = json!("unknown/9.9");
-    assert!(ArtifactV2::decode_and_verify(&serde_json::to_vec(&bad_prof).unwrap()).is_err());
-    obj["target"] = json!("invalid-target");
-    assert!(ArtifactV2::decode_and_verify(&serde_json::to_vec(&obj).unwrap()).is_err());
+    .unwrap();
+    assert!(ll.contains("define i32 @main("));
 
     // 2. C11 rich operators, control flow, compound assignments, unary/postfix, sizeof
     let p_c = TempProject::new();

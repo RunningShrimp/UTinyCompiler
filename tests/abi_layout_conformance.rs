@@ -113,7 +113,7 @@ fn fixture(tag: &str) -> (TempProject, BuildOutcome) {
     project.write("main.c", SOURCE);
     project.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"],"stdlib":true}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"],"stdlib":true}"#,
     );
     // Frontends register their workspace-manifest capability on first use, so
     // the session must exist before the manifest is validated.

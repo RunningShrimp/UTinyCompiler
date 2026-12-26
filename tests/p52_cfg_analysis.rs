@@ -6,7 +6,6 @@
 //! - `verify_ir_v2` rejects blocks that are unreachable from the entry block
 //!   with `E-IR-UNREACHABLE`.
 
-use std::collections::BTreeMap;
 use utiny_compiler::ir::v2::analysis::{ControlFlowGraph, forward_fixpoint};
 use utiny_compiler::ir::v2::inst::{
     BlockIrV2, FunctionIrV2, InstructionV2, ProgramIrV2, TerminatorV2,
@@ -39,7 +38,7 @@ fn simple_function(name: &str, entry: usize, blocks: Vec<BlockIrV2>) -> Function
 fn program_with(functions: Vec<FunctionIrV2>) -> ProgramIrV2 {
     let table = TypeTable::new_v2();
     ProgramIrV2 {
-        target: "utiny-vm64-v2".to_owned(),
+        target: "native".to_owned(),
         snapshot_id: "sha256:test".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: "type-rules-v2".to_owned(),
@@ -50,7 +49,6 @@ fn program_with(functions: Vec<FunctionIrV2>) -> ProgramIrV2 {
         functions,
         itables: Vec::new(),
         extern_imports: Vec::new(),
-        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     }
 }

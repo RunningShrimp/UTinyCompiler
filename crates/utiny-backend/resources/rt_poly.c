@@ -12,6 +12,7 @@ extern FILE *stderr;
 typedef unsigned long size_t;
 extern void exit(int);
 extern void *malloc(unsigned long);
+extern void free(void *);
 extern void *memcpy(void *, const void *, unsigned long);
 extern unsigned long strlen(const char *);
 extern int memcmp(const void *, const void *, unsigned long);
@@ -65,11 +66,10 @@ void *utiny_rc_clone(void *rp) {
 void utiny_rc_drop(void *rp) {
     if (!rp) { return; }
     utiny_rc_t *rc = (utiny_rc_t *)rp;
-    if (rc->strong == 0) { utiny_poly_trap("double free of Rc (E-VM-DOUBLE-FREE)"); }
+    if (rc->strong == 0) { utiny_poly_trap("double free of Rc (E-TRAP-DOUBLE-FREE)"); }
     rc->strong--;
     if (rc->strong == 0) {
-        rc->strong = 0xFFFFFFFFFFFFFFFFULL; /* poison: later deref traps as dangling */
-        /* backing memory intentionally freed on process exit (arena semantics) */
+        free(rc);
     }
 }
 
@@ -77,18 +77,18 @@ static utiny_rc_t *rc_live(void *rp, const char *what) {
     if (!rp) { utiny_poly_trap(what); }
     utiny_rc_t *rc = (utiny_rc_t *)rp;
     if (rc->strong == 0 || rc->strong == 0xFFFFFFFFFFFFFFFFULL) {
-        utiny_poly_trap("dangling pointer after Rc drop (E-VM-DANGLING-PTR)");
+        utiny_poly_trap("dangling pointer after Rc drop (E-TRAP-DANGLING-PTR)");
     }
     return rc;
 }
 
 void utiny_rc_deref(void *rp, void *out) {
-    utiny_rc_t *rc = rc_live(rp, "null Rc dereference (E-VM-NULL-DEREF)");
+    utiny_rc_t *rc = rc_live(rp, "null Rc dereference (E-TRAP-NULL-DEREF)");
     memcpy(out, rc->data, (size_t)rc->size);
 }
 
 void *utiny_rc_as_ptr(void *rp) {
-    utiny_rc_t *rc = rc_live(rp, "null Rc dereference (E-VM-NULL-DEREF)");
+    utiny_rc_t *rc = rc_live(rp, "null Rc dereference (E-TRAP-NULL-DEREF)");
     return rc->data;
 }
 
@@ -119,12 +119,12 @@ void *utiny_refcell_borrow(void *cp, int mutable_flag) {
     utiny_refcell_t *c = (utiny_refcell_t *)cp;
     if (mutable_flag) {
         if (c->borrow_state != 0) {
-            utiny_poly_trap("RefCell borrow conflict (E-VM-REFCELL-BORROW)");
+            utiny_poly_trap("RefCell borrow conflict (E-TRAP-REFCELL-BORROW)");
         }
         c->borrow_state = -1;
     } else {
         if (c->borrow_state < 0) {
-            utiny_poly_trap("RefCell borrow conflict (E-VM-REFCELL-BORROW)");
+            utiny_poly_trap("RefCell borrow conflict (E-TRAP-REFCELL-BORROW)");
         }
         c->borrow_state++;
     }
@@ -136,12 +136,12 @@ void utiny_refcell_release(void *cp, int mutable_flag) {
     utiny_refcell_t *c = (utiny_refcell_t *)cp;
     if (mutable_flag) {
         if (c->borrow_state != -1) {
-            utiny_poly_trap("RefCell release mismatch (E-VM-REFCELL-BORROW)");
+            utiny_poly_trap("RefCell release mismatch (E-TRAP-REFCELL-BORROW)");
         }
         c->borrow_state = 0;
     } else {
         if (c->borrow_state <= 0) {
-            utiny_poly_trap("RefCell release mismatch (E-VM-REFCELL-BORROW)");
+            utiny_poly_trap("RefCell release mismatch (E-TRAP-REFCELL-BORROW)");
         }
         c->borrow_state--;
     }
@@ -2003,7 +2003,7 @@ utiny_bigint_t *utiny_bigint_parse_decimal_n(const uint8_t *data, int64_t len) {
 
 /* ==================== DynValue unbox helpers (VM `unbox_dyn_value`) ==================== */
 static void utiny_dyn_unbox_type_err(void) {
-    utiny_dyn_trap("cannot unbox dynamic value to target static type");
+    utiny_dyn_trap("cannot unbox dynamic value to target static type (E-TRAP-DYN-TYPE)");
 }
 
 int utiny_dyn_unbox_bool(const utiny_dyn_t *v) {
@@ -2018,7 +2018,7 @@ int64_t utiny_dyn_unbox_i64(const utiny_dyn_t *v) {
         int ok;
         int64_t r = utiny_bigint_to_i64(v->u.bigint, &ok);
         if (ok) { return r; }
-        utiny_dyn_trap("integer exceeds target signed width");
+        utiny_dyn_trap("integer exceeds target signed width (E-TRAP-DYN-TYPE)");
     }
     utiny_dyn_unbox_type_err();
     return 0;
@@ -2097,6 +2097,14 @@ utiny_dyn_t *utiny_dyn_binary_dispatch(int32_t op, utiny_dyn_t *a, utiny_dyn_t *
     case 6: return utiny_dyn_pow(a, b);
     case 7: {                                                          /* BitAnd */
         if (a->tag == UTINY_DYN_BOOL && b->tag == UTINY_DYN_BOOL) { return utiny_dyn_bool(a->u.boolean && b->u.boolean); }
+        if (a->tag == UTINY_DYN_SET && b->tag == UTINY_DYN_SET) {
+            utiny_dyn_set_t *sa = utiny_dyn_set_get(a->u.arena_id);
+            utiny_dyn_t *res = utiny_dyn_set_new();
+            for (int64_t i = 0; i < sa->len; i++) {
+                if (utiny_dyn_set_contains(b, sa->entries[i].item)) { utiny_dyn_set_add(res, sa->entries[i].item); }
+            }
+            return res;
+        }
         utiny_bigint_t *r = utiny_bigint_bitand(utiny_dyn_as_bigint(a), utiny_dyn_as_bigint(b));
         return utiny_dyn_int_bigint(r);
     }
@@ -2110,11 +2118,31 @@ utiny_dyn_t *utiny_dyn_binary_dispatch(int32_t op, utiny_dyn_t *a, utiny_dyn_t *
             for (int64_t i = 0; i < sb->len; i++) { utiny_dyn_set_add(res, sb->entries[i].item); }
             return res;
         }
+        if (a->tag == UTINY_DYN_DICT && b->tag == UTINY_DYN_DICT) {
+            utiny_dyn_dict_t *da = utiny_dyn_dict_get(a->u.arena_id);
+            utiny_dyn_t *res = utiny_dyn_dict_new();
+            for (int64_t i = 0; i < da->len; i++) { utiny_dyn_dict_set(res, da->entries[i].key, da->entries[i].val); }
+            utiny_dyn_dict_t *db = utiny_dyn_dict_get(b->u.arena_id);
+            for (int64_t i = 0; i < db->len; i++) { utiny_dyn_dict_set(res, db->entries[i].key, db->entries[i].val); }
+            return res;
+        }
         utiny_bigint_t *r = utiny_bigint_bitor(utiny_dyn_as_bigint(a), utiny_dyn_as_bigint(b));
         return utiny_dyn_int_bigint(r);
     }
     case 9: {                                                          /* BitXor */
         if (a->tag == UTINY_DYN_BOOL && b->tag == UTINY_DYN_BOOL) { return utiny_dyn_bool((a->u.boolean != b->u.boolean)); }
+        if (a->tag == UTINY_DYN_SET && b->tag == UTINY_DYN_SET) {
+            utiny_dyn_set_t *sa = utiny_dyn_set_get(a->u.arena_id);
+            utiny_dyn_set_t *sb = utiny_dyn_set_get(b->u.arena_id);
+            utiny_dyn_t *res = utiny_dyn_set_new();
+            for (int64_t i = 0; i < sa->len; i++) {
+                if (!utiny_dyn_set_contains(b, sa->entries[i].item)) { utiny_dyn_set_add(res, sa->entries[i].item); }
+            }
+            for (int64_t i = 0; i < sb->len; i++) {
+                if (!utiny_dyn_set_contains(a, sb->entries[i].item)) { utiny_dyn_set_add(res, sb->entries[i].item); }
+            }
+            return res;
+        }
         utiny_bigint_t *r = utiny_bigint_bitxor(utiny_dyn_as_bigint(a), utiny_dyn_as_bigint(b));
         return utiny_dyn_int_bigint(r);
     }

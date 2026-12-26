@@ -7,7 +7,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use utiny_compiler::ir::v2::vm::{RunLimitsV2, execute_v2_with_output};
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
 use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
 
 struct TempProject(PathBuf);
@@ -34,7 +35,7 @@ impl Drop for TempProject {
 fn build(p: &TempProject, profile: &str, src: &str) -> Result<BuildOutcome, String> {
     p.write("main.c", src);
     let manifest = format!(
-        "{{\"language_profile\":\"{profile}\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"],\"stdlib\":true}}"
+        "{{\"language_profile\":\"{profile}\",\"target\":\"native\",\"files\":[\"main.c\"],\"stdlib\":true}}"
     );
     p.write("project.json", &manifest);
     let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
@@ -55,7 +56,8 @@ fn gnu_signed_spelling_typedefs_cascade() {
     .join("\n");
     let outcome = build(&p, "c11/0.3", &src).expect("gnu spellings must build");
     let CompiledProgram::V2(verified) = &outcome.program;
-    let exec = execute_v2_with_output(verified, RunLimitsV2::default()).expect("VM must run");
+    let exec =
+        native_oracle::run_verified_ir_native(verified, None, &[], true).expect("VM must run");
     let stdout = String::from_utf8(exec.stdout).expect("stdout must be utf-8");
     assert_eq!(stdout, "7\n");
 }
@@ -75,7 +77,8 @@ fn extension_qualifier_is_transparent() {
     .join("\n");
     let outcome = build(&p, "c11/0.3", &src).expect("__extension__ typedef must build");
     let CompiledProgram::V2(verified) = &outcome.program;
-    let exec = execute_v2_with_output(verified, RunLimitsV2::default()).expect("VM must run");
+    let exec =
+        native_oracle::run_verified_ir_native(verified, None, &[], true).expect("VM must run");
     let stdout = String::from_utf8(exec.stdout).expect("stdout must be utf-8");
     assert_eq!(stdout, "7\n");
 }

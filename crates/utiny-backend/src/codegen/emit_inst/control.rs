@@ -4,13 +4,25 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
     pub(super) fn emit_control_family(&mut self, inst: &InstructionV2) -> DiagnosticResult<()> {
         match inst {
             InstructionV2::DeferPush { .. } => {
-                let (_, clo) = self.pop()?;
-                let fnp = self.v();
-                self.line(format!("{fnp} = extractvalue {{ptr, ptr}} {clo}, 0"));
-                let env = self.v();
-                self.line(format!("{env} = extractvalue {{ptr, ptr}} {clo}, 1"));
-                self.rt_str_fn("utiny_defer_push", "void", &["ptr", "ptr"]);
-                self.line(format!("call void @utiny_defer_push(ptr {fnp}, ptr {env})"));
+                let (fty, clo) = self.pop()?;
+                let is_closure = matches!(
+                    self.ctx.kind(self.ctx.resolved(fty))?,
+                    TypeKind::Func {
+                        is_closure: true,
+                        ..
+                    }
+                );
+                if is_closure {
+                    let fnp = self.v();
+                    self.line(format!("{fnp} = extractvalue {{ptr, ptr}} {clo}, 0"));
+                    let env = self.v();
+                    self.line(format!("{env} = extractvalue {{ptr, ptr}} {clo}, 1"));
+                    self.rt_str_fn("utiny_defer_push", "void", &["ptr", "ptr"]);
+                    self.line(format!("call void @utiny_defer_push(ptr {fnp}, ptr {env})"));
+                } else {
+                    self.rt_str_fn("utiny_defer_push_plain", "void", &["ptr"]);
+                    self.line(format!("call void @utiny_defer_push_plain(ptr {clo})"));
+                }
             }
             InstructionV2::DeferRun { .. } => {
                 self.rt_str_fn("utiny_defer_run", "void", &[]);
@@ -98,15 +110,27 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 self.line("call void @utiny_clear_exception()");
             }
             InstructionV2::CleanupPush { .. } => {
-                let (_, clo) = self.pop()?;
-                let fnp = self.v();
-                self.line(format!("{fnp} = extractvalue {{ptr, ptr}} {clo}, 0"));
-                let env = self.v();
-                self.line(format!("{env} = extractvalue {{ptr, ptr}} {clo}, 1"));
-                self.rt_str_fn("utiny_cleanup_push", "void", &["ptr", "ptr"]);
-                self.line(format!(
-                    "call void @utiny_cleanup_push(ptr {fnp}, ptr {env})"
-                ));
+                let (fty, clo) = self.pop()?;
+                let is_closure = matches!(
+                    self.ctx.kind(self.ctx.resolved(fty))?,
+                    TypeKind::Func {
+                        is_closure: true,
+                        ..
+                    }
+                );
+                if is_closure {
+                    let fnp = self.v();
+                    self.line(format!("{fnp} = extractvalue {{ptr, ptr}} {clo}, 0"));
+                    let env = self.v();
+                    self.line(format!("{env} = extractvalue {{ptr, ptr}} {clo}, 1"));
+                    self.rt_str_fn("utiny_cleanup_push", "void", &["ptr", "ptr"]);
+                    self.line(format!(
+                        "call void @utiny_cleanup_push(ptr {fnp}, ptr {env})"
+                    ));
+                } else {
+                    self.rt_str_fn("utiny_cleanup_push_plain", "void", &["ptr"]);
+                    self.line(format!("call void @utiny_cleanup_push_plain(ptr {clo})"));
+                }
             }
             _ => unreachable!("instruction is not part of the control family"),
         }

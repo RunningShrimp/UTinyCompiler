@@ -8,7 +8,7 @@ use utiny_core::diagnostic::{Diagnostic, DiagnosticLimits, SourceSpan};
 use utiny_core::diagnostic_bag::DiagnosticBag;
 use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
 use utiny_core::project::{
-    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_VM64_V2, register_profile_descriptor,
+    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE, register_profile_descriptor,
 };
 use utiny_ir::v2::link_modules_v2_bag;
 use utiny_ir::v2::module::{
@@ -27,7 +27,7 @@ fn ensure_profiles() {
         register_profile_descriptor(ProfileDescriptor {
             profile: SYNTHETIC.to_owned(),
             language_family: "synthetic".to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: false,
@@ -127,7 +127,7 @@ fn raw_module(
     ModuleIrV2 {
         module_id: module_id.to_owned(),
         language_profile: SYNTHETIC.to_owned(),
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:matrix".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -233,7 +233,7 @@ fn link(modules: Vec<VerifiedModuleIrV2>) -> Result<VerifiedIrV2, DiagnosticBag>
     ensure_profiles();
     link_modules_v2_bag(
         SYNTHETIC,
-        TARGET_VM64_V2,
+        TARGET_NATIVE,
         "sha256:matrix",
         "main",
         &modules,

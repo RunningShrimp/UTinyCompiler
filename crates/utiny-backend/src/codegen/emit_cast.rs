@@ -139,6 +139,21 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                     TypeKind::Float { .. } => {
                         self.line(format!("{r} = fcmp une {from_llvm} {v}, 0.0"));
                     }
+                    TypeKind::Complex { elem } => {
+                        let ft = match elem {
+                            FloatWidth::F32 => "float",
+                            FloatWidth::F64 => "double",
+                        };
+                        let re = self.v();
+                        self.line(format!("{re} = extractvalue {from_llvm} {v}, 0"));
+                        let im = self.v();
+                        self.line(format!("{im} = extractvalue {from_llvm} {v}, 1"));
+                        let cre = self.v();
+                        self.line(format!("{cre} = fcmp une {ft} {re}, 0.0"));
+                        let cim = self.v();
+                        self.line(format!("{cim} = fcmp une {ft} {im}, 0.0"));
+                        self.line(format!("{r} = or i1 {cre}, {cim}"));
+                    }
                     TypeKind::Pointer { .. }
                     | TypeKind::Func {
                         is_closure: false, ..
@@ -159,15 +174,33 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 self.push(to_r, r);
             }
             CastMode::FloatToComplex => {
-                let ft = match self.ctx.kind(to_r)? {
-                    TypeKind::Complex { elem } => match elem {
-                        FloatWidth::F32 => "float",
-                        FloatWidth::F64 => "double",
-                    },
+                let from_width = match self.ctx.kind(from_r)? {
+                    TypeKind::Float { width } => *width,
                     _ => unreachable!(),
                 };
+                let to_width = match self.ctx.kind(to_r)? {
+                    TypeKind::Complex { elem } => *elem,
+                    _ => unreachable!(),
+                };
+                let ft = match to_width {
+                    FloatWidth::F32 => "float",
+                    FloatWidth::F64 => "double",
+                };
+                let re = match (from_width, to_width) {
+                    (FloatWidth::F32, FloatWidth::F64) => {
+                        let c = self.v();
+                        self.line(format!("{c} = fpext float {v} to double"));
+                        c
+                    }
+                    (FloatWidth::F64, FloatWidth::F32) => {
+                        let c = self.v();
+                        self.line(format!("{c} = fptrunc double {v} to float"));
+                        self.canon_nan(&c, FloatWidth::F32)
+                    }
+                    _ => v,
+                };
                 let a = self.v();
-                self.line(format!("{a} = insertvalue {to_llvm} undef, {ft} {v}, 0"));
+                self.line(format!("{a} = insertvalue {to_llvm} undef, {ft} {re}, 0"));
                 let b = self.v();
                 self.line(format!("{b} = insertvalue {to_llvm} {a}, {ft} 0.0, 1"));
                 self.push(to_r, b);
@@ -270,11 +303,8 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 self.push(to_r, r);
             }
             CastMode::ChanToDir => {
-                return Err(native_codegen_error(
-                    "E-NATIVE-UNSUPPORTED-INST",
-                    "channel casts require the Phase 1 M3 Go runtime",
-                    "",
-                ));
+                // Channel directionality is checked statically; the native handle is `ptr`.
+                self.push(to_r, v);
             }
         }
         Ok(())

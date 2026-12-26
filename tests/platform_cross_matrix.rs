@@ -2,7 +2,7 @@
 //! 2026-12-11): the same integer-only fixture must produce the same result
 //! across every execution channel the host can reach:
 //!
-//!   VM (`utiny build --out a.utir` + `utiny run --artifact`)
+//!   host `clang -std=c11` reference oracle
 //!   == aarch64 native exe (`--target native --target-triple aarch64-apple-darwin --emit exe`)
 //!   == wasm32 exe linked by wasm-ld and executed through the Node
 //!      WebAssembly embedder (P51G mechanism)
@@ -13,6 +13,10 @@
 //! Fixtures are integer-only on purpose: floating-point formatting and
 //! wide-pointer layouts differ per ABI and belong to their own evidence.
 
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use native_oracle::utiny_bin;
+
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -20,10 +24,16 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, os::unix::fs as unix_fs};
 
+#[allow(dead_code)]
 const AARCH64: &str = "aarch64-apple-darwin";
 const WASM32: &str = "wasm32-unknown-unknown";
-#[allow(dead_code)] // referenced by the documented-skip rationale only
+#[allow(dead_code)]
 const X86_64: &str = "x86_64-unknown-linux-gnu";
+const HOST_TRIPLE: &str = if cfg!(target_os = "macos") {
+    AARCH64
+} else {
+    X86_64
+};
 const WASM_MAGIC: [u8; 8] = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
 
 // Three cross-platform-neutral fixtures; each returns a distinct exit code
@@ -41,21 +51,6 @@ const FIXTURES: [(&str, &str, i32); 3] = [
 // channel can execute it (rt_go's ctx_switch has no wasm32 port yet — see
 // the documented-skip notes in the matrix legs).
 const RET_C: &str = "int main() { return 45; }";
-
-fn utiny_bin() -> &'static Path {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        if let Some(p) = option_env!("CARGO_BIN_EXE_utiny") {
-            return PathBuf::from(p);
-        }
-        let exe = std::env::current_exe().expect("current_exe");
-        let profile_dir = exe
-            .parent()
-            .and_then(Path::parent)
-            .expect("target profile dir");
-        profile_dir.join("utiny")
-    })
-}
 
 fn stderr_of(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
@@ -97,31 +92,15 @@ impl TempProject {
         self.write("main.c", source);
         self.write(
             "project.json",
-            "{\"language_profile\":\"c11/0.3\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"],\"stdlib\":false}\n",
+            "{\"language_profile\":\"c11/0.3\",\"target\":\"native\",\"files\":[\"main.c\"],\"stdlib\":false}\n",
         );
         let _ = name;
     }
 
-    /// VM channel: build the VM artifact and run it.
+    /// Reference channel: compile and run `main.c` with host `clang -std=c11`.
     fn vm_exit(&self) -> i32 {
-        let build = self.command(&["build", "--out", "vm.utir"]);
-        assert!(
-            build.status.success(),
-            "vm build failed: {}",
-            stderr_of(&build)
-        );
-        let run = Command::new(utiny_bin())
-            .args(["run", "--artifact", "vm.utir"])
-            .current_dir(&self.0)
-            .output()
-            .expect("spawn utiny run");
-        assert!(run.status.success(), "vm run failed: {}", stderr_of(&run));
-        for line in String::from_utf8_lossy(&run.stdout).lines() {
-            if let Some(v) = line.strip_prefix("language_result:") {
-                return v.trim().parse::<i32>().expect("language_result integer");
-            }
-        }
-        panic!("vm run printed no language_result line");
+        let src = fs::read_to_string(self.0.join("main.c")).expect("read main.c");
+        native_oracle::compile_and_run_clang_c11(&[("main.c", &src)]).exit_code
     }
 
     /// Native channel for one explicit triple.
@@ -327,19 +306,19 @@ fn assert_cross_wasm(fixture_index: usize, wasm_expected: Option<i32>) {
     let p = TempProject::new(name);
     p.fixture(name, source);
     let vm = p.vm_exit();
-    let aarch = p.native_exit(AARCH64, "aarch.out");
+    let native = p.native_exit(HOST_TRIPLE, "host.out");
     assert_eq!(
         vm, expected,
-        "{name}: VM channel returned {vm}, expected {expected}"
+        "{name}: clang oracle returned {vm}, expected {expected}"
     );
     assert_eq!(
-        aarch, expected,
-        "{name}: aarch64 channel returned {aarch}, expected {expected}"
+        native, expected,
+        "{name}: {HOST_TRIPLE} channel returned {native}, expected {expected}"
     );
 
     // wasm32 leg (full equivalence): c11 emits no CleanupPush, so with the
     // cleanup-free scope elision the fixtures must build through wasm-ld and
-    // run under the Node embedder, matching the VM and aarch64 channels.
+    // run under the Node embedder, matching the oracle and host native channels.
     if let Some(cc) = cross_cc() {
         let wasm_ld = find_wasm_ld(&cc).expect("wasm-ld path");
         let wasm = wasm_exit(&p, &cc, &wasm_ld, "wasm.out");
@@ -356,14 +335,12 @@ fn assert_cross_wasm(fixture_index: usize, wasm_expected: Option<i32>) {
         }
     }
 
-    // x86_64: fully documented skip — the target triple is x86_64-unknown-
-    // linux-gnu, whose runtime compilation needs glibc headers this host
-    // does not carry (cross-obj fails at stdio.h), and execution has no
-    // amd64 channel on an Apple-silicon host with podman applehv. A linux
-    // x86_64 runner (container host or CI) promotes this leg.
-    eprintln!(
-        "documented skip: {name} x86_64 legs (no linux sysroot, no amd64 runner on this host)"
-    );
+    let skipped = if cfg!(target_os = "macos") {
+        X86_64
+    } else {
+        AARCH64
+    };
+    eprintln!("documented skip: {name} {skipped} leg (no cross sysroot/runner on this host)");
 }
 
 #[test]
@@ -386,13 +363,13 @@ fn test_cross_matrix_04_rt_core_free_fixture_full_cross_equivalence() {
     // The rt_core-free fixture (no braced block -> no ScopeEnter/ScopeExit ->
     // no rt_go) is the one program shape whose wasm32 exe is reachable today;
     // it proves the wasm channel end-to-end (build -> wasm-ld link -> Node
-    // embedder) against the VM and aarch64 channels.
+    // embedder) against the oracle and host native channels.
     let p = TempProject::new("ret");
     p.fixture("ret", RET_C);
     let vm = p.vm_exit();
-    assert_eq!(vm, 45, "VM channel returned {vm}");
-    let aarch = p.native_exit(AARCH64, "aarch.out");
-    assert_eq!(aarch, 45, "aarch64 channel returned {aarch}");
+    assert_eq!(vm, 45, "clang oracle returned {vm}");
+    let native = p.native_exit(HOST_TRIPLE, "host.out");
+    assert_eq!(native, 45, "{HOST_TRIPLE} channel returned {native}");
 
     let Some(cc) = cross_cc() else {
         eprintln!("documented skip: wasm32 leg (no wasm-capable clang found)");
@@ -406,9 +383,6 @@ fn test_cross_matrix_04_rt_core_free_fixture_full_cross_equivalence() {
         bytes.len() >= 8 && bytes[..8] == WASM_MAGIC,
         "wasm magic header"
     );
-
-    // x86_64 legs: documented skip (no linux sysroot, no amd64 runner on
-    // this host — see assert_cross).
 }
 
 /// TEST-V2-TARGET-01: emitted LLVM IR must select `stdout` vs `__stdoutp` and
@@ -422,7 +396,7 @@ fn test_v2_target_01_emitted_stdout_global_and_datalayout_follow_target_triple()
     );
     p.write(
         "project.json",
-        "{\"language_profile\":\"go1/0.3\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.go\"],\"stdlib\":true}\n",
+        "{\"language_profile\":\"go1/0.3\",\"target\":\"native\",\"files\":[\"main.go\"],\"stdlib\":true}\n",
     );
     let input = utiny_compiler::driver::artifact_io::read_project(&p.0.join("project.json"))
         .expect("read project manifest");

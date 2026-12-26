@@ -1,10 +1,13 @@
 //! M3 Feedback Quality, 100% `--explain` Coverage, Determinism & SPI Parity Audit (`SPEC-CHECK-001`).
 
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use native_oracle::utiny_bin;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
@@ -67,44 +70,6 @@ impl Drop for TempProject {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-fn utiny_bin() -> &'static Path {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        if let Some(p) = option_env!("CARGO_BIN_EXE_utiny") {
-            return PathBuf::from(p);
-        }
-        let exe = std::env::current_exe().expect("current_exe");
-        let profile_dir = exe
-            .ancestors()
-            .find(|dir| dir.file_name().is_some_and(|n| n == "deps"))
-            .and_then(Path::parent)
-            .or_else(|| {
-                exe.ancestors()
-                    .find(|dir| dir.file_name().is_some_and(|n| n == "build"))
-                    .and_then(Path::parent)
-            })
-            .expect("target profile dir");
-        let bin_name = if cfg!(windows) { "utiny.exe" } else { "utiny" };
-        let candidate = profile_dir.join(bin_name);
-        let needs_build = match (fs::metadata(&candidate), fs::metadata(&exe)) {
-            (Ok(bm), Ok(em)) => match (bm.modified().ok(), em.modified().ok()) {
-                (Some(b), Some(e)) => b < e,
-                _ => true,
-            },
-            _ => true,
-        };
-        if needs_build {
-            let status = Command::new("cargo")
-                .current_dir(env!("CARGO_MANIFEST_DIR"))
-                .args(["build", "--locked", "-p", "utiny-cli", "--bin", "utiny"])
-                .status()
-                .expect("build utiny");
-            assert!(status.success(), "cargo build --bin utiny failed");
-        }
-        candidate
-    })
 }
 
 fn run_cli(cwd: &Path, args: &[&str]) -> Output {
@@ -275,8 +240,8 @@ fn test_m3_01_100_percent_explain_coverage_across_all_workspace_crates() {
         "E-GO1-UNUSED-LOCAL",
         "E-GO1-UNUSED-IMPORT",
         "E-LINK-SIGNATURE-MISMATCH",
-        "E-VM-DIVIDE-BY-ZERO",
-        "E-VM-ASM",
+        "E-TARGET-UNSUPPORTED",
+        "E-ARTIFACT-SIZE",
         "E-IR-ENTRY-SIGNATURE",
     ] {
         let out = run_cli(&p.0, &["--explain", code]);
@@ -374,7 +339,7 @@ func main() {
     );
     p.write(
         "project.json",
-        r#"{"language_profile":"go1/0.3","target":"utiny-vm64-v2","files":["src/main.go"]}"#,
+        r#"{"language_profile":"go1/0.3","target":"native","files":["src/main.go"]}"#,
     );
 
     let host_prefix = p.0.to_string_lossy().into_owned();
@@ -475,7 +440,7 @@ int main(void) {
         "project.json",
         r#"{
   "language_profile": "c11/0.3",
-  "target": "utiny-vm64-v2",
+  "target": "native",
   "modules": [
     {"id": "util", "dir": "util", "files": ["util/util.c"]},
     {"id": "app", "dir": "app", "files": ["app/main.c"]}
@@ -559,9 +524,9 @@ int main(void) {
     );
     p.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"]}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"]}"#,
     );
-    let art = p.path("app.utir");
+    let exe = p.path("app.bin");
     let b = run_cli(
         &p.0,
         &[
@@ -569,48 +534,16 @@ int main(void) {
             "--manifest",
             "project.json",
             "--out",
-            art.to_str().unwrap(),
+            exe.to_str().unwrap(),
         ],
     );
     assert_eq!(b.status.code(), Some(0));
 
-    // Human runtime fault
-    let rh = run_cli(&p.0, &["run", "--artifact", art.to_str().unwrap()]);
+    let rh = Command::new(&exe).output().expect("run native exe");
     assert_eq!(rh.status.code(), Some(1));
     let h_err = String::from_utf8(rh.stderr).expect("UTF-8");
-    assert!(h_err.contains("error[E-VM-DIVIDE-BY-ZERO]:"), "{h_err}");
-    assert!(h_err.contains("--> main.c:"), "{h_err}");
-
-    // Short runtime fault
-    let rs = run_cli(
-        &p.0,
-        &[
-            "run",
-            "--artifact",
-            art.to_str().unwrap(),
-            "--error-format",
-            "short",
-        ],
+    assert!(
+        h_err.contains("utiny runtime trap:") && h_err.contains("division by zero"),
+        "{h_err}"
     );
-    assert_eq!(rs.status.code(), Some(1));
-    let s_err = String::from_utf8(rs.stderr).expect("UTF-8");
-    assert!(s_err.contains("error[E-VM-DIVIDE-BY-ZERO]:"), "{s_err}");
-
-    // Pure JSON runtime fault
-    let rj = run_cli(
-        &p.0,
-        &[
-            "run",
-            "--artifact",
-            art.to_str().unwrap(),
-            "--error-format",
-            "json",
-        ],
-    );
-    assert_eq!(rj.status.code(), Some(1));
-    let j_diags = parse_and_validate_pure_json(&rj);
-    assert_eq!(j_diags.len(), 1);
-    assert_eq!(j_diags[0]["code"], "E-VM-DIVIDE-BY-ZERO");
-    assert_eq!(j_diags[0]["stage"], "runtime");
-    assert_eq!(j_diags[0]["level"], "error");
 }

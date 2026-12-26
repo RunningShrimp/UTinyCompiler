@@ -8,10 +8,13 @@
 //! codegen, and its shape must not depend on the job count: --jobs 1 and
 //! --jobs 4 must produce identical LLVM IR and identical object bytes.
 
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use native_oracle::utiny_bin;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The rust:1.85 container runs on aarch64-linux and only ships the host
@@ -25,38 +28,6 @@ fn sysroot_available(triple: &str) -> bool {
         return true;
     }
     !Path::new("/usr/include").exists()
-}
-
-fn utiny_bin() -> &'static Path {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        if let Some(p) = option_env!("CARGO_BIN_EXE_utiny") {
-            return PathBuf::from(p);
-        }
-        let exe = std::env::current_exe().expect("current_exe");
-        let profile_dir = exe
-            .parent()
-            .and_then(Path::parent)
-            .expect("target profile dir");
-        let bin_name = if cfg!(windows) { "utiny.exe" } else { "utiny" };
-        let candidate = profile_dir.join(bin_name);
-        let needs_build = match (fs::metadata(&candidate), fs::metadata(&exe)) {
-            (Ok(bm), Ok(em)) => match (bm.modified().ok(), em.modified().ok()) {
-                (Some(b), Some(e)) => b < e,
-                _ => true,
-            },
-            _ => true,
-        };
-        if needs_build {
-            let status = Command::new("cargo")
-                .current_dir(env!("CARGO_MANIFEST_DIR"))
-                .args(["build", "--locked", "-p", "utiny-cli", "--bin", "utiny"])
-                .status()
-                .expect("build utiny");
-            assert!(status.success(), "cargo build --bin utiny failed");
-        }
-        candidate
-    })
 }
 
 fn run_cli(cwd: &Path, args: &[&str]) -> Output {
@@ -101,7 +72,7 @@ impl Drop for TempProject {
     }
 }
 
-const MANIFEST: &str = r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["src/leaf.c","src/mid_a.c","src/mid_b.c","src/main.c"],"include_dirs":["include"],"stdlib":true}"#;
+const MANIFEST: &str = r#"{"language_profile":"c11/0.3","target":"native","files":["src/leaf.c","src/mid_a.c","src/mid_b.c","src/main.c"],"include_dirs":["include"],"stdlib":true}"#;
 
 const HEADER: &str = r#"struct S24 { long a; long b; long c; };
 struct A12 { int a; int b; int c; };

@@ -2,45 +2,16 @@
 //!
 //! TDD: these tests must fail before the command exists and pass after.
 
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use native_oracle::utiny_bin;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use utiny_core::serde_json::Value;
-
-fn utiny_bin() -> &'static Path {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        if let Some(p) = option_env!("CARGO_BIN_EXE_utiny") {
-            return PathBuf::from(p);
-        }
-        let exe = std::env::current_exe().expect("current_exe");
-        let profile_dir = exe
-            .parent()
-            .and_then(Path::parent)
-            .expect("target profile dir");
-        let bin_name = if cfg!(windows) { "utiny.exe" } else { "utiny" };
-        let candidate = profile_dir.join(bin_name);
-        let needs_build = match (fs::metadata(&candidate), fs::metadata(&exe)) {
-            (Ok(bm), Ok(em)) => match (bm.modified().ok(), em.modified().ok()) {
-                (Some(b), Some(e)) => b < e,
-                _ => true,
-            },
-            _ => true,
-        };
-        if needs_build {
-            let status = Command::new("cargo")
-                .current_dir(env!("CARGO_MANIFEST_DIR"))
-                .args(["build", "--locked", "-p", "utiny-cli", "--bin", "utiny"])
-                .status()
-                .expect("build utiny");
-            assert!(status.success(), "cargo build --bin utiny failed");
-        }
-        candidate
-    })
-}
 
 fn run_cli(cwd: &Path, args: &[&str]) -> Output {
     Command::new(utiny_bin())
@@ -104,7 +75,7 @@ fn write_c_module(p: &TempProject, profile: &str) {
     p.write(
         "project.json",
         &format!(
-            "{{\"language_profile\":\"{profile}\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"]{stdlib_field}}}"
+            "{{\"language_profile\":\"{profile}\",\"target\":\"native\",\"files\":[\"main.c\"]{stdlib_field}}}"
         ),
     );
 }

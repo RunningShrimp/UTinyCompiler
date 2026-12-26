@@ -81,7 +81,14 @@ impl BigInt {
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        let mut mag = Self::from_radix(digits, 10)?;
+        let trimmed = digits.trim_start_matches('0');
+        if trimmed.is_empty() {
+            return Some(Self::zero());
+        }
+        if trimmed.len() > max_bits / 3 + 1 {
+            return None;
+        }
+        let mut mag = Self::from_radix(trimmed, 10)?;
         if mag.bit_len() > max_bits {
             return None;
         }
@@ -324,5 +331,64 @@ impl BigInt {
             }
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BigInt;
+
+    #[test]
+    fn parse_decimal_checked_handles_valid_signed_and_zero() {
+        let zero = BigInt::parse_decimal_checked("0", 8).unwrap();
+        assert!(zero.is_zero());
+        assert!(!zero.is_negative());
+        assert_eq!(zero.to_decimal(), "0");
+
+        let neg_zero = BigInt::parse_decimal_checked("-0", 8).unwrap();
+        assert!(neg_zero.is_zero());
+        assert!(!neg_zero.is_negative());
+        assert_eq!(neg_zero.to_decimal(), "0");
+
+        let padded_zero = BigInt::parse_decimal_checked("+000000000000000000", 1).unwrap();
+        assert!(padded_zero.is_zero());
+
+        let pos = BigInt::parse_decimal_checked("+42", 8).unwrap();
+        assert_eq!(pos.to_decimal(), "42");
+        let neg = BigInt::parse_decimal_checked("-12345678901234567890", 128).unwrap();
+        assert_eq!(neg.to_decimal(), "-12345678901234567890");
+    }
+
+    #[test]
+    fn parse_decimal_checked_fast_fails_overflow_and_rejects_invalid() {
+        // Huge digit string exceeds max_bits / 3 + 1 without quadratic parsing.
+        let huge = "9".repeat(50_000);
+        assert!(BigInt::parse_decimal_checked(&huge, 64).is_none());
+
+        // Leading zeros do not trigger false fast-fail when value fits in max_bits.
+        let padded = format!("{}255", "0".repeat(100));
+        assert_eq!(
+            BigInt::parse_decimal_checked(&padded, 8)
+                .unwrap()
+                .to_decimal(),
+            "255"
+        );
+        // 256 requires 9 bits.
+        assert!(BigInt::parse_decimal_checked("256", 8).is_none());
+
+        for bad in ["", "-", "+", "12a3", "1_000", " 42", "42 "] {
+            assert!(
+                BigInt::parse_decimal_checked(bad, 64).is_none(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn to_decimal_round_trips_multi_limb_values() {
+        let val = BigInt::from_u128(u128::MAX);
+        assert_eq!(val.to_decimal(), "340282366920938463463374607431768211455");
+        let parsed = BigInt::parse_decimal_checked(&val.to_decimal(), 128).unwrap();
+        assert_eq!(parsed, val);
     }
 }

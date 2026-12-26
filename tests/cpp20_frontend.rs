@@ -12,17 +12,19 @@
 //! - `TEST-CPP-PARITY-01`: Multi-TU `.cpp`+`.hpp`, `CMakeLists.txt`, `compile_commands.json`, `utiny graph`, `--jobs 1==2==4==8`, Early Cutoff
 //! - `TEST-CPP-REAL-GITHUB-01`: Real-world `json11` / `utfcpp` / `TheAlgorithms` C++ idioms + adversarial fuzzing
 
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use native_oracle::utiny_bin;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 use utiny_compiler::driver::cache::CacheMode;
-use utiny_compiler::ir::v2::{ArtifactV2, RunLimitsV2};
 use utiny_compiler::utiny_frontends::registry::FrontendRegistry;
-use utiny_compiler::{CompiledProgram, ProjectInput, RunOutput, Session};
+use utiny_compiler::{CompiledProgram, ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -58,38 +60,6 @@ impl Drop for TempProject {
     }
 }
 
-fn utiny_bin() -> &'static Path {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        if let Some(p) = option_env!("CARGO_BIN_EXE_utiny") {
-            return PathBuf::from(p);
-        }
-        let exe = std::env::current_exe().expect("current_exe");
-        let profile_dir = exe
-            .parent()
-            .and_then(Path::parent)
-            .expect("target profile dir");
-        let bin_name = if cfg!(windows) { "utiny.exe" } else { "utiny" };
-        let candidate = profile_dir.join(bin_name);
-        let needs_build = match (fs::metadata(&candidate), fs::metadata(&exe)) {
-            (Ok(bm), Ok(em)) => match (bm.modified().ok(), em.modified().ok()) {
-                (Some(b), Some(e)) => b < e,
-                _ => true,
-            },
-            _ => true,
-        };
-        if needs_build {
-            let status = Command::new("cargo")
-                .current_dir(env!("CARGO_MANIFEST_DIR"))
-                .args(["build", "--locked", "-p", "utiny-cli", "--bin", "utiny"])
-                .status()
-                .expect("build utiny bin");
-            assert!(status.success(), "cargo build --bin utiny failed");
-        }
-        candidate
-    })
-}
-
 fn run_cli(cwd: &Path, args: &[&str]) -> Output {
     Command::new(utiny_bin())
         .current_dir(cwd)
@@ -103,7 +73,7 @@ fn build_and_run_single(tag: &str, code: &str) -> (i32, String, String) {
     p.write("main.cpp", code);
     p.write(
         "project.json",
-        r#"{"language_profile":"cpp20/0.1","target":"utiny-vm64-v2","files":["main.cpp"],"stdlib":true}"#,
+        r#"{"language_profile":"cpp20/0.1","target":"native","files":["main.cpp"],"stdlib":true}"#,
     );
     let session = Session::new();
     let input = ProjectInput::from_manifest_file(p.path("project.json")).expect("manifest");
@@ -117,16 +87,13 @@ fn build_and_run_single(tag: &str, code: &str) -> (i32, String, String) {
                 .join("\n")
         )
     });
-    let out = build
-        .program
-        .execute_entry(RunLimitsV2::default())
-        .unwrap_or_else(|d| {
-            panic!(
-                "run failed for {tag}: [{}] {}: {}",
-                d.code, d.stage, d.message
-            )
-        });
-    let RunOutput::V2(v2) = out;
+    let CompiledProgram::V2(ir) = &build.program;
+    let v2 = native_oracle::run_verified_ir_native(ir, None, &[], true).unwrap_or_else(|d| {
+        panic!(
+            "run failed for {tag}: [{}] {}: {}",
+            d.code, d.stage, d.message
+        )
+    });
     let val: i32 = v2
         .values
         .first()
@@ -147,7 +114,7 @@ fn check_single(tag: &str, code: &str, deny_warnings: bool) -> (bool, Vec<String
     p.write("main.cpp", code);
     p.write(
         "project.json",
-        r#"{"language_profile":"cpp20/0.1","target":"utiny-vm64-v2","files":["main.cpp"],"stdlib":true}"#,
+        r#"{"language_profile":"cpp20/0.1","target":"native","files":["main.cpp"],"stdlib":true}"#,
     );
     let session = Session::new().with_deny_warnings(deny_warnings);
     let input = ProjectInput::from_manifest_file(p.path("project.json")).expect("manifest");
@@ -324,16 +291,15 @@ int main() {
     p.write("main.cpp", double_throw);
     p.write(
         "project.json",
-        r#"{"language_profile":"cpp20/0.1","target":"utiny-vm64-v2","files":["main.cpp"],"stdlib":true}"#,
+        r#"{"language_profile":"cpp20/0.1","target":"native","files":["main.cpp"],"stdlib":true}"#,
     );
     let session = Session::new();
     let input = ProjectInput::from_manifest_file(p.path("project.json")).expect("manifest");
     let built = session.build(&input).expect("build double throw");
-    let err = built
-        .program
-        .execute_entry(RunLimitsV2::default())
-        .expect_err("expected E-VM-DOUBLE-THROW");
-    assert_eq!(err.code, "E-VM-DOUBLE-THROW");
+    let CompiledProgram::V2(ir) = &built.program;
+    let err = native_oracle::run_verified_ir_native(ir, None, &[], true)
+        .expect_err("expected double throw trap");
+    assert_eq!(err.code, "E-TRAP-DOUBLE-THROW");
 }
 
 // ============================================================================
@@ -1043,17 +1009,12 @@ int main() { return warn_fn(1, 0); }
 /// manifest files, sha256 manifest digest, dev build id), so Session-produced
 /// programs can be compared byte-for-byte with CLI-produced artifacts.
 fn cli_like_artifact_bytes(
-    input: &ProjectInput,
+    _input: &ProjectInput,
     v: &utiny_compiler::ir::v2::VerifiedIrV2,
 ) -> Vec<u8> {
-    let mut manifest = input.manifest.clone();
-    manifest.files.sort_unstable();
-    let manifest_bytes = serde_json::to_vec(&manifest).expect("manifest json");
-    let manifest_digest = utiny_compiler::source::digest_bytes(&manifest_bytes);
-    ArtifactV2::from_build("cpp20/0.1", v, "dev", &manifest_digest)
-        .expect("art")
-        .encode()
-        .expect("encode")
+    utiny_backend::codegen::emit_program(v, &utiny_backend::spi::CodegenOptions::default())
+        .expect("emit ll")
+        .into_bytes()
 }
 
 #[test]
@@ -1181,7 +1142,7 @@ int main() {
 
     // Byte-for-byte parity across --full --jobs 1, 2, 4, 8 and warm incremental cache
     let cache = p.path(".cache");
-    let art1 = p.path("a1.utir");
+    let art1 = p.path("a1.ll");
     let out1 = run_cli(
         &p.0,
         &[
@@ -1191,6 +1152,8 @@ int main() {
             "--full",
             "--jobs",
             "1",
+            "--emit",
+            "llvm-ir",
             "--out",
             art1.to_str().unwrap(),
         ],
@@ -1204,7 +1167,7 @@ int main() {
     let bytes1 = fs::read(&art1).expect("read a1");
 
     for jobs in ["2", "4", "8"] {
-        let art = p.path(&format!("a{jobs}.utir"));
+        let art = p.path(&format!("a{jobs}.ll"));
         let out = run_cli(
             &p.0,
             &[
@@ -1214,6 +1177,8 @@ int main() {
                 "--full",
                 "--jobs",
                 jobs,
+                "--emit",
+                "llvm-ir",
                 "--out",
                 art.to_str().unwrap(),
             ],
@@ -1227,11 +1192,30 @@ int main() {
     }
 
     // Run artifact and check exact output
-    let run_out = run_cli(&p.0, &["run", "--artifact", art1.to_str().unwrap()]);
+    let exe1 = p.path("a1.bin");
+    let build_exe = run_cli(
+        &p.0,
+        &[
+            "build",
+            "--root",
+            p.0.to_str().unwrap(),
+            "--out",
+            exe1.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        build_exe.status.code(),
+        Some(0),
+        "native build failed: {}",
+        String::from_utf8_lossy(&build_exe.stderr)
+    );
+    let run_out = std::process::Command::new(&exe1)
+        .output()
+        .expect("run exe1");
     assert_eq!(
         run_out.status.code(),
-        Some(0),
-        "run failed: {}",
+        Some(47),
+        "expected exit 47: {}",
         String::from_utf8_lossy(&run_out.stderr)
     );
     let run_stdout = String::from_utf8_lossy(&run_out.stdout);
@@ -1293,11 +1277,13 @@ int scale(int x, int factor) { return x * factor; }
         "unchanged src/main.cpp should hit cache on private shapes.cpp edit: {:?}",
         res_cutoff.reuse
     );
-    let RunOutput::V2(v2_updated) = res_cutoff
-        .program
-        .execute_entry(RunLimitsV2::default())
-        .expect("run updated");
-    assert_eq!(v2_updated.values[0].display_cli(), "48");
+    let CompiledProgram::V2(ir_updated) = &res_cutoff.program;
+    let v2_updated =
+        native_oracle::run_verified_ir_native(ir_updated, None, &[], true).expect("run updated");
+    assert!(matches!(
+        v2_updated.values.first(),
+        Some(native_oracle::ScalarVal::Int { bits: 48, .. })
+    ));
     assert_eq!(String::from_utf8_lossy(&v2_updated.stdout), "total=48\n");
 
     // 2. compile_commands.json discovery for C++
@@ -1315,11 +1301,12 @@ int scale(int x, int factor) { return x * factor; }
         .expect("valid ccdb");
     assert_eq!(cc_input.manifest.language_profile, "cpp20/0.1");
     let cc_built = session.build(&cc_input).expect("build ccdb");
-    let RunOutput::V2(cc_v2) = cc_built
-        .program
-        .execute_entry(RunLimitsV2::default())
-        .expect("run ccdb");
-    assert_eq!(cc_v2.values[0].display_cli(), "7");
+    let CompiledProgram::V2(cc_ir) = &cc_built.program;
+    let cc_v2 = native_oracle::run_verified_ir_native(cc_ir, None, &[], true).expect("run ccdb");
+    assert!(matches!(
+        cc_v2.values.first(),
+        Some(native_oracle::ScalarVal::Int { bits: 7, .. })
+    ));
 }
 
 // ============================================================================

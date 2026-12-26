@@ -88,10 +88,26 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 self.line(format!("{hdr} = extractvalue {{ptr, ptr}} {iv}, 0"));
                 let payload = self.v();
                 self.line(format!("{payload} = extractvalue {{ptr, ptr}} {iv}, 1"));
+                let isnull = self.v();
+                self.line(format!("{isnull} = icmp eq ptr {hdr}, null"));
+                let n = self.trap_counter;
+                self.trap_counter += 1;
+                self.line(format!("br i1 {isnull}, label %ta_nil{n}, label %ta_nn{n}"));
+                let _ = writeln!(self.out, "ta_nil{n}:");
+                self.line(format!("br label %ta_m{n}"));
+                let _ = writeln!(self.out, "ta_nn{n}:");
                 let cp = self.v();
                 self.line(format!("{cp} = getelementptr i8, ptr {hdr}, i64 0"));
+                let ct_l = self.v();
+                self.line(format!("{ct_l} = load i32, ptr {cp}, align 4"));
+                self.line(format!("br label %ta_m{n}"));
+                let _ = writeln!(self.out, "ta_m{n}:");
                 let ct = self.v();
-                self.line(format!("{ct} = load i32, ptr {cp}, align 4"));
+                self.line(format!(
+                    "{ct} = phi i32 [ -1, %ta_nil{n} ], [ {ct_l}, %ta_nn{n} ]"
+                ));
+                let hdr_ok = self.v();
+                self.line(format!("{hdr_ok} = icmp ne ptr {hdr}, null"));
                 let target_resolved = self.ctx.resolved(*target_ty);
                 let target_is_iface = matches!(
                     self.em.table.get(target_resolved),
@@ -129,10 +145,12 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                     } else {
                         found
                     };
+                    let hdr_nn = self.v();
+                    self.line(format!("{hdr_nn} = icmp ne ptr {new_hdr}, null"));
                     let okc = self.v();
-                    self.line(format!("{okc} = icmp ne ptr {new_hdr}, null"));
-                    // VM contract: checked=true -> comma-ok (value+bool, zero+false on miss);
-                    // checked=false -> direct assertion (E-VM-TYPE-ASSERT trap on miss).
+                    self.line(format!("{okc} = and i1 {hdr_ok}, {hdr_nn}"));
+                    // checked=true -> comma-ok (value+bool, zero+false on miss);
+                    // checked=false -> direct assertion (E-TRAP-TYPE-ASSERT on miss).
                     if *checked {
                         self.emit_iface_assert_comma_ok(target_resolved, &new_hdr, &payload, &okc)?;
                     } else {
@@ -148,11 +166,10 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                         self.push(target_resolved, b);
                     }
                 } else {
-                    let want = self.ctx.resolved(*target_ty).0;
+                    // Use raw target_ty.0 to match MakeInterface / itables for named types.
+                    let want = target_ty.0;
                     let okc = self.v();
                     self.line(format!("{okc} = icmp eq i32 {ct}, {want}"));
-                    let hdr_ok = self.v();
-                    self.line(format!("{hdr_ok} = icmp ne ptr {hdr}, null"));
                     let ok2 = self.v();
                     self.line(format!("{ok2} = and i1 {okc}, {hdr_ok}"));
                     if *checked {
@@ -175,6 +192,14 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 self.line(format!("{hdr} = extractvalue {{ptr, ptr}} {iv}, 0"));
                 let payload = self.v();
                 self.line(format!("{payload} = extractvalue {{ptr, ptr}} {iv}, 1"));
+                let isnull = self.v();
+                self.line(format!("{isnull} = icmp eq ptr {hdr}, null"));
+                let n = self.trap_counter;
+                self.trap_counter += 1;
+                self.line(format!("br i1 {isnull}, label %wi_nil{n}, label %wi_nn{n}"));
+                let _ = writeln!(self.out, "wi_nil{n}:");
+                self.line(format!("br label %wi_m{n}"));
+                let _ = writeln!(self.out, "wi_nn{n}:");
                 let cp = self.v();
                 self.line(format!("{cp} = getelementptr i8, ptr {hdr}, i64 0"));
                 let ct = self.v();
@@ -218,7 +243,13 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 self.line(format!(
                     "{b} = insertvalue {{ptr, ptr}} {a}, ptr {payload}, 1"
                 ));
-                self.push(dst_resolved, b);
+                self.line(format!("br label %wi_m{n}"));
+                let _ = writeln!(self.out, "wi_m{n}:");
+                let res = self.v();
+                self.line(format!(
+                    "{res} = phi {{ptr, ptr}} [ zeroinitializer, %wi_nil{n} ], [ {b}, %wi_nn{n} ]"
+                ));
+                self.push(dst_resolved, res);
             }
             InstructionV2::InterfaceTypeId(_) => {
                 let (_, iv) = self.pop()?;
@@ -226,14 +257,24 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 self.line(format!("{hdr} = extractvalue {{ptr, ptr}} {iv}, 0"));
                 let isnull = self.v();
                 self.line(format!("{isnull} = icmp eq ptr {hdr}, null"));
+                let n = self.trap_counter;
+                self.trap_counter += 1;
+                self.line(format!("br i1 {isnull}, label %it_nil{n}, label %it_nn{n}"));
+                let _ = writeln!(self.out, "it_nil{n}:");
+                self.line(format!("br label %it_m{n}"));
+                let _ = writeln!(self.out, "it_nn{n}:");
                 let cp = self.v();
                 self.line(format!("{cp} = getelementptr i8, ptr {hdr}, i64 0"));
                 let ct = self.v();
                 self.line(format!("{ct} = load i32, ptr {cp}, align 4"));
                 let z = self.v();
                 self.line(format!("{z} = zext i32 {ct} to i64"));
+                self.line(format!("br label %it_m{n}"));
+                let _ = writeln!(self.out, "it_m{n}:");
                 let r = self.v();
-                self.line(format!("{r} = select i1 {isnull}, i64 0, i64 {z}"));
+                self.line(format!(
+                    "{r} = phi i64 [ 0, %it_nil{n} ], [ {z}, %it_nn{n} ]"
+                ));
                 let i64_ty = self.find_int_ty(IntWidth::I64, true)?;
                 self.push(i64_ty, r);
             }

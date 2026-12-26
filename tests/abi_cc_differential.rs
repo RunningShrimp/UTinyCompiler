@@ -207,7 +207,7 @@ fn emit_utiny(triple: &str) -> String {
     use utiny_core::diagnostic::SourceSpan;
     use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
     use utiny_core::project::{
-        EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_VM64_V2,
+        EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE,
         register_profile_descriptor,
     };
     use utiny_ir::v2::module::{ExportFunc, ImportFunc, ModuleIrV2, verify_module_ir_v2};
@@ -218,7 +218,7 @@ fn emit_utiny(triple: &str) -> String {
     register_profile_descriptor(ProfileDescriptor {
         profile: profile.clone(),
         language_family: "synthetic".to_owned(),
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         ir_version: IrVersion::V2,
         supports_workspace_manifest: true,
         allow_inserted_lex_spans: false,
@@ -334,7 +334,7 @@ fn emit_utiny(triple: &str) -> String {
     let mut module = ModuleIrV2 {
         module_id: "main".to_owned(),
         language_profile: profile.clone(),
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:abi-cc".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),

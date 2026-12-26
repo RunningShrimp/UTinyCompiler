@@ -246,3 +246,49 @@ pub const RT_GO_C_SOURCE: &str = include_str!("../resources/rt_go.c");
 /// Embedded deterministic C11 source of `libutiny_rt_poly` (Rc / RefCell;
 /// tagged-enum helpers and DynValue/BigInt land in the same component).
 pub const RT_POLY_C_SOURCE: &str = include_str!("../resources/rt_poly.c");
+
+#[cfg(test)]
+mod tests {
+    use super::{RuntimeComponent, runtime_cache_key};
+
+    #[test]
+    fn runtime_cache_key_differentiates_sanitizers() {
+        let none = runtime_cache_key(
+            RuntimeComponent::Core,
+            "cc-fp",
+            "x86_64-unknown-linux-gnu",
+            2,
+            true,
+            &[],
+        );
+        let asan = runtime_cache_key(
+            RuntimeComponent::Core,
+            "cc-fp",
+            "x86_64-unknown-linux-gnu",
+            2,
+            true,
+            &["address".to_owned()],
+        );
+        let asan_ubsan = runtime_cache_key(
+            RuntimeComponent::Core,
+            "cc-fp",
+            "x86_64-unknown-linux-gnu",
+            2,
+            true,
+            &["address".to_owned(), "undefined".to_owned()],
+        );
+        assert_ne!(none, asan);
+        assert_ne!(asan, asan_ubsan);
+        assert_eq!(
+            asan,
+            runtime_cache_key(
+                RuntimeComponent::Core,
+                "cc-fp",
+                "x86_64-unknown-linux-gnu",
+                2,
+                true,
+                &["address".to_owned()],
+            )
+        );
+    }
+}

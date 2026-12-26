@@ -15,7 +15,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use utiny_backend::pipeline::{NativeBuildOptions, build_native_executable};
 use utiny_backend::runtime::{RuntimeComponent, required_components};
 use utiny_backend::spi::CodegenOptions;
-use utiny_compiler::ir::v2::vm::{RunLimitsV2, VmValue, execute_v2_with_output};
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
 use utiny_compiler::{CompiledProgram, ProjectInput, Session};
 
 struct TempProject(PathBuf);
@@ -62,7 +63,7 @@ fn build_c11_v2(p: &TempProject, files: &[&str]) -> utiny_compiler::BuildOutcome
     p.write(
         "project.json",
         &format!(
-            "{{\"language_profile\":\"c11/0.3\",\"target\":\"utiny-vm64-v2\",\"files\":[{file_list}],\"stdlib\":true}}"
+            "{{\"language_profile\":\"c11/0.3\",\"target\":\"native\",\"files\":[{file_list}],\"stdlib\":true}}"
         ),
     );
     let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
@@ -86,10 +87,10 @@ fn verified_v2(outcome: &utiny_compiler::BuildOutcome) -> &utiny_compiler::ir::v
 
 fn vm_exec(outcome: &utiny_compiler::BuildOutcome) -> (i32, String) {
     let verified = verified_v2(outcome);
-    let result = execute_v2_with_output(verified, RunLimitsV2::default())
+    let result = native_oracle::run_verified_ir_native(verified, None, &[], true)
         .expect("VM execution must succeed");
     let exit = match result.values.first() {
-        Some(VmValue::Int { bits, .. }) => *bits as i64 as i32,
+        Some(native_oracle::ScalarVal::Int { bits, .. }) => *bits as i64 as i32,
         _ => 0,
     };
     (exit, String::from_utf8(result.stdout).expect("utf8 stdout"))
@@ -238,9 +239,9 @@ fn test_native_m2_03_c11_deterministic_traps_safety_on() {
     let p = TempProject::new("trap");
     p.write("main.c", "int main(void) { int z = 0; return 42 / z; }\n");
     let outcome = build_c11_v2(&p, &["main.c"]);
-    let vm_err = execute_v2_with_output(verified_v2(&outcome), RunLimitsV2::default())
+    let vm_err = native_oracle::run_verified_ir_native(verified_v2(&outcome), None, &[], true)
         .expect_err("VM must fault on division by zero");
-    assert_eq!(vm_err.code, "E-VM-DIVIDE-BY-ZERO");
+    assert_eq!(vm_err.code, "E-TRAP-DIVIDE-BY-ZERO");
     let opts = native_opts(&p, &outcome);
     let (native, _) = native_build_run(&p, &outcome, &opts);
     assert_ne!(native.exit_code, 0, "native trap must exit non-zero");
@@ -256,9 +257,9 @@ fn test_native_m2_03_c11_deterministic_traps_safety_on() {
         "int main(void) { int big = 2147483647; return big + 1; }\n",
     );
     let outcome2 = build_c11_v2(&p2, &["main.c"]);
-    let vm_err2 = execute_v2_with_output(verified_v2(&outcome2), RunLimitsV2::default())
-        .expect_err("VM must fault on signed overflow");
-    assert_eq!(vm_err2.code, "E-VM-OVERFLOW");
+    let vm_err2 = native_oracle::run_verified_ir_native(verified_v2(&outcome2), None, &[], true)
+        .expect_err("native must fault on signed overflow");
+    assert_eq!(vm_err2.code, "E-TRAP-OVERFLOW");
     let opts2 = native_opts(&p2, &outcome2);
     let (native2, _) = native_build_run(&p2, &outcome2, &opts2);
     assert_ne!(native2.exit_code, 0);
@@ -483,7 +484,7 @@ fn test_native_m2_10_error_rejected_before_toolchain() {
     p.write("main.c", "int main(void) { return undefined_var + 1; }\n");
     p.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"],"stdlib":true}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"],"stdlib":true}"#,
     );
     let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
     let err = Session::new()
@@ -695,7 +696,7 @@ func main() {
 #[test]
 fn test_native_m2_17_stderr_builtin_and_strconv() {
     use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_core::project::TARGET_VM64_V2;
+    use utiny_core::project::TARGET_NATIVE;
     use utiny_ir::v2::{
         BlockIrV2, FunctionIrV2, InstructionV2, ProgramIrV2, StdlibBuiltinOp, TerminatorV2, TypeId,
         TypeTable, verify_ir_v2,
@@ -709,7 +710,7 @@ fn test_native_m2_17_stderr_builtin_and_strconv() {
     let i32_ty = TypeId(6);
     let table = TypeTable::new_v2();
     let prog = ProgramIrV2 {
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:m2-stderr".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -748,11 +749,11 @@ fn test_native_m2_17_stderr_builtin_and_strconv() {
         }],
         itables: vec![],
         extern_imports: Vec::new(),
-        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
     let verified = verify_ir_v2(prog, "c11/0.3").expect("valid program");
-    let vm_result = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("vm run");
+    let vm_result =
+        native_oracle::run_verified_ir_native(&verified, None, &[], true).expect("vm run");
     let vm_stderr = String::from_utf8(vm_result.stderr).expect("utf8");
     assert_eq!(vm_stderr, "warn=7\n");
 
@@ -807,7 +808,7 @@ func main() {
 #[test]
 fn test_native_m2_18_module_imports_and_type_lowering() {
     use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_core::project::TARGET_VM64_V2;
+    use utiny_core::project::TARGET_NATIVE;
     use utiny_ir::v2::module::{ExportFunc, ImportFunc, verify_module_ir_v2};
     use utiny_ir::v2::{
         BlockIrV2, FunctionIrV2, InstructionV2, ModuleIrV2, NominalId, StructFieldDef,
@@ -922,7 +923,7 @@ fn test_native_m2_18_module_imports_and_type_lowering() {
     let mut m = ModuleIrV2 {
         module_id: "main".to_owned(),
         language_profile: "c11/0.3".to_owned(),
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:m2-mod".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -970,7 +971,7 @@ fn test_native_m2_18_module_imports_and_type_lowering() {
 
     // program-level Object emit returns .ll text with a warning (object bytes via driver)
     let prog = utiny_ir::v2::ProgramIrV2 {
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:m2-obj".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -981,7 +982,6 @@ fn test_native_m2_18_module_imports_and_type_lowering() {
         functions: verified.module().functions.clone(),
         itables: vec![],
         extern_imports: Vec::new(),
-        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
     let verified_prog = utiny_ir::v2::verify_ir_v2(prog, "c11/0.3").expect("valid program");
@@ -1021,13 +1021,13 @@ fn test_native_m2_19_driver_edge_paths() {
     let p = TempProject::new("dredge");
     let off = ToolchainDriver::offline_emitter();
     let err = off
-        .ensure_runtime_object(RuntimeComponent::Core, &p.0.join("c"), 0, true)
+        .ensure_runtime_object(RuntimeComponent::Core, &p.0.join("c"), 0, true, &[])
         .expect_err("offline emitter must reject runtime compilation");
     assert_eq!(err.code, "E-NATIVE-TOOLCHAIN-NOT-FOUND");
 
     let driver = ToolchainDriver::discover(ToolchainOptions::default()).expect("host toolchain");
     let err2 = driver
-        .ensure_runtime_object(RuntimeComponent::None, &p.0.join("c2"), 0, true)
+        .ensure_runtime_object(RuntimeComponent::None, &p.0.join("c2"), 0, true, &[])
         .expect_err("`None` runtime component has no C source by definition");
     assert_eq!(err2.code, "E-NATIVE-UNSUPPORTED-INST");
 
@@ -1038,20 +1038,20 @@ fn test_native_m2_19_driver_edge_paths() {
         RuntimeComponent::Poly,
     ] {
         driver
-            .ensure_runtime_object(comp, &p.0.join(format!("c3-{comp:?}")), 1, true)
+            .ensure_runtime_object(comp, &p.0.join(format!("c3-{comp:?}")), 1, true, &[])
             .expect("runtime source must compile");
     }
 
     // ensure_runtime_object is deterministic & cached (same key path twice)
     let a = driver
-        .ensure_runtime_object(RuntimeComponent::Core, &p.0.join("c3"), 1, true)
+        .ensure_runtime_object(RuntimeComponent::Core, &p.0.join("c3"), 1, true, &[])
         .expect("rt build");
     let m1 = std::fs::metadata(&a)
         .expect("stat")
         .modified()
         .expect("mtime");
     let b = driver
-        .ensure_runtime_object(RuntimeComponent::Core, &p.0.join("c3"), 1, true)
+        .ensure_runtime_object(RuntimeComponent::Core, &p.0.join("c3"), 1, true, &[])
         .expect("rt build 2");
     assert_eq!(a, b);
     let m2 = std::fs::metadata(&a)
@@ -1133,7 +1133,7 @@ fn test_native_m2_21_c11_vla_cast_trap_volatile_atomic() {
     let p2 = TempProject::new("casttrap");
     p2.write("main.c", "int main(void) { return (int)1e30; }\n");
     let outcome2 = build_c11_v2(&p2, &["main.c"]);
-    let vm_err = execute_v2_with_output(verified_v2(&outcome2), RunLimitsV2::default())
+    let vm_err = native_oracle::run_verified_ir_native(verified_v2(&outcome2), None, &[], true)
         .expect_err("VM must fault on out-of-range float->int");
     assert_eq!(vm_err.category, "runtime_fault");
     let opts2 = native_opts(&p2, &outcome2);
@@ -1149,7 +1149,7 @@ fn test_native_m2_21_c11_vla_cast_trap_volatile_atomic() {
 fn test_native_m2_22_ir_level_mega_coverage() {
     use utiny_core::diagnostic::SourceSpan;
     use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_core::project::TARGET_VM64_V2;
+    use utiny_core::project::TARGET_NATIVE;
     use utiny_ir::v2::{
         BlockIrV2, CompareOpV2, ComplexOp, FloatOp, FunctionIrV2, InstructionV2, IntOp, NominalId,
         OverflowMode, ProgramIrV2, StructFieldDef, TerminatorV2, TypeId, TypeKind, TypeTable,
@@ -1417,7 +1417,7 @@ fn test_native_m2_22_ir_level_mega_coverage() {
     };
 
     let prog = ProgramIrV2 {
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:mega".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -1428,13 +1428,13 @@ fn test_native_m2_22_ir_level_mega_coverage() {
         functions: vec![main_fn, f32work, voidfn, usevoid, withlocals, strs],
         itables: vec![],
         extern_imports: Vec::new(),
-        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
     let verified = verify_ir_v2(prog, "c11/0.3").expect("valid mega program");
-    let vm_result = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("vm run");
+    let vm_result =
+        native_oracle::run_verified_ir_native(&verified, None, &[], true).expect("vm run");
     let vm_exit = match vm_result.values.first() {
-        Some(VmValue::Int { bits, .. }) => *bits as i64 as i32,
+        Some(native_oracle::ScalarVal::Int { bits, .. }) => *bits as i64 as i32,
         _ => -1,
     };
     assert_eq!(vm_exit, 52, "VM must compute the expected total");
@@ -1488,7 +1488,7 @@ int main(void) {
 fn test_native_m2_24_ir_union_rmw_and_const_bool() {
     use utiny_core::diagnostic::SourceSpan;
     use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_core::project::TARGET_VM64_V2;
+    use utiny_core::project::TARGET_NATIVE;
     use utiny_ir::v2::{
         BlockIrV2, FunctionIrV2, InstructionV2, IntOp, NominalId, OverflowMode, ProgramIrV2,
         TerminatorV2, TypeId, TypeKind, TypeTable, UnionFieldDef, verify_ir_v2,
@@ -1591,7 +1591,7 @@ fn test_native_m2_24_ir_union_rmw_and_const_bool() {
     };
 
     let prog = ProgramIrV2 {
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:union".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -1602,13 +1602,13 @@ fn test_native_m2_24_ir_union_rmw_and_const_bool() {
         functions: vec![main_fn],
         itables: vec![],
         extern_imports: Vec::new(),
-        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
     let verified = verify_ir_v2(prog, "c11/0.3").expect("valid union program");
-    let vm_result = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("vm run");
+    let vm_result =
+        native_oracle::run_verified_ir_native(&verified, None, &[], true).expect("vm run");
     let vm_exit = match vm_result.values.first() {
-        Some(VmValue::Int { bits, .. }) => *bits as i64 as i32,
+        Some(native_oracle::ScalarVal::Int { bits, .. }) => *bits as i64 as i32,
         _ => -1,
     };
     assert_eq!(vm_exit, 42);
@@ -1630,7 +1630,7 @@ fn test_native_m2_24_ir_union_rmw_and_const_bool() {
 fn test_native_m2_25_tylower_param_probe_and_debug_without_sources() {
     use utiny_core::diagnostic::SourceSpan;
     use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_core::project::TARGET_VM64_V2;
+    use utiny_core::project::TARGET_NATIVE;
     use utiny_ir::v2::{
         BlockIrV2, FunctionIrV2, InstructionV2, NominalId, ProgramIrV2, StructFieldDef,
         TerminatorV2, TypeId, TypeKind, TypeTable, UnionFieldDef, verify_ir_v2,
@@ -1768,7 +1768,7 @@ fn test_native_m2_25_tylower_param_probe_and_debug_without_sources() {
     };
 
     let prog = ProgramIrV2 {
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:probe".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -1779,7 +1779,6 @@ fn test_native_m2_25_tylower_param_probe_and_debug_without_sources() {
         functions: vec![main_fn, probe],
         itables: vec![],
         extern_imports: Vec::new(),
-        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
     let verified = verify_ir_v2(prog, "c11/0.3").expect("valid probe program");
@@ -1791,6 +1790,7 @@ fn test_native_m2_25_tylower_param_probe_and_debug_without_sources() {
         opt_level: 0,
         sources: BTreeMap::new(),
         target_triple: None,
+        sanitizers: Vec::new(),
     };
     let ll = utiny_backend::codegen::emit_program(&verified, &dbg_opts).expect("debug emit");
     assert!(ll.contains("!DICompileUnit"));
@@ -1827,7 +1827,7 @@ fn toolchain_discovery_with_empty_path_child() {
 fn test_native_m2_26_toolchain_driver_error_paths() {
     use utiny_backend::driver::{ToolchainDriver, ToolchainOptions};
     use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_core::project::TARGET_VM64_V2;
+    use utiny_core::project::TARGET_NATIVE;
     use utiny_ir::v2::module::verify_module_ir_v2;
     use utiny_ir::v2::{BlockIrV2, FunctionIrV2, InstructionV2, TerminatorV2, TypeId, TypeTable};
 
@@ -1837,7 +1837,7 @@ fn test_native_m2_26_toolchain_driver_error_paths() {
         let mut m = utiny_ir::v2::ModuleIrV2 {
             module_id: "main".to_owned(),
             language_profile: "c11/0.3".to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             snapshot_id: "sha256:drv".to_owned(),
             data_model_version: DATA_MODEL_VERSION.to_owned(),
             type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -1869,7 +1869,7 @@ fn test_native_m2_26_toolchain_driver_error_paths() {
     // 1. offline emitter rejects compile_ll_text_to_object
     let off = ToolchainDriver::offline_emitter();
     let err = off
-        .compile_ll_text_to_object("define i32 @main() { ret i32 0 }", 0, false)
+        .compile_ll_text_to_object("define i32 @main() { ret i32 0 }", 0, false, &[])
         .expect_err("offline emitter must reject object compilation");
     assert_eq!(err.code, "E-NATIVE-TOOLCHAIN-NOT-FOUND");
 
@@ -1937,7 +1937,7 @@ fn test_native_m2_26_toolchain_driver_error_paths() {
     .expect("probe succeeds");
     let _m = mk_module();
     let obj = driver
-        .compile_ll_text_to_object("define i32 @main() { ret i32 0 }", 0, false)
+        .compile_ll_text_to_object("define i32 @main() { ret i32 0 }", 0, false, &[])
         .expect("fake object compile");
     let link_err = driver
         .link_executable(
@@ -1946,6 +1946,7 @@ fn test_native_m2_26_toolchain_driver_error_paths() {
             &p.0.join("out.bin"),
             &p.0.join("w"),
             false,
+            &[],
             &[],
             &[],
         )
@@ -1961,7 +1962,7 @@ fn test_native_m2_26_toolchain_driver_error_paths() {
 fn test_native_m2_27_ir_memory_and_aggregate_ops() {
     use utiny_core::diagnostic::SourceSpan;
     use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_core::project::TARGET_VM64_V2;
+    use utiny_core::project::TARGET_NATIVE;
     use utiny_ir::v2::{
         BlockIrV2, FunctionIrV2, InstructionV2, IntOp, NominalId, OverflowMode, ProgramIrV2,
         StructFieldDef, TerminatorV2, TypeId, TypeKind, TypeTable, verify_ir_v2,
@@ -2187,7 +2188,7 @@ fn test_native_m2_27_ir_memory_and_aggregate_ops() {
     };
 
     let prog = ProgramIrV2 {
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:mega2".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -2198,13 +2199,13 @@ fn test_native_m2_27_ir_memory_and_aggregate_ops() {
         functions: vec![main_fn],
         itables: vec![],
         extern_imports: Vec::new(),
-        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
     let verified = verify_ir_v2(prog, "c11/0.3").expect("valid mega2 program");
-    let vm_result = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("vm run");
+    let vm_result =
+        native_oracle::run_verified_ir_native(&verified, None, &[], true).expect("vm run");
     let vm_exit = match vm_result.values.first() {
-        Some(VmValue::Int { bits, .. }) => *bits as i64 as i32,
+        Some(native_oracle::ScalarVal::Int { bits, .. }) => *bits as i64 as i32,
         _ => -1,
     };
     assert_eq!(vm_exit, 64);

@@ -8,8 +8,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use utiny_compiler::ir::v2::RunLimitsV2;
-use utiny_compiler::{ProjectInput, RunOutput, Session};
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use utiny_compiler::{CompiledProgram, ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -50,7 +51,7 @@ fn build_and_run_main(tag: &str, code: &str) -> i32 {
     p.write("main.c", code);
     p.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"],"stdlib":true}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"],"stdlib":true}"#,
     );
     let session = Session::new();
     let input = ProjectInput::from_manifest_file(p.path("project.json")).expect("manifest");
@@ -64,20 +65,17 @@ fn build_and_run_main(tag: &str, code: &str) -> i32 {
                 .join("\n")
         )
     });
-    let out = build
-        .program
-        .execute_entry(RunLimitsV2::default())
-        .unwrap_or_else(|d| {
-            panic!(
-                "run failed for {tag}: [{}] {}: {}",
-                d.code, d.stage, d.message
-            )
-        });
-    let RunOutput::V2(v2) = out;
-    v2.values
-        .first()
-        .map(|v| v.display_cli().parse::<i32>().expect("int exit value"))
-        .expect("exit value present")
+    let CompiledProgram::V2(ir) = &build.program;
+    let v2 = native_oracle::run_verified_ir_native(ir, None, &[], true).unwrap_or_else(|d| {
+        panic!(
+            "run failed for {tag}: [{}] {}: {}",
+            d.code, d.stage, d.message
+        )
+    });
+    match v2.values.first() {
+        Some(native_oracle::ScalarVal::Int { bits, .. }) => *bits as i32,
+        other => panic!("expected int exit value for {tag}, got {other:?}"),
+    }
 }
 
 #[test]

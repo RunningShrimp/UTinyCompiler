@@ -3,10 +3,13 @@
 //! Fixture-shape: `bigint` + in-class `friend auto add_compare(...)` + call
 //! from a free function (mirrors fmt/format.h dragon4).
 
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use native_oracle::utiny_bin;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 struct TempProject(PathBuf);
@@ -37,38 +40,6 @@ impl Drop for TempProject {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-fn utiny_bin() -> &'static Path {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        if let Some(p) = option_env!("CARGO_BIN_EXE_utiny") {
-            return PathBuf::from(p);
-        }
-        let exe = std::env::current_exe().expect("current_exe");
-        let profile_dir = exe
-            .parent()
-            .and_then(Path::parent)
-            .expect("target profile dir");
-        let bin_name = if cfg!(windows) { "utiny.exe" } else { "utiny" };
-        let candidate = profile_dir.join(bin_name);
-        let needs_build = match (fs::metadata(&candidate), fs::metadata(&exe)) {
-            (Ok(bm), Ok(em)) => match (bm.modified().ok(), em.modified().ok()) {
-                (Some(b), Some(e)) => b < e,
-                _ => true,
-            },
-            _ => true,
-        };
-        if needs_build {
-            let status = Command::new("cargo")
-                .current_dir(env!("CARGO_MANIFEST_DIR"))
-                .args(["build", "--locked", "-p", "utiny-cli", "--bin", "utiny"])
-                .status()
-                .expect("build utiny bin");
-            assert!(status.success(), "cargo build --bin utiny failed");
-        }
-        candidate
-    })
 }
 
 fn check_project(dir: &Path) -> (i32, String) {
@@ -115,7 +86,7 @@ int main() {
     );
     let manifest = serde_json::json!({
         "language_profile": "cpp20/0.1",
-        "target": "utiny-vm64-v2",
+        "target": "native",
         "files": ["main.cpp"],
         "stdlib": true
     });

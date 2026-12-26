@@ -2,8 +2,9 @@
 //! pointer per C11 6.5.15 — `arr == NULL ? arr : ext` shape used by xxhash.
 use std::path::PathBuf;
 
-use utiny_compiler::ir::v2::RunLimitsV2;
-use utiny_compiler::{ProjectInput, RunOutput, Session};
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use utiny_compiler::{CompiledProgram, ProjectInput, Session};
 
 struct TempProject {
     dir: PathBuf,
@@ -51,7 +52,8 @@ fn p_g3_ternary_array_decay_unifies_with_pointer() {
 }
 "#;
     std::fs::write(p.path("main.c"), src).expect("write main.c");
-    let manifest = r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"],"stdlib":true}"#;
+    let manifest =
+        r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"],"stdlib":true}"#;
     std::fs::write(p.path("project.json"), manifest).expect("write manifest");
 
     let session = Session::new();
@@ -66,15 +68,11 @@ fn p_g3_ternary_array_decay_unifies_with_pointer() {
                 .join("\n")
         )
     });
-    let program = build.program;
-    let out = program
-        .execute_entry(RunLimitsV2::default())
-        .expect("run must succeed");
-    let RunOutput::V2(v2) = out;
-    let code = v2
-        .values
-        .first()
-        .map(|v| v.display_cli().parse::<i32>().unwrap())
-        .unwrap_or_default();
+    let CompiledProgram::V2(ir) = &build.program;
+    let v2 = native_oracle::run_verified_ir_native(ir, None, &[], true).expect("run must succeed");
+    let code = match v2.values.first() {
+        Some(native_oracle::ScalarVal::Int { bits, .. }) => *bits as i32,
+        _ => 0,
+    };
     assert_eq!(code, 42, "ternary array-decay checks failed");
 }

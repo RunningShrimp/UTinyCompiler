@@ -148,7 +148,7 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
             InstructionV2::AsmAt { .. } => Err(native_codegen_error(
                 "E-NATIVE-ASM",
                 "inline assembly is not representable in the llvm-ir backend",
-                "inline assembly lowering to LLVM InlineAsm/CallBr is not yet implemented on llvm-ir (planned for Wave 2); the VM refuses it as E-VM-ASM",
+                "inline assembly lowering to LLVM InlineAsm/CallBr is not yet implemented on llvm-ir (planned for Wave 2)",
             )),
         } // NOTE (M3-d complete): every `InstructionV2` variant is lowered above,
         // so this match is intentionally exhaustive with no catch-all — adding a

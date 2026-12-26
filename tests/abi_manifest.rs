@@ -5,7 +5,7 @@
 use utiny_backend::abi_manifest::emit_abi_manifest;
 use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
 use utiny_core::project::{
-    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_VM64_V2, register_profile_descriptor,
+    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE, register_profile_descriptor,
 };
 use utiny_core::serde_json::{Value, from_str};
 use utiny_ir::v2::{
@@ -19,7 +19,7 @@ fn register_synthetic() {
     register_profile_descriptor(ProfileDescriptor {
         profile: PROFILE.to_owned(),
         language_family: "synthetic".to_owned(),
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         ir_version: IrVersion::V2,
         supports_workspace_manifest: true,
         allow_inserted_lex_spans: false,
@@ -82,7 +82,7 @@ fn build_module_raw(table: TypeTable, specs: Vec<Export>) -> ModuleIrV2 {
     let mut module = ModuleIrV2 {
         module_id: "abi".to_owned(),
         language_profile: PROFILE.to_owned(),
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:abi".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),

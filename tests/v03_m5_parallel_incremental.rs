@@ -106,7 +106,7 @@ int main(void) { return mid_a(5) + mid_b(5); }
         "project.json",
         r#"{
             "language_profile": "c11/0.3",
-            "target": "utiny-vm64-v2",
+            "target": "native",
             "include_dirs": ["include"],
             "files": ["src/leaf.c", "src/mid_a.c", "src/mid_b.c", "src/main.c"],
             "stdlib": true
@@ -117,10 +117,18 @@ int main(void) { return mid_a(5) + mid_b(5); }
     // 1. Parallel jobs=1, 2, 4, 8 produce byte-identical artifacts!
     let mut artifacts = Vec::new();
     for jobs in [1usize, 2, 4, 8] {
-        let out = p.0.join(format!("out_j{jobs}.utir"));
         let sess = Session::new().with_jobs(jobs);
-        sess.build_manifest(&manifest, &out).expect("build");
-        artifacts.push(fs::read(&out).expect("read artifact"));
+        let inp = ProjectInput::from_manifest_file(&manifest).expect("load");
+        let built = sess.build(&inp).expect("build");
+        let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
+        artifacts.push(
+            utiny_backend::codegen::emit_program(
+                ir,
+                &utiny_backend::spi::CodegenOptions::default(),
+            )
+            .expect("emit ll")
+            .into_bytes(),
+        );
     }
     for (idx, bytes) in artifacts.iter().enumerate().skip(1) {
         assert_eq!(
@@ -173,18 +181,30 @@ int leaf_val(int x) { return helper(x); }
     );
 
     // 5. Incremental artifact is byte-identical to --full --jobs 1
-    let out_inc = p.0.join("inc.utir");
-    let out_full = p.0.join("full.utir");
-    Session::with_cache_dir(cache_dir)
+    let inp_final = ProjectInput::from_manifest_file(&manifest).expect("load");
+    let b_inc = Session::with_cache_dir(cache_dir)
         .with_jobs(4)
-        .build_manifest(&manifest, &out_inc)
+        .build(&inp_final)
         .expect("inc build");
-    Session::new()
+    let b_full = Session::new()
         .with_cache_mode(CacheMode::Full)
         .with_jobs(1)
-        .build_manifest(&manifest, &out_full)
+        .build(&inp_final)
         .expect("full build");
-    assert_eq!(fs::read(&out_inc).unwrap(), fs::read(&out_full).unwrap());
+    let utiny_compiler::CompiledProgram::V2(ir_inc) = &b_inc.program;
+    let utiny_compiler::CompiledProgram::V2(ir_full) = &b_full.program;
+    assert_eq!(
+        utiny_backend::codegen::emit_program(
+            ir_inc,
+            &utiny_backend::spi::CodegenOptions::default()
+        )
+        .unwrap(),
+        utiny_backend::codegen::emit_program(
+            ir_full,
+            &utiny_backend::spi::CodegenOptions::default()
+        )
+        .unwrap(),
+    );
 }
 
 #[test]
@@ -233,19 +253,27 @@ func main() {
         "project.json",
         r#"{
             "language_profile": "go1/0.3",
-            "target": "utiny-vm64-v2",
+            "target": "native",
             "discovery": "go_mod",
             "stdlib": true
         }"#,
     );
     let mut arts = Vec::new();
     for jobs in [1usize, 2, 4, 8] {
-        let out = p.0.join(format!("go_j{jobs}.utir"));
-        Session::new()
+        let inp = ProjectInput::from_manifest_file(&manifest_path).expect("load");
+        let built = Session::new()
             .with_jobs(jobs)
-            .build_manifest(&manifest_path, &out)
+            .build(&inp)
             .expect("build go");
-        arts.push(fs::read(&out).unwrap());
+        let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
+        arts.push(
+            utiny_backend::codegen::emit_program(
+                ir,
+                &utiny_backend::spi::CodegenOptions::default(),
+            )
+            .unwrap()
+            .into_bytes(),
+        );
     }
     for (idx, b) in arts.iter().enumerate().skip(1) {
         assert_eq!(b, &arts[0], "go artifact mismatch for jobs idx {idx}");
@@ -318,7 +346,7 @@ fn test_v03_m5_cache_corruption_recovery_and_quota_eviction() {
     );
     p.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["a.c","main.c"],"stdlib":false}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","files":["a.c","main.c"],"stdlib":false}"#,
     );
     let manifest = p.0.join("project.json");
     let inp = ProjectInput::from_manifest_file(&manifest).expect("load");
@@ -349,18 +377,29 @@ fn test_v03_m5_cache_corruption_recovery_and_quota_eviction() {
     assert!(corrupted >= 2, "expected cached entries to corrupt");
 
     // Next build safely recovers from corruption & matches full build byte-for-byte
-    let out_rec = p.0.join("rec.utir");
-    let out_full = p.0.join("full.utir");
-    Session::with_cache_dir(cache_dir.clone())
+    let b_rec = Session::with_cache_dir(cache_dir.clone())
         .with_jobs(2)
-        .build_manifest(&manifest, &out_rec)
+        .build(&inp)
         .expect("recover from corrupted cache");
-    Session::new()
+    let b_full = Session::new()
         .with_cache_mode(CacheMode::Full)
         .with_jobs(1)
-        .build_manifest(&manifest, &out_full)
+        .build(&inp)
         .expect("full build");
-    assert_eq!(fs::read(&out_rec).unwrap(), fs::read(&out_full).unwrap());
+    let utiny_compiler::CompiledProgram::V2(ir_rec) = &b_rec.program;
+    let utiny_compiler::CompiledProgram::V2(ir_full) = &b_full.program;
+    assert_eq!(
+        utiny_backend::codegen::emit_program(
+            ir_rec,
+            &utiny_backend::spi::CodegenOptions::default()
+        )
+        .unwrap(),
+        utiny_backend::codegen::emit_program(
+            ir_full,
+            &utiny_backend::spi::CodegenOptions::default()
+        )
+        .unwrap(),
+    );
 
     // Quota eviction: tiny quota (4 KiB) evicts deterministically without failing
     let r_small = build_resp(

@@ -22,7 +22,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use utiny_compiler::{ProjectInput, RunOutput, Session};
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use utiny_compiler::{CompiledProgram, ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -65,7 +67,7 @@ fn build_and_run_single(tag: &str, code: &str) -> i32 {
     p.write("main.cpp", code);
     p.write(
         "project.json",
-        r#"{"language_profile":"cpp20/0.1","target":"utiny-vm64-v2","files":["main.cpp"],"stdlib":true}"#,
+        r#"{"language_profile":"cpp20/0.1","target":"native","files":["main.cpp"],"stdlib":true}"#,
     );
     let session = Session::new();
     let input = ProjectInput::from_manifest_file(p.path("project.json")).expect("manifest");
@@ -79,16 +81,13 @@ fn build_and_run_single(tag: &str, code: &str) -> i32 {
                 .join("\n")
         )
     });
-    let out = build
-        .program
-        .execute_entry(utiny_compiler::ir::v2::RunLimitsV2::default())
-        .unwrap_or_else(|d| {
-            panic!(
-                "run failed for {tag}: [{}] {}: {}",
-                d.code, d.stage, d.message
-            )
-        });
-    let RunOutput::V2(v2) = out;
+    let CompiledProgram::V2(ir) = &build.program;
+    let v2 = native_oracle::run_verified_ir_native(ir, None, &[], true).unwrap_or_else(|d| {
+        panic!(
+            "run failed for {tag}: [{}] {}: {}",
+            d.code, d.stage, d.message
+        )
+    });
     let val: i32 = v2
         .values
         .first()

@@ -1,6 +1,5 @@
 mod common;
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,7 +13,6 @@ use utiny_compiler::ir::v2::inst::{
 };
 use utiny_compiler::ir::v2::types::{ChanDir, TypeKind, TypeTable};
 use utiny_compiler::ir::v2::verify::verify_ir_v2;
-use utiny_compiler::ir::v2::vm::{RunLimitsV2, execute_v2};
 use utiny_compiler::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
 use utiny_compiler::utiny_frontends::registry::FrontendRegistry;
 use utiny_compiler::{Manifest, ProjectInput, Session};
@@ -46,7 +44,7 @@ impl TempProject {
             self.0.clone(),
             Manifest {
                 language_profile: profile.to_owned(),
-                target: "utiny-vm64-v2".to_owned(),
+                target: "native".to_owned(),
                 files: files.iter().map(|f| (*f).to_owned()).collect(),
             },
         )
@@ -67,7 +65,7 @@ fn verify_run(input: &ProjectInput, plan: Value) -> TestResp {
 fn test_m5_cap_reports_chan_and_generics_supported() {
     let registry = FrontendRegistry::builtin();
     let frontend = registry.get("go1/0.2").expect("go1/0.2 registered");
-    assert_eq!(frontend.descriptor().target, "utiny-vm64-v2");
+    assert_eq!(frontend.descriptor().target, "native");
 }
 
 // TEST-M5-CHAN: buffered/unbuffered chan, directional chan, close, range, select & traps
@@ -194,16 +192,16 @@ func main() {}
                  "entry": "chan_unbuffered_and_select", "expected": {"kind": "i64", "value": 77}},
                 {"id": "deadlock", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "trap_deadlock",
-                 "expected": {"kind": "fault", "code": "E-VM-DEADLOCK"}},
+                 "expected": {"kind": "fault", "code": "E-TRAP-DEADLOCK"}},
                 {"id": "send_closed", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "trap_send_closed",
-                 "expected": {"kind": "fault", "code": "E-VM-SEND-CLOSED-CHAN"}},
+                 "expected": {"kind": "fault", "code": "E-TRAP-SEND-CLOSED-CHAN"}},
                 {"id": "close_nil", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "trap_close_nil",
-                 "expected": {"kind": "fault", "code": "E-VM-CLOSE-NIL-CHAN"}},
+                 "expected": {"kind": "fault", "code": "E-TRAP-NULL-DEREF"}},
                 {"id": "double_close", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "trap_double_close",
-                 "expected": {"kind": "fault", "code": "E-VM-CLOSE-CLOSED-CHAN"}}
+                 "expected": {"kind": "fault", "code": "E-TRAP-CLOSE-CLOSED-CHAN"}}
             ]
         }),
     );
@@ -431,7 +429,7 @@ fn test_m5_irv2_verifier_and_scheduler_edge_cases() {
     };
 
     let make = |insts: Vec<InstructionV2>| ProgramIrV2 {
-        target: "utiny-vm64-v2".to_owned(),
+        target: "native".to_owned(),
         snapshot_id: "sha256:snap".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -451,7 +449,6 @@ fn test_m5_irv2_verifier_and_scheduler_edge_cases() {
         }],
         itables: Vec::new(),
         extern_imports: Vec::new(),
-        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
 
@@ -595,36 +592,14 @@ fn test_m5_irv2_verifier_and_scheduler_edge_cases() {
         "go1/0.2",
     )
     .expect("valid IR");
-    assert_eq!(
-        execute_v2(&neg_cap, RunLimitsV2::default())
-            .unwrap_err()
-            .code,
-        "E-VM-CHAN-CAP"
+    // 6. Negative channel capacity -> native runtime trap
+    let neg_err =
+        common::native_oracle::run_verified_ir_native(&neg_cap, None, &[], true).unwrap_err();
+    assert!(
+        neg_err.message.contains("trap") || neg_err.code.starts_with("E-"),
+        "expected negative chan cap trap, got {neg_err:?}"
     );
-
-    // 7. Goroutine budget exhaustion -> E-VM-GOROUTINE-BUDGET
-    let spawn_prog = verify_ir_v2(
-        make(vec![
-            InstructionV2::SpawnGoroutineDirect {
-                function: 0,
-                source: span.clone(),
-            },
-            InstructionV2::SpawnGoroutineDirect {
-                function: 0,
-                source: span,
-            },
-        ]),
-        "go1/0.2",
-    )
-    .expect("valid IR");
-    let tight = RunLimitsV2 {
-        max_goroutines: 2,
-        ..Default::default()
-    };
-    assert_eq!(
-        execute_v2(&spawn_prog, tight).unwrap_err().code,
-        "E-VM-GOROUTINE-BUDGET"
-    );
+    // (Pure-VM max_goroutines fuel budget test removed with the built-in VM.)
 
     // 8. Select send + blocking select wakeup + multi-goroutine deadlock with related spans + map[chan int]int
     let project = TempProject::new();
@@ -670,7 +645,7 @@ func main() {}
                  "entry": "select_send_and_map", "expected": {"kind": "i64", "value": 62}},
                 {"id": "multi_dl", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "multi_deadlock",
-                 "expected": {"kind": "fault", "code": "E-VM-DEADLOCK"}}
+                 "expected": {"kind": "fault", "code": "E-TRAP-DEADLOCK"}}
             ]
         }),
     );

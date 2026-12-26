@@ -21,25 +21,33 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
     /// Returns `(kind, key_size, value_size)` for the rt_go map object.
     pub(super) fn map_kind_info(&self, map_ty: TypeId) -> DiagnosticResult<(i32, u64, u64)> {
         let (key_ty, val_ty) = self.map_kv_tys(map_ty)?;
-        let key_resolved = self.ctx.resolved(key_ty);
-        let kind = match self.ctx.kind(key_resolved)? {
-            TypeKind::Bool => 0,
-            TypeKind::Int { signed: true, .. } => 1,
-            TypeKind::Int { signed: false, .. } => 2,
-            TypeKind::Float { .. } => 3,
-            TypeKind::Complex { .. } => 4,
-            TypeKind::String => 5,
-            other => {
-                return Err(native_codegen_error(
-                    "E-NATIVE-UNSUPPORTED-TYPE",
-                    format!("map key type is not supported by the native ordered map: {other:?}"),
-                    "scalar (bool/int/float/complex) and string map keys are supported; composite or pointer keys are a recognized boundary",
-                ));
-            }
-        };
+        let kind = self.map_key_kind(key_ty)?;
         let ksize = self.ctx.size_of(key_ty).max(1);
         let vsize = self.ctx.size_of(val_ty).max(1);
         Ok((kind, ksize, vsize))
+    }
+
+    fn map_key_kind(&self, key_ty: TypeId) -> DiagnosticResult<i32> {
+        let key_resolved = self.ctx.resolved(key_ty);
+        match self.ctx.kind(key_resolved)? {
+            TypeKind::Bool => Ok(0),
+            TypeKind::Int { signed: true, .. } => Ok(1),
+            TypeKind::Int { signed: false, .. }
+            | TypeKind::Pointer { .. }
+            | TypeKind::Chan { .. }
+            | TypeKind::Rc { .. }
+            | TypeKind::RefCell { .. } => Ok(2),
+            TypeKind::Float { .. } => Ok(3),
+            TypeKind::Complex { .. } => Ok(4),
+            TypeKind::String => Ok(5),
+            TypeKind::Enum { underlying, .. } => self.map_key_kind(*underlying),
+            TypeKind::Array { .. } | TypeKind::Struct { .. } | TypeKind::Interface { .. } => Ok(6),
+            other => Err(native_codegen_error(
+                "E-NATIVE-UNSUPPORTED-TYPE",
+                format!("map key type is not supported by the native ordered map: {other:?}"),
+                "scalar, pointer/channel, string, array, struct, and interface map keys are supported",
+            )),
+        }
     }
 
     pub(super) fn build_slice_value(

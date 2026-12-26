@@ -14,7 +14,7 @@ use utiny_core::abi::{MAX_SYMBOL_LEN, is_valid_c_symbol, reserved_export_prefix}
 use utiny_core::diagnostic::DiagnosticResult;
 use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
 use utiny_core::project::{
-    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_VM64_V2, register_profile_descriptor,
+    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE, register_profile_descriptor,
 };
 use utiny_ir::v2::{
     BlockIrV2, ExportFunc, FunctionIrV2, ModuleIrV2, TerminatorV2, TypeTable, VerifiedModuleIrV2,
@@ -29,7 +29,7 @@ fn register_synthetic() {
         register_profile_descriptor(ProfileDescriptor {
             profile: PROFILE.to_owned(),
             language_family: "synthetic".to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: false,
@@ -90,7 +90,7 @@ fn build(table: TypeTable, specs: &[Spec]) -> DiagnosticResult<VerifiedModuleIrV
     let mut module = ModuleIrV2 {
         module_id: "abi".to_owned(),
         language_profile: PROFILE.to_owned(),
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:abi".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),

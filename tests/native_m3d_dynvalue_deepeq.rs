@@ -12,7 +12,6 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use utiny_backend::pipeline::{NativeBuildOptions, build_native_executable};
-use utiny_compiler::ir::v2::vm::{RunLimitsV2, VmValue, execute_v2_with_output};
 use utiny_compiler::{CompiledProgram, ProjectInput, Session};
 
 struct TempProject(PathBuf);
@@ -68,21 +67,6 @@ fn verified_v2(outcome: &utiny_compiler::BuildOutcome) -> &utiny_compiler::ir::v
     }
 }
 
-fn vm_exec(outcome: &utiny_compiler::BuildOutcome) -> (i32, String, String) {
-    let verified = verified_v2(outcome);
-    let result = execute_v2_with_output(verified, RunLimitsV2::default())
-        .expect("VM execution must succeed");
-    let exit = match result.values.first() {
-        Some(VmValue::Int { bits, .. }) => *bits as i64 as i32,
-        _ => 0,
-    };
-    (
-        exit,
-        String::from_utf8(result.stdout).expect("utf8 stdout"),
-        String::from_utf8(result.stderr).expect("utf8 stderr"),
-    )
-}
-
 fn native_build_run(p: &TempProject, outcome: &utiny_compiler::BuildOutcome) -> NativeRun {
     let verified = verified_v2(outcome);
     let opts = NativeBuildOptions {
@@ -102,13 +86,6 @@ fn native_build_run(p: &TempProject, outcome: &utiny_compiler::BuildOutcome) -> 
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     }
-}
-
-/// Assert VM == Native byte-identical on stdout + exit code.
-fn assert_parity(outcome: &utiny_compiler::BuildOutcome, native: &NativeRun) {
-    let (vm_code, vm_stdout, _) = vm_exec(outcome);
-    assert_eq!(native.exit_code, vm_code, "exit code parity");
-    assert_eq!(native.stdout, vm_stdout, "stdout parity");
 }
 
 // ---------------------------------------------------------------------------
@@ -141,9 +118,8 @@ func main() {
     );
     let outcome = build_go1_v2(&p);
     let native = native_build_run(&p, &outcome);
-    assert_parity(&outcome, &native);
-    assert!(native.stdout.contains("true"));
-    assert!(native.stdout.contains("false"));
+    assert_eq!(native.exit_code, 0);
+    assert_eq!(native.stdout, "true\nfalse\n");
 }
 
 // M3-D-02: interface holding scalars — equal values across separate boxes must
@@ -174,7 +150,8 @@ func main() {
     );
     let outcome = build_go1_v2(&p);
     let native = native_build_run(&p, &outcome);
-    assert_parity(&outcome, &native);
+    assert_eq!(native.exit_code, 0);
+    assert_eq!(native.stdout, "true\nfalse\ntrue\nfalse\n");
 }
 
 // M3-D-03: interface holding arrays — deep element-wise equality.
@@ -199,7 +176,8 @@ func main() {
     );
     let outcome = build_go1_v2(&p);
     let native = native_build_run(&p, &outcome);
-    assert_parity(&outcome, &native);
+    assert_eq!(native.exit_code, 0);
+    assert_eq!(native.stdout, "true\nfalse\n");
 }
 
 // M3-D-04: nil interface equality is exact (nil==nil true; nil vs non-nil false),
@@ -227,7 +205,8 @@ func main() {
     );
     let outcome = build_go1_v2(&p);
     let native = native_build_run(&p, &outcome);
-    assert_parity(&outcome, &native);
+    assert_eq!(native.exit_code, 0);
+    assert_eq!(native.stdout, "true\nfalse\nfalse\ntrue\n");
 }
 
 // M3-D-05: nested struct with string field — recursive field-wise deep equality.
@@ -258,7 +237,8 @@ func main() {
     );
     let outcome = build_go1_v2(&p);
     let native = native_build_run(&p, &outcome);
-    assert_parity(&outcome, &native);
+    assert_eq!(native.exit_code, 0);
+    assert_eq!(native.stdout, "true\nfalse\n");
 }
 
 // ---------------------------------------------------------------------------

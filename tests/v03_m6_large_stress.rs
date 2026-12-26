@@ -9,6 +9,15 @@ use common::{Status, build_resp, graph_resp};
 use utiny_compiler::driver::cache::CacheMode;
 use utiny_compiler::{ProjectInput, Session};
 
+fn emit_ll_bytes(sess: &Session, manifest: &std::path::Path) -> Vec<u8> {
+    let inp = ProjectInput::from_manifest_file(manifest).expect("load manifest");
+    let built = sess.build(&inp).expect("build");
+    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
+    utiny_backend::codegen::emit_program(ir, &utiny_backend::spi::CodegenOptions::default())
+        .expect("emit ll")
+        .into_bytes()
+}
+
 struct TempProject(PathBuf);
 
 impl TempProject {
@@ -132,7 +141,7 @@ fn test_v03_m6_c11_large_50mod_200file_2000fn_stress_and_parity() {
 
     let manifest_json = serde_json::json!({
         "language_profile": "c11/0.3",
-        "target": "utiny-vm64-v2",
+        "target": "native",
         "include_dirs": ["include"],
         "modules": manifest_modules,
         "stdlib": false
@@ -145,31 +154,27 @@ fn test_v03_m6_c11_large_50mod_200file_2000fn_stress_and_parity() {
 
     // 1. Cold build parity across jobs=1, 2, 4, 8 (record timings!)
     let t1 = Instant::now();
-    let art_j1 = p.0.join("c11_j1.utir");
-    Session::new()
-        .with_cache_mode(CacheMode::Full)
-        .with_jobs(1)
-        .build_manifest(&manifest_path, &art_j1)
-        .expect("cold j1");
+    let bytes_j1 = emit_ll_bytes(
+        &Session::new().with_cache_mode(CacheMode::Full).with_jobs(1),
+        &manifest_path,
+    );
     let d_j1 = t1.elapsed();
-    let bytes_j1 = fs::read(&art_j1).unwrap();
 
     let mut d_j4 = std::time::Duration::ZERO;
     for jobs in [2usize, 4, 8] {
         let t = Instant::now();
-        let art = p.0.join(format!("c11_j{jobs}.utir"));
-        Session::new()
-            .with_cache_mode(CacheMode::Full)
-            .with_jobs(jobs)
-            .build_manifest(&manifest_path, &art)
-            .expect("cold parallel");
+        let bytes = emit_ll_bytes(
+            &Session::new()
+                .with_cache_mode(CacheMode::Full)
+                .with_jobs(jobs),
+            &manifest_path,
+        );
         if jobs == 4 {
             d_j4 = t.elapsed();
         }
         assert_eq!(
-            fs::read(&art).unwrap(),
-            bytes_j1,
-            "C11 large artifact mismatch for jobs={jobs}"
+            bytes, bytes_j1,
+            "C11 large LLVM IR mismatch for jobs={jobs}"
         );
     }
 
@@ -216,18 +221,15 @@ fn test_v03_m6_c11_large_50mod_200file_2000fn_stress_and_parity() {
     assert_eq!(r_ec.result["reuse"]["modules"]["early_cutoffs"], 1);
 
     // Verify incremental artifact matches --full --jobs 1 byte-for-byte
-    let art_inc = p.0.join("c11_inc.utir");
-    let art_full = p.0.join("c11_full.utir");
-    Session::with_cache_dir(cache_dir.clone())
-        .with_jobs(4)
-        .build_manifest(&manifest_path, &art_inc)
-        .expect("inc");
-    Session::new()
-        .with_cache_mode(CacheMode::Full)
-        .with_jobs(1)
-        .build_manifest(&manifest_path, &art_full)
-        .expect("full");
-    assert_eq!(fs::read(&art_inc).unwrap(), fs::read(&art_full).unwrap());
+    let bytes_inc = emit_ll_bytes(
+        &Session::with_cache_dir(cache_dir.clone()).with_jobs(4),
+        &manifest_path,
+    );
+    let bytes_full = emit_ll_bytes(
+        &Session::new().with_cache_mode(CacheMode::Full).with_jobs(1),
+        &manifest_path,
+    );
+    assert_eq!(bytes_inc, bytes_full);
 
     // 5. Corrupt a cached .utmod file and verify clean recovery
     let mod_cache = cache_dir.join("v3").join("mod");
@@ -238,12 +240,11 @@ fn test_v03_m6_c11_large_50mod_200file_2000fn_stress_and_parity() {
         .unwrap()
         .path();
     fs::write(&first_mod, b"corrupted").unwrap();
-    let art_rec = p.0.join("c11_rec.utir");
-    Session::with_cache_dir(cache_dir)
-        .with_jobs(4)
-        .build_manifest(&manifest_path, &art_rec)
-        .expect("recover");
-    assert_eq!(fs::read(&art_rec).unwrap(), fs::read(&art_full).unwrap());
+    let bytes_rec = emit_ll_bytes(
+        &Session::with_cache_dir(cache_dir).with_jobs(4),
+        &manifest_path,
+    );
+    assert_eq!(bytes_rec, bytes_full);
 
     eprintln!(
         "[M6-STRESS-C11] 50 mods / {total_files} files / {total_fns} fns / 7 layers: \
@@ -360,7 +361,7 @@ fn test_v03_m6_go1_large_50pkg_200file_2000fn_stress_and_parity() {
     let manifest_path = p.0.join("project.json");
     p.write(
         "project.json",
-        r#"{"language_profile":"go1/0.3","target":"utiny-vm64-v2","discovery":"go_mod","stdlib":true}"#,
+        r#"{"language_profile":"go1/0.3","target":"native","discovery":"go_mod","stdlib":true}"#,
     );
 
     // 1. Verify dependency graph has >= 7 topological layers and 0 cycles
@@ -377,32 +378,24 @@ fn test_v03_m6_go1_large_50pkg_200file_2000fn_stress_and_parity() {
 
     // 2. Parallel jobs=1, 2, 4, 8 produce byte-identical Go1 artifacts
     let t1 = Instant::now();
-    let art_j1 = p.0.join("go_j1.utir");
-    Session::new()
-        .with_cache_mode(CacheMode::Full)
-        .with_jobs(1)
-        .build_manifest(&manifest_path, &art_j1)
-        .expect("go cold j1");
+    let bytes_j1 = emit_ll_bytes(
+        &Session::new().with_cache_mode(CacheMode::Full).with_jobs(1),
+        &manifest_path,
+    );
     let d_j1 = t1.elapsed();
-    let bytes_j1 = fs::read(&art_j1).unwrap();
-
     let mut d_j4 = std::time::Duration::ZERO;
     for jobs in [2usize, 4, 8] {
         let t = Instant::now();
-        let art = p.0.join(format!("go_j{jobs}.utir"));
-        Session::new()
-            .with_cache_mode(CacheMode::Full)
-            .with_jobs(jobs)
-            .build_manifest(&manifest_path, &art)
-            .expect("go cold par");
+        let bytes = emit_ll_bytes(
+            &Session::new()
+                .with_cache_mode(CacheMode::Full)
+                .with_jobs(jobs),
+            &manifest_path,
+        );
         if jobs == 4 {
             d_j4 = t.elapsed();
         }
-        assert_eq!(
-            fs::read(&art).unwrap(),
-            bytes_j1,
-            "Go1 large artifact mismatch for jobs={jobs}"
-        );
+        assert_eq!(bytes, bytes_j1, "Go large LLVM IR mismatch for jobs={jobs}");
     }
 
     // 3. Cold + Cross-process warm build
@@ -449,18 +442,15 @@ fn test_v03_m6_go1_large_50pkg_200file_2000fn_stress_and_parity() {
         "expected >= 1990 body hits on Early Cutoff edit"
     );
 
-    let art_inc = p.0.join("go_inc.utir");
-    let art_full = p.0.join("go_full.utir");
-    Session::with_cache_dir(cache_dir.clone())
-        .with_jobs(4)
-        .build_manifest(&manifest_path, &art_inc)
-        .expect("go inc");
-    Session::new()
-        .with_cache_mode(CacheMode::Full)
-        .with_jobs(1)
-        .build_manifest(&manifest_path, &art_full)
-        .expect("go full");
-    assert_eq!(fs::read(&art_inc).unwrap(), fs::read(&art_full).unwrap());
+    let bytes_inc = emit_ll_bytes(
+        &Session::with_cache_dir(cache_dir.clone()).with_jobs(4),
+        &manifest_path,
+    );
+    let bytes_full = emit_ll_bytes(
+        &Session::new().with_cache_mode(CacheMode::Full).with_jobs(1),
+        &manifest_path,
+    );
+    assert_eq!(bytes_inc, bytes_full);
 
     // 5. Introduce an import cycle (p00 -> p08 -> p00) -> E-DEP-CYCLE, then fix it
     let cyc_src = format!(
@@ -478,12 +468,11 @@ fn test_v03_m6_go1_large_50pkg_200file_2000fn_stress_and_parity() {
 
     // Restore clean p00/f0.go and verify recovery matches cold j1 byte-for-byte
     p.write("p00/f0.go", &orig_p00);
-    let art_fixed = p.0.join("go_fixed.utir");
-    Session::with_cache_dir(cache_dir)
-        .with_jobs(4)
-        .build_manifest(&manifest_path, &art_fixed)
-        .expect("go fixed");
-    assert_eq!(fs::read(&art_fixed).unwrap(), bytes_j1);
+    let bytes_fixed = emit_ll_bytes(
+        &Session::with_cache_dir(cache_dir).with_jobs(4),
+        &manifest_path,
+    );
+    assert_eq!(bytes_fixed, bytes_j1);
 
     eprintln!(
         "[M6-STRESS-GO1] 50 pkgs / {total_files} files / {total_fns} fns / {} layers: \

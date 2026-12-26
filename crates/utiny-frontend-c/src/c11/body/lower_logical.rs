@@ -55,7 +55,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let (yes_blk, no_blk) = self.branch();
         let join = self.current_or_new(yes_blk.or(no_blk));
         self.current = yes_blk;
-        let y_ty = self.lower_expr(yes_expr)?;
+        let y_ty = self.lower_expr_decayed(yes_expr)?;
         let y_slot = if y_ty != C11Type::Void && self.current.is_some() {
             let s = self.alloc_slot(&y_ty, yes_expr.span())?;
             self.emit(InstructionV2::StoreLocal(s));
@@ -66,7 +66,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
         let y_end = self.current;
 
         self.current = no_blk;
-        let n_ty = self.lower_expr(no_expr)?;
+        let n_ty = self.lower_expr_decayed(no_expr)?;
         let n_slot = if n_ty != C11Type::Void && self.current.is_some() {
             let s = self.alloc_slot(&n_ty, no_expr.span())?;
             self.emit(InstructionV2::StoreLocal(s));

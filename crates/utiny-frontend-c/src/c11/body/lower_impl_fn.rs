@@ -73,9 +73,11 @@ pub(super) fn lower_impl(
     if emit_ir {
         lowerer.current = Some(lowerer.new_block());
     }
-    // Spill any function parameter whose address is taken (`&param`) into a stack cell
+    // Spill any function parameter whose address is taken (`&param`) or that contains
+    // an array/union field requiring addressable storage into a stack cell.
     for (slot, param) in def.params.iter().enumerate() {
-        if lowerer.addressed.contains(&param.name) {
+        if lowerer.addressed.contains(&param.name) || type_needs_stack_cell(lowerer.env, &param.ty)
+        {
             let cell_ptr_ty = C11Type::Pointer {
                 target: Box::new(param.ty.clone()),
                 quals: Qualifiers::default(),
@@ -259,4 +261,30 @@ pub(super) struct Local {
     pub(super) suppressed_unused: bool,
     pub(super) definitely_null: bool,
     pub(super) null_assign_span: Option<Range<usize>>,
+}
+
+pub(super) fn type_needs_stack_cell(env: &C11TypeEnv, ty: &C11Type) -> bool {
+    let mut visited = std::collections::BTreeSet::new();
+    type_needs_stack_cell_inner(env, ty, &mut visited)
+}
+
+fn type_needs_stack_cell_inner(
+    env: &C11TypeEnv,
+    ty: &C11Type,
+    visited: &mut std::collections::BTreeSet<usize>,
+) -> bool {
+    match ty {
+        C11Type::Union(_) | C11Type::Array(..) => true,
+        C11Type::Struct(sid) => {
+            if !visited.insert(*sid) {
+                return false;
+            }
+            env.structs.get(*sid).is_some_and(|s| {
+                s.fields
+                    .iter()
+                    .any(|f| type_needs_stack_cell_inner(env, &f.ty, visited))
+            })
+        }
+        _ => false,
+    }
 }

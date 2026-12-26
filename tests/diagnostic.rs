@@ -33,7 +33,7 @@ fn missing_c11_return_semicolon_suggestion_binds_to_captured_source() {
         root.clone(),
         Manifest {
             language_profile: "c11/0.3".to_owned(),
-            target: "utiny-vm64-v2".to_owned(),
+            target: "native".to_owned(),
             files: vec!["main.c".to_owned()],
         },
     ));

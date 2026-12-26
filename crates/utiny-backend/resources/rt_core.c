@@ -36,14 +36,15 @@ static void utiny_trap_impl(const char *kind) {
     exit(1);
 }
 
-void utiny_rt_trap_div0(void) { utiny_trap_impl("integer division by zero"); }
-void utiny_rt_trap_overflow(void) { utiny_trap_impl("arithmetic overflow"); }
-void utiny_rt_trap_bounds(void) { utiny_trap_impl("index out of bounds"); }
-void utiny_rt_trap_null(void) { utiny_trap_impl("null pointer dereference"); }
-void utiny_rt_trap_shift(void) { utiny_trap_impl("invalid shift amount"); }
-void utiny_rt_trap_cast(void) { utiny_trap_impl("invalid float-to-int conversion"); }
-void utiny_rt_trap_slice(void) { utiny_trap_impl("invalid slice range"); }
-void utiny_rt_trap_enum_tag(void) { utiny_trap_impl("tagged enum variant mismatch (E-VM-ENUM-TAG)"); }
+void utiny_rt_trap_div0(void) { utiny_trap_impl("integer division by zero (E-TRAP-DIVIDE-BY-ZERO)"); }
+void utiny_rt_trap_overflow(void) { utiny_trap_impl("arithmetic overflow (E-TRAP-OVERFLOW)"); }
+void utiny_rt_trap_bounds(void) { utiny_trap_impl("index out of bounds (E-TRAP-ARRAY-BOUNDS)"); }
+void utiny_rt_trap_null(void) { utiny_trap_impl("null pointer dereference (E-TRAP-NULL-DEREF)"); }
+void utiny_rt_trap_null_call(void) { utiny_trap_impl("null function pointer call (E-TRAP-NULL-CALL)"); }
+void utiny_rt_trap_shift(void) { utiny_trap_impl("invalid shift amount (E-TRAP-SHIFT)"); }
+void utiny_rt_trap_cast(void) { utiny_trap_impl("invalid float-to-int conversion (E-TRAP-FLOAT-TO-INT)"); }
+void utiny_rt_trap_slice(void) { utiny_trap_impl("invalid slice range (E-TRAP-SLICE-BOUNDS)"); }
+void utiny_rt_trap_enum_tag(void) { utiny_trap_impl("tagged enum variant mismatch (E-TRAP-ENUM-TAG)"); }
 
 static char *utiny_alloc(int64_t n) {
     char *p = (char *)malloc(n > 0 ? (size_t)n : 1u);

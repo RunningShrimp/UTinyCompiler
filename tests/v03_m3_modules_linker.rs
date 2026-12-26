@@ -19,7 +19,6 @@ use utiny_compiler::ir::v2::types::{
     ChanDir, InterfaceMethodSig, NominalId, Qualifiers, StructFieldDef, TypeKind, TypeTable,
     UnionFieldDef,
 };
-use utiny_compiler::ir::v2::vm::{RunLimitsV2, VmValue, execute_v2};
 use utiny_compiler::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
 use utiny_compiler::utiny_frontends::registry::FrontendRegistry;
 use utiny_compiler::{ProjectInput, Session};
@@ -76,11 +75,11 @@ fn test_v03_m3_utmod_utlib_roundtrip_and_interface_digest_stability() {
     let main_src = "struct Pair { int a; int b; };\nint sum_pair(struct Pair p);\nint main(void) { struct Pair x = { 17, 25 }; return sum_pair(x); }\n";
 
     let m_lib1 = verify_module_ir_v2(
-        c11::compile_single_tu_module("lib.c", lib_src_v1, "utiny-vm64-v2", "sha256:s1").unwrap(),
+        c11::compile_single_tu_module("lib.c", lib_src_v1, "native", "sha256:s1").unwrap(),
     )
     .expect("valid lib v1 mod");
     let m_lib2 = verify_module_ir_v2(
-        c11::compile_single_tu_module("lib.c", lib_src_v2, "utiny-vm64-v2", "sha256:s2").unwrap(),
+        c11::compile_single_tu_module("lib.c", lib_src_v2, "native", "sha256:s2").unwrap(),
     )
     .expect("valid lib v2 mod");
     // Private body change must NOT change InterfaceDigest!
@@ -107,21 +106,25 @@ fn test_v03_m3_utmod_utlib_roundtrip_and_interface_digest_stability() {
     let lib_bytes = archive.encode().unwrap();
     let decoded_lib = LibraryArchive::decode_and_verify(&lib_bytes).expect("decode utlib");
     let m_main = verify_module_ir_v2(
-        c11::compile_single_tu_module("main.c", main_src, "utiny-vm64-v2", "sha256:s1").unwrap(),
+        c11::compile_single_tu_module("main.c", main_src, "native", "sha256:s1").unwrap(),
     )
     .expect("valid main mod");
 
     let linked = link_modules_v2(
         "c11/0.3",
-        "utiny-vm64-v2",
+        "native",
         "sha256:s1",
         "main",
         &[m_main],
         &[&decoded_lib],
     )
     .expect("link ok");
-    let out = execute_v2(&linked, RunLimitsV2::default()).expect("exec ok");
-    assert!(matches!(out.as_slice(), [VmValue::Int { bits: 42, .. }]));
+    let out =
+        common::native_oracle::run_verified_ir_native(&linked, None, &[], true).expect("exec ok");
+    assert!(matches!(
+        out.values.as_slice(),
+        [common::native_oracle::ScalarVal::Int { bits: 42, .. }]
+    ));
 }
 
 // TEST-M3-LINK: Multi-TU C11 separate compilation + link error diagnostics
@@ -148,7 +151,7 @@ fn test_v03_m3_c11_multi_tu_separate_compile_and_link_errors() {
         "project.json",
         r#"{
   "language_profile": "c11/0.3",
-  "target": "utiny-vm64-v2",
+  "target": "native",
   "include_dirs": ["inc"],
   "modules": [
     {"id": "a.c", "files": ["a.c"]},
@@ -176,7 +179,7 @@ fn test_v03_m3_c11_multi_tu_separate_compile_and_link_errors() {
     p_sig.write("b.c", "double f(double x) { return x + 1.0; }\n");
     p_sig.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","modules":[{"id":"a.c","files":["a.c"]},{"id":"b.c","files":["b.c"]}]}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","modules":[{"id":"a.c","files":["a.c"]},{"id":"b.c","files":["b.c"]}]}"#,
     );
     let r_sig = build_resp(
         &Session::new(),
@@ -198,7 +201,7 @@ fn test_v03_m3_c11_multi_tu_separate_compile_and_link_errors() {
     p_dup.write("b.c", "int dup(void) { return 2; }\n");
     p_dup.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","modules":[{"id":"a.c","files":["a.c"]},{"id":"b.c","files":["b.c"]}]}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","modules":[{"id":"a.c","files":["a.c"]},{"id":"b.c","files":["b.c"]}]}"#,
     );
     let r_dup = build_resp(
         &Session::new(),
@@ -220,7 +223,7 @@ fn test_v03_m3_c11_multi_tu_separate_compile_and_link_errors() {
     );
     p_unres.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","modules":[{"id":"main.c","files":["main.c"]}]}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","modules":[{"id":"main.c","files":["main.c"]}]}"#,
     );
     let r_unres = build_resp(
         &Session::new(),
@@ -234,7 +237,7 @@ fn test_v03_m3_c11_multi_tu_separate_compile_and_link_errors() {
         utiny_compiler::c11::compile_single_tu_module(
             "only_lib.c",
             "int f(int a) { return a + 1; }\n",
-            "utiny-vm64-v2",
+            "native",
             "sha256:s",
         )
         .unwrap(),
@@ -243,7 +246,7 @@ fn test_v03_m3_c11_multi_tu_separate_compile_and_link_errors() {
     assert_eq!(
         link_modules_v2(
             "c11/0.3",
-            "utiny-vm64-v2",
+            "native",
             "sha256:s",
             "main",
             std::slice::from_ref(&m_no_main),
@@ -800,7 +803,7 @@ fn test_v03_m3_linker_relocation_all_types_and_instructions() {
     let mut m = ModuleIrV2 {
         module_id: "reloc_test".to_owned(),
         language_profile: "go1/0.3".to_owned(),
-        target: "utiny-vm64-v2".to_owned(),
+        target: "native".to_owned(),
         snapshot_id: "sha256:snap".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -841,15 +844,9 @@ fn test_v03_m3_linker_relocation_all_types_and_instructions() {
     };
     m.interface_digest = m.compute_interface_digest();
     let vmod = verify_module_ir_v2(m).expect("verify complex module");
-    let linked = link_modules_v2(
-        "go1/0.3",
-        "utiny-vm64-v2",
-        "sha256:snap",
-        "main",
-        &[vmod],
-        &[],
-    )
-    .expect("link complex module");
-    let out = execute_v2(&linked, RunLimitsV2::default()).expect("execute linked");
-    assert!(out.is_empty());
+    let linked = link_modules_v2("go1/0.3", "native", "sha256:snap", "main", &[vmod], &[])
+        .expect("link complex module");
+    let out = common::native_oracle::run_verified_ir_native(&linked, None, &[], true)
+        .expect("execute linked");
+    assert!(out.values.is_empty());
 }

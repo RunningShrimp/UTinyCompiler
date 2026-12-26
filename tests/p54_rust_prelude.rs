@@ -46,7 +46,7 @@ fn build_minimal(tag: &str, src: &str) -> utiny_compiler::driver::BuildOutcome {
         "project.json",
         r#"{
   "language_profile": "rust2024/0.1",
-  "target": "utiny-vm64-v2",
+  "target": "native",
   "files": ["main.rs"]
 }"#,
     );

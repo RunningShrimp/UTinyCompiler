@@ -200,7 +200,7 @@ int main(void) {
     );
     p.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["lib.c","main.c"],"stdlib":true}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","files":["lib.c","main.c"],"stdlib":true}"#,
     );
     let inp = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load");
     let resp = build_resp(&Session::new().with_jobs(2), &inp);

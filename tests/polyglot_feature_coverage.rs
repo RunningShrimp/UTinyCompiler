@@ -2,17 +2,18 @@
 //! (`py3/0.1`, `cpp20/0.1`, `rust2024/0.1`). Exercises a broad sweep of
 //! sema/lower/parser/check_expr paths (generics, match patterns, traits,
 //! closures, iterators, templates, overloads, exceptions, containers) with
-//! correct, deterministic programs so the shared `utiny-vm64-v2` backend and
+//! correct, deterministic programs so the shared `native` backend and
 //! each frontend's lowering all run green.
 
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use utiny_compiler::ProjectInput;
-use utiny_compiler::driver::artifact_io::RunOutput;
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+
 use utiny_compiler::driver::{CacheMode, Session};
-use utiny_ir::v2::RunLimitsV2;
+use utiny_compiler::{CompiledProgram, ProjectInput};
 
 struct TempProject(PathBuf);
 
@@ -44,20 +45,11 @@ impl Drop for TempProject {
     }
 }
 
-fn run_output(res: utiny_compiler::driver::artifact_io::RunOutput) -> (String, String) {
-    match res {
-        RunOutput::V2(r) => (
-            String::from_utf8(r.stdout).expect("utf8 stdout"),
-            String::from_utf8(r.stderr).expect("utf8 stderr"),
-        ),
-    }
-}
-
 fn build_and_run(
     tag: &str,
     profile: &str,
     files: &[(&str, &str)],
-    max_steps: u64,
+    _max_steps: u64,
 ) -> (String, String) {
     let p = TempProject::new(tag);
     let mut names = Vec::new();
@@ -68,7 +60,7 @@ fn build_and_run(
     p.write(
         "project.json",
         &format!(
-            r#"{{"language_profile":"{profile}","target":"utiny-vm64-v2","files":[{}],"stdlib":true}}"#,
+            r#"{{"language_profile":"{profile}","target":"native","files":[{}],"stdlib":true}}"#,
             names.join(",")
         ),
     );
@@ -77,14 +69,13 @@ fn build_and_run(
     let built = sess
         .build(&input)
         .unwrap_or_else(|e| panic!("build failed for {tag}:\n{e:#?}"));
-    let out = built
-        .program
-        .execute_entry(RunLimitsV2 {
-            max_steps,
-            ..RunLimitsV2::default()
-        })
+    let CompiledProgram::V2(ir) = &built.program;
+    let r = native_oracle::run_verified_ir_native(ir, None, &[], true)
         .unwrap_or_else(|e| panic!("runtime fault for {tag}: {e:#?}"));
-    run_output(out)
+    (
+        String::from_utf8(r.stdout).expect("utf8 stdout"),
+        String::from_utf8(r.stderr).expect("utf8 stderr"),
+    )
 }
 
 fn check_outcome(
@@ -102,7 +93,7 @@ fn check_outcome(
     p.write(
         "project.json",
         &format!(
-            r#"{{"language_profile":"{profile}","target":"utiny-vm64-v2","files":[{}],"stdlib":true}}"#,
+            r#"{{"language_profile":"{profile}","target":"native","files":[{}],"stdlib":true}}"#,
             names.join(",")
         ),
     );

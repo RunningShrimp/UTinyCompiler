@@ -14,10 +14,13 @@
 //! - TEST-CHK-JSON-EXPLAIN-01: 100% --explain coverage + pure diagnostic JSON (zero Agent keys)
 //! - TEST-CHK-PARITY-01: --jobs 1/2/4/8 & incremental vs --full parity with errors+warnings+--deny-warnings
 
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use native_oracle::utiny_bin;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
@@ -69,38 +72,6 @@ impl Drop for TempProject {
     }
 }
 
-fn utiny_bin() -> &'static Path {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        if let Some(p) = option_env!("CARGO_BIN_EXE_utiny") {
-            return PathBuf::from(p);
-        }
-        let exe = std::env::current_exe().expect("current_exe");
-        let profile_dir = exe
-            .parent()
-            .and_then(Path::parent)
-            .expect("target profile dir");
-        let bin_name = if cfg!(windows) { "utiny.exe" } else { "utiny" };
-        let candidate = profile_dir.join(bin_name);
-        let needs_build = match (fs::metadata(&candidate), fs::metadata(&exe)) {
-            (Ok(bm), Ok(em)) => match (bm.modified().ok(), em.modified().ok()) {
-                (Some(b), Some(e)) => b < e,
-                _ => true,
-            },
-            _ => true,
-        };
-        if needs_build {
-            let status = Command::new("cargo")
-                .current_dir(env!("CARGO_MANIFEST_DIR"))
-                .args(["build", "--locked", "-p", "utiny-cli", "--bin", "utiny"])
-                .status()
-                .expect("build utiny");
-            assert!(status.success(), "cargo build --bin utiny failed");
-        }
-        candidate
-    })
-}
-
 fn run_cli(cwd: &Path, args: &[&str]) -> Output {
     Command::new(utiny_bin())
         .current_dir(cwd)
@@ -137,9 +108,7 @@ fn check_single_file(
     p.write(filename, src);
     p.write(
         "project.json",
-        &format!(
-            r#"{{"language_profile":"{profile}","target":"utiny-vm64-v2","files":["{filename}"]}}"#
-        ),
+        &format!(r#"{{"language_profile":"{profile}","target":"native","files":["{filename}"]}}"#),
     );
     let inp = ProjectInput::from_manifest_file(p.path("project.json")).expect("manifest");
     Session::new().with_deny_warnings(deny_warnings).check(&inp)
@@ -439,7 +408,7 @@ int main(void) { return compute(1, 2, 3); }
     );
     p_c.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","include_dirs":["inc"],"files":["main.c"]}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","include_dirs":["inc"],"files":["main.c"]}"#,
     );
     let inp_c = ProjectInput::from_manifest_file(p_c.path("project.json")).expect("manifest");
     let c_warn = Session::new().check(&inp_c);
@@ -490,8 +459,8 @@ int main(void) { return compute(1, 2, 3); }
         c_warn.diagnostics
     );
 
-    // CLI `--deny-warnings` promotes warnings to errors and prevents `.utir` creation
-    let out_utir = p_c.path("blocked.utir");
+    // CLI `--deny-warnings` promotes warnings to errors and prevents native binary creation
+    let out_bin = p_c.path("blocked.bin");
     let cli_deny = run_cli(
         &p_c.0,
         &[
@@ -499,14 +468,14 @@ int main(void) { return compute(1, 2, 3); }
             "--manifest",
             "project.json",
             "--out",
-            out_utir.to_str().unwrap(),
+            out_bin.to_str().unwrap(),
             "--deny-warnings",
         ],
     );
     assert_eq!(cli_deny.status.code(), Some(1));
     assert!(
-        !out_utir.exists(),
-        "--deny-warnings must prevent publishing .utir"
+        !out_bin.exists(),
+        "--deny-warnings must prevent publishing native binary"
     );
 }
 
@@ -899,7 +868,7 @@ fn test_chk_json_explain_01_all_m2_codes_explained_and_pure_json_output() {
     );
     p.write(
         "project.json",
-        r#"{"language_profile":"go1/0.3","target":"utiny-vm64-v2","files":["main.go"]}"#,
+        r#"{"language_profile":"go1/0.3","target":"native","files":["main.go"]}"#,
     );
     let out = run_cli(
         &p.0,
@@ -942,7 +911,7 @@ fn test_chk_parity_01_jobs_and_incremental_byte_identical_with_warnings_and_deny
     );
     p.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","include_dirs":["inc"],"files":["a.c","b.c"]}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","include_dirs":["inc"],"files":["a.c","b.c"]}"#,
     );
 
     let cache = p.path(".cache");

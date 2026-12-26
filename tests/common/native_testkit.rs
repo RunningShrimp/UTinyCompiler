@@ -1,6 +1,6 @@
 //! Shared helpers for the 0.8 Phase 2 P2-4 backend tests: build a project
 //! through the native driver with a selected `CodegenBackend`, run the native
-//! binary and compare it with the utiny-vm64-v2 VM (the oracle).
+//! binary and compare it with the native VM (the oracle).
 //!
 //! Every child process is started as one fixed literal program plus an argv
 //! array - no shell, no command string. The binary to run is a single argv
@@ -9,7 +9,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 
 use utiny_compiler::{ProjectInput, Session};
 use utiny_core::diagnostic::Diagnostic;
@@ -124,7 +123,7 @@ pub fn expect_run(outcome: NativeOutcome, tag: &str) -> NativeRun {
     }
 }
 
-/// The `E-VM-*` code of the runtime fault a native binary reported.
+/// The `E-TRAP-*` code of the runtime fault a native binary reported.
 pub fn native_trap_code(stderr: &str) -> Option<&str> {
     let line = stderr.lines().find(|l| l.contains(TRAP_MARKER))?;
     let start = line.rfind('(')?;
@@ -149,39 +148,8 @@ pub fn is_native_object(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xcf, 0xfa, 0xed, 0xfe]) || bytes.starts_with(b"\x7fELF")
 }
 
-/// The `utiny` executable of this workspace, built on demand by cargo.
-pub fn utiny_bin() -> &'static Path {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        if let Some(p) = option_env!("CARGO_BIN_EXE_utiny") {
-            return PathBuf::from(p);
-        }
-        let exe = std::env::current_exe().expect("current_exe");
-        let profile_dir = exe
-            .ancestors()
-            .find(|dir| dir.file_name().is_some_and(|n| n == "deps"))
-            .and_then(Path::parent)
-            .or_else(|| {
-                exe.ancestors()
-                    .find(|dir| dir.file_name().is_some_and(|n| n == "build"))
-                    .and_then(Path::parent)
-            })
-            .expect("target profile dir");
-        let bin_name = if cfg!(windows) { "utiny.exe" } else { "utiny" };
-        let candidate = profile_dir.join(bin_name);
-        let needs_build = match (std::fs::metadata(&candidate), std::fs::metadata(&exe)) {
-            (Ok(bm), Ok(em)) => match (bm.modified().ok(), em.modified().ok()) {
-                (Some(b), Some(e)) => b < e,
-                _ => true,
-            },
-            _ => true,
-        };
-        if needs_build {
-            build_utiny_via_cargo();
-        }
-        candidate
-    })
-}
+/// The `utiny` executable of this workspace, resolved by `native_oracle`.
+pub use super::native_oracle::utiny_bin;
 
 /// `utiny <args>` run in `cwd`; the arguments are the compiler's own flags.
 pub fn run_cli(cwd: &Path, args: &[&str]) -> Output {
@@ -202,22 +170,4 @@ fn exec_program(program_file: &Path, cwd: Option<&Path>, args: &[&str]) -> Outpu
         child.arg(arg);
     }
     child.output().expect("spawn the program file")
-}
-
-/// `cargo build --locked -p utiny-cli --bin utiny` (a fixed argv, no shell).
-fn build_utiny_via_cargo() {
-    let status = Command::new("/usr/bin/env")
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args([
-            "cargo",
-            "build",
-            "--locked",
-            "-p",
-            "utiny-cli",
-            "--bin",
-            "utiny",
-        ])
-        .status()
-        .expect("build utiny");
-    assert!(status.success(), "cargo build --bin utiny failed");
 }

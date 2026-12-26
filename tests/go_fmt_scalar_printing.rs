@@ -33,7 +33,7 @@ impl TempProject {
     fn manifest(&self, profile: &str, files: &[&str]) -> ProjectInput {
         let manifest = json!({
             "language_profile": profile,
-            "target": "utiny-vm64-v2",
+            "target": "native",
             "stdlib": true,
             "modules": [{ "id": "main", "files": files }]
         });

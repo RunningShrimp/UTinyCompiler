@@ -5,11 +5,22 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
         match inst {
             InstructionV2::MapMake { map_ty } => {
                 let (kind, ksize, vsize) = self.map_kind_info(*map_ty)?;
-                self.rt_str_fn("utiny_map_make", "ptr", &["i32", "i32", "i32"]);
                 let m = self.v();
-                self.line(format!(
-                    "{m} = call ptr @utiny_map_make(i32 {kind}, i32 {ksize}, i32 {vsize})"
-                ));
+                if kind == 6 {
+                    let (key_ty, _) = self.map_kv_tys(*map_ty)?;
+                    let key_resolved = self.ctx.resolved(key_ty);
+                    self.em.needed_eq_c_types.insert(key_resolved);
+                    let id = key_resolved.0;
+                    self.rt_str_fn("utiny_map_make_eq", "ptr", &["i32", "i32", "ptr"]);
+                    self.line(format!(
+                        "{m} = call ptr @utiny_map_make_eq(i32 {ksize}, i32 {vsize}, ptr @\"__eq_c_{id}\")"
+                    ));
+                } else {
+                    self.rt_str_fn("utiny_map_make", "ptr", &["i32", "i32", "i32"]);
+                    self.line(format!(
+                        "{m} = call ptr @utiny_map_make(i32 {kind}, i32 {ksize}, i32 {vsize})"
+                    ));
+                }
                 self.push(*map_ty, m);
             }
             InstructionV2::MapGetAt { map_ty, source: _ } => {

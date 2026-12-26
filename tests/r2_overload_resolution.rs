@@ -5,10 +5,13 @@
 //! R2-07: receiver tie-break keys on the receiver constness, not the value
 //! category (probes tb1/tb2).
 
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use native_oracle::utiny_bin;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 struct TempProject(PathBuf);
@@ -41,78 +44,37 @@ impl Drop for TempProject {
     }
 }
 
-fn utiny_bin() -> &'static Path {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        if let Some(p) = option_env!("CARGO_BIN_EXE_utiny") {
-            return PathBuf::from(p);
-        }
-        let exe = std::env::current_exe().expect("current_exe");
-        let profile_dir = exe
-            .parent()
-            .and_then(Path::parent)
-            .expect("target profile dir");
-        let bin_name = if cfg!(windows) { "utiny.exe" } else { "utiny" };
-        let candidate = profile_dir.join(bin_name);
-        let needs_build = match (fs::metadata(&candidate), fs::metadata(&exe)) {
-            (Ok(bm), Ok(em)) => match (bm.modified().ok(), em.modified().ok()) {
-                (Some(b), Some(e)) => b < e,
-                _ => true,
-            },
-            _ => true,
-        };
-        if needs_build {
-            let status = Command::new("cargo")
-                .current_dir(env!("CARGO_MANIFEST_DIR"))
-                .args(["build", "--locked", "-p", "utiny-cli", "--bin", "utiny"])
-                .status()
-                .expect("build utiny bin");
-            assert!(status.success(), "cargo build --bin utiny failed");
-        }
-        candidate
-    })
-}
-
 fn write_cpp_project(dir: &Path) {
     let manifest =
-        r#"{"language_profile": "cpp20/0.1", "target": "utiny-vm64-v2", "files": ["main.cpp"]}"#;
+        r#"{"language_profile": "cpp20/0.1", "target": "native", "files": ["main.cpp"]}"#;
     fs::write(dir.join("project.json"), manifest).expect("write manifest");
 }
 
-fn build_and_run(dir: &Path) -> String {
+fn build_and_run_exit(dir: &Path) -> i32 {
     let manifest = dir.join("project.json").to_str().unwrap().to_owned();
+    let exe = dir.join("out.bin");
     let build = Command::new(utiny_bin())
         .args([
             "build",
             "--manifest",
             &manifest,
             "--out",
-            dir.join("out.utir").to_str().unwrap(),
+            exe.to_str().unwrap(),
         ])
         .output()
         .expect("run utiny build");
-    if !build.status.success() {
-        return format!(
-            "BUILD FAILED: {}{}",
-            String::from_utf8_lossy(&build.stdout),
-            String::from_utf8_lossy(&build.stderr)
-        );
-    }
-    let artifact = dir.join("out.utir").to_str().unwrap().to_owned();
-    let run = Command::new(utiny_bin())
-        .args(["run", "--artifact", &artifact])
-        .output()
-        .expect("run utiny run");
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    )
+    assert!(
+        build.status.success(),
+        "BUILD FAILED: {}{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&exe).output().expect("run native binary");
+    run.status.code().unwrap_or(-1)
 }
 
 // R2-06 [over.match.best]: an exact-match function template specialization
 // must beat a non-template overload that requires a conversion.
-// Probe ov3: utiny currently prints 2 (picks f(long)); clang++ prints 1.
 #[test]
 fn r2_06_exact_template_beats_converted_nontemplate() {
     let dir = TempProject::new("r2-06");
@@ -121,15 +83,12 @@ int f(long a) { return 2; }
 int main() { return f(1); }"##;
     dir.write("main.cpp", src);
     write_cpp_project(dir.0.as_path());
-    let out = build_and_run(dir.0.as_path());
-    assert!(
-        out.contains("language_result: 1"),
-        "exact template should win (return 1), got: {out}"
-    );
+    let code = build_and_run_exit(dir.0.as_path());
+    assert_eq!(code, 1, "exact template should win (return 1)");
 }
 
 // R2-07 [over.match.best] receiver tie-break: a const object must pick the
-// const member (probe tb1: utiny currently prints 10, clang++ prints 22).
+// const member.
 #[test]
 fn r2_07_const_receiver_picks_const_member() {
     let dir = TempProject::new("r2-07a");
@@ -140,15 +99,11 @@ fn r2_07_const_receiver_picks_const_member() {
 int main() { const S s; return s.f(); }"##;
     dir.write("main.cpp", src);
     write_cpp_project(dir.0.as_path());
-    let out = build_and_run(dir.0.as_path());
-    assert!(
-        out.contains("language_result: 22"),
-        "const object should pick const member, got: {out}"
-    );
+    let code = build_and_run_exit(dir.0.as_path());
+    assert_eq!(code, 22, "const object should pick const member");
 }
 
-// R2-07 receiver tie-break: a prvalue must pick the non-const member
-// (probe tb2: utiny currently prints 20, clang++ prints 11).
+// R2-07 receiver tie-break: a prvalue must pick the non-const member.
 #[test]
 fn r2_07_prvalue_receiver_picks_nonconst_member() {
     let dir = TempProject::new("r2-07b");
@@ -159,9 +114,6 @@ fn r2_07_prvalue_receiver_picks_nonconst_member() {
 int main() { return S{}.f(); }"##;
     dir.write("main.cpp", src);
     write_cpp_project(dir.0.as_path());
-    let out = build_and_run(dir.0.as_path());
-    assert!(
-        out.contains("language_result: 11"),
-        "prvalue should pick non-const member, got: {out}"
-    );
+    let code = build_and_run_exit(dir.0.as_path());
+    assert_eq!(code, 11, "prvalue should pick non-const member");
 }

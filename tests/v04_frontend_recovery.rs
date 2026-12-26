@@ -1,3 +1,6 @@
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -14,9 +17,7 @@ use utiny_frontends::registry::{C11V2Frontend, FrontendRegistry, ensure_builtin_
 use utiny_frontends::spi::{
     CompilationMode, FrontendProgram, ProjectCompileContext, UnitCompileContext,
 };
-use utiny_ir::v2::{
-    IntWidth, VmValue, execute_v2, link_modules_v2, verify_ir_v2, verify_module_ir_v2,
-};
+use utiny_ir::v2::{link_modules_v2, verify_ir_v2, verify_module_ir_v2};
 
 struct TempProject(PathBuf);
 
@@ -227,13 +228,13 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
             "int main(void) { double x = 21.0; return (int)(x * 2.0); }\n",
         );
         let ws = p
-            .project("c11/0.2", "utiny-vm64-v2", &["main.c"])
+            .project("c11/0.2", "native", &["main.c"])
             .capture_workspace()
             .unwrap();
         let fe = reg.get("c11/0.2").unwrap();
         let mut ctx = ProjectCompileContext {
             workspace: &ws,
-            target: "utiny-vm64-v2",
+            target: "native",
             snapshot_id: &ws.snapshot.id,
             require_entry: true,
             collect_facts: true,
@@ -249,9 +250,11 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
         };
         let verified = verify_ir_v2(prog, "c11/0.2").expect("verify c11/0.2 ir");
         assert_eq!(
-            execute_v2(&verified, Default::default()).unwrap(),
-            vec![VmValue::Int {
-                width: IntWidth::I32,
+            native_oracle::run_verified_ir_native(&verified, None, &[], true)
+                .unwrap()
+                .values,
+            vec![native_oracle::ScalarVal::Int {
+                width: utiny_ir::v2::types::IntWidth::I32,
                 signed: true,
                 bits: 42
             }]
@@ -266,13 +269,13 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
             "package main\nfunc main() { x := int32(40) + int32(2); _ = x }\n",
         );
         let ws = p
-            .project("go1/0.2", "utiny-vm64-v2", &["main.go"])
+            .project("go1/0.2", "native", &["main.go"])
             .capture_workspace()
             .unwrap();
         let fe = reg.get("go1/0.2").unwrap();
         let mut ctx = ProjectCompileContext {
             workspace: &ws,
-            target: "utiny-vm64-v2",
+            target: "native",
             snapshot_id: &ws.snapshot.id,
             require_entry: true,
             collect_facts: true,
@@ -287,7 +290,12 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
             panic!("expected V2 program for go1/0.2");
         };
         let verified = verify_ir_v2(prog, "go1/0.2").expect("verify go1/0.2 ir");
-        assert_eq!(execute_v2(&verified, Default::default()).unwrap(), vec![]);
+        assert_eq!(
+            native_oracle::run_verified_ir_native(&verified, None, &[], true)
+                .unwrap()
+                .values,
+            vec![]
+        );
     }
 
     // 5. c11/0.3 (ModularV2: prepare_unit_key + compile_unit + verify_module_ir_v2 + link_modules_v2)
@@ -306,7 +314,7 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
             "project.json",
             r#"{
                 "language_profile": "c11/0.3",
-                "target": "utiny-vm64-v2",
+                "target": "native",
                 "include_dirs": ["inc"],
                 "modules": [
                     {"id": "lib.c", "files": ["lib.c"]},
@@ -331,7 +339,7 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
             let unit_out = fe.compile_unit(&UnitCompileContext {
                 workspace: &ws,
                 module: m,
-                target: "utiny-vm64-v2",
+                target: "native",
                 snapshot_id: &ws.snapshot.id,
                 dep_interfaces: &dep_ifaces,
                 dep_exports: &dep_exports,
@@ -350,7 +358,7 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
         let stdlib_libs = fe.stdlib_archives(&ws);
         let linked = link_modules_v2(
             "c11/0.3",
-            "utiny-vm64-v2",
+            "native",
             &ws.snapshot.id,
             fe.entry_symbol(),
             &verified_mods,
@@ -358,9 +366,11 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
         )
         .expect("link c11/0.3");
         assert_eq!(
-            execute_v2(&linked, Default::default()).unwrap(),
-            vec![VmValue::Int {
-                width: IntWidth::I32,
+            native_oracle::run_verified_ir_native(&linked, None, &[], true)
+                .unwrap()
+                .values,
+            vec![native_oracle::ScalarVal::Int {
+                width: utiny_ir::v2::types::IntWidth::I32,
                 signed: true,
                 bits: 42
             }]
@@ -386,7 +396,7 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
         let fe = reg.get("go1/0.3").unwrap();
         let mut ctx = ProjectCompileContext {
             workspace: &ws,
-            target: "utiny-vm64-v2",
+            target: "native",
             snapshot_id: &ws.snapshot.id,
             require_entry: true,
             collect_facts: true,
@@ -402,7 +412,12 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
             panic!("expected V2 program for go1/0.3");
         };
         let verified = verify_ir_v2(prog, "go1/0.3").expect("verify go1/0.3 ir");
-        assert_eq!(execute_v2(&verified, Default::default()).unwrap(), vec![]);
+        assert_eq!(
+            native_oracle::run_verified_ir_native(&verified, None, &[], true)
+                .unwrap()
+                .values,
+            vec![]
+        );
     }
 }
 
@@ -422,7 +437,7 @@ func main() {
     let file_v1 = captured("main.go", src_v1);
     let (prog, bag) = go1::compile_with_cache_bag(
         std::slice::from_ref(&file_v1),
-        "utiny-vm64-v2",
+        "native",
         "sha256:snap1",
         false,
         None,
@@ -497,7 +512,7 @@ func main() {
     p.write("main.go", src_v1);
     p.write(
         "project.json",
-        r#"{"language_profile":"go1/0.3","target":"utiny-vm64-v2","files":["main.go"]}"#,
+        r#"{"language_profile":"go1/0.3","target":"native","files":["main.go"]}"#,
     );
     let ws = ProjectInput::from_manifest_file(p.0.join("project.json"))
         .unwrap()
@@ -506,7 +521,7 @@ func main() {
     let fe = FrontendRegistry::builtin().get("go1/0.3").unwrap();
     let mut ctx = ProjectCompileContext {
         workspace: &ws,
-        target: "utiny-vm64-v2",
+        target: "native",
         snapshot_id: &ws.snapshot.id,
         require_entry: false,
         collect_facts: false,
@@ -534,7 +549,7 @@ func main() {
     let file_v2 = captured("main.go", src_v2);
     let (_, bag2) = go1::compile_with_cache_bag(
         std::slice::from_ref(&file_v2),
-        "utiny-vm64-v2",
+        "native",
         "sha256:snap2",
         false,
         None,
@@ -581,7 +596,7 @@ func main() {
     let file = captured("multi.go", src);
     let (prog, bag) = go1::compile_with_cache_bag(
         std::slice::from_ref(&file),
-        "utiny-vm64-v2",
+        "native",
         "sha256:snap",
         false,
         None,
@@ -618,7 +633,7 @@ int main(void) {
     let file_v1 = captured("main.c", src_v1);
     let (prog, bag) = c11::compile_with_cache_bag(
         std::slice::from_ref(&file_v1),
-        "utiny-vm64-v2",
+        "native",
         "sha256:c1",
         false,
         None,
@@ -654,7 +669,7 @@ int main(void) {
     let (mod_opt, mod_bag) = c11::compile_single_tu_module_bag(
         "main.c",
         src_v1,
-        "utiny-vm64-v2",
+        "native",
         "sha256:c1",
         DiagnosticLimits::default(),
     );
@@ -667,7 +682,7 @@ int main(void) {
     let file_v2 = captured("main.c", src_v2);
     let (_, bag2) = c11::compile_with_cache_bag(
         std::slice::from_ref(&file_v2),
-        "utiny-vm64-v2",
+        "native",
         "sha256:c2",
         false,
         None,
@@ -709,7 +724,7 @@ int main(void) { return first() + second(); }
     let file = captured("rec.c", src);
     let (prog, bag) = c11::compile_with_cache_bag(
         std::slice::from_ref(&file),
-        "utiny-vm64-v2",
+        "native",
         "sha256:rec",
         false,
         None,
@@ -756,7 +771,7 @@ fn test_adversarial_malformed_inputs_terminate_safely_in_c11_and_go1() {
         let f = captured(&format!("bad_{idx}.c"), src);
         let (prog, bag) = c11::compile_with_cache_bag(
             std::slice::from_ref(&f),
-            "utiny-vm64-v2",
+            "native",
             "sha256:adv",
             false,
             None,
@@ -788,7 +803,7 @@ fn test_adversarial_malformed_inputs_terminate_safely_in_c11_and_go1() {
         let f = captured(&format!("bad_{idx}.go"), src);
         let (prog, bag) = go1::compile_with_cache_bag(
             std::slice::from_ref(&f),
-            "utiny-vm64-v2",
+            "native",
             "sha256:adv",
             false,
             None,
@@ -814,13 +829,13 @@ fn test_spi_suggestions_preproc_provenance_and_multi_import_errors() {
         let p = TempProject::new("c11-sug");
         p.write("main.c", "int main(void) { return 6 }\n");
         let ws = p
-            .project("c11/0.2", "utiny-vm64-v2", &["main.c"])
+            .project("c11/0.2", "native", &["main.c"])
             .capture_workspace()
             .unwrap();
         let fe = reg.get("c11/0.2").unwrap();
         let mut ctx = ProjectCompileContext {
             workspace: &ws,
-            target: "utiny-vm64-v2",
+            target: "native",
             snapshot_id: &ws.snapshot.id,
             require_entry: false,
             collect_facts: false,
@@ -846,7 +861,7 @@ fn test_spi_suggestions_preproc_provenance_and_multi_import_errors() {
         );
         p.write(
             "project.json",
-            r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"]}"#,
+            r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"]}"#,
         );
         let ws = ProjectInput::from_manifest_file(p.0.join("project.json"))
             .unwrap()
@@ -858,7 +873,7 @@ fn test_spi_suggestions_preproc_provenance_and_multi_import_errors() {
         let unit_out = fe.compile_unit(&UnitCompileContext {
             workspace: &ws,
             module: &ws.modules[0],
-            target: "utiny-vm64-v2",
+            target: "native",
             snapshot_id: &ws.snapshot.id,
             dep_interfaces: &dep_ifaces,
             dep_exports: &dep_exports,
@@ -892,7 +907,7 @@ fn test_spi_suggestions_preproc_provenance_and_multi_import_errors() {
         let fe = reg.get("go1/0.3").unwrap();
         let mut ctx = ProjectCompileContext {
             workspace: &ws,
-            target: "utiny-vm64-v2",
+            target: "native",
             snapshot_id: &ws.snapshot.id,
             require_entry: false,
             collect_facts: false,

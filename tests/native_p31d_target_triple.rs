@@ -4,10 +4,13 @@
 //! mode). The flag must be refused outside native mode and unknown triples must
 //! fail with E-ABI-TARGET-UNSUPPORTED before any toolchain subprocess runs.
 
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use native_oracle::utiny_bin;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const HOST_TRIPLE: &str = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
@@ -21,38 +24,6 @@ const HOST_TRIPLE: &str = if cfg!(all(target_os = "macos", target_arch = "aarch6
 } else {
     ""
 };
-
-fn utiny_bin() -> &'static Path {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        if let Some(p) = option_env!("CARGO_BIN_EXE_utiny") {
-            return PathBuf::from(p);
-        }
-        let exe = std::env::current_exe().expect("current_exe");
-        let profile_dir = exe
-            .parent()
-            .and_then(Path::parent)
-            .expect("target profile dir");
-        let bin_name = if cfg!(windows) { "utiny.exe" } else { "utiny" };
-        let candidate = profile_dir.join(bin_name);
-        let needs_build = match (fs::metadata(&candidate), fs::metadata(&exe)) {
-            (Ok(bm), Ok(em)) => match (bm.modified().ok(), em.modified().ok()) {
-                (Some(b), Some(e)) => b < e,
-                _ => true,
-            },
-            _ => true,
-        };
-        if needs_build {
-            let status = Command::new("cargo")
-                .current_dir(env!("CARGO_MANIFEST_DIR"))
-                .args(["build", "--locked", "-p", "utiny-cli", "--bin", "utiny"])
-                .status()
-                .expect("build utiny");
-            assert!(status.success(), "cargo build --bin utiny failed");
-        }
-        candidate
-    })
-}
 
 fn run_cli(cwd: &Path, args: &[&str]) -> Output {
     Command::new(utiny_bin())
@@ -103,7 +74,7 @@ fn write_c_unit(p: &TempProject) {
     p.write("main.c", "int main(void) { return 0; }\n");
     p.write(
         "project.json",
-        "{\"language_profile\":\"c11/0.3\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"],\"stdlib\":true}\n",
+        "{\"language_profile\":\"c11/0.3\",\"target\":\"native\",\"files\":[\"main.c\"],\"stdlib\":true}\n",
     );
 }
 
@@ -215,9 +186,9 @@ fn test_p31d_03_explain_covers_target_code() {
     );
 }
 
-// P3.1d-04: --target-triple without --target native is a usage error.
+// P3.1d-04: --target-triple works with the default native target (no --target needed).
 #[test]
-fn test_p31d_04_requires_native_target() {
+fn test_p31d_04_works_with_default_native_target() {
     let p = TempProject::new("usage");
     write_go_hello(&p);
     let out = run_cli(
@@ -228,16 +199,20 @@ fn test_p31d_04_requires_native_target() {
             ".",
             "--target-triple",
             HOST_TRIPLE,
+            "--emit",
+            "llvm-ir",
             "--out",
-            "app.utir",
+            "app.ll",
         ],
     );
-    assert_eq!(out.status.code(), Some(2), "usage error, exit code 2");
-    let err = stderr_of(&out);
-    assert!(
-        err.contains("--target-triple requires --target native"),
-        "stderr must explain the requirement: {err}"
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "default native target should accept --target-triple: {}",
+        stderr_of(&out)
     );
+    let ll = fs::read_to_string(p.0.join("app.ll")).expect("read app.ll");
+    assert!(ll.contains(HOST_TRIPLE), "expected triple in .ll: {ll}");
 }
 
 // P3.1d-05: the explicit triple reaches clang. Building the other supported

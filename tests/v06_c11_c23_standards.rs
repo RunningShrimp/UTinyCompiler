@@ -36,7 +36,7 @@ impl TempProject {
     fn manifest(&self, profile: &str, files: &[&str]) -> ProjectInput {
         let manifest = json!({
             "language_profile": profile,
-            "target": "utiny-vm64-v2",
+            "target": "native",
             "stdlib": true,
             "modules": [
                 { "id": "main", "files": files }
@@ -494,7 +494,6 @@ fn test_std_explain_deny_warnings_and_parallel_parity() {
         "W-C23-DEPRECATED",
         "E-TYPE-GENERIC-METHOD-IFACE",
         "E-TYPE-STRUCT-LIT-KEY",
-        "E-VM-PANIC",
     ] {
         let rule = base_session
             .explain(code, None)
@@ -503,7 +502,7 @@ fn test_std_explain_deny_warnings_and_parallel_parity() {
         assert!(!rule.summary.is_empty());
     }
 
-    // --deny-warnings upgrades W-C23-NODISCARD to error and blocks .utir build
+    // --deny-warnings upgrades W-C23-NODISCARD to error and blocks build
     let p = TempProject::new();
     p.write(
         "main.c",
@@ -518,7 +517,7 @@ int main(void) { calc(4); return 0; }
         .expect_err("deny_warnings must block W-C23-NODISCARD build");
     assert!(err.diagnostics.iter().any(|d| d.code == "W-C23-NODISCARD"));
 
-    // Multi-module c23/0.4 --jobs 1 == --jobs 4 byte-identical artifact
+    // Multi-module c23/0.4 --jobs 1 == --jobs 4 byte-identical LLVM IR
     let p2 = TempProject::new();
     p2.write(
         "helper.c",
@@ -537,7 +536,7 @@ int main(void) {
     );
     let manifest = json!({
         "language_profile": "c23/0.4",
-        "target": "utiny-vm64-v2",
+        "target": "native",
         "stdlib": true,
         "modules": [
             { "id": "helper", "files": ["helper.c"] },
@@ -547,28 +546,24 @@ int main(void) {
     p2.write("project.json", &manifest.to_string());
     let input2 =
         ProjectInput::from_manifest_file(p2.0.join("project.json")).expect("load manifest");
-    let out1 = p2.0.join("out1.utir");
-    let out4 = p2.0.join("out4.utir");
     let s1 = Session::new().with_jobs(1);
     let s4 = Session::new().with_jobs(4);
-    let id1 = s1
-        .build_project_artifact(&input2, &out1)
-        .expect("jobs 1 build");
-    let id4 = s4
-        .build_project_artifact(&input2, &out4)
-        .expect("jobs 4 build");
-    assert_eq!(id1.identity.artifact_digest, id4.identity.artifact_digest);
-    assert_eq!(fs::read(&out1).unwrap(), fs::read(&out4).unwrap());
-    let b1 = s1.build(&input2).expect("build");
-    let out = b1
-        .program
-        .execute_entry(utiny_compiler::ir::v2::vm::RunLimitsV2::default())
-        .expect("exec");
-    let utiny_compiler::RunOutput::V2(exec) = out;
+    let b1 = s1.build(&input2).expect("jobs 1 build");
+    let b4 = s4.build(&input2).expect("jobs 4 build");
+    let utiny_compiler::CompiledProgram::V2(ir1) = &b1.program;
+    let utiny_compiler::CompiledProgram::V2(ir4) = &b4.program;
+    let ll1 =
+        utiny_backend::codegen::emit_program(ir1, &utiny_backend::spi::CodegenOptions::default())
+            .unwrap();
+    let ll4 =
+        utiny_backend::codegen::emit_program(ir4, &utiny_backend::spi::CodegenOptions::default())
+            .unwrap();
+    assert_eq!(ll1, ll4);
+    let exec = common::native_oracle::run_verified_ir_native(ir1, None, &[], true).expect("exec");
     assert_eq!(
         exec.values,
-        vec![utiny_compiler::ir::v2::vm::VmValue::Int {
-            width: utiny_compiler::ir::v2::types::IntWidth::I32,
+        vec![common::native_oracle::ScalarVal::Int {
+            width: utiny_ir::v2::types::IntWidth::I32,
             signed: true,
             bits: 5,
         }]
@@ -687,7 +682,7 @@ int main(void) {
     );
     let manifest = json!({
         "language_profile": "c23/0.4",
-        "target": "utiny-vm64-v2",
+        "target": "native",
         "stdlib": true,
         "include_dirs": ["src"],
         "files": ["src/main.c", "src/impl.c"]
@@ -696,15 +691,12 @@ int main(void) {
     let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("manifest");
     let session = Session::new().with_jobs(2);
     let built = session.build(&input).expect("build multi-TU C project");
-    let out = built
-        .program
-        .execute_entry(utiny_compiler::ir::v2::vm::RunLimitsV2::default())
-        .expect("exec");
-    let utiny_compiler::RunOutput::V2(exec) = out;
+    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
+    let exec = common::native_oracle::run_verified_ir_native(ir, None, &[], true).expect("exec");
     assert_eq!(
         exec.values,
-        vec![utiny_compiler::ir::v2::vm::VmValue::Int {
-            width: utiny_compiler::ir::v2::types::IntWidth::I32,
+        vec![common::native_oracle::ScalarVal::Int {
+            width: utiny_ir::v2::types::IntWidth::I32,
             signed: true,
             bits: 75,
         }]

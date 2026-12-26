@@ -18,12 +18,11 @@ use utiny_backend::spi::{
     BackendDescriptor, CodegenBackend, CodegenOptions, CodegenOutput, EmitKind,
     native_codegen_error,
 };
-use utiny_compiler::ir::v2::vm::{RunLimitsV2, VmValue, execute_v2_with_output};
 use utiny_compiler::ir::v2::{VerifiedIrV2, VerifiedModuleIrV2};
 use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
 use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
 
-const C11_MANIFEST: &str = "{\"language_profile\":\"c11/0.3\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"],\"stdlib\":true}";
+const C11_MANIFEST: &str = "{\"language_profile\":\"c11/0.3\",\"target\":\"native\",\"files\":[\"main.c\"],\"stdlib\":true}";
 const HELLO: &str = "#include <stdio.h>\nint main(void) { puts(\"hello c11\"); return 7; }\n";
 
 fn build_c11(p: &TempProject, src: &str) -> BuildOutcome {
@@ -42,11 +41,11 @@ fn verified_v2(outcome: &BuildOutcome) -> &VerifiedIrV2 {
 }
 
 fn vm_exit_and_stdout(outcome: &BuildOutcome) -> (i32, Vec<u8>) {
-    let exec = execute_v2_with_output(verified_v2(outcome), RunLimitsV2::default())
-        .expect("VM execution must succeed");
+    let exec = common::native_oracle::run_verified_ir_native(verified_v2(outcome), None, &[], true)
+        .expect("native execution must succeed");
     let exit = match exec.values.first() {
-        Some(VmValue::Int { bits, .. }) => *bits as i64 as i32,
-        _ => 0,
+        Some(common::native_oracle::ScalarVal::Int { bits, .. }) => *bits as i64 as i32,
+        _ => exec.exit_code,
     };
     (exit, exec.stdout)
 }

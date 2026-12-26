@@ -27,7 +27,7 @@ impl TempProject {
         fs::write(
             root.join("project.json"),
             format!(
-                "{{\"language_profile\":\"{profile}\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"]}}"
+                "{{\"language_profile\":\"{profile}\",\"target\":\"native\",\"files\":[\"main.c\"]}}"
             ),
         )
         .expect("write project.json");

@@ -8,7 +8,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use utiny_compiler::ir::v2::vm::{RunLimitsV2, execute_v2_with_output};
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
 use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
 
 struct TempProject(PathBuf);
@@ -38,7 +39,7 @@ fn manifest(forced: Option<&str>) -> String {
         None => String::new(),
     };
     format!(
-        "{{\"language_profile\":\"c11/0.3\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"],\"stdlib\":true{forced_field}}}"
+        "{{\"language_profile\":\"c11/0.3\",\"target\":\"native\",\"files\":[\"main.c\"],\"stdlib\":true{forced_field}}}"
     )
 }
 
@@ -50,7 +51,8 @@ fn build_with(p: &TempProject) -> Result<BuildOutcome, String> {
 
 fn vm_stdout(outcome: &BuildOutcome) -> String {
     let CompiledProgram::V2(verified) = &outcome.program;
-    let exec = execute_v2_with_output(verified, RunLimitsV2::default()).expect("VM must run");
+    let exec =
+        native_oracle::run_verified_ir_native(verified, None, &[], true).expect("VM must run");
     String::from_utf8(exec.stdout).expect("stdout must be utf-8")
 }
 

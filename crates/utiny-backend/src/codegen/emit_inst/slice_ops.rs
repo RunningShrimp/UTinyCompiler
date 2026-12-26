@@ -27,7 +27,7 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                     self.line(format!("{c2} = icmp slt i64 {idx}, {sl}"));
                     let c3 = self.v();
                     self.line(format!("{c3} = and i1 {c1}, {c2}"));
-                    self.guard(c3, "utiny_rt_trap_bounds");
+                    self.guard(c3, "utiny_rt_trap_slice");
                 }
                 let elem_llvm = self.llvm_ty(elem)?;
                 let g = self.v();

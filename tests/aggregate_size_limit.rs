@@ -7,32 +7,18 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use native_oracle::utiny_bin;
 
-fn utiny_bin() -> PathBuf {
-    if let Some(path) = option_env!("CARGO_BIN_EXE_utiny") {
-        return PathBuf::from(path);
-    }
-    let mut p = std::env::current_exe().expect("current_exe");
-    p.pop(); // deps
-    p.pop(); // debug
-    p.push("utiny");
-    if !p.exists() {
-        let st = Command::new("cargo")
-            .args(["build", "--locked", "-p", "utiny-cli", "--bin", "utiny"])
-            .status()
-            .expect("cargo build utiny");
-        assert!(st.success(), "failed to build utiny CLI");
-    }
-    p
-}
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 fn write_project(dir: &std::path::Path, profile: &str, file: &str, source: &str) -> PathBuf {
     std::fs::create_dir_all(dir).expect("mkdir");
     let src = dir.join(file);
     std::fs::write(&src, source).expect("write source");
     let manifest = format!(
-        "{{\"language_profile\":\"{profile}\",\"target\":\"utiny-vm64-v2\",\"files\":[\"{file}\"]}}"
+        "{{\"language_profile\":\"{profile}\",\"target\":\"native\",\"files\":[\"{file}\"]}}"
     );
     let manifest_path = dir.join("project.json");
     std::fs::write(&manifest_path, manifest).expect("write manifest");

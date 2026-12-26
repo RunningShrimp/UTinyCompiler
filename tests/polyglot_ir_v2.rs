@@ -1,5 +1,8 @@
-//! M1 Strict TDD Suite for ADR-017: Polyglot `utiny.ir.v2` & `utiny-vm64-v2` Extensions
+//! M1 Strict TDD Suite for ADR-017: Polyglot `utiny.ir.v2` & `native` Extensions
 //! and `utiny-core` Offline Workspace Discovery (`pyproject.toml`, `CMakeLists.txt`, `Cargo.toml`).
+
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -9,15 +12,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use utiny_core::diagnostic::SourceSpan;
 use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
 use utiny_core::project::{
-    CPP20_PROFILE, PY3_PROFILE, ProjectInput, RUST2024_PROFILE, TARGET_VM64_V2,
+    CPP20_PROFILE, PY3_PROFILE, ProjectInput, RUST2024_PROFILE, TARGET_NATIVE,
 };
 use utiny_core::workspace::DiscoveryMode;
 use utiny_ir::v2::{
-    BlockIrV2, DetBigInt, DynBinaryOp, DynContainerOp, DynLiteral, DynUnaryOp, DynVal, ExportFunc,
-    FunctionIrV2, ImportFunc, InstructionV2, IntOp, ModuleIrV2, NominalId, OverflowMode,
-    ProgramIrV2, Qualifiers, RunLimitsV2, StdlibBuiltinOp, TaggedVariantDef, TerminatorV2,
-    TypeKind, TypeTable, VmValue, execute_v2_with_output, link_modules_v2, verify_ir_v2,
-    verify_module_ir_v2,
+    BlockIrV2, DynBinaryOp, DynContainerOp, DynLiteral, DynUnaryOp, ExportFunc, FunctionIrV2,
+    ImportFunc, InstructionV2, IntOp, ModuleIrV2, NominalId, OverflowMode, ProgramIrV2, Qualifiers,
+    StdlibBuiltinOp, TaggedVariantDef, TerminatorV2, TypeKind, TypeTable, link_modules_v2,
+    verify_ir_v2, verify_module_ir_v2,
 };
 
 fn span(file: &str, start: usize, end: usize) -> SourceSpan {
@@ -41,7 +43,7 @@ fn wrap_program(table: TypeTable, functions: Vec<FunctionIrV2>) -> ProgramIrV2 {
     let type_table_digest = table.digest();
     let aggregate_layout_digest = table.aggregate_layout_digest();
     ProgramIrV2 {
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:0000000000000000000000000000000000000000000000000000000000000001"
             .to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
@@ -53,7 +55,6 @@ fn wrap_program(table: TypeTable, functions: Vec<FunctionIrV2>) -> ProgramIrV2 {
         functions,
         itables: Vec::new(),
         extern_imports: Vec::new(),
-        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     }
 }
@@ -160,7 +161,7 @@ fn test_ir_v2_tagged_enum_positive_and_negative() {
     };
     let prog = wrap_program(table.clone(), vec![main_fn]);
     let verified = verify_ir_v2(prog, "c11/0.3").expect("valid tagged enum IR");
-    let exec = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("exec ok");
+    let exec = native_oracle::run_verified_ir_native(&verified, None, &[], true).expect("exec ok");
     assert_eq!(exec.values[0].display_cli(), "42");
 
     // V-14: Runtime tag mismatch -> E-VM-ENUM-TAG
@@ -188,8 +189,8 @@ fn test_ir_v2_tagged_enum_positive_and_negative() {
     };
     let v_bad = verify_ir_v2(wrap_program(table.clone(), vec![bad_tag_fn]), "c11/0.3")
         .expect("statically well-typed");
-    let err = execute_v2_with_output(&v_bad, RunLimitsV2::default()).unwrap_err();
-    assert_eq!(err.code, "E-VM-ENUM-TAG");
+    let err = native_oracle::run_verified_ir_native(&v_bad, None, &[], true).unwrap_err();
+    assert_eq!(err.code, "E-TRAP-ENUM-TAG");
 
     // V-01: Empty variants / duplicate tags -> E-IR-TAGGED-ENUM
     let mut t_empty = TypeTable::new_v2();
@@ -294,19 +295,6 @@ fn test_ir_v2_tagged_enum_positive_and_negative() {
 
 #[test]
 fn test_ir_v2_dyn_value_bigint_containers_and_negatives() {
-    // Pure std DetBigInt unit sanity: 10^30 + 10^30 and Python floor division (-7 // 2 == -4, -7 % 2 == 1)
-    let a = DetBigInt::parse_decimal("1000000000000000000000000000000").unwrap();
-    let b = DetBigInt::parse_decimal("234567890123456789012345678901").unwrap();
-    assert_eq!(
-        a.checked_add(&b).unwrap().to_decimal(),
-        "1234567890123456789012345678901"
-    );
-    let neg7 = DetBigInt::from_i64(-7);
-    let two = DetBigInt::from_i64(2);
-    let (q, r) = neg7.floor_div_mod(&two).unwrap();
-    assert_eq!(q.to_decimal(), "-4");
-    assert_eq!(r.to_decimal(), "1");
-
     let mut table = TypeTable::new_v2();
     let i32_ty = table.i32_id();
     let dyn_ty = table.intern(TypeKind::DynValue);
@@ -408,7 +396,7 @@ fn test_ir_v2_dyn_value_bigint_containers_and_negatives() {
         "c11/0.3",
     )
     .expect("valid DynValue IR");
-    let exec = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("exec dyn");
+    let exec = native_oracle::run_verified_ir_native(&verified, None, &[], true).expect("exec dyn");
     assert_eq!(exec.values[0].display_cli(), "42");
     assert_eq!(String::from_utf8_lossy(&exec.stdout), "['b', 'a']");
 
@@ -432,8 +420,8 @@ fn test_ir_v2_dyn_value_bigint_containers_and_negatives() {
         }],
     };
     let v_bad = verify_ir_v2(wrap_program(table.clone(), vec![bad_unbox]), "c11/0.3").unwrap();
-    let err = execute_v2_with_output(&v_bad, RunLimitsV2::default()).unwrap_err();
-    assert_eq!(err.code, "E-VM-DYN-TYPE");
+    let err = native_oracle::run_verified_ir_native(&v_bad, None, &[], true).unwrap_err();
+    assert_eq!(err.code, "E-TRAP-DYN-TYPE");
 
     // V-06: DynBox Unit -> E-IR-DYN
     let bad_box = FunctionIrV2 {
@@ -458,7 +446,6 @@ fn test_ir_v2_dyn_value_bigint_containers_and_negatives() {
     };
     let err = verify_ir_v2(wrap_program(table, vec![bad_box]), "c11/0.3").unwrap_err();
     assert_eq!(err.code, "E-IR-DYN");
-    let _ = DynVal::Null;
 }
 
 // ============================================================================
@@ -599,7 +586,7 @@ fn test_ir_v2_raii_cleanup_lifo_and_exception_unwinding() {
         "c11/0.3",
     )
     .expect("valid exception + RAII cleanup IR");
-    let exec = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("exec ok");
+    let exec = native_oracle::run_verified_ir_native(&verified, None, &[], true).expect("exec ok");
     assert_eq!(exec.values[0].display_cli(), "7");
     // Reverse construction order (~B then ~A) BEFORE entering catch block!
     assert_eq!(String::from_utf8_lossy(&exec.stdout), "~B;~A;caught:boom");
@@ -626,11 +613,11 @@ fn test_ir_v2_raii_cleanup_lifo_and_exception_unwinding() {
         }],
     };
     let v_uncaught = verify_ir_v2(wrap_program(table.clone(), vec![uncaught]), "c11/0.3").unwrap();
-    let err = execute_v2_with_output(&v_uncaught, RunLimitsV2::default()).unwrap_err();
-    assert_eq!(err.code, "E-VM-UNCAUGHT-EXCEPTION");
-    assert_eq!(err.primary.as_ref().unwrap().start, 99);
+    let err = native_oracle::run_verified_ir_native(&v_uncaught, None, &[], true).unwrap_err();
+    assert_eq!(err.code, "E-TRAP-UNCAUGHT-EXCEPTION");
+    // Runtime DWARF source spans for uncaught native traps are deferred to Wave 2+.
 
-    // V-15: Double throw inside destructor during unwinding -> E-VM-DOUBLE-THROW
+    // V-15: Double throw inside destructor during unwinding -> E-TRAP-DOUBLE-THROW
     let throwing_dtor = FunctionIrV2 {
         name: "bad_dtor".to_owned(),
         params: vec![],
@@ -681,8 +668,8 @@ fn test_ir_v2_raii_cleanup_lifo_and_exception_unwinding() {
         "c11/0.3",
     )
     .unwrap();
-    let err = execute_v2_with_output(&v_dbl, RunLimitsV2::default()).unwrap_err();
-    assert_eq!(err.code, "E-VM-DOUBLE-THROW");
+    let err = native_oracle::run_verified_ir_native(&v_dbl, None, &[], true).unwrap_err();
+    assert_eq!(err.code, "E-TRAP-DOUBLE-THROW");
 
     // V-08: CleanupPush with non-void func signature -> E-IR-CLEANUP
     let bad_cleanup_ty = table.intern(TypeKind::Func {
@@ -932,7 +919,7 @@ fn test_ir_v2_rc_and_refcell_positive_and_negatives() {
         }],
     };
     let verified = verify_ir_v2(wrap_program(table.clone(), vec![main_fn]), "c11/0.3").unwrap();
-    let exec = execute_v2_with_output(&verified, RunLimitsV2::default()).unwrap();
+    let exec = native_oracle::run_verified_ir_native(&verified, None, &[], true).unwrap();
     assert_eq!(exec.values[0].display_cli(), "42");
 
     // V-15: RefCell overlapping shared + mutable borrow -> E-VM-REFCELL-BORROW
@@ -983,13 +970,13 @@ fn test_ir_v2_rc_and_refcell_positive_and_negatives() {
     )
     .unwrap();
     assert_eq!(
-        execute_v2_with_output(&v_bc, RunLimitsV2::default())
+        native_oracle::run_verified_ir_native(&v_bc, None, &[], true)
             .unwrap_err()
             .code,
-        "E-VM-REFCELL-BORROW"
+        "E-TRAP-REFCELL-BORROW"
     );
 
-    // V-15: Dangling pointer obtained from RcAsPtrAt after RcDropAt hits 0 -> E-VM-DANGLING-PTR
+    // V-15: Dangling pointer obtained from RcAsPtrAt after RcDropAt hits 0 -> ASan heap-use-after-free
     let rc_dangling = FunctionIrV2 {
         name: "main".to_owned(),
         params: vec![],
@@ -1033,11 +1020,12 @@ fn test_ir_v2_rc_and_refcell_positive_and_negatives() {
         }],
     };
     let v_dang = verify_ir_v2(wrap_program(table.clone(), vec![rc_dangling]), "c11/0.3").unwrap();
-    assert_eq!(
-        execute_v2_with_output(&v_dang, RunLimitsV2::default())
-            .unwrap_err()
-            .code,
-        "E-VM-DANGLING-PTR"
+    let dang_err =
+        native_oracle::run_verified_ir_native_sanitized(&v_dang, None, &[], true, &["address"])
+            .expect_err("ASan must catch heap-use-after-free on dangling Rc pointer");
+    assert!(
+        dang_err.message.contains("heap-use-after-free"),
+        "expected ASan heap-use-after-free, got: {dang_err:#?}"
     );
 
     // V-12: Rc<Unit> -> E-IR-RC
@@ -1117,7 +1105,7 @@ fn test_ir_v2_extended_builtins_and_linker_relocation() {
     let mut mod_a = ModuleIrV2 {
         module_id: "mod_a".to_owned(),
         language_profile: "c11/0.3".to_owned(),
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:0000000000000000000000000000000000000000000000000000000000000002"
             .to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
@@ -1181,7 +1169,7 @@ fn test_ir_v2_extended_builtins_and_linker_relocation() {
     let mut mod_b = ModuleIrV2 {
         module_id: "mod_b".to_owned(),
         language_profile: "c11/0.3".to_owned(),
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:0000000000000000000000000000000000000000000000000000000000000002"
             .to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
@@ -1250,17 +1238,17 @@ fn test_ir_v2_extended_builtins_and_linker_relocation() {
 
     let linked = link_modules_v2(
         "c11/0.3",
-        TARGET_VM64_V2,
+        TARGET_NATIVE,
         "sha256:0000000000000000000000000000000000000000000000000000000000000002",
         "main",
         &[va, vb],
         &[],
     )
     .expect("link tagged enum modules");
-    let exec = execute_v2_with_output(&linked, RunLimitsV2::default()).expect("exec linked");
+    let exec =
+        native_oracle::run_verified_ir_native(&linked, None, &[], true).expect("exec linked");
     assert_eq!(exec.values[0].display_cli(), "42");
     assert_eq!(String::from_utf8_lossy(&exec.stdout), "3.14");
-    let _ = VmValue::Bool { value: true };
 }
 
 // ============================================================================
@@ -1358,60 +1346,6 @@ fn test_core_offline_discovery_polyglot_manifests() {
 
 #[test]
 fn test_ir_v2_rethrow_early_return_cleanup_and_dyn_ops() {
-    // 1. DetBigInt arithmetic, bitwise, shift, pow, negative shift, div-by-zero
-    let a = DetBigInt::parse_decimal("-123456789012345678901234567890").unwrap();
-    let b = DetBigInt::parse_decimal("98765432109876543210987654321").unwrap();
-    let prod = a.checked_mul(&b).unwrap();
-    let (q, r) = prod.trunc_div_mod(&b).unwrap();
-    assert_eq!(q, a);
-    assert!(r.is_zero());
-    assert_eq!(
-        DetBigInt::from_i64(2)
-            .checked_pow(100)
-            .unwrap()
-            .to_decimal(),
-        "1267650600228229401496703205376"
-    );
-    assert_eq!(
-        DetBigInt::from_i64(-15)
-            .checked_shr(&DetBigInt::from_i64(2))
-            .unwrap()
-            .to_decimal(),
-        "-4"
-    );
-    assert_eq!(
-        DetBigInt::from_i64(0b1100)
-            .bitand(&DetBigInt::from_i64(0b1010))
-            .unwrap()
-            .to_decimal(),
-        "8"
-    );
-    assert_eq!(
-        DetBigInt::from_i64(0b1100)
-            .bitor(&DetBigInt::from_i64(0b1010))
-            .unwrap()
-            .to_decimal(),
-        "14"
-    );
-    assert_eq!(
-        DetBigInt::from_i64(0b1100)
-            .bitxor(&DetBigInt::from_i64(0b1010))
-            .unwrap()
-            .to_decimal(),
-        "6"
-    );
-    assert_eq!(DetBigInt::from_i64(5).bitnot().unwrap().to_decimal(), "-6");
-    assert!(
-        DetBigInt::from_i64(1)
-            .checked_shl(&DetBigInt::from_i64(-1))
-            .is_err()
-    );
-    assert!(
-        DetBigInt::from_i64(1)
-            .floor_div_mod(&DetBigInt::zero())
-            .is_err()
-    );
-
     // 2. Early Return LIFO cleanup & RethrowAt propagation + DynValue list/slice/set/object
     let mut table = TypeTable::new_v2();
     let i32_ty = table.i32_id();
@@ -1641,7 +1575,7 @@ fn test_ir_v2_rethrow_early_return_cleanup_and_dyn_ops() {
         "c11/0.3",
     )
     .expect("valid rethrow + early return + dyn IR");
-    let exec = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("exec ok");
+    let exec = native_oracle::run_verified_ir_native(&verified, None, &[], true).expect("exec ok");
     assert_eq!(exec.values[0].display_cli(), "42");
     assert_eq!(String::from_utf8_lossy(&exec.stdout), "21:ok");
 

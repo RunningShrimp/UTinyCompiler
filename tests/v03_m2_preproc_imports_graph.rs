@@ -94,7 +94,7 @@ int main(void) {
         "project.json",
         r#"{
   "language_profile": "c11/0.3",
-  "target": "utiny-vm64-v2",
+  "target": "native",
   "include_dirs": ["inc"],
   "defines": {"SCALE": "4"},
   "files": ["main.c"]
@@ -123,7 +123,7 @@ int main(void) {
     );
     p_miss.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"]}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"]}"#,
     );
     let r_miss = check_resp(
         &Session::new(),
@@ -140,7 +140,7 @@ int main(void) {
     );
     p_mac.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"]}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"]}"#,
     );
     let r_mac = check_resp(
         &Session::new(),
@@ -310,7 +310,7 @@ fn test_v03_m2_edge_cases_and_c11_graph() {
     );
     p.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","include_dirs":["inc"],"files":["main.c"]}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","include_dirs":["inc"],"files":["main.c"]}"#,
     );
     let inp = ProjectInput::from_manifest_file(p.0.join("project.json")).unwrap();
     // ALL_OK=1, CALC=4+8=12, SUM2(12,1)=13, ln>0=1 => 15
@@ -348,7 +348,7 @@ fn test_v03_m2_edge_cases_and_c11_graph() {
         pe.write("main.c", src);
         pe.write(
             "project.json",
-            r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"]}"#,
+            r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"]}"#,
         );
         let r = check_resp(
             &Session::new(),

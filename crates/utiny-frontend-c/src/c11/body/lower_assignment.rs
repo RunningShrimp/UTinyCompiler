@@ -91,6 +91,10 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             if let Some(op) = compound {
                 let res_ty = self.lower_binary(op, lhs, rhs, span)?;
                 self.emit_implicit_convert(&res_ty, &leaf_ty, span)?;
+            } else if matches!(leaf_ty, C11Type::Pointer { .. } | C11Type::FuncPtr { .. })
+                && rhs.const_int_value(self.env) == Some(0)
+            {
+                self.lower_expr_converted(rhs, &leaf_ty)?;
             } else {
                 let rty = self.lower_expr(rhs)?;
                 self.check_implicit_narrowing(rhs, &rty, &leaf_ty, None);

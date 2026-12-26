@@ -1,3 +1,5 @@
+mod common_bin;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,7 +43,7 @@ impl Project {
         fs::write(
             &manifest,
             format!(
-                r#"{{"language_profile":"{profile}","target":"utiny-vm64-v2","files":[{}]}}"#,
+                r#"{{"language_profile":"{profile}","target":"native","files":[{}]}}"#,
                 files.join(",")
             ),
         )
@@ -74,26 +76,27 @@ impl Project {
         ])
     }
 
-    fn run(&self, path: &Path) -> Output {
+    fn build_ll(&self, path: &Path) -> Output {
+        let cache = self.root.join("cache");
         self.command([
-            OsStr::new("run"),
-            OsStr::new("--artifact"),
+            OsStr::new("--cache-dir"),
+            cache.as_os_str(),
+            OsStr::new("build"),
+            OsStr::new("--manifest"),
+            self.manifest.as_os_str(),
+            OsStr::new("--emit"),
+            OsStr::new("llvm-ir"),
+            OsStr::new("--out"),
             path.as_os_str(),
         ])
     }
 
-    fn run_with_max_steps(&self, path: &Path, max_steps: &str) -> Output {
-        self.command([
-            OsStr::new("run"),
-            OsStr::new("--artifact"),
-            path.as_os_str(),
-            OsStr::new("--max-steps"),
-            OsStr::new(max_steps),
-        ])
+    fn run_native(&self, path: &Path) -> Output {
+        Command::new(path).output().expect("execute native binary")
     }
 
     fn command(&self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_utiny"))
+        Command::new(common_bin::utiny_bin())
             .current_dir(&self.root)
             .args(args)
             .output()
@@ -117,13 +120,6 @@ fn assert_exit(output: &Output, code: i32) {
     );
 }
 
-fn assert_result(output: &Output, value: &str) {
-    assert_exit(output, 0);
-    let stdout = std::str::from_utf8(&output.stdout).expect("output must be UTF-8");
-    let expected = format!("language_result: {value}");
-    assert!(stdout.lines().any(|line| line == expected), "{stdout}");
-}
-
 fn assert_stderr(output: &Output, expected: &str) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(expected), "stderr: {stderr}");
@@ -141,19 +137,19 @@ fn output_field<'a>(output: &'a Output, key: &str) -> &'a str {
 #[test]
 fn c11_cold_build_run() {
     let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
-    let artifact = project.root.join("program.utir");
+    let exe = project.root.join("program.bin");
 
-    assert_exit(&project.build(&artifact), 0);
-    assert_result(&project.run(&artifact), "6");
+    assert_exit(&project.build(&exe), 0);
+    assert_exit(&project.run_native(&exe), 6);
 }
 
 #[test]
 fn go1_cold_build_run() {
     let project = Project::new("go1/0.2", "main.go", "package main\n\nfunc main() {}\n");
-    let artifact = project.root.join("program.utir");
+    let exe = project.root.join("program.bin");
 
-    assert_exit(&project.build(&artifact), 0);
-    assert_result(&project.run(&artifact), "unit");
+    assert_exit(&project.build(&exe), 0);
+    assert_exit(&project.run_native(&exe), 0);
 }
 
 #[test]
@@ -167,10 +163,10 @@ fn go1_run_wraps_typed_int_arithmetic() {
                       value = value / zero\n\
                   }\n";
     let project = Project::new("go1/0.2", "main.go", source);
-    let artifact = project.root.join("program.utir");
+    let exe = project.root.join("program.bin");
 
-    assert_exit(&project.build(&artifact), 0);
-    assert_result(&project.run(&artifact), "unit");
+    assert_exit(&project.build(&exe), 0);
+    assert_exit(&project.run_native(&exe), 0);
 }
 
 #[test]
@@ -184,116 +180,60 @@ fn go1_run_short_circuits_boolean_operators() {
                       zero = 1 / zero\n\
                   }\n";
     let project = Project::new("go1/0.2", "main.go", source);
-    let artifact = project.root.join("program.utir");
+    let exe = project.root.join("program.bin");
 
-    assert_exit(&project.build(&artifact), 0);
-    assert_result(&project.run(&artifact), "unit");
+    assert_exit(&project.build(&exe), 0);
+    assert_exit(&project.run_native(&exe), 0);
 }
 
 #[test]
-fn repeated_builds_produce_identical_artifacts() {
+fn repeated_builds_produce_identical_llvm_ir() {
     let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
-    let first = project.root.join("first.utir");
-    let second = project.root.join("second.utir");
+    let first = project.root.join("first.ll");
+    let second = project.root.join("second.ll");
 
-    assert_exit(&project.build(&first), 0);
-    assert_exit(&project.build(&second), 0);
+    assert_exit(&project.build_ll(&first), 0);
+    assert_exit(&project.build_ll(&second), 0);
     assert_eq!(
-        fs::read(first).expect("read first artifact"),
-        fs::read(second).expect("read second artifact")
+        fs::read(first).expect("read first ll"),
+        fs::read(second).expect("read second ll")
     );
 }
 
 #[test]
 fn c11_artifact_runs_after_sources_are_removed() {
-    let project = Project::new("c11/0.2", "main.c", "int main(void) { return 256; }\n");
-    let artifact = project.root.join("program.utir");
-    assert_exit(&project.build(&artifact), 0);
+    let project = Project::new("c11/0.2", "main.c", "int main(void) { return 42; }\n");
+    let exe = project.root.join("program.bin");
+    assert_exit(&project.build(&exe), 0);
     fs::remove_file(&project.source).expect("remove fixture source");
     fs::remove_file(&project.manifest).expect("remove fixture manifest");
 
-    assert_result(&project.run(&artifact), "256");
+    assert_exit(&project.run_native(&exe), 42);
 }
 
 #[test]
 fn failed_build_preserves_previous_artifact() {
     let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
-    let artifact = project.root.join("program.utir");
-    assert_exit(&project.build(&artifact), 0);
-    let before = fs::read(&artifact).expect("read previous artifact");
+    let exe = project.root.join("program.bin");
+    assert_exit(&project.build(&exe), 0);
+    let before = fs::read(&exe).expect("read previous artifact");
     fs::write(&project.source, "int main(void) { return ; }\n").expect("write invalid source");
 
-    let failed = project.build(&artifact);
+    let failed = project.build(&exe);
     assert_exit(&failed, 1);
     assert_stderr(&failed, "main.c");
-    assert_eq!(
-        fs::read(&artifact).expect("read protected artifact"),
-        before
-    );
+    assert_eq!(fs::read(&exe).expect("read protected artifact"), before);
 }
 
 #[test]
 fn failed_build_does_not_create_an_artifact() {
     let project = Project::new("go1/0.2", "main.go", "package main\nfunc main( {}\n");
-    let artifact = project.root.join("program.utir");
+    let exe = project.root.join("program.bin");
 
-    let failed = project.build(&artifact);
+    let failed = project.build(&exe);
     assert_exit(&failed, 1);
     assert_stderr(&failed, "main.go");
-    assert!(!artifact.exists());
-}
-
-#[test]
-fn run_checks_expected_snapshot_and_digest() {
-    let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
-    let artifact = project.root.join("program.utir");
-    let build = project.build(&artifact);
-    assert_exit(&build, 0);
-    let snapshot = output_field(&build, "snapshot_id");
-    let digest = output_field(&build, "artifact_digest");
-    let different_hash = format!("sha256:{}", "0".repeat(64));
-    let run = |expected_snapshot: &str, expected_digest: &str| {
-        project.command([
-            OsStr::new("run"),
-            OsStr::new("--artifact"),
-            artifact.as_os_str(),
-            OsStr::new("--expect-snapshot"),
-            OsStr::new(expected_snapshot),
-            OsStr::new("--expect-digest"),
-            OsStr::new(expected_digest),
-        ])
-    };
-
-    assert_result(&run(snapshot, digest), "6");
-    for (snapshot, digest, field) in [
-        (different_hash.as_str(), digest, "snapshot"),
-        (snapshot, different_hash.as_str(), "digest"),
-    ] {
-        let failed = run(snapshot, digest);
-        assert_exit(&failed, 2);
-        assert_stderr(&failed, field);
-        assert!(failed.stdout.is_empty());
-    }
-}
-
-#[test]
-fn run_rejects_a_tampered_artifact() {
-    let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
-    let artifact = project.root.join("program.utir");
-    assert_exit(&project.build(&artifact), 0);
-    let original = fs::read_to_string(&artifact).expect("read artifact");
-    let marker = "\"bits\":6";
-    assert!(
-        original.contains(marker),
-        "artifact must contain the C11 return constant"
-    );
-    fs::write(&artifact, original.replacen(marker, "\"bits\":7", 1))
-        .expect("mutate artifact payload");
-
-    let failed = project.run(&artifact);
-    assert_exit(&failed, 2);
-    assert_stderr(&failed, "digest");
-    assert!(failed.stdout.is_empty());
+    assert!(!exe.exists());
 }
 
 #[test]
@@ -305,65 +245,33 @@ fn build_checks_all_listed_translation_units() {
             ("unused.c", "invalid C11"),
         ],
     );
-    let artifact = project.root.join("program.utir");
+    let exe = project.root.join("program.bin");
 
-    let failed = project.build(&artifact);
+    let failed = project.build(&exe);
     assert_exit(&failed, 1);
     assert_stderr(&failed, "unused.c:");
     assert_stderr(&failed, "E-C11-SYNTAX");
-    assert!(!artifact.exists());
-}
-
-#[test]
-fn invalid_run_option_returns_usage_error() {
-    let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
-    let artifact = project.root.join("program.utir");
-    assert_exit(&project.build(&artifact), 0);
-
-    let failed = project.command([
-        OsStr::new("run"),
-        OsStr::new("--artifact"),
-        artifact.as_os_str(),
-        OsStr::new("--max-steps"),
-        OsStr::new("not-a-number"),
-    ]);
-    assert_exit(&failed, 2);
-    assert_stderr(&failed, "max-steps");
-    assert!(failed.stdout.is_empty());
-}
-
-// TEST-IR-05: C11 `return 6;` executes in 2 VM v2 steps (constant + return).
-#[test]
-fn run_enforces_max_steps_at_instruction_boundary() {
-    let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
-    let artifact = project.root.join("program.utir");
-    assert_exit(&project.build(&artifact), 0);
-
-    assert_result(&project.run_with_max_steps(&artifact, "2"), "6");
-    let exhausted = project.run_with_max_steps(&artifact, "1");
-    assert_exit(&exhausted, 1);
-    assert_stderr(&exhausted, "error[E-VM-BUDGET]:");
-    assert!(exhausted.stdout.is_empty());
+    assert!(!exe.exists());
 }
 
 #[test]
 fn malformed_manifest_is_rejected_before_publishing() {
     let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
-    let artifact = project.root.join("program.utir");
+    let exe = project.root.join("program.bin");
     fs::write(&project.manifest, "{").expect("write malformed manifest");
 
-    let failed = project.build(&artifact);
+    let failed = project.build(&exe);
     assert_exit(&failed, 2);
     assert_stderr(&failed, "E-MANIFEST-DECODE");
     assert!(failed.stdout.is_empty());
-    assert!(!artifact.exists());
+    assert!(!exe.exists());
 }
 
 #[test]
 fn conflicting_build_options_are_rejected_before_publishing() {
     let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
-    let first = project.root.join("first.utir");
-    let second = project.root.join("second.utir");
+    let first = project.root.join("first.bin");
+    let second = project.root.join("second.bin");
 
     let failed = project.command([
         OsStr::new("build"),
@@ -385,34 +293,34 @@ fn conflicting_build_options_are_rejected_before_publishing() {
 fn failed_artifact_publish_cleans_up_temporary_output() {
     let project = Project::new("c11/0.2", "main.c", "int main(void) { return 6; }\n");
     let output_dir = project.root.join("output");
-    let artifact = output_dir.join("program.utir");
-    fs::create_dir_all(&artifact).expect("create directory at the output path");
-    let preserved = artifact.join("preserve-me.txt");
+    let exe = output_dir.join("program.bin");
+    fs::create_dir_all(&exe).expect("create directory at the output path");
+    let preserved = exe.join("preserve-me.txt");
     fs::write(&preserved, "keep").expect("write existing file");
 
-    let failed = project.build(&artifact);
-    assert_exit(&failed, 2);
-    assert_stderr(&failed, "E-ARTIFACT-WRITE");
+    let failed = project.build(&exe);
+    assert_exit(&failed, 1);
+    assert_stderr(&failed, "E-NATIVE-LINKER-FAILED");
     assert!(failed.stdout.is_empty());
     assert_eq!(fs::read(&preserved).expect("read preserved file"), b"keep");
     let entries: Vec<_> = fs::read_dir(&output_dir)
         .expect("read output directory")
         .map(|entry| entry.expect("read directory entry").path())
         .collect();
-    assert_eq!(entries, [artifact]);
+    assert_eq!(entries, [exe]);
 }
 
 #[test]
 fn source_diagnostic_reports_structured_context() {
     let project = Project::new("c11/0.2", "main.c", "int main(void) { return ; }\n");
-    let artifact = project.root.join("program.utir");
+    let exe = project.root.join("program.bin");
 
-    let failed = project.build(&artifact);
+    let failed = project.build(&exe);
     assert_exit(&failed, 1);
     let stderr = String::from_utf8_lossy(&failed.stderr);
     assert!(stderr.contains("error[E-TYPE-RETURN]:"), "stderr: {stderr}");
     assert!(stderr.contains("--> main.c:1:18"), "stderr: {stderr}");
-    assert!(!artifact.exists());
+    assert!(!exe.exists());
 }
 
 #[test]
@@ -422,9 +330,9 @@ fn type_diagnostic_reports_expected_and_actual_context() {
         "main.go",
         "package main\nfunc main() { if 1 { return } }\n",
     );
-    let artifact = project.root.join("program.utir");
+    let exe = project.root.join("program.bin");
 
-    let failed = project.build(&artifact);
+    let failed = project.build(&exe);
     assert_exit(&failed, 1);
     let stderr = String::from_utf8_lossy(&failed.stderr);
     assert!(
@@ -436,33 +344,27 @@ fn type_diagnostic_reports_expected_and_actual_context() {
         "stderr: {stderr}"
     );
     assert!(stderr.contains("--> main.go:2:18"), "stderr: {stderr}");
-    assert!(!artifact.exists());
+    assert!(!exe.exists());
 }
 
 #[test]
-fn runtime_fault_reports_runtime_category_and_source_context() {
+fn runtime_fault_traps_natively_with_safety_checks() {
     let project = Project::new(
         "go1/0.2",
         "main.go",
         "package main\nfunc main() { var zero int; zero = 1 / zero }\n",
     );
-    let artifact = project.root.join("program.utir");
+    let exe = project.root.join("program.bin");
 
-    assert_exit(&project.build(&artifact), 0);
-    let failed = project.run(&artifact);
+    assert_exit(&project.build(&exe), 0);
+    let failed = project.run_native(&exe);
     assert_exit(&failed, 1);
-    let stderr = String::from_utf8_lossy(&failed.stderr);
-    assert!(
-        stderr.contains("error[E-VM-DIVIDE-BY-ZERO]:"),
-        "stderr: {stderr}"
-    );
-    assert!(stderr.contains("main.go:50..51"), "stderr: {stderr}");
+    assert_stderr(&failed, "utiny runtime trap:");
     assert!(failed.stdout.is_empty());
 }
 
-// TEST-IR-06: C11 checked overflow is a runtime fault at the arithmetic expression span.
 #[test]
-fn c11_overflow_reports_the_operator_span() {
+fn c11_overflow_traps_natively_with_safety_checks() {
     let source = "int value(int a) { return a + 1; }\n";
     let project = Project::with_files(
         "c11/0.2",
@@ -474,16 +376,12 @@ fn c11_overflow_reports_the_operator_span() {
             ("value.c", source),
         ],
     );
-    let artifact = project.root.join("program.utir");
-    assert_exit(&project.build(&artifact), 0);
+    let exe = project.root.join("program.bin");
+    assert_exit(&project.build(&exe), 0);
 
-    let failed = project.run(&artifact);
+    let failed = project.run_native(&exe);
     assert_exit(&failed, 1);
-    assert_stderr(&failed, "error[E-VM-OVERFLOW]:");
-    // C11/IR v2 attributes runtime overflow to the full binary expression `a + 1`.
-    let expr = "a + 1";
-    let start = source.find(expr).unwrap();
-    assert_stderr(&failed, &format!("value.c:{start}..{}", start + expr.len()));
+    assert_stderr(&failed, "utiny runtime trap:");
 }
 
 #[test]
@@ -497,14 +395,14 @@ fn check_accepts_both_profiles_without_main() {
         ),
     ] {
         let project = Project::new(profile, filename, source);
-        let artifact = project.root.join("program.utir");
+        let exe = project.root.join("program.bin");
         let checked = project.check();
         assert_exit(&checked, 0);
         assert!(output_field(&checked, "snapshot_id").starts_with("sha256:"));
-        assert!(!artifact.exists());
+        assert!(!exe.exists());
         assert!(project.root.join(".utiny/cache/parse-v1").is_dir());
-        assert_exit(&project.build(&artifact), 1);
-        assert!(!artifact.exists());
+        assert_exit(&project.build(&exe), 1);
+        assert!(!exe.exists());
     }
 }
 
@@ -521,7 +419,7 @@ fn check_rejects_invalid_go1_types_without_publishing() {
     assert_stderr(&failed, "error[E-TYPE-RETURN]:");
     assert_stderr(&failed, "expected `int`, found `bool`");
     assert_stderr(&failed, "lib.go:2:28");
-    assert!(!project.root.join("program.utir").exists());
+    assert!(!project.root.join("program.bin").exists());
     assert!(project.root.join(".utiny/cache/parse-v1").is_dir());
 }
 
@@ -537,10 +435,10 @@ fn c11_multifile_build_calls_a_function_with_a_visible_prototype() {
             ("math.c", "int minus(int a, int b) { return a - b; }"),
         ],
     );
-    let artifact = project.root.join("program.utir");
+    let exe = project.root.join("program.bin");
 
-    assert_exit(&project.build(&artifact), 0);
-    assert_result(&project.run(&artifact), "42");
+    assert_exit(&project.build(&exe), 0);
+    assert_exit(&project.run_native(&exe), 42);
 }
 
 #[test]
@@ -553,10 +451,10 @@ fn c11_run_sums_with_a_three_clause_loop() {
                       return total;\n\
                   }\n";
     let project = Project::new("c11/0.2", "main.c", source);
-    let artifact = project.root.join("program.utir");
+    let exe = project.root.join("program.bin");
 
-    assert_exit(&project.build(&artifact), 0);
-    assert_result(&project.run(&artifact), "6");
+    assert_exit(&project.build(&exe), 0);
+    assert_exit(&project.run_native(&exe), 6);
 }
 
 #[test]
@@ -574,10 +472,10 @@ fn go1_multifile_build_links_package_functions() {
             ),
         ],
     );
-    let artifact = project.root.join("program.utir");
+    let exe = project.root.join("program.bin");
 
-    assert_exit(&project.build(&artifact), 0);
-    assert_result(&project.run(&artifact), "unit");
+    assert_exit(&project.build(&exe), 0);
+    assert_exit(&project.run_native(&exe), 0);
 }
 
 #[test]
@@ -595,33 +493,10 @@ fn go1_run_sums_with_a_three_clause_loop() {
                       return total\n\
                   }\n";
     let project = Project::new("go1/0.2", "main.go", source);
-    let artifact = project.root.join("program.utir");
+    let exe = project.root.join("program.bin");
 
-    assert_exit(&project.build(&artifact), 0);
-    assert_result(&project.run(&artifact), "unit");
-}
-
-#[test]
-fn run_honors_explicit_call_depth_limit() {
-    let project = Project::new(
-        "go1/0.2",
-        "main.go",
-        "package main\nfunc main() { recurse() }\nfunc recurse() { recurse() }\n",
-    );
-    let artifact = project.root.join("program.utir");
-    assert_exit(&project.build(&artifact), 0);
-
-    let failed = project.command([
-        OsStr::new("run"),
-        OsStr::new("--artifact"),
-        artifact.as_os_str(),
-        OsStr::new("--max-frames"),
-        OsStr::new("2"),
-        OsStr::new("--max-steps"),
-        OsStr::new("5"),
-    ]);
-    assert_exit(&failed, 1);
-    assert_stderr(&failed, "E-VM-FRAME-BUDGET");
+    assert_exit(&project.build(&exe), 0);
+    assert_exit(&project.run_native(&exe), 0);
 }
 
 // TEST-IR-06: Source locals at the target limit check and build, and overflow is located.
@@ -655,23 +530,22 @@ fn t04_local_slot_limit_is_consistent_for_check_and_build() {
         }
         let boundary = Project::new(profile, filename, &format!("{source}{end}"));
         assert_exit(&boundary.check(), 0);
-        assert_exit(&boundary.build(&boundary.root.join("program.utir")), 0);
+        assert_exit(&boundary.build(&boundary.root.join("program.bin")), 0);
 
         if profile == "go1/0.2" {
-            // Omit `_ = x1024` so E-LOCAL-SLOT-LIMIT is reported without a cascading E-GO1-BIND.
             writeln!(source, "var x1024 int").unwrap();
         } else {
             writeln!(source, "int x1024 = 0;").unwrap();
         }
         source.push_str(end);
         let project = Project::new(profile, filename, &source);
-        let artifact = project.root.join("program.utir");
-        for failed in [project.check(), project.build(&artifact)] {
+        let exe = project.root.join("program.bin");
+        for failed in [project.check(), project.build(&exe)] {
             assert_exit(&failed, 1);
             assert_stderr(&failed, "error[E-LOCAL-SLOT-LIMIT]:");
             assert_stderr(&failed, &format!("--> {filename}:{expected_line}:"));
             assert_stderr(&failed, "expected `1024`, found `1025`");
         }
-        assert!(!artifact.exists());
+        assert!(!exe.exists());
     }
 }

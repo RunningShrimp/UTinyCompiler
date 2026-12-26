@@ -31,7 +31,7 @@ impl Drop for TempProject {
 fn build(p: &TempProject, profile: &str, src: &str) -> Result<String, String> {
     p.write("main.c", src);
     let manifest = format!(
-        "{{\"language_profile\":\"{profile}\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.c\"],\"stdlib\":true}}"
+        "{{\"language_profile\":\"{profile}\",\"target\":\"native\",\"files\":[\"main.c\"],\"stdlib\":true}}"
     );
     p.write("project.json", &manifest);
     let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");

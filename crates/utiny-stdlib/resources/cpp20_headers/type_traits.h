@@ -12,7 +12,7 @@ namespace std {
     struct is_pointer<T*> { static constexpr bool value = true; };
     // [meta.trans.sig]: make_unsigned_t<T> maps integral types to their
     // unsigned counterparts. Approximation: LP64 data model, the only sizes
-    // the deterministic VM target (utiny-vm64-v2) materializes.
+    // the native IR backend materializes.
     template <typename T> using make_unsigned_t = unsigned long;
     // Approximations for the fmt residual anchors: conditional<B,T,F> always
     // resolves to T (the branch the fixture's call sites rely on), remove_cv

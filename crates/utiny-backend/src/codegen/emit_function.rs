@@ -24,18 +24,19 @@ impl<'a> Emitter<'a> {
             .map(|(i, (t, &ty))| format!("{} %arg{i}", abi_cc::typed(self.table, ty, t)))
             .collect::<Vec<_>>()
             .join(", ");
+        let san_attrs = self.sanitizer_attr_suffix();
         match dbg_ref {
             Some(dbg) => {
                 let _ = writeln!(
                     out,
-                    "define {vis}{ret_decl} {}({param_list}) !dbg !{dbg} {{",
+                    "define {vis}{ret_decl} {}({param_list}){san_attrs} !dbg !{dbg} {{",
                     llvm_name(&name)
                 );
             }
             None => {
                 let _ = writeln!(
                     out,
-                    "define {vis}{ret_decl} {}({param_list}) {{",
+                    "define {vis}{ret_decl} {}({param_list}){san_attrs} {{",
                     llvm_name(&name)
                 );
             }
@@ -142,7 +143,7 @@ impl<'a> Emitter<'a> {
             let clo_vis = self.fn_visibility(&format!("{name}$clo"));
             let _ = writeln!(
                 out,
-                "define {clo_vis}{ret2_decl} {clo_name}({clo_params}) {{"
+                "define {clo_vis}{ret2_decl} {clo_name}({clo_params}){san_attrs} {{"
             );
             let _ = writeln!(out, "entry:");
             if f.results.is_empty() {

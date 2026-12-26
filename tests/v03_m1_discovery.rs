@@ -42,7 +42,7 @@ fn test_v03_m1_capabilities_and_profile_isolation() {
     let registry = FrontendRegistry::builtin();
     for profile in ["c11/0.3", "go1/0.3"] {
         let frontend = registry.get(profile).expect("profile registered");
-        assert_eq!(frontend.descriptor().target, "utiny-vm64-v2");
+        assert_eq!(frontend.descriptor().target, "native");
         assert!(frontend.descriptor().supports_workspace_manifest);
     }
 
@@ -51,7 +51,7 @@ fn test_v03_m1_capabilities_and_profile_isolation() {
     p.write("main.c", "int main(void) { return 0; }\n");
     p.write(
         "project.json",
-        r#"{"language_profile":"c11/0.2","target":"utiny-vm64-v2","files":["main.c"],"include_dirs":["inc"]}"#,
+        r#"{"language_profile":"c11/0.2","target":"native","files":["main.c"],"include_dirs":["inc"]}"#,
     );
     let err = ProjectInput::from_manifest_file(p.0.join("project.json")).unwrap_err();
     assert_eq!(err.code, "E-PROJECT-MANIFEST");
@@ -178,7 +178,7 @@ fn test_v03_m1_discovery_rejects_escapes_symlinks_and_duplicates() {
         "project.json",
         r#"{
   "language_profile": "c11/0.3",
-  "target": "utiny-vm64-v2",
+  "target": "native",
   "modules": [
     {"id": "dup", "files": ["a.c"]},
     {"id": "dup", "files": ["b.c"]}
@@ -213,7 +213,7 @@ fn test_v03_m1_extended_manifest_auto_root_and_build_tags() {
         "project.json",
         r#"{
   "language_profile": "c11/0.3",
-  "target": "utiny-vm64-v2",
+  "target": "native",
   "include_dirs": ["inc"],
   "defines": {"VER": "3"},
   "stdlib": true,
@@ -249,7 +249,7 @@ fn test_v03_m1_extended_manifest_auto_root_and_build_tags() {
     p_dg.write("main.go", "package main\nfunc main() {}\n");
     p_dg.write(
         "project.json",
-        r#"{"language_profile":"go1/0.3","target":"utiny-vm64-v2","discovery":"go_mod"}"#,
+        r#"{"language_profile":"go1/0.3","target":"native","discovery":"go_mod"}"#,
     );
     let dg = ProjectInput::from_manifest_file(p_dg.0.join("project.json")).expect("go_mod json");
     assert_eq!(dg.manifest.files, vec!["main.go"]);
@@ -270,7 +270,7 @@ fn test_v03_m1_extended_manifest_auto_root_and_build_tags() {
     );
     p_dc.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","discovery":"compile_commands"}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","discovery":"compile_commands"}"#,
     );
     let dc = ProjectInput::from_manifest_file(p_dc.0.join("project.json")).expect("ccdb json");
     let ws = dc.capture_workspace().expect("ws");
@@ -319,7 +319,7 @@ fn test_v03_m1_extended_manifest_auto_root_and_build_tags() {
     );
     p_bad.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":[]}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","files":[]}"#,
     );
     assert_eq!(
         ProjectInput::from_manifest_file(p_bad.0.join("project.json"))

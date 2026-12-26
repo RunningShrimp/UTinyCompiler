@@ -19,6 +19,11 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 let total_bytes = if *count_on_stack {
                     let (cty, cv) = self.pop()?;
                     let c64 = self.widen_i64(cty, &cv)?;
+                    if self.em.opts.safety_checks {
+                        let ok = self.v();
+                        self.line(format!("{ok} = icmp sgt i64 {c64}, 0"));
+                        self.guard(ok, "utiny_rt_trap_bounds");
+                    }
                     self.line(format!(
                         "{slot} = alloca {elem_llvm}, i64 {c64}, align {align}"
                     ));

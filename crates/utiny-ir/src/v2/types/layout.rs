@@ -69,9 +69,14 @@ impl TypeTable {
             TypeKind::Float { width } => Some(width.bytes()),
             TypeKind::Complex { elem } => Some(elem.bytes() * 2),
             TypeKind::String | TypeKind::Interface { .. } => Some(16),
+            TypeKind::Func {
+                is_closure: true, ..
+            } => Some(16),
             TypeKind::Slice { .. } => Some(24),
             TypeKind::Pointer { .. }
-            | TypeKind::Func { .. }
+            | TypeKind::Func {
+                is_closure: false, ..
+            }
             | TypeKind::Map { .. }
             | TypeKind::Chan { .. }
             | TypeKind::DynValue

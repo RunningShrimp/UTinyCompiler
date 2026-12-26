@@ -88,16 +88,6 @@ pub(super) fn add_std_alignment_rules(reg: &mut ExplainRegistry) {
                 "edit",
                 "struct_literal",
             ),
-            (
-                "E-VM-PANIC",
-                "runtime_fault",
-                "execute",
-                "unrecovered Go panic during deterministic execution",
-                "a `panic(...)` call unwound the call stack without being caught by `recover()` inside a deferred function",
-                GO1_V3_PROFILES,
-                "inspect",
-                "panic",
-            ),
         ],
     );
 }

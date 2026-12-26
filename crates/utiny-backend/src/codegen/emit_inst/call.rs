@@ -162,7 +162,9 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 args.reverse();
                 // pack args into a heap-allocated struct
                 let (argp, stub) = self.emit_spawn_stub_direct(*function, &args)?;
-                self.em.spawn_stubs.push(stub);
+                if self.em.direct_spawn_emitted.insert(*function) {
+                    self.em.spawn_stubs.push(stub);
+                }
                 self.rt_str_fn("utiny_sched_spawn", "void", &["ptr", "ptr"]);
                 self.line(format!(
                     "call void @utiny_sched_spawn(ptr @\"{}\", ptr {argp})",

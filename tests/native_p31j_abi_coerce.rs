@@ -52,7 +52,7 @@ impl Drop for TempProject {
 }
 
 const MANIFEST: &str =
-    r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["main.c"],"stdlib":true}"#;
+    r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"],"stdlib":true}"#;
 
 const PROVIDER: &str = r#"struct A1 { char a; };
 struct A2 { short a; };

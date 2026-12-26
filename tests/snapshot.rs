@@ -49,7 +49,7 @@ impl Drop for TempProject {
 fn manifest(files: &[&str]) -> Manifest {
     Manifest {
         language_profile: "c11/0.3".to_owned(),
-        target: "utiny-vm64-v2".to_owned(),
+        target: "native".to_owned(),
         files: files.iter().map(|file| (*file).to_owned()).collect(),
     }
 }
@@ -196,7 +196,7 @@ fn test_snapshot_08_profile_change_changes_snapshot() {
         project.path.clone(),
         Manifest {
             language_profile: "c11/0.3".to_owned(),
-            target: "utiny-vm64-v2".to_owned(),
+            target: "native".to_owned(),
             files: vec!["main.src".to_owned()],
         },
     )
@@ -206,7 +206,7 @@ fn test_snapshot_08_profile_change_changes_snapshot() {
         project.path.clone(),
         Manifest {
             language_profile: "go1/0.3".to_owned(),
-            target: "utiny-vm64-v2".to_owned(),
+            target: "native".to_owned(),
             files: vec!["main.src".to_owned()],
         },
     )

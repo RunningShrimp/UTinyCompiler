@@ -5,9 +5,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use utiny_compiler::{ProjectInput, RunOutput, Session};
-use utiny_core::project::{Manifest, RUST2024_PROFILE, TARGET_VM64_V2};
-use utiny_ir::v2::RunLimitsV2;
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+use utiny_compiler::{CompiledProgram, ProjectInput, Session};
+use utiny_core::project::{Manifest, RUST2024_PROFILE, TARGET_NATIVE};
 
 struct TempProject(PathBuf);
 
@@ -36,7 +37,7 @@ impl TempProject {
         p.write("src/main.rs", src);
         let manifest = Manifest {
             language_profile: RUST2024_PROFILE.to_owned(),
-            target: TARGET_VM64_V2.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
             files: vec!["src/main.rs".to_owned()],
         };
         let input = ProjectInput::from_manifest(p.0.clone(), manifest);
@@ -56,13 +57,10 @@ fn build_stdout(tag: &str, src: &str) -> String {
     let built = session
         .build(&input)
         .unwrap_or_else(|e| panic!("build failed for {tag}: {:#?}", e.diagnostics));
-    let out = built
-        .program
-        .execute_entry(RunLimitsV2::default())
+    let CompiledProgram::V2(ir) = &built.program;
+    let res = native_oracle::run_verified_ir_native(ir, None, &[], true)
         .unwrap_or_else(|e| panic!("runtime fault for {tag}: {e:#?}"));
-    match out {
-        RunOutput::V2(res) => String::from_utf8(res.stdout).expect("utf8 stdout"),
-    }
+    String::from_utf8(res.stdout).expect("utf8 stdout")
 }
 
 // R2-04: Display `{}` of f64/f32 prints the value, not "<value>".

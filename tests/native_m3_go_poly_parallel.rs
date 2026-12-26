@@ -6,14 +6,14 @@
 //! Strict TDD (AGENTS.md R2): suites must FAIL before each M3 sub-milestone and
 //! PASS after implementation.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use utiny_backend::pipeline::{NativeBuildOptions, build_native_executable};
-use utiny_compiler::ir::v2::vm::{RunLimitsV2, VmValue, execute_v2_with_output};
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
 use utiny_compiler::{CompiledProgram, ProjectInput, Session};
 
 struct TempProject(PathBuf);
@@ -67,10 +67,10 @@ fn verified_v2(outcome: &utiny_compiler::BuildOutcome) -> &utiny_compiler::ir::v
 
 fn vm_exec(outcome: &utiny_compiler::BuildOutcome) -> (i32, String, String) {
     let verified = verified_v2(outcome);
-    let result = execute_v2_with_output(verified, RunLimitsV2::default())
+    let result = native_oracle::run_verified_ir_native(verified, None, &[], true)
         .expect("VM execution must succeed");
     let exit = match result.values.first() {
-        Some(VmValue::Int { bits, .. }) => *bits as i64 as i32,
+        Some(native_oracle::ScalarVal::Int { bits, .. }) => *bits as i64 as i32,
         _ => 0,
     };
     (
@@ -320,7 +320,7 @@ func main() {
 "#,
     );
     let outcome = build_go1_v2(&p);
-    let vm_err = execute_v2_with_output(verified_v2(&outcome), RunLimitsV2::default())
+    let vm_err = native_oracle::run_verified_ir_native(verified_v2(&outcome), None, &[], true)
         .expect_err("VM must fault on failed type assertion");
     assert_eq!(vm_err.category, "runtime_fault");
     let native = native_build_run(&p, &outcome);
@@ -573,7 +573,7 @@ func main() {
 "#,
     );
     let outcome = build_go1_v2(&p);
-    let vm_err = execute_v2_with_output(verified_v2(&outcome), RunLimitsV2::default())
+    let vm_err = native_oracle::run_verified_ir_native(verified_v2(&outcome), None, &[], true)
         .expect_err("VM must detect deadlock");
     assert_eq!(vm_err.category, "runtime_fault");
     assert!(vm_err.code.contains("DEADLOCK"));
@@ -634,7 +634,7 @@ func main() {
 "#,
     );
     let outcome = build_go1_v2(&p);
-    let vm_err = execute_v2_with_output(verified_v2(&outcome), RunLimitsV2::default())
+    let vm_err = native_oracle::run_verified_ir_native(verified_v2(&outcome), None, &[], true)
         .expect_err("VM must fault on close of closed channel");
     assert_eq!(vm_err.category, "runtime_fault");
     let native = native_build_run(&p, &outcome);
@@ -781,7 +781,7 @@ func main() {
 "#,
     );
     let outcome = build_go1_v2(&p);
-    let vm_err = execute_v2_with_output(verified_v2(&outcome), RunLimitsV2::default())
+    let vm_err = native_oracle::run_verified_ir_native(verified_v2(&outcome), None, &[], true)
         .expect_err("VM must fault on unrecovered panic");
     assert_eq!(vm_err.category, "runtime_fault");
     assert!(vm_err.code.contains("PANIC"));
@@ -857,7 +857,7 @@ fn probe_exit(x: i32) {
         p.0.clone(),
         utiny_compiler::Manifest {
             language_profile: "rust2024/0.1".to_owned(),
-            target: "utiny-vm64-v2".to_owned(),
+            target: "native".to_owned(),
             files: vec!["main.rs".to_owned()],
         },
     );
@@ -879,7 +879,7 @@ fn probe_exit(x: i32) {
 fn test_native_m3c_07_refcell_lifecycle_and_conflict_trap() {
     use utiny_core::diagnostic::SourceSpan;
     use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_core::project::TARGET_VM64_V2;
+    use utiny_core::project::TARGET_NATIVE;
     use utiny_ir::v2::{
         BlockIrV2, FunctionIrV2, InstructionV2, ProgramIrV2, TerminatorV2, TypeId, TypeKind,
         TypeTable, verify_ir_v2,
@@ -969,7 +969,7 @@ fn test_native_m3c_07_refcell_lifecycle_and_conflict_trap() {
     };
 
     let prog = ProgramIrV2 {
-        target: TARGET_VM64_V2.to_owned(),
+        target: TARGET_NATIVE.to_owned(),
         snapshot_id: "sha256:refcell".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
         type_rules_version: TYPE_RULES_VERSION.to_owned(),
@@ -980,11 +980,10 @@ fn test_native_m3c_07_refcell_lifecycle_and_conflict_trap() {
         functions: vec![main_fn],
         itables: vec![],
         extern_imports: Vec::new(),
-        lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
     let verified = verify_ir_v2(prog, "c11/0.3").expect("valid refcell program");
-    let vm_err = execute_v2_with_output(&verified, RunLimitsV2::default())
+    let vm_err = native_oracle::run_verified_ir_native(&verified, None, &[], true)
         .expect_err("VM must trap on RefCell shared-after-mutable borrow");
     assert_eq!(vm_err.category, "runtime_fault");
 
@@ -1034,7 +1033,7 @@ int main() {
     );
     p.write(
         "project.json",
-        r#"{"language_profile":"cpp20/0.1","target":"utiny-vm64-v2","files":["main.cpp"],"stdlib":true}"#,
+        r#"{"language_profile":"cpp20/0.1","target":"native","files":["main.cpp"],"stdlib":true}"#,
     );
     let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
     let outcome = Session::new()

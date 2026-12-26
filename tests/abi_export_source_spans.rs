@@ -30,9 +30,16 @@ const C_ONLY_MODULES: &str =
 
 const MIXED_MODULES: &str = r#"[{"id":"app","language_profile":"c11/0.3","files":["src/main.c"]},{"id":"plugin","language_profile":"cpp20/0.1","files":["src/impl.cpp"]}]"#;
 
+const HOST_TRIPLE: &str = match (cfg!(target_os = "macos"), cfg!(target_arch = "aarch64")) {
+    (true, true) => "arm64-apple-darwin",
+    (true, false) => "x86_64-apple-darwin",
+    (false, true) => "aarch64-unknown-linux-gnu",
+    (false, false) => "x86_64-unknown-linux-gnu",
+};
+
 fn manifest(modules: &str) -> String {
     format!(
-        r#"{{"schema_version":2,"abi":"utiny.abi.v1","language_profile":"c11/0.3","target":"utiny-vm64-v2","entry_module":"app","include_dirs":["include"],"stdlib":true,"modules":{}}}"#,
+        r#"{{"schema_version":2,"abi":"utiny.abi.v1","language_profile":"c11/0.3","target":"native","target_triple":"{HOST_TRIPLE}","entry_module":"app","include_dirs":["include"],"stdlib":true,"modules":{}}}"#,
         modules
     )
 }

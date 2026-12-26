@@ -1,3 +1,5 @@
+mod common_bin;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -28,16 +30,16 @@ impl Drop for TempDir {
     }
 }
 
-// TEST-M6-CLI-COMPAT: End-to-end CLI build+run across v2 profiles from cold cache
+// TEST-M6-CLI-COMPAT: End-to-end CLI native build+exec across v2 profiles from cold cache
 #[test]
 fn test_m6_cli_all_four_profiles_end_to_end() {
-    let bin = env!("CARGO_BIN_EXE_utiny");
+    let bin = common_bin::utiny_bin();
 
-    // 1. c11/0.2 on utiny-vm64-v2 (struct + pointer + union + VLA)
+    // 1. c11/0.2 on native (struct + pointer + union + VLA)
     let p_c11 = TempDir::new();
     p_c11.write(
         "project.json",
-        r#"{"language_profile":"c11/0.2","target":"utiny-vm64-v2","files":["main.c"]}"#,
+        r#"{"language_profile":"c11/0.2","target":"native","files":["main.c"]}"#,
     );
     p_c11.write(
         "main.c",
@@ -58,12 +60,12 @@ int main(void) {
 }
 "#,
     );
-    let art_c11 = p_c11.0.join("c11.utir");
+    let exe_c11 = p_c11.0.join("c11.bin");
     let b = Command::new(bin)
         .args(["build", "--manifest"])
         .arg(p_c11.0.join("project.json"))
         .arg("--out")
-        .arg(&art_c11)
+        .arg(&exe_c11)
         .output()
         .expect("run cli");
     assert!(
@@ -72,21 +74,14 @@ int main(void) {
         String::from_utf8_lossy(&b.stderr)
     );
     fs::remove_file(p_c11.0.join("main.c")).unwrap();
-    let r = Command::new(bin)
-        .args(["run", "--artifact"])
-        .arg(&art_c11)
-        .output()
-        .expect("run cli");
-    assert!(r.status.success());
-    let c11_out = String::from_utf8_lossy(&r.stdout);
-    assert!(c11_out.contains("target: utiny-vm64-v2"), "{c11_out}");
-    assert!(c11_out.contains("language_result: 42"), "{c11_out}");
+    let r = Command::new(&exe_c11).output().expect("run native c11");
+    assert_eq!(r.status.code(), Some(42));
 
-    // 4. go1/0.2 on utiny-vm64-v2 (map + closure + interface + chan + generics)
+    // 2. go1/0.2 on native (map + closure + interface + chan + generics)
     let p_go1 = TempDir::new();
     p_go1.write(
         "project.json",
-        r#"{"language_profile":"go1/0.2","target":"utiny-vm64-v2","files":["main.go"]}"#,
+        r#"{"language_profile":"go1/0.2","target":"native","files":["main.go"]}"#,
     );
     p_go1.write(
         "main.go",
@@ -108,12 +103,12 @@ func full_check() int {
 func main() { _ = full_check() }
 "#,
     );
-    let art_go1 = p_go1.0.join("go1.utir");
+    let exe_go1 = p_go1.0.join("go1.bin");
     let b = Command::new(bin)
         .args(["build", "--manifest"])
         .arg(p_go1.0.join("project.json"))
         .arg("--out")
-        .arg(&art_go1)
+        .arg(&exe_go1)
         .output()
         .expect("run cli");
     assert!(
@@ -122,14 +117,10 @@ func main() { _ = full_check() }
         String::from_utf8_lossy(&b.stderr)
     );
     fs::remove_file(p_go1.0.join("main.go")).unwrap();
-    let r = Command::new(bin)
-        .args(["run", "--artifact"])
-        .arg(&art_go1)
-        .output()
-        .expect("run cli");
-    assert!(r.status.success());
+    let r = Command::new(&exe_go1).output().expect("run native go1");
+    assert_eq!(r.status.code(), Some(0));
 
-    // 5. 0.3 CLI graph --root (go.mod) and --compile-commands (c11)
+    // 3. 0.3 CLI graph --root (go.mod) and --compile-commands (c11)
     let p_v3g = TempDir::new();
     p_v3g.write("go.mod", "module example.com/cli\n");
     p_v3g.write("main.go", "package main\nfunc main() {}\n");
@@ -165,7 +156,7 @@ func main() { _ = full_check() }
     let c_out = String::from_utf8_lossy(&graph_c.stdout);
     assert!(c_out.contains("c11/0.3"), "{c_out}");
 
-    // 6. 0.3-M5 CLI --jobs N, --cache-max-bytes, and deterministic byte-identical output + stdout
+    // 4. 0.3-M5 CLI --jobs N, --cache-max-bytes, deterministic LLVM IR + native execution
     let p_m5 = TempDir::new();
     p_m5.write("helper.c", "int add2(int x) { return x + 2; }\n");
     p_m5.write(
@@ -174,20 +165,21 @@ func main() { _ = full_check() }
     );
     p_m5.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"utiny-vm64-v2","files":["helper.c","main.c"],"stdlib":true}"#,
+        r#"{"language_profile":"c11/0.3","target":"native","files":["helper.c","main.c"],"stdlib":true}"#,
     );
     let m5_manifest = p_m5.0.join("project.json");
     let m5_cache = p_m5.0.join("cache");
-    let art_j1 = p_m5.0.join("j1.utir");
-    let art_j4 = p_m5.0.join("j4.utir");
+    let ll_j1 = p_m5.0.join("j1.ll");
+    let ll_j4 = p_m5.0.join("j4.ll");
+    let exe_m5 = p_m5.0.join("m5.bin");
 
     let b1 = Command::new(bin)
         .args(["--cache-dir"])
         .arg(&m5_cache)
         .args(["--jobs", "1", "build", "--manifest"])
         .arg(&m5_manifest)
-        .args(["--out"])
-        .arg(&art_j1)
+        .args(["--emit", "llvm-ir", "--out"])
+        .arg(&ll_j1)
         .args(["--full"])
         .output()
         .expect("build j1");
@@ -202,8 +194,8 @@ func main() { _ = full_check() }
         .arg(&m5_cache)
         .args(["--cache-max-bytes", "1048576", "build", "--manifest"])
         .arg(&m5_manifest)
-        .args(["--out"])
-        .arg(&art_j4)
+        .args(["--emit", "llvm-ir", "--out"])
+        .arg(&ll_j4)
         .args(["--jobs", "4"])
         .output()
         .expect("build j4");
@@ -213,17 +205,21 @@ func main() { _ = full_check() }
         String::from_utf8_lossy(&b4.stdout),
         String::from_utf8_lossy(&b4.stderr)
     );
-    assert_eq!(fs::read(&art_j1).unwrap(), fs::read(&art_j4).unwrap());
+    assert_eq!(fs::read(&ll_j1).unwrap(), fs::read(&ll_j4).unwrap());
 
-    let r_m5 = Command::new(bin)
-        .args(["run", "--artifact"])
-        .arg(&art_j4)
+    let b_exe = Command::new(bin)
+        .args(["--cache-dir"])
+        .arg(&m5_cache)
+        .args(["build", "--manifest"])
+        .arg(&m5_manifest)
+        .args(["--out"])
+        .arg(&exe_m5)
         .output()
-        .expect("run m5");
-    assert!(r_m5.status.success());
-    let run_stdout = String::from_utf8_lossy(&r_m5.stdout);
-    assert!(run_stdout.contains("m5-ok"), "{run_stdout}");
-    assert!(run_stdout.contains("language_result: 42"), "{run_stdout}");
+        .expect("build m5 exe");
+    assert!(b_exe.status.success());
+    let r_m5 = Command::new(&exe_m5).output().expect("run m5");
+    assert_eq!(r_m5.status.code(), Some(42));
+    assert_eq!(String::from_utf8_lossy(&r_m5.stdout), "m5-ok\n");
 
     // Invalid --jobs 99 returns usage exit code 2
     let bad_jobs = Command::new(bin)

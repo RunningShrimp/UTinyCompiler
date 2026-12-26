@@ -1,10 +1,6 @@
-//! Phase 1 M3-d (second half) red tests: full `DynValue` object model native
+//! Phase 1 M3-d (second half) tests: full `DynValue` object model native
 //! lowering — scalars/str/list/dict/set/tuple/slice/BigInt/comparison/len/repr/
-//! membership/object-attr/dynamic-call — via the 6 Dyn IR instructions
-//! (`SPEC-NATIVE-001` AC-NATIVE-04/05, ADR-017 §2.2/§3, `tests/native_m3d2_dynvalue_object_model.rs`).
-//!
-//! Strict TDD (AGENTS.md R2): must FAIL before the DynValue native lowering and
-//! PASS after. The py3 VM is the byte-exact determinism oracle.
+//! membership/object-attr/dynamic-call — compared against host `python3`.
 
 use std::fs;
 use std::path::PathBuf;
@@ -12,7 +8,6 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use utiny_backend::pipeline::{NativeBuildOptions, build_native_executable};
-use utiny_compiler::ir::v2::vm::{RunLimitsV2, VmValue, execute_v2_with_output};
 use utiny_compiler::{CompiledProgram, ProjectInput, Session};
 
 struct TempProject(PathBuf);
@@ -58,7 +53,7 @@ fn build_py3(p: &TempProject, src: &str) -> utiny_compiler::BuildOutcome {
         "project.json",
         r#"{
   "language_profile": "py3/0.1",
-  "target": "utiny-vm64-v2",
+  "target": "native",
   "files": ["main.py"]
 }"#,
     );
@@ -74,27 +69,8 @@ fn verified_v2(outcome: &utiny_compiler::BuildOutcome) -> &utiny_compiler::ir::v
     }
 }
 
-fn vm_exec(outcome: &utiny_compiler::BuildOutcome) -> (i32, String) {
-    let verified = verified_v2(outcome);
-    // Low-level VM API has no auto-materialization; the driver does it at
-    // publish time. Materialize here since this test calls the API directly.
-    let verified = &utiny_compiler::ir::v2::materialize_lazy_functions(verified.clone())
-        .expect("materialize lazy stubs");
-    let result = execute_v2_with_output(verified, RunLimitsV2::default())
-        .expect("VM execution must succeed");
-    let exit = match result.values.first() {
-        Some(VmValue::Int { bits, .. }) => *bits as i64 as i32,
-        _ => 0,
-    };
-    (exit, String::from_utf8(result.stdout).expect("utf8 stdout"))
-}
-
 fn native_build_run(p: &TempProject, outcome: &utiny_compiler::BuildOutcome) -> NativeRun {
-    // Route C: the artifact may carry lazy stubs; native lowering consumes
-    // real bodies, so materialize before handing the program to the backend.
     let verified = verified_v2(outcome);
-    let verified = &utiny_compiler::ir::v2::materialize_lazy_functions(verified.clone())
-        .expect("materialize lazy stubs");
     let opts = NativeBuildOptions {
         cache_dir: p.0.join("cache"),
         debug: false,
@@ -114,13 +90,23 @@ fn native_build_run(p: &TempProject, outcome: &utiny_compiler::BuildOutcome) -> 
     }
 }
 
-fn assert_parity(outcome: &utiny_compiler::BuildOutcome, native: &NativeRun) {
-    let (vm_code, vm_stdout) = vm_exec(outcome);
-    assert_eq!(native.exit_code, vm_code, "exit code parity");
-    assert_eq!(native.stdout, vm_stdout, "stdout parity");
+fn assert_matches_python3(p: &TempProject, native: &NativeRun) {
+    let py = Command::new("python3")
+        .arg(p.0.join("main.py"))
+        .output()
+        .expect("spawn python3");
+    assert_eq!(
+        native.exit_code,
+        py.status.code().unwrap_or(-1),
+        "exit code parity vs python3"
+    );
+    assert_eq!(
+        native.stdout,
+        String::from_utf8_lossy(&py.stdout),
+        "stdout parity vs python3"
+    );
 }
 
-// M3-D2-01: scalar arithmetic + floor division/mod + str() + bigint.
 #[test]
 fn test_native_m3d2_01_scalar_arith_bigint() {
     let p = TempProject::new("scalar");
@@ -135,10 +121,9 @@ print(10 % 3, -10 % 3)
 "#,
     );
     let native = native_build_run(&p, &outcome);
-    assert_parity(&outcome, &native);
+    assert_matches_python3(&p, &native);
 }
 
-// M3-D2-02: string ops — concat/repeat/index/len/slice/eq.
 #[test]
 fn test_native_m3d2_02_string_ops() {
     let p = TempProject::new("str");
@@ -152,10 +137,9 @@ print("abc" == "abc", "abc" < "abd")
 "#,
     );
     let native = native_build_run(&p, &outcome);
-    assert_parity(&outcome, &native);
+    assert_matches_python3(&p, &native);
 }
 
-// M3-D2-03: list — literal/index/append/slice/len/concat/repeat.
 #[test]
 fn test_native_m3d2_03_list_ops() {
     let p = TempProject::new("list");
@@ -170,10 +154,9 @@ print([0] * 3)
 "#,
     );
     let native = native_build_run(&p, &outcome);
-    assert_parity(&outcome, &native);
+    assert_matches_python3(&p, &native);
 }
 
-// M3-D2-04: dict — literal/get/set/len/keys/in.
 #[test]
 fn test_native_m3d2_04_dict_ops() {
     let p = TempProject::new("dict");
@@ -187,10 +170,9 @@ print(sorted(d.keys()))
 "#,
     );
     let native = native_build_run(&p, &outcome);
-    assert_parity(&outcome, &native);
+    assert_matches_python3(&p, &native);
 }
 
-// M3-D2-05: tuple + set basics.
 #[test]
 fn test_native_m3d2_05_tuple_set() {
     let p = TempProject::new("tupset");
@@ -203,10 +185,9 @@ print(len(st), 2 in st, 5 in st)
 "#,
     );
     let native = native_build_run(&p, &outcome);
-    assert_parity(&outcome, &native);
+    assert_matches_python3(&p, &native);
 }
 
-// M3-D2-06: comparison + bool + membership + str()/repr().
 #[test]
 fn test_native_m3d2_06_cmp_bool_str() {
     let p = TempProject::new("cmp");
@@ -219,10 +200,9 @@ print(bool(0), bool(""), bool([1]))
 "#,
     );
     let native = native_build_run(&p, &outcome);
-    assert_parity(&outcome, &native);
+    assert_matches_python3(&p, &native);
 }
 
-// M3-D2-07: object attribute access (simple class).
 #[test]
 fn test_native_m3d2_07_object_attr() {
     let p = TempProject::new("obj");
@@ -240,10 +220,9 @@ print(p.x)
 "#,
     );
     let native = native_build_run(&p, &outcome);
-    assert_parity(&outcome, &native);
+    assert_matches_python3(&p, &native);
 }
 
-// M3-D2-08: dynamic call — function as first-class value.
 #[test]
 fn test_native_m3d2_08_dynamic_call() {
     let p = TempProject::new("dyncall");
@@ -261,5 +240,5 @@ for f in fns:
 "#,
     );
     let native = native_build_run(&p, &outcome);
-    assert_parity(&outcome, &native);
+    assert_matches_python3(&p, &native);
 }

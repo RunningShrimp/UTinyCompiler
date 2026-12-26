@@ -33,6 +33,8 @@ pub(super) struct Emitter<'a> {
     has_goroutines: bool,
     /// Per-spawn-site starter shims emitted after all functions.
     pub(super) spawn_stubs: Vec<String>,
+    /// Direct spawn target function indices whose `__gostart_fn_<N>` stub was already emitted.
+    pub(super) direct_spawn_emitted: BTreeSet<usize>,
     /// Functions containing `DeferPush { recover_block: Some(rb) }`: fn idx -> rb block idx.
     pub(super) defer_recover_blocks: BTreeMap<usize, usize>,
     /// Functions containing `CleanupPush`: need the RAII frame drain at every `ret`.
@@ -40,6 +42,10 @@ pub(super) struct Emitter<'a> {
     /// Concrete type ids for which a `__eq_<N>` deep-equality function has been emitted
     /// (interface payload structural comparison, Phase 1 M3-d).
     pub(super) eq_fns_emitted: BTreeSet<u32>,
+    /// Non-interface types (structs, arrays) compared via `CompareAt` that need `__eq_<N>`.
+    pub(super) needed_eq_types: BTreeSet<TypeId>,
+    /// Map key types needing a C-ABI `i8 @__eq_c_<N>(ptr, ptr)` wrapper for `utiny_map_make_eq`.
+    pub(super) needed_eq_c_types: BTreeSet<TypeId>,
     /// Function indices that can be reached via a boxed `DynValue` (`ConstFunc` /
     /// `MakeClosure` whose value is later `DynBox`ed). Used to emit the
     /// `@utiny_dyn_call_dispatch` switch table for `CallDyn`.
@@ -97,15 +103,32 @@ impl<'a> Emitter<'a> {
             idesc_types: BTreeSet::new(),
             has_goroutines: false,
             spawn_stubs: Vec::new(),
+            direct_spawn_emitted: BTreeSet::new(),
             defer_recover_blocks: BTreeMap::new(),
             cleanup_frame_fns: BTreeSet::new(),
             eq_fns_emitted: BTreeSet::new(),
+            needed_eq_types: BTreeSet::new(),
+            needed_eq_c_types: BTreeSet::new(),
             dyn_call_fns: BTreeSet::new(),
             module_imports: Vec::new(),
             fn_name_overrides: BTreeMap::new(),
             abi_module: false,
             visible_export_symbols: BTreeSet::new(),
         }
+    }
+
+    /// LLVM IR function attribute suffix for active sanitizers (LLVM ignores
+    /// `-fsanitize=address`/`thread` on `.ll` inputs without these attributes).
+    pub(super) fn sanitizer_attr_suffix(&self) -> String {
+        let mut out = String::new();
+        for s in &self.opts.sanitizers {
+            match s.as_str() {
+                "address" => out.push_str(" sanitize_address"),
+                "thread" => out.push_str(" sanitize_thread"),
+                _ => {}
+            }
+        }
+        out
     }
 
     /// LLVM linkage prefix for a function definition in a module object. Visible

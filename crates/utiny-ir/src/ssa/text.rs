@@ -1,5 +1,6 @@
 //! Deterministic human-readable text printer for SSA IR v3 modules.
 
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use crate::ssa::arena::{SymbolRef, TypeId};
@@ -8,6 +9,15 @@ use crate::ssa::module::SsaModuleData;
 use crate::ssa::types::{FloatKind, SsaType, SsaTypeTable};
 
 pub fn dump_ssa_module(module: &SsaModuleData) -> String {
+    let mut name_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for (_, ty) in module.types.iter() {
+        if let SsaType::Struct {
+            name: Some(name), ..
+        } = ty
+        {
+            *name_counts.entry(name.as_str()).or_insert(0) += 1;
+        }
+    }
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -20,7 +30,7 @@ pub fn dump_ssa_module(module: &SsaModuleData) -> String {
             "global @{} (g{id}) {:?} {}",
             g.name,
             g.linkage,
-            fmt_ty(&module.types, g.ty)
+            fmt_ty(&module.types, g.ty, &name_counts)
         );
     }
     for (fid, f) in module.functions.iter() {
@@ -32,7 +42,7 @@ pub fn dump_ssa_module(module: &SsaModuleData) -> String {
                     "{} %v{}: {}",
                     p.name,
                     p.value.0,
-                    fmt_ty(&module.types, p.ty)
+                    fmt_ty(&module.types, p.ty, &name_counts)
                 )
             })
             .collect::<Vec<_>>()
@@ -41,13 +51,19 @@ pub fn dump_ssa_module(module: &SsaModuleData) -> String {
             out,
             "func @{} (f{fid}) ({params}) -> {} {{",
             f.name,
-            fmt_ty(&module.types, f.ret_ty)
+            fmt_ty(&module.types, f.ret_ty, &name_counts)
         );
         for (bid, b) in f.blocks.iter() {
             let _ = writeln!(out, "  b{bid} ({}):", b.name);
             for node in &b.insts {
                 let _ = write!(out, "    %v{} = ", node.result.0);
-                write_inst(&mut out, &module.types, node.result_ty, &node.inst);
+                write_inst(
+                    &mut out,
+                    &module.types,
+                    node.result_ty,
+                    &node.inst,
+                    &name_counts,
+                );
                 out.push('\n');
             }
             let _ = write!(out, "    ");
@@ -59,30 +75,50 @@ pub fn dump_ssa_module(module: &SsaModuleData) -> String {
     out
 }
 
-fn fmt_ty(tt: &SsaTypeTable, ty: TypeId) -> String {
+fn fmt_ty(tt: &SsaTypeTable, ty: TypeId, name_counts: &BTreeMap<&str, usize>) -> String {
     match tt.get(ty) {
         Some(SsaType::Void) => "void".to_owned(),
         Some(SsaType::Int { bits }) => format!("i{bits}"),
         Some(SsaType::Float(FloatKind::F32)) => "f32".to_owned(),
         Some(SsaType::Float(FloatKind::F64)) => "f64".to_owned(),
         Some(SsaType::Ptr) => "ptr".to_owned(),
-        Some(SsaType::Array { elem, len }) => format!("[{len} x {}]", fmt_ty(tt, *elem)),
+        Some(SsaType::Array { elem, len }) => {
+            format!("[{len} x {}]", fmt_ty(tt, *elem, name_counts))
+        }
         Some(SsaType::Struct {
             name: Some(name), ..
-        }) => format!("%{name}"),
+        }) => {
+            if name_counts.get(name.as_str()).copied().unwrap_or(0) > 1 {
+                format!("%{name}.t{}", ty.0)
+            } else {
+                format!("%{name}")
+            }
+        }
         Some(SsaType::Struct { name: None, .. }) => format!("struct#{}", ty.0),
-        Some(SsaType::Func { ret, .. }) => format!("fn(...) -> {}", fmt_ty(tt, *ret)),
+        Some(SsaType::Func { ret, .. }) => {
+            format!("fn(...) -> {}", fmt_ty(tt, *ret, name_counts))
+        }
         None => format!("?t{}", ty.0),
     }
 }
 
-fn write_inst(out: &mut String, tt: &SsaTypeTable, res_ty: TypeId, inst: &Inst) {
+fn write_inst(
+    out: &mut String,
+    tt: &SsaTypeTable,
+    res_ty: TypeId,
+    inst: &Inst,
+    name_counts: &BTreeMap<&str, usize>,
+) {
     match inst {
         Inst::ConstInt { ty, value } => {
-            let _ = write!(out, "const_int {} {value}", fmt_ty(tt, *ty));
+            let _ = write!(out, "const_int {} {value}", fmt_ty(tt, *ty, name_counts));
         }
         Inst::ConstFloat { ty, bits } => {
-            let _ = write!(out, "const_float {} 0x{bits:x}", fmt_ty(tt, *ty));
+            let _ = write!(
+                out,
+                "const_float {} 0x{bits:x}",
+                fmt_ty(tt, *ty, name_counts)
+            );
         }
         Inst::ConstNull => out.push_str("const_null ptr"),
         Inst::ConstAddr { sym } => match sym {
@@ -97,7 +133,7 @@ fn write_inst(out: &mut String, tt: &SsaTypeTable, res_ty: TypeId, inst: &Inst) 
             let _ = write!(
                 out,
                 "{op:?} {} %v{}, %v{}",
-                fmt_ty(tt, res_ty),
+                fmt_ty(tt, res_ty, name_counts),
                 lhs.0,
                 rhs.0
             );
@@ -108,7 +144,7 @@ fn write_inst(out: &mut String, tt: &SsaTypeTable, res_ty: TypeId, inst: &Inst) 
                 .map(|(bb, val)| format!("[b{}: %v{}]", bb.0, val.0))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let _ = write!(out, "phi {} {edges}", fmt_ty(tt, res_ty));
+            let _ = write!(out, "phi {} {edges}", fmt_ty(tt, res_ty, name_counts));
         }
         Inst::Gep { base, indices, .. } => {
             let idx = indices

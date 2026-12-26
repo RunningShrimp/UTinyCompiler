@@ -10,7 +10,10 @@ use crate::ssa::arena::{BlockId, FuncId, GlobalId, SymbolRef, TypeId, ValueId};
 use crate::ssa::inst::{GepIndex, InlineAsmPayload, Inst, InstNode, Term};
 use crate::ssa::module::{GlobalData, GlobalInit, SsaBlock, SsaFunction, SsaModuleData};
 
-/// Read-only visitor across all SSA values, blocks, types, symbols, and spans.
+/// Read-only visitor across SSA value **uses**, block references, types, symbols, and spans.
+///
+/// Note: `visit_value` visits operand uses only (not defining `param.value`, `InstNode.result`,
+/// `CallBr.result`, or `func.values`), whereas [`IrRewriter`] rewrites both definitions and uses.
 pub trait IrVisitor {
     fn visit_value(&mut self, _val: ValueId) {}
     fn visit_block_ref(&mut self, _block: BlockId) {}
@@ -20,7 +23,7 @@ pub trait IrVisitor {
     fn visit_span(&mut self, _span: &SourceSpan) {}
 }
 
-/// Mutable rewriter for relocating values, blocks, types, and symbols in place.
+/// Mutable rewriter for relocating values, blocks, types, and symbols in place (both defs and uses).
 pub trait IrRewriter {
     fn rewrite_value(&mut self, val: ValueId) -> ValueId {
         val
@@ -316,6 +319,13 @@ pub fn rewrite_function<R: IrRewriter + ?Sized>(rewriter: &mut R, func: &mut Ssa
     }
     for (_, vdef) in func.values.iter_mut() {
         vdef.ty = rewriter.rewrite_type(vdef.ty);
+        match &mut vdef.kind {
+            crate::ssa::module::ValueKind::Param { .. } => {}
+            crate::ssa::module::ValueKind::Inst { block, .. }
+            | crate::ssa::module::ValueKind::CallBrResult { block } => {
+                *block = rewriter.rewrite_block_ref(*block);
+            }
+        }
     }
     for (_, block) in func.blocks.iter_mut() {
         rewrite_block(rewriter, block);

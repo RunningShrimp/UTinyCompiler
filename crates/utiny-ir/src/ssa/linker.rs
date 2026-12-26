@@ -1,6 +1,6 @@
 //! Cross-module SSA IR v3 linker powered solely by `IrRewriter`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use utiny_base::diagnostic::Diagnostic;
 use utiny_base::diagnostic_bag::DiagnosticBag;
@@ -33,9 +33,24 @@ impl IrRewriter for Relocator<'_> {
     }
 }
 
-/// Links verified SSA modules into a single verified module, alpha-renaming
-/// `Linkage::Internal` symbols for TU isolation and relocating every type,
-/// global, and function reference through `IrRewriter`.
+struct GlobalWinner {
+    slot: GlobalId,
+    linkage: Linkage,
+    ty: TypeId,
+    owner: (usize, u32),
+}
+
+struct FuncWinner {
+    slot: FuncId,
+    linkage: Linkage,
+    sig: (Vec<TypeId>, TypeId, bool),
+    owner: (usize, u32),
+}
+
+/// Links verified SSA modules into a single verified module, isolating
+/// `Linkage::Internal` symbols without collision, enforcing linkage precedence
+/// (`External > Weak > ExternDecl`, first-writer-wins on ties), checking
+/// cross-module types/signatures, and relocating every winner through `IrRewriter`.
 pub fn link_ssa_modules(
     module_id: impl Into<String>,
     modules: &[SsaModule<Verified>],
@@ -70,106 +85,242 @@ pub fn link_ssa_modules(
     }
 
     let mut out = SsaModuleData::new(module_id, target);
+    out.source_file = first.source_file().map(str::to_owned);
     let mut type_maps: Vec<Vec<TypeId>> = Vec::with_capacity(modules.len());
     for m in modules {
         type_maps.push(merge_types(&mut out.types, m.types()));
     }
 
-    // First pass: allocate global & function slots and resolve External / Weak / ExternDecl.
+    // Reserve every non-internal name upfront so alpha-renamed Internal symbols can never collide.
+    let mut reserved_globals: BTreeSet<String> = modules
+        .iter()
+        .flat_map(|m| m.globals().iter().map(|(_, g)| g))
+        .filter(|g| g.linkage != Linkage::Internal)
+        .map(|g| g.name.clone())
+        .collect();
+    let mut reserved_funcs: BTreeSet<String> = modules
+        .iter()
+        .flat_map(|m| m.functions().iter().map(|(_, f)| f))
+        .filter(|f| f.linkage != Linkage::Internal)
+        .map(|f| f.name.clone())
+        .collect();
+
+    // Pass 1: allocate slots and pick exact winning (mod_idx, raw_id) entries.
     let mut global_maps: Vec<Vec<GlobalId>> = Vec::with_capacity(modules.len());
-    let mut ext_globals: BTreeMap<String, (GlobalId, Linkage)> = BTreeMap::new();
+    let mut global_winners: BTreeMap<String, GlobalWinner> = BTreeMap::new();
+    let mut global_owners: BTreeMap<GlobalId, (usize, u32)> = BTreeMap::new();
     for (mod_idx, m) in modules.iter().enumerate() {
         let mut gmap = Vec::with_capacity(m.globals().len());
-        for (_, g) in m.globals().iter() {
-            let gid = match g.linkage {
-                Linkage::Internal => {
-                    let mut cloned = g.clone();
-                    cloned.name = format!("__utiny_int_{mod_idx}_{}", g.name);
-                    GlobalId(out.globals.alloc(cloned))
-                }
-                Linkage::External | Linkage::Weak | Linkage::ExternDecl => {
-                    resolve_global_slot(&mut out, &mut ext_globals, g, &mut bag)
-                }
+        for (raw_gid, g) in m.globals().iter() {
+            let remapped_ty = type_maps[mod_idx][g.ty.0 as usize];
+            let gid = if g.linkage == Linkage::Internal {
+                let mut cloned = g.clone();
+                cloned.name = fresh_internal_name(mod_idx, &g.name, &mut reserved_globals);
+                let id = GlobalId(out.globals.alloc(cloned));
+                global_owners.insert(id, (mod_idx, raw_gid));
+                id
+            } else {
+                resolve_global_slot(
+                    &mut out,
+                    &mut global_winners,
+                    g,
+                    remapped_ty,
+                    (mod_idx, raw_gid),
+                    &mut bag,
+                )
             };
             gmap.push(gid);
         }
         global_maps.push(gmap);
     }
+    for w in global_winners.values() {
+        global_owners.insert(w.slot, w.owner);
+    }
 
     let mut func_maps: Vec<Vec<FuncId>> = Vec::with_capacity(modules.len());
-    let mut ext_funcs: BTreeMap<String, (FuncId, Linkage)> = BTreeMap::new();
+    let mut func_winners: BTreeMap<String, FuncWinner> = BTreeMap::new();
+    let mut func_owners: BTreeMap<FuncId, (usize, u32)> = BTreeMap::new();
     for (mod_idx, m) in modules.iter().enumerate() {
         let mut fmap = Vec::with_capacity(m.functions().len());
-        for (_, f) in m.functions().iter() {
-            let fid = match f.linkage {
-                Linkage::Internal => {
-                    let mut cloned = f.clone();
-                    cloned.name = format!("__utiny_int_{mod_idx}_{}", f.name);
-                    FuncId(out.functions.alloc(cloned))
-                }
-                Linkage::External | Linkage::Weak | Linkage::ExternDecl => {
-                    resolve_func_slot(&mut out, &mut ext_funcs, f, &mut bag)
-                }
+        for (raw_fid, f) in m.functions().iter() {
+            let tmap = &type_maps[mod_idx];
+            let sig = (
+                f.params.iter().map(|p| tmap[p.ty.0 as usize]).collect(),
+                tmap[f.ret_ty.0 as usize],
+                f.variadic,
+            );
+            let fid = if f.linkage == Linkage::Internal {
+                let mut cloned = f.clone();
+                cloned.name = fresh_internal_name(mod_idx, &f.name, &mut reserved_funcs);
+                let id = FuncId(out.functions.alloc(cloned));
+                func_owners.insert(id, (mod_idx, raw_fid));
+                id
+            } else {
+                resolve_func_slot(
+                    &mut out,
+                    &mut func_winners,
+                    f,
+                    sig,
+                    (mod_idx, raw_fid),
+                    &mut bag,
+                )
             };
             fmap.push(fid);
         }
         func_maps.push(fmap);
     }
+    for w in func_winners.values() {
+        func_owners.insert(w.slot, w.owner);
+    }
     if bag.has_errors() {
         return Err(bag);
     }
 
-    // Second pass: relocate every winning global and function body via IrRewriter.
-    for (mod_idx, m) in modules.iter().enumerate() {
+    // Pass 2: relocate EVERY winning global (incl. ExternDecl) and function via IrRewriter.
+    for (dst_gid, (mod_idx, raw_gid)) in global_owners {
         let mut reloc = Relocator {
             type_map: &type_maps[mod_idx],
             func_map: &func_maps[mod_idx],
             global_map: &global_maps[mod_idx],
         };
-        for (raw_gid, src_g) in m.globals().iter() {
-            let dst_gid = global_maps[mod_idx][raw_gid as usize];
-            let keep_name = out
-                .globals
-                .get(dst_gid.0)
-                .map(|g| g.name.clone())
-                .unwrap_or_default();
-            if src_g.linkage == Linkage::Internal
-                || out.globals.get(dst_gid.0).is_some_and(|d| {
-                    d.linkage == src_g.linkage && !matches!(src_g.linkage, Linkage::ExternDecl)
-                })
-            {
-                let mut relocated = src_g.clone();
-                relocated.name = keep_name;
-                rewrite_global(&mut reloc, &mut relocated);
-                if let Some(slot) = out.globals.get_mut(dst_gid.0) {
-                    *slot = relocated;
-                }
-            }
-        }
-        for (raw_fid, src_f) in m.functions().iter() {
-            let dst_fid = func_maps[mod_idx][raw_fid as usize];
-            let keep_name = out
-                .functions
-                .get(dst_fid.0)
-                .map(|f| f.name.clone())
-                .unwrap_or_default();
-            let should_write = src_f.linkage == Linkage::Internal
-                || out.functions.get(dst_fid.0).is_some_and(|d| {
-                    d.linkage == src_f.linkage
-                        && (src_f.linkage == Linkage::ExternDecl || !src_f.is_declaration)
-                });
-            if should_write {
-                let mut relocated = src_f.clone();
-                relocated.name = keep_name;
-                rewrite_function(&mut reloc, &mut relocated);
-                if let Some(slot) = out.functions.get_mut(dst_fid.0) {
-                    *slot = relocated;
-                }
-            }
-        }
+        let mut relocated = modules[mod_idx]
+            .globals()
+            .get(raw_gid)
+            .expect("winning global exists")
+            .clone();
+        relocated.name = out.globals.get(dst_gid.0).unwrap().name.clone();
+        rewrite_global(&mut reloc, &mut relocated);
+        *out.globals.get_mut(dst_gid.0).unwrap() = relocated;
+    }
+    for (dst_fid, (mod_idx, raw_fid)) in func_owners {
+        let mut reloc = Relocator {
+            type_map: &type_maps[mod_idx],
+            func_map: &func_maps[mod_idx],
+            global_map: &global_maps[mod_idx],
+        };
+        let mut relocated = modules[mod_idx]
+            .functions()
+            .get(raw_fid)
+            .expect("winning function exists")
+            .clone();
+        relocated.name = out.functions.get(dst_fid.0).unwrap().name.clone();
+        rewrite_function(&mut reloc, &mut relocated);
+        *out.functions.get_mut(dst_fid.0).unwrap() = relocated;
     }
 
     verify_ssa(SsaModule::from_data(out))
+}
+
+fn fresh_internal_name(mod_idx: usize, name: &str, reserved: &mut BTreeSet<String>) -> String {
+    let base = format!("__utiny_int_{mod_idx}_{name}");
+    if reserved.insert(base.clone()) {
+        return base;
+    }
+    let mut n = 1_usize;
+    loop {
+        let cand = format!("__utiny_int_{mod_idx}_{n}_{name}");
+        if reserved.insert(cand.clone()) {
+            return cand;
+        }
+        n += 1;
+    }
+}
+
+fn linkage_rank(linkage: Linkage) -> u8 {
+    match linkage {
+        Linkage::ExternDecl => 0,
+        Linkage::Weak => 1,
+        Linkage::External => 2,
+        Linkage::Internal => 0,
+    }
+}
+
+fn resolve_global_slot(
+    out: &mut SsaModuleData,
+    winners: &mut BTreeMap<String, GlobalWinner>,
+    g: &crate::ssa::module::GlobalData,
+    remapped_ty: TypeId,
+    owner: (usize, u32),
+    bag: &mut DiagnosticBag,
+) -> GlobalId {
+    if let Some(w) = winners.get_mut(&g.name) {
+        if w.ty != remapped_ty {
+            bag.push_boxed(Diagnostic::ir_invalid(
+                "E-SSA-GLOBAL",
+                "link",
+                format!("global `{}` type mismatch across modules", g.name),
+                "declare matching types for cross-module globals",
+            ));
+            return w.slot;
+        }
+        if w.linkage == Linkage::External && g.linkage == Linkage::External {
+            bag.push_boxed(Diagnostic::ir_invalid(
+                "E-SSA-LINK-DUP",
+                "link",
+                format!("duplicate external global symbol `{}`", g.name),
+                "mark TU-local globals as Internal or Weak",
+            ));
+        } else if linkage_rank(g.linkage) > linkage_rank(w.linkage) {
+            w.linkage = g.linkage;
+            w.owner = owner;
+        }
+        return w.slot;
+    }
+    let slot = GlobalId(out.globals.alloc(g.clone()));
+    winners.insert(
+        g.name.clone(),
+        GlobalWinner {
+            slot,
+            linkage: g.linkage,
+            ty: remapped_ty,
+            owner,
+        },
+    );
+    slot
+}
+
+fn resolve_func_slot(
+    out: &mut SsaModuleData,
+    winners: &mut BTreeMap<String, FuncWinner>,
+    f: &crate::ssa::module::SsaFunction,
+    sig: (Vec<TypeId>, TypeId, bool),
+    owner: (usize, u32),
+    bag: &mut DiagnosticBag,
+) -> FuncId {
+    if let Some(w) = winners.get_mut(&f.name) {
+        if w.sig != sig {
+            bag.push_boxed(Diagnostic::ir_invalid(
+                "E-SSA-CALL",
+                "link",
+                format!("function `{}` signature mismatch across modules", f.name),
+                "declare matching parameter and return types across modules",
+            ));
+            return w.slot;
+        }
+        if w.linkage == Linkage::External && f.linkage == Linkage::External {
+            bag.push_boxed(Diagnostic::ir_invalid(
+                "E-SSA-LINK-DUP",
+                "link",
+                format!("duplicate external function symbol `{}`", f.name),
+                "mark TU-local functions as Internal or Weak",
+            ));
+        } else if linkage_rank(f.linkage) > linkage_rank(w.linkage) {
+            w.linkage = f.linkage;
+            w.owner = owner;
+        }
+        return w.slot;
+    }
+    let slot = FuncId(out.functions.alloc(f.clone()));
+    winners.insert(
+        f.name.clone(),
+        FuncWinner {
+            slot,
+            linkage: f.linkage,
+            sig,
+            owner,
+        },
+    );
+    slot
 }
 
 fn merge_types(dst: &mut SsaTypeTable, src: &SsaTypeTable) -> Vec<TypeId> {
@@ -188,12 +339,11 @@ fn merge_types(dst: &mut SsaTypeTable, src: &SsaTypeTable) -> Vec<TypeId> {
             }
         }
         if !progressed {
-            // Verified type tables are acyclic, so remaining entries cannot occur.
             break;
         }
     }
     map.into_iter()
-        .map(|opt| opt.unwrap_or(SsaTypeTable::VOID))
+        .map(|opt| opt.expect("verified SsaTypeTable is acyclic"))
         .collect()
 }
 
@@ -238,69 +388,4 @@ fn remap_ssa_type(ty: &SsaType, map: &[Option<TypeId>]) -> Option<SsaType> {
             })
         }
     }
-}
-
-fn resolve_global_slot(
-    out: &mut SsaModuleData,
-    table: &mut BTreeMap<String, (GlobalId, Linkage)>,
-    g: &crate::ssa::module::GlobalData,
-    bag: &mut DiagnosticBag,
-) -> GlobalId {
-    if let Some((existing_id, existing_link)) = table.get_mut(&g.name) {
-        match (*existing_link, g.linkage) {
-            (Linkage::External, Linkage::External) => {
-                bag.push_boxed(Diagnostic::ir_invalid(
-                    "E-SSA-LINK-DUP",
-                    "link",
-                    format!("duplicate external global symbol `{}`", g.name),
-                    "mark TU-local globals as Internal or Weak",
-                ));
-            }
-            (Linkage::ExternDecl, new_l @ (Linkage::External | Linkage::Weak))
-            | (Linkage::Weak, new_l @ Linkage::External) => {
-                *existing_link = new_l;
-                if let Some(slot) = out.globals.get_mut(existing_id.0) {
-                    slot.linkage = new_l;
-                }
-            }
-            _ => {}
-        }
-        return *existing_id;
-    }
-    let gid = GlobalId(out.globals.alloc(g.clone()));
-    table.insert(g.name.clone(), (gid, g.linkage));
-    gid
-}
-
-fn resolve_func_slot(
-    out: &mut SsaModuleData,
-    table: &mut BTreeMap<String, (FuncId, Linkage)>,
-    f: &crate::ssa::module::SsaFunction,
-    bag: &mut DiagnosticBag,
-) -> FuncId {
-    if let Some((existing_id, existing_link)) = table.get_mut(&f.name) {
-        match (*existing_link, f.linkage) {
-            (Linkage::External, Linkage::External) => {
-                bag.push_boxed(Diagnostic::ir_invalid(
-                    "E-SSA-LINK-DUP",
-                    "link",
-                    format!("duplicate external function symbol `{}`", f.name),
-                    "mark TU-local functions as Internal or Weak",
-                ));
-            }
-            (Linkage::ExternDecl, new_l @ (Linkage::External | Linkage::Weak))
-            | (Linkage::Weak, new_l @ Linkage::External) => {
-                *existing_link = new_l;
-                if let Some(slot) = out.functions.get_mut(existing_id.0) {
-                    slot.linkage = new_l;
-                    slot.is_declaration = f.is_declaration;
-                }
-            }
-            _ => {}
-        }
-        return *existing_id;
-    }
-    let fid = FuncId(out.functions.alloc(f.clone()));
-    table.insert(f.name.clone(), (fid, f.linkage));
-    fid
 }

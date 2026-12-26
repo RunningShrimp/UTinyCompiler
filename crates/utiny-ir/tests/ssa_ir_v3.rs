@@ -749,3 +749,416 @@ fn test_v2_ir_typestate_01_valid_ssa_diamond_atomics_callbr_and_target_layout_pa
         },
     );
 }
+
+#[test]
+fn test_v2_ir_verify_05_callbr_dominance_orphan_defs_atomics_bitcast_switch_gep_and_dag_types() {
+    // 1. i128 alignment == 16 across all 4 supported TargetSpecs (matches i128:128 datalayout).
+    let mut tt = SsaTypeTable::new();
+    let i128_ty = tt.intern(SsaType::Int { bits: 128 });
+    for triple in [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "wasm32-unknown-unknown",
+    ] {
+        let spec = TargetSpec::from_triple(triple).unwrap();
+        assert_eq!(tt.size_of(&spec, i128_ty), Some(16), "{triple}");
+        assert_eq!(tt.align_of(&spec, i128_ty), Some(16), "{triple}");
+    }
+
+    // 2. Depth-40 binary-DAG struct validates and lays out instantaneously (O(V+E) memoization).
+    let mut dag_cur = SsaTypeTable::I8;
+    for _ in 0..40 {
+        dag_cur = tt.intern(SsaType::Struct {
+            name: None,
+            fields: vec![dag_cur, dag_cur],
+            packed: false,
+        });
+    }
+    tt.validate().expect("depth-40 DAG must validate quickly");
+    let x86 = TargetSpec::from_triple(X86_64).unwrap();
+    assert_eq!(tt.size_of(&x86, dag_cur), Some(1_u64 << 40));
+
+    // 3. Struct containing SsaType::Func is rejected.
+    let mut bad_t = SsaModuleBuilder::new("func-field", X86_64);
+    let fn_ty = bad_t.intern_type(SsaType::Func {
+        params: vec![],
+        ret: SsaTypeTable::VOID,
+        variadic: false,
+    });
+    let _bad_s = bad_t.intern_type(SsaType::Struct {
+        name: Some("BadFn".to_owned()),
+        fields: vec![fn_ty],
+        packed: false,
+    });
+    assert!(codes(&verify_ssa(bad_t.finish()).unwrap_err()).contains(&"E-SSA-TYPE-TABLE"));
+
+    // 4. CallBr critical-edge non-Phi use rejected; Phi on (cb_bb, merge) accepted.
+    let make_cb = |use_phi: bool, normal_in_indirect: bool| {
+        let mut b = SsaModuleBuilder::new("cb-crit", X86_64);
+        let mut f = b.begin_function(
+            "f",
+            Linkage::External,
+            CallingConv::C,
+            vec![("c", SsaTypeTable::I1)],
+            SsaTypeTable::I32,
+            false,
+        );
+        let c = f.param_value(0);
+        let entry = f.new_block("entry");
+        let cb_bb = f.new_block("cb");
+        let other = f.new_block("other");
+        let merge = f.new_block("merge");
+        f.set_entry(entry);
+        f.terminate(
+            entry,
+            Term::CondBr {
+                cond: c,
+                then_bb: cb_bb,
+                else_bb: other,
+            },
+        );
+        let res = f.alloc_value(SsaTypeTable::I32, ValueKind::CallBrResult { block: cb_bb });
+        f.terminate(
+            cb_bb,
+            Term::CallBr {
+                asm: empty_asm(vec![], vec![]),
+                ret_ty: SsaTypeTable::I32,
+                result: res,
+                normal: merge,
+                indirect: if normal_in_indirect {
+                    vec![merge]
+                } else {
+                    vec![]
+                },
+            },
+        );
+        let fallback = f.emit(
+            other,
+            SsaTypeTable::I32,
+            Inst::ConstInt {
+                ty: SsaTypeTable::I32,
+                value: 0,
+            },
+        );
+        f.terminate(other, Term::Br(merge));
+        if use_phi {
+            let p = f.emit(
+                merge,
+                SsaTypeTable::I32,
+                Inst::Phi {
+                    incoming: vec![(cb_bb, res), (other, fallback)],
+                },
+            );
+            f.terminate(merge, Term::Ret(Some(p)));
+        } else {
+            f.terminate(merge, Term::Ret(Some(res)));
+        }
+        b.finish_function(f);
+        verify_ssa(b.finish())
+    };
+    assert!(make_cb(true, false).is_ok(), "valid Phi at CallBr merge");
+    assert!(
+        codes(&make_cb(false, false).unwrap_err()).contains(&"E-SSA-DOMINANCE"),
+        "non-Phi use on critical CallBr merge must fail"
+    );
+    assert!(
+        codes(&make_cb(true, true).unwrap_err()).contains(&"E-SSA-DOMINANCE"),
+        "CallBr with normal also in indirect must fail"
+    );
+
+    // 5. Orphan ValueDef, BitCast size mismatch, Switch dup/overflow, bad atomics/align/GEP, global checks.
+    let mut b = SsaModuleBuilder::new("bad-ops", X86_64);
+    b.add_global(GlobalData {
+        name: "bad_bytes".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: true,
+        align: 3,
+        section: None,
+        init: GlobalInit::Bytes(vec![1, 2]),
+        span: None,
+    });
+    b.add_global(GlobalData {
+        name: "bad_ext".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Extern,
+        span: None,
+    });
+    let mut f = b.begin_function(
+        "bad",
+        Linkage::External,
+        CallingConv::C,
+        vec![("p", SsaTypeTable::PTR), ("x", SsaTypeTable::I8)],
+        SsaTypeTable::I32,
+        false,
+    );
+    let p = f.param_value(0);
+    let x = f.param_value(1);
+    let entry = f.new_block("entry");
+    let def = f.new_block("def");
+    f.set_entry(entry);
+    // Orphan ValueDef never emitted in any block!
+    let _orphan = f.alloc_value(
+        SsaTypeTable::I32,
+        ValueKind::Inst {
+            block: entry,
+            index: 0,
+        },
+    );
+    let _bc = f.emit(
+        entry,
+        SsaTypeTable::I64,
+        Inst::BitCast {
+            val: x,
+            to: SsaTypeTable::I64,
+        },
+    );
+    let _ld = f.emit(
+        entry,
+        SsaTypeTable::I32,
+        Inst::Load {
+            ptr: p,
+            ty: SsaTypeTable::I32,
+            align: 3,
+            volatile: false,
+            atomic: Some(AtomicOrdering::Release),
+        },
+    );
+    let _gep = f.emit(
+        entry,
+        SsaTypeTable::PTR,
+        Inst::Gep {
+            base: p,
+            base_ty: SsaTypeTable::I32,
+            indices: vec![GepIndex::Elem(x), GepIndex::Elem(x)],
+        },
+    );
+    f.terminate(
+        entry,
+        Term::Switch {
+            scrutinee: x,
+            default_bb: def,
+            cases: vec![(1, def), (1, def), (300, def)],
+        },
+    );
+    let z = f.emit(
+        def,
+        SsaTypeTable::I32,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 0,
+        },
+    );
+    f.terminate(def, Term::Ret(Some(z)));
+    b.finish_function(f);
+    let err = verify_ssa(b.finish()).unwrap_err();
+    let cs = codes(&err);
+    assert!(cs.contains(&"E-SSA-GLOBAL"), "got {cs:?}");
+    assert!(cs.contains(&"E-SSA-FUNC"), "got {cs:?}");
+    assert!(cs.contains(&"E-SSA-GEP"), "got {cs:?}");
+    assert!(
+        cs.iter().filter(|&&c| c == "E-SSA-TYPE").count() >= 4,
+        "got {cs:?}"
+    );
+
+    // 6. IrRewriter remaps BlockId inside ValueDef.kind.
+    let mut rb = SsaModuleBuilder::new("rewrite-bb", X86_64);
+    let mut rf = rb.begin_function(
+        "r",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::VOID,
+        false,
+    );
+    let bb0 = rf.new_block("bb0");
+    rf.set_entry(bb0);
+    let v = rf.emit(bb0, SsaTypeTable::PTR, Inst::ConstNull);
+    rf.terminate(bb0, Term::Ret(None));
+    rb.finish_function(rf);
+    let mut data = rb.finish().into_data();
+    struct BumpBlock;
+    impl utiny_ir::ssa::IrRewriter for BumpBlock {
+        fn rewrite_block_ref(&mut self, block: BlockId) -> BlockId {
+            BlockId(block.0 + 10)
+        }
+    }
+    utiny_ir::ssa::rewrite_module(&mut BumpBlock, &mut data);
+    assert_eq!(
+        data.functions.get(0).unwrap().values.get(v.0).unwrap().kind,
+        ValueKind::Inst {
+            block: BlockId(10),
+            index: 0
+        }
+    );
+}
+
+#[test]
+fn test_v2_ir_visitor_02_linker_externdecl_global_weak_precedence_and_internal_collision() {
+    // Module 0: Weak global `w = 11`, Internal global `g = 1`.
+    let mut m0 = SsaModuleBuilder::new("m0", X86_64);
+    m0.set_source_file("m0.c");
+    m0.add_global(GlobalData {
+        name: "w".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::Weak,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 11,
+        },
+        span: None,
+    });
+    m0.add_global(GlobalData {
+        name: "g".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::Internal,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 1,
+        },
+        span: None,
+    });
+    let s0 = m0.intern_type(SsaType::Struct {
+        name: Some("OnlyM0".to_owned()),
+        fields: vec![SsaTypeTable::I64],
+        packed: false,
+    });
+    m0.add_global(GlobalData {
+        name: "filler".to_owned(),
+        ty: s0,
+        linkage: Linkage::External,
+        is_const: true,
+        align: 8,
+        section: None,
+        init: GlobalInit::ZeroInit,
+        span: None,
+    });
+    let v0 = verify_ssa(m0.finish()).expect("m0 verifies");
+
+    // Module 1: Weak global `w = 22` (must lose to m0's Weak), External global literally named
+    // `__utiny_int_0_g` (must not collide with m0's renamed Internal `g`), and ExternDecl global
+    // referencing custom struct `ExtStruct` whose TypeId shifts after merging!
+    let mut m1 = SsaModuleBuilder::new("m1", X86_64);
+    let ext_s = m1.intern_type(SsaType::Struct {
+        name: Some("ExtStruct".to_owned()),
+        fields: vec![SsaTypeTable::I32, SsaTypeTable::I32],
+        packed: false,
+    });
+    m1.add_global(GlobalData {
+        name: "w".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::Weak,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 22,
+        },
+        span: None,
+    });
+    m1.add_global(GlobalData {
+        name: "__utiny_int_0_g".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 99,
+        },
+        span: None,
+    });
+    m1.add_global(GlobalData {
+        name: "ext_sym".to_owned(),
+        ty: ext_s,
+        linkage: Linkage::ExternDecl,
+        is_const: true,
+        align: 4,
+        section: None,
+        init: GlobalInit::Extern,
+        span: None,
+    });
+    let v1 = verify_ssa(m1.finish()).expect("m1 verifies");
+
+    // Module 2: External global `w = 33` (must beat both Weak definitions!).
+    let mut m2 = SsaModuleBuilder::new("m2", X86_64);
+    m2.add_global(GlobalData {
+        name: "w".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 33,
+        },
+        span: None,
+    });
+    let v2 = verify_ssa(m2.finish()).expect("m2 verifies");
+
+    let linked_weak = link_ssa_modules("weak-tie", &[v0.clone(), v1.clone()]).expect("weak tie");
+    let (_, w_tie) = linked_weak
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "w")
+        .unwrap();
+    assert_eq!(
+        w_tie.init,
+        GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 11
+        }
+    );
+    assert_eq!(linked_weak.source_file(), Some("m0.c"));
+
+    // Confirm ExternDecl global relocated its TypeId to ExtStruct (NOT m0's OnlyM0!).
+    let (_, ext_g) = linked_weak
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "ext_sym")
+        .unwrap();
+    assert!(matches!(
+        linked_weak.types().get(ext_g.ty),
+        Some(SsaType::Struct { name: Some(n), .. }) if n == "ExtStruct"
+    ));
+
+    // Confirm m0's Internal `g` and m1's External `__utiny_int_0_g` are both present and distinct.
+    assert_eq!(
+        linked_weak
+            .globals()
+            .iter()
+            .filter(|(_, g)| g.name.contains("_g"))
+            .count(),
+        2
+    );
+
+    // Confirm External overrides Weak regardless of order.
+    let linked_strong = link_ssa_modules("ext-wins", &[v0, v1, v2]).expect("ext wins");
+    let (_, w_strong) = linked_strong
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "w")
+        .unwrap();
+    assert_eq!(w_strong.linkage, Linkage::External);
+    assert_eq!(
+        w_strong.init,
+        GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 33
+        }
+    );
+}

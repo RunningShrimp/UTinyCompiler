@@ -1,6 +1,6 @@
 //! Orthogonal machine-level types and `TargetSpec`-driven layout for SSA IR v3.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use utiny_abi::TargetSpec;
@@ -45,6 +45,18 @@ pub enum SsaType {
     },
 }
 
+const BUILTIN_TYPES: [SsaType; 9] = [
+    SsaType::Void,
+    SsaType::Int { bits: 1 },
+    SsaType::Int { bits: 8 },
+    SsaType::Int { bits: 16 },
+    SsaType::Int { bits: 32 },
+    SsaType::Int { bits: 64 },
+    SsaType::Float(FloatKind::F32),
+    SsaType::Float(FloatKind::F64),
+    SsaType::Ptr,
+];
+
 /// Interned arena of `SsaType` values with pre-populated primitive scalars.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SsaTypeTable {
@@ -70,18 +82,7 @@ impl SsaTypeTable {
 
     pub fn new() -> Self {
         let mut types = Arena::new();
-        let builtins = [
-            SsaType::Void,
-            SsaType::Int { bits: 1 },
-            SsaType::Int { bits: 8 },
-            SsaType::Int { bits: 16 },
-            SsaType::Int { bits: 32 },
-            SsaType::Int { bits: 64 },
-            SsaType::Float(FloatKind::F32),
-            SsaType::Float(FloatKind::F64),
-            SsaType::Ptr,
-        ];
-        for (expected, ty) in builtins.into_iter().enumerate() {
+        for (expected, ty) in BUILTIN_TYPES.into_iter().enumerate() {
             let got = types.alloc(ty);
             debug_assert_eq!(got as usize, expected);
         }
@@ -125,6 +126,19 @@ impl SsaTypeTable {
         matches!(self.get(id), Some(SsaType::Ptr))
     }
 
+    pub fn is_sized(&self, id: TypeId) -> bool {
+        matches!(
+            self.get(id),
+            Some(
+                SsaType::Int { .. }
+                    | SsaType::Float(_)
+                    | SsaType::Ptr
+                    | SsaType::Array { .. }
+                    | SsaType::Struct { .. }
+            )
+        )
+    }
+
     pub fn int_bits(&self, id: TypeId) -> Option<u16> {
         match self.get(id) {
             Some(SsaType::Int { bits }) => Some(*bits),
@@ -132,29 +146,32 @@ impl SsaTypeTable {
         }
     }
 
-    /// Validates all entries for well-formed widths, non-void elements, valid
-    /// child indices, cycle freedom, and bounded nesting depth.
+    /// Validates builtin slots, widths, sized children, cycle freedom, and bounded depth in O(V+E).
     pub fn validate(&self) -> Result<(), Box<Diagnostic>> {
         let len = self.types.len();
+        for (slot, expected) in BUILTIN_TYPES.iter().enumerate() {
+            if self.types.get(slot as u32) != Some(expected) {
+                return Err(type_err(format!(
+                    "builtin type slot t{slot} corrupted (expected {expected:?})"
+                )));
+            }
+        }
         for (raw_id, ty) in self.types.iter() {
             match ty {
                 SsaType::Void | SsaType::Float(_) | SsaType::Ptr => {}
                 SsaType::Int { bits } => {
                     if !matches!(*bits, 1..=128) {
-                        return Err(Diagnostic::ir_invalid(
-                            "E-SSA-TYPE-TABLE",
-                            "ir_verify",
-                            format!("type t{raw_id}: integer width {bits} outside 1..=128"),
-                            "use an integer bit width between 1 and 128",
-                        ));
+                        return Err(type_err(format!(
+                            "type t{raw_id}: integer width {bits} outside 1..=128"
+                        )));
                     }
                 }
                 SsaType::Array { elem, .. } => {
-                    self.check_child_non_void(raw_id, *elem, len, "array element")?;
+                    self.check_child_sized(raw_id, *elem, len, "array element")?;
                 }
                 SsaType::Struct { fields, .. } => {
                     for (idx, field) in fields.iter().enumerate() {
-                        self.check_child_non_void(
+                        self.check_child_sized(
                             raw_id,
                             *field,
                             len,
@@ -164,7 +181,7 @@ impl SsaTypeTable {
                 }
                 SsaType::Func { params, ret, .. } => {
                     for (idx, param) in params.iter().enumerate() {
-                        self.check_child_non_void(
+                        self.check_child_sized(
                             raw_id,
                             *param,
                             len,
@@ -172,24 +189,34 @@ impl SsaTypeTable {
                         )?;
                     }
                     if (ret.0 as usize) >= len {
-                        return Err(Diagnostic::ir_invalid(
-                            "E-SSA-TYPE-TABLE",
-                            "ir_verify",
-                            format!("type t{raw_id}: return type t{} out of bounds", ret.0),
-                            "reference a valid TypeId inside SsaTypeTable",
-                        ));
+                        return Err(type_err(format!(
+                            "type t{raw_id}: return type t{} out of bounds",
+                            ret.0
+                        )));
+                    }
+                    if matches!(self.get(*ret), Some(SsaType::Func { .. })) {
+                        return Err(type_err(format!(
+                            "type t{raw_id}: function return cannot have Func type"
+                        )));
                     }
                 }
             }
         }
         let mut visiting = BTreeSet::new();
+        let mut heights = BTreeMap::new();
         for (id, _) in self.iter() {
-            self.check_acyclic(id, 0, &mut visiting)?;
+            let h = self.compute_height(id, &mut visiting, &mut heights)?;
+            if h > MAX_SSA_TYPE_DEPTH {
+                return Err(type_err(format!(
+                    "type t{} exceeds max nesting depth {MAX_SSA_TYPE_DEPTH}",
+                    id.0
+                )));
+            }
         }
         Ok(())
     }
 
-    fn check_child_non_void(
+    fn check_child_sized(
         &self,
         owner: u32,
         child: TypeId,
@@ -197,76 +224,70 @@ impl SsaTypeTable {
         role: &str,
     ) -> Result<(), Box<Diagnostic>> {
         if (child.0 as usize) >= len {
-            return Err(Diagnostic::ir_invalid(
-                "E-SSA-TYPE-TABLE",
-                "ir_verify",
-                format!("type t{owner}: {role} type t{} out of bounds", child.0),
-                "reference a valid TypeId inside SsaTypeTable",
-            ));
+            return Err(type_err(format!(
+                "type t{owner}: {role} type t{} out of bounds",
+                child.0
+            )));
         }
-        if matches!(self.get(child), Some(SsaType::Void)) {
-            return Err(Diagnostic::ir_invalid(
-                "E-SSA-TYPE-TABLE",
-                "ir_verify",
-                format!("type t{owner}: {role} cannot have void type"),
-                "use a sized non-void type",
-            ));
+        if matches!(self.get(child), Some(SsaType::Void | SsaType::Func { .. })) {
+            return Err(type_err(format!(
+                "type t{owner}: {role} cannot have void or function type"
+            )));
         }
         Ok(())
     }
 
-    fn check_acyclic(
+    fn compute_height(
         &self,
         id: TypeId,
-        depth: usize,
         visiting: &mut BTreeSet<TypeId>,
-    ) -> Result<(), Box<Diagnostic>> {
-        if depth > MAX_SSA_TYPE_DEPTH {
-            return Err(Diagnostic::ir_invalid(
-                "E-SSA-TYPE-TABLE",
-                "ir_verify",
-                format!(
-                    "type t{} exceeds max nesting depth {MAX_SSA_TYPE_DEPTH}",
-                    id.0
-                ),
-                "break deep aggregate nesting via opaque pointers",
-            ));
+        heights: &mut BTreeMap<TypeId, usize>,
+    ) -> Result<usize, Box<Diagnostic>> {
+        if let Some(&h) = heights.get(&id) {
+            return Ok(h);
         }
         if !visiting.insert(id) {
-            return Err(Diagnostic::ir_invalid(
-                "E-SSA-TYPE-TABLE",
-                "ir_verify",
-                format!("recursive by-value cycle detected at type t{}", id.0),
-                "break recursive struct/array cycles via Ptr",
-            ));
+            return Err(type_err(format!(
+                "recursive by-value cycle detected at type t{}",
+                id.0
+            )));
         }
-        if let Some(ty) = self.get(id) {
-            match ty {
-                SsaType::Array { elem, .. } => self.check_acyclic(*elem, depth + 1, visiting)?,
-                SsaType::Struct { fields, .. } => {
-                    for f in fields {
-                        self.check_acyclic(*f, depth + 1, visiting)?;
-                    }
-                }
-                SsaType::Void
-                | SsaType::Int { .. }
-                | SsaType::Float(_)
-                | SsaType::Ptr
-                | SsaType::Func { .. } => {}
+        let height = match self.get(id) {
+            Some(SsaType::Array { elem, .. }) => {
+                1 + self.compute_height(*elem, visiting, heights)?
             }
-        }
+            Some(SsaType::Struct { fields, .. }) => {
+                let mut max_child = 0_usize;
+                for f in fields {
+                    max_child = max_child.max(self.compute_height(*f, visiting, heights)?);
+                }
+                if fields.is_empty() { 0 } else { 1 + max_child }
+            }
+            _ => 0,
+        };
         visiting.remove(&id);
-        Ok(())
+        if height > MAX_SSA_TYPE_DEPTH {
+            return Err(type_err(format!(
+                "type t{} exceeds max nesting depth {MAX_SSA_TYPE_DEPTH}",
+                id.0
+            )));
+        }
+        heights.insert(id, height);
+        Ok(height)
     }
 
-    /// Byte size of `ty` for the explicit `target` specification.
+    /// Byte size of `ty` for the explicit `target` specification (memoized O(V+E)).
     pub fn size_of(&self, target: &TargetSpec, ty: TypeId) -> Option<u64> {
-        self.layout_at(target, ty, 0).map(|(size, _)| size)
+        let mut memo = BTreeMap::new();
+        self.layout_at(target, ty, 0, &mut memo)
+            .map(|(size, _)| size)
     }
 
-    /// Byte alignment of `ty` for the explicit `target` specification.
+    /// Byte alignment of `ty` for the explicit `target` specification (memoized O(V+E)).
     pub fn align_of(&self, target: &TargetSpec, ty: TypeId) -> Option<u64> {
-        self.layout_at(target, ty, 0).map(|(_, align)| align)
+        let mut memo = BTreeMap::new();
+        self.layout_at(target, ty, 0, &mut memo)
+            .map(|(_, align)| align)
     }
 
     /// Byte offset of `field_idx` inside a `Struct` type for `target`.
@@ -277,9 +298,10 @@ impl SsaTypeTable {
         if field_idx >= fields.len() {
             return None;
         }
+        let mut memo = BTreeMap::new();
         let mut cur = 0_u64;
         for (idx, &field_ty) in fields.iter().enumerate() {
-            let (f_size, f_align) = self.layout_at(target, field_ty, 1)?;
+            let (f_size, f_align) = self.layout_at(target, field_ty, 1, &mut memo)?;
             let eff_align = if *packed { 1 } else { f_align };
             cur = align_up(cur, eff_align)?;
             if idx == field_idx {
@@ -290,14 +312,24 @@ impl SsaTypeTable {
         None
     }
 
-    fn layout_at(&self, target: &TargetSpec, ty: TypeId, depth: usize) -> Option<(u64, u64)> {
+    fn layout_at(
+        &self,
+        target: &TargetSpec,
+        ty: TypeId,
+        depth: usize,
+        memo: &mut BTreeMap<TypeId, (u64, u64)>,
+    ) -> Option<(u64, u64)> {
         if depth > MAX_SSA_TYPE_DEPTH {
             return None;
         }
+        if let Some(&cached) = memo.get(&ty) {
+            return Some(cached);
+        }
         let ptr_bytes = u64::from(target.pointer_width);
-        match self.get(ty)? {
-            SsaType::Void | SsaType::Func { .. } => None,
+        let result = match self.get(ty)? {
+            SsaType::Void | SsaType::Func { .. } => return None,
             SsaType::Int { bits } => {
+                // Matches `i64:64-i128:128` across all supported TargetSpecs.
                 let bytes = match *bits {
                     1..=8 => 1,
                     9..=16 => 2,
@@ -306,35 +338,30 @@ impl SsaTypeTable {
                     65..=128 => 16,
                     _ => return None,
                 };
-                let max_scalar_align = ptr_bytes.max(8);
-                let align = if bytes == 16 && target.arch == "x86_64" {
-                    16
-                } else {
-                    bytes.min(max_scalar_align)
-                };
-                Some((bytes, align))
+                (bytes, bytes)
             }
-            SsaType::Float(FloatKind::F32) => Some((4, 4)),
-            SsaType::Float(FloatKind::F64) => Some((8, 8)),
-            SsaType::Ptr => Some((ptr_bytes, ptr_bytes)),
+            SsaType::Float(FloatKind::F32) => (4, 4),
+            SsaType::Float(FloatKind::F64) => (8, 8),
+            SsaType::Ptr => (ptr_bytes, ptr_bytes),
             SsaType::Array { elem, len } => {
-                let (e_size, e_align) = self.layout_at(target, *elem, depth + 1)?;
-                Some((e_size.checked_mul(*len)?, e_align))
+                let (e_size, e_align) = self.layout_at(target, *elem, depth + 1, memo)?;
+                (e_size.checked_mul(*len)?, e_align)
             }
             SsaType::Struct { fields, packed, .. } => {
                 let mut offset = 0_u64;
                 let mut max_align = 1_u64;
                 for &field_ty in fields {
-                    let (f_size, f_align) = self.layout_at(target, field_ty, depth + 1)?;
+                    let (f_size, f_align) = self.layout_at(target, field_ty, depth + 1, memo)?;
                     let eff_align = if *packed { 1 } else { f_align };
                     offset = align_up(offset, eff_align)?;
                     offset = offset.checked_add(f_size)?;
                     max_align = max_align.max(eff_align);
                 }
-                let total = align_up(offset, max_align)?;
-                Some((total, max_align))
+                (align_up(offset, max_align)?, max_align)
             }
-        }
+        };
+        memo.insert(ty, result);
+        Some(result)
     }
 
     /// Deterministic BLAKE3 digest over the canonical serialized type table.
@@ -342,6 +369,15 @@ impl SsaTypeTable {
         let encoded = serde_json::to_vec(&self.types).expect("SsaTypeTable serializable");
         blake3_digest(&encoded)
     }
+}
+
+fn type_err(msg: String) -> Box<Diagnostic> {
+    Diagnostic::ir_invalid(
+        "E-SSA-TYPE-TABLE",
+        "ir_verify",
+        msg,
+        "ensure builtin slots 0..=8 stay intact, children are sized, and types are acyclic within depth 64",
+    )
 }
 
 fn align_up(offset: u64, align: u64) -> Option<u64> {

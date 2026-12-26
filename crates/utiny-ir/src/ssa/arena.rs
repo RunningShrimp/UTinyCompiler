@@ -79,7 +79,6 @@ define_id!(
     GlobalId,
     "Global variable handle within an `SsaModuleData`."
 );
-define_id!(InstId, "Instruction handle within a basic block.");
 
 /// Relocation-aware reference to a module-level function or global symbol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

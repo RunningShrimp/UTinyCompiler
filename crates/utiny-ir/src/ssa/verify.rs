@@ -6,10 +6,13 @@ use utiny_abi::TargetSpec;
 use utiny_base::diagnostic::Diagnostic;
 use utiny_base::diagnostic_bag::DiagnosticBag;
 
-use crate::ssa::arena::{BlockId, ValueId};
-use crate::ssa::inst::{FpCastOp, GepIndex, InlineAsmPayload, Inst, Term, UnaryOp};
+use crate::ssa::arena::{BlockId, SymbolRef, TypeId, ValueId};
+use crate::ssa::inst::{
+    AtomicOrdering, FpCastOp, GepIndex, InlineAsmPayload, Inst, InstNode, Linkage, Term, UnaryOp,
+};
 use crate::ssa::module::{
-    GlobalData, GlobalInit, SsaFunction, SsaModule, SsaModuleData, Unverified, ValueKind, Verified,
+    GlobalData, GlobalInit, SsaFunction, SsaModule, SsaModuleData, Unverified, ValueDef, ValueKind,
+    Verified,
 };
 use crate::ssa::types::{SsaType, SsaTypeTable};
 use crate::ssa::visitor::{IrVisitor, walk_inst, walk_term};
@@ -46,12 +49,11 @@ impl SsaCfg {
         let mut successors = vec![Vec::new(); count];
         let mut predecessors = vec![Vec::new(); count];
         for (raw, block) in func.blocks.iter() {
-            let idx = raw as usize;
-            let mut collector = BlockRefCollector(Vec::new());
-            walk_term(&mut collector, &block.term);
-            for target in collector.0 {
+            let mut refs = BlockRefCollector(Vec::new());
+            walk_term(&mut refs, &block.term);
+            for target in refs.0 {
                 if (target.0 as usize) < count {
-                    successors[idx].push(target);
+                    successors[raw as usize].push(target);
                     predecessors[target.0 as usize].push(BlockId(raw));
                 }
             }
@@ -63,7 +65,7 @@ impl SsaCfg {
         let mut reachable = vec![false; count];
         let mut postorder = Vec::new();
         if count > 0 {
-            let mut stack: Vec<(usize, usize)> = vec![(entry.0 as usize, 0)];
+            let mut stack = vec![(entry.0 as usize, 0_usize)];
             reachable[entry.0 as usize] = true;
             while let Some((node, next_i)) = stack.last_mut() {
                 if *next_i < successors[*node].len() {
@@ -85,14 +87,14 @@ impl SsaCfg {
         for (pos, bb) in rpo.iter().enumerate() {
             rpo_num[bb.0 as usize] = pos;
         }
-        let mut idom: Vec<Option<BlockId>> = vec![None; count];
+        let mut idom = vec![None; count];
         if !rpo.is_empty() {
             idom[entry.0 as usize] = Some(entry);
             let mut changed = true;
             while changed {
                 changed = false;
                 for &bb in rpo.iter().skip(1) {
-                    let mut new_idom: Option<BlockId> = None;
+                    let mut new_idom = None;
                     for &pred in &predecessors[bb.0 as usize] {
                         if !reachable[pred.0 as usize] || idom[pred.0 as usize].is_none() {
                             continue;
@@ -121,10 +123,11 @@ impl SsaCfg {
 
     pub fn dominates(&self, a: BlockId, b: BlockId) -> bool {
         let (ai, bi) = (a.0 as usize, b.0 as usize);
-        if ai >= self.reachable.len() || bi >= self.reachable.len() {
-            return false;
-        }
-        if !self.reachable[ai] || !self.reachable[bi] {
+        if ai >= self.reachable.len()
+            || bi >= self.reachable.len()
+            || !self.reachable[ai]
+            || !self.reachable[bi]
+        {
             return false;
         }
         let mut cur = b;
@@ -161,11 +164,23 @@ fn intersect_dom(
     b1
 }
 
-fn push_err(bag: &mut DiagnosticBag, code: &str, msg: impl Into<String>, help: impl Into<String>) {
+fn err(bag: &mut DiagnosticBag, code: &str, msg: impl Into<String>, help: &str) {
     bag.push_boxed(Diagnostic::ir_invalid(code, "ir_verify", msg, help));
 }
 
-/// Verifies every type, CFG, Phi, inline-asm, and SSA dominance invariant.
+fn val_ty(func: &SsaFunction, val: ValueId) -> Option<TypeId> {
+    func.values.get(val.0).map(|d| d.ty)
+}
+
+fn int_fits(bits: u16, value: u128) -> bool {
+    bits == 128 || value < (1_u128 << bits)
+}
+
+fn valid_align(align: u32) -> bool {
+    align == 0 || align.is_power_of_two()
+}
+
+/// Verifies every type, global, CFG, Phi, atomic, inline-asm, and SSA dominance invariant.
 ///
 /// This is the sole constructor for `SsaModule<Verified>`.
 pub fn verify_ssa(module: SsaModule<Unverified>) -> Result<SsaModule<Verified>, DiagnosticBag> {
@@ -175,31 +190,27 @@ pub fn verify_ssa(module: SsaModule<Unverified>) -> Result<SsaModule<Verified>, 
         bag.push_boxed(diag);
         return Err(bag);
     }
-    if TargetSpec::from_triple(&data.target_triple).is_none() {
-        push_err(
+    let Some(target) = TargetSpec::from_triple(&data.target_triple) else {
+        err(
             &mut bag,
             "E-SSA-TARGET",
-            format!(
-                "unsupported target triple in SSA module: {}",
-                data.target_triple
-            ),
+            format!("unsupported target triple: {}", data.target_triple),
             "use a supported TargetSpec triple",
         );
-    }
+        return Err(bag);
+    };
     verify_globals(&data, &mut bag);
-    let mut ext_fns = BTreeSet::new();
+    let mut fn_names = BTreeSet::new();
     for (raw_fid, func) in data.functions.iter() {
-        if matches!(func.linkage, crate::ssa::inst::Linkage::External)
-            && !ext_fns.insert(func.name.clone())
-        {
-            push_err(
+        if !fn_names.insert(func.name.clone()) {
+            err(
                 &mut bag,
                 "E-SSA-FUNC",
-                format!("duplicate external function symbol: {}", func.name),
-                "give each external function a unique symbol name",
+                format!("duplicate function symbol in module: {}", func.name),
+                "give every function in a module a unique name",
             );
         }
-        verify_function(&data, raw_fid, func, &mut bag);
+        verify_function(&data, &target, raw_fid, func, &mut bag);
     }
     if bag.has_errors() {
         Err(bag)
@@ -209,126 +220,160 @@ pub fn verify_ssa(module: SsaModule<Unverified>) -> Result<SsaModule<Verified>, 
 }
 
 fn verify_globals(data: &SsaModuleData, bag: &mut DiagnosticBag) {
-    let mut ext_globals = BTreeSet::new();
-    for (raw_gid, global) in data.globals.iter() {
-        if matches!(global.linkage, crate::ssa::inst::Linkage::External)
-            && !ext_globals.insert(global.name.clone())
-        {
-            push_err(
+    let mut names = BTreeSet::new();
+    for (raw_gid, g) in data.globals.iter() {
+        if !names.insert(g.name.clone()) {
+            err(
                 bag,
                 "E-SSA-GLOBAL",
-                format!("duplicate external global symbol: {}", global.name),
-                "give each external global a unique symbol name",
+                format!("duplicate global symbol in module: {}", g.name),
+                "give every global in a module a unique name",
             );
         }
-        if !valid_non_void(&data.types, global.ty) {
-            push_err(
+        if !data.types.is_sized(g.ty) {
+            err(
                 bag,
                 "E-SSA-GLOBAL",
-                format!(
-                    "global g{raw_gid} ({}) has invalid or void type",
-                    global.name
-                ),
+                format!("global g{raw_gid} ({}) has unsized/invalid type", g.name),
                 "use a sized non-void type in SsaTypeTable",
             );
             continue;
         }
-        verify_global_init(data, global, &global.init, global.ty, bag);
+        if !valid_align(g.align) {
+            err(
+                bag,
+                "E-SSA-GLOBAL",
+                format!(
+                    "global `{}` alignment {} is not a power of two",
+                    g.name, g.align
+                ),
+                "use 0 or a power-of-two byte alignment",
+            );
+        }
+        let is_extern_init = matches!(g.init, GlobalInit::Extern);
+        let is_extern_link = g.linkage == Linkage::ExternDecl;
+        if is_extern_init != is_extern_link {
+            err(
+                bag,
+                "E-SSA-GLOBAL",
+                format!(
+                    "global `{}` ExternDecl linkage and GlobalInit::Extern mismatch",
+                    g.name
+                ),
+                "pair Linkage::ExternDecl exclusively with GlobalInit::Extern",
+            );
+        }
+        verify_global_init(data, g, &g.init, g.ty, false, bag);
     }
 }
 
 fn verify_global_init(
     data: &SsaModuleData,
-    global: &GlobalData,
+    g: &GlobalData,
     init: &GlobalInit,
-    expected_ty: crate::ssa::arena::TypeId,
+    expected_ty: TypeId,
+    in_aggregate: bool,
     bag: &mut DiagnosticBag,
 ) {
     match init {
-        GlobalInit::ZeroInit | GlobalInit::Extern | GlobalInit::Bytes(_) => {}
-        GlobalInit::Int { ty, .. } => {
-            if *ty != expected_ty || !data.types.is_int(*ty) {
-                push_err(
+        GlobalInit::ZeroInit => {}
+        GlobalInit::Extern => {
+            if in_aggregate {
+                err(
                     bag,
                     "E-SSA-GLOBAL",
-                    format!("global `{}` integer initializer type mismatch", global.name),
-                    "match GlobalInit::Int.ty to the global field type",
+                    format!("global `{}`: GlobalInit::Extern inside aggregate", g.name),
+                    "use a concrete initializer inside Aggregate",
+                );
+            }
+        }
+        GlobalInit::Bytes(bytes) => {
+            let ok = matches!(
+                data.types.get(expected_ty),
+                Some(SsaType::Array { elem, len }) if *elem == SsaTypeTable::I8 && *len == bytes.len() as u64
+            );
+            if !ok {
+                err(
+                    bag,
+                    "E-SSA-GLOBAL",
+                    format!("global `{}`: Bytes length/type mismatch", g.name),
+                    "type GlobalInit::Bytes as [N x i8] matching bytes.len()",
+                );
+            }
+        }
+        GlobalInit::Int { ty, value } => {
+            let bits = data.types.int_bits(*ty);
+            if *ty != expected_ty || !bits.is_some_and(|b| int_fits(b, *value)) {
+                err(
+                    bag,
+                    "E-SSA-GLOBAL",
+                    format!(
+                        "global `{}`: integer initializer type or width mismatch",
+                        g.name
+                    ),
+                    "match GlobalInit::Int.ty and value width",
                 );
             }
         }
         GlobalInit::Float { ty, .. } => {
             if *ty != expected_ty || !data.types.is_float(*ty) {
-                push_err(
+                err(
                     bag,
                     "E-SSA-GLOBAL",
-                    format!("global `{}` float initializer type mismatch", global.name),
-                    "match GlobalInit::Float.ty to the global field type",
+                    format!("global `{}`: float initializer type mismatch", g.name),
+                    "match GlobalInit::Float.ty to field type",
                 );
             }
         }
         GlobalInit::SymbolAddr(sym) => {
-            if !data.types.is_ptr(expected_ty) {
-                push_err(
-                    bag,
-                    "E-SSA-GLOBAL",
-                    format!("global `{}` symbol address requires Ptr type", global.name),
-                    "declare symbol-address globals as SsaTypeTable::PTR",
-                );
-            }
             let valid = match sym {
-                crate::ssa::arena::SymbolRef::Func(fid) => data.functions.get(fid.0).is_some(),
-                crate::ssa::arena::SymbolRef::Global(gid) => data.globals.get(gid.0).is_some(),
+                SymbolRef::Func(fid) => data.functions.get(fid.0).is_some(),
+                SymbolRef::Global(gid) => data.globals.get(gid.0).is_some(),
             };
-            if !valid {
-                push_err(
+            if !data.types.is_ptr(expected_ty) || !valid {
+                err(
                     bag,
                     "E-SSA-GLOBAL",
                     format!(
-                        "global `{}` initializer references out-of-bounds symbol",
-                        global.name
+                        "global `{}`: invalid SymbolAddr initializer or type",
+                        g.name
                     ),
-                    "reference an existing FuncId or GlobalId in the module",
+                    "use Ptr type and an in-bounds symbol",
                 );
             }
         }
         GlobalInit::Aggregate(items) => match data.types.get(expected_ty) {
             Some(SsaType::Array { elem, len }) => {
                 if items.len() as u64 != *len {
-                    push_err(
+                    err(
                         bag,
                         "E-SSA-GLOBAL",
-                        format!("global `{}` array initializer length mismatch", global.name),
+                        format!("global `{}`: array initializer length mismatch", g.name),
                         "supply one initializer per array element",
                     );
                 }
                 for item in items {
-                    verify_global_init(data, global, item, *elem, bag);
+                    verify_global_init(data, g, item, *elem, true, bag);
                 }
             }
             Some(SsaType::Struct { fields, .. }) => {
                 if items.len() != fields.len() {
-                    push_err(
+                    err(
                         bag,
                         "E-SSA-GLOBAL",
-                        format!(
-                            "global `{}` struct initializer field count mismatch",
-                            global.name
-                        ),
+                        format!("global `{}`: struct initializer field mismatch", g.name),
                         "supply one initializer per struct field",
                     );
                 }
                 for (item, &f_ty) in items.iter().zip(fields) {
-                    verify_global_init(data, global, item, f_ty, bag);
+                    verify_global_init(data, g, item, f_ty, true, bag);
                 }
             }
-            _ => push_err(
+            _ => err(
                 bag,
                 "E-SSA-GLOBAL",
-                format!(
-                    "global `{}` aggregate initializer on non-aggregate type",
-                    global.name
-                ),
-                "use an Array or Struct type for GlobalInit::Aggregate",
+                format!("global `{}`: Aggregate on non-aggregate type", g.name),
+                "use Array or Struct for Aggregate",
             ),
         },
     }
@@ -336,52 +381,64 @@ fn verify_global_init(
 
 fn verify_function(
     data: &SsaModuleData,
+    target: &TargetSpec,
     raw_fid: u32,
     func: &SsaFunction,
     bag: &mut DiagnosticBag,
 ) {
     let tt = &data.types;
-    if tt.get(func.ret_ty).is_none() {
-        push_err(
+    if tt.get(func.ret_ty).is_none() || matches!(tt.get(func.ret_ty), Some(SsaType::Func { .. })) {
+        err(
             bag,
             "E-SSA-FUNC",
             format!("func f{raw_fid} ({}): invalid return type", func.name),
-            "use a valid TypeId from SsaTypeTable",
+            "return Void or a sized type",
         );
     }
-    let mut seen_defs: BTreeMap<ValueId, ValueKind> = BTreeMap::new();
-    for (idx, param) in func.params.iter().enumerate() {
-        if !valid_non_void(tt, param.ty) {
-            push_err(
+    if func.is_declaration != (func.linkage == Linkage::ExternDecl) {
+        err(
+            bag,
+            "E-SSA-FUNC",
+            format!(
+                "func `{}`: is_declaration disagrees with linkage {:?}",
+                func.name, func.linkage
+            ),
+            "pair is_declaration=true exclusively with Linkage::ExternDecl",
+        );
+    }
+    let mut seen_defs = BTreeMap::new();
+    for (idx, p) in func.params.iter().enumerate() {
+        if !tt.is_sized(p.ty) {
+            err(
                 bag,
                 "E-SSA-FUNC",
-                format!("func `{}` param {idx} has invalid or void type", func.name),
-                "use a sized non-void parameter type",
+                format!("func `{}`: param {idx} has unsized/invalid type", func.name),
+                "use a sized parameter type",
             );
         }
-        let expected_kind = ValueKind::Param { index: idx as u32 };
         check_value_def(
             func,
-            param.value,
-            param.ty,
-            expected_kind,
+            p.value,
+            p.ty,
+            ValueKind::Param { index: idx as u32 },
             &mut seen_defs,
             bag,
         );
     }
     if func.is_declaration {
         if !func.blocks.is_empty() || func.entry.is_some() {
-            push_err(
+            err(
                 bag,
                 "E-SSA-FUNC",
                 format!("declaration `{}` cannot contain blocks or entry", func.name),
-                "remove blocks from external declarations",
+                "remove blocks from ExternDecl",
             );
         }
+        check_no_orphan_defs(func, &seen_defs, bag);
         return;
     }
     let Some(entry) = func.entry else {
-        push_err(
+        err(
             bag,
             "E-SSA-FUNC",
             format!("func `{}` missing entry block", func.name),
@@ -390,32 +447,32 @@ fn verify_function(
         return;
     };
     if (entry.0 as usize) >= func.blocks.len() {
-        push_err(
+        err(
             bag,
             "E-SSA-BLOCK-OOB",
             format!(
                 "func `{}` entry block b{} out of bounds",
                 func.name, entry.0
             ),
-            "set entry to an existing block in func.blocks",
+            "set entry to an existing block",
         );
         return;
     }
-
-    // 1. Validate block target bounds via IrVisitor and record all ValueId defs.
     for (raw_bb, block) in func.blocks.iter() {
         let bb = BlockId(raw_bb);
         let mut bb_refs = BlockRefCollector(Vec::new());
         for (idx, node) in block.insts.iter().enumerate() {
-            if tt.get(node.result_ty).is_none() {
-                push_err(
+            if tt.get(node.result_ty).is_none()
+                || matches!(tt.get(node.result_ty), Some(SsaType::Func { .. }))
+            {
+                err(
                     bag,
                     "E-SSA-TYPE",
                     format!(
                         "func `{}` b{raw_bb} inst {idx}: invalid result_ty",
                         func.name
                     ),
-                    "reference a valid TypeId",
+                    "use Void or a sized type",
                 );
             }
             check_value_def(
@@ -432,26 +489,26 @@ fn verify_function(
             walk_inst(&mut bb_refs, &node.inst);
         }
         walk_term(&mut bb_refs, &block.term);
-        for target in bb_refs.0 {
-            if (target.0 as usize) >= func.blocks.len() {
-                push_err(
+        for t in bb_refs.0 {
+            if (t.0 as usize) >= func.blocks.len() {
+                err(
                     bag,
                     "E-SSA-BLOCK-OOB",
                     format!(
-                        "func `{}` b{raw_bb}: block reference b{} out of bounds",
-                        func.name, target.0
+                        "func `{}` b{raw_bb}: block b{} out of bounds",
+                        func.name, t.0
                     ),
-                    "reference a valid BlockId within func.blocks",
+                    "reference a valid BlockId",
                 );
             }
         }
         if let Term::CallBr { ret_ty, result, .. } = &block.term {
-            if tt.get(*ret_ty).is_none() {
-                push_err(
+            if tt.get(*ret_ty).is_none() || matches!(tt.get(*ret_ty), Some(SsaType::Func { .. })) {
+                err(
                     bag,
                     "E-SSA-ASM-TYPE",
                     format!("func `{}` b{raw_bb}: CallBr ret_ty invalid", func.name),
-                    "use a valid TypeId for CallBr ret_ty",
+                    "use Void or a sized type",
                 );
             }
             check_value_def(
@@ -464,10 +521,9 @@ fn verify_function(
             );
         }
     }
+    check_no_orphan_defs(func, &seen_defs, bag);
 
     let cfg = SsaCfg::build(func);
-
-    // 2. Verify Phis, instructions, terminators, and SSA dominance.
     for (raw_bb, block) in func.blocks.iter() {
         let bb = BlockId(raw_bb);
         let reach_preds: BTreeSet<BlockId> = cfg.predecessors[raw_bb as usize]
@@ -479,14 +535,14 @@ fn verify_function(
         for (idx, node) in block.insts.iter().enumerate() {
             if let Inst::Phi { incoming } = &node.inst {
                 if saw_non_phi {
-                    push_err(
+                    err(
                         bag,
                         "E-SSA-PHI-PLACEMENT",
                         format!(
-                            "func `{}` b{raw_bb}: Phi at index {idx} follows non-Phi instruction",
+                            "func `{}` b{raw_bb}: Phi at {idx} follows non-Phi",
                             func.name
                         ),
-                        "place all Phi instructions contiguously at the top of the block",
+                        "group Phis at top of block",
                     );
                 }
                 verify_phi(
@@ -504,15 +560,15 @@ fn verify_function(
                 let mut uses = ValueRefCollector(Vec::new());
                 walk_inst(&mut uses, &node.inst);
                 for u in uses.0 {
-                    check_dominates_inst(func, &cfg, u, bb, idx as u32, bag);
+                    check_dom_inst(func, &cfg, u, bb, idx as u32, bag);
                 }
-                verify_inst_types(data, func, node, bag);
+                verify_inst_types(data, target, func, node, bag);
             }
         }
         let mut term_uses = ValueRefCollector(Vec::new());
         walk_term(&mut term_uses, &block.term);
         for u in term_uses.0 {
-            check_dominates_inst(func, &cfg, u, bb, block.insts.len() as u32, bag);
+            check_dom_inst(func, &cfg, u, bb, block.insts.len() as u32, bag);
         }
         verify_term_types(data, func, bb, &block.term, bag);
     }
@@ -521,42 +577,56 @@ fn verify_function(
 fn check_value_def(
     func: &SsaFunction,
     val: ValueId,
-    ty: crate::ssa::arena::TypeId,
-    expected_kind: ValueKind,
-    seen_defs: &mut BTreeMap<ValueId, ValueKind>,
+    ty: TypeId,
+    expected: ValueKind,
+    seen: &mut BTreeMap<ValueId, ValueKind>,
     bag: &mut DiagnosticBag,
 ) {
-    if seen_defs.insert(val, expected_kind).is_some() {
-        push_err(
+    if seen.insert(val, expected).is_some() {
+        err(
             bag,
             "E-SSA-FUNC",
-            format!(
-                "func `{}`: duplicate definition of ValueId v{}",
-                func.name, val.0
-            ),
-            "every SSA ValueId must be defined exactly once",
+            format!("func `{}`: duplicate ValueId v{}", func.name, val.0),
+            "define each ValueId exactly once",
         );
     }
     match func.values.get(val.0) {
-        Some(vdef) if vdef.ty == ty && vdef.kind == expected_kind => {}
-        Some(vdef) => push_err(
+        Some(v) if v.ty == ty && v.kind == expected => {}
+        Some(_) => err(
             bag,
             "E-SSA-FUNC",
-            format!(
-                "func `{}`: ValueDef mismatch for v{} (expected {:?}/{ty:?}, got {:?}/{:?})",
-                func.name, val.0, expected_kind, vdef.kind, vdef.ty
-            ),
-            "keep func.values synchronized with defining params, instructions, and CallBr",
+            format!("func `{}`: ValueDef mismatch for v{}", func.name, val.0),
+            "synchronize func.values with defining sites",
         ),
-        None => push_err(
+        None => err(
             bag,
             "E-SSA-UNDEF-VALUE",
             format!(
-                "func `{}`: defining ValueId v{} missing from func.values",
+                "func `{}`: ValueId v{} missing from func.values",
                 func.name, val.0
             ),
-            "allocate every ValueId through func.values",
+            "allocate every ValueId in func.values",
         ),
+    }
+}
+
+fn check_no_orphan_defs(
+    func: &SsaFunction,
+    seen: &BTreeMap<ValueId, ValueKind>,
+    bag: &mut DiagnosticBag,
+) {
+    for (raw, _) in func.values.iter() {
+        if !seen.contains_key(&ValueId(raw)) {
+            err(
+                bag,
+                "E-SSA-FUNC",
+                format!(
+                    "func `{}`: orphan ValueDef v{raw} has no defining site",
+                    func.name
+                ),
+                "remove unemitted ValueDef entries from func.values",
+            );
+        }
     }
 }
 
@@ -567,71 +637,68 @@ fn verify_phi(
     cfg: &SsaCfg,
     bb: BlockId,
     reach_preds: &BTreeSet<BlockId>,
-    result_ty: crate::ssa::arena::TypeId,
+    res_ty: TypeId,
     incoming: &[(BlockId, ValueId)],
     bag: &mut DiagnosticBag,
 ) {
-    if !valid_non_void(tt, result_ty) {
-        push_err(
+    if !tt.is_sized(res_ty) {
+        err(
             bag,
             "E-SSA-TYPE",
-            format!(
-                "func `{}` b{}: Phi requires a sized non-void type",
-                func.name, bb.0
-            ),
-            "use a non-void value type for Phi nodes",
+            format!("func `{}` b{}: Phi requires sized type", func.name, bb.0),
+            "use a sized non-void type for Phi",
         );
     }
     let mut seen_preds = BTreeSet::new();
     for &(pred, val) in incoming {
         if !seen_preds.insert(pred) {
-            push_err(
+            err(
                 bag,
                 "E-SSA-PHI-DUP-PRED",
                 format!(
-                    "func `{}` b{}: duplicate Phi predecessor b{}",
+                    "func `{}` b{}: duplicate Phi pred b{}",
                     func.name, bb.0, pred.0
                 ),
-                "list each incoming predecessor block exactly once",
+                "list each predecessor once",
             );
         }
         if !reach_preds.contains(&pred) {
-            push_err(
+            err(
                 bag,
                 "E-SSA-PHI-PRED",
                 format!(
-                    "func `{}` b{}: Phi predecessor b{} is not a reachable CFG predecessor",
+                    "func `{}` b{}: Phi pred b{} not reachable predecessor",
                     func.name, bb.0, pred.0
                 ),
-                "match Phi incoming blocks to reachable CFG predecessors",
+                "match Phi preds to reachable CFG predecessors",
             );
             continue;
         }
         if let Some(vdef) = value_def_or_err(func, val, bag) {
-            if vdef.ty != result_ty {
-                push_err(
+            if vdef.ty != res_ty {
+                err(
                     bag,
                     "E-SSA-TYPE",
                     format!(
-                        "func `{}` b{}: Phi incoming v{} type mismatch",
+                        "func `{}` b{}: Phi operand v{} type mismatch",
                         func.name, bb.0, val.0
                     ),
-                    "ensure every Phi operand matches the Phi result type",
+                    "match Phi operand types to result",
                 );
             }
-            check_dominates_block_end(func, cfg, val, pred, bag);
+            check_dom_phi_edge(func, cfg, val, bb, pred, bag);
         }
     }
     for &pred in reach_preds {
         if !seen_preds.contains(&pred) {
-            push_err(
+            err(
                 bag,
                 "E-SSA-PHI-MISSING-PRED",
                 format!(
-                    "func `{}` b{}: Phi missing reachable predecessor b{}",
+                    "func `{}` b{}: Phi missing pred b{}",
                     func.name, bb.0, pred.0
                 ),
-                "provide an incoming value for every reachable predecessor",
+                "include every reachable predecessor",
             );
         }
     }
@@ -641,23 +708,41 @@ fn value_def_or_err<'a>(
     func: &'a SsaFunction,
     val: ValueId,
     bag: &mut DiagnosticBag,
-) -> Option<&'a crate::ssa::module::ValueDef> {
-    let Some(def) = func.values.get(val.0) else {
-        push_err(
+) -> Option<&'a ValueDef> {
+    let def = func.values.get(val.0);
+    if def.is_none() {
+        err(
             bag,
             "E-SSA-UNDEF-VALUE",
-            format!(
-                "func `{}` references undefined ValueId v{}",
-                func.name, val.0
-            ),
-            "reference a ValueId defined in func.values",
+            format!("func `{}` references undefined v{}", func.name, val.0),
+            "reference a ValueId in func.values",
         );
-        return None;
-    };
-    Some(def)
+    }
+    def
 }
 
-fn check_dominates_inst(
+fn callbr_normal_ok(func: &SsaFunction, cfg: &SsaCfg, def_bb: BlockId) -> Option<BlockId> {
+    if !cfg
+        .reachable
+        .get(def_bb.0 as usize)
+        .copied()
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let Some(Term::CallBr {
+        normal, indirect, ..
+    }) = func.blocks.get(def_bb.0).map(|b| &b.term)
+    else {
+        return None;
+    };
+    if indirect.contains(normal) {
+        return None;
+    }
+    Some(*normal)
+}
+
+fn check_dom_inst(
     func: &SsaFunction,
     cfg: &SsaCfg,
     val: ValueId,
@@ -680,28 +765,32 @@ fn check_dominates_inst(
                 cfg.strictly_dominates(block, use_bb)
             }
         }
-        ValueKind::CallBrResult { block } => match func.blocks.get(block.0).map(|b| &b.term) {
-            Some(Term::CallBr { normal, .. }) => block != use_bb && cfg.dominates(*normal, use_bb),
-            _ => false,
-        },
+        ValueKind::CallBrResult { block } => {
+            callbr_normal_ok(func, cfg, block).is_some_and(|normal| {
+                block != use_bb
+                    && cfg.strictly_dominates(block, normal)
+                    && cfg.dominates(normal, use_bb)
+            })
+        }
     };
     if !ok {
-        push_err(
+        err(
             bag,
             "E-SSA-DOMINANCE",
             format!(
-                "func `{}`: value v{} does not dominate its use in b{} (inst {use_idx})",
+                "func `{}`: v{} does not dominate use in b{} ({use_idx})",
                 func.name, val.0, use_bb.0
             ),
-            "ensure every SSA register definition strictly dominates all uses",
+            "ensure definitions strictly dominate all uses",
         );
     }
 }
 
-fn check_dominates_block_end(
+fn check_dom_phi_edge(
     func: &SsaFunction,
     cfg: &SsaCfg,
     val: ValueId,
+    phi_bb: BlockId,
     pred: BlockId,
     bag: &mut DiagnosticBag,
 ) {
@@ -711,39 +800,27 @@ fn check_dominates_block_end(
     let ok = match def.kind {
         ValueKind::Param { .. } => true,
         ValueKind::Inst { block, .. } => cfg.dominates(block, pred),
-        ValueKind::CallBrResult { block } => match func.blocks.get(block.0).map(|b| &b.term) {
-            Some(Term::CallBr { normal, .. }) => block != pred && cfg.dominates(*normal, pred),
-            _ => false,
-        },
+        ValueKind::CallBrResult { block } => {
+            callbr_normal_ok(func, cfg, block).is_some_and(|normal| {
+                if pred == block {
+                    phi_bb == normal
+                } else {
+                    cfg.strictly_dominates(block, normal) && cfg.dominates(normal, pred)
+                }
+            })
+        }
     };
     if !ok {
-        push_err(
+        err(
             bag,
             "E-SSA-DOMINANCE",
             format!(
-                "func `{}`: Phi value v{} does not dominate predecessor b{}",
-                func.name, val.0, pred.0
+                "func `{}`: Phi value v{} does not dominate edge b{} -> b{}",
+                func.name, val.0, pred.0, phi_bb.0
             ),
-            "ensure each Phi incoming value dominates the end of its predecessor block",
+            "ensure Phi incoming values dominate predecessor exit",
         );
     }
-}
-
-fn val_ty(func: &SsaFunction, val: ValueId) -> Option<crate::ssa::arena::TypeId> {
-    func.values.get(val.0).map(|d| d.ty)
-}
-
-fn valid_non_void(tt: &SsaTypeTable, ty: crate::ssa::arena::TypeId) -> bool {
-    matches!(
-        tt.get(ty),
-        Some(
-            SsaType::Int { .. }
-                | SsaType::Float(_)
-                | SsaType::Ptr
-                | SsaType::Array { .. }
-                | SsaType::Struct { .. }
-        )
-    )
 }
 
 fn verify_inline_asm(
@@ -754,39 +831,32 @@ fn verify_inline_asm(
     bag: &mut DiagnosticBag,
 ) {
     if asm.template.trim().is_empty() {
-        push_err(
+        err(
             bag,
             "E-SSA-ASM",
-            format!("func `{}` {ctx}: inline asm template is empty", func.name),
-            "provide a non-empty asm template string",
+            format!("func `{}` {ctx}: empty inline asm template", func.name),
+            "provide a non-empty asm template",
         );
     }
     if asm.args.len() != asm.arg_types.len() {
-        push_err(
+        err(
             bag,
             "E-SSA-ASM-TYPE",
             format!(
-                "func `{}` {ctx}: inline asm args ({}) and arg_types ({}) length mismatch",
-                func.name,
-                asm.args.len(),
-                asm.arg_types.len()
+                "func `{}` {ctx}: asm args/arg_types length mismatch",
+                func.name
             ),
-            "supply one TypeId in arg_types per value in args",
+            "match arg_types length to args",
         );
         return;
     }
-    for (i, (&arg, &declared_ty)) in asm.args.iter().zip(&asm.arg_types).enumerate() {
-        if tt.get(declared_ty).is_none() || val_ty(func, arg) != Some(declared_ty) {
-            push_err(
+    for (i, (&arg, &declared)) in asm.args.iter().zip(&asm.arg_types).enumerate() {
+        if !tt.is_sized(declared) || val_ty(func, arg) != Some(declared) {
+            err(
                 bag,
                 "E-SSA-ASM-TYPE",
-                format!(
-                    "func `{}` {ctx}: inline asm arg {i} has type {:?}, expected {:?}",
-                    func.name,
-                    val_ty(func, arg),
-                    declared_ty
-                ),
-                "match InlineAsmPayload.arg_types[i] to the type of args[i]",
+                format!("func `{}` {ctx}: asm arg {i} type mismatch", func.name),
+                "match arg_types[i] to sized operand type",
             );
         }
     }
@@ -794,84 +864,71 @@ fn verify_inline_asm(
 
 fn verify_inst_types(
     data: &SsaModuleData,
+    target: &TargetSpec,
     func: &SsaFunction,
-    node: &crate::ssa::inst::InstNode,
+    node: &InstNode,
     bag: &mut DiagnosticBag,
 ) {
     let tt = &data.types;
     let res = node.result_ty;
+    let n = &func.name;
     match &node.inst {
-        Inst::ConstInt { ty, .. } => {
-            if *ty != res || !tt.is_int(*ty) {
-                push_err(
+        Inst::ConstInt { ty, value } => {
+            if *ty != res || !tt.int_bits(*ty).is_some_and(|b| int_fits(b, *value)) {
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!(
-                        "func `{}`: ConstInt requires matching integer type",
-                        func.name
-                    ),
-                    "match ConstInt.ty and result_ty",
+                    format!("func `{n}`: ConstInt type or range mismatch"),
+                    "match ConstInt.ty, width, and result_ty",
                 );
             }
         }
         Inst::ConstFloat { ty, .. } => {
             if *ty != res || !tt.is_float(*ty) {
-                push_err(
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!(
-                        "func `{}`: ConstFloat requires matching float type",
-                        func.name
-                    ),
+                    format!("func `{n}`: ConstFloat type mismatch"),
                     "match ConstFloat.ty and result_ty",
                 );
             }
         }
         Inst::ConstNull => {
             if !tt.is_ptr(res) {
-                push_err(
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!("func `{}`: ConstNull requires Ptr result", func.name),
-                    "set result_ty to SsaTypeTable::PTR",
+                    format!("func `{n}`: ConstNull requires Ptr"),
+                    "set result_ty to PTR",
                 );
             }
         }
         Inst::ConstAddr { sym } => {
-            if !tt.is_ptr(res) {
-                push_err(
-                    bag,
-                    "E-SSA-TYPE",
-                    format!("func `{}`: ConstAddr requires Ptr result", func.name),
-                    "set result_ty to SsaTypeTable::PTR",
-                );
-            }
             let exists = match sym {
-                crate::ssa::arena::SymbolRef::Func(fid) => data.functions.get(fid.0).is_some(),
-                crate::ssa::arena::SymbolRef::Global(gid) => data.globals.get(gid.0).is_some(),
+                SymbolRef::Func(fid) => data.functions.get(fid.0).is_some(),
+                SymbolRef::Global(gid) => data.globals.get(gid.0).is_some(),
             };
-            if !exists {
-                push_err(
+            if !tt.is_ptr(res) || !exists {
+                err(
                     bag,
                     "E-SSA-CALL",
-                    format!("func `{}`: ConstAddr references invalid symbol", func.name),
-                    "reference an existing FuncId or GlobalId",
+                    format!("func `{n}`: ConstAddr invalid symbol or non-Ptr"),
+                    "use PTR and existing symbol",
                 );
             }
         }
         Inst::BinOp { op, lhs, rhs } => {
-            let (lt, rt) = (val_ty(func, *lhs), val_ty(func, *rhs));
             let kind_ok = if op.is_float() {
                 tt.is_float(res)
             } else {
                 tt.is_int(res)
             };
-            if !kind_ok || lt != Some(res) || rt != Some(res) {
-                push_err(
+            if !kind_ok || val_ty(func, *lhs) != Some(res) || val_ty(func, *rhs) != Some(res) {
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!("func `{}`: BinOp {op:?} operand/result mismatch", func.name),
-                    "match lhs, rhs, and result_ty to compatible scalar types",
+                    format!("func `{n}`: BinOp {op:?} type mismatch"),
+                    "match lhs, rhs, and result_ty",
                 );
             }
         }
@@ -881,10 +938,10 @@ fn verify_inst_types(
                 UnaryOp::BitNot => tt.is_int(res),
             };
             if !kind_ok || val_ty(func, *operand) != Some(res) {
-                push_err(
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!("func `{}`: UnaryOp {op:?} type mismatch", func.name),
+                    format!("func `{n}`: UnaryOp {op:?} type mismatch"),
                     "match operand and result_ty",
                 );
             }
@@ -894,14 +951,11 @@ fn verify_inst_types(
                 || val_ty(func, *lhs) != val_ty(func, *rhs)
                 || !val_ty(func, *lhs).is_some_and(|t| tt.is_int(t) || tt.is_ptr(t))
             {
-                push_err(
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!(
-                        "func `{}`: ICmp requires matching int/ptr operands and i1 result",
-                        func.name
-                    ),
-                    "compare matching integer or pointer types",
+                    format!("func `{n}`: ICmp type mismatch"),
+                    "compare matching int/ptr types into i1",
                 );
             }
         }
@@ -910,14 +964,11 @@ fn verify_inst_types(
                 || val_ty(func, *lhs) != val_ty(func, *rhs)
                 || !val_ty(func, *lhs).is_some_and(|t| tt.is_float(t))
             {
-                push_err(
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!(
-                        "func `{}`: FCmp requires matching float operands and i1 result",
-                        func.name
-                    ),
-                    "compare matching float types",
+                    format!("func `{n}`: FCmp type mismatch"),
+                    "compare matching float types into i1",
                 );
             }
         }
@@ -930,17 +981,17 @@ fn verify_inst_types(
                 || val_ty(func, *then_val) != Some(res)
                 || val_ty(func, *else_val) != Some(res)
             {
-                push_err(
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!("func `{}`: Select type mismatch", func.name),
-                    "use i1 cond and matching branch value types",
+                    format!("func `{n}`: Select type mismatch"),
+                    "use i1 cond and matching branch types",
                 );
             }
         }
         Inst::Trunc { val, to } => check_int_cast(tt, func, *val, *to, res, true, bag),
         Inst::ZExt { val, to } | Inst::SExt { val, to } => {
-            check_int_cast(tt, func, *val, *to, res, false, bag);
+            check_int_cast(tt, func, *val, *to, res, false, bag)
         }
         Inst::FpCast { op, val, to } => {
             let src = val_ty(func, *val);
@@ -957,86 +1008,110 @@ fn verify_inst_types(
                     }
                 };
             if !ok {
-                push_err(
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!("func `{}`: FpCast {op:?} type mismatch", func.name),
-                    "match source and target scalar classes",
+                    format!("func `{n}`: FpCast {op:?} type mismatch"),
+                    "match float/int classes",
                 );
             }
         }
         Inst::BitCast { val, to } => {
-            if *to != res || val_ty(func, *val).is_none() {
-                push_err(
+            let src = val_ty(func, *val);
+            let same_sz = src.is_some_and(|s| {
+                tt.is_sized(s)
+                    && tt.is_sized(*to)
+                    && tt.size_of(target, s).is_some()
+                    && tt.size_of(target, s) == tt.size_of(target, *to)
+            });
+            if *to != res || !same_sz {
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!("func `{}`: BitCast type mismatch", func.name),
-                    "match BitCast.to and result_ty",
+                    format!("func `{n}`: BitCast requires equal-sized non-void types"),
+                    "cast only between equal-sized sized types",
                 );
             }
         }
         Inst::PtrToInt { val, to } => {
             if *to != res || val_ty(func, *val) != Some(SsaTypeTable::PTR) || !tt.is_int(*to) {
-                push_err(
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!("func `{}`: PtrToInt requires Ptr -> Int", func.name),
-                    "cast from Ptr to an integer type",
+                    format!("func `{n}`: PtrToInt requires Ptr -> Int"),
+                    "cast Ptr to integer",
                 );
             }
         }
         Inst::IntToPtr { val, to } => {
             if *to != res || !val_ty(func, *val).is_some_and(|s| tt.is_int(s)) || !tt.is_ptr(*to) {
-                push_err(
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!("func `{}`: IntToPtr requires Int -> Ptr", func.name),
-                    "cast from integer to Ptr",
+                    format!("func `{n}`: IntToPtr requires Int -> Ptr"),
+                    "cast integer to Ptr",
                 );
             }
         }
-        Inst::Alloca { ty, .. } => {
-            if !tt.is_ptr(res) || !valid_non_void(tt, *ty) {
-                push_err(
+        Inst::Alloca { ty, align } => {
+            if !tt.is_ptr(res) || !tt.is_sized(*ty) || !valid_align(*align) {
+                err(
                     bag,
                     "E-SSA-TYPE",
                     format!(
-                        "func `{}`: Alloca requires non-void type and Ptr result",
-                        func.name
+                        "func `{n}`: Alloca requires sized type, Ptr result, power-of-two align"
                     ),
-                    "allocate a sized non-void type",
+                    "allocate sized type with valid align",
                 );
             }
         }
-        Inst::Load { ptr, ty, .. } => {
+        Inst::Load {
+            ptr,
+            ty,
+            align,
+            atomic,
+            ..
+        } => {
+            let ord_ok = !matches!(
+                atomic,
+                Some(AtomicOrdering::Release | AtomicOrdering::AcqRel)
+            );
             if val_ty(func, *ptr) != Some(SsaTypeTable::PTR)
                 || *ty != res
-                || !valid_non_void(tt, *ty)
+                || !tt.is_sized(*ty)
+                || !valid_align(*align)
+                || !ord_ok
             {
-                push_err(
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!(
-                        "func `{}`: Load requires Ptr address and matching non-void type",
-                        func.name
-                    ),
-                    "load a sized type from Ptr",
+                    format!("func `{n}`: Load invalid type, align, or atomic ordering"),
+                    "use Ptr, sized ty, power-of-two align, and load ordering",
                 );
             }
         }
-        Inst::Store { ptr, val, .. } => {
+        Inst::Store {
+            ptr,
+            val,
+            align,
+            atomic,
+            ..
+        } => {
+            let ord_ok = !matches!(
+                atomic,
+                Some(AtomicOrdering::Acquire | AtomicOrdering::AcqRel)
+            );
             if res != SsaTypeTable::VOID
                 || val_ty(func, *ptr) != Some(SsaTypeTable::PTR)
-                || !val_ty(func, *val).is_some_and(|t| valid_non_void(tt, t))
+                || !val_ty(func, *val).is_some_and(|t| tt.is_sized(t))
+                || !valid_align(*align)
+                || !ord_ok
             {
-                push_err(
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!(
-                        "func `{}`: Store requires Ptr, non-void value, and Void result",
-                        func.name
-                    ),
-                    "store a sized value into Ptr",
+                    format!("func `{n}`: Store invalid type, align, or atomic ordering"),
+                    "use Ptr, sized val, Void result, power-of-two align, and store ordering",
                 );
             }
         }
@@ -1045,14 +1120,11 @@ fn verify_inst_types(
                 || val_ty(func, *val) != Some(res)
                 || !tt.is_int(res)
             {
-                push_err(
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!(
-                        "func `{}`: AtomicRmw requires Ptr and matching integer type",
-                        func.name
-                    ),
-                    "use integer operands for AtomicRmw",
+                    format!("func `{n}`: AtomicRmw type mismatch"),
+                    "use Ptr and matching integer operands",
                 );
             }
         }
@@ -1060,36 +1132,42 @@ fn verify_inst_types(
             ptr,
             expected,
             new_val,
-            ..
+            success,
+            failure,
         } => {
             let exp_ty = val_ty(func, *expected);
-            let pair_ok = matches!(
-                tt.get(res),
-                Some(SsaType::Struct { fields, .. })
-                    if fields.len() == 2 && Some(fields[0]) == exp_ty && fields[1] == SsaTypeTable::I1
-            );
+            let pair_ok = matches!(tt.get(res), Some(SsaType::Struct { fields, .. }) if fields.len() == 2 && Some(fields[0]) == exp_ty && fields[1] == SsaTypeTable::I1);
+            let ord_ok = !matches!(failure, AtomicOrdering::Release | AtomicOrdering::AcqRel)
+                && !matches!(
+                    (*success, *failure),
+                    (
+                        AtomicOrdering::Relaxed | AtomicOrdering::Release,
+                        AtomicOrdering::Acquire | AtomicOrdering::SeqCst
+                    ) | (
+                        AtomicOrdering::Acquire | AtomicOrdering::AcqRel,
+                        AtomicOrdering::SeqCst
+                    )
+                );
             if val_ty(func, *ptr) != Some(SsaTypeTable::PTR)
                 || exp_ty != val_ty(func, *new_val)
                 || !exp_ty.is_some_and(|t| tt.is_int(t) || tt.is_ptr(t))
                 || !pair_ok
+                || !ord_ok
             {
-                push_err(
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!(
-                        "func `{}`: CmpXchg requires Struct {{ T, i1 }} result matching expected/new_val",
-                        func.name
-                    ),
-                    "return Struct { expected_ty, i1 }",
+                    format!("func `{n}`: CmpXchg invalid result struct or atomic ordering"),
+                    "return Struct { T, i1 } with valid success/failure ordering",
                 );
             }
         }
         Inst::Fence { .. } => {
             if res != SsaTypeTable::VOID {
-                push_err(
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!("func `{}`: Fence requires Void result", func.name),
+                    format!("func `{n}`: Fence requires Void result"),
                     "set Fence result_ty to VOID",
                 );
             }
@@ -1101,16 +1179,14 @@ fn verify_inst_types(
         } => {
             if val_ty(func, *base) != Some(SsaTypeTable::PTR)
                 || !tt.is_ptr(res)
-                || !valid_non_void(tt, *base_ty)
+                || !tt.is_sized(*base_ty)
+                || indices.is_empty()
             {
-                push_err(
+                err(
                     bag,
                     "E-SSA-GEP",
-                    format!(
-                        "func `{}`: Gep requires Ptr base/result and valid base_ty",
-                        func.name
-                    ),
-                    "pass Ptr and sized base_ty to Gep",
+                    format!("func `{n}`: Gep requires Ptr, sized base_ty, and non-empty indices"),
+                    "provide Ptr base and >=1 Gep index",
                 );
             } else {
                 verify_gep_indices(tt, func, *base_ty, indices, bag);
@@ -1124,14 +1200,11 @@ fn verify_inst_types(
             if val_ty(func, *agg) != Some(*agg_ty)
                 || resolve_agg_indices(tt, *agg_ty, indices) != Some(res)
             {
-                push_err(
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!(
-                        "func `{}`: ExtractValue path or result type mismatch",
-                        func.name
-                    ),
-                    "ensure aggregate indices match result_ty",
+                    format!("func `{n}`: ExtractValue path or type mismatch"),
+                    "match aggregate indices to result_ty",
                 );
             }
         }
@@ -1145,14 +1218,11 @@ fn verify_inst_types(
                 || *agg_ty != res
                 || resolve_agg_indices(tt, *agg_ty, indices) != val_ty(func, *val)
             {
-                push_err(
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!(
-                        "func `{}`: InsertValue path or value type mismatch",
-                        func.name
-                    ),
-                    "ensure inserted value matches indexed field type",
+                    format!("func `{n}`: InsertValue path or type mismatch"),
+                    "match inserted value to indexed field",
                 );
             }
         }
@@ -1162,11 +1232,11 @@ fn verify_inst_types(
                 || val_ty(func, *src) != Some(SsaTypeTable::PTR)
                 || !val_ty(func, *len).is_some_and(|t| tt.is_int(t))
             {
-                push_err(
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!("func `{}`: Memcpy signature mismatch", func.name),
-                    "pass (Ptr, Ptr, Int) returning Void",
+                    format!("func `{n}`: Memcpy signature mismatch"),
+                    "pass (Ptr, Ptr, Int) -> Void",
                 );
             }
         }
@@ -1176,29 +1246,27 @@ fn verify_inst_types(
                 || val_ty(func, *val) != Some(SsaTypeTable::I8)
                 || !val_ty(func, *len).is_some_and(|t| tt.is_int(t))
             {
-                push_err(
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!("func `{}`: Memset signature mismatch", func.name),
-                    "pass (Ptr, I8, Int) returning Void",
+                    format!("func `{n}`: Memset signature mismatch"),
+                    "pass (Ptr, I8, Int) -> Void",
                 );
             }
         }
         Inst::Call { callee, args } => {
             let Some(target_fn) = data.functions.get(callee.0) else {
-                push_err(
+                err(
                     bag,
                     "E-SSA-CALL",
-                    format!(
-                        "func `{}`: Call target f{} out of bounds",
-                        func.name, callee.0
-                    ),
+                    format!("func `{n}`: Call target f{} out of bounds", callee.0),
                     "reference a valid FuncId",
                 );
                 return;
             };
             let params: Vec<_> = target_fn.params.iter().map(|p| p.ty).collect();
             verify_call_sig(
+                tt,
                 func,
                 &params,
                 target_fn.ret_ty,
@@ -1210,10 +1278,10 @@ fn verify_inst_types(
         }
         Inst::CallIndirect { callee, sig, args } => {
             if val_ty(func, *callee) != Some(SsaTypeTable::PTR) {
-                push_err(
+                err(
                     bag,
                     "E-SSA-CALL",
-                    format!("func `{}`: CallIndirect callee must be Ptr", func.name),
+                    format!("func `{n}`: CallIndirect callee must be Ptr"),
                     "pass a function pointer",
                 );
             }
@@ -1223,18 +1291,15 @@ fn verify_inst_types(
                 variadic,
             }) = tt.get(*sig)
             else {
-                push_err(
+                err(
                     bag,
                     "E-SSA-CALL",
-                    format!(
-                        "func `{}`: CallIndirect sig must be SsaType::Func",
-                        func.name
-                    ),
-                    "intern a Func signature type",
+                    format!("func `{n}`: CallIndirect sig must be Func"),
+                    "intern an SsaType::Func",
                 );
                 return;
             };
-            verify_call_sig(func, params, *ret, *variadic, args, res, bag);
+            verify_call_sig(tt, func, params, *ret, *variadic, args, res, bag);
         }
         Inst::Phi { .. } => {}
         Inst::InlineAsm(asm) => verify_inline_asm(tt, func, asm, "InlineAsm", bag),
@@ -1245,8 +1310,8 @@ fn check_int_cast(
     tt: &SsaTypeTable,
     func: &SsaFunction,
     val: ValueId,
-    to: crate::ssa::arena::TypeId,
-    res: crate::ssa::arena::TypeId,
+    to: TypeId,
+    res: TypeId,
     narrow: bool,
     bag: &mut DiagnosticBag,
 ) {
@@ -1264,12 +1329,11 @@ fn check_int_cast(
         _ => false,
     };
     if !ok {
-        let op = if narrow { "Trunc" } else { "Ext" };
-        push_err(
+        err(
             bag,
             "E-SSA-TYPE",
-            format!("func `{}`: invalid integer {op}", func.name),
-            "ensure valid integer bit-width relationship",
+            format!("func `{}`: invalid integer cast", func.name),
+            "use valid narrowing/widening integer widths",
         );
     }
 }
@@ -1277,7 +1341,7 @@ fn check_int_cast(
 fn verify_gep_indices(
     tt: &SsaTypeTable,
     func: &SsaFunction,
-    base_ty: crate::ssa::arena::TypeId,
+    base_ty: TypeId,
     indices: &[GepIndex],
     bag: &mut DiagnosticBag,
 ) {
@@ -1286,46 +1350,47 @@ fn verify_gep_indices(
         match idx {
             GepIndex::Elem(v) => {
                 if !val_ty(func, *v).is_some_and(|t| tt.is_int(t)) {
-                    push_err(
+                    err(
                         bag,
                         "E-SSA-GEP",
                         format!("func `{}`: Gep Elem index {i} must be integer", func.name),
-                        "use an integer index value",
+                        "use an integer index",
                     );
                 }
-                if let Some(SsaType::Array { elem, .. }) = tt.get(cur) {
-                    cur = *elem;
+                if i > 0 {
+                    match tt.get(cur) {
+                        Some(SsaType::Array { elem, .. }) => cur = *elem,
+                        _ => err(
+                            bag,
+                            "E-SSA-GEP",
+                            format!("func `{}`: trailing Gep Elem {i} on non-array", func.name),
+                            "use Elem>0 only to index into Array",
+                        ),
+                    }
                 }
             }
             GepIndex::Field(field_idx) => match tt.get(cur) {
-                Some(SsaType::Struct { fields, .. }) => {
-                    if let Some(&f_ty) = fields.get(*field_idx as usize) {
-                        cur = f_ty;
-                    } else {
-                        push_err(
-                            bag,
-                            "E-SSA-GEP",
-                            format!("func `{}`: Gep field {field_idx} out of bounds", func.name),
-                            "use a valid struct field index",
-                        );
-                    }
-                }
-                _ => push_err(
+                Some(SsaType::Struct { fields, .. }) => match fields.get(*field_idx as usize) {
+                    Some(&f_ty) => cur = f_ty,
+                    None => err(
+                        bag,
+                        "E-SSA-GEP",
+                        format!("func `{}`: Gep field {field_idx} out of bounds", func.name),
+                        "use a valid struct field index",
+                    ),
+                },
+                _ => err(
                     bag,
                     "E-SSA-GEP",
-                    format!("func `{}`: Gep Field on non-struct type", func.name),
-                    "index structs with Field and arrays/pointers with Elem",
+                    format!("func `{}`: Gep Field on non-struct", func.name),
+                    "index structs with Field",
                 ),
             },
         }
     }
 }
 
-fn resolve_agg_indices(
-    tt: &SsaTypeTable,
-    mut cur: crate::ssa::arena::TypeId,
-    indices: &[u32],
-) -> Option<crate::ssa::arena::TypeId> {
+fn resolve_agg_indices(tt: &SsaTypeTable, mut cur: TypeId, indices: &[u32]) -> Option<TypeId> {
     if indices.is_empty() {
         return None;
     }
@@ -1339,13 +1404,15 @@ fn resolve_agg_indices(
     Some(cur)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn verify_call_sig(
+    tt: &SsaTypeTable,
     func: &SsaFunction,
-    params: &[crate::ssa::arena::TypeId],
-    ret: crate::ssa::arena::TypeId,
+    params: &[TypeId],
+    ret: TypeId,
     variadic: bool,
     args: &[ValueId],
-    res: crate::ssa::arena::TypeId,
+    res: TypeId,
     bag: &mut DiagnosticBag,
 ) {
     let arity_ok = if variadic {
@@ -1354,21 +1421,31 @@ fn verify_call_sig(
         args.len() == params.len()
     };
     if !arity_ok || res != ret {
-        push_err(
+        err(
             bag,
             "E-SSA-CALL",
             format!("func `{}`: call arity or return type mismatch", func.name),
-            "match call arguments and return type to callee signature",
+            "match callee signature",
         );
         return;
     }
     for (i, (&arg, &expected)) in args.iter().zip(params).enumerate() {
         if val_ty(func, arg) != Some(expected) {
-            push_err(
+            err(
                 bag,
                 "E-SSA-CALL",
                 format!("func `{}`: call arg {i} type mismatch", func.name),
-                "match argument types to callee parameters",
+                "match argument types to callee",
+            );
+        }
+    }
+    for (i, &extra) in args.iter().enumerate().skip(params.len()) {
+        if !val_ty(func, extra).is_some_and(|t| tt.is_sized(t)) {
+            err(
+                bag,
+                "E-SSA-CALL",
+                format!("func `{}`: variadic arg {i} must be sized", func.name),
+                "pass sized non-void variadic arguments",
             );
         }
     }
@@ -1386,20 +1463,19 @@ fn verify_term_types(
         Term::Br(_) | Term::Unreachable | Term::Trap(_) => {}
         Term::CondBr { cond, .. } => {
             if val_ty(func, *cond) != Some(SsaTypeTable::I1) {
-                push_err(
+                err(
                     bag,
                     "E-SSA-TYPE",
-                    format!(
-                        "func `{}` b{}: CondBr condition must be i1",
-                        func.name, bb.0
-                    ),
-                    "use an i1 condition value",
+                    format!("func `{}` b{}: CondBr cond must be i1", func.name, bb.0),
+                    "use an i1 condition",
                 );
             }
         }
-        Term::Switch { scrutinee, .. } => {
-            if !val_ty(func, *scrutinee).is_some_and(|t| tt.is_int(t)) {
-                push_err(
+        Term::Switch {
+            scrutinee, cases, ..
+        } => {
+            let Some(bits) = val_ty(func, *scrutinee).and_then(|t| tt.int_bits(t)) else {
+                err(
                     bag,
                     "E-SSA-TYPE",
                     format!(
@@ -1408,22 +1484,45 @@ fn verify_term_types(
                     ),
                     "use an integer scrutinee",
                 );
+                return;
+            };
+            let mut seen = BTreeSet::new();
+            for &(val, _) in cases {
+                if !int_fits(bits, val) {
+                    err(
+                        bag,
+                        "E-SSA-TYPE",
+                        format!(
+                            "func `{}` b{}: Switch case {val} overflows i{bits}",
+                            func.name, bb.0
+                        ),
+                        "fit case labels in scrutinee width",
+                    );
+                }
+                if !seen.insert(val) {
+                    err(
+                        bag,
+                        "E-SSA-TYPE",
+                        format!(
+                            "func `{}` b{}: duplicate Switch case {val}",
+                            func.name, bb.0
+                        ),
+                        "give each Switch case a unique value",
+                    );
+                }
             }
         }
         Term::CallBr { asm, .. } => {
-            verify_inline_asm(tt, func, asm, &format!("b{} CallBr", bb.0), bag);
+            verify_inline_asm(tt, func, asm, &format!("b{} CallBr", bb.0), bag)
         }
         Term::Ret(val) => match val {
             None if func.ret_ty == SsaTypeTable::VOID => {}
             Some(v) if val_ty(func, *v) == Some(func.ret_ty) => {}
-            _ => push_err(
+            _ => err(
                 bag,
                 "E-SSA-RET",
-                format!(
-                    "func `{}` b{}: return value does not match function return type",
-                    func.name, bb.0
-                ),
-                "return a value matching func.ret_ty",
+                format!("func `{}` b{}: Ret type mismatch", func.name, bb.0),
+                "match func.ret_ty",
             ),
         },
     }

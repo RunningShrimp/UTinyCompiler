@@ -10,7 +10,7 @@ pub mod types;
 pub mod verify;
 pub mod visitor;
 
-pub use arena::{Arena, BlockId, FuncId, GlobalId, InstId, SymbolRef, TypeId, ValueId};
+pub use arena::{Arena, BlockId, FuncId, GlobalId, SymbolRef, TypeId, ValueId};
 pub use builder::{FuncBuilder, SsaModuleBuilder};
 pub use inst::{
     AsmDialect, AtomicOrdering, AtomicRmwOp, BinOp, CallingConv, DebugLoc, FCmpPred, FpCastOp,

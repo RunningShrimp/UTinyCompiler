@@ -5,8 +5,7 @@
 //! a nesting-depth guard that refuses further recursion at a per-language
 //! maximum. ADR-018 Phase 4 (P4.3a) extracts the kernels into
 //! `utiny-frontends-common` so the parsers share one implementation.
-//! These tests pin the kernel contracts before the minilang parser
-//! migrates onto them.
+//! These tests pin the kernel contracts shared across frontend parsers.
 
 use utiny_core::diagnostic::DiagnosticLimits;
 use utiny_frontends_common::{DepthGuard, RecoveryBudget};

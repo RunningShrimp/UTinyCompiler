@@ -410,3 +410,52 @@ fn test_cross_matrix_04_rt_core_free_fixture_full_cross_equivalence() {
     // x86_64 legs: documented skip (no linux sysroot, no amd64 runner on
     // this host — see assert_cross).
 }
+
+/// TEST-V2-TARGET-01: emitted LLVM IR must select `stdout` vs `__stdoutp` and
+/// the matching datalayout from the requested target triple, never host `#[cfg]`.
+#[test]
+fn test_v2_target_01_emitted_stdout_global_and_datalayout_follow_target_triple() {
+    let p = TempProject::new("v2-target-01");
+    p.write(
+        "main.go",
+        "package main\nimport \"fmt\"\nfunc main() { fmt.Println(\"hi\") }\n",
+    );
+    p.write(
+        "project.json",
+        "{\"language_profile\":\"go1/0.3\",\"target\":\"utiny-vm64-v2\",\"files\":[\"main.go\"],\"stdlib\":true}\n",
+    );
+    let input = utiny_compiler::driver::artifact_io::read_project(&p.0.join("project.json"))
+        .expect("read project manifest");
+    let session = utiny_compiler::Session::new();
+    for (triple, expect_stream, forbid_stream) in [
+        ("x86_64-unknown-linux-gnu", "@\"stdout\"", "@\"__stdoutp\""),
+        ("aarch64-unknown-linux-gnu", "@\"stdout\"", "@\"__stdoutp\""),
+        ("aarch64-apple-darwin", "@\"__stdoutp\"", "@\"stdout\""),
+    ] {
+        let out_ll = p.0.join(format!("{triple}.ll"));
+        let req = utiny_compiler::driver::artifact_io::NativeBuildRequest {
+            emit: utiny_backend::spi::EmitKind::LlvmIr,
+            target_triple: Some(triple.to_owned()),
+            cache_dir: Some(p.0.join(".utiny/cache")),
+            ..Default::default()
+        };
+        session
+            .build_native_artifact(&input, &out_ll, &req)
+            .unwrap_or_else(|e| panic!("emit llvm-ir for {triple} failed: {e:?}"));
+        let ir = fs::read_to_string(&out_ll).expect("read emitted .ll");
+        let profile = utiny_core::abi::abi_codegen_profile(triple).expect("abi profile");
+        let expected_dl = format!("target datalayout = \"{}\"", profile.datalayout);
+        assert!(
+            ir.contains(&expected_dl),
+            "{triple}: missing expected datalayout line {expected_dl}"
+        );
+        assert!(
+            ir.contains(expect_stream),
+            "{triple}: expected {expect_stream} in emitted LLVM IR"
+        );
+        assert!(
+            !ir.contains(forbid_stream),
+            "{triple}: emitted LLVM IR leaked host stream global {forbid_stream}"
+        );
+    }
+}

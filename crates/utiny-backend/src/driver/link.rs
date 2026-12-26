@@ -53,7 +53,14 @@ impl ToolchainDriver {
         }
         let tmp_out = out_path.with_extension("tmp");
         let mut command = ToolchainCommand::new("native linker", &self.linker_path);
-        self.apply_explicit_target(&mut command);
+        self.apply_linker_target(&mut command);
+        if !self.linker_is_clang {
+            if let Some(dir) = self.linker_path.parent() {
+                if dir.join("ld").is_file() {
+                    command.arg("-B").arg(dir);
+                }
+            }
+        }
         if self.explicit_target && self.target_triple.starts_with("wasm32") {
             // Freestanding wasm32 image: no CRT scaffolding, no entry-point
             // demand, every symbol exported for the embedder, unresolved
@@ -148,15 +155,27 @@ impl ToolchainDriver {
                 "use ToolchainDriver::discover for native linking",
             ));
         }
+        let is_apple = self.target_triple.contains("-apple-")
+            || self.target_triple.contains("darwin")
+            || self.target_triple.contains("macosx");
+        let is_linux = self.target_triple.contains("linux");
         let mut command = ToolchainCommand::new("native shared linker", &self.linker_path);
-        self.apply_explicit_target(&mut command);
+        self.apply_linker_target(&mut command);
+        if !self.linker_is_clang {
+            if let Some(dir) = self.linker_path.parent() {
+                if dir.join("ld").is_file() {
+                    command.arg("-B").arg(dir);
+                }
+            }
+        }
         command.arg("-shared");
         // Deterministic shared images: strip the linker-generated build UUID /
         // build-id so identical inputs produce byte-identical output (AC-NATIVE-08).
-        #[cfg(target_os = "macos")]
-        command.arg("-Wl,-no_uuid");
-        #[cfg(target_os = "linux")]
-        command.arg("-Wl,--build-id=none");
+        if is_apple {
+            command.arg("-Wl,-no_uuid");
+        } else if is_linux {
+            command.arg("-Wl,--build-id=none");
+        }
         let mut obj_paths = Vec::with_capacity(objects.len());
         for (idx, bytes) in objects.iter().enumerate() {
             obj_paths.push(self.stage_object(bytes, cache_dir, &format!("so{idx}"))?);
@@ -183,16 +202,25 @@ impl ToolchainDriver {
             command.arg("-g");
         }
         let tmp_out = out_path.with_extension("tmp");
-        // Pin a deterministic install name (NOT the temp output path, which would
-        // otherwise be embedded in LC_ID_DYLIB and break byte-reproducibility).
-        #[cfg(target_os = "macos")]
-        command.arg(format!(
-            "-Wl,-install_name,@rpath/{}",
-            out_path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "libutiny.dylib".to_owned())
-        ));
+        // Pin a deterministic install name / soname (NOT the temp output path,
+        // which would break byte-reproducibility).
+        if is_apple {
+            command.arg(format!(
+                "-Wl,-install_name,@rpath/{}",
+                out_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "libutiny.dylib".to_owned())
+            ));
+        } else if is_linux {
+            command.arg(format!(
+                "-Wl,-soname,{}",
+                out_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "libutiny.so".to_owned())
+            ));
+        }
         command.arg("-o").arg(&tmp_out);
         let output = command.output()?;
         if !output.status.success() {

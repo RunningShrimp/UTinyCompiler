@@ -6,7 +6,6 @@ mod compile;
 mod mixed;
 mod package_interfaces;
 mod pool;
-mod query_publish_fn;
 mod schedule;
 mod unit;
 mod wave;

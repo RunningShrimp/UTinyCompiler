@@ -214,16 +214,16 @@ fn emit_utiny(triple: &str) -> String {
     use utiny_ir::v2::types::{NominalId, StructFieldDef, TypeId, TypeKind, TypeTable};
     use utiny_ir::v2::{BlockIrV2, FunctionIrV2, InstructionV2, TerminatorV2};
 
-    let profile = format!("minilang/0.1-abi-{}", triple.replace('-', "_"));
+    let profile = format!("synthetic/0.1-abi-{}", triple.replace('-', "_"));
     register_profile_descriptor(ProfileDescriptor {
         profile: profile.clone(),
-        language_family: "minilang".to_owned(),
+        language_family: "synthetic".to_owned(),
         target: TARGET_VM64_V2.to_owned(),
         ir_version: IrVersion::V2,
         supports_workspace_manifest: true,
         allow_inserted_lex_spans: false,
         header_extensions: Vec::new(),
-        source_extensions: vec![".mlang".to_owned()],
+        source_extensions: vec![".syn".to_owned()],
         entry_policy: EntrySignaturePolicy::I32Return,
         supports_stdlib: false,
         supports_parallel_modules: true,

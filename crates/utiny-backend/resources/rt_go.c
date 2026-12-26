@@ -391,7 +391,7 @@ struct utiny_goro {
     utiny_goro_t *next_wait; /* per-channel wait queue link */
     void (*entry)(void *);
     void *arg;
-    uint64_t ctx[13];        /* x19..x28, fp, lr, sp (arm64) | rbx,rbp,r12..r15,rsp,rip (x86_64) */
+    uint64_t ctx[24];        /* x19..x28, fp, lr, sp, d8..d15 (arm64) | rbx,rbp,r12..r15,rsp,rip (x86_64) */
     void *stack_mem;
     /* defer / exception / cleanup chains (M3-c) */
     utiny_defer_t *defer_top;
@@ -441,6 +441,10 @@ __asm__(
     "    stp x27, x28, [x0, #64]\n"
     "    stp x29, x30, [x0, #80]\n"
     "    str x9, [x0, #96]\n"
+    "    stp d8, d9, [x0, #104]\n"
+    "    stp d10, d11, [x0, #120]\n"
+    "    stp d12, d13, [x0, #136]\n"
+    "    stp d14, d15, [x0, #152]\n"
     "    ldp x19, x20, [x1, #0]\n"
     "    ldp x21, x22, [x1, #16]\n"
     "    ldp x23, x24, [x1, #32]\n"
@@ -448,10 +452,15 @@ __asm__(
     "    ldp x27, x28, [x1, #64]\n"
     "    ldp x29, x30, [x1, #80]\n"
     "    ldr x9, [x1, #96]\n"
+    "    ldp d8, d9, [x1, #104]\n"
+    "    ldp d10, d11, [x1, #120]\n"
+    "    ldp d12, d13, [x1, #136]\n"
+    "    ldp d14, d15, [x1, #152]\n"
     "    mov sp, x9\n"
     "    ret\n"
 #if defined(__ELF__)
-    ".section .note.GNU-stack,\"\",@progbits\n"
+    ".pushsection .note.GNU-stack,\"\",@progbits\n"
+    ".popsection\n"
 #endif
 #elif defined(__x86_64__)
     ".text\n"
@@ -477,6 +486,10 @@ __asm__(
     "    movq 56(%rsi), %rax\n"
     "    movq %rax, (%rsp)\n"
     "    ret\n"
+#if defined(__ELF__)
+    ".pushsection .note.GNU-stack,\"\",@progbits\n"
+    ".popsection\n"
+#endif
 #else
 #error "utiny_ctx_switch: unsupported architecture"
 #endif
@@ -563,7 +576,7 @@ void utiny_sched_spawn(void (*entry)(void *), void *arg) {
     g->entry = entry;
     g->arg = arg;
     g->stack_mem = utiny_go_alloc(UTINY_STACK_SIZE);
-    uint64_t sp = ((uint64_t)g->stack_mem + UTINY_STACK_SIZE) & ~15ULL;
+    uint64_t sp = ((uint64_t)g->stack_mem + UTINY_STACK_SIZE - 16) & ~15ULL;
     memset(g->ctx, 0, sizeof(g->ctx));
 #if defined(__aarch64__)
     g->ctx[11] = (uint64_t)&utiny_goro_trampoline; /* lr (x30) */

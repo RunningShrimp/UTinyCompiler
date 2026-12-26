@@ -147,14 +147,14 @@ fn test_p31b_03_module_import_declare_carries_extension_attributes() {
     use utiny_ir::v2::{BlockIrV2, FunctionIrV2, InstructionV2, TerminatorV2};
 
     register_profile_descriptor(ProfileDescriptor {
-        profile: "minilang/0.1".to_owned(),
-        language_family: "minilang".to_owned(),
+        profile: "synthetic/0.1".to_owned(),
+        language_family: "synthetic".to_owned(),
         target: TARGET_VM64_V2.to_owned(),
         ir_version: IrVersion::V2,
         supports_workspace_manifest: true,
         allow_inserted_lex_spans: false,
         header_extensions: Vec::new(),
-        source_extensions: vec![".mlang".to_owned()],
+        source_extensions: vec![".syn".to_owned()],
         entry_policy: EntrySignaturePolicy::I32Return,
         supports_stdlib: false,
         supports_parallel_modules: true,
@@ -170,7 +170,7 @@ fn test_p31b_03_module_import_declare_carries_extension_attributes() {
     };
     let mut m = ModuleIrV2 {
         module_id: "main".to_owned(),
-        language_profile: "minilang/0.1".to_owned(),
+        language_profile: "synthetic/0.1".to_owned(),
         target: TARGET_VM64_V2.to_owned(),
         snapshot_id: "sha256:main".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),

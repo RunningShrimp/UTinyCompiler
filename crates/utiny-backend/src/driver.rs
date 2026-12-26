@@ -23,7 +23,7 @@ mod process;
 mod runtime_compile;
 mod support;
 
-use probe::{query_target_triple, query_version, resolve_cc, resolve_linker};
+use probe::{is_clang_driver, query_target_triple, query_version, resolve_cc, resolve_linker};
 use support::hex_digest;
 
 #[derive(Debug, Clone, Default)]
@@ -42,9 +42,11 @@ const TOOLCHAIN_STDERR_CLIP_CHARS: usize = 512;
 #[derive(Debug, Clone)]
 pub struct ToolchainDriver {
     cc_path: PathBuf,
+    cc_is_clang: bool,
     /// Program used to link: the explicit `--linker` override when probed, else
     /// the probed compiler driver (default linking mode).
     linker_path: PathBuf,
+    linker_is_clang: bool,
     cc_version: String,
     target_triple: String,
     /// True when the caller chose the triple via --target-triple, so every
@@ -60,7 +62,9 @@ impl ToolchainDriver {
         let fingerprint = hex_digest(b"utiny.offline.emitter.v1");
         Self {
             cc_path: PathBuf::from("/offline/none"),
+            cc_is_clang: false,
             linker_path: PathBuf::from("/offline/none"),
+            linker_is_clang: false,
             cc_version: "offline".to_owned(),
             target_triple: "offline-offline-offline".to_owned(),
             explicit_target: false,
@@ -76,6 +80,12 @@ impl ToolchainDriver {
         // through the probed compiler driver (its default linker behavior).
         let linker_path = resolve_linker(&opts)?.unwrap_or_else(|| cc_path.clone());
         let cc_version = query_version(&cc_path)?;
+        let cc_is_clang = cc_version.to_ascii_lowercase().contains("clang");
+        let linker_is_clang = if linker_path == cc_path {
+            cc_is_clang
+        } else {
+            is_clang_driver(&linker_path)
+        };
         let explicit_target = opts.target_triple_override.is_some();
         let target_triple = opts.target_triple_override.clone().unwrap_or_else(|| {
             query_target_triple(&cc_path).unwrap_or_else(|_| "unknown-unknown-unknown".to_owned())
@@ -91,7 +101,9 @@ impl ToolchainDriver {
 
         Ok(Self {
             cc_path,
+            cc_is_clang,
             linker_path,
+            linker_is_clang,
             cc_version,
             target_triple,
             explicit_target,
@@ -131,14 +143,22 @@ impl ToolchainDriver {
         self.explicit_target
     }
 
-    /// Appends -target <triple> when the caller chose the triple explicitly.
-    /// Host builds stay byte-identical: no flag is added for the probed host.
+    /// Appends `-target <triple>` when invoking a clang driver (GNU gcc/cc does
+    /// not accept `-target`).
     pub(super) fn apply_explicit_target(&self, command: &mut process::ToolchainCommand) {
-        // Always pin -target: Debian's clang defaults to its build-time
-        // triple (e.g. x86_64-linux-gnu even when running on arm64), which
-        // resolves the wrong multiarch headers. The discovered host triple is
-        // authoritative for host builds, the override for cross builds.
-        if self.explicit_target || self.target_triple != "offline-offline-offline" {
+        if self.cc_is_clang
+            && (self.explicit_target || self.target_triple != "offline-offline-offline")
+        {
+            command.arg("-target").arg(&self.target_triple);
+        }
+    }
+
+    /// Appends `-target <triple>` when invoking the resolved linker driver and
+    /// it is clang (GNU gcc/cc rejects `-target`).
+    pub(super) fn apply_linker_target(&self, command: &mut process::ToolchainCommand) {
+        if self.linker_is_clang
+            && (self.explicit_target || self.target_triple != "offline-offline-offline")
+        {
             command.arg("-target").arg(&self.target_triple);
         }
     }

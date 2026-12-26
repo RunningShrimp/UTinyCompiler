@@ -78,7 +78,6 @@ fn test_snapshot_01_builtin_profiles_registered_deterministically() {
     assert!(profiles.contains(&"go1/0.3"));
     assert!(profiles.contains(&"c23/0.4"));
     assert!(profiles.contains(&"go1.27/0.4"));
-    assert!(profiles.contains(&"minilang/0.1"));
 }
 
 #[test]

@@ -19,20 +19,20 @@ use utiny_ir::v2::types::{
 };
 use utiny_ir::v2::{BlockIrV2, FunctionIrV2, InstructionV2, TerminatorV2, VerifiedIrV2};
 
-const MINILANG: &str = "minilang/0.1";
+const SYNTHETIC: &str = "synthetic/0.1";
 
 fn ensure_profiles() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         register_profile_descriptor(ProfileDescriptor {
-            profile: MINILANG.to_owned(),
-            language_family: "minilang".to_owned(),
+            profile: SYNTHETIC.to_owned(),
+            language_family: "synthetic".to_owned(),
             target: TARGET_VM64_V2.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: false,
             header_extensions: Vec::new(),
-            source_extensions: vec![".mlang".to_owned()],
+            source_extensions: vec![".syn".to_owned()],
             entry_policy: EntrySignaturePolicy::I32Return,
             supports_stdlib: false,
             supports_parallel_modules: true,
@@ -43,7 +43,7 @@ fn ensure_profiles() {
 
 fn nominal(name: &str) -> NominalId {
     NominalId {
-        profile: MINILANG.to_owned(),
+        profile: SYNTHETIC.to_owned(),
         file: "decl.mlang".to_owned(),
         name: name.to_owned(),
         def_digest: format!("sha256:{name}"),
@@ -126,7 +126,7 @@ fn raw_module(
         .collect();
     ModuleIrV2 {
         module_id: module_id.to_owned(),
-        language_profile: MINILANG.to_owned(),
+        language_profile: SYNTHETIC.to_owned(),
         target: TARGET_VM64_V2.to_owned(),
         snapshot_id: "sha256:matrix".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
@@ -232,7 +232,7 @@ fn consumer(
 fn link(modules: Vec<VerifiedModuleIrV2>) -> Result<VerifiedIrV2, DiagnosticBag> {
     ensure_profiles();
     link_modules_v2_bag(
-        MINILANG,
+        SYNTHETIC,
         TARGET_VM64_V2,
         "sha256:matrix",
         "main",

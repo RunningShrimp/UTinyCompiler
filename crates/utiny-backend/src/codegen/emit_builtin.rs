@@ -25,7 +25,10 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 let sl = self.v();
                 self.line(format!("{sl} = extractvalue {{ptr, i64}} {s}, 1"));
                 self.em.decl("declare i64 @fwrite(ptr, i64, i64, ptr)");
-                let stream_global = stdout_global(matches!(op, StdlibBuiltinOp::WriteStderrStr));
+                let stream_global = stdout_global(
+                    &self.em.triple,
+                    matches!(op, StdlibBuiltinOp::WriteStderrStr),
+                );
                 self.em
                     .decl(format!("@\"{stream_global}\" = external global ptr"));
                 let sg = self.v();

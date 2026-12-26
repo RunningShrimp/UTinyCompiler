@@ -1,7 +1,7 @@
 //! M2 Strict `rustc`-Grade Static Checks & Diagnostics Acceptance Suite (`SPEC-CHECK-001`).
 //! Covers:
 //! - TEST-CHK-FLOW-01: E-CHECK-MISSING-RETURN, W-UNREACHABLE-CODE, W-CONST-CONDITION
-//! - TEST-CHK-UNINIT-01: E-CHECK-UNINIT-READ (C11 & minilang; Go zero-value safe)
+//! - TEST-CHK-UNINIT-01: E-CHECK-UNINIT-READ (C11; Go zero-value safe)
 //! - TEST-CHK-UNUSED-01: E-GO1-UNUSED-LOCAL, E-GO1-UNUSED-IMPORT, W-UNUSED-LOCAL, W-UNUSED-PARAM,
 //!   W-WRITE-ONLY-LOCAL, W-UNUSED-INCLUDE, --deny-warnings promotion
 //! - TEST-CHK-C11-STRICT-01: W-C11-IMPLICIT-NARROWING, W-C11-SIGN-COMPARE, E-CHECK-CONST-OVERFLOW,
@@ -10,7 +10,7 @@
 //! - TEST-CHK-MEM-CONC-01: E-CHECK-ESCAPING-LOCAL, E-CHECK-NULL-DEREF, E-CHECK-ARRAY-BOUNDS,
 //!   E-CHECK-DIV-ZERO, E-TYPE-CONST-WRITE, E-TYPE-QUALIFIER-DISCARD,
 //!   E-CHECK-CHAN-CLOSED-SEND, E-TYPE-CHAN-DIR
-//! - TEST-CHK-TYPO-01: Levenshtein typo help + candidate decl related span (C11, Go1, minilang)
+//! - TEST-CHK-TYPO-01: Levenshtein typo help + candidate decl related span (C11, Go1)
 //! - TEST-CHK-JSON-EXPLAIN-01: 100% --explain coverage + pure diagnostic JSON (zero Agent keys)
 //! - TEST-CHK-PARITY-01: --jobs 1/2/4/8 & incremental vs --full parity with errors+warnings+--deny-warnings
 
@@ -262,64 +262,10 @@ func main() {
         "expected Go W-CONST-CONDITION: {:#?}",
         go_res.diagnostics
     );
-
-    // 3. MiniLang: missing return + unreachable code + const condition
-    let ml_res = check_single_file(
-        "flow-ml",
-        "minilang/0.1",
-        "main.mlang",
-        r#"module main;
-
-fn sign(x: i32) -> i32 {
-    if x > 0 {
-        return 1;
-    }
-}
-
-fn helper(x: i32) -> i32 {
-    if true {
-        return x;
-        let dead: i32 = 1;
-        return dead;
-    }
-    return 0;
-}
-
-pub fn main() -> i32 {
-    return sign(1) + helper(2);
-}
-"#,
-        false,
-    );
-    assert!(!ml_res.ok);
-    assert!(
-        ml_res
-            .diagnostics
-            .iter()
-            .any(|d| d.code == "E-CHECK-MISSING-RETURN"),
-        "expected MiniLang E-CHECK-MISSING-RETURN: {:#?}",
-        ml_res.diagnostics
-    );
-    assert!(
-        ml_res
-            .diagnostics
-            .iter()
-            .any(|d| d.code == "W-UNREACHABLE-CODE" && d.is_warning()),
-        "expected MiniLang W-UNREACHABLE-CODE: {:#?}",
-        ml_res.diagnostics
-    );
-    assert!(
-        ml_res
-            .diagnostics
-            .iter()
-            .any(|d| d.code == "W-CONST-CONDITION" && d.is_warning()),
-        "expected MiniLang W-CONST-CONDITION: {:#?}",
-        ml_res.diagnostics
-    );
 }
 
 // ============================================================================
-// TEST-CHK-UNINIT-01: Definite initialization in C11 & MiniLang; Go zero-value safe
+// TEST-CHK-UNINIT-01: Definite initialization in C11; Go zero-value safe
 // ============================================================================
 #[test]
 fn test_chk_uninit_01_definite_init_and_branch_coverage() {
@@ -562,50 +508,6 @@ int main(void) { return compute(1, 2, 3); }
         !out_utir.exists(),
         "--deny-warnings must prevent publishing .utir"
     );
-
-    // 4. MiniLang unused local/param/write-only warnings
-    let ml_warn = check_single_file(
-        "unused-ml",
-        "minilang/0.1",
-        "main.mlang",
-        r#"module main;
-fn calc(used: i32, unused_param: i32, _ok: i32) -> i32 {
-    let dead: i32 = 5;
-    let wo: i32 = 1;
-    wo = 2;
-    return used;
-}
-pub fn main() -> i32 { return calc(1, 2, 3); }
-"#,
-        false,
-    );
-    assert!(ml_warn.ok);
-    assert!(
-        ml_warn
-            .diagnostics
-            .iter()
-            .any(|d| d.code == "W-UNUSED-LOCAL")
-    );
-    assert!(
-        ml_warn
-            .diagnostics
-            .iter()
-            .any(|d| d.code == "W-UNUSED-PARAM")
-    );
-    assert!(
-        ml_warn
-            .diagnostics
-            .iter()
-            .any(|d| d.code == "W-WRITE-ONLY-LOCAL")
-    );
-    let ml_deny = check_single_file(
-        "unused-ml-deny",
-        "minilang/0.1",
-        "main.mlang",
-        "module main;\npub fn main() -> i32 { let dead: i32 = 5; return 0; }\n",
-        true,
-    );
-    assert!(!ml_deny.ok);
 }
 
 // ============================================================================
@@ -872,28 +774,10 @@ func main() {
             go_res.diagnostics
         );
     }
-
-    // 3. MiniLang constant div zero
-    let ml_div0 = check_single_file(
-        "ml-div0",
-        "minilang/0.1",
-        "main.mlang",
-        "module main;\npub fn main() -> i32 { return 10 / 0; }\n",
-        false,
-    );
-    assert!(!ml_div0.ok);
-    assert!(
-        ml_div0
-            .diagnostics
-            .iter()
-            .any(|d| d.code == "E-CHECK-DIV-ZERO"),
-        "expected MiniLang E-CHECK-DIV-ZERO: {:#?}",
-        ml_div0.diagnostics
-    );
 }
 
 // ============================================================================
-// TEST-CHK-TYPO-01: Typo suggestions across C11, Go1, and MiniLang (honest & bounded)
+// TEST-CHK-TYPO-01: Typo suggestions across C11 and Go1 (honest & bounded)
 // ============================================================================
 #[test]
 fn test_chk_typo_01_similar_name_help_and_no_fabricated_guesses() {
@@ -960,28 +844,6 @@ func main() {
             .iter()
             .any(|h| h.contains("similar name exists") && h.contains("total")),
         "expected similar name help for `totl` -> `total`: {d_totl:#?}"
-    );
-
-    // 3. MiniLang typo: `valu` -> `value`
-    let ml_typo = check_single_file(
-        "typo-ml",
-        "minilang/0.1",
-        "main.mlang",
-        "module main;\npub fn main() -> i32 { let value: i32 = 1; return value + valu; }\n",
-        false,
-    );
-    assert!(!ml_typo.ok);
-    let d_valu = ml_typo
-        .diagnostics
-        .iter()
-        .find(|d| d.message.contains("valu"))
-        .expect("diag for valu");
-    assert!(
-        d_valu
-            .help
-            .iter()
-            .any(|h| h.contains("similar name exists") && h.contains("value")),
-        "expected similar name help for `valu` -> `value`: {d_valu:#?}"
     );
 }
 

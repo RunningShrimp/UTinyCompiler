@@ -25,14 +25,15 @@ pub(super) fn go_int_max_const(tbits: u8, tsigned: bool) -> String {
     }
 }
 
-pub(super) fn stdout_global(stderr: bool) -> &'static str {
-    #[cfg(target_os = "macos")]
-    {
+pub(super) fn stdout_global(triple: &str, stderr: bool) -> &'static str {
+    let is_apple =
+        triple.contains("-apple-") || triple.contains("darwin") || triple.contains("macosx");
+    if is_apple {
         if stderr { "__stderrp" } else { "__stdoutp" }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        if stderr { "stderr" } else { "stdout" }
+    } else if stderr {
+        "stderr"
+    } else {
+        "stdout"
     }
 }
 

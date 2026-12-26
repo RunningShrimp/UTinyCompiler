@@ -7,7 +7,6 @@
 pub use utiny_frontend_c::{c0, c11};
 pub use utiny_frontend_cpp as cpp20;
 pub use utiny_frontend_go::{go0, go1};
-pub use utiny_frontend_minilang as minilang;
 pub use utiny_frontend_python as py3;
 pub use utiny_frontend_rust as rust2024;
 pub use utiny_frontend_spi::{

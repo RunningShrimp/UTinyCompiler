@@ -21,16 +21,16 @@ use utiny_ir::v2::{BlockIrV2, FunctionIrV2, InstructionV2, TerminatorV2};
 const SYSV_TRIPLE: &str = "x86_64-unknown-linux-gnu";
 const AAPCS_TRIPLE: &str = "aarch64-apple-darwin";
 
-fn register_minilang() {
+fn register_synthetic() {
     register_profile_descriptor(ProfileDescriptor {
-        profile: "minilang/0.1".to_owned(),
-        language_family: "minilang".to_owned(),
+        profile: "synthetic/0.1".to_owned(),
+        language_family: "synthetic".to_owned(),
         target: TARGET_VM64_V2.to_owned(),
         ir_version: IrVersion::V2,
         supports_workspace_manifest: true,
         allow_inserted_lex_spans: false,
         header_extensions: Vec::new(),
-        source_extensions: vec![".mlang".to_owned()],
+        source_extensions: vec![".syn".to_owned()],
         entry_policy: EntrySignaturePolicy::I32Return,
         supports_stdlib: false,
         supports_parallel_modules: true,
@@ -51,7 +51,7 @@ fn span() -> SourceSpan {
 fn s24(table: &mut TypeTable) -> TypeId {
     table.push_raw(TypeKind::Struct {
         nominal_id: NominalId {
-            profile: "minilang/0.1".to_owned(),
+            profile: "synthetic/0.1".to_owned(),
             file: "m.mlang".to_owned(),
             name: "S24".to_owned(),
             def_digest: "sha256:s24".to_owned(),
@@ -86,14 +86,14 @@ fn s24(table: &mut TypeTable) -> TypeId {
 }
 
 fn fixture_module() -> VerifiedModuleIrV2 {
-    register_minilang();
+    register_synthetic();
     let i64_ty = TypeId(8);
     let i32_ty = TypeId(6);
     let mut table = TypeTable::new_v2();
     let s24_ty = s24(&mut table);
     let mut m = ModuleIrV2 {
         module_id: "main".to_owned(),
-        language_profile: "minilang/0.1".to_owned(),
+        language_profile: "synthetic/0.1".to_owned(),
         target: TARGET_VM64_V2.to_owned(),
         snapshot_id: "sha256:main".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),

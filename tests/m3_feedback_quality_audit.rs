@@ -274,7 +274,6 @@ fn test_m3_01_100_percent_explain_coverage_across_all_workspace_crates() {
         "W-UNUSED-INCLUDE",
         "E-GO1-UNUSED-LOCAL",
         "E-GO1-UNUSED-IMPORT",
-        "E-MINILANG-TYPE-ASSIGN",
         "E-LINK-SIGNATURE-MISMATCH",
         "E-VM-DIVIDE-BY-ZERO",
         "E-VM-ASM",
@@ -448,29 +447,25 @@ func main() {
 }
 
 // ============================================================================
-// M3-03: MiniLang SPI Parity (`short`/`human`/`json`/`--explain`/`--deny-warnings`/jobs/cache)
+// M3-03: C11 Modular Parity (`short`/`human`/`json`/`--deny-warnings`/jobs/cache)
 // ============================================================================
 #[test]
-fn test_m3_03_minilang_spi_parity_across_formats_jobs_and_incremental_cache() {
-    let p = TempProject::new("minilang-m3");
+fn test_m3_03_c11_modular_parity_across_formats_jobs_and_incremental_cache() {
+    let p = TempProject::new("c11-m3");
     p.write(
-        "util/util.mlang",
-        r#"module util;
-
-pub fn scale(x: i32, unused_p: i32) -> i32 {
-    let dead: i32 = 9;
+        "util/util.c",
+        r#"int scale(int x, int unused_p) {
+    int dead = 9;
     return x * 2;
 }
 "#,
     );
     p.write(
-        "app/main.mlang",
-        r#"module app;
-import util;
-
-pub fn main() -> i32 {
-    if true {
-        return util::scale(5, 0);
+        "app/main.c",
+        r#"int scale(int x, int unused_p);
+int main(void) {
+    if (1) {
+        return scale(5, 0);
     }
     return 0;
 }
@@ -479,11 +474,11 @@ pub fn main() -> i32 {
     p.write(
         "project.json",
         r#"{
-  "language_profile": "minilang/0.1",
+  "language_profile": "c11/0.3",
   "target": "utiny-vm64-v2",
   "modules": [
-    {"id": "util", "dir": "util", "files": ["util/util.mlang"]},
-    {"id": "app", "dir": "app", "files": ["app/main.mlang"]}
+    {"id": "util", "dir": "util", "files": ["util/util.c"]},
+    {"id": "app", "dir": "app", "files": ["app/main.c"]}
   ],
   "stdlib": false
 }"#,
@@ -512,11 +507,11 @@ pub fn main() -> i32 {
                 assert!(!out.stderr.is_empty());
                 if fmt == "json" {
                     let parsed = parse_and_validate_pure_json(&out);
-                    assert!(parsed.len() >= 3);
+                    assert!(parsed.len() >= 2, "expected >=2 warnings: {parsed:?}");
                 }
                 if let Some((rc0, bytes0)) = &base {
                     assert_eq!(&out.status.code(), rc0);
-                    assert_eq!(&out.stderr, bytes0, "minilang jobs={jobs} mismatch");
+                    assert_eq!(&out.stderr, bytes0, "c11 jobs={jobs} mismatch");
                 } else {
                     base = Some((out.status.code(), out.stderr));
                 }
@@ -541,7 +536,7 @@ pub fn main() -> i32 {
             assert_eq!(warm.status.code(), rc0);
             assert_eq!(
                 warm.stderr, bytes0,
-                "minilang incremental mismatch deny={deny} fmt={fmt}"
+                "c11 incremental mismatch deny={deny} fmt={fmt}"
             );
         }
     }

@@ -66,26 +66,15 @@ impl<'a> EqGen<'a> {
 }
 
 pub(super) fn target_triple_and_datalayout() -> (String, String) {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    {
-        (
-            "arm64-apple-macosx27.0.0".to_owned(),
-            "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32".to_owned(),
-        )
-    }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        (
-            "x86_64-unknown-linux-gnu".to_owned(),
-            "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
-                .to_owned(),
-        )
-    }
-    #[cfg(not(any(
-        all(target_os = "macos", target_arch = "aarch64"),
-        all(target_os = "linux", target_arch = "x86_64")
-    )))]
-    {
+    let host_triple = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Some("aarch64-apple-darwin"),
+        ("linux", "x86_64") => Some("x86_64-unknown-linux-gnu"),
+        ("linux", "aarch64") => Some("aarch64-unknown-linux-gnu"),
+        _ => None,
+    };
+    if let Some(profile) = host_triple.and_then(utiny_core::abi::abi_codegen_profile) {
+        (profile.triple.to_owned(), profile.datalayout.to_owned())
+    } else {
         ("unknown-unknown-unknown".to_owned(), "e".to_owned())
     }
 }

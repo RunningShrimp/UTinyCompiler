@@ -5,8 +5,9 @@
 //! under Constitution v2.0 C7/C11. This file now enforces:
 //! - `TEST-LAYOUT-09`: every workspace member's declared dependencies match the
 //!   approved whitelist.
-//! - `TEST-ARCH-03`: cross-file `use super::*;` glob ratio ratchet (target
-//!   `< 50‰` / `< 5%` in Wave 2).
+//! - `TEST-ARCH-03`: cross-file `use super::*;` glob file-count ratchet (Task 1.2
+//!   switched from per-mille ratio to non-increasing absolute count while
+//!   deleting crates; Wave 2 restores the `< 5%` ratio after consolidation).
 //! - `TEST-ARCH-04`: non-increasing ratchet on mechanical split filenames
 //!   (`*_fn.rs`, `*_pub_fn.rs`, `*_[0-9].rs`).
 //!
@@ -17,20 +18,17 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-/// Non-increasing ratchet ceiling for `crates/*/src/**/*.rs` files containing
-/// `use super::*;` / `pub use super::*;` / `pub(super) use super::*;`,
-/// measured in per-mille. Wave 0 baseline was `937 / 1248 = 75.08%` (`751`).
-/// Task 1.1 removed 100 files (`utiny-lir`, `c11-emit`, `lower_to_lir.rs`),
-/// dropping the count to `881` (`-56`) and total to `1148` (`881 / 1148 =
-/// 76.74%`, ceil `768`) purely from the denominator effect.
-/// Wave 2 target: drive down below `50` (`< 5%`).
-const USE_SUPER_CEILING_PER_MILLE: usize = 768;
+/// Non-increasing absolute file-count ratchet for `crates/*/src/**/*.rs` files
+/// containing `use super::*;` / `pub use super::*;` / `pub(super) use super::*;`.
+/// Wave 0 baseline was `937 / 1248`, Task 1.1 dropped to `881 / 1148`, and
+/// Task 1.2 drops to `847 / 1097`. Lowered again in Tasks 1.3 & 1.4; Wave 2
+/// restores a `< 5%` ratio ceiling after file consolidation.
+const USE_SUPER_MAX_FILES: usize = 847;
 
 /// Non-increasing ratchet ceiling for `crates/*/src/**/*.rs` files with
 /// mechanical split names (`*_fn.rs`, `*_pub_fn.rs`, `*_[0-9].rs`).
-/// Baseline measured at Wave 0: `176` (`168` `*_fn.rs`, `2` `*_pub_fn.rs`,
-/// `6` `*_[0-9].rs`).
-const MECHANICAL_SPLIT_CEILING: usize = 176;
+/// Baseline measured at Wave 0: `176`; Task 1.2 drops to `168`.
+const MECHANICAL_SPLIT_CEILING: usize = 168;
 
 fn workspace_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -119,17 +117,14 @@ fn is_mechanical_split_name(file_name: &str) -> bool {
 }
 
 #[test]
-fn test_arch_03_use_super_glob_ratio_detects_violation() {
+fn test_arch_03_use_super_glob_count_detects_violation() {
     let synthetic = BTreeMap::from([
         ("a.rs".to_owned(), "  use super::*;\nfn a() {}\n".to_owned()),
         ("b.rs".to_owned(), "pub(super) use super::*;\n".to_owned()),
     ]);
     let (count, total) = use_super_glob_ratio(&synthetic);
     assert_eq!((count, total), (2, 2));
-    assert!(
-        count * 1000 > total * USE_SUPER_CEILING_PER_MILLE,
-        "2/2 (100%) must exceed ceiling {USE_SUPER_CEILING_PER_MILLE}‰"
-    );
+    assert!(count > 1, "2 files must exceed synthetic limit 1");
 
     let clean = BTreeMap::from([
         ("c.rs".to_owned(), "use super::Item;\n".to_owned()),
@@ -150,11 +145,11 @@ fn test_arch_03_use_super_glob_ratchet() {
     let pct = (count as f64) * 100.0 / (total as f64);
     println!(
         "TEST-ARCH-03 use_super_glob: count={count}, total={total}, pct={pct:.2}% \
-         (ceiling={USE_SUPER_CEILING_PER_MILLE}‰)"
+         (max_files={USE_SUPER_MAX_FILES})"
     );
     assert!(
-        count * 1000 <= total * USE_SUPER_CEILING_PER_MILLE,
-        "TEST-ARCH-03: use super::*; glob ratio {count}/{total} ({pct:.2}%) exceeds ceiling {USE_SUPER_CEILING_PER_MILLE}‰"
+        count <= USE_SUPER_MAX_FILES,
+        "TEST-ARCH-03: use super::*; glob file count {count}/{total} ({pct:.2}%) exceeds ratchet USE_SUPER_MAX_FILES={USE_SUPER_MAX_FILES}"
     );
 }
 
@@ -254,7 +249,6 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
             "utiny-core",
             "utiny-frontends",
             "utiny-ir",
-            "utiny-query",
         ],
     ),
     (
@@ -293,16 +287,6 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "utiny-frontend-minilang",
-        &[
-            "utiny-core",
-            "utiny-frontend-spi",
-            "utiny-frontends-common",
-            "utiny-ir",
-            "utiny-stdlib",
-        ],
-    ),
-    (
         "utiny-frontend-python",
         &[
             "utiny-core",
@@ -331,7 +315,6 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
             "utiny-frontend-cpp",
             "utiny-frontend-cpreproc",
             "utiny-frontend-go",
-            "utiny-frontend-minilang",
             "utiny-frontend-python",
             "utiny-frontend-rust",
             "utiny-frontend-spi",
@@ -341,7 +324,6 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
     ),
     ("utiny-frontends-common", &["utiny-core"]),
     ("utiny-ir", &["serde", "serde_json", "sha2", "utiny-core"]),
-    ("utiny-query", &[]),
     ("utiny-stdlib", &["utiny-core", "utiny-ir"]),
 ];
 

@@ -984,7 +984,7 @@ fn test_native_m3c_07_refcell_lifecycle_and_conflict_trap() {
         lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
-    let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid refcell program");
+    let verified = verify_ir_v2(prog, "c11/0.3").expect("valid refcell program");
     let vm_err = execute_v2_with_output(&verified, RunLimitsV2::default())
         .expect_err("VM must trap on RefCell shared-after-mutable borrow");
     assert_eq!(vm_err.category, "runtime_fault");

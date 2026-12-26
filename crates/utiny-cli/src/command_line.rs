@@ -24,11 +24,6 @@ pub(crate) const USAGE: &str = "Usage:
               [--format text|json|dot] [--error-format short|human|json|json-compact]
   utiny --explain CODE [--profile PROFILE]
   utiny explain CODE [--profile PROFILE]
-  utiny info [--format json]
-  utiny query (symbols | refs --name SYMBOL | calls | impact --name SYMBOL)
-              [--limit N] [--jobs N]
-              (--manifest PATH | --root DIR | --compile-commands PATH)
-              [--error-format short|human|json|json-compact]
   utiny --help | --version
 
 --error-format accepts short, human, json or json-compact.
@@ -252,9 +247,7 @@ pub(crate) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<ExitCode,
         .and_then(|arg| arg.to_str())
         .is_some_and(|arg| arg == "--help" || arg == "-h");
     match command.as_deref().and_then(OsStr::to_str) {
-        Some(
-            name @ ("check" | "build" | "run" | "graph" | "abi" | "explain" | "info" | "query"),
-        ) if sub_help => {
+        Some(name @ ("check" | "build" | "run" | "graph" | "abi" | "explain")) if sub_help => {
             print!("{}", subcommand_help(name));
             Ok(ExitCode::SUCCESS)
         }
@@ -264,8 +257,6 @@ pub(crate) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<ExitCode,
         Some("abi") => cmd_abi(args, opts),
         Some("graph") => cmd_graph(args, opts),
         Some("explain") => cmd_explain(args),
-        Some("info") => cmd_info(args),
-        Some("query") => cmd_query(args),
         Some("--explain") => cmd_explain(args),
         Some("--help" | "-h") if args.peek().is_none() => {
             println!("{USAGE}");
@@ -277,7 +268,7 @@ pub(crate) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<ExitCode,
         }
         Some(other) => Err(Error::Usage(format!("unknown command or option: {other}"))),
         None => Err(Error::Usage(
-            "expected check, build, run, graph, explain, info or --explain".to_owned(),
+            "expected check, build, run, graph, abi, explain or --explain".to_owned(),
         )),
     }
 }

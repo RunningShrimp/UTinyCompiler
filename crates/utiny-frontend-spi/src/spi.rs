@@ -29,7 +29,7 @@ pub enum CompilationMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnitGranularity {
-    /// Each `ModuleSnapshot` compiles as one `.utmod` unit (e.g. modular languages like `minilang/0.1`).
+    /// Each `ModuleSnapshot` compiles as one `.utmod` unit (e.g. modular package-based languages).
     PerModule,
     /// Each source file within a module compiles as an independent translation unit `.utmod` (e.g. ISO C11).
     PerFile,

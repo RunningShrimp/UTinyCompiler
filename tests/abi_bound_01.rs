@@ -13,14 +13,14 @@ use utiny_ir::v2::module::{
 use utiny_ir::v2::types::{NominalId, Qualifiers, StructFieldDef, TypeId, TypeKind, TypeTable};
 use utiny_ir::v2::{BlockIrV2, FunctionIrV2, InstructionV2, TerminatorV2, VerifiedIrV2};
 
-const MINILANG: &str = "minilang/0.1";
+const SYNTHETIC: &str = "synthetic/0.1";
 const OTHERLANG: &str = "otherlang/0.1";
 
 fn ensure_profiles() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         for (profile, family, extension) in [
-            (MINILANG, "minilang", ".mlang"),
+            (SYNTHETIC, "synthetic", ".syn"),
             (OTHERLANG, "otherlang", ".olang"),
         ] {
             register_profile_descriptor(ProfileDescriptor {
@@ -222,7 +222,7 @@ fn consumer(
 fn link(modules: Vec<VerifiedModuleIrV2>) -> Result<VerifiedIrV2, DiagnosticBag> {
     ensure_profiles();
     link_modules_v2_bag(
-        MINILANG,
+        SYNTHETIC,
         TARGET_VM64_V2,
         "sha256:bound",
         "main",
@@ -276,7 +276,7 @@ fn test_bound_01_cross_language_mismatch_reports_both_spans() {
         provider_table,
     );
     let consumer_mod = consumer(
-        MINILANG,
+        SYNTHETIC,
         "abi_shared",
         vec![i64_ty],
         vec![i64_ty],
@@ -319,7 +319,7 @@ fn test_bound_01_same_language_mismatch_keeps_link_code_and_exporter_span() {
     let consumer_table = table.clone();
     let provider_table = table;
     let provider_mod = provider(
-        MINILANG,
+        SYNTHETIC,
         "abi_shared",
         vec![i32_ty],
         vec![i32_ty],
@@ -327,7 +327,7 @@ fn test_bound_01_same_language_mismatch_keeps_link_code_and_exporter_span() {
         provider_table,
     );
     let consumer_mod = consumer(
-        MINILANG,
+        SYNTHETIC,
         "abi_shared",
         vec![i64_ty],
         vec![i64_ty],
@@ -340,7 +340,7 @@ fn test_bound_01_same_language_mismatch_keeps_link_code_and_exporter_span() {
     assert_eq!(diag.related.len(), 1);
     assert_eq!(diag.related[0].file, "provider.olang");
     assert!(
-        diag.message.contains("provider-minilang-0.1"),
+        diag.message.contains("provider-synthetic-0.1"),
         "{}",
         diag.message
     );
@@ -355,7 +355,7 @@ fn test_bound_02_layout_only_mismatch_is_classified() {
     let mut provider_table = base.clone();
     let pair_provider = struct_ty(
         &mut provider_table,
-        MINILANG,
+        SYNTHETIC,
         "Pair",
         vec![("a", i64_ty, 0), ("b", i64_ty, 8)],
         16,
@@ -364,14 +364,14 @@ fn test_bound_02_layout_only_mismatch_is_classified() {
     let mut consumer_table = base;
     let pair_consumer = struct_ty(
         &mut consumer_table,
-        MINILANG,
+        SYNTHETIC,
         "Pair",
         vec![("a", i64_ty, 0), ("b", i64_ty, 16)],
         24,
         8,
     );
     let provider_mod = provider(
-        MINILANG,
+        SYNTHETIC,
         "abi_pair",
         vec![pair_provider],
         vec![i32_ty],
@@ -379,7 +379,7 @@ fn test_bound_02_layout_only_mismatch_is_classified() {
         provider_table,
     );
     let consumer_mod = consumer(
-        MINILANG,
+        SYNTHETIC,
         "abi_pair",
         vec![pair_consumer],
         vec![i32_ty],
@@ -405,7 +405,7 @@ fn test_bound_01_pointer_const_qualifier_difference_links() {
     let consumer_table = table.clone();
     let provider_table = table;
     let provider_mod = provider(
-        MINILANG,
+        SYNTHETIC,
         "abi_touch",
         vec![ptr_mut],
         Vec::new(),
@@ -413,7 +413,7 @@ fn test_bound_01_pointer_const_qualifier_difference_links() {
         provider_table,
     );
     let consumer_mod = consumer(
-        MINILANG,
+        SYNTHETIC,
         "abi_touch",
         vec![ptr_const],
         Vec::new(),
@@ -441,7 +441,7 @@ fn test_bound_01_matching_cross_language_scalar_links() {
         provider_table,
     );
     let consumer_mod = consumer(
-        MINILANG,
+        SYNTHETIC,
         "abi_shared",
         vec![i32_ty],
         vec![i32_ty],
@@ -463,7 +463,7 @@ fn test_bound_01_missing_exporter_span_keeps_module_ids() {
     let consumer_table = table.clone();
     let provider_table = table;
     let provider_mod = provider(
-        MINILANG,
+        SYNTHETIC,
         "abi_shared",
         vec![i32_ty],
         vec![i32_ty],
@@ -471,7 +471,7 @@ fn test_bound_01_missing_exporter_span_keeps_module_ids() {
         provider_table,
     );
     let consumer_mod = consumer(
-        MINILANG,
+        SYNTHETIC,
         "abi_shared",
         vec![i64_ty],
         vec![i64_ty],
@@ -483,7 +483,7 @@ fn test_bound_01_missing_exporter_span_keeps_module_ids() {
     assert_eq!(diag.related.len(), 0, "no exporter span is available");
     assert!(diag.message.contains("consumer"), "{}", diag.message);
     assert!(
-        diag.message.contains("provider-minilang-0.1"),
+        diag.message.contains("provider-synthetic-0.1"),
         "{}",
         diag.message
     );

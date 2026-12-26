@@ -511,22 +511,23 @@ fn test_fb_explain_all_01_full_registry_coverage_and_spi_extension() {
     let session = Session::new();
     assert!(session.explain("E-NONEXISTENT-999", None).is_none());
 
-    // SPI rules (minilang) resolve cleanly through Session::explain
-    let ml_rule = session
-        .explain("E-MINILANG-TYPE-ASSIGN", Some("minilang/0.1"))
-        .expect("minilang explain rule registered");
-    assert_eq!(ml_rule.code, "E-MINILANG-TYPE-ASSIGN");
-    assert!(!ml_rule.render_human().is_empty());
+    // Built-in rules resolve cleanly through Session::explain
+    let rule = session
+        .explain("E-CHECK-MISSING-RETURN", Some("c11/0.3"))
+        .expect("explain rule registered");
+    assert_eq!(rule.code, "E-CHECK-MISSING-RETURN");
+    assert!(!rule.render_human().is_empty());
 
     // Direct ExplainRule rendering
     let spi_rule = ExplainRule {
-        explain_id: "E-MINILANG-TYPE".to_owned(),
-        code: "E-MINILANG-TYPE".to_owned(),
+        explain_id: "E-SYNTHETIC-TYPE".to_owned(),
+        code: "E-SYNTHETIC-TYPE".to_owned(),
         category: "user_source".to_owned(),
         stage: "type_check".to_owned(),
-        summary: "MiniLang expression type mismatch".to_owned(),
-        rule: "MiniLang requires explicit numeric conversions between i64 and f64".to_owned(),
-        applicable_profiles: vec!["minilang/0.1".to_owned()],
+        summary: "Synthetic expression type mismatch".to_owned(),
+        rule: "Synthetic frontend requires explicit numeric conversions between i64 and f64"
+            .to_owned(),
+        applicable_profiles: vec!["synthetic/0.1".to_owned()],
         examples: vec![ExplainExample {
             bad: "let x: f64 = a;".to_owned(),
             good: "let x: f64 = f64(a);".to_owned(),
@@ -534,7 +535,7 @@ fn test_fb_explain_all_01_full_registry_coverage_and_spi_extension() {
         }],
     };
     let rendered = spi_rule.render_human();
-    assert!(rendered.contains("E-MINILANG-TYPE"));
+    assert!(rendered.contains("E-SYNTHETIC-TYPE"));
     assert!(rendered.contains("let x: f64 = f64(a);"));
 }
 

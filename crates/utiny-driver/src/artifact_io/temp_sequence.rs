@@ -233,6 +233,31 @@ impl Session {
         // bodies — materialize lazy side-table stubs before codegen.
         let verified = &utiny_ir::v2::materialize_lazy_functions(verified.clone())
             .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
+        // AC-NATIVE-07: emit the suppressible W-NATIVE-SAFETY-DISABLED warning when
+        // the user explicitly disables deterministic safety traps. Under
+        // --deny-warnings, upgrade to an error and abort before building/publishing
+        // any native artifact (TEST-V2-DENY-WARN-01).
+        if !request.safety_checks {
+            let mut w = Diagnostic::project_config(
+                "W-NATIVE-SAFETY-DISABLED",
+                "deterministic runtime safety checks are disabled for this native build",
+                "div-by-zero / overflow / bounds / null / shift / cast traps are suppressed; re-enable with `--safety-checks on` (default) to reproduce the VM's deterministic trap behavior",
+            );
+            if self.deny_warnings {
+                w.severity = "error".to_owned();
+                let mut diagnostics = warnings;
+                diagnostics.push(*w);
+                return Err(DiagnosticReport {
+                    exit_code: 1,
+                    diagnostics,
+                    sources,
+                    suppressed_cascade_count: 0,
+                    truncated_total: None,
+                });
+            }
+            w.severity = "warning".to_owned();
+            warnings.push(*w);
+        }
         let info = utiny_backend::pipeline::build_native_artifact_with_backend(
             verified,
             output,
@@ -241,17 +266,6 @@ impl Session {
             backend.as_ref(),
         )
         .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
-        // AC-NATIVE-07: emit the suppressible W-NATIVE-SAFETY-DISABLED warning when
-        // the user explicitly disables deterministic safety traps.
-        if !request.safety_checks {
-            let mut w = Diagnostic::project_config(
-                "W-NATIVE-SAFETY-DISABLED",
-                "deterministic runtime safety checks are disabled for this native build",
-                "div-by-zero / overflow / bounds / null / shift / cast traps are suppressed; re-enable with `--safety-checks on` (default) to reproduce the VM's deterministic trap behavior",
-            );
-            w.severity = "warning".to_owned();
-            warnings.push(*w);
-        }
         let artifact_bytes = std::fs::read(&info.artifact_path).unwrap_or_default();
         Ok(BuildArtifactResult {
             identity: ArtifactIdentity {

@@ -15,7 +15,6 @@ use crate::compile::compile_any_with_session;
 use crate::diagnostics;
 use crate::outcomes::{BuildOutcome, CheckOutcome};
 use crate::parallel;
-use crate::query_layers::{QueryLayers, QueryStats};
 
 #[derive(Debug)]
 pub struct Session {
@@ -29,9 +28,6 @@ pub struct Session {
     /// AC-NATIVE-07). Set by `build_native_artifact` so `-L DIR -l LIB` native
     /// library symbols survive whole-program linking.
     pub(crate) native_extern: bool,
-    /// P4.2b: five-layer red-green query engine consulted by the module compile
-    /// path; source/toolchain fingerprints are registered on every check/build.
-    pub(crate) queries: QueryLayers,
 }
 
 impl Default for Session {
@@ -45,7 +41,6 @@ impl Default for Session {
             deny_warnings: false,
             custom_registry: None,
             native_extern: false,
-            queries: QueryLayers::new(),
         }
     }
 }
@@ -110,18 +105,6 @@ impl Session {
         self.deny_warnings
     }
 
-    /// Aggregate computed/reused/stale counters of the five query layers (P4.2b).
-    pub fn query_stats(&self) -> QueryStats {
-        self.queries.stats()
-    }
-
-    /// Read-only access to the five-layer query engine (P4.2c): callers may
-    /// inspect Signature/Body/Hir cells and their layer stats, but publishing
-    /// stays internal to the compile pipeline.
-    pub fn query_engine(&self) -> &QueryLayers {
-        &self.queries
-    }
-
     pub fn registry(&self) -> &FrontendRegistry {
         match &self.custom_registry {
             Some(reg) => reg.as_ref(),
@@ -130,13 +113,7 @@ impl Session {
     }
 
     pub(crate) fn cache_access<'a>(&'a self, input: &'a ProjectInput) -> CacheAccess<'a> {
-        CacheAccess::with_jobs(
-            &self.cache,
-            input,
-            self.cache_mode,
-            self.jobs,
-            Some(&self.queries),
-        )
+        CacheAccess::with_jobs(&self.cache, input, self.cache_mode, self.jobs)
     }
 
     /// Type-checks and statically validates a project without generating an executable artifact.
@@ -145,8 +122,7 @@ impl Session {
     }
 
     pub fn check_with_mode(&self, input: &ProjectInput, mode: CacheMode) -> CheckOutcome {
-        let mut cache =
-            CacheAccess::with_jobs(&self.cache, input, mode, self.jobs, Some(&self.queries));
+        let mut cache = CacheAccess::with_jobs(&self.cache, input, mode, self.jobs);
         let ws = match input.capture_workspace() {
             Ok(ws) => ws,
             Err(diag) => {

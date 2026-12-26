@@ -13,20 +13,20 @@ use utiny_ir::v2::types::{
 };
 use utiny_ir::v2::{BlockIrV2, FunctionIrV2, InstructionV2, TerminatorV2, VerifiedIrV2};
 
-const PROFILE: &str = "minilang/0.1";
+const PROFILE: &str = "synthetic/0.1";
 
 fn ensure_profile_registered() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         register_profile_descriptor(ProfileDescriptor {
             profile: PROFILE.to_owned(),
-            language_family: "minilang".to_owned(),
+            language_family: "synthetic".to_owned(),
             target: TARGET_VM64_V2.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: false,
             header_extensions: Vec::new(),
-            source_extensions: vec![".mlang".to_owned()],
+            source_extensions: vec![".syn".to_owned()],
             entry_policy: EntrySignaturePolicy::I32Return,
             supports_stdlib: false,
             supports_parallel_modules: true,
@@ -77,7 +77,7 @@ fn struct_ty(
     })
 }
 
-/// Builds one minilang module: an i32 entry function plus a probe that calls
+/// Builds one synthetic module: an i32 entry function plus a probe that calls
 /// the single extern import with its own parameters and returns its results.
 fn link_case(
     symbol: &str,

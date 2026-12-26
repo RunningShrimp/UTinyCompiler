@@ -169,5 +169,4 @@ pub(crate) struct CacheAccess<'a> {
     pub(super) generation: u64,
     pub(crate) jobs: usize,
     pub(crate) reuse: Reuse,
-    pub(super) queries: Option<&'a crate::query_layers::QueryLayers>,
 }

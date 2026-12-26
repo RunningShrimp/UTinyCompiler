@@ -752,7 +752,7 @@ fn test_native_m2_17_stderr_builtin_and_strconv() {
         lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
-    let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid program");
+    let verified = verify_ir_v2(prog, "c11/0.3").expect("valid program");
     let vm_result = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("vm run");
     let vm_stderr = String::from_utf8(vm_result.stderr).expect("utf8");
     assert_eq!(vm_stderr, "warn=7\n");
@@ -826,7 +826,7 @@ fn test_native_m2_18_module_imports_and_type_lowering() {
     // Union + enum + named + struct + array + closure Func types for TyLower branches
     let union_ty = table.intern(TypeKind::Union {
         nominal_id: NominalId {
-            profile: "minilang/0.1".to_owned(),
+            profile: "c11/0.3".to_owned(),
             file: "m".to_owned(),
             name: "U".to_owned(),
             def_digest: "d".to_owned(),
@@ -840,7 +840,7 @@ fn test_native_m2_18_module_imports_and_type_lowering() {
     });
     let enum_ty = table.intern(TypeKind::Enum {
         nominal_id: NominalId {
-            profile: "minilang/0.1".to_owned(),
+            profile: "c11/0.3".to_owned(),
             file: "m".to_owned(),
             name: "E".to_owned(),
             def_digest: "d".to_owned(),
@@ -850,7 +850,7 @@ fn test_native_m2_18_module_imports_and_type_lowering() {
     });
     let struct_ty = table.intern(TypeKind::Struct {
         nominal_id: NominalId {
-            profile: "minilang/0.1".to_owned(),
+            profile: "c11/0.3".to_owned(),
             file: "m".to_owned(),
             name: "S".to_owned(),
             def_digest: "d".to_owned(),
@@ -891,7 +891,7 @@ fn test_native_m2_18_module_imports_and_type_lowering() {
     });
     let named_ty = table.intern(TypeKind::Named {
         nominal_id: NominalId {
-            profile: "minilang/0.1".to_owned(),
+            profile: "c11/0.3".to_owned(),
             file: "m".to_owned(),
             name: "MyInt".to_owned(),
             def_digest: "d".to_owned(),
@@ -922,7 +922,7 @@ fn test_native_m2_18_module_imports_and_type_lowering() {
 
     let mut m = ModuleIrV2 {
         module_id: "main".to_owned(),
-        language_profile: "minilang/0.1".to_owned(),
+        language_profile: "c11/0.3".to_owned(),
         target: TARGET_VM64_V2.to_owned(),
         snapshot_id: "sha256:m2-mod".to_owned(),
         data_model_version: DATA_MODEL_VERSION.to_owned(),
@@ -985,7 +985,7 @@ fn test_native_m2_18_module_imports_and_type_lowering() {
         lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
-    let verified_prog = utiny_ir::v2::verify_ir_v2(prog, "minilang/0.1").expect("valid program");
+    let verified_prog = utiny_ir::v2::verify_ir_v2(prog, "c11/0.3").expect("valid program");
     let obj_out = backend
         .compile_program_ir(
             &verified_prog,
@@ -1179,7 +1179,7 @@ fn test_native_m2_22_ir_level_mega_coverage() {
     });
     let pair_ty = table.intern(TypeKind::Struct {
         nominal_id: NominalId {
-            profile: "minilang/0.1".to_owned(),
+            profile: "c11/0.3".to_owned(),
             file: "mega".to_owned(),
             name: "Pair".to_owned(),
             def_digest: "d".to_owned(),
@@ -1432,7 +1432,7 @@ fn test_native_m2_22_ir_level_mega_coverage() {
         lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
-    let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid mega program");
+    let verified = verify_ir_v2(prog, "c11/0.3").expect("valid mega program");
     let vm_result = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("vm run");
     let vm_exit = match vm_result.values.first() {
         Some(VmValue::Int { bits, .. }) => *bits as i64 as i32,
@@ -1505,7 +1505,7 @@ fn test_native_m2_24_ir_union_rmw_and_const_bool() {
     let mut table = TypeTable::new_v2();
     let union_ty = table.intern(TypeKind::Union {
         nominal_id: NominalId {
-            profile: "minilang/0.1".to_owned(),
+            profile: "c11/0.3".to_owned(),
             file: "u".to_owned(),
             name: "Pun".to_owned(),
             def_digest: "d".to_owned(),
@@ -1606,7 +1606,7 @@ fn test_native_m2_24_ir_union_rmw_and_const_bool() {
         lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
-    let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid union program");
+    let verified = verify_ir_v2(prog, "c11/0.3").expect("valid union program");
     let vm_result = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("vm run");
     let vm_exit = match vm_result.values.first() {
         Some(VmValue::Int { bits, .. }) => *bits as i64 as i32,
@@ -1644,7 +1644,7 @@ fn test_native_m2_25_tylower_param_probe_and_debug_without_sources() {
     let mut table = TypeTable::new_v2();
     let union_ty = table.intern(TypeKind::Union {
         nominal_id: NominalId {
-            profile: "minilang/0.1".to_owned(),
+            profile: "c11/0.3".to_owned(),
             file: "p".to_owned(),
             name: "U".to_owned(),
             def_digest: "d".to_owned(),
@@ -1658,7 +1658,7 @@ fn test_native_m2_25_tylower_param_probe_and_debug_without_sources() {
     });
     let enum_ty = table.intern(TypeKind::Enum {
         nominal_id: NominalId {
-            profile: "minilang/0.1".to_owned(),
+            profile: "c11/0.3".to_owned(),
             file: "p".to_owned(),
             name: "E".to_owned(),
             def_digest: "d".to_owned(),
@@ -1678,7 +1678,7 @@ fn test_native_m2_25_tylower_param_probe_and_debug_without_sources() {
     });
     let named_ty = table.intern(TypeKind::Named {
         nominal_id: NominalId {
-            profile: "minilang/0.1".to_owned(),
+            profile: "c11/0.3".to_owned(),
             file: "p".to_owned(),
             name: "N".to_owned(),
             def_digest: "d".to_owned(),
@@ -1687,7 +1687,7 @@ fn test_native_m2_25_tylower_param_probe_and_debug_without_sources() {
     });
     let struct_ty = table.intern(TypeKind::Struct {
         nominal_id: NominalId {
-            profile: "minilang/0.1".to_owned(),
+            profile: "c11/0.3".to_owned(),
             file: "p".to_owned(),
             name: "S".to_owned(),
             def_digest: "d".to_owned(),
@@ -1783,7 +1783,7 @@ fn test_native_m2_25_tylower_param_probe_and_debug_without_sources() {
         lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
-    let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid probe program");
+    let verified = verify_ir_v2(prog, "c11/0.3").expect("valid probe program");
 
     // debug = true but sources are EMPTY -> dwarf_location falls back to None
     let dbg_opts = CodegenOptions {
@@ -1837,7 +1837,7 @@ fn test_native_m2_26_toolchain_driver_error_paths() {
         let i32_ty = TypeId(6);
         let mut m = utiny_ir::v2::ModuleIrV2 {
             module_id: "main".to_owned(),
-            language_profile: "minilang/0.1".to_owned(),
+            language_profile: "c11/0.3".to_owned(),
             target: TARGET_VM64_V2.to_owned(),
             snapshot_id: "sha256:drv".to_owned(),
             data_model_version: DATA_MODEL_VERSION.to_owned(),
@@ -1983,7 +1983,7 @@ fn test_native_m2_27_ir_memory_and_aggregate_ops() {
     });
     let pair_ty = table.intern(TypeKind::Struct {
         nominal_id: NominalId {
-            profile: "minilang/0.1".to_owned(),
+            profile: "c11/0.3".to_owned(),
             file: "m2".to_owned(),
             name: "Pair".to_owned(),
             def_digest: "d".to_owned(),
@@ -2202,7 +2202,7 @@ fn test_native_m2_27_ir_memory_and_aggregate_ops() {
         lazy_functions: BTreeMap::new(),
         exports: Default::default(),
     };
-    let verified = verify_ir_v2(prog, "minilang/0.1").expect("valid mega2 program");
+    let verified = verify_ir_v2(prog, "c11/0.3").expect("valid mega2 program");
     let vm_result = execute_v2_with_output(&verified, RunLimitsV2::default()).expect("vm run");
     let vm_exit = match vm_result.values.first() {
         Some(VmValue::Int { bits, .. }) => *bits as i64 as i32,

@@ -34,6 +34,6 @@ fn manifest_unsupported(profile: &str) -> Box<Diagnostic> {
         format!(
             "language profile {profile:?} compiles as one whole program and carries no per-module export list; the ABI manifest is generated from verified modules"
         ),
-        "use a modular v2 profile such as c11/0.3, c23/0.4 or minilang/0.1",
+        "use a modular v2 profile such as c11/0.3 or c23/0.4",
     )
 }

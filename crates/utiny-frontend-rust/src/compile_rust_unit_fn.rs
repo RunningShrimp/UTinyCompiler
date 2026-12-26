@@ -209,7 +209,7 @@ pub fn compile_rust_unit(ctx: &UnitCompileContext<'_>) -> FrontendUnitOutput {
         program.functions[export.local_fn_idx].name = export.symbol.clone();
     }
 
-    // 8. Assemble the module (field order mirrors the minilang assembler).
+    // 8. Assemble the module.
     let mut module_ir = ModuleIrV2 {
         module_id: ctx.module.module_id.clone(),
         language_profile: RUST2024_PROFILE.to_owned(),

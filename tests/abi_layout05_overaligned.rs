@@ -23,20 +23,20 @@ use utiny_ir::v2::{
     BlockIrV2, FunctionIrV2, InstructionV2, TerminatorV2, VerifiedIrV2, VerifiedModuleIrV2,
 };
 
-const PROFILE: &str = "minilang/0.1";
+const PROFILE: &str = "synthetic/0.1";
 
-fn register_minilang() {
+fn register_synthetic() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         register_profile_descriptor(ProfileDescriptor {
             profile: PROFILE.to_owned(),
-            language_family: "minilang".to_owned(),
+            language_family: "synthetic".to_owned(),
             target: TARGET_VM64_V2.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: false,
             header_extensions: Vec::new(),
-            source_extensions: vec![".mlang".to_owned()],
+            source_extensions: vec![".syn".to_owned()],
             entry_policy: EntrySignaturePolicy::I32Return,
             supports_stdlib: false,
             supports_parallel_modules: true,
@@ -107,7 +107,7 @@ fn link_case(
     results: Vec<TypeId>,
     table: TypeTable,
 ) -> Result<VerifiedIrV2, DiagnosticBag> {
-    register_minilang();
+    register_synthetic();
     let i32_ty = table.i32_id();
     let main = FunctionIrV2 {
         name: "main".to_owned(),
@@ -188,7 +188,7 @@ fn export_module(
     hidden: bool,
     table: TypeTable,
 ) -> DiagnosticResult<VerifiedModuleIrV2> {
-    register_minilang();
+    register_synthetic();
     let function = FunctionIrV2 {
         name: "f0".to_owned(),
         params: params.clone(),

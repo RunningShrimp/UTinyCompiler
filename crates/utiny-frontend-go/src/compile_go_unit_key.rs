@@ -12,8 +12,8 @@ use utiny_frontend_spi::spi::{FrontendUnitOutput, UnitCacheInput};
 // ============================================================================
 
 /// Deterministic unit cache key: module id + sorted per-file digests + the
-/// interface digests of every direct dependency (Early Cutoff, matching the
-/// minilang unit key layout with a go-specific domain tag).
+/// interface digests of every direct dependency (Early Cutoff, using a
+/// go-specific domain tag).
 pub fn prepare_go_unit_key(
     ws: &WorkspaceSnapshot,
     module: &ModuleSnapshot,

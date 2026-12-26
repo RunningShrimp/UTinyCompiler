@@ -8,9 +8,6 @@ pub mod diagnostics;
 pub mod graph;
 mod outcomes;
 mod parallel;
-mod query_layers;
-mod query_runner;
-mod semantic_index;
 mod session;
 mod session_graph_fn;
 
@@ -20,9 +17,6 @@ pub use cache::{
 };
 pub use graph::DependencyGraph;
 pub use outcomes::{BuildOutcome, CheckOutcome, CompiledProgram};
-pub use query_layers::{LayerState, QueryDep, QueryLayer, QueryLayers, QueryStats, QueryValue};
-pub use query_runner::{QueryItem, SemanticQueryKind, SemanticQueryOutput, run_semantic_query};
-pub use semantic_index::{CallEdge, SemanticIndex, SymbolEntry, build_index};
 pub use session::Session;
 pub use utiny_core::abi::SUPPORTED_TARGET_TRIPLES;
 pub use utiny_core::project::ProjectInput;

@@ -300,83 +300,9 @@ fn json_format_routes_usage_errors_as_json_lines() {
 }
 
 // ---------------------------------------------------------------------------
-// T19 (OPT-06): read-only `utiny info` self-description, `explain` subcommand
-// form, and per-subcommand help (post-adr-018 DAG T19).
+// T19 (OPT-06): `explain` subcommand form and per-subcommand help
+// (post-adr-018 DAG T19). `info` was removed in v2 Task 1.2.
 // ---------------------------------------------------------------------------
-
-/// T19-INFO-01: `utiny info --format json` is a read-only, deterministic,
-/// byte-stable self-description carrying profiles, target triples, backends,
-/// emit forms, and the diagnostic schema version.
-#[test]
-fn t19_info_json_is_deterministic_capability_snapshot() {
-    let project = Project::new("c11/0.3", "main.c", "int main(void) { return 0; }\n");
-    let first = project.command(&["info", "--format", "json"], 0);
-    let second = project.command(&["info", "--format", "json"], 0);
-    let stdout = String::from_utf8(first.stdout).unwrap();
-    assert!(
-        !stdout.is_empty(),
-        "info must print to stdout, stderr={}",
-        String::from_utf8(first.stderr).unwrap()
-    );
-    assert_eq!(
-        stdout,
-        String::from_utf8(second.stdout).unwrap(),
-        "info output must be byte-deterministic across runs"
-    );
-    let v: serde_json::Value = serde_json::from_str(stdout.trim())
-        .unwrap_or_else(|e| panic!("info --format json must be one JSON document: {e}: {stdout}"));
-    let profiles = v["profiles"].as_array().expect("profiles array");
-    assert_eq!(profiles.len(), 13, "13 registered profiles expected: {v}");
-    assert!(
-        profiles.iter().all(|p| p.is_string()),
-        "profiles must be strings: {v}"
-    );
-    let triples = v["target_triples"].as_array().expect("triples array");
-    assert_eq!(triples.len(), 4, "identity table has 4 triples: {v}");
-    assert!(
-        triples.iter().any(|t| t == "aarch64-apple-darwin")
-            && triples.iter().any(|t| t == "wasm32-unknown-unknown")
-            && triples.iter().any(|t| t == "x86_64-unknown-linux-gnu"),
-        "identity triples expected: {v}"
-    );
-    let backends = v["backends"].as_array().expect("backends array");
-    assert_eq!(
-        backends,
-        &vec![serde_json::json!("llvm-ir")],
-        "built-in backend expected: {v}"
-    );
-    let emit = v["emit_forms"].as_array().expect("emit forms array");
-    for form in ["exe", "obj", "staticlib", "cdylib", "llvm-ir"] {
-        assert!(
-            emit.contains(&serde_json::json!(form)),
-            "emit form {form} must be advertised: {v}"
-        );
-    }
-    assert!(
-        !emit.contains(&serde_json::json!("c11")),
-        "removed c11 emit form must not be advertised: {v}"
-    );
-    assert_eq!(v["diagnostic_schema"], "v1", "schema version: {v}");
-}
-
-/// T19-INFO-02: `utiny info` without `--format` defaults to the human form and
-/// still succeeds; `--format json` is the only pinned machine form.
-#[test]
-fn t19_info_default_form_succeeds_readonly() {
-    let project = Project::new("c11/0.3", "main.c", "int main(void) { return 0; }\n");
-    let out = project.command(&["info"], 0);
-    let stdout = String::from_utf8(out.stdout).unwrap();
-    assert!(
-        stdout.contains("c11/0.3") && stdout.contains("aarch64-apple-darwin"),
-        "human info must name profiles and triples: {stdout}"
-    );
-    let bad = project.command(&["info", "--format", "yaml"], 2);
-    let bad_err = String::from_utf8(bad.stderr).unwrap();
-    assert!(
-        bad_err.contains("--error-format") || bad_err.contains("format"),
-        "unknown info format must be a usage error: {bad_err}"
-    );
-}
 
 /// T19-EXPLAIN-01: `utiny explain CODE` (subcommand form) renders byte-identical
 /// text to `utiny --explain CODE` (flag form).
@@ -406,7 +332,7 @@ fn t19_explain_subcommand_matches_flag_form() {
 #[test]
 fn t19_subcommand_help_is_concise() {
     let project = Project::new("c11/0.3", "main.c", "int main(void) { return 0; }\n");
-    for subcmd in ["check", "build", "run", "graph", "abi", "info", "explain"] {
+    for subcmd in ["check", "build", "run", "graph", "abi", "explain"] {
         let out = project.command(&[subcmd, "--help"], 0);
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert!(
@@ -573,4 +499,42 @@ fn build_native_explicit_linker_on_path_succeeds() {
         "explicit linker `cc` must not be rejected: {stderr}"
     );
     assert!(project.0.join("prog").exists(), "linked binary must exist");
+}
+
+/// TEST-V2-DENY-WARN-01: `--safety-checks off --deny-warnings --target native`
+/// must fail with non-zero exit status, upgrade W-NATIVE-SAFETY-DISABLED to an
+/// error, and leave `--out` absent.
+#[test]
+fn test_v2_deny_warn_01_safety_checks_off_blocks_publish() {
+    let project = Project::with_manifest(
+        "c11/0.3",
+        "main.c",
+        "int main(void) { return 0; }\n",
+        "utiny-vm64-v2",
+        false,
+    );
+    let out = project.command(
+        &[
+            "build",
+            "--manifest",
+            "project.json",
+            "--target",
+            "native",
+            "--safety-checks",
+            "off",
+            "--deny-warnings",
+            "--out",
+            "prog",
+        ],
+        1,
+    );
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("W-NATIVE-SAFETY-DISABLED"),
+        "expected W-NATIVE-SAFETY-DISABLED diagnostic: {stderr}"
+    );
+    assert!(
+        !project.0.join("prog").exists(),
+        "--deny-warnings must block publishing --out artifact"
+    );
 }

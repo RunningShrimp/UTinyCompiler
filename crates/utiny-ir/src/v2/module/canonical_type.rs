@@ -3,7 +3,7 @@ use super::*;
 /// Canonical structural type spelling used by interface and ABI digests.
 ///
 /// The spelling is profile-independent: the same shape produced by two
-/// frontends (for example an aggregate declared in C and in minilang) must
+/// frontends (for example an aggregate declared in C and in Go) must
 /// digest identically at the ABI boundary.
 pub(crate) fn format_canonical_type(table: &TypeTable, ty: TypeId, out: &mut String, depth: usize) {
     let mut visited = BTreeSet::new();

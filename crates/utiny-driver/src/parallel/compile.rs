@@ -10,7 +10,6 @@ use utiny_frontends::spi::LanguageFrontend;
 use utiny_ir::v2::VerifiedModuleIrV2;
 
 use crate::cache::{CacheAccess, CacheMode};
-use crate::query_layers::query_toolchain_id;
 
 use super::pool::effective_jobs;
 use super::schedule::build_unit_schedule;
@@ -24,7 +23,7 @@ pub(crate) struct ModularCompileOutcome {
 }
 
 /// Language-agnostic wave-parallel compiler for any `LanguageFrontend` implementing
-/// `CompilationMode::ModularV2` (e.g. `c11/0.3`, `minilang/0.1`, or future SPI frontends).
+/// `CompilationMode::ModularV2` (e.g. `c11/0.3`, `c23/0.4`, or future SPI frontends).
 ///
 /// - Computes topological dependency waves via `frontend.extract_dependencies(ws)`
 /// - Detects cycles (`E-DEP-CYCLE`) before compiling
@@ -48,15 +47,6 @@ pub(crate) fn compile_modular_v2_parallel(
     cache.reuse.jobs = workers;
     let shared_cache = cache.shared_cache();
     let mode = cache.mode();
-
-    // P4.2b: register the toolchain identity and every captured source
-    // fingerprint before the waves run, so Hir lookups can assert all deps.
-    if let Some(queries) = cache.queries() {
-        queries.set_toolchain(&query_toolchain_id(cache.project_input()));
-        for file in &ws.snapshot.files {
-            queries.set_source(&file.logical_path, &file.bytes);
-        }
-    }
 
     let mut total_bag = DiagnosticBag::new(limits);
     let mut total_facts = AnalysisFacts::default();
@@ -94,7 +84,6 @@ pub(crate) fn compile_modular_v2_parallel(
         workers,
         shared_cache,
         mode,
-        queries: cache.queries(),
     };
     let mut verified_mods = run_waves(
         &inputs,

@@ -4,7 +4,7 @@
 //! profiles. The driver compiles each language group with its own ModularV2
 //! frontend and the linker joins the modules through utiny.abi.v1. This test
 //! builds a real C + C++ program (C owns main, C++ owns an extern "C"
-//! implementation), a C + minilang program, rejects a profile whose frontend
+//! implementation), a C + synthetic program, rejects a profile whose frontend
 //! has no module boundary (Go), and pins --jobs determinism for the mixed path.
 
 use std::fs;

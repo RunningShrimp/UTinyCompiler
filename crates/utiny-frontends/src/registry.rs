@@ -106,7 +106,6 @@ impl FrontendRegistry {
                 Arc::new(C23V4Frontend),
                 Arc::new(C11NativeFrontend),
                 Arc::new(Go127V4Frontend),
-                Arc::new(utiny_frontend_minilang::MiniLangFrontend),
                 Arc::new(utiny_frontend_python::Py3Frontend),
                 Arc::new(utiny_frontend_cpp::Cpp20Frontend),
                 Arc::new(utiny_frontend_rust::Rust2024Frontend),

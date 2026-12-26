@@ -86,7 +86,6 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
             "go1.27/0.4",
             "go1/0.2",
             "go1/0.3",
-            "minilang/0.1",
             "py3/0.1",
             "rust2024/0.1",
         ]
@@ -125,13 +124,11 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
         let fe = builtin.get(profile).expect("profile registered");
         let desc = fe.descriptor();
         assert_eq!(desc.profile, profile);
-        if profile != "minilang/0.1" {
-            let parallel = PARALLEL_PROFILES.contains(&profile);
-            assert_eq!(
-                desc.supports_parallel_modules, parallel,
-                "profile {profile} parallel-modules flag mismatch"
-            );
-        }
+        let parallel = PARALLEL_PROFILES.contains(&profile);
+        assert_eq!(
+            desc.supports_parallel_modules, parallel,
+            "profile {profile} parallel-modules flag mismatch"
+        );
     }
     assert_eq!(
         builtin.get("c11/0.3").unwrap().compilation_mode(),

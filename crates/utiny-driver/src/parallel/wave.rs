@@ -13,7 +13,6 @@ use utiny_frontends::spi::LanguageFrontend;
 use utiny_ir::v2::VerifiedModuleIrV2;
 
 use crate::cache::{Cache, CacheAccess, CacheMode, ModuleReuseEntry};
-use crate::query_layers::QueryLayers;
 
 use super::pool::run_in_pool;
 use super::unit::{UnitCompiler, UnitOutcome};
@@ -30,7 +29,6 @@ pub(super) struct WaveInputs<'a> {
     pub(super) workers: usize,
     pub(super) shared_cache: &'a Cache,
     pub(super) mode: CacheMode,
-    pub(super) queries: Option<&'a QueryLayers>,
 }
 
 /// Runs every wave in order and returns the verified modules. Facts,
@@ -66,7 +64,6 @@ pub(super) fn run_waves(
             collect_facts: inputs.collect_facts,
             shared_cache: inputs.shared_cache,
             mode: inputs.mode,
-            queries: inputs.queries,
             units_by_id,
             module_deps,
             dep_interfaces: dep_interfaces_ref,

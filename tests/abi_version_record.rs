@@ -12,18 +12,18 @@ use utiny_ir::v2::{
     TypeTable, VerifiedModuleIrV2, verify_module_ir_v2,
 };
 
-const PROFILE: &str = "minilang/0.1";
+const PROFILE: &str = "synthetic/0.1";
 
-fn register_minilang() {
+fn register_synthetic() {
     register_profile_descriptor(ProfileDescriptor {
         profile: PROFILE.to_owned(),
-        language_family: "minilang".to_owned(),
+        language_family: "synthetic".to_owned(),
         target: TARGET_VM64_V2.to_owned(),
         ir_version: IrVersion::V2,
         supports_workspace_manifest: true,
         allow_inserted_lex_spans: false,
         header_extensions: Vec::new(),
-        source_extensions: vec![".mlang".to_owned()],
+        source_extensions: vec![".syn".to_owned()],
         entry_policy: EntrySignaturePolicy::I32Return,
         supports_stdlib: false,
         supports_parallel_modules: true,
@@ -32,7 +32,7 @@ fn register_minilang() {
 }
 
 fn verified_module(module_id: &str, symbol: &str) -> VerifiedModuleIrV2 {
-    register_minilang();
+    register_synthetic();
     let table = TypeTable::new_v2();
     let functions = vec![FunctionIrV2 {
         name: "f0".to_owned(),

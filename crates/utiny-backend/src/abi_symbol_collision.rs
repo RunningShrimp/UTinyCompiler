@@ -3,7 +3,7 @@
 //! Header and manifest generation are pure functions of the verified modules, so
 //! both emitters call this check before merging. The diagnostic names both
 //! module ids and carries both declaration spans when the frontend recorded them
-//! in `ExportFunc::source` (C modular and minilang frontends do; compiler
+//! in `ExportFunc::source` (modular frontends do; compiler
 //! generated helpers do not).
 
 use std::collections::BTreeMap;

@@ -1,6 +1,6 @@
 //! TEST-LAYOUT-01 … TEST-LAYOUT-04, TEST-LAYOUT-06: crate layout of the frontends.
 //!
-//! The frontends are ten workspace-internal crates behind the
+//! The frontends are nine workspace-internal crates behind the
 //! `utiny-frontends` facade (`ADR-019`). These tests pin that layout and the
 //! built-in profile registry by reading the workspace manifests and the source
 //! tree directly; no subprocess is spawned and no file is written.
@@ -18,7 +18,7 @@ use utiny_frontends::registry::FrontendRegistry;
 /// depend on besides `utiny-core` and `utiny-ir` (IC-5: no third-party crate
 /// other than `serde`, no dependency on the aggregator or on the layers above
 /// it, language crates never depend on each other).
-const FRONTEND_CRATES: [(&str, &[&str]); 10] = [
+const FRONTEND_CRATES: [(&str, &[&str]); 9] = [
     ("utiny-frontend-spi", &["serde"]),
     ("utiny-stdlib", &[]),
     ("utiny-frontends-common", &[]),
@@ -36,14 +36,6 @@ const FRONTEND_CRATES: [(&str, &[&str]); 10] = [
     ),
     (
         "utiny-frontend-go",
-        &[
-            "utiny-frontend-spi",
-            "utiny-stdlib",
-            "utiny-frontends-common",
-        ],
-    ),
-    (
-        "utiny-frontend-minilang",
         &[
             "utiny-frontend-spi",
             "utiny-stdlib",
@@ -77,7 +69,7 @@ const FRONTEND_CRATES: [(&str, &[&str]); 10] = [
     ),
 ];
 
-/// The facade may depend on the ten crates above and nothing else beyond
+/// The facade may depend on the nine crates above and nothing else beyond
 /// `utiny-core` and `utiny-ir`.
 const FACADE_CRATE: &str = "utiny-frontends";
 
@@ -87,7 +79,7 @@ const FACADE_SRC_FILES: [&str; 3] = ["lib.rs", "registry.rs", "stdlib.rs"];
 
 /// Profiles registered by `FrontendRegistry::builtin()`, in registration order
 /// (the registry reports them sorted).
-const BUILTIN_PROFILES: [&str; 13] = [
+const BUILTIN_PROFILES: [&str; 12] = [
     "c0-safe/0.1",
     "go0/0.1",
     "c11/0.2",
@@ -97,7 +89,6 @@ const BUILTIN_PROFILES: [&str; 13] = [
     "c23/0.4",
     "c11-native/0.5",
     "go1.27/0.4",
-    "minilang/0.1",
     "py3/0.1",
     "cpp20/0.1",
     "rust2024/0.1",

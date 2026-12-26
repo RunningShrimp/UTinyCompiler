@@ -2,7 +2,7 @@
 //!
 //! Recursive descent parsers bound their nesting so pathological inputs
 //! cannot drive unbounded recursion. Each language picks its own
-//! maximum (the minilang parser nests at 256, for example); the kernel
+//! maximum; the kernel
 //! owns the enter/refuse/leave contract around that maximum.
 
 /// The nesting-depth guard of one parse run.

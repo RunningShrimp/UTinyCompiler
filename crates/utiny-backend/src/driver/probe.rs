@@ -114,6 +114,12 @@ pub(super) fn query_version(cc: &Path) -> DiagnosticResult<String> {
     Ok(first.to_owned())
 }
 
+pub(super) fn is_clang_driver(tool: &Path) -> bool {
+    query_version(tool)
+        .map(|version| version.to_ascii_lowercase().contains("clang"))
+        .unwrap_or(false)
+}
+
 pub(super) fn query_target_triple(cc: &Path) -> DiagnosticResult<String> {
     let mut command = ToolchainCommand::new("native toolchain", cc);
     command.arg("-dumpmachine");

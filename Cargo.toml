@@ -17,14 +17,12 @@ members = [
     "crates/utiny-frontend-c",
     "crates/utiny-frontend-cpp",
     "crates/utiny-frontend-go",
-    "crates/utiny-frontend-minilang",
     "crates/utiny-frontend-python",
     "crates/utiny-frontend-rust",
     "crates/utiny-frontends",
     "crates/utiny-driver",
     "crates/utiny-cli",
     "crates/utiny-backend",
-    "crates/utiny-query",
 ]
 default-members = [
     ".",
@@ -37,14 +35,12 @@ default-members = [
     "crates/utiny-frontend-c",
     "crates/utiny-frontend-cpp",
     "crates/utiny-frontend-go",
-    "crates/utiny-frontend-minilang",
     "crates/utiny-frontend-python",
     "crates/utiny-frontend-rust",
     "crates/utiny-frontends",
     "crates/utiny-driver",
     "crates/utiny-cli",
     "crates/utiny-backend",
-    "crates/utiny-query",
 ]
 
 [workspace.package]
@@ -66,13 +62,11 @@ utiny-frontend-cpreproc = { path = "crates/utiny-frontend-cpreproc" }
 utiny-frontend-c = { path = "crates/utiny-frontend-c" }
 utiny-frontend-cpp = { path = "crates/utiny-frontend-cpp" }
 utiny-frontend-go = { path = "crates/utiny-frontend-go" }
-utiny-frontend-minilang = { path = "crates/utiny-frontend-minilang" }
 utiny-frontend-python = { path = "crates/utiny-frontend-python" }
 utiny-frontend-rust = { path = "crates/utiny-frontend-rust" }
 utiny-frontends = { path = "crates/utiny-frontends" }
 utiny-driver = { path = "crates/utiny-driver" }
 utiny-backend = { path = "crates/utiny-backend" }
-utiny-query = { path = "crates/utiny-query" }
 
 [dependencies]
 utiny-core.workspace = true

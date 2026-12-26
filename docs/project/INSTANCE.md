@@ -18,9 +18,9 @@
 | Phase 3 | SPEC-ABI-001（utiny.abi.v1）draft.27、混编引擎与 manifest v2 | 已闭（v2.0 保留演进） | 归档件第 41 节 |
 | Phase 4–5 | utiny-query、`--miri`、并发探索、wasm32 ABI | 已归档（v2.0 重建/退役） | `docs/acceptance/evidence/` |
 | 旅程阶段 6 | AI 友好化 DAG（T14–T16 已闭；T17 受阻无 docker） | 已由 v2.0 接管 | `docs/tasks/tasks.md` |
-| **v2.0 重构** | **Wave 0 治理复位 / Wave 1 VM 退场 / Wave 2 狭腰重建 / Wave 3 路线 A** | **v2.0 Wave 0–1 进行中** | [SPEC-V2-REBUILD](../specs/SPEC-V2-REBUILD.md) |
+| **v2.0 重构** | **Wave 0 治理复位 / Wave 1 VM 退场 / Wave 2 狭腰重建 / Wave 3 路线 A** | **Wave 0–1 已合入 main；Wave 2 进行中** | [SPEC-V2-REBUILD](../specs/SPEC-V2-REBUILD.md) |
 
-现行分支：`feat/v2-wave0-wave1`（基线 commit `9d0e22bf`，2026-12-26 启动 v2.0 Wave 0–1；历史 2026-12-09/16 全量基线见归档账本与 git 提交记录）。
+现行分支：`feat/v2-wave2`（2026-12-26 签收并合入 `feat/v2-wave0-wave1` `bfa6aae` → `main`；裁决：10→5 profile 随 Task 2.4 收敛、`cargo-llvm-cov` 本机 UNKNOWN 交由 CI 校验、Wave 2 采用方案 A 绞杀者模式）。
 
 ## 二、Gate 审批表（G1–G5.5 原编号不重排，新增 G0-v2）
 

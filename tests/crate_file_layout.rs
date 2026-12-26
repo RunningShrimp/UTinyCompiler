@@ -229,6 +229,7 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
             "serde_json",
             "utiny-abi",
             "utiny-backend",
+            "utiny-backend-llvm",
             "utiny-base",
             "utiny-db",
             "utiny-driver",
@@ -244,9 +245,14 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
             "serde_json",
             "sha2",
             "utiny-abi",
+            "utiny-backend-llvm",
             "utiny-base",
             "utiny-ir",
         ],
+    ),
+    (
+        "utiny-backend-llvm",
+        &["object", "utiny-abi", "utiny-base", "utiny-ir"],
     ),
     ("utiny-base", &["blake3", "serde", "serde_json", "sha2"]),
     (

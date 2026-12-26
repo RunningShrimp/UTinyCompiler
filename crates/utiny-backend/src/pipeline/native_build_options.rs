@@ -156,8 +156,13 @@ pub(super) fn build_from_verified_ir(
 
     // 3b. Toolchain forms: discover driver, compile .ll -> .o, stage runtime.
     let driver = discover_driver(opts)?;
-    let obj =
-        driver.compile_ll_text_to_object(&ll_text, opts.opt_level, opts.debug, &opts.sanitizers)?;
+    let obj = driver.compile_ll_text_to_object_with_pic(
+        &ll_text,
+        opts.opt_level,
+        opts.debug,
+        emit == EmitKind::SharedLib,
+        &opts.sanitizers,
+    )?;
 
     let mut runtime_archives: Vec<PathBuf> = Vec::new();
     for comp in &comps {

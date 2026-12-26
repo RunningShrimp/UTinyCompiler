@@ -1,0 +1,2042 @@
+//! Direct LLVM 18 textual IR emitter consuming strictly `SsaModule<Verified>`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use utiny_abi::{
+    AbiClass, ArgPassMode, CcId, FieldLayout, ScalarAbiKind, TargetSpec, TypeLayout,
+    classify_aggregate,
+};
+use utiny_base::diagnostic::{DiagnosticLimits, DiagnosticResult};
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_ir::ssa::arena::{BlockId, FuncId, SymbolRef, TypeId, ValueId};
+use utiny_ir::ssa::inst::{
+    AsmDialect, AtomicOrdering, AtomicRmwOp, BinOp, CallingConv, FCmpPred, FpCastOp, GepIndex,
+    ICmpPred, InlineAsmPayload, Inst, InstNode, Linkage, Term, TrapCode, UnaryOp,
+};
+use utiny_ir::ssa::module::{
+    GlobalData, GlobalInit, SsaFunction, SsaModule, SsaModuleData, Verified,
+};
+use utiny_ir::ssa::types::{FloatKind, SsaType, SsaTypeTable};
+use utiny_ir::ssa::verify::SsaCfg;
+
+use crate::dwarf::{DebugFnScope, DwarfEmitter};
+use crate::spi::{
+    EmitOpts, EmittedUnit, backend_codegen_error, backend_config_error, validate_sanitizers,
+};
+
+/// Emits deterministic LLVM 18 textual IR from a verified SSA module.
+pub fn emit_ssa_module(
+    module: &SsaModule<Verified>,
+    opts: &EmitOpts,
+) -> Result<EmittedUnit, DiagnosticBag> {
+    let mut bag = DiagnosticBag::new(DiagnosticLimits::default());
+    let triple_str = opts
+        .target_triple
+        .as_deref()
+        .unwrap_or_else(|| module.target_triple());
+    let Some(target) = TargetSpec::from_triple(triple_str) else {
+        bag.push(*backend_config_error(
+            "E-ABI-TARGET-UNSUPPORTED",
+            format!("target triple `{triple_str}` is not supported"),
+            "use x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-apple-darwin, or wasm32-unknown-unknown",
+        ));
+        return Err(bag);
+    };
+    let sanitizers = match validate_sanitizers(&opts.sanitizers) {
+        Ok(s) => s,
+        Err(d) => {
+            bag.push(*d);
+            return Err(bag);
+        }
+    };
+
+    let data = module.data();
+    let struct_names = build_struct_llvm_names(&data.types);
+    let source_file = data.source_file.as_deref().unwrap_or(&data.module_id);
+    let dwarf = opts.debug.then(|| DwarfEmitter::new(source_file));
+    let mut ctx = ModuleEmitter {
+        data,
+        target,
+        struct_names,
+        sanitizers,
+        dwarf,
+        intrinsics: BTreeSet::new(),
+        scratch_seq: 0,
+    };
+
+    let mut body = String::new();
+    ctx.emit_struct_typedefs(&mut body);
+    ctx.emit_globals(&mut body, &mut bag);
+    if bag.has_errors() {
+        return Err(bag);
+    }
+    let mut fn_body = String::new();
+    for (raw_id, func) in data.functions.iter() {
+        let res = if func.is_declaration {
+            ctx.emit_declaration(&mut fn_body, func)
+        } else {
+            ctx.emit_definition(&mut fn_body, FuncId(raw_id), func)
+        };
+        if let Err(d) = res {
+            bag.push(*d);
+        }
+    }
+    if bag.has_errors() {
+        return Err(bag);
+    }
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "source_filename = \"{}\"",
+        escape_llvm_str(source_file.as_bytes())
+    );
+    let _ = writeln!(out, "target datalayout = \"{}\"", target.datalayout);
+    let _ = writeln!(out, "target triple = \"{}\"", target.triple);
+    let _ = writeln!(out);
+    ctx.emit_intrinsics(&mut out);
+    out.push_str(&body);
+    out.push_str(&fn_body);
+
+    let mut extra_flags = Vec::new();
+    if let Some(dwarf) = &mut ctx.dwarf {
+        if opts.pic {
+            let pic_id = dwarf.alloc_id();
+            dwarf.insert_node(pic_id, "!{i32 8, !\"PIC Level\", i32 2}".to_owned());
+            extra_flags.push(pic_id);
+        }
+        dwarf.emit_metadata_footer(&mut out, &extra_flags);
+    } else if opts.pic {
+        let _ = writeln!(out, "!llvm.module.flags = !{{!0}}");
+        let _ = writeln!(out, "!0 = !{{i32 8, !\"PIC Level\", i32 2}}");
+    }
+
+    Ok(EmittedUnit {
+        backend_id: "llvm-ir-v3",
+        target,
+        llvm_ir: out,
+        warnings: Vec::new(),
+    })
+}
+
+#[derive(Debug, Clone)]
+enum ParamAbi {
+    Direct {
+        llvm_ty: String,
+    },
+    Empty,
+    DirectScalar {
+        llvm_ty: String,
+    },
+    Hfa {
+        llvm_ty: String,
+    },
+    Split {
+        chunks: Vec<(u64, String)>,
+    },
+    Indirect {
+        agg_llvm: String,
+        byval: bool,
+        align: u64,
+    },
+}
+
+#[derive(Debug, Clone)]
+enum RetAbi {
+    Void,
+    Direct {
+        llvm_ty: String,
+    },
+    Empty,
+    DirectScalar {
+        llvm_ty: String,
+    },
+    Hfa {
+        llvm_ty: String,
+    },
+    Split {
+        chunks: Vec<(u64, String)>,
+        ret_llvm: String,
+    },
+    Indirect {
+        agg_llvm: String,
+        align: u64,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct FnAbiSig {
+    ret: RetAbi,
+    params: Vec<ParamAbi>,
+    variadic: bool,
+}
+
+struct ModuleEmitter<'a> {
+    data: &'a SsaModuleData,
+    target: TargetSpec,
+    struct_names: BTreeMap<TypeId, String>,
+    sanitizers: Vec<String>,
+    dwarf: Option<DwarfEmitter>,
+    intrinsics: BTreeSet<String>,
+    scratch_seq: u32,
+}
+
+impl<'a> ModuleEmitter<'a> {
+    fn next_tmp(&mut self) -> String {
+        let id = self.scratch_seq;
+        self.scratch_seq += 1;
+        format!("%t_abi_{id}")
+    }
+
+    fn ty_str(&self, ty: TypeId) -> String {
+        match self.data.types.get(ty) {
+            Some(SsaType::Void) => "void".to_owned(),
+            Some(SsaType::Int { bits }) => format!("i{bits}"),
+            Some(SsaType::Float(FloatKind::F32)) => "float".to_owned(),
+            Some(SsaType::Float(FloatKind::F64)) => "double".to_owned(),
+            Some(SsaType::Ptr) => "ptr".to_owned(),
+            Some(SsaType::Array { elem, len }) => format!("[{len} x {}]", self.ty_str(*elem)),
+            Some(SsaType::Struct { fields, packed, .. }) => {
+                if let Some(name) = self.struct_names.get(&ty) {
+                    format!("%{name}")
+                } else {
+                    let inner: Vec<String> = fields.iter().map(|&f| self.ty_str(f)).collect();
+                    if *packed {
+                        format!("<{{ {} }}>", inner.join(", "))
+                    } else {
+                        format!("{{ {} }}", inner.join(", "))
+                    }
+                }
+            }
+            Some(SsaType::Func { .. }) | None => "ptr".to_owned(),
+        }
+    }
+
+    fn sym_name(&self, sym: SymbolRef) -> String {
+        match sym {
+            SymbolRef::Global(id) => self
+                .data
+                .globals
+                .get(id.0)
+                .map(|g| llvm_global_name(&g.name))
+                .unwrap_or_else(|| format!("@g{}", id.0)),
+            SymbolRef::Func(id) => self
+                .data
+                .functions
+                .get(id.0)
+                .map(|f| llvm_global_name(&f.name))
+                .unwrap_or_else(|| format!("@f{}", id.0)),
+        }
+    }
+
+    fn emit_struct_typedefs(&self, out: &mut String) {
+        let mut any = false;
+        for (&ty_id, name) in &self.struct_names {
+            if let Some(SsaType::Struct { fields, packed, .. }) = self.data.types.get(ty_id) {
+                let inner: Vec<String> = fields.iter().map(|&f| self.ty_str(f)).collect();
+                if *packed {
+                    let _ = writeln!(out, "%{name} = type <{{ {} }}>", inner.join(", "));
+                } else {
+                    let _ = writeln!(out, "%{name} = type {{ {} }}", inner.join(", "));
+                }
+                any = true;
+            }
+        }
+        if any {
+            let _ = writeln!(out);
+        }
+    }
+
+    fn emit_globals(&self, out: &mut String, bag: &mut DiagnosticBag) {
+        let mut any = false;
+        for (_, g) in self.data.globals.iter() {
+            any = true;
+            if let Err(d) = self.emit_one_global(out, g) {
+                bag.push(*d);
+            }
+        }
+        if any {
+            let _ = writeln!(out);
+        }
+    }
+
+    fn emit_one_global(&self, out: &mut String, g: &GlobalData) -> DiagnosticResult<()> {
+        let name = llvm_global_name(&g.name);
+        let ty = self.ty_str(g.ty);
+        let kind = if g.is_const { "constant" } else { "global" };
+        let link = match g.linkage {
+            Linkage::External => "",
+            Linkage::Internal => "internal ",
+            Linkage::Weak => "weak ",
+            Linkage::ExternDecl => "external ",
+        };
+        let sec = g
+            .section
+            .as_deref()
+            .map(|s| format!(", section \"{}\"", escape_llvm_str(s.as_bytes())))
+            .unwrap_or_default();
+        let align_val = if g.align > 0 {
+            g.align
+        } else {
+            self.data.types.align_of(&self.target, g.ty).unwrap_or(1) as u32
+        };
+        if g.linkage == Linkage::ExternDecl {
+            let _ = writeln!(out, "{name} = {link}{kind} {ty}{sec}, align {align_val}");
+        } else {
+            let init = self.format_global_init(g.ty, &g.init)?;
+            let _ = writeln!(
+                out,
+                "{name} = {link}{kind} {ty} {init}{sec}, align {align_val}"
+            );
+        }
+        Ok(())
+    }
+
+    fn format_global_init(&self, ty: TypeId, init: &GlobalInit) -> DiagnosticResult<String> {
+        Ok(match init {
+            GlobalInit::ZeroInit => "zeroinitializer".to_owned(),
+            GlobalInit::Bytes(bytes) => format!("c\"{}\"", escape_llvm_str(bytes)),
+            GlobalInit::Int { value, .. } => format!("{value}"),
+            GlobalInit::Float { ty: fty, bits } => {
+                format_float_const(&self.data.types, *fty, *bits)
+            }
+            GlobalInit::SymbolAddr(sym) => self.sym_name(*sym),
+            GlobalInit::Aggregate(items) => match self.data.types.get(ty) {
+                Some(SsaType::Array { elem, .. }) => {
+                    let ety = self.ty_str(*elem);
+                    let mut parts = Vec::with_capacity(items.len());
+                    for item in items {
+                        parts.push(format!("{ety} {}", self.format_global_init(*elem, item)?));
+                    }
+                    format!("[ {} ]", parts.join(", "))
+                }
+                Some(SsaType::Struct { fields, packed, .. }) => {
+                    let mut parts = Vec::with_capacity(items.len());
+                    for (&fty, item) in fields.iter().zip(items.iter()) {
+                        parts.push(format!(
+                            "{} {}",
+                            self.ty_str(fty),
+                            self.format_global_init(fty, item)?
+                        ));
+                    }
+                    if *packed {
+                        format!("<{{ {} }}>", parts.join(", "))
+                    } else {
+                        format!("{{ {} }}", parts.join(", "))
+                    }
+                }
+                _ => {
+                    return Err(backend_codegen_error(
+                        "E-NATIVE-UNSUPPORTED-TYPE",
+                        format!("aggregate initializer on non-aggregate type t{}", ty.0),
+                        "ensure global type matches initializer",
+                    ));
+                }
+            },
+            GlobalInit::Extern => {
+                return Err(backend_codegen_error(
+                    "E-NATIVE-UNSUPPORTED-TYPE",
+                    "GlobalInit::Extern cannot be rendered as a concrete initializer",
+                    "use Linkage::ExternDecl for external globals",
+                ));
+            }
+        })
+    }
+
+    fn emit_intrinsics(&self, out: &mut String) {
+        if self.intrinsics.is_empty() {
+            return;
+        }
+        for decl in &self.intrinsics {
+            let _ = writeln!(out, "{decl}");
+        }
+        let _ = writeln!(out);
+    }
+
+    fn classify_fn_sig(
+        &self,
+        cc: CallingConv,
+        params: &[TypeId],
+        ret_ty: TypeId,
+        variadic: bool,
+    ) -> DiagnosticResult<FnAbiSig> {
+        let use_c_abi = cc == CallingConv::C;
+        let ret = if ret_ty == SsaTypeTable::VOID {
+            RetAbi::Void
+        } else if use_c_abi && is_aggregate(&self.data.types, ret_ty) {
+            self.classify_ret_agg(ret_ty)?
+        } else {
+            RetAbi::Direct {
+                llvm_ty: self.ty_str(ret_ty),
+            }
+        };
+        let mut pabis = Vec::with_capacity(params.len());
+        for &pty in params {
+            if use_c_abi && is_aggregate(&self.data.types, pty) {
+                pabis.push(self.classify_param_agg(pty)?);
+            } else {
+                pabis.push(ParamAbi::Direct {
+                    llvm_ty: self.ty_str(pty),
+                });
+            }
+        }
+        Ok(FnAbiSig {
+            ret,
+            params: pabis,
+            variadic,
+        })
+    }
+
+    fn classify_param_agg(&self, ty: TypeId) -> DiagnosticResult<ParamAbi> {
+        let layout = flatten_ssa_layout(&self.data.types, &self.target, ty).ok_or_else(|| {
+            backend_codegen_error(
+                "E-ABI-CC-UNSUPPORTED",
+                format!("cannot compute ABI layout for aggregate t{}", ty.0),
+                "pass large or unsupported aggregates by pointer",
+            )
+        })?;
+        let plan = classify_aggregate(&self.target, &layout).map_err(|e| {
+            backend_codegen_error(
+                "E-ABI-CC-UNSUPPORTED",
+                e.to_string(),
+                "pass over-aligned aggregates by pointer",
+            )
+        })?;
+        let agg_llvm = self.ty_str(ty);
+        Ok(match plan.mode {
+            ArgPassMode::Empty => ParamAbi::Empty,
+            ArgPassMode::DirectScalar(k) => ParamAbi::DirectScalar {
+                llvm_ty: scalar_llvm(k).to_owned(),
+            },
+            ArgPassMode::Hfa { elem, count } => ParamAbi::Hfa {
+                llvm_ty: format!("[{count} x {}]", scalar_llvm(elem)),
+            },
+            ArgPassMode::Direct(classes) => ParamAbi::Split {
+                chunks: direct_chunks(self.target.cc_id, layout.size, &classes, false),
+            },
+            ArgPassMode::Indirect => ParamAbi::Indirect {
+                agg_llvm,
+                byval: !matches!(self.target.cc_id, CcId::Aapcs64),
+                align: layout.align.max(if self.target.is_wasm() { 4 } else { 8 }),
+            },
+        })
+    }
+
+    fn classify_ret_agg(&self, ty: TypeId) -> DiagnosticResult<RetAbi> {
+        let layout = flatten_ssa_layout(&self.data.types, &self.target, ty).ok_or_else(|| {
+            backend_codegen_error(
+                "E-ABI-CC-UNSUPPORTED",
+                format!("cannot compute ABI layout for aggregate return t{}", ty.0),
+                "return large or unsupported aggregates via out-pointer",
+            )
+        })?;
+        let plan = classify_aggregate(&self.target, &layout).map_err(|e| {
+            backend_codegen_error(
+                "E-ABI-CC-UNSUPPORTED",
+                e.to_string(),
+                "return over-aligned aggregates via out-pointer",
+            )
+        })?;
+        let agg_llvm = self.ty_str(ty);
+        Ok(match plan.mode {
+            ArgPassMode::Empty => RetAbi::Empty,
+            ArgPassMode::DirectScalar(k) => RetAbi::DirectScalar {
+                llvm_ty: scalar_llvm(k).to_owned(),
+            },
+            ArgPassMode::Hfa { elem, count } => RetAbi::Hfa {
+                llvm_ty: format!("[{count} x {}]", scalar_llvm(elem)),
+            },
+            ArgPassMode::Direct(classes) => {
+                let chunks = direct_chunks(self.target.cc_id, layout.size, &classes, true);
+                let ret_llvm = if chunks.len() == 1 {
+                    chunks[0].1.clone()
+                } else {
+                    let parts: Vec<&str> = chunks.iter().map(|(_, t)| t.as_str()).collect();
+                    format!("{{ {} }}", parts.join(", "))
+                };
+                RetAbi::Split { chunks, ret_llvm }
+            }
+            ArgPassMode::Indirect => RetAbi::Indirect {
+                agg_llvm,
+                align: layout.align.max(if self.target.is_wasm() { 4 } else { 8 }),
+            },
+        })
+    }
+
+    fn sig_ret_llvm(&self, sig: &FnAbiSig) -> String {
+        match &sig.ret {
+            RetAbi::Void | RetAbi::Empty | RetAbi::Indirect { .. } => "void".to_owned(),
+            RetAbi::Direct { llvm_ty }
+            | RetAbi::DirectScalar { llvm_ty }
+            | RetAbi::Hfa { llvm_ty } => llvm_ty.clone(),
+            RetAbi::Split { ret_llvm, .. } => ret_llvm.clone(),
+        }
+    }
+
+    fn sig_param_types_llvm(&self, sig: &FnAbiSig, names: Option<&[String]>) -> Vec<String> {
+        let mut out = Vec::new();
+        if let RetAbi::Indirect { agg_llvm, align } = &sig.ret {
+            if names.is_some() {
+                out.push(format!("ptr sret({agg_llvm}) align {align} %__sret"));
+            } else {
+                out.push(format!("ptr sret({agg_llvm}) align {align}"));
+            }
+        }
+        for (idx, pabi) in sig.params.iter().enumerate() {
+            let base_name = names.and_then(|ns| ns.get(idx)).map(String::as_str);
+            match pabi {
+                ParamAbi::Empty => {}
+                ParamAbi::Direct { llvm_ty }
+                | ParamAbi::DirectScalar { llvm_ty }
+                | ParamAbi::Hfa { llvm_ty } => {
+                    if let Some(n) = base_name {
+                        out.push(format!("{llvm_ty} {n}"));
+                    } else {
+                        out.push(llvm_ty.clone());
+                    }
+                }
+                ParamAbi::Split { chunks } => {
+                    for (ci, (_, cty)) in chunks.iter().enumerate() {
+                        if let Some(n) = base_name {
+                            out.push(format!("{cty} {n}_c{ci}"));
+                        } else {
+                            out.push(cty.clone());
+                        }
+                    }
+                }
+                ParamAbi::Indirect {
+                    agg_llvm,
+                    byval,
+                    align,
+                } => {
+                    let attr = if *byval {
+                        format!("ptr byval({agg_llvm}) align {align}")
+                    } else {
+                        "ptr".to_owned()
+                    };
+                    if let Some(n) = base_name {
+                        out.push(format!("{attr} {n}"));
+                    } else {
+                        out.push(attr);
+                    }
+                }
+            }
+        }
+        if sig.variadic {
+            out.push("...".to_owned());
+        }
+        out
+    }
+
+    fn sanitizer_attrs(&self) -> String {
+        let mut out = String::new();
+        for s in &self.sanitizers {
+            match s.as_str() {
+                "address" => out.push_str(" sanitize_address"),
+                "thread" => out.push_str(" sanitize_thread"),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn emit_declaration(&self, out: &mut String, func: &SsaFunction) -> DiagnosticResult<()> {
+        let param_tys: Vec<TypeId> = func.params.iter().map(|p| p.ty).collect();
+        let sig =
+            self.classify_fn_sig(func.calling_conv, &param_tys, func.ret_ty, func.variadic)?;
+        let ret = self.sig_ret_llvm(&sig);
+        let params = self.sig_param_types_llvm(&sig, None).join(", ");
+        let cc = cc_prefix(func.calling_conv);
+        let _ = writeln!(
+            out,
+            "declare {cc}{ret} {}({params})",
+            llvm_global_name(&func.name)
+        );
+        let _ = writeln!(out);
+        Ok(())
+    }
+
+    fn emit_definition(
+        &mut self,
+        out: &mut String,
+        _func_id: FuncId,
+        func: &SsaFunction,
+    ) -> DiagnosticResult<()> {
+        let param_tys: Vec<TypeId> = func.params.iter().map(|p| p.ty).collect();
+        let sig =
+            self.classify_fn_sig(func.calling_conv, &param_tys, func.ret_ty, func.variadic)?;
+        let raw_param_names: Vec<String> =
+            (0..func.params.len()).map(|i| format!("%__p{i}")).collect();
+        let ret = self.sig_ret_llvm(&sig);
+        let params = self
+            .sig_param_types_llvm(&sig, Some(&raw_param_names))
+            .join(", ");
+        let link = match func.linkage {
+            Linkage::External => "",
+            Linkage::Internal => "internal ",
+            Linkage::Weak => "weak ",
+            Linkage::ExternDecl => "external ",
+        };
+        let cc = cc_prefix(func.calling_conv);
+        let sec = func
+            .section
+            .as_deref()
+            .map(|s| format!(" section \"{}\"", escape_llvm_str(s.as_bytes())))
+            .unwrap_or_default();
+        let san = self.sanitizer_attrs();
+
+        let dbg_scope = self.dwarf.as_mut().map(|d| {
+            d.begin_function(
+                func,
+                self.data.source_file.as_deref(),
+                &self.data.types,
+                &self.target,
+            )
+        });
+        let dbg_attr = dbg_scope
+            .as_ref()
+            .map(|s| format!(" !dbg !{}", s.sp_id))
+            .unwrap_or_default();
+
+        let _ = writeln!(
+            out,
+            "define {link}{cc}{ret} {}({params}){sec}{san}{dbg_attr} {{",
+            llvm_global_name(&func.name)
+        );
+
+        let cfg = SsaCfg::build(func);
+        let mut value_repr: BTreeMap<ValueId, String> = BTreeMap::new();
+        let mut allocas = String::new();
+        let mut entry_prologue = String::new();
+
+        // Pre-populate constant value representations so instructions/phis use literals directly.
+        for (_, block) in func.blocks.iter() {
+            for node in &block.insts {
+                match &node.inst {
+                    Inst::ConstInt { value, .. } => {
+                        value_repr.insert(node.result, format!("{value}"));
+                    }
+                    Inst::ConstFloat { ty, bits } => {
+                        value_repr.insert(
+                            node.result,
+                            format_float_const(&self.data.types, *ty, *bits),
+                        );
+                    }
+                    Inst::ConstNull => {
+                        value_repr.insert(node.result, "null".to_owned());
+                    }
+                    Inst::ConstAddr { sym } => {
+                        value_repr.insert(node.result, self.sym_name(*sym));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Unmarshal incoming ABI parameters into SSA value representations.
+        for (idx, param) in func.params.iter().enumerate() {
+            let pabi = &sig.params[idx];
+            let ssa_ty = self.ty_str(param.ty);
+            let align = self
+                .data
+                .types
+                .align_of(&self.target, param.ty)
+                .unwrap_or(1)
+                .max(1);
+            match pabi {
+                ParamAbi::Direct { .. } => {
+                    value_repr.insert(param.value, raw_param_names[idx].clone());
+                }
+                ParamAbi::Empty => {
+                    value_repr.insert(param.value, "zeroinitializer".to_owned());
+                }
+                ParamAbi::Indirect { .. } => {
+                    let v = format!("%v{}", param.value.0);
+                    let _ = writeln!(
+                        entry_prologue,
+                        "  {v} = load {ssa_ty}, ptr {}, align {align}",
+                        raw_param_names[idx]
+                    );
+                    value_repr.insert(param.value, v);
+                }
+                ParamAbi::DirectScalar { llvm_ty } | ParamAbi::Hfa { llvm_ty } => {
+                    let slot = self.next_tmp();
+                    let _ = writeln!(allocas, "  {slot} = alloca {ssa_ty}, align {align}");
+                    let _ = writeln!(
+                        entry_prologue,
+                        "  store {llvm_ty} {}, ptr {slot}, align 1",
+                        raw_param_names[idx]
+                    );
+                    let v = format!("%v{}", param.value.0);
+                    let _ = writeln!(
+                        entry_prologue,
+                        "  {v} = load {ssa_ty}, ptr {slot}, align {align}"
+                    );
+                    value_repr.insert(param.value, v);
+                }
+                ParamAbi::Split { chunks } => {
+                    let slot = self.next_tmp();
+                    let _ = writeln!(allocas, "  {slot} = alloca {ssa_ty}, align {align}");
+                    for (ci, (off, cty)) in chunks.iter().enumerate() {
+                        let ptr_tmp = if *off == 0 {
+                            slot.clone()
+                        } else {
+                            let gep = self.next_tmp();
+                            let _ = writeln!(
+                                entry_prologue,
+                                "  {gep} = getelementptr i8, ptr {slot}, i64 {off}"
+                            );
+                            gep
+                        };
+                        let _ = writeln!(
+                            entry_prologue,
+                            "  store {cty} {}_c{ci}, ptr {ptr_tmp}, align 1",
+                            raw_param_names[idx]
+                        );
+                    }
+                    let v = format!("%v{}", param.value.0);
+                    let _ = writeln!(
+                        entry_prologue,
+                        "  {v} = load {ssa_ty}, ptr {slot}, align {align}"
+                    );
+                    value_repr.insert(param.value, v);
+                }
+            }
+        }
+
+        let mut dbg_scope = dbg_scope;
+        if let (Some(dwarf), Some(scope)) = (self.dwarf.as_mut(), dbg_scope.as_ref()) {
+            let entry_loc = dwarf.location(scope, None);
+            for (idx, var_id) in &scope.param_vars {
+                let param = &func.params[*idx];
+                if let Some(repr) = value_repr.get(&param.value) {
+                    self.intrinsics.insert(
+                        "declare void @llvm.dbg.value(metadata, metadata, metadata)".to_owned(),
+                    );
+                    let pty = self.ty_str(param.ty);
+                    let _ = writeln!(
+                        entry_prologue,
+                        "  call void @llvm.dbg.value(metadata {pty} {repr}, metadata !{var_id}, metadata !DIExpression()), !dbg !{entry_loc}"
+                    );
+                }
+            }
+        }
+
+        // Map all non-constant instruction and CallBr results ahead of block emission.
+        for (_, block) in func.blocks.iter() {
+            for node in &block.insts {
+                if !value_repr.contains_key(&node.result) && node.result_ty != SsaTypeTable::VOID {
+                    value_repr.insert(node.result, format!("%v{}", node.result.0));
+                }
+            }
+            if let Term::CallBr { result, ret_ty, .. } = &block.term {
+                if *ret_ty != SsaTypeTable::VOID {
+                    value_repr.insert(*result, format!("%v{}", result.0));
+                }
+            }
+        }
+
+        let mut blocks_out = String::new();
+        for (rpo_idx, &bb) in cfg.rpo.iter().enumerate() {
+            let Some(block) = func.blocks.get(bb.0) else {
+                continue;
+            };
+            let _ = writeln!(blocks_out, "b{}:", bb.0);
+            let mut phis_out = String::new();
+            let mut body_out = String::new();
+            for node in &block.insts {
+                if matches!(
+                    node.inst,
+                    Inst::ConstInt { .. }
+                        | Inst::ConstFloat { .. }
+                        | Inst::ConstNull
+                        | Inst::ConstAddr { .. }
+                ) {
+                    continue;
+                }
+                if let Inst::Phi { .. } = &node.inst {
+                    self.emit_inst(
+                        &mut phis_out,
+                        &mut allocas,
+                        func,
+                        node,
+                        &value_repr,
+                        &mut dbg_scope,
+                    )?;
+                } else {
+                    self.emit_inst(
+                        &mut body_out,
+                        &mut allocas,
+                        func,
+                        node,
+                        &value_repr,
+                        &mut dbg_scope,
+                    )?;
+                }
+            }
+            self.emit_term(
+                &mut body_out,
+                &mut allocas,
+                func,
+                &sig.ret,
+                &block.term,
+                &value_repr,
+                dbg_scope.as_ref(),
+            )?;
+            blocks_out.push_str(&phis_out);
+            if rpo_idx == 0 {
+                // Inject placeholders replaced below after all entry allocas are gathered.
+                blocks_out.push_str("<<__UTINY_ALLOCAS__>>");
+                blocks_out.push_str(&entry_prologue);
+            }
+            blocks_out.push_str(&body_out);
+        }
+
+        let final_body = blocks_out.replace("<<__UTINY_ALLOCAS__>>", &allocas);
+        out.push_str(&final_body);
+        let _ = writeln!(out, "}}");
+        let _ = writeln!(out);
+
+        if let (Some(dwarf), Some(scope)) = (self.dwarf.as_mut(), dbg_scope) {
+            dwarf.finish_function(scope);
+        }
+        Ok(())
+    }
+
+    fn val_str(&self, map: &BTreeMap<ValueId, String>, val: ValueId) -> String {
+        map.get(&val)
+            .cloned()
+            .unwrap_or_else(|| format!("%v{}", val.0))
+    }
+
+    fn val_ty_id(&self, func: &SsaFunction, val: ValueId) -> TypeId {
+        func.values
+            .get(val.0)
+            .map(|d| d.ty)
+            .unwrap_or(SsaTypeTable::VOID)
+    }
+
+    fn dbg_suffix(
+        &mut self,
+        scope: Option<&DebugFnScope>,
+        loc: Option<&utiny_ir::ssa::inst::DebugLoc>,
+    ) -> String {
+        match (self.dwarf.as_mut(), scope) {
+            (Some(dwarf), Some(s)) => {
+                let id = dwarf.location(s, loc);
+                format!(", !dbg !{id}")
+            }
+            _ => String::new(),
+        }
+    }
+
+    fn emit_inst(
+        &mut self,
+        out: &mut String,
+        allocas: &mut String,
+        func: &SsaFunction,
+        node: &InstNode,
+        vals: &BTreeMap<ValueId, String>,
+        dbg_scope: &mut Option<DebugFnScope>,
+    ) -> DiagnosticResult<()> {
+        let res = self.val_str(vals, node.result);
+        let res_ty = self.ty_str(node.result_ty);
+        let dbg = self.dbg_suffix(dbg_scope.as_ref(), node.debug_loc.as_ref());
+
+        match &node.inst {
+            Inst::ConstInt { .. }
+            | Inst::ConstFloat { .. }
+            | Inst::ConstNull
+            | Inst::ConstAddr { .. } => {}
+            Inst::BinOp { op, lhs, rhs } => {
+                let op_str = binop_str(*op);
+                let l = self.val_str(vals, *lhs);
+                let r = self.val_str(vals, *rhs);
+                let _ = writeln!(out, "  {res} = {op_str} {res_ty} {l}, {r}{dbg}");
+            }
+            Inst::UnaryOp { op, operand } => {
+                let v = self.val_str(vals, *operand);
+                match op {
+                    UnaryOp::FNeg => {
+                        let _ = writeln!(out, "  {res} = fneg {res_ty} {v}{dbg}");
+                    }
+                    UnaryOp::BitNot => {
+                        let _ = writeln!(out, "  {res} = xor {res_ty} {v}, -1{dbg}");
+                    }
+                }
+            }
+            Inst::ICmp { pred, lhs, rhs } => {
+                let ty = self.ty_str(self.val_ty_id(func, *lhs));
+                let l = self.val_str(vals, *lhs);
+                let r = self.val_str(vals, *rhs);
+                let _ = writeln!(out, "  {res} = icmp {} {ty} {l}, {r}{dbg}", icmp_str(*pred));
+            }
+            Inst::FCmp { pred, lhs, rhs } => {
+                let ty = self.ty_str(self.val_ty_id(func, *lhs));
+                let l = self.val_str(vals, *lhs);
+                let r = self.val_str(vals, *rhs);
+                let _ = writeln!(out, "  {res} = fcmp {} {ty} {l}, {r}{dbg}", fcmp_str(*pred));
+            }
+            Inst::Select {
+                cond,
+                then_val,
+                else_val,
+            } => {
+                let c = self.val_str(vals, *cond);
+                let tv = self.val_str(vals, *then_val);
+                let ev = self.val_str(vals, *else_val);
+                let _ = writeln!(
+                    out,
+                    "  {res} = select i1 {c}, {res_ty} {tv}, {res_ty} {ev}{dbg}"
+                );
+            }
+            Inst::Trunc { val, to } => {
+                self.emit_cast(out, &res, "trunc", func, *val, *to, vals, &dbg)
+            }
+            Inst::ZExt { val, to } => {
+                self.emit_cast(out, &res, "zext", func, *val, *to, vals, &dbg)
+            }
+            Inst::SExt { val, to } => {
+                self.emit_cast(out, &res, "sext", func, *val, *to, vals, &dbg)
+            }
+            Inst::FpCast { op, val, to } => {
+                self.emit_cast(out, &res, fpcast_str(*op), func, *val, *to, vals, &dbg)
+            }
+            Inst::PtrToInt { val, to } => {
+                self.emit_cast(out, &res, "ptrtoint", func, *val, *to, vals, &dbg)
+            }
+            Inst::IntToPtr { val, to } => {
+                self.emit_cast(out, &res, "inttoptr", func, *val, *to, vals, &dbg)
+            }
+            Inst::BitCast { val, to } => {
+                let from_id = self.val_ty_id(func, *val);
+                let from_ty = self.ty_str(from_id);
+                let to_ty = self.ty_str(*to);
+                let v = self.val_str(vals, *val);
+                if from_id == SsaTypeTable::PTR && self.data.types.is_int(*to) {
+                    let _ = writeln!(out, "  {res} = ptrtoint ptr {v} to {to_ty}{dbg}");
+                } else if self.data.types.is_int(from_id) && *to == SsaTypeTable::PTR {
+                    let _ = writeln!(out, "  {res} = inttoptr {from_ty} {v} to ptr{dbg}");
+                } else if is_aggregate(&self.data.types, from_id)
+                    || is_aggregate(&self.data.types, *to)
+                {
+                    let align = self
+                        .data
+                        .types
+                        .align_of(&self.target, from_id)
+                        .unwrap_or(1)
+                        .max(self.data.types.align_of(&self.target, *to).unwrap_or(1))
+                        .max(1);
+                    let slot = self.next_tmp();
+                    let _ = writeln!(allocas, "  {slot} = alloca {from_ty}, align {align}");
+                    let _ = writeln!(out, "  store {from_ty} {v}, ptr {slot}, align {align}{dbg}");
+                    let _ = writeln!(
+                        out,
+                        "  {res} = load {to_ty}, ptr {slot}, align {align}{dbg}"
+                    );
+                } else {
+                    let _ = writeln!(out, "  {res} = bitcast {from_ty} {v} to {to_ty}{dbg}");
+                }
+            }
+            Inst::Alloca { ty, align } => {
+                let alloc_ty = self.ty_str(*ty);
+                let eff_align = if *align > 0 {
+                    *align
+                } else {
+                    self.data.types.align_of(&self.target, *ty).unwrap_or(1) as u32
+                };
+                let _ = writeln!(
+                    allocas,
+                    "  {res} = alloca {alloc_ty}, align {eff_align}{dbg}"
+                );
+                if let (Some(dwarf), Some(scope)) = (self.dwarf.as_mut(), dbg_scope.as_mut()) {
+                    let line = node.debug_loc.as_ref().map_or(scope.line, |l| l.line);
+                    let var_id = dwarf.add_local_alloca(
+                        scope,
+                        &format!("v{}", node.result.0),
+                        *ty,
+                        line,
+                        &self.data.types,
+                        &self.target,
+                    );
+                    let loc_id = dwarf.location(scope, node.debug_loc.as_ref());
+                    self.intrinsics.insert(
+                        "declare void @llvm.dbg.declare(metadata, metadata, metadata)".to_owned(),
+                    );
+                    let _ = writeln!(
+                        out,
+                        "  call void @llvm.dbg.declare(metadata ptr {res}, metadata !{var_id}, metadata !DIExpression()), !dbg !{loc_id}"
+                    );
+                }
+            }
+            Inst::Load {
+                ptr,
+                ty,
+                align,
+                volatile,
+                atomic,
+            } => {
+                let p = self.val_str(vals, *ptr);
+                let lty = self.ty_str(*ty);
+                let vol = if *volatile { " volatile" } else { "" };
+                let eff_align = effective_align(&self.data.types, &self.target, *ty, *align);
+                if let Some(ord) = atomic {
+                    let _ = writeln!(
+                        out,
+                        "  {res} = load atomic{vol} {lty}, ptr {p} {}, align {eff_align}{dbg}",
+                        ordering_str(*ord)
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "  {res} = load{vol} {lty}, ptr {p}, align {eff_align}{dbg}"
+                    );
+                }
+            }
+            Inst::Store {
+                ptr,
+                val,
+                align,
+                volatile,
+                atomic,
+            } => {
+                let p = self.val_str(vals, *ptr);
+                let v = self.val_str(vals, *val);
+                let vty_id = self.val_ty_id(func, *val);
+                let vty = self.ty_str(vty_id);
+                let vol = if *volatile { " volatile" } else { "" };
+                let eff_align = effective_align(&self.data.types, &self.target, vty_id, *align);
+                if let Some(ord) = atomic {
+                    let _ = writeln!(
+                        out,
+                        "  store atomic{vol} {vty} {v}, ptr {p} {}, align {eff_align}{dbg}",
+                        ordering_str(*ord)
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "  store{vol} {vty} {v}, ptr {p}, align {eff_align}{dbg}"
+                    );
+                }
+            }
+            Inst::AtomicRmw {
+                op,
+                ptr,
+                val,
+                ordering,
+            } => {
+                let p = self.val_str(vals, *ptr);
+                let v = self.val_str(vals, *val);
+                let align = effective_align(&self.data.types, &self.target, node.result_ty, 0);
+                let _ = writeln!(
+                    out,
+                    "  {res} = atomicrmw {} ptr {p}, {res_ty} {v} {}, align {align}{dbg}",
+                    rmw_str(*op),
+                    ordering_str(*ordering)
+                );
+            }
+            Inst::CmpXchg {
+                ptr,
+                expected,
+                new_val,
+                success,
+                failure,
+            } => {
+                let p = self.val_str(vals, *ptr);
+                let e = self.val_str(vals, *expected);
+                let nv = self.val_str(vals, *new_val);
+                let ety_id = self.val_ty_id(func, *expected);
+                let ety = self.ty_str(ety_id);
+                let align = effective_align(&self.data.types, &self.target, ety_id, 0);
+                if self.struct_names.contains_key(&node.result_ty) {
+                    let raw = self.next_tmp();
+                    let v0 = self.next_tmp();
+                    let v1 = self.next_tmp();
+                    let tmp = self.next_tmp();
+                    let _ = writeln!(
+                        out,
+                        "  {raw} = cmpxchg ptr {p}, {ety} {e}, {ety} {nv} {} {}, align {align}{dbg}",
+                        ordering_str(*success),
+                        ordering_str(*failure)
+                    );
+                    let _ = writeln!(out, "  {v0} = extractvalue {{ {ety}, i1 }} {raw}, 0{dbg}");
+                    let _ = writeln!(out, "  {v1} = extractvalue {{ {ety}, i1 }} {raw}, 1{dbg}");
+                    let _ = writeln!(
+                        out,
+                        "  {tmp} = insertvalue {res_ty} poison, {ety} {v0}, 0{dbg}"
+                    );
+                    let _ = writeln!(out, "  {res} = insertvalue {res_ty} {tmp}, i1 {v1}, 1{dbg}");
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "  {res} = cmpxchg ptr {p}, {ety} {e}, {ety} {nv} {} {}, align {align}{dbg}",
+                        ordering_str(*success),
+                        ordering_str(*failure)
+                    );
+                }
+            }
+            Inst::Fence { ordering } => {
+                let _ = writeln!(out, "  fence {}{dbg}", ordering_str(*ordering));
+            }
+            Inst::Gep {
+                base,
+                base_ty,
+                indices,
+            } => {
+                let b = self.val_str(vals, *base);
+                let bty = self.ty_str(*base_ty);
+                let mut idx_parts = Vec::with_capacity(indices.len() + 1);
+                if matches!(indices.first(), Some(GepIndex::Field(_))) {
+                    idx_parts.push("i32 0".to_owned());
+                }
+                for idx in indices {
+                    match idx {
+                        GepIndex::Field(f) => idx_parts.push(format!("i32 {f}")),
+                        GepIndex::Elem(v) => {
+                            let vty = self.ty_str(self.val_ty_id(func, *v));
+                            idx_parts.push(format!("{vty} {}", self.val_str(vals, *v)));
+                        }
+                    }
+                }
+                let _ = writeln!(
+                    out,
+                    "  {res} = getelementptr {bty}, ptr {b}, {}{dbg}",
+                    idx_parts.join(", ")
+                );
+            }
+            Inst::ExtractValue {
+                agg,
+                agg_ty,
+                indices,
+            } => {
+                let a = self.val_str(vals, *agg);
+                let aty = self.ty_str(*agg_ty);
+                let idxs: Vec<String> = indices.iter().map(u32::to_string).collect();
+                let _ = writeln!(
+                    out,
+                    "  {res} = extractvalue {aty} {a}, {}{dbg}",
+                    idxs.join(", ")
+                );
+            }
+            Inst::InsertValue {
+                agg,
+                agg_ty,
+                val,
+                indices,
+            } => {
+                let a = self.val_str(vals, *agg);
+                let aty = self.ty_str(*agg_ty);
+                let v = self.val_str(vals, *val);
+                let vty = self.ty_str(self.val_ty_id(func, *val));
+                let idxs: Vec<String> = indices.iter().map(u32::to_string).collect();
+                let _ = writeln!(
+                    out,
+                    "  {res} = insertvalue {aty} {a}, {vty} {v}, {}{dbg}",
+                    idxs.join(", ")
+                );
+            }
+            Inst::Memcpy {
+                dst,
+                src,
+                len,
+                volatile,
+            } => {
+                let ptr_bits = u16::from(self.target.pointer_width) * 8;
+                self.intrinsics.insert(format!(
+                    "declare void @llvm.memcpy.p0.p0.i{ptr_bits}(ptr noalias writeonly, ptr noalias readonly, i{ptr_bits}, i1 immarg)"
+                ));
+                let len_v = self.coerce_int_width(out, func, *len, ptr_bits, vals, &dbg);
+                let d = self.val_str(vals, *dst);
+                let s = self.val_str(vals, *src);
+                let _ = writeln!(
+                    out,
+                    "  call void @llvm.memcpy.p0.p0.i{ptr_bits}(ptr {d}, ptr {s}, i{ptr_bits} {len_v}, i1 {volatile}){dbg}"
+                );
+            }
+            Inst::Memset {
+                dst,
+                val,
+                len,
+                volatile,
+            } => {
+                let ptr_bits = u16::from(self.target.pointer_width) * 8;
+                self.intrinsics.insert(format!(
+                    "declare void @llvm.memset.p0.i{ptr_bits}(ptr writeonly, i8, i{ptr_bits}, i1 immarg)"
+                ));
+                let len_v = self.coerce_int_width(out, func, *len, ptr_bits, vals, &dbg);
+                let d = self.val_str(vals, *dst);
+                let v = self.val_str(vals, *val);
+                let _ = writeln!(
+                    out,
+                    "  call void @llvm.memset.p0.i{ptr_bits}(ptr {d}, i8 {v}, i{ptr_bits} {len_v}, i1 {volatile}){dbg}"
+                );
+            }
+            Inst::Call { callee, args } => {
+                let Some(target_fn) = self.data.functions.get(callee.0) else {
+                    return Err(backend_codegen_error(
+                        "E-NATIVE-UNSUPPORTED-INST",
+                        format!("dangling callee f{}", callee.0),
+                        "ensure the module passed verify_ssa",
+                    ));
+                };
+                let ptys: Vec<TypeId> = target_fn.params.iter().map(|p| p.ty).collect();
+                let sig = self.classify_fn_sig(
+                    target_fn.calling_conv,
+                    &ptys,
+                    target_fn.ret_ty,
+                    target_fn.variadic,
+                )?;
+                let callee_name = llvm_global_name(&target_fn.name);
+                self.emit_call_site(
+                    out,
+                    allocas,
+                    func,
+                    target_fn.calling_conv,
+                    &sig,
+                    &callee_name,
+                    args,
+                    node.result,
+                    node.result_ty,
+                    vals,
+                    &dbg,
+                )?;
+            }
+            Inst::CallIndirect { callee, sig, args } => {
+                let Some(SsaType::Func {
+                    params,
+                    ret,
+                    variadic,
+                }) = self.data.types.get(*sig)
+                else {
+                    return Err(backend_codegen_error(
+                        "E-NATIVE-UNSUPPORTED-TYPE",
+                        format!("CallIndirect signature t{} is not a Func type", sig.0),
+                        "ensure the module passed verify_ssa",
+                    ));
+                };
+                let fn_sig = self.classify_fn_sig(CallingConv::C, params, *ret, *variadic)?;
+                let callee_val = self.val_str(vals, *callee);
+                self.emit_call_site(
+                    out,
+                    allocas,
+                    func,
+                    CallingConv::C,
+                    &fn_sig,
+                    &callee_val,
+                    args,
+                    node.result,
+                    node.result_ty,
+                    vals,
+                    &dbg,
+                )?;
+            }
+            Inst::Phi { incoming } => {
+                let parts: Vec<String> = incoming
+                    .iter()
+                    .map(|(pred, v)| format!("[ {}, %b{} ]", self.val_str(vals, *v), pred.0))
+                    .collect();
+                let _ = writeln!(out, "  {res} = phi {res_ty} {}{dbg}", parts.join(", "));
+            }
+            Inst::InlineAsm(asm) => {
+                let assign = if node.result_ty == SsaTypeTable::VOID {
+                    String::new()
+                } else {
+                    format!("{res} = ")
+                };
+                let expr = self.format_inline_asm(asm, vals);
+                let _ = writeln!(out, "  {assign}call {res_ty} {expr}{dbg}");
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_call_site(
+        &mut self,
+        out: &mut String,
+        allocas: &mut String,
+        func: &SsaFunction,
+        cc: CallingConv,
+        sig: &FnAbiSig,
+        callee_repr: &str,
+        args: &[ValueId],
+        result: ValueId,
+        result_ty: TypeId,
+        vals: &BTreeMap<ValueId, String>,
+        dbg: &str,
+    ) -> DiagnosticResult<()> {
+        let mut call_args = Vec::new();
+        let mut sret_slot = None;
+        if let RetAbi::Indirect { agg_llvm, align } = &sig.ret {
+            let slot = self.next_tmp();
+            let _ = writeln!(allocas, "  {slot} = alloca {agg_llvm}, align {align}");
+            call_args.push(format!("ptr sret({agg_llvm}) align {align} {slot}"));
+            sret_slot = Some((slot, agg_llvm.clone(), *align));
+        }
+
+        for (idx, &arg) in args.iter().enumerate() {
+            let arg_ty_id = self.val_ty_id(func, arg);
+            let arg_llvm = self.ty_str(arg_ty_id);
+            let arg_repr = self.val_str(vals, arg);
+            if let Some(pabi) = sig.params.get(idx) {
+                let align = self
+                    .data
+                    .types
+                    .align_of(&self.target, arg_ty_id)
+                    .unwrap_or(1)
+                    .max(1);
+                match pabi {
+                    ParamAbi::Empty => {}
+                    ParamAbi::Direct { .. } => call_args.push(format!("{arg_llvm} {arg_repr}")),
+                    ParamAbi::Indirect {
+                        agg_llvm,
+                        byval,
+                        align: p_align,
+                    } => {
+                        let slot = self.next_tmp();
+                        let eff_align = (*p_align).max(align);
+                        let _ =
+                            writeln!(allocas, "  {slot} = alloca {agg_llvm}, align {eff_align}");
+                        let _ = writeln!(
+                            out,
+                            "  store {agg_llvm} {arg_repr}, ptr {slot}, align {eff_align}{dbg}"
+                        );
+                        if *byval {
+                            call_args.push(format!("ptr byval({agg_llvm}) align {p_align} {slot}"));
+                        } else {
+                            call_args.push(format!("ptr {slot}"));
+                        }
+                    }
+                    ParamAbi::DirectScalar { llvm_ty } | ParamAbi::Hfa { llvm_ty } => {
+                        let slot = self.next_tmp();
+                        let _ = writeln!(allocas, "  {slot} = alloca {arg_llvm}, align {align}");
+                        let _ = writeln!(
+                            out,
+                            "  store {arg_llvm} {arg_repr}, ptr {slot}, align {align}{dbg}"
+                        );
+                        let loaded = self.next_tmp();
+                        let _ =
+                            writeln!(out, "  {loaded} = load {llvm_ty}, ptr {slot}, align 1{dbg}");
+                        call_args.push(format!("{llvm_ty} {loaded}"));
+                    }
+                    ParamAbi::Split { chunks } => {
+                        let slot = self.next_tmp();
+                        let _ = writeln!(allocas, "  {slot} = alloca {arg_llvm}, align {align}");
+                        let _ = writeln!(
+                            out,
+                            "  store {arg_llvm} {arg_repr}, ptr {slot}, align {align}{dbg}"
+                        );
+                        for (off, cty) in chunks {
+                            let ptr_tmp = if *off == 0 {
+                                slot.clone()
+                            } else {
+                                let gep = self.next_tmp();
+                                let _ = writeln!(
+                                    out,
+                                    "  {gep} = getelementptr i8, ptr {slot}, i64 {off}{dbg}"
+                                );
+                                gep
+                            };
+                            let loaded = self.next_tmp();
+                            let _ = writeln!(
+                                out,
+                                "  {loaded} = load {cty}, ptr {ptr_tmp}, align 1{dbg}"
+                            );
+                            call_args.push(format!("{cty} {loaded}"));
+                        }
+                    }
+                }
+            } else {
+                call_args.push(format!("{arg_llvm} {arg_repr}"));
+            }
+        }
+
+        let ret_llvm = self.sig_ret_llvm(sig);
+        let sig_suffix = if sig.variadic {
+            format!(" ({})", self.sig_param_types_llvm(sig, None).join(", "))
+        } else {
+            String::new()
+        };
+        let cc_str = cc_prefix(cc);
+        let res_repr = self.val_str(vals, result);
+        let res_ssa_ty = self.ty_str(result_ty);
+        match &sig.ret {
+            RetAbi::Void => {
+                let _ = writeln!(
+                    out,
+                    "  call {cc_str}void{sig_suffix} {callee_repr}({}){dbg}",
+                    call_args.join(", ")
+                );
+            }
+            RetAbi::Empty => {
+                let _ = writeln!(
+                    out,
+                    "  call {cc_str}void{sig_suffix} {callee_repr}({}){dbg}",
+                    call_args.join(", ")
+                );
+            }
+            RetAbi::Indirect { .. } => {
+                let (slot, agg_llvm, align) = sret_slot.expect("sret slot allocated");
+                let _ = writeln!(
+                    out,
+                    "  call {cc_str}void{sig_suffix} {callee_repr}({}){dbg}",
+                    call_args.join(", ")
+                );
+                let _ = writeln!(
+                    out,
+                    "  {res_repr} = load {agg_llvm}, ptr {slot}, align {align}{dbg}"
+                );
+            }
+            RetAbi::Direct { .. } => {
+                let _ = writeln!(
+                    out,
+                    "  {res_repr} = call {cc_str}{ret_llvm}{sig_suffix} {callee_repr}({}){dbg}",
+                    call_args.join(", ")
+                );
+            }
+            RetAbi::DirectScalar { llvm_ty } | RetAbi::Hfa { llvm_ty } => {
+                let raw = self.next_tmp();
+                let align = self
+                    .data
+                    .types
+                    .align_of(&self.target, result_ty)
+                    .unwrap_or(1)
+                    .max(1);
+                let slot = self.next_tmp();
+                let _ = writeln!(allocas, "  {slot} = alloca {res_ssa_ty}, align {align}");
+                let _ = writeln!(
+                    out,
+                    "  {raw} = call {cc_str}{llvm_ty}{sig_suffix} {callee_repr}({}){dbg}",
+                    call_args.join(", ")
+                );
+                let _ = writeln!(out, "  store {llvm_ty} {raw}, ptr {slot}, align 1{dbg}");
+                let _ = writeln!(
+                    out,
+                    "  {res_repr} = load {res_ssa_ty}, ptr {slot}, align {align}{dbg}"
+                );
+            }
+            RetAbi::Split { chunks, ret_llvm } => {
+                let raw = self.next_tmp();
+                let align = self
+                    .data
+                    .types
+                    .align_of(&self.target, result_ty)
+                    .unwrap_or(1)
+                    .max(1);
+                let slot = self.next_tmp();
+                let _ = writeln!(allocas, "  {slot} = alloca {res_ssa_ty}, align {align}");
+                let _ = writeln!(
+                    out,
+                    "  {raw} = call {cc_str}{ret_llvm}{sig_suffix} {callee_repr}({}){dbg}",
+                    call_args.join(", ")
+                );
+                for (ci, (off, cty)) in chunks.iter().enumerate() {
+                    let piece = if chunks.len() == 1 {
+                        raw.clone()
+                    } else {
+                        let ev = self.next_tmp();
+                        let _ = writeln!(out, "  {ev} = extractvalue {ret_llvm} {raw}, {ci}{dbg}");
+                        ev
+                    };
+                    let ptr_tmp = if *off == 0 {
+                        slot.clone()
+                    } else {
+                        let gep = self.next_tmp();
+                        let _ = writeln!(
+                            out,
+                            "  {gep} = getelementptr i8, ptr {slot}, i64 {off}{dbg}"
+                        );
+                        gep
+                    };
+                    let _ = writeln!(out, "  store {cty} {piece}, ptr {ptr_tmp}, align 1{dbg}");
+                }
+                let _ = writeln!(
+                    out,
+                    "  {res_repr} = load {res_ssa_ty}, ptr {slot}, align {align}{dbg}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_term(
+        &mut self,
+        out: &mut String,
+        allocas: &mut String,
+        func: &SsaFunction,
+        ret_abi: &RetAbi,
+        term: &Term,
+        vals: &BTreeMap<ValueId, String>,
+        dbg_scope: Option<&DebugFnScope>,
+    ) -> DiagnosticResult<()> {
+        let dbg = self.dbg_suffix(dbg_scope, None);
+        match term {
+            Term::Br(bb) => {
+                let _ = writeln!(out, "  br label %b{}{dbg}", bb.0);
+            }
+            Term::CondBr {
+                cond,
+                then_bb,
+                else_bb,
+            } => {
+                let c = self.val_str(vals, *cond);
+                let _ = writeln!(
+                    out,
+                    "  br i1 {c}, label %b{}, label %b{}{dbg}",
+                    then_bb.0, else_bb.0
+                );
+            }
+            Term::Switch {
+                scrutinee,
+                default_bb,
+                cases,
+            } => {
+                let st = self.ty_str(self.val_ty_id(func, *scrutinee));
+                let sv = self.val_str(vals, *scrutinee);
+                let mut entries = String::new();
+                for (val, bb) in cases {
+                    let _ = write!(entries, " {st} {val}, label %b{}", bb.0);
+                }
+                let _ = writeln!(
+                    out,
+                    "  switch {st} {sv}, label %b{} [{entries} ]{dbg}",
+                    default_bb.0
+                );
+            }
+            Term::CallBr {
+                asm,
+                ret_ty,
+                result,
+                normal,
+                indirect,
+            } => {
+                let rty = self.ty_str(*ret_ty);
+                let assign = if *ret_ty == SsaTypeTable::VOID {
+                    String::new()
+                } else {
+                    format!("{} = ", self.val_str(vals, *result))
+                };
+                let expr = self.format_inline_asm(asm, vals);
+                let ind: Vec<String> = indirect
+                    .iter()
+                    .map(|b: &BlockId| format!("label %b{}", b.0))
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "  {assign}callbr {rty} {expr} to label %b{} [{}]{dbg}",
+                    normal.0,
+                    ind.join(", ")
+                );
+            }
+            Term::Ret(None) => {
+                let _ = writeln!(out, "  ret void{dbg}");
+            }
+            Term::Ret(Some(val)) => {
+                let v = self.val_str(vals, *val);
+                let vty_id = self.val_ty_id(func, *val);
+                let vty = self.ty_str(vty_id);
+                let align = self
+                    .data
+                    .types
+                    .align_of(&self.target, vty_id)
+                    .unwrap_or(1)
+                    .max(1);
+                match ret_abi {
+                    RetAbi::Void | RetAbi::Empty => {
+                        let _ = writeln!(out, "  ret void{dbg}");
+                    }
+                    RetAbi::Direct { llvm_ty } => {
+                        let _ = writeln!(out, "  ret {llvm_ty} {v}{dbg}");
+                    }
+                    RetAbi::Indirect {
+                        agg_llvm,
+                        align: s_align,
+                    } => {
+                        let _ = writeln!(
+                            out,
+                            "  store {agg_llvm} {v}, ptr %__sret, align {s_align}{dbg}"
+                        );
+                        let _ = writeln!(out, "  ret void{dbg}");
+                    }
+                    RetAbi::DirectScalar { llvm_ty } | RetAbi::Hfa { llvm_ty } => {
+                        let slot = self.next_tmp();
+                        let _ = writeln!(allocas, "  {slot} = alloca {vty}, align {align}");
+                        let _ = writeln!(out, "  store {vty} {v}, ptr {slot}, align {align}{dbg}");
+                        let loaded = self.next_tmp();
+                        let _ =
+                            writeln!(out, "  {loaded} = load {llvm_ty}, ptr {slot}, align 1{dbg}");
+                        let _ = writeln!(out, "  ret {llvm_ty} {loaded}{dbg}");
+                    }
+                    RetAbi::Split { chunks, ret_llvm } => {
+                        let slot = self.next_tmp();
+                        let _ = writeln!(allocas, "  {slot} = alloca {vty}, align {align}");
+                        let _ = writeln!(out, "  store {vty} {v}, ptr {slot}, align {align}{dbg}");
+                        let mut loaded_chunks = Vec::with_capacity(chunks.len());
+                        for (off, cty) in chunks {
+                            let ptr_tmp = if *off == 0 {
+                                slot.clone()
+                            } else {
+                                let gep = self.next_tmp();
+                                let _ = writeln!(
+                                    out,
+                                    "  {gep} = getelementptr i8, ptr {slot}, i64 {off}{dbg}"
+                                );
+                                gep
+                            };
+                            let loaded = self.next_tmp();
+                            let _ = writeln!(
+                                out,
+                                "  {loaded} = load {cty}, ptr {ptr_tmp}, align 1{dbg}"
+                            );
+                            loaded_chunks.push((cty.as_str(), loaded));
+                        }
+                        if loaded_chunks.len() == 1 {
+                            let (cty, lv) = &loaded_chunks[0];
+                            let _ = writeln!(out, "  ret {cty} {lv}{dbg}");
+                        } else {
+                            let mut acc = "poison".to_owned();
+                            for (ci, (cty, lv)) in loaded_chunks.iter().enumerate() {
+                                let next = self.next_tmp();
+                                let _ = writeln!(
+                                    out,
+                                    "  {next} = insertvalue {ret_llvm} {acc}, {cty} {lv}, {ci}{dbg}"
+                                );
+                                acc = next;
+                            }
+                            let _ = writeln!(out, "  ret {ret_llvm} {acc}{dbg}");
+                        }
+                    }
+                }
+            }
+            Term::Unreachable => {
+                let _ = writeln!(out, "  unreachable{dbg}");
+            }
+            Term::Trap(code) => {
+                let _ = code_label(*code);
+                self.intrinsics
+                    .insert("declare void @llvm.trap()".to_owned());
+                let _ = writeln!(out, "  call void @llvm.trap(){dbg}");
+                let _ = writeln!(out, "  unreachable{dbg}");
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_cast(
+        &self,
+        out: &mut String,
+        res: &str,
+        op: &str,
+        func: &SsaFunction,
+        val: ValueId,
+        to: TypeId,
+        vals: &BTreeMap<ValueId, String>,
+        dbg: &str,
+    ) {
+        let from_ty = self.ty_str(self.val_ty_id(func, val));
+        let to_ty = self.ty_str(to);
+        let v = self.val_str(vals, val);
+        let _ = writeln!(out, "  {res} = {op} {from_ty} {v} to {to_ty}{dbg}");
+    }
+
+    fn coerce_int_width(
+        &mut self,
+        out: &mut String,
+        func: &SsaFunction,
+        val: ValueId,
+        target_bits: u16,
+        vals: &BTreeMap<ValueId, String>,
+        dbg: &str,
+    ) -> String {
+        let repr = self.val_str(vals, val);
+        let cur_bits = self
+            .data
+            .types
+            .int_bits(self.val_ty_id(func, val))
+            .unwrap_or(target_bits);
+        if cur_bits == target_bits {
+            return repr;
+        }
+        let tmp = self.next_tmp();
+        let op = if cur_bits < target_bits {
+            "zext"
+        } else {
+            "trunc"
+        };
+        let _ = writeln!(
+            out,
+            "  {tmp} = {op} i{cur_bits} {repr} to i{target_bits}{dbg}"
+        );
+        tmp
+    }
+
+    fn format_inline_asm(
+        &self,
+        asm: &InlineAsmPayload,
+        vals: &BTreeMap<ValueId, String>,
+    ) -> String {
+        let mut flags = String::new();
+        if asm.side_effects {
+            flags.push_str(" sideeffect");
+        }
+        if asm.align_stack {
+            flags.push_str(" alignstack");
+        }
+        if asm.dialect == AsmDialect::Intel {
+            flags.push_str(" inteldialect");
+        }
+        let args: Vec<String> = asm
+            .args
+            .iter()
+            .zip(asm.arg_types.iter())
+            .map(|(v, ty)| format!("{} {}", self.ty_str(*ty), self.val_str(vals, *v)))
+            .collect();
+        format!(
+            "asm{flags} \"{}\", \"{}\"({})",
+            escape_llvm_str(asm.template.as_bytes()),
+            escape_llvm_str(asm.constraints.as_bytes()),
+            args.join(", ")
+        )
+    }
+}
+
+fn build_struct_llvm_names(tt: &SsaTypeTable) -> BTreeMap<TypeId, String> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, ty) in tt.iter() {
+        if let SsaType::Struct {
+            name: Some(name), ..
+        } = ty
+        {
+            *counts.entry(name.clone()).or_insert(0) += 1;
+        }
+    }
+    let mut out = BTreeMap::new();
+    for (id, ty) in tt.iter() {
+        if let SsaType::Struct {
+            name: Some(name), ..
+        } = ty
+        {
+            let resolved = if counts.get(name).copied().unwrap_or(0) == 1 {
+                name.clone()
+            } else {
+                format!("{name}.t{}", id.0)
+            };
+            out.insert(id, resolved);
+        }
+    }
+    out
+}
+
+fn is_aggregate(tt: &SsaTypeTable, ty: TypeId) -> bool {
+    matches!(
+        tt.get(ty),
+        Some(SsaType::Struct { .. } | SsaType::Array { .. })
+    )
+}
+
+fn flatten_ssa_layout(tt: &SsaTypeTable, target: &TargetSpec, ty: TypeId) -> Option<TypeLayout> {
+    let size = tt.size_of(target, ty)?;
+    let align = tt.align_of(target, ty)?;
+    if size > 32 {
+        return Some(TypeLayout {
+            size,
+            align,
+            fields: Vec::new(),
+        });
+    }
+    let mut fields = Vec::new();
+    if !collect_flat_fields(tt, target, ty, 0, &mut fields) {
+        return Some(TypeLayout {
+            size,
+            align,
+            fields: Vec::new(),
+        });
+    }
+    Some(TypeLayout {
+        size,
+        align,
+        fields,
+    })
+}
+
+fn collect_flat_fields(
+    tt: &SsaTypeTable,
+    target: &TargetSpec,
+    ty: TypeId,
+    base_offset: u64,
+    out: &mut Vec<FieldLayout>,
+) -> bool {
+    if out.len() > 64 {
+        return false;
+    }
+    match tt.get(ty) {
+        Some(SsaType::Int { bits }) => {
+            if let Some(size) = tt.size_of(target, ty) {
+                out.push(FieldLayout {
+                    offset: base_offset,
+                    size,
+                    kind: ScalarAbiKind::Int(*bits),
+                });
+            }
+            true
+        }
+        Some(SsaType::Float(kind)) => {
+            let bits = match kind {
+                FloatKind::F32 => 32,
+                FloatKind::F64 => 64,
+            };
+            if let Some(size) = tt.size_of(target, ty) {
+                out.push(FieldLayout {
+                    offset: base_offset,
+                    size,
+                    kind: ScalarAbiKind::Float(bits),
+                });
+            }
+            true
+        }
+        Some(SsaType::Ptr) => {
+            out.push(FieldLayout {
+                offset: base_offset,
+                size: u64::from(target.pointer_width),
+                kind: ScalarAbiKind::Pointer,
+            });
+            true
+        }
+        Some(SsaType::Struct { fields, .. }) => {
+            for (idx, &fty) in fields.iter().enumerate() {
+                let Some(off) = tt.field_offset(target, ty, idx) else {
+                    return false;
+                };
+                if !collect_flat_fields(tt, target, fty, base_offset + off, out) {
+                    return false;
+                }
+            }
+            true
+        }
+        Some(SsaType::Array { elem, len }) => {
+            let Some(stride) = tt.size_of(target, *elem) else {
+                return false;
+            };
+            if *len > 64 {
+                return false;
+            }
+            for i in 0..*len {
+                if !collect_flat_fields(tt, target, *elem, base_offset + i * stride, out) {
+                    return false;
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn direct_chunks(cc: CcId, size: u64, classes: &[AbiClass], is_ret: bool) -> Vec<(u64, String)> {
+    match cc {
+        CcId::Sysv64 => classes
+            .iter()
+            .enumerate()
+            .map(|(idx, cls)| {
+                let off = (idx as u64) * 8;
+                let chunk_bytes = size.saturating_sub(off).min(8);
+                let llvm = match cls {
+                    AbiClass::Float if chunk_bytes <= 4 => "float".to_owned(),
+                    AbiClass::Float => "double".to_owned(),
+                    AbiClass::Integer | AbiClass::Memory => int_chunk_llvm(chunk_bytes).to_owned(),
+                };
+                (off, llvm)
+            })
+            .collect(),
+        CcId::Aapcs64 => {
+            if size <= 8 {
+                let llvm = if is_ret { int_chunk_llvm(size) } else { "i64" };
+                vec![(0, llvm.to_owned())]
+            } else {
+                vec![(0, "[2 x i64]".to_owned())]
+            }
+        }
+        CcId::WasmAbi => Vec::new(),
+    }
+}
+
+fn int_chunk_llvm(bytes: u64) -> &'static str {
+    match bytes {
+        1 => "i8",
+        2 => "i16",
+        3 => "i24",
+        4 => "i32",
+        _ => "i64",
+    }
+}
+
+fn scalar_llvm(kind: ScalarAbiKind) -> &'static str {
+    match kind {
+        ScalarAbiKind::Int(1) => "i1",
+        ScalarAbiKind::Int(8) => "i8",
+        ScalarAbiKind::Int(16) => "i16",
+        ScalarAbiKind::Int(32) => "i32",
+        ScalarAbiKind::Int(128) => "i128",
+        ScalarAbiKind::Int(_) => "i64",
+        ScalarAbiKind::Float(32) => "float",
+        ScalarAbiKind::Float(_) => "double",
+        ScalarAbiKind::Pointer => "ptr",
+    }
+}
+
+fn effective_align(tt: &SsaTypeTable, target: &TargetSpec, ty: TypeId, explicit: u32) -> u32 {
+    if explicit > 0 {
+        explicit
+    } else {
+        tt.align_of(target, ty).unwrap_or(1).max(1) as u32
+    }
+}
+
+fn cc_prefix(cc: CallingConv) -> &'static str {
+    match cc {
+        CallingConv::C | CallingConv::Wasm => "",
+        CallingConv::Fast => "fastcc ",
+    }
+}
+
+fn binop_str(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "add",
+        BinOp::Sub => "sub",
+        BinOp::Mul => "mul",
+        BinOp::SDiv => "sdiv",
+        BinOp::UDiv => "udiv",
+        BinOp::SRem => "srem",
+        BinOp::URem => "urem",
+        BinOp::And => "and",
+        BinOp::Or => "or",
+        BinOp::Xor => "xor",
+        BinOp::Shl => "shl",
+        BinOp::LShr => "lshr",
+        BinOp::AShr => "ashr",
+        BinOp::FAdd => "fadd",
+        BinOp::FSub => "fsub",
+        BinOp::FMul => "fmul",
+        BinOp::FDiv => "fdiv",
+        BinOp::FRem => "frem",
+    }
+}
+
+fn icmp_str(pred: ICmpPred) -> &'static str {
+    match pred {
+        ICmpPred::Eq => "eq",
+        ICmpPred::Ne => "ne",
+        ICmpPred::Slt => "slt",
+        ICmpPred::Sle => "sle",
+        ICmpPred::Sgt => "sgt",
+        ICmpPred::Sge => "sge",
+        ICmpPred::Ult => "ult",
+        ICmpPred::Ule => "ule",
+        ICmpPred::Ugt => "ugt",
+        ICmpPred::Uge => "uge",
+    }
+}
+
+fn fcmp_str(pred: FCmpPred) -> &'static str {
+    match pred {
+        FCmpPred::Oeq => "oeq",
+        FCmpPred::One => "one",
+        FCmpPred::Olt => "olt",
+        FCmpPred::Ole => "ole",
+        FCmpPred::Ogt => "ogt",
+        FCmpPred::Oge => "oge",
+        FCmpPred::Une => "une",
+        FCmpPred::Ord => "ord",
+        FCmpPred::Uno => "uno",
+    }
+}
+
+fn fpcast_str(op: FpCastOp) -> &'static str {
+    match op {
+        FpCastOp::FpTrunc => "fptrunc",
+        FpCastOp::FpExt => "fpext",
+        FpCastOp::SIToFp => "sitofp",
+        FpCastOp::UIToFp => "uitofp",
+        FpCastOp::FpToSI => "fptosi",
+        FpCastOp::FpToUI => "fptoui",
+    }
+}
+
+fn ordering_str(ord: AtomicOrdering) -> &'static str {
+    match ord {
+        AtomicOrdering::Relaxed => "monotonic",
+        AtomicOrdering::Acquire => "acquire",
+        AtomicOrdering::Release => "release",
+        AtomicOrdering::AcqRel => "acq_rel",
+        AtomicOrdering::SeqCst => "seq_cst",
+    }
+}
+
+fn rmw_str(op: AtomicRmwOp) -> &'static str {
+    match op {
+        AtomicRmwOp::Xchg => "xchg",
+        AtomicRmwOp::Add => "add",
+        AtomicRmwOp::Sub => "sub",
+        AtomicRmwOp::And => "and",
+        AtomicRmwOp::Or => "or",
+        AtomicRmwOp::Xor => "xor",
+        AtomicRmwOp::Min => "min",
+        AtomicRmwOp::Max => "max",
+        AtomicRmwOp::UMin => "umin",
+        AtomicRmwOp::UMax => "umax",
+    }
+}
+
+fn code_label(code: TrapCode) -> &'static str {
+    match code {
+        TrapCode::Unreachable => "unreachable",
+        TrapCode::DivByZero => "div_by_zero",
+        TrapCode::IntOverflow => "int_overflow",
+        TrapCode::NullDeref => "null_deref",
+        TrapCode::BoundsCheck => "bounds_check",
+        TrapCode::ExplicitTrap => "explicit_trap",
+    }
+}
+
+fn format_float_const(tt: &SsaTypeTable, ty: TypeId, bits: u64) -> String {
+    match tt.get(ty) {
+        Some(SsaType::Float(FloatKind::F32)) => {
+            let f = f32::from_bits(bits as u32);
+            let d = if f.is_nan() {
+                f64::from_bits(0x7FF8_0000_0000_0000)
+            } else {
+                f as f64
+            };
+            format!("0x{:016X}", d.to_bits())
+        }
+        _ => format!("0x{bits:016X}"),
+    }
+}
+
+fn llvm_global_name(name: &str) -> String {
+    let bare = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$' | '-'))
+        && !name.as_bytes()[0].is_ascii_digit();
+    if bare {
+        format!("@{name}")
+    } else {
+        format!("@\"{}\"", name.replace('\\', "\\\\").replace('"', "\\22"))
+    }
+}
+
+fn escape_llvm_str(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        match b {
+            0x20..=0x21 | 0x23..=0x5b | 0x5d..=0x7e => out.push(b as char),
+            _ => {
+                let _ = write!(out, "\\{b:02X}");
+            }
+        }
+    }
+    out
+}

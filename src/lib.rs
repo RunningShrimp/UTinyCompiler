@@ -1,5 +1,6 @@
 pub use utiny_abi as abi;
 pub use utiny_backend as backend;
+pub use utiny_backend_llvm as backend_llvm;
 pub use utiny_base::{
     Applicability, Diagnostic, DiagnosticBag, DiagnosticFingerprint, DiagnosticLimits,
     DiagnosticLocation, DiagnosticSuggestion, EntrySignaturePolicy, ExplainExample,

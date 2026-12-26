@@ -52,6 +52,7 @@ pub struct ToolchainDriver {
     /// True when the caller chose the triple via --target-triple, so every
     /// clang invocation must carry -target to agree with the module header.
     explicit_target: bool,
+    sysroot: Option<PathBuf>,
     fingerprint: String,
     offline_only: bool,
 }
@@ -68,6 +69,7 @@ impl ToolchainDriver {
             cc_version: "offline".to_owned(),
             target_triple: "offline-offline-offline".to_owned(),
             explicit_target: false,
+            sysroot: None,
             fingerprint,
             offline_only: true,
         }
@@ -97,6 +99,10 @@ impl ToolchainDriver {
         material.extend_from_slice(cc_version.as_bytes());
         material.push(0);
         material.extend_from_slice(target_triple.as_bytes());
+        if let Some(sysroot) = &opts.sysroot {
+            material.push(0);
+            material.extend_from_slice(sysroot.to_string_lossy().as_bytes());
+        }
         let fingerprint = hex_digest(&material);
 
         Ok(Self {
@@ -107,6 +113,7 @@ impl ToolchainDriver {
             cc_version,
             target_triple,
             explicit_target,
+            sysroot: opts.sysroot,
             fingerprint,
             offline_only: false,
         })
@@ -141,6 +148,13 @@ impl ToolchainDriver {
     /// True when the build pinned the target triple explicitly.
     pub fn has_explicit_target(&self) -> bool {
         self.explicit_target
+    }
+
+    /// Appends `--sysroot=<path>` when configured on `ToolchainOptions`.
+    pub(super) fn apply_sysroot(&self, command: &mut process::ToolchainCommand) {
+        if let Some(sysroot) = &self.sysroot {
+            command.arg(format!("--sysroot={}", sysroot.display()));
+        }
     }
 
     /// Appends `-target <triple>` when invoking a clang driver (GNU gcc/cc does

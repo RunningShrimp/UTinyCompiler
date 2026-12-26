@@ -69,6 +69,7 @@ impl ToolchainDriver {
         let tmp_arg = tmp_obj.to_string_lossy();
         let mut command = ToolchainCommand::new("native toolchain", &self.cc_path);
         self.apply_explicit_target(&mut command);
+        self.apply_sysroot(&mut command);
         command.args(["-x", "c", "-std=c11", opt.as_str()]);
         if !sanitizers.is_empty() {
             command.arg(format!("-fsanitize={}", sanitizers.join(",")));

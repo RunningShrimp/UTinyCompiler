@@ -92,6 +92,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32fast"
+version = "1.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "crossbeam-deque"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -250,6 +259,18 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "object"
+version = "0.41.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61d294bc254b94d6535104c15fed6c315463ff2fd097f2c8ee4786c70431001b"
+dependencies = [
+ "crc32fast",
+ "hashbrown",
+ "indexmap",
+ "memchr",
+]
 
 [[package]]
 name = "parking_lot"
@@ -526,6 +547,17 @@ dependencies = [
  "serde_json",
  "sha2",
  "utiny-abi",
+ "utiny-backend-llvm",
+ "utiny-base",
+ "utiny-ir",
+]
+
+[[package]]
+name = "utiny-backend-llvm"
+version = "0.1.0"
+dependencies = [
+ "object",
+ "utiny-abi",
  "utiny-base",
  "utiny-ir",
 ]
@@ -558,6 +590,7 @@ dependencies = [
  "serde_json",
  "utiny-abi",
  "utiny-backend",
+ "utiny-backend-llvm",
  "utiny-base",
  "utiny-db",
  "utiny-driver",

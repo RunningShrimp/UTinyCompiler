@@ -55,6 +55,7 @@ impl ToolchainDriver {
         let tmp_out = out_path.with_extension("tmp");
         let mut command = ToolchainCommand::new("native linker", &self.linker_path);
         self.apply_linker_target(&mut command);
+        self.apply_sysroot(&mut command);
         if !self.linker_is_clang {
             if let Some(dir) = self.linker_path.parent() {
                 if dir.join("ld").is_file() {
@@ -169,6 +170,7 @@ impl ToolchainDriver {
         let is_linux = self.target_triple.contains("linux");
         let mut command = ToolchainCommand::new("native shared linker", &self.linker_path);
         self.apply_linker_target(&mut command);
+        self.apply_sysroot(&mut command);
         if !self.linker_is_clang {
             if let Some(dir) = self.linker_path.parent() {
                 if dir.join("ld").is_file() {

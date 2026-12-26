@@ -16,6 +16,18 @@ impl ToolchainDriver {
         debug: bool,
         sanitizers: &[String],
     ) -> DiagnosticResult<Vec<u8>> {
+        self.compile_ll_text_to_object_with_pic(ll_text, opt_level, debug, false, sanitizers)
+    }
+
+    /// Compiles .ll text into a native object (.o), optionally enabling `-fPIC`.
+    pub fn compile_ll_text_to_object_with_pic(
+        &self,
+        ll_text: &str,
+        opt_level: u8,
+        debug: bool,
+        pic: bool,
+        sanitizers: &[String],
+    ) -> DiagnosticResult<Vec<u8>> {
         if self.offline_only {
             return Err(native_config_error(
                 "E-NATIVE-TOOLCHAIN-NOT-FOUND",
@@ -36,7 +48,11 @@ impl ToolchainDriver {
         let opt = format!("-O{}", opt_level.min(MAX_HOST_OPT_LEVEL));
         let mut command = ToolchainCommand::new("native toolchain", &self.cc_path);
         self.apply_explicit_target(&mut command);
+        self.apply_sysroot(&mut command);
         command.args(["-x", "ir", "-c", &opt]);
+        if pic && !self.target_triple.starts_with("wasm32") {
+            command.arg("-fPIC");
+        }
         // -g makes clang lower the IR's embedded DWARF metadata (!DICompileUnit /
         // !DILocation) into real __debug_* object sections for lldb (AC-NATIVE-06).
         if debug {
@@ -93,6 +109,7 @@ impl ToolchainDriver {
         let ir_text = codegen::emit_module(module, &codegen_opts)?;
         let mut command = ToolchainCommand::new("native toolchain", &self.cc_path);
         self.apply_explicit_target(&mut command);
+        self.apply_sysroot(&mut command);
         command.args(["-x", "ir", "-c", "-o", "-", "-"]);
         let output = command.output_with_stdin(ir_text.as_bytes())?;
         if !output.status.success() {

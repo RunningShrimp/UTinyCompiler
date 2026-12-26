@@ -25,6 +25,7 @@ members = [
     "crates/utiny-driver",
     "crates/utiny-cli",
     "crates/utiny-backend",
+    "crates/utiny-backend-llvm",
 ]
 default-members = [
     ".",
@@ -45,6 +46,7 @@ default-members = [
     "crates/utiny-driver",
     "crates/utiny-cli",
     "crates/utiny-backend",
+    "crates/utiny-backend-llvm",
 ]
 
 [workspace.package]
@@ -54,6 +56,7 @@ rust-version = "1.85"
 
 [workspace.dependencies]
 blake3 = { version = "1.8", default-features = false, features = ["std", "pure"] }
+object = { version = "0.41", default-features = false, features = ["read_core", "write_std", "archive", "elf", "macho"] }
 rayon = "1.10"
 salsa = "=0.28.2"
 serde = { version = "1.0", features = ["derive"] }
@@ -75,6 +78,7 @@ utiny-frontend-rust = { path = "crates/utiny-frontend-rust" }
 utiny-frontends = { path = "crates/utiny-frontends" }
 utiny-driver = { path = "crates/utiny-driver" }
 utiny-backend = { path = "crates/utiny-backend" }
+utiny-backend-llvm = { path = "crates/utiny-backend-llvm" }
 
 [dependencies]
 utiny-base.workspace = true
@@ -84,6 +88,7 @@ utiny-ir.workspace = true
 utiny-frontends.workspace = true
 utiny-driver.workspace = true
 utiny-backend.workspace = true
+utiny-backend-llvm.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -40,8 +40,8 @@
 
 ### R5 依赖批准记录（2026-12-26，G0-v2 预批）
 
-- **Wave 2 已落盘（Task 2.1）**：`blake3 = "1.8"`（`std`, `pure`）、`salsa = "=0.28.2"` 已写入 `Cargo.toml`/`Cargo.lock` 并用于 `utiny-base`/`utiny-db`。
-- **Wave 2 待落盘**：`object`（`write`/`read` 最小特性，Task 2.3）、`clap`（`derive` 最小特性，Task 2.4）。
+- **Wave 2 已落盘（Task 2.1 / 2.3）**：`blake3 = "1.8"`（`std`, `pure`）、`salsa = "=0.28.2"`（`utiny-base`/`utiny-db`）、`object = "0.41"`（`read_core`/`write_std`/`archive`/`elf`/`macho`，`utiny-backend-llvm`）已写入 `Cargo.toml`/`Cargo.lock`。
+- **Wave 2 待落盘**：`clap`（`derive` 最小特性，Task 2.4）。
 - **Wave 3（可选已批准，默认暂缓）**：`cranelift-codegen` + `cranelift-object`（视 Wave 3 Debug `-O0` 测速决定是否启用）。
 - 历史批准（2026-12-14 `c11-native/0.5` 内联汇编 profile 见 `docs/acceptance/kernel-l2-tree-report.md` 与 `tests/c11_native_asm.rs`；2026-12-13 FIX-01..11 / R2-01..02 见[归档账本](../archive/instance-ledger-2026-12.md)第四十二、四十三节）。
 

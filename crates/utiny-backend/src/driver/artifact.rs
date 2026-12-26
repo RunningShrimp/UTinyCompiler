@@ -38,13 +38,8 @@ impl ToolchainDriver {
         Ok(p)
     }
 
-    /// Archives native objects into a deterministic static library (.a).
-    ///
-    /// Written by a pure-Rust ar writer (no external ar subprocess): host ar
-    /// implementations differ in determinism (Apple/BSD ar stamps member mtimes;
-    /// GNU needs rcsD; llvm-ar is not always on PATH). Writing the format
-    /// directly guarantees byte-identical output - zero mtime/UID/GID + fixed mode
-    /// for every member - giving a fully reproducible .a (AC-NATIVE-08).
+    /// Archives native objects into a deterministic static library (.a) with a
+    /// compliant GNU `/` or BSD `__.SYMDEF SORTED` symbol table via `utiny-backend-llvm`.
     pub fn archive_staticlib(
         &self,
         objects: &[Vec<u8>],
@@ -52,28 +47,23 @@ impl ToolchainDriver {
         cache_dir: &Path,
     ) -> DiagnosticResult<()> {
         let _ = cache_dir;
-        let mut buf: Vec<u8> =
-            Vec::with_capacity(objects.iter().map(|o| o.len() + 62).sum::<usize>() + 8);
-        buf.extend_from_slice(b"!<arch>\n");
-        for (idx, bytes) in objects.iter().enumerate() {
-            // Member name field: name/ left-justified to 16 bytes.
-            let name = format!("utiny{idx}.o/");
-            let mut name_field = [b' '; 16];
-            let nb = name.as_bytes();
-            name_field[..nb.len().min(16)].copy_from_slice(&nb[..nb.len().min(16)]);
-            buf.extend_from_slice(&name_field);
-            // mtime "0", uid "0", gid "0", mode 100644, size, magic "\x60\n".
-            buf.extend_from_slice(format!("{:<12}", "0").as_bytes());
-            buf.extend_from_slice(format!("{:<6}", "0").as_bytes());
-            buf.extend_from_slice(format!("{:<6}", "0").as_bytes());
-            buf.extend_from_slice(format!("{:<8o}", 0o100644).as_bytes());
-            buf.extend_from_slice(format!("{:<10}", bytes.len()).as_bytes());
-            buf.extend_from_slice(b"\x60\n");
-            buf.extend_from_slice(bytes);
-            if bytes.len() % 2 == 1 {
-                buf.push(b'\n');
-            }
-        }
+        let names: Vec<String> = (0..objects.len())
+            .map(|idx| format!("utiny{idx}.o"))
+            .collect();
+        let members: Vec<utiny_backend_llvm::archive::ArchiveMemberInput<'_>> = objects
+            .iter()
+            .zip(names.iter())
+            .map(
+                |(bytes, name)| utiny_backend_llvm::archive::ArchiveMemberInput {
+                    name: name.as_str(),
+                    bytes: bytes.as_slice(),
+                },
+            )
+            .collect();
+        let buf = utiny_backend_llvm::archive::build_static_archive(
+            &members,
+            utiny_abi::TargetSpec::from_triple(&self.target_triple),
+        )?;
         let tmp_out = out_path.with_extension("tmp");
         std::fs::write(&tmp_out, &buf).map_err(|e| {
             native_codegen_error(

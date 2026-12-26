@@ -1,0 +1,804 @@
+//! Explicit `ToolchainPort` DI driver for `clang`/`cc` (direct spawn, zero host leaks).
+
+use std::collections::BTreeMap;
+use std::env;
+use std::ffi::OsString;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use utiny_abi::TargetSpec;
+use utiny_base::diagnostic::{DiagnosticLimits, DiagnosticResult};
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::hash::blake3_hex;
+use utiny_ir::ssa::module::{SsaModule, Verified};
+
+use crate::archive::{ArchiveMemberInput, build_static_archive};
+use crate::spi::{
+    EmitKind, EmitOpts, EmittedUnit, NativeEmitter, backend_codegen_error, backend_config_error,
+    validate_sanitizers,
+};
+
+const MAX_OPT_LEVEL: u8 = 3;
+const STDERR_CLIP_CHARS: usize = 512;
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Concrete subprocess command passed to a [`ToolchainPort`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolchainCmd {
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    pub stdin: Option<Vec<u8>>,
+    pub env: BTreeMap<String, String>,
+}
+
+/// Subprocess output returned by a [`ToolchainPort`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolchainOutput {
+    pub exit_code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// Dependency-injected execution port for host compiler/linker invocations.
+pub trait ToolchainPort: Send + Sync {
+    fn run(&self, cmd: &ToolchainCmd) -> DiagnosticResult<ToolchainOutput>;
+}
+
+/// Real process-backed [`ToolchainPort`] executing `cmd.program` directly (no env wrapper).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProcessToolchainPort;
+
+impl ToolchainPort for ProcessToolchainPort {
+    fn run(&self, cmd: &ToolchainCmd) -> DiagnosticResult<ToolchainOutput> {
+        ensure_executable(&cmd.program)?;
+        let mut command = Command::new(&cmd.program);
+        command
+            .args(&cmd.args)
+            .env_clear()
+            .env("LC_ALL", "C")
+            .env("TZ", "UTC")
+            .env("SOURCE_DATE_EPOCH", "0")
+            .stdin(if cmd.stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (k, v) in &cmd.env {
+            command.env(k, v);
+        }
+        let mut child = command.spawn().map_err(|e| {
+            backend_config_error(
+                "E-NATIVE-TOOLCHAIN-NOT-FOUND",
+                format!("failed to spawn `{}`: {e}", cmd.program.display()),
+                "verify the compiler/linker path exists and is executable",
+            )
+        })?;
+        let output_res = if let Some(input) = cmd.stdin.as_deref() {
+            let stdin = child.stdin.take();
+            std::thread::scope(|scope| {
+                let writer = scope.spawn(move || {
+                    if let Some(mut pipe) = stdin {
+                        let _ = pipe.write_all(input);
+                    }
+                });
+                let wait_res = child.wait_with_output();
+                let _ = writer.join();
+                wait_res
+            })
+        } else {
+            child.wait_with_output()
+        };
+        let output = output_res.map_err(|e| {
+            backend_codegen_error(
+                "E-NATIVE-TOOLCHAIN-FAILED",
+                format!("failed waiting for `{}`: {e}", cmd.program.display()),
+                "check host process stability",
+            )
+        })?;
+        Ok(ToolchainOutput {
+            exit_code: output.status.code().unwrap_or(-1),
+            stdout: output.stdout,
+            stderr: output.stderr,
+        })
+    }
+}
+
+/// Discovery options for [`HostToolchain::discover`].
+#[derive(Debug, Clone, Default)]
+pub struct ToolchainConfig {
+    pub cc_override: Option<PathBuf>,
+    pub linker_override: Option<PathBuf>,
+    pub sysroot: Option<PathBuf>,
+    pub target_triple: Option<String>,
+}
+
+/// Options for compiling textual LLVM IR into a relocatable object.
+#[derive(Debug, Clone, Default)]
+pub struct CompileObjectOpts {
+    pub opt_level: u8,
+    pub debug: bool,
+    pub pic: bool,
+    pub sanitizers: Vec<String>,
+}
+
+/// Options for linking objects into a shared library or executable.
+#[derive(Debug, Clone, Default)]
+pub struct LinkOpts {
+    pub debug: bool,
+    pub nostdlib: bool,
+    pub link_dirs: Vec<PathBuf>,
+    pub link_libs: Vec<String>,
+    pub sanitizers: Vec<String>,
+    pub extra_args: Vec<String>,
+}
+
+/// Configured native compiler/linker driver driven strictly by `TargetSpec`.
+pub struct HostToolchain {
+    cc_path: PathBuf,
+    linker_path: PathBuf,
+    cc_is_clang: bool,
+    linker_is_clang: bool,
+    cc_version: String,
+    target: TargetSpec,
+    sysroot: Option<PathBuf>,
+    fingerprint: String,
+    port: Arc<dyn ToolchainPort>,
+}
+
+impl HostToolchain {
+    /// Constructs a toolchain explicitly (supports mock [`ToolchainPort`] injection).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        cc_path: PathBuf,
+        linker_path: PathBuf,
+        cc_is_clang: bool,
+        linker_is_clang: bool,
+        cc_version: String,
+        target: TargetSpec,
+        sysroot: Option<PathBuf>,
+        port: Arc<dyn ToolchainPort>,
+    ) -> Self {
+        let mut fp_input = Vec::new();
+        fp_input.extend_from_slice(cc_path.to_string_lossy().as_bytes());
+        fp_input.push(0);
+        fp_input.extend_from_slice(cc_version.as_bytes());
+        fp_input.push(0);
+        fp_input.extend_from_slice(target.triple.as_bytes());
+        fp_input.push(0);
+        if let Some(sr) = &sysroot {
+            fp_input.extend_from_slice(sr.to_string_lossy().as_bytes());
+        }
+        let fingerprint = blake3_hex(&fp_input);
+        Self {
+            cc_path,
+            linker_path,
+            cc_is_clang,
+            linker_is_clang,
+            cc_version,
+            target,
+            sysroot,
+            fingerprint,
+            port,
+        }
+    }
+
+    /// Discovers host `clang`/`cc` (or overrides) and probes version & target triple.
+    pub fn discover(
+        config: ToolchainConfig,
+        port: Arc<dyn ToolchainPort>,
+    ) -> DiagnosticResult<Self> {
+        let cc_path = resolve_cc(&config)?;
+        let linker_path = match &config.linker_override {
+            Some(explicit) => resolve_explicit(explicit, "linker")?,
+            None => cc_path.clone(),
+        };
+        let cc_version = probe_version(port.as_ref(), &cc_path)?;
+        let cc_is_clang = cc_version.to_ascii_lowercase().contains("clang");
+        let linker_is_clang = if linker_path == cc_path {
+            cc_is_clang
+        } else {
+            probe_version(port.as_ref(), &linker_path)
+                .map(|v| v.to_ascii_lowercase().contains("clang"))
+                .unwrap_or(false)
+        };
+        let triple = match config.target_triple {
+            Some(t) => t,
+            None => probe_machine(port.as_ref(), &cc_path)?,
+        };
+        let normalized = normalize_triple(&triple);
+        let target = TargetSpec::from_triple(normalized).ok_or_else(|| {
+            backend_config_error(
+                "E-ABI-TARGET-UNSUPPORTED",
+                format!("unsupported target triple `{triple}`"),
+                "use one of: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-apple-darwin, wasm32-unknown-unknown",
+            )
+        })?;
+        Ok(Self::new(
+            cc_path,
+            linker_path,
+            cc_is_clang,
+            linker_is_clang,
+            cc_version,
+            target,
+            config.sysroot,
+            port,
+        ))
+    }
+
+    pub fn target(&self) -> TargetSpec {
+        self.target
+    }
+
+    pub fn cc_version(&self) -> &str {
+        &self.cc_version
+    }
+
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    /// Compiles textual LLVM IR into a native relocatable object file (`.o`).
+    pub fn compile_ir_to_object(
+        &self,
+        ll_text: &str,
+        opts: &CompileObjectOpts,
+    ) -> DiagnosticResult<Vec<u8>> {
+        let sanitizers = validate_sanitizers(&opts.sanitizers)?;
+        let eff_opt = if self.target.is_wasm() {
+            opts.opt_level.max(1)
+        } else {
+            opts.opt_level
+        };
+        let mut args = Vec::new();
+        self.push_target_and_sysroot(&mut args, self.cc_is_clang);
+        args.push(OsString::from("-x"));
+        args.push(OsString::from("ir"));
+        args.push(OsString::from("-c"));
+        args.push(OsString::from(format!("-O{}", eff_opt.min(MAX_OPT_LEVEL))));
+        if opts.pic && !self.target.is_wasm() {
+            args.push(OsString::from("-fPIC"));
+        }
+        if opts.debug {
+            args.push(OsString::from("-g"));
+        }
+        if !sanitizers.is_empty() {
+            args.push(OsString::from(format!(
+                "-fsanitize={}",
+                sanitizers.join(",")
+            )));
+            args.push(OsString::from("-fno-omit-frame-pointer"));
+        }
+        args.push(OsString::from("-o"));
+        args.push(OsString::from("-"));
+        args.push(OsString::from("-"));
+
+        let cmd = ToolchainCmd {
+            program: self.cc_path.clone(),
+            args,
+            stdin: Some(ll_text.as_bytes().to_vec()),
+            env: BTreeMap::new(),
+        };
+        let out = self.port.run(&cmd)?;
+        if out.exit_code != 0 {
+            return Err(backend_codegen_error(
+                "E-NATIVE-TOOLCHAIN-FAILED",
+                format!(
+                    "native compiler `{}` exited with {}: {}",
+                    self.cc_path.display(),
+                    out.exit_code,
+                    clip_stderr(&out.stderr)
+                ),
+                "inspect the emitted LLVM IR or compiler diagnostics",
+            ));
+        }
+        Ok(out.stdout)
+    }
+
+    /// Writes a deterministic static archive (`.a`) with a symbol table atomically.
+    pub fn build_staticlib(
+        &self,
+        members: &[ArchiveMemberInput<'_>],
+        out_path: &Path,
+    ) -> DiagnosticResult<()> {
+        let bytes = build_static_archive(members, Some(self.target))?;
+        atomic_write_file(out_path, &bytes, false)
+    }
+
+    /// Links object files into a shared library (`.so` / `.dylib`).
+    pub fn link_shared(
+        &self,
+        objects: &[Vec<u8>],
+        out_path: &Path,
+        opts: &LinkOpts,
+    ) -> DiagnosticResult<()> {
+        let sanitizers = validate_sanitizers(&opts.sanitizers)?;
+        let staged = StageDir::stage_objects(objects)?;
+        let tmp_out = temp_sibling_path(out_path);
+        let mut args = Vec::new();
+        self.push_target_and_sysroot(&mut args, self.linker_is_clang);
+        args.push(OsString::from("-shared"));
+        let file_name = out_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| {
+                if self.target.is_apple() {
+                    "libutiny.dylib".to_owned()
+                } else {
+                    "libutiny.so".to_owned()
+                }
+            });
+        if self.target.is_apple() {
+            args.push(OsString::from("-Wl,-no_uuid"));
+            args.push(OsString::from(format!(
+                "-Wl,-install_name,@rpath/{file_name}"
+            )));
+        } else if self.target.is_linux() {
+            args.push(OsString::from("-Wl,--build-id=none"));
+            args.push(OsString::from(format!("-Wl,-soname,{file_name}")));
+        }
+        self.push_link_tail(&mut args, &staged.paths, opts, &sanitizers, &tmp_out);
+        let cmd = ToolchainCmd {
+            program: self.linker_path.clone(),
+            args,
+            stdin: None,
+            env: BTreeMap::new(),
+        };
+        let out = self.port.run(&cmd)?;
+        if out.exit_code != 0 {
+            let _ = std::fs::remove_file(&tmp_out);
+            return Err(backend_codegen_error(
+                "E-NATIVE-LINKER-FAILED",
+                format!(
+                    "native shared link failed with {}: {}",
+                    out.exit_code,
+                    clip_stderr(&out.stderr)
+                ),
+                "inspect missing symbols or library search paths",
+            ));
+        }
+        if tmp_out.exists() {
+            std::fs::rename(&tmp_out, out_path).map_err(|e| {
+                let _ = std::fs::remove_file(&tmp_out);
+                backend_codegen_error(
+                    "E-NATIVE-LINKER-FAILED",
+                    format!(
+                        "failed to publish shared library `{}`: {e}",
+                        out_path.display()
+                    ),
+                    "check output directory permissions",
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Links object files into an executable (or freestanding wasm module).
+    pub fn link_executable(
+        &self,
+        objects: &[Vec<u8>],
+        out_path: &Path,
+        opts: &LinkOpts,
+    ) -> DiagnosticResult<()> {
+        let sanitizers = validate_sanitizers(&opts.sanitizers)?;
+        let staged = StageDir::stage_objects(objects)?;
+        let tmp_out = temp_sibling_path(out_path);
+        let mut args = Vec::new();
+        self.push_target_and_sysroot(&mut args, self.linker_is_clang);
+        if self.target.is_wasm() {
+            args.push(OsString::from("-nostdlib"));
+            args.push(OsString::from("-Wl,--no-entry"));
+            args.push(OsString::from("-Wl,--export-all"));
+            args.push(OsString::from("-Wl,--allow-undefined"));
+            args.push(OsString::from("-Wl,--soname,utiny"));
+        } else if opts.nostdlib {
+            args.push(OsString::from("-nostdlib"));
+        }
+        self.push_link_tail(&mut args, &staged.paths, opts, &sanitizers, &tmp_out);
+        let cmd = ToolchainCmd {
+            program: self.linker_path.clone(),
+            args,
+            stdin: None,
+            env: BTreeMap::new(),
+        };
+        let out = self.port.run(&cmd)?;
+        if out.exit_code != 0 {
+            let _ = std::fs::remove_file(&tmp_out);
+            return Err(backend_codegen_error(
+                "E-NATIVE-LINKER-FAILED",
+                format!(
+                    "native link failed with {}: {}",
+                    out.exit_code,
+                    clip_stderr(&out.stderr)
+                ),
+                "inspect missing symbols or library search paths",
+            ));
+        }
+        if tmp_out.exists() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(meta) = std::fs::metadata(&tmp_out) {
+                    let mut perms = meta.permissions();
+                    perms.set_mode(0o755);
+                    let _ = std::fs::set_permissions(&tmp_out, perms);
+                }
+            }
+            std::fs::rename(&tmp_out, out_path).map_err(|e| {
+                let _ = std::fs::remove_file(&tmp_out);
+                backend_codegen_error(
+                    "E-NATIVE-LINKER-FAILED",
+                    format!("failed to publish executable `{}`: {e}", out_path.display()),
+                    "check output directory permissions",
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Emits and builds a verified SSA module into the requested [`EmitKind`].
+    pub fn build_module(
+        &self,
+        emitter: &dyn NativeEmitter,
+        module: &SsaModule<Verified>,
+        emit: EmitKind,
+        out_path: &Path,
+        emit_opts: &EmitOpts,
+        link_opts: &LinkOpts,
+    ) -> Result<EmittedUnit, DiagnosticBag> {
+        let mut eff_emit = emit_opts.clone();
+        if emit == EmitKind::SharedLib {
+            eff_emit.pic = true;
+        }
+        if eff_emit.target_triple.is_none() {
+            eff_emit.target_triple = Some(self.target.triple.to_owned());
+        }
+        let unit = emitter.emit(module, &eff_emit)?;
+        if emit == EmitKind::LlvmIr {
+            atomic_write_file(out_path, unit.llvm_ir.as_bytes(), false).map_err(single_bag)?;
+            return Ok(unit);
+        }
+        let obj_bytes = self
+            .compile_ir_to_object(
+                &unit.llvm_ir,
+                &CompileObjectOpts {
+                    opt_level: eff_emit.opt_level,
+                    debug: eff_emit.debug,
+                    pic: eff_emit.pic,
+                    sanitizers: eff_emit.sanitizers.clone(),
+                },
+            )
+            .map_err(single_bag)?;
+        match emit {
+            EmitKind::LlvmIr => unreachable!("handled above"),
+            EmitKind::Object => {
+                atomic_write_file(out_path, &obj_bytes, false).map_err(single_bag)?
+            }
+            EmitKind::StaticLib => self
+                .build_staticlib(
+                    &[ArchiveMemberInput {
+                        name: "utiny0.o",
+                        bytes: &obj_bytes,
+                    }],
+                    out_path,
+                )
+                .map_err(single_bag)?,
+            EmitKind::SharedLib => self
+                .link_shared(&[obj_bytes], out_path, link_opts)
+                .map_err(single_bag)?,
+            EmitKind::Executable => self
+                .link_executable(&[obj_bytes], out_path, link_opts)
+                .map_err(single_bag)?,
+        }
+        Ok(unit)
+    }
+
+    fn push_target_and_sysroot(&self, args: &mut Vec<OsString>, is_clang: bool) {
+        if is_clang {
+            args.push(OsString::from("-target"));
+            args.push(OsString::from(self.target.triple));
+        }
+        if let Some(sysroot) = &self.sysroot {
+            args.push(OsString::from(format!("--sysroot={}", sysroot.display())));
+        }
+    }
+
+    fn push_link_tail(
+        &self,
+        args: &mut Vec<OsString>,
+        obj_paths: &[PathBuf],
+        opts: &LinkOpts,
+        sanitizers: &[String],
+        tmp_out: &Path,
+    ) {
+        for path in obj_paths {
+            args.push(path.as_os_str().to_os_string());
+        }
+        for dir in &opts.link_dirs {
+            args.push(OsString::from("-L"));
+            args.push(dir.as_os_str().to_os_string());
+        }
+        for lib in &opts.link_libs {
+            args.push(OsString::from(format!("-l{lib}")));
+        }
+        if !self.target.is_wasm() && !opts.nostdlib {
+            args.push(OsString::from("-lm"));
+        }
+        if opts.debug {
+            args.push(OsString::from("-g"));
+        }
+        if !sanitizers.is_empty() {
+            args.push(OsString::from(format!(
+                "-fsanitize={}",
+                sanitizers.join(",")
+            )));
+            args.push(OsString::from("-fno-omit-frame-pointer"));
+        }
+        for extra in &opts.extra_args {
+            args.push(OsString::from(extra));
+        }
+        args.push(OsString::from("-o"));
+        args.push(tmp_out.as_os_str().to_os_string());
+    }
+}
+
+struct StageDir {
+    dir: Option<PathBuf>,
+    paths: Vec<PathBuf>,
+}
+
+impl StageDir {
+    fn stage_objects(objects: &[Vec<u8>]) -> DiagnosticResult<Self> {
+        if objects.is_empty() {
+            return Ok(Self {
+                dir: None,
+                paths: Vec::new(),
+            });
+        }
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = env::temp_dir().join(format!("utiny-link-{}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| {
+            backend_codegen_error(
+                "E-NATIVE-LINKER-FAILED",
+                format!("failed to create link staging dir `{}`: {e}", dir.display()),
+                "check temporary directory permissions",
+            )
+        })?;
+        let mut paths = Vec::with_capacity(objects.len());
+        for (idx, bytes) in objects.iter().enumerate() {
+            let p = dir.join(format!("obj_{idx}.o"));
+            std::fs::write(&p, bytes).map_err(|e| {
+                backend_codegen_error(
+                    "E-NATIVE-LINKER-FAILED",
+                    format!("failed to stage object `{}`: {e}", p.display()),
+                    "check temporary directory permissions",
+                )
+            })?;
+            paths.push(p);
+        }
+        Ok(Self {
+            dir: Some(dir),
+            paths,
+        })
+    }
+}
+
+impl Drop for StageDir {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+fn single_bag(diag: Box<utiny_base::diagnostic::Diagnostic>) -> DiagnosticBag {
+    let mut bag = DiagnosticBag::new(DiagnosticLimits::default());
+    bag.push(*diag);
+    bag
+}
+
+fn temp_sibling_path(out_path: &Path) -> PathBuf {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = out_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "artifact".to_owned());
+    let parent = out_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    parent.join(format!(".{file_name}.{}-{seq}.tmp", std::process::id()))
+}
+
+fn atomic_write_file(out_path: &Path, bytes: &[u8], executable: bool) -> DiagnosticResult<()> {
+    if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            backend_codegen_error(
+                "E-NATIVE-TOOLCHAIN-FAILED",
+                format!("failed to create output dir `{}`: {e}", parent.display()),
+                "check output directory permissions",
+            )
+        })?;
+    }
+    let tmp = temp_sibling_path(out_path);
+    std::fs::write(&tmp, bytes).map_err(|e| {
+        backend_codegen_error(
+            "E-NATIVE-TOOLCHAIN-FAILED",
+            format!("failed to write `{}`: {e}", tmp.display()),
+            "check output directory permissions",
+        )
+    })?;
+    #[cfg(unix)]
+    if executable {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(&tmp) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o755);
+            let _ = std::fs::set_permissions(&tmp, perms);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
+    std::fs::rename(&tmp, out_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        backend_codegen_error(
+            "E-NATIVE-TOOLCHAIN-FAILED",
+            format!("failed to publish `{}`: {e}", out_path.display()),
+            "check output directory permissions",
+        )
+    })?;
+    Ok(())
+}
+
+fn resolve_cc(config: &ToolchainConfig) -> DiagnosticResult<PathBuf> {
+    if let Some(explicit) = &config.cc_override {
+        return resolve_explicit(explicit, "compiler");
+    }
+    let mut candidates = Vec::new();
+    if let Ok(v) = env::var("UTINY_CC") {
+        candidates.push(PathBuf::from(v));
+    }
+    if let Ok(v) = env::var("CC") {
+        candidates.push(PathBuf::from(v));
+    }
+    candidates.push(PathBuf::from("clang"));
+    candidates.push(PathBuf::from("cc"));
+    for cand in candidates {
+        let resolved = if cand.is_absolute() {
+            Some(cand)
+        } else {
+            which_in_path(&cand)
+        };
+        if let Some(path) = resolved {
+            if path.is_file() {
+                return Ok(path);
+            }
+        }
+    }
+    Err(backend_config_error(
+        "E-NATIVE-TOOLCHAIN-NOT-FOUND",
+        "no usable native clang or cc found on PATH",
+        "install clang/LLVM or pass --cc /path/to/clang",
+    ))
+}
+
+fn resolve_explicit(explicit: &Path, role: &str) -> DiagnosticResult<PathBuf> {
+    let resolved = if explicit.is_absolute() {
+        Some(explicit.to_path_buf())
+    } else {
+        which_in_path(explicit)
+    };
+    if let Some(path) = resolved {
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    Err(backend_config_error(
+        "E-NATIVE-TOOLCHAIN-NOT-FOUND",
+        format!("explicit native {role} not found: {}", explicit.display()),
+        "verify the override path points to an executable file",
+    ))
+}
+
+fn which_in_path(program: &Path) -> Option<PathBuf> {
+    let name = program.to_str()?;
+    let path_var = env::var_os("PATH")?;
+    for dir in env::split_paths(&path_var) {
+        let cand = dir.join(name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn ensure_executable(path: &Path) -> DiagnosticResult<()> {
+    let meta = std::fs::metadata(path).map_err(|e| {
+        backend_config_error(
+            "E-NATIVE-TOOLCHAIN-NOT-FOUND",
+            format!("cannot access toolchain `{}`: {e}", path.display()),
+            "ensure the compiler/linker exists and is executable",
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(backend_config_error(
+            "E-NATIVE-TOOLCHAIN-NOT-FOUND",
+            format!("toolchain `{}` is not a regular file", path.display()),
+            "point --cc / --linker to an executable binary",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err(backend_config_error(
+                "E-NATIVE-TOOLCHAIN-NOT-FOUND",
+                format!("toolchain `{}` is not executable", path.display()),
+                "chmod +x the compiler/linker binary",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn probe_version(port: &dyn ToolchainPort, cc: &Path) -> DiagnosticResult<String> {
+    let out = port.run(&ToolchainCmd {
+        program: cc.to_path_buf(),
+        args: vec![OsString::from("--version")],
+        stdin: None,
+        env: BTreeMap::new(),
+    })?;
+    if out.exit_code != 0 {
+        return Err(backend_config_error(
+            "E-NATIVE-TOOLCHAIN-NOT-FOUND",
+            format!("{} --version exited with {}", cc.display(), out.exit_code),
+            "specify a valid clang/cc driver",
+        ));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    Ok(text.lines().next().unwrap_or("unknown").trim().to_owned())
+}
+
+fn probe_machine(port: &dyn ToolchainPort, cc: &Path) -> DiagnosticResult<String> {
+    let out = port.run(&ToolchainCmd {
+        program: cc.to_path_buf(),
+        args: vec![OsString::from("-dumpmachine")],
+        stdin: None,
+        env: BTreeMap::new(),
+    })?;
+    if out.exit_code != 0 {
+        return Err(backend_config_error(
+            "E-NATIVE-TOOLCHAIN-NOT-FOUND",
+            format!(
+                "{} -dumpmachine exited with {}",
+                cc.display(),
+                out.exit_code
+            ),
+            "specify --target-triple explicitly",
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+fn normalize_triple(raw: &str) -> &str {
+    match raw {
+        "x86_64-pc-linux-gnu" | "x86_64-redhat-linux" => "x86_64-unknown-linux-gnu",
+        "aarch64-linux-gnu" => "aarch64-unknown-linux-gnu",
+        s if s.starts_with("arm64-apple-darwin") || s.starts_with("aarch64-apple-darwin") => {
+            "aarch64-apple-darwin"
+        }
+        other => other,
+    }
+}
+
+fn clip_stderr(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .chars()
+        .take(STDERR_CLIP_CHARS)
+        .collect()
+}

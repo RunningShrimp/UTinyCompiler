@@ -113,6 +113,13 @@ fn classify_sysv64(layout: &TypeLayout) -> ArgPassMode {
     if layout.size > 16 {
         return ArgPassMode::Indirect;
     }
+    if layout
+        .fields
+        .iter()
+        .any(|f| f.size > 1 && f.offset % f.size.min(8) != 0)
+    {
+        return ArgPassMode::Indirect;
+    }
     let n_chunks = usize::try_from(layout.size.div_ceil(8)).unwrap_or(usize::MAX);
     let mut classes = vec![AbiClass::Integer; n_chunks];
     let mut has_any = vec![false; n_chunks];
@@ -269,6 +276,31 @@ mod tests {
         assert_eq!(
             classify_aggregate(&aapcs, &over),
             Err(AbiError::OverAligned { align: 32 })
+        );
+    }
+
+    #[test]
+    fn sysv_unaligned_packed_field_is_indirect() {
+        let sysv = TargetSpec::from_triple("x86_64-unknown-linux-gnu").unwrap();
+        let packed = TypeLayout {
+            size: 9,
+            align: 1,
+            fields: vec![
+                FieldLayout {
+                    offset: 0,
+                    size: 1,
+                    kind: ScalarAbiKind::Int(8),
+                },
+                FieldLayout {
+                    offset: 1,
+                    size: 8,
+                    kind: ScalarAbiKind::Int(64),
+                },
+            ],
+        };
+        assert_eq!(
+            classify_aggregate(&sysv, &packed).unwrap().mode,
+            ArgPassMode::Indirect
         );
     }
 }

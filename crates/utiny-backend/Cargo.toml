@@ -9,5 +9,6 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 utiny-abi.workspace = true
+utiny-backend-llvm.workspace = true
 utiny-base.workspace = true
 utiny-ir.workspace = true

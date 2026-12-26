@@ -216,17 +216,25 @@ fn test_v2_db_01_header_defines_include_forced_and_toolchain_invalidation() {
     let cache_dir = TempDir::new("disk-env");
     let disk = DiskCache::new(cache_dir.0.join("db"), 4 * 1024 * 1024);
     let key = "test-key-01";
-    let warn = Diagnostic::project_config("W-TEST-01", "sample warning", "fix it");
+    let mut warn = Diagnostic::project_config("W-TEST-01", "sample warning", "fix it");
+    warn.severity = "warning".to_owned();
     let payload = TrackedOutput {
         value: Some(vec![1_u8, 2, 3]),
-        diagnostics: vec![*warn],
+        diagnostics: vec![*warn.clone()],
         interface_digest: blake3_digest(b"iface"),
     };
+    let mut changed_help = payload.clone();
+    changed_help.diagnostics[0].help.push("alt fix".to_owned());
+    assert_ne!(
+        payload, changed_help,
+        "diagnostic help change must defeat Early Cutoff"
+    );
     disk.store("unit", key, &payload).expect("store envelope");
     let loaded: TrackedOutput<Vec<u8>> = disk.load("unit", key).expect("load envelope");
     assert_eq!(loaded, payload);
     assert_eq!(loaded.diagnostics.len(), 1);
     assert_eq!(loaded.diagnostics[0].code, "W-TEST-01");
+    assert_eq!(loaded.diagnostics[0].severity, "warning");
 
     // End-to-end Session C invalidation on header change matches --full --jobs 1.
     let proj = TempDir::new("session-hdr");

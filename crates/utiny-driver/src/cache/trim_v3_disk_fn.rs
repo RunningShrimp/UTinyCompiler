@@ -13,7 +13,12 @@ pub(super) fn trim_v3_disk(v3_root: &Path, max_bytes: u64) {
                 continue;
             };
             if meta.is_file() {
-                let rel = format!("{sub}/{}", entry.file_name().to_string_lossy());
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with('.') || name.ends_with(".tmp") {
+                    continue;
+                }
+                let rel = format!("{sub}/{name}");
                 files.push((meta.modified().ok(), rel, path, meta.len()));
             }
         }

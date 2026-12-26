@@ -112,7 +112,17 @@ impl Session {
     }
 
     pub(crate) fn cache_access<'a>(&'a self, input: &'a ProjectInput) -> CacheAccess<'a> {
-        CacheAccess::with_jobs(&self.cache, input, self.cache_mode, self.jobs)
+        let allow_inserted = self
+            .registry()
+            .lookup_descriptor(&input.manifest.language_profile)
+            .is_some_and(|d| d.allow_inserted_lex_spans);
+        CacheAccess::with_jobs(
+            &self.cache,
+            input,
+            self.cache_mode,
+            self.jobs,
+            allow_inserted,
+        )
     }
 
     /// Type-checks and statically validates a project without generating an executable artifact.
@@ -121,7 +131,11 @@ impl Session {
     }
 
     pub fn check_with_mode(&self, input: &ProjectInput, mode: CacheMode) -> CheckOutcome {
-        let mut cache = CacheAccess::with_jobs(&self.cache, input, mode, self.jobs);
+        let allow_inserted = self
+            .registry()
+            .lookup_descriptor(&input.manifest.language_profile)
+            .is_some_and(|d| d.allow_inserted_lex_spans);
+        let mut cache = CacheAccess::with_jobs(&self.cache, input, mode, self.jobs, allow_inserted);
         let ws = match input.capture_workspace_with_registry(self.registry()) {
             Ok(ws) => ws,
             Err(diag) => {

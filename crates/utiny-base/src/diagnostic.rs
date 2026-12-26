@@ -175,7 +175,7 @@ pub struct TruncationMeta {
     pub truncated_reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Diagnostic {
     pub code: String,
     pub category: String,

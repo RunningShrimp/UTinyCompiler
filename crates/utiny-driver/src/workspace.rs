@@ -185,11 +185,6 @@ impl ProjectInput {
         self.capture_explicit_with_registry(registry)
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn capture_explicit(&self) -> DiagnosticResult<Snapshot> {
-        self.capture_explicit_with_registry(FrontendRegistry::builtin())
-    }
-
     pub(crate) fn capture_explicit_with_registry(
         &self,
         registry: &FrontendRegistry,

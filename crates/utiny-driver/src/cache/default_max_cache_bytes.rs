@@ -148,6 +148,7 @@ pub(crate) struct CacheAccess<'a> {
     pub(super) input: &'a ProjectInput,
     pub(super) mode: CacheMode,
     pub(super) generation: u64,
+    pub(super) allow_inserted_lex_spans: bool,
     pub(crate) jobs: usize,
     pub(crate) reuse: Reuse,
 }

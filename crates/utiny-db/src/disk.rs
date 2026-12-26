@@ -45,6 +45,14 @@ impl DiskCache {
         &self.root
     }
 
+    fn valid_segment(s: &str) -> bool {
+        !s.is_empty()
+            && !s.starts_with('.')
+            && !s.contains('/')
+            && !s.contains('\\')
+            && !s.contains("..")
+    }
+
     fn entry_path(&self, namespace: &str, key: &str) -> PathBuf {
         self.root.join(namespace).join(format!("{key}.utenv"))
     }
@@ -54,6 +62,9 @@ impl DiskCache {
         namespace: &str,
         key: &str,
     ) -> Option<TrackedOutput<T>> {
+        if !Self::valid_segment(namespace) || !Self::valid_segment(key) {
+            return None;
+        }
         let path = self.entry_path(namespace, key);
         let bytes = fs::read(path).ok()?;
         let env: DiskEnvelope<T> = serde_json::from_slice(&bytes).ok()?;
@@ -69,6 +80,12 @@ impl DiskCache {
         key: &str,
         payload: &TrackedOutput<T>,
     ) -> std::io::Result<()> {
+        if !Self::valid_segment(namespace) || !Self::valid_segment(key) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid cache namespace or key segment",
+            ));
+        }
         let dir = self.root.join(namespace);
         fs::create_dir_all(&dir)?;
         #[derive(Serialize)]

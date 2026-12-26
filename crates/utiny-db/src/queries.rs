@@ -20,17 +20,7 @@ impl<T: PartialEq> PartialEq for TrackedOutput<T> {
     fn eq(&self, other: &Self) -> bool {
         self.value == other.value
             && self.interface_digest == other.interface_digest
-            && self.diagnostics.len() == other.diagnostics.len()
-            && self
-                .diagnostics
-                .iter()
-                .zip(&other.diagnostics)
-                .all(|(a, b)| {
-                    a.code == b.code
-                        && a.severity == b.severity
-                        && a.message == b.message
-                        && a.primary == b.primary
-                })
+            && self.diagnostics == other.diagnostics
     }
 }
 

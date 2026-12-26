@@ -56,11 +56,6 @@ pub(crate) fn capture_workspace_headers(
     Ok(headers)
 }
 
-#[allow(dead_code)]
-pub(crate) fn capture_workspace(input: &ProjectInput) -> DiagnosticResult<WorkspaceSnapshot> {
-    capture_workspace_with_registry(input, FrontendRegistry::builtin())
-}
-
 pub(crate) fn capture_workspace_with_registry(
     input: &ProjectInput,
     registry: &FrontendRegistry,
@@ -213,6 +208,10 @@ pub(crate) fn capture_workspace_with_registry(
         hasher.field("def");
         hasher.field(k);
         hasher.field(v);
+    }
+    for fi in &cfg.forced_includes {
+        hasher.field("fi");
+        hasher.field(fi);
     }
     for m in &modules {
         hasher.field("mod");

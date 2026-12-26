@@ -336,7 +336,7 @@ pub(crate) fn load_v2(
 
     match raw.discovery {
         Some(mode @ (DiscoveryMode::GoMod | DiscoveryMode::CompileCommands)) => {
-            return load_v2_discovered(root, raw, mode, abi, target, workspace_triple);
+            return load_v2_discovered(root, raw, mode, abi, target, workspace_triple, registry);
         }
         Some(DiscoveryMode::Explicit) | None => {}
         Some(mode) => {
@@ -422,6 +422,9 @@ pub(crate) fn load_v2(
     for inc in &raw.include_dirs {
         validate_logical_path(inc)?;
     }
+    for inc in &raw.forced_includes {
+        validate_logical_path(inc)?;
+    }
     if all_files.is_empty() {
         return Err(Diagnostic::project_config(
             "E-PROJECT-EMPTY-MANIFEST",
@@ -474,6 +477,7 @@ pub(crate) fn load_v2_discovered(
     abi: String,
     target: String,
     workspace_triple: Option<String>,
+    registry: &FrontendRegistry,
 ) -> DiagnosticResult<ProjectInput> {
     if !raw.modules.is_empty() {
         return Err(manifest_error(
@@ -481,9 +485,13 @@ pub(crate) fn load_v2_discovered(
             "list modules explicitly and drop discovery, or keep discovery and drop \"modules\"",
         ));
     }
-    if !raw.files.is_empty() || !raw.include_dirs.is_empty() || !raw.defines.is_empty() {
+    if !raw.files.is_empty()
+        || !raw.include_dirs.is_empty()
+        || !raw.defines.is_empty()
+        || !raw.forced_includes.is_empty()
+    {
         return Err(manifest_error(
-            "discovery scans the source tree; \"files\", \"include_dirs\" and \"defines\" cannot be combined with it".to_owned(),
+            "discovery scans the source tree; \"files\", \"include_dirs\", \"defines\" and \"forced_includes\" cannot be combined with it".to_owned(),
             "remove the explicit file lists, or list modules explicitly without discovery",
         ));
     }
@@ -494,6 +502,8 @@ pub(crate) fn load_v2_discovered(
         discover_compile_commands(root, cc_path)
     }?;
     let discovered_profile = input.manifest.language_profile.clone();
+    validate_profile_with_registry(&discovered_profile, registry)?;
+    validate_profile_target_pair_with_registry(&discovered_profile, &target, registry)?;
     if !raw.language_profile.is_empty() && raw.language_profile != discovered_profile {
         return Err(manifest_error(
             format!(

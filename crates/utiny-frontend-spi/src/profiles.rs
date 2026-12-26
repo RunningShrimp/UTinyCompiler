@@ -32,14 +32,6 @@ pub fn is_builtin_profile(profile: &str) -> bool {
     BUILTIN_PROFILES.contains(&profile)
 }
 
-pub fn default_entry_policy(profile: &str) -> EntrySignaturePolicy {
-    if profile.starts_with("go") || profile.starts_with("py") || profile.starts_with("rust") {
-        EntrySignaturePolicy::UnitReturn
-    } else {
-        EntrySignaturePolicy::I32Return
-    }
-}
-
 pub fn builtin_descriptor(profile: &str) -> Option<ProfileDescriptor> {
     match profile {
         C11_PROFILE => Some(ProfileDescriptor {

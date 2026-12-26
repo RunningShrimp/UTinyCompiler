@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex};
 use utiny_base::diagnostic::Diagnostic;
 use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
 use utiny_base::source::{CapturedFile, Snapshot, digest_bytes};
-use utiny_frontends::profiles::builtin_descriptor;
 use utiny_frontends::{BodyCacheV2, CachedBodyV2, LexCache, TokenSpans};
 use utiny_ir::v2::{ModuleArtifact, VerifiedModuleIrV2};
 

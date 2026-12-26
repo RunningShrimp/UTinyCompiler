@@ -80,9 +80,15 @@ pub(crate) fn prepare_cpp_unit_key(
     }
     for diag in bag.items() {
         key_buf.extend_from_slice(b"W:");
-        key_buf.extend_from_slice(diag.code.as_bytes());
-        key_buf.push(b':');
-        key_buf.extend_from_slice(diag.message.as_bytes());
+        if let Ok(encoded) = utiny_base::serde_json::to_vec(diag) {
+            key_buf.extend_from_slice(&encoded);
+        } else {
+            key_buf.extend_from_slice(diag.code.as_bytes());
+            key_buf.push(b':');
+            key_buf.extend_from_slice(diag.severity.as_bytes());
+            key_buf.push(b':');
+            key_buf.extend_from_slice(diag.message.as_bytes());
+        }
         key_buf.push(b'\n');
     }
     for (dep_id, dep_iface) in dep_interfaces {
@@ -141,13 +147,14 @@ pub(crate) fn compile_cpp_unit(ctx: &UnitCompileContext<'_>) -> FrontendUnitOutp
         if unsupported {
             continue;
         }
-        let (unit_opt, ubag) = utiny_frontend_cpreproc::preprocess_unit_bag_with_mode(
+        let (unit_opt, ubag) = utiny_frontend_cpreproc::preprocess_unit_bag_with_mode_and_forced(
             fpath,
             src,
             &header_map,
             &inc_dirs,
             &defs,
             utiny_frontend_cpreproc::CStandardMode::C23,
+            &ctx.workspace.forced_includes,
             ctx.limits,
         );
         bag.merge(ubag);

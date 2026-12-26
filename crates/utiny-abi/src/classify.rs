@@ -163,7 +163,10 @@ fn detect_hfa(layout: &TypeLayout) -> Option<(ScalarAbiKind, u8)> {
         _ => return None,
     };
     let elem_size = layout.fields[0].size;
-    if elem_size == 0 || layout.size != elem_size * (layout.fields.len() as u64) {
+    if elem_size == 0
+        || layout.align < elem_size
+        || layout.size != elem_size * (layout.fields.len() as u64)
+    {
         return None;
     }
     for (idx, field) in layout.fields.iter().enumerate() {
@@ -176,7 +179,10 @@ fn detect_hfa(layout: &TypeLayout) -> Option<(ScalarAbiKind, u8)> {
 }
 
 fn classify_wasm(layout: &TypeLayout) -> ArgPassMode {
-    if layout.fields.len() == 1 && layout.fields[0].offset == 0 {
+    if layout.fields.len() == 1
+        && layout.fields[0].offset == 0
+        && layout.size == layout.fields[0].size
+    {
         ArgPassMode::DirectScalar(layout.fields[0].kind)
     } else {
         ArgPassMode::Indirect

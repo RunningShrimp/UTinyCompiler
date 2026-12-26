@@ -478,9 +478,15 @@ fn prepare_c_unit_key(
     }
     for diag in bag.items() {
         key_buf.extend_from_slice(b"W:");
-        key_buf.extend_from_slice(diag.code.as_bytes());
-        key_buf.push(b':');
-        key_buf.extend_from_slice(diag.message.as_bytes());
+        if let Ok(encoded) = utiny_base::serde_json::to_vec(diag) {
+            key_buf.extend_from_slice(&encoded);
+        } else {
+            key_buf.extend_from_slice(diag.code.as_bytes());
+            key_buf.push(b':');
+            key_buf.extend_from_slice(diag.severity.as_bytes());
+            key_buf.push(b':');
+            key_buf.extend_from_slice(diag.message.as_bytes());
+        }
         key_buf.push(b'\n');
     }
     for (dep_id, dep_iface) in dep_interfaces {

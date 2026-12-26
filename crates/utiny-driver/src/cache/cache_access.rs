@@ -6,6 +6,7 @@ impl<'a> CacheAccess<'a> {
         input: &'a ProjectInput,
         mode: CacheMode,
         jobs: usize,
+        allow_inserted_lex_spans: bool,
     ) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -18,6 +19,7 @@ impl<'a> CacheAccess<'a> {
             input,
             mode,
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
+            allow_inserted_lex_spans,
             jobs,
             reuse,
         }
@@ -127,11 +129,9 @@ impl<'a> CacheAccess<'a> {
         }
         let entry: DiskEntry = serde_json::from_slice(&bytes).map_err(|_| "invalid_entry")?;
         let source = std::str::from_utf8(&file.bytes).map_err(|_| "invalid_entry")?;
-        let allow_inserted = builtin_descriptor(&self.input.manifest.language_profile)
-            .is_some_and(|desc| desc.allow_inserted_lex_spans);
         if entry.key != key
             || entry.digest != spans_digest(key, &entry.spans)
-            || !valid_spans(source, &entry.spans, allow_inserted)
+            || !valid_spans(source, &entry.spans, self.allow_inserted_lex_spans)
         {
             return Err("invalid_entry");
         }

@@ -2729,8 +2729,8 @@ impl<'s, 'a> Ck<'s, 'a> {
         candidates.extend(self.s.global_vars.keys().cloned());
         let best = candidates
             .iter()
-            .filter(|c| levenshtein(c, name) <= 2 && c.as_str() != name)
-            .min_by_key(|c| levenshtein(c, name))
+            .filter(|c| utiny_frontend_kit::diag::edit_distance(c, name) <= 2 && c.as_str() != name)
+            .min_by_key(|c| utiny_frontend_kit::diag::edit_distance(c, name))
             .cloned();
         let (msg, help) = match best {
             Some(b) => (
@@ -3547,24 +3547,6 @@ impl<'s, 'a> Ck<'s, 'a> {
             span: span.clone(),
         }
     }
-}
-
-// --- levenshtein_fn ---
-fn levenshtein(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut cur = vec![0usize; b.len() + 1];
-    for (i, ca) in a.iter().enumerate() {
-        cur[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            cur[j + 1] = (prev[j] + usize::from(ca != cb))
-                .min(prev[j + 1] + 1)
-                .min(cur[j] + 1);
-        }
-        std::mem::swap(&mut prev, &mut cur);
-    }
-    prev[b.len()]
 }
 
 fn common_type(a: &CppType, b: &CppType) -> CppType {

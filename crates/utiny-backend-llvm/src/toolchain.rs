@@ -515,6 +515,16 @@ impl HostToolchain {
 
         let mut eff_emit = emit_opts.clone();
         if emit == EmitKind::SharedLib {
+            if self.target.is_wasm() {
+                return Err(single_bag(backend_config_error(
+                    "E-NATIVE-EMIT-UNSUPPORTED",
+                    format!(
+                        "shared library emission is not supported for target `{}`",
+                        self.target.triple
+                    ),
+                    "emit an object file, executable, or LLVM IR for wasm32 targets",
+                )));
+            }
             eff_emit.pic = true;
         }
         if eff_emit.target_triple.is_none() {

@@ -21,7 +21,7 @@ use utiny_frontends::registry::FrontendRegistry;
 const FRONTEND_CRATES: [(&str, &[&str]); 9] = [
     ("utiny-frontend-spi", &["serde"]),
     ("utiny-stdlib", &[]),
-    ("utiny-frontends-common", &[]),
+    ("utiny-frontend-kit", &["utiny-abi"]),
     (
         "utiny-frontend-cpreproc",
         &["utiny-frontend-spi", "utiny-stdlib"],
@@ -30,32 +30,25 @@ const FRONTEND_CRATES: [(&str, &[&str]); 9] = [
         "utiny-frontend-c",
         &[
             "utiny-frontend-cpreproc",
+            "utiny-frontend-kit",
             "utiny-frontend-spi",
             "utiny-stdlib",
         ],
     ),
     (
         "utiny-frontend-go",
-        &[
-            "utiny-frontend-spi",
-            "utiny-stdlib",
-            "utiny-frontends-common",
-        ],
+        &["utiny-frontend-spi", "utiny-stdlib", "utiny-frontend-kit"],
     ),
     (
         "utiny-frontend-python",
-        &[
-            "utiny-frontend-spi",
-            "utiny-stdlib",
-            "utiny-frontends-common",
-        ],
+        &["utiny-frontend-spi", "utiny-stdlib", "utiny-frontend-kit"],
     ),
     (
         "utiny-frontend-cpp",
         &[
             "utiny-frontend-cpreproc",
             "utiny-frontend-spi",
-            "utiny-frontends-common",
+            "utiny-frontend-kit",
             "utiny-stdlib",
         ],
     ),
@@ -65,7 +58,7 @@ const FRONTEND_CRATES: [(&str, &[&str]); 9] = [
             "utiny-abi",
             "utiny-frontend-spi",
             "utiny-stdlib",
-            "utiny-frontends-common",
+            "utiny-frontend-kit",
         ],
     ),
 ];

@@ -1,6 +1,6 @@
 //! Python 3.12+ recursive-descent & Pratt parser with bounded error recovery (`SPEC-PY-001 AC-PY-02`).
 
-use utiny_frontends_common::DepthGuard;
+use utiny_frontend_kit::{DepthGuard, RecoveryBudget};
 
 use super::ast::{
     Alias, Arg, Arguments, BinOp, BoolOp, ClassDef, CmpOp, Comprehension, Constant, ExceptHandler,
@@ -22,8 +22,7 @@ pub fn parse_module(file: &str, src: &str, limits: DiagnosticLimits) -> (PyModul
         tokens,
         pos: 0,
         depth: DepthGuard::new(MAX_PARSE_DEPTH),
-        recovery_steps: 0,
-        max_recovery: limits.max_recovery_steps,
+        recovery: RecoveryBudget::from_limits(&limits),
         bag: &mut bag,
     };
     let body = parser.parse_file_stmts();
@@ -41,8 +40,7 @@ struct Parser<'a> {
     tokens: Vec<Token>,
     pos: usize,
     depth: DepthGuard,
-    recovery_steps: usize,
-    max_recovery: usize,
+    recovery: RecoveryBudget,
     bag: &'a mut DiagnosticBag,
 }
 
@@ -146,8 +144,7 @@ impl<'a> Parser<'a> {
     }
 
     fn sync_to_stmt(&mut self) {
-        self.recovery_steps += 1;
-        if self.recovery_steps > self.max_recovery {
+        if !self.recovery.try_step() {
             self.pos = self.tokens.len().saturating_sub(1);
             return;
         }
@@ -1457,12 +1454,11 @@ impl<'a> Parser<'a> {
             tokens,
             pos: 0,
             depth: DepthGuard::resumed(self.depth.depth() + 1, MAX_PARSE_DEPTH),
-            recovery_steps: self.recovery_steps,
-            max_recovery: self.max_recovery,
+            recovery: self.recovery,
             bag: self.bag,
         };
         let expr = sub.parse_star_expressions();
-        self.recovery_steps = sub.recovery_steps;
+        self.recovery = sub.recovery;
         expr
     }
 

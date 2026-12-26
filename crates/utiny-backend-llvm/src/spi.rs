@@ -128,7 +128,17 @@ pub fn backend_codegen_error(
 fn is_c_or_cpp_keyword(name: &str) -> bool {
     matches!(
         name,
-        "alignas"
+        "_Alignas"
+            | "_Alignof"
+            | "_Atomic"
+            | "_Bool"
+            | "_Complex"
+            | "_Generic"
+            | "_Imaginary"
+            | "_Noreturn"
+            | "_Static_assert"
+            | "_Thread_local"
+            | "alignas"
             | "alignof"
             | "auto"
             | "bool"
@@ -272,14 +282,14 @@ pub fn emit_ssa_c_header(module: &SsaModule<Verified>) -> DiagnosticResult<Strin
     let mut functions = Vec::with_capacity(exported.len());
 
     for func in exported {
-        if !is_valid_c_symbol(&func.name) {
+        if !is_valid_c_symbol(&func.name) || is_c_or_cpp_keyword(&func.name) {
             return Err(backend_config_error(
                 "E-ABI-SYMBOL-INVALID",
                 format!(
-                    "exported symbol `{}` is not a valid C identifier",
+                    "exported symbol `{}` is not a valid C identifier or is a reserved keyword",
                     func.name
                 ),
-                "rename the export to [A-Za-z_][A-Za-z0-9_]*",
+                "rename the export to a non-keyword [A-Za-z_][A-Za-z0-9_]* identifier",
             ));
         }
         collect_header_type(tt, &names, func.ret_ty, &mut visited, &mut emitted_types)?;

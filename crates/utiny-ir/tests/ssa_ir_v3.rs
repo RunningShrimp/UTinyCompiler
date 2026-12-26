@@ -1241,3 +1241,48 @@ fn test_v2_ir_visitor_02_linker_externdecl_global_weak_precedence_and_internal_c
         }
     );
 }
+
+#[test]
+fn test_v2_ir_hardening_deep_type_chain_and_calling_conv_mismatch() {
+    // 1. Deep non-cyclic array chain exceeding MAX_SSA_TYPE_DEPTH is rejected cleanly without stack overflow.
+    let mut b = SsaModuleBuilder::new("deep-chain", X86_64);
+    let mut cur = SsaTypeTable::I8;
+    for _ in 0..=utiny_ir::ssa::MAX_SSA_TYPE_DEPTH + 10 {
+        cur = b.intern_type(SsaType::Array { elem: cur, len: 1 });
+    }
+    let err = verify_ssa(b.finish()).expect_err("deep non-cyclic type chain must fail");
+    assert!(
+        codes(&err).contains(&"E-SSA-TYPE-TABLE"),
+        "expected E-SSA-TYPE-TABLE, got {:?}",
+        codes(&err)
+    );
+
+    // 2. Cross-module calling convention mismatch emits E-SSA-CALL.
+    let mut ma = SsaModuleBuilder::new("cc-a", X86_64);
+    let _da = ma.declare_function(
+        "target_fn",
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    let va = verify_ssa(ma.finish()).expect("cc-a verifies");
+
+    let mut mb = SsaModuleBuilder::new("cc-b", X86_64);
+    let _db = mb.declare_function(
+        "target_fn",
+        CallingConv::Fast,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    let vb = verify_ssa(mb.finish()).expect("cc-b verifies");
+
+    let link_err = link_ssa_modules("cc-mismatch", &[va, vb])
+        .expect_err("cross-module CallingConv mismatch must fail");
+    assert!(
+        codes(&link_err).contains(&"E-SSA-CALL"),
+        "expected E-SSA-CALL, got {:?}",
+        codes(&link_err)
+    );
+}

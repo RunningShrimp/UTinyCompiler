@@ -80,11 +80,11 @@ pub fn build_static_archive(
     let mut summaries = Vec::with_capacity(members.len());
     let mut chosen_format: Option<ArchiveFormat> = None;
     for member in members {
-        if member.name.contains('\0') || member.name.contains('\n') {
+        if member.name.is_empty() || member.name.contains('\0') || member.name.contains('\n') {
             return Err(backend_codegen_error(
                 "E-NATIVE-LINKER-FAILED",
                 format!("invalid archive member name {:?}", member.name),
-                "use plain file names without NUL or newline characters",
+                "use non-empty plain file names without NUL or newline characters",
             ));
         }
         let (summary, fmt) = if is_wasm_target && member.bytes.starts_with(b"\0asm") {
@@ -377,7 +377,7 @@ fn build_bsd_archive(
             let mut ext_name = member.name.as_bytes().to_vec();
             ext_name.push(0);
             // Align the Mach-O member payload itself to an 8-byte archive offset for ld64.
-            while (payload_start + ext_name.len()) % 8 != 0 {
+            while checked_add(payload_start, ext_name.len(), "BSD ext name align")? % 8 != 0 {
                 ext_name.push(0);
             }
             let ext_len = ext_name.len();

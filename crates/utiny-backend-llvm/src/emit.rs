@@ -174,6 +174,8 @@ struct FnAbiSig {
     ret: RetAbi,
     params: Vec<ParamAbi>,
     variadic: bool,
+    rem_gpr: usize,
+    rem_xmm: usize,
 }
 
 struct ModuleEmitter<'a> {
@@ -379,11 +381,21 @@ impl<'a> ModuleEmitter<'a> {
                 llvm_ty: self.ty_str(ret_ty),
             }
         };
+        let mut rem_gpr: usize = if matches!(ret, RetAbi::Indirect { .. }) {
+            5
+        } else {
+            6
+        };
+        let mut rem_xmm: usize = 8;
+        let is_sysv64 = use_c_abi && self.target.cc_id == CcId::Sysv64;
         let mut pabis = Vec::with_capacity(params.len());
         for &pty in params {
             if use_c_abi && is_aggregate(&self.data.types, pty) {
-                pabis.push(self.classify_param_agg(pty)?);
+                pabis.push(self.classify_param_agg(pty, &mut rem_gpr, &mut rem_xmm)?);
             } else {
+                if is_sysv64 {
+                    consume_sysv64_scalar(&self.data.types, pty, &mut rem_gpr, &mut rem_xmm);
+                }
                 pabis.push(ParamAbi::Direct {
                     llvm_ty: self.ty_str(pty),
                 });
@@ -393,10 +405,17 @@ impl<'a> ModuleEmitter<'a> {
             ret,
             params: pabis,
             variadic,
+            rem_gpr,
+            rem_xmm,
         })
     }
 
-    fn classify_param_agg(&self, ty: TypeId) -> DiagnosticResult<ParamAbi> {
+    fn classify_param_agg(
+        &self,
+        ty: TypeId,
+        rem_gpr: &mut usize,
+        rem_xmm: &mut usize,
+    ) -> DiagnosticResult<ParamAbi> {
         let layout = flatten_ssa_layout(&self.data.types, &self.target, ty).ok_or_else(|| {
             backend_codegen_error(
                 "E-ABI-CC-UNSUPPORTED",
@@ -412,15 +431,55 @@ impl<'a> ModuleEmitter<'a> {
             )
         })?;
         let agg_llvm = self.ty_str(ty);
+        let is_sysv64 = self.target.cc_id == CcId::Sysv64;
         Ok(match plan.mode {
             ArgPassMode::Empty => ParamAbi::Empty,
-            ArgPassMode::DirectScalar(k) => ParamAbi::DirectScalar {
-                llvm_ty: scalar_llvm(k).to_owned(),
-            },
+            ArgPassMode::DirectScalar(k) => {
+                if is_sysv64 {
+                    let (need_gpr, need_xmm) = match k {
+                        ScalarAbiKind::Float(_) => (0, 1),
+                        ScalarAbiKind::Int(bits) if bits > 64 => {
+                            (usize::from(bits).div_ceil(64), 0)
+                        }
+                        ScalarAbiKind::Int(_) | ScalarAbiKind::Pointer => (1, 0),
+                    };
+                    if need_gpr > *rem_gpr || need_xmm > *rem_xmm {
+                        return Ok(ParamAbi::Indirect {
+                            agg_llvm,
+                            byval: true,
+                            align: layout.align.max(8),
+                        });
+                    }
+                    *rem_gpr -= need_gpr;
+                    *rem_xmm -= need_xmm;
+                }
+                ParamAbi::DirectScalar {
+                    llvm_ty: scalar_llvm(k).to_owned(),
+                }
+            }
             ArgPassMode::Hfa { elem, count } => ParamAbi::Hfa {
                 llvm_ty: format!("[{count} x {}]", scalar_llvm(elem)),
             },
             ArgPassMode::Direct(classes) => {
+                if is_sysv64 {
+                    let need_gpr = classes
+                        .iter()
+                        .filter(|c| matches!(c, AbiClass::Integer))
+                        .count();
+                    let need_xmm = classes
+                        .iter()
+                        .filter(|c| matches!(c, AbiClass::Float))
+                        .count();
+                    if need_gpr > *rem_gpr || need_xmm > *rem_xmm {
+                        return Ok(ParamAbi::Indirect {
+                            agg_llvm,
+                            byval: true,
+                            align: layout.align.max(8),
+                        });
+                    }
+                    *rem_gpr -= need_gpr;
+                    *rem_xmm -= need_xmm;
+                }
                 let (buf_bytes, chunks) = direct_chunks(
                     self.target.cc_id,
                     layout.size,
@@ -1490,6 +1549,9 @@ impl<'a> ModuleEmitter<'a> {
             sret_slot = Some((slot, agg_llvm.clone(), *align));
         }
 
+        let mut rem_gpr = sig.rem_gpr;
+        let mut rem_xmm = sig.rem_xmm;
+        let is_sysv64 = Self::uses_c_abi(cc) && self.target.cc_id == CcId::Sysv64;
         for (idx, &arg) in args.iter().enumerate() {
             let arg_ty_id = self.val_ty_id(func, arg);
             let arg_llvm = self.ty_str(arg_ty_id);
@@ -1506,7 +1568,7 @@ impl<'a> ModuleEmitter<'a> {
                     dbg,
                 );
             } else if Self::uses_c_abi(cc) && is_aggregate(&self.data.types, arg_ty_id) {
-                let extra_abi = self.classify_param_agg(arg_ty_id)?;
+                let extra_abi = self.classify_param_agg(arg_ty_id, &mut rem_gpr, &mut rem_xmm)?;
                 self.emit_call_arg(
                     out,
                     allocas,
@@ -1518,6 +1580,9 @@ impl<'a> ModuleEmitter<'a> {
                     dbg,
                 );
             } else {
+                if is_sysv64 {
+                    consume_sysv64_scalar(&self.data.types, arg_ty_id, &mut rem_gpr, &mut rem_xmm);
+                }
                 call_args.push(format!("{arg_llvm} {arg_repr}"));
             }
         }
@@ -2052,6 +2117,29 @@ fn collect_flat_fields(
     }
 }
 
+fn consume_sysv64_scalar(
+    types: &SsaTypeTable,
+    ty: TypeId,
+    rem_gpr: &mut usize,
+    rem_xmm: &mut usize,
+) {
+    match types.get(ty) {
+        Some(SsaType::Float(_)) => *rem_xmm = rem_xmm.saturating_sub(1),
+        Some(SsaType::Int { bits }) => {
+            let need = if *bits > 64 {
+                usize::from(*bits).div_ceil(64)
+            } else {
+                1
+            };
+            if need <= *rem_gpr {
+                *rem_gpr -= need;
+            }
+        }
+        Some(SsaType::Ptr) => *rem_gpr = rem_gpr.saturating_sub(1),
+        _ => {}
+    }
+}
+
 fn direct_chunks(
     cc: CcId,
     size: u64,
@@ -2087,7 +2175,13 @@ fn direct_chunks(
                             "<2 x float>".to_owned()
                         }
                         AbiClass::Float => "double".to_owned(),
-                        AbiClass::Integer | AbiClass::Memory => int_chunk_llvm(occ_end).to_owned(),
+                        AbiClass::Integer | AbiClass::Memory => {
+                            if idx + 1 < classes.len() && matches!(cls, AbiClass::Integer) {
+                                "i64".to_owned()
+                            } else {
+                                int_chunk_llvm(occ_end).to_owned()
+                            }
+                        }
                     };
                     (off, llvm)
                 })

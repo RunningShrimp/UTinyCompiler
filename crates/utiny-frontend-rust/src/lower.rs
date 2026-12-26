@@ -1,7 +1,7 @@
 //! Rust 2024 -> `utiny.ir.v2` lowering (deterministic Drop RAII, TaggedEnum, Rc/RefCell,
 //! closures, iterators, `dyn Trait` dynamic dispatch) — see `SPEC-RUST-001` & `ADR-017`.
 
-use utiny_frontends_common::ScopeStack;
+use utiny_frontend_kit::ScopeStack;
 
 use super::ast::{
     BinOp, Block, Expr, ExprKind, LitExpr, MatchArm, Pattern, PatternKind, Stmt, StmtKind, UnaryOp,

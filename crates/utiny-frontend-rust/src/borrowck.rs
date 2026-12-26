@@ -1,7 +1,7 @@
 //! `rustc`-grade ownership / move / borrow / lifetime checker for `rust2024/0.1`
 //! (NLL approximation via CFG liveness with bounded two-pass loop handling).
 
-use utiny_frontends_common::ScopeStack;
+use utiny_frontend_kit::ScopeStack;
 
 use super::ast::{Block, Expr, ExprKind, Pattern, PatternKind, Stmt, StmtKind, UnaryOp};
 use super::sema::{err_span, span_key_pub};

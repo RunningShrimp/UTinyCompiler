@@ -12,7 +12,7 @@ members = [
     "crates/utiny-abi",
     "crates/utiny-db",
     "crates/utiny-ir",
-    "crates/utiny-frontends-common",
+    "crates/utiny-frontend-kit",
     "crates/utiny-frontend-spi",
     "crates/utiny-stdlib",
     "crates/utiny-frontend-cpreproc",
@@ -33,7 +33,7 @@ default-members = [
     "crates/utiny-abi",
     "crates/utiny-db",
     "crates/utiny-ir",
-    "crates/utiny-frontends-common",
+    "crates/utiny-frontend-kit",
     "crates/utiny-frontend-spi",
     "crates/utiny-stdlib",
     "crates/utiny-frontend-cpreproc",
@@ -68,7 +68,7 @@ utiny-abi = { path = "crates/utiny-abi" }
 utiny-db = { path = "crates/utiny-db" }
 utiny-ir = { path = "crates/utiny-ir" }
 utiny-frontend-spi = { path = "crates/utiny-frontend-spi" }
-utiny-frontends-common = { path = "crates/utiny-frontends-common" }
+utiny-frontend-kit = { path = "crates/utiny-frontend-kit" }
 utiny-stdlib = { path = "crates/utiny-stdlib" }
 utiny-frontend-cpreproc = { path = "crates/utiny-frontend-cpreproc" }
 utiny-frontend-c = { path = "crates/utiny-frontend-c" }

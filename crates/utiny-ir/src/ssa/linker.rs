@@ -6,7 +6,7 @@ use utiny_base::diagnostic::Diagnostic;
 use utiny_base::diagnostic_bag::DiagnosticBag;
 
 use crate::ssa::arena::{FuncId, GlobalId, TypeId};
-use crate::ssa::inst::Linkage;
+use crate::ssa::inst::{CallingConv, Linkage};
 use crate::ssa::module::{SsaModule, SsaModuleData, Verified};
 use crate::ssa::types::{SsaType, SsaTypeTable};
 use crate::ssa::verify::verify_ssa;
@@ -43,7 +43,7 @@ struct GlobalWinner {
 struct FuncWinner {
     slot: FuncId,
     linkage: Linkage,
-    sig: (Vec<TypeId>, TypeId, bool),
+    sig: (Vec<TypeId>, TypeId, bool, CallingConv),
     owner: (usize, u32),
 }
 
@@ -148,6 +148,7 @@ pub fn link_ssa_modules(
                 f.params.iter().map(|p| tmap[p.ty.0 as usize]).collect(),
                 tmap[f.ret_ty.0 as usize],
                 f.variadic,
+                f.calling_conv,
             );
             let fid = if f.linkage == Linkage::Internal {
                 let mut cloned = f.clone();
@@ -283,7 +284,7 @@ fn resolve_func_slot(
     out: &mut SsaModuleData,
     winners: &mut BTreeMap<String, FuncWinner>,
     f: &crate::ssa::module::SsaFunction,
-    sig: (Vec<TypeId>, TypeId, bool),
+    sig: (Vec<TypeId>, TypeId, bool, CallingConv),
     owner: (usize, u32),
     bag: &mut DiagnosticBag,
 ) -> FuncId {
@@ -292,8 +293,8 @@ fn resolve_func_slot(
             bag.push_boxed(Diagnostic::ir_invalid(
                 "E-SSA-CALL",
                 "link",
-                format!("function `{}` signature mismatch across modules", f.name),
-                "declare matching parameter and return types across modules",
+                format!("function `{}` signature or calling convention mismatch across modules", f.name),
+                "declare matching parameter types, return type, variadic flag, and calling convention across modules",
             ));
             return w.slot;
         }

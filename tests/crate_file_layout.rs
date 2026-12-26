@@ -90,16 +90,26 @@ fn crate_src_files(root: &Path) -> BTreeMap<String, String> {
     files
 }
 
-/// Count files containing a trimmed line equal to `use super::*;`,
-/// `pub use super::*;`, or `pub(super) use super::*;` versus total files.
+/// Count files containing `use super::*;` / `pub use super::*;` /
+/// `pub(super) use super::*;` / `pub(crate) use super::*;` (including trailing
+/// `//` comments and `{*}` brace form) versus total files.
 fn use_super_glob_ratio(files: &BTreeMap<String, String>) -> (usize, usize) {
     let count = files
         .values()
         .filter(|text| {
             text.lines().any(|line| {
+                let code = line.split("//").next().unwrap_or("").trim();
+                let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
                 matches!(
-                    line.trim(),
-                    "use super::*;" | "pub use super::*;" | "pub(super) use super::*;"
+                    compact.as_str(),
+                    "usesuper::*;"
+                        | "pubusesuper::*;"
+                        | "pub(super)usesuper::*;"
+                        | "pub(crate)usesuper::*;"
+                        | "usesuper::{*};"
+                        | "pubusesuper::{*};"
+                        | "pub(super)usesuper::{*};"
+                        | "pub(crate)usesuper::{*};"
                 )
             })
         })
@@ -108,7 +118,7 @@ fn use_super_glob_ratio(files: &BTreeMap<String, String>) -> (usize, usize) {
 }
 
 /// Match mechanical split filenames produced by the repealed 300-line splitter:
-/// `*_fn.rs`, `*_pub_fn.rs`, or `*_[0-9].rs`.
+/// `*_fn.rs`, `*_pub_fn.rs`, or `*_[0-9]+.rs`.
 fn is_mechanical_split_name(file_name: &str) -> bool {
     let Some(stem) = file_name.strip_suffix(".rs") else {
         return false;
@@ -116,7 +126,52 @@ fn is_mechanical_split_name(file_name: &str) -> bool {
     if stem.ends_with("_fn") || stem.ends_with("_pub_fn") {
         return true;
     }
-    matches!(stem.as_bytes(), [.., b'_', d] if d.is_ascii_digit())
+    if let Some((prefix, suffix)) = stem.rsplit_once('_') {
+        if !prefix.is_empty()
+            && !suffix.is_empty()
+            && suffix.bytes().all(|b| b.is_ascii_digit())
+            && !matches!(stem, "x86_64" | "aarch_64" | "utf_8")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Strip `//` line comments and `/* ... */` block comments from Rust source.
+fn strip_rust_comments(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    let mut block_depth = 0usize;
+    while i < bytes.len() {
+        if block_depth > 0 {
+            if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                block_depth += 1;
+                i += 2;
+            } else if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                block_depth -= 1;
+                i += 2;
+            } else {
+                if bytes[i] == b'\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+        } else if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            block_depth = 1;
+            i += 2;
+        } else {
+            let ch = src[i..].chars().next().expect("valid utf8 boundary");
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
 }
 
 #[test]
@@ -133,8 +188,11 @@ fn test_arch_02_crate_src_file_count_within_budget() {
 #[test]
 fn test_arch_03_use_super_glob_count_detects_violation() {
     let synthetic = BTreeMap::from([
-        ("a.rs".to_owned(), "  use super::*;\nfn a() {}\n".to_owned()),
-        ("b.rs".to_owned(), "pub(super) use super::*;\n".to_owned()),
+        (
+            "a.rs".to_owned(),
+            "  use super::*; // trailing comment\nfn a() {}\n".to_owned(),
+        ),
+        ("b.rs".to_owned(), "pub(crate) use super::{*};\n".to_owned()),
     ]);
     let (count, total) = use_super_glob_ratio(&synthetic);
     assert_eq!((count, total), (2, 2));
@@ -173,6 +231,7 @@ fn test_arch_04_is_mechanical_split_name_detects_patterns() {
         "lower_expr_fn.rs",
         "collect_free_paths_pub_fn.rs",
         "foo_2.rs",
+        "foo_10.rs",
         "type_entries_1.rs",
         "sema_0.rs",
     ] {
@@ -230,26 +289,57 @@ fn test_arch_04_no_new_mechanical_split_filenames() {
 #[test]
 fn test_arch_05_frontend_spi_has_zero_unreachable() {
     let root = workspace_root();
-    let spi_src = root.join("crates/utiny-frontend-spi/src");
-    assert!(spi_src.is_dir(), "expected {}", spi_src.display());
-    let mut files = BTreeMap::new();
-    rust_files(&spi_src, root, &mut files);
-    assert!(!files.is_empty(), "expected SPI source files");
     let mut violations = Vec::new();
-    for (rel, text) in files {
-        for (idx, line) in text.lines().enumerate() {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with("//") {
-                continue;
-            }
-            if trimmed.contains("unreachable!(") {
-                violations.push(format!("{rel}:{}: {trimmed}", idx + 1));
+    for crate_name in ["utiny-frontend-spi", "utiny-frontends"] {
+        let src = root.join("crates").join(crate_name).join("src");
+        assert!(src.is_dir(), "expected {}", src.display());
+        let mut files = BTreeMap::new();
+        rust_files(&src, root, &mut files);
+        assert!(!files.is_empty(), "expected source files in {crate_name}");
+        for (rel, text) in files {
+            let cleaned = strip_rust_comments(&text);
+            for (idx, line) in cleaned.lines().enumerate() {
+                let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+                if compact.contains("unreachable!(")
+                    || compact.contains("unreachable!{")
+                    || compact.contains("unreachable![")
+                {
+                    violations.push(format!("{rel}:{}: {}", idx + 1, line.trim()));
+                }
             }
         }
     }
     assert!(
         violations.is_empty(),
-        "TEST-ARCH-05: utiny-frontend-spi must contain zero unreachable!() macros:\n  {}",
+        "TEST-ARCH-05: SPI and facade must contain zero unreachable!() macros:\n  {}",
+        violations.join("\n  ")
+    );
+}
+
+#[test]
+fn test_arch_06_single_levenshtein_source_of_truth() {
+    let files = crate_src_files(workspace_root());
+    let mut violations = Vec::new();
+    for (rel, text) in files {
+        if rel.ends_with("crates/utiny-base/src/diagnostic.rs") {
+            continue;
+        }
+        let cleaned = strip_rust_comments(&text);
+        if cleaned.contains("fn levenshtein(") || cleaned.contains("fn levenshtein_distance(") {
+            violations.push(format!("{rel}: defines duplicate levenshtein function"));
+        }
+        if let Some(pos) = cleaned.find("fn edit_distance(") {
+            let tail = &cleaned[pos..cleaned.len().min(pos + 600)];
+            if tail.contains("std::mem::swap(&mut prev, &mut cur)") {
+                violations.push(format!(
+                    "{rel}: re-implements Levenshtein DP loop in edit_distance"
+                ));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "TEST-ARCH-06: duplicate Levenshtein implementation(s) found:\n  {}",
         violations.join("\n  ")
     );
 }
@@ -326,6 +416,7 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
         &[
             "utiny-base",
             "utiny-frontend-cpreproc",
+            "utiny-frontend-kit",
             "utiny-frontend-spi",
             "utiny-ir",
             "utiny-stdlib",
@@ -336,8 +427,8 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
         &[
             "utiny-base",
             "utiny-frontend-cpreproc",
+            "utiny-frontend-kit",
             "utiny-frontend-spi",
-            "utiny-frontends-common",
             "utiny-ir",
             "utiny-stdlib",
         ],
@@ -350,18 +441,22 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
         "utiny-frontend-go",
         &[
             "utiny-base",
+            "utiny-frontend-kit",
             "utiny-frontend-spi",
-            "utiny-frontends-common",
             "utiny-ir",
             "utiny-stdlib",
         ],
     ),
     (
+        "utiny-frontend-kit",
+        &["utiny-abi", "utiny-base", "utiny-ir"],
+    ),
+    (
         "utiny-frontend-python",
         &[
             "utiny-base",
+            "utiny-frontend-kit",
             "utiny-frontend-spi",
-            "utiny-frontends-common",
             "utiny-ir",
             "utiny-stdlib",
         ],
@@ -371,8 +466,8 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
         &[
             "utiny-abi",
             "utiny-base",
+            "utiny-frontend-kit",
             "utiny-frontend-spi",
-            "utiny-frontends-common",
             "utiny-ir",
             "utiny-stdlib",
         ],
@@ -393,7 +488,6 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
             "utiny-stdlib",
         ],
     ),
-    ("utiny-frontends-common", &["utiny-base"]),
     (
         "utiny-ir",
         &["serde", "serde_json", "sha2", "utiny-abi", "utiny-base"],

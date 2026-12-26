@@ -1,6 +1,6 @@
 //! Rust 2024 Recursive-Descent + Pratt Expression Parser with bounded multi-error recovery.
 
-use utiny_frontends_common::DepthGuard;
+use utiny_frontend_kit::{DepthGuard, RecoveryBudget};
 
 use super::ast::{
     AssocTypeDecl, Attr, BinOp, Block, CrateFile, EnumItem, Expr, ExprKind, FieldDef, FieldPattern,
@@ -545,8 +545,7 @@ pub fn parse_file(
         pos: 0,
         pending_gt: false,
         depth: DepthGuard::new(MAX_PARSE_DEPTH),
-        recovery_steps: 0,
-        max_recovery_steps: limits.max_recovery_steps,
+        recovery: RecoveryBudget::from_limits(&limits),
         bag,
     };
     p.parse_crate_file()
@@ -558,8 +557,7 @@ struct Parser<'a> {
     pos: usize,
     pending_gt: bool,
     depth: DepthGuard,
-    recovery_steps: usize,
-    max_recovery_steps: usize,
+    recovery: RecoveryBudget,
     bag: &'a mut DiagnosticBag,
 }
 
@@ -706,7 +704,7 @@ impl<'a> Parser<'a> {
     fn recover_to_item_boundary(&mut self) {
         self.pending_gt = false;
         let mut steps = 0;
-        while !self.at_eof() && self.recovery_steps < self.max_recovery_steps && steps < 64 {
+        while !self.at_eof() && !self.recovery.is_exhausted() && steps < 64 {
             if matches!(
                 self.peek().kind,
                 TokenKind::Semi | TokenKind::RBrace | TokenKind::Pound
@@ -719,14 +717,14 @@ impl<'a> Parser<'a> {
             }
             self.advance();
             steps += 1;
-            self.recovery_steps += 1;
+            let _ = self.recovery.try_step();
         }
     }
 
     fn recover_to_stmt_boundary(&mut self) {
         self.pending_gt = false;
         let mut steps = 0;
-        while !self.at_eof() && self.recovery_steps < self.max_recovery_steps && steps < 64 {
+        while !self.at_eof() && !self.recovery.is_exhausted() && steps < 64 {
             if matches!(self.peek().kind, TokenKind::Semi | TokenKind::RBrace) {
                 if self.peek().kind == TokenKind::Semi {
                     self.advance();
@@ -735,7 +733,7 @@ impl<'a> Parser<'a> {
             }
             self.advance();
             steps += 1;
-            self.recovery_steps += 1;
+            let _ = self.recovery.try_step();
         }
     }
 
@@ -1965,8 +1963,7 @@ pub fn parse_matches_macro_args(
         pos: 0,
         pending_gt: false,
         depth: DepthGuard::new(MAX_PARSE_DEPTH),
-        recovery_steps: 0,
-        max_recovery_steps: limits.max_recovery_steps,
+        recovery: RecoveryBudget::from_limits(&limits),
         bag,
     };
     let scrutinee = p.parse_expr(true);
@@ -3336,8 +3333,7 @@ pub fn parse_macro_arg_exprs(
         pos: 0,
         pending_gt: false,
         depth: DepthGuard::new(MAX_PARSE_DEPTH),
-        recovery_steps: 0,
-        max_recovery_steps: limits.max_recovery_steps,
+        recovery: RecoveryBudget::from_limits(&limits),
         bag,
     };
     let mut out = Vec::new();
@@ -3387,8 +3383,7 @@ pub fn parse_vec_macro_args(
         pos: 0,
         pending_gt: false,
         depth: DepthGuard::new(MAX_PARSE_DEPTH),
-        recovery_steps: 0,
-        max_recovery_steps: limits.max_recovery_steps,
+        recovery: RecoveryBudget::from_limits(&limits),
         bag,
     };
     let first = p.parse_expr(true);
@@ -3625,7 +3620,7 @@ impl<'a> Parser<'a> {
 mod fix09_stmt_attr_tests {
     use super::Parser;
     use crate::parser::MAX_PARSE_DEPTH;
-    use utiny_frontends_common::DepthGuard;
+    use utiny_frontend_kit::{DepthGuard, RecoveryBudget};
 
     /// Parses `src` as a block and returns (statement count, has tail, no syntax errors).
     fn parse_block_from(src: &str) -> (usize, bool, bool) {
@@ -3638,8 +3633,7 @@ mod fix09_stmt_attr_tests {
             pos: 0,
             pending_gt: false,
             depth: DepthGuard::new(MAX_PARSE_DEPTH),
-            recovery_steps: 0,
-            max_recovery_steps: limits.max_recovery_steps,
+            recovery: RecoveryBudget::from_limits(&limits),
             bag: &mut bag,
         };
         let block = p.parse_block();

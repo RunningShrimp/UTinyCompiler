@@ -2,7 +2,7 @@
 
 use super::ast::ClassMember;
 use super::ast::Item;
-use utiny_frontends_common::DepthGuard;
+use utiny_frontend_kit::DepthGuard;
 
 use super::ast::*;
 use super::lexer::{Span, Token, TokenKind};

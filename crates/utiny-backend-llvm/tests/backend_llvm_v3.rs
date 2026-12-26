@@ -1851,3 +1851,327 @@ int main(void) {
         "{link_args:?}"
     );
 }
+
+#[test]
+fn test_v2_abi_sysv64_reg_exhaustion_downgrades_to_byval() {
+    let tmp = TempDir::new("sysv64_reg_exhaust");
+    let mut b = SsaModuleBuilder::new("reg_exhaust", X86_64);
+    let pair_i64 = b.intern_type(SsaType::Struct {
+        name: Some("PairI64".to_owned()),
+        fields: vec![SsaTypeTable::I64, SsaTypeTable::I64],
+        packed: false,
+    });
+    // Non-tail eightbyte has occupied end 5 (i32 @ 0..4, i8 @ 4..5, pad @ 5..8, i64 @ 8..16).
+    let pad_pair = b.intern_type(SsaType::Struct {
+        name: Some("PadPair".to_owned()),
+        fields: vec![SsaTypeTable::I32, SsaTypeTable::I8, SsaTypeTable::I64],
+        packed: false,
+    });
+    let check_overflow = b.declare_function(
+        "check_overflow",
+        CallingConv::C,
+        vec![
+            SsaTypeTable::I64,
+            SsaTypeTable::I64,
+            SsaTypeTable::I64,
+            SsaTypeTable::I64,
+            SsaTypeTable::I64,
+            pair_i64,
+            SsaTypeTable::I64,
+        ],
+        SsaTypeTable::I32,
+        false,
+    );
+    let check_padded = b.declare_function(
+        "check_padded",
+        CallingConv::C,
+        vec![pad_pair],
+        SsaTypeTable::I32,
+        false,
+    );
+
+    let mut main_f = b.begin_function(
+        "main",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    let entry = main_f.new_block("entry");
+    main_f.set_entry(entry);
+
+    let c = |f: &mut utiny_ir::ssa::FuncBuilder, ty, value| {
+        f.emit(entry, ty, utiny_ir::ssa::Inst::ConstInt { ty, value })
+    };
+    let a1 = c(&mut main_f, SsaTypeTable::I64, 1);
+    let a2 = c(&mut main_f, SsaTypeTable::I64, 2);
+    let a3 = c(&mut main_f, SsaTypeTable::I64, 3);
+    let a4 = c(&mut main_f, SsaTypeTable::I64, 4);
+    let a5 = c(&mut main_f, SsaTypeTable::I64, 5);
+    let p0 = c(&mut main_f, SsaTypeTable::I64, 11);
+    let p1 = c(&mut main_f, SsaTypeTable::I64, 22);
+    let tail = c(&mut main_f, SsaTypeTable::I64, 99);
+
+    let pair_slot = main_f.emit(
+        entry,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::Alloca {
+            ty: pair_i64,
+            align: 8,
+        },
+    );
+    for (idx, val) in [p0, p1].into_iter().enumerate() {
+        let fp = main_f.emit(
+            entry,
+            SsaTypeTable::PTR,
+            utiny_ir::ssa::Inst::Gep {
+                base: pair_slot,
+                base_ty: pair_i64,
+                indices: vec![GepIndex::Field(idx as u32)],
+            },
+        );
+        main_f.emit(
+            entry,
+            SsaTypeTable::VOID,
+            utiny_ir::ssa::Inst::Store {
+                ptr: fp,
+                val,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+    }
+    let pair_val = main_f.emit(
+        entry,
+        pair_i64,
+        utiny_ir::ssa::Inst::Load {
+            ptr: pair_slot,
+            ty: pair_i64,
+            align: 8,
+            volatile: false,
+            atomic: None,
+        },
+    );
+
+    let r1 = main_f.emit(
+        entry,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::Call {
+            callee: check_overflow,
+            args: vec![a1, a2, a3, a4, a5, pair_val, tail],
+        },
+    );
+
+    let pad_slot = main_f.emit(
+        entry,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::Alloca {
+            ty: pad_pair,
+            align: 8,
+        },
+    );
+    let f_i32 = c(&mut main_f, SsaTypeTable::I32, 0x1234_5678);
+    let f_i8 = c(&mut main_f, SsaTypeTable::I8, 0x5a);
+    let f_i64 = c(&mut main_f, SsaTypeTable::I64, 0x0102_0304_0506_0708);
+    for (idx, val, align) in [(0, f_i32, 4), (1, f_i8, 1), (2, f_i64, 8)] {
+        let fp = main_f.emit(
+            entry,
+            SsaTypeTable::PTR,
+            utiny_ir::ssa::Inst::Gep {
+                base: pad_slot,
+                base_ty: pad_pair,
+                indices: vec![GepIndex::Field(idx)],
+            },
+        );
+        main_f.emit(
+            entry,
+            SsaTypeTable::VOID,
+            utiny_ir::ssa::Inst::Store {
+                ptr: fp,
+                val,
+                align,
+                volatile: false,
+                atomic: None,
+            },
+        );
+    }
+    let pad_val = main_f.emit(
+        entry,
+        pad_pair,
+        utiny_ir::ssa::Inst::Load {
+            ptr: pad_slot,
+            ty: pad_pair,
+            align: 8,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let r2 = main_f.emit(
+        entry,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::Call {
+            callee: check_padded,
+            args: vec![pad_val],
+        },
+    );
+    let sum = main_f.emit(
+        entry,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::BinOp {
+            op: BinOp::Add,
+            lhs: r1,
+            rhs: r2,
+        },
+    );
+    main_f.terminate(entry, Term::Ret(Some(sum)));
+    b.finish_function(main_f);
+
+    let verified = verify_ssa(b.finish()).expect("reg exhaustion module verifies");
+    let emitted = LlvmSsaEmitter
+        .emit(&verified, &EmitOpts::default())
+        .expect("emit succeeds");
+    assert!(
+        emitted.llvm_ir.contains("byval(%PairI64) align 8"),
+        "PairI64 must downgrade to byval when only 1 GPR remains:\n{}",
+        emitted.llvm_ir
+    );
+    assert!(
+        emitted
+            .llvm_ir
+            .contains("declare i32 @check_padded(i64, i64)"),
+        "non-tail SysV64 integer eightbyte must emit i64:\n{}",
+        emitted.llvm_ir
+    );
+
+    let tc = host_toolchain(X86_64);
+    let main_obj = tmp.path("main.o");
+    tc.build_module(
+        &LlvmSsaEmitter,
+        &verified,
+        EmitKind::Object,
+        &main_obj,
+        &EmitOpts::default(),
+        &LinkOpts::default(),
+    )
+    .expect("compile main.o");
+
+    let callee_c = tmp.path("callee.c");
+    fs::write(
+        &callee_c,
+        r#"
+#include <stdint.h>
+struct PairI64 { int64_t a; int64_t b; };
+struct PadPair { int32_t x; int8_t y; int64_t z; };
+int check_overflow(
+    int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5,
+    struct PairI64 p, int64_t tail
+) {
+    if (a1 != 1 || a2 != 2 || a3 != 3 || a4 != 4 || a5 != 5) return 1;
+    if (p.a != 11 || p.b != 22) return 2;
+    if (tail != 99) return 3;
+    return 0;
+}
+int check_padded(struct PadPair s) {
+    if (s.x != 0x12345678 || s.y != 0x5a || s.z != 0x0102030405060708LL) return 10;
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let exe = tmp.path("reg_exhaust_exe");
+    let status = Command::new("clang")
+        .args([
+            callee_c.to_str().unwrap(),
+            main_obj.to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .status()
+        .expect("link against clang C callee");
+    assert!(status.success(), "clang link failed");
+    assert_eq!(
+        Command::new(&exe).status().expect("run exe").code(),
+        Some(0),
+        "SysV64 register exhaustion / padded eightbyte must match clang 18.1.3"
+    );
+}
+
+#[test]
+fn test_v2_hardening_keyword_archive_and_wasm_sharedlib() {
+    // 1. C11 underscore keyword exported function name rejected by emit_ssa_c_header.
+    let mut b = SsaModuleBuilder::new("kw_hdr", X86_64);
+    let mut f = b.begin_function(
+        "_Atomic",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::VOID,
+        false,
+    );
+    let entry = f.new_block("entry");
+    f.set_entry(entry);
+    f.terminate(entry, Term::Ret(None));
+    b.finish_function(f);
+    let verified = verify_ssa(b.finish()).expect("keyword module verifies");
+    let hdr_err =
+        emit_ssa_c_header(&verified).expect_err("C11 keyword export must fail C header emit");
+    assert_eq!(hdr_err.code, "E-ABI-SYMBOL-INVALID");
+
+    // 2. Empty archive member name rejected.
+    let ar_err = build_static_archive(
+        &[ArchiveMemberInput {
+            name: "",
+            bytes: &[],
+        }],
+        TargetSpec::from_triple(X86_64),
+    )
+    .expect_err("empty archive member name must fail");
+    assert_eq!(ar_err.code, "E-NATIVE-LINKER-FAILED");
+
+    // 3. wasm32 SharedLib rejected before invoking compiler subprocess (0 mock calls).
+    let mut wb = SsaModuleBuilder::new("wasm_cdylib", WASM32);
+    let mut wf = wb.begin_function(
+        "add_one",
+        Linkage::External,
+        CallingConv::Wasm,
+        vec![("x", SsaTypeTable::I32)],
+        SsaTypeTable::I32,
+        false,
+    );
+    let x = wf.param_value(0);
+    let we = wf.new_block("entry");
+    wf.set_entry(we);
+    wf.terminate(we, Term::Ret(Some(x)));
+    wb.finish_function(wf);
+    let wv = verify_ssa(wb.finish()).expect("wasm module verifies");
+
+    let port = RecordingPort::default();
+    let wasm_tc = HostToolchain::new(
+        PathBuf::from("/fake/clang"),
+        PathBuf::from("/fake/clang"),
+        true,
+        true,
+        "clang version 18".to_owned(),
+        TargetSpec::from_triple(WASM32).unwrap(),
+        None,
+        Arc::new(port.clone()),
+    );
+    let tmp = TempDir::new("wasm_shared_reject");
+    let err = wasm_tc
+        .build_module(
+            &LlvmSsaEmitter,
+            &wv,
+            EmitKind::SharedLib,
+            &tmp.path("libdemo.so"),
+            &EmitOpts::default(),
+            &LinkOpts::default(),
+        )
+        .expect_err("wasm32 SharedLib must fail fast");
+    assert_eq!(err.items()[0].code, "E-NATIVE-EMIT-UNSUPPORTED");
+    assert!(
+        port.cmds.lock().unwrap().is_empty(),
+        "wasm32 SharedLib rejection must not spawn toolchain subprocesses"
+    );
+}

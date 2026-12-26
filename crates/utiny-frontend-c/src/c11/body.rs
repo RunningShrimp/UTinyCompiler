@@ -1,4 +1,5 @@
 use crate::c11::CStandardMode;
+use utiny_frontend_kit::DepthGuard;
 
 use super::{
     C11Result, C11Type, C11TypeEnv, FunctionDecl, GlobalVarDecl, Signature, Token, TokenKind,
@@ -1590,8 +1591,8 @@ pub(in crate::c11) fn build_global_init_function(
         recovery_steps,
         last_poison_root: None,
         cascade_recorded_in_expr: false,
-        expr_depth: 0,
-        block_depth: 0,
+        expr_depth: DepthGuard::new(MAX_PARSE_DEPTH),
+        block_depth: DepthGuard::new(MAX_PARSE_DEPTH),
         last_terminator_span: None,
         last_stmt_had_fallthrough_attr: false,
         stmt_expr_depth: usize::MAX,
@@ -2084,8 +2085,8 @@ struct BodyLowerer<'a, 'facts, 'bag> {
     recovery_steps: usize,
     last_poison_root: Option<String>,
     cascade_recorded_in_expr: bool,
-    expr_depth: usize,
-    block_depth: usize,
+    expr_depth: DepthGuard,
+    block_depth: DepthGuard,
     last_terminator_span: Option<Range<usize>>,
     last_stmt_had_fallthrough_attr: bool,
     /// GNU statement expression: while lowering an embedded `{ ... }` block
@@ -4684,8 +4685,8 @@ fn lower_impl(
         recovery_steps,
         last_poison_root: None,
         cascade_recorded_in_expr: false,
-        expr_depth: 0,
-        block_depth: 0,
+        expr_depth: DepthGuard::new(MAX_PARSE_DEPTH),
+        block_depth: DepthGuard::new(MAX_PARSE_DEPTH),
         last_terminator_span: None,
         last_stmt_had_fallthrough_attr: false,
         stmt_expr_depth: usize::MAX,
@@ -6236,7 +6237,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 // --- parse_block ---
 impl<'a> BodyLowerer<'a, '_, '_> {
     fn parse_block(&mut self, push_scope: bool) -> C11Result<bool> {
-        if self.block_depth >= MAX_PARSE_DEPTH {
+        if self.block_depth.depth() >= MAX_PARSE_DEPTH {
             return Err(c11_error(
                 self.file,
                 self.current_span(),
@@ -6246,7 +6247,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
             ));
         }
         self.expect_sym("{")?;
-        self.block_depth += 1;
+        let _ = self.block_depth.enter();
         if self.stmt_expr_depth != usize::MAX {
             self.stmt_expr_depth += 1;
         }
@@ -6271,7 +6272,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     self.push_diag(err);
                     break;
                 }
-                self.block_depth -= 1;
+                self.block_depth.leave();
                 if push_scope {
                     self.scopes.pop();
                     self.env.local_type_scopes.pop();
@@ -6385,7 +6386,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     }
                 }
                 Err(err) => {
-                    self.block_depth -= 1;
+                    self.block_depth.leave();
                     if self.stmt_expr_depth != usize::MAX {
                         self.stmt_expr_depth -= 1;
                     }
@@ -6404,7 +6405,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 self.check_unused_scope(&popped);
             }
         }
-        self.block_depth -= 1;
+        self.block_depth.leave();
         if self.stmt_expr_depth != usize::MAX {
             self.stmt_expr_depth -= 1;
         }
@@ -6419,7 +6420,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
 // --- parse_expr ---
 impl<'a> BodyLowerer<'a, '_, '_> {
     fn parse_expr(&mut self) -> C11Result<Expr> {
-        if self.expr_depth >= MAX_PARSE_DEPTH {
+        if self.expr_depth.depth() >= MAX_PARSE_DEPTH {
             return Err(c11_error(
                 self.file,
                 self.current_span(),
@@ -6428,9 +6429,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                 "expression nesting exceeds maximum depth",
             ));
         }
-        self.expr_depth += 1;
+        let _ = self.expr_depth.enter();
         let res = self.parse_expr_inner();
-        self.expr_depth -= 1;
+        self.expr_depth.leave();
         res
     }
 
@@ -7467,7 +7468,7 @@ impl<'a> BodyLowerer<'a, '_, '_> {
     }
 
     fn parse_primary(&mut self) -> C11Result<Expr> {
-        if self.expr_depth >= MAX_PARSE_DEPTH {
+        if self.expr_depth.depth() >= MAX_PARSE_DEPTH {
             return Err(c11_error(
                 self.file,
                 self.current_span(),

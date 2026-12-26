@@ -205,7 +205,7 @@ impl SsaTypeTable {
         let mut visiting = BTreeSet::new();
         let mut heights = BTreeMap::new();
         for (id, _) in self.iter() {
-            let h = self.compute_height(id, &mut visiting, &mut heights)?;
+            let h = self.compute_height(id, 0, &mut visiting, &mut heights)?;
             if h > MAX_SSA_TYPE_DEPTH {
                 return Err(type_err(format!(
                     "type t{} exceeds max nesting depth {MAX_SSA_TYPE_DEPTH}",
@@ -240,9 +240,16 @@ impl SsaTypeTable {
     fn compute_height(
         &self,
         id: TypeId,
+        depth: usize,
         visiting: &mut BTreeSet<TypeId>,
         heights: &mut BTreeMap<TypeId, usize>,
     ) -> Result<usize, Box<Diagnostic>> {
+        if depth > MAX_SSA_TYPE_DEPTH {
+            return Err(type_err(format!(
+                "type t{} exceeds max nesting depth {MAX_SSA_TYPE_DEPTH}",
+                id.0
+            )));
+        }
         if let Some(&h) = heights.get(&id) {
             return Ok(h);
         }
@@ -254,12 +261,13 @@ impl SsaTypeTable {
         }
         let height = match self.get(id) {
             Some(SsaType::Array { elem, .. }) => {
-                1 + self.compute_height(*elem, visiting, heights)?
+                1 + self.compute_height(*elem, depth + 1, visiting, heights)?
             }
             Some(SsaType::Struct { fields, .. }) => {
                 let mut max_child = 0_usize;
                 for f in fields {
-                    max_child = max_child.max(self.compute_height(*f, visiting, heights)?);
+                    max_child =
+                        max_child.max(self.compute_height(*f, depth + 1, visiting, heights)?);
                 }
                 if fields.is_empty() { 0 } else { 1 + max_child }
             }

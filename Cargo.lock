@@ -681,6 +681,7 @@ version = "0.1.0"
 dependencies = [
  "utiny-base",
  "utiny-frontend-cpreproc",
+ "utiny-frontend-kit",
  "utiny-frontend-spi",
  "utiny-ir",
  "utiny-stdlib",
@@ -692,8 +693,8 @@ version = "0.1.0"
 dependencies = [
  "utiny-base",
  "utiny-frontend-cpreproc",
+ "utiny-frontend-kit",
  "utiny-frontend-spi",
- "utiny-frontends-common",
  "utiny-ir",
  "utiny-stdlib",
 ]
@@ -712,10 +713,19 @@ name = "utiny-frontend-go"
 version = "0.1.0"
 dependencies = [
  "utiny-base",
+ "utiny-frontend-kit",
  "utiny-frontend-spi",
- "utiny-frontends-common",
  "utiny-ir",
  "utiny-stdlib",
+]
+
+[[package]]
+name = "utiny-frontend-kit"
+version = "0.1.0"
+dependencies = [
+ "utiny-abi",
+ "utiny-base",
+ "utiny-ir",
 ]
 
 [[package]]
@@ -723,8 +733,8 @@ name = "utiny-frontend-python"
 version = "0.1.0"
 dependencies = [
  "utiny-base",
+ "utiny-frontend-kit",
  "utiny-frontend-spi",
- "utiny-frontends-common",
  "utiny-ir",
  "utiny-stdlib",
 ]
@@ -735,8 +745,8 @@ version = "0.1.0"
 dependencies = [
  "utiny-abi",
  "utiny-base",
+ "utiny-frontend-kit",
  "utiny-frontend-spi",
- "utiny-frontends-common",
  "utiny-ir",
  "utiny-stdlib",
 ]
@@ -764,13 +774,6 @@ dependencies = [
  "utiny-frontend-spi",
  "utiny-ir",
  "utiny-stdlib",
-]
-
-[[package]]
-name = "utiny-frontends-common"
-version = "0.1.0"
-dependencies = [
- "utiny-base",
 ]
 
 [[package]]

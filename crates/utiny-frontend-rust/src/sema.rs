@@ -1,7 +1,7 @@
 //! Rust 2024 semantic analysis: module/visibility resolution, type checking, trait solving,
 //! monomorphization requests, exhaustiveness hook-up and strict static warnings (`SPEC-RUST-001`).
 
-use utiny_frontends_common::ScopeStack;
+use utiny_frontend_kit::ScopeStack;
 
 use super::ast::{
     AssocTypeDecl, Attr, Block, CrateFile, EnumItem, Expr, ExprKind, FieldPattern, FnItem, FnParam,
@@ -5103,19 +5103,7 @@ pub fn span_key_pub(span: &SourceSpan) -> (String, usize, usize) {
 
 /// Levenshtein edit distance (bounded, deterministic) for `E-RUST-BIND` typo help.
 pub fn edit_distance(a: &str, b: &str) -> usize {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut cur = vec![0usize; b.len() + 1];
-    for (i, ca) in a.iter().enumerate() {
-        cur[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            cur[j + 1] = (prev[j] + usize::from(ca != cb))
-                .min(prev[j + 1] + 1)
-                .min(cur[j] + 1);
-        }
-        std::mem::swap(&mut prev, &mut cur);
-    }
-    prev[b.len()]
+    utiny_frontend_kit::diag::edit_distance(a, b)
 }
 
 // ============================================================================

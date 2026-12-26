@@ -1,4 +1,4 @@
-use utiny_frontends_common::DepthGuard;
+use utiny_frontend_kit::DepthGuard;
 
 use super::{
     ConstDef, ConstValue, Cursor, FunctionDecl, GenericTemplates, Go1Result, GoStructDef,

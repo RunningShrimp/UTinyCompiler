@@ -118,7 +118,8 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
         let mut stub = String::new();
         let stub_name = stub_name_direct(function);
         let vis = self.em.fn_visibility("");
-        let _ = writeln!(stub, "define {vis}void @\"{stub_name}\"(ptr %argp) {{");
+        let san = self.em.sanitizer_attr_suffix();
+        let _ = writeln!(stub, "define {vis}void @\"{stub_name}\"(ptr %argp){san} {{");
         let _ = writeln!(stub, "entry:");
         stub.push_str(&stub_body);
         if results.is_empty() {
@@ -205,9 +206,10 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
         let stub_id = self.em.spawn_stubs.len();
         let mut stub = String::new();
         let vis = self.em.fn_visibility("");
+        let san = self.em.sanitizer_attr_suffix();
         let _ = writeln!(
             stub,
-            "define {vis}void @\"__gostart_{stub_id}\"(ptr %argp) {{"
+            "define {vis}void @\"__gostart_{stub_id}\"(ptr %argp){san} {{"
         );
         let _ = writeln!(stub, "entry:");
         stub.push_str(&stub_body);

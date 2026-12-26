@@ -127,10 +127,14 @@ impl<'a> Emitter<'a> {
         }
         let extra_eq_c: Vec<TypeId> = self.needed_eq_c_types.iter().copied().collect();
         let vis = self.fn_visibility("");
+        let san = self.sanitizer_attr_suffix();
         for ty in extra_eq_c {
             self.gen_eq_fn(out, ty)?;
             let id = ty.0;
-            let _ = writeln!(out, "define {vis}i8 @\"__eq_c_{id}\"(ptr %a, ptr %b) {{");
+            let _ = writeln!(
+                out,
+                "define {vis}i8 @\"__eq_c_{id}\"(ptr %a, ptr %b){san} {{"
+            );
             let _ = writeln!(out, "entry:");
             let _ = writeln!(out, "  %r = call i1 @\"__eq_{id}\"(ptr %a, ptr %b)");
             let _ = writeln!(out, "  %z = zext i1 %r to i8");
@@ -143,7 +147,7 @@ impl<'a> Emitter<'a> {
         // both-nil; one-nil → false; both non-nil → per-type structural eq.
         let _ = writeln!(
             out,
-            "define {vis}i1 @utiny_iface_deep_eq(ptr %da, ptr %pa, ptr %db, ptr %pb) {{"
+            "define {vis}i1 @utiny_iface_deep_eq(ptr %da, ptr %pa, ptr %db, ptr %pb){san} {{"
         );
         let _ = writeln!(out, "entry:");
         let _ = writeln!(out, "  %na = icmp eq ptr %da, null");
@@ -190,7 +194,8 @@ impl<'a> Emitter<'a> {
         let mut g = EqGen::new(self.table);
         let body = g.gen_root(ty)?;
         let vis = self.fn_visibility("");
-        let _ = writeln!(out, "define {vis}i1 @\"__eq_{id}\"(ptr %a, ptr %b) {{");
+        let san = self.sanitizer_attr_suffix();
+        let _ = writeln!(out, "define {vis}i1 @\"__eq_{id}\"(ptr %a, ptr %b){san} {{");
         out.push_str(&body);
         let _ = writeln!(out, "}}");
         let _ = writeln!(out);

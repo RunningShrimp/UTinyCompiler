@@ -512,9 +512,9 @@ class Bad(A, B):
     let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
     let err = native_oracle::run_verified_ir_native(ir, None, &[], true)
         .expect_err("expected uncaught exception");
-    assert!(
-        err.message.contains("ValueError") || err.code == "E-TRAP-UNCAUGHT-EXCEPTION",
-        "expected uncaught exception trap, got: {err:#?}"
+    assert_eq!(
+        err.code, "E-TRAP-UNCAUGHT-EXCEPTION",
+        "expected E-TRAP-UNCAUGHT-EXCEPTION, got: {err:#?}"
     );
 }
 

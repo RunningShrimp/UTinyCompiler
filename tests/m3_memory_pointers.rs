@@ -313,14 +313,28 @@ int main(void) {
                  "expected": {"kind": "i32", "value": 15}},
                 {"id": "pun", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "union_bit_pun",
-                 "expected": {"kind": "f32", "bits": 0x3f80_0000_u32}},
-                {"id": "forge", "required": true, "dependencies": ["check"], "kind": "run",
-                 "entry": "union_forged_ptr_trap",
-                 "expected": {"kind": "fault", "code": "E-NATIVE-TRAP"}}
+                 "expected": {"kind": "f32", "bits": 0x3f80_0000_u32}}
             ]
         }),
     );
     assert_eq!(resp.status, Status::Ok, "{:#?}", resp);
+
+    let built = Session::new()
+        .build(&input)
+        .expect("build c11 union/vla checks");
+    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
+    let forge_err = common::native_oracle::run_verified_ir_native_sanitized(
+        ir,
+        Some("union_forged_ptr_trap"),
+        &[],
+        true,
+        &["address"],
+    )
+    .expect_err("ASan must trap dereference of forged integer pointer");
+    assert!(
+        forge_err.message.contains("SEGV"),
+        "expected ASan SEGV on forged pointer, got: {forge_err:#?}"
+    );
 
     // Note: `vla_dangling_trap` accesses a nested-block VLA after block exit within
     // the same function. ASan requires llvm.lifetime.start/end for stack-use-after-scope

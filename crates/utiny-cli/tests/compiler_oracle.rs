@@ -360,6 +360,7 @@ fn runtime_fault_traps_natively_with_safety_checks() {
     let failed = project.run_native(&exe);
     assert_exit(&failed, 1);
     assert_stderr(&failed, "utiny runtime trap:");
+    assert_stderr(&failed, "(E-TRAP-DIVIDE-BY-ZERO)");
     assert!(failed.stdout.is_empty());
 }
 
@@ -382,6 +383,7 @@ fn c11_overflow_traps_natively_with_safety_checks() {
     let failed = project.run_native(&exe);
     assert_exit(&failed, 1);
     assert_stderr(&failed, "utiny runtime trap:");
+    assert_stderr(&failed, "(E-TRAP-OVERFLOW)");
 }
 
 #[test]

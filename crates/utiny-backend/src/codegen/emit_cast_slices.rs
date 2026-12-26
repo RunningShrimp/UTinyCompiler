@@ -50,7 +50,18 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
         self.line(format!("{sz} = call i64 @llvm.umax.i64(i64 {len}, i64 1)"));
         let buf = self.v();
         self.line(format!("{buf} = call ptr @malloc(i64 {sz})"));
+        // Guard against memcpy(buf, NULL, 0) on nil slices (C11 7.24.1p2 / UBSan).
+        let nonempty = self.v();
+        self.line(format!("{nonempty} = icmp sgt i64 {len}, 0"));
+        let n = self.trap_counter;
+        self.trap_counter += 1;
+        self.line(format!(
+            "br i1 {nonempty}, label %bcopy{n}, label %bdone{n}"
+        ));
+        let _ = writeln!(self.out, "bcopy{n}:");
         self.line(format!("call ptr @memcpy(ptr {buf}, ptr {src}, i64 {len})"));
+        self.line(format!("br label %bdone{n}"));
+        let _ = writeln!(self.out, "bdone{n}:");
         buf
     }
 }

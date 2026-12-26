@@ -592,12 +592,12 @@ fn test_m5_irv2_verifier_and_scheduler_edge_cases() {
         "go1/0.2",
     )
     .expect("valid IR");
-    // 6. Negative channel capacity -> native runtime trap
+    // 6. Negative channel capacity -> E-TRAP-CHAN-CAP
     let neg_err =
         common::native_oracle::run_verified_ir_native(&neg_cap, None, &[], true).unwrap_err();
-    assert!(
-        neg_err.message.contains("trap") || neg_err.code.starts_with("E-"),
-        "expected negative chan cap trap, got {neg_err:?}"
+    assert_eq!(
+        neg_err.code, "E-TRAP-CHAN-CAP",
+        "expected E-TRAP-CHAN-CAP, got {neg_err:?}"
     );
     // (Pure-VM max_goroutines fuel budget test removed with the built-in VM.)
 

@@ -252,6 +252,7 @@ fn test_v2_sanitize_01_unknown_rejected_and_asan_ubsan_runs() {
         String::from_utf8_lossy(&ok.stderr)
     );
     let run = Command::new(p.0.join("san_app"))
+        .env("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1")
         .output()
         .expect("run sanitized binary");
     assert_eq!(

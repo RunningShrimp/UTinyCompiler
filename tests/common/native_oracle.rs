@@ -4,8 +4,9 @@
 #![allow(dead_code)]
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -245,18 +246,35 @@ fn cached_harness_obj(driver: &ToolchainDriver) -> PathBuf {
     if obj_path.is_file() {
         return obj_path;
     }
-    let src_path = shared_rt_cache().join("oracle_reporter_v1.c");
-    fs::write(&src_path, harness_c_source()).expect("write oracle reporter");
-    let tmp = shared_rt_cache().join(format!(".oracle_reporter_{}.o", std::process::id()));
-    let status = Command::new(driver.cc_path())
-        .args(["-std=c11", "-O2", "-c"])
-        .arg(&src_path)
-        .arg("-o")
+    let uniq = format!(
+        "{}-{}",
+        std::process::id(),
+        UNIQUE_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let tmp = shared_rt_cache().join(format!(".oracle_reporter_{uniq}.o.tmp"));
+    let mut child = Command::new(driver.cc_path())
+        .args(["-x", "c", "-std=c11", "-O2", "-c", "-", "-o"])
         .arg(&tmp)
-        .status()
-        .expect("compile oracle reporter");
-    assert!(status.success(), "failed to compile oracle reporter");
-    let _ = fs::rename(&tmp, &obj_path);
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("spawn oracle reporter compiler");
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(harness_c_source().as_bytes())
+            .expect("write oracle reporter source to stdin");
+    }
+    let status = child.wait().expect("wait for oracle reporter compiler");
+    if !status.success() {
+        let _ = fs::remove_file(&tmp);
+        panic!("failed to compile oracle reporter: {status}");
+    }
+    if let Err(e) = fs::rename(&tmp, &obj_path) {
+        let _ = fs::remove_file(&tmp);
+        assert!(
+            obj_path.is_file(),
+            "failed to publish oracle reporter object: {e}"
+        );
+    }
     obj_path
 }
 
@@ -517,6 +535,7 @@ fn run_verified_ir_native_inner(
             "ASAN_OPTIONS",
             "detect_stack_use_after_return=1:abort_on_error=0:detect_leaks=0",
         );
+        cmd.env("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1");
     }
     let out = cmd
         .output()
@@ -722,7 +741,21 @@ pub fn build_and_run_sanitized(manifest: &Path, sanitizers: &[&str]) -> NativeRu
         ..NativeBuildRequest::default()
     };
     let exe = build_native_exe(manifest, &opts);
-    let out = run_native_exe(&exe);
+    let canonical = fs::canonicalize(&exe)
+        .unwrap_or_else(|e| panic!("native binary {} missing: {e}", exe.display()));
+    let raw = Command::new(&canonical)
+        .env(
+            "ASAN_OPTIONS",
+            "detect_stack_use_after_return=1:abort_on_error=0:detect_leaks=0",
+        )
+        .env("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1")
+        .output()
+        .unwrap_or_else(|e| panic!("failed to run {}: {e}", canonical.display()));
+    let out = NativeRunOutput {
+        stdout: String::from_utf8_lossy(&raw.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&raw.stderr).into_owned(),
+        exit_code: raw.status.code().unwrap_or(-1),
+    };
     if let Some(parent) = exe.parent() {
         let _ = fs::remove_dir_all(parent);
     }

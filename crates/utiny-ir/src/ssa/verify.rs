@@ -742,6 +742,19 @@ fn callbr_normal_ok(func: &SsaFunction, cfg: &SsaCfg, def_bb: BlockId) -> Option
     Some(*normal)
 }
 
+fn normal_sole_pred(cfg: &SsaCfg, normal: BlockId, block: BlockId) -> bool {
+    cfg.strictly_dominates(block, normal)
+        && cfg
+            .predecessors
+            .get(normal.0 as usize)
+            .is_some_and(|preds| {
+                preds
+                    .iter()
+                    .filter(|p| cfg.reachable.get(p.0 as usize).copied().unwrap_or(false))
+                    .all(|&p| p == block)
+            })
+}
+
 fn check_dom_inst(
     func: &SsaFunction,
     cfg: &SsaCfg,
@@ -768,7 +781,7 @@ fn check_dom_inst(
         ValueKind::CallBrResult { block } => {
             callbr_normal_ok(func, cfg, block).is_some_and(|normal| {
                 block != use_bb
-                    && cfg.strictly_dominates(block, normal)
+                    && normal_sole_pred(cfg, normal, block)
                     && cfg.dominates(normal, use_bb)
             })
         }
@@ -805,7 +818,7 @@ fn check_dom_phi_edge(
                 if pred == block {
                     phi_bb == normal
                 } else {
-                    cfg.strictly_dominates(block, normal) && cfg.dominates(normal, pred)
+                    normal_sole_pred(cfg, normal, block) && cfg.dominates(normal, pred)
                 }
             })
         }

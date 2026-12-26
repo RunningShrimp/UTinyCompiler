@@ -867,6 +867,68 @@ fn test_v2_ir_verify_05_callbr_dominance_orphan_defs_atomics_bitcast_switch_gep_
         "CallBr with normal also in indirect must fail"
     );
 
+    // 4b. CallBr -> indirect -> normal bypass: non-Phi use in `normal` (and downstream Phi on
+    // edge normal -> join) must fail; Phi merging (cb, ind) at `normal` must pass.
+    let make_cb_bypass = |use_phi: bool| {
+        let mut b = SsaModuleBuilder::new("cb-ind-bypass", X86_64);
+        let mut f = b.begin_function(
+            "f",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            SsaTypeTable::I32,
+            false,
+        );
+        let entry = f.new_block("entry");
+        let cb_bb = f.new_block("cb");
+        let ind = f.new_block("ind");
+        let normal = f.new_block("normal");
+        f.set_entry(entry);
+        f.terminate(entry, Term::Br(cb_bb));
+        let res = f.alloc_value(SsaTypeTable::I32, ValueKind::CallBrResult { block: cb_bb });
+        f.terminate(
+            cb_bb,
+            Term::CallBr {
+                asm: empty_asm(vec![], vec![]),
+                ret_ty: SsaTypeTable::I32,
+                result: res,
+                normal,
+                indirect: vec![ind],
+            },
+        );
+        let fallback = f.emit(
+            ind,
+            SsaTypeTable::I32,
+            Inst::ConstInt {
+                ty: SsaTypeTable::I32,
+                value: 0,
+            },
+        );
+        f.terminate(ind, Term::Br(normal));
+        if use_phi {
+            let p = f.emit(
+                normal,
+                SsaTypeTable::I32,
+                Inst::Phi {
+                    incoming: vec![(cb_bb, res), (ind, fallback)],
+                },
+            );
+            f.terminate(normal, Term::Ret(Some(p)));
+        } else {
+            f.terminate(normal, Term::Ret(Some(res)));
+        }
+        b.finish_function(f);
+        verify_ssa(b.finish())
+    };
+    assert!(
+        make_cb_bypass(true).is_ok(),
+        "valid Phi merging cb and indirect at normal must pass"
+    );
+    assert!(
+        codes(&make_cb_bypass(false).unwrap_err()).contains(&"E-SSA-DOMINANCE"),
+        "non-Phi use after cb -> indirect -> normal bypass must fail with E-SSA-DOMINANCE"
+    );
+
     // 5. Orphan ValueDef, BitCast size mismatch, Switch dup/overflow, bad atomics/align/GEP, global checks.
     let mut b = SsaModuleBuilder::new("bad-ops", X86_64);
     b.add_global(GlobalData {

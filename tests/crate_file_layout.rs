@@ -1,15 +1,17 @@
-//! TEST-LAYOUT-09, TEST-ARCH-03, TEST-ARCH-04: workspace dependency whitelist
-//! and architecture boundary ratchets.
+//! TEST-LAYOUT-09, TEST-ARCH-01..05: workspace dependency whitelist and
+//! architecture boundary ratchets.
 //!
 //! `TEST-LAYOUT-07` and `TEST-LAYOUT-08` (the 300-line rule) were repealed
 //! under Constitution v2.0 C7/C11. This file now enforces:
 //! - `TEST-LAYOUT-09`: every workspace member's declared dependencies match the
 //!   approved whitelist.
-//! - `TEST-ARCH-03`: cross-file `use super::*;` glob file-count ratchet (Task 1.2
-//!   switched from per-mille ratio to non-increasing absolute count while
-//!   deleting crates; Wave 2 restores the `< 5%` ratio after consolidation).
-//! - `TEST-ARCH-04`: non-increasing ratchet on mechanical split filenames
-//!   (`*_fn.rs`, `*_pub_fn.rs`, `*_[0-9].rs`).
+//! - `TEST-ARCH-01`: `utiny-base` and `utiny-abi` stay pure zero-IO kernels.
+//! - `TEST-ARCH-02`: total `crates/*/src/**/*.rs` file count stays `<= 150`.
+//! - `TEST-ARCH-03`: cross-file `use super::*;` glob ratio stays `< 5%`.
+//! - `TEST-ARCH-04`: zero mechanical split filenames (`*_fn.rs`, `*_pub_fn.rs`,
+//!   `*_[0-9].rs`).
+//! - `TEST-ARCH-05`: `utiny-frontend-spi/src/**/*.rs` has zero `unreachable!(`
+//!   macros in code.
 //!
 //! They read the workspace manifest and source tree directly; no subprocess is
 //! spawned and no file is written.
@@ -18,21 +20,18 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-/// Non-increasing absolute file-count ratchet for `crates/*/src/**/*.rs` files
-/// containing `use super::*;` / `pub use super::*;` / `pub(super) use super::*;`.
-/// Wave 0 baseline was `937 / 1248`, Task 1.1 dropped to `881 / 1148`,
-/// Task 1.2 dropped to `847 / 1097`, Task 1.3 dropped to `827 / 1068`,
-/// Task 1.4 dropped to `768 / 966`, Task 1.5 dropped to `762 / 959`, and
-/// Task 2.1 drops to `738 / 948`. Wave 2 Task 2.4 restores a `< 5%` ratio
-/// ceiling after file consolidation.
-const USE_SUPER_MAX_FILES: usize = 738;
+/// Constitution v2.0 / Task 2.4 budget for total `crates/*/src/**/*.rs` files
+/// after consolidating micro-files (baseline before Task 2.4 was `964`).
+const MAX_CRATE_SRC_FILES: usize = 150;
 
-/// Non-increasing ratchet ceiling for `crates/*/src/**/*.rs` files with
-/// mechanical split names (`*_fn.rs`, `*_pub_fn.rs`, `*_[0-9].rs`).
-/// Baseline measured at Wave 0: `176`; Task 1.2 dropped to `168`; Task 1.3
-/// dropped to `164`; Task 1.4 dropped to `161`; Task 1.5 dropped to `157`;
-/// Task 2.1 drops to `144`.
-const MECHANICAL_SPLIT_CEILING: usize = 144;
+/// Constitution v2.0 `< 5%` ratio ceiling for `crates/*/src/**/*.rs` files
+/// containing `use super::*;` / `pub use super::*;` / `pub(super) use super::*;`.
+/// Task 2.4 consolidated the workspace from `738 / 948` (`77.8%`) down to `0`.
+const USE_SUPER_MAX_PERCENT: usize = 5;
+
+/// Mechanical split filename ceiling (`*_fn.rs`, `*_pub_fn.rs`, `*_[0-9].rs`).
+/// Wave 0 baseline was `176`; Task 2.4 eliminated every mechanical split (`0`).
+const MECHANICAL_SPLIT_CEILING: usize = 0;
 
 fn workspace_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -121,6 +120,17 @@ fn is_mechanical_split_name(file_name: &str) -> bool {
 }
 
 #[test]
+fn test_arch_02_crate_src_file_count_within_budget() {
+    let files = crate_src_files(workspace_root());
+    let total = files.len();
+    println!("TEST-ARCH-02 crate_src_files: total={total} (max={MAX_CRATE_SRC_FILES})");
+    assert!(
+        total <= MAX_CRATE_SRC_FILES,
+        "TEST-ARCH-02: {total} files under crates/*/src/**/*.rs exceed budget MAX_CRATE_SRC_FILES={MAX_CRATE_SRC_FILES}"
+    );
+}
+
+#[test]
 fn test_arch_03_use_super_glob_count_detects_violation() {
     let synthetic = BTreeMap::from([
         ("a.rs".to_owned(), "  use super::*;\nfn a() {}\n".to_owned()),
@@ -128,7 +138,7 @@ fn test_arch_03_use_super_glob_count_detects_violation() {
     ]);
     let (count, total) = use_super_glob_ratio(&synthetic);
     assert_eq!((count, total), (2, 2));
-    assert!(count > 1, "2 files must exceed synthetic limit 1");
+    assert!(count * 100 >= total * USE_SUPER_MAX_PERCENT);
 
     let clean = BTreeMap::from([
         ("c.rs".to_owned(), "use super::Item;\n".to_owned()),
@@ -149,11 +159,11 @@ fn test_arch_03_use_super_glob_ratchet() {
     let pct = (count as f64) * 100.0 / (total as f64);
     println!(
         "TEST-ARCH-03 use_super_glob: count={count}, total={total}, pct={pct:.2}% \
-         (max_files={USE_SUPER_MAX_FILES})"
+         (max_pct=<{USE_SUPER_MAX_PERCENT}%)"
     );
     assert!(
-        count <= USE_SUPER_MAX_FILES,
-        "TEST-ARCH-03: use super::*; glob file count {count}/{total} ({pct:.2}%) exceeds ratchet USE_SUPER_MAX_FILES={USE_SUPER_MAX_FILES}"
+        count * 100 < total * USE_SUPER_MAX_PERCENT,
+        "TEST-ARCH-03: use super::*; glob ratio {count}/{total} ({pct:.2}%) must stay < {USE_SUPER_MAX_PERCENT}%"
     );
 }
 
@@ -211,9 +221,36 @@ fn test_arch_04_no_new_mechanical_split_filenames() {
         files.len()
     );
     assert!(
-        count <= MECHANICAL_SPLIT_CEILING,
+        count == MECHANICAL_SPLIT_CEILING,
         "TEST-ARCH-04: {count} mechanical split filenames exceed ratchet ceiling {MECHANICAL_SPLIT_CEILING}:\n  {}",
         matches.join("\n  ")
+    );
+}
+
+#[test]
+fn test_arch_05_frontend_spi_has_zero_unreachable() {
+    let root = workspace_root();
+    let spi_src = root.join("crates/utiny-frontend-spi/src");
+    assert!(spi_src.is_dir(), "expected {}", spi_src.display());
+    let mut files = BTreeMap::new();
+    rust_files(&spi_src, root, &mut files);
+    assert!(!files.is_empty(), "expected SPI source files");
+    let mut violations = Vec::new();
+    for (rel, text) in files {
+        for (idx, line) in text.lines().enumerate() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            if trimmed.contains("unreachable!(") {
+                violations.push(format!("{rel}:{}: {trimmed}", idx + 1));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "TEST-ARCH-05: utiny-frontend-spi must contain zero unreachable!() macros:\n  {}",
+        violations.join("\n  ")
     );
 }
 

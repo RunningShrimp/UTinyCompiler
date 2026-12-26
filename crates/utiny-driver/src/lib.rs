@@ -9,7 +9,6 @@ pub mod graph;
 mod outcomes;
 mod parallel;
 mod session;
-mod session_graph_fn;
 pub mod workspace;
 
 pub use artifact_io::DiagnosticReport;

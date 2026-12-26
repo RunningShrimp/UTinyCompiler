@@ -171,8 +171,9 @@ pub(super) fn builtin_core_descriptors() -> Vec<ProfileDescriptor> {
             supports_multi_error_recovery: true,
         },
         // GNU C11 dialect: accepts `asm`/`__asm__` inline assembly as opaque
-        // IR leaves (user ruling 2026-12-14). The VM refuses to execute asm,
-        // the `c11-emit` backend prints it for the downstream native compiler.
+        // IR leaves (user ruling 2026-12-14). The VM refuses to execute asm
+        // (`E-VM-ASM`); `llvm-ir` currently refuses it (`E-NATIVE-ASM`) pending
+        // Wave 2 LLVM InlineAsm/CallBr lowering.
         ProfileDescriptor {
             profile: C11_NATIVE_V5_PROFILE.to_owned(),
             language_family: "c".to_owned(),

@@ -88,8 +88,7 @@ pub struct ArtifactIdentity {
 /// toolchain overrides. Defaults: `exe` emit, `llvm-ir` backend, opt 0, safety on.
 #[derive(Debug, Clone)]
 pub struct NativeBuildRequest {
-    /// Downstream `CodegenBackend` id: `llvm-ir` (reads verified IR v2) or
-    /// `c11-emit` (reads the SSA LIR).
+    /// Downstream `CodegenBackend` id: `llvm-ir` (reads verified IR v2).
     pub backend: String,
     pub emit: utiny_backend::spi::EmitKind,
     pub opt_level: u8,

@@ -8,8 +8,7 @@
 
 mod common;
 
-use common::lir_testkit::TempProject;
-use common::native_testkit::{LLVM_IR_BACKEND, expect_run, native_for};
+use common::native_testkit::{LLVM_IR_BACKEND, TempProject, expect_run, native_for};
 use utiny_compiler::ir::v2::vm::{RunLimitsV2, execute_v2_with_output};
 use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
 

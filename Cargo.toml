@@ -24,7 +24,6 @@ members = [
     "crates/utiny-driver",
     "crates/utiny-cli",
     "crates/utiny-backend",
-    "crates/utiny-lir",
     "crates/utiny-query",
 ]
 default-members = [
@@ -45,7 +44,6 @@ default-members = [
     "crates/utiny-driver",
     "crates/utiny-cli",
     "crates/utiny-backend",
-    "crates/utiny-lir",
     "crates/utiny-query",
 ]
 
@@ -74,7 +72,6 @@ utiny-frontend-rust = { path = "crates/utiny-frontend-rust" }
 utiny-frontends = { path = "crates/utiny-frontends" }
 utiny-driver = { path = "crates/utiny-driver" }
 utiny-backend = { path = "crates/utiny-backend" }
-utiny-lir = { path = "crates/utiny-lir" }
 utiny-query = { path = "crates/utiny-query" }
 
 [dependencies]
@@ -83,7 +80,6 @@ utiny-ir.workspace = true
 utiny-frontends.workspace = true
 utiny-driver.workspace = true
 utiny-backend.workspace = true
-utiny-lir.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

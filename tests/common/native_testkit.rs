@@ -6,6 +6,7 @@
 //! array - no shell, no command string. The binary to run is a single argv
 //! entry holding an absolute path.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
@@ -14,11 +15,33 @@ use utiny_compiler::{ProjectInput, Session};
 use utiny_core::diagnostic::Diagnostic;
 use utiny_driver::artifact_io::NativeBuildRequest;
 
-use super::lir_testkit::TempProject;
+/// Temporary project directory cleaned up on drop.
+pub struct TempProject(pub PathBuf);
 
-/// The SSA-LIR-consuming backend added in Phase 2 P2-4.
-pub const C11_BACKEND: &str = "c11-emit";
-/// The stack-IR-v2-consuming backend of Phase 1.
+impl TempProject {
+    pub fn new(tag: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("utiny-native-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self(path)
+    }
+
+    pub fn write(&self, rel: &str, contents: &str) {
+        fs::write(self.0.join(rel), contents).expect("write file");
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempProject {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The stack-IR-v2-consuming `llvm-ir` backend.
 pub const LLVM_IR_BACKEND: &str = "llvm-ir";
 /// Exit status of a native binary that hit a runtime fault.
 pub const NATIVE_TRAP_EXIT: i32 = 1;
@@ -39,7 +62,7 @@ pub enum NativeOutcome {
     Failed(Box<Diagnostic>),
 }
 
-/// A native build request naming the backend (`llvm-ir` / `c11-emit`).
+/// A native build request naming the backend (e.g. `llvm-ir`).
 pub fn native_request(
     backend: &str,
     opt_level: u8,
@@ -135,8 +158,14 @@ pub fn utiny_bin() -> &'static Path {
         }
         let exe = std::env::current_exe().expect("current_exe");
         let profile_dir = exe
-            .parent()
+            .ancestors()
+            .find(|dir| dir.file_name().is_some_and(|n| n == "deps"))
             .and_then(Path::parent)
+            .or_else(|| {
+                exe.ancestors()
+                    .find(|dir| dir.file_name().is_some_and(|n| n == "build"))
+                    .and_then(Path::parent)
+            })
             .expect("target profile dir");
         let bin_name = if cfg!(windows) { "utiny.exe" } else { "utiny" };
         let candidate = profile_dir.join(bin_name);

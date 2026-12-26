@@ -1,22 +1,20 @@
 //! End-to-end native artifact build pipeline (`SPEC-NATIVE-001` AC-NATIVE-03/05/08).
 //!
-//! Two downstream backends share this pipeline. `llvm-ir` reads verified IR v2:
+//! The downstream `llvm-ir` backend reads verified IR v2:
 //! verified IR → `.ll` → `.o` (via `ToolchainDriver`) → on-demand runtime
-//! archives → final linked native artifact. `c11-emit` reads the SSA LIR:
-//! verified IR → LIR → middle-end passes → `.c` → `.o` → link. Both routes are
-//! deterministic, publish atomically, and **never invoke the toolchain for the
-//! pure text forms** (`--emit llvm-ir`, `--emit c11`).
+//! archives → final linked native artifact. Builds are deterministic, publish
+//! atomically, and **never invoke the toolchain for pure text emission**
+//! (`--emit llvm-ir`).
 
 use crate::codegen;
 use crate::driver::{ToolchainDriver, ToolchainOptions};
 use crate::registry::BackendRegistry;
 use crate::runtime::required_components;
-use crate::spi::{CodegenBackend, CodegenOptions, EmitKind, PipelineInput, native_codegen_error};
+use crate::spi::{CodegenBackend, CodegenOptions, EmitKind, native_codegen_error};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use utiny_core::diagnostic::DiagnosticResult;
 use utiny_ir::v2::VerifiedIrV2;
-use utiny_lir::{LirFunction, verify_lir_ssa};
 
 mod native_build_options;
 mod offline_info_fn;

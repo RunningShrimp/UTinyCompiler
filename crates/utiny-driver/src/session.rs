@@ -233,7 +233,6 @@ impl Session {
     pub fn explain(&self, id: &str, language_profile: Option<&str>) -> Option<ExplainRule> {
         let mut extra = self.registry().all_explain_rules();
         extra.extend(utiny_backend::registry::BackendRegistry::builtin().all_explain_rules());
-        extra.extend(utiny_lir::explain_rules());
         diagnostics::lookup_explain_rule(id, language_profile, &extra)
     }
 
@@ -241,7 +240,6 @@ impl Session {
     pub fn all_explain_ids(&self) -> Vec<String> {
         let mut extra = self.registry().all_explain_rules();
         extra.extend(utiny_backend::registry::BackendRegistry::builtin().all_explain_rules());
-        extra.extend(utiny_lir::explain_rules());
         diagnostics::build_explain_registry(&extra).all_ids()
     }
 }

@@ -340,18 +340,22 @@ fn t19_info_json_is_deterministic_capability_snapshot() {
         "identity triples expected: {v}"
     );
     let backends = v["backends"].as_array().expect("backends array");
-    assert!(
-        backends.contains(&serde_json::json!("llvm-ir"))
-            && backends.contains(&serde_json::json!("c11-emit")),
-        "built-in backends expected: {v}"
+    assert_eq!(
+        backends,
+        &vec![serde_json::json!("llvm-ir")],
+        "built-in backend expected: {v}"
     );
     let emit = v["emit_forms"].as_array().expect("emit forms array");
-    for form in ["exe", "obj", "staticlib", "cdylib", "llvm-ir", "c11"] {
+    for form in ["exe", "obj", "staticlib", "cdylib", "llvm-ir"] {
         assert!(
             emit.contains(&serde_json::json!(form)),
             "emit form {form} must be advertised: {v}"
         );
     }
+    assert!(
+        !emit.contains(&serde_json::json!("c11")),
+        "removed c11 emit form must not be advertised: {v}"
+    );
     assert_eq!(v["diagnostic_schema"], "v1", "schema version: {v}");
 }
 

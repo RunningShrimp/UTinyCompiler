@@ -428,8 +428,8 @@ pub enum InstructionV2 {
     /// GNU extended inline assembly (`c11-native/0.5`, user ruling
     /// 2026-12-14): opaque to the mid end — no folding, no DCE, no reordering
     /// across it. The deterministic VM refuses execution (`E-VM-ASM`); the
-    /// `c11-emit` backend prints the block verbatim for the downstream native
-    /// compiler. Operand stack order: outputs (pointers) first, then inputs
+    /// `llvm-ir` backend currently refuses it (`E-NATIVE-ASM`) pending Wave 2
+    /// LLVM InlineAsm/CallBr lowering. Operand stack order: outputs (pointers) first, then inputs
     /// (values), mirroring the call-argument convention.
     AsmAt {
         template: String,

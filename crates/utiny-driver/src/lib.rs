@@ -6,7 +6,6 @@ pub mod cache;
 mod compile;
 pub mod diagnostics;
 pub mod graph;
-mod lower_to_lir;
 mod outcomes;
 mod parallel;
 mod query_layers;
@@ -20,7 +19,6 @@ pub use cache::{
     BodyReuse, CacheMode, FileReuse, FunctionReuse, ModuleReuse, ModuleReuseEntry, Reuse,
 };
 pub use graph::DependencyGraph;
-pub use lower_to_lir::{lower_compiled_program_to_lir, lower_to_lir};
 pub use outcomes::{BuildOutcome, CheckOutcome, CompiledProgram};
 pub use query_layers::{LayerState, QueryDep, QueryLayer, QueryLayers, QueryStats, QueryValue};
 pub use query_runner::{QueryItem, SemanticQueryKind, SemanticQueryOutput, run_semantic_query};

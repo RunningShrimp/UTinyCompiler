@@ -6,8 +6,8 @@ use super::*;
 // User ruling 2026-12-14: the native profile accepts `asm`/`__asm__`/
 // `asm_inline` statements so real kernel headers pass the utiny frontend and
 // mid end. Every asm block stays an opaque IR leaf: the VM refuses it
-// (E-VM-ASM) and only the `c11-emit` backend prints it for the downstream
-// native compiler. Anti-cheating boundary unchanged: the whole utiny
+// (E-VM-ASM) and `llvm-ir` currently refuses it (E-NATIVE-ASM) pending Wave 2
+// LLVM InlineAsm/CallBr lowering. Anti-cheating boundary unchanged: the whole utiny
 // frontend/mid-end still runs on every translation unit.
 
 pub struct C11NativeFrontend;

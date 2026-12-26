@@ -23,11 +23,9 @@ pub(crate) fn split_native_flags(
                 let v = value_after(&mut iter, "--backend")?;
                 let b = v.to_string_lossy().into_owned();
                 match b.as_str() {
-                    "llvm-ir" | "c11-emit" => native.backend = Some(b),
+                    "llvm-ir" => native.backend = Some(b),
                     _ => {
-                        return Err(Error::Usage(format!(
-                            "--backend accepts llvm-ir|c11-emit (got {b})"
-                        )));
+                        return Err(Error::Usage(format!("--backend accepts llvm-ir (got {b})")));
                     }
                 }
             }
@@ -35,12 +33,12 @@ pub(crate) fn split_native_flags(
                 let v = value_after(&mut iter, "--emit")?;
                 let e = v.to_string_lossy().into_owned();
                 match e.as_str() {
-                    "utir" | "exe" | "obj" | "staticlib" | "cdylib" | "llvm-ir" | "c11" => {
+                    "utir" | "exe" | "obj" | "staticlib" | "cdylib" | "llvm-ir" => {
                         native.emit = Some(e)
                     }
                     _ => {
                         return Err(Error::Usage(format!(
-                            "--emit accepts utir|exe|obj|staticlib|cdylib|llvm-ir|c11 (got {e})"
+                            "--emit accepts utir|exe|obj|staticlib|cdylib|llvm-ir (got {e})"
                         )));
                     }
                 }

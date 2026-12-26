@@ -60,59 +60,6 @@ impl ToolchainDriver {
         Ok(output.stdout)
     }
 
-    /// Compiles C11 source text into a native object (.o) via the probed host
-    /// toolchain (c11-emit backend).
-    pub fn compile_c_text_to_object(
-        &self,
-        c_text: &str,
-        opt_level: u8,
-        debug: bool,
-    ) -> DiagnosticResult<Vec<u8>> {
-        if self.offline_only {
-            return Err(native_config_error(
-                "E-NATIVE-TOOLCHAIN-NOT-FOUND",
-                "offline emitter cannot invoke a native toolchain",
-                "use ToolchainDriver::discover for native compilation",
-            ));
-        }
-        let opt = format!("-O{}", opt_level.min(MAX_HOST_OPT_LEVEL));
-        // -fno-strict-aliasing keeps the type-punned load and store traffic the LIR
-        // emits conforming whatever C type it is read back through; -fwrapv pins
-        // signed overflow to two's-complement wrapping, which is what unchecked signed
-        // arithmetic means in the LIR.
-        let mut command = ToolchainCommand::new("native toolchain", &self.cc_path);
-        self.apply_explicit_target(&mut command);
-        command.args([
-            "-x",
-            "c",
-            "-std=c11",
-            "-c",
-            &opt,
-            "-fno-strict-aliasing",
-            "-fwrapv",
-        ]);
-        if debug {
-            command.arg("-g");
-        }
-        command.args(["-o", "-", "-"]);
-        let output = command.output_with_stdin(c_text.as_bytes())?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let clipped: String = stderr.chars().take(TOOLCHAIN_STDERR_CLIP_CHARS).collect();
-            return Err(native_codegen_error(
-                "E-NATIVE-TOOLCHAIN-FAILED",
-                format!(
-                    "native toolchain '{}' failed with exit status {}: {}",
-                    self.cc_path.display(),
-                    output.status,
-                    clipped
-                ),
-                "inspect the emitted C (--emit c11) or the toolchain stderr for details",
-            ));
-        }
-        Ok(output.stdout)
-    }
-
     /// Compiles a verified module into a native object (.o) via the probed host toolchain.
     pub fn compile_module_to_object(
         &self,

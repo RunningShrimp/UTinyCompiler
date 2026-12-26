@@ -23,8 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use common::lir_testkit::TempProject;
-use common::native_testkit::{LLVM_IR_BACKEND, NATIVE_TRAP_EXIT, native_request};
+use common::native_testkit::{LLVM_IR_BACKEND, NATIVE_TRAP_EXIT, TempProject, native_request};
 use utiny_compiler::ir::v2::vm::RunLimitsV2;
 use utiny_compiler::{ProjectInput, RunOutput, Session};
 

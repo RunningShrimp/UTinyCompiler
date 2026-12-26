@@ -92,10 +92,7 @@ pub fn build_native_artifact(
 
 /// Builds a verified whole program into the requested form with `backend`.
 ///
-/// The backend's pipeline input picks the route: a verified-IR-v2 backend is
-/// asked for `.ll` text, a LIR backend for `.c` text after lowering and the
-/// middle-end. A form the backend does not list is refused before anything is
-/// written.
+/// A form the backend does not list is refused before anything is written.
 pub fn build_native_artifact_with_backend(
     program: &VerifiedIrV2,
     out_path: &Path,
@@ -124,12 +121,7 @@ pub fn build_native_artifact_with_backend(
             "pick an emit form the backend lists in `BackendDescriptor::supported_emits`",
         ));
     }
-    match backend.pipeline_input() {
-        PipelineInput::VerifiedIrV2 => {
-            build_from_verified_ir(program, out_path, emit, opts, backend)
-        }
-        PipelineInput::Lir => build_from_lir(program, out_path, emit, opts, backend),
-    }
+    build_from_verified_ir(program, out_path, emit, opts, backend)
 }
 
 /// The verified-IR-v2 route: `.ll` text, then objects, runtime archives and the link.
@@ -181,51 +173,6 @@ pub(super) fn build_from_verified_ir(
         artifact_path: out_path.to_path_buf(),
         emit,
     })
-}
-
-/// The LIR route: lower to SSA, run the middle-end, emit `.c` text, then the
-/// object and the link. The C11 text is self-contained, so no runtime archive
-/// is staged.
-pub(super) fn build_from_lir(
-    program: &VerifiedIrV2,
-    out_path: &Path,
-    emit: EmitKind,
-    opts: &NativeBuildOptions,
-    backend: &dyn CodegenBackend,
-) -> DiagnosticResult<NativeBuildInfo> {
-    let mut functions = utiny_lir::lower::lower_program_to_lir(program)?;
-    utiny_lir::passes::optimize(&mut functions, opts.opt_level, opts.safety_checks)?;
-    verify_lir_module(&functions)?;
-    let c_text = backend
-        .compile_lir(&functions, EmitKind::C11, &codegen_options(opts))?
-        .text;
-
-    if emit == EmitKind::C11 {
-        write_artifact(out_path, c_text.as_bytes(), "c11")?;
-        return Ok(offline_info(out_path, emit, String::new(), true));
-    }
-    let driver = discover_driver(opts)?;
-    let obj = driver.compile_c_text_to_object(&c_text, opts.opt_level, opts.debug)?;
-    finish_toolchain_form(&driver, emit, &obj, &[], out_path, opts)?;
-
-    Ok(NativeBuildInfo {
-        exe_path: out_path.to_path_buf(),
-        llvm_ir: String::new(),
-        runtime_archives: Vec::new(),
-        zero_runtime: true,
-        toolchain_fingerprint: driver.fingerprint().to_owned(),
-        artifact_path: out_path.to_path_buf(),
-        emit,
-    })
-}
-
-/// Refuses to hand a backend a function that fails `verify_lir_ssa`. `-O0` runs
-/// no pass, so this is the only check on that route.
-pub(super) fn verify_lir_module(functions: &[LirFunction]) -> DiagnosticResult<()> {
-    for f in functions {
-        verify_lir_ssa(f)?;
-    }
-    Ok(())
 }
 
 pub(super) fn codegen_options(opts: &NativeBuildOptions) -> CodegenOptions {

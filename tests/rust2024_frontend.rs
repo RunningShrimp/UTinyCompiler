@@ -1754,12 +1754,16 @@ fn main() {
             outcome.artifact_format
         ),
     };
-    let funcs = utiny_compiler::driver::lower_to_lir(verified).unwrap_or_else(|e| {
-        panic!(
-            "every emitted IR function must lower to verified LIR: {:#?}",
-            e.diagnostics
+    let llvm = utiny_backend::registry::BackendRegistry::builtin()
+        .get("llvm-ir")
+        .expect("llvm-ir backend must be registered");
+    let emitted = llvm
+        .compile_program_ir(
+            verified,
+            utiny_backend::spi::EmitKind::LlvmIr,
+            &utiny_backend::spi::CodegenOptions::default(),
         )
-    });
+        .unwrap_or_else(|e| panic!("every emitted IR function must lower to LLVM IR: {e:?}"));
     let names: Vec<&str> = verified
         .program()
         .functions
@@ -1772,7 +1776,8 @@ fn main() {
     );
     assert!(names.contains(&"main"), "IR must contain main: {names:?}");
     assert!(
-        funcs.iter().any(|f| f.name == "main"),
-        "LIR must contain main"
+        emitted.text.contains("define ") && emitted.text.contains("@main("),
+        "LLVM IR must define main:\n{}",
+        emitted.text
     );
 }

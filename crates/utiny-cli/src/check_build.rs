@@ -236,8 +236,7 @@ pub(crate) fn cmd_build(
 /// (`SPEC-NATIVE-001` §3). `--target native` switches the artifact from `.utir`
 /// to a standalone native artifact (unless `--emit utir` is given, which emits
 /// the `.utir` envelope instead); defaults then apply (`llvm-ir` backend, exe
-/// emit, opt 0, safety on). `--backend c11-emit` selects the SSA-LIR backend,
-/// which also offers `--emit c11` for its intermediate C11 text.
+/// emit, opt 0, safety on).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct NativeOpts {
     pub(crate) target: Option<String>,
@@ -270,7 +269,6 @@ impl NativeOpts {
             Some("staticlib") => utiny_backend::spi::EmitKind::StaticLib,
             Some("cdylib") => utiny_backend::spi::EmitKind::SharedLib,
             Some("llvm-ir") => utiny_backend::spi::EmitKind::LlvmIr,
-            Some("c11") => utiny_backend::spi::EmitKind::C11,
             // `--emit utir` never reaches `into_request`: `cmd_build` routes it
             // to the `.utir` envelope path before building a native request.
             Some(other) => {

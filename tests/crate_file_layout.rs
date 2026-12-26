@@ -19,9 +19,12 @@ use std::path::Path;
 
 /// Non-increasing ratchet ceiling for `crates/*/src/**/*.rs` files containing
 /// `use super::*;` / `pub use super::*;` / `pub(super) use super::*;`,
-/// measured in per-mille (exact integer ceil of baseline `937 / 1248 = 75.08%`).
+/// measured in per-mille. Wave 0 baseline was `937 / 1248 = 75.08%` (`751`).
+/// Task 1.1 removed 100 files (`utiny-lir`, `c11-emit`, `lower_to_lir.rs`),
+/// dropping the count to `881` (`-56`) and total to `1148` (`881 / 1148 =
+/// 76.74%`, ceil `768`) purely from the denominator effect.
 /// Wave 2 target: drive down below `50` (`< 5%`).
-const USE_SUPER_CEILING_PER_MILLE: usize = 751;
+const USE_SUPER_CEILING_PER_MILLE: usize = 768;
 
 /// Non-increasing ratchet ceiling for `crates/*/src/**/*.rs` files with
 /// mechanical split names (`*_fn.rs`, `*_pub_fn.rs`, `*_[0-9].rs`).
@@ -230,19 +233,11 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
             "utiny-driver",
             "utiny-frontends",
             "utiny-ir",
-            "utiny-lir",
         ],
     ),
     (
         "utiny-backend",
-        &[
-            "serde",
-            "serde_json",
-            "sha2",
-            "utiny-core",
-            "utiny-ir",
-            "utiny-lir",
-        ],
+        &["serde", "serde_json", "sha2", "utiny-core", "utiny-ir"],
     ),
     (
         "utiny-cli",
@@ -259,7 +254,6 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
             "utiny-core",
             "utiny-frontends",
             "utiny-ir",
-            "utiny-lir",
             "utiny-query",
         ],
     ),
@@ -347,10 +341,6 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
     ),
     ("utiny-frontends-common", &["utiny-core"]),
     ("utiny-ir", &["serde", "serde_json", "sha2", "utiny-core"]),
-    (
-        "utiny-lir",
-        &["serde", "serde_json", "utiny-core", "utiny-ir"],
-    ),
     ("utiny-query", &[]),
     ("utiny-stdlib", &["utiny-core", "utiny-ir"]),
 ];

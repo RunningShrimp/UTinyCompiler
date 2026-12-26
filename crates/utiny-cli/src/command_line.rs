@@ -7,8 +7,8 @@ pub(crate) const USAGE: &str = "Usage:
               [--miri]
   utiny build (--manifest PATH | --root DIR | --compile-commands PATH) --out PATH
               [--target native] [--target-triple TRIPLE]
-              [--backend llvm-ir|c11-emit]
-              [--emit exe|obj|staticlib|cdylib|llvm-ir|c11|utir]
+              [--backend llvm-ir]
+              [--emit exe|obj|staticlib|cdylib|llvm-ir|utir]
               [--opt-level 0|1|2|3] [--debug|-g] [--safety-checks on|off]
               [--cc PATH] [--linker PATH] [-L DIR]... [-l LIB]...
               [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
@@ -36,7 +36,7 @@ pub(crate) const USAGE: &str = "Usage:
 With --target native, build emits a standalone artifact; --target-triple picks
 a utiny.abi.v1 triple (aarch64-apple-darwin, wasm32-unknown-unknown,
 x86_64-unknown-linux-gnu or aarch64-unknown-linux-gnu) and --backend selects
-llvm-ir (default) or c11-emit. Without --target native, build emits .utir.";
+llvm-ir (default). Without --target native, build emits .utir.";
 
 pub(crate) enum Error {
     Usage(String),

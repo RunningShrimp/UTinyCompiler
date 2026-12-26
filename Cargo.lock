@@ -229,7 +229,6 @@ dependencies = [
  "sha2",
  "utiny-core",
  "utiny-ir",
- "utiny-lir",
 ]
 
 [[package]]
@@ -252,7 +251,6 @@ dependencies = [
  "utiny-driver",
  "utiny-frontends",
  "utiny-ir",
- "utiny-lir",
 ]
 
 [[package]]
@@ -275,7 +273,6 @@ dependencies = [
  "utiny-core",
  "utiny-frontends",
  "utiny-ir",
- "utiny-lir",
  "utiny-query",
 ]
 
@@ -396,16 +393,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "utiny-core",
-]
-
-[[package]]
-name = "utiny-lir"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "utiny-core",
- "utiny-ir",
 ]
 
 [[package]]

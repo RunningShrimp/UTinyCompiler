@@ -2,8 +2,8 @@
 //! 2026-12-14): the native profile accepts `asm`/`__asm__` statements so real
 //! kernel headers (`asm_inline volatile (...)` in arch_hweight.h) can pass the
 //! utiny frontend and mid end. The IR keeps every asm block as an opaque leaf,
-//! the VM refuses to execute it (`E-VM-ASM`) and the `c11-emit` backend prints
-//! it verbatim for the downstream native compiler. Anti-cheating boundary:
+//! the VM refuses to execute it (`E-VM-ASM`); Wave 2 Task 2.3 brings LLVM
+//! `InlineAsm`/`CallBr` lowering on the `llvm-ir` backend. Anti-cheating boundary:
 //! utiny still runs the whole frontend/mid-end on every TU; clang stays a
 //! downstream consumer. Strict TDD: the native-profile cases must FAIL before
 //! the implementation.

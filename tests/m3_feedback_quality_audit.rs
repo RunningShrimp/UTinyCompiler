@@ -77,8 +77,14 @@ fn utiny_bin() -> &'static Path {
         }
         let exe = std::env::current_exe().expect("current_exe");
         let profile_dir = exe
-            .parent()
+            .ancestors()
+            .find(|dir| dir.file_name().is_some_and(|n| n == "deps"))
             .and_then(Path::parent)
+            .or_else(|| {
+                exe.ancestors()
+                    .find(|dir| dir.file_name().is_some_and(|n| n == "build"))
+                    .and_then(Path::parent)
+            })
             .expect("target profile dir");
         let bin_name = if cfg!(windows) { "utiny.exe" } else { "utiny" };
         let candidate = profile_dir.join(bin_name);
@@ -305,16 +311,19 @@ fn test_m3_01_100_percent_explain_coverage_across_all_workspace_crates() {
         if code == "E-VM-ASM" {
             // TEST-EXPLAIN-AUTHORITATIVE-EXAMPLES: no operand/bounds/budget guard makes
             // inline assembly executable on the VM, so the generic `E-VM-*` placeholder
-            // ("guard operands/bounds/budgets ...") names the wrong remedy; the example
-            // must point at the native `c11-emit` build instead.
+            // ("guard operands/bounds/budgets ...") names the wrong remedy.
             assert!(
                 !text.contains("guard operands/bounds/budgets"),
                 "E-VM-ASM still renders the generic VM placeholder example:\n{text}"
             );
+            assert!(
+                !text.contains("c11-emit"),
+                "E-VM-ASM must not point at the removed c11-emit backend:\n{text}"
+            );
             let fixed = text.split("Fixed code:").nth(1).unwrap_or("");
             assert!(
-                fixed.contains("--backend c11-emit"),
-                "E-VM-ASM example must show the c11-emit native build as the fix:\n{text}"
+                fixed.contains("InlineAsm/CallBr"),
+                "E-VM-ASM example must explain the portable-C workaround and Wave 2 InlineAsm/CallBr:\n{text}"
             );
         }
     }

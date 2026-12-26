@@ -31,9 +31,9 @@ impl<'u> Lowerer<'u> {
                 language_profile: self.profile.clone(),
                 target: self.target.clone(),
                 snapshot_id: self.snapshot_id.clone(),
-                data_model_version: utiny_core::numerics::DATA_MODEL_VERSION.to_owned(),
-                type_rules_version: utiny_core::numerics::TYPE_RULES_VERSION.to_owned(),
-                numeric_semantics_version: utiny_core::numerics::NUMERIC_SEMANTICS_VERSION
+                data_model_version: utiny_base::numerics::DATA_MODEL_VERSION.to_owned(),
+                type_rules_version: utiny_base::numerics::TYPE_RULES_VERSION.to_owned(),
+                numeric_semantics_version: utiny_base::numerics::NUMERIC_SEMANTICS_VERSION
                     .to_owned(),
                 interface_digest: String::new(),
                 local_type_table: self.table.clone(),
@@ -50,9 +50,9 @@ impl<'u> Lowerer<'u> {
             language_profile: self.profile.clone(),
             target: self.target.clone(),
             snapshot_id: self.snapshot_id.clone(),
-            data_model_version: utiny_core::numerics::DATA_MODEL_VERSION.to_owned(),
-            type_rules_version: utiny_core::numerics::TYPE_RULES_VERSION.to_owned(),
-            numeric_semantics_version: utiny_core::numerics::NUMERIC_SEMANTICS_VERSION.to_owned(),
+            data_model_version: utiny_base::numerics::DATA_MODEL_VERSION.to_owned(),
+            type_rules_version: utiny_base::numerics::TYPE_RULES_VERSION.to_owned(),
+            numeric_semantics_version: utiny_base::numerics::NUMERIC_SEMANTICS_VERSION.to_owned(),
             interface_digest,
             local_type_table: self.table.clone(),
             exports: self.exports.clone(),
@@ -109,7 +109,7 @@ impl<'u> Lowerer<'u> {
                 results,
                 is_public: f.is_public,
                 is_hidden: !c_linkage,
-                source: Some(utiny_core::diagnostic::SourceSpan {
+                source: Some(utiny_base::diagnostic::SourceSpan {
                     file: self.unit.file.clone(),
                     start: f.span.start,
                     end: f.span.end,

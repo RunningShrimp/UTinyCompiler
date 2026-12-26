@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
-use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
-use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-use utiny_core::project::{EntrySignaturePolicy, IrVersion, TARGET_NATIVE, lookup_profile};
+use utiny_base::diagnostic::{Diagnostic, DiagnosticResult};
+use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+use utiny_base::workspace_model::{EntrySignaturePolicy, TARGET_NATIVE};
 
 use super::block::verify_block_with_imports;
 use super::function::{collect_locals, verify_initialization, verify_itables};
@@ -10,9 +10,33 @@ use super::helpers::*;
 use crate::v2::inst::*;
 use crate::v2::types::*;
 
+/// Pure default entry-point signature policy derived from profile family.
+pub fn default_entry_policy(language_profile: &str) -> EntrySignaturePolicy {
+    if language_profile.starts_with("go")
+        || language_profile.starts_with("py")
+        || language_profile.starts_with("rust")
+    {
+        EntrySignaturePolicy::UnitReturn
+    } else {
+        EntrySignaturePolicy::I32Return
+    }
+}
+
 pub fn verify_ir_v2(
     program: ProgramIrV2,
     language_profile: &str,
+) -> DiagnosticResult<VerifiedIrV2> {
+    verify_ir_v2_with_policy(
+        program,
+        language_profile,
+        default_entry_policy(language_profile),
+    )
+}
+
+pub fn verify_ir_v2_with_policy(
+    program: ProgramIrV2,
+    language_profile: &str,
+    entry_policy: EntrySignaturePolicy,
 ) -> DiagnosticResult<VerifiedIrV2> {
     if program.target != TARGET_NATIVE {
         return Err(Diagnostic::target_limitation(
@@ -21,14 +45,12 @@ pub fn verify_ir_v2(
             "build the program for native",
         ));
     }
-    let Some(profile_desc) =
-        lookup_profile(language_profile).filter(|desc| desc.ir_version == IrVersion::V2)
-    else {
+    if language_profile.is_empty() {
         return Err(invalid(
             "E-IR-PROFILE",
-            "IR v2 requires a registered v2 language profile",
+            "IR v2 requires a non-empty language profile",
         ));
-    };
+    }
     if program.data_model_version != DATA_MODEL_VERSION
         || program.numeric_semantics_version != NUMERIC_SEMANTICS_VERSION
         || program.type_rules_version != TYPE_RULES_VERSION
@@ -61,7 +83,7 @@ pub fn verify_ir_v2(
             "main cannot have parameters",
         ));
     }
-    match profile_desc.entry_policy {
+    match entry_policy {
         EntrySignaturePolicy::I32Return => {
             if entry_fn.results.len() != 1
                 || !matches!(

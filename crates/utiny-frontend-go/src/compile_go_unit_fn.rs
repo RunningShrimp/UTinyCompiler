@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use utiny_core::diagnostic::Diagnostic;
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-use utiny_core::project::GO1_V3_PROFILE;
-use utiny_core::source::digest_bytes;
+use utiny_base::diagnostic::Diagnostic;
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+use utiny_base::source::digest_bytes;
 use utiny_frontend_spi::facts::AnalysisFacts;
+use utiny_frontend_spi::profiles::GO1_V3_PROFILE;
 use utiny_frontend_spi::spi::{FrontendUnitOutput, UnitCompileContext};
 use utiny_ir::v2::{ExportFunc, ModuleIrV2};
 

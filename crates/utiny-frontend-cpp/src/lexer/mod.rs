@@ -1,8 +1,8 @@
 //! ISO C++20/23 Lexer with bounded error recovery (`SPEC-CPP-001`).
 
 use std::ops::Range;
-use utiny_core::diagnostic::{Diagnostic, SourceSpan};
-use utiny_core::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic::{Diagnostic, SourceSpan};
+use utiny_base::diagnostic_bag::DiagnosticBag;
 
 mod lex_number_fn;
 mod span;

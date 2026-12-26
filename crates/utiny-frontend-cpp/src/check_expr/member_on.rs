@@ -233,7 +233,7 @@ impl<'s, 'a> Ck<'s, 'a> {
                 span,
                 format!("call to deleted function '{}'", m.display_sig),
                 "choose a non-deleted overload (e.g., move instead of copy)",
-                vec![utiny_core::diagnostic::RelatedSpan::new(
+                vec![utiny_base::diagnostic::RelatedSpan::new(
                     self.s.file.to_owned(),
                     m.span.start,
                     m.span.end,

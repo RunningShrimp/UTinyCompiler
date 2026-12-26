@@ -1,5 +1,5 @@
-use utiny_core::diagnostic::{Diagnostic, DiagnosticResult, SourceSpan};
-use utiny_core::project::validate_logical_path;
+use utiny_base::diagnostic::{Diagnostic, DiagnosticResult, SourceSpan};
+use utiny_base::workspace_model::validate_logical_path;
 
 use crate::v2::inst::*;
 use crate::v2::types::*;

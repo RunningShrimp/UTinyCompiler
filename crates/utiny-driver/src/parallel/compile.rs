@@ -1,10 +1,10 @@
 //! The wave-parallel v2 entry point: dependency extraction, schedule, waves
 //! and the merged outcome.
 
-use utiny_core::diagnostic::DiagnosticLimits;
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::source::Snapshot;
-use utiny_core::workspace::WorkspaceSnapshot;
+use utiny_base::diagnostic::DiagnosticLimits;
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::source::Snapshot;
+use utiny_base::workspace_model::WorkspaceSnapshot;
 use utiny_frontends::facts::AnalysisFacts;
 use utiny_frontends::spi::LanguageFrontend;
 use utiny_ir::v2::VerifiedModuleIrV2;

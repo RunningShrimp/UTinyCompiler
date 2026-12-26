@@ -64,7 +64,7 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
         ty: TypeId,
         op: IntOp,
         overflow: OverflowMode,
-        _source: &utiny_core::diagnostic::SourceSpan,
+        _source: &utiny_base::diagnostic::SourceSpan,
     ) -> DiagnosticResult<()> {
         let (bits, signed) = self.ctx.int_bits_signed(ty)?;
         let it = self.llvm_ty(ty)?;

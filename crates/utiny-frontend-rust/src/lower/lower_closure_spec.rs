@@ -91,7 +91,7 @@ impl Lowerer {
         let mut out = BodyOut::default();
         {
             let mut silent_bag =
-                DiagnosticBag::new(utiny_core::diagnostic::DiagnosticLimits::default());
+                DiagnosticBag::new(utiny_base::diagnostic::DiagnosticLimits::default());
             let mut ck = FnChecker::new(
                 &self.prog,
                 &mut out,
@@ -147,9 +147,9 @@ impl Lowerer {
         ProgramIrV2 {
             target: self.target,
             snapshot_id: self.snapshot_id,
-            data_model_version: utiny_core::numerics::DATA_MODEL_VERSION.to_owned(),
-            type_rules_version: utiny_core::numerics::TYPE_RULES_VERSION.to_owned(),
-            numeric_semantics_version: utiny_core::numerics::NUMERIC_SEMANTICS_VERSION.to_owned(),
+            data_model_version: utiny_base::numerics::DATA_MODEL_VERSION.to_owned(),
+            type_rules_version: utiny_base::numerics::TYPE_RULES_VERSION.to_owned(),
+            numeric_semantics_version: utiny_base::numerics::NUMERIC_SEMANTICS_VERSION.to_owned(),
             type_table_digest,
             aggregate_layout_digest,
             type_table: self.cx.table,

@@ -10,8 +10,8 @@ use super::types::{
     TraitMethodSig, Ty,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use utiny_core::diagnostic::{Diagnostic, SourceSpan};
-use utiny_core::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic::{Diagnostic, SourceSpan};
+use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_ir::v2::{
     BlockIrV2, CastMode, CompareOpV2, FunctionIrV2, ITableDef, InstructionV2, IntOp, IntWidth,
     InterfaceMethodSig, NominalId, ProgramIrV2, StdlibBuiltinOp, StructFieldDef, TaggedVariantDef,

@@ -7,8 +7,8 @@
 
 use std::collections::BTreeMap;
 
-use utiny_core::diagnostic::DiagnosticResult;
-use utiny_core::source::digest_bytes;
+use utiny_base::diagnostic::DiagnosticResult;
+use utiny_base::source::digest_bytes;
 use utiny_ir::v2::{TypeId, VerifiedModuleIrV2};
 
 use crate::abi_header::{Position, abi_error, type_key, validate_symbol};

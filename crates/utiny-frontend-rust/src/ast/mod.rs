@@ -2,7 +2,7 @@
 
 use super::lexer::{MacroOrigin, Token};
 use std::sync::Arc;
-use utiny_core::diagnostic::SourceSpan;
+use utiny_base::diagnostic::SourceSpan;
 
 mod crate_file;
 mod expr_kind;

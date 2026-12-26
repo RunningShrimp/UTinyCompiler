@@ -33,18 +33,6 @@ impl LanguageFrontend for Cpp20Frontend {
         UnitGranularity::PerFile
     }
 
-    fn discover_workspace(&self, root: &Path) -> Option<DiagnosticResult<ProjectInput>> {
-        let cmake = root.join("CMakeLists.txt");
-        if cmake.is_file() {
-            return Some(ProjectInput::from_cmake_root(root.to_path_buf()));
-        }
-        let cc = root.join("compile_commands.json");
-        if cc.is_file() {
-            return Some(ProjectInput::from_compile_commands(root.to_path_buf(), cc));
-        }
-        None
-    }
-
     fn extract_dependencies(
         &self,
         ws: &WorkspaceSnapshot,

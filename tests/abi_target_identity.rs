@@ -4,7 +4,7 @@
 //! unsupported by contract (ABI-IDENT-06), so `abi_target` must answer `None`
 //! instead of guessing a convention from a partial triple match.
 
-use utiny_core::abi::{ABI_ID, ABI_VERSION, AbiTarget, CcId, abi_target};
+use utiny_abi::{ABI_ID, ABI_VERSION, AbiTarget, CcId, abi_target};
 
 #[test]
 fn abi_identity_constants_are_frozen() {
@@ -80,7 +80,7 @@ fn every_other_triple_is_unsupported() {
 #[test]
 fn aarch64_linux_is_aapcs64_little_pointer8() {
     let target = abi_target("aarch64-unknown-linux-gnu").expect("supported since 2026-12-10");
-    assert_eq!(target.cc_id, utiny_core::abi::CcId::Aapcs64);
+    assert_eq!(target.cc_id, utiny_abi::CcId::Aapcs64);
     assert_eq!(target.endianness, "little");
     assert_eq!(target.pointer_width, 8);
 }
@@ -103,7 +103,7 @@ fn cc_id_serializes_as_snake_case() {
 #[test]
 fn supported_triples_are_the_contract_list() {
     assert_eq!(
-        utiny_core::abi::SUPPORTED_TARGET_TRIPLES,
+        utiny_abi::SUPPORTED_TARGET_TRIPLES,
         [
             "aarch64-apple-darwin",
             "wasm32-unknown-unknown",
@@ -115,21 +115,21 @@ fn supported_triples_are_the_contract_list() {
 
 #[test]
 fn codegen_profiles_cover_exactly_the_supported_triples() {
-    let arm = utiny_core::abi::abi_codegen_profile("aarch64-apple-darwin")
-        .expect("arm64 profile must exist");
+    let arm =
+        utiny_abi::abi_codegen_profile("aarch64-apple-darwin").expect("arm64 profile must exist");
     assert_eq!(arm.triple, "aarch64-apple-darwin");
     assert_eq!(
         arm.datalayout,
         "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"
     );
-    let x86 = utiny_core::abi::abi_codegen_profile("x86_64-unknown-linux-gnu")
+    let x86 = utiny_abi::abi_codegen_profile("x86_64-unknown-linux-gnu")
         .expect("x86_64 profile must exist");
     assert_eq!(x86.triple, "x86_64-unknown-linux-gnu");
     assert_eq!(
         x86.datalayout,
         "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
     );
-    let wasm = utiny_core::abi::abi_codegen_profile("wasm32-unknown-unknown")
+    let wasm = utiny_abi::abi_codegen_profile("wasm32-unknown-unknown")
         .expect("wasm32 profile must exist");
     assert_eq!(wasm.triple, "wasm32-unknown-unknown");
     assert_eq!(
@@ -137,7 +137,7 @@ fn codegen_profiles_cover_exactly_the_supported_triples() {
         "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
     );
     // 2026-12-10: measured with the rust:1.85 verify image clang.
-    let arm_linux = utiny_core::abi::abi_codegen_profile("aarch64-unknown-linux-gnu")
+    let arm_linux = utiny_abi::abi_codegen_profile("aarch64-unknown-linux-gnu")
         .expect("aarch64 linux profile must exist");
     assert_eq!(arm_linux.triple, "aarch64-unknown-linux-gnu");
     assert_eq!(
@@ -146,7 +146,7 @@ fn codegen_profiles_cover_exactly_the_supported_triples() {
     );
     for triple in ["x86_64-apple-darwin", "wasm64-unknown-unknown", ""] {
         assert!(
-            utiny_core::abi::abi_codegen_profile(triple).is_none(),
+            utiny_abi::abi_codegen_profile(triple).is_none(),
             "codegen profile must not approximate {triple:?}"
         );
     }

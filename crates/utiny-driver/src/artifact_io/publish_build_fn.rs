@@ -10,7 +10,7 @@ pub fn read_project(path: &Path) -> DiagnosticResult<ProjectInput> {
         if val
             .get("language_profile")
             .and_then(Value::as_str)
-            .is_some_and(utiny_core::project::is_v3_profile)
+            .is_some_and(utiny_frontends::profiles::is_v3_profile)
         {
             return ProjectInput::from_manifest_file(path);
         }

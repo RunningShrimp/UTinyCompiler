@@ -1,10 +1,10 @@
 use super::{Token, go1_error, is_identifier, tokenize, tokenize_bag};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use utiny_core::diagnostic::{Diagnostic, DiagnosticLimits, DiagnosticResult, SourceSpan};
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::source::{CapturedFile, digest_bytes};
-use utiny_core::workspace::WorkspaceSnapshot;
+use utiny_base::diagnostic::{Diagnostic, DiagnosticLimits, DiagnosticResult, SourceSpan};
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::source::{CapturedFile, digest_bytes};
+use utiny_base::workspace_model::WorkspaceSnapshot;
 use utiny_frontend_spi::graph::{find_cycles, topo_layers_deps_first};
 
 mod collect_top_level_decls_fn;

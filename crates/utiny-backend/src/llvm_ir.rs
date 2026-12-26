@@ -3,8 +3,8 @@
 //! Delegates emission to `crate::codegen` (full C-family coverage with
 //! deterministic traps, DWARF line tables and closure trampolines).
 
-use utiny_core::diagnostic::DiagnosticResult;
-use utiny_core::diagnostic_explain::{ExplainExample, ExplainRule};
+use utiny_base::diagnostic::DiagnosticResult;
+use utiny_base::diagnostic_explain::{ExplainExample, ExplainRule};
 use utiny_ir::v2::{VerifiedIrV2, VerifiedModuleIrV2};
 
 use crate::codegen;

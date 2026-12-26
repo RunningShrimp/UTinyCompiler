@@ -24,7 +24,7 @@ use super::runtime::{
     emit_class_allocator, rt_span,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use utiny_core::diagnostic::SourceSpan;
+use utiny_base::diagnostic::SourceSpan;
 use utiny_ir::v2::{
     BlockIrV2, CompareOpV2, DynBinaryOp, DynContainerOp, DynLiteral, DynUnaryOp, FunctionIrV2,
     InstructionV2, ProgramIrV2, TerminatorV2, TypeId, TypeKind, TypeTable,

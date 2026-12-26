@@ -204,31 +204,14 @@ fn differences(triple: &str, clang_text: &str, utiny_text: &str) -> Vec<String> 
 }
 
 fn emit_utiny(triple: &str) -> String {
-    use utiny_core::diagnostic::SourceSpan;
-    use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_core::project::{
-        EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE,
-        register_profile_descriptor,
-    };
+    use utiny_base::diagnostic::SourceSpan;
+    use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_base::workspace_model::TARGET_NATIVE;
     use utiny_ir::v2::module::{ExportFunc, ImportFunc, ModuleIrV2, verify_module_ir_v2};
     use utiny_ir::v2::types::{NominalId, StructFieldDef, TypeId, TypeKind, TypeTable};
     use utiny_ir::v2::{BlockIrV2, FunctionIrV2, InstructionV2, TerminatorV2};
 
     let profile = format!("synthetic/0.1-abi-{}", triple.replace('-', "_"));
-    register_profile_descriptor(ProfileDescriptor {
-        profile: profile.clone(),
-        language_family: "synthetic".to_owned(),
-        target: TARGET_NATIVE.to_owned(),
-        ir_version: IrVersion::V2,
-        supports_workspace_manifest: true,
-        allow_inserted_lex_spans: false,
-        header_extensions: Vec::new(),
-        source_extensions: vec![".syn".to_owned()],
-        entry_policy: EntrySignaturePolicy::I32Return,
-        supports_stdlib: false,
-        supports_parallel_modules: true,
-        supports_multi_error_recovery: true,
-    });
 
     let bool_ty = TypeId(1);
     let i8_ty = TypeId(2);

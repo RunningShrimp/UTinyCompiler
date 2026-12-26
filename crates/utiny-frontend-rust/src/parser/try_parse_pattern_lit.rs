@@ -222,8 +222,8 @@ mod fix09_stmt_attr_tests {
 
     /// Parses `src` as a block and returns (statement count, has tail, no syntax errors).
     fn parse_block_from(src: &str) -> (usize, bool, bool) {
-        let limits = utiny_core::diagnostic::DiagnosticLimits::default();
-        let mut bag = utiny_core::diagnostic_bag::DiagnosticBag::new(limits);
+        let limits = utiny_base::diagnostic::DiagnosticLimits::default();
+        let mut bag = utiny_base::diagnostic_bag::DiagnosticBag::new(limits);
         let toks = crate::lexer::lex_file("probe.rs", src, &mut bag);
         let mut p = Parser {
             file: "probe.rs".to_owned(),

@@ -1,17 +1,13 @@
 //! Unified multi-language frontend SPI (`SPEC-SPI-001`, `ADR-014`, `ADR-015`).
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use utiny_core::diagnostic::{
-    Diagnostic, DiagnosticLimits, DiagnosticResult, DiagnosticSuggestion, SourceSpan,
-};
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::diagnostic_explain::ExplainRule;
-use utiny_core::project::{ProfileDescriptor, ProjectInput};
-use utiny_core::source::Snapshot;
-use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};
+use utiny_base::diagnostic::{Diagnostic, DiagnosticLimits, DiagnosticSuggestion, SourceSpan};
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic_explain::ExplainRule;
+use utiny_base::source::Snapshot;
+use utiny_base::workspace_model::{ModuleSnapshot, ProfileDescriptor, WorkspaceSnapshot};
 use utiny_ir::v2::{ModuleIrV2, ProgramIrV2, VerifiedLibraryArchive, VerifiedModuleIrV2};
 
 use crate::facts::AnalysisFacts;
@@ -116,11 +112,6 @@ pub trait LanguageFrontend: Send + Sync {
     fn descriptor(&self) -> ProfileDescriptor;
 
     fn compilation_mode(&self) -> CompilationMode;
-
-    /// Optional workspace auto-discovery hook (e.g. `go.mod`, `compile_commands.json`).
-    fn discover_workspace(&self, _root: &Path) -> Option<DiagnosticResult<ProjectInput>> {
-        None
-    }
 
     /// Extracts module/file/header/stdlib dependency edges for `utiny graph`
     /// and wave-parallel scheduling.

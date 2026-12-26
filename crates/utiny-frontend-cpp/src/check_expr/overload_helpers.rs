@@ -40,10 +40,10 @@ pub(crate) fn related_candidates(
     file: &str,
     ms: &[MethodInfo],
     prefix: &str,
-) -> Vec<utiny_core::diagnostic::RelatedSpan> {
+) -> Vec<utiny_base::diagnostic::RelatedSpan> {
     ms.iter()
         .map(|m| {
-            utiny_core::diagnostic::RelatedSpan::new(
+            utiny_base::diagnostic::RelatedSpan::new(
                 file.to_owned(),
                 m.span.start,
                 m.span.end,
@@ -79,10 +79,10 @@ pub(crate) fn not_viable_related<
 >(
     file: &str,
     rejected: I,
-) -> Vec<utiny_core::diagnostic::RelatedSpan> {
+) -> Vec<utiny_base::diagnostic::RelatedSpan> {
     rejected
         .map(|(span, sig, why)| {
-            utiny_core::diagnostic::RelatedSpan::new(
+            utiny_base::diagnostic::RelatedSpan::new(
                 file.to_owned(),
                 span.start,
                 span.end,

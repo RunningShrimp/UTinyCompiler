@@ -3,8 +3,8 @@
 use super::ast::*;
 use super::lexer::{Span, Token, TokenKind};
 use std::collections::BTreeSet;
-use utiny_core::diagnostic::{Diagnostic, SourceSpan};
-use utiny_core::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic::{Diagnostic, SourceSpan};
+use utiny_base::diagnostic_bag::DiagnosticBag;
 
 mod max_parse_depth;
 mod parse_assignment;

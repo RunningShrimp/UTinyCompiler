@@ -1,8 +1,8 @@
 //! `Session::graph` — first-class dependency graph assembly (`utiny.graph.v1`),
 //! split out of `session.rs` to stay under the layout ratchet.
 
-use utiny_core::diagnostic::Diagnostic;
-use utiny_core::project::ProjectInput;
+use crate::workspace::ProjectInput;
+use utiny_base::diagnostic::Diagnostic;
 
 use crate::analyze::workspace_utf8_map;
 use crate::artifact_io::{CommandError, DiagnosticReport};
@@ -14,7 +14,7 @@ impl Session {
     /// Builds the first-class dependency graph (`utiny.graph.v1`) for a project.
     pub fn graph(&self, input: &ProjectInput) -> Result<DependencyGraph, DiagnosticReport> {
         let ws = input
-            .capture_workspace()
+            .capture_workspace_with_registry(self.registry())
             .map_err(|d| DiagnosticReport::from(CommandError::Invalid(d)))?;
         let sources = workspace_utf8_map(&ws);
         let profile = input.manifest.language_profile.as_str();

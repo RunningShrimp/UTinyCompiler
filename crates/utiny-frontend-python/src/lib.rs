@@ -15,16 +15,16 @@ use ast::{PyModule, Stmt, StmtKind};
 use checker::{ParsedModule, check_project};
 use parser::parse_module;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-use utiny_core::diagnostic::{Diagnostic, DiagnosticResult, SourceSpan};
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::diagnostic_explain::ExplainRule;
-use utiny_core::project::{
-    EntrySignaturePolicy, IrVersion, PY3_PROFILE, ProfileDescriptor, ProjectInput, TARGET_NATIVE,
+use utiny_base::diagnostic::{Diagnostic, SourceSpan};
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic_explain::ExplainRule;
+use utiny_base::source::digest_bytes;
+use utiny_base::workspace_model::WorkspaceSnapshot;
+use utiny_base::workspace_model::{
+    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE,
 };
-use utiny_core::source::digest_bytes;
-use utiny_core::workspace::WorkspaceSnapshot;
 use utiny_frontend_spi::facts::AnalysisFacts;
+use utiny_frontend_spi::profiles::PY3_PROFILE;
 use utiny_frontend_spi::spi::{
     CompilationMode, FrontendDependencyGraph, FrontendGraphEdge, FrontendGraphNode,
     FrontendProgram, FrontendProjectOutput, LanguageFrontend, ProjectCompileContext,

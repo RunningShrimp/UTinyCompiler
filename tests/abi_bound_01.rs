@@ -1,11 +1,7 @@
-use std::sync::Once;
-
-use utiny_core::diagnostic::{Diagnostic, DiagnosticLimits, SourceSpan};
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-use utiny_core::project::{
-    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE, register_profile_descriptor,
-};
+use utiny_base::diagnostic::{Diagnostic, DiagnosticLimits, SourceSpan};
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+use utiny_base::workspace_model::TARGET_NATIVE;
 use utiny_ir::v2::link_modules_v2_bag;
 use utiny_ir::v2::module::{
     ExportFunc, ImportFunc, ModuleIrV2, VerifiedModuleIrV2, verify_module_ir_v2,
@@ -16,30 +12,7 @@ use utiny_ir::v2::{BlockIrV2, FunctionIrV2, InstructionV2, TerminatorV2, Verifie
 const SYNTHETIC: &str = "synthetic/0.1";
 const OTHERLANG: &str = "otherlang/0.1";
 
-fn ensure_profiles() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        for (profile, family, extension) in [
-            (SYNTHETIC, "synthetic", ".syn"),
-            (OTHERLANG, "otherlang", ".olang"),
-        ] {
-            register_profile_descriptor(ProfileDescriptor {
-                profile: profile.to_owned(),
-                language_family: family.to_owned(),
-                target: TARGET_NATIVE.to_owned(),
-                ir_version: IrVersion::V2,
-                supports_workspace_manifest: true,
-                allow_inserted_lex_spans: false,
-                header_extensions: Vec::new(),
-                source_extensions: vec![extension.to_owned()],
-                entry_policy: EntrySignaturePolicy::I32Return,
-                supports_stdlib: false,
-                supports_parallel_modules: true,
-                supports_multi_error_recovery: true,
-            });
-        }
-    });
-}
+fn ensure_profiles() {}
 
 fn nominal(profile: &str, name: &str) -> NominalId {
     NominalId {

@@ -3,7 +3,7 @@ use super::*;
 use crate::ast::FuncDecl;
 use crate::sema::Sema;
 use crate::types::{BaseSubobject, VTableSlot};
-use utiny_core::diagnostic::RelatedSpan;
+use utiny_base::diagnostic::RelatedSpan;
 
 impl<'a> Sema<'a> {
     /// Matches one method against the primary and secondary base vtables,

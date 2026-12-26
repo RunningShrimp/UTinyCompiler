@@ -15,7 +15,7 @@ use utiny_frontends::graph::{find_cycles, topo_layers_deps_first};
 use utiny_frontends::registry::FrontendRegistry;
 
 /// Crates the frontends are split into. Each entry lists every crate it may
-/// depend on besides `utiny-core` and `utiny-ir` (IC-5: no third-party crate
+/// depend on besides `utiny-base` and `utiny-ir` (IC-5: no third-party crate
 /// other than `serde`, no dependency on the aggregator or on the layers above
 /// it, language crates never depend on each other).
 const FRONTEND_CRATES: [(&str, &[&str]); 9] = [
@@ -62,6 +62,7 @@ const FRONTEND_CRATES: [(&str, &[&str]); 9] = [
     (
         "utiny-frontend-rust",
         &[
+            "utiny-abi",
             "utiny-frontend-spi",
             "utiny-stdlib",
             "utiny-frontends-common",
@@ -70,7 +71,7 @@ const FRONTEND_CRATES: [(&str, &[&str]); 9] = [
 ];
 
 /// The facade may depend on the nine crates above and nothing else beyond
-/// `utiny-core` and `utiny-ir`.
+/// `utiny-base` and `utiny-ir`.
 const FACADE_CRATE: &str = "utiny-frontends";
 
 /// Files the facade crate keeps: the re-export root, the registry mechanism
@@ -165,7 +166,7 @@ fn unexpected_dependencies(root: &Path, name: &str, allowed: &[&str]) -> BTreeSe
     let allowed: BTreeSet<&str> = allowed
         .iter()
         .copied()
-        .chain(["utiny-core", "utiny-ir"])
+        .chain(["utiny-base", "utiny-ir"])
         .collect();
     let Some(manifest) = crate_manifest(root, name) else {
         return BTreeSet::from([format!("<missing crates/{name}/Cargo.toml>")]);

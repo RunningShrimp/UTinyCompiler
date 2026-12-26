@@ -9,12 +9,10 @@ use std::sync::Arc;
 use utiny_backend::driver::{ToolchainDriver, ToolchainOptions};
 use utiny_backend::registry::BackendRegistry;
 use utiny_backend::spi::{CodegenBackend, CodegenOptions, EmitKind};
-use utiny_core::diagnostic_explain::ExplainRule;
-use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-use utiny_core::project::{
-    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE, register_profile_descriptor,
-};
-use utiny_core::source::digest_bytes;
+use utiny_base::diagnostic_explain::ExplainRule;
+use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+use utiny_base::source::digest_bytes;
+use utiny_base::workspace_model::TARGET_NATIVE;
 use utiny_driver::Session;
 use utiny_ir::v2::module::{ExportFunc, ModuleArtifact};
 use utiny_ir::v2::{
@@ -22,22 +20,7 @@ use utiny_ir::v2::{
     TypeTable, VerifiedIrV2, VerifiedModuleIrV2, verify_ir_v2,
 };
 
-fn ensure_test_profile_registered() {
-    register_profile_descriptor(ProfileDescriptor {
-        profile: "synthetic/0.1".to_owned(),
-        language_family: "synthetic".to_owned(),
-        target: TARGET_NATIVE.to_owned(),
-        ir_version: IrVersion::V2,
-        supports_workspace_manifest: true,
-        allow_inserted_lex_spans: false,
-        header_extensions: Vec::new(),
-        source_extensions: vec![".syn".to_owned()],
-        entry_policy: EntrySignaturePolicy::I32Return,
-        supports_stdlib: false,
-        supports_parallel_modules: true,
-        supports_multi_error_recovery: true,
-    });
-}
+fn ensure_test_profile_registered() {}
 
 fn const_main_module() -> ModuleIrV2 {
     ensure_test_profile_registered();
@@ -406,7 +389,7 @@ fn test_native_m1_12_unsupported_ir_instructions_and_types_rejected() {
         InstructionV2::DynContainerAt {
             op: utiny_ir::v2::DynContainerOp::MakeList,
             arity: 0,
-            source: utiny_core::diagnostic::SourceSpan {
+            source: utiny_base::diagnostic::SourceSpan {
                 file: "main.mlang".to_owned(),
                 start: 0,
                 end: 1,

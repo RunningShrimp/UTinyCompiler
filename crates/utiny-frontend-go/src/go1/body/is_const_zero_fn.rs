@@ -22,7 +22,7 @@ pub(super) fn parse_go_number_literal(
                 let clean: String = imag_body[2..].chars().filter(|&c| c != '_').collect();
                 BigInt::from_radix(&clean, 16)
                     .map(|b| ExactFloat::from_bigint(&b))
-                    .ok_or(utiny_core::numerics::ScalarFloatError::Malformed)
+                    .ok_or(utiny_base::numerics::ScalarFloatError::Malformed)
             }
         } else {
             ExactFloat::parse_decimal(imag_body)

@@ -3,7 +3,7 @@ use super::*;
 use super::compile_rust_unit_key::failed_out;
 use crate::ast::Visibility;
 use crate::compile_rust_project_fn::err_entry_missing;
-use utiny_core::source::digest_bytes;
+use utiny_base::source::digest_bytes;
 use utiny_frontend_spi::spi::{FrontendUnitOutput, UnitCompileContext};
 use utiny_ir::v2::{ExportFunc, ModuleIrV2};
 
@@ -193,8 +193,7 @@ pub fn compile_rust_unit(ctx: &UnitCompileContext<'_>) -> FrontendUnitOutput {
         // std prelude helpers (__std_*) are compiler-internal: they stay on
         // the module link surface as hidden exports and never cross the C ABI
         // (verify_exports exempts hidden exports, mirroring cpp20 c_linkage).
-        let is_hidden =
-            f.name.starts_with("__std_") || !utiny_core::abi::is_valid_c_symbol(&f.name);
+        let is_hidden = f.name.starts_with("__std_") || !utiny_abi::is_valid_c_symbol(&f.name);
         exports.push(ExportFunc {
             symbol: f.name.clone(),
             local_fn_idx: idx,
@@ -215,9 +214,9 @@ pub fn compile_rust_unit(ctx: &UnitCompileContext<'_>) -> FrontendUnitOutput {
         language_profile: RUST2024_PROFILE.to_owned(),
         target: ctx.target.to_owned(),
         snapshot_id: ctx.snapshot_id.to_owned(),
-        data_model_version: utiny_core::numerics::DATA_MODEL_VERSION.to_owned(),
-        type_rules_version: utiny_core::numerics::TYPE_RULES_VERSION.to_owned(),
-        numeric_semantics_version: utiny_core::numerics::NUMERIC_SEMANTICS_VERSION.to_owned(),
+        data_model_version: utiny_base::numerics::DATA_MODEL_VERSION.to_owned(),
+        type_rules_version: utiny_base::numerics::TYPE_RULES_VERSION.to_owned(),
+        numeric_semantics_version: utiny_base::numerics::NUMERIC_SEMANTICS_VERSION.to_owned(),
         interface_digest: String::new(),
         local_type_table: program.type_table,
         exports,

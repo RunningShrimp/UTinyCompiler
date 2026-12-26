@@ -6,8 +6,8 @@ use super::ast::{
     Stmt, StmtKind, UnaryOp,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use utiny_core::diagnostic::{Diagnostic, RelatedSpan, SourceSpan, find_similar_name};
-use utiny_core::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic::{Diagnostic, RelatedSpan, SourceSpan, find_similar_name};
+use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_stdlib::py3_stdlib::{is_unsupported_host_py3_module, is_virtual_py3_stdlib};
 
 mod check_assign_target;

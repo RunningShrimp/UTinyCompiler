@@ -4,10 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::Path;
-use utiny_core::diagnostic::{
+use utiny_base::diagnostic::{
     Diagnostic, DiagnosticLimits, DiagnosticResult, RelatedSpan, SourceSpan,
 };
-use utiny_core::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic_bag::DiagnosticBag;
 
 mod collect_ident_words_fn;
 mod expand_text;

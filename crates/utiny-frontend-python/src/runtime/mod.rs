@@ -2,7 +2,7 @@
 //! for `py3/0.1` (`SPEC-PY-001`, `ADR-017 §2.2-2.3`).
 
 use std::collections::BTreeMap;
-use utiny_core::diagnostic::SourceSpan;
+use utiny_base::diagnostic::SourceSpan;
 use utiny_ir::v2::{
     BlockIrV2, CastMode, CompareOpV2, ComplexOp, DynBinaryOp, DynContainerOp, DynLiteral,
     DynUnaryOp, FunctionIrV2, InstructionV2, IntOp, NominalId, OverflowMode, StdlibBuiltinOp,

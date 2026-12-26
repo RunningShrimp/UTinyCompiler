@@ -21,7 +21,7 @@ pub fn verify_module_ir_v2(module: ModuleIrV2) -> DiagnosticResult<VerifiedModul
     if module.target != TARGET_NATIVE {
         return Err(mod_err("E-IR-TARGET", "module target must be native"));
     }
-    if !lookup_profile(&module.language_profile).is_some_and(|d| d.ir_version == IrVersion::V2) {
+    if module.language_profile.is_empty() {
         return Err(mod_err(
             "E-MOD-FORMAT",
             "unsupported module language profile",

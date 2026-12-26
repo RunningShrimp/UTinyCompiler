@@ -8,9 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::json;
-use utiny_core::diagnostic::DiagnosticLimits;
-use utiny_core::project::{Manifest, ProjectInput};
-use utiny_core::source::{CapturedFile, digest_bytes};
+use utiny_base::diagnostic::DiagnosticLimits;
+use utiny_base::source::{CapturedFile, digest_bytes};
+use utiny_base::workspace_model::Manifest;
+use utiny_driver::workspace::ProjectInput;
 use utiny_frontends::c11;
 use utiny_frontends::go1;
 use utiny_frontends::registry::{C11V2Frontend, FrontendRegistry, ensure_builtin_registered};
@@ -150,8 +151,7 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
         "main.go",
         "package main\nimport (\n\t\"example.com/spi/util\"\n\t\"math\"\n)\nfunc main() { _ = util.Inc(int(math.Floor(1.5))) }\n",
     );
-    let go_input = builtin
-        .discover_root(&p_go.0)
+    let go_input = utiny_compiler::workspace::discover_root(builtin, &p_go.0)
         .expect("discover go.mod")
         .expect("valid go.mod workspace");
     let go_ws = go_input.capture_workspace().expect("capture go workspace");
@@ -191,8 +191,7 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
             p_c.0.display()
         ),
     );
-    let c_input = builtin
-        .discover_root(&p_c.0)
+    let c_input = utiny_compiler::workspace::discover_root(builtin, &p_c.0)
         .expect("discover compile_commands.json")
         .expect("valid ccdb workspace");
     let c_ws = c_input.capture_workspace().expect("capture c workspace");

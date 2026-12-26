@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use utiny_core::diagnostic::SourceSpan;
+use utiny_base::diagnostic::SourceSpan;
 
 use super::ops::{AsmOperandV2, CastMode, CompareOpV2, ComplexOp, FloatOp, IntOp, OverflowMode};
 use super::program::{

@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
+use utiny_base::workspace_model::{Manifest, TARGET_NATIVE};
 use utiny_compiler::{CompiledProgram, ProjectInput, Session};
-use utiny_core::project::{Manifest, RUST2024_PROFILE, TARGET_NATIVE};
+use utiny_frontends::profiles::RUST2024_PROFILE;
 
 struct TempProject(PathBuf);
 

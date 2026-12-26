@@ -94,9 +94,9 @@ impl ModuleIrV2 {
     /// when the `abi_id` string matches.
     pub fn compute_abi_digest(&self) -> String {
         let mut repr = String::new();
-        repr.push_str(utiny_core::abi::ABI_ID);
+        repr.push_str(utiny_abi::ABI_ID);
         repr.push('|');
-        repr.push_str(utiny_core::abi::ABI_VERSION);
+        repr.push_str(utiny_abi::ABI_VERSION);
         repr.push('|');
         repr.push_str(&self.target);
         repr.push('|');

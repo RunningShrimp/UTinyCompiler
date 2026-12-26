@@ -1,4 +1,4 @@
-use utiny_core::diagnostic::DiagnosticResult;
+use utiny_base::diagnostic::DiagnosticResult;
 
 use super::support::type_table_err;
 use super::{InterfaceMethodSig, TypeId, TypeKind, TypeTable};

@@ -13,7 +13,7 @@ use crate::runtime::required_components;
 use crate::spi::{CodegenBackend, CodegenOptions, EmitKind, native_codegen_error};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use utiny_core::diagnostic::DiagnosticResult;
+use utiny_base::diagnostic::DiagnosticResult;
 use utiny_ir::v2::VerifiedIrV2;
 
 mod native_build_options;

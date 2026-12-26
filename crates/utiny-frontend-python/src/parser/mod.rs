@@ -6,8 +6,8 @@ use super::ast::{
     UnaryOp, WithItem,
 };
 use super::lexer::{Token, TokenKind, lex, lex_fragment, unescape_fstring_chunk};
-use utiny_core::diagnostic::{Diagnostic, DiagnosticLimits, SourceSpan};
-use utiny_core::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic::{Diagnostic, DiagnosticLimits, SourceSpan};
+use utiny_base::diagnostic_bag::DiagnosticBag;
 
 mod max_parse_depth;
 mod parse_assign_or_expr_stmt;

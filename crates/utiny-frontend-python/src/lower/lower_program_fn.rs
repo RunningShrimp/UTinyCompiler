@@ -255,9 +255,9 @@ pub fn lower_program(
     let mut program = ProgramIrV2 {
         target: target.to_owned(),
         snapshot_id: snapshot_id.to_owned(),
-        data_model_version: utiny_core::numerics::DATA_MODEL_VERSION.to_owned(),
-        type_rules_version: utiny_core::numerics::TYPE_RULES_VERSION.to_owned(),
-        numeric_semantics_version: utiny_core::numerics::NUMERIC_SEMANTICS_VERSION.to_owned(),
+        data_model_version: utiny_base::numerics::DATA_MODEL_VERSION.to_owned(),
+        type_rules_version: utiny_base::numerics::TYPE_RULES_VERSION.to_owned(),
+        numeric_semantics_version: utiny_base::numerics::NUMERIC_SEMANTICS_VERSION.to_owned(),
         type_table_digest,
         aggregate_layout_digest,
         type_table: table,

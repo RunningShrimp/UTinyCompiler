@@ -11,9 +11,7 @@ pub struct EmitResult {
 pub fn emit_program(program: &VerifiedIrV2, opts: &CodegenOptions) -> DiagnosticResult<String> {
     let ir = program.program();
     let profile = program.language_profile();
-    let entry_policy = lookup_profile(profile)
-        .map(|d| d.entry_policy)
-        .unwrap_or(EntrySignaturePolicy::I32Return);
+    let entry_policy = utiny_ir::v2::default_entry_policy(profile);
     let mut em = Emitter::new(&ir.type_table, opts, entry_policy);
     // Whole-program native-external imports (AC-NATIVE-07): populate the import
     // table so `CallExtern` sites (native library symbols) resolve to extern
@@ -71,9 +69,7 @@ pub fn emit_program(program: &VerifiedIrV2, opts: &CodegenOptions) -> Diagnostic
 
 pub fn emit_module(module: &VerifiedModuleIrV2, opts: &CodegenOptions) -> DiagnosticResult<String> {
     let m = module.module();
-    let entry_policy = lookup_profile(&m.language_profile)
-        .map(|d| d.entry_policy)
-        .unwrap_or(EntrySignaturePolicy::I32Return);
+    let entry_policy = utiny_ir::v2::default_entry_policy(&m.language_profile);
     let mut em = Emitter::new(&m.local_type_table, opts, entry_policy);
     let program_view = ProgramIrV2 {
         target: m.target.clone(),

@@ -9,8 +9,8 @@ use super::ast::{
 };
 use super::lexer::{MacroOrigin, Token, TokenKind, is_rust_keyword};
 use std::sync::Arc;
-use utiny_core::diagnostic::{Diagnostic, DiagnosticLimits, RelatedSpan, SourceSpan};
-use utiny_core::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic::{Diagnostic, DiagnosticLimits, RelatedSpan, SourceSpan};
+use utiny_base::diagnostic_bag::DiagnosticBag;
 
 mod at_fn_start;
 mod looks_like_struct_literal;

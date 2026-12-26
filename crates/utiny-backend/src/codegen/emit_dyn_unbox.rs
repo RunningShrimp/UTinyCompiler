@@ -6,7 +6,7 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
     pub(super) fn emit_dyn_unbox(
         &mut self,
         to_ty: TypeId,
-        _source: &utiny_core::diagnostic::SourceSpan,
+        _source: &utiny_base::diagnostic::SourceSpan,
     ) -> DiagnosticResult<()> {
         let resolved = self.ctx.resolved(to_ty);
         let kind = self.ctx.kind(resolved)?.clone();

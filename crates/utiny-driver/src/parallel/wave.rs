@@ -4,10 +4,10 @@
 use std::collections::BTreeMap;
 
 use rayon::prelude::*;
-use utiny_core::diagnostic::DiagnosticLimits;
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::source::Snapshot;
-use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};
+use utiny_base::diagnostic::DiagnosticLimits;
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::source::Snapshot;
+use utiny_base::workspace_model::{ModuleSnapshot, WorkspaceSnapshot};
 use utiny_frontends::facts::AnalysisFacts;
 use utiny_frontends::spi::LanguageFrontend;
 use utiny_ir::v2::VerifiedModuleIrV2;
@@ -117,11 +117,10 @@ fn record_reuse(
     profile: &str,
     out: &UnitOutcome,
 ) {
-    let err_count = out.diagnostics.len();
     let mut reason = out.reason;
     if out.hit {
         cache.reuse.modules.hits += 1;
-    } else if err_count == 0 {
+    } else if !out.diagnostics.has_errors() {
         cache.reuse.modules.misses += 1;
         if mode == CacheMode::Default && !out.interface_digest.is_empty() {
             if let Some(prev) = shared_cache.load_v3_interface(profile, &out.module_id) {

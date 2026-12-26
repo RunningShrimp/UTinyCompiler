@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use utiny_base::workspace_model::DiscoveryMode;
 use utiny_compiler::{Diagnostic, ProjectInput};
-use utiny_core::workspace::DiscoveryMode;
 
 const HOST_TRIPLE: &str = if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
     "aarch64-apple-darwin"

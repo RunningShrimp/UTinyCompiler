@@ -3,8 +3,8 @@
 use super::lexer::{MacroOrigin, Token, TokenKind, is_rust_keyword};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use utiny_core::diagnostic::{Diagnostic, RelatedSpan, SourceSpan};
-use utiny_core::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic::{Diagnostic, RelatedSpan, SourceSpan};
+use utiny_base::diagnostic_bag::DiagnosticBag;
 
 mod expand_template_fn;
 mod expand_trees_fn;

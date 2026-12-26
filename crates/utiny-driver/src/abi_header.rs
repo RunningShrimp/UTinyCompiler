@@ -1,8 +1,8 @@
 //! The "utiny abi header" entry point: one deterministic header for a modular
 //! v2 project (SPEC-ABI-001 section 4.6, ABI-LAYOUT-08).
 
-use utiny_core::diagnostic::Diagnostic;
-use utiny_core::project::ProjectInput;
+use crate::workspace::ProjectInput;
+use utiny_base::diagnostic::Diagnostic;
 
 use crate::artifact_io::{CommandError, DiagnosticReport};
 use crate::compile::analyze_any_with_session;

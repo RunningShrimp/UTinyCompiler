@@ -15,6 +15,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use utiny_base::DiagnosticBag;
+use utiny_base::diagnostic_explain::{ExplainExample, ExplainRule};
+use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+use utiny_base::workspace_model::{
+    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE,
+};
+use utiny_base::workspace_model::{ModuleSnapshot, WorkspaceSnapshot};
 use utiny_compiler::driver::Session;
 use utiny_compiler::source::digest_bytes;
 use utiny_compiler::utiny_frontends::facts::AnalysisFacts;
@@ -24,11 +31,6 @@ use utiny_compiler::utiny_frontends::spi::{
     UnitCompileContext,
 };
 use utiny_compiler::{CompiledProgram, ProjectInput};
-use utiny_core::DiagnosticBag;
-use utiny_core::diagnostic_explain::{ExplainExample, ExplainRule};
-use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-use utiny_core::project::{EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE};
-use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
 use utiny_ir::v2::{
@@ -311,7 +313,8 @@ fn test_spi_dummy_02_modular_build_run_cycle_parallel_and_cache() {
     );
 
     let reg = dummy_registry();
-    let input = ProjectInput::from_manifest_file(&manifest).expect("load dummy manifest");
+    let input = ProjectInput::from_manifest_file_with_registry(&manifest, &reg)
+        .expect("load dummy manifest");
 
     // 1. Build & execute on native
     let cache_dir = proj.path(".utiny-cache");
@@ -346,7 +349,8 @@ fn test_spi_dummy_02_modular_build_run_cycle_parallel_and_cache() {
 
     // 3. Cycle detection through SPI dependency graph
     proj.write("leaf/leaf.dum", "import app\nreturn 7\n");
-    let cyc_input = ProjectInput::from_manifest_file(&manifest).expect("reload cyclic manifest");
+    let cyc_input = ProjectInput::from_manifest_file_with_registry(&manifest, &reg)
+        .expect("reload cyclic manifest");
     let cyc = Session::new().with_registry(reg).check(&cyc_input);
     assert!(!cyc.ok);
     assert!(

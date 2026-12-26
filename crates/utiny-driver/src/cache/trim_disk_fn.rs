@@ -41,7 +41,7 @@ impl Cache {
         logical_path: &str,
         key_material: &[u8],
     ) -> String {
-        let material_digest = digest_bytes(key_material);
+        let material_digest = utiny_base::hash::blake3_hex(key_material);
         let bytes = serde_json::to_vec(&(
             "utiny.mod.v3",
             env!("CARGO_PKG_VERSION"),
@@ -55,7 +55,7 @@ impl Cache {
             material_digest,
         ))
         .expect("v3 module key serializable");
-        digest_bytes(&bytes)[7..].to_owned()
+        utiny_base::hash::blake3_hex(&bytes)
     }
 
     pub(crate) fn load_v3_module(
@@ -68,25 +68,14 @@ impl Cache {
             }
         }
         let dir = self.directory.as_ref()?;
-        let path = dir.join("v3").join("mod").join(format!("{key}.utmod"));
-        let mut bytes = Vec::new();
-        let file = File::open(&path).ok()?;
-        file.take(MAX_ENTRY as u64 + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
+        let disk = utiny_db::DiskCache::new(dir.join("v3"), self.max_bytes);
+        let env: utiny_db::TrackedOutput<Vec<u8>> = disk.load("mod", key)?;
+        let bytes = env.value?;
         if bytes.len() > MAX_ENTRY {
             return None;
         }
         let vmod = ModuleArtifact::decode_and_verify(&bytes).ok()?;
-        let warn_path = dir.join("v3").join("mod").join(format!("{key}.warn.json"));
-        let warnings: Vec<Diagnostic> = if warn_path.is_file() {
-            let mut wb = Vec::new();
-            let wf = File::open(&warn_path).ok()?;
-            wf.take(4 * 1024 * 1024).read_to_end(&mut wb).ok()?;
-            serde_json::from_slice(&wb).ok()?
-        } else {
-            Vec::new()
-        };
+        let warnings = env.diagnostics;
         if let Ok(mut mods) = self.modules_v3.lock() {
             mods.insert(key.to_owned(), (vmod.clone(), warnings.clone()));
         }
@@ -112,16 +101,14 @@ impl Cache {
         if encoded.len() > MAX_ENTRY {
             return;
         }
-        let mod_dir = dir.join("v3").join("mod");
-        if fs::create_dir_all(&mod_dir).is_ok() {
-            let _ = publish(&mod_dir.join(format!("{key}.utmod")), &encoded);
-            let warn_path = mod_dir.join(format!("{key}.warn.json"));
-            if warnings.is_empty() {
-                let _ = fs::remove_file(&warn_path);
-            } else if let Ok(wb) = serde_json::to_vec(warnings) {
-                let _ = publish(&warn_path, &wb);
-            }
-        }
+        let iface = utiny_base::hash::blake3_digest(vmod.module().interface_digest.as_bytes());
+        let env = utiny_db::TrackedOutput {
+            value: Some(encoded),
+            diagnostics: warnings.to_vec(),
+            interface_digest: iface,
+        };
+        let disk = utiny_db::DiskCache::new(dir.join("v3"), self.max_bytes);
+        let _ = disk.store("mod", key, &env);
     }
 
     fn v3_iface_key(profile: &str, module_id: &str) -> String {

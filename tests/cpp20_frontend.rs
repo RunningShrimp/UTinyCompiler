@@ -1111,11 +1111,9 @@ int main() {
 "#,
     );
 
-    // Offline discovery via Cpp20Frontend::discover_workspace / ProjectInput::from_auto_root
+    // Offline discovery via utiny_compiler::workspace::discover_root
     let reg = FrontendRegistry::builtin();
-    let fe = reg.get("cpp20/0.1").expect("cpp20/0.1 registered");
-    let discovered = fe
-        .discover_workspace(&p.0)
+    let discovered = utiny_compiler::workspace::discover_root(reg, &p.0)
         .expect("CMakeLists.txt discovered")
         .expect("valid cmake workspace");
     assert_eq!(discovered.manifest.language_profile, "cpp20/0.1");
@@ -1295,8 +1293,7 @@ int scale(int x, int factor) { return x * factor; }
         "arguments": ["clang++", "-std=c++20", "-c", "main.cc"]
     }]);
     ccp.write("compile_commands.json", &ccdb.to_string());
-    let cc_input = fe
-        .discover_workspace(&ccp.0)
+    let cc_input = utiny_compiler::workspace::discover_root(reg, &ccp.0)
         .expect("ccdb discovered")
         .expect("valid ccdb");
     assert_eq!(cc_input.manifest.language_profile, "cpp20/0.1");

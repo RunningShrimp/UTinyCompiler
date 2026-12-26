@@ -5,7 +5,7 @@
 //! `string`, `copy`, `sys`, `types`, `warnings`, `abc`, `datetime`, and `__future__`.
 //! Zero host IO, zero wall clock, zero network, zero C extensions.
 
-use utiny_core::source::digest_bytes;
+use utiny_base::source::digest_bytes;
 
 mod py_std_codecs;
 mod py_std_contextlib;

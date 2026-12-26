@@ -25,7 +25,7 @@ impl Lowerer {
                 sub.insert("Self".to_owned(), st.clone());
             }
             let mut silent_bag =
-                DiagnosticBag::new(utiny_core::diagnostic::DiagnosticLimits::default());
+                DiagnosticBag::new(utiny_base::diagnostic::DiagnosticLimits::default());
             let mut ck = FnChecker::new(
                 &self.prog,
                 &mut out,
@@ -155,7 +155,7 @@ impl Lowerer {
         let mut out = BodyOut::default();
         {
             let mut silent_bag =
-                DiagnosticBag::new(utiny_core::diagnostic::DiagnosticLimits::default());
+                DiagnosticBag::new(utiny_base::diagnostic::DiagnosticLimits::default());
             let mut ck = FnChecker::new(
                 &self.prog,
                 &mut out,

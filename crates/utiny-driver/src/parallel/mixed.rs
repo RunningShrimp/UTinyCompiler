@@ -11,10 +11,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use utiny_core::diagnostic::{Diagnostic, DiagnosticLimits};
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::source::Snapshot;
-use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};
+use utiny_base::diagnostic::{Diagnostic, DiagnosticLimits};
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::source::Snapshot;
+use utiny_base::workspace_model::{ModuleSnapshot, WorkspaceSnapshot};
 use utiny_frontends::facts::AnalysisFacts;
 use utiny_frontends::registry::FrontendRegistry;
 use utiny_frontends::spi::CompilationMode;

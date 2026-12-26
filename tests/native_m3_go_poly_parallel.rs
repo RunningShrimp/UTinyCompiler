@@ -877,9 +877,9 @@ fn probe_exit(x: i32) {
 // so repeated generic calls are a tracked frontend boundary, not a native one.
 #[test]
 fn test_native_m3c_07_refcell_lifecycle_and_conflict_trap() {
-    use utiny_core::diagnostic::SourceSpan;
-    use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_core::project::TARGET_NATIVE;
+    use utiny_base::diagnostic::SourceSpan;
+    use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_base::workspace_model::TARGET_NATIVE;
     use utiny_ir::v2::{
         BlockIrV2, FunctionIrV2, InstructionV2, ProgramIrV2, TerminatorV2, TypeId, TypeKind,
         TypeTable, verify_ir_v2,

@@ -4,16 +4,16 @@ pub mod packages;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::path::Path;
-use utiny_core::diagnostic::{
+use utiny_base::diagnostic::{
     Diagnostic, DiagnosticLimits, DiagnosticResult, RelatedSpan, SourceSpan,
 };
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::numerics::{
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::numerics::{
     BigInt, DATA_MODEL_VERSION, ExactFloat, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION,
 };
-use utiny_core::project::GO1_PROFILE;
-use utiny_core::source::{CapturedFile, digest_bytes};
+use utiny_base::source::{CapturedFile, digest_bytes};
 use utiny_frontend_spi::facts::{AnalysisFacts, EntityKind};
+use utiny_frontend_spi::profiles::GO1_PROFILE;
 use utiny_frontend_spi::{BodyCacheV2, CachedBodyV2, LexCache, TokenSpans};
 use utiny_ir::v2::inst::{
     BlockIrV2, FunctionIrV2, ITableDef, InstructionV2, ProgramIrV2, SelectCaseOp, TerminatorV2,

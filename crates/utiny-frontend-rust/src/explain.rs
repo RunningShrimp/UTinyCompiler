@@ -1,7 +1,7 @@
 //! Complete `--explain` registry for all 26 `rust2024/0.1` diagnostic codes (`SPEC-RUST-001` §3).
 
-use utiny_core::diagnostic_explain::{ExplainExample, ExplainRule};
-use utiny_core::project::RUST2024_PROFILE;
+use utiny_base::diagnostic_explain::{ExplainExample, ExplainRule};
+use utiny_frontend_spi::profiles::RUST2024_PROFILE;
 
 #[allow(clippy::too_many_arguments)]
 fn make_rule(

@@ -65,7 +65,7 @@ impl<'s, 'a> Ck<'s, 'a> {
                     span,
                     format!("local variable '{name}' is used before it is initialized"),
                     "initialize the variable at declaration",
-                    vec![utiny_core::diagnostic::RelatedSpan::new(
+                    vec![utiny_base::diagnostic::RelatedSpan::new(
                         self.s.file.to_owned(),
                         vspan.start,
                         vspan.end,

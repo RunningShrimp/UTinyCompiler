@@ -3,8 +3,8 @@
 use super::ast::{LitExpr, MatchArm, Pattern, PatternKind};
 use super::types::{CheckedCrate, EnumId, IntKind, StructId, Ty, make_subst};
 use std::collections::BTreeSet;
-use utiny_core::diagnostic::{Diagnostic, RelatedSpan, SourceSpan};
-use utiny_core::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic::{Diagnostic, RelatedSpan, SourceSpan};
+use utiny_base::diagnostic_bag::DiagnosticBag;
 
 mod ctor;
 mod is_useful_fn;

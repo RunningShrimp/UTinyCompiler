@@ -1,6 +1,6 @@
 //! Deterministic virtual `core` / `alloc` / `std` catalog for `rust2024/0.1` (`SPEC-RUST-001`).
 
-use utiny_core::source::digest_bytes;
+use utiny_base::source::digest_bytes;
 
 mod rust2024_stdlib_digest_fn;
 mod supported_std_modules;

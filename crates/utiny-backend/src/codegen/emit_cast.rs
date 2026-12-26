@@ -6,7 +6,7 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
         from: TypeId,
         to: TypeId,
         mode: CastMode,
-        _source: &utiny_core::diagnostic::SourceSpan,
+        _source: &utiny_base::diagnostic::SourceSpan,
     ) -> DiagnosticResult<()> {
         let (_, v) = self.pop()?;
         let from_r = self.ctx.resolved(from);

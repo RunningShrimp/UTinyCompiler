@@ -7,8 +7,8 @@ use super::module_format_v1::{LIBRARY_FORMAT_V1, ModuleIrV2};
 use super::verified_module_ir_v2::{VerifiedModuleIrV2, verify_module_ir_v2};
 use crate::MAX_ARTIFACT_BYTES;
 use serde::{Deserialize, Serialize};
-use utiny_core::diagnostic::DiagnosticResult;
-use utiny_core::source::digest_bytes;
+use utiny_base::diagnostic::DiagnosticResult;
+use utiny_base::source::digest_bytes;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct LibraryEnvelope {
@@ -54,8 +54,8 @@ impl LibraryArchive {
         Ok(Self {
             envelope: LibraryEnvelope {
                 format: LIBRARY_FORMAT_V1.to_owned(),
-                abi_id: utiny_core::abi::ABI_ID.to_owned(),
-                abi_version: utiny_core::abi::ABI_VERSION.to_owned(),
+                abi_id: utiny_abi::ABI_ID.to_owned(),
+                abi_version: utiny_abi::ABI_VERSION.to_owned(),
                 abi_digest,
                 name: name.into(),
                 version: version.into(),

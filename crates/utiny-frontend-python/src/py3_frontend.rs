@@ -25,15 +25,6 @@ impl LanguageFrontend for Py3Frontend {
         CompilationMode::WholeProjectV2
     }
 
-    fn discover_workspace(&self, root: &Path) -> Option<DiagnosticResult<ProjectInput>> {
-        let pyproject = root.join("pyproject.toml");
-        if pyproject.is_file() {
-            Some(ProjectInput::from_pyproject_root(root.to_path_buf()))
-        } else {
-            None
-        }
-    }
-
     fn extract_dependencies(
         &self,
         ws: &WorkspaceSnapshot,

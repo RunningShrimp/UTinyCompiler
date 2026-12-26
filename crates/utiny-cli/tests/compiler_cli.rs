@@ -154,13 +154,13 @@ fn command_help_and_usage_errors_keep_stdout_and_stderr_separate() {
 }
 
 /// Drift guard: the USAGE triple list must cover every entry of
-/// `utiny_core::abi::SUPPORTED_TARGET_TRIPLES` (contract order).
+/// `utiny_abi::SUPPORTED_TARGET_TRIPLES` (contract order).
 #[test]
 fn help_target_triple_list_matches_abi_contract() {
     let project = Project::new("c11/0.3", "main.c", "int main(void) { return 0; }");
     let help = project.command(&["--help"], 0);
     let help_text = String::from_utf8(help.stdout).unwrap();
-    for triple in utiny_core::abi::SUPPORTED_TARGET_TRIPLES {
+    for triple in utiny_abi::SUPPORTED_TARGET_TRIPLES {
         assert!(
             help_text.contains(triple),
             "help does not mention supported triple {triple}: {help_text}"

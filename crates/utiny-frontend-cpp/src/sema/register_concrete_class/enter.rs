@@ -4,7 +4,7 @@ use crate::ast::ClassDecl;
 use crate::sema::Sema;
 use crate::types::ClassInfo;
 use std::collections::BTreeSet;
-use utiny_core::diagnostic::RelatedSpan;
+use utiny_base::diagnostic::RelatedSpan;
 
 impl<'a> Sema<'a> {
     /// Handles the forward-declaration shortcut, the complete-redefinition

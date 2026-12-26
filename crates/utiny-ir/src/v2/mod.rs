@@ -23,4 +23,4 @@ pub use types::{
     MAX_TYPE_DEPTH, MAX_TYPE_TABLE_ENTRIES, NominalId, Qualifiers, StructFieldDef,
     TaggedVariantDef, TypeId, TypeKind, TypeTable, UnionFieldDef,
 };
-pub use verify::verify_ir_v2;
+pub use verify::{default_entry_policy, verify_ir_v2, verify_ir_v2_with_policy};

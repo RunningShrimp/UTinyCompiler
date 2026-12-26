@@ -1,4 +1,4 @@
-use utiny_core::diagnostic::Diagnostic;
+use utiny_base::diagnostic::Diagnostic;
 
 use crate::v2::inst::FunctionIrV2;
 use crate::v2::module::ExportFunc;

@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
-use utiny_core::diagnostic_explain::ExplainRule;
+use utiny_base::diagnostic::{Diagnostic, DiagnosticResult};
+use utiny_base::diagnostic_explain::ExplainRule;
 use utiny_ir::v2::{VerifiedIrV2, VerifiedModuleIrV2};
 
 /// Code generation options shared by all downstream backends (`SPEC-NATIVE-001` AC-NATIVE-06/07).

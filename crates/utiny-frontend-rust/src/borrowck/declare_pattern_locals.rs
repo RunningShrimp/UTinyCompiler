@@ -158,11 +158,11 @@ impl<'a> BorrowCk<'a> {
             }
             ExprKind::MacroCall { args, .. } => {
                 let mut bag =
-                    DiagnosticBag::new(utiny_core::diagnostic::DiagnosticLimits::default());
+                    DiagnosticBag::new(utiny_base::diagnostic::DiagnosticLimits::default());
                 let parsed = super::super::parser::parse_macro_arg_exprs(
                     &expr.span.file,
                     args,
-                    utiny_core::diagnostic::DiagnosticLimits::default(),
+                    utiny_base::diagnostic::DiagnosticLimits::default(),
                     &mut bag,
                 );
                 for a in &parsed {

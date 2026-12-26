@@ -1,9 +1,9 @@
 //! Python 3.12+ indentation-sensitive lexer (`SPEC-PY-001 AC-PY-02`).
 
 use super::ast::Span;
-use utiny_core::diagnostic::{Diagnostic, RelatedSpan, SourceSpan};
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::numerics::BigInt;
+use utiny_base::diagnostic::{Diagnostic, RelatedSpan, SourceSpan};
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::numerics::BigInt;
 
 mod lex_number;
 mod lex_punct;

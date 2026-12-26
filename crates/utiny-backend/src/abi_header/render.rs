@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use utiny_core::abi::{ABI_ID, ABI_VERSION};
-use utiny_core::diagnostic::DiagnosticResult;
-use utiny_core::source::digest_bytes;
+use utiny_abi::{ABI_ID, ABI_VERSION};
+use utiny_base::diagnostic::DiagnosticResult;
+use utiny_base::source::digest_bytes;
 use utiny_ir::v2::{ExportFunc, FloatWidth, TypeId, TypeKind, TypeTable};
 
 use super::{ABI_HEADER_NAME, abi_error, resolved};

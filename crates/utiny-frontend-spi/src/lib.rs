@@ -5,13 +5,14 @@
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
-use utiny_core::diagnostic::{Diagnostic, SourceSpan};
+use utiny_base::diagnostic::{Diagnostic, SourceSpan};
 use utiny_ir::MAX_LOCAL_SLOTS;
 
 pub mod facts;
 pub mod graph;
+pub mod profiles;
 pub mod spi;
-use utiny_core::source::CapturedFile;
+use utiny_base::source::CapturedFile;
 use utiny_ir::v2::FunctionIrV2;
 
 use facts::AnalysisFacts;

@@ -3,7 +3,7 @@ use super::*;
 use crate::ast::ClassDecl;
 use crate::sema::Sema;
 use crate::types::{BaseSubobject, CppType};
-use utiny_core::diagnostic::RelatedSpan;
+use utiny_base::diagnostic::RelatedSpan;
 
 impl<'a> Sema<'a> {
     /// Resolves base classes, inherits their vtables and ancestor sets, and

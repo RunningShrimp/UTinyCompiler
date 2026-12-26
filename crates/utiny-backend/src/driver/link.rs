@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use utiny_core::diagnostic::DiagnosticResult;
+use utiny_base::diagnostic::DiagnosticResult;
 
 use crate::spi::{native_codegen_error, native_config_error};
 

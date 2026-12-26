@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use utiny_core::diagnostic::Diagnostic;
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};
+use utiny_base::diagnostic::Diagnostic;
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::workspace_model::{ModuleSnapshot, WorkspaceSnapshot};
 use utiny_frontends::graph::{find_cycles, topo_layers_deps_first};
 use utiny_frontends::spi::{FrontendDependencyGraph, LanguageFrontend, UnitGranularity};
 

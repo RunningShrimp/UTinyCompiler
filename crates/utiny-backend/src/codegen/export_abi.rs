@@ -74,7 +74,7 @@ impl<'a> Emitter<'a> {
                 continue;
             }
             let Some(function) = ir.functions.get(fn_idx) else {
-                return Err(utiny_core::diagnostic::Diagnostic::project_config(
+                return Err(utiny_base::diagnostic::Diagnostic::project_config(
                     "E-ABI-CC-UNSUPPORTED",
                     format!("whole-program export {symbol:?} references missing function {fn_idx}"),
                     "rebuild the program so the export table points at a defined function",

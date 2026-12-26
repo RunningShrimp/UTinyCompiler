@@ -18,9 +18,9 @@ use utiny_backend::spi::{
     BackendDescriptor, CodegenBackend, CodegenOptions, CodegenOutput, EmitKind,
     native_codegen_error,
 };
+use utiny_base::diagnostic::{Diagnostic, DiagnosticResult};
 use utiny_compiler::ir::v2::{VerifiedIrV2, VerifiedModuleIrV2};
 use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
-use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
 
 const C11_MANIFEST: &str = "{\"language_profile\":\"c11/0.3\",\"target\":\"native\",\"files\":[\"main.c\"],\"stdlib\":true}";
 const HELLO: &str = "#include <stdio.h>\nint main(void) { puts(\"hello c11\"); return 7; }\n";

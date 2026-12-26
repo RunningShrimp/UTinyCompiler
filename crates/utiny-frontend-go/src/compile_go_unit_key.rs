@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use utiny_core::diagnostic::Diagnostic;
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::source::digest_bytes;
-use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};
+use utiny_base::diagnostic::Diagnostic;
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::source::digest_bytes;
+use utiny_base::workspace_model::{ModuleSnapshot, WorkspaceSnapshot};
 use utiny_frontend_spi::facts::AnalysisFacts;
 use utiny_frontend_spi::spi::{FrontendUnitOutput, UnitCacheInput};
 
@@ -23,6 +23,16 @@ pub fn prepare_go_unit_key(
     key_buf.extend_from_slice(b"utiny.go1.v03.unit.key.v1\0");
     key_buf.extend_from_slice(module.module_id.as_bytes());
     key_buf.push(0);
+    key_buf.extend_from_slice(if ws.stdlib {
+        b"stdlib=1\n"
+    } else {
+        b"stdlib=0\n"
+    });
+    if let Some(mp) = &ws.module_path {
+        key_buf.extend_from_slice(b"modpath:");
+        key_buf.extend_from_slice(mp.as_bytes());
+        key_buf.push(b'\n');
+    }
 
     let mut sorted_files = module.files.clone();
     sorted_files.sort();

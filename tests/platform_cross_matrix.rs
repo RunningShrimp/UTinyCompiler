@@ -417,7 +417,7 @@ fn test_v2_target_01_emitted_stdout_global_and_datalayout_follow_target_triple()
             .build_native_artifact(&input, &out_ll, &req)
             .unwrap_or_else(|e| panic!("emit llvm-ir for {triple} failed: {e:?}"));
         let ir = fs::read_to_string(&out_ll).expect("read emitted .ll");
-        let profile = utiny_core::abi::abi_codegen_profile(triple).expect("abi profile");
+        let profile = utiny_abi::abi_codegen_profile(triple).expect("abi profile");
         let expected_dl = format!("target datalayout = \"{}\"", profile.datalayout);
         assert!(
             ir.contains(&expected_dl),

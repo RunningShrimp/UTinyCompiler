@@ -1,4 +1,4 @@
-use utiny_core::source::digest_bytes;
+use utiny_base::source::digest_bytes;
 
 use super::{TypeId, TypeKind, TypeTable};
 

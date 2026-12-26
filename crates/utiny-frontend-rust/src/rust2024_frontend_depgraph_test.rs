@@ -7,8 +7,8 @@
 use super::rust2024_frontend::extract_rust_dependencies;
 use crate::RUST2024_PROFILE;
 use std::collections::{BTreeMap, BTreeSet};
-use utiny_core::source::{CapturedFile, Snapshot};
-use utiny_core::workspace::{DiscoveryMode, ModuleSnapshot, WorkspaceSnapshot};
+use utiny_base::source::{CapturedFile, Snapshot};
+use utiny_base::workspace_model::{DiscoveryMode, ModuleSnapshot, WorkspaceSnapshot};
 use utiny_frontend_spi::graph::find_cycles;
 use utiny_frontend_spi::spi::FrontendDependencyGraph;
 

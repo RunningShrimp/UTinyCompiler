@@ -1,5 +1,5 @@
-use utiny_core::diagnostic::DiagnosticResult;
-use utiny_core::numerics::BigInt;
+use utiny_base::diagnostic::DiagnosticResult;
+use utiny_base::numerics::BigInt;
 
 use super::helpers::*;
 use crate::v2::inst::*;

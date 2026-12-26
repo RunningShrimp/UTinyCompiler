@@ -156,7 +156,7 @@ pub(super) fn parse_const_unary(
             *index += 1;
             let (w, signed) = ty.int_info(env).unwrap();
             Ok(if signed {
-                i128::from(utiny_core::numerics::sign_extend(bits, w.bits()))
+                i128::from(utiny_base::numerics::sign_extend(bits, w.bits()))
             } else {
                 i128::from(bits)
             })

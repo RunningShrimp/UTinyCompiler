@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use utiny_core::workspace::WorkspaceSnapshot;
+use utiny_base::workspace_model::WorkspaceSnapshot;
 
 use crate::spi::FrontendDependencyGraph;
 

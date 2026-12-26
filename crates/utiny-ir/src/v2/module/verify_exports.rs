@@ -12,8 +12,8 @@
 //! error. Hidden exports are compiler helpers: they keep their module link
 //! name and never appear on the C ABI surface, so they are exempt.
 
-use utiny_core::abi::{is_valid_c_symbol, reserved_export_prefix};
-use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
+use utiny_abi::{is_valid_c_symbol, reserved_export_prefix};
+use utiny_base::diagnostic::{Diagnostic, DiagnosticResult};
 
 use crate::v2::inst::FunctionIrV2;
 use crate::v2::types::TypeId;

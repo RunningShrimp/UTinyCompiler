@@ -695,14 +695,14 @@ func main() {
 // + strconv-heavy Go (FormatU64 / ParseF64 / Utf8 rt_core helpers)
 #[test]
 fn test_native_m2_17_stderr_builtin_and_strconv() {
-    use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_core::project::TARGET_NATIVE;
+    use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_base::workspace_model::TARGET_NATIVE;
     use utiny_ir::v2::{
         BlockIrV2, FunctionIrV2, InstructionV2, ProgramIrV2, StdlibBuiltinOp, TerminatorV2, TypeId,
         TypeTable, verify_ir_v2,
     };
 
-    let span = utiny_core::diagnostic::SourceSpan {
+    let span = utiny_base::diagnostic::SourceSpan {
         file: "main.mlang".to_owned(),
         start: 0,
         end: 1,
@@ -807,15 +807,15 @@ func main() {
 // type branch coverage + backend SPI utility contracts
 #[test]
 fn test_native_m2_18_module_imports_and_type_lowering() {
-    use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_core::project::TARGET_NATIVE;
+    use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_base::workspace_model::TARGET_NATIVE;
     use utiny_ir::v2::module::{ExportFunc, ImportFunc, verify_module_ir_v2};
     use utiny_ir::v2::{
         BlockIrV2, FunctionIrV2, InstructionV2, ModuleIrV2, NominalId, StructFieldDef,
         TerminatorV2, TypeId, TypeKind, TypeTable,
     };
 
-    let span = utiny_core::diagnostic::SourceSpan {
+    let span = utiny_base::diagnostic::SourceSpan {
         file: "main.mlang".to_owned(),
         start: 0,
         end: 1,
@@ -1147,9 +1147,9 @@ fn test_native_m2_21_c11_vla_cast_trap_volatile_atomic() {
 // trampoline via ConstFunc, local-slot gaps, string intern cache hits, ZeroInit
 #[test]
 fn test_native_m2_22_ir_level_mega_coverage() {
-    use utiny_core::diagnostic::SourceSpan;
-    use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_core::project::TARGET_NATIVE;
+    use utiny_base::diagnostic::SourceSpan;
+    use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_base::workspace_model::TARGET_NATIVE;
     use utiny_ir::v2::{
         BlockIrV2, CompareOpV2, ComplexOp, FloatOp, FunctionIrV2, InstructionV2, IntOp, NominalId,
         OverflowMode, ProgramIrV2, StructFieldDef, TerminatorV2, TypeId, TypeKind, TypeTable,
@@ -1486,9 +1486,9 @@ int main(void) {
 // ZeroInit union, ConstBool, Unit-typed edges
 #[test]
 fn test_native_m2_24_ir_union_rmw_and_const_bool() {
-    use utiny_core::diagnostic::SourceSpan;
-    use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_core::project::TARGET_NATIVE;
+    use utiny_base::diagnostic::SourceSpan;
+    use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_base::workspace_model::TARGET_NATIVE;
     use utiny_ir::v2::{
         BlockIrV2, FunctionIrV2, InstructionV2, IntOp, NominalId, OverflowMode, ProgramIrV2,
         TerminatorV2, TypeId, TypeKind, TypeTable, UnionFieldDef, verify_ir_v2,
@@ -1628,9 +1628,9 @@ fn test_native_m2_24_ir_union_rmw_and_const_bool() {
 // plain-fn/named/bool/f32/complex64), bool local slots, debug-without-sources
 #[test]
 fn test_native_m2_25_tylower_param_probe_and_debug_without_sources() {
-    use utiny_core::diagnostic::SourceSpan;
-    use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_core::project::TARGET_NATIVE;
+    use utiny_base::diagnostic::SourceSpan;
+    use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_base::workspace_model::TARGET_NATIVE;
     use utiny_ir::v2::{
         BlockIrV2, FunctionIrV2, InstructionV2, NominalId, ProgramIrV2, StructFieldDef,
         TerminatorV2, TypeId, TypeKind, TypeTable, UnionFieldDef, verify_ir_v2,
@@ -1826,8 +1826,8 @@ fn toolchain_discovery_with_empty_path_child() {
 #[test]
 fn test_native_m2_26_toolchain_driver_error_paths() {
     use utiny_backend::driver::{ToolchainDriver, ToolchainOptions};
-    use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_core::project::TARGET_NATIVE;
+    use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_base::workspace_model::TARGET_NATIVE;
     use utiny_ir::v2::module::verify_module_ir_v2;
     use utiny_ir::v2::{BlockIrV2, FunctionIrV2, InstructionV2, TerminatorV2, TypeId, TypeTable};
 
@@ -1960,9 +1960,9 @@ fn test_native_m2_26_toolchain_driver_error_paths() {
 // SetArrayElemAt/IndexArrayAt, ScopeEnter/ScopeExit
 #[test]
 fn test_native_m2_27_ir_memory_and_aggregate_ops() {
-    use utiny_core::diagnostic::SourceSpan;
-    use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_core::project::TARGET_NATIVE;
+    use utiny_base::diagnostic::SourceSpan;
+    use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_base::workspace_model::TARGET_NATIVE;
     use utiny_ir::v2::{
         BlockIrV2, FunctionIrV2, InstructionV2, IntOp, NominalId, OverflowMode, ProgramIrV2,
         StructFieldDef, TerminatorV2, TypeId, TypeKind, TypeTable, verify_ir_v2,
@@ -2229,8 +2229,8 @@ fn test_native_m2_28_spi_defaults_and_registry_merge() {
     use utiny_backend::spi::{
         BackendDescriptor, CodegenBackend, CodegenOptions, CodegenOutput, EmitKind,
     };
-    use utiny_core::diagnostic::DiagnosticResult;
-    use utiny_core::diagnostic_explain::{ExplainExample, ExplainRule};
+    use utiny_base::diagnostic::DiagnosticResult;
+    use utiny_base::diagnostic_explain::{ExplainExample, ExplainRule};
     use utiny_ir::v2::{VerifiedIrV2, VerifiedModuleIrV2};
 
     struct DummyBackend;

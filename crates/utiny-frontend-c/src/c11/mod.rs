@@ -4,18 +4,18 @@ pub mod stdlib_archive;
 pub use preproc::CStandardMode;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use utiny_core::diagnostic::{
+use utiny_base::diagnostic::{
     Diagnostic, DiagnosticLimits, DiagnosticResult, RelatedSpan, SourceSpan,
 };
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::numerics::{
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::numerics::{
     BigInt, DATA_MODEL_VERSION, ExactFloat, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION,
 };
-use utiny_core::project::{C11_PROFILE, C11_V3_PROFILE};
-use utiny_core::source::{CapturedFile, digest_bytes};
+use utiny_base::source::{CapturedFile, digest_bytes};
 pub use utiny_frontend_cpreproc as preproc;
 pub(crate) use utiny_frontend_cpreproc::c11_error;
 use utiny_frontend_spi::facts::{AnalysisFacts, EntityKind};
+use utiny_frontend_spi::profiles::{C11_PROFILE, C11_V3_PROFILE};
 use utiny_frontend_spi::{BodyCacheV2, CachedBodyV2, LexCache, TokenSpans};
 use utiny_ir::v2::inst::{FunctionIrV2, InstructionV2, ProgramIrV2};
 use utiny_ir::v2::module::{ExportFunc, ImportFunc, ModuleIrV2};

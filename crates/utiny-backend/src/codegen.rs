@@ -16,8 +16,8 @@
 use crate::spi::{CodegenOptions, native_codegen_error};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use utiny_core::diagnostic::{DiagnosticResult, LineIndex};
-use utiny_core::project::{EntrySignaturePolicy, lookup_profile};
+use utiny_base::diagnostic::{DiagnosticResult, LineIndex};
+use utiny_base::workspace_model::EntrySignaturePolicy;
 use utiny_ir::v2::inst::{
     CastMode, CompareOpV2, ComplexOp, FloatOp, InstructionV2, IntOp, OverflowMode, StdlibBuiltinOp,
 };

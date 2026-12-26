@@ -72,7 +72,7 @@ pub(super) fn target_triple_and_datalayout() -> (String, String) {
         ("linux", "aarch64") => Some("aarch64-unknown-linux-gnu"),
         _ => None,
     };
-    if let Some(profile) = host_triple.and_then(utiny_core::abi::abi_codegen_profile) {
+    if let Some(profile) = host_triple.and_then(utiny_abi::abi_codegen_profile) {
         (profile.triple.to_owned(), profile.datalayout.to_owned())
     } else {
         ("unknown-unknown-unknown".to_owned(), "e".to_owned())
@@ -108,7 +108,7 @@ pub(super) fn escape_comment(text: &str) -> String {
     text.replace(['\n', '\r'], " ")
 }
 
-pub(super) fn span_of_inst(inst: &InstructionV2) -> Option<&utiny_core::diagnostic::SourceSpan> {
+pub(super) fn span_of_inst(inst: &InstructionV2) -> Option<&utiny_base::diagnostic::SourceSpan> {
     match inst {
         InstructionV2::IndexArrayAt { source, .. }
         | InstructionV2::SetArrayElemAt { source, .. }

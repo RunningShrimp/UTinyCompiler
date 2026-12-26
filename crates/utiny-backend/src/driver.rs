@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use utiny_core::diagnostic::DiagnosticResult;
+use utiny_base::diagnostic::DiagnosticResult;
 use utiny_ir::v2::VerifiedModuleIrV2;
 
 use crate::codegen;

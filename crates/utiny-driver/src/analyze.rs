@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
 
-use utiny_core::diagnostic::{Diagnostic, DiagnosticLimits};
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::project::{validate_profile, validate_profile_target_pair, validate_target};
-use utiny_core::workspace::WorkspaceSnapshot;
+use crate::workspace::{
+    validate_profile_target_pair_with_registry, validate_profile_with_registry,
+};
+use utiny_base::diagnostic::{Diagnostic, DiagnosticLimits};
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::workspace_model::WorkspaceSnapshot;
+use utiny_base::workspace_model::validate_target;
 use utiny_frontends::registry::FrontendRegistry;
 use utiny_frontends::spi::{CompilationMode, FrontendProgram, ProjectCompileContext};
 use utiny_ir::v2::{ProgramIrV2, link_modules_v2_bag};
@@ -41,9 +44,9 @@ pub(crate) fn analyze_workspace_bag(
     native_extern: bool,
 ) -> AnalysisOutcome {
     let sources = workspace_utf8_map(ws);
-    if let Err(err) = validate_profile(profile)
+    if let Err(err) = validate_profile_with_registry(profile, registry)
         .and_then(|()| validate_target(target))
-        .and_then(|()| validate_profile_target_pair(profile, target))
+        .and_then(|()| validate_profile_target_pair_with_registry(profile, target, registry))
     {
         let mut bag = DiagnosticBag::new(limits);
         bag.push_boxed(err);
@@ -58,13 +61,15 @@ pub(crate) fn analyze_workspace_bag(
 
     let Some(frontend) = registry.get(profile) else {
         let mut bag = DiagnosticBag::new(limits);
-        let err = validate_profile(profile).err().unwrap_or_else(|| {
-            Diagnostic::project_config(
-                "E-PROJECT-UNKNOWN-PROFILE",
-                format!("unsupported language profile: {profile}"),
-                "use a registered language profile",
-            )
-        });
+        let err = validate_profile_with_registry(profile, registry)
+            .err()
+            .unwrap_or_else(|| {
+                Diagnostic::project_config(
+                    "E-PROJECT-UNKNOWN-PROFILE",
+                    format!("unsupported language profile: {profile}"),
+                    "use a registered language profile",
+                )
+            });
         bag.push_boxed(err);
         let finalized = bag.finalize_with_options(&sources, deny_warnings);
         return AnalysisOutcome {

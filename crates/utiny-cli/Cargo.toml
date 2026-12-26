@@ -10,7 +10,8 @@ utiny-backend.workspace = true
 utiny-driver.workspace = true
 
 [dev-dependencies]
-utiny-core.workspace = true
+utiny-abi.workspace = true
+utiny-base.workspace = true
 
 [[bin]]
 name = "utiny"

@@ -1,13 +1,13 @@
-//! Thread-safe `FrontendRegistry`: the built-in frontends registered by profile (`SPEC-SPI-001`, `ADR-014`).
+//! Thread-safe `FrontendRegistry`: the built-in frontends registered by profile
+//! with zero global mutable `RwLock` state.
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
-use utiny_core::diagnostic_explain::ExplainRule;
-use utiny_core::project::{ProjectInput, register_profile_descriptor};
+use utiny_base::diagnostic::{Diagnostic, DiagnosticResult};
+use utiny_base::diagnostic_explain::ExplainRule;
+use utiny_base::workspace_model::ProfileDescriptor;
 
 pub use utiny_frontend_c::adapters::{
     C11NativeFrontend, C11V2Frontend, C11V3Frontend, C23V4Frontend,
@@ -50,13 +50,16 @@ impl FrontendRegistry {
                 "register each language profile with a unique profile identifier",
             ));
         }
-        register_profile_descriptor(desc.clone());
         self.frontends.insert(desc.profile, frontend);
         Ok(())
     }
 
     pub fn get(&self, profile: &str) -> Option<&Arc<dyn LanguageFrontend>> {
         self.frontends.get(profile)
+    }
+
+    pub fn lookup_descriptor(&self, profile: &str) -> Option<ProfileDescriptor> {
+        self.frontends.get(profile).map(|f| f.descriptor())
     }
 
     pub fn profiles(&self) -> Vec<&str> {
@@ -83,37 +86,31 @@ impl FrontendRegistry {
         by_id.into_values().collect()
     }
 
-    pub fn discover_root(&self, root: &Path) -> Option<DiagnosticResult<ProjectInput>> {
-        for frontend in self.frontends.values() {
-            if let Some(res) = frontend.discover_workspace(root) {
-                return Some(res);
-            }
+    /// Returns a fresh owned registry populated with all built-in frontends.
+    pub fn builtin_copy() -> Self {
+        let mut reg = FrontendRegistry::new();
+        let builtins: Vec<Arc<dyn LanguageFrontend>> = vec![
+            Arc::new(C11V2Frontend),
+            Arc::new(Go1V2Frontend),
+            Arc::new(C11V3Frontend),
+            Arc::new(Go1V3Frontend),
+            Arc::new(C23V4Frontend),
+            Arc::new(C11NativeFrontend),
+            Arc::new(Go127V4Frontend),
+            Arc::new(utiny_frontend_python::Py3Frontend),
+            Arc::new(utiny_frontend_cpp::Cpp20Frontend),
+            Arc::new(utiny_frontend_rust::Rust2024Frontend),
+        ];
+        for frontend in builtins {
+            reg.register(frontend)
+                .expect("built-in profiles must have unique identifiers");
         }
-        None
+        reg
     }
 
     pub fn builtin() -> &'static Self {
         static BUILTIN: OnceLock<FrontendRegistry> = OnceLock::new();
-        BUILTIN.get_or_init(|| {
-            let mut reg = FrontendRegistry::new();
-            let builtins: Vec<Arc<dyn LanguageFrontend>> = vec![
-                Arc::new(C11V2Frontend),
-                Arc::new(Go1V2Frontend),
-                Arc::new(C11V3Frontend),
-                Arc::new(Go1V3Frontend),
-                Arc::new(C23V4Frontend),
-                Arc::new(C11NativeFrontend),
-                Arc::new(Go127V4Frontend),
-                Arc::new(utiny_frontend_python::Py3Frontend),
-                Arc::new(utiny_frontend_cpp::Cpp20Frontend),
-                Arc::new(utiny_frontend_rust::Rust2024Frontend),
-            ];
-            for frontend in builtins {
-                reg.register(frontend)
-                    .expect("built-in profiles must have unique identifiers");
-            }
-            reg
-        })
+        BUILTIN.get_or_init(Self::builtin_copy)
     }
 }
 

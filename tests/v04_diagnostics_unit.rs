@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
 use serde_json::json;
-use utiny_core::diagnostic::{
+use utiny_base::diagnostic::{
     Applicability, Diagnostic, DiagnosticLimits, DiagnosticSuggestion, RelatedSpan, SourceSpan,
 };
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::diagnostic_explain::{ExplainExample, ExplainRule};
-use utiny_core::source::{CapturedFile, Snapshot, digest_bytes};
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic_explain::{ExplainExample, ExplainRule};
+use utiny_base::source::{CapturedFile, Snapshot, digest_bytes};
 use utiny_driver::Session;
 use utiny_driver::diagnostics::{core_explain_registry, enrich_diagnostic, enrich_diagnostics};
 

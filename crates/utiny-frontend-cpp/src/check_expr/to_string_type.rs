@@ -116,10 +116,10 @@ impl<'s, 'a> Ck<'s, 'a> {
             .map(|(_, m)| m)
             .collect();
         if top.len() > 1 {
-            let related: Vec<utiny_core::diagnostic::RelatedSpan> = top
+            let related: Vec<utiny_base::diagnostic::RelatedSpan> = top
                 .iter()
                 .map(|m| {
-                    utiny_core::diagnostic::RelatedSpan::new(
+                    utiny_base::diagnostic::RelatedSpan::new(
                         self.s.file.to_owned(),
                         m.span.start,
                         m.span.end,

@@ -7,7 +7,7 @@
 //! guarantee bounded termination on pathological inputs; this kernel
 //! refuses the step and leaves the drain action to the caller.
 
-use utiny_core::diagnostic::DiagnosticLimits;
+use utiny_base::diagnostic::DiagnosticLimits;
 
 /// The bounded recovery budget of one parse run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

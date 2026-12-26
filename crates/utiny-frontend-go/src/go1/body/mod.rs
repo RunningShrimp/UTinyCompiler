@@ -6,12 +6,12 @@ use super::{
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use utiny_core::diagnostic::{Diagnostic, RelatedSpan, SourceSpan, find_similar_name};
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::numerics::{BigInt, ExactFloat};
-use utiny_core::project::GO1_PROFILE;
-use utiny_core::source::digest_bytes;
+use utiny_base::diagnostic::{Diagnostic, RelatedSpan, SourceSpan, find_similar_name};
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::numerics::{BigInt, ExactFloat};
+use utiny_base::source::digest_bytes;
 use utiny_frontend_spi::facts::{AnalysisFacts, EntityKind};
+use utiny_frontend_spi::profiles::GO1_PROFILE;
 use utiny_ir::v2::inst::{
     BlockIrV2, CastMode, CompareOpV2, ComplexOp, FloatOp, FunctionIrV2, InstructionV2, IntOp,
     OverflowMode, SelectCaseOp, StdlibBuiltinOp, TerminatorV2,

@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use utiny_core::diagnostic::DiagnosticResult;
+use utiny_base::diagnostic::DiagnosticResult;
 
 use crate::driver::ToolchainDriver;
 use crate::spi::{EmitKind, native_codegen_error};

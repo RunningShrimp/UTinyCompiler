@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, VecDeque};
 
-use utiny_core::diagnostic::DiagnosticResult;
+use utiny_base::diagnostic::DiagnosticResult;
 
 use crate::MAX_LOCAL_SLOTS;
 

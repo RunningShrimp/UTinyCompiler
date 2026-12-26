@@ -104,8 +104,8 @@ pub fn build_native_artifact_with_backend(
     backend: &dyn CodegenBackend,
 ) -> DiagnosticResult<NativeBuildInfo> {
     if let Some(triple) = opts.target_triple.as_deref() {
-        if utiny_core::abi::abi_target(triple).is_none() {
-            let supported = utiny_core::abi::SUPPORTED_TARGET_TRIPLES.join(" or ");
+        if utiny_abi::abi_target(triple).is_none() {
+            let supported = utiny_abi::SUPPORTED_TARGET_TRIPLES.join(" or ");
             return Err(crate::spi::native_config_error(
                 "E-ABI-TARGET-UNSUPPORTED",
                 format!("target triple '{triple}' is not in the utiny.abi.v1 identity table"),

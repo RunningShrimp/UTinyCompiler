@@ -1,3 +1,4 @@
+use crate::workspace::ProjectInput;
 use crate::{BUILD_ID, artifact_io::publish};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -5,10 +6,10 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use utiny_core::diagnostic::Diagnostic;
-use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-use utiny_core::project::{ProjectInput, lookup_profile};
-use utiny_core::source::{CapturedFile, Snapshot, digest_bytes};
+use utiny_base::diagnostic::Diagnostic;
+use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+use utiny_base::source::{CapturedFile, Snapshot, digest_bytes};
+use utiny_frontends::profiles::builtin_descriptor;
 use utiny_frontends::{BodyCacheV2, CachedBodyV2, LexCache, TokenSpans};
 use utiny_ir::v2::{ModuleArtifact, VerifiedModuleIrV2};
 

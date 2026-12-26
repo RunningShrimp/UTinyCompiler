@@ -16,7 +16,7 @@
 //! docs/acceptance/evidence/abi-clang-baseline-2026-12-07.md and
 //! SPEC-ABI-001 section 5.
 
-use utiny_core::abi::CcId;
+use utiny_abi::CcId;
 
 use super::*;
 

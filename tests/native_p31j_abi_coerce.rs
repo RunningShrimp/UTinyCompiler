@@ -12,9 +12,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use utiny_backend::spi::EmitKind;
-use utiny_core::project::ProjectInput;
 use utiny_driver::Session;
 use utiny_driver::artifact_io::NativeBuildRequest;
+use utiny_driver::workspace::ProjectInput;
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 

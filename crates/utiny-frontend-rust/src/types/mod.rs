@@ -5,7 +5,7 @@ use super::lexer::MacroOrigin;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
-use utiny_core::diagnostic::{Diagnostic, RelatedSpan, SourceSpan};
+use utiny_base::diagnostic::{Diagnostic, RelatedSpan, SourceSpan};
 
 mod attach_macro_origin_fn;
 mod checked_crate;

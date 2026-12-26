@@ -177,7 +177,7 @@ impl Expr {
             Self::IntLit(ty, bits, _) => {
                 let (w, signed) = ty.int_info(env)?;
                 Some(if signed {
-                    i128::from(utiny_core::numerics::sign_extend(*bits, w.bits()))
+                    i128::from(utiny_base::numerics::sign_extend(*bits, w.bits()))
                 } else {
                     i128::from(*bits)
                 })

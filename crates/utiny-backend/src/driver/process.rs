@@ -9,7 +9,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use utiny_core::diagnostic::DiagnosticResult;
+use utiny_base::diagnostic::DiagnosticResult;
 
 use crate::spi::{native_codegen_error, native_config_error};
 
@@ -108,7 +108,7 @@ impl ToolchainCommand {
     fn spawn_error(
         &self,
         error: impl std::fmt::Display,
-    ) -> Box<utiny_core::diagnostic::Diagnostic> {
+    ) -> Box<utiny_base::diagnostic::Diagnostic> {
         native_config_error(
             "E-NATIVE-TOOLCHAIN-NOT-FOUND",
             format!(
@@ -127,7 +127,7 @@ impl ToolchainCommand {
         }
     }
 
-    fn wait_error(&self, error: impl std::fmt::Display) -> Box<utiny_core::diagnostic::Diagnostic> {
+    fn wait_error(&self, error: impl std::fmt::Display) -> Box<utiny_base::diagnostic::Diagnostic> {
         native_codegen_error(
             "E-NATIVE-TOOLCHAIN-FAILED",
             format!("failed to wait for {}: {error}", self.label),

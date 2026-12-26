@@ -1,4 +1,4 @@
-use utiny_core::source::digest_bytes;
+use utiny_base::source::digest_bytes;
 
 use super::support::align_up_8;
 use super::{TypeId, TypeKind, TypeTable};
@@ -62,17 +62,26 @@ impl TypeTable {
     }
 
     pub fn size_of(&self, id: TypeId) -> Option<u64> {
+        self.size_of_for_pointer_width(id, 8)
+    }
+
+    pub fn size_of_for_target(&self, id: TypeId, target: &utiny_abi::TargetSpec) -> Option<u64> {
+        self.size_of_for_pointer_width(id, u64::from(target.pointer_width))
+    }
+
+    pub fn size_of_for_pointer_width(&self, id: TypeId, pointer_width: u64) -> Option<u64> {
+        let ptr = pointer_width.max(1);
         match self.get(id)? {
             TypeKind::Unit => Some(0),
             TypeKind::Bool => Some(1),
             TypeKind::Int { width, .. } => Some(width.bytes()),
             TypeKind::Float { width } => Some(width.bytes()),
             TypeKind::Complex { elem } => Some(elem.bytes() * 2),
-            TypeKind::String | TypeKind::Interface { .. } => Some(16),
+            TypeKind::String | TypeKind::Interface { .. } => Some(ptr * 2),
             TypeKind::Func {
                 is_closure: true, ..
-            } => Some(16),
-            TypeKind::Slice { .. } => Some(24),
+            } => Some(ptr * 2),
+            TypeKind::Slice { .. } => Some(ptr * 3),
             TypeKind::Pointer { .. }
             | TypeKind::Func {
                 is_closure: false, ..
@@ -81,11 +90,13 @@ impl TypeTable {
             | TypeKind::Chan { .. }
             | TypeKind::DynValue
             | TypeKind::Rc { .. }
-            | TypeKind::RefCell { .. } => Some(8),
-            TypeKind::Array { elem, len } => self.size_of(*elem)?.checked_mul(*len),
+            | TypeKind::RefCell { .. } => Some(ptr),
+            TypeKind::Array { elem, len } => self
+                .size_of_for_pointer_width(*elem, ptr)?
+                .checked_mul(*len),
             TypeKind::Struct { size, .. } | TypeKind::Union { size, .. } => Some(*size),
             TypeKind::Enum { underlying, .. } | TypeKind::Named { underlying, .. } => {
-                self.size_of(*underlying)
+                self.size_of_for_pointer_width(*underlying, ptr)
             }
             TypeKind::TaggedEnum { variants, .. } => {
                 let mut max_p = 0_u64;

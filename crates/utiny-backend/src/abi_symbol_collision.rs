@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use utiny_core::diagnostic::{Diagnostic, DiagnosticResult, RelatedSpan, SourceSpan};
+use utiny_base::diagnostic::{Diagnostic, DiagnosticResult, RelatedSpan, SourceSpan};
 use utiny_ir::v2::VerifiedModuleIrV2;
 
 use crate::abi_header::abi_error;

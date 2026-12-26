@@ -16,7 +16,7 @@
 
 use std::collections::VecDeque;
 
-use utiny_core::diagnostic::DiagnosticResult;
+use utiny_base::diagnostic::DiagnosticResult;
 
 mod errors;
 mod trace;

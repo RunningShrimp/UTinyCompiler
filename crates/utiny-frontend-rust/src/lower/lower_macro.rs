@@ -173,11 +173,11 @@ impl<'p, 'x> FnLower<'p, 'x> {
     }
 
     fn parse_macro_exprs(&mut self, file: &str, args: &[super::super::lexer::Token]) -> Vec<Expr> {
-        let mut bag = DiagnosticBag::new(utiny_core::diagnostic::DiagnosticLimits::default());
+        let mut bag = DiagnosticBag::new(utiny_base::diagnostic::DiagnosticLimits::default());
         super::super::parser::parse_macro_arg_exprs(
             file,
             args,
-            utiny_core::diagnostic::DiagnosticLimits::default(),
+            utiny_base::diagnostic::DiagnosticLimits::default(),
             &mut bag,
         )
     }
@@ -187,11 +187,11 @@ impl<'p, 'x> FnLower<'p, 'x> {
         file: &str,
         args: &[super::super::lexer::Token],
     ) -> super::super::parser::VecMacroArgs {
-        let mut bag = DiagnosticBag::new(utiny_core::diagnostic::DiagnosticLimits::default());
+        let mut bag = DiagnosticBag::new(utiny_base::diagnostic::DiagnosticLimits::default());
         super::super::parser::parse_vec_macro_args(
             file,
             args,
-            utiny_core::diagnostic::DiagnosticLimits::default(),
+            utiny_base::diagnostic::DiagnosticLimits::default(),
             &mut bag,
         )
     }
@@ -202,11 +202,11 @@ impl<'p, 'x> FnLower<'p, 'x> {
         file: &str,
         args: &[super::super::lexer::Token],
     ) -> Option<(Expr, Pattern, Option<Expr>)> {
-        let mut bag = DiagnosticBag::new(utiny_core::diagnostic::DiagnosticLimits::default());
+        let mut bag = DiagnosticBag::new(utiny_base::diagnostic::DiagnosticLimits::default());
         super::super::parser::parse_matches_macro_args(
             file,
             args,
-            utiny_core::diagnostic::DiagnosticLimits::default(),
+            utiny_base::diagnostic::DiagnosticLimits::default(),
             &mut bag,
         )
     }

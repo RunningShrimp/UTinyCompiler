@@ -4,7 +4,7 @@
 
 use crate::v2::inst::InstructionV2;
 
-pub fn instruction_span(inst: &InstructionV2) -> Option<&utiny_core::diagnostic::SourceSpan> {
+pub fn instruction_span(inst: &InstructionV2) -> Option<&utiny_base::diagnostic::SourceSpan> {
     match inst {
         InstructionV2::IndexArrayAt { source, .. }
         | InstructionV2::SetArrayElemAt { source, .. }

@@ -7,7 +7,7 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
         &mut self,
         op: StdlibBuiltinOp,
         aux_ty: Option<TypeId>,
-        _source: &utiny_core::diagnostic::SourceSpan,
+        _source: &utiny_base::diagnostic::SourceSpan,
     ) -> DiagnosticResult<()> {
         match op {
             StdlibBuiltinOp::WriteStdoutByte => {

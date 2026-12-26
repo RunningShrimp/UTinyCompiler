@@ -1,4 +1,4 @@
-use utiny_core::diagnostic::Diagnostic;
+use utiny_base::diagnostic::Diagnostic;
 
 pub(super) fn align_up_8(n: u64) -> u64 {
     (n.saturating_add(7)) & !7

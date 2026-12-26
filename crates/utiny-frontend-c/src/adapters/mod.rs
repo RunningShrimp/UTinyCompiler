@@ -3,20 +3,19 @@
 
 use crate::c11;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-use utiny_core::diagnostic::{
-    Applicability, Diagnostic, DiagnosticResult, DiagnosticSuggestion, SuggestionBuilder,
+use utiny_base::diagnostic::{Applicability, Diagnostic, DiagnosticSuggestion, SuggestionBuilder};
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic_explain::{ExplainExample, ExplainRule};
+use utiny_base::source::{Snapshot, digest_bytes};
+use utiny_base::workspace_model::{
+    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE,
 };
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::diagnostic_explain::{ExplainExample, ExplainRule};
-use utiny_core::project::{
-    C11_NATIVE_V5_PROFILE, C11_PROFILE, C11_V3_PROFILE, C23_V4_PROFILE, EntrySignaturePolicy,
-    IrVersion, ProfileDescriptor, ProjectInput, TARGET_NATIVE,
-};
-use utiny_core::source::{Snapshot, digest_bytes};
-use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};
+use utiny_base::workspace_model::{ModuleSnapshot, WorkspaceSnapshot};
 use utiny_frontend_cpreproc::CStandardMode;
 use utiny_frontend_spi::facts::AnalysisFacts;
+use utiny_frontend_spi::profiles::{
+    C11_NATIVE_V5_PROFILE, C11_PROFILE, C11_V3_PROFILE, C23_V4_PROFILE,
+};
 use utiny_frontend_spi::spi::{
     CompilationMode, FrontendDependencyGraph, FrontendGraphEdge, FrontendGraphNode,
     FrontendProgram, FrontendProjectOutput, FrontendUnitOutput, LanguageFrontend,
@@ -36,7 +35,6 @@ struct CAdapterConfig {
     std_mode: CStandardMode,
     unit_key_prefix: &'static [u8],
     workspace_manifest: bool,
-    discover_compile_commands: bool,
     stdlib: bool,
     parallel_modules: bool,
     extra_explain: ExtraCExplain,
@@ -55,7 +53,6 @@ const C11_V2_CFG: CAdapterConfig = CAdapterConfig {
     std_mode: CStandardMode::C11,
     unit_key_prefix: b"",
     workspace_manifest: false,
-    discover_compile_commands: false,
     stdlib: false,
     parallel_modules: false,
     extra_explain: ExtraCExplain::None,
@@ -67,7 +64,6 @@ const C11_V3_CFG: CAdapterConfig = CAdapterConfig {
     std_mode: CStandardMode::C11,
     unit_key_prefix: b"utiny.c11.v3.unit.key.v1\0",
     workspace_manifest: true,
-    discover_compile_commands: true,
     stdlib: true,
     parallel_modules: true,
     extra_explain: ExtraCExplain::PreprocV3,
@@ -79,7 +75,6 @@ const C23_V4_CFG: CAdapterConfig = CAdapterConfig {
     std_mode: CStandardMode::C23,
     unit_key_prefix: b"utiny.c23.v4.unit.key.v1\0",
     workspace_manifest: true,
-    discover_compile_commands: false,
     stdlib: true,
     parallel_modules: true,
     extra_explain: ExtraCExplain::None,
@@ -95,7 +90,6 @@ const C11_NATIVE_CFG: CAdapterConfig = CAdapterConfig {
     std_mode: CStandardMode::C11Native,
     unit_key_prefix: b"utiny.c11.native.v5.unit.key.v1\0",
     workspace_manifest: true,
-    discover_compile_commands: true,
     stdlib: true,
     parallel_modules: true,
     extra_explain: ExtraCExplain::NativeAsm,
@@ -110,15 +104,6 @@ macro_rules! impl_c_frontend {
 
             fn compilation_mode(&self) -> CompilationMode {
                 $cfg.mode
-            }
-
-            fn discover_workspace(&self, root: &Path) -> Option<DiagnosticResult<ProjectInput>> {
-                if !$cfg.discover_compile_commands {
-                    return None;
-                }
-                let cc = root.join("compile_commands.json");
-                cc.is_file()
-                    .then(|| ProjectInput::from_compile_commands(root.to_path_buf(), cc))
             }
 
             fn extract_dependencies(
@@ -473,6 +458,30 @@ fn prepare_c_unit_key(
     }
     if bag.has_errors() {
         return Err(bag);
+    }
+    for (k, v) in &defs {
+        key_buf.extend_from_slice(b"D:");
+        key_buf.extend_from_slice(k.as_bytes());
+        key_buf.push(b'=');
+        key_buf.extend_from_slice(v.as_bytes());
+        key_buf.push(b'\n');
+    }
+    for inc in &inc_dirs {
+        key_buf.extend_from_slice(b"I:");
+        key_buf.extend_from_slice(inc.as_bytes());
+        key_buf.push(b'\n');
+    }
+    for fi in &ws.forced_includes {
+        key_buf.extend_from_slice(b"FI:");
+        key_buf.extend_from_slice(fi.as_bytes());
+        key_buf.push(b'\n');
+    }
+    for diag in bag.items() {
+        key_buf.extend_from_slice(b"W:");
+        key_buf.extend_from_slice(diag.code.as_bytes());
+        key_buf.push(b':');
+        key_buf.extend_from_slice(diag.message.as_bytes());
+        key_buf.push(b'\n');
     }
     for (dep_id, dep_iface) in dep_interfaces {
         key_buf.extend_from_slice(b"dep:");

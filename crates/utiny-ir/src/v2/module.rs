@@ -3,10 +3,10 @@ use super::types::{TypeId, TypeKind, TypeTable};
 use super::verify::{check_module_abi_lifetimes, verify_functions_with_imports};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use utiny_core::diagnostic::{DiagnosticResult, SourceSpan};
-use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-use utiny_core::project::{IrVersion, TARGET_NATIVE, lookup_profile};
-use utiny_core::source::digest_bytes;
+use utiny_base::diagnostic::{DiagnosticResult, SourceSpan};
+use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+use utiny_base::source::digest_bytes;
+use utiny_base::workspace_model::TARGET_NATIVE;
 
 mod canonical_type;
 mod library_artifact;

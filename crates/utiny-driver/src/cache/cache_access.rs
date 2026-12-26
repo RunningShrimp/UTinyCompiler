@@ -127,7 +127,7 @@ impl<'a> CacheAccess<'a> {
         }
         let entry: DiskEntry = serde_json::from_slice(&bytes).map_err(|_| "invalid_entry")?;
         let source = std::str::from_utf8(&file.bytes).map_err(|_| "invalid_entry")?;
-        let allow_inserted = lookup_profile(&self.input.manifest.language_profile)
+        let allow_inserted = builtin_descriptor(&self.input.manifest.language_profile)
             .is_some_and(|desc| desc.allow_inserted_lex_spans);
         if entry.key != key
             || entry.digest != spans_digest(key, &entry.spans)

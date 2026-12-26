@@ -10,7 +10,7 @@ use super::types::{
     ValueCat,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use utiny_core::diagnostic::RelatedSpan;
+use utiny_base::diagnostic::RelatedSpan;
 
 mod base_init_plan;
 mod check_function_fn;

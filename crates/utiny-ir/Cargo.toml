@@ -8,4 +8,5 @@ rust-version.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-utiny-core.workspace = true
+utiny-abi.workspace = true
+utiny-base.workspace = true

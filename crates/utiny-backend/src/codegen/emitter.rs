@@ -75,7 +75,7 @@ impl<'a> Emitter<'a> {
         let (triple, datalayout) = match opts
             .target_triple
             .as_deref()
-            .and_then(utiny_core::abi::abi_codegen_profile)
+            .and_then(utiny_abi::abi_codegen_profile)
         {
             Some(profile) => (profile.triple.to_owned(), profile.datalayout.to_owned()),
             None => target_triple_and_datalayout(),

@@ -8,7 +8,7 @@
 //! above the 16-byte by-value limit are lowered through a hidden sret pointer
 //! by the native backend (P3.1e), so they are legal here.
 
-use utiny_core::abi::is_valid_c_symbol;
+use utiny_abi::is_valid_c_symbol;
 
 use super::*;
 
@@ -179,7 +179,7 @@ fn push(
     bag: &mut DiagnosticBag,
     code: &str,
     message: String,
-    source: &utiny_core::diagnostic::SourceSpan,
+    source: &utiny_base::diagnostic::SourceSpan,
     anchor: String,
     help: &str,
 ) {

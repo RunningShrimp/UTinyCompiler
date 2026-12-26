@@ -1,17 +1,17 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use utiny_core::source::Snapshot;
+use utiny_base::source::Snapshot;
 
-pub use utiny_core::diagnostic::{
+pub use utiny_base::diagnostic::{
     Applicability, DEFAULT_MAX_DIAGNOSTICS, DEFAULT_MAX_RECOVERY_STEPS, Diagnostic,
     DiagnosticFingerprint, DiagnosticLimits, DiagnosticLocation, DiagnosticSuggestion, LineIndex,
     MAX_DIAGNOSTICS_CAP, PureDiagnosticJson, PureJsonExpansion, PureJsonSpan, RelatedSpan,
     SourceSpan, SuggestionBuilder, TruncationMeta, find_similar_name, levenshtein_distance,
     stage_order,
 };
-pub use utiny_core::diagnostic_bag::{DiagnosticBag, FinalizedDiagnostics};
-pub use utiny_core::diagnostic_explain::{ExplainExample, ExplainRegistry, ExplainRule};
+pub use utiny_base::diagnostic_bag::{DiagnosticBag, FinalizedDiagnostics};
+pub use utiny_base::diagnostic_explain::{ExplainExample, ExplainRegistry, ExplainRule};
 
 mod abi;
 mod abi_planned;

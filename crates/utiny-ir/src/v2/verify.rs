@@ -23,4 +23,4 @@ mod types_state;
 
 pub(crate) use abi_lifetime::check_module_abi_lifetimes;
 pub(crate) use function::verify_functions_with_imports;
-pub use ir::verify_ir_v2;
+pub use ir::{default_entry_policy, verify_ir_v2, verify_ir_v2_with_policy};

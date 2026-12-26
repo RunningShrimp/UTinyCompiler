@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
-use utiny_core::diagnostic::DiagnosticResult;
-use utiny_core::diagnostic_explain::ExplainRule;
+use utiny_base::diagnostic::DiagnosticResult;
+use utiny_base::diagnostic_explain::ExplainRule;
 
 use crate::llvm_ir::LlvmIrBackend;
 use crate::spi::{CodegenBackend, native_config_error};

@@ -14,8 +14,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::process::id;
 
-use utiny_core::project::{Manifest, ProjectInput};
-use utiny_core::workspace::{DiscoveryMode, WorkspaceConfig};
+use utiny_base::workspace_model::Manifest;
+use utiny_base::workspace_model::{DiscoveryMode, WorkspaceConfig};
+use utiny_driver::workspace::ProjectInput;
 
 fn write_fixture(root: &std::path::Path) {
     fs::create_dir_all(root.join("inc")).expect("mkdir inc");

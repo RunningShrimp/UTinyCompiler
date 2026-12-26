@@ -6,7 +6,7 @@
 //! is i64 + i8, three ints are i64 + i32). AAPCS64 uses i64 for every small
 //! argument and the byte width for every small result.
 
-use utiny_core::abi::{CcId, abi_target};
+use utiny_abi::{CcId, abi_target};
 
 use super::*;
 

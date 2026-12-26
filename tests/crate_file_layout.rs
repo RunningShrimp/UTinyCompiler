@@ -21,16 +21,18 @@ use std::path::Path;
 /// Non-increasing absolute file-count ratchet for `crates/*/src/**/*.rs` files
 /// containing `use super::*;` / `pub use super::*;` / `pub(super) use super::*;`.
 /// Wave 0 baseline was `937 / 1248`, Task 1.1 dropped to `881 / 1148`,
-/// Task 1.2 dropped to `847 / 1097`, Task 1.3 dropped to `827 / 1068`, and
-/// Task 1.4 drops to `768 / 966`, and Task 1.5 drops to `762 / 959`. Wave 2
-/// restores a `< 5%` ratio ceiling after file consolidation.
-const USE_SUPER_MAX_FILES: usize = 762;
+/// Task 1.2 dropped to `847 / 1097`, Task 1.3 dropped to `827 / 1068`,
+/// Task 1.4 dropped to `768 / 966`, Task 1.5 dropped to `762 / 959`, and
+/// Task 2.1 drops to `738 / 948`. Wave 2 Task 2.4 restores a `< 5%` ratio
+/// ceiling after file consolidation.
+const USE_SUPER_MAX_FILES: usize = 738;
 
 /// Non-increasing ratchet ceiling for `crates/*/src/**/*.rs` files with
 /// mechanical split names (`*_fn.rs`, `*_pub_fn.rs`, `*_[0-9].rs`).
 /// Baseline measured at Wave 0: `176`; Task 1.2 dropped to `168`; Task 1.3
-/// dropped to `164`; Task 1.4 drops to `161`; Task 1.5 drops to `157`.
-const MECHANICAL_SPLIT_CEILING: usize = 157;
+/// dropped to `164`; Task 1.4 dropped to `161`; Task 1.5 dropped to `157`;
+/// Task 2.1 drops to `144`.
+const MECHANICAL_SPLIT_CEILING: usize = 144;
 
 fn workspace_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -225,30 +227,52 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
         "utiny",
         &[
             "serde_json",
+            "utiny-abi",
             "utiny-backend",
-            "utiny-core",
+            "utiny-base",
+            "utiny-db",
             "utiny-driver",
             "utiny-frontends",
             "utiny-ir",
         ],
     ),
+    ("utiny-abi", &["serde"]),
     (
         "utiny-backend",
-        &["serde", "serde_json", "sha2", "utiny-core", "utiny-ir"],
+        &[
+            "serde",
+            "serde_json",
+            "sha2",
+            "utiny-abi",
+            "utiny-base",
+            "utiny-ir",
+        ],
     ),
+    ("utiny-base", &["blake3", "serde", "serde_json", "sha2"]),
     (
         "utiny-cli",
-        &["serde_json", "utiny-backend", "utiny-core", "utiny-driver"],
+        &[
+            "serde_json",
+            "utiny-abi",
+            "utiny-backend",
+            "utiny-base",
+            "utiny-driver",
+        ],
     ),
-    ("utiny-core", &["serde", "serde_json", "sha2"]),
+    (
+        "utiny-db",
+        &["blake3", "salsa", "serde", "serde_json", "utiny-base"],
+    ),
     (
         "utiny-driver",
         &[
             "rayon",
             "serde",
             "serde_json",
+            "utiny-abi",
             "utiny-backend",
-            "utiny-core",
+            "utiny-base",
+            "utiny-db",
             "utiny-frontends",
             "utiny-ir",
         ],
@@ -256,7 +280,7 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
     (
         "utiny-frontend-c",
         &[
-            "utiny-core",
+            "utiny-base",
             "utiny-frontend-cpreproc",
             "utiny-frontend-spi",
             "utiny-ir",
@@ -266,7 +290,7 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
     (
         "utiny-frontend-cpp",
         &[
-            "utiny-core",
+            "utiny-base",
             "utiny-frontend-cpreproc",
             "utiny-frontend-spi",
             "utiny-frontends-common",
@@ -276,12 +300,12 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
     ),
     (
         "utiny-frontend-cpreproc",
-        &["utiny-core", "utiny-frontend-spi", "utiny-stdlib"],
+        &["utiny-base", "utiny-frontend-spi", "utiny-stdlib"],
     ),
     (
         "utiny-frontend-go",
         &[
-            "utiny-core",
+            "utiny-base",
             "utiny-frontend-spi",
             "utiny-frontends-common",
             "utiny-ir",
@@ -291,7 +315,7 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
     (
         "utiny-frontend-python",
         &[
-            "utiny-core",
+            "utiny-base",
             "utiny-frontend-spi",
             "utiny-frontends-common",
             "utiny-ir",
@@ -301,18 +325,19 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
     (
         "utiny-frontend-rust",
         &[
-            "utiny-core",
+            "utiny-abi",
+            "utiny-base",
             "utiny-frontend-spi",
             "utiny-frontends-common",
             "utiny-ir",
             "utiny-stdlib",
         ],
     ),
-    ("utiny-frontend-spi", &["serde", "utiny-core", "utiny-ir"]),
+    ("utiny-frontend-spi", &["serde", "utiny-base", "utiny-ir"]),
     (
         "utiny-frontends",
         &[
-            "utiny-core",
+            "utiny-base",
             "utiny-frontend-c",
             "utiny-frontend-cpp",
             "utiny-frontend-cpreproc",
@@ -324,9 +349,12 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
             "utiny-stdlib",
         ],
     ),
-    ("utiny-frontends-common", &["utiny-core"]),
-    ("utiny-ir", &["serde", "serde_json", "sha2", "utiny-core"]),
-    ("utiny-stdlib", &["utiny-core", "utiny-ir"]),
+    ("utiny-frontends-common", &["utiny-base"]),
+    (
+        "utiny-ir",
+        &["serde", "serde_json", "sha2", "utiny-abi", "utiny-base"],
+    ),
+    ("utiny-stdlib", &["utiny-base", "utiny-ir"]),
 ];
 
 /// Every dependency name a member manifest declares, in any
@@ -401,6 +429,60 @@ fn test_layout_09_crate_dependencies_match_the_whitelist() {
     assert!(
         violations.is_empty(),
         "TEST-LAYOUT-09: workspace crate dependencies must match the whitelist:\n  {}",
+        violations.join("\n  ")
+    );
+}
+
+/// TEST-ARCH-01: `utiny-base` and `utiny-abi` stay pure zero-IO kernels with
+/// zero `RwLock`, zero process/env/fs access, and zero language profile constants
+/// inside `utiny-base`.
+#[test]
+fn test_arch_01_utiny_base_and_abi_are_pure_zero_io_zero_rwlock_zero_lang_constants() {
+    let root = workspace_root();
+    let mut violations = Vec::new();
+    for crate_name in ["utiny-base", "utiny-abi"] {
+        let src_dir = root.join("crates").join(crate_name).join("src");
+        assert!(
+            src_dir.is_dir(),
+            "TEST-ARCH-01: expected pure crate directory {}",
+            src_dir.display()
+        );
+        let mut files = BTreeMap::new();
+        rust_files(&src_dir, root, &mut files);
+        for (rel, text) in files {
+            for line in text.lines() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                for banned in ["std::fs", "std::process", "std::env", "std::net", "RwLock"] {
+                    if line.contains(banned) {
+                        violations.push(format!("{rel} contains forbidden `{banned}`"));
+                    }
+                }
+                if crate_name == "utiny-base" {
+                    for lang in [
+                        "C11_PROFILE",
+                        "GO1_PROFILE",
+                        "PY3_PROFILE",
+                        "CPP20_PROFILE",
+                        "RUST2024_PROFILE",
+                        "\"c11/",
+                        "\"go1/",
+                        "\"py3/",
+                        "\"cpp20/",
+                        "\"rust2024/",
+                    ] {
+                        if line.contains(lang) {
+                            violations.push(format!("{rel} contains language constant `{lang}`"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "TEST-ARCH-01 violations:\n  {}",
         violations.join("\n  ")
     );
 }

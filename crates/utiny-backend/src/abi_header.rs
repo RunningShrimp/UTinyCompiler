@@ -9,8 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use utiny_core::abi::is_valid_c_symbol;
-use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
+use utiny_abi::is_valid_c_symbol;
+use utiny_base::diagnostic::{Diagnostic, DiagnosticResult};
 use utiny_ir::v2::{FloatWidth, TypeId, TypeKind, TypeTable, VerifiedModuleIrV2};
 
 mod modules;
@@ -201,34 +201,36 @@ pub(crate) fn resolved(table: &TypeTable, ty: TypeId) -> TypeId {
 }
 
 fn reaches_handle(table: &TypeTable, ty: TypeId, visited: &mut BTreeSet<TypeId>) -> bool {
-    if !visited.insert(ty) {
-        return false;
-    }
-    match table.get(ty) {
-        Some(
-            TypeKind::Map { .. }
-            | TypeKind::Chan { .. }
-            | TypeKind::Interface { .. }
-            | TypeKind::DynValue
-            | TypeKind::Rc { .. }
-            | TypeKind::RefCell { .. },
-        ) => true,
-        Some(TypeKind::Func { is_closure, .. }) => *is_closure,
-        Some(TypeKind::Pointer { target, .. }) => reaches_handle(table, *target, visited),
-        Some(TypeKind::Array { elem, .. }) => reaches_handle(table, *elem, visited),
-        Some(TypeKind::Struct { fields, .. }) => fields
-            .iter()
-            .any(|field| reaches_handle(table, field.ty, visited)),
-        Some(TypeKind::Union { fields, .. }) => fields
-            .iter()
-            .any(|field| reaches_handle(table, field.ty, visited)),
-        Some(TypeKind::Named { underlying, .. }) => reaches_handle(table, *underlying, visited),
-        Some(TypeKind::TaggedEnum { variants, .. }) => variants.iter().any(|variant| {
-            variant
-                .payload
+    utiny_abi::type_reaches_handle(
+        ty,
+        visited,
+        |id| {
+            matches!(
+                table.get(id),
+                Some(
+                    TypeKind::Map { .. }
+                        | TypeKind::Chan { .. }
+                        | TypeKind::Interface { .. }
+                        | TypeKind::DynValue
+                        | TypeKind::Rc { .. }
+                        | TypeKind::RefCell { .. }
+                ) | Some(TypeKind::Func {
+                    is_closure: true,
+                    ..
+                })
+            )
+        },
+        |id| match table.get(id) {
+            Some(TypeKind::Pointer { target, .. }) => vec![*target],
+            Some(TypeKind::Array { elem, .. }) => vec![*elem],
+            Some(TypeKind::Struct { fields, .. }) => fields.iter().map(|f| f.ty).collect(),
+            Some(TypeKind::Union { fields, .. }) => fields.iter().map(|f| f.ty).collect(),
+            Some(TypeKind::Named { underlying, .. }) => vec![*underlying],
+            Some(TypeKind::TaggedEnum { variants, .. }) => variants
                 .iter()
-                .any(|&payload| reaches_handle(table, payload, visited))
-        }),
-        _ => false,
-    }
+                .flat_map(|v| v.payload.iter().copied())
+                .collect(),
+            _ => Vec::new(),
+        },
+    )
 }

@@ -14,7 +14,7 @@ pub(super) struct GlobalExport {
     pub(super) module_id: String,
     /// ABI-BOUND-01: source location of the export declaration, when the
     /// frontend knows it. Mismatch diagnostics report both sides.
-    pub(super) source: Option<utiny_core::diagnostic::SourceSpan>,
+    pub(super) source: Option<utiny_base::diagnostic::SourceSpan>,
 }
 
 pub(super) struct FunctionLayout {

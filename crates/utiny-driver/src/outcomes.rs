@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use utiny_core::diagnostic::{Diagnostic, TruncationMeta};
-use utiny_core::diagnostic_bag::FinalizedDiagnostics;
+use utiny_base::diagnostic::{Diagnostic, TruncationMeta};
+use utiny_base::diagnostic_bag::FinalizedDiagnostics;
 use utiny_ir::v2::{ProgramIrV2, VerifiedIrV2, VerifiedModuleIrV2};
 
 use crate::artifact_io::DiagnosticReport;

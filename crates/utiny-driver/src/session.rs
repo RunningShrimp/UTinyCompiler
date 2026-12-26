@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use utiny_core::diagnostic::{DEFAULT_MAX_DIAGNOSTICS, DiagnosticLimits};
-use utiny_core::diagnostic_explain::ExplainRule;
-use utiny_core::project::ProjectInput;
+use crate::workspace::ProjectInput;
+use utiny_base::diagnostic::{DEFAULT_MAX_DIAGNOSTICS, DiagnosticLimits};
+use utiny_base::diagnostic_explain::ExplainRule;
 use utiny_frontends::registry::{FrontendRegistry, ensure_builtin_registered};
 
 use crate::analyze::analyze_workspace_bag;
@@ -71,7 +71,7 @@ impl Session {
     }
 
     pub fn with_max_diagnostics(mut self, max_diagnostics: usize) -> Self {
-        self.max_diagnostics = max_diagnostics.clamp(1, utiny_core::MAX_DIAGNOSTICS_CAP);
+        self.max_diagnostics = max_diagnostics.clamp(1, utiny_base::MAX_DIAGNOSTICS_CAP);
         self
     }
 
@@ -122,7 +122,7 @@ impl Session {
 
     pub fn check_with_mode(&self, input: &ProjectInput, mode: CacheMode) -> CheckOutcome {
         let mut cache = CacheAccess::with_jobs(&self.cache, input, mode, self.jobs);
-        let ws = match input.capture_workspace() {
+        let ws = match input.capture_workspace_with_registry(self.registry()) {
             Ok(ws) => ws,
             Err(diag) => {
                 return CheckOutcome {

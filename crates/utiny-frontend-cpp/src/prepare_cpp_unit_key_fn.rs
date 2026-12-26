@@ -38,13 +38,14 @@ pub(crate) fn prepare_cpp_unit_key(
         if unsupported {
             continue;
         }
-        let (unit_opt, ubag) = utiny_frontend_cpreproc::preprocess_unit_bag_with_mode(
+        let (unit_opt, ubag) = utiny_frontend_cpreproc::preprocess_unit_bag_with_mode_and_forced(
             fpath,
             src,
             &header_map,
             &inc_dirs,
             &defs,
             utiny_frontend_cpreproc::CStandardMode::C23,
+            &ws.forced_includes,
             Default::default(),
         );
         bag.merge(ubag);
@@ -59,6 +60,30 @@ pub(crate) fn prepare_cpp_unit_key(
     }
     if bag.has_errors() {
         return Err(bag);
+    }
+    for (k, v) in &defs {
+        key_buf.extend_from_slice(b"D:");
+        key_buf.extend_from_slice(k.as_bytes());
+        key_buf.push(b'=');
+        key_buf.extend_from_slice(v.as_bytes());
+        key_buf.push(b'\n');
+    }
+    for inc in &inc_dirs {
+        key_buf.extend_from_slice(b"I:");
+        key_buf.extend_from_slice(inc.as_bytes());
+        key_buf.push(b'\n');
+    }
+    for fi in &ws.forced_includes {
+        key_buf.extend_from_slice(b"FI:");
+        key_buf.extend_from_slice(fi.as_bytes());
+        key_buf.push(b'\n');
+    }
+    for diag in bag.items() {
+        key_buf.extend_from_slice(b"W:");
+        key_buf.extend_from_slice(diag.code.as_bytes());
+        key_buf.push(b':');
+        key_buf.extend_from_slice(diag.message.as_bytes());
+        key_buf.push(b'\n');
     }
     for (dep_id, dep_iface) in dep_interfaces {
         key_buf.extend_from_slice(b"dep:");

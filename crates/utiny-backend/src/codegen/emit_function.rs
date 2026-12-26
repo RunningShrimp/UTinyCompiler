@@ -212,7 +212,7 @@ impl<'a> Emitter<'a> {
 
     pub(super) fn dwarf_location(
         &mut self,
-        span: &utiny_core::diagnostic::SourceSpan,
+        span: &utiny_base::diagnostic::SourceSpan,
         scope: usize,
     ) -> Option<usize> {
         if !self.opts.debug {

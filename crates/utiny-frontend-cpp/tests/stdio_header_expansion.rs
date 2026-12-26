@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use utiny_core::diagnostic::DiagnosticLimits;
+use utiny_base::diagnostic::DiagnosticLimits;
 use utiny_frontend_cpreproc::{CStandardMode, preprocess_unit_bag_with_mode};
 use utiny_stdlib::cpp20_stdlib::virtual_cpp20_headers;
 

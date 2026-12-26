@@ -17,7 +17,7 @@
 //! rethrow that escapes the function is therefore accepted by this scan and
 //! remains on the SPEC runtime-guard TODO path.
 
-use utiny_core::diagnostic::SourceSpan;
+use utiny_base::diagnostic::SourceSpan;
 
 use crate::v2::inst::{FunctionIrV2, InstructionV2, TerminatorV2};
 

@@ -371,3 +371,82 @@ fn test_abi_layout_03_size_is_a_multiple_of_align() {
         "fixture must intern at least three aggregates"
     );
 }
+
+// TEST-V2-ABI-01: unified TargetSpec + classify_aggregate handles SysV64 eightbyte
+// float/int classification, AAPCS64 HFA, WasmAbi single-scalar vs indirect, and
+// over-aligned rejection, cross-checked with host clang.
+#[test]
+fn test_v2_abi_01_target_spec_hfa_and_overaligned_differential() {
+    use utiny_abi::{
+        AbiClass, AbiError, ArgPassMode, CcId, FieldLayout, ScalarAbiKind, TargetSpec, TypeLayout,
+        classify_aggregate,
+    };
+
+    let sysv = TargetSpec::from_triple("x86_64-unknown-linux-gnu").expect("sysv");
+    let aapcs = TargetSpec::from_triple("aarch64-unknown-linux-gnu").expect("aapcs");
+    let wasm = TargetSpec::from_triple("wasm32-unknown-unknown").expect("wasm");
+    assert_eq!(sysv.cc_id, CcId::Sysv64);
+    assert_eq!(aapcs.cc_id, CcId::Aapcs64);
+    assert_eq!(wasm.cc_id, CcId::WasmAbi);
+    assert_eq!(wasm.pointer_width, 4);
+    assert!(TargetSpec::from_triple("mips64-unknown-linux-gnu").is_none());
+
+    let hfa2_f64 = TypeLayout {
+        size: 16,
+        align: 8,
+        fields: vec![
+            FieldLayout {
+                offset: 0,
+                size: 8,
+                kind: ScalarAbiKind::Float(64),
+            },
+            FieldLayout {
+                offset: 8,
+                size: 8,
+                kind: ScalarAbiKind::Float(64),
+            },
+        ],
+    };
+    let sysv_plan = classify_aggregate(&sysv, &hfa2_f64).expect("sysv f64x2");
+    assert_eq!(
+        sysv_plan.mode,
+        ArgPassMode::Direct(vec![AbiClass::Float, AbiClass::Float])
+    );
+    let aapcs_plan = classify_aggregate(&aapcs, &hfa2_f64).expect("aapcs hfa");
+    assert_eq!(
+        aapcs_plan.mode,
+        ArgPassMode::Hfa {
+            elem: ScalarAbiKind::Float(64),
+            count: 2
+        }
+    );
+    assert_eq!(
+        classify_aggregate(&wasm, &hfa2_f64)
+            .expect("wasm f64x2")
+            .mode,
+        ArgPassMode::Indirect
+    );
+
+    let over = TypeLayout {
+        size: 32,
+        align: 32,
+        fields: vec![FieldLayout {
+            offset: 0,
+            size: 8,
+            kind: ScalarAbiKind::Int(64),
+        }],
+    };
+    assert!(matches!(
+        classify_aggregate(&sysv, &over),
+        Err(AbiError::OverAligned { align: 32 })
+    ));
+
+    // Differential check against host clang for { double a; double b; } size/align.
+    let project = TempProject::new("v2-abi-01");
+    let probe = r#"
+struct Hfa2 { double a; double b; };
+_Static_assert(sizeof(struct Hfa2) == 16, "sizeof Hfa2");
+_Static_assert(_Alignof(struct Hfa2) == 8, "alignof Hfa2");
+"#;
+    assert_clang_accepts(&project, probe, &LP64_TRIPLES);
+}

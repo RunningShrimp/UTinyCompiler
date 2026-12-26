@@ -7,7 +7,7 @@
 //! `utiny-frontends-common` so the parsers share one implementation.
 //! These tests pin the kernel contracts shared across frontend parsers.
 
-use utiny_core::diagnostic::DiagnosticLimits;
+use utiny_base::diagnostic::DiagnosticLimits;
 use utiny_frontends_common::{DepthGuard, RecoveryBudget};
 
 #[test]

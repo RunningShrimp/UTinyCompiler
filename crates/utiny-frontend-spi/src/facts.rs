@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
-use utiny_core::diagnostic::SourceSpan;
+use utiny_base::diagnostic::SourceSpan;
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct AnalysisFacts {

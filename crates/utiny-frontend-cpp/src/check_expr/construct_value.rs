@@ -16,11 +16,11 @@ impl<'s, 'a> Ck<'s, 'a> {
                 // Abstract check
                 if let Some(ci) = self.s.classes.get(cn) {
                     if ci.is_abstract() && ci.stl_kind.is_none() {
-                        let related: Vec<utiny_core::diagnostic::RelatedSpan> = ci
+                        let related: Vec<utiny_base::diagnostic::RelatedSpan> = ci
                             .abstract_methods
                             .iter()
                             .map(|(m, sp)| {
-                                utiny_core::diagnostic::RelatedSpan::new(
+                                utiny_base::diagnostic::RelatedSpan::new(
                                     self.s.file.to_owned(),
                                     sp.start,
                                     sp.end,

@@ -10,7 +10,7 @@ use super::errors::ownership_error;
 use crate::v2::inst::{FunctionIrV2, InstructionV2};
 use crate::v2::module::{ExportFunc, ModuleIrV2};
 use crate::v2::types::*;
-use utiny_core::diagnostic::DiagnosticResult;
+use utiny_base::diagnostic::DiagnosticResult;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_instruction(

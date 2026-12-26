@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use serde::Serialize;
-use utiny_core::diagnostic::{Diagnostic, DiagnosticResult, SourceSpan};
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::workspace::WorkspaceSnapshot;
+use utiny_base::diagnostic::{Diagnostic, DiagnosticResult, SourceSpan};
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::workspace_model::WorkspaceSnapshot;
 use utiny_frontends::graph::{find_cycles, topo_layers_deps_first};
 use utiny_frontends::registry::FrontendRegistry;
 

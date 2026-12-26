@@ -38,11 +38,11 @@
 
 各 Gate 按用户确认结果推进。G5.5 与 G0-v2 已确认后按 v2.0 波次顺序推进（C9），业务代码仍须遵守规格、TDD 与门禁；未实际运行的命令不得写成通过。
 
-### R5 依赖批准记录（2026-12-26，G0-v2 预批 — 尚未写入 `Cargo.toml`/`Cargo.lock`）
+### R5 依赖批准记录（2026-12-26，G0-v2 预批）
 
-- **Wave 2（已批准，按需引入）**：`clap`（`derive` 最小特性）、`blake3`（`pure` 特性）、`salsa`、`object`（`write`/`read` 最小特性）。
+- **Wave 2 已落盘（Task 2.1）**：`blake3 = "1.8"`（`std`, `pure`）、`salsa = "=0.28.2"` 已写入 `Cargo.toml`/`Cargo.lock` 并用于 `utiny-base`/`utiny-db`。
+- **Wave 2 待落盘**：`object`（`write`/`read` 最小特性，Task 2.3）、`clap`（`derive` 最小特性，Task 2.4）。
 - **Wave 3（可选已批准，默认暂缓）**：`cranelift-codegen` + `cranelift-object`（视 Wave 3 Debug `-O0` 测速决定是否启用）。
-- **当前状态**：上述 crate 均**尚未**加入 `Cargo.toml` / `Cargo.lock`；实际引入将在对应 Wave 2/3 Task 执行时落盘并留证。
 - 历史批准（2026-12-14 `c11-native/0.5` 内联汇编 profile 见 `docs/acceptance/kernel-l2-tree-report.md` 与 `tests/c11_native_asm.rs`；2026-12-13 FIX-01..11 / R2-01..02 见[归档账本](../archive/instance-ledger-2026-12.md)第四十二、四十三节）。
 
 ## 三、现行生效规格索引

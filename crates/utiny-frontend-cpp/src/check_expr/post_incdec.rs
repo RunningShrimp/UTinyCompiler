@@ -41,7 +41,7 @@ impl<'s, 'a> Ck<'s, 'a> {
                         span,
                         format!("cannot assign to const variable '{n}'"),
                         "remove `const` from the declaration if mutation is intended",
-                        vec![utiny_core::diagnostic::RelatedSpan::new(
+                        vec![utiny_base::diagnostic::RelatedSpan::new(
                             self.s.file.to_owned(),
                             v.span.start,
                             v.span.end,

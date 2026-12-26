@@ -10,8 +10,9 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
+use utiny_base::workspace_model::{Manifest, TARGET_NATIVE};
 use utiny_compiler::{CacheMode, CompiledProgram, ProjectInput, Session};
-use utiny_core::project::{Manifest, RUST2024_PROFILE, TARGET_NATIVE};
+use utiny_frontends::profiles::RUST2024_PROFILE;
 
 const ALL_RUST_DIAG_CODES: &[&str] = &[
     "E-RUST-SYNTAX",
@@ -1411,7 +1412,7 @@ fn main() {
             String::from_utf8_lossy(&b.stderr)
         );
         let bytes = fs::read(&ll_path).expect("read llvm ir");
-        let digest = utiny_core::source::digest_bytes(&bytes);
+        let digest = utiny_base::source::digest_bytes(&bytes);
         if let Some(ref d0) = base_digest {
             assert_eq!(&digest, d0, "llvm ir mismatch at --jobs {jobs}");
         } else {
@@ -1435,7 +1436,7 @@ fn main() {
         .expect("warm build");
     let utiny_compiler::CompiledProgram::V2(cold_ir) = &cold_res.program;
     let utiny_compiler::CompiledProgram::V2(warm_ir) = &warm_res.program;
-    let cold_d = utiny_core::source::digest_bytes(
+    let cold_d = utiny_base::source::digest_bytes(
         utiny_backend::codegen::emit_program(
             cold_ir,
             &utiny_backend::spi::CodegenOptions::default(),
@@ -1443,7 +1444,7 @@ fn main() {
         .unwrap()
         .as_bytes(),
     );
-    let warm_d = utiny_core::source::digest_bytes(
+    let warm_d = utiny_base::source::digest_bytes(
         utiny_backend::codegen::emit_program(
             warm_ir,
             &utiny_backend::spi::CodegenOptions::default(),

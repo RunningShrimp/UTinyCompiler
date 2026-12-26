@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use utiny_core::diagnostic::{Diagnostic, DiagnosticLimits, DiagnosticResult};
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+use utiny_base::diagnostic::{Diagnostic, DiagnosticLimits, DiagnosticResult};
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
 
 use super::inst::{
     BlockIrV2, FunctionIrV2, ITableDef, InstructionV2, ProgramIrV2, SelectCaseOp, VerifiedIrV2,

@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use utiny_core::diagnostic::{Diagnostic, DiagnosticLimits};
-use utiny_core::project::ProjectInput;
-use utiny_ir::v2::{VerifiedModuleIrV2, verify_ir_v2};
+use crate::workspace::ProjectInput;
+use utiny_base::diagnostic::{Diagnostic, DiagnosticLimits};
+use utiny_ir::v2::{VerifiedModuleIrV2, default_entry_policy, verify_ir_v2_with_policy};
 
 use crate::analyze::analyze_workspace_bag;
 use crate::cache::CacheAccess;
@@ -31,7 +31,11 @@ pub(crate) fn compile_any_with_session_extern(
     let verified = match analyzed {
         AnalyzedProgram::V2(program) => {
             let program = program.expect("executable v2 frontend mode produces IR on success");
-            verify_ir_v2(program, profile)
+            let policy = session
+                .registry()
+                .lookup_descriptor(profile)
+                .map_or_else(|| default_entry_policy(profile), |d| d.entry_policy);
+            verify_ir_v2_with_policy(program, profile, policy)
                 .map(CompiledProgram::V2)
                 .map_err(|diagnostic| {
                     Box::new(CompileFailure {
@@ -84,7 +88,7 @@ pub(crate) fn analyze_any_with_session_extern(
     Box<CompileFailure>,
 > {
     let ws = input
-        .capture_workspace()
+        .capture_workspace_with_registry(session.registry())
         .map_err(|diagnostic| Box::new(CompileFailure::single(None, diagnostic)))?;
     let limits = DiagnosticLimits::clamped(
         session.max_diagnostics,

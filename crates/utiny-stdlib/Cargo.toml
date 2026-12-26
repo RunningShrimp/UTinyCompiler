@@ -5,5 +5,5 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-utiny-core.workspace = true
+utiny-base.workspace = true
 utiny-ir.workspace = true

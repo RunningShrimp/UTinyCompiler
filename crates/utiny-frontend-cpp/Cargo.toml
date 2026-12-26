@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-utiny-core.workspace = true
+utiny-base.workspace = true
 utiny-frontend-cpreproc.workspace = true
 utiny-frontend-spi.workspace = true
 utiny-frontends-common.workspace = true

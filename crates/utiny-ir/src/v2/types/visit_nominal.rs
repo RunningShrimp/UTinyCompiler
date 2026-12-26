@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use utiny_core::diagnostic::DiagnosticResult;
+use utiny_base::diagnostic::DiagnosticResult;
 
 use super::support::{align_up_8, type_table_err};
 use super::{MAX_BY_VALUE_AGGREGATE_BYTES, TaggedVariantDef, TypeId, TypeKind, TypeTable};

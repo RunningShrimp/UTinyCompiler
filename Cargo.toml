@@ -8,7 +8,9 @@ rust-version.workspace = true
 resolver = "3"
 members = [
     ".",
-    "crates/utiny-core",
+    "crates/utiny-base",
+    "crates/utiny-abi",
+    "crates/utiny-db",
     "crates/utiny-ir",
     "crates/utiny-frontends-common",
     "crates/utiny-frontend-spi",
@@ -26,7 +28,9 @@ members = [
 ]
 default-members = [
     ".",
-    "crates/utiny-core",
+    "crates/utiny-base",
+    "crates/utiny-abi",
+    "crates/utiny-db",
     "crates/utiny-ir",
     "crates/utiny-frontends-common",
     "crates/utiny-frontend-spi",
@@ -49,11 +53,15 @@ edition = "2024"
 rust-version = "1.85"
 
 [workspace.dependencies]
+blake3 = { version = "1.8", default-features = false, features = ["std", "pure"] }
 rayon = "1.10"
+salsa = "=0.28.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
-utiny-core = { path = "crates/utiny-core" }
+utiny-base = { path = "crates/utiny-base" }
+utiny-abi = { path = "crates/utiny-abi" }
+utiny-db = { path = "crates/utiny-db" }
 utiny-ir = { path = "crates/utiny-ir" }
 utiny-frontend-spi = { path = "crates/utiny-frontend-spi" }
 utiny-frontends-common = { path = "crates/utiny-frontends-common" }
@@ -69,7 +77,9 @@ utiny-driver = { path = "crates/utiny-driver" }
 utiny-backend = { path = "crates/utiny-backend" }
 
 [dependencies]
-utiny-core.workspace = true
+utiny-base.workspace = true
+utiny-abi.workspace = true
+utiny-db.workspace = true
 utiny-ir.workspace = true
 utiny-frontends.workspace = true
 utiny-driver.workspace = true

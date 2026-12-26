@@ -1,4 +1,4 @@
-use utiny_core::diagnostic::DiagnosticResult;
+use utiny_base::diagnostic::DiagnosticResult;
 
 use super::helpers::*;
 use super::types_state::*;

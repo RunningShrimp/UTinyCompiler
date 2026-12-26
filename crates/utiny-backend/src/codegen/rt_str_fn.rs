@@ -66,7 +66,7 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
     pub(super) fn emit_call_indirect(
         &mut self,
         func_ty: TypeId,
-        _source: &utiny_core::diagnostic::SourceSpan,
+        _source: &utiny_base::diagnostic::SourceSpan,
     ) -> DiagnosticResult<()> {
         let (params, results, is_closure) =
             match self.em.table.get(self.em.table.unwrap_named(func_ty)) {

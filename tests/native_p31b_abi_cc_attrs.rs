@@ -133,30 +133,12 @@ fn test_p31b_02_call_sites_carry_extension_attributes() {
 /// declared with the same extension attributes clang puts on `declare`.
 #[test]
 fn test_p31b_03_module_import_declare_carries_extension_attributes() {
-    use utiny_core::diagnostic::SourceSpan;
-    use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_core::project::{
-        EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE,
-        register_profile_descriptor,
-    };
+    use utiny_base::diagnostic::SourceSpan;
+    use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_base::workspace_model::TARGET_NATIVE;
     use utiny_ir::v2::module::{ExportFunc, ImportFunc, ModuleIrV2, verify_module_ir_v2};
     use utiny_ir::v2::types::{TypeId, TypeTable};
     use utiny_ir::v2::{BlockIrV2, FunctionIrV2, InstructionV2, TerminatorV2};
-
-    register_profile_descriptor(ProfileDescriptor {
-        profile: "synthetic/0.1".to_owned(),
-        language_family: "synthetic".to_owned(),
-        target: TARGET_NATIVE.to_owned(),
-        ir_version: IrVersion::V2,
-        supports_workspace_manifest: true,
-        allow_inserted_lex_spans: false,
-        header_extensions: Vec::new(),
-        source_extensions: vec![".syn".to_owned()],
-        entry_policy: EntrySignaturePolicy::I32Return,
-        supports_stdlib: false,
-        supports_parallel_modules: true,
-        supports_multi_error_recovery: true,
-    });
 
     let i8_signed = TypeId(2);
     let i32_ty = TypeId(6);

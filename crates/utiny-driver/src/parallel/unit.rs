@@ -3,10 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use utiny_core::diagnostic::DiagnosticLimits;
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::source::Snapshot;
-use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};
+use utiny_base::diagnostic::DiagnosticLimits;
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::source::Snapshot;
+use utiny_base::workspace_model::{ModuleSnapshot, WorkspaceSnapshot};
 use utiny_frontends::facts::AnalysisFacts;
 use utiny_frontends::spi::{
     FrontendUnitOutput, LanguageFrontend, UnitCacheInput, UnitCompileContext,

@@ -5,8 +5,8 @@ use super::ast::*;
 use super::lexer::{IntSuffix, Span};
 use super::types::*;
 use std::collections::{BTreeMap, BTreeSet};
-use utiny_core::diagnostic::{Diagnostic, RelatedSpan, SourceSpan};
-use utiny_core::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic::{Diagnostic, RelatedSpan, SourceSpan};
+use utiny_base::diagnostic_bag::DiagnosticBag;
 
 mod collect_item;
 mod emit_error_with_related;

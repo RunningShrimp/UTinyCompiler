@@ -1,4 +1,4 @@
-use utiny_core::diagnostic::RelatedSpan;
+use utiny_base::diagnostic::RelatedSpan;
 
 use super::layout_compat::signature_layout_only_mismatch;
 use super::symbols::{GlobalExport, canonical_sig_key};
@@ -12,7 +12,7 @@ pub(super) struct ResolvedImportTarget {
     pub(super) imp_results: Vec<TypeId>,
     pub(super) exp_results: Vec<TypeId>,
     pub(super) needs_cast: bool,
-    pub(super) source: utiny_core::diagnostic::SourceSpan,
+    pub(super) source: utiny_base::diagnostic::SourceSpan,
 }
 
 impl ResolvedImportTarget {
@@ -24,7 +24,7 @@ impl ResolvedImportTarget {
             imp_results: Vec::new(),
             exp_results: Vec::new(),
             needs_cast: false,
-            source: utiny_core::diagnostic::SourceSpan {
+            source: utiny_base::diagnostic::SourceSpan {
                 file: String::new(),
                 start: 0,
                 end: 0,

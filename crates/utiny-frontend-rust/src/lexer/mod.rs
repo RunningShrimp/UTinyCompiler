@@ -1,8 +1,8 @@
 //! Rust 2024 Lexer with exact byte spans and macro-expansion provenance tracking.
 
 use std::sync::Arc;
-use utiny_core::diagnostic::{Diagnostic, SourceSpan};
-use utiny_core::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic::{Diagnostic, SourceSpan};
+use utiny_base::diagnostic_bag::DiagnosticBag;
 
 mod is_ident_start_byte_fn;
 mod lex_char_literal_fn;

@@ -1,8 +1,8 @@
 //! The "utiny abi dump" entry point: the deterministic utiny.abi.v1 manifest
 //! of a modular v2 project (SPEC-ABI-001 ABI-SYM-09).
 
-use utiny_core::diagnostic::Diagnostic;
-use utiny_core::project::ProjectInput;
+use crate::workspace::ProjectInput;
+use utiny_base::diagnostic::Diagnostic;
 
 use crate::artifact_io::{CommandError, DiagnosticReport};
 use crate::compile::analyze_any_with_session;

@@ -15,16 +15,16 @@ pub mod sema;
 pub mod types;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-use utiny_core::diagnostic::{Diagnostic, DiagnosticResult, DiagnosticSuggestion, SourceSpan};
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::diagnostic_explain::ExplainRule;
-use utiny_core::project::{
-    CPP20_PROFILE, EntrySignaturePolicy, IrVersion, ProfileDescriptor, ProjectInput, TARGET_NATIVE,
+use utiny_base::diagnostic::{Diagnostic, DiagnosticSuggestion, SourceSpan};
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic_explain::ExplainRule;
+use utiny_base::source::{Snapshot, digest_bytes};
+use utiny_base::workspace_model::{
+    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE,
 };
-use utiny_core::source::{Snapshot, digest_bytes};
-use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};
+use utiny_base::workspace_model::{ModuleSnapshot, WorkspaceSnapshot};
 use utiny_frontend_spi::facts::AnalysisFacts;
+use utiny_frontend_spi::profiles::CPP20_PROFILE;
 use utiny_frontend_spi::spi::{
     CompilationMode, FrontendDependencyGraph, FrontendGraphEdge, FrontendGraphNode,
     FrontendUnitOutput, LanguageFrontend, UnitCacheInput, UnitCompileContext, UnitGranularity,

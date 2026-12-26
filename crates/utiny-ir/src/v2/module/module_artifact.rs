@@ -12,8 +12,8 @@ use super::module_format_v1::{MODULE_FORMAT_V1, ModuleIrV2};
 use super::verified_module_ir_v2::{VerifiedModuleIrV2, verify_module_ir_v2};
 use crate::MAX_ARTIFACT_BYTES;
 use serde::{Deserialize, Serialize};
-use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
-use utiny_core::source::digest_bytes;
+use utiny_base::diagnostic::{Diagnostic, DiagnosticResult};
+use utiny_base::source::digest_bytes;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct ModuleEnvelope {
@@ -43,8 +43,8 @@ impl ModuleArtifact {
         Self {
             envelope: ModuleEnvelope {
                 format: MODULE_FORMAT_V1.to_owned(),
-                abi_id: utiny_core::abi::ABI_ID.to_owned(),
-                abi_version: utiny_core::abi::ABI_VERSION.to_owned(),
+                abi_id: utiny_abi::ABI_ID.to_owned(),
+                abi_version: utiny_abi::ABI_VERSION.to_owned(),
                 abi_digest: module.compute_abi_digest(),
                 payload_digest: digest_bytes(&payload),
                 module: module.clone(),
@@ -114,22 +114,22 @@ pub(super) fn check_abi_record(
             "module_load",
         ));
     }
-    if abi_id != utiny_core::abi::ABI_ID {
+    if abi_id != utiny_abi::ABI_ID {
         return Err(mod_err_stage(
             "E-ABI-IDENT-MISMATCH",
             format!(
                 "{what} records ABI id {abi_id:?} but this compiler implements {:?}",
-                utiny_core::abi::ABI_ID
+                utiny_abi::ABI_ID
             ),
             "module_load",
         ));
     }
-    if abi_version != utiny_core::abi::ABI_VERSION {
+    if abi_version != utiny_abi::ABI_VERSION {
         return Err(mod_err_stage(
             "E-ABI-VERSION-MISMATCH",
             format!(
                 "{what} records ABI version {abi_version:?} but this compiler implements {:?} (ABI-VER-01)",
-                utiny_core::abi::ABI_VERSION
+                utiny_abi::ABI_VERSION
             ),
             "module_load",
         ));
@@ -150,9 +150,9 @@ pub(super) fn check_abi_record(
 /// library cannot mix modules built against different ABI surfaces.
 pub(super) fn library_abi_digest(modules: &[ModuleIrV2]) -> String {
     let mut repr = String::new();
-    repr.push_str(utiny_core::abi::ABI_ID);
+    repr.push_str(utiny_abi::ABI_ID);
     repr.push('|');
-    repr.push_str(utiny_core::abi::ABI_VERSION);
+    repr.push_str(utiny_abi::ABI_VERSION);
     for module in modules {
         repr.push('|');
         repr.push_str(&module.module_id);

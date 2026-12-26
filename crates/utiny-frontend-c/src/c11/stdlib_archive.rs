@@ -3,7 +3,7 @@
 
 use std::sync::OnceLock;
 
-use utiny_core::project::TARGET_NATIVE;
+use utiny_base::workspace_model::TARGET_NATIVE;
 use utiny_ir::v2::module::{
     LibraryArchive, ModuleIrV2, VerifiedLibraryArchive, verify_module_ir_v2,
 };

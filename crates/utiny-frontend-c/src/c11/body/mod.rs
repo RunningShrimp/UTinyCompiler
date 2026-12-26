@@ -7,8 +7,8 @@ use super::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use utiny_core::diagnostic::{Diagnostic, RelatedSpan, SourceSpan, find_similar_name};
-use utiny_core::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic::{Diagnostic, RelatedSpan, SourceSpan, find_similar_name};
+use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_frontend_spi::facts::{AnalysisFacts, EntityKind};
 use utiny_ir::v2::inst::{
     AsmOperandV2, BlockIrV2, CastMode, CompareOpV2, ComplexOp, FloatOp, FunctionIrV2,

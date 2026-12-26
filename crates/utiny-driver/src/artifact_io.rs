@@ -1,4 +1,5 @@
 use crate::cache::Reuse;
+use crate::workspace::ProjectInput;
 use crate::{
     CompileFailure, CompiledProgram, Session, analyze_any_with_session,
     compile_any_with_session_extern,
@@ -9,9 +10,9 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use utiny_core::diagnostic::{Diagnostic, DiagnosticResult};
-use utiny_core::project::{Manifest, ProjectInput};
-use utiny_core::source::digest_bytes;
+use utiny_base::diagnostic::{Diagnostic, DiagnosticResult};
+use utiny_base::source::digest_bytes;
+use utiny_base::workspace_model::Manifest;
 use utiny_frontends::registry::ensure_builtin_registered;
 
 mod publish_build_fn;

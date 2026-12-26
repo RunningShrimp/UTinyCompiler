@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
-use utiny_core::diagnostic::SourceSpan;
-use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-use utiny_core::project::{C11_V3_PROFILE, TARGET_NATIVE};
+use utiny_base::diagnostic::SourceSpan;
+use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+use utiny_base::workspace_model::TARGET_NATIVE;
+const C11_V3_PROFILE: &str = "c11/0.3";
 use utiny_ir::v2::inst::{
     BlockIrV2, CastMode, CompareOpV2, FunctionIrV2, InstructionV2, IntOp, OverflowMode,
     StdlibBuiltinOp, TerminatorV2,

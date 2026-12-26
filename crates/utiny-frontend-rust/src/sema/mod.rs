@@ -17,8 +17,8 @@ use super::types::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use utiny_core::diagnostic::{Diagnostic, DiagnosticLimits, RelatedSpan, SourceSpan};
-use utiny_core::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic::{Diagnostic, DiagnosticLimits, RelatedSpan, SourceSpan};
+use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_stdlib::rust2024_stdlib::{
     is_supported_std_path, is_virtual_std_root, unsupported_host_std_reason,
 };

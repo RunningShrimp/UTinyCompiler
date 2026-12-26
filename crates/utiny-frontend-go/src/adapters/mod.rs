@@ -5,20 +5,18 @@ use crate::compile_go_unit_fn::compile_go_unit;
 use crate::compile_go_unit_key::prepare_go_unit_key;
 use crate::go1;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-use utiny_core::diagnostic::{
-    Applicability, Diagnostic, DiagnosticResult, DiagnosticSuggestion, SourceSpan,
-    SuggestionBuilder,
+use utiny_base::diagnostic::{
+    Applicability, Diagnostic, DiagnosticSuggestion, SourceSpan, SuggestionBuilder,
 };
-use utiny_core::diagnostic_bag::DiagnosticBag;
-use utiny_core::diagnostic_explain::{ExplainExample, ExplainRule};
-use utiny_core::project::{
-    EntrySignaturePolicy, GO1_27_V4_PROFILE, GO1_PROFILE, GO1_V3_PROFILE, IrVersion,
-    ProfileDescriptor, ProjectInput, TARGET_NATIVE,
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic_explain::{ExplainExample, ExplainRule};
+use utiny_base::source::Snapshot;
+use utiny_base::workspace_model::{
+    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE,
 };
-use utiny_core::source::Snapshot;
-use utiny_core::workspace::{ModuleSnapshot, WorkspaceSnapshot};
+use utiny_base::workspace_model::{ModuleSnapshot, WorkspaceSnapshot};
 use utiny_frontend_spi::facts::AnalysisFacts;
+use utiny_frontend_spi::profiles::{GO1_27_V4_PROFILE, GO1_PROFILE, GO1_V3_PROFILE};
 use utiny_frontend_spi::spi::{
     CompilationMode, FrontendDependencyGraph, FrontendGraphEdge, FrontendGraphNode,
     FrontendProgram, FrontendProjectOutput, FrontendUnitOutput, LanguageFrontend,
@@ -34,7 +32,6 @@ struct GoAdapterConfig {
     profile: &'static str,
     mode: CompilationMode,
     workspace_manifest: bool,
-    discover_go_mod: bool,
     stdlib: bool,
     parallel_modules: bool,
     std_mode: Option<go1::GoStandardMode>,
@@ -46,7 +43,6 @@ const GO1_V2_CFG: GoAdapterConfig = GoAdapterConfig {
     profile: GO1_PROFILE,
     mode: CompilationMode::WholeProjectV2,
     workspace_manifest: false,
-    discover_go_mod: false,
     stdlib: false,
     parallel_modules: false,
     std_mode: None,
@@ -58,7 +54,6 @@ const GO1_V3_CFG: GoAdapterConfig = GoAdapterConfig {
     profile: GO1_V3_PROFILE,
     mode: CompilationMode::ModularV2,
     workspace_manifest: true,
-    discover_go_mod: true,
     stdlib: true,
     parallel_modules: true,
     std_mode: Some(go1::GoStandardMode::Go1_22),
@@ -70,7 +65,6 @@ const GO1_27_V4_CFG: GoAdapterConfig = GoAdapterConfig {
     profile: GO1_27_V4_PROFILE,
     mode: CompilationMode::WholeProjectV2,
     workspace_manifest: true,
-    discover_go_mod: false,
     stdlib: true,
     parallel_modules: true,
     std_mode: Some(go1::GoStandardMode::Go1_27),
@@ -87,16 +81,6 @@ macro_rules! impl_go_frontend {
 
             fn compilation_mode(&self) -> CompilationMode {
                 $cfg.mode
-            }
-
-            fn discover_workspace(&self, root: &Path) -> Option<DiagnosticResult<ProjectInput>> {
-                if !$cfg.discover_go_mod {
-                    return None;
-                }
-                let gomod = root.join("go.mod");
-                gomod
-                    .is_file()
-                    .then(|| ProjectInput::from_go_mod_root(root.to_path_buf()))
             }
 
             fn extract_dependencies(

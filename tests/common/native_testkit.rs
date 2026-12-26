@@ -10,8 +10,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use utiny_base::diagnostic::Diagnostic;
 use utiny_compiler::{ProjectInput, Session};
-use utiny_core::diagnostic::Diagnostic;
 use utiny_driver::artifact_io::NativeBuildRequest;
 
 /// Temporary project directory cleaned up on drop.

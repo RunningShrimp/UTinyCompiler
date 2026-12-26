@@ -9,12 +9,12 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use utiny_core::diagnostic::SourceSpan;
-use utiny_core::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-use utiny_core::project::{
-    CPP20_PROFILE, PY3_PROFILE, ProjectInput, RUST2024_PROFILE, TARGET_NATIVE,
-};
-use utiny_core::workspace::DiscoveryMode;
+use utiny_base::diagnostic::SourceSpan;
+use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+use utiny_base::workspace_model::DiscoveryMode;
+use utiny_base::workspace_model::TARGET_NATIVE;
+use utiny_driver::workspace::ProjectInput;
+use utiny_frontends::profiles::{CPP20_PROFILE, PY3_PROFILE, RUST2024_PROFILE};
 use utiny_ir::v2::{
     BlockIrV2, DynBinaryOp, DynContainerOp, DynLiteral, DynUnaryOp, ExportFunc, FunctionIrV2,
     ImportFunc, InstructionV2, IntOp, ModuleIrV2, NominalId, OverflowMode, ProgramIrV2, Qualifiers,

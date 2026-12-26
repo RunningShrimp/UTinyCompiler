@@ -84,7 +84,7 @@ pub(super) fn remap_type_id(
                 .iter()
                 .map(|f| (f.name.as_str(), f.byte_offset))
                 .collect();
-            nominal_id.def_digest = utiny_core::source::digest_bytes(
+            nominal_id.def_digest = utiny_base::source::digest_bytes(
                 format!(
                     "{}:{}:{size}:{align}:{has_flex_array}:{layout_key:?}",
                     nominal_id.profile, nominal_id.name
@@ -210,7 +210,7 @@ pub(super) fn remap_type_id(
                 .iter()
                 .map(|v| (v.name.as_str(), v.tag, v.payload.len()))
                 .collect();
-            nominal_id.def_digest = utiny_core::source::digest_bytes(
+            nominal_id.def_digest = utiny_base::source::digest_bytes(
                 format!("{}:{}:{variant_key:?}", nominal_id.profile, nominal_id.name).as_bytes(),
             );
             if let Some(existing_idx) = global.entries().iter().position(|e| {

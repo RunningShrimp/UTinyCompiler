@@ -76,10 +76,10 @@ impl<'s, 'a> Ck<'s, 'a> {
             .map(|(_, f)| *f)
             .collect();
         if top.len() > 1 {
-            let related: Vec<utiny_core::diagnostic::RelatedSpan> = top
+            let related: Vec<utiny_base::diagnostic::RelatedSpan> = top
                 .iter()
                 .map(|f| {
-                    utiny_core::diagnostic::RelatedSpan::new(
+                    utiny_base::diagnostic::RelatedSpan::new(
                         self.s.file.to_owned(),
                         f.span.start,
                         f.span.end,
@@ -114,7 +114,7 @@ impl<'s, 'a> Ck<'s, 'a> {
                 span,
                 format!("call to deleted function '{}'", f.display_sig),
                 "choose a non-deleted overload (e.g., move instead of copy)",
-                vec![utiny_core::diagnostic::RelatedSpan::new(
+                vec![utiny_base::diagnostic::RelatedSpan::new(
                     self.s.file.to_owned(),
                     f.span.start,
                     f.span.end,

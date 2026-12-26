@@ -5,8 +5,8 @@ use super::ast::{Block, Expr, ExprKind, Pattern, PatternKind, Stmt, StmtKind, Un
 use super::sema::{err_span, span_key_pub};
 use super::types::{Callee, CheckedCrate, FnDef, Ty};
 use std::collections::{BTreeMap, BTreeSet};
-use utiny_core::diagnostic::{Diagnostic, RelatedSpan, SourceSpan};
-use utiny_core::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic::{Diagnostic, RelatedSpan, SourceSpan};
+use utiny_base::diagnostic_bag::DiagnosticBag;
 
 mod check_expr;
 mod collect_free_paths_pub_fn;

@@ -29,15 +29,6 @@ impl LanguageFrontend for Rust2024Frontend {
         CompilationMode::ModularV2
     }
 
-    fn discover_workspace(&self, root: &Path) -> Option<DiagnosticResult<ProjectInput>> {
-        let cargo = root.join("Cargo.toml");
-        if cargo.is_file() {
-            Some(ProjectInput::from_cargo_root(root.to_path_buf()))
-        } else {
-            None
-        }
-    }
-
     fn extract_dependencies(
         &self,
         ws: &WorkspaceSnapshot,
@@ -99,7 +90,7 @@ pub(crate) fn extract_rust_dependencies(
     let module_ids: Vec<String> = ws.modules.iter().map(|m| m.module_id.clone()).collect();
     let crates = sema::plan_crates(&files, &module_ids);
 
-    let mut bag = DiagnosticBag::new(utiny_core::diagnostic::DiagnosticLimits::default());
+    let mut bag = DiagnosticBag::new(utiny_base::diagnostic::DiagnosticLimits::default());
     for krate in &crates {
         let mut shared_macros = BTreeMap::new();
         let mut crate_files: Vec<&RustSourceFile> = files
@@ -129,8 +120,8 @@ pub(crate) fn extract_rust_dependencies(
             let ast = parser::parse_file(
                 &f.logical_path,
                 expanded,
-                utiny_core::diagnostic::DiagnosticLimits::default(),
-                &mut DiagnosticBag::new(utiny_core::diagnostic::DiagnosticLimits::default()),
+                utiny_base::diagnostic::DiagnosticLimits::default(),
+                &mut DiagnosticBag::new(utiny_base::diagnostic::DiagnosticLimits::default()),
             );
             for item in &ast.items {
                 match &item.kind {

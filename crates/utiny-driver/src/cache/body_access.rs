@@ -31,6 +31,9 @@ impl BodyAccessV2<'_> {
         if self.pending.is_empty() {
             return;
         }
+        for (key, body) in &self.pending {
+            self.cache.store_v3_body(key, body.as_ref());
+        }
         let Ok(mut baselines) = self.cache.bodies_v2.lock() else {
             return;
         };
@@ -128,7 +131,6 @@ impl BodyCacheV2 for BodyAccessV2<'_> {
     ) {
         if self.mode == CacheMode::Default {
             let key = self.key(file, function, emit_ir, collect_facts);
-            self.cache.store_v3_body(&key, &body);
             self.remember(key, Arc::new(body));
         }
     }
